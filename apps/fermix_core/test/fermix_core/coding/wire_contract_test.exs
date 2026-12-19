@@ -22,7 +22,18 @@ defmodule FermixCore.Coding.WireContractTest do
     "r3" => "coding_history_result",
     "r4" => "coding_live_result",
     "r5" => "coding_live_result",
-    "r6" => "coding_details_result"
+    "r6" => "coding_details_result",
+    "r7" => "coding_status_result",
+    "r8" => "coding_children_result",
+    "r9" => "coding_options_result",
+    "r10" => "coding_files_result",
+    "r11" => "coding_preview_result",
+    "r12" => "coding_blob_result",
+    "r13" => "coding_findings_result",
+    "r14" => "coding_projects_result",
+    "r15" => "coding_folders_result",
+    "r16" => "coding_inbox_result",
+    "r17" => "coding_decision_card"
   }
   @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
 
@@ -57,11 +68,12 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 7
+    assert length(replies) == 19
 
     for frame <- replies do
       case frame do
         %{"type" => "coding_rows"} -> assert errors(frame, "coding_rows") == []
+        %{"type" => "coding_hello"} -> assert errors(frame, "coding_hello") == []
         %{"request_id" => id, "result" => result} -> assert errors(result, @replies[id]) == [], id
       end
     end
@@ -565,5 +577,383 @@ defmodule FermixCore.Coding.WireContractTest do
       folder_id: folder,
       archived: false
     }
+  end
+end
+
+defmodule FermixCore.Coding.WireRepliesTest do
+  # Each reply below is the engine's own on a real Code stream: a home, its
+  # computer's store and a turn run by a scripted CLI. Each holds to its
+  # closed schema in coding.schema.json and to its golden reply in
+  # fixtures/coding_replies.jsonl, which is the engine's reply with its
+  # handles renamed.
+  use ExUnit.Case, async: true
+
+  alias FermixCore.Coding.Executor
+  alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Executor.ReviewSnapshot
+  alias FermixCore.Coding.Home.Service
+  alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.ReviewStore
+  alias FermixCore.CommandRunner
+  alias FermixCore.Harness.MachineStore
+  alias FermixCore.Memory.Repo
+  alias FermixTestSupport.CodingDriver
+  alias FermixTestSupport.SafeRm
+  alias FermixTestSupport.WireSchema
+  import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
+
+  @priv Path.expand("../../../priv/companion", __DIR__)
+  @schema @priv |> Path.join("coding.schema.json") |> File.read!() |> Jason.decode!()
+  @golden @priv
+          |> Path.join("fixtures/coding_replies.jsonl")
+          |> File.read!()
+          |> String.split("\n", trim: true)
+          |> Enum.map(&Jason.decode!/1)
+
+  # The handles and clock readings the engine mints for each run. A golden
+  # names them with fictitious values, so each is compared by where it
+  # recurs, never by its value.
+  @minted ~w(action_window blob_id decision_id digest executor_id expires_at field_id file_id
+             folder_id id next_cursor notice_id permission_ids policy_revision project_id
+             selected_permission_id source_turn_id task_id thread_id turn_id)
+
+  defmodule Transcriber do
+    @moduledoc "A dictation backend the home finds configured."
+    def configured?(_opts), do: :ok
+  end
+
+  defp agent(_task, _opts) do
+    {:ok,
+     %{
+       version: "0.177.4",
+       binary: "/bin/cat",
+       config: %{},
+       default_model: "orchard-large",
+       models: [
+         %{
+           model: "orchard-large",
+           label: "Orchard Large",
+           efforts: ~w(medium high),
+           default: true
+         }
+       ]
+     }}
+  end
+
+  setup do
+    root = SafeRm.make_tmp_dir!("coding-wire-replies")
+    on_exit(fn -> SafeRm.rm_rf!(root) end)
+    project = Path.join(root, "orchard")
+    File.mkdir_p!(project)
+    private = Path.join(root, "private")
+    File.mkdir_p!(private)
+    ledger = SafeRm.make_tmp_dir!("coding-wire-replies-store")
+    on_exit(fn -> SafeRm.rm_rf!(ledger) end)
+    db = MachineStore.path(ledger)
+    store = start_supervised!({MachineStore, name: nil, path: db, open?: true})
+    database = Path.join(private, "home.db")
+
+    repo =
+      start_supervised!(
+        {Repo, name: nil, enabled: true, coding_store: store, database_path: database}
+      )
+
+    runtime = CodingDriver.options()
+
+    index =
+      start_supervised!(
+        {Index,
+         name: nil,
+         store: store,
+         repo: repo,
+         registry: runtime[:registry],
+         watch: fn _ -> {:ok, []} end,
+         profile_mark: fn _ -> :fixture end,
+         scan: fn _, _, _ -> {:ok, %{changed: 0, cursor: nil}} end,
+         enabled?: fn -> true end}
+      )
+
+    check = fn v, _ -> %{vendor: v, account_id: "userA", ready: true, state: :ready} end
+    passive = fn v, _ -> %{vendor: v, ready: false, state: :login_found, recovery: :host} end
+
+    opts =
+      runtime ++
+        [
+          repo: repo,
+          index: index,
+          check: check,
+          passive: passive,
+          inspect_agent: &agent/2,
+          transcription: [backend: Transcriber],
+          computer_name: "Studio Mac",
+          always_on?: false,
+          enabled?: fn -> true end,
+          computers: fn -> {:ok, []} end,
+          os_home: root,
+          home: private,
+          protected: []
+        ]
+
+    who = %{device: "phone", client: :phone, role: :primary, owner: "main", caller: :independent}
+    assert {:ok, s, hello} = Service.open(who, opts)
+    assert {:ok, _} = Service.call(s, request(s, "continue", %{"expected_rev" => 0}))
+    {:ok, _} = Registry.register(opts[:registry], {:index, s.home, s.owner}, s.device)
+    checkout(project)
+    %{s: s, hello: hello, project: project, db: db}
+  end
+
+  defp errors(value, name), do: WireSchema.errors(value, WireSchema.ref(name), @schema)
+
+  defp golden(id), do: Enum.find(@golden, &(&1["request_id"] == id or &1["type"] == id))
+
+  # The reply holds to its schema and is its golden, handles aside.
+  defp held(reply, name, id) do
+    assert errors(reply, name) == [], name
+    golden = golden(id)
+    expected = if golden["type"] == "coding_result", do: golden["result"], else: golden
+    assert errors(expected, name) == [], id
+    assert canonical(reply) == canonical(expected), name
+    reply
+  end
+
+  defp canonical(value) do
+    names =
+      value
+      |> minted([])
+      |> Enum.reverse()
+      |> Enum.uniq()
+      |> Enum.with_index()
+      |> Map.new()
+
+    rename(value, names)
+  end
+
+  # A permission field's `id` is the contract's name for the setting; every
+  # other `id` is a handle.
+  defp minted(map, acc) when is_map(map) do
+    handles = if Map.has_key?(map, "applicability"), do: @minted -- ["id"], else: @minted
+
+    map
+    |> Enum.sort()
+    |> Enum.reduce(acc, fn {key, value}, acc ->
+      if key in handles, do: Enum.reverse(List.wrap(value)) ++ acc, else: minted(value, acc)
+    end)
+  end
+
+  defp minted(list, acc) when is_list(list), do: Enum.reduce(list, acc, &minted/2)
+  defp minted(_scalar, acc), do: acc
+
+  defp rename(map, names) when is_map(map),
+    do: Map.new(map, fn {k, v} -> {k, rename(v, names)} end)
+
+  defp rename(list, names) when is_list(list), do: Enum.map(list, &rename(&1, names))
+
+  defp rename(scalar, names) do
+    case Map.fetch(names, scalar) do
+      {:ok, n} when not is_nil(scalar) -> {:minted, n}
+      _ -> scalar
+    end
+  end
+
+  # A checkout whose commit is the same on every run.
+  defp checkout(dir) do
+    File.mkdir_p!(Path.join(dir, "lib/notes"))
+    File.write!(Path.join(dir, "lib/harvest.ex"), "defmodule Harvest do\nend\n")
+    File.write!(Path.join(dir, "lib/rules.md"), "Pick ripe fruit first.\n")
+    git(dir, ~w(init -q))
+    git(dir, ~w(add lib))
+    git(dir, ~w(commit -q -m init))
+
+    File.write!(
+      Path.join(dir, "lib/harvest.ex"),
+      "defmodule Harvest do\n  # Retry three times.\nend\n"
+    )
+  end
+
+  defp git(dir, args) do
+    who = [{"GIT_AUTHOR_NAME", "Fixture"}, {"GIT_AUTHOR_EMAIL", "fixture@example.test"}]
+
+    at = [
+      {"GIT_AUTHOR_DATE", "2026-12-18T09:00:00Z"},
+      {"GIT_COMMITTER_DATE", "2026-12-18T09:00:00Z"}
+    ]
+
+    by = [{"GIT_COMMITTER_NAME", "Fixture"}, {"GIT_COMMITTER_EMAIL", "fixture@example.test"}]
+    base = [{"HOME", dir}, {"GIT_CONFIG_NOSYSTEM", "1"}, {"PATH", "/usr/bin:/bin"}]
+    opts = [cwd: dir, env_mode: :replace, env: base ++ who ++ by ++ at, timeout_ms: 10_000]
+
+    assert {:ok, %{exit: 0}} =
+             CommandRunner.run(System.find_executable("git"), ["-C", dir | args], opts)
+  end
+
+  defp granted(s) do
+    assert {:ok, %{"folders" => [%{"folder_id" => folder, "revision" => rev}]} = page} =
+             Service.call(s, request(s, "folders"))
+
+    grant = request(s, "grant", %{"folder_id" => folder, "expected_rev" => rev})
+    assert {:ok, %{"approved" => true}} = Service.call(s, grant)
+    {folder, page}
+  end
+
+  # A turn whose CLI waits on its one card.
+  defp waiting(ctx) do
+    {folder, _} = granted(ctx.s)
+
+    turn = %{
+      "text" => "Check the harvest totals",
+      "intent" => "start",
+      "agent" => "codex",
+      "account_id" => "userA",
+      "folder_id" => folder,
+      "expected_rev" => 0
+    }
+
+    sent = request(ctx.s, "turn", turn)
+    assert {:ok, %{"task_id" => id} = receipt} = Service.call(ctx.s, sent)
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    {sent, receipt}
+  end
+
+  defp call(s, op, attrs) do
+    assert {:ok, reply} = Service.call(s, request(s, op, attrs))
+    reply
+  end
+
+  test "the Code hello holds to its schema and its golden", ctx do
+    frame = Protocol.wire(Map.merge(ctx.hello, %{type: "coding_hello", primary_epoch: 3}))
+    held(frame, "coding_hello", "coding_hello")
+    refute errors(Map.put(frame, "title", "Studio"), "coding_hello") == []
+    refute errors(put_in(frame, ["targets", Access.at(0), "source"], "cli"), "coding_hello") == []
+    unheard = %{"available" => false, "reason" => "transcription_unavailable"}
+    assert errors(%{frame | "dictation" => unheard}, "coding_hello") == []
+  end
+
+  test "a folder page, the options for a draft there and its project hold to their schemas and goldens",
+       ctx do
+    {folder, page} = granted(ctx.s)
+    held(page, "coding_folders_result", "r15")
+    draft = %{"agent" => "codex", "account_id" => "userA", "folder_id" => folder}
+    options = held(call(ctx.s, "options", draft), "coding_options_result", "r9")
+    refute errors(Map.put(options, "argv", ["codex"]), "coding_options_result") == []
+    projects = held(call(ctx.s, "projects", %{}), "coding_projects_result", "r14")
+
+    refute errors(Map.put(projects, "projects", [%{"name" => "x"}]), "coding_projects_result") ==
+             []
+  end
+
+  test "a waiting turn's status and card, and its inbox once it ends, hold to their schemas and goldens",
+       ctx do
+    {sent, receipt} = waiting(ctx)
+    id = receipt["task_id"]
+    status = call(ctx.s, "status", %{"original_request_id" => sent["request_id"]})
+    held(status, "coding_status_result", "r7")
+    open = call(ctx.s, "open", %{"task_id" => id})
+    [%{"decision_id" => decision} = card] = open["pending"]
+    shown = call(ctx.s, "decision", %{"task_id" => id, "decision_id" => decision})
+    assert held(shown, "coding_decision_card", "r17") == card
+    refute errors(Map.put(shown, "ref", "link-1"), "coding_decision_card") == []
+    choice = Enum.find(card["choices"], &(&1["kind"] == "allow_once"))
+
+    answer = %{
+      "task_id" => id,
+      "turn_id" => receipt["turn_id"],
+      "expected_rev" => open["revision"],
+      "decision_id" => decision,
+      "choice_id" => choice["id"],
+      "digest" => card["digest"]
+    }
+
+    assert %{"accepted" => true} = call(ctx.s, "answer", answer)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    inbox = held(call(ctx.s, "inbox", %{}), "coding_inbox_result", "r16")
+    retyped = put_in(inbox, ["notices", Access.at(0), "kind"], "interrupted")
+    refute errors(retyped, "coding_inbox_result") == []
+  end
+
+  # A folder's size is the filesystem's own, so it is left out of the
+  # comparison; a file's is its bytes.
+  test "a task's files, a file's diff preview and its one chunk hold to their schemas and goldens",
+       ctx do
+    {_sent, %{"task_id" => id}} = waiting(ctx)
+    %{"files" => top} = call(ctx.s, "files", %{"task_id" => id})
+    lib = Enum.find(top, &(&1["name"] == "lib"))
+    listed = call(ctx.s, "files", %{"task_id" => id, "directory_id" => lib["file_id"]})
+    assert errors(listed, "coding_files_result") == []
+
+    sized =
+      &update_in(&1, ["files", Access.filter(fn f -> f["directory"] end), "size"], fn _ -> 0 end)
+
+    held(sized.(listed), "coding_files_result", "r10")
+    file = Enum.find(listed["files"], &(&1["name"] == "harvest.ex"))
+    asked = %{"task_id" => id, "file_id" => file["file_id"], "view" => "diff"}
+    preview = held(call(ctx.s, "preview", asked), "coding_preview_result", "r11")
+    fetch = %{"task_id" => id, "blob_id" => preview["blob_id"], "sha256" => preview["sha256"]}
+    chunk = held(call(ctx.s, "blob", Map.put(fetch, "offset", 0)), "coding_blob_result", "r12")
+    refute errors(Map.put(chunk, "path", "lib/harvest.ex"), "coding_blob_result") == []
+  end
+
+  test "a session's children and a review's findings hold to their schemas and goldens", ctx do
+    {_sent, %{"task_id" => id, "turn_id" => turn}} = waiting(ctx)
+    scope = Map.put(ctx.s, :authorized?, fn -> true end)
+    lib = Enum.find(call(ctx.s, "files", %{"task_id" => id})["files"], &(&1["name"] == "lib"))
+    listed = call(ctx.s, "files", %{"task_id" => id, "directory_id" => lib["file_id"]})
+    file = Enum.find(listed["files"], &(&1["name"] == "harvest.ex"))
+    assert {:ok, task} = Executor.task(scope, id)
+    selected = %{"files" => [file["file_id"]], "text" => "Check the retry."}
+    assert {:ok, snapshot} = ReviewSnapshot.capture(scope, task, selected)
+    reviewed(ctx.db, id, turn, snapshot)
+    children = held(call(ctx.s, "children", %{"task_id" => id}), "coding_children_result", "r8")
+
+    refute errors(
+             put_in(children, ["children", Access.at(0), "status"], "stopping"),
+             "coding_children_result"
+           ) == []
+
+    asked = %{"task_id" => id, "review_id" => "review-1"}
+    held(call(ctx.s, "findings", asked), "coding_findings_result", "r13")
+
+    # A review that was stopped reads as every other stopped turn does.
+    execute(ctx.db, "UPDATE coding_turns SET status='interrupted' WHERE turn_id='review-turn'")
+    assert %{"status" => "stopped"} = stopped = call(ctx.s, "findings", asked)
+    assert errors(stopped, "coding_findings_result") == []
+  end
+
+  # A helper the agent started and a finished review, as the store keeps
+  # them, with the findings the store reads out of the reviewer's reply.
+  defp reviewed(db, task, turn, snapshot) do
+    execute(db, """
+    INSERT INTO coding_threads(thread_id,task_id,vendor,account_id,native_id,role,model,source,
+      parent_turn,observed_at,holder)
+    VALUES('helper-1','#{task}','codex','userA','helper-native','helper',NULL,'cli',NULL,1797400200,'idle'),
+      ('review-1','#{task}','claude','userA',NULL,'review','orchard-review','code','#{turn}',1797400100,'idle')
+    """)
+
+    execute(db, """
+    INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,status,started_at,ended_at)
+    VALUES('review-turn','#{task}',2,'review-1','code','review_once','completed',1797400100,1797400160)
+    """)
+
+    {:ok, conn} = Exqlite.Sqlite3.open(db)
+    review = Map.take(snapshot, [:base, :files, :fingerprint])
+    began = %{review: review, holder: "review-1", source_turn_id: turn}
+    text = "- [P1] lib/harvest.ex:2 retries with no bound.\n- Add a test for the retry."
+    finished = %{action: "review_once", finding: text, thread_id: "review-1"}
+
+    try do
+      assert :ok = ReviewStore.begin(conn, began)
+      assert :ok = ReviewStore.finish(conn, finished, "completed")
+    after
+      :ok = Exqlite.Sqlite3.close(conn)
+    end
+  end
+
+  defp execute(db, sql) do
+    {:ok, conn} = Exqlite.Sqlite3.open(db)
+
+    try do
+      assert :ok = Exqlite.Sqlite3.execute(conn, sql)
+    after
+      :ok = Exqlite.Sqlite3.close(conn)
+    end
   end
 end

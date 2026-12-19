@@ -1765,6 +1765,10 @@ Begin a fresh stream with `client_hello`, `protocol_version = 8`,
 `scope = "code"` and `coding_v = 1`. A successful `coding_hello` carries
 the primary epoch, an expiring action window, the default agent and the
 targets. Only a home on Always On includes `always_on_executor_id`.
+It also carries `unavailable`, each computer Code cannot reach now with its
+`reason`, the saved `preference`, `dictation` and `coding_v`; `default_agent`
+is null when no default agent is set. Its shape is `coding_hello` in
+`coding.schema.json`.
 The client suggests that target for an unbound draft only when ready.
 An explicit choice, a project destination or a saved preference wins.
 Never retarget work automatically.
@@ -1817,6 +1821,9 @@ On `executor_unavailable`, preserve the draft and any outstanding receipt.
 After the computer advertises Code again, check `coding_status` with the
 original request ID of a start or a Stop, the only requests it knows; an
 approval has no status there, so read a fresh view to see whether it took.
+Its `status` is the turn's outcome once it ends; before that it is
+`reserved`, `dispatching`, `running`, `needs_input` or `stopping`, and a
+Stop the home has yet to deliver reads `stop_pending`.
 Never resend a start or approval automatically.
 
 List and open rows identify the execution `folder_id` and `folder_revision`,
@@ -1834,7 +1841,12 @@ holds the shape of a row (`coding_row`), an item (`coding_item`, its
 others), coverage and the list, rows, open, history, live and details
 replies, with a golden reply for each in `fixtures/coding_replies.jsonl`;
 the history reply is the page the engine gives for a Claude Code
-transcript. Every history item, a `gap` included, carries an `item_id`. A
+transcript. The same file has a golden, each the engine's own reply with
+its handles renamed, for the `coding_hello` frame and for the status,
+children, options, files, preview, blob, findings, projects, folders and
+inbox replies and the decision card, each held to a closed schema of its
+own (`coding_status_result` and so on, `coding_decision_card` for the
+card). Every history item, a `gap` included, carries an `item_id`. A
 live item (`coding_live_item`, in a `coding_live` or `coding_open` answer)
 is an item as history gives it, with its `seq`; a `progress` or `usage`
 item, a reply still streaming, a `gap` in place of such a reply, or the
@@ -2297,8 +2309,8 @@ also raises a sign-in notice.
 ### Projects
 
 Page `coding_projects` separately for each authorized executor. Merge rows
-by project ID inside the home. `coding_project_create` requires a name
-and an approved folder. Attach or detach additional destinations, select
+by project ID inside the home. `coding_project_create` requires a name,
+its `label`, and an approved folder. Attach or detach additional destinations, select
 one as default, rename or remove a project at its current revision.
 Changing a name preserves its identity. Project membership grants no
 folder access.
@@ -2512,7 +2524,10 @@ from the commit's as its diff against HEAD compares them, a file the
 commit lacks included; a directory, and every entry of a folder outside
 Git or of a repository with no commit, carries none. A `directory_id`
 that names no folder Code may list (a file's handle, a page cursor, or a
-folder since gone) answers `invalid_directory`. `coding_preview` opens the named file, its unified diff
+folder since gone) answers `invalid_directory`, and a page cursor sent as
+a `file_id` answers `invalid_reference`. Each entry carries `directory`
+and `size`; a directory's `size` is the computer's own figure for it, not
+its contents. `coding_preview` opens the named file, its unified diff
 against HEAD, or a history row’s `output_id` with `view = "output"`.
 The opaque reference is valid only for this device, task, computer,
 account and current grant. No absolute path is accepted.
@@ -2568,7 +2583,10 @@ expires in fifteen minutes and belongs to that owner and device.
 Confirm its digest with `intent = "review_once"`. One child under the
 original task owns the review's receipt, turn and outcome. Get its ID
 from `coding_details` after reconnect. `coding_findings` returns the
-reviewer, selected-file anchors where recognized, and a stale flag.
+reviewer, selected-file anchors where recognized, and a stale flag, with
+the commit (`base`) and the `manifest` of files the review read, and the
+review turn's `status`, which reads as every other turn's does: a stopped
+review is `stopped`.
 Each finding is one item of the reviewer's reply (a list item, a heading,
 or a paragraph opening with bold text or a severity tag) with the text
 under it, anchored when the review settled. A review keeps at most 32
@@ -2661,7 +2679,10 @@ ordinary conversation keep their own positions.
 across devices. Neither answers a question. Reading or resolving a notice
 cancels outstanding delivery. An updated result can become unread again.
 `accepted` says only that a transport accepted a send. `presented` is the
-device's receipt. `alert` identifies unavailable alerts or exhausted retries.
+device's receipt. `alert` names where the alert's delivery stands:
+`sending`, `retrying`, `delayed`, `exhausted` once retries ran out, or why it
+was not sent (`disabled`, `offline`, `revoked`, `rejected`, `unavailable`,
+`withdrawn`).
 An exhausted push leaves the owner’s unread notice intact.
 
 ### External turn notifications and recovery

@@ -398,8 +398,9 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       })
 
   test "without the owner's media store the Code hello offers no files", ctx do
-    assert %{"type" => "coding_hello", "targets" => [target]} = hello(ctx)
+    assert %{"type" => "coding_hello", "targets" => [target]} = frame = hello(ctx)
     refute Map.has_key?(target, "attachments")
+    assert WireSchema.errors(frame, WireSchema.ref("coding_hello"), @schema) == []
   end
 
   # A phone's or a linked desktop's channel: the computer runs the inbox,
