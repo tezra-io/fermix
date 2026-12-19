@@ -12,7 +12,7 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   The home stores the separate routing and delivery projection.
   """
 
-  import FermixCore.Memory.Repo.KeptSql, only: [execute: 3, query_all: 3]
+  import FermixCore.StoreSql, only: [execute: 3, query_all: 3]
 
   alias Exqlite.Sqlite3
   alias FermixCore.Coding.Schema

@@ -12,7 +12,7 @@ defmodule FermixCore.Coding.Turn do
   alias FermixCore.Coding.Journal
   alias FermixCore.Coding.Lifecycle
   alias FermixCore.Coding.ReviewStore
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
 
   @outcomes ~w(completed failed interrupted unknown)
 

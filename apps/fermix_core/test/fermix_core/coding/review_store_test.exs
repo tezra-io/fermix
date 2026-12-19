@@ -6,7 +6,7 @@ defmodule FermixCore.Coding.ReviewStoreTest do
 
   alias FermixCore.Coding.ReviewStore
   alias FermixCore.Coding.Schema
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
 
   @manifest [%{"name" => "lib/retry.ex", "sha256" => "a1"}, %{"name" => "README.md"}]
 

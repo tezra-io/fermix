@@ -8,7 +8,7 @@ defmodule FermixCore.Coding.Journal do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
 
   @page 100
   @spec append(term(), map()) :: {:ok, map()} | {:error, term()}

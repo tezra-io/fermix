@@ -11,7 +11,7 @@ defmodule FermixCore.Memory.Repo.CodingSql do
   alias FermixCore.Coding.Schema
   alias FermixCore.Memory.Repo.CodingDelivery
   alias FermixCore.Memory.Repo.CodingNotices
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
 
   @freeze """
   CREATE TABLE coding_ledger_fence (

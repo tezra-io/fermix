@@ -8,7 +8,7 @@ defmodule FermixCore.Coding.NativeOutcomes do
   alias FermixCore.Coding.Journal
   alias FermixCore.Coding.Pages
   alias FermixCore.Coding.Segments
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
 
   @pending """
   SELECT t.task_id,t.revision,t.home,t.owner,r.root,h.vendor,h.account_id,h.native_id,h.source_path,

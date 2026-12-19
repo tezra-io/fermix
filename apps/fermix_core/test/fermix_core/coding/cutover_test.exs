@@ -8,7 +8,7 @@ defmodule FermixCore.Coding.CutoverTest do
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Home.Epoch
   alias FermixCore.Memory.Repo
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
   alias FermixTestSupport.SafeRm
 
   setup do

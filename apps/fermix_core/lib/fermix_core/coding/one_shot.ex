@@ -8,7 +8,7 @@ defmodule FermixCore.Coding.OneShot do
   alias FermixCore.Coding.Admission
   alias FermixCore.Coding.ConfigReview
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
 
   @active ~w(starting running submitting polling)
 

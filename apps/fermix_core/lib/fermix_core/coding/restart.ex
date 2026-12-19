@@ -8,7 +8,7 @@ defmodule FermixCore.Coding.Restart do
 
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
 
   @type snapshot :: %{
           count: non_neg_integer(),

@@ -7,7 +7,7 @@ defmodule FermixCore.Coding.Lifecycle do
   alias FermixCore.Coding.BriefStore
   alias FermixCore.Coding.Journal
   alias FermixCore.Coding.Segments
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
 
   @spec authority(term(), map()) :: :ok | {:error, term()}
   def authority(conn, %{folder_revision: rev} = c) when is_integer(rev) do

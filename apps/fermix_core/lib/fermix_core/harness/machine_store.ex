@@ -781,7 +781,7 @@ defmodule FermixCore.Harness.MachineStore do
 
   defp roll_back(nil), do: :ok
 
-  # As `KeptSql.in_transaction/2` does, a failed ROLLBACK is logged.
+  # As `StoreSql.in_transaction/2` does, a failed ROLLBACK is logged.
   defp roll_back(conn) do
     case Sqlite3.transaction_status(conn) do
       {:ok, :idle} -> :ok

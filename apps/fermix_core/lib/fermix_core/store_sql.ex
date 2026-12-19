@@ -1,4 +1,4 @@
-defmodule FermixCore.Memory.Repo.KeptSql do
+defmodule FermixCore.StoreSql do
   @moduledoc """
   The store's half of what every kept kind shares (M89 §07): one transaction,
   the statement helpers, the 30-day cutoff and the receipts a device's edits

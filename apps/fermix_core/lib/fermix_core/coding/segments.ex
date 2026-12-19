@@ -6,7 +6,7 @@ defmodule FermixCore.Coding.Segments do
   """
   alias FermixCore.Coding.Native
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
 
   @spec reference(String.t(), term()) :: String.t() | nil
   def reference(task, id) when is_binary(task) and is_binary(id) and byte_size(id) in 1..256,

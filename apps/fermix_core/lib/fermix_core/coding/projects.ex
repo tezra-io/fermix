@@ -7,7 +7,7 @@ defmodule FermixCore.Coding.Projects do
   alias FermixCore.Coding.Native
   alias FermixCore.Coding.Route
   alias FermixCore.Memory.Repo
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
 
   @key "home=? AND owner=? AND project_id=?"
 

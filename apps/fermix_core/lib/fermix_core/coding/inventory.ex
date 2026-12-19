@@ -7,7 +7,7 @@ defmodule FermixCore.Coding.Inventory do
   alias FermixCore.Coding.Pages
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Segments
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
 
   # A session that keeps growing moves its row's time at most this often.
   @heartbeat_s 60

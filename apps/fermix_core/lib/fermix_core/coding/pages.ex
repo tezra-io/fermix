@@ -2,7 +2,7 @@ defmodule FermixCore.Coding.Pages do
   @moduledoc "Owner and profile scoped list pages. A change invalidates an old cursor explicitly."
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
 
   # Another app wrote to a session in the last minute: its native file
   # grew more than a few seconds after Fermix's own last turn there ended,

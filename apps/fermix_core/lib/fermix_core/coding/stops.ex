@@ -9,7 +9,7 @@ defmodule FermixCore.Coding.Stops do
   alias FermixCore.Coding.Route
   alias FermixCore.Coding.Service
   alias FermixCore.Memory.Repo
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
 
   @batch 32
 

@@ -1,7 +1,7 @@
 defmodule FermixCore.Coding.ReviewStore do
   @moduledoc "A review is an attributed child of an existing task. It never becomes the primary thread."
   alias FermixCore.Coding.Native
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
 
   @findings 32
   @fence ~r/\A\s{0,3}(?:```|~~~)/u

@@ -4,7 +4,7 @@ defmodule FermixCore.Coding.NoticeDeliveryTest do
   alias FermixCore.Coding.Schema
   alias FermixCore.Coding.Service
   alias FermixCore.Memory.Repo
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
   import FermixTestSupport.CodeNotices
   import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
 

@@ -6,7 +6,7 @@ defmodule FermixCore.Memory.Repo.CodingDelivery do
   """
   alias FermixCore.Coding.Native
   alias FermixCore.Memory.Repo.CodingNotices
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
 
   @lease_ms 45_000
   @present_ms 5_000

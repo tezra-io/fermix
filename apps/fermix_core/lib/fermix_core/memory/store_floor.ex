@@ -22,7 +22,7 @@ defmodule FermixCore.Memory.StoreFloor do
   checks a floor knows, so its floor is 0.
   """
 
-  import FermixCore.Memory.Repo.KeptSql, only: [execute: 3, query_all: 3]
+  import FermixCore.StoreSql, only: [execute: 3, query_all: 3]
 
   @schema """
   CREATE TABLE IF NOT EXISTS store_floor (

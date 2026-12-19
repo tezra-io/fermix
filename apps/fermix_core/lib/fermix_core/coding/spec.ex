@@ -8,7 +8,7 @@ defmodule FermixCore.Coding.Spec do
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Native
   alias FermixCore.Harness.MachineStore
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
 
   @max_spec 262_144
   @chunk 18_432

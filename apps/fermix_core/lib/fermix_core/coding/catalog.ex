@@ -13,7 +13,7 @@ defmodule FermixCore.Coding.Catalog do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.ReviewStore
   alias FermixCore.Coding.Spec
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
 
   @source "home=? AND owner=? AND vendor=? AND account_id=?"
   @generation @source <> " AND generation=?"

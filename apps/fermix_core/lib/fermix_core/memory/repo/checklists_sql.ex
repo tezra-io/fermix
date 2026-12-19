@@ -16,11 +16,11 @@ defmodule FermixCore.Memory.Repo.ChecklistsSql do
   # sweep (`purge_removed_lists/2`). Rows are selected by column name and
   # decoded by name. The transaction, the statement helpers, the 30-day cutoff
   # and a device edit's receipt are what every kept kind shares
-  # (`Memory.Repo.KeptSql`).
+  # (`StoreSql`).
 
   alias FermixCore.Checklists.Ops
-  alias FermixCore.Memory.Repo.KeptSql
   alias FermixCore.Memory.Repo.TemporalSql
+  alias FermixCore.StoreSql
 
   @list_columns ~w(id owner_id agent_id title folder position rev next_n created_at updated_at
                    removed_at)a
@@ -79,7 +79,7 @@ defmodule FermixCore.Memory.Repo.ChecklistsSql do
   # so one sent again (a reconnect, an outbox's replay) is answered as a
   # duplicate and changes nothing. Kept 30 days, deleted with a later device
   # edit, and naming the list it changed and the id an add or create made.
-  # Frozen as 57 made it: 62 adds the receipt's kind (`KeptSql`).
+  # Frozen as 57 made it: 62 adds the receipt's kind (`StoreSql`).
   @edits_schema_sql """
   CREATE TABLE IF NOT EXISTS checklist_edits (
     owner_id TEXT NOT NULL,
@@ -115,19 +115,19 @@ defmodule FermixCore.Memory.Repo.ChecklistsSql do
     do: read_folder(conn, owner_id, agent_id, folder)
 
   def handle(conn, {:edit, owner_id, agent_id, changes, edit}),
-    do: KeptSql.in_transaction(conn, fn -> edit(conn, owner_id, agent_id, changes, edit) end)
+    do: StoreSql.in_transaction(conn, fn -> edit(conn, owner_id, agent_id, changes, edit) end)
 
   def handle(conn, {:list_by_id, owner_id, agent_id, list_id, removed?}),
     do: list_by_id(conn, owner_id, agent_id, list_id, removed?)
 
   def handle(conn, {:device_edit, owner_id, agent_id, client_msg_id, changes, edit}) do
-    KeptSql.in_transaction(conn, fn ->
+    StoreSql.in_transaction(conn, fn ->
       device_edit(conn, {owner_id, agent_id, client_msg_id}, changes, edit)
     end)
   end
 
   def handle(conn, {:purge_removed_lists, %DateTime{} = now}),
-    do: KeptSql.in_transaction(conn, fn -> purge_removed_lists(conn, now) end)
+    do: StoreSql.in_transaction(conn, fn -> purge_removed_lists(conn, now) end)
 
   def handle(_conn, request), do: {:error, {:unknown_request, request}}
 
@@ -146,7 +146,7 @@ defmodule FermixCore.Memory.Repo.ChecklistsSql do
     ORDER BY c.position, c.id
     """
 
-    with {:ok, rows} <- KeptSql.query_all(conn, sql, [owner_id, agent_id]) do
+    with {:ok, rows} <- StoreSql.query_all(conn, sql, [owner_id, agent_id]) do
       {:ok, Enum.map(rows, &counted_list/1)}
     end
   end
@@ -179,7 +179,7 @@ defmodule FermixCore.Memory.Repo.ChecklistsSql do
     SELECT #{@list_select} FROM checklists WHERE owner_id = ? AND agent_id = ? AND id = ?
     """
 
-    with {:ok, [values]} <- KeptSql.query_all(conn, sql, [owner_id, agent_id, list_id]),
+    with {:ok, [values]} <- StoreSql.query_all(conn, sql, [owner_id, agent_id, list_id]),
          list = decode_list(values),
          {:ok, rows} <- live_rows(conn, list.id),
          {:ok, gone} <- if(removed?, do: removed_rows(conn, list.id), else: {:ok, []}) do
@@ -197,7 +197,7 @@ defmodule FermixCore.Memory.Repo.ChecklistsSql do
     ORDER BY removed_at DESC, n
     """
 
-    with {:ok, rows} <- KeptSql.query_all(conn, sql, [list_id]) do
+    with {:ok, rows} <- StoreSql.query_all(conn, sql, [list_id]) do
       {:ok, Enum.map(rows, &decode_item/1)}
     end
   end
@@ -212,7 +212,7 @@ defmodule FermixCore.Memory.Repo.ChecklistsSql do
     WHERE owner_id = ? AND agent_id = ? AND removed_at IS NOT NULL AND id IN (#{marks})
     """
 
-    with {:ok, rows} <- KeptSql.query_all(conn, sql, [owner_id, agent_id | ids]) do
+    with {:ok, rows} <- StoreSql.query_all(conn, sql, [owner_id, agent_id | ids]) do
       {:ok, Enum.map(rows, &decode_list/1)}
     end
   end
@@ -224,7 +224,7 @@ defmodule FermixCore.Memory.Repo.ChecklistsSql do
     ORDER BY position, id
     """
 
-    with {:ok, rows} <- KeptSql.query_all(conn, sql, [owner_id, agent_id]) do
+    with {:ok, rows} <- StoreSql.query_all(conn, sql, [owner_id, agent_id]) do
       {:ok, Enum.map(rows, &decode_list/1)}
     end
   end
@@ -236,7 +236,7 @@ defmodule FermixCore.Memory.Repo.ChecklistsSql do
     ORDER BY position, n
     """
 
-    with {:ok, rows} <- KeptSql.query_all(conn, sql, [list_id]) do
+    with {:ok, rows} <- StoreSql.query_all(conn, sql, [list_id]) do
       {:ok, Enum.map(rows, &decode_item/1)}
     end
   end
@@ -263,7 +263,7 @@ defmodule FermixCore.Memory.Repo.ChecklistsSql do
   defp removed_of(_conn, _ids, false), do: {:ok, %{}}
   defp removed_of(conn, ids, true), do: rows_of(conn, ids, &removed_rows/2)
 
-  # A device's edit, once (`KeptSql.once/4`): an id already recorded is
+  # A device's edit, once (`StoreSql.once/4`): an id already recorded is
   # answered as the duplicate it is, with the list it changed and what it made,
   # and changes nothing; a new one is applied and recorded in the same
   # transaction.
@@ -271,7 +271,7 @@ defmodule FermixCore.Memory.Repo.ChecklistsSql do
     key = {"checklist", owner_id, agent_id, client_msg_id}
     apply = fn -> applied_device_edit(conn, owner_id, agent_id, changes, edit) end
 
-    case KeptSql.once(conn, key, edit.now, apply) do
+    case StoreSql.once(conn, key, edit.now, apply) do
       {:ok, {:applied, result}} ->
         {:ok, {:applied, result}}
 
@@ -341,7 +341,7 @@ defmodule FermixCore.Memory.Repo.ChecklistsSql do
   defp insert_list(conn, owner_id, agent_id, list) do
     values = list |> Map.merge(%{owner_id: owner_id, agent_id: agent_id}) |> list_values()
     sql = "INSERT INTO checklists (#{@list_select}) VALUES (#{@list_placeholders})"
-    KeptSql.execute(conn, sql, values)
+    StoreSql.execute(conn, sql, values)
   end
 
   # A list a call brings back is the one row this update finds removed.
@@ -369,7 +369,7 @@ defmodule FermixCore.Memory.Repo.ChecklistsSql do
 
   defp write_row(conn, %{dirty: :new} = row) do
     sql = "INSERT INTO checklist_items (#{@item_select}) VALUES (#{@item_placeholders})"
-    KeptSql.execute(conn, sql, item_values(row))
+    StoreSql.execute(conn, sql, item_values(row))
   end
 
   defp write_row(conn, row) do
@@ -402,11 +402,11 @@ defmodule FermixCore.Memory.Repo.ChecklistsSql do
   # Rows of `list_id` removed more than the retention ago, deleted with the
   # edit that touches their list (§06): no timer ever purges them.
   defp purge_rows(conn, list_id, now) do
-    KeptSql.execute(
+    StoreSql.execute(
       conn,
       "DELETE FROM checklist_items WHERE checklist_id = ? AND removed_at IS NOT NULL " <>
         "AND removed_at < ?",
-      [list_id, KeptSql.cutoff(now)]
+      [list_id, StoreSql.cutoff(now)]
     )
   end
 
@@ -416,12 +416,12 @@ defmodule FermixCore.Memory.Repo.ChecklistsSql do
   defp purge_removed_lists(conn, %DateTime{} = now) do
     sql = "DELETE FROM checklists WHERE removed_at IS NOT NULL AND removed_at < ? RETURNING 1"
 
-    with {:ok, rows} <- KeptSql.query_all(conn, sql, [KeptSql.cutoff(now)]),
+    with {:ok, rows} <- StoreSql.query_all(conn, sql, [StoreSql.cutoff(now)]),
          do: {:ok, length(rows)}
   end
 
   defp expect_one(conn, sql, params, gone) do
-    case KeptSql.execute_changes(conn, sql, params) do
+    case StoreSql.execute_changes(conn, sql, params) do
       {:ok, 1} -> :ok
       {:ok, _other} -> {:error, gone}
       {:error, reason} -> {:error, reason}

@@ -7,7 +7,7 @@ defmodule FermixCore.Memory.Repo.CodingNotices do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Telemetry
   alias FermixCore.Memory.Repo.CodingDelivery
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
 
   @spec accept(term(), String.t(), map()) :: {:ok, :accepted | :duplicate} | {:error, term()}
   def accept(conn, executor, %{seq: seq, home: home} = event)

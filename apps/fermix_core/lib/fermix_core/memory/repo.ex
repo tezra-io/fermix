@@ -30,7 +30,6 @@ defmodule FermixCore.Memory.Repo do
   alias FermixCore.Memory.Repo.InboundEventsSql
   alias FermixCore.Memory.Repo.JobHealsSql
   alias FermixCore.Memory.Repo.JobRetriesSql
-  alias FermixCore.Memory.Repo.KeptSql
   alias FermixCore.Memory.Repo.MeetingsSql
   alias FermixCore.Memory.Repo.MobileSql
   alias FermixCore.Memory.Repo.OpenLoopReactionsSql
@@ -42,6 +41,7 @@ defmodule FermixCore.Memory.Repo do
   alias FermixCore.Memory.Scope
   alias FermixCore.Memory.StoreFloor
   alias FermixCore.Setup.ConfigStore
+  alias FermixCore.StoreSql
   alias FermixCore.Timeouts
 
   @base_migration_version 1
@@ -6440,7 +6440,7 @@ defmodule FermixCore.Memory.Repo do
   end
 
   defp edit_kinds_step(conn) do
-    with :ok <- add_columns(conn, "checklist_edits", KeptSql.receipt_kinds_columns()) do
+    with :ok <- add_columns(conn, "checklist_edits", StoreSql.receipt_kinds_columns()) do
       Sqlite3.execute(
         conn,
         "INSERT INTO schema_migrations(version) " <>
@@ -10086,7 +10086,7 @@ defmodule FermixCore.Memory.Repo do
   defp admit_harness_run_tx(conn, attrs, executor_id) do
     run = normalize_harness_run_attrs(attrs)
 
-    KeptSql.in_transaction(conn, fn ->
+    StoreSql.in_transaction(conn, fn ->
       admit_harness_run_in_tx(conn, run, executor_id)
     end)
   end
@@ -10195,7 +10195,7 @@ defmodule FermixCore.Memory.Repo do
   end
 
   defp project_terminal_run(conn, id, status, fields) do
-    KeptSql.in_transaction(conn, fn ->
+    StoreSql.in_transaction(conn, fn ->
       with {:ok, row} <- terminalize_harness_run_row(conn, id, status, fields),
            :ok <- execute(conn, "UPDATE coding_routes SET state=? WHERE run_id=?", [status, id]) do
         {:ok, row}

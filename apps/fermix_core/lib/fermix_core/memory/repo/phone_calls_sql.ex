@@ -21,7 +21,7 @@ defmodule FermixCore.Memory.Repo.PhoneCallsSql do
   what the row is now, so the caller can tell a race from a missing row.
   """
 
-  alias FermixCore.Memory.Repo.KeptSql
+  alias FermixCore.StoreSql
 
   @non_terminal ~w(admitted dispatching connecting ringing active closing)
   @uncertain ~w(dispatch_unknown closure_unconfirmed)
@@ -317,7 +317,7 @@ defmodule FermixCore.Memory.Repo.PhoneCallsSql do
   @spec handle(term(), tuple()) :: term()
   def handle(conn, {:admit, row, %{max_outstanding: slots} = bounds})
       when is_map(row) and is_integer(slots) and slots > 0,
-      do: KeptSql.in_transaction(conn, fn -> admit(conn, row, bounds) end)
+      do: StoreSql.in_transaction(conn, fn -> admit(conn, row, bounds) end)
 
   def handle(conn, {:claim_dispatch, id, fields}) when is_binary(id) and is_map(fields),
     do: claim_dispatch(conn, id, fields)
@@ -422,7 +422,7 @@ defmodule FermixCore.Memory.Repo.PhoneCallsSql do
 
   def handle(conn, {:prune, now, audit_cutoff, excerpt_cutoff})
       when is_binary(now) and is_binary(audit_cutoff) and is_binary(excerpt_cutoff),
-      do: KeptSql.in_transaction(conn, fn -> prune(conn, now, audit_cutoff, excerpt_cutoff) end)
+      do: StoreSql.in_transaction(conn, fn -> prune(conn, now, audit_cutoff, excerpt_cutoff) end)
 
   def handle(_conn, request), do: {:error, {:unknown_request, request}}
 
@@ -458,7 +458,7 @@ defmodule FermixCore.Memory.Repo.PhoneCallsSql do
   defp slot_free(conn, now, slots) do
     sql = "SELECT id FROM phone_calls WHERE #{@holds_slot_sql} ORDER BY created_at, id LIMIT ?"
 
-    case KeptSql.query_all(conn, sql, [now, slots]) do
+    case StoreSql.query_all(conn, sql, [now, slots]) do
       {:ok, holders} when length(holders) < slots -> :ok
       {:ok, [[holder] | _rest]} -> {:error, {:slot_held, holder}}
       {:error, reason} -> {:error, reason}
@@ -480,7 +480,7 @@ defmodule FermixCore.Memory.Repo.PhoneCallsSql do
         OR provider_session_id IS NOT NULL)
     """
 
-    case KeptSql.query_all(conn, sql, [since]) do
+    case StoreSql.query_all(conn, sql, [since]) do
       {:ok, [[count]]} when count < max -> :ok
       {:ok, [[count]]} -> {:error, {:daily_attempts_exhausted, count}}
       {:error, reason} -> {:error, reason}
@@ -491,7 +491,7 @@ defmodule FermixCore.Memory.Repo.PhoneCallsSql do
     names = Enum.map_join(@insert_columns, ", ", &Atom.to_string/1)
     marks = Enum.map_join(@insert_columns, ", ", fn _column -> "?" end)
 
-    KeptSql.execute(
+    StoreSql.execute(
       conn,
       "INSERT INTO phone_calls (#{names}) VALUES (#{marks})",
       Enum.map(@insert_columns, &Map.fetch!(row, &1))
@@ -668,8 +668,8 @@ defmodule FermixCore.Memory.Repo.PhoneCallsSql do
       AND COALESCE(ended_at, created_at) < ?
     """
 
-    with {:ok, deleted} <- KeptSql.execute_changes(conn, delete, [audit_cutoff, now]),
-         {:ok, cleared} <- KeptSql.execute_changes(conn, clear, [now, excerpt_cutoff]) do
+    with {:ok, deleted} <- StoreSql.execute_changes(conn, delete, [audit_cutoff, now]),
+         {:ok, cleared} <- StoreSql.execute_changes(conn, clear, [now, excerpt_cutoff]) do
       {:ok, %{deleted: deleted, excerpts_cleared: cleared}}
     end
   end
@@ -679,7 +679,7 @@ defmodule FermixCore.Memory.Repo.PhoneCallsSql do
   # Runs a guarded UPDATE; one changed row answers the row as it is now, none
   # answers `refusal` applied to the row (or `:not_found`).
   defp changed_or(conn, sql, params, id, refusal) do
-    with {:ok, changed} <- KeptSql.execute_changes(conn, sql, params) do
+    with {:ok, changed} <- StoreSql.execute_changes(conn, sql, params) do
       case {changed, fetch(conn, id)} do
         {1, {:ok, row}} -> {:ok, row}
         {0, {:ok, row}} -> refusal.(row)
@@ -691,7 +691,7 @@ defmodule FermixCore.Memory.Repo.PhoneCallsSql do
   defp update_returning(conn, sql, params) do
     id = List.last(params)
 
-    with {:ok, changed} <- KeptSql.execute_changes(conn, sql, params) do
+    with {:ok, changed} <- StoreSql.execute_changes(conn, sql, params) do
       case {changed, fetch(conn, id)} do
         {1, {:ok, row}} -> {:ok, row}
         {0, {:ok, row}} -> {:error, {:not_terminal, row.status}}
@@ -703,7 +703,7 @@ defmodule FermixCore.Memory.Repo.PhoneCallsSql do
   defp fetch(conn, id), do: one(conn, "SELECT #{@select} FROM phone_calls WHERE id = ?", [id])
 
   defp one(conn, sql, params) do
-    case KeptSql.query_all(conn, sql, params) do
+    case StoreSql.query_all(conn, sql, params) do
       {:ok, [values | _rest]} -> {:ok, to_row(values)}
       {:ok, []} -> {:error, :not_found}
       {:error, reason} -> {:error, reason}
@@ -711,7 +711,8 @@ defmodule FermixCore.Memory.Repo.PhoneCallsSql do
   end
 
   defp many(conn, sql, params) do
-    with {:ok, rows} <- KeptSql.query_all(conn, sql, params), do: {:ok, Enum.map(rows, &to_row/1)}
+    with {:ok, rows} <- StoreSql.query_all(conn, sql, params),
+         do: {:ok, Enum.map(rows, &to_row/1)}
   end
 
   defp to_row(values), do: @columns |> Enum.zip(values) |> Map.new()

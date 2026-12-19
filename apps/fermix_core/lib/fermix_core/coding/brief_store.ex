@@ -6,7 +6,7 @@ defmodule FermixCore.Coding.BriefStore do
   """
   alias FermixCore.Coding.BriefEvidence
   alias FermixCore.Coding.Native
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
 
   @key "home=? AND owner=? AND project_id=?"
   @ttl 30 * 86_400

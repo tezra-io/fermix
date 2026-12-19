@@ -4,7 +4,7 @@ defmodule FermixCore.Coding.Binding do
   computer and epoch preserves the revision. A replacement or a fresh
   grant cannot reuse an older action window or folder approval.
   """
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
 
   @spec execute(term(), atom() | tuple()) :: {:ok, term()} | {:error, term()}
   def execute(conn, {:offer, peer, epoch})

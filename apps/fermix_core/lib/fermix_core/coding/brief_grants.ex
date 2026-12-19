@@ -4,7 +4,7 @@ defmodule FermixCore.Coding.BriefGrants do
   here before a remote erase. Unsynchronised changes remain queued across
   disconnects. No summary, provider input or credential enters these tables.
   """
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
 
   @scope "home=? AND owner=? AND executor_id=? AND project_id=?"
   @day 86_400

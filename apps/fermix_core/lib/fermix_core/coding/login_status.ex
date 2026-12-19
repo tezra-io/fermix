@@ -7,7 +7,7 @@ defmodule FermixCore.Coding.LoginStatus do
   """
   alias FermixCore.Coding.Journal
   alias FermixCore.Coding.Native
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
 
   @window 7 * 86_400
   @key "home=? AND owner=? AND vendor=?"

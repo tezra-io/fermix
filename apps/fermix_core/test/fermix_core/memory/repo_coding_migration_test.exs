@@ -2,7 +2,7 @@ defmodule FermixCore.Memory.RepoCodingMigrationTest do
   use ExUnit.Case, async: true
   alias Exqlite.Sqlite3
   alias FermixCore.Memory.Repo
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
   import FermixTestSupport.CodeNotices
 
   setup do

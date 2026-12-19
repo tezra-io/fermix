@@ -12,7 +12,7 @@ defmodule FermixCore.Coding.ConfigReview do
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig
   alias FermixCore.Harness.Workspace
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
 
   @limit 128
   @matching """

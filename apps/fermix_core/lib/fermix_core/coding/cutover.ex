@@ -10,7 +10,7 @@ defmodule FermixCore.Coding.Cutover do
   alias FermixCore.Harness.MachineStore.Sql
   alias FermixCore.Home.Epoch
   alias FermixCore.Memory.Repo
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
 
   @type context :: %{store: GenServer.server(), executor_id: String.t(), home: String.t()}
 

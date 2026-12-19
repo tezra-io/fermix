@@ -10,7 +10,7 @@ defmodule FermixCore.Coding.Admission do
   """
 
   alias FermixCore.Coding.ConfigReview
-  alias FermixCore.Memory.Repo.KeptSql, as: DB
+  alias FermixCore.StoreSql, as: DB
 
   @type claim :: %{
           optional(:task_id) => String.t(),
