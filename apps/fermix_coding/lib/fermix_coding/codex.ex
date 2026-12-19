@@ -255,8 +255,11 @@ defmodule FermixCoding.Codex do
   def native(s, %{"id" => 3, "result" => %{"turn" => %{"id" => id}}}) when is_binary(id),
     do: started(s, id)
 
-  def native(s, %{"id" => id, "result" => _}) when is_map_key(s.controls, id),
-    do: {:ok, %{s | controls: Map.delete(s.controls, id)}, []}
+  # A steer the native turn took is the one control the engine waits on.
+  def native(s, %{"id" => id, "result" => _}) when is_map_key(s.controls, id) do
+    next = %{s | controls: Map.delete(s.controls, id)}
+    if s.controls[id] == "steer", do: Driver.accepted(next, "steer"), else: {:ok, next, []}
+  end
 
   # A steer or an interrupt the native turn refused, for one that has just
   # ended for instance. Errors answering the opening requests end the turn.

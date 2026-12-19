@@ -288,10 +288,80 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
     assert {:ok, %{accepted: true}} = answer(ctx, receipt, "allow_once")
     assert_receive {:coding_activity, _, ^id, :resolved}, 15_000
-    assert {:ok, %{accepted: true}} = steer(ctx, receipt, "Also check the log")
+    assert {:error, :steering_unavailable} = steer(ctx, receipt, "Also check the log")
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
     assert %{last_result: "completed", failure: nil} = detail(ctx, id)
     assert [%{"id" => 4, "method" => "turn/steer"}] = lines(ctx, "steers")
+  end
+
+  defp live_items(ctx, id) do
+    live = request(ctx.s, "live", %{"task_id" => id, "after_seq" => 0})
+    assert {:ok, %{items: items}} = Service.call(ctx.s, live)
+    Enum.filter(items, &(&1["kind"] == "user"))
+  end
+
+  # A running Codex turn whose one approval is answered, so its native turn
+  # has started, then answers the steer it reads with `reply`.
+  defp steered(ctx, reply) do
+    ask = %{
+      "id" => 7,
+      "method" => "item/commandExecution/requestApproval",
+      "params" => %{"threadId" => "thread-A", "turnId" => "turn-A", "command" => "make"}
+    }
+
+    steps = [
+      :handshake,
+      :started,
+      {:frame, ask},
+      {:read, "answers"},
+      {:frame, codex("serverRequest/resolved", %{"requestId" => 7})},
+      {:read, "steers"},
+      {:frame, reply},
+      {:read, "rest"}
+    ]
+
+    receipt = start(ctx, "codex", steps)
+    id = receipt.task_id
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:ok, %{accepted: true}} = answer(ctx, receipt, "allow_once")
+    assert_receive {:coding_activity, _, ^id, :resolved}, 15_000
+    {receipt, steer(ctx, receipt, "Also check the log")}
+  end
+
+  defp stop(ctx, receipt) do
+    id = receipt.task_id
+
+    stop =
+      request(ctx.s, "cancel", %{
+        "task_id" => id,
+        "turn_id" => receipt.turn_id,
+        "expected_rev" => detail(ctx, id).revision
+      })
+
+    assert {:ok, %{status: "stopping"}} = Service.call(ctx.s, stop)
+    assert_receive {:coding_activity, _, ^id, :interrupted}, 15_000
+  end
+
+  test "a steer is shown as the owner's words only once Codex takes it", ctx do
+    taken = %{"id" => 4, "result" => %{"turnId" => "turn-A"}}
+    assert {receipt, {:ok, %{accepted: true}}} = steered(ctx, taken)
+    assert [%{"text" => "Also check the log"}] = live_items(ctx, receipt.task_id)
+    stop(ctx, receipt)
+  end
+
+  test "a steer Codex refuses while its turn runs is refused and never shown", ctx do
+    refused = %{"id" => 4, "error" => %{"code" => -32_600, "message" => "turn mismatch"}}
+    assert {receipt, {:error, :steering_unavailable}} = steered(ctx, refused)
+    assert [] = live_items(ctx, receipt.task_id)
+    stop(ctx, receipt)
+  end
+
+  test "a steer still unanswered when the turn ends is refused, never shown", ctx do
+    done = codex("turn/completed", %{"turn" => %{"id" => "turn-A", "status" => "completed"}})
+    assert {receipt, {:error, :steering_unavailable}} = steered(ctx, done)
+    id = receipt.task_id
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert %{last_result: "completed", failure: nil} = detail(ctx, id)
   end
 
   # Ends the running turn `id` with `result`, as its worker manager delivers it.

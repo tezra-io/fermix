@@ -47,6 +47,18 @@ defmodule FermixCoding.Wire do
   def rejection(control) when is_map_key(@rejections, control),
     do: %{"type" => "rejected", "control" => control, "reason" => @rejections[control]}
 
+  @doc """
+  The event saying the provider took `control`. Only a steer waits for it:
+  until then the owner's words are not the agent's to read.
+  """
+  @spec acceptance(String.t()) :: map()
+  def acceptance("steer"), do: %{"type" => "accepted", "control" => "steer"}
+
+  @doc "The control of an acceptance, as the engine reads it."
+  @spec accepted(map()) :: {:ok, String.t()} | :error
+  def accepted(%{"type" => "accepted", "control" => "steer"}), do: {:ok, "steer"}
+  def accepted(_event), do: :error
+
   @doc "The control and reason of a rejection, as the engine reads it."
   @spec rejected(map()) :: {:ok, String.t(), String.t()} | :error
   def rejected(%{"type" => "rejected", "control" => control, "reason" => reason})

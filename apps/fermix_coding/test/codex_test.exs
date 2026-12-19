@@ -697,6 +697,14 @@ defmodule FermixCoding.CodexTest do
 
     assert {:ok, s, []} = Codex.native(s, %{"id" => 5, "result" => %{}})
     assert s.controls == %{}
+
+    assert {:ok, s, [{:write, %{"id" => 6, "method" => "turn/steer"}}]} =
+             Codex.control(s, %{"type" => "steer", "text" => "b"})
+
+    assert {:ok, s, [{:event, %{"type" => "accepted", "control" => "steer"}}]} =
+             Codex.native(s, %{"id" => 6, "result" => %{"turnId" => "turn-1"}})
+
+    assert s.controls == %{}
     assert {:error, :invalid_native_frame} = Codex.native(s, %{"id" => 9, "result" => %{}})
     completed = %{"turn" => %{"id" => "turn-1", "status" => "completed"}}
 

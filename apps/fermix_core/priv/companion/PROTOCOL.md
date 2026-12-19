@@ -2006,6 +2006,9 @@ and current live view. There are at most eight followed tasks per stream.
 A progress signal is a hint and carries no tool output. The phone never
 receives public reasoning summaries or usage events. An accepted steering
 message appears in the live view as a `user` item at the point it was sent.
+The reply to `coding_steer` waits for the agent: `accepted` means the agent
+took the message, and `steering_unavailable` means it never read it, so the
+live view shows no `user` item for it.
 
 `pending` holds live cards. If a card says `must_open`, fetch
 `coding_decision` using its ID before offering a response. Use only the

@@ -1559,6 +1559,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     echo '{"type":"item","kind":"reply","item_id":"a1","phase":"final","text":"Looking"}'
     IFS= read -r update
     printf '%s\n' "$update" >> requests
+    echo '{"type":"accepted","control":"steer"}'
     IFS= read -r stop
     printf '%s\n' "$stop" >> requests
     echo '{"type":"result","outcome":"interrupted"}'
@@ -1610,6 +1611,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     echo '{"type":"started","native_turn":"turn-s"}'
     echo '{"type":"item","kind":"reply","item_id":"a1","phase":"final","text":"Looking"}'
     IFS= read -r steer
+    echo '{"type":"accepted","control":"steer"}'
     echo '{"type":"item","kind":"user","text":"not the owner"}'
     echo '{"type":"item","kind":"reply","item_id":"a2","phase":"final","text":"Also testing"}'
     IFS= read -r stop

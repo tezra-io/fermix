@@ -180,6 +180,7 @@ defmodule FermixCore.Coding.Live do
       bound: false,
       started: false,
       steer: program[:steer] == true,
+      steering: nil,
       stopping: false,
       interrupt: program[:interrupt] == true or is_binary(program[:driver]),
       outcome: nil,
@@ -344,14 +345,14 @@ defmodule FermixCore.Coding.Live do
     end
   end
 
-  def handle_call({:control, _, _, %{"type" => "coding_steer"} = req}, _, s) do
-    # A steer takes a running native turn, never one still starting.
-    with true <- s.steer and s.started and s.cards == %{},
+  # A steer takes a running native turn, never one still starting, and one
+  # at a time. Its caller is answered once the provider takes it or refuses.
+  def handle_call({:control, _, _, %{"type" => "coding_steer"} = req}, from, s) do
+    with true <- s.steer and s.started and s.cards == %{} and is_nil(s.steering),
          :ok <- authorized(s),
          {:ok, :current} <- transition(s, {:steer, req["expected_rev"]}),
-         :ok <- input(s, %{type: "steer", text: req["text"]}),
-         {:ok, next} <- item(s, %{"kind" => "user", "text" => req["text"]}) do
-      {:reply, {:ok, %{accepted: true}}, next}
+         :ok <- input(s, %{type: "steer", text: req["text"]}) do
+      {:noreply, %{s | steering: {from, req["text"]}}}
     else
       false -> {:reply, {:error, :steering_unavailable}, s}
       {:error, reason} -> {:reply, {:error, reason}, s}
@@ -433,6 +434,33 @@ defmodule FermixCore.Coding.Live do
     else
       {:end_turn, result, reason} -> {:halt, halt(s, result, reason)}
       _ -> {:halt, halt(s, "failed", "invalid_event")}
+    end
+  end
+
+  # The provider took the owner's steer: only now are they the owner's words
+  # in the view, and only now is the steer's caller told it was delivered.
+  defp event(%{steering: {from, text}} = s, %{"type" => "accepted"} = ev) do
+    with {:ok, "steer"} <- Wire.accepted(ev),
+         {:ok, next} <- item(%{s | steering: nil}, %{"kind" => "user", "text" => text}) do
+      GenServer.reply(from, {:ok, %{accepted: true}})
+      {:ok, next}
+    else
+      _ -> {:error, :unexpected_event}
+    end
+  end
+
+  # The provider no longer takes a control this turn sent: an answer that
+  # raced its request's withdrawal, a steer or a Stop's interrupt that
+  # reached a native turn just ending. The turn runs on. A refused steer is
+  # refused to its caller; the others' outcome is already visible.
+  defp event(s, %{"type" => "rejected"} = ev) do
+    case Wire.rejected(ev) do
+      {:ok, control, reason} ->
+        Logger.info("Coding turn #{s.r.turn_id}: the agent did not take a #{control} (#{reason})")
+        if control == "steer", do: refused_steer(s), else: {:ok, s}
+
+      :error ->
+        {:error, :unexpected_event}
     end
   end
 
@@ -541,21 +569,14 @@ defmodule FermixCore.Coding.Live do
     end
   end
 
-  # The provider no longer takes a control this turn sent: an answer that
-  # raced its request's withdrawal, a steer or a Stop's interrupt that
-  # reached a native turn just ending. The turn runs on.
-  defp event(s, %{"type" => "rejected"} = ev) do
-    case Wire.rejected(ev) do
-      {:ok, control, reason} ->
-        Logger.info("Coding turn #{s.r.turn_id}: the agent did not take a #{control} (#{reason})")
-        {:ok, s}
+  defp event(_, _), do: {:error, :unexpected_event}
 
-      :error ->
-        {:error, :unexpected_event}
-    end
+  defp refused_steer(%{steering: {from, _}} = s) do
+    GenServer.reply(from, {:error, :steering_unavailable})
+    {:ok, %{s | steering: nil}}
   end
 
-  defp event(_, _), do: {:error, :unexpected_event}
+  defp refused_steer(_s), do: {:error, :unexpected_event}
 
   defp bind_failure(reason)
        when reason in [
@@ -695,6 +716,8 @@ defmodule FermixCore.Coding.Live do
   defp last_words(_exit), do: ""
 
   defp settle(s, outcome, reason) do
+    # A steer the provider never answered before its turn ended was not read.
+    {:ok, s} = if s.steering, do: refused_steer(s), else: {:ok, s}
     release = if outcome == "unknown", do: :fence, else: :release
 
     current = if release == :release, do: final_config(s.c)

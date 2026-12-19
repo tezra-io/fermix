@@ -50,6 +50,11 @@ defmodule FermixCoding.Driver do
   def rejected(state, control) when is_map(state) and is_binary(control),
     do: {:ok, state, [{:event, Wire.rejection(control)}]}
 
+  @doc "A control the provider took, for a control the engine waits on (`Wire.acceptance/1`)."
+  @spec accepted(map(), String.t()) :: reply()
+  def accepted(state, "steer") when is_map(state),
+    do: {:ok, state, [{:event, Wire.acceptance("steer")}]}
+
   @spec http_error(term()) :: atom()
   def http_error(401), do: :signed_out
   def http_error(403), do: :forbidden
