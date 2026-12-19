@@ -723,6 +723,26 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
     end
   end
 
+  # Each section's own module says its keys (`config_keys/0`), and the
+  # registry lists those modules by hand: one left out has its table missing
+  # from both files, so this build would withhold its own section from a
+  # newer file, and the generation gate would not move. Held by what the
+  # registry's compiled code calls, since a key list as small as `enabled`
+  # sits inside many other tables.
+  test "the registry reads every section module's own key list" do
+    called = remote_calls(SettingsRegistry)
+
+    for app <- [:fermix_core, :fermix_channels],
+        {:ok, modules} = :application.get_key(app, :modules),
+        :ok = :code.ensure_modules_loaded(modules),
+        module <- modules,
+        function_exported?(module, :config_keys, 0) do
+      assert {module, :config_keys} in called or {module, :accepted_keys} in called,
+             "FermixCore.Setup.SettingsRegistry never reads #{inspect(module)}.config_keys/0: " <>
+               "add its table to the registry's modules/0"
+    end
+  end
+
   # A guard on keys neither file holds would never reach the registry, and
   # its value would stop the boot as if it had none.
   test "every guard checks keys one of the settings files holds" do
@@ -750,6 +770,26 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
       assert {table, key} in held, "#{table} #{key} is in neither file's registry"
     end
   end
+
+  # Every remote call `module`'s compiled code makes, as `{module, function}`.
+  defp remote_calls(module) do
+    {:ok, {^module, [debug_info: {:debug_info_v1, backend, data}]}} =
+      :beam_lib.chunks(:code.which(module), [:debug_info])
+
+    {:ok, forms} = backend.debug_info(:erlang_v1, module, data, [])
+    collect_calls(forms, MapSet.new())
+  end
+
+  defp collect_calls({:remote, _line, {:atom, _, module}, {:atom, _, function}}, acc),
+    do: MapSet.put(acc, {module, function})
+
+  defp collect_calls(form, acc) when is_tuple(form),
+    do: collect_calls(Tuple.to_list(form), acc)
+
+  defp collect_calls(forms, acc) when is_list(forms),
+    do: Enum.reduce(forms, acc, &collect_calls/2)
+
+  defp collect_calls(_leaf, acc), do: acc
 
   # What a guard withholds, the keys it checks and the switches it turns
   # off, as strings in order.
