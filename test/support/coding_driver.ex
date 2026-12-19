@@ -67,6 +67,117 @@ defmodule FermixTestSupport.CodingDriver do
     {:ok, %{program: "/bin/sh", argv: ["-c", script], env: %{"LANG" => "C"}, cwd: task.cwd}}
   end
 
+  @session "0b5c6a2e-4d8f-4a1b-9c3d-2e7f6a5b4c3d"
+  @fill "@@FILL@@"
+
+  @typedoc """
+  One step of a scripted provider CLI: print a provider frame, print one
+  whose `@@FILL@@` is that many bytes of filler, read the driver's next
+  line into a file of the checkout, or answer a handshake as the vendor's
+  CLI does.
+  """
+  @type step ::
+          {:frame, map()}
+          | {:long, map(), pos_integer()}
+          | {:read, String.t()}
+          | :handshake
+          | :started
+
+  @doc "The native session a scripted Claude Code turn opens."
+  @spec claude_session() :: String.t()
+  def claude_session, do: @session
+
+  @doc "The placeholder a `{:long, frame, bytes}` step fills."
+  @spec fill() :: String.t()
+  def fill, do: @fill
+
+  @doc """
+  A launch whose CLI is a script of provider frames, read through the real
+  driver of `vendor`, as Claude Code's stream-json or Codex's app-server
+  would write them. `:handshake` answers the driver's opening requests and
+  `:started` reads the prompt into `sent` and starts the native turn, so a
+  test scripts only what the turn does.
+  """
+  @spec provider(String.t(), [step()], map()) :: (map(), map(), keyword() -> {:ok, map()})
+  def provider(vendor, steps, extra \\ %{})
+      when vendor in ["claude", "codex"] and is_list(steps) and is_map(extra) do
+    fn task, _request, _opts ->
+      lines = Enum.map(steps, &step(vendor, &1, task.cwd))
+      script = Enum.join(["set -eu" | lines], "\n")
+      base = %{program: "/bin/sh", argv: ["-c", script], env: %{}, cwd: task.cwd}
+      {:ok, base |> Map.merge(native(vendor)) |> Map.merge(extra)}
+    end
+  end
+
+  defp native("claude"), do: %{driver: "claude", session_id: @session}
+  defp native("codex"), do: %{driver: "codex"}
+
+  defp step(_vendor, {:frame, frame}, _cwd), do: print(frame)
+
+  defp step(_vendor, {:read, name}, _cwd),
+    do: ~s(IFS= read -r line; printf '%s\\n' "$line" >> #{name})
+
+  defp step(_vendor, {:long, frame, bytes}, _cwd) when is_integer(bytes) and bytes > 0 do
+    [head, tail] = frame |> Jason.encode!() |> String.split(@fill, parts: 2)
+
+    "printf '%s' #{shell(head)}; head -c #{bytes} /dev/zero | tr '\\000' a; printf '%s\\n' #{shell(tail)}"
+  end
+
+  defp step("claude", :handshake, _cwd) do
+    ~S"""
+    IFS= read -r init
+    req=$(printf '%s' "$init" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
+    printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"current_permission_mode":"default","claude_code_version":"2.1.400"}}}\n' "$req"
+    """
+  end
+
+  defp step("claude", :started, cwd) do
+    init = %{
+      "type" => "system",
+      "subtype" => "init",
+      "session_id" => @session,
+      "cwd" => cwd,
+      "permissionMode" => "default",
+      "model" => "fixture-model"
+    }
+
+    step("claude", {:read, "sent"}, cwd) <> "\n" <> print(init)
+  end
+
+  defp step("codex", :handshake, cwd) do
+    thread = %{
+      "id" => 2,
+      "result" => %{
+        "thread" => %{"id" => "thread-A"},
+        "cwd" => cwd,
+        "approvalPolicy" => "on-request",
+        "approvalsReviewer" => "user",
+        "sandbox" => %{"type" => "workspaceWrite"},
+        "model" => "fixture-model",
+        "modelProvider" => "openai"
+      }
+    }
+
+    Enum.join(
+      [
+        "IFS= read -r init",
+        print(%{"id" => 1, "result" => %{"userAgent" => "fermix/0.180.0"}}),
+        "IFS= read -r initialized",
+        step("codex", {:read, "sessions"}, cwd),
+        print(thread)
+      ],
+      "\n"
+    )
+  end
+
+  defp step("codex", :started, cwd) do
+    step("codex", {:read, "sent"}, cwd) <>
+      "\n" <> print(%{"id" => 3, "result" => %{"turn" => %{"id" => "turn-A"}}})
+  end
+
+  defp print(frame), do: "printf '%s\\n' " <> shell(Jason.encode!(frame))
+  defp shell(text), do: "'" <> String.replace(text, "'", ~S('\'')) <> "'"
+
   @spec request(map(), String.t(), map()) :: map()
   def request(scope, op, attrs \\ %{}) do
     base = %{

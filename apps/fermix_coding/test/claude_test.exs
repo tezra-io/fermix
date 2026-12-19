@@ -745,7 +745,15 @@ defmodule FermixCoding.ClaudeTest do
       "answers" => %{}
     }
 
-    assert {:ok, _, [{:write, %{"type" => "control_response"}}]} = Claude.control(asking, answer)
+    assert {:ok, s, [{:write, %{"type" => "control_response"}}]} = Claude.control(asking, answer)
+    ran = %{"type" => "tool_result", "tool_use_id" => "b9", "content" => "a.txt"}
+    own = %{"type" => "user", "parent_tool_use_id" => "use-h1", "session_id" => id}
+    ref = card["ref"]
+
+    assert {:ok, s, [{:event, %{"type" => "resolved", "ref" => ^ref}}]} =
+             Claude.native(s, Map.put(own, "message", %{"content" => [ran]}))
+
+    assert s.pending == %{}
   end
 
   test "a plan the owner lets go on leaves plan mode, so Claude's follow-up stays in the turn" do

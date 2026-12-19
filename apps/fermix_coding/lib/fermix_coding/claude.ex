@@ -178,7 +178,19 @@ defmodule FermixCoding.Claude do
     do: Approvals.resolve(s, :id, id)
 
   # A helper's own calls and words are its own, read from its transcript
-  # on demand, never the main agent's.
+  # on demand, never the main agent's. Its step's result still answers the
+  # approval the helper asked for, the one thing of it this turn shows.
+  def native(s, %{
+        "type" => "user",
+        "parent_tool_use_id" => use,
+        "message" => %{"content" => items}
+      })
+      when is_binary(use) and is_list(items) and length(items) <= 256 do
+    ids = for %{"type" => "tool_result", "tool_use_id" => id} <- items, do: id
+    {next, closed} = Enum.reduce(ids, {s, []}, &helper_step/2)
+    {:ok, next, closed}
+  end
+
   def native(s, %{"parent_tool_use_id" => use}) when is_binary(use), do: {:ok, s, []}
 
   def native(
@@ -385,6 +397,11 @@ defmodule FermixCoding.Claude do
   end
 
   defp block(_, s), do: {[], s}
+
+  defp helper_step(id, {s, closed}) do
+    {:ok, next, events} = Approvals.resolve(s, :use_id, id)
+    {next, closed ++ events}
+  end
 
   defp helper_end(s, %{"tool_use_id" => id}, status, calls) when is_map_key(s.agents, id) do
     {facts, agents} = Map.pop(s.agents, id)

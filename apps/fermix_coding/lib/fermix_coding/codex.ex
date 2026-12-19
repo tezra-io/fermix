@@ -253,6 +253,11 @@ defmodule FermixCoding.Codex do
   def native(s, %{"id" => _, "error" => %{"data" => data}}), do: failure(s, data)
   def native(s, %{"id" => _, "error" => _}), do: Driver.failed(s, :native_error)
 
+  # A request ID is this connection's, whichever thread asked: this turn's
+  # or a helper's, which may have ended by the time its request resolves.
+  def native(s, %{"method" => "serverRequest/resolved", "params" => %{"requestId" => id}}),
+    do: Approvals.resolve(s, id)
+
   def native(s, %{"method" => method, "params" => %{"threadId" => thread} = params})
       when thread == s.thread,
       do: notification(s, method, params)
@@ -346,9 +351,6 @@ defmodule FermixCoding.Codex do
 
   defp notification(s, "turn/started", %{"turn" => %{"id" => id}}) when is_binary(id),
     do: started(s, id)
-
-  defp notification(s, "serverRequest/resolved", %{"requestId" => id}),
-    do: Approvals.resolve(s, id)
 
   defp notification(s, _, %{"turnId" => other}) when other != s.turn, do: {:ok, s, []}
 

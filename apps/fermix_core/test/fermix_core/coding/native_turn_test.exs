@@ -1,0 +1,226 @@
+defmodule FermixCore.Coding.NativeTurnTest do
+  @moduledoc """
+  A turn through the real worker, the real Claude Code or Codex driver and
+  the real live owner, fed by a script of the vendor's own frames.
+  """
+  use ExUnit.Case, async: true
+  alias FermixCore.Coding.Index
+  alias FermixCore.Coding.Service
+  alias FermixCore.Memory.Repo
+  alias FermixTestSupport.CodingDriver
+  alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.SafeRm
+  import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
+
+  @session CodingDriver.claude_session()
+
+  setup do
+    root = SafeRm.make_tmp_dir!("coding-native")
+    on_exit(fn -> SafeRm.rm_rf!(root) end)
+    project = Path.join(root, "work")
+    File.mkdir_p!(Path.join(project, ".git"))
+    private = Path.join(root, "private")
+    File.mkdir_p!(private)
+    store = CodingStore.start!()
+
+    repo =
+      start_supervised!(
+        {Repo,
+         name: nil,
+         enabled: true,
+         coding_store: store,
+         database_path: Path.join(private, "home.db")}
+      )
+
+    runtime = CodingDriver.options()
+
+    index =
+      start_supervised!(
+        {Index,
+         name: nil,
+         store: store,
+         repo: repo,
+         registry: runtime[:registry],
+         watch: fn _ -> {:ok, []} end,
+         profile_mark: fn _ -> :fixture end,
+         scan: fn _, _, _ -> {:ok, %{changed: 0, cursor: nil}} end,
+         enabled?: fn -> true end}
+      )
+
+    check = fn v, _ -> %{vendor: v, account_id: "userA", ready: true, state: :ready} end
+
+    opts =
+      runtime ++
+        [
+          repo: repo,
+          index: index,
+          check: check,
+          passive: check,
+          computer_name: "Lab",
+          always_on?: false,
+          enabled?: fn -> true end,
+          computers: fn -> {:ok, []} end,
+          os_home: root,
+          home: private,
+          protected: []
+        ]
+
+    who = %{device: "phone", client: :phone, role: :primary, owner: "main", caller: :independent}
+    assert {:ok, s, _} = Service.open(who, opts)
+    assert {:ok, _} = Service.call(s, request(s, "continue", %{"expected_rev" => 0}))
+    {:ok, _} = Registry.register(opts[:registry], {:index, s.home, s.owner}, s.device)
+    %{s: s, project: project}
+  end
+
+  # Starts a turn for `agent` whose CLI is `steps`; returns its receipt.
+  defp start(ctx, agent, steps) do
+    s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, CodingDriver.provider(agent, steps))}
+
+    assert {:ok, %{folders: [%{folder_id: folder, revision: rev}]}} =
+             Service.call(s, request(s, "folders"))
+
+    grant = request(s, "grant", %{"folder_id" => folder, "expected_rev" => rev})
+    assert {:ok, _} = Service.call(s, grant)
+
+    turn = %{
+      "text" => "Check the totals",
+      "intent" => "start",
+      "agent" => agent,
+      "account_id" => "userA",
+      "folder_id" => folder,
+      "expected_rev" => 0
+    }
+
+    assert {:ok, receipt} = Service.call(s, request(s, "turn", turn))
+    receipt
+  end
+
+  defp detail(ctx, id) do
+    assert {:ok, view} = Service.call(ctx.s, request(ctx.s, "open", %{"task_id" => id}))
+    view
+  end
+
+  # Answers the one live card with the choice of `kind`.
+  defp answer(ctx, receipt, kind) do
+    assert %{pending: [card], revision: rev} = detail(ctx, receipt.task_id)
+    choice = Enum.find(card.choices, &(&1.kind == kind))
+
+    answer =
+      request(ctx.s, "answer", %{
+        "task_id" => receipt.task_id,
+        "turn_id" => receipt.turn_id,
+        "expected_rev" => rev,
+        "decision_id" => card.decision_id,
+        "choice_id" => choice.id,
+        "digest" => card.digest
+      })
+
+    Service.call(ctx.s, answer)
+  end
+
+  defp lines(ctx, name) do
+    ctx.project
+    |> Path.join(name)
+    |> File.read!()
+    |> String.split("\n", trim: true)
+    |> Enum.map(&Jason.decode!/1)
+  end
+
+  defp claude(frame), do: Map.put(frame, "session_id", @session)
+
+  defp claude_result,
+    do:
+      claude(%{
+        "type" => "result",
+        "subtype" => "success",
+        "is_error" => false,
+        "usage" => %{"input_tokens" => 10, "output_tokens" => 4}
+      })
+
+  defp codex(method, params),
+    do: %{"method" => method, "params" => Map.put(params, "threadId", "thread-A")}
+
+  test "a Claude helper's approved step resolves its card and the turn completes", ctx do
+    helper = %{"type" => "tool_use", "id" => "task-1", "name" => "Task", "input" => %{}}
+    asked = %{"tool_name" => "Bash", "tool_use_id" => "b9", "input" => %{"command" => "make"}}
+    ran = %{"type" => "tool_result", "tool_use_id" => "b9", "content" => "ok"}
+    reported = %{"type" => "tool_result", "tool_use_id" => "task-1", "content" => "done"}
+
+    steps = [
+      :handshake,
+      :started,
+      {:frame, claude(%{"type" => "assistant", "message" => %{"content" => [helper]}})},
+      {:frame,
+       %{
+         "type" => "control_request",
+         "request_id" => "req-1",
+         "request" => Map.put(asked, "subtype", "can_use_tool")
+       }},
+      {:read, "answers"},
+      {:frame,
+       claude(%{
+         "type" => "user",
+         "parent_tool_use_id" => "task-1",
+         "message" => %{"content" => [ran]}
+       })},
+      {:frame, claude(%{"type" => "user", "message" => %{"content" => [reported]}})},
+      {:frame, claude_result()}
+    ]
+
+    receipt = start(ctx, "claude", steps)
+    id = receipt.task_id
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:ok, %{accepted: true}} = answer(ctx, receipt, "allow_once")
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert %{last_result: "completed", failure: nil, pending: []} = detail(ctx, id)
+
+    assert [%{"response" => %{"request_id" => "req-1", "response" => %{"behavior" => "allow"}}}] =
+             lines(ctx, "answers")
+  end
+
+  test "a Codex helper's approved command resolves its card and the turn completes", ctx do
+    activity = fn kind ->
+      %{
+        "item" => %{
+          "type" => "subAgentActivity",
+          "kind" => kind,
+          "agentThreadId" => "helper-1",
+          "agentPath" => "/root/count"
+        },
+        "turnId" => "turn-A"
+      }
+    end
+
+    ask = %{
+      "id" => 7,
+      "method" => "item/commandExecution/requestApproval",
+      "params" => %{"threadId" => "helper-1", "turnId" => "helper-turn", "command" => "make"}
+    }
+
+    resolved = %{
+      "method" => "serverRequest/resolved",
+      "params" => %{"threadId" => "helper-1", "requestId" => 7}
+    }
+
+    done = %{"turn" => %{"id" => "turn-A", "status" => "completed"}}
+
+    steps = [
+      :handshake,
+      :started,
+      {:frame, codex("item/started", activity.("started"))},
+      {:frame, ask},
+      {:read, "answers"},
+      {:frame, resolved},
+      {:frame, codex("item/completed", activity.("completed"))},
+      {:frame, codex("turn/completed", done)}
+    ]
+
+    receipt = start(ctx, "codex", steps)
+    id = receipt.task_id
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:ok, %{accepted: true}} = answer(ctx, receipt, "allow_once")
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert %{last_result: "completed", failure: nil, pending: []} = detail(ctx, id)
+    assert [%{"id" => 7, "result" => %{"decision" => "accept"}}] = lines(ctx, "answers")
+  end
+end

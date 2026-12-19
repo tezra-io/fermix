@@ -500,8 +500,19 @@ defmodule FermixCoding.CodexTest do
     allow = Enum.find(card["choices"], &(&1["kind"] == "allow_once"))
     reply = %{"type" => "answer", "ref" => card["ref"], "choice" => allow["id"], "answers" => %{}}
 
-    assert {:ok, _, [{:write, %{"id" => 21, "result" => %{"decision" => "accept"}}}]} =
+    assert {:ok, s, [{:write, %{"id" => 21, "result" => %{"decision" => "accept"}}}]} =
              Codex.control(s, reply)
+
+    ended = %{started | "kind" => "completed"}
+    assert {:ok, s, [_]} = Codex.native(s, message("item/completed", %{"item" => ended}))
+    resolved = %{"threadId" => "child-1", "requestId" => 21}
+    ref = card["ref"]
+
+    assert {:ok, s, [{:event, %{"type" => "resolved", "ref" => ^ref}}]} =
+             Codex.native(s, %{"method" => "serverRequest/resolved", "params" => resolved})
+
+    assert s.pending == %{}
+    assert {:ok, s, [_]} = Codex.native(s, message("item/started", %{"item" => started}))
 
     change = %{"id" => "f1", "type" => "fileChange", "changes" => [%{"path" => "out.txt"}]}
     step = %{"threadId" => "child-1", "turnId" => "child-turn", "item" => change}
