@@ -16,9 +16,8 @@ defmodule FermixCore.Coding.Protocol do
   @id ~r/\A[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}\z/
   @schema Path.expand("../../../priv/companion/coding.schema.json", __DIR__)
   @external_resource @schema
-  @commands @schema
-            |> File.read!()
-            |> Jason.decode!()
+  @contract @schema |> File.read!() |> Jason.decode!()
+  @commands @contract
             |> Map.fetch!("oneOf")
             |> Map.new(fn %{"properties" => fields, "required" => required} ->
               key = {fields["type"]["const"], get_in(fields, ["intent", "const"])}
@@ -35,6 +34,12 @@ defmodule FermixCore.Coding.Protocol do
 
   @spec read?(String.t()) :: boolean()
   def read?(type) when is_binary(type), do: type == "coding_rule_preview" or type in @reads
+
+  @coverage_reasons get_in(@contract, ["$defs", "coverage_reason", "enum"])
+
+  @doc "Whether `reason` is one of the words for why a source's list is incomplete."
+  @spec coverage_reason?(term()) :: boolean()
+  def coverage_reason?(reason), do: reason in @coverage_reasons
 
   @uncertain ~w(outcome_unknown executor_offline executor_unavailable worker_lost answer_unconfirmed stop_unconfirmed)
   @spec uncertain?(term()) :: boolean()

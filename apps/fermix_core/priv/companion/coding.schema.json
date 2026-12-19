@@ -3,6 +3,15 @@
   "title": "Fermix Code requests",
   "x-coding-version": 1,
   "$defs": {
+    "coverage_reason": {
+      "enum": [
+        "agent_unavailable",
+        "list_failed",
+        "agent_list_unavailable",
+        "events_missed",
+        "scan_stopped"
+      ]
+    },
     "through_seq": {
       "type": "integer",
       "minimum": 0,
