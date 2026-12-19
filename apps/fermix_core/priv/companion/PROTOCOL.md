@@ -1970,7 +1970,9 @@ For `coding_error`, use `code` to choose recovery and `message` to
 explain it. A `stale_revision` also returns the current `revision`.
 `stale_preview`, `stale_spec` and `invalid_finding` mean the selection
 changed. A store, git or file fault keeps its own code, such as
-`store_unavailable` or `no_commit`.
+`store_unavailable` or `no_commit`. Every code arrives with a `message`
+of its own; a failure the computer has no sentence for arrives as
+`operation_failed`.
 
 On Send use the `coding_turn` variant for the intent. Store the receipt's
 `executor_id`, `task_id`, `thread_id`, `turn_id` and `revision`.

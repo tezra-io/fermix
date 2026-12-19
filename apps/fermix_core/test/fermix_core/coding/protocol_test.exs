@@ -36,6 +36,35 @@ defmodule FermixCore.Coding.ProtocolTest do
     end
   end
 
+  test "every code a coding_error carries has a sentence of its own" do
+    generic = Protocol.error("r", :operation_failed).message
+    codes = Protocol.error_codes()
+
+    messages =
+      for code <- codes do
+        frame = Protocol.error("r", String.to_atom(code))
+        assert frame.code == code
+        assert code == "operation_failed" or frame.message != generic, code
+        frame.message
+      end
+
+    assert length(Enum.uniq(messages)) == length(codes)
+
+    for code <- ~w(no_commit invalid_offset evidence_unavailable stale_preview folder_unreadable) do
+      assert code in codes, code
+    end
+  end
+
+  test "a reason with no sentence goes out as operation_failed and the log names it" do
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert %{code: "operation_failed"} = Protocol.error("r", :reason_with_no_sentence)
+        assert %{code: "operation_failed"} = Protocol.error("r", {:linked, "linked_with_none"})
+      end)
+
+    assert log =~ "reason_with_no_sentence" and log =~ "linked_with_none"
+  end
+
   test "a timed-out writer cannot be reported as a definite rejection or a sign-in problem" do
     assert Protocol.uncertain?({:store_unavailable, :timeout})
     assert Protocol.error("r", {:store_unavailable, :timeout}).code == "outcome_unknown"

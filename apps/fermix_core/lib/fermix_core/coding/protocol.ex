@@ -10,6 +10,7 @@ defmodule FermixCore.Coding.Protocol do
 
   alias FermixCore.Companion.Protocol, as: Companion
   alias FermixCore.Harness.Config
+  require Logger
 
   @version 1
   @attaching ~w(start build continue fork)
@@ -184,8 +185,188 @@ defmodule FermixCore.Coding.Protocol do
       "Code cannot take files with this message here. Remove them and send again.",
     "attachment_missing" => "Fermix no longer has a file this message names. Attach it again.",
     "attachment_invalid" =>
-      "Code cannot send one of these files to the coding agent. Remove it and send again."
+      "Code cannot send one of these files to the coding agent. Remove it and send again.",
+    "unknown_attachment" =>
+      "This file is not one Fermix received for this message. Attach it again.",
+    "invalid_field" =>
+      "That computer does not accept a value in this request. Update Fermix and the app, then try again.",
+    "unknown_field" =>
+      "This request carries a field that computer does not know. Update Fermix on it.",
+    "missing_field" =>
+      "This request is missing a value that computer needs. Update the app and try again.",
+    "unknown_operation" =>
+      "That computer's Fermix does not know this request. Update Fermix on it.",
+    "unsupported_coding_version" =>
+      "This app and that computer speak different Code versions. Update both to continue.",
+    "invalid_revision" =>
+      "This request names a revision that computer cannot read. Refresh the item and try again.",
+    "invalid_limit" =>
+      "This request asked for a page size that computer does not serve. Update the app.",
+    "invalid_index" => "This list position is not one that computer gave. Reload the list.",
+    "invalid_reference" =>
+      "This history position belongs to another view of the session. Open the session again.",
+    "invalid_offset" =>
+      "This position is not one that computer gave for the file. Open it again from the start.",
+    "folder_unreadable" =>
+      "That computer could not read this session's folder when it last looked. Refresh to check again.",
+    "folder_changed" =>
+      "This folder changed on that computer since it was chosen. Choose it again.",
+    "unknown_folder" => "That computer no longer knows this folder. Browse to it again.",
+    "stale_folder" => "This folder's access changed. Refresh the folder list and try again.",
+    "protected_root" =>
+      "Code never opens this folder, such as the home folder or Fermix's own. Choose a folder inside it.",
+    "folder_too_deep" => "This folder is nested too deeply for Code. Choose one nearer the top.",
+    "invalid_git_directory" =>
+      "This folder's Git repository could not be read. Check its .git on that computer.",
+    "invalid_folder" => "This is not a folder Code can use. Choose another folder.",
+    "invalid_directory" => "This folder cannot be listed. Choose another folder.",
+    "metadata_too_large" =>
+      "This session's details are too large to show here. Open it on the computer that ran it.",
+    "stale_or_active" =>
+      "This session changed or has a turn running. Refresh it before trying again.",
+    "empty_update" => "This update changes nothing. Choose a new value and send it again.",
+    "not_found" => "This item no longer exists on that computer. Refresh the session.",
+    "turn_active" => "A turn is running in this session. Wait for it to finish or stop it first.",
+    "task_not_running" =>
+      "No turn is running in this session. Refresh it to see where it stands.",
+    "already_terminal" => "This turn already ended. Refresh the session to see its result.",
+    "request_conflict" =>
+      "Another request already changed this session. Refresh it before sending again.",
+    "holder_busy" => "Another turn holds this session. Wait for it to finish, then send again.",
+    "max_active" =>
+      "That computer is running as many one-shot turns as it can. Wait for one to finish.",
+    "code_capacity_unavailable" =>
+      "That computer cannot take another coding turn now. Wait for one to finish.",
+    "missing_native_session" =>
+      "The coding agent's saved session is missing. Check it on the computer that ran it.",
+    "resume_not_owned" =>
+      "Fermix did not start this saved session, so it cannot resume it. Continue it where it started.",
+    "wrong_project" =>
+      "This session belongs to another project. Refresh the list and choose again.",
+    "wrong_turn" => "This request names a turn that is not the current one. Refresh the session.",
+    "unknown_thread" => "That computer no longer knows this helper session. Refresh the session.",
+    "unsupported_operation" =>
+      "This session cannot do that on that computer. Refresh it to see what it offers.",
+    "unknown_receipt" =>
+      "That computer has no record of this request. Refresh the session before sending again.",
+    "invalid_receipt" =>
+      "This request's receipt is not one that computer gave. Refresh the session.",
+    "executor_changed" => "Code moved to another computer. Refresh the list before continuing.",
+    "stale_generation" =>
+      "The coding agent's account or setup changed. Refresh the session before continuing.",
+    "stopping" => "This session is closing on this device. Open it again.",
+    "steering_unavailable" =>
+      "This turn cannot take a message while it runs. Wait for it to finish.",
+    "expired_decision" =>
+      "This request expired before the answer arrived. Check the session for what happened.",
+    "invalid_resolution" =>
+      "This answer does not fit the request. Open the current request and choose again.",
+    "answer_required" => "This request needs an answer to continue. Choose one of its answers.",
+    "invalid_answer" => "This answer is not one the request offers. Open it and choose again.",
+    "invalid_fields" =>
+      "Some answers do not fit this request's questions. Review them and send again.",
+    "changed_action" =>
+      "This request changed before the answer arrived. Open the current request.",
+    "empty_prompt" => "This message is empty. Write a prompt before sending.",
+    "no_commit" =>
+      "This checkout has no commit yet. Commit once on that computer to compare changes.",
+    "git_unavailable" => "Git is not available on that computer. Install it to see changes.",
+    "diff_unavailable" =>
+      "That computer could not compare these changes. Check the checkout there.",
+    "evidence_unavailable" =>
+      "That computer could not collect the changes to review. Check the checkout there.",
+    "evidence_too_large" => "These changes are too large to review here. Select fewer of them.",
+    "sensitive_evidence" =>
+      "These changes include files Code never sends for review, such as secrets. Leave them out.",
+    "file_changed" => "This file changed since it was opened. Open it again.",
+    "file_too_large" => "This file is too large to show here. Open it on that computer.",
+    "unsupported_format" => "This file cannot be shown here. Open it on that computer.",
+    "unsupported_object" =>
+      "This change cannot be shown here, such as a submodule or a link. Check it on that computer.",
+    "expired_blob" => "This preview expired. Open the file again.",
+    "wrong_digest" => "This file is not the one the preview opened. Open it again.",
+    "stale_preview" => "The changes moved since this preview. Open the preview again.",
+    "expired_preview" => "This review preview expired. Open it again before sending.",
+    "preview_unavailable" =>
+      "That computer could not prepare this preview. Check the checkout there.",
+    "output_changed" => "This output changed since it was opened. Open it again.",
+    "item_too_large" =>
+      "This history item is too large to show here. Open the session on that computer.",
+    "review_unavailable" =>
+      "Review is not available for this session now. Check the session and its agents.",
+    "unknown_review" => "That computer no longer knows this review. Start it again.",
+    "spec_too_large" => "This specification is too large to approve here. Shorten it first.",
+    "invalid_spec" => "This specification cannot be read. Check the file on that computer.",
+    "invalid_model" => "This model is not one this session offers. Review the choices.",
+    "invalid_effort" => "This effort level is not one this model offers. Review the choices.",
+    "invalid_permission" => "This permission is not one this session offers. Review the choices.",
+    "model_limit" =>
+      "The provider's limit for this model was reached. Choose another model or wait.",
+    "models_unavailable" =>
+      "That computer could not read the provider's models. Check the CLI sign-in there.",
+    "unverified_cli" =>
+      "The coding CLI on that computer could not be verified. Check its installation.",
+    "no_coding_agent" =>
+      "No coding CLI is installed on that computer. Install one and check again.",
+    "request_failed" => "The coding CLI did not answer this request. Check it on that computer.",
+    "login_pending" =>
+      "A sign-in is already waiting on that computer. Finish or cancel it first.",
+    "login_failed" => "The sign-in did not finish. Start it again.",
+    "login_unavailable" => "Sign-in is not offered for this CLI here. Sign in on that computer.",
+    "host_sign_in_required" =>
+      "This sign-in needs that computer itself. Sign in there to continue.",
+    "not_permitted" => "This device may not do that on that computer. Check the device's role.",
+    "cancellation_unconfirmed" =>
+      "Fermix could not confirm the sign-in was cancelled. Check the CLI on that computer.",
+    "invalid_project" => "This project cannot be used. Refresh the project list.",
+    "project_full" =>
+      "This project holds as many folders as it can. Remove one before adding another.",
+    "project_unavailable" => "This project is no longer available. Refresh the project list.",
+    "briefs_disabled" => "Briefs are off on that computer. Turn them on in Code settings.",
+    "brief_revoked" => "This brief's access was withdrawn. Approve it again to continue.",
+    "stale_brief" => "This brief changed. Refresh it before acting.",
+    "unsafe_brief" => "This brief holds text Fermix will not save. Edit it and try again.",
+    "consent_required" => "This needs your consent first. Review it in Code settings.",
+    "route_changed" => "The way to that computer changed. Refresh and try again.",
+    "link_denied" =>
+      "That computer's link to your home is off. Turn it on in that computer's settings.",
+    "update_required" =>
+      "That computer needs a Fermix update before it can run Code. Update it and check again.",
+    "unsupported" => "That computer cannot do this yet. Update Fermix on it.",
+    "stale_epoch" => "That computer's link changed. Reconnect it and try again.",
+    "stale_binding" =>
+      "This session moved to another device or computer. Refresh it before continuing.",
+    "wrong_executor" =>
+      "This session belongs to another computer. Choose that computer to continue.",
+    "reader_stalled" => "This device stopped reading updates. Reconnect it.",
+    "unavailable" => "Code is not running on that computer. Check the engine there.",
+    "store_not_running" =>
+      "The coding database is not running on that computer. Start the engine there.",
+    "disabled" => "Code is turned off on that computer. Turn it on in its settings.",
+    "transcription_unavailable" =>
+      "Dictation is not available on that computer. Type the message instead.",
+    "transcription_failed" =>
+      "Dictation could not turn this recording into text. Try again or type the message.",
+    "upload_unavailable" => "That computer cannot take a recording now. Try again shortly.",
+    "upload_failed" => "The recording did not arrive. Record it again.",
+    "upload_closed" => "This recording already ended. Start a new one.",
+    "incomplete_upload" => "The recording arrived incomplete. Record it again.",
+    "invalid_chunk" => "Part of the recording could not be read. Record it again.",
+    "invalid_audio" => "This recording cannot be read. Record it in another format.",
+    "already_consumed" => "This result was already used. Start again.",
+    "cloud_auth" => "Codex Cloud needs a sign-in on that computer. Sign in there and try again.",
+    "not_cloud" => "This session is not a Codex Cloud task. Refresh the list.",
+    "query_too_large" => "This search is too long. Shorten it and try again.",
+    "memory_off" => "Memory is off on that computer. Turn it on to save this.",
+    "writers_changed" => "Another writer started on this checkout. Check it before restarting."
   }
+
+  @doc """
+  The closed vocabulary of `coding_error` codes, each with its own sentence.
+  A reason outside it is not a code the apps know (`error/2`).
+  """
+  @spec error_codes() :: [String.t()]
+  def error_codes, do: Map.keys(@messages)
 
   @doc """
   A turn's outcome as the apps read it. The engine records a turn stopped by
@@ -224,13 +405,18 @@ defmodule FermixCore.Coding.Protocol do
   def error(id, reason) when is_atom(reason), do: failure(id, Atom.to_string(reason))
   def error(id, _), do: error(id, :operation_failed)
 
+  # Only a code with a sentence of its own reaches an app. Any other
+  # reason goes out as `operation_failed`, and the log names it.
   defp failure(id, code) do
-    %{
-      type: "coding_error",
-      request_id: id,
-      code: code,
-      message: Map.get(@messages, code, @messages["operation_failed"])
-    }
+    case Map.fetch(@messages, code) do
+      {:ok, message} -> %{type: "coding_error", request_id: id, code: code, message: message}
+      :error -> unnamed(id, code)
+    end
+  end
+
+  defp unnamed(id, code) do
+    Logger.warning("Code answered a request with a failure that has no sentence: #{code}")
+    failure(id, "operation_failed")
   end
 
   @spec version() :: pos_integer()
