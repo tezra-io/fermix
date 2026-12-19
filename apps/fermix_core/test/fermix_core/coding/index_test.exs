@@ -267,4 +267,94 @@ defmodule FermixCore.Coding.IndexTest do
     assert retry(ctx) == nil
     assert [%{state: "incomplete", reason: "list_failed"}] = coverage(ctx)
   end
+
+  # A watch whose results the test queues: `:port` opens a listener that
+  # says it is ready and waits, anything else is the watch's answer.
+  defp watching(ctx, results) do
+    test = self()
+    queued = start_supervised!({Agent, fn -> results end}, id: :watch_results)
+
+    watch = fn s ->
+      result = queued |> Agent.get_and_update(&next_watch/1) |> answer()
+      send(test, {:watched, s, result})
+      result
+    end
+
+    start_supervised!({Index, Keyword.put(ctx.index_opts, :watch, watch)}, id: :watching_index)
+  end
+
+  defp next_watch([result | rest]), do: {result, rest}
+  defp next_watch([]), do: {:port, []}
+
+  defp answer(:port), do: {:ok, [listener()]}
+  defp answer(result), do: result
+
+  defp listener do
+    args = ["-c", "echo '!ready' 2>/dev/null; exec cat"]
+    Port.open({:spawn_executable, "/bin/sh"}, [:binary, :exit_status, line: 8192, args: args])
+  end
+
+  defp watched(index) do
+    %{sources: %{{"h", "owner", "claude"} => item}} = :sys.get_state(index)
+    item
+  end
+
+  test "a lost listener starts again after a short wait, and the list says why until it reads what was missed",
+       ctx do
+    s = ctx.source
+    index = watching(ctx, [:port, :port])
+    assert :ok = Index.activate(s, index)
+    assert_receive {:watched, ^s, {:ok, [port]}}
+    assert_receive {:reported, ^s, {:ok, %{coverage: :complete}}}, 10_000
+
+    log =
+      capture_log(fn ->
+        send(index, {port, {:exit_status, 1}})
+        assert %{watching: :unavailable, rewatch: {_, timer}} = watched(index)
+        assert Process.read_timer(timer) in 1..5_000
+      end)
+
+    assert log =~ "Code lost its watch on claude session files"
+    assert [%{state: "incomplete", reason: "watch_stopped"}] = coverage(ctx)
+
+    %{rewatch: {token, _}} = watched(index)
+    send(index, {:rewatch, {"h", "owner", "claude"}, token})
+    assert_receive {:watched, ^s, {:ok, [_]}}, 10_000
+    assert_receive {:reported, ^s, {:ok, %{coverage: :complete}}}, 10_000
+    assert %{watching: :native, rewatch: nil, lost: false} = watched(index)
+    assert [%{state: "complete"}] = coverage(ctx)
+  end
+
+  test "a listener that cannot start again is tried three times, logged once, then waits for a refresh",
+       ctx do
+    s = ctx.source
+    failed = {:error, :listener_unavailable}
+    index = watching(ctx, [:port, failed, failed, failed])
+    assert :ok = Index.activate(s, index)
+    assert_receive {:watched, ^s, {:ok, [port]}}
+    assert_receive {:reported, ^s, {:ok, %{coverage: :complete}}}, 10_000
+
+    log =
+      capture_log(fn ->
+        send(index, {port, {:exit_status, 1}})
+
+        for bound <- [5_000, 30_000, 120_000] do
+          assert %{rewatch: {token, timer}} = watched(index)
+          assert Process.read_timer(timer) in (div(bound, 2) + 1)..bound
+          send(index, {:rewatch, {"h", "owner", "claude"}, token})
+          assert_receive {:watched, ^s, ^failed}, 10_000
+        end
+
+        assert %{watching: :unavailable, rewatch: nil, lost: true} = watched(index)
+      end)
+
+    assert length(String.split(log, "Code lost its watch on claude session files")) == 2
+    assert [%{state: "incomplete", reason: "watch_stopped"}] = coverage(ctx)
+
+    # A refresh watches again from the start.
+    assert :ok = Index.activate(s, index)
+    assert_receive {:watched, ^s, {:ok, [_]}}, 10_000
+    assert %{watching: w, rewatch: nil, rewatches: 0} = watched(index)
+    assert w in [:native, :starting]
+  end
 end

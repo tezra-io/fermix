@@ -27,6 +27,9 @@ defmodule FermixCore.Coding.Index do
   # A failed scan is tried again after each of these, then waits for the
   # next refresh; the list says why it is incomplete meanwhile.
   @retry_ms [30_000, 120_000, 600_000]
+  # A lost file listener starts again after each of these, then waits for
+  # the next refresh; the list says why it is incomplete meanwhile.
+  @rewatch_ms [5_000, 30_000, 120_000]
   @coalesce_ms 200
   # Each look at a changed Codex rollout starts Codex: its changes wait for
   # a quiet moment, though no longer than this many seconds after the first.
@@ -219,6 +222,13 @@ defmodule FermixCore.Coding.Index do
     end
   end
 
+  def handle_info({:rewatch, k, token}, state) do
+    case state.sources[k] do
+      %{rewatch: {^token, _}} = item -> {:noreply, rewatch(state, k, %{item | rewatch: nil})}
+      _ -> {:noreply, state}
+    end
+  end
+
   def handle_info({:scan, k, token}, state) do
     case state.sources[k] do
       %{timer: {^token, _}} = item ->
@@ -249,13 +259,13 @@ defmodule FermixCore.Coding.Index do
     k = state.ports[port]
 
     if state.sources[k].watching == :starting,
-      do: {:noreply, lost_listener(state, k)},
+      do: {:noreply, lost_listener(state, k, :not_ready)},
       else: {:noreply, state}
   end
 
-  def handle_info({port, {:exit_status, _}}, state) when is_map_key(state.ports, port) do
+  def handle_info({port, {:exit_status, status}}, state) when is_map_key(state.ports, port) do
     k = state.ports[port]
-    {:noreply, lost_listener(state, k)}
+    {:noreply, lost_listener(state, k, {:exit_status, status})}
   end
 
   def handle_info(_other, state), do: {:noreply, state}
@@ -300,7 +310,10 @@ defmodule FermixCore.Coding.Index do
       status: :checking,
       mark: state.mark.(s),
       retry: nil,
-      retries: 0
+      retries: 0,
+      rewatch: nil,
+      rewatches: 0,
+      lost: false
     }
 
     state = put_in(state.tasks[task.ref], k)
@@ -361,9 +374,17 @@ defmodule FermixCore.Coding.Index do
       %{source: ^source, watching: w} = item when w in [:native, :starting] ->
         queue(put_in(state.sources[k], %{item | retries: 0}), k, :full)
 
-      _ ->
-        observe(detach(state, k), source)
+      previous ->
+        state = observe(detach(state, k), source)
+        if match?(%{lost: true}, previous), do: refreshed(state, k), else: state
     end
+  end
+
+  # A refresh that starts a lost listener again ends the loss once it is up.
+  defp refreshed(state, k) do
+    item = state.sources[k]
+    if item.watching == :native, do: Logger.info(again(item))
+    put_in(state.sources[k], %{item | lost: item.watching != :native})
   end
 
   defp observe(state, s) do
@@ -387,6 +408,9 @@ defmodule FermixCore.Coding.Index do
       status: :indexing,
       retry: nil,
       retries: 0,
+      rewatch: nil,
+      rewatches: 0,
+      lost: false,
       quiet: nil
     }
 
@@ -406,17 +430,69 @@ defmodule FermixCore.Coding.Index do
 
   defp watch_state(_), do: :native
 
-  defp lost_listener(state, k) do
+  # The loss is logged once when it starts and once when the listener is
+  # back (`watching_again/2`), however many tries it takes.
+  defp lost_listener(state, k, reason) do
     item = state.sources[k]
     Watcher.close(item.ports)
     state = %{state | ports: Map.drop(state.ports, item.ports)}
-    unavailable = %{item | watching: :unavailable, ports: []}
+
+    if not item.lost,
+      do:
+        Logger.warning(
+          "Code lost its watch on #{item.source.vendor} session files: #{inspect(reason)}"
+        )
+
+    unavailable = rewatch_later(%{item | watching: :unavailable, ports: [], lost: true})
+
+    case catalog(state, {:incomplete, item.source, "watch_stopped"}) do
+      {:ok, :updated} -> :ok
+      {:error, why} -> Logger.warning("Code could not record an incomplete list: #{inspect(why)}")
+    end
+
     :ok = signal(state, item.source)
     schedule(state, k, unavailable)
   end
 
+  defp rewatch_later(item) do
+    case Enum.at(@rewatch_ms, item.rewatches) do
+      nil ->
+        item
+
+      delay ->
+        token = make_ref()
+        timer = Process.send_after(self(), {:rewatch, key(item.source), token}, delay)
+        %{item | rewatch: {token, timer}, rewatches: item.rewatches + 1}
+    end
+  end
+
+  defp rewatch(state, k, item) do
+    case state.watch.(item.source) do
+      {:ok, handles} ->
+        watching = watch_state(handles)
+        state = %{state | ports: Enum.reduce(handles, state.ports, &Map.put(&2, &1, k))}
+        state = put_in(state.sources[k], %{item | ports: handles, watching: watching})
+        if watching == :starting, do: state, else: watching_again(state, k)
+
+      {:error, reason} ->
+        lost_listener(put_in(state.sources[k], %{item | ports: []}), k, reason)
+    end
+  end
+
+  # The listener is back: a full scan reads what it missed meanwhile.
+  defp watching_again(state, k) do
+    item = state.sources[k]
+    Logger.info(again(item))
+    queue(put_in(state.sources[k], %{item | lost: false}), k, :full)
+  end
+
+  defp again(item), do: "Code watches #{item.source.vendor} session files again"
+
   defp file_event(state, k, :ready) do
     case state.sources[k] do
+      %{watching: :starting, lost: true} = item ->
+        watching_again(put_in(state.sources[k], %{item | watching: :native}), k)
+
       %{watching: :starting} = item ->
         next = %{item | watching: :native}
         launch(put_in(state.sources[k], next), k, next)
@@ -697,6 +773,7 @@ defmodule FermixCore.Coding.Index do
   defp release(item) do
     Watcher.close(item.ports)
     cancel(item.retry)
+    cancel(item.rewatch)
     if item.timer, do: Process.cancel_timer(elem(item.timer, 1))
     if item.active, do: Task.shutdown(item.active, :brutal_kill)
   end

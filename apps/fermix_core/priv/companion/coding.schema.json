@@ -9,7 +9,8 @@
         "list_failed",
         "agent_list_unavailable",
         "events_missed",
-        "scan_stopped"
+        "scan_stopped",
+        "watch_stopped"
       ]
     },
     "coding_activity": {

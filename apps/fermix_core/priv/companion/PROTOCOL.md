@@ -1842,9 +1842,12 @@ CLI could not run, `list_failed` when its list could not be read,
 `agent_list_unavailable` when Claude Code's list of running sessions could
 not be read, so who holds each session is unknown until it is,
 `events_missed` when the computer missed file events and reads the folder
-again, or `scan_stopped` when a read stopped before its end. A failed
-read is tried again after 30 seconds, 2 minutes and 10 minutes, then on
-Refresh. A session file the computer cannot read yet leaves the rest of
+again, `scan_stopped` when a read stopped before its end, or
+`watch_stopped` when the computer's watch on the agent's session files
+stopped. A failed read is tried again after 30 seconds, 2 minutes and 10
+minutes, then on Refresh. A stopped watch starts again after 5 seconds, 30
+seconds and 2 minutes, then on Refresh, and reads the folder again once it
+does; `observation` is `refresh_only` meanwhile. A session file the computer cannot read yet leaves the rest of
 the list complete. A session whose transcript the agent deleted leaves
 the list, in `removed`, once a complete read finds the file gone, unless
 Fermix ran a turn there; a transcript put back is listed again. A page can end
