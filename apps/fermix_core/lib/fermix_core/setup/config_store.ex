@@ -2518,10 +2518,13 @@ defmodule FermixCore.Setup.ConfigStore do
 
   # The settings file's decoder: one assignment per line under the last
   # `[section]` header, as nested string-keyed maps. Normalisation is separate,
-  # so a caller can normalise one section alone (`engine_config/1`).
+  # so a caller can normalise one section alone (`engine_config/1`). A value
+  # written over several lines is one entry, read as its first line
+  # (`ConfigText.entry_lines/1`, the one reader of where a value ends), so a
+  # line inside it is never a key or a header.
   defp decode_document(contents) do
     contents
-    |> String.split("\n")
+    |> ConfigText.entry_lines()
     |> Enum.reduce({[], %{}}, fn raw_line, {section, acc} ->
       line = String.trim(raw_line)
 

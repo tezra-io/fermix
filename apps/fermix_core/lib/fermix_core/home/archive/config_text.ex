@@ -167,6 +167,17 @@ defmodule FermixCore.Home.Archive.ConfigText do
     |> Enum.map(fn {_name, lines} -> Enum.join(lines, "\n") end)
   end
 
+  @doc """
+  The file's lines as a reader of one line at a time takes them, one per
+  entry: a value written over several lines is its first line alone, so no
+  line inside it is read as a key or a header (`Setup.ConfigStore`'s decoder).
+  """
+  @spec entry_lines(String.t()) :: [String.t()]
+  def entry_lines(contents) when is_binary(contents) do
+    for {_index, [line | _inside], _tail} <- contents |> String.split("\n") |> entries(),
+        do: line
+  end
+
   @doc "The file without the tables `tables/2` answers for `table`; every other line kept."
   @spec drop_tables(String.t(), String.t()) :: String.t()
   def drop_tables(contents, table)

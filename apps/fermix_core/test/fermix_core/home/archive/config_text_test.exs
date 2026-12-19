@@ -145,6 +145,20 @@ defmodule FermixCore.Home.Archive.ConfigTextTest do
     assert ConfigText.value(@several_lines, "fermix_core.later", "rows") == {:ok, "3"}
   end
 
+  test "a reader of one line at a time gets each entry's first line, and none inside a value" do
+    assert ConfigText.entry_lines(@several_lines) == [
+             "[fermix_core.agent]",
+             ~s(name = "Rowan"),
+             ~s(notes = """),
+             "favorites = [",
+             ~s(mood = "calm"),
+             "",
+             "[fermix_core.later]",
+             "rows = 3",
+             ""
+           ]
+  end
+
   test "puts, drops and carries a value written over several lines whole" do
     {dropped, true} = ConfigText.drop(@several_lines, "fermix_core.agent", "notes")
     assert dropped == String.replace(@several_lines, "notes = " <> @notes, "")

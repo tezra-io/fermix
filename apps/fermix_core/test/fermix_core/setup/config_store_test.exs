@@ -4210,6 +4210,46 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       assert again.fermix_core[:agent] == [name: "Rowan"]
     end
 
+    # A line inside a value written over several lines is part of that value:
+    # one that looks like a header or a setting is read as neither, in a file
+    # of this build's own and in a newer one alike.
+    test "a line inside a multi-line value is never read as a header or a key", %{
+      home: home,
+      newer: newer
+    } do
+      style =
+        ~s(communication_style = """\nShort answers.\n[fermix_core.providers.anthropic]\n) <>
+          ~s(lantern = "a line of the style, not a setting"\n""")
+
+      own = SettingsGeneration.generation()
+
+      File.write!(
+        Path.join(home, "config.toml"),
+        "[fermix_core.settings]\ngeneration = #{own}\n\n[fermix_core.personalization]\n" <>
+          style <> ~s(\nuser_name = "Juniper"\n)
+      )
+
+      File.write!(Path.join(home, "machine.toml"), "")
+
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert loaded.fermix_core[:personalization][:user_name] == "Juniper"
+      assert loaded.fermix_core[:providers][:anthropic] == []
+
+      notes = ~s(lantern_notes = """\nfirst line\n[looks.like.a.table]\ninner = "x"\n""")
+
+      File.write!(
+        Path.join(home, "config.toml"),
+        "[fermix_core.settings]\ngeneration = #{newer}\n\n[fermix_core.agent]\n" <>
+          notes <> ~s(\nname = "Juniper"\n)
+      )
+
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert loaded.fermix_core[:agent] == [name: "Juniper"]
+
+      {_boot_log, log} = boot_and_say()
+      assert log =~ "keeps them in the file: [fermix_core.agent] lantern_notes.", log
+    end
+
     # Each file has its own registry: what a newer Fermix moved into
     # machine.toml, which this build reads only from config.toml, is left out
     # of the machine file and kept there, never refused as a typo of it nor
