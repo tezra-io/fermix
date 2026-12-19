@@ -2175,9 +2175,14 @@ observation order even if a vendor clock moves backward. A later verified
 outcome updates the matching entry. Keep gaps visible when history is
 missing.
 Use `coding_history` with `next_cursor` from the same device, display
-class, folder grant and task revision. A page can contain a `gap` for
+class and folder grant. A cursor names a place in the session's history,
+not a revision: a session another app is writing pages on from where it
+was, and its new items come at the end. A page can contain a `gap` for
 a damaged or oversized record. Continue while a cursor is present,
-including after a gap or an empty page. Reload on `stale_page`.
+including after a gap or an empty page. Reload on `stale_page`, which a
+cursor gets once its history is no longer the one it was read from: a
+Claude transcript written anew, or a Codex turn newer turns have pushed
+past reach.
 `history_unavailable` means the original history cannot be verified.
 `partial_history` asks the client to refresh after the next native write.
 A `user` item can carry `attachments`, the files its message carried in

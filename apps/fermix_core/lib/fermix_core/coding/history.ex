@@ -14,6 +14,9 @@ defmodule FermixCore.Coding.History do
   @window 524_288
   @line_cap 16_777_216
   @helper_pages 4
+  # How many older Codex pages a cursor looks through for its turn, after
+  # newer turns pushed it off the page it was on.
+  @codex_seek 3
   @budget 28_000
   @anchor 4_194_304
   @type position :: {non_neg_integer(), String.t() | nil | :discard | map()}
@@ -28,9 +31,9 @@ defmodule FermixCore.Coding.History do
              copies: opts[:copies],
              helper: request["subagent"]
            }),
-         {:ok, offset, part} <- cursor(task, request["cursor"]),
-         {:ok, items} <- read(task, client, offset, opts) do
-      slice(items, task, Map.get(request, "limit", 50), part)
+         {:ok, offset, part, file} <- cursor(task, request["cursor"]),
+         {:ok, items, file} <- read(task, client, offset, opts, file) do
+      slice(items, Map.put(task, :file, file), Map.get(request, "limit", 50), part)
     else
       {:error, reason} -> {:error, reason}
       _ -> {:error, :invalid_reference}
@@ -45,7 +48,7 @@ defmodule FermixCore.Coding.History do
            Reference.open(ctx, id),
          task = Map.put(task, :helper, ref["helper"]),
          {:ok, offset} <- position(task.agent, source),
-         {:ok, {entries, _}} <- read(task, {:output, item, hash}, offset, opts),
+         {:ok, {entries, _}, _file} <- read(task, {:output, item, hash}, offset, opts, nil),
          [{_, [bytes]} | _] when is_binary(bytes) <- entries do
       {:ok,
        %{
@@ -142,7 +145,7 @@ defmodule FermixCore.Coding.History do
   defp recent(task, client, opts) do
     with {:ok, ref} when is_map(ref) <- Keyword.fetch(opts, :reference),
          task = Map.merge(task, %{reference: ref, audience: client, copies: opts[:copies]}),
-         {:ok, {entries, _}} <- read(task, client, {nil, 0}, opts) do
+         {:ok, {entries, _}, nil} <- read(task, client, {nil, nil}, opts, nil) do
       turns = entries |> Enum.flat_map(&elem(&1, 1)) |> Enum.chunk_by(& &1[:turn_ref])
       {:ok, turns |> Enum.reverse() |> Enum.concat()}
     else
@@ -253,17 +256,20 @@ defmodule FermixCore.Coding.History do
 
   defp text(_, _), do: nil
 
-  defp cursor(%{agent: "claude"}, nil), do: {:ok, {0, nil}, 0}
-  defp cursor(%{agent: "codex"}, nil), do: {:ok, {nil, 0}, 0}
+  # A cursor names a place in the history: a byte offset in the Claude
+  # transcript it was read from (`file`), which writing on leaves where it
+  # is, or a Codex item by its turn and its place in that turn.
+  defp cursor(%{agent: "claude"}, nil), do: {:ok, {0, nil}, 0, nil}
+  defp cursor(%{agent: "codex"}, nil), do: {:ok, {nil, nil}, 0, nil}
 
   defp cursor(task, token) when is_binary(token) and byte_size(token) <= 1024 do
     scope = page_scope(task)
 
-    with {:ok, %{"history" => index, "part" => n, "scope" => ^scope}}
+    with {:ok, %{"history" => index, "part" => n, "scope" => ^scope} = place}
          when is_integer(n) and n >= 0 <-
            Reference.open(task.reference, token),
          {:ok, offset} <- position(task.agent, index) do
-      {:ok, offset, n}
+      {:ok, offset, n, place["file"]}
     else
       _ -> {:error, :stale_page}
     end
@@ -279,17 +285,20 @@ defmodule FermixCore.Coding.History do
               (is_nil(group) or (is_binary(group) and byte_size(group) == 43)),
        do: {:ok, {n, group}}
 
-  defp position("codex", [cursor, n])
-       when (is_binary(cursor) or is_nil(cursor)) and is_integer(n) and n >= 0,
-       do: {:ok, {cursor, n}}
+  defp position("codex", [cursor, nil]) when is_binary(cursor) or is_nil(cursor),
+    do: {:ok, {cursor, nil}}
+
+  defp position("codex", [cursor, [turn, n]])
+       when (is_binary(cursor) or is_nil(cursor)) and is_binary(turn) and is_integer(n) and n >= 0,
+       do: {:ok, {cursor, {turn, n}}}
 
   defp position(_, _), do: {:error, :stale_page}
 
   defp token(_task, {nil, _}), do: {:ok, nil}
 
   defp token(task, {position, n}) do
-    handle =
-      Reference.issue(task.reference, %{history: position, part: n, scope: page_scope(task)})
+    place = %{history: position, part: n, scope: page_scope(task), file: task[:file]}
+    handle = Reference.issue(task.reference, place)
 
     if byte_size(handle) <= 1024, do: {:ok, handle}, else: {:error, :invalid_native_cursor}
   end
@@ -298,28 +307,45 @@ defmodule FermixCore.Coding.History do
     Protocol.digest(%{
       id: task.native_id,
       task: task.task_id,
-      rev: task[:revision],
       client: task.audience,
       helper: task[:helper]
     })
   end
 
-  defp read(%{agent: "claude"} = task, client, offset, opts),
-    do: transcript(task, opts, fn io, size, _ -> read_file(io, task, client, offset, size) end)
+  # A Claude read names the transcript it read, so a cursor from another
+  # file at the same path, one written anew, is `stale_page`.
+  defp read(%{agent: "claude"} = task, client, offset, opts, file) do
+    transcript(task, opts, fn io, size, path ->
+      with {:ok, id} <- same_file(path, file),
+           {:ok, page} <- read_file(io, task, client, offset, size),
+           do: {:ok, page, id}
+    end)
+  end
 
-  defp read(%{agent: "codex", native_id: id} = task, client, {cursor, skip}, opts)
+  defp read(%{agent: "codex", native_id: id} = task, client, {cursor, mark}, opts, nil)
        when is_binary(id) do
     with {:ok, exe} <- Vendors.binary("codex", opts),
          {:ok, conn} <- CodexRPC.open(exe, opts) do
       try do
-        read_codex(conn, task, client, cursor, skip)
+        with {:ok, page} <- read_codex(conn, task, client, cursor, mark), do: {:ok, page, nil}
       after
         CodexRPC.close(conn)
       end
     end
   end
 
-  defp read(_, _, _, _), do: {:error, :history_unavailable}
+  defp read(_, _, _, _, _), do: {:error, :history_unavailable}
+
+  defp same_file(path, file) do
+    case File.lstat(path) do
+      {:ok, %{inode: inode}} ->
+        id = Protocol.digest(%{path: path, inode: inode})
+        if file in [nil, id], do: {:ok, id}, else: {:error, :stale_page}
+
+      {:error, _} ->
+        {:error, :history_unavailable}
+    end
+  end
 
   # Open a Claude session's own transcript, or a helper's beside it, under
   # the approved profile and hand it, with its size and checked path, to
@@ -491,35 +517,62 @@ defmodule FermixCore.Coding.History do
   defp attribute(items, {:output, _, _}, _), do: items
   defp attribute(items, _, ref), do: Enum.map(items, &Map.put(&1, :turn_ref, ref))
 
-  defp read_codex(conn, task, client, cursor, skip) do
+  # Each item's place is its turn and its index in that turn, which a turn
+  # that grows keeps; a page resumes at the place its cursor names, looking
+  # through a few older pages when newer turns pushed that turn down.
+  defp read_codex(conn, task, client, cursor, mark) do
+    with {:ok, thread, next} <- codex_thread(conn, task),
+         do: codex_pages(next, task, client, {thread, cursor}, mark, 0)
+  end
+
+  defp codex_pages(_conn, _task, _client, _at, _mark, @codex_seek), do: {:error, :stale_page}
+
+  defp codex_pages(conn, task, client, {thread, cursor}, mark, n) do
     params = %{
-      "threadId" => task.native_id,
+      "threadId" => thread,
       "limit" => 3,
       "sortDirection" => direction(task),
       "itemsView" => "full",
       "cursor" => cursor
     }
 
-    with {:ok, thread, next} <- codex_thread(conn, task),
-         {:ok, %{"data" => turns} = page, _} when is_list(turns) <-
-           CodexRPC.call(next, 3, "thread/turns/list", %{params | "threadId" => thread}) do
-      entries =
-        for %{"items" => items} = turn <- turns,
-            is_list(items),
-            item <- items,
-            projected = project(task, client, item, [cursor, 0]),
-            projected != [],
-            do: attribute(projected, client, codex_turn(task, turn["id"]))
+    with {:ok, %{"data" => turns} = page, next} when is_list(turns) <-
+           CodexRPC.call(conn, 3 + 10 * n, "thread/turns/list", params) do
+      older = page["nextCursor"]
 
-      numbered =
-        entries
-        |> Enum.with_index()
-        |> Enum.drop(skip)
-        |> Enum.map(fn {group, i} -> {[cursor, i], group} end)
+      case resume(codex_entries(task, client, turns, cursor), mark) do
+        {:ok, entries} ->
+          {:ok, {entries, if(older, do: [older, nil])}}
 
-      {:ok, {numbered, if(page["nextCursor"], do: [page["nextCursor"], 0])}}
+        :missing when is_binary(older) ->
+          codex_pages(next, task, client, {thread, older}, mark, n + 1)
+
+        :missing ->
+          {:error, :stale_page}
+      end
     else
       _ -> {:error, :history_unavailable}
+    end
+  end
+
+  defp codex_entries(task, client, turns, cursor) do
+    for %{"items" => items, "id" => turn} = native <- turns,
+        is_list(items) and is_binary(turn),
+        {item, i} <- Enum.with_index(items),
+        projected = project(task, client, item, [cursor, nil]),
+        projected != [],
+        do: {[cursor, [turn, i]], attribute(projected, client, codex_turn(task, native["id"]))}
+  end
+
+  defp resume(entries, nil), do: {:ok, entries}
+
+  defp resume(entries, {turn, n}) do
+    case Enum.drop_while(entries, fn {[_, [t, i]], _} -> t != turn or i < n end) do
+      [] ->
+        if Enum.any?(entries, &match?({[_, [^turn, _]], _}, &1)), do: {:ok, []}, else: :missing
+
+      rest ->
+        {:ok, rest}
     end
   end
 

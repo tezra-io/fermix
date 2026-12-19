@@ -799,8 +799,10 @@ defmodule FermixCore.Coding.HistoryTest do
     refute inspect(chips) =~ "/copies"
   end
 
-  test "a page token belongs to one grant, revision and display class", ctx do
-    File.write!(ctx.task.source_path, assistant("First") <> assistant("Second"))
+  test "a page token belongs to one grant, display class and transcript, and reads on while it grows",
+       ctx do
+    path = ctx.task.source_path
+    File.write!(path, assistant("First") <> assistant("Second"))
 
     assert {:ok, %{next_cursor: token}} =
              History.page(ctx.task, :desktop, %{"limit" => 1}, ctx.opts)
@@ -809,12 +811,85 @@ defmodule FermixCore.Coding.HistoryTest do
     assert {:error, :stale_page} = History.page(ctx.task, :phone, req, ctx.opts)
     other = put_in(ctx.opts, [:reference, :aad], "different-owner-or-revision")
     assert {:error, :stale_page} = History.page(ctx.task, :desktop, req, other)
-
-    assert {:error, :stale_page} =
-             History.page(Map.put(ctx.task, :revision, 3), :desktop, req, ctx.opts)
-
-    assert {:ok, %{items: [%{text: "Second"}]}} = History.page(ctx.task, :desktop, req, ctx.opts)
     assert {:error, _} = Jason.decode(Base.url_decode64!(token, padding: false))
+
+    # The session is written while the app pages: its row moved, its place did not.
+    File.write!(path, assistant("Third"), [:append])
+    grown = Map.put(ctx.task, :revision, 3)
+
+    assert {:ok, %{items: [%{text: "Second"}, %{text: "Third"}]}} =
+             History.page(grown, :desktop, req, ctx.opts)
+
+    # A transcript written anew is another file: its places are not this one's.
+    fresh = path <> ".new"
+    File.write!(fresh, assistant("First") <> assistant("Rewritten"))
+    File.rename!(fresh, path)
+    assert {:error, :stale_page} = History.page(grown, :desktop, req, ctx.opts)
+  end
+
+  test "a Codex history page reads on at the same item while the session is written" do
+    home = SafeRm.make_tmp_dir!("code-codex-pages")
+    on_exit(fn -> SafeRm.rm_rf!(home) end)
+    turns = Path.join(home, "turns.json")
+
+    said =
+      &%{"type" => "userMessage", "id" => &1, "content" => [%{"type" => "text", "text" => &2}]}
+
+    reply = &%{"type" => "agentMessage", "id" => &1, "text" => &2}
+
+    first = %{
+      "id" => "turn-1",
+      "items" => [said.("u1", "Count"), reply.("m1", "One"), reply.("m2", "Two")]
+    }
+
+    second = %{"id" => "turn-2", "items" => [said.("u2", "Again")]}
+    put = &File.write!(turns, Jason.encode!(%{"data" => &1, "nextCursor" => nil}))
+    put.([second, first])
+    stub = Path.join(home, "codex")
+
+    File.write!(stub, """
+    #!/bin/sh
+    set -eu
+    if [ "$1" = --version ]; then echo 'codex-cli 0.178.0'; exit 0; fi
+    IFS= read -r initialize
+    echo '{"id":1,"result":{"userAgent":"codex-cli/0.178.0"}}'
+    IFS= read -r initialized
+    while IFS= read -r line; do
+      id=$(printf '%s' "$line" | sed -E 's/^[{]"id":([0-9]+).*/\\1/')
+      case "$line" in
+        *'"thread/read"'*) echo "{\\"id\\":$id,\\"result\\":{\\"thread\\":{\\"id\\":\\"session\\"}}}" ;;
+        *'"thread/turns/list"'*) printf '{"id":%s,"result":%s}\\n' "$id" "$(cat #{turns})" ;;
+        *) exit 1 ;;
+      esac
+    done
+    """)
+
+    File.chmod!(stub, 0o700)
+
+    opts = [
+      worker: start_supervised!({FermixCore.Coding.WorkerManager, name: nil}),
+      home: home,
+      user: "owner",
+      path: "/bin:/usr/bin",
+      find_executable: fn name -> if name == "codex", do: stub end,
+      codex_home: Path.join(home, "codex-state"),
+      reference: %{key: :crypto.strong_rand_bytes(32), aad: "one-owner"}
+    ]
+
+    task = %{task_id: "t", account_id: "me", native_id: "session", agent: "codex", cwd: nil}
+
+    assert {:ok, %{items: [%{text: "Again"}, %{text: "Count"}], next_cursor: cursor}} =
+             History.page(task, :phone, %{"limit" => 2}, opts)
+
+    # The newest turn grows and a new one starts before the next page.
+    put.([
+      %{"id" => "turn-3", "items" => [said.("u3", "Later")]},
+      %{second | "items" => second["items"] ++ [reply.("m3", "Done")]},
+      first
+    ])
+
+    assert {:ok, %{items: [%{text: "One"}, %{text: "Two"}], next_cursor: nil}} =
+             History.page(task, :phone, %{"cursor" => cursor}, opts)
   end
 
   test "one native block spanning multiple pages cannot hide the final reply", ctx do
