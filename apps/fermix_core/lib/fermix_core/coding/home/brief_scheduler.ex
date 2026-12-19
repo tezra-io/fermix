@@ -1,4 +1,4 @@
-defmodule FermixCore.Coding.BriefScheduler do
+defmodule FermixCore.Coding.Home.BriefScheduler do
   @moduledoc """
   Primary-only. One supervised batch at a time, with no timer or model
   traffic while sharing is off. Settings changes cancel outstanding work
@@ -6,8 +6,8 @@ defmodule FermixCore.Coding.BriefScheduler do
   """
   use GenServer
   require Logger
-  alias FermixCore.Coding.BriefBatch
-  alias FermixCore.Coding.Briefs
+  alias FermixCore.Coding.Home.BriefBatch
+  alias FermixCore.Coding.Home.Briefs
   alias FermixCore.Memory.Repo
 
   @interval :timer.minutes(5)

@@ -11,9 +11,9 @@ defmodule FermixChannels.Companion.CodeChannel do
   require Logger
 
   alias FermixChannels.Companion.Inbox
-  alias FermixCore.Coding.Alert
+  alias FermixCore.Coding.Home.Alert
+  alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Service
 
   @in_flight 8
   @budget 1_048_576

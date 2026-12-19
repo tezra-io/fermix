@@ -1,4 +1,4 @@
-defmodule FermixCore.Coding.Alert do
+defmodule FermixCore.Coding.Home.Alert do
   @moduledoc """
   One leased delivery. Recheck the grant, live decision and exact unread
   revision. The only fields offered to a push transport are the route
@@ -6,7 +6,7 @@ defmodule FermixCore.Coding.Alert do
   """
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Sync
-  alias FermixCore.Coding.Service
+  alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Telemetry
   alias FermixCore.Memory.Repo
 

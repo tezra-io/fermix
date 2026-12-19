@@ -3,7 +3,7 @@ defmodule FermixCore.Tools.CodingBrief do
   @behaviour FermixCore.Capabilities.Builtin.Tool
 
   alias FermixCore.Capabilities.Builtin.Tool
-  alias FermixCore.Coding.BriefRecall
+  alias FermixCore.Coding.Home.BriefRecall
   alias FermixCore.Tools.Support
 
   @impl true

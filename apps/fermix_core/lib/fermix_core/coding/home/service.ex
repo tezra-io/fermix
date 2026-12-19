@@ -1,13 +1,10 @@
-defmodule FermixCore.Coding.Service do
+defmodule FermixCore.Coding.Home.Service do
   @moduledoc """
   The home entry point for the first-party Code channel. Transport supplies
   the identity. Only the selected executor resolves file and vendor handles.
   No request on this path is a personal-agent message.
   """
 
-  alias FermixCore.Coding.Briefs
-  alias FermixCore.Coding.Cutover
-  alias FermixCore.Coding.Dictation
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Capacity
@@ -17,9 +14,12 @@ defmodule FermixCore.Coding.Service do
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.Sync
-  alias FermixCore.Coding.Follow
+  alias FermixCore.Coding.Home.Briefs
+  alias FermixCore.Coding.Home.Cutover
+  alias FermixCore.Coding.Home.Dictation
+  alias FermixCore.Coding.Home.Follow
+  alias FermixCore.Coding.Home.Route
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Route
   alias FermixCore.Coding.Store.Projects
   alias FermixCore.Coding.Store.Requests
   alias FermixCore.Coding.Telemetry

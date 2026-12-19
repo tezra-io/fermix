@@ -4,10 +4,10 @@ defmodule FermixCore.Coding.JournalTest do
   import ExUnit.CaptureLog
 
   alias Exqlite.Sqlite3
-  alias FermixCore.Coding.Cutover
   alias FermixCore.Coding.Executor.Sources
   alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Home.Cutover
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Journal
   alias FermixCore.Coding.Store.Recovery

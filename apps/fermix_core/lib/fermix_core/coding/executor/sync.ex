@@ -8,9 +8,9 @@ defmodule FermixCore.Coding.Executor.Sync do
 
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Live
+  alias FermixCore.Coding.Home.Route
+  alias FermixCore.Coding.Home.Stops
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Route
-  alias FermixCore.Coding.Stops
   alias FermixCore.Coding.Store.Journal
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo

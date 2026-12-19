@@ -45,7 +45,7 @@ defmodule FermixCore.Computers.Invocation do
 
   require Logger
 
-  alias FermixCore.Coding.Route
+  alias FermixCore.Coding.Home.Route
   alias FermixCore.Computers
   alias FermixCore.Computers.Calls
   alias FermixCore.Computers.Capabilities.Coding

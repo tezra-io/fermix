@@ -1,4 +1,4 @@
-defmodule FermixCore.Coding.Route do
+defmodule FermixCore.Coding.Home.Route do
   @moduledoc """
   The home binds the exact computer announced over its authenticated link.
   A transport invocation is replaceable. The caller, executor, grant and

@@ -5,14 +5,14 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
   import ExUnit.CaptureLog
 
   alias FermixChannels.Test.TwoEngines
-  alias FermixCore.Coding.BriefBatch
-  alias FermixCore.Coding.Cutover
   alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Index
-  alias FermixCore.Coding.Follow
-  alias FermixCore.Coding.Service
+  alias FermixCore.Coding.Home.BriefBatch
+  alias FermixCore.Coding.Home.Cutover
+  alias FermixCore.Coding.Home.Follow
+  alias FermixCore.Coding.Home.Service
   alias FermixCore.Computers
   alias FermixCore.Computers.Capabilities.Coding
   alias FermixCore.Computers.Switches

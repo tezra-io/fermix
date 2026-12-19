@@ -9,7 +9,7 @@ defmodule FermixCore.Harness.Ledger do
   (reconciliation, tests) and the ledger keeps it.
   """
 
-  alias FermixCore.Coding.Cutover
+  alias FermixCore.Coding.Home.Cutover
   alias FermixCore.Coding.Store.OneShot
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.MachineStore

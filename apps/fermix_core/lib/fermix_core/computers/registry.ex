@@ -48,7 +48,7 @@ defmodule FermixCore.Computers.Registry do
 
   require Logger
 
-  alias FermixCore.Coding.Follow
+  alias FermixCore.Coding.Home.Follow
   alias FermixCore.Computers.Capabilities.Coding
   alias FermixCore.Computers.Capabilities.Places
   alias FermixCore.Computers.Offers

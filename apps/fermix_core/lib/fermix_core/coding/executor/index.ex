@@ -16,7 +16,7 @@ defmodule FermixCore.Coding.Executor.Index do
   alias FermixCore.Coding.Executor.Repair
   alias FermixCore.Coding.Executor.Sources
   alias FermixCore.Coding.Executor.Watcher
-  alias FermixCore.Coding.Follow
+  alias FermixCore.Coding.Home.Follow
   alias FermixCore.Coding.Store.Recovery
   alias FermixCore.Computers.Switches
   alias FermixCore.Harness.Config

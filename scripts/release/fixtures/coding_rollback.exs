@@ -3,7 +3,7 @@ defmodule Fermix.CodingRollback do
   The candidate's half of the packaged rollback rehearsal, run inside an
   isolated release eval; the target's half is `coding_target.exs`.
   """
-  alias FermixCore.Coding.{Cutover, Journal, Protocol}
+  alias FermixCore.Coding.{Home.Cutover, Protocol, Store.Journal}
   alias FermixCore.Harness.{Config, Ledger, MachineStore, VendorConfig}
   alias FermixCore.Memory.Repo
   alias FermixCore.Setup.ConfigStore

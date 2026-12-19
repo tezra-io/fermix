@@ -1,4 +1,4 @@
-defmodule FermixCore.Coding.Cutover do
+defmodule FermixCore.Coding.Home.Cutover do
   @moduledoc """
   Moves the execution half of the old ledger once. Each store commits only
   its own records. A lost reply after either commit resumes from durable

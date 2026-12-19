@@ -2,9 +2,9 @@ defmodule FermixCore.Coding.BriefCaptureTest do
   # A real Code turn on a shared project, from the owner's words and the
   # agent's final reply through the summary call to the saved brief.
   use ExUnit.Case, async: true
-  alias FermixCore.Coding.BriefBatch
   alias FermixCore.Coding.Executor.Index
-  alias FermixCore.Coding.Service
+  alias FermixCore.Coding.Home.BriefBatch
+  alias FermixCore.Coding.Home.Service
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodeBriefs
   alias FermixTestSupport.CodingDriver

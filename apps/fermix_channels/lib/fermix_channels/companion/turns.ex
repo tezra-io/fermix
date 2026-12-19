@@ -127,7 +127,7 @@ defmodule FermixChannels.Companion.Turns do
   alias FermixCore.Agents.ConversationKey
   alias FermixCore.Agents.LiveCallTurn
   alias FermixCore.Agents.TurnRunner
-  alias FermixCore.Coding.BriefRecall
+  alias FermixCore.Coding.Home.BriefRecall
   alias FermixCore.ReplyBlocks
   alias FermixCore.Telemetry
   alias FermixCore.Tools.HarnessSupport

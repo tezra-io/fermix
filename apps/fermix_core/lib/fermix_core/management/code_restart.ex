@@ -6,7 +6,7 @@ defmodule FermixCore.Management.CodeRestart do
   """
   require Logger
   alias FermixCore.Coding.Executor.Live
-  alias FermixCore.Coding.Follow
+  alias FermixCore.Coding.Home.Follow
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Management.Lifecycle
   alias FermixCore.Management.PhoneCalls

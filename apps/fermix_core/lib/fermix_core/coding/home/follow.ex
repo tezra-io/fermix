@@ -1,4 +1,4 @@
-defmodule FermixCore.Coding.Follow do
+defmodule FermixCore.Coding.Home.Follow do
   @moduledoc """
   Owns the home's per-computer change subscriptions. A standing watch
   has one bounded request on the linked computer. Its renewal is also a
@@ -9,7 +9,7 @@ defmodule FermixCore.Coding.Follow do
 
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Sync
-  alias FermixCore.Coding.Service
+  alias FermixCore.Coding.Home.Service
   alias FermixCore.Harness.Config
   alias FermixCore.Memory.Repo
 

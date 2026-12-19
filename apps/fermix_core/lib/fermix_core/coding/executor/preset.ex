@@ -4,9 +4,9 @@ defmodule FermixCore.Coding.Executor.Preset do
   sandbox and redaction checks. They share the machine's one-shot quota and
   roots, and create neither a chat delivery nor a Code completion alert.
   """
-  alias FermixCore.Coding.Cutover
   alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Home.Cutover
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.Consent

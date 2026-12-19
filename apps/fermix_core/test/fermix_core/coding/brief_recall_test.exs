@@ -3,8 +3,8 @@ defmodule FermixCore.Coding.BriefRecallTest do
   alias FermixCore.AgentLoop
   alias FermixCore.Capabilities.Builtin
   alias FermixCore.Capabilities.UntrustedContent
-  alias FermixCore.Coding.BriefBatch
-  alias FermixCore.Coding.BriefRecall
+  alias FermixCore.Coding.Home.BriefBatch
+  alias FermixCore.Coding.Home.BriefRecall
   alias FermixCore.Tools.CodingBrief
   import FermixTestSupport.CodeBriefs
 

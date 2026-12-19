@@ -9,7 +9,7 @@ defmodule FermixChannels.Companion.CodeDispatcher do
   alias FermixChannels.Mobile.Push
   alias FermixChannels.Mobile.Served
   alias FermixChannels.Mobile.Supervisor, as: MobileSupervisor
-  alias FermixCore.Coding.Alert
+  alias FermixCore.Coding.Home.Alert
   alias FermixCore.Coding.Protocol
   alias FermixCore.Memory.Repo
 

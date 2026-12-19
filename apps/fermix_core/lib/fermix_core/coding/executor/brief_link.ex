@@ -4,7 +4,7 @@ defmodule FermixCore.Coding.Executor.BriefLink do
   results or forge a generation. A linked computer never receives a model
   credential or the home agent's history.
   """
-  alias FermixCore.Coding.Route
+  alias FermixCore.Coding.Home.Route
   alias FermixCore.Harness.MachineStore
 
   @keys ~w(type project_id generation executor_id binding_revision action)

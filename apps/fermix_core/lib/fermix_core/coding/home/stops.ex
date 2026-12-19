@@ -1,13 +1,13 @@
-defmodule FermixCore.Coding.Stops do
+defmodule FermixCore.Coding.Home.Stops do
   @moduledoc """
   The primary can accept an explicit Stop for a linked turn while its computer
   is asleep. Keep the validated, content-free request with its route until the
   executor confirms it. Only Stop can be delivered on reconnect. A new hello
   must still match the requesting device, grant, home epoch and computer.
   """
+  alias FermixCore.Coding.Home.Route
+  alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Route
-  alias FermixCore.Coding.Service
   alias FermixCore.Memory.Repo
   alias FermixCore.StoreSql, as: DB
 

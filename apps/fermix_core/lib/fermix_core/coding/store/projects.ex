@@ -5,7 +5,7 @@ defmodule FermixCore.Coding.Store.Projects do
   First Send reads the destination in the same transaction as its route.
   """
   alias FermixCore.Coding.Executor.Native
-  alias FermixCore.Coding.Route
+  alias FermixCore.Coding.Home.Route
   alias FermixCore.Memory.Repo
   alias FermixCore.StoreSql, as: DB
 

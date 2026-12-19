@@ -29,7 +29,7 @@ defmodule FermixChannels.Companion.Fanout do
   alias FermixChannels.Channels.Mobile
   alias FermixChannels.Mobile.DeviceRegistry
   alias FermixChannels.Mobile.Protocol, as: MobileProtocol
-  alias FermixCore.Coding.BriefRecall
+  alias FermixCore.Coding.Home.BriefRecall
   alias FermixCore.Companion.Protocol, as: CompanionProtocol
 
   @typedoc "One of the two companion transports: the Mac's socket or the phones."

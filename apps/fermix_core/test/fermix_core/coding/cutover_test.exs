@@ -2,7 +2,7 @@ defmodule FermixCore.Coding.CutoverTest do
   use ExUnit.Case, async: true
 
   alias Exqlite.Sqlite3
-  alias FermixCore.Coding.Cutover
+  alias FermixCore.Coding.Home.Cutover
   alias FermixCore.Coding.Store.OneShot
   alias FermixCore.Harness.Ledger
   alias FermixCore.Harness.MachineStore

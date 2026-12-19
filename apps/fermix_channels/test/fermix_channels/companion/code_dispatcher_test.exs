@@ -1,9 +1,9 @@
 defmodule FermixChannels.Companion.CodeDispatcherTest do
   use ExUnit.Case, async: true
   alias FermixChannels.Companion.CodeDispatcher
-  alias FermixCore.Coding.Alert
   alias FermixCore.Coding.Executor.Activity
-  alias FermixCore.Coding.Service
+  alias FermixCore.Coding.Home.Alert
+  alias FermixCore.Coding.Home.Service
   alias FermixTestSupport.TelemetryCapture
   import FermixTestSupport.CodeNotices
   import FermixTestSupport.CodingDriver, only: [request: 3]

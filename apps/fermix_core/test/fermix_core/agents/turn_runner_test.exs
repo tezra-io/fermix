@@ -13,8 +13,8 @@ defmodule FermixCore.Agents.TurnRunnerTest do
   alias FermixCore.Capabilities.Capability
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
   alias FermixCore.Checklists.Registry, as: ChecklistRegistry
-  alias FermixCore.Coding.BriefBatch
-  alias FermixCore.Coding.BriefRecall
+  alias FermixCore.Coding.Home.BriefBatch
+  alias FermixCore.Coding.Home.BriefRecall
   alias FermixCore.ComputerHistory.Gate.Snapshot
   alias FermixCore.ComputerHistory.Taint
   alias FermixCore.ComputerUse.Safety

@@ -1,4 +1,4 @@
-defmodule FermixCore.Coding.BriefBatch do
+defmodule FermixCore.Coding.Home.BriefBatch do
   @moduledoc """
   A home sweep is sequential and bounded across all its computers. Count a
   call durably before sending. A dropped response still used a daily slot.
@@ -6,10 +6,10 @@ defmodule FermixCore.Coding.BriefBatch do
   """
   require Logger
   alias FermixCore.Coding.BriefEvidence
-  alias FermixCore.Coding.Briefs
   alias FermixCore.Coding.Executor.BriefLink
+  alias FermixCore.Coding.Home.Briefs
+  alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Service
   alias FermixCore.Providers.Adapter
 
   @instruction """

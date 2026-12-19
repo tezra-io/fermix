@@ -1,4 +1,4 @@
-defmodule FermixCore.Coding.Dictation do
+defmodule FermixCore.Coding.Home.Dictation do
   @moduledoc """
   One single-use recording per device on the home. The execution computer
   verifies access to an existing task but never receives audio or draft
@@ -6,9 +6,9 @@ defmodule FermixCore.Coding.Dictation do
   """
   use GenServer, restart: :temporary
   require Logger
-  alias FermixCore.Coding.Clip
   alias FermixCore.Coding.Executor.Native
-  alias FermixCore.Coding.Route
+  alias FermixCore.Coding.Home.Clip
+  alias FermixCore.Coding.Home.Route
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Transcription
 

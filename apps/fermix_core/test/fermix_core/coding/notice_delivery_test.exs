@@ -1,7 +1,7 @@
 defmodule FermixCore.Coding.NoticeDeliveryTest do
   use ExUnit.Case, async: true
   alias Exqlite.Sqlite3
-  alias FermixCore.Coding.Service
+  alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Store.Schema
   alias FermixCore.Memory.Repo
   alias FermixCore.StoreSql, as: DB

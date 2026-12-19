@@ -3,8 +3,8 @@ defmodule FermixCore.Coding.ProtocolTest do
 
   alias FermixCoding.Claude.Approvals
   alias FermixCore.Coding.Executor.Decision
+  alias FermixCore.Coding.Home.Route
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Route
   alias FermixCore.Computers.Capabilities.Coding
   alias FermixCore.Computers.Outcome
 

@@ -2,8 +2,8 @@ defmodule FermixTestSupport.CodeNotices do
   @moduledoc "One isolated primary, durable device registrations and content-free test events."
   import ExUnit.Callbacks
   import ExUnit.Assertions
+  alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Service
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm

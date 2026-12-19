@@ -65,7 +65,7 @@ defmodule FermixChannels.Mobile.DeviceRegistry do
   alias FermixChannels.Mobile.DeviceStore
   alias FermixChannels.Mobile.Iroh.Helper
   alias FermixChannels.Telemetry
-  alias FermixCore.Coding.Service, as: CodingService
+  alias FermixCore.Coding.Home.Service, as: CodingService
 
   @type device_id :: String.t()
   @type profile_id :: String.t()

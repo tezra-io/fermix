@@ -1,9 +1,9 @@
 defmodule FermixCore.Coding.BriefsTest do
   use ExUnit.Case, async: true
-  alias FermixCore.Coding.BriefBatch
-  alias FermixCore.Coding.Briefs
-  alias FermixCore.Coding.BriefScheduler
-  alias FermixCore.Coding.Service
+  alias FermixCore.Coding.Home.BriefBatch
+  alias FermixCore.Coding.Home.Briefs
+  alias FermixCore.Coding.Home.BriefScheduler
+  alias FermixCore.Coding.Home.Service
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodingDriver
   import FermixTestSupport.CodeBriefs

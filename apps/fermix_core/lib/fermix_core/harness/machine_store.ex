@@ -47,12 +47,12 @@ defmodule FermixCore.Harness.MachineStore do
   require Logger
 
   alias Exqlite.Sqlite3
-  alias FermixCore.Coding.Cutover
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.BootIdentity
   alias FermixCore.Coding.Executor.ReviewPolicy
-  alias FermixCore.Coding.Follow
+  alias FermixCore.Coding.Home.Cutover
+  alias FermixCore.Coding.Home.Follow
   alias FermixCore.Coding.Store.Admission
   alias FermixCore.Coding.Store.Binding
   alias FermixCore.Coding.Store.BriefStore

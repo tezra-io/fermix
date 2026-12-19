@@ -1,4 +1,4 @@
-defmodule FermixCore.Coding.BriefRecall do
+defmodule FermixCore.Coding.Home.BriefRecall do
   @moduledoc """
   Owner-only, read-only project context for one authenticated app turn.
   Freeze the allowed set once. Revalidation can take access away but can
@@ -13,9 +13,9 @@ defmodule FermixCore.Coding.BriefRecall do
   require Logger
   alias FermixCore.Capabilities.AccessGate
   alias FermixCore.Coding.BriefEvidence
-  alias FermixCore.Coding.Briefs
   alias FermixCore.Coding.Executor.BriefLink
-  alias FermixCore.Coding.Service
+  alias FermixCore.Coding.Home.Briefs
+  alias FermixCore.Coding.Home.Service
 
   @source {:tool, "coding_brief"}
   @kinds %{"observed" => "Observed", "agent" => "Agent report", "owner" => "Owner"}

@@ -6,7 +6,7 @@ defmodule FermixCore.Coding.ExecutionTest do
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.WorkerManager
-  alias FermixCore.Coding.Service
+  alias FermixCore.Coding.Home.Service
   alias FermixCore.CommandRunner
   alias FermixCore.Harness.Ledger
   alias FermixCore.Harness.MachineStore

@@ -1,4 +1,4 @@
-defmodule FermixCore.Coding.Clip do
+defmodule FermixCore.Coding.Home.Clip do
   @moduledoc "Verify completed mono PCM or Android Ogg Opus recordings before transcription."
 
   @max_ms 600_000

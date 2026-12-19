@@ -1942,7 +1942,7 @@ defmodule FermixOpik.AggregationTest do
   test "a project-summary call and a Code dictation are their own kinds, not subagents" do
     # Both are headless single provider calls with no bookend events: the
     # provider span creates the session, so the kind rides the id prefix
-    # (`Coding.BriefBatch`, `Coding.Dictation`).
+    # (`Coding.Home.BriefBatch`, `Coding.Home.Dictation`).
     {state, closed} =
       run([
         {[:fermix, :provider, :call], %{duration_ms: 700},

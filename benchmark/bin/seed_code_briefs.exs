@@ -2,8 +2,8 @@
 defmodule SeedCodeBriefs do
   @moduledoc false
   alias FermixCore.BootProfile
-  alias FermixCore.Coding.Briefs
-  alias FermixCore.Coding.Service
+  alias FermixCore.Coding.Home.Briefs
+  alias FermixCore.Coding.Home.Service
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Home.Epoch
   alias FermixCore.Memory.Config

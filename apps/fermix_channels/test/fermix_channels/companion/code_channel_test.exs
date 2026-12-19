@@ -8,12 +8,12 @@ defmodule FermixChannels.Companion.CodeChannelTest do
   alias FermixChannels.Mobile.MediaStore
   alias FermixCore.AgentLoop
   alias FermixCore.Agents.MainAgent
-  alias FermixCore.Coding.Alert
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Execution
   alias FermixCore.Coding.Executor.Index
-  alias FermixCore.Coding.Service
+  alias FermixCore.Coding.Home.Alert
+  alias FermixCore.Coding.Home.Service
   alias FermixCore.Harness.Continuation
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.ConversationStore

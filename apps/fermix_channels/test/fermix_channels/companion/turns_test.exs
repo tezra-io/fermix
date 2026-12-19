@@ -33,7 +33,7 @@ defmodule FermixChannels.Companion.TurnsTest do
   alias FermixChannels.Test.PhonesServed
   alias FermixCore.Agents.ConversationKey
   alias FermixCore.Agents.TurnRunner
-  alias FermixCore.Coding.BriefRecall
+  alias FermixCore.Coding.Home.BriefRecall
   alias FermixCore.Companion.Protocol, as: CompanionProtocol
   alias FermixCore.Companion.Timeline
   alias FermixCore.Memory.ConversationStore

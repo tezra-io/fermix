@@ -1,4 +1,4 @@
-defmodule FermixCore.Coding.Briefs do
+defmodule FermixCore.Coding.Home.Briefs do
   @moduledoc """
   An owner selects a project and a single summarizer. The grant names the
   exact endpoints and models that may see a brief in a private app turn.

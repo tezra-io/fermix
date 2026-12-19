@@ -4,8 +4,8 @@ defmodule FermixCore.Coding.Store.Requests do
   Only stable, non-content receipt fields are kept. An uncertain send can
   be inspected on the original machine. It is never dispatched a second time.
   """
+  alias FermixCore.Coding.Home.Stops
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Stops
   alias FermixCore.Coding.Store.Projects
   alias FermixCore.Memory.Repo
   alias FermixCore.StoreSql, as: DB

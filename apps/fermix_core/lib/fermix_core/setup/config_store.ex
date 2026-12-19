@@ -15,9 +15,9 @@ defmodule FermixCore.Setup.ConfigStore do
   alias FermixCore.Capabilities.MCP.OAuth.Grant, as: McpGrant
   alias FermixCore.Capabilities.MCP.Secrets, as: McpSecrets
   alias FermixCore.Capabilities.MCP.Supervisor, as: McpSupervisor
-  alias FermixCore.Coding.Briefs
-  alias FermixCore.Coding.BriefScheduler
-  alias FermixCore.Coding.Service, as: CodingService
+  alias FermixCore.Coding.Home.Briefs
+  alias FermixCore.Coding.Home.BriefScheduler
+  alias FermixCore.Coding.Home.Service, as: CodingService
   alias FermixCore.ComputerHistory.Config, as: ComputerHistoryConfig
   alias FermixCore.Computers.Switches, as: ComputerSwitches
   alias FermixCore.ComputerUse.Config, as: ComputerUseConfig

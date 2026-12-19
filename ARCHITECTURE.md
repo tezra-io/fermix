@@ -1585,7 +1585,7 @@ and `Consent` (`[fermix_core.harness] approved`, this computer's own in its
 the receipt, all physical write roots and the appropriate capacity in one
 transaction. Interactive and one-shot work have separate limits and the
 same checkout locks. `Memory.Repo` keeps the home route, continuation and
-delivery projection. `Coding.Cutover` freezes the legacy inventory and
+delivery projection. `Coding.Home.Cutover` freezes the legacy inventory and
 verifies the machine commit before enabling admission. Rollback requires
 the compatibility reader that honors the fence and preserves `code_briefs`.
 New work verifies the executor and its import marker against this home's
@@ -1629,7 +1629,7 @@ worker and requires reconciliation. No supervisor retries a paid turn.
 
 The primary owns app consent, request receipts, project destinations and
 the notification inbox. It records consent only after the selected executor
-accepts Continue. `Coding.Route` sends a linked request over the existing
+accepts Continue. `Coding.Home.Route` sends a linked request over the existing
 computer connection. `Coding.Store.Requests` preserves an uncertain result until
 the original executor can answer a status query. On the execution computer
 `Coding.Executor.Index` tracks CLI history and `Coding.Executor.Live` owns the interactive

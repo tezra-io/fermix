@@ -2096,8 +2096,8 @@ defmodule FermixOpik.Aggregation do
   # cycle, parented to it: its own kind, so a rewrite of current work is never
   # read as one more window summary.
   defp infer_kind("computer_history_rollup:" <> _), do: :computer_history_rollup
-  # A project-summary call (`Coding.BriefBatch`, "code_brief_<attempt digest>")
-  # and a Code dictation (`Coding.Dictation`, "dictation_<id>") are headless
+  # A project-summary call (`Coding.Home.BriefBatch`, "code_brief_<attempt digest>")
+  # and a Code dictation (`Coding.Home.Dictation`, "dictation_<id>") are headless
   # single provider calls with no bookends, like the summarizer above: keep
   # the prefixes in lockstep with those modules, or each reads as a
   # `:subagent` phantom root.

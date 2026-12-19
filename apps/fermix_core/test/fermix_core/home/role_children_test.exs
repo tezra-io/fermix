@@ -87,7 +87,7 @@ defmodule FermixCore.Home.RoleChildrenTest do
   defp tree(role), do: Enum.reject(full_tree(role), &(module(&1) in @host_decided))
 
   test "only a primary daemon follows other executors, independently of personal turn restarts" do
-    follow = FermixCore.Coding.Follow
+    follow = FermixCore.Coding.Home.Follow
     assert follow in modules(full_tree(:primary))
     refute follow in modules(full_tree(:device))
     refute follow in modules(full_tree(:candidate))
@@ -95,7 +95,7 @@ defmodule FermixCore.Home.RoleChildrenTest do
   end
 
   test "only the serving primary schedules project summaries after its Repo starts" do
-    scheduler = FermixCore.Coding.BriefScheduler
+    scheduler = FermixCore.Coding.Home.BriefScheduler
     primary = modules(full_tree(:primary))
     assert scheduler in primary
 

@@ -40,7 +40,7 @@ defmodule FermixCore.Agents.TurnRunner do
   alias FermixCore.Attachments.Workspace
   alias FermixCore.Capabilities.UntrustedContent
   alias FermixCore.Checklists.Note, as: ChecklistNote
-  alias FermixCore.Coding.BriefRecall
+  alias FermixCore.Coding.Home.BriefRecall
   alias FermixCore.ComputerHistory.Gate, as: ComputerHistoryGate
   alias FermixCore.ComputerHistory.RecentActivity
   alias FermixCore.ComputerHistory.Taint
