@@ -1,18 +1,19 @@
 defmodule FermixOpik.Sender do
   @moduledoc """
-  Serializes trace deliveries to Opik off the agent's hot path.
+  Serializes trace deliveries to one destination off the agent's hot path.
 
-  Closed traces are cast here and shipped one at a time. The `Aggregator` checks
-  this process's mailbox length before casting and drops (with a log) once it
-  exceeds `max_queue`, so a slow or unreachable Opik can never apply backpressure
-  to Fermix — observability must not degrade the thing it observes.
+  One process runs per enabled destination, each holding that destination's
+  client (a `FermixOpik.Destination`) and its config. Closed traces are cast
+  here and shipped one at a time. The `Aggregator` checks this process's mailbox
+  length before casting and drops (with a log) once it exceeds `max_queue`, so a
+  slow or unreachable destination can never apply backpressure to Fermix, nor
+  delay another destination — observability must not degrade the thing it
+  observes.
   """
 
   use GenServer
 
   require Logger
-
-  alias FermixOpik.Client
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
@@ -24,7 +25,7 @@ defmodule FermixOpik.Sender do
 
   @impl true
   def init(opts) do
-    {:ok, %{config: Keyword.fetch!(opts, :config), client: Keyword.get(opts, :client, Client)}}
+    {:ok, %{config: Keyword.fetch!(opts, :config), client: Keyword.fetch!(opts, :client)}}
   end
 
   @impl true
@@ -33,7 +34,9 @@ defmodule FermixOpik.Sender do
       _result = state.client.send_trace(state.config, closed)
     rescue
       e ->
-        Logger.warning("FermixOpik.Sender: dropping trace — #{Exception.message(e)}")
+        Logger.warning(
+          "FermixOpik.Sender (#{inspect(state.client)}): dropping trace — #{Exception.message(e)}"
+        )
     end
 
     {:noreply, state}

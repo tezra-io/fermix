@@ -7,7 +7,7 @@ Elixir-native multi-agent AI platform: Phoenix gateway, OTP-supervised agents, S
 apps/fermix_core/      # agents, providers, tools, memory, sandbox, harness, management protocol
 apps/fermix_channels/  # Telegram, Slack, Discord, Signal, WhatsApp, iMessage (Mac), ACP, mobile, voice + gateway/queue
 apps/fermix_web/       # Phoenix: webhooks, health, LiveView, setup UI
-apps/fermix_opik/      # telemetry → Opik trace exporter
+apps/fermix_opik/      # telemetry → trace exporter (Opik, Arize Phoenix)
 apps/fermix_nif/       # C: kill_pgid/2 NIF (process-group kill) + macOS disclaim exec shim
 ```
 Umbrella project; one BEAM VM, no HTTP bridge, everything OTP-supervised. Persistent Main Agent (GenServer, `:permanent`), single-flight per conversation; loop: LLM call → parse tool calls → execute → repeat until done. Providers over Req. Memory: SQLite (`FermixCore.Memory.Repo`, Exqlite) behind an ETS/GenServer hot path. Predecessor RustyClaw is the reference for channels, tools, providers.

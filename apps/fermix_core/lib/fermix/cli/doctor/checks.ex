@@ -371,50 +371,66 @@ defmodule Fermix.CLI.Doctor.Checks do
 
   defp version(installed), do: Map.get(installed, "product_version")
 
-  # Opik readiness is answered BY THE DAEMON over the control socket — the env
-  # var, loaded exporter, and attached reporter are the daemon's process state,
-  # not this CLI's. `:client` is injectable so each state is unit-testable.
+  # Trace export readiness is answered BY THE DAEMON over the control socket —
+  # the env switches, loaded exporter, and attached reporter are the daemon's
+  # process state, not this CLI's. `:client` is injectable so each state is
+  # unit-testable. The check keeps its `opik_readiness` id, which the management
+  # doctor catalog publishes; it covers every trace destination.
   @spec opik_readiness(keyword()) :: result()
   def opik_readiness(opts \\ []) do
     client = Keyword.get(opts, :client, &Client.request/1)
 
     case client.("observability") do
       {:ok, %{"status" => "ok", "observability" => obs}} ->
-        render_opik(obs)
+        render_trace_export(obs)
 
       {:error, :not_running} ->
-        warn("opik export", "daemon not running (start with `fermix start`)")
+        warn("trace export", "daemon not running (start with `fermix start`)")
 
       {:error, reason} ->
-        fail("opik export", inspect(reason))
+        fail("trace export", inspect(reason))
 
       {:ok, other} ->
-        warn("opik export", "unexpected reply: #{inspect(other)}")
+        warn("trace export", "unexpected reply: #{inspect(other)}")
     end
   end
 
-  defp render_opik(%{"status" => "disabled"}),
-    do: ok("opik export", "off — set FERMIX_OPIK_ENABLED in the daemon env to enable")
+  defp render_trace_export(%{"status" => "disabled"}),
+    do:
+      ok(
+        "trace export",
+        "off — set FERMIX_OPIK_ENABLED or FERMIX_ARIZE_PHOENIX_ENABLED in the daemon env to enable"
+      )
 
-  defp render_opik(%{"status" => "enabled_ready"} = obs),
-    do: ok("opik export", "on -> #{obs["base_url"]} (project #{obs["project"]})")
+  defp render_trace_export(%{
+         "status" => "enabled_ready",
+         "destinations" => [_ | _] = destinations
+       }),
+       do:
+         ok(
+           "trace export",
+           "on -> " <> Enum.map_join(destinations, "; ", &describe_destination/1)
+         )
 
-  defp render_opik(%{"status" => "enabled_missing_app"}),
+  defp render_trace_export(%{"status" => "enabled_missing_app"}),
     do:
       fail(
-        "opik export",
-        "FERMIX_OPIK_ENABLED set but fermix_opik is not loaded — unexpected in a dev/prod build (it is bundled in-umbrella); likely a stripped or non-standard build"
+        "trace export",
+        "a trace export switch is set but fermix_opik is not loaded — unexpected in a dev/prod build (it is bundled in-umbrella); likely a stripped or non-standard build"
       )
 
-  defp render_opik(%{"status" => "enabled_not_attached"}),
+  defp render_trace_export(%{"status" => "enabled_not_attached"}),
     do:
       warn(
-        "opik export",
-        "FERMIX_OPIK_ENABLED set and app loaded, but the reporter is not attached — check daemon logs"
+        "trace export",
+        "a trace export switch is set and the app loaded, but the reporter is not attached — check daemon logs"
       )
 
-  defp render_opik(other),
-    do: warn("opik export", "unexpected observability report: #{inspect(other)}")
+  defp render_trace_export(other),
+    do: warn("trace export", "unexpected observability report: #{inspect(other)}")
+
+  defp describe_destination(%{"name" => name, "base_url" => base_url, "project" => project}),
+    do: "#{name} #{base_url} (project #{project})"
 
   # Predicates are injectable for the same reason `daemon_socket/1` injects its
   # client: the real ones answer from THIS host, so neither branch below is

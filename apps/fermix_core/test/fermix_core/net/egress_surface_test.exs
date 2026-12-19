@@ -90,7 +90,7 @@ defmodule FermixCore.Net.EgressSurfaceTest do
     "apps/fermix_core/lib/fermix_core/setup/doctor.ex",
     "apps/fermix_core/lib/fermix_core/computer_use/sidecar_installer.ex",
     "apps/fermix_channels/lib/fermix_channels/channels/telegram/poller.ex",
-    "apps/fermix_opik/lib/fermix_opik/client.ex"
+    "apps/fermix_opik/lib/fermix_opik/http.ex"
   ]
 
   @known_dial_sites [
@@ -128,7 +128,7 @@ defmodule FermixCore.Net.EgressSurfaceTest do
   # The exporter app does not depend on fermix_core, so it reaches the policy by
   # name. That indirection is only a route if it really lands on `attach/3`.
   test "the trace exporter's by-name route calls Egress.attach/3" do
-    source = read("apps/fermix_opik/lib/fermix_opik/client.ex")
+    source = read("apps/fermix_opik/lib/fermix_opik/http.ex")
 
     assert source =~ "apply(FermixCore.Net.Egress, :attach, [request, :direct])"
   end

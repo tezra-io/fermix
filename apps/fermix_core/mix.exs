@@ -80,12 +80,14 @@ defmodule FermixCore.MixProject do
     ] ++ opik_dep()
   end
 
-  # Observability exporter (Opik) — an in-repo umbrella app (`apps/fermix_opik`),
-  # compiled into every dev/prod build (so a `brew`-installed binary carries it),
-  # INERT until `FERMIX_OPIK_ENABLED` is set in the daemon env: `FermixOpik.enabled?`
-  # gates startup (empty supervisor, no telemetry handler attached, zero overhead
-  # when off). `only: [:dev, :prod]` keeps `fermix_core`'s recursive test run from
-  # loading it, so `mix test` can never ship fixture traces to Opik.
+  # Observability exporter (Opik, Arize Phoenix) — an in-repo umbrella app
+  # (`apps/fermix_opik`), compiled into every dev/prod build (so a
+  # `brew`-installed binary carries it), inert until a destination's switch,
+  # `FERMIX_OPIK_ENABLED` or `FERMIX_ARIZE_PHOENIX_ENABLED`, is set in the daemon
+  # env: `FermixOpik.enabled?` gates startup (empty supervisor, no telemetry
+  # handler attached, zero overhead when off). `only: [:dev, :prod]` keeps
+  # `fermix_core`'s recursive test run from loading it, so `mix test` can never
+  # ship fixture traces to a trace destination.
   #
   # It lives in core because it is BEAM code (a telemetry handler in this VM) — it
   # must be compiled in and cannot be a pull-on-enable plugin (runtime BEAM loading

@@ -14,6 +14,11 @@ defmodule FermixOpik.Aggregation do
   signalled completion, so nothing leaks. This module is deliberately pure: the
   `Aggregator` GenServer wraps it for live use, and `Mix.Tasks.Opik.Replay`
   drives the same logic over JSONL files.
+
+  A closed trace is built once, in Opik's write shape, and every destination
+  receives that same trace: Opik takes it as it is, and Arize Phoenix translates
+  it (`FermixOpik.ArizePhoenix.Spans`). A new event therefore needs one update
+  here, not one per destination.
   """
 
   alias FermixOpik.Mapper

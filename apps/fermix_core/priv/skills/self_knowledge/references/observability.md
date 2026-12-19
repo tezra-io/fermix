@@ -1,4 +1,4 @@
-# Observability: logs, traces, Opik
+# Observability: logs, traces, trace export
 
 ## Where to look
 
@@ -41,27 +41,33 @@ On an app-managed Mac the bundled `fermix logs` returns one bounded page and ref
 
 ## Content capture
 
-- On by default. Traces sit under the `0700` Fermix home, so bodies stay on the machine unless the Opik exporter sends them to a remote Opik or `FERMIX_TRACE_DIR` moves them. On an Always On server that machine's disk is one its hosting provider can technically read, so the bodies stay about a day (through the previous UTC day) there (above).
+- On by default. Traces sit under the `0700` Fermix home, so bodies stay on the machine unless the trace exporter sends them to a remote Opik or Arize Phoenix, or `FERMIX_TRACE_DIR` moves them. On an Always On server that machine's disk is one its hosting provider can technically read, so the bodies stay about a day (through the previous UTC day) there (above).
 - Capture on: input and output bodies are attached whole (no truncation), and a failed browser action carries the page's recent console and JS-exception buffer, so the trace is the one place to debug. Capture off: bounded, body-free rows.
-- `FERMIX_TRACE_CONTENT=0` in the daemon's environment is the one switch; `FERMIX_OPIK_ENABLED` controls the exporter only. The Mac app has no setting for either.
-- Adapters record the cache split their vendor reports; Opik gets `cached_input_tokens` and `cache_creation_input_tokens` beside a blended `prompt_tokens`, and a count the vendor did not report is dropped rather than written as zero.
+- `FERMIX_TRACE_CONTENT=0` in the daemon's environment is the one switch; `FERMIX_OPIK_ENABLED` and `FERMIX_ARIZE_PHOENIX_ENABLED` control the exporter only. The Mac app has no setting for any of them.
+- Adapters record the cache split their vendor reports; Opik gets `cached_input_tokens` and `cache_creation_input_tokens` beside a blended `prompt_tokens` (Arize Phoenix: `llm.token_count.prompt_details.cache_read` and `cache_write` beside `llm.token_count.prompt`), and a count the vendor did not report is dropped rather than written as zero.
 - Reminders: `[:fermix, :reminder, :lifecycle]` phases `materialized`, `claimed`, `delivered`, `retry_scheduled`, `failed`, `expired`, `superseded`, `cancelled`, `event_completed` and `scheduler_error`, each a point event with no session: a reminder runs no model.
 - Open loops: a check-in run (`open_loop_<loop_id>_<touch>`) has `open_loop_checkin_start`, `open_loop_checkin_complete` and `open_loop_checkin_error` bookends with outcome `spoke`, `silent`, `closed`, `empty` or `delivery_failed`, or status `timeout` or `error`; `open_loop_skipped` (reason `disabled`, `budget`, `active_hours`, `no_target`, `max_children` or `closed_meanwhile`; no session) and `open_loop_settled` (from and to state, answer, and by `main_agent`, `checkin` or `scheduler`) are point events, as are `open_loop_fault` (a scheduler step that failed: stage `scan`, `claim`, `release`, `timer`, `start_checkin` or `sweep`, the loop when there is one, and an error class; no session) and `open_loop_reaction` (a follow-up's outcome was recorded: the loop, rung 1 raised in conversation or 2 sent by message, outcome `replied` with `reply_after_ms` or `no_reply`, and the observing turn's session when there is one; never the text of the follow-up or the reply). A refused `open_loop_note`, `open_loop_update`, `open_loop_list` or `open_loop_respond` call is a `success: false` `tool_exec` row with `error_code`, the refusal's tag, and `error_summary`, the sentence the agent received.
 - Scheduled jobs: a failed run's `job_run_error` row says what became of it, `retry_disposition` (`none`, `retry` or `exhausted`, with `retry_attempts` and `retry_at`) and `heal` with `heal_id`; a quiet retry is an ordinary run whose bookends carry `trigger: "retry"`. Every step of a heal is a `job_heal` row keyed by `heal_id` (`phase` `opened`, `joined`, `verdict`, `decided`, `rerun`, `delivered`, `delivery_failed`, `answered` or `closed` with its `outcome`), and Fermix's look at the failure has `job_heal_run_start`, `_complete` and `_error` bookends. Each step, the look's start (with its whole session id) and its end included, is also one line in the engine log, `Job heal <heal_id>: ...`: a warning when something went wrong (a watched run that did not work either, a send that failed on an attempt that was not its last, a heal closed still failing, a look that ran out of time), info otherwise. Those lines hold only ids and Fermix's own words (job, run, failure kind, subject, decision, outcome, platform), never the failure's words or the look's note. A step already logged where it happens keeps that one line instead, and those lines quote an error or a check's refusal, which can hold a provider's or a chat app's words: a warning for a refused decision, a dead letter, a message never sent, a look that failed and a rerun refused or unanswered, info for a rerun that found the job already running. A failed run is one line too, `Scheduled job <job_id> run <run_id> failed (<kind>); ...`: its quiet retry and when it runs, its quiet retries used up (a warning), the owner not told because a heal for the same failure closed lately, or no heal opened for a job the owner did not set up; an ok run whose tool never worked and was kept quiet says `ended ok without working`. A failure a heal opened, joined or concluded is said by the heal's line, except quiet retries used up, which the run's line says before the heal's.
 - Mobile pairing and push write `channel_pair` and `channel_push` rows to `agent_event` (counts, duration, channel and status only).
 
-## Opik export
+## Trace export: Opik and Arize Phoenix
 
-Off unless `FERMIX_OPIK_ENABLED` (`1`/`true`/`yes`) reaches the daemon; `FERMIX_OPIK_BASE_URL` and `FERMIX_OPIK_PROJECT` pick the target, and `FERMIX_OPIK_API_KEY` and `FERMIX_OPIK_WORKSPACE` serve Opik Cloud or any authenticated Opik. A shell export never reaches a service.
+Each turn and run is reassembled once into one trace, which goes to every destination that is switched on. Each destination has its own switch (`1`/`true`/`yes`) and is off unless it reaches the daemon:
+
+- **Opik**: `FERMIX_OPIK_ENABLED`; `FERMIX_OPIK_BASE_URL` and `FERMIX_OPIK_PROJECT` pick the target, and `FERMIX_OPIK_API_KEY` and `FERMIX_OPIK_WORKSPACE` serve Opik Cloud or any authenticated Opik.
+- **Arize Phoenix**: `FERMIX_ARIZE_PHOENIX_ENABLED`; `FERMIX_ARIZE_PHOENIX_BASE_URL` (default `http://localhost:6006`) and `FERMIX_ARIZE_PHOENIX_PROJECT` (default the exporter's project, `fermix`; a name with `/`, `?` or `#` stops the engine at start) pick the target. The trace becomes Phoenix spans: a root span for the turn, with `session.id` from the conversation, and one span per call.
+- **Both**: every trace goes to both, independently. Each destination has its own queue; one that is down or slow drops only its own traces, with a log line naming it, and never sends them to the other.
+
+A shell export never reaches a service.
 
 1. **Foreground run** (`fermix run`): set the variables in the shell that starts the daemon.
-2. **Standalone service**: export them, then `fermix service install`, which snapshots `FERMIX_OPIK_ENABLED`, `FERMIX_OPIK_BASE_URL`, `FERMIX_OPIK_PROJECT` and `FERMIX_TRACE_CONTENT` (plus the `FERMIX_HOME` baseline) into the unit; reinstall after changing them. The API key and workspace are never written to a unit.
+2. **Standalone service**: export them, then `fermix service install`, which snapshots `FERMIX_OPIK_ENABLED`, `FERMIX_OPIK_BASE_URL`, `FERMIX_OPIK_PROJECT`, `FERMIX_ARIZE_PHOENIX_ENABLED`, `FERMIX_ARIZE_PHOENIX_BASE_URL`, `FERMIX_ARIZE_PHOENIX_PROJECT` and `FERMIX_TRACE_CONTENT` (plus the `FERMIX_HOME` baseline) into the unit; reinstall after changing them. The API key and workspace are never written to a unit.
 3. **Linux package**: put them in `~/.config/fermix/env`, then `fermix restart`.
 4. **Mac app**: not available; the exporter stays off.
 
-- `fermix doctor`'s `opik export` row asks the daemon whether the exporter is off, enabled but not bundled, or ready, with the endpoint and project.
-- A Realtime call reassembles into one Opik trace: its lifecycle events (`[:fermix, :realtime, :call_start|session_created|session_updated|provider_error|reconnect|call_stop]`, written to `agent_event`), the model turn and its tool calls share one `session_id`. On GPT-Live (`[:fermix, :voice_live, …]` events) each delegated task is a child run of the call.
-- Batch uploads retry a transient failure twice (500 ms, 1 s) with the same ids; a permanent or exhausted failure is a logged error. A turn can succeed while its upload failed, so read the daemon log before widening trace filters. Restart after any exporter change.
+- `fermix doctor`'s `trace export` row asks the daemon whether the exporter is off, enabled but not bundled, or ready, with each destination's endpoint and project.
+- A Realtime call reassembles into one trace: its lifecycle events (`[:fermix, :realtime, :call_start|session_created|session_updated|provider_error|reconnect|call_stop]`, written to `agent_event`), the model turn and its tool calls share one `session_id`. On GPT-Live (`[:fermix, :voice_live, …]` events) each delegated task is a child run of the call.
+- Uploads to either destination retry a transient failure twice (500 ms, 1 s) with the same ids (Phoenix answers a re-sent trace as duplicates, which counts as delivered); a permanent or exhausted failure is a logged error. A turn can succeed while its upload failed, so read the daemon log before widening trace filters. Restart after any exporter change.
 
 ## What a restart or crash loses
 

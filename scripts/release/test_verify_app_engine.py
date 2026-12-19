@@ -87,6 +87,7 @@ class VerifyAppEngineTest(unittest.TestCase):
             os.environ,
             {
                 "FERMIX_OPIK_ENABLED": "1",
+                "FERMIX_ARIZE_PHOENIX_ENABLED": "1",
                 "OPENAI_API_KEY": "operator-secret-must-not-reach-smoke",
             },
         ):
@@ -606,6 +607,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                 "ANTHROPIC_API_KEY": "operator-anthropic-secret",
                 "TELEGRAM_BOT_TOKEN": "operator-telegram-secret",
                 "FERMIX_OPIK_ENABLED": "1",
+                "FERMIX_ARIZE_PHOENIX_ENABLED": "1",
                 "OPENAI_API_KEY": "operator-openai-secret",
             },
         ):
@@ -614,6 +616,7 @@ class VerifyAppEngineTest(unittest.TestCase):
         self.assertNotIn("ANTHROPIC_API_KEY", environment)
         self.assertNotIn("TELEGRAM_BOT_TOKEN", environment)
         self.assertNotIn("FERMIX_OPIK_ENABLED", environment)
+        self.assertNotIn("FERMIX_ARIZE_PHOENIX_ENABLED", environment)
         self.assertEqual(environment["OPENAI_API_KEY"], verify.SMOKE_OPENAI_API_KEY)
         self.assertEqual(environment["PATH"], "/usr/bin:/bin:/usr/sbin:/sbin")
         self.assertTrue(environment["USER"])

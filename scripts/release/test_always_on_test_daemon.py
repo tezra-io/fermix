@@ -495,7 +495,14 @@ class AlwaysOnTestDaemonTest(unittest.TestCase):
         self.assertIn(f"--certificate-oidc-issuer {ISSUER} ", cosign)
 
     def test_up_hands_the_engine_only_its_home_and_a_bare_path(self):
-        self.up(extra_env={"PORT": "4000", "FERMIX_OPIK_ENABLED": "1", "FERMIX_INSTALL_DIR": "/elsewhere"})
+        self.up(
+            extra_env={
+                "PORT": "4000",
+                "FERMIX_OPIK_ENABLED": "1",
+                "FERMIX_ARIZE_PHOENIX_ENABLED": "1",
+                "FERMIX_INSTALL_DIR": "/elsewhere",
+            }
+        )
 
         setup_env = dict(
             line.split("=", 1) for line in (self.fake / "setup.env").read_text(encoding="utf-8").splitlines() if "=" in line
@@ -503,7 +510,7 @@ class AlwaysOnTestDaemonTest(unittest.TestCase):
         self.assertEqual(setup_env["FERMIX_HOME"], str(self.root / "home"))
         self.assertEqual(setup_env["HOME"], str(self.home))
         self.assertEqual(setup_env["PATH"], "/usr/bin:/bin:/usr/sbin:/sbin")
-        for name in ("PORT", "FERMIX_OPIK_ENABLED", "FERMIX_INSTALL_DIR", "FAKE_REMOTE"):
+        for name in ("PORT", "FERMIX_OPIK_ENABLED", "FERMIX_ARIZE_PHOENIX_ENABLED", "FERMIX_INSTALL_DIR", "FAKE_REMOTE"):
             self.assertNotIn(name, setup_env)
 
     def test_up_without_a_release_installs_the_latest(self):

@@ -23,7 +23,8 @@ What each env var does (all optional):
 |---|---|
 | `FERMIX_HOME=~/.fermix-dev` | Dev home. Keeps the dev daemon fully separate from the live daemon's `~/.fermix` (config, memory.db, traces, sockets). |
 | `PORT=4130` | Phoenix/webhook port (default 4030 — which the live daemon usually owns). Off the 403x range, so it never meets the live daemon's phone listener on 4031. |
-| `FERMIX_OPIK_ENABLED=1` | Turns on the Opik trace exporter (`fermix_opik`). Dev turns land in the local Opik instance, correlated by session id. |
+| `FERMIX_OPIK_ENABLED=1` | Turns on trace export to Opik (`fermix_opik`). Dev turns land in the local Opik instance, correlated by session id. |
+| `FERMIX_ARIZE_PHOENIX_ENABLED=1` | Turns on trace export to Arize Phoenix, beside or instead of Opik; with both set, every trace goes to both. See *Trace export* below. |
 | `FERMIX_BROWSER_HEADLESS=0` | Forces the browser tool headful. `1` forces headless; unset auto-detects (headless only on Linux without a display). |
 | `COMPUX_DISCLAIMED=1` | Tells the compux computer-use sidecar it is already disclaimed, so it skips its self-disclaim re-exec — a dev-machine convenience for unsigned local sidecars. |
 
@@ -41,6 +42,29 @@ Always confirm which home a trace or socket belongs to before reading it.
 
 Setup UI: `http://127.0.0.1:4130/setup` is token-gated by design — the dev task prints
 the tokenized URL at boot.
+
+### Trace export
+
+Each destination has its own switch in the daemon's environment, and both may
+be on at once; each gets every trace on its own queue.
+
+| Destination | Switch | Target (defaults) |
+|---|---|---|
+| Opik | `FERMIX_OPIK_ENABLED=1` | `FERMIX_OPIK_BASE_URL` (`http://localhost:5173/api`), `FERMIX_OPIK_PROJECT` |
+| Arize Phoenix | `FERMIX_ARIZE_PHOENIX_ENABLED=1` | `FERMIX_ARIZE_PHOENIX_BASE_URL` (`http://localhost:6006`), `FERMIX_ARIZE_PHOENIX_PROJECT` |
+
+Both projects default to the exporter's project name, `fermix-dev` for the dev
+daemon (`config/dev.exs`); `FERMIX_OPIK_PROJECT` applies to Opik only. A local
+Phoenix is one container answering at `http://localhost:6006`. Check a
+destination before starting the daemon, and backfill old trace files into it:
+
+```bash
+mix opik.ping --destination arize_phoenix
+mix opik.replay --dir ~/.fermix-dev/traces --destination arize_phoenix
+```
+
+`fermix doctor`'s `trace export` row shows each enabled destination with its
+address and project.
 
 ## Tests and gates
 

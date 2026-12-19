@@ -369,7 +369,7 @@ chmod 600 "$plugins_home/machine.toml"
 
 clear_status=0
 clear_output="$(
-  env -u FERMIX_OPIK_ENABLED \
+  env -u FERMIX_OPIK_ENABLED -u FERMIX_ARIZE_PHOENIX_ENABLED \
     HOME="$home" \
     FERMIX_HOME="$plugins_home" \
     PATH="$keychain_bin:/usr/bin:/bin:/usr/sbin:/sbin" \
@@ -439,7 +439,7 @@ chmod 600 "$join_home/config.toml"
 join_settings="$(cat "$join_home/config.toml")"
 
 join_status=0
-env -u FERMIX_OPIK_ENABLED \
+env -u FERMIX_OPIK_ENABLED -u FERMIX_ARIZE_PHOENIX_ENABLED \
   HOME="$home" \
   FERMIX_HOME="$join_home" \
   PATH="$join_bin:/usr/bin:/bin:/usr/sbin:/sbin" \
@@ -486,7 +486,7 @@ chmod 600 "$logout_home/auth.json"
 
 logout_status=0
 logout_output="$(
-  env -u FERMIX_OPIK_ENABLED \
+  env -u FERMIX_OPIK_ENABLED -u FERMIX_ARIZE_PHOENIX_ENABLED \
     HOME="$home" \
     FERMIX_HOME="$logout_home" \
     "$artifact" auth logout 2>&1
@@ -524,7 +524,7 @@ bridge_extension="abcdefghijklmnopabcdefghijklmnop"
 bridge_origin="chrome-extension://$bridge_extension/"
 
 install_output="$(
-  env -u FERMIX_OPIK_ENABLED \
+  env -u FERMIX_OPIK_ENABLED -u FERMIX_ARIZE_PHOENIX_ENABLED \
     HOME="$browser_home" \
     FERMIX_HOME="$bridge_home" \
     "$artifact" browser bridge install --browser chrome --extension-id "$bridge_extension" 2>&1
@@ -550,7 +550,7 @@ bridge_launcher="$(sed -n "s/^exec '\(.*\)' browser-bridge .*/\1/p" "$bridge_wra
 [ -x "$bridge_launcher" ] || fail "the browser bridge wrapper names a launcher that does not exist: $bridge_launcher"
 
 status_output="$(
-  env -u FERMIX_OPIK_ENABLED HOME="$browser_home" FERMIX_HOME="$bridge_home" \
+  env -u FERMIX_OPIK_ENABLED -u FERMIX_ARIZE_PHOENIX_ENABLED HOME="$browser_home" FERMIX_HOME="$bridge_home" \
     "$artifact" browser bridge status --browser chrome 2>&1
 )" || fail "browser bridge status failed from the packaged artifact: $status_output"
 printf '%s\n' "$status_output"
@@ -566,7 +566,7 @@ esac
 bridge_out="$runtime_root/bridge.out"
 bridge_err="$runtime_root/bridge.err"
 bridge_status=0
-env -u FERMIX_OPIK_ENABLED HOME="$browser_home" FERMIX_HOME="$bridge_home" \
+env -u FERMIX_OPIK_ENABLED -u FERMIX_ARIZE_PHOENIX_ENABLED HOME="$browser_home" FERMIX_HOME="$bridge_home" \
   "$artifact" browser-bridge --manifest "$bridge_manifest" "$bridge_origin" \
   < /dev/null > "$bridge_out" 2> "$bridge_err" || bridge_status=$?
 printf '%s\n' "$(cat "$bridge_err")"
@@ -577,7 +577,7 @@ grep -Fq "the Fermix daemon is not running" "$bridge_err" ||
 
 # An origin the installed manifest does not list is refused, and still silent.
 bridge_status=0
-env -u FERMIX_OPIK_ENABLED HOME="$browser_home" FERMIX_HOME="$bridge_home" \
+env -u FERMIX_OPIK_ENABLED -u FERMIX_ARIZE_PHOENIX_ENABLED HOME="$browser_home" FERMIX_HOME="$bridge_home" \
   "$artifact" browser-bridge --manifest "$bridge_manifest" "chrome-extension://ponmlkjihgfedcbaponmlkjihgfedcba/" \
   < /dev/null > "$bridge_out" 2> "$bridge_err" || bridge_status=$?
 [ "$bridge_status" -eq 1 ] || fail "the browser-bridge pump admitted an unlisted origin (exit $bridge_status)"
@@ -599,7 +599,7 @@ mkdir -m 700 "$settings_home"
 settings_out="$runtime_root/settings.out"
 settings_err="$runtime_root/settings.err"
 settings_status=0
-env -u FERMIX_OPIK_ENABLED HOME="$home" FERMIX_HOME="$settings_home" \
+env -u FERMIX_OPIK_ENABLED -u FERMIX_ARIZE_PHOENIX_ENABLED HOME="$home" FERMIX_HOME="$settings_home" \
   "$artifact" settings --json < /dev/null > "$settings_out" 2> "$settings_err" || settings_status=$?
 printf '%s\n' "$(cat "$settings_err")"
 [ "$settings_status" -eq 3 ] || fail "fermix settings with no daemon must exit 3, got $settings_status"
@@ -620,7 +620,7 @@ grep -Fq "daemon is not running" "$settings_err" ||
 # stage because that stage ends the script on a Linux target.
 tls_home="$runtime_root/tls-home"
 mkdir -m 700 "$tls_home"
-if ! tls_output="$(env -u FERMIX_OPIK_ENABLED HOME="$home" FERMIX_HOME="$tls_home" \
+if ! tls_output="$(env -u FERMIX_OPIK_ENABLED -u FERMIX_ARIZE_PHOENIX_ENABLED HOME="$home" FERMIX_HOME="$tls_home" \
   "$artifact" upgrade --check 2>&1)"; then
   printf '%s\n' "$tls_output" >&2
   fail "fermix upgrade --check could not reach the release manifest over HTTPS"
@@ -644,7 +644,7 @@ always_on_home="$runtime_root/always-on-home"
 always_on_out="$runtime_root/always-on.out"
 always_on_err="$runtime_root/always-on.err"
 always_on_status=0
-env -u FERMIX_OPIK_ENABLED HOME="$home" FERMIX_HOME="$always_on_home" \
+env -u FERMIX_OPIK_ENABLED -u FERMIX_ARIZE_PHOENIX_ENABLED HOME="$home" FERMIX_HOME="$always_on_home" \
   "$artifact" always-on own-server --json < /dev/null > "$always_on_out" 2> "$always_on_err" ||
   always_on_status=$?
 printf '%s\n' "$(cat "$always_on_err")"
@@ -688,7 +688,7 @@ chmod 600 "$home_passphrase"
 
 home_status=0
 home_output="$(
-  env -u FERMIX_OPIK_ENABLED HOME="$home" FERMIX_HOME="$home_src" \
+  env -u FERMIX_OPIK_ENABLED -u FERMIX_ARIZE_PHOENIX_ENABLED HOME="$home" FERMIX_HOME="$home_src" \
     "$artifact" home export "$home_archive" --passphrase-file "$home_passphrase" < /dev/null 2>&1
 )" || home_status=$?
 printf '%s\n' "$home_output"
@@ -701,7 +701,7 @@ esac
 
 home_status=0
 home_output="$(
-  env -u FERMIX_OPIK_ENABLED HOME="$home" FERMIX_HOME="$home_src" \
+  env -u FERMIX_OPIK_ENABLED -u FERMIX_ARIZE_PHOENIX_ENABLED HOME="$home" FERMIX_HOME="$home_src" \
     "$artifact" home import "$home_archive" --into "$home_dst" \
     --passphrase-file "$home_passphrase" < /dev/null 2>&1
 )" || home_status=$?
@@ -720,7 +720,7 @@ grep -Fq "\"$home_dst/bin/signal-cli\"" "$home_dst/config.toml" 2>/dev/null ||
 status_out="$runtime_root/home-status.out"
 status_err="$runtime_root/home-status.err"
 home_status=0
-env -u FERMIX_OPIK_ENABLED HOME="$home" FERMIX_HOME="$home_src" \
+env -u FERMIX_OPIK_ENABLED -u FERMIX_ARIZE_PHOENIX_ENABLED HOME="$home" FERMIX_HOME="$home_src" \
   "$artifact" home status --json < /dev/null > "$status_out" 2> "$status_err" || home_status=$?
 printf '%s\n' "$(cat "$status_err")"
 [ "$home_status" -eq 0 ] ||
@@ -758,7 +758,7 @@ mkdir -m 700 "$status_fresh_home"
 : > "$status_fresh_home/config.toml"
 chmod 600 "$status_fresh_home/config.toml"
 home_status=0
-env -u FERMIX_OPIK_ENABLED HOME="$home" FERMIX_HOME="$status_fresh_home" \
+env -u FERMIX_OPIK_ENABLED -u FERMIX_ARIZE_PHOENIX_ENABLED HOME="$home" FERMIX_HOME="$status_fresh_home" \
   "$artifact" home status --json < /dev/null > "$status_out" 2> "$status_err" || home_status=$?
 printf '%s\n' "$(cat "$status_err")"
 [ "$home_status" -eq 0 ] ||
@@ -782,7 +782,7 @@ mkdir -m 700 "$retired_home"
 printf '%s\n' "$retired_settings" > "$retired_home/config.toml"
 chmod 600 "$retired_home/config.toml"
 home_status=0
-env -u FERMIX_OPIK_ENABLED HOME="$home" FERMIX_HOME="$retired_home" \
+env -u FERMIX_OPIK_ENABLED -u FERMIX_ARIZE_PHOENIX_ENABLED HOME="$home" FERMIX_HOME="$retired_home" \
   "$artifact" home status --json < /dev/null > "$status_out" 2> "$status_err" || home_status=$?
 printf '%s\n' "$(cat "$status_err")"
 [ "$home_status" -eq 0 ] ||
@@ -798,7 +798,7 @@ retired_named="$(grep -Fc "config.toml [fermix_core.always_on] is retired" "$sta
 moved_out="$runtime_root/home-moved.out"
 moved_err="$runtime_root/home-moved.err"
 home_status=0
-env -u FERMIX_OPIK_ENABLED HOME="$home" FERMIX_HOME="$home_src" \
+env -u FERMIX_OPIK_ENABLED -u FERMIX_ARIZE_PHOENIX_ENABLED HOME="$home" FERMIX_HOME="$home_src" \
   "$artifact" home mark-moved --to verify-host --json < /dev/null > "$moved_out" 2> "$moved_err" || home_status=$?
 printf '%s\n' "$(cat "$moved_err")"
 [ "$home_status" -eq 0 ] || fail "fermix home mark-moved must exit 0 the first time, got $home_status: $(cat "$moved_out")"
@@ -806,7 +806,7 @@ grep -Fq '"ok":true' "$moved_out" || fail "fermix home mark-moved --json did not
 [ -f "$home_src/moved.json" ] || fail "fermix home mark-moved wrote no marker"
 
 home_status=0
-env -u FERMIX_OPIK_ENABLED HOME="$home" FERMIX_HOME="$home_src" \
+env -u FERMIX_OPIK_ENABLED -u FERMIX_ARIZE_PHOENIX_ENABLED HOME="$home" FERMIX_HOME="$home_src" \
   "$artifact" home mark-moved --to verify-host --json < /dev/null > "$moved_out" 2> "$moved_err" || home_status=$?
 [ "$home_status" -eq 1 ] || fail "a second fermix home mark-moved must exit 1, got $home_status"
 grep -Fq '"code":"already_moved"' "$moved_out" ||
@@ -825,7 +825,7 @@ enroll_code="$runtime_root/enroll-code"
 enroll_err="$runtime_root/enroll.err"
 printf 'fxenroll1.not-a-code\n' > "$enroll_code"
 home_status=0
-env -u FERMIX_OPIK_ENABLED HOME="$home" FERMIX_HOME="$enroll_home" \
+env -u FERMIX_OPIK_ENABLED -u FERMIX_ARIZE_PHOENIX_ENABLED HOME="$home" FERMIX_HOME="$enroll_home" \
   "$artifact" home enroll --code-file "$enroll_code" < /dev/null > /dev/null 2> "$enroll_err" || home_status=$?
 printf '%s\n' "$(cat "$enroll_err")"
 [ "$home_status" -eq 1 ] ||
@@ -910,7 +910,7 @@ lock.close()
 # exit status in $lock_status.
 run_lock_status() {
   lock_status=0
-  env -u FERMIX_OPIK_ENABLED HOME="$home" FERMIX_HOME="$1" \
+  env -u FERMIX_OPIK_ENABLED -u FERMIX_ARIZE_PHOENIX_ENABLED HOME="$home" FERMIX_HOME="$1" \
     "$artifact" status < /dev/null > "$lock_out" 2> "$lock_err" || lock_status=$?
   printf '%s\n' "$(cat "$lock_err")"
 }
@@ -1009,7 +1009,7 @@ for base, dirs, files in sorted(os.walk(root)):
 home_before="$(home_state "$lock_held_home")" || fail "cannot read the held home before the second engine (the reason is above)"
 second_engine="$(
   run_in_own_session "$second_engine_cwd" "$second_engine_out" \
-    env -u FERMIX_OPIK_ENABLED HOME="$home" FERMIX_HOME="$lock_held_home" "$artifact" run
+    env -u FERMIX_OPIK_ENABLED -u FERMIX_ARIZE_PHOENIX_ENABLED HOME="$home" FERMIX_HOME="$lock_held_home" "$artifact" run
 )" || fail "cannot run fermix run in a session of its own (the reason is above)"
 printf '%s\n' "$(cat "$second_engine_out")"
 case "$second_engine" in
@@ -1092,7 +1092,7 @@ chmod +x "$brew_prefix/bin/fermix"
 # and refuse a perfectly good artifact.
 migrate_status=0
 migrate_output="$(
-  env -u FERMIX_OPIK_ENABLED \
+  env -u FERMIX_OPIK_ENABLED -u FERMIX_ARIZE_PHOENIX_ENABLED \
     HOME="$home" \
     FERMIX_HOME="$fermix_home" \
     PATH="$brew_prefix/bin:/usr/bin:/bin:/usr/sbin:/sbin" \

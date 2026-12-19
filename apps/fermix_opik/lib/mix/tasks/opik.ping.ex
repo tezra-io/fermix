@@ -1,46 +1,58 @@
 defmodule Mix.Tasks.Opik.Ping do
-  @shortdoc "Post one synthetic trace to verify Opik connectivity"
+  @shortdoc "Post one synthetic trace to verify trace export connectivity"
   @moduledoc """
-  Sends a single synthetic trace (one `llm` span) to Opik and reports the result.
+  Sends a single synthetic trace (one `llm` span) to a trace destination and
+  reports the result: Opik by default, or Arize Phoenix.
 
   Use it to confirm the base URL / auth are right before enabling the live
   exporter — handy because a local Opik's port varies by how it was started.
 
       mix opik.ping
       mix opik.ping --base-url http://localhost:5173/api --project fermix
+      mix opik.ping --destination arize_phoenix
+      mix opik.ping --destination arize_phoenix --base-url http://localhost:6006 --project fermix
 
-  Options mirror `mix opik.replay` (`--base-url`, `--project`).
+  Options mirror `mix opik.replay` (`--destination`, `--base-url`, `--project`).
+  `--destination` is `opik` (the default) or `arize_phoenix`. Unset flags
+  resolve as the live exporter resolves them (`FermixOpik.destination!/2`): for
+  Opik `$FERMIX_OPIK_BASE_URL` or `http://localhost:5173/api`, and
+  `$FERMIX_OPIK_PROJECT` or the exporter's project name; for Arize Phoenix
+  `$FERMIX_ARIZE_PHOENIX_BASE_URL` or `http://localhost:6006`, and
+  `$FERMIX_ARIZE_PHOENIX_PROJECT` or the exporter's project name.
   """
   use Mix.Task
 
-  alias FermixOpik.Client
   alias FermixOpik.Mapper
 
-  @switches [base_url: :string, project: :string]
+  @switches [base_url: :string, project: :string, destination: :string]
 
   @impl true
   def run(argv) do
     {opts, _rest, _invalid} = OptionParser.parse(argv, switches: @switches)
+    %{label: label, client: client, config: config, project: project} = destination!(opts)
     {:ok, _apps} = Application.ensure_all_started(:req)
 
-    project = opts[:project] || System.get_env("FERMIX_OPIK_PROJECT") || "fermix"
+    Mix.shell().info("Pinging #{label} at #{config.base_url} (project #{project})…")
 
-    config = %{
-      base_url:
-        opts[:base_url] || System.get_env("FERMIX_OPIK_BASE_URL") || "http://localhost:5173/api",
-      api_key: System.get_env("FERMIX_OPIK_API_KEY"),
-      workspace: System.get_env("FERMIX_OPIK_WORKSPACE")
-    }
-
-    Mix.shell().info("Pinging Opik at #{config.base_url} (project #{project})…")
-
-    case Client.send_trace(config, synthetic(project)) do
+    case client.send_trace(config, synthetic(project)) do
       :ok ->
         Mix.shell().info("OK — wrote trace \"fermix-opik-ping\". Check the #{project} project.")
 
       {:error, reason} ->
-        Mix.raise("Opik ping failed: #{inspect(reason)} — check it's running and the base URL.")
+        Mix.raise(
+          "#{label} ping failed: #{inspect(reason)} — check it's running and the base URL."
+        )
     end
+  end
+
+  # The exporter's own resolver; a flag it refuses is a task error, not a crash.
+  defp destination!(opts) do
+    FermixOpik.destination!(opts[:destination] || "opik",
+      base_url: opts[:base_url],
+      project: opts[:project]
+    )
+  rescue
+    error in ArgumentError -> Mix.raise(Exception.message(error))
   end
 
   defp synthetic(project) do

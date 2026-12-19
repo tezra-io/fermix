@@ -2688,36 +2688,56 @@ defmodule Fermix.CLI.Doctor.ChecksTest do
   end
 
   describe "opik_readiness/1" do
-    test "ok and off when the daemon reports disabled" do
+    test "ok and off when the daemon reports disabled, naming both switches" do
       client = fn "observability" ->
-        {:ok, %{"status" => "ok", "observability" => %{"status" => "disabled"}}}
+        {:ok,
+         %{
+           "status" => "ok",
+           "observability" => %{"status" => "disabled", "enabled" => false, "destinations" => []}
+         }}
       end
 
       result = Checks.opik_readiness(client: client)
 
-      assert result.name == "opik export"
+      assert result.name == "trace export"
       assert result.status == :ok
       assert result.detail =~ "off"
+      assert result.detail =~ "FERMIX_OPIK_ENABLED"
+      assert result.detail =~ "FERMIX_ARIZE_PHOENIX_ENABLED"
     end
 
-    test "ok with endpoint and project when enabled and ready" do
+    test "ok with each destination's endpoint and project when enabled and ready" do
       client = fn "observability" ->
         {:ok,
          %{
            "status" => "ok",
            "observability" => %{
              "status" => "enabled_ready",
-             "base_url" => "http://localhost:5173/api",
-             "project" => "fermix"
+             "enabled" => true,
+             "loaded" => true,
+             "attached" => true,
+             "destinations" => [
+               %{
+                 "name" => "opik",
+                 "base_url" => "http://localhost:5173/api",
+                 "project" => "fermix"
+               },
+               %{
+                 "name" => "arize_phoenix",
+                 "base_url" => "http://localhost:6006",
+                 "project" => "fermix-dev"
+               }
+             ]
            }
          }}
       end
 
       result = Checks.opik_readiness(client: client)
 
+      assert result.name == "trace export"
       assert result.status == :ok
-      assert result.detail =~ "http://localhost:5173/api"
-      assert result.detail =~ "fermix"
+      assert result.detail =~ "opik http://localhost:5173/api (project fermix)"
+      assert result.detail =~ "arize_phoenix http://localhost:6006 (project fermix-dev)"
     end
 
     test "fails when enabled but the exporter is missing from the build" do
@@ -2727,6 +2747,7 @@ defmodule Fermix.CLI.Doctor.ChecksTest do
 
       result = Checks.opik_readiness(client: client)
 
+      assert result.name == "trace export"
       assert result.status == :fail
       assert result.detail =~ "not loaded"
     end
@@ -2742,11 +2763,27 @@ defmodule Fermix.CLI.Doctor.ChecksTest do
       assert result.detail =~ "not attached"
     end
 
+    test "warns on a ready report that names no destination" do
+      client = fn "observability" ->
+        {:ok,
+         %{
+           "status" => "ok",
+           "observability" => %{"status" => "enabled_ready", "destinations" => []}
+         }}
+      end
+
+      result = Checks.opik_readiness(client: client)
+
+      assert result.status == :warn
+      assert result.detail =~ "unexpected observability report"
+    end
+
     test "warns when the daemon is not running" do
       client = fn "observability" -> {:error, :not_running} end
 
       result = Checks.opik_readiness(client: client)
 
+      assert result.name == "trace export"
       assert result.status == :warn
       assert result.detail =~ "not running"
     end

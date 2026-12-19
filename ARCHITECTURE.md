@@ -2812,15 +2812,26 @@ orchestration, provider calls, channel flow, and persistence belong in Elixir.
 
 ### `apps/fermix_opik`
 
-This app exports Fermix's telemetry to an [Opik](https://www.comet.com/opik)
-instance for trace inspection. It is compiled into dev and prod builds but stays
-inert unless enabled: `FermixOpik.enabled?/0` requires a non-test compile-time
-env and `FERMIX_OPIK_ENABLED` (or the `:fermix_opik, :enabled` config), and when
-disabled it attaches no telemetry handler. The reporter covers agent, provider,
+This app exports Fermix's telemetry as traces, for trace inspection, to
+[Opik](https://www.comet.com/opik), to [Arize Phoenix](https://phoenix.arize.com),
+or to both. It is compiled into dev and prod builds but stays inert unless
+enabled: `FermixOpik.destinations/0` is empty under a test compile-time env, and
+otherwise lists each destination whose switch is on, `FERMIX_OPIK_ENABLED` (or
+the `:fermix_opik, :enabled` config) and `FERMIX_ARIZE_PHOENIX_ENABLED` (or
+`:arize_phoenix_enabled`). With none it attaches no telemetry handler. The
+`Aggregator` builds each closed trace once and casts it to one `Sender` per
+destination, each behind its own backlog guard, so one destination's failure
+never stops, delays or reroutes another's delivery. Each destination is a
+`FermixOpik.Destination`: `FermixOpik.Client` posts the trace to Opik as it is,
+and `FermixOpik.ArizePhoenix.Client` translates it with the pure
+`FermixOpik.ArizePhoenix.Spans` and posts the spans in one request. Both post
+through `FermixOpik.Http`, which reaches Fermix's egress policy by name and
+replaces bytes that are not UTF-8, and `FermixOpik.destination!/2` is the one
+resolver of a destination's address and project. The reporter covers agent, provider,
 tool, job (job heals among them), memory, harness, curation, plugin, MCP,
 reminder, open-loop, cue, realtime and voice, meeting, phone-call, management,
 doctor, accessory, list, trip, attachment, timeout, computer-invocation and
-computer-use events and nests runs by `session_id` and `parent_session`. `mix opik.ping` and `mix opik.replay` help debug the export.
+computer-use events and nests runs by `session_id` and `parent_session`. `mix opik.ping` and `mix opik.replay` help debug the export (`--destination opik|arize_phoenix`, resolved by `destination!/2` as the exporter resolves it).
 
 Architecture Invariant: observability export is opt-in and side-car. The handler
 only casts to a bounded aggregator; it never sits on the reply path, and its

@@ -2291,8 +2291,17 @@ did not, and now does.
 ## When does the `fermix_opik` exporter also need a change?
 
 The exporter lives **in-umbrella** (`apps/fermix_opik`, dev-only opt-in via
-`FERMIX_OPIK_ENABLED`), so its mapper/test changes land in the same diff and
-the same `mix test` gate as the provider work. The dividing line:
+`FERMIX_OPIK_ENABLED` for Opik and `FERMIX_ARIZE_PHOENIX_ENABLED` for Arize
+Phoenix), so its mapper/test changes land in the same diff and the same
+`mix test` gate as the provider work.
+
+**One update, not one per destination.** Both destinations receive the one
+closed trace `FermixOpik.Aggregation` builds; Opik takes it as it is, and
+`FermixOpik.ArizePhoenix.Spans` translates it field by field into Phoenix spans
+(golden: `apps/fermix_opik/test/fixtures/arize_phoenix_contract.json`). So a
+new event or run kind is wired once, in the aggregation, and reaches both. The
+Phoenix translation changes only when the closed trace's own shape gains a
+field. The dividing line:
 
 | You added… | Plugin change needed? |
 |---|---|

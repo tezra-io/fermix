@@ -414,9 +414,10 @@ config :fermix_core,
 existing_telemetry = Application.get_env(:fermix_core, :telemetry, [])
 
 # Content capture (prompt/response/tool bodies in traces). ON by default. The
-# JSONL traces live under FERMIX_HOME (0700) and the Opik instance is local, so
-# full-fidelity bodies never leave the machine — and a trace without the request
-# and the response cannot answer the questions traces exist to answer.
+# JSONL traces live under FERMIX_HOME (0700) and the trace destinations run on
+# this machine by default, so full-fidelity bodies never leave the machine — and
+# a trace without the request and the response cannot answer the questions
+# traces exist to answer.
 # `FERMIX_TRACE_CONTENT=0` suppresses it.
 #
 # This is the ONE place the default is decided. A value already set at

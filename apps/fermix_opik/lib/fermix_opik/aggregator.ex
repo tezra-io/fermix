@@ -4,9 +4,12 @@ defmodule FermixOpik.Aggregator do
 
   The `Reporter` casts raw events here (cheap, off the emitting process). This
   server folds them into the session/trace tree and, whenever a top-level run
-  finishes, hands the assembled trace to the `Sender`. A periodic sweep
-  force-flushes traces whose root never signalled completion, and a queue-length
-  guard on the `Sender` keeps a stalled Opik from ever building unbounded state.
+  finishes, hands the assembled trace to every destination's `Sender`. A
+  periodic sweep force-flushes traces whose root never signalled completion, and
+  a queue-length guard on each `Sender` keeps a stalled destination from ever
+  building unbounded state. The guard is per sender: a backed-up destination, or
+  one whose sender is not running, drops only its own copy of a trace, with a
+  warning saying which, and the others still receive it.
   """
 
   use GenServer
@@ -37,7 +40,8 @@ defmodule FermixOpik.Aggregator do
           project: Keyword.fetch!(opts, :project),
           ttl_ms: Keyword.get(opts, :ttl_ms, 120_000)
         ),
-      sender: Keyword.get(opts, :sender, Sender),
+      # `[{destination_name, sender}]`, one per enabled destination.
+      senders: senders!(Keyword.fetch!(opts, :senders)),
       max_queue: Keyword.get(opts, :max_queue, 500)
     }
 
@@ -74,25 +78,48 @@ defmodule FermixOpik.Aggregator do
 
   defp deliver_all(closed, state), do: Enum.each(closed, &deliver(&1, state))
 
+  # Every sender gets its own copy by cast, so one destination's backlog or
+  # failure never stops, delays or reroutes another's delivery.
   defp deliver(closed, state) do
-    if backed_up?(state.sender, state.max_queue) do
-      Logger.warning("FermixOpik sender backlog over #{state.max_queue}; dropping a trace")
-    else
-      Sender.deliver(state.sender, closed)
+    Enum.each(state.senders, fn {destination, sender} ->
+      deliver_to(destination, sender, closed, state.max_queue)
+    end)
+  end
+
+  defp deliver_to(destination, sender, closed, max_queue) do
+    case queue_length(sender) do
+      :not_running ->
+        Logger.warning("FermixOpik #{destination} sender is not running; dropping a trace")
+
+      queued when queued > max_queue ->
+        Logger.warning(
+          "FermixOpik #{destination} sender backlog over #{max_queue}; dropping a trace"
+        )
+
+      _queued ->
+        Sender.deliver(sender, closed)
     end
   end
 
-  defp backed_up?(sender, max_queue) do
-    case GenServer.whereis(sender) do
-      pid when is_pid(pid) ->
-        case Process.info(pid, :message_queue_len) do
-          {:message_queue_len, len} -> len > max_queue
-          _nil -> false
-        end
-
-      _missing ->
-        true
+  # A sender that is not registered (restarting) or has exited is not running:
+  # a cast to it would be lost without a word.
+  defp queue_length(sender) do
+    with pid when is_pid(pid) <- GenServer.whereis(sender),
+         {:message_queue_len, queued} <- Process.info(pid, :message_queue_len) do
+      queued
+    else
+      _not_running -> :not_running
     end
+  end
+
+  defp senders!(senders) do
+    if senders != [] and Keyword.keyword?(senders),
+      do: senders,
+      else:
+        raise(
+          ArgumentError,
+          "expected :senders as [{destination, sender}], got: #{inspect(senders)}"
+        )
   end
 
   defp schedule_sweep, do: Process.send_after(self(), :sweep, @sweep_interval_ms)

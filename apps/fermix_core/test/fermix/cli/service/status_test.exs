@@ -147,6 +147,9 @@ defmodule Fermix.CLI.Service.StatusTest do
         Environment=FERMIX_HOME=/home/o/.fermix
         Environment="FERMIX_OPIK_ENABLED=1"
         Environment="FERMIX_OPIK_BASE_URL=http://localhost:5173/api"
+        Environment=FERMIX_ARIZE_PHOENIX_ENABLED=1
+        Environment="FERMIX_ARIZE_PHOENIX_BASE_URL=http://localhost:6006"
+        Environment=FERMIX_ARIZE_PHOENIX_PROJECT=fermix-phoenix
         Environment=FERMIX_TRACE_CONTENT=0
         Environment=PATH=/usr/bin
         Environment=SOMETHING_ELSE=x\
@@ -155,6 +158,9 @@ defmodule Fermix.CLI.Service.StatusTest do
       assert Status.legacy_observability(unit) == %{
                "FERMIX_OPIK_ENABLED" => "1",
                "FERMIX_OPIK_BASE_URL" => "http://localhost:5173/api",
+               "FERMIX_ARIZE_PHOENIX_ENABLED" => "1",
+               "FERMIX_ARIZE_PHOENIX_BASE_URL" => "http://localhost:6006",
+               "FERMIX_ARIZE_PHOENIX_PROJECT" => "fermix-phoenix",
                "FERMIX_TRACE_CONTENT" => "0"
              }
     end

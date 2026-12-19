@@ -25,12 +25,16 @@ defmodule Fermix.CLI.Service.Status do
   # at any other path is shadowing it, which is the state migration exists for.
   @vendor_unit_path "/usr/lib/systemd/user/fermix.service"
 
-  # The same allowlist `Fermix.CLI.Service` writes into a unit: the activation
-  # switch plus three overrides with working defaults, and never a secret.
+  # The same allowlist `Fermix.CLI.Service` writes into a unit: each trace
+  # destination's activation switch plus its overrides with working defaults,
+  # content capture, and never a secret.
   @observability_env ~w(
     FERMIX_OPIK_ENABLED
     FERMIX_OPIK_BASE_URL
     FERMIX_OPIK_PROJECT
+    FERMIX_ARIZE_PHOENIX_ENABLED
+    FERMIX_ARIZE_PHOENIX_BASE_URL
+    FERMIX_ARIZE_PHOENIX_PROJECT
     FERMIX_TRACE_CONTENT
   )
 
