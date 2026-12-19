@@ -97,7 +97,9 @@ generation and store floors its data satisfy, and to no older one.
 
 - **Settings.** Every save stamps `config.toml` and `machine.toml` with the
   writer's settings generation (`generation` in `[fermix_core.settings]`,
-  `Setup.SettingsGeneration`), never lowering a stamp it found. An engine that
+  `Setup.SettingsGeneration`), and so does each writer that changes a line in
+  place (the engine role, a machine table, a moved home's settings), never
+  lowering a stamp it found. An engine that
   reads a file stamped above its own generation runs without every key and table
   it does not know, and every value its boot guards refuse, names them once at
   warning, and writes them back unchanged when it saves; a file at or below its
@@ -107,15 +109,13 @@ generation and store floors its data satisfy, and to no older one.
   withholds them all, one a cue source cannot run without withholds that
   source, one whose default would widen what is shared or where data goes runs
   its section with its own switch off, and one with neither a switch nor a
-  state where nothing is chosen (a chat provider, as the agent's or in a
-  provider table marked primary, a transcription or place search backend, an
-  env source) still stops the boot. The boot's
+  state where nothing is chosen still stops the boot (below). The boot's
   move of keys between the two files changes nothing while either is stamped
   above the engine's generation. The registry is kept per file, with the values
   each guard accepts, so a change that adds or removes a settings key, moves one
   between `config.toml` and `machine.toml`, or adds a value a boot guard accepts
-  (a provider, backend, mode or streaming kind) or a key it withholds raises
-  `@generation` by one
+  (a provider, backend, mode, effort or streaming kind), a key it withholds, or
+  a key's declared requirement (below) raises `@generation` by one
   (`settings_generation_test.exs` fails until it does, and prints the registry
   copy to check in). A removed key stays readable as
   retired (accepted, dropped and named once at warning, as `sites` is in
@@ -123,6 +123,28 @@ generation and store floors its data satisfy, and to no older one.
   still write it: the target knows the key and writes it on every save, and a
   file it saved carries a stamp at or below the newer engine's generation, where
   an unknown key is refused as a typo.
+- **What still stops the boot.** A newer value of these keys stops an older
+  engine's boot by name, because running without it is worse than stopping
+  (`ConfigStore.settings_guards/0` gives each reason): `[fermix_core]
+  secret_store`; `[sandbox] mode`; an env source's `source` under `[sandbox.env]`;
+  `[fermix_core.engine] role`; `[fermix_core.computer_history] summarizer`, in
+  either file; `[fermix_core.agent] provider`; `[fermix_core.transcription]
+  backend`; `[fermix_core.tools.place_search] backend`; and a provider's
+  `primary` and `auth_mode`. Every form and range check stops it too, in a newer
+  file as in any other (a fraction where a whole number was, a limit past the
+  old range, a list where a string was), so a key never changes its form or
+  widens its range: a later release that needs another adds a key.
+- **What a newer key requires.** A key an older engine must not simply run
+  without declares what that engine must do instead
+  (`ConfigStore.settings_requires/0`): turn its section's switch off, or refuse
+  the file naming the key; a key that declares nothing is run without. Every
+  write records each declared key the file holds beside the stamp
+  (`requires = ["[table] key refuse", "[table] key off switch"]` in
+  `[fermix_core.settings]`), and an engine that reads a file stamped above its
+  generation applies each entry for a key it does not know, names it once and
+  writes the entry and the key back when it saves; an action word it does not
+  know reads as refuse. A provider table marked `primary = true` is one such
+  entry. The registry copy carries every declaration.
 - **Stores.** `memory.db`, `device/coding.db` and `device/history.db` each hold
   a set of floors (the `store_floor` table, one row per floor, `StoreFloor`):
   each floor is a migration a reader must know to read the file safely. Each
@@ -138,11 +160,16 @@ generation and store floors its data satisfy, and to no older one.
   against the schema the store was released with (`store_schema_test.exs`). A
   migration that raises a `memory.db` floor also raises `Home.Readable`'s
   `@home_format` (`readable_test.exs` holds the two together), so an older engine
-  refuses an archive or a move of that home too.
+  refuses an archive or a move of that home too. For `coding.db` and `history.db`
+  the copy also holds each table's `CREATE TABLE`, indexes and triggers, so a
+  narrower constraint, a new unique index or trigger, or a changed index or
+  trigger on an existing table asks for a floor; only a floor the same change
+  raises excuses it, and a floor no longer declared fails.
 - **The release notes.** A release that raises a floor or the settings
   generation says so in its `CHANGELOG.md` entry: the store or the settings, the
   new floor or generation, and the oldest release that still reads them. That
-  release is the new rollback target.
+  release is the new rollback target. A release that raises a `memory.db` floor
+  names no older release: it is its own rollback floor.
 - **A released generation is frozen.** The release pull request records the
   tree's settings generation as released, once, with
   `uv run scripts/release/settings_released.py --record`: it adds the registry
@@ -164,21 +191,34 @@ generation and store floors its data satisfy, and to no older one.
   it by the lowest floor it does not know otherwise. While it refuses `coding.db`
   it must refuse a one-shot run with that store's refusal; a target from before
   Code's ledger move must also refuse one on a computer whose `coding.db` it can
-  open, because `memory.db` holds Code's ledger fence. It then writes a message,
-  which the candidate must read back, and saves a setting. The rehearsal refuses
-  a stamp that went down, a floor a store lost, a newer setting the target did not
-  write back, and any change to the coding records. A target file that names no
-  release fails the run, unless it says the candidate is the first floor-aware
-  release; the job then checks that claim against the code instead of rehearsing
-  (`rollback_target_test.exs`: settings generation 1 and no store floor declared
-  by any migration), and fails when it does not hold. The same test runs in every
-  CI suite, so a merge that keeps the claim on a tree that raised a floor or the
-  generation fails before any tag.
+  open, because `memory.db` holds Code's ledger fence. The target's step reads
+  `memory.db`'s floors first; a target that refuses it starts nothing, writes
+  nothing and saves nothing, which in the release job stops the rehearsal with
+  the answer that the candidate is its own rollback floor. Otherwise it writes a
+  message, which the candidate must read back, and saves the settings, into
+  which the candidate's step wrote a key and a guarded value the target's
+  registry lacks, taken from the difference between the two registries (the
+  baseline's step dumps the target's), beside a recorded `requires` entry. The
+  rehearsal refuses a stamp that went down, a floor a store lost, any of those
+  three the target did not write back, and any change to the coding records. A
+  target file that names no release fails the run, unless it says the candidate
+  is the first floor-aware release or that it raises a `memory.db` floor
+  (`raises_memory_floor`: the candidate's own version and that floor), since an
+  older engine cannot start on that home and the release is its own rollback
+  floor. The job checks either claim against the code instead of rehearsing
+  (`rollback_target_test.exs`): the first, settings generation 1 and no floor in
+  any store the code declares (`FermixTestSupport.DeclaredStores`); the second,
+  the build's own version and a declared `memory.db` floor, so a later release
+  that raises nothing fails until it names its target. The same test runs in
+  every CI suite, so a merge that keeps a claim on a tree it no longer holds for
+  fails before any tag.
 - **The rehearsal before a tag.** The driver and its three fixtures also run in
   every CI suite against the tree's own test build
   (`verify_coding_rollback.py --source`, `rollback_rehearsal_test.exs`): every
-  stage on that one build, then the target's step again on a copy of the upgraded
-  home holding a floor no engine knows, so its refusal path runs too. A fixture
+  stage on that one build, then the target's step again for each store in turn
+  (`coding.db`, `history.db`, `memory.db`), each on its own copy of the upgraded
+  home holding a floor no engine knows there, which the target must refuse by
+  that floor, leaving that store (for `memory.db`, the whole home) unchanged. A fixture
   that names a module, a function or a shape the tree no longer has fails there,
   not in the release job after a tag. That run proves the fixtures run; only the
   release job, with the target's published engine, proves two releases can trade

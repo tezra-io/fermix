@@ -3026,13 +3026,15 @@ channel clients are supervised.
 
 **Rollback.** A home can go back to any release whose settings generation and
 store floors its data satisfy (`docs/RELEASING.md`, *Rollback*). Every save
-stamps both settings files with `Setup.SettingsGeneration`'s generation; an
-engine that reads a file stamped above its own runs without the keys
-`Setup.SettingsRegistry` does not hold for that file and the values its boot
-guards refuse, each with the keys or the source its guard withholds beside it
-and its section switched off where running without it would widen what the
-section shares or where its data goes, names them once and writes them back
-unchanged. `memory.db`, `device/coding.db` and `device/history.db` each record
+stamps both settings files with `Setup.SettingsGeneration`'s generation and
+records beside it each key the file holds that declares what an engine without
+it must do; an engine that reads a file stamped above its own runs without the
+keys `Setup.SettingsRegistry` does not hold for that file (where the record
+names one, with its section off or refusing the file, as it says) and the
+values its boot guards refuse, each with the keys or the source its guard
+withholds beside it and its section switched off where running without it would
+widen what the section shares or where its data goes, names them once and
+writes them back unchanged. `memory.db`, `device/coding.db` and `device/history.db` each record
 a set of floors (`StoreFloor`), declared per migration in `Memory.Repo`,
 `Harness.MachineStore.Sql` and `ComputerHistory.Spool`; an engine that does not
 know every floor a store holds refuses the store by name and changes nothing in
