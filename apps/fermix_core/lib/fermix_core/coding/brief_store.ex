@@ -127,8 +127,10 @@ defmodule FermixCore.Coding.BriefStore do
     with :ok <- expire(conn, key, now), do: read(conn, key, query, [now])
   end
 
+  # A published brief stays readable, with its own date, while newer activity
+  # waits for a summary. The row's covered revision shows the gap.
   defp authorized(conn, key, {:recent, now}) when is_integer(now) do
-    sql = " AND j.changed>? AND b.revision=j.revision ORDER BY j.changed DESC,j.task_id LIMIT 4"
+    sql = " AND j.changed>? AND b.revision IS NOT NULL ORDER BY j.changed DESC,j.task_id LIMIT 4"
     with {:ok, rows} <- read(conn, key, sql, [now - @ttl]), do: {:ok, Enum.map(rows, &view/1)}
   end
 

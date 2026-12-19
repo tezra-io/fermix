@@ -222,6 +222,8 @@ defmodule FermixCore.Coding.BriefRecall do
     end
   end
 
+  # A brief is shown with its own date. Newer activity it does not cover yet
+  # is named, never hidden behind the older brief or in place of it.
   defp render(label, date, row) do
     lines =
       for %{"kind" => k, "text" => text} <- Enum.take(row["facts"], 6),
@@ -229,8 +231,10 @@ defmodule FermixCore.Coding.BriefRecall do
           BriefEvidence.safe?(text),
           do: "#{@kinds[k]} — #{text}"
 
+    gap = if row["covered"] < row["revision"], do: ["Newer activity is not summarized yet."]
+
     if lines != [] and BriefEvidence.safe?(label) do
-      "#{label} · #{DateTime.to_iso8601(date)} · " <> bounded(lines)
+      "#{label} · #{DateTime.to_iso8601(date)} · " <> bounded(List.wrap(gap) ++ lines)
     end
   end
 

@@ -221,6 +221,16 @@ defmodule FermixCore.Coding.BriefRecallTest do
     refute text =~ "Delay the rollout."
   end
 
+  test "a dated brief stays visible, with its gap shown, while newer activity waits for a summary",
+       c do
+    observe(c, 1, "Ship the March build.", c.now + 600)
+    text = lookup(BriefRecall.prepare(c.msg, c.ctx, c.opts))
+    assert text =~ "Delay the rollout."
+    assert text =~ DateTime.to_iso8601(DateTime.from_unix!(c.now + 500))
+    assert text =~ "Newer activity is not summarized yet."
+    refute text =~ "Ship the March build."
+  end
+
   test "a lookup across more shared projects than it reads names the ones it left out" do
     labels = ~w(Checkout Alder Birch Cedar Larch Rowan)
     c = start!(labels)

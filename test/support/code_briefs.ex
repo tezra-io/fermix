@@ -119,12 +119,13 @@ defmodule FermixTestSupport.CodeBriefs do
     %{c | project: p.project, folder: p.folder, dir: p.dir}
   end
 
-  @spec observe(map(), integer(), String.t()) :: :ok
-  def observe(c, n, title \\ "Delay the rollout.") do
+  @doc "CLI session `n` saved new activity, at `c.now + n` unless `at` names a later second."
+  @spec observe(map(), integer(), String.t(), integer() | nil) :: :ok
+  def observe(c, n, title \\ "Delay the rollout.", at \\ nil) do
     row = %{
       native_id: "cli-#{n}",
       source: "cli",
-      updated_at: c.now + n,
+      updated_at: at || c.now + n,
       title: title,
       cwd: c.dir,
       root: c.dir,
