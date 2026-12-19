@@ -2,6 +2,8 @@ defmodule FermixCore.Coding.Executor.Checkout do
   @moduledoc """
   Read Git object bytes and compare the approved working file directly.
   Never run a checkout's diff driver, filter, hook or shell fragment.
+  `head/2` and `version/4` find Git with `opts[:find_executable]` (default
+  `System.find_executable/1`), which tests inject to stay hermetic.
   """
   require Logger
   alias FermixCore.Coding.Executor.Files
@@ -131,9 +133,9 @@ defmodule FermixCore.Coding.Executor.Checkout do
   a folder outside Git are `no_commit`: there is nothing to compare with.
   A repository Git cannot read is `invalid_git_directory`.
   """
-  @spec head(String.t()) :: {:ok, String.t()} | {:error, term()}
-  def head(root) when is_binary(root) do
-    case run_git(root, ~w(rev-parse --verify --quiet HEAD)) do
+  @spec head(String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
+  def head(root, opts \\ []) when is_binary(root) and is_list(opts) do
+    case run_git(root, ~w(rev-parse --verify --quiet HEAD), opts) do
       {:ok, data} -> commit(String.trim(data))
       # `--quiet` makes a HEAD that names no commit exit 1, saying nothing.
       {:error, {:exit, 1}} -> {:error, :no_commit}
@@ -162,26 +164,28 @@ defmodule FermixCore.Coding.Executor.Checkout do
   revision that names no commit, or a path outside the checkout, has no
   version to compare with (`diff_unavailable`); a Git fault keeps its code.
   """
-  @spec version(map(), String.t(), String.t()) :: {:ok, binary()} | {:error, term()}
-  def version(t, path, rev) when is_map(t) and is_binary(path) and is_binary(rev) do
+  @spec version(map(), String.t(), String.t(), keyword()) :: {:ok, binary()} | {:error, term()}
+  def version(t, path, rev, opts \\ [])
+      when is_map(t) and is_binary(path) and is_binary(rev) and is_list(opts) do
     name = Path.relative_to(Path.join(t.cwd, path), t.root)
 
     with true <- Regex.match?(@oid, rev) and Path.type(name) == :relative,
-         {:ok, entry} <- git(t.root, ["ls-tree", "-z", rev, "--", name]) do
-      object(t.root, entry)
+         {:ok, entry} <- git(t.root, ["ls-tree", "-z", rev, "--", name], opts) do
+      object(t.root, entry, opts)
     else
       false -> {:error, :diff_unavailable}
       {:error, reason} -> {:error, reason}
     end
   end
 
-  defp object(_root, ""), do: {:ok, ""}
+  defp object(root, entry, opts \\ [])
+  defp object(_root, "", _opts), do: {:ok, ""}
 
-  defp object(root, entry) do
+  defp object(root, entry, opts) do
     with [meta, _] <- :binary.split(entry, "\t"),
          [mode, "blob", oid] when mode in ["100644", "100755"] <- String.split(meta),
          true <- Regex.match?(@oid, oid) do
-      git(root, ["cat-file", "blob", oid])
+      git(root, ["cat-file", "blob", oid], opts)
     else
       _ -> {:error, :unsupported_object}
     end
@@ -189,15 +193,15 @@ defmodule FermixCore.Coding.Executor.Checkout do
 
   # Git ran and refused: a repository it cannot read, or an object or
   # revision the repository lacks.
-  defp git(root, args) do
-    case run_git(root, args) do
+  defp git(root, args, opts \\ []) do
+    case run_git(root, args, opts) do
       {:error, {:exit, _code}} -> {:error, :invalid_git_directory}
       result -> result
     end
   end
 
-  defp run_git(root, args) do
-    with {:ok, binary} <- executable("git", :git_unavailable) do
+  defp run_git(root, args, opts) do
+    with {:ok, binary} <- executable("git", :git_unavailable, opts) do
       case CommandRunner.run(binary, @git ++ args, options(root)) do
         {:ok, %{exit: 0, truncated?: false, stdout: data}} -> {:ok, data}
         {:ok, %{truncated?: true}} -> {:error, :file_too_large}
@@ -214,8 +218,8 @@ defmodule FermixCore.Coding.Executor.Checkout do
 
   # A computer without Git cannot read the checkout (`git_unavailable`); one
   # without `diff` cannot compare (`diff_unavailable`).
-  defp executable(tool, missing) do
-    case System.find_executable(tool) do
+  defp executable(tool, missing, opts) do
+    case Keyword.get(opts, :find_executable, &System.find_executable/1).(tool) do
       nil -> {:error, missing}
       exe -> {:ok, exe}
     end
@@ -229,7 +233,7 @@ defmodule FermixCore.Coding.Executor.Checkout do
   defp compare(old, new, rel) do
     dir = Path.join(System.tmp_dir!(), "fermix-diff-" <> Protocol.id())
 
-    with {:ok, exe} <- executable("diff", :diff_unavailable), :ok <- File.mkdir(dir) do
+    with {:ok, exe} <- executable("diff", :diff_unavailable, []), :ok <- File.mkdir(dir) do
       try do
         with :ok <- File.chmod(dir, 0o700),
              :ok <- File.write(Path.join(dir, "before"), old, [:exclusive]),

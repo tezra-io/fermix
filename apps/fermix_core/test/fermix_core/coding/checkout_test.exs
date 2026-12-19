@@ -71,6 +71,17 @@ defmodule FermixCore.Coding.CheckoutTest do
     assert Checkout.version(t, "notes.txt", base) == {:error, :invalid_git_directory}
   end
 
+  # A computer without Git says so, never that it could not compare. The
+  # finder answers for this case alone; the VM's `PATH` stays as it is.
+  test "a computer without Git answers git_unavailable", ctx do
+    none = [find_executable: fn _tool -> nil end]
+    t = %{root: ctx.root, cwd: ctx.root}
+    assert Checkout.head(ctx.root, none) == {:error, :git_unavailable}
+
+    assert Checkout.version(t, "notes.txt", String.duplicate("a", 40), none) ==
+             {:error, :git_unavailable}
+  end
+
   defp folder(ctx, name) do
     dir = Path.join(ctx.root, name)
     File.mkdir_p!(dir)
@@ -106,32 +117,4 @@ defmodule FermixCore.Coding.CheckoutTest do
     assert {:ok, %{exit: 0}} =
              CommandRunner.run(System.find_executable("git"), ["-C", dir | args], opts)
   end
-end
-
-defmodule FermixCore.Coding.CheckoutWithoutGitTest do
-  # A computer without Git says so, never that it could not compare.
-  # `async: false`: the case empties the VM's `PATH` for two calls and
-  # restores it at once (and in `on_exit`); a sync module has the VM to
-  # itself.
-  use ExUnit.Case, async: false
-
-  alias FermixCore.Coding.Executor.Checkout
-  alias FermixTestSupport.SafeRm
-
-  test "a computer without Git answers git_unavailable" do
-    dir = SafeRm.make_tmp_dir!("coding-no-git")
-    on_exit(fn -> SafeRm.rm_rf!(dir) end)
-    path = System.get_env("PATH")
-    on_exit(fn -> restore_path(path) end)
-    t = %{root: dir, cwd: dir}
-
-    System.put_env("PATH", dir)
-    answers = {Checkout.head(dir), Checkout.version(t, "notes.txt", String.duplicate("a", 40))}
-    restore_path(path)
-
-    assert answers == {{:error, :git_unavailable}, {:error, :git_unavailable}}
-  end
-
-  defp restore_path(nil), do: System.delete_env("PATH")
-  defp restore_path(value), do: System.put_env("PATH", value)
 end
