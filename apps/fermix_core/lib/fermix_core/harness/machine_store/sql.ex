@@ -16,7 +16,7 @@ defmodule FermixCore.Harness.MachineStore.Sql do
 
   alias Exqlite.Sqlite3
   alias FermixCore.Coding.Schema
-  alias FermixCore.Memory.StoreFloor
+  alias FermixCore.StoreFloor
 
   # Each migration: its version, the floor it sets (`StoreFloor`: the
   # migration an engine must know to read this store once it ran, or 0 when

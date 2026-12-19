@@ -40,8 +40,8 @@ defmodule FermixCore.Memory.Repo do
   alias FermixCore.Memory.Repo.TripsSql
   alias FermixCore.Memory.Repo.VoiceCallsSql
   alias FermixCore.Memory.Scope
-  alias FermixCore.Memory.StoreFloor
   alias FermixCore.Setup.ConfigStore
+  alias FermixCore.StoreFloor
   alias FermixCore.StoreSql
   alias FermixCore.Timeouts
 

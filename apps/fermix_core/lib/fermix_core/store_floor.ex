@@ -1,4 +1,4 @@
-defmodule FermixCore.Memory.StoreFloor do
+defmodule FermixCore.StoreFloor do
   @moduledoc """
   The oldest engine a store lets read it: its floor, one row in the store's
   own `store_floor` table, made by a migration (`memory.db` 86, `coding.db`

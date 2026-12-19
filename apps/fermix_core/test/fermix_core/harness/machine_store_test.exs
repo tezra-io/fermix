@@ -10,7 +10,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
   alias FermixCore.Coding.OneShot
   alias FermixCore.Coding.Schema
   alias FermixCore.Harness.MachineStore
-  alias FermixCore.Memory.StoreFloor
+  alias FermixCore.StoreFloor
   alias FermixTestSupport.SafeRm
 
   setup do

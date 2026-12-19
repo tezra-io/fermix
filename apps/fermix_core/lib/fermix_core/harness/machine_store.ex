@@ -69,8 +69,8 @@ defmodule FermixCore.Harness.MachineStore do
   alias FermixCore.Harness.MachineStore.Sql
   alias FermixCore.Harness.Vendors
   alias FermixCore.Harness.Workspace
-  alias FermixCore.Memory.StoreFloor
   alias FermixCore.Setup.ConfigStore
+  alias FermixCore.StoreFloor
   alias FermixCore.Timeouts
 
   @compiled_env Mix.env()

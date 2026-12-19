@@ -71,7 +71,7 @@ def snapshot(path: Path) -> str:
 
 
 def store_floor(path: Path) -> int:
-    """The floor a store records (Memory.StoreFloor)."""
+    """The floor a store records (StoreFloor)."""
     with contextlib.closing(checkpointed(path)) as db:
         named = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='store_floor'")
         if named.fetchone() is None:

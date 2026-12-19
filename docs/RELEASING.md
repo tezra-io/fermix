@@ -105,7 +105,7 @@ generation and store floors its data satisfy, and to no older one.
   raises `@generation` by one (`settings_generation_test.exs` fails until it does,
   and prints the registry copy to check in).
 - **Stores.** `memory.db` and `device/coding.db` each hold a floor (the
-  `store_floor` table, `Memory.StoreFloor`): the newest migration a reader must
+  `store_floor` table, `StoreFloor`): the newest migration a reader must
   have to read the file safely. Each migration declares its own floor
   (`Memory.Repo` `@migration_floors`, `Harness.MachineStore.Sql` `@migrations`):
   0 for an additive change an older engine can read past, its own version when it

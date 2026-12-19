@@ -8,7 +8,7 @@ defmodule FermixCore.Memory.StoreFloorTest do
 
   alias Exqlite.Sqlite3
   alias FermixCore.Memory.Repo
-  alias FermixCore.Memory.StoreFloor
+  alias FermixCore.StoreFloor
   alias FermixTestSupport.SafeRm
 
   setup do
