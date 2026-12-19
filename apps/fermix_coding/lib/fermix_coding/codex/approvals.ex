@@ -203,10 +203,23 @@ defmodule FermixCoding.Codex.Approvals do
 
   defp describe_action(_), do: :unsupported
 
+  @doc """
+  The owner's answer to a live request. A request Codex resolved or that is
+  already answered no longer takes one; an answer the card never offered
+  ends the turn.
+  """
   @spec answer(map(), map()) :: Driver.reply()
   def answer(s, %{"ref" => ref, "choice" => choice, "answers" => values}) when is_map(values) do
-    with %{answered: false} = handle <- s.pending[ref],
-         {:ok, action} <- Map.fetch(handle.replies, choice),
+    case s.pending[ref] do
+      %{answered: false} = handle -> respond(s, ref, handle, choice, values)
+      _resolved -> Driver.rejected(s, "answer")
+    end
+  end
+
+  def answer(_, _), do: {:error, :invalid_choice}
+
+  defp respond(s, ref, handle, choice, values) do
+    with {:ok, action} <- Map.fetch(handle.replies, choice),
          {:ok, result} <- encode(action, values) do
       packet = %{"id" => handle.id, "result" => result}
       {:ok, put_in(s.pending[ref].answered, true), [{:write, packet}]}
@@ -214,8 +227,6 @@ defmodule FermixCoding.Codex.Approvals do
       _ -> {:error, :invalid_choice}
     end
   end
-
-  def answer(_, _), do: {:error, :invalid_choice}
 
   defp encode(:answers, answers) when map_size(answers) > 0 do
     values = Map.new(answers, fn {k, v} -> {k, %{"answers" => [v]}} end)

@@ -82,6 +82,8 @@ defmodule FermixCoding.Claude do
   def control(%{stage: stage} = s, %{"type" => "answer"} = msg) when stage in [:running, :held],
     do: Approvals.answer(s, msg)
 
+  # Once the turn ends no request waits on an answer.
+  def control(%{stage: :done} = s, %{"type" => "answer"}), do: Driver.rejected(s, "answer")
   def control(_, _), do: {:error, :invalid_control}
 
   # A picture arrives as its media type and its bytes in Base64, read by the

@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
   """
   use ExUnit.Case, async: true
   alias FermixCore.Coding.Index
+  alias FermixCore.Coding.Live
   alias FermixCore.Coding.Service
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodingDriver
@@ -222,5 +223,68 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
     assert %{last_result: "completed", failure: nil, pending: []} = detail(ctx, id)
     assert [%{"id" => 7, "result" => %{"decision" => "accept"}}] = lines(ctx, "answers")
+  end
+
+  defp steer(ctx, receipt, text) do
+    rev = detail(ctx, receipt.task_id).revision
+
+    Service.call(
+      ctx.s,
+      request(ctx.s, "steer", %{
+        "task_id" => receipt.task_id,
+        "turn_id" => receipt.turn_id,
+        "expected_rev" => rev,
+        "text" => text
+      })
+    )
+  end
+
+  test "a steer Codex refuses as its turn ends leaves the turn to its own outcome", ctx do
+    ask = %{
+      "id" => 7,
+      "method" => "item/commandExecution/requestApproval",
+      "params" => %{"threadId" => "thread-A", "turnId" => "turn-A", "command" => "make"}
+    }
+
+    refused = %{"id" => 4, "error" => %{"code" => -32_600, "message" => "no active turn"}}
+    done = %{"turn" => %{"id" => "turn-A", "status" => "completed"}}
+
+    steps = [
+      :handshake,
+      :started,
+      {:frame, ask},
+      {:read, "answers"},
+      {:frame, codex("serverRequest/resolved", %{"requestId" => 7})},
+      {:read, "steers"},
+      {:frame, refused},
+      {:frame, codex("turn/completed", done)}
+    ]
+
+    receipt = start(ctx, "codex", steps)
+    id = receipt.task_id
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:ok, %{accepted: true}} = answer(ctx, receipt, "allow_once")
+    assert_receive {:coding_activity, _, ^id, :resolved}, 15_000
+    assert {:ok, %{accepted: true}} = steer(ctx, receipt, "Also check the log")
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert %{last_result: "completed", failure: nil} = detail(ctx, id)
+    assert [%{"id" => 4, "method" => "turn/steer"}] = lines(ctx, "steers")
+  end
+
+  test "a steer before the native turn starts is refused and reaches no agent" do
+    s = %{
+      r: %{turn_id: "turn"},
+      c: %{agent: "codex"},
+      stopping: false,
+      outcome: nil,
+      bound: true,
+      started: false,
+      cards: %{}
+    }
+
+    steer = %{"type" => "coding_steer", "text" => "early", "expected_rev" => 1}
+
+    assert {:reply, {:error, :steering_unavailable}, ^s} =
+             Live.handle_call({:control, "actor", "turn", steer}, {self(), make_ref()}, s)
   end
 end

@@ -4,7 +4,14 @@ defmodule FermixCoding.Driver do
   JSON message to its own child or publish a normalized event. No executable,
   path or provider method comes from the control stream.
   """
+  alias FermixCoding.Wire
+
   @type action :: {:write, map()} | {:event, map()}
+  @typedoc """
+  A new state and its actions, or an error that ends the turn: a provider
+  frame the driver cannot read, or a control it cannot take. A control the
+  provider merely no longer takes is not an error (`rejected/2`).
+  """
   @type reply :: {:ok, map(), [action()]} | {:error, atom()}
   @callback new(map()) :: map()
   @callback native(map(), map()) :: reply()
@@ -26,23 +33,16 @@ defmodule FermixCoding.Driver do
 
   @doc "Project a terminal provider error without losing earlier events decoded in the same packet."
   @spec failed(map(), atom()) :: reply()
-  def failed(state, code)
-      when is_map(state) and
-             code in [
-               :signed_out,
-               :external_writer,
-               :forbidden,
-               :rate_limited,
-               :quota,
-               :context_full,
-               :sandbox_unavailable,
-               :model_unavailable,
-               :provider_busy,
-               :native_error
-             ] do
-    event = %{"type" => "error", "code" => Atom.to_string(code)}
-    {:ok, %{state | stage: :done}, [{:event, event}]}
-  end
+  def failed(state, code) when is_map(state) and is_atom(code),
+    do: {:ok, %{state | stage: :done}, [{:event, Wire.failure(code)}]}
+
+  @doc """
+  A control the provider no longer takes, such as an answer racing the
+  request's withdrawal. The engine hears why, and the turn runs on.
+  """
+  @spec rejected(map(), String.t()) :: reply()
+  def rejected(state, control) when is_map(state) and is_binary(control),
+    do: {:ok, state, [{:event, Wire.rejection(control)}]}
 
   @spec http_error(term()) :: atom()
   def http_error(401), do: :signed_out

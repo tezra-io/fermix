@@ -12,8 +12,49 @@ defmodule FermixCoding.Wire do
            &{Atom.to_string(&1), &1}
          )
 
+  # What ends a turn as the worker reports it: the provider's own failure,
+  # or a provider frame or engine control the worker cannot take.
+  @failures ~w(signed_out external_writer forbidden rate_limited quota context_full
+               sandbox_unavailable model_unavailable provider_busy incompatible
+               permission_denied unsupported_decision input_failed native_error)
+
+  # A control the provider no longer takes, and the word for why. The turn
+  # runs on: an answer to a request already resolved or withdrawn, a steer
+  # or an interrupt while no native turn runs that would take it.
+  @rejections %{
+    "answer" => "already_resolved",
+    "steer" => "not_steerable",
+    "interrupt" => "not_running"
+  }
+
   @spec max_frame() :: pos_integer()
   def max_frame, do: @max
+
+  @doc "The event that ends a turn for `code`. A code the worker does not name is `native_error`."
+  @spec failure(atom()) :: map()
+  def failure(code) when is_atom(code) do
+    name = Atom.to_string(code)
+    %{"type" => "error", "code" => if(name in @failures, do: name, else: "native_error")}
+  end
+
+  @doc "The code of an event that ends a turn, as the engine reads it."
+  @spec failure_code(map()) :: {:ok, String.t()} | :error
+  def failure_code(%{"type" => "error", "code" => code}) when code in @failures, do: {:ok, code}
+  def failure_code(_event), do: :error
+
+  @doc "The event saying the provider no longer takes `control`; the turn runs on."
+  @spec rejection(String.t()) :: map()
+  def rejection(control) when is_map_key(@rejections, control),
+    do: %{"type" => "rejected", "control" => control, "reason" => @rejections[control]}
+
+  @doc "The control and reason of a rejection, as the engine reads it."
+  @spec rejected(map()) :: {:ok, String.t(), String.t()} | :error
+  def rejected(%{"type" => "rejected", "control" => control, "reason" => reason})
+      when is_map_key(@rejections, control) do
+    if @rejections[control] == reason, do: {:ok, control, reason}, else: :error
+  end
+
+  def rejected(_event), do: :error
 
   @spec encode(map()) :: {:ok, binary()} | {:error, atom()}
   def encode(message) when is_map(message) do

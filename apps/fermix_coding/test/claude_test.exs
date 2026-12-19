@@ -199,7 +199,8 @@ defmodule FermixCoding.ClaudeTest do
              "updatedPermissions" => [rule]
            }
 
-    assert {:error, _} = Claude.control(s, req)
+    assert {:ok, _, [{:event, %{"type" => "rejected", "control" => "answer"}}]} =
+             Claude.control(s, req)
 
     result = %{
       "type" => "user",
@@ -246,7 +247,18 @@ defmodule FermixCoding.ClaudeTest do
     assert {:ok, s, [{:event, %{"type" => "resolved"}}]} =
              Claude.native(s, %{"type" => "control_cancel_request", "request_id" => "req"})
 
-    assert {:error, _} = Claude.control(s, req)
+    assert {:ok, ^s, [{:event, %{"type" => "rejected", "reason" => "already_resolved"}}]} =
+             Claude.control(s, req)
+
+    done = %{s | stage: :done}
+
+    assert {:ok, ^done, [{:event, %{"type" => "rejected", "control" => "answer"}}]} =
+             Claude.control(done, req)
+
+    pending = %{"type" => "control_request", "request_id" => "again", "request" => call}
+    assert {:ok, s, [{:event, again}]} = Claude.native(s, pending)
+    other = %{req | "ref" => again["ref"], "choice" => "not offered"}
+    assert {:error, :invalid_choice} = Claude.control(s, other)
   end
 
   test "model output, thought blocks and native auto approvals never become questions" do

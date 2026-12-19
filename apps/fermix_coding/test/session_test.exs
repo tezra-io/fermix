@@ -1,6 +1,7 @@
 defmodule FermixCoding.SessionTest do
   use ExUnit.Case, async: true
 
+  alias FermixCoding.Driver
   alias FermixCoding.Session
 
   defp stopped do
@@ -33,5 +34,69 @@ defmodule FermixCoding.SessionTest do
     assert {:stop, _, _} = Session.handle_info({:confirm_exit, state.check}, state)
     assert_receive {:out, "stream", %{"type" => "exit", "error" => "cleanup_unconfirmed"}}
     refute_received {:out, _, _}
+  end
+
+  # A real session around a script that answers as Claude Code does.
+  defp scripted(dir, script) do
+    id = Driver.uuid()
+
+    spec = %{
+      "program" => "/bin/sh",
+      "argv" => ["-c", "set -eu\n" <> String.replace(script, "SESSION", id)],
+      "cwd" => dir,
+      "env" => %{},
+      "mode" => "interactive",
+      "driver" => "claude",
+      "vendor" => "claude",
+      "session_id" => id
+    }
+
+    {:ok, pid} = GenServer.start_link(Session, {self(), "turn", spec})
+    assert_receive {:out, "turn", %{"type" => "prepared"}}
+    send(pid, {:control, %{"type" => "dispatch"}})
+    {pid, id}
+  end
+
+  defp control(pid, message),
+    do:
+      send(pid, {:control, %{"type" => "input", "data" => Base.encode64(Jason.encode!(message))}})
+
+  # The next event the session reports, acknowledging its chunk.
+  defp event(pid) do
+    assert_receive {:out, "turn", %{"type" => "data", "data" => data}}
+    send(pid, {:control, %{"type" => "ack"}})
+    data |> Base.decode64!() |> Jason.decode!()
+  end
+
+  @tag :tmp_dir
+  test "an answer to a request Claude withdrew is refused, and the turn runs on to its result",
+       %{tmp_dir: dir} do
+    script = ~S"""
+    IFS= read -r init
+    req=$(printf '%s' "$init" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
+    printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"current_permission_mode":"default","claude_code_version":"2.1.400"}}}\n' "$req"
+    IFS= read -r prompt
+    printf '{"type":"system","subtype":"init","session_id":"SESSION","cwd":"%s","permissionMode":"default","model":"m"}\n' "$PWD"
+    printf '%s\n' '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"b1","input":{"command":"make"}}}'
+    printf '%s\n' '{"type":"control_cancel_request","request_id":"r1"}'
+    IFS= read -r stop
+    printf '{"type":"result","subtype":"success","is_error":false,"session_id":"SESSION"}\n'
+    """
+
+    {pid, id} = scripted(dir, script)
+    control(pid, %{"type" => "open", "native_id" => nil})
+    assert %{"type" => "bound", "native_id" => ^id} = event(pid)
+    control(pid, %{"type" => "send", "text" => "Go"})
+    assert %{"type" => "started"} = event(pid)
+    assert %{"type" => "decision", "ref" => ref, "choices" => [allow | _]} = event(pid)
+    assert %{"type" => "resolved", "ref" => ^ref} = event(pid)
+    control(pid, %{"type" => "answer", "ref" => ref, "choice" => allow["id"], "answers" => %{}})
+
+    assert %{"type" => "rejected", "control" => "answer", "reason" => "already_resolved"} =
+             event(pid)
+
+    control(pid, %{"type" => "interrupt"})
+    assert %{"type" => "result", "outcome" => "completed"} = event(pid)
+    assert_receive {:out, "turn", %{"type" => "exit", "exit" => 0}}
   end
 end

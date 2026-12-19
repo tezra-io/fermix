@@ -5,6 +5,8 @@ defmodule FermixCore.Coding.Live do
   No silence timer is armed for a running turn or a live question.
   """
   use GenServer, restart: :temporary
+  require Logger
+  alias FermixCoding.Wire
   alias FermixCore.Coding.Activity
   alias FermixCore.Coding.Attachments
   alias FermixCore.Coding.BriefEvidence
@@ -170,6 +172,7 @@ defmodule FermixCore.Coding.Live do
       cards: %{},
       buffer: "",
       bound: false,
+      started: false,
       stopping: false,
       interrupt: program[:interrupt] == true or is_binary(program[:driver]),
       outcome: nil,
@@ -296,7 +299,8 @@ defmodule FermixCore.Coding.Live do
   end
 
   def handle_call({:control, _, _, %{"type" => "coding_steer"} = req}, _, s) do
-    with true <- s.c.agent == "codex" and s.bound and s.cards == %{},
+    # A steer takes a running native turn, never one still starting.
+    with true <- s.c.agent == "codex" and s.started and s.cards == %{},
          :ok <- authorized(s),
          {:ok, :current} <- transition(s, {:steer, req["expected_rev"]}),
          :ok <- input(s, %{type: "steer", text: req["text"]}),
@@ -407,7 +411,8 @@ defmodule FermixCore.Coding.Live do
   end
 
   defp event(%{bound: true} = s, %{"type" => "started", "native_turn" => id} = ev) do
-    with {:ok, :observed} <- transition(s, {:observed, id, ev["model"]}), do: {:ok, s}
+    with {:ok, :observed} <- transition(s, {:observed, id, ev["model"]}),
+         do: {:ok, %{s | started: true}}
   end
 
   defp event(%{bound: true} = s, %{"type" => "item", "kind" => "usage", "scope" => scope} = ev)
@@ -472,9 +477,26 @@ defmodule FermixCore.Coding.Live do
       else: {:end_turn, status, nil}
   end
 
-  defp event(_, %{"type" => "error", "code" => code})
-       when code in ~w(signed_out external_writer permission_denied forbidden quota rate_limited context_full sandbox_unavailable model_unavailable provider_busy unsupported_decision incompatible native_error authentication_required input_failed),
-       do: {:end_turn, "failed", code}
+  defp event(_, %{"type" => "error"} = ev) do
+    case Wire.failure_code(ev) do
+      {:ok, code} -> {:end_turn, "failed", code}
+      :error -> {:error, :unexpected_event}
+    end
+  end
+
+  # The provider no longer takes a control this turn sent: an answer that
+  # raced its request's withdrawal, a steer or a Stop's interrupt that
+  # reached a native turn just ending. The turn runs on.
+  defp event(s, %{"type" => "rejected"} = ev) do
+    case Wire.rejected(ev) do
+      {:ok, control, reason} ->
+        Logger.info("Coding turn #{s.r.turn_id}: the agent did not take a #{control} (#{reason})")
+        {:ok, s}
+
+      :error ->
+        {:error, :unexpected_event}
+    end
+  end
 
   defp event(_, _), do: {:error, :unexpected_event}
 

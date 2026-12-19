@@ -198,26 +198,45 @@ defmodule FermixCoding.Claude.Approvals do
     {"save_rule", "Always allow #{rule} #{where}", update, details}
   end
 
+  @doc """
+  The owner's answer to a live request. A request Claude withdrew or that
+  is already answered no longer takes one; an answer the card never offered
+  ends the turn.
+  """
   @spec answer(map(), map()) :: Driver.reply()
   def answer(s, %{"ref" => ref, "choice" => choice, "answers" => answers}) when is_map(answers) do
-    with %{answered: false} = h <- s.pending[ref],
-         {:ok, value} <- Map.fetch(h.replies, choice),
-         {:ok, fields} <- reply(h.input, value, answers) do
-      result = Map.put(fields, "toolUseID", h.use_id)
-
-      packet = %{
-        "type" => "control_response",
-        "response" => %{"subtype" => "success", "request_id" => h.id, "response" => result}
-      }
-
-      next = %{s | stopped: s.stopped or value == :stop, mode: mode_after(s.mode, h.tool, value)}
-      {:ok, put_in(next.pending[ref].answered, true), [{:write, packet}]}
-    else
-      _ -> {:error, :invalid_choice}
+    case s.pending[ref] do
+      %{answered: false} = h -> respond(s, ref, h, Map.fetch(h.replies, choice), answers)
+      _resolved -> Driver.rejected(s, "answer")
     end
   end
 
   def answer(_, _), do: {:error, :invalid_choice}
+
+  defp respond(s, ref, h, {:ok, value}, answers) do
+    case reply(h.input, value, answers) do
+      {:ok, fields} ->
+        result = Map.put(fields, "toolUseID", h.use_id)
+
+        packet = %{
+          "type" => "control_response",
+          "response" => %{"subtype" => "success", "request_id" => h.id, "response" => result}
+        }
+
+        next = %{
+          s
+          | stopped: s.stopped or value == :stop,
+            mode: mode_after(s.mode, h.tool, value)
+        }
+
+        {:ok, put_in(next.pending[ref].answered, true), [{:write, packet}]}
+
+      :invalid ->
+        {:error, :invalid_choice}
+    end
+  end
+
+  defp respond(_s, _ref, _h, :error, _answers), do: {:error, :invalid_choice}
 
   # Claude Code leaves plan mode for its default once its plan is allowed,
   # and its next turn in this one reports that mode.

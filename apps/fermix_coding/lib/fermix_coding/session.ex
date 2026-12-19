@@ -182,19 +182,10 @@ defmodule FermixCoding.Session do
     Enum.reduce_while(actions, {:noreply, %{s | driver: driver}}, &apply_action/2)
   end
 
-  defp forward(s, {:error, reason}) do
-    code =
-      if reason in [
-           :incompatible,
-           :signed_out,
-           :permission_denied,
-           :unsupported_decision,
-           :authentication_required,
-           :input_failed
-         ], do: reason, else: :native_error
-
-    output(s, Jason.encode!(%{type: "error", code: code}) <> "\n")
-  end
+  # Only a frame or control the driver cannot take reaches here, and it
+  # ends the turn. A control the provider no longer takes is an event.
+  defp forward(s, {:error, reason}),
+    do: output(s, Jason.encode!(Wire.failure(reason)) <> "\n")
 
   defp apply_action({kind, packet}, {:noreply, state}) do
     line = Jason.encode!(packet) <> "\n"

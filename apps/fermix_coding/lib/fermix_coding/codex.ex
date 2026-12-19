@@ -110,6 +110,7 @@ defmodule FermixCoding.Codex do
       patches: %{},
       helpers: %{},
       counter: 4,
+      controls: %{},
       review: spec["review"] == true
     }
   end
@@ -140,18 +141,30 @@ defmodule FermixCoding.Codex do
   end
 
   def control(%{stage: :running} = s, %{"type" => "steer", "text" => text})
-      when is_binary(text) do
+      when is_binary(text) and map_size(s.controls) < 16 do
     params = %{"threadId" => s.thread, "expectedTurnId" => s.turn, "input" => input(text)}
-    {:ok, %{s | counter: s.counter + 1}, [rpc(s.counter, "turn/steer", params)]}
+    sent(s, "steer", "turn/steer", params)
   end
 
-  def control(%{stage: :running} = s, %{"type" => "interrupt"}) do
-    {:ok, %{s | counter: s.counter + 1},
-     [rpc(s.counter, "turn/interrupt", %{"threadId" => s.thread, "turnId" => s.turn})]}
-  end
+  def control(%{stage: :running} = s, %{"type" => "interrupt"}) when map_size(s.controls) < 16,
+    do: sent(s, "interrupt", "turn/interrupt", %{"threadId" => s.thread, "turnId" => s.turn})
 
   def control(%{stage: :running} = s, %{"type" => "answer"} = cmd), do: Approvals.answer(s, cmd)
+
+  # A steer or an interrupt takes only a running native turn: one not yet
+  # started, already ended, or with too many unanswered controls refuses it.
+  def control(s, %{"type" => control}) when control in ["steer", "interrupt"],
+    do: Driver.rejected(s, control)
+
+  # Once the turn ends no request waits on an answer.
+  def control(%{stage: :done} = s, %{"type" => "answer"}), do: Driver.rejected(s, "answer")
   def control(_, _), do: {:error, :invalid_control}
+
+  # Codex answers each control by its ID; an error answers only that control.
+  defp sent(s, control, method, params) do
+    next = %{s | counter: s.counter + 1, controls: Map.put(s.controls, s.counter, control)}
+    {:ok, next, [rpc(s.counter, method, params)]}
+  end
 
   defp initialize(s, id, source) do
     call =
@@ -237,7 +250,14 @@ defmodule FermixCoding.Codex do
   def native(s, %{"id" => 3, "result" => %{"turn" => %{"id" => id}}}) when is_binary(id),
     do: started(s, id)
 
-  def native(s, %{"id" => id, "result" => _}) when is_integer(id) and id >= 4, do: {:ok, s, []}
+  def native(s, %{"id" => id, "result" => _}) when is_map_key(s.controls, id),
+    do: {:ok, %{s | controls: Map.delete(s.controls, id)}, []}
+
+  # A steer or an interrupt the native turn refused, for one that has just
+  # ended for instance. Errors answering the opening requests end the turn.
+  def native(s, %{"id" => id, "error" => _}) when is_map_key(s.controls, id),
+    do: Driver.rejected(%{s | controls: Map.delete(s.controls, id)}, s.controls[id])
+
   # A different app-server reports notLoaded even when an external
   # terminal owns the thread. Only the native resume claim arbitrates it.
   def native(%{stage: :opening, requested: id} = s, %{

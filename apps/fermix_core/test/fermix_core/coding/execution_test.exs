@@ -1554,6 +1554,8 @@ defmodule FermixCore.Coding.ExecutionTest do
     IFS= read -r line
     echo '{"type":"bound","native_id":"thread-b"}'
     IFS= read -r prompt
+    echo '{"type":"started","native_turn":"turn-b"}'
+    echo '{"type":"item","kind":"reply","item_id":"a1","phase":"final","text":"Looking"}'
     IFS= read -r update
     printf '%s\n' "$update" >> requests
     IFS= read -r stop
@@ -1566,10 +1568,12 @@ defmodule FermixCore.Coding.ExecutionTest do
     end
 
     s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, make)}
+    {:ok, _} = Registry.register(ctx.opts[:registry], {:index, s.home, s.owner}, :desktop)
     {draft, grant} = draft(s)
     assert {:ok, _} = Service.call(s, grant)
     assert {:ok, r} = Service.call(s, draft)
     assert_receive {:coding_activity, _, _, :running}, 15_000
+    progressed(r.task_id, 1)
     attrs = %{"turn_id" => r.turn_id, "task_id" => r.task_id, "expected_rev" => r.revision}
     good = request(s, "steer", Map.put(attrs, "text", "also test"))
 
@@ -1594,6 +1598,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     IFS= read -r open
     echo '{"type":"bound","native_id":"thread-s"}'
     IFS= read -r prompt
+    echo '{"type":"started","native_turn":"turn-s"}'
     echo '{"type":"item","kind":"reply","item_id":"a1","phase":"final","text":"Looking"}'
     IFS= read -r steer
     echo '{"type":"item","kind":"user","text":"not the owner"}'

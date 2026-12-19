@@ -322,7 +322,9 @@ defmodule FermixCoding.CodexTest do
     assert {:ok, s, [{:write, %{"id" => 16, "result" => %{"decision" => ^amendment}}}]} =
              Codex.control(s, reply)
 
-    assert {:error, _} = Codex.control(s, reply)
+    assert {:ok, _, [{:event, %{"type" => "rejected", "reason" => "already_resolved"}}]} =
+             Codex.control(s, reply)
+
     resolved = message("serverRequest/resolved", %{"requestId" => 16})
     assert {:ok, _, [{:event, %{"type" => "resolved"}}]} = Codex.native(s, resolved)
   end
@@ -639,6 +641,37 @@ defmodule FermixCoding.CodexTest do
              Codex.control(s, %{"type" => "steer", "text" => "short", "images" => [picture]})
 
     assert input == [%{"type" => "text", "text" => "short", "text_elements" => []}]
+  end
+
+  test "a steer or an interrupt no native turn takes is refused, and the turn runs on" do
+    {s, _} = init()
+
+    assert {:ok, s, [{:event, %{"type" => "bound"}}]} =
+             Codex.native(s, %{"id" => 2, "result" => @opened})
+
+    for control <- ["steer", "interrupt"] do
+      assert {:ok, ^s, [{:event, %{"type" => "rejected", "control" => ^control}}]} =
+               Codex.control(s, %{"type" => control, "text" => "early"})
+    end
+
+    s = ready()
+
+    assert {:ok, s, [{:write, %{"id" => 4}}]} =
+             Codex.control(s, %{"type" => "steer", "text" => "a"})
+
+    assert {:ok, s, [{:write, %{"id" => 5}}]} = Codex.control(s, %{"type" => "interrupt"})
+    refused = %{"code" => -32_600, "message" => "no active turn to steer"}
+
+    assert {:ok, s, [{:event, %{"type" => "rejected", "reason" => "not_steerable"}}]} =
+             Codex.native(s, %{"id" => 4, "error" => refused})
+
+    assert {:ok, s, []} = Codex.native(s, %{"id" => 5, "result" => %{}})
+    assert s.controls == %{}
+    assert {:error, :invalid_native_frame} = Codex.native(s, %{"id" => 9, "result" => %{}})
+    completed = %{"turn" => %{"id" => "turn-1", "status" => "completed"}}
+
+    assert {:ok, %{stage: :done}, [{:event, %{"type" => "result", "outcome" => "completed"}}]} =
+             Codex.native(s, message("turn/completed", completed))
   end
 
   test "native turn ids constrain steering, interruption, file decisions and completion" do
