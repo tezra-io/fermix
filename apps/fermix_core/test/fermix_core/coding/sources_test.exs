@@ -300,4 +300,37 @@ defmodule FermixCore.Coding.SourcesTest do
     refute a.folder_id == b.folder_id
     refute a.root == b.root
   end
+
+  test "a folder inside a git submodule is a repository of its own", ctx do
+    sub = Path.join(ctx.project, "vendor/lib")
+    modules = Path.join(ctx.project, ".git/modules/lib")
+    File.mkdir_p!(sub)
+    File.mkdir_p!(modules)
+    File.write!(Path.join(modules, "HEAD"), "ref: refs/heads/main\n")
+    File.write!(Path.join(sub, ".git"), "gitdir: ../../.git/modules/lib\n")
+    assert {:ok, outer} = Folders.folder(ctx.project, ctx.source, ctx.opts)
+    assert {:ok, inner} = Folders.folder(sub, ctx.source, ctx.opts)
+    assert inner.root == inner.cwd and String.ends_with?(inner.cwd, "/vendor/lib")
+    assert is_binary(inner.project_id)
+    refute inner.project_id == outer.project_id
+  end
+
+  test "a session's folder reads as gone, as Code's own, or as one the computer cannot read",
+       ctx do
+    entry = fn cwd ->
+      File.write!(ctx.transcript, String.replace(user(ctx), ctx.project, cwd))
+      assert {:ok, row} = Sources.claude_entry(ctx.transcript, ctx.source, [], ctx.opts)
+      row
+    end
+
+    gone = Path.join(ctx.project, "gone")
+    assert entry.(gone).folder_id == Folders.unavailable(gone)
+    home = ctx.opts[:os_home]
+    assert entry.(home).folder_id == Folders.unavailable(home)
+    damaged = Path.join(ctx.project, "damaged")
+    File.mkdir_p!(damaged)
+    File.write!(Path.join(damaged, ".git"), "gitdir: nowhere\n")
+    assert entry.(damaged).folder_id == Folders.unreadable(damaged)
+    assert entry.(damaged).cwd == damaged
+  end
 end

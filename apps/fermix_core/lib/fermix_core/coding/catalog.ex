@@ -402,7 +402,7 @@ defmodule FermixCore.Coding.Catalog do
 
   defp folders(conn, s, records) do
     Enum.reduce_while(records, {:ok, []}, fn row, {:ok, rows} ->
-      with :ok <- Inventory.folder(conn, s, row),
+      with {:ok, _handle, _moved} <- Inventory.folder(conn, s, row),
            {:ok, folder} <- execute(conn, {:folder, s, row.folder_id}) do
         view = folder |> Map.delete(:cwd) |> Map.put(:name, Path.basename(row.cwd))
         {:cont, {:ok, [view | rows]}}

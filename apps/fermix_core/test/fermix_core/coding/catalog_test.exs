@@ -474,6 +474,35 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:error, :folder_unavailable} = catalog(ctx, {:open, s, task.task_id})
   end
 
+  test "a folder the computer could not read or find takes its place once a later look finds it",
+       ctx do
+    s = ctx.source
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    later = Path.join(ctx.folder, "Client work")
+    seen = %{entry(1, ctx) | cwd: later, root: later, project_id: nil}
+    unreadable = %{seen | folder_id: Folders.unreadable(later)}
+    assert {:ok, 2} = catalog(ctx, {:delta, s, [entry(5, ctx), unreadable]})
+    assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
+    task = client(ctx, s)
+    assert task.restriction == "folder_unreadable" and task.allowed_actions == ~w(forget)
+    assert {:error, :folder_unreadable} = catalog(ctx, {:open, s, task.task_id})
+    gone = %{seen | folder_id: Folders.unavailable(later), updated_at: 2}
+    assert {:ok, 1} = catalog(ctx, {:delta, s, [gone]})
+    assert client(ctx, s).restriction == "folder_unavailable"
+    found = %{seen | folder_id: "client", project_id: "checkout", updated_at: 3}
+    other = %{found | native_id: "native_2"}
+    assert {:ok, 2} = catalog(ctx, {:delta, s, [other]})
+    assert {:ok, 0} = catalog(ctx, {:delta, s, [found]})
+    task = Enum.find(list(ctx, s), &(&1.task_id == task.task_id))
+    assert "open" in task.allowed_actions and task.project_id == "checkout"
+    assert {:ok, %{native_id: "native_1"}} = catalog(ctx, {:open, s, task.task_id})
+    moved = %{found | folder_id: "elsewhere", updated_at: 4}
+    assert {:ok, _} = catalog(ctx, {:delta, s, [moved]})
+    assert {:ok, %{native_id: "native_1"}} = catalog(ctx, {:open, s, task.task_id})
+  end
+
+  defp client(ctx, s), do: Enum.find(list(ctx, s), &(&1[:folder_name] == "Client work"))
+
   test "new account is gated, duplicate discovery is a no-op, no title or root grants content",
        ctx do
     s = ctx.source

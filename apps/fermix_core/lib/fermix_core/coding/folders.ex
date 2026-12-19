@@ -12,6 +12,12 @@ defmodule FermixCore.Coding.Folders do
   alias FermixCore.Sandbox.PathPolicy
   alias FermixCore.Setup.ConfigStore
 
+  # A folder that is gone, not a path, or one Code never opens (the home
+  # folder, Fermix's own) has no grant. Any other refusal, such as a
+  # permission error or a damaged repository, is the computer failing to
+  # read it, and the next look tries again.
+  @gone [:folder_unavailable, :protected_root, :invalid_folder]
+
   @doc "Browse directories from opaque handles. The user home is a listing anchor, never a grant."
   @spec page(map(), map()) :: {:ok, map()} | {:error, term()}
   def page(scope, request) when is_map(scope) and is_map(request) do
@@ -100,6 +106,20 @@ defmodule FermixCore.Coding.Folders do
   @spec unavailable(String.t()) :: String.t()
   def unavailable(cwd) when is_binary(cwd), do: Protocol.digest(%{missing: cwd})
 
+  @doc "The handle of a working directory the computer could not read when it last looked."
+  @spec unreadable(String.t()) :: String.t()
+  def unreadable(cwd) when is_binary(cwd), do: Protocol.digest(%{unreadable: cwd})
+
+  @doc "The handle a session takes for its working directory when `folder/3` refuses it."
+  @spec refused(String.t(), term()) :: String.t()
+  def refused(cwd, reason) when is_binary(cwd) and reason in @gone, do: unavailable(cwd)
+  def refused(cwd, _reason) when is_binary(cwd), do: unreadable(cwd)
+
+  @doc "Whether a handle is one `refused/2` gave for this working directory."
+  @spec refused?(String.t(), String.t()) :: boolean()
+  def refused?(id, cwd) when is_binary(id) and is_binary(cwd),
+    do: id in [unavailable(cwd), unreadable(cwd)]
+
   @spec recheck(map(), map(), keyword()) :: :ok | {:error, term()}
   def recheck(%{root: root, cwd: cwd, folder_id: id}, scope, opts)
       when is_map(scope) and is_list(opts) do
@@ -111,8 +131,13 @@ defmodule FermixCore.Coding.Folders do
   end
 
   defp physical(path) do
-    with {:ok, resolved} <- PathPolicy.resolve_links(path) do
-      if File.dir?(resolved), do: {:ok, resolved}, else: {:error, :folder_unavailable}
+    with {:ok, resolved} <- PathPolicy.resolve_links(path),
+         {:ok, %{type: :directory}} <- File.stat(resolved) do
+      {:ok, resolved}
+    else
+      {:ok, _} -> {:error, :folder_unavailable}
+      {:error, reason} when reason in [:enoent, :enotdir] -> {:error, :folder_unavailable}
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -176,13 +201,38 @@ defmodule FermixCore.Coding.Folders do
   defp worktree(dir, dot) do
     with {:ok, "gitdir: " <> git} <- bounded_read(dot),
          {:ok, metadata} <- physical(Path.expand(String.trim(git), dir)),
-         {:ok, target} <- bounded_read(Path.join(metadata, "commondir")),
-         {:ok, common} <- physical(Path.expand(String.trim(target), metadata)),
-         {:ok, reverse} <- bounded_read(Path.join(metadata, "gitdir")),
-         {:ok, ^dot} <- PathPolicy.resolve_links(Path.expand(String.trim(reverse), metadata)) do
+         {:ok, common} <- common_dir(metadata, dot) do
       {:ok, dir, common}
     else
       _ -> {:error, :invalid_git_directory}
+    end
+  end
+
+  # A linked worktree names its repository's shared directory and points
+  # back at this folder. Without `commondir` the metadata is a repository
+  # of its own, as a submodule's is, once it holds a `HEAD`.
+  defp common_dir(metadata, dot) do
+    commondir = Path.join(metadata, "commondir")
+
+    case File.lstat(commondir) do
+      {:error, :enoent} -> own_repository(metadata)
+      _ -> linked(metadata, commondir, dot)
+    end
+  end
+
+  defp linked(metadata, commondir, dot) do
+    with {:ok, target} <- bounded_read(commondir),
+         {:ok, common} <- physical(Path.expand(String.trim(target), metadata)),
+         {:ok, reverse} <- bounded_read(Path.join(metadata, "gitdir")),
+         {:ok, ^dot} <- PathPolicy.resolve_links(Path.expand(String.trim(reverse), metadata)) do
+      {:ok, common}
+    end
+  end
+
+  defp own_repository(metadata) do
+    case bounded_read(Path.join(metadata, "HEAD")) do
+      {:ok, _head} -> {:ok, metadata}
+      {:error, reason} -> {:error, reason}
     end
   end
 

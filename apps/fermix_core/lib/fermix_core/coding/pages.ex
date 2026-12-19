@@ -348,16 +348,26 @@ defmodule FermixCore.Coding.Pages do
   defp place(row, folder, cwd) do
     name = folder_name(cwd)
     row = if name, do: Map.put(row, :folder_name, name), else: row
-    gate(row, name, is_binary(cwd) and folder == Folders.unavailable(cwd))
+    gate(row, name, refusal(folder, cwd))
   end
 
-  defp gate(row, _name, true),
-    do: %{row | restriction: "folder_unavailable", allowed_actions: ~w(forget)}
+  defp refusal(folder, "/" <> _ = cwd) do
+    cond do
+      folder == Folders.unavailable(cwd) -> "folder_unavailable"
+      folder == Folders.unreadable(cwd) -> "folder_unreadable"
+      true -> nil
+    end
+  end
+
+  defp refusal(_folder, _cwd), do: nil
+
+  defp gate(row, _name, refusal) when is_binary(refusal),
+    do: %{row | restriction: refusal, allowed_actions: ~w(forget)}
 
   defp gate(%{restriction: "access_required"} = row, nil, _),
     do: %{row | allowed_actions: ~w(forget)}
 
-  defp gate(row, _name, _unavailable), do: row
+  defp gate(row, _name, nil), do: row
 
   defp folder_name("/" <> _ = cwd) do
     name = Path.basename(cwd)
@@ -564,6 +574,7 @@ defmodule FermixCore.Coding.Pages do
   end
 
   defp opened(%{restriction: "folder_unavailable"}, _approved), do: {:error, :folder_unavailable}
+  defp opened(%{restriction: "folder_unreadable"}, _approved), do: {:error, :folder_unreadable}
   defp opened(fields, 1), do: {:ok, fields}
   defp opened(_fields, _approved), do: {:error, :access_required}
 

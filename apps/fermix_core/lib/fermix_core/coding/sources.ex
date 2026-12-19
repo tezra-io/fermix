@@ -323,8 +323,8 @@ defmodule FermixCore.Coding.Sources do
       {:ok, folder} ->
         folder
 
-      {:error, _reason} ->
-        %{folder_id: Folders.unavailable(cwd), root: cwd, cwd: cwd, project_id: nil}
+      {:error, reason} ->
+        %{folder_id: Folders.refused(cwd, reason), root: cwd, cwd: cwd, project_id: nil}
     end
   end
 

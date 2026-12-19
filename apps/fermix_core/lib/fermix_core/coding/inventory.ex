@@ -1,6 +1,7 @@
 defmodule FermixCore.Coding.Inventory do
   @moduledoc false
   alias FermixCore.Coding.BriefStore
+  alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Journal
   alias FermixCore.Coding.Native
   alias FermixCore.Coding.Pages
@@ -55,7 +56,7 @@ defmodule FermixCore.Coding.Inventory do
         create(conn, s, row)
 
       {:ok, {:known, task, thread, fingerprint, role}} ->
-        refresh(conn, row, task, thread, fingerprint, role)
+        refresh(conn, s, row, task, thread, fingerprint, role)
 
       {:error, reason} ->
         {:error, reason}
@@ -116,19 +117,39 @@ defmodule FermixCore.Coding.Inventory do
     task = Native.id()
     thread = Native.id()
 
-    with :ok <- folder(conn, s, row),
-         :ok <- insert_task(conn, s, row, task, thread),
+    with {:ok, handle, moved} <- folder(conn, s, row),
+         :ok <- insert_task(conn, s, %{row | folder_id: handle}, task, thread),
          :ok <- insert_thread(conn, s, row, task, thread, "primary"),
          :ok <- Segments.observe(conn, task, thread, row),
          :ok <- attach_helpers(conn, s, row.native_id, task),
          :ok <- capture(conn, task, row) do
-      {:ok, 1}
+      {:ok, 1 + moved}
     end
   end
 
-  @doc "Record a working folder once. A grant on a folder that contains it covers it at once."
-  @spec folder(term(), map(), map()) :: :ok | {:error, term()}
+  @doc """
+  Record a working folder once and answer the handle a session there takes,
+  with how many sessions moved to it. A grant on a folder that contains it
+  covers it at once. One path holds one handle: a folder found where a
+  session's folder was refused (`Folders.refused/2`) takes that handle's
+  place, with every session that had it, and a later refusal replaces an
+  earlier one. A refusal never displaces a folder found before: an open
+  checks the folder again.
+  """
+  @spec folder(term(), map(), map()) ::
+          {:ok, String.t(), non_neg_integer()} | {:error, term()}
   def folder(conn, s, %{folder_id: id, cwd: cwd} = row) when is_binary(id) and is_binary(cwd) do
+    sql = "SELECT folder_id FROM coding_project_roots WHERE home=? AND owner=? AND root=?"
+
+    case DB.query_all(conn, sql, [s.home, s.owner, cwd]) do
+      {:ok, []} -> with :ok <- insert_folder(conn, s, row), do: {:ok, id, 0}
+      {:ok, [[^id]]} -> {:ok, id, 0}
+      {:ok, [[held]]} -> settle_folder(conn, s, row, held)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp insert_folder(conn, s, %{folder_id: id, cwd: cwd} = row) do
     sql = """
     INSERT INTO coding_project_roots(home,owner,folder_id,project_id,root,revision,approved)
     SELECT ?1,?2,?3,?4,?5,1,EXISTS(SELECT 1 FROM coding_project_roots g
@@ -137,6 +158,32 @@ defmodule FermixCore.Coding.Inventory do
     """
 
     DB.execute(conn, sql, [s.home, s.owner, id, row[:project_id], cwd])
+  end
+
+  defp settle_folder(conn, s, %{folder_id: id, cwd: cwd} = row, held) do
+    cond do
+      Folders.refused?(held, cwd) -> replace_folder(conn, s, row, held)
+      Folders.refused?(id, cwd) -> {:ok, held, 0}
+      true -> {:error, :folder_conflict}
+    end
+  end
+
+  defp replace_folder(conn, s, row, held) do
+    roots = """
+    UPDATE coding_project_roots SET folder_id=?4,project_id=?5,revision=revision+1
+    WHERE home=?1 AND owner=?2 AND folder_id=?3
+    """
+
+    tasks = """
+    UPDATE coding_tasks SET folder_id=?4,project_id=?5,worktree_root=?6,revision=revision+1
+    WHERE home=?1 AND owner=?2 AND folder_id=?3
+    """
+
+    key = [s.home, s.owner, held, row.folder_id, row[:project_id]]
+
+    with :ok <- DB.execute(conn, roots, key),
+         {:ok, moved} <- DB.execute_changes(conn, tasks, key ++ [row.root]),
+         do: {:ok, row.folder_id, moved}
   end
 
   defp insert_task(conn, s, row, task, thread) do
@@ -187,21 +234,59 @@ defmodule FermixCore.Coding.Inventory do
     ])
   end
 
-  defp refresh(conn, row, task, thread, stamp, role) do
+  defp refresh(conn, s, row, task, thread, stamp, role) do
     if stamp == Protocol.digest(row) do
       {:ok, 0}
     else
-      with {:ok, 0} <- own_observation(conn, row, thread),
-           {:ok, before} <- shown(conn, task, thread),
-           :ok <- update_thread(conn, row, thread),
-           :ok <- Segments.observe(conn, task, thread, row),
-           {:ok, current} <- shown(conn, task, thread) do
-        update_task(conn, row, task, role, before != current)
-      else
-        {:ok, 1} -> released(conn, row, task, thread)
-        {:error, why} -> {:error, why}
-      end
+      with {:ok, homed} <- rehome(conn, s, row, task, role),
+           {:ok, n} <- observed(conn, row, task, thread, role),
+           do: {:ok, homed + n}
     end
+  end
+
+  defp observed(conn, row, task, thread, role) do
+    with {:ok, 0} <- own_observation(conn, row, thread),
+         {:ok, before} <- shown(conn, task, thread),
+         :ok <- update_thread(conn, row, thread),
+         :ok <- Segments.observe(conn, task, thread, row),
+         {:ok, current} <- shown(conn, task, thread) do
+      update_task(conn, row, task, role, before != current)
+    else
+      {:ok, 1} -> released(conn, row, task, thread)
+      {:error, why} -> {:error, why}
+    end
+  end
+
+  # A session first seen where its folder was refused, such as on a volume
+  # not mounted yet or behind a permission error, takes the folder a later
+  # observation finds, or the later refusal. A folder once found is kept:
+  # an open checks it again.
+  defp rehome(conn, s, row, task, "primary") do
+    sql = "SELECT folder_id,worktree_root FROM coding_tasks WHERE task_id=?"
+
+    case DB.query_all(conn, sql, [task]) do
+      {:ok, [[id, root]]} ->
+        if Folders.refused?(id, root), do: move(conn, s, row, task), else: {:ok, 0}
+
+      {:ok, []} ->
+        {:error, :invalid_session}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp rehome(_conn, _s, _row, _task, _role), do: {:ok, 0}
+
+  defp move(conn, s, row, task) do
+    sql = """
+    UPDATE coding_tasks SET folder_id=?2,worktree_root=?3,project_id=?4,revision=revision+1
+    WHERE task_id=?1 AND folder_id!=?2
+    """
+
+    with {:ok, handle, moved} <- folder(conn, s, row),
+         {:ok, n} <- DB.execute_changes(conn, sql, [task, handle, row.root, row[:project_id]]),
+         do: {:ok, moved + n}
   end
 
   # The latest native turn is Fermix's own and the provider saw no process
