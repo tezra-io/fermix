@@ -1,12 +1,15 @@
 defmodule Fermix.CodingRollback do
-  @moduledoc "Packaged storage rehearsal run inside an isolated release eval."
+  @moduledoc """
+  The candidate's half of the packaged rollback rehearsal, run inside an
+  isolated release eval; the target's half is `coding_target.exs`.
+  """
   alias FermixCore.Coding.{Cutover, Journal, Protocol}
   alias FermixCore.Harness.{Config, Ledger, MachineStore, VendorConfig}
   alias FermixCore.Memory.Repo
   alias FermixCore.Setup.ConfigStore
 
   @spec main(String.t()) :: :ok
-  def main(stage) when stage in ~w(upgrade rollback forward) do
+  def main(stage) when stage in ~w(upgrade forward) do
     {:ok, _} = Application.ensure_all_started(:exqlite)
     home = System.fetch_env!("FERMIX_HOME")
     settings(home, stage)
@@ -50,16 +53,13 @@ defmodule Fermix.CodingRollback do
     settings(home, "roundtrip")
   end
 
+  # The candidate's own settings, which the target may not know, survived the
+  # target's save, beside the setting it saved.
   defp settings(_, stage) do
     {:ok, config} = ConfigStore.load_runtime_config(resolve_secrets: false)
     false = config.fermix_core[:harness][:approved]
     true = config.fermix_core[:harness][:code_briefs]
     true = config.fermix_core[:computer][:coding]
-
-    if stage == "rollback" do
-      :ok = ConfigStore.save_snapshot(put_in(config, [:fermix_core, :agent, :name], "Garden"))
-    end
-
     if stage == "forward", do: true = config.fermix_core[:agent][:name] == "Garden"
   end
 
@@ -82,8 +82,8 @@ defmodule Fermix.CodingRollback do
     {:ok, %{status: "completed"}} = Ledger.get("existing", server: repo)
     turn = claim(h, root)
     if stage == "upgrade", do: write(scope, turn, repo)
-    true = Protocol.available?() == (stage != "rollback")
-    verify_switch(stage)
+    true = Protocol.available?()
+    verify_switch()
     {:ok, 0} = machine(store, {:turn, :recover})
     {:ok, 0} = Journal.flush(base, server: repo)
     {:ok, true} = Repo.coding({:device, scope}, server: repo)
@@ -126,21 +126,18 @@ defmodule Fermix.CodingRollback do
       )
   end
 
-  defp verify_switch(stage) do
+  defp verify_switch do
     {:ok, config} = ConfigStore.load_runtime_config(resolve_secrets: false)
-
-    true =
-      Config.enabled?(config.fermix_core[:harness]) == (stage != "rollback")
+    true = Config.enabled?(config.fermix_core[:harness])
   end
 
-  # A drained host is taken out of service before changing the writer.
-  # Restore the operator setting only once the reader has passed every check.
+  # A drained host is taken out of service before changing the writer; the
+  # target restores the operator setting once it has started cleanly.
   defp switch_after_verification("forward"), do: :ok
 
-  defp switch_after_verification(stage) do
+  defp switch_after_verification("upgrade") do
     {:ok, config} = ConfigStore.load_runtime_config(resolve_secrets: false)
-    enabled = stage == "rollback"
-    :ok = ConfigStore.save_snapshot(put_in(config, [:fermix_core, :harness, :enabled], enabled))
+    :ok = ConfigStore.save_snapshot(put_in(config, [:fermix_core, :harness, :enabled], false))
   end
 
   defp write(s, c, repo) do

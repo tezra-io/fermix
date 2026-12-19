@@ -18,6 +18,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   must have, and an engine without it refuses the store by name and changes
   nothing in it. This is the first floor-aware release: rolling back below it
   is not supported.
+- **Code raises the coding store's floor to 2 and the settings generation to
+  2.** Code moves the one-shot runs into the machine ledger in
+  `device/coding.db`, and writes `code_briefs` in `[fermix_core.harness]` and
+  `coding` in `[fermix_core.computer]` of `machine.toml`. The oldest release a
+  home that ran Code can go back to is the first floor-aware release, which
+  runs without both settings and keeps them, and refuses the coding store
+  rather than start a second writer of its runs. `v0.22.1` refuses both
+  settings: `docs/RELEASING.md` says what going back to it takes by hand.
 - **OpenAI Codex on a ChatGPT sign-in now reads OpenAI's prompt cache.** That
   route keeps its prompt cache per `session-id` request header, and a request
   without the header reads and writes no cache. Fermix sent none, so every

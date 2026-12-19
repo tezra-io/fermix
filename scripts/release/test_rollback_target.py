@@ -46,8 +46,13 @@ class RollbackTargetTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "nothing else"):
             self.target(first_floor_aware=True, tag=None, commit=None, reader="v0.22.1")
 
-    def test_the_checked_in_file_reads(self):
-        rollback_target.load(rollback_target.HERE / "rollback_target.json")
+    # A release that raises a floor or the settings generation may be cut only
+    # once its target is published, so the checked-in file may still name none.
+    def test_the_checked_in_file_names_a_target_or_waits_for_one(self):
+        try:
+            rollback_target.load(rollback_target.HERE / "rollback_target.json")
+        except ValueError as error:
+            self.assertIn("names no rollback target", str(error))
 
 
 if __name__ == "__main__":

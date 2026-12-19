@@ -1,4 +1,5 @@
-# This file runs only inside the pinned, pre-Code app engine.
+# This file runs only inside the rollback target, which may predate Code, so it
+# uses only what every floor-aware release has.
 [_, "seed"] = System.argv()
 alias FermixCore.Harness.{Ledger, MachineStore}
 alias FermixCore.Memory.Repo
