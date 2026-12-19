@@ -2,7 +2,7 @@ defmodule FermixCore.StoreFloor do
   @moduledoc """
   The oldest engines a store lets read it: its floors, one row each in the
   store's own `store_floor` table, made by a migration (`memory.db` 86,
-  `coding.db` 19). A floor is the version of a migration a
+  `coding.db` 19, `history.db` 3). A floor is the version of a migration a
   reader must know to read the store correctly; a store with no floor is one
   every engine that checks floors can read.
 
