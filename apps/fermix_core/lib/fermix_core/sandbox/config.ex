@@ -4,6 +4,7 @@ defmodule FermixCore.Sandbox.Config do
   """
 
   alias FermixCore.Setup.ConfigStore
+  alias FermixCore.Setup.SettingsGeneration
 
   @modes ~w(strict standard open)a
   @env_modes ~w(selected all)a
@@ -133,6 +134,24 @@ defmodule FermixCore.Sandbox.Config do
   @doc "Every command profile, narrowest to widest."
   @spec command_profiles() :: [atom()]
   def command_profiles, do: @command_profiles
+
+  @doc """
+  The guards on the section's values (`Setup.ConfigStore.settings_guards/0`),
+  by table, each the list its reader refuses any other value by; a newer
+  file's value outside one runs at the narrowest, the default. `[sandbox]
+  mode` has none: its default is not the narrowest, so running without a
+  newer mode could loosen the sandbox the owner chose, and that file is
+  refused instead.
+  """
+  @spec settings_guards() :: %{String.t() => [SettingsGeneration.guard()]}
+  def settings_guards do
+    %{
+      "sandbox.env" => [{["mode"], %{"mode" => {:exact, names(@env_modes)}}}],
+      "sandbox.commands" => [{["profile"], %{"profile" => {:exact, names(@command_profiles)}}}]
+    }
+  end
+
+  defp names(atoms), do: Enum.map(atoms, &Atom.to_string/1)
 
   @spec to_keyword(t() | map() | keyword()) :: keyword()
   def to_keyword(config) do

@@ -14,9 +14,10 @@ defmodule FermixCore.Setup.SettingsRegistry do
   holds whole, the keys of a home table it holds (with that table's retired
   keys, which either file may still carry) and the stamp, and `config.toml`
   every other table and key. A key moved from one file to the other moves
-  both. Beside the keys, `values/1` holds the values each guard that stops
-  the boot accepts (`ConfigStore.settings_values/0`), so a newer file's value
-  this build would refuse is left out as an unknown key is.
+  both. Beside the keys, `guards/1` holds the values each guard that stops
+  the boot accepts (`ConfigStore.settings_guards/0`), so a newer file's value
+  this build would refuse is left out as an unknown key is, with the keys
+  its guard withholds beside it.
 
   `settings_generation_test.exs` holds this against a checked-in copy beside
   the settings generation, so a key, or a value a guard accepts, added or
@@ -65,29 +66,34 @@ defmodule FermixCore.Setup.SettingsRegistry do
   end
 
   @doc """
-  The values each key's guard accepts in `file` (`ConfigStore.settings_values/0`),
-  by table path and key, for the keys the file holds: a value outside them
-  in a newer file is left out as an unknown key is.
+  The guards on `file`'s values (`ConfigStore.settings_guards/0`), by table
+  path, each whose keys the file holds: a value outside its domain in a
+  newer file is left out as an unknown key is, with every key the guard
+  withholds beside it.
   """
-  @spec values(String.t()) :: SettingsGeneration.values()
-  def values(file) when file in @files do
+  @spec guards(String.t()) :: SettingsGeneration.guards()
+  def guards(file) when file in @files do
     tables = tables(file)
 
-    for {table, domains} <- ConfigStore.settings_values(),
+    for {table, table_guards} <- ConfigStore.settings_guards(),
         path = String.split(table, "."),
         keys = Map.get(tables, path),
         is_list(keys),
-        held = held_values(domains, keys),
-        held != %{},
+        held = for(guard <- table_guards, held?(guard, keys), do: guard_strings(guard)),
+        held != [],
         into: %{},
-        do: {path, held}
+        do: {path, Enum.sort(held)}
   end
 
-  defp held_values(domains, keys) do
-    for {key, {kind, accepted}} <- domains, to_string(key) in keys, into: %{} do
-      {to_string(key), {kind, accepted |> Enum.uniq() |> Enum.sort()}}
-    end
-  end
+  defp held?({withholds, domains}, keys),
+    do: Enum.all?(withholds ++ Map.keys(domains), &(to_string(&1) in keys))
+
+  defp guard_strings({withholds, domains}),
+    do:
+      {strings(withholds),
+       Map.new(domains, fn {key, domain} -> {to_string(key), domain_sorted(domain)} end)}
+
+  defp domain_sorted({kind, accepted}), do: {kind, accepted |> Enum.uniq() |> Enum.sort()}
 
   # `config.toml`: every table but those the machine file holds whole, and no
   # key the machine file holds alone; a table left with none is not its own.

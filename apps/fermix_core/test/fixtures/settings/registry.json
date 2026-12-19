@@ -491,157 +491,316 @@
       ]
     }
   },
-  "values": {
+  "guards": {
     "config.toml": {
-      "fermix_channels.discord": {
-        "streaming": {
-          "exact": [
-            "block",
-            "draft",
-            "off"
-          ]
+      "fermix_channels.discord": [
+        {
+          "withholds": [
+            "streaming"
+          ],
+          "accepts": {
+            "streaming": {
+              "exact": [
+                "block",
+                "draft",
+                "off"
+              ]
+            }
+          }
         }
-      },
-      "fermix_channels.imessage": {
-        "streaming": {
-          "exact": [
-            "block",
-            "off"
-          ]
+      ],
+      "fermix_channels.imessage": [
+        {
+          "withholds": [
+            "streaming"
+          ],
+          "accepts": {
+            "streaming": {
+              "exact": [
+                "block",
+                "off"
+              ]
+            }
+          }
         }
-      },
-      "fermix_channels.mobile": {
-        "mode": {
-          "exact": [
-            "listener"
-          ]
+      ],
+      "fermix_channels.mobile": [
+        {
+          "withholds": [
+            "mode"
+          ],
+          "accepts": {
+            "mode": {
+              "exact": [
+                "listener"
+              ]
+            }
+          }
         },
-        "streaming": {
-          "exact": [
-            "block",
-            "draft",
-            "off"
-          ]
+        {
+          "withholds": [
+            "streaming"
+          ],
+          "accepts": {
+            "streaming": {
+              "exact": [
+                "block",
+                "draft",
+                "off"
+              ]
+            }
+          }
         }
-      },
-      "fermix_channels.mobile.push": {
-        "environment": {
-          "exact": [
-            "development",
-            "production"
-          ]
+      ],
+      "fermix_channels.mobile.push": [
+        {
+          "withholds": [
+            "environment"
+          ],
+          "accepts": {
+            "environment": {
+              "exact": [
+                "development",
+                "production"
+              ]
+            }
+          }
         }
-      },
-      "fermix_channels.signal": {
-        "streaming": {
-          "exact": [
-            "block",
-            "draft",
-            "off"
-          ]
+      ],
+      "fermix_channels.signal": [
+        {
+          "withholds": [
+            "streaming"
+          ],
+          "accepts": {
+            "streaming": {
+              "exact": [
+                "block",
+                "draft",
+                "off"
+              ]
+            }
+          }
         }
-      },
-      "fermix_channels.slack": {
-        "mode": {
-          "exact": [
-            "socket",
-            "webhook"
-          ]
+      ],
+      "fermix_channels.slack": [
+        {
+          "withholds": [
+            "mode"
+          ],
+          "accepts": {
+            "mode": {
+              "exact": [
+                "socket",
+                "webhook"
+              ]
+            }
+          }
         },
-        "streaming": {
-          "exact": [
-            "block",
-            "draft",
-            "off"
-          ]
+        {
+          "withholds": [
+            "streaming"
+          ],
+          "accepts": {
+            "streaming": {
+              "exact": [
+                "block",
+                "draft",
+                "off"
+              ]
+            }
+          }
         }
-      },
-      "fermix_channels.telegram": {
-        "streaming": {
-          "exact": [
-            "block",
-            "draft",
-            "off"
-          ]
+      ],
+      "fermix_channels.telegram": [
+        {
+          "withholds": [
+            "streaming"
+          ],
+          "accepts": {
+            "streaming": {
+              "exact": [
+                "block",
+                "draft",
+                "off"
+              ]
+            }
+          }
         }
-      },
-      "fermix_channels.whatsapp": {
-        "streaming": {
-          "exact": [
-            "block",
-            "draft",
-            "off"
-          ]
+      ],
+      "fermix_channels.whatsapp": [
+        {
+          "withholds": [
+            "streaming"
+          ],
+          "accepts": {
+            "streaming": {
+              "exact": [
+                "block",
+                "draft",
+                "off"
+              ]
+            }
+          }
         }
-      },
-      "fermix_core.agent": {
-        "provider": {
-          "exact": [
-            "anthropic",
-            "mistral",
-            "ollama",
-            "openai",
-            "openai_codex",
-            "openrouter",
-            "venice",
-            "vercel",
-            "xai"
-          ]
+      ],
+      "fermix_core.agent": [
+        {
+          "withholds": [
+            "provider"
+          ],
+          "accepts": {
+            "provider": {
+              "exact": [
+                "anthropic",
+                "mistral",
+                "ollama",
+                "openai",
+                "openai_codex",
+                "openrouter",
+                "venice",
+                "vercel",
+                "xai"
+              ]
+            }
+          }
         }
-      },
-      "fermix_core.compaction": {
-        "reasoning_effort": {
-          "folded": [
-            "high",
-            "low",
-            "max",
-            "medium",
-            "none",
-            "xhigh"
-          ]
+      ],
+      "fermix_core.compaction": [
+        {
+          "withholds": [
+            "reasoning_effort"
+          ],
+          "accepts": {
+            "reasoning_effort": {
+              "folded": [
+                "high",
+                "low",
+                "max",
+                "medium",
+                "none",
+                "xhigh"
+              ]
+            }
+          }
         }
-      },
-      "fermix_core.meetings": {
-        "transcription_backend": {
-          "folded": [
-            "",
-            "deepgram",
-            "local",
-            "openai",
-            "xai"
-          ]
+      ],
+      "fermix_core.meetings": [
+        {
+          "withholds": [
+            "transcription_backend"
+          ],
+          "accepts": {
+            "transcription_backend": {
+              "folded": [
+                "",
+                "deepgram",
+                "local",
+                "openai",
+                "xai"
+              ]
+            }
+          }
         }
-      },
-      "fermix_core.tools.generate_image": {
-        "backend": {
-          "folded": [
-            "google",
-            "openai",
-            "openai_codex",
-            "xai"
-          ]
+      ],
+      "fermix_core.tools.generate_image": [
+        {
+          "withholds": [
+            "backend"
+          ],
+          "accepts": {
+            "backend": {
+              "folded": [
+                "google",
+                "openai",
+                "openai_codex",
+                "xai"
+              ]
+            }
+          }
         }
-      },
-      "fermix_core.tools.place_search": {
-        "backend": {
-          "folded": [
-            "apple_maps",
-            "brave",
-            "computer"
-          ]
+      ],
+      "fermix_core.tools.place_search": [
+        {
+          "withholds": [
+            "backend"
+          ],
+          "accepts": {
+            "backend": {
+              "folded": [
+                "apple_maps",
+                "brave",
+                "computer"
+              ]
+            }
+          }
         }
-      },
-      "fermix_core.transcription": {
-        "backend": {
-          "folded": [
-            "deepgram",
-            "local",
-            "openai",
-            "xai"
-          ]
+      ],
+      "fermix_core.transcription": [
+        {
+          "withholds": [
+            "backend"
+          ],
+          "accepts": {
+            "backend": {
+              "folded": [
+                "deepgram",
+                "local",
+                "openai",
+                "xai"
+              ]
+            }
+          }
         }
-      }
+      ]
     },
-    "machine.toml": {}
+    "machine.toml": {
+      "fermix_core.computer_use": [
+        {
+          "withholds": [
+            "courtesy"
+          ],
+          "accepts": {
+            "courtesy": {
+              "exact": [
+                "off",
+                "yield"
+              ]
+            }
+          }
+        }
+      ],
+      "sandbox.commands": [
+        {
+          "withholds": [
+            "profile"
+          ],
+          "accepts": {
+            "profile": {
+              "exact": [
+                "assistant",
+                "bare",
+                "extended"
+              ]
+            }
+          }
+        }
+      ],
+      "sandbox.env": [
+        {
+          "withholds": [
+            "mode"
+          ],
+          "accepts": {
+            "mode": {
+              "exact": [
+                "all",
+                "selected"
+              ]
+            }
+          }
+        }
+      ]
+    }
   }
 }

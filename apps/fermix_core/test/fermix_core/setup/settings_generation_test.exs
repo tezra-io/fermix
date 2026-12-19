@@ -84,7 +84,14 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
       """
 
       carried =
-        SettingsGeneration.carried(rendered, newer_text(), newer_document(), 2, @registry)
+        SettingsGeneration.carried(
+          rendered,
+          newer_text(),
+          newer_document(),
+          &unread_baseline/0,
+          2,
+          @registry
+        )
 
       assert ConfigText.value(carried, "", "loose") == {:ok, "1"}
       assert ConfigText.value(carried, "fermix_core.agent", "name") == {:ok, ~s("Rowan")}
@@ -113,7 +120,14 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
       """
 
       carried =
-        SettingsGeneration.carried(rendered, newer_text(), newer_document(), 2, @registry)
+        SettingsGeneration.carried(
+          rendered,
+          newer_text(),
+          newer_document(),
+          &unread_baseline/0,
+          2,
+          @registry
+        )
 
       assert ConfigText.value(carried, "fermix_core.agent", "lantern") == {:ok, ~s("rendered")}
       assert carried |> ConfigText.tables("fermix_core.orchard_newer") |> length() == 1
@@ -151,6 +165,7 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
           "[fermix_core.agent]\nname = \"Rowan\"\n",
           previous,
           old,
+          &unread_baseline/0,
           2,
           @registry
         )
@@ -170,19 +185,31 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
       rendered = "# Managed by Fermix\n\n[fermix_core.agent]\nname = \"Rowan\"\n"
       own = put_in(newer_document(), ["fermix_core", "settings", "generation"], 1)
 
-      assert SettingsGeneration.carried(rendered, newer_text(), own, 2, @registry) ==
+      assert SettingsGeneration.carried(
+               rendered,
+               newer_text(),
+               own,
+               &unread_baseline/0,
+               2,
+               @registry
+             ) ==
                "# Managed by Fermix\n\n[fermix_core.settings]\ngeneration = 2\n\n" <>
                  "[fermix_core.agent]\nname = \"Rowan\"\n"
     end
   end
 
   # A value a guard refuses is, in a newer file, what an unknown key is: the
-  # engine runs without it, names it once and puts it back on save. In a file
-  # of this build's own the guard still refuses it.
+  # engine runs without it, and without every key its guard withholds beside
+  # it, names them once and puts them back on save. In a file of this
+  # build's own the guard still refuses it.
   describe "values a guard refuses" do
-    @values %{
-      ["fermix_core", "agent"] => %{"provider" => {:exact, ["anthropic", "openai"]}},
-      ["fermix_core", "transcription"] => %{"backend" => {:folded, ["", "whisper"]}}
+    @guards %{
+      ["fermix_core", "agent"] => [
+        {["provider"], %{"provider" => {:exact, ["anthropic", "openai"]}}}
+      ],
+      ["fermix_core", "transcription"] => [
+        {["backend"], %{"backend" => {:folded, ["", "whisper"]}}}
+      ]
     }
 
     test "a newer file runs without a value its guard refuses, and names it with its value" do
@@ -195,9 +222,12 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
       }
 
       registry = Map.put(@registry, ["fermix_core", "transcription"], ["backend"])
-      {known, left} = SettingsGeneration.known(document, 2, registry, @values)
+      {known, left} = SettingsGeneration.known(document, 2, registry, @guards)
 
-      assert left == [{:value, ["fermix_core", "agent"], "provider", "orchard"}]
+      assert left == [
+               {:values, ["fermix_core", "agent"], ["provider"], [{"provider", "orchard"}]}
+             ]
+
       assert known["fermix_core"]["agent"] == %{"name" => "Juniper"}
       assert known["fermix_core"]["transcription"] == %{"backend" => " Whisper "}
 
@@ -205,33 +235,106 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
                ~s(keeps them in the file: [fermix_core.agent] provider = "orchard".)
 
       own = put_in(document, ["fermix_core", "settings", "generation"], 2)
-      assert SettingsGeneration.known(own, 2, registry, @values) == {own, []}
+      assert SettingsGeneration.known(own, 2, registry, @guards) == {own, []}
     end
 
     test "a save puts the refused value back where the render has none, and keeps a chosen one" do
+      rendered = "[fermix_core.agent]\nname = \"Juniper\"\n"
+      carried = carried_agent(rendered, rendered)
+      assert ConfigText.value(carried, "fermix_core.agent", "provider") == {:ok, ~s("orchard")}
+
+      chosen = rendered <> "provider = \"openai\"\n"
+      carried = carried_agent(chosen, rendered)
+      assert ConfigText.value(carried, "fermix_core.agent", "provider") == {:ok, ~s("openai")}
+    end
+
+    # A renderer that always writes the key writes this build's default for
+    # it: the newer value wins over that, and a value chosen on this build,
+    # rendered otherwise than the file unchanged is, wins over the newer one.
+    test "a save puts the refused value back over the default the render wrote for it" do
+      unchanged = "[fermix_core.agent]\nname = \"Juniper\"\nprovider = \"anthropic\"\n"
+      carried = carried_agent(unchanged, unchanged)
+      assert ConfigText.value(carried, "fermix_core.agent", "provider") == {:ok, ~s("orchard")}
+
+      chosen = String.replace(unchanged, "anthropic", "openai")
+      carried = carried_agent(chosen, unchanged)
+      assert ConfigText.value(carried, "fermix_core.agent", "provider") == {:ok, ~s("openai")}
+    end
+
+    # Keys checked against each other: one refused withholds them all, so
+    # none is checked against a default it was not written for, and they
+    # come back together, a key the newer file did not hold left out.
+    test "keys one guard checks together are withheld, named and put back together" do
+      path = ["fermix_core", "voice"]
+      registry = Map.put(@registry, path, ["engine", "pace", "rate", "voice"])
+
+      guards = %{
+        path => [
+          {["engine", "voice", "pace"],
+           %{"engine" => {:exact, ["lark"]}, "voice" => {:exact, ["reed", "wren"]}}}
+        ]
+      }
+
+      document = %{
+        "fermix_core" => %{
+          "settings" => %{"generation" => 3},
+          "voice" => %{"engine" => "heron", "voice" => "reed", "rate" => 3}
+        }
+      }
+
+      {known, left} = SettingsGeneration.known(document, 2, registry, guards)
+
+      assert left == [
+               {:values, path, ["engine", "pace", "voice"],
+                [{"engine", "heron"}, {"voice", "reed"}]}
+             ]
+
+      assert known["fermix_core"]["voice"] == %{"rate" => 3}
+
+      assert SettingsGeneration.notice("config.toml", 3, left) =~
+               ~s(keeps them in the file: [fermix_core.voice] engine = "heron", voice = "reed".)
+
+      own = put_in(document, ["fermix_core", "settings", "generation"], 2)
+      assert SettingsGeneration.known(own, 2, registry, guards) == {own, []}
+
       previous = """
       [fermix_core.settings]
       generation = 3
 
-      [fermix_core.agent]
-      name = "Juniper"
-      provider = "orchard"
+      [fermix_core.voice]
+      engine = "heron"
+      voice = "reed"
+      rate = 3
       """
 
-      old = %{
-        "fermix_core" => %{
-          "settings" => %{"generation" => 3},
-          "agent" => %{"name" => "Juniper", "provider" => "orchard"}
-        }
-      }
+      unchanged = """
+      [fermix_core.voice]
+      engine = "lark"
+      voice = "wren"
+      pace = "slow"
+      rate = 3
+      """
 
-      rendered = "[fermix_core.agent]\nname = \"Juniper\"\n"
-      carried = SettingsGeneration.carried(rendered, previous, old, 2, @registry, @values)
-      assert ConfigText.value(carried, "fermix_core.agent", "provider") == {:ok, ~s("orchard")}
+      carry =
+        &SettingsGeneration.carried(
+          &1,
+          previous,
+          document,
+          fn -> unchanged end,
+          2,
+          registry,
+          guards
+        )
 
-      chosen = rendered <> "provider = \"openai\"\n"
-      carried = SettingsGeneration.carried(chosen, previous, old, 2, @registry, @values)
-      assert ConfigText.value(carried, "fermix_core.agent", "provider") == {:ok, ~s("openai")}
+      carried = carry.(unchanged)
+      assert ConfigText.value(carried, "fermix_core.voice", "engine") == {:ok, ~s("heron")}
+      assert ConfigText.value(carried, "fermix_core.voice", "voice") == {:ok, ~s("reed")}
+      assert ConfigText.value(carried, "fermix_core.voice", "pace") == :absent
+      assert ConfigText.value(carried, "fermix_core.voice", "rate") == {:ok, "3"}
+
+      carried = carry.(String.replace(unchanged, "wren", "reed"))
+      assert ConfigText.value(carried, "fermix_core.voice", "engine") == {:ok, ~s("lark")}
+      assert ConfigText.value(carried, "fermix_core.voice", "pace") == {:ok, ~s("slow")}
     end
   end
 
@@ -318,10 +421,10 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
             do: {file, registry_json(SettingsRegistry.tables(file))}
       )
 
-    values =
+    guards =
       Jason.OrderedObject.new(
         for file <- SettingsRegistry.files(),
-            do: {file, values_json(SettingsRegistry.values(file))}
+            do: {file, guards_json(SettingsRegistry.guards(file))}
       )
 
     snapshot = @snapshot |> File.read!() |> Jason.decode!()
@@ -329,14 +432,14 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
     assert snapshot == %{
              "generation" => SettingsGeneration.generation(),
              "files" => Jason.decode!(Jason.encode!(registry)),
-             "values" => Jason.decode!(Jason.encode!(values))
+             "guards" => Jason.decode!(Jason.encode!(guards))
            },
            """
            The settings registry changed without the settings generation.
            Raise @generation in FermixCore.Setup.SettingsGeneration by one, then write
            #{Path.relative_to_cwd(@snapshot)} again with:
 
-           #{Jason.encode!(Jason.OrderedObject.new([{"generation", SettingsGeneration.generation() + 1}, {"files", registry}, {"values", values}]), pretty: true)}
+           #{Jason.encode!(Jason.OrderedObject.new([{"generation", SettingsGeneration.generation() + 1}, {"files", registry}, {"guards", guards}]), pretty: true)}
            """
   end
 
@@ -347,17 +450,59 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
     |> Jason.OrderedObject.new()
   end
 
-  defp values_json(values) do
-    values
-    |> Enum.map(fn {path, domains} ->
-      {Enum.join(path, "."),
-       domains
-       |> Enum.map(fn {key, {kind, accepted}} -> {key, %{Atom.to_string(kind) => accepted}} end)
-       |> Enum.sort()
-       |> Jason.OrderedObject.new()}
+  defp guards_json(guards) do
+    guards
+    |> Enum.map(fn {path, table_guards} ->
+      {Enum.join(path, "."), Enum.map(table_guards, &guard_json/1)}
     end)
     |> Enum.sort()
     |> Jason.OrderedObject.new()
+  end
+
+  defp guard_json({withholds, domains}) do
+    accepts =
+      domains
+      |> Enum.map(fn {key, domain} -> {key, domain_json(domain)} end)
+      |> Enum.sort()
+      |> Jason.OrderedObject.new()
+
+    Jason.OrderedObject.new([{"withholds", withholds}, {"accepts", accepts}])
+  end
+
+  defp domain_json({kind, accepted}) when kind in [:exact, :folded],
+    do: %{Atom.to_string(kind) => accepted}
+
+  # Only a withheld value reads what the render would be for the file unchanged.
+  defp unread_baseline, do: flunk("the baseline was read with no value withheld")
+
+  # `[fermix_core.agent]` saved over a newer file whose provider this build
+  # refuses, `unchanged` what the render is for that file unchanged.
+  defp carried_agent(rendered, unchanged) do
+    previous = """
+    [fermix_core.settings]
+    generation = 3
+
+    [fermix_core.agent]
+    name = "Juniper"
+    provider = "orchard"
+    """
+
+    old = %{
+      "fermix_core" => %{
+        "settings" => %{"generation" => 3},
+        "agent" => %{"name" => "Juniper", "provider" => "orchard"}
+      }
+    }
+
+    SettingsGeneration.carried(
+      rendered,
+      previous,
+      old,
+      fn -> unchanged end,
+      2,
+      @registry,
+      @guards
+    )
   end
 
   defp keys_json(:any), do: "any"

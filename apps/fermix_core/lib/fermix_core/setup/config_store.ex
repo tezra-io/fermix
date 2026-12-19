@@ -91,7 +91,7 @@ defmodule FermixCore.Setup.ConfigStore do
   @always_on ~w(fermix_core always_on)
   # The iMessage key an earlier build wrote, refused by name (`normalize_imessage/1`).
   @imessage_posture :posture
-  # The values each value guard accepts (`settings_values/0`): a channel's
+  # The values each value guard accepts (`settings_guards/0`): a channel's
   # streaming opt-in, the one iMessage refuses, Slack's and the phone
   # channel's modes, and the push environment.
   @streaming_values ~w(off draft block)
@@ -886,9 +886,24 @@ defmodule FermixCore.Setup.ConfigStore do
 
   # A file a save renders, `file` by name, with what a newer Fermix wrote in
   # the file it replaces kept and the generation stamped
-  # (`SettingsGeneration.carried/4`).
-  defp carried(rendered, previous, file),
-    do: SettingsGeneration.carried(rendered, previous, decode_document(previous), file)
+  # (`SettingsGeneration.carried/5`), against what this build renders for
+  # that file unchanged.
+  defp carried(rendered, previous, file) do
+    SettingsGeneration.carried(
+      rendered,
+      previous,
+      decode_document(previous),
+      fn -> unchanged(previous, file) end,
+      file
+    )
+  end
+
+  # A settings file as a save that changed nothing renders it again.
+  defp unchanged(previous, "config.toml"),
+    do: render_document(parse_document(previous), McpConfig.document(previous))
+
+  defp unchanged(previous, "machine.toml"),
+    do: previous |> parse_machine() |> persistable_snapshot() |> dump_machine()
 
   # The machine file a save replaces, "" when there is none. One that cannot
   # be read is refused rather than replaced, as `config.toml` is.
@@ -1660,7 +1675,7 @@ defmodule FermixCore.Setup.ConfigStore do
   blocks their own reader returns. A settings file carrying any other section
   would lose it in a re-render, so this write **refuses** it and names the
   section instead, unless a newer Fermix saved the file: what that one wrote
-  is put back as it was (`SettingsGeneration.carried/4`). It runs under the
+  is put back as it was (`SettingsGeneration.carried/5`). It runs under the
   config lock, like every writer of the file.
   """
   @spec put_web_port(Path.t(), pos_integer()) :: :ok | {:error, term()}
@@ -2524,6 +2539,14 @@ defmodule FermixCore.Setup.ConfigStore do
     {snapshot, _retired} =
       contents |> known_table("config.toml") |> MachineFile.drop() |> normalize_document()
 
+    snapshot
+  end
+
+  # `machine.toml` alone, as `parse_document/1` reads `config.toml` alone.
+  defp parse_machine(contents) do
+    machine = known_table(contents, "machine.toml")
+    {snapshot, _retired} = %{} |> MachineFile.join(machine) |> normalize_document()
+    {snapshot, _retired} = with_machine_history(snapshot, machine)
     snapshot
   end
 
@@ -4281,19 +4304,33 @@ defmodule FermixCore.Setup.ConfigStore do
   end
 
   @doc """
-  The values a key's guard accepts, for each key whose reader refuses any
-  other value and stops the boot (`Setup.SettingsRegistry`): each the list
-  that guard reads, `{:folded, list}` where the guard trims and lowercases a
-  value first (blank among them where blank means unset), `{:exact, list}`
-  otherwise. Every chat channel that takes a streaming opt-in has the
-  streaming guard; iMessage refuses one kind of it.
+  The guards on the settings files' values (`Setup.SettingsRegistry`), by
+  table, one for each key whose reader refuses any other value and stops the
+  boot: the keys a refused value withholds, with the values each key it
+  checks accepts. A key withholds itself alone, unless its section's module
+  declares its guards beside its validator (`SandboxConfig.settings_guards/0`).
+  Each domain is the list that guard reads, `{:folded, list}` where the guard
+  trims and lowercases a value first (blank among them where blank means
+  unset), `{:exact, list}` otherwise. Every chat channel that takes a
+  streaming opt-in has the streaming guard; iMessage refuses one kind of it.
 
   Not here, each because running without the value is worse than stopping:
   `[fermix_core] secret_store`, since a secret written to a store nobody
-  chose is a secret nobody finds (`normalize_secret_store/1`).
+  chose is a secret nobody finds (`normalize_secret_store/1`), and
+  `[sandbox] mode` (`SandboxConfig.settings_guards/0`).
   """
-  @spec settings_values() :: %{String.t() => %{atom() => SettingsGeneration.domain()}}
-  def settings_values do
+  @spec settings_guards() :: %{String.t() => [SettingsGeneration.guard()]}
+  def settings_guards do
+    alone =
+      Map.new(settings_values(), fn {table, domains} ->
+        {table,
+         for({key, domain} <- domains, do: {[to_string(key)], %{to_string(key) => domain}})}
+      end)
+
+    Map.merge(alone, SandboxConfig.settings_guards(), fn _table, a, b -> a ++ b end)
+  end
+
+  defp settings_values do
     streaming =
       for {table, keys} <- settings_keys(),
           String.starts_with?(table, "fermix_channels."),
@@ -4326,7 +4363,10 @@ defmodule FermixCore.Setup.ConfigStore do
       },
       "fermix_channels.slack" => %{mode: {:exact, @slack_modes}},
       "fermix_channels.mobile" => %{mode: {:exact, @mobile_modes}},
-      "fermix_channels.mobile.push" => %{environment: {:exact, @push_environments}}
+      "fermix_channels.mobile.push" => %{environment: {:exact, @push_environments}},
+      "fermix_core.computer_use" => %{
+        courtesy: {:exact, Enum.map(ComputerUseConfig.courtesies(), &Atom.to_string/1)}
+      }
     }
   end
 end

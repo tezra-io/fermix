@@ -4325,6 +4325,58 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       end
     end
 
+    # A renderer that always writes its key writes this build's default for
+    # a value the engine ran without: the save puts the newer value back over
+    # it, and keeps a value someone chose on this build instead.
+    test "a newer value comes back over the default the save rendered for it", %{
+      home: home,
+      newer: newer
+    } do
+      File.write!(Path.join(home, "machine.toml"), """
+      [fermix_core.settings]
+      generation = #{newer}
+
+      [sandbox.env]
+      mode = "orchard"
+
+      [sandbox.commands]
+      profile = "orchard"
+
+      [fermix_core.computer_use]
+      courtesy = "orchard"
+      """)
+
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert loaded.sandbox.commands.profile == :bare
+
+      {_boot_log, log} = boot_and_say()
+
+      assert log =~
+               ~s(keeps them in the file: [fermix_core.computer_use] courtesy = "orchard", ) <>
+                 ~s([sandbox.commands] profile = "orchard", [sandbox.env] mode = "orchard".),
+             log
+
+      assert :ok = ConfigStore.save_snapshot(loaded)
+      machine = File.read!(Path.join(home, "machine.toml"))
+      assert ConfigText.value(machine, "sandbox.env", "mode") == {:ok, ~s("orchard")}
+      assert ConfigText.value(machine, "sandbox.commands", "profile") == {:ok, ~s("orchard")}
+
+      assert ConfigText.value(machine, "fermix_core.computer_use", "courtesy") ==
+               {:ok, ~s("orchard")}
+
+      commands = %{loaded.sandbox.commands | profile: :assistant}
+
+      assert :ok =
+               ConfigStore.save_snapshot(%{
+                 loaded
+                 | sandbox: %{loaded.sandbox | commands: commands}
+               })
+
+      machine = File.read!(Path.join(home, "machine.toml"))
+      assert ConfigText.value(machine, "sandbox.commands", "profile") == {:ok, ~s("assistant")}
+      assert ConfigText.value(machine, "sandbox.env", "mode") == {:ok, ~s("orchard")}
+    end
+
     test "a port write keeps the newer file's own tables instead of refusing them", %{
       home: home,
       newer: newer
