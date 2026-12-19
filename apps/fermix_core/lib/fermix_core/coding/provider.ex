@@ -147,6 +147,7 @@ defmodule FermixCore.Coding.Provider do
       attrs =
         Map.merge(selected, %{
           driver: "codex",
+          steer: true,
           cwd: task.cwd,
           model_provider: task[:model_provider]
         })

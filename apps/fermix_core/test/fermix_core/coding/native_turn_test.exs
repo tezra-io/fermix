@@ -350,10 +350,11 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert %{last_result: "failed", failure: "handshake_timeout"} = detail(ctx, id)
   end
 
-  test "a steer before the native turn starts is refused and reaches no agent" do
+  test "a steer before the native turn starts, or to an agent that takes none, is refused" do
     s = %{
       r: %{turn_id: "turn"},
       c: %{agent: "codex"},
+      steer: true,
       stopping: false,
       outcome: nil,
       bound: true,
@@ -365,5 +366,10 @@ defmodule FermixCore.Coding.NativeTurnTest do
 
     assert {:reply, {:error, :steering_unavailable}, ^s} =
              Live.handle_call({:control, "actor", "turn", steer}, {self(), make_ref()}, s)
+
+    fixed = %{s | steer: false, started: true}
+
+    assert {:reply, {:error, :steering_unavailable}, ^fixed} =
+             Live.handle_call({:control, "actor", "turn", steer}, {self(), make_ref()}, fixed)
   end
 end

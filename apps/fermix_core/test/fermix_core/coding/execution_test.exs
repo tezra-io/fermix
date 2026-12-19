@@ -324,6 +324,7 @@ defmodule FermixCore.Coding.ExecutionTest do
       {:ok,
        %{
          driver: "claude",
+         resume_claim: true,
          session_id: launch.native_id,
          program: cli,
          argv: ["--resume", launch.native_id],
@@ -1564,7 +1565,15 @@ defmodule FermixCore.Coding.ExecutionTest do
     """
 
     make = fn task, _, _ ->
-      {:ok, %{program: "/bin/sh", argv: ["-c", script], cwd: task.cwd, env: %{}, interrupt: true}}
+      {:ok,
+       %{
+         program: "/bin/sh",
+         argv: ["-c", script],
+         cwd: task.cwd,
+         env: %{},
+         interrupt: true,
+         steer: true
+       }}
     end
 
     s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, make)}
@@ -1608,7 +1617,15 @@ defmodule FermixCore.Coding.ExecutionTest do
     """
 
     make = fn task, _, _ ->
-      {:ok, %{program: "/bin/sh", argv: ["-c", script], cwd: task.cwd, env: %{}, interrupt: true}}
+      {:ok,
+       %{
+         program: "/bin/sh",
+         argv: ["-c", script],
+         cwd: task.cwd,
+         env: %{},
+         interrupt: true,
+         steer: true
+       }}
     end
 
     s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, make)}

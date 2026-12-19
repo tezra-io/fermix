@@ -35,6 +35,9 @@ defmodule FermixCoding.Claude do
     do: %{bytes: @image_bytes, side: @image_side, total: @images_bytes, animation: true}
 
   @impl true
+  def inline_picture_bytes, do: @image_bytes
+
+  @impl true
   def new(%{"cwd" => dir, "session_id" => id} = spec) when is_binary(id) and is_binary(dir) do
     %{
       dir: dir,

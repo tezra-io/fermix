@@ -44,12 +44,21 @@ defmodule FermixCoding.Stream do
          do: {:ok, %{s | state: next}, actions}
   end
 
-  # Claude takes a picture's bytes inline. A picture is larger than the
-  # engine's frame bound, so the engine names its stored copy and the bytes
-  # are read here, next to the agent.
-  defp pictures(Claude, %{"type" => "send", "images" => entries} = cmd) when is_list(entries) do
+  # A provider that takes a picture's bytes inline gets them read here, next
+  # to the agent: a picture is larger than the engine's frame bound, so the
+  # engine names its stored copy.
+  defp pictures(codec, %{"type" => "send", "images" => entries} = cmd) when is_list(entries) do
+    case codec.inline_picture_bytes() do
+      nil -> {:ok, cmd}
+      limit -> inline(cmd, entries, limit)
+    end
+  end
+
+  defp pictures(_codec, cmd), do: {:ok, cmd}
+
+  defp inline(cmd, entries, limit) do
     Enum.reduce_while(entries, {:ok, []}, fn entry, {:ok, read} ->
-      case picture(entry) do
+      case picture(entry, limit) do
         {:ok, image} -> {:cont, {:ok, [image | read]}}
         error -> {:halt, error}
       end
@@ -60,11 +69,9 @@ defmodule FermixCoding.Stream do
     end
   end
 
-  defp pictures(_codec, cmd), do: {:ok, cmd}
-
-  defp picture(%{"path" => path, "media_type" => type, "bytes" => size})
+  defp picture(%{"path" => path, "media_type" => type, "bytes" => size}, limit)
        when is_binary(path) and is_binary(type) and is_integer(size) and size > 0 do
-    with true <- Path.type(path) == :absolute and size <= Claude.image_limits().bytes,
+    with true <- Path.type(path) == :absolute and size <= limit,
          {:ok, %File.Stat{type: :regular, size: ^size}} <- File.lstat(path),
          {:ok, bytes} when byte_size(bytes) == size <- File.read(path) do
       {:ok, %{"media_type" => type, "data" => Base.encode64(bytes)}}
@@ -73,7 +80,7 @@ defmodule FermixCoding.Stream do
     end
   end
 
-  defp picture(_), do: {:error, :invalid_control}
+  defp picture(_, _limit), do: {:error, :invalid_control}
 
   @spec output(t(), binary()) :: {:ok, t(), [Driver.action()]} | {:error, atom()}
   def output(%{skipping: true} = s, data) when is_binary(data) do

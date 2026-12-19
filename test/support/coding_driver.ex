@@ -109,8 +109,8 @@ defmodule FermixTestSupport.CodingDriver do
     end
   end
 
-  defp native("claude"), do: %{driver: "claude", session_id: @session}
-  defp native("codex"), do: %{driver: "codex"}
+  defp native("claude"), do: %{driver: "claude", resume_claim: true, session_id: @session}
+  defp native("codex"), do: %{driver: "codex", steer: true}
 
   defp step(_vendor, {:frame, frame}, _cwd), do: print(frame)
 

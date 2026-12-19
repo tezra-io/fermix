@@ -162,7 +162,7 @@ defmodule FermixCore.Coding.Live do
       c: c,
       prompt: req["text"],
       resume_cli:
-        if(program[:driver] == "claude" and is_binary(c.native_id), do: program.program),
+        if(program[:resume_claim] == true and is_binary(c.native_id), do: program.program),
       claim: nil,
       launch: nil,
       handshake: nil,
@@ -178,6 +178,7 @@ defmodule FermixCore.Coding.Live do
       buffer: "",
       bound: false,
       started: false,
+      steer: program[:steer] == true,
       stopping: false,
       interrupt: program[:interrupt] == true or is_binary(program[:driver]),
       outcome: nil,
@@ -344,7 +345,7 @@ defmodule FermixCore.Coding.Live do
 
   def handle_call({:control, _, _, %{"type" => "coding_steer"} = req}, _, s) do
     # A steer takes a running native turn, never one still starting.
-    with true <- s.c.agent == "codex" and s.started and s.cards == %{},
+    with true <- s.steer and s.started and s.cards == %{},
          :ok <- authorized(s),
          {:ok, :current} <- transition(s, {:steer, req["expected_rev"]}),
          :ok <- input(s, %{type: "steer", text: req["text"]}),

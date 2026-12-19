@@ -20,6 +20,8 @@ defmodule FermixCoding.Driver do
   @callback new(map()) :: map()
   @callback native(map(), map()) :: reply()
   @callback control(map(), map()) :: reply()
+  @doc "The largest picture the provider takes inline, or nil when it takes a picture's path."
+  @callback inline_picture_bytes() :: pos_integer() | nil
 
   @spec token() :: String.t()
   def token, do: Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)

@@ -93,6 +93,10 @@ defmodule FermixCoding.Codex do
     end
   end
 
+  # Codex reads a local picture from its path.
+  @impl true
+  def inline_picture_bytes, do: nil
+
   @impl true
   def new(%{"cwd" => dir} = spec) when is_binary(dir) do
     %{
