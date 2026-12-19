@@ -57,6 +57,12 @@ jobs:
       - name: Verify the pinned sip helper against its signed release
         run: uv run scripts/release/pin_sip_helper.py --check
 
+      # A tag ships its settings generation only once the release pull request
+      # recorded that generation's registry copy as released
+      # (docs/RELEASING.md, Rollback), so the number never takes another one.
+      - name: Refuse a settings generation not recorded as released
+        run: uv run scripts/release/settings_released.py --check
+
       - name: Assemble release notes from CHANGELOG
         env:
           TAG_NAME: ${{ github.ref_name }}

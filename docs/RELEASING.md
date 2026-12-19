@@ -143,6 +143,15 @@ generation and store floors its data satisfy, and to no older one.
   generation says so in its `CHANGELOG.md` entry: the store or the settings, the
   new floor or generation, and the oldest release that still reads them. That
   release is the new rollback target.
+- **A released generation is frozen.** The release pull request records the
+  tree's settings generation as released, once, with
+  `uv run scripts/release/settings_released.py --record`: it adds the registry
+  copy under its number to `released.json` beside it, and changes nothing when
+  that number is already there. `preflight` refuses a tag whose generation is
+  not recorded (`--check`), and `settings_generation_test.exs` fails a tree whose
+  copy differs from the one released under its number, or sits below a released
+  number. A change after a release therefore takes the next number, and two lines
+  that used one number fail that test when they meet, never in a home.
 - **The target and its rehearsal.** `scripts/release/rollback_target.json` names
   the rollback target. `release.yml` runs `scripts/release/verify_coding_rollback.py`
   in its own `rollback-rehearsal` job, which `stage-release` waits on: it seeds a
@@ -286,6 +295,14 @@ A port that took `dev`'s next number collides with Code's migration of that
 number: a store that recorded one never runs the other, and a `coding.db` floor
 table numbered 2 would make Code's floor 2 a migration the first floor-aware
 release knows, so it would open Code's moved ledger.
+
+**Settings generation 2 is Code's.** The port ships generation 1, and its
+release pull request records it. Code's line holds generation 2, its copy with
+`code_briefs` and `coding`. A `dev` release between the port and Code's merge
+that changes the registry takes the next number neither line uses, 3, and
+records it; Code's line then takes a number above every released one when it
+merges `dev`. Either way the frozen copy makes a clash fail
+`settings_generation_test.exs`, not a home.
 
 **Code the port adds, which nobody has written.** `dev`'s `Harness.MachineStore`
 keeps one schema version and opens any `coding.db`, and `dev`'s

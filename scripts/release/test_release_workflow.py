@@ -197,6 +197,18 @@ class ReleaseWorkflowTest(unittest.TestCase):
                 self.assertLess(preflight.index("astral-sh/setup-uv@"), preflight.index(check))
         self.assertNotIn("continue-on-error", preflight)
 
+    # A tag ships its settings generation only once the release pull request
+    # recorded that generation's registry copy as released, so the number can
+    # never take another registry; checked before anything is built.
+    def test_preflight_refuses_a_settings_generation_not_recorded_as_released(self):
+        preflight = self._job("preflight")
+        check = "        run: uv run scripts/release/settings_released.py --check\n"
+        self.assertEqual(preflight.count(check), 1)
+        self.assertLess(preflight.index("astral-sh/setup-uv@"), preflight.index(check))
+        for job in ("standalone", "linux-packages", "app-engine"):
+            with self.subTest(job=job):
+                self.assertIn("needs: preflight\n", self._job(job))
+
     def test_only_publishing_waits_on_the_release_environment(self):
         environments = re.findall(
             r"^  ([a-z][a-z0-9-]*):\n(?:    [^\n]*\n|\s*\n)*?    environment: (\S+)\n",

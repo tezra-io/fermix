@@ -7,8 +7,10 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
   alias FermixCore.Setup.SettingsGeneration
   alias FermixCore.Setup.SettingsRegistry
 
-  # The checked-in copy of the registry, beside the generation it belongs to.
+  # The checked-in copy of the registry, beside the generation it belongs to,
+  # and the copy each released generation shipped with, by its number.
   @snapshot Path.expand("../../fixtures/settings/registry.json", __DIR__)
+  @released Path.expand("../../fixtures/settings/released.json", __DIR__)
 
   @registry %{
     ["fermix_core", "agent"] => ["name", "provider"],
@@ -800,6 +802,28 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
 
            #{Jason.encode!(Jason.OrderedObject.new([{"generation", SettingsGeneration.generation() + 1} | copy]), pretty: true)}
            """
+  end
+
+  # A released generation is frozen: its release pull request recorded its
+  # copy (`scripts/release/settings_released.py --record`), and a number
+  # that shipped never takes another registry, so a change takes the next
+  # number, and two lines that used one number fail here when they meet,
+  # never in a home.
+  test "the copy is the one its generation was released with, and no released one is above it" do
+    copy = @snapshot |> File.read!() |> Jason.decode!()
+    released = @released |> File.read!() |> Jason.decode!()
+    generation = copy["generation"]
+    above = for {number, _copy} <- released, String.to_integer(number) > generation, do: number
+
+    assert above == [],
+           "settings generation #{Enum.join(above, ", ")} was released, above this tree's " <>
+             "#{generation}: raise @generation in FermixCore.Setup.SettingsGeneration above it, " <>
+             "then write #{Path.relative_to_cwd(@snapshot)} again"
+
+    assert Map.get(released, to_string(generation), copy) == copy,
+           "settings generation #{generation} was released with another registry, so it " <>
+             "cannot change: raise @generation in FermixCore.Setup.SettingsGeneration by one, " <>
+             "then write #{Path.relative_to_cwd(@snapshot)} again"
   end
 
   # Each key the registry holds that `snapshot` does not, with what an older

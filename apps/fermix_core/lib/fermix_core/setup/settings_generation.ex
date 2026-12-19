@@ -49,7 +49,9 @@ defmodule FermixCore.Setup.SettingsGeneration do
   of the registry, a value one of its guards accepts or a key it withholds,
   or a key's declared action;
   `settings_generation_test.exs` fails until it is raised and its copy of the
-  registry is written again.
+  registry is written again. A number a release shipped is frozen
+  (`released.json` beside the copy, `scripts/release/settings_released.py`):
+  a change after it takes the next one.
   """
 
   alias FermixCore.Home.Archive.ConfigText
