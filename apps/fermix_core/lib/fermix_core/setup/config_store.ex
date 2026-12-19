@@ -656,7 +656,13 @@ defmodule FermixCore.Setup.ConfigStore do
 
     case File.read(file) do
       {:ok, text} ->
-        with :ok <- write_atomic(file, ConfigText.drop_tables(text, table)),
+        dropped = ConfigText.drop_tables(text, table)
+
+        with :ok <-
+               write_atomic(
+                 file,
+                 SettingsGeneration.stamped(dropped, decode_document(text), "machine.toml")
+               ),
              do: persisted_baseline(home)
 
       {:error, :enoent} ->
@@ -1634,9 +1640,10 @@ defmodule FermixCore.Setup.ConfigStore do
   move hands a primary to the device role; `FermixCore.Home.Move`).
 
   Unlike a settings save it rewrites only that one line
-  (`Home.Archive.ConfigText.put/4`): every other byte, comments and sections
-  this module does not render included, stays as it was, so a file any engine
-  role can boot from is never re-rendered on the way. A file that does not
+  (`Home.Archive.ConfigText.put/4`) and the stamp
+  (`Setup.SettingsGeneration.stamped/3`): every other byte, comments and
+  sections this module does not render included, stays as it was, so a file
+  any engine role can boot from is never re-rendered on the way. A file that does not
   exist is created with the one section. Under the config lock, like every
   writer of the file; written to a temporary file and renamed, mode `0600`.
   """
@@ -1657,8 +1664,9 @@ defmodule FermixCore.Setup.ConfigStore do
         {:error, reason} -> {:error, {:config_unreadable, file, reason}}
       end
 
-    with {:ok, text} <- contents,
-         text = ConfigText.put(text, "fermix_core.engine", "role", ~s("#{role}")),
+    with {:ok, old} <- contents,
+         text = ConfigText.put(old, "fermix_core.engine", "role", ~s("#{role}")),
+         text = SettingsGeneration.stamped(text, decode_document(old), Path.basename(file)),
          :ok <- File.write(tmp, text),
          :ok <- File.chmod(tmp, 0o600),
          :ok <- File.rename(tmp, file) do

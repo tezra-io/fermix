@@ -4114,6 +4114,36 @@ defmodule FermixCore.Setup.ConfigStoreTest do
 
   # WP5 A: a home a newer Fermix saved starts on this one, which runs on
   # what it knows, names the rest once, and writes it back unchanged.
+  # Every write stamps the file it changes (`Setup.SettingsGeneration`), the
+  # writers that change one line in place included, so a key one adds is
+  # never read as a typo by an older build, and a newer file keeps its stamp.
+  describe "a writer that changes a settings file in place" do
+    setup do
+      home = FermixTestSupport.SafeRm.make_tmp_dir!("config-store-in-place")
+      on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(home) end)
+      %{home: home}
+    end
+
+    test "stamps the file, and keeps a newer one's stamp", %{home: home} do
+      generation = Integer.to_string(SettingsGeneration.generation())
+      config = Path.join(home, "config.toml")
+      machine = Path.join(home, "machine.toml")
+      stamp = &ConfigText.value(File.read!(&1), "fermix_core.settings", "generation")
+      File.write!(config, "[fermix_core.agent]\nname = \"Juniper\"\n")
+      File.write!(machine, "[fermix_core.accessories]\nenabled = true\n")
+
+      assert :ok = ConfigStore.put_engine_role(home, :device)
+      assert stamp.(config) == {:ok, generation}
+      assert :ok = ConfigStore.drop_machine_table(home, "fermix_core.accessories")
+      assert stamp.(machine) == {:ok, generation}
+
+      newer = Integer.to_string(SettingsGeneration.generation() + 1)
+      File.write!(config, "[fermix_core.settings]\ngeneration = #{newer}\n")
+      assert :ok = ConfigStore.put_engine_role(home, :primary)
+      assert stamp.(config) == {:ok, newer}
+    end
+  end
+
   describe "a settings file a newer Fermix saved" do
     setup :isolated_app_env
 

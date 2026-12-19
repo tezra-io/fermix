@@ -110,7 +110,9 @@ defmodule FermixCore.Home.Candidate.Activation do
   alias FermixCore.Memory.Repo
   alias FermixCore.Memory.Repo.ComputerHistorySql
   alias FermixCore.Plugins.Dist.Reinstall
+  alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.SecretWriter
+  alias FermixCore.Setup.SettingsGeneration
 
   require Logger
 
@@ -305,11 +307,14 @@ defmodule FermixCore.Home.Candidate.Activation do
   defp settle_config(home, staging, facts, mode) do
     file = Path.join(staging, @config)
 
-    with {:ok, text} <- read_config(file),
-         {:ok, text} <- rebase(text, staging, home),
+    with {:ok, old} <- read_config(file),
+         {:ok, text} <- rebase(old, staging, home),
          {:ok, text, _adopted} <- MoveSecrets.adopt(text, staging),
          {:ok, text} <- settle_for(mode, moved_settings(text, facts), home, staging) do
-      Candidate.write_private(file, text)
+      Candidate.write_private(
+        file,
+        SettingsGeneration.stamped(text, ConfigStore.decode(old), @config)
+      )
     end
   end
 

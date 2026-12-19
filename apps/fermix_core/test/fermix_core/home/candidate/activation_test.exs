@@ -2,6 +2,7 @@ defmodule FermixCore.Home.Candidate.ActivationTest do
   use ExUnit.Case, async: true
 
   alias Exqlite.Sqlite3
+  alias FermixCore.Home.Archive.ConfigText
   alias FermixCore.Home.Candidate
   alias FermixCore.Home.Candidate.Activation
   alias FermixCore.Home.EnrollmentCode
@@ -15,6 +16,7 @@ defmodule FermixCore.Home.Candidate.ActivationTest do
   alias FermixCore.Memory.Repo.ComputerHistorySql
   alias FermixCore.Plugins.Dist.Reinstall
   alias FermixCore.Setup.MachineFile
+  alias FermixCore.Setup.SettingsGeneration
   alias FermixTestSupport.CraftedSnapshot
   alias FermixTestSupport.SafeRm
 
@@ -95,6 +97,11 @@ defmodule FermixCore.Home.Candidate.ActivationTest do
     assert config =~ ~s(s3_region = "eu-north-1")
     refute config =~ "s3_credentials"
     assert config =~ ~s(recipient = "#{@recovery}")
+    # Stamped as every write of the file is, so an older engine never reads a
+    # key this one settled as a typo.
+    assert ConfigText.value(config, "fermix_core.settings", "generation") ==
+             {:ok, Integer.to_string(SettingsGeneration.generation())}
+
     # M97 §4: no setting of the computer the home left comes with it, neither
     # its machine file nor what an earlier engine kept in its settings (an
     # iMessage switch there would refuse the load off a Mac).
