@@ -4,6 +4,8 @@ defmodule FermixCore.Coding.Turn do
   receipt, primary thread and first turn commit with the workspace claim.
   Subsequent turns use the same session identity. Prompts stay out of the ledger.
   """
+  require Logger
+
   alias FermixCore.Coding.Admission
   alias FermixCore.Coding.BriefStore
   alias FermixCore.Coding.ConfigReview
@@ -60,7 +62,7 @@ defmodule FermixCore.Coding.Turn do
   def execute(conn, {:abandon, r}) when is_map(r),
     do: transaction(conn, r, fn -> abandon(conn, r) end)
 
-  def execute(conn, :recover), do: DB.in_transaction(conn, fn -> recover(conn) end)
+  def execute(conn, :recover), do: recover(conn)
 
   def execute(_conn, _op), do: {:error, :invalid_turn}
 
@@ -74,6 +76,8 @@ defmodule FermixCore.Coding.Turn do
 
   # Only on a full executor boot, before driver admission. An OS pid
   # persisted by a previous boot is never sufficient proof of ownership.
+  # Each turn settles in a transaction of its own: one that cannot is
+  # logged and left for the next boot, and never holds back the others.
   defp recover(conn) do
     sql = """
     SELECT r.home,r.actor,r.request_id,r.phase FROM coding_requests r
@@ -82,21 +86,30 @@ defmodule FermixCore.Coding.Turn do
     ORDER BY t.started_at, t.turn_id
     """
 
-    with :ok <- Admission.recover_presets(conn),
+    with {:ok, _} <- DB.in_transaction(conn, fn -> presets(conn) end),
          {:ok, rows} <- DB.query_all(conn, sql, []) do
-      Enum.reduce_while(rows, {:ok, 0}, fn row, {:ok, n} -> recover_row(conn, row, n) end)
+      {:ok, Enum.count(rows, &recovered?(conn, &1))}
     end
   end
 
-  defp recover_row(conn, [home, actor, id, phase], n) do
-    {result, release} = interruption(phase)
+  defp presets(conn) do
+    with :ok <- Admission.recover_presets(conn), do: {:ok, :fenced}
+  end
 
-    with {:ok, r} <- receipt(conn, home, actor, id),
-         {:ok, _change} <- settle(conn, r, result, release) do
-      {:cont, {:ok, n + 1}}
-    else
-      {:error, reason} -> {:halt, {:error, reason}}
+  defp recovered?(conn, [home, actor, id, phase]) do
+    case DB.in_transaction(conn, fn -> recover_row(conn, home, actor, id, phase) end) do
+      {:ok, _change} ->
+        true
+
+      {:error, reason} ->
+        Logger.error("coding: could not settle interrupted request #{id}: #{inspect(reason)}")
+        false
     end
+  end
+
+  defp recover_row(conn, home, actor, id, phase) do
+    {result, release} = interruption(phase)
+    with {:ok, r} <- receipt(conn, home, actor, id), do: settle(conn, r, result, release)
   end
 
   # A turn whose owner is gone before it settled, at run time or at boot.

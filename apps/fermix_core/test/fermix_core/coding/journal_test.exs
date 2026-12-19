@@ -1,6 +1,9 @@
 defmodule FermixCore.Coding.JournalTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
+  alias Exqlite.Sqlite3
   alias FermixCore.Coding.Cutover
   alias FermixCore.Coding.Journal
   alias FermixCore.Coding.Protocol
@@ -446,6 +449,35 @@ defmodule FermixCore.Coding.JournalTest do
 
     assert {:error, :already_terminal} =
              machine(ctx, {:turn, {:settle, receipt, "completed", :release}})
+  end
+
+  test "boot settles every interrupted turn it can when one of them cannot settle", ctx do
+    assert {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, ctx.claim}})
+
+    assert {:ok, :dispatching} =
+             machine(ctx, {:dispatch, r.thread_id, r.generation, "worker", 222})
+
+    # A second receipt names the same turn under a holder with no
+    # reservation, so it can never settle.
+    ghost = """
+    INSERT INTO coding_requests(home,actor,request_id,digest,action,expected_rev,holder,
+      task_id,turn_id,generation,phase,created_at)
+    VALUES('#{ctx.context.home}','phone','ghost','d','start',0,'ghost','task','turn','g0',
+      'dispatching',0)
+    """
+
+    {:ok, conn} = Sqlite3.open(:sys.get_state(ctx.store).path)
+
+    try do
+      :ok = Sqlite3.execute(conn, "PRAGMA busy_timeout=5000;")
+      :ok = Sqlite3.execute(conn, ghost)
+    after
+      :ok = Sqlite3.close(conn)
+    end
+
+    log = capture_log(fn -> assert {:ok, 1} = machine(ctx, {:turn, :recover}) end)
+    assert log =~ "could not settle interrupted request ghost"
+    assert {:ok, "unknown"} = machine(ctx, {:turn, {:state, r}})
   end
 
   test "restart never replays dispatch and fences work whose exit is unproven", ctx do
