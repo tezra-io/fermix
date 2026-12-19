@@ -16,8 +16,8 @@ defmodule FermixCore.Memory.Repo.TripsSql do
   next edit of their trip, and trips by the sweep when the store opens
   (`{:purge_removed_trips, now}`). A device's edit is applied once by its
   `client_msg_id`, its receipt in the table the lists' edits use, by kind
-  (`StoreSql.once/4`). The transaction, the statement helpers and the 30-day
-  cutoff are what every kept kind shares (`StoreSql`).
+  (`KeptSql.once/4`). The transaction and the statement helpers (`StoreSql`)
+  and the 30-day cutoff (`KeptSql`) are what every kept kind shares.
 
   Rows are selected by column name and decoded by name (`decode_row/1`) into
   the map `Trips.Ops` names `row`.
@@ -66,6 +66,7 @@ defmodule FermixCore.Memory.Repo.TripsSql do
   that have no row (`{:unresolved_towns, limit}`).
   """
 
+  alias FermixCore.Memory.Repo.KeptSql
   alias FermixCore.Memory.Repo.TemporalSql
   alias FermixCore.StoreSql
   alias FermixCore.Trips.Ops
@@ -428,9 +429,9 @@ defmodule FermixCore.Memory.Repo.TripsSql do
 
   # The first moment a removed row is still kept once a call at `now` is
   # written: the purge that ends it deletes every row removed before.
-  defp kept_from(now), do: now |> StoreSql.cutoff() |> parse_stamp()
+  defp kept_from(now), do: now |> KeptSql.cutoff() |> parse_stamp()
 
-  # A device's edit, once (`StoreSql.once/4`): an id already recorded is
+  # A device's edit, once (`KeptSql.once/4`): an id already recorded is
   # answered as the duplicate it is, with the trip it changed and what it made,
   # and changes nothing; a new one is applied and recorded in the same
   # transaction.
@@ -443,7 +444,7 @@ defmodule FermixCore.Memory.Repo.TripsSql do
     end
 
     with :ok <- unused_by_another_kind(conn, key) do
-      case StoreSql.once(conn, key, edit.now, apply) do
+      case KeptSql.once(conn, key, edit.now, apply) do
         {:ok, {:applied, result}} ->
           {:ok, {:applied, result}}
 
@@ -906,7 +907,7 @@ defmodule FermixCore.Memory.Repo.TripsSql do
     StoreSql.execute(
       conn,
       "DELETE FROM trip_rows WHERE trip_id = ? AND removed_at IS NOT NULL AND removed_at < ?",
-      [trip_id, StoreSql.cutoff(now)]
+      [trip_id, KeptSql.cutoff(now)]
     )
   end
 
@@ -916,7 +917,7 @@ defmodule FermixCore.Memory.Repo.TripsSql do
   defp purge_removed_trips(conn, now) do
     sql = "DELETE FROM trips WHERE removed_at IS NOT NULL AND removed_at < ? RETURNING 1"
 
-    with {:ok, rows} <- StoreSql.query_all(conn, sql, [StoreSql.cutoff(now)]),
+    with {:ok, rows} <- StoreSql.query_all(conn, sql, [KeptSql.cutoff(now)]),
          do: {:ok, length(rows)}
   end
 

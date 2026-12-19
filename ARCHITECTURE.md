@@ -1348,9 +1348,9 @@ own 100 ms window, so lists add no process, timer service or poll.
 What is mechanism and not list (M89 §07) is shared by every kind of thing
 Fermix keeps: in core `Kept.Ids` (ids), `Kept.Positions` (position gaps),
 `Kept.Access` (who may call, by tool prefix, and the outside-content frame),
-`Kept.Notify` (the notifier) and `StoreSql` (the transaction, the
-30-day cutoff and a device edit's receipt, applied once by its kind and
-`client_msg_id`); in channels `Companion.Kept` (what a connection holds and
+`Kept.Notify` (the notifier), `StoreSql` (the transaction, which both
+stores use) and `Memory.Repo.KeptSql` (the 30-day cutoff and a device edit's
+receipt, applied once by its kind and `client_msg_id`); in channels `Companion.Kept` (what a connection holds and
 owes of a kind) and the connection's one pull, edit and flush plumbing over a
 `Companion.KeptKind` module, which `Companion.Checklists` is for the lists.
 A kind's ops and their sentences, its SQL, rendering, tools and wire shapes

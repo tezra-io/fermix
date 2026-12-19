@@ -30,6 +30,7 @@ defmodule FermixCore.Memory.Repo do
   alias FermixCore.Memory.Repo.InboundEventsSql
   alias FermixCore.Memory.Repo.JobHealsSql
   alias FermixCore.Memory.Repo.JobRetriesSql
+  alias FermixCore.Memory.Repo.KeptSql
   alias FermixCore.Memory.Repo.MeetingsSql
   alias FermixCore.Memory.Repo.MobileSql
   alias FermixCore.Memory.Repo.OpenLoopReactionsSql
@@ -6440,7 +6441,7 @@ defmodule FermixCore.Memory.Repo do
   end
 
   defp edit_kinds_step(conn) do
-    with :ok <- add_columns(conn, "checklist_edits", StoreSql.receipt_kinds_columns()) do
+    with :ok <- add_columns(conn, "checklist_edits", KeptSql.receipt_kinds_columns()) do
       Sqlite3.execute(
         conn,
         "INSERT INTO schema_migrations(version) " <>
