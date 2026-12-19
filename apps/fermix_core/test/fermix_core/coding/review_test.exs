@@ -147,12 +147,22 @@ defmodule FermixCore.Coding.ReviewTest do
     {dir, s, t, file} = reviewed_checkout(ctx)
     {:ok, snapshot} = ReviewSnapshot.capture(s, t, %{"files" => [file], "text" => "Check."})
     manifest = Enum.map(snapshot.files, &Map.new(&1, fn {k, v} -> {Atom.to_string(k), v} end))
-    row = %{base: snapshot.base, manifest: manifest, findings: [%{id: "f1", text: "Retry."}]}
+    stored = [%{id: "f1", text: "Retry."}]
+    row = %{base: snapshot.base, manifest: manifest, findings: stored, status: "completed"}
     s = %{s | store: CatalogStub.start!(fn {:review, {:read, _, "r1"}} -> {:ok, row} end)}
     findings = %{"type" => "coding_findings", "review_id" => "r1"}
     send = %{"review_id" => "r1", "finding_ids" => ["f1"]}
 
-    assert {:ok, %{stale: false}} = Review.call(s, t, findings)
+    assert {:ok, %{stale: false, status: "completed"}} = Review.call(s, t, findings)
+    # A review that was stopped reads as every other stopped turn does.
+    stopped = %{row | status: "interrupted"}
+
+    halted = %{
+      s
+      | store: CatalogStub.start!(fn {:review, {:read, _, "r1"}} -> {:ok, stopped} end)
+    }
+
+    assert {:ok, %{status: "stopped"}} = Review.call(halted, t, findings)
     assert {:ok, %{forward: {"r1", ["f1"]}}} = Review.selection_for_send(s, t, send)
 
     assert Review.call(s, gone(ctx), findings) == {:error, :invalid_git_directory}

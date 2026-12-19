@@ -63,10 +63,13 @@ defmodule FermixCore.Coding.Executor.Review do
     end
   end
 
+  # The review turn's status reads as every other turn's outcome does: a
+  # stopped review is `stopped`, never the ledger's `interrupted`.
   def call(s, t, %{"type" => "coding_findings", "review_id" => id}) do
     with {:ok, row} <- catalog(s, {:review, {:read, t, id}}),
          {:ok, stale} <- ReviewSnapshot.stale(s, t, row) do
-      {:ok, Map.drop(row, [:fingerprint]) |> Map.put(:stale, stale)}
+      view = Map.merge(row, %{stale: stale, status: Protocol.outcome(row.status)})
+      {:ok, Map.drop(view, [:fingerprint])}
     end
   end
 
