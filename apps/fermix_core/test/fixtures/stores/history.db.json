@@ -68,5 +68,41 @@
     "store_floor": {
       "floor": "INTEGER PRIMARY KEY 1"
     }
+  },
+  "definitions": {
+    "computer_history_events": {
+      "sql": "CREATE TABLE computer_history_events (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  boot_id TEXT NOT NULL,\n  source_seq INTEGER NOT NULL,\n  ts INTEGER NOT NULL,\n  type TEXT NOT NULL,\n  bundle_id TEXT,\n  prev_bundle_id TEXT,\n  window_title TEXT,\n  page_title TEXT,\n  url TEXT,\n  host TEXT,\n  role TEXT,\n  role_desc TEXT,\n  field_label TEXT,\n  text TEXT,\n  browser_id TEXT,\n  window_ref TEXT,\n  tab_ref TEXT,\n  private_state TEXT,\n  content_withheld INTEGER,\n  gap_reason TEXT,\n  gap_from_ts INTEGER,\n  gap_to_ts INTEGER,\n  scan_flag TEXT,\n  char_len INTEGER\n)",
+      "indexes": {
+        "idx_computer_history_events_bundle": "CREATE INDEX idx_computer_history_events_bundle\n  ON computer_history_events(bundle_id)",
+        "idx_computer_history_events_source": "CREATE UNIQUE INDEX idx_computer_history_events_source\n  ON computer_history_events(boot_id, source_seq)",
+        "idx_computer_history_events_ts": "CREATE INDEX idx_computer_history_events_ts\n  ON computer_history_events(ts)"
+      },
+      "triggers": {}
+    },
+    "computer_history_link": {
+      "sql": "CREATE TABLE computer_history_link (\n  id INTEGER PRIMARY KEY CHECK (id = 1),\n  home_mark INTEGER NOT NULL DEFAULT 0,\n  expired_unsent INTEGER NOT NULL DEFAULT 0,\n  last_answer TEXT,\n  last_reason TEXT,\n  last_answer_at INTEGER\n, home TEXT)",
+      "indexes": {},
+      "triggers": {}
+    },
+    "computer_history_purges": {
+      "sql": "CREATE TABLE computer_history_purges (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  from_ts INTEGER NOT NULL,\n  to_ts INTEGER NOT NULL,\n  issued_at INTEGER NOT NULL,\n  CHECK (from_ts <= to_ts)\n)",
+      "indexes": {},
+      "triggers": {}
+    },
+    "computer_history_state": {
+      "sql": "CREATE TABLE computer_history_state (\n  id INTEGER PRIMARY KEY CHECK (id = 1),\n  last_run_at TEXT,\n  claimed_at TEXT,\n  claim_owner TEXT,\n  status TEXT NOT NULL DEFAULT 'idle' CHECK (status IN ('idle', 'running')),\n  last_status TEXT,\n  last_summarized_id INTEGER NOT NULL DEFAULT 0,\n  purge_watermark_ts INTEGER,\n  paused_reason TEXT,\n  pause_until TEXT,\n  summarizer_route TEXT,\n  summarizer_model TEXT,\n  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),\n  last_rollup_ts INTEGER,\n  last_rollup_attempt_ts INTEGER,\n  session_open_since_ts INTEGER\n)",
+      "indexes": {},
+      "triggers": {}
+    },
+    "schema_migrations": {
+      "sql": "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY)",
+      "indexes": {},
+      "triggers": {}
+    },
+    "store_floor": {
+      "sql": "CREATE TABLE store_floor (\n  floor INTEGER PRIMARY KEY CHECK (floor > 0)\n)",
+      "indexes": {},
+      "triggers": {}
+    }
   }
 }
