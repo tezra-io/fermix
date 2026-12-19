@@ -2288,7 +2288,9 @@ turn and one display class. Never share them between phone and desktop.
 Replace a partial item with the same item ID, then replace it by its final
 form. A reply Claude streams is a partial `reply` with no `item_id`, which
 the reply's final form, with its `item_id`, replaces; an item that comes
-after the owner's accepted steer is a new one. Items come in the order they first appeared: a step updated later
+after the owner's accepted steer is a new one. A partial reply keeps its
+first 12,288 bytes: past them it carries `truncated: true` and the same
+text until its final form replaces it. Items come in the order they first appeared: a step updated later
 keeps its place and takes a new `seq`, its latest change, so draw items in
 the order they come, never sorted by `seq`. `usage` and `progress` say how
 the turn stands now and move to the end when they change. On a gap, use

@@ -61,6 +61,34 @@ defmodule FermixCore.Coding.ActivityTest do
     assert [%{"text" => "done", "phase" => "final"}] = Activity.snapshot(final, :desktop, 0).items
   end
 
+  test "a streamed reply past its bound keeps its text cut there and says so until it ends" do
+    # One byte first, so the bound falls inside a two-byte character.
+    chunk = String.duplicate("é", 1_000)
+    s = row(initial(), "reply", %{"phase" => "delta", "text" => "a"})
+
+    s =
+      Enum.reduce(1..7, s, fn _, s -> row(s, "reply", %{"phase" => "delta", "text" => chunk}) end)
+
+    cut = "a" <> String.duplicate("é", 6_143)
+
+    for client <- [:phone, :desktop] do
+      assert [%{"text" => ^cut, "phase" => "partial", "truncated" => true}] =
+               Activity.snapshot(s, client, 0).items
+    end
+
+    s = row(s, "reply", %{"phase" => "delta", "text" => "more"})
+
+    assert [%{"text" => ^cut, "phase" => "partial", "truncated" => true}] =
+             Activity.snapshot(s, :desktop, 0).items
+
+    final = row(s, "reply", %{"item_id" => "r1", "phase" => "final", "text" => "done"})
+
+    assert [%{"text" => "done", "phase" => "final"} = ended] =
+             Activity.snapshot(final, :phone, 0).items
+
+    refute Map.has_key?(ended, "truncated")
+  end
+
   test "a steering message keeps its place on both streams and the next answer follows it" do
     s = row(initial(), "reply", %{"text" => "Looking", "phase" => "delta"})
     s = row(s, "user", %{"text" => "also test"})

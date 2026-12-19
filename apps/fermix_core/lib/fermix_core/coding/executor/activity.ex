@@ -16,6 +16,7 @@ defmodule FermixCore.Coding.Executor.Activity do
   # a question, its answer, a stop, and every outcome a turn settles with.
   @drained [:needs_input, :resolved, :stopping | Map.values(Protocol.outcome_statuses())]
   @turn_statuses Protocol.turn_status_atoms()
+  @max_partial 12_288
   @fields ~w(kind text item_id turn_ref phase status name files count total input output cached reasoning scope estimate
               digest category summary server steps role started_at ended_at calls command reason truncated
               failure vendor_message)
@@ -120,15 +121,17 @@ defmodule FermixCore.Coding.Executor.Activity do
 
   defp streamed(_, _), do: nil
 
+  # A streamed reply keeps its first 12,288 bytes: once cut there, it keeps
+  # that text and `truncated` until its final form replaces it.
+  defp coalesce(%{"phase" => "delta", "text" => _} = item, %{"phase" => "partial"} = old)
+       when is_map_key(old, "truncated"),
+       do: Map.merge(item, %{"text" => old["text"], "phase" => "partial", "truncated" => true})
+
   defp coalesce(%{"phase" => "delta", "text" => text} = item, old) when is_binary(text) do
     prefix = if old && old["phase"] == "partial", do: old["text"], else: ""
     merged = prefix <> text
-
-    if byte_size(merged) <= 12_288 do
-      %{item | "text" => merged, "phase" => "partial"}
-    else
-      item |> Map.put("phase", "partial") |> Map.put("truncated", true)
-    end
+    item = %{item | "text" => cut(merged), "phase" => "partial"}
+    if byte_size(merged) > @max_partial, do: Map.put(item, "truncated", true), else: item
   end
 
   # History gives a helper's start and its end as two items under one ID,
@@ -138,6 +141,15 @@ defmodule FermixCore.Coding.Executor.Activity do
     do: Map.merge(old, item)
 
   defp coalesce(item, _old), do: item
+
+  defp cut(text) when byte_size(text) <= @max_partial, do: text
+
+  defp cut(text) do
+    case :unicode.characters_to_binary(binary_part(text, 0, @max_partial)) do
+      whole when is_binary(whole) -> whole
+      {_, whole, _} -> whole
+    end
+  end
 
   @spec position(map(), :phone | :desktop) :: non_neg_integer()
   def position(s, client) when is_map(s) and client in [:phone, :desktop],
