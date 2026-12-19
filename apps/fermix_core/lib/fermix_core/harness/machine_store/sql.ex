@@ -18,7 +18,7 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   alias FermixCore.Coding.Store.Schema
   alias FermixCore.StoreFloor
 
-  # Each migration: its version, the floor it sets (`StoreFloor`: the
+  # Each migration: its version, the floor it adds (`StoreFloor`: the
   # migration an engine must know to read this store once it ran, or 0 when
   # an older engine reads past it) and its DDL. 1, the sign-in marks, is the
   # first schema and sets none. 2 is the ledger move: one-shot runs, their
@@ -68,7 +68,7 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   """
 
   @doc """
-  `:ok` when this engine may read the store: its floor is 0 or names a
+  `:ok` when this engine may read the store: every floor it holds names a
   migration this engine knows (`StoreFloor`). Any other store a newer engine
   left is refused before anything touches it, even by a standalone check, as
   `{:store_too_new, "coding.db", floor}`.
@@ -82,8 +82,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
 
   @doc """
   Advance an empty or v1 file without recreating its installation identity,
-  and raise its floor to the one this engine's migrations set, all in the
-  caller's one transaction.
+  and record the floors this engine's migrations add, all in the caller's one
+  transaction.
   """
   @spec migrate(term()) :: :ok | {:error, term()}
   def migrate(conn) do
@@ -92,7 +92,7 @@ defmodule FermixCore.Harness.MachineStore.Sql do
          :ok <- execute(conn, "INSERT OR IGNORE INTO schema_migrations VALUES (1)", []),
          {:ok, versions} <- query_all(conn, "SELECT version FROM schema_migrations", []),
          :ok <- advance(conn, versions),
-         :ok <- StoreFloor.raise_to(conn, StoreFloor.required(@floors)) do
+         :ok <- StoreFloor.record(conn, StoreFloor.required(@floors)) do
       verify_identity(conn)
     end
   end

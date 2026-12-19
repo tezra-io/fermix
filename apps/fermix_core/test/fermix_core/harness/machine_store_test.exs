@@ -84,7 +84,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       assert {:ok, conn} = MachineStore.open(ctx.path)
 
       try do
-        assert StoreFloor.read(conn) == {:ok, 2}
+        assert StoreFloor.read(conn) == {:ok, [2]}
 
         assert StoreFloor.check(conn, "coding.db", [1, 19]) ==
                  {:error, {:store_too_new, "coding.db", 2}}
@@ -102,7 +102,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       assert {:ok, conn} = MachineStore.open(ctx.path)
 
       try do
-        assert StoreFloor.read(conn) == {:ok, 2}
+        assert StoreFloor.read(conn) == {:ok, [2]}
         assert StoreFloor.check(conn, "coding.db", Enum.to_list(1..19)) == :ok
         assert :ok = Sqlite3.execute(conn, "PRAGMA foreign_keys=OFF")
 
@@ -146,7 +146,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       :ok = stop_supervised(MachineStore)
 
       :ok = raw(ctx.path, "DELETE FROM schema_migrations WHERE version = 17")
-      :ok = raw(ctx.path, "UPDATE store_floor SET floor = 999")
+      :ok = raw(ctx.path, "INSERT INTO store_floor (floor) VALUES (999)")
       before = versions(ctx.path)
       refusal = {:store_too_new, "coding.db", 999}
       path = ctx.path

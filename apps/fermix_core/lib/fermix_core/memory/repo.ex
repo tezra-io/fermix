@@ -5793,9 +5793,9 @@ defmodule FermixCore.Memory.Repo do
     [mode: :readwrite]
   end
 
-  # Before anything is written, journal mode included: a store whose floor
-  # names a migration this engine does not know was left by a newer engine and
-  # is refused by name (`StoreFloor`). Its connection is closed and the Repo
+  # Before anything is written, journal mode included: a store holding a
+  # floor that names a migration this engine does not know was left by a newer
+  # engine and is refused by name (`StoreFloor`). Its connection is closed and the Repo
   # does not start, so the engine does not boot on it.
   defp refuse_newer_store(conn, database_path) do
     case StoreFloor.check(conn, "memory.db", @known_migrations) do
@@ -5858,7 +5858,7 @@ defmodule FermixCore.Memory.Repo do
     with :ok <- ensure_schema_migrations_table(conn),
          {:ok, versions} <- migration_versions_for_conn(conn),
          :ok <- apply_store_floor_migration(conn, versions),
-         :ok <- StoreFloor.raise_to(conn, StoreFloor.required(@migration_floors)),
+         :ok <- StoreFloor.record(conn, StoreFloor.required(@migration_floors)),
          :ok <- apply_base_migration(conn, versions),
          :ok <- apply_fts_migration(conn, versions),
          :ok <- apply_resource_migration(conn, versions),
@@ -5946,11 +5946,11 @@ defmodule FermixCore.Memory.Repo do
     end
   end
 
-  # The store's floor (`StoreFloor`), with its version in one transaction. It
-  # runs first and the floor is raised to what this engine's migrations set
-  # before any of them runs: a run cut short leaves a floor too high for an
-  # older engine, which refuses the store until this engine finishes the run,
-  # never one too low for a migration already applied.
+  # The store's floor table (`StoreFloor`), with its version in one
+  # transaction. It runs first, and the floors this engine's migrations add are
+  # recorded before any of them runs: a run cut short leaves a floor an older
+  # engine refuses until this engine finishes the run, never a migration
+  # applied without its floor.
   defp apply_store_floor_migration(conn, versions) do
     if @store_floor_migration_version in versions do
       :ok
