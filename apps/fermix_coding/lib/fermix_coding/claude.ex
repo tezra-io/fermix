@@ -1,10 +1,9 @@
 defmodule FermixCoding.Claude do
   @moduledoc "A bidirectional Claude Code stream for a single new or explicitly resumed session."
   @behaviour FermixCoding.Driver
-  alias FermixCoding.Calls
-  alias FermixCoding.Checklist
   alias FermixCoding.Claude.Approvals
   alias FermixCoding.Driver
+  alias FermixCoding.Items
 
   # The Messages API's bounds for one picture: 10 MB once Base64-encoded
   # (7,500,000 bytes encode to exactly 10,000,000) and 8,000 pixels a side.
@@ -17,13 +16,7 @@ defmodule FermixCoding.Claude do
   # How long a turn waits for a follow-up Claude Code may never start, such
   # as a helper's report when the helper died without one.
   @hold_ms 1_800_000
-  @helper_calls ~w(Agent Task)
-  @reported %{
-    "completed" => "completed",
-    "failed" => "failed",
-    "killed" => "stopped",
-    "stopped" => "stopped"
-  }
+  @calls ~w(command files tool subagent)
 
   @doc """
   What Claude takes as a picture: a PNG, JPEG, GIF or WebP of up to `bytes`
@@ -48,7 +41,6 @@ defmodule FermixCoding.Claude do
       mode: get_in(spec, ["permissions", "mode"]),
       model: spec["expected_model"],
       pending: %{},
-      tools: %{},
       stopped: false,
       review: spec["review"] == true,
       helpers: %{},
@@ -235,31 +227,31 @@ defmodule FermixCoding.Claude do
       when is_binary(task),
       do: {:ok, tracked(s, task), []}
 
+  # A helper's progress says how many calls it has made: the live view lays
+  # it over the helper's item.
   def native(s, %{"type" => "system", "subtype" => "task_progress", "tool_use_id" => id} = m)
       when is_map_key(s.agents, id) do
-    facts = counted(s.agents[id], get_in(m, ["usage", "tool_uses"]))
-    running = helper(id, facts, %{"phase" => "started", "status" => "running"})
-    {:ok, put_in(s.agents[id], facts), [running]}
+    calls = get_in(m, ["usage", "tool_uses"])
+    fields = %{"item_id" => id, "phase" => "started", "status" => "running"}
+    shown = if is_integer(calls) and calls >= 0, do: Map.put(fields, "calls", calls), else: fields
+    {:ok, s, [Driver.item("subagent", shown)]}
   end
 
   def native(s, %{"type" => "system", "subtype" => "task_notification", "task_id" => task} = m) do
-    status = Map.get(@reported, m["status"])
-    calls = get_in(m, ["usage", "tool_uses"])
     ended = %{s | helpers: Map.delete(s.helpers, task), tasks: Map.delete(s.tasks, task)}
-    {events, next} = helper_end(ended, m, status, calls)
-    {:ok, next, events}
+    use = m["tool_use_id"]
+
+    if is_binary(use) and is_map_key(s.agents, use) do
+      calls = get_in(m, ["usage", "tool_uses"])
+      items = Items.helper_ended(use, m["status"], calls, DateTime.utc_now())
+      {:ok, %{ended | agents: Map.delete(s.agents, use)}, Enum.map(items, &live/1)}
+    else
+      {:ok, ended, []}
+    end
   end
 
   def native(s, %{"type" => "system", "subtype" => "api_retry"}),
     do: {:ok, s, [Driver.item("progress", %{"phase" => "retry"})]}
-
-  # The assistant envelope can quote the account, credentials or server
-  # response. Only the final structured result decides the failure.
-  def native(s, %{"type" => "assistant", "error" => value}) when not is_nil(value),
-    do: {:ok, s, []}
-
-  def native(s, %{"type" => "assistant", "api_error_status" => n}) when is_integer(n),
-    do: {:ok, s, []}
 
   # Claude ends a turn it was asked to stop with an error result
   # (`error_during_execution`), so the stop asked of it names the outcome.
@@ -286,17 +278,30 @@ defmodule FermixCoding.Claude do
       }),
       do: {:ok, s, [Driver.item("progress", %{"phase" => "thinking"})]}
 
-  def native(s, %{"type" => "assistant", "message" => %{"content" => items}}) when is_list(items),
-    do: blocks(s, items)
-
-  # A helper's call answers twice: at once with `async_launched` when it
-  # runs in the background, or with its end when the agent waited for it.
-  def native(s, %{"type" => "user", "message" => %{"content" => items}} = m)
-      when is_list(items) do
-    results = Enum.filter(items, &match?(%{"type" => "tool_result"}, &1))
-    answer = if match?([_], results), do: m["tool_use_result"]
-    blocks(s, Enum.map(results, &Map.put(&1, "answer", answer)))
+  # Each message shows as its transcript row shows in history, through the
+  # one projection, so the live item is the item history gives.
+  def native(s, %{"type" => "assistant", "message" => %{"content" => items}} = m)
+      when is_list(items) and length(items) <= 256 do
+    shown = Items.claude(Items.claude_row(m, DateTime.utc_now()), :desktop, %{dir: s.dir})
+    {:ok, started(s, shown), Enum.map(shown, &live/1)}
   end
+
+  # A step's result answers the approval it may have asked for. A helper's
+  # call answers twice: at once with `async_launched` when it runs in the
+  # background, or with its end when the agent waited for it.
+  def native(s, %{"type" => "user", "message" => %{"content" => items}} = m)
+      when is_list(items) and length(items) <= 256 do
+    ids = for %{"type" => "tool_result", "tool_use_id" => id} <- items, do: id
+    {next, closed} = Enum.reduce(ids, {s, []}, &helper_step/2)
+    shown = Items.claude(Items.claude_row(m, DateTime.utc_now()), :desktop, %{dir: s.dir})
+    background? = match?(%{"status" => "async_launched"}, m["tool_use_result"])
+    answered = if background?, do: next, else: %{next | agents: Map.drop(next.agents, ids)}
+    {:ok, answered, closed ++ Enum.map(shown, &live/1)}
+  end
+
+  def native(_, %{"type" => type, "message" => %{"content" => items}})
+      when type in ["assistant", "user"] and is_list(items),
+      do: {:error, :frame_limit}
 
   def native(s, %{
         "type" => "stream_event",
@@ -307,8 +312,10 @@ defmodule FermixCoding.Claude do
         {:ok, s,
          [Driver.item("reply", %{"phase" => "delta", "text" => Driver.text(text, 8_192)})]}
 
-  def native(s, %{"type" => "system", "subtype" => "compact_boundary"}),
-    do: {:ok, s, [Driver.item("compaction", %{})]}
+  def native(s, %{"type" => "system", "subtype" => "compact_boundary"} = m) do
+    shown = Items.claude(Items.claude_row(m, DateTime.utc_now()), :desktop, %{dir: s.dir})
+    {:ok, s, Enum.map(shown, &live/1)}
+  end
 
   def native(s, %{"type" => _}), do: {:ok, s, []}
   def native(_, _), do: {:error, :invalid_native_frame}
@@ -344,7 +351,6 @@ defmodule FermixCoding.Claude do
     do: %{
       s
       | pending: %{},
-        tools: %{},
         stopped: false,
         helpers: %{},
         tasks: %{},
@@ -401,126 +407,29 @@ defmodule FermixCoding.Claude do
 
   defp counts(_), do: []
 
-  defp blocks(s, items) when length(items) <= 256 do
-    {out, next} = Enum.map_reduce(items, s, &block/2)
-    {:ok, next, List.flatten(out)}
+  # A helper's call starts a helper the live view follows until its end.
+  defp started(s, shown) do
+    Enum.reduce(shown, s, fn
+      %{kind: "subagent", item_id: id} = item, acc
+      when not is_map_key(item, :status) and map_size(acc.agents) < 64 ->
+        put_in(acc.agents[id], true)
+
+      _, acc ->
+        acc
+    end)
   end
-
-  defp blocks(_, _), do: {:error, :frame_limit}
-
-  defp block(%{"type" => "text", "text" => text}, s),
-    do: {[Driver.item("reply", %{"phase" => "final", "text" => Driver.text(text, 8_192)})], s}
-
-  # A helper is one item from its call to its end, which repeats what its
-  # call said, since the live view replaces an item by kind and id.
-  defp block(%{"type" => "tool_use", "name" => tool, "id" => id} = item, s)
-       when tool in @helper_calls and is_binary(id) and map_size(s.agents) < 64 do
-    facts =
-      Calls.claude(tool, item["input"], s.dir)
-      |> Map.merge(role(item["input"]))
-      |> Map.put("started_at", System.os_time(:second))
-
-    started = helper(id, facts, %{"phase" => "started", "status" => "running"})
-    {[started], put_in(s.agents[id], facts)}
-  end
-
-  # A step's result names neither its tool nor its input, and the live view
-  # replaces an item by kind and id, so the result repeats what its call said.
-  defp block(%{"type" => "tool_use", "name" => tool, "id" => id} = item, s)
-       when is_binary(tool) do
-    {kind, facts} = step(tool, item["input"])
-    facts = facts |> Map.put("name", tool) |> Map.merge(Calls.claude(tool, item["input"], s.dir))
-    started = %{"phase" => "started", "item_id" => id, "status" => "running"}
-    event = Driver.item(kind, Map.merge(facts, started))
-    {[event | checklist(tool, item["input"])], remember(s, id, {kind, facts})}
-  end
-
-  defp block(%{"type" => "tool_result", "tool_use_id" => id} = item, s)
-       when is_map_key(s.agents, id) do
-    {:ok, next, closed} = Approvals.resolve(s, :use_id, id)
-
-    case item["answer"] do
-      %{"status" => "async_launched"} ->
-        {closed, next}
-
-      answer ->
-        status = if item["is_error"], do: "failed", else: "completed"
-        calls = if is_map(answer), do: answer["totalToolUseCount"]
-        {ended, after_end} = helper_end(next, %{"tool_use_id" => id}, status, calls)
-        {closed ++ ended, after_end}
-    end
-  end
-
-  defp block(%{"type" => "tool_result", "tool_use_id" => id} = item, s) do
-    {:ok, next, closed} = Approvals.resolve(s, :use_id, id)
-    status = if item["is_error"], do: "failed", else: "completed"
-    {kind, facts} = Map.get(next.tools, id, {"tool", %{}})
-    fields = Map.merge(facts, %{"item_id" => id, "phase" => "final", "status" => status})
-    {closed ++ [Driver.item(kind, fields)], %{next | tools: Map.delete(next.tools, id)}}
-  end
-
-  defp block(_, s), do: {[], s}
 
   defp helper_step(id, {s, closed}) do
     {:ok, next, events} = Approvals.resolve(s, :use_id, id)
     {next, closed ++ events}
   end
 
-  defp helper_end(s, %{"tool_use_id" => id}, status, calls) when is_map_key(s.agents, id) do
-    {facts, agents} = Map.pop(s.agents, id)
-    fields = %{"phase" => "final", "status" => status, "ended_at" => System.os_time(:second)}
-    {[helper(id, counted(facts, calls), fields)], %{s | agents: agents}}
-  end
-
-  defp helper_end(s, _, _, _), do: {[], s}
-
-  defp helper(id, facts, fields) do
-    shown = fields |> Map.reject(fn {_, value} -> is_nil(value) end) |> Map.put("item_id", id)
-    Driver.item("subagent", Map.merge(facts, shown))
-  end
-
-  defp role(%{"subagent_type" => type}) when is_binary(type) and type != "",
-    do: %{"role" => String.slice(type, 0, 64)}
-
-  defp role(_), do: %{}
-
-  defp counted(facts, calls) when is_integer(calls) and calls >= 0,
-    do: Map.put(facts, "calls", calls)
-
-  defp counted(facts, _), do: facts
-
-  defp checklist("TodoWrite", input) do
-    case Checklist.claude(input) do
-      {:ok, fields} -> [Driver.item("checklist", Map.put(fields, "phase", "final"))]
-      :none -> []
-    end
-  end
-
-  defp checklist(_, _), do: []
-
-  defp remember(s, id, step) when is_binary(id) and map_size(s.tools) < 64,
-    do: put_in(s.tools[id], step)
-
-  defp remember(s, _, _), do: s
-
-  # What a person reads on a step: the command a Bash call runs, and the file
-  # an edit or a read names, as Codex's command and file change items carry.
-  defp step("Bash", %{"command" => command}) when is_binary(command),
-    do: {"command", %{"text" => Driver.text(command, 256)}}
-
-  defp step("Bash", _), do: {"command", %{}}
-  defp step("NotebookEdit", input), do: {"edit", file(input, "notebook_path")}
-
-  defp step(tool, input) when tool in ~w(Write Edit MultiEdit),
-    do: {"edit", file(input, "file_path")}
-
-  defp step(_, input), do: {"tool", file(input, "file_path")}
-
-  defp file(input, key) do
-    case input do
-      %{^key => path} when is_binary(path) -> %{"files" => [Path.basename(path)], "count" => 1}
-      _ -> %{}
-    end
+  # A call is running from its start until its result names it; anything
+  # else a message shows is final as it arrives.
+  defp live(%{kind: kind} = item) do
+    started? = kind in @calls and not is_map_key(item, :status)
+    tags = if started?, do: %{phase: "started", status: "running"}, else: %{phase: "final"}
+    Driver.projected(Map.merge(item, tags))
   end
 
   @spec mode(term()) :: String.t() | nil

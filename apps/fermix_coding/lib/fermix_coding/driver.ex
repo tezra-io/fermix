@@ -66,6 +66,13 @@ defmodule FermixCoding.Driver do
   def item(kind, fields) when is_binary(kind) and is_map(fields),
     do: {:event, Map.merge(fields, %{"type" => "item", "kind" => kind})}
 
+  @doc "An item of the one projection (`FermixCoding.Items`), with atom keys, as an event."
+  @spec projected(map()) :: action()
+  def projected(%{kind: kind} = item) when is_binary(kind) do
+    fields = Map.new(Map.delete(item, :kind), fn {key, value} -> {Atom.to_string(key), value} end)
+    item(kind, fields)
+  end
+
   @spec text(term(), pos_integer()) :: String.t()
   def text(value, limit) when is_integer(limit) and limit > 0 do
     if is_binary(value), do: String.slice(value, 0, limit), else: ""

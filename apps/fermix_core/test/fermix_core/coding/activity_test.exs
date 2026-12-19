@@ -21,7 +21,7 @@ defmodule FermixCore.Coding.ActivityTest do
 
     visible =
       row(burst, "command", %{
-        "text" => "private command",
+        "command" => "private command",
         "phase" => "started",
         "item_id" => "cmd"
       })
@@ -178,6 +178,58 @@ defmodule FermixCore.Coding.ActivityTest do
 
     assert %{"summary" => "Find the parser", "started_at" => 100, "status" => "completed"} =
              helper
+  end
+
+  test "a gap reaches a live app in its place, as history shows one, and keeps the item's ID" do
+    s = row(initial(), "reply", %{"item_id" => "r1", "phase" => "final", "text" => "Looking"})
+    s = row(s, "gap", %{"item_id" => "g1", "reason" => "item_too_large"})
+    huge = String.duplicate("x", 17_000)
+    s = row(s, "plan", %{"item_id" => "p1", "turn_ref" => "turn-a", "text" => huge})
+
+    for client <- [:phone, :desktop] do
+      assert [
+               %{"kind" => "reply"},
+               %{"kind" => "gap", "item_id" => "g1", "reason" => "item_too_large", "seq" => 2},
+               %{"kind" => "gap", "item_id" => "p1", "turn_ref" => "turn-a", "seq" => 3} = big
+             ] = Activity.snapshot(s, client, 0).items
+
+      assert big["reason"] == "item_too_large"
+      refute Map.has_key?(big, "text")
+    end
+  end
+
+  test "a tail keeps each turn's checklist, since every turn's list has the same ID" do
+    list = &%{kind: "checklist", item_id: "checklist", turn_ref: &1, steps: [], count: &2}
+    stream = Activity.trail(%{seq: 0, floor: 0, items: []}, [list.("turn-a", 1)])
+    stream = Activity.trail(stream, [list.("turn-b", 2), list.("turn-b", 3)])
+
+    assert [
+             %{"turn_ref" => "turn-b", "count" => 3, "seq" => 3},
+             %{"turn_ref" => "turn-a", "count" => 1, "seq" => 1}
+           ] = stream.items
+  end
+
+  test "a result keeps its own place and its call's line takes its status, live or tailed" do
+    s = row(initial(), "files", %{"item_id" => "e1", "status" => "running", "phase" => "started"})
+    s = row(s, "command", %{"item_id" => "b1", "status" => "running", "phase" => "started"})
+    s = row(s, "tool_result", %{"item_id" => "e1", "status" => "failed", "phase" => "final"})
+
+    for client <- [:phone, :desktop] do
+      assert [
+               %{"kind" => "files", "item_id" => "e1", "status" => "failed", "seq" => 3},
+               %{"kind" => "command", "status" => "running", "seq" => 2},
+               %{"kind" => "tool_result", "item_id" => "e1", "status" => "failed", "seq" => 3}
+             ] = Activity.snapshot(s, client, 0).items
+    end
+
+    tailed =
+      Activity.trail(%{seq: 0, floor: 0, items: []}, [
+        %{kind: "command", item_id: "b1", name: "Bash"},
+        %{kind: "tool_result", item_id: "b1", status: "completed"}
+      ])
+
+    assert [%{"kind" => "tool_result"}, %{"kind" => "command", "status" => "completed"}] =
+             tailed.items
   end
 
   test "slow subscribers resync at a bounded encoded size, with independent positions" do

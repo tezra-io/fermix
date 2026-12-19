@@ -116,7 +116,10 @@ defmodule FermixCoding.Stream do
 
   defp grow(s, data), do: %{s | tail: [s.tail, data], size: s.size + byte_size(data)}
 
-  defp gap, do: Driver.item("gap", %{"reason" => "item_too_large"})
+  # A gap is an item like any other, kept by its kind and ID. The line it
+  # stands for was never read, so its ID is its own: history names the same
+  # place by where it lies in the transcript, which the stream cannot know.
+  defp gap, do: Driver.item("gap", %{"reason" => "item_too_large", "item_id" => Driver.token()})
 
   defp decode(s, lines, partial) do
     batch =

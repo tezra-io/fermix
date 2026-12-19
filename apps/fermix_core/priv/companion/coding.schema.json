@@ -410,6 +410,46 @@
         }
       }
     },
+    "coding_live_item": {
+      "type": "object",
+      "required": [
+        "kind",
+        "seq"
+      ],
+      "properties": {
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/coding_item_kind"
+            },
+            {
+              "enum": [
+                "progress",
+                "usage"
+              ]
+            }
+          ]
+        },
+        "item_id": {
+          "type": "string"
+        },
+        "turn_ref": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "phase": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
     "coding_list_result": {
       "type": "object",
       "required": [
@@ -547,7 +587,7 @@
         "items": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/coding_item"
+            "$ref": "#/$defs/coding_live_item"
           }
         },
         "pending": {
@@ -620,7 +660,7 @@
         "items": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/coding_item"
+            "$ref": "#/$defs/coding_live_item"
           }
         }
       }

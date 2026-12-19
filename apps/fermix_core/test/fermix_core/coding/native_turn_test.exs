@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
   use ExUnit.Case, async: true
   alias FermixCore.Coding.Index
   alias FermixCore.Coding.Live
+  alias FermixCore.Coding.Segments
   alias FermixCore.Coding.Service
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
@@ -224,6 +225,42 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
     assert %{last_result: "completed", failure: nil, pending: []} = detail(ctx, id)
     assert [%{"id" => 7, "result" => %{"decision" => "accept"}}] = lines(ctx, "answers")
+  end
+
+  test "every item a live app follows names its turn, as history names it", ctx do
+    said = %{"type" => "agentMessage", "id" => "m1", "text" => "Totals checked"}
+
+    ask = %{
+      "id" => 7,
+      "method" => "item/commandExecution/requestApproval",
+      "params" => %{"threadId" => "thread-A", "turnId" => "turn-A", "command" => "make"}
+    }
+
+    done = %{"turn" => %{"id" => "turn-A", "status" => "completed"}}
+
+    steps = [
+      :handshake,
+      :started,
+      {:frame, codex("item/completed", %{"item" => said, "turnId" => "turn-A"})},
+      {:frame, ask},
+      {:read, "answers"},
+      {:frame, codex("serverRequest/resolved", %{"requestId" => 7})},
+      {:frame, codex("turn/completed", done)}
+    ]
+
+    receipt = start(ctx, "codex", steps)
+    id = receipt.task_id
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    live = request(ctx.s, "live", %{"task_id" => id, "after_seq" => 0})
+    assert {:ok, %{items: [_ | _] = items}} = Service.call(ctx.s, live)
+    turn = Segments.reference(id, "turn-A")
+
+    assert [%{"item_id" => "m1", "turn_ref" => ^turn}] =
+             Enum.filter(items, &(&1["kind"] == "reply"))
+
+    assert Enum.all?(items, &(&1["turn_ref"] == turn))
+    assert {:ok, %{accepted: true}} = answer(ctx, receipt, "allow_once")
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
   end
 
   test "a Codex turn records the model it was rerouted to, not the one it asked for", ctx do

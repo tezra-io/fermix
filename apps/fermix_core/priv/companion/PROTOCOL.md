@@ -1831,7 +1831,9 @@ holds the shape of a row (`coding_row`), an item (`coding_item`, its
 `kind` one of `coding_item_kind`), coverage and the list, rows, open,
 history and live replies, with a golden reply for each in
 `fixtures/coding_replies.jsonl`. Every history item, a `gap` included,
-carries an `item_id`.
+carries an `item_id`. A live item (`coding_live_item`, in a `coding_live`
+or `coding_open` answer) is an item as history gives it, with its `seq`;
+a `progress` or `usage` item, or a reply still streaming, has no `item_id`.
 The primary model stays attached to the task even during review. Unknown
 observations and handles are null. Pages carry `coverage` for each source
 with its agent, state and last observation in Unix seconds. An
@@ -2187,7 +2189,9 @@ the same task ID for filtered lists and All.
 `coding_live` after the last applied position. Positions belong to one
 turn and one display class. Never share them between phone and desktop.
 Replace a partial item with the same item ID, then replace it by its final
-form. Items come in the order they first appeared: a step updated later
+form. A reply Claude streams is a partial `reply` with no `item_id`, which
+the reply's final form, with its `item_id`, replaces; an item that comes
+after the owner's accepted steer is a new one. Items come in the order they first appeared: a step updated later
 keeps its place and takes a new `seq`, its latest change, so draw items in
 the order they come, never sorted by `seq`. `usage` and `progress` say how
 the turn stands now and move to the end when they change. On a gap, use
@@ -2231,9 +2235,24 @@ Every history item carries an `item_id`: a call keeps its own, a Codex
 item the ID Codex gave it, and any other item an opaque ID that is the
 same on every read. Key an item by `kind` and `item_id`; only a helper's
 start and end share both (see `subagent` below).
+An item on `coding_live`, from a Fermix turn or from the tail, is the
+item `coding_history` gives for the same record: the same `kind`,
+`item_id`, `turn_ref` and fields, so an app can keep what it followed live
+once the turn ends. A live item can also carry `phase` and `seq`, a Claude
+call its `status` (below) and a Codex helper its `calls`, which history
+does not keep. Only history carries a command's `output_id`, and only
+history shows the owner's own message as a `user` item; on `coding_live`
+only an accepted steer is one. A line the agent wrote too long to read at
+all is a live `gap` with an `item_id` of its own, which history names by
+its place in the transcript. A session's history comes oldest first for
+Claude Code and newest turn first for Codex, each turn's items in the
+order they ran, and a helper's own history oldest first: each agent's
+history is read the one way it can be, a Claude transcript from its start
+and a Codex thread a few turns at a time from its newest. Group by
+`turn_ref` in either order.
 
-A call item (`command`, `files` or `tool`; a file change is `edit` on
-`coding_live`), in `coding_history` and on `coding_live` alike, carries
+A call item (`command`, `files` or `tool`), in `coding_history` and on
+`coding_live` alike, carries
 `category`, what kind of step it was: `run`,
 `edit`, `read`, `search`, `web`, `mcp`, `plan`, `subagent` or `other`.
 Count by it and treat any other value as `other`. Its `status` is
@@ -2241,7 +2260,22 @@ Count by it and treat any other value as `other`. Its `status` is
 while the step's result is not known, such as a Claude call in history
 before its result. That result is a `tool_result` item of its own in
 Claude history, under the call's `item_id`, with `status` `completed` or
-`failed`: draw it as the call's status. A helper whose call fails before
+`failed`: draw it as the call's status. On `coding_live` a Claude call
+starts with `status` `running`, and its result comes as the same
+`tool_result` item, after which the call's own item carries the result's
+`status`; a Codex call changes in place. Earlier engines sent a file
+change on `coding_live` as an `edit` item and a Claude call's result as a
+new form of the call; both now come as history gives them. On the desktop
+a command carries `command`, what it ran, at most 2,048 bytes (earlier
+engines sent it on `coding_live` as `text`, at most 256), a file change
+`files`, the names of up to 32 of the files it changed, and a step that
+names one file, such as an edit or a read, that file's name in `files`
+and `count` 1. A phone receives `count` and neither `command` nor
+`files`. Every live item of a turn carries the turn's `turn_ref`. A `gap`
+comes on `coding_live` as in history, in the place of an item too large
+to keep, with `reason` `item_too_large` and that item's `item_id` and
+`turn_ref`. An API error during a Claude turn is a `warning` item with
+`status` `failed`, live as in history. A helper whose call fails before
 the helper starts ends there, with no `subagent` end. An MCP call carries
 `server`, the tool's server. The desktop also receives `summary`, at most
 160 bytes: the agent's own short phrase for the step where it gave one,
@@ -2257,7 +2291,8 @@ turn plan) is a `checklist` item with `steps`, each `{text, state}` with
 `state` `pending`, `running` or `completed`, and `count`, the number of steps;
 `steps` holds at most the first 40, each `text` at most 160 bytes. Its
 `item_id` is always `checklist`, and its turn scopes it: on `coding_live`
-each rewrite replaces it where it was first written, and in
+each rewrite replaces its turn's checklist where it was first written, a
+tail keeping each turn's own, and in
 `coding_history` key it by `turn_ref` and `item_id` and draw the newest
 at the place of the first. A Claude checklist follows the todo call,
 whose `category` is `plan`, in history and live. Codex keeps no copy of
@@ -2271,9 +2306,9 @@ the agent gave one, at most 64 characters; `started_at` and, once it ends,
 `ended_at`, both in Unix seconds; and `calls`, the steps the helper took,
 where known. The desktop also receives `summary`, the agent's own phrase
 for the helper's task. On `coding_live` it is one item from start to end,
-each update whole: `status` is `running` while it works (absent on a
-tail, which shapes it as history does), then `completed`,
-`failed` or `stopped`. When a turn ends with a helper still working, as
+each update laid over it as history's end over its start: `status` is
+`running` while it works (absent on a tail, which shapes it as history
+does), then `completed`, `failed` or `stopped`. When a turn ends with a helper still working, as
 after a stop, its live item gets no last update; history has the rest. In
 `coding_history` a helper is two `subagent` items with one `item_id`,
 which can fall in different turns: its start, without `status`, where the

@@ -1,8 +1,10 @@
 defmodule FermixCoding.Items do
   @moduledoc """
-  Positive projection of native items. This is used for history and live
-  activity before assigning any device-visible cursor. Neither raw reasoning
-  nor opaque vendor metadata can pass through as an unknown item.
+  The one projection of native items. The live drivers, history and the tail
+  all call it, so an item followed live is the item history gives: the same
+  kind, the same ID and the same fields. Neither raw reasoning nor opaque
+  vendor metadata can pass through as an unknown item. It shapes what the
+  desktop reads; `phone/1` takes from that what a phone reads.
   """
   alias FermixCoding.AttachedFiles
   alias FermixCoding.Calls
@@ -21,6 +23,8 @@ defmodule FermixCoding.Items do
     "killed" => "stopped",
     "stopped" => "stopped"
   }
+  @phone_hidden ~w(summary usage)
+  @phone_dropped ~w(summary command files)
   @helper_fields %{
     "item_id" => :item_id,
     "role" => :role,
@@ -37,152 +41,207 @@ defmodule FermixCoding.Items do
   """
   @spec codex(map(), :phone | :desktop, map()) :: [map()]
   def codex(item, audience, place \\ %{})
+      when is_map(item) and audience in [:phone, :desktop] and is_map(place),
+      do: item |> codex_items(place) |> codex_ids(item) |> shown(audience)
 
-  def codex(%{"type" => "agentMessage", "text" => text}, _, _), do: text_item("reply", text)
+  defp codex_items(%{"type" => "agentMessage", "text" => text}, _), do: text_item("reply", text)
 
-  def codex(%{"type" => "userMessage", "content" => blocks}, audience, place)
-      when is_list(blocks),
-      do: owner(blocks, audience, place[:copies])
+  defp codex_items(%{"type" => "userMessage", "content" => blocks}, place) when is_list(blocks),
+    do: owner(blocks, place[:copies])
 
-  def codex(%{"type" => "reasoning", "summary" => summary}, :desktop, _)
-      when is_list(summary),
-      do: Enum.flat_map(summary, &text_item("summary", &1))
+  defp codex_items(%{"type" => "reasoning", "summary" => summary}, _) when is_list(summary),
+    do: Enum.flat_map(summary, &text_item("summary", &1))
 
-  def codex(%{"type" => "plan", "text" => text}, _, _), do: text_item("plan", text)
+  defp codex_items(%{"type" => "plan", "text" => text}, _), do: text_item("plan", text)
 
-  def codex(%{"type" => "commandExecution"} = item, audience, place) do
-    step = described(status(%{kind: "command"}, item["status"]), item, audience, place)
+  defp codex_items(%{"type" => "commandExecution"} = item, place) do
+    step = described(status(%{kind: "command"}, item["status"]), item, place)
 
-    if audience == :desktop and is_binary(item["command"]),
+    if is_binary(item["command"]),
       do: [Map.put(step, :command, limit(Codex.shown_command(item["command"]), 2048))],
       else: [step]
   end
 
-  def codex(%{"type" => "fileChange", "changes" => changes} = item, audience, place)
-      when is_list(changes) do
+  defp codex_items(%{"type" => "fileChange", "changes" => changes} = item, place)
+       when is_list(changes) do
+    names =
+      for %{"path" => path} <- Enum.take(changes, 32), is_binary(path), do: Path.basename(path)
+
     step = status(%{kind: "files", count: length(changes)}, item["status"])
-    [described(step, item, audience, place)]
+    step = if names == [], do: step, else: Map.put(step, :files, names)
+    [described(step, item, place)]
   end
 
   # A helper's start and its end are two items under one ID, named for the
   # helper and never for its thread.
-  def codex(%{"type" => "subAgentActivity"} = item, audience, place) do
+  defp codex_items(%{"type" => "subAgentActivity"} = item, place) do
     case Codex.activity(item) do
-      {:started, _, fields} -> [described(helper(fields), item, audience, place)]
+      {:started, _, fields} -> [described(helper(fields), item, place)]
       {:ended, _, fields} -> [helper(fields)]
       nil -> []
     end
   end
 
-  def codex(%{"type" => name} = item, audience, place) when name in @tool_items do
+  defp codex_items(%{"type" => name} = item, place) when name in @tool_items do
     step = status(%{kind: "tool", name: name}, item["status"])
-    [described(step, item, audience, place)]
+    [described(step, item, place)]
   end
 
-  def codex(%{"type" => "contextCompaction"}, _, _), do: [%{kind: "compaction"}]
-  def codex(_unknown, _audience, _place), do: []
+  defp codex_items(%{"type" => "contextCompaction"}, _), do: [%{kind: "compaction"}]
+  defp codex_items(_unknown, _place), do: []
 
-  @doc """
-  Every item a native row gives carries an ID, so a tail on the session
-  repeats the one its history gives: a call keeps its own, any other Claude
-  item a digest of its task, row and place in the row, and a Codex item the
-  ID Codex gave it, numbered after the first when one item gives several.
-  """
-  @spec identified([map()], map(), map()) :: [map()]
-  def identified(items, %{agent: "claude", task_id: task}, %{"uuid" => row})
-      when is_list(items) and is_binary(task) and is_binary(row) do
-    for {item, n} <- Enum.with_index(items),
-        do:
-          Map.put_new_lazy(item, :item_id, fn ->
-            digest(%{task: task, row: row, part: n})
-          end)
-  end
-
-  def identified(items, %{agent: "codex"}, %{"id" => id})
-      when is_list(items) and is_binary(id) and byte_size(id) in 1..120 do
+  # Every item carries an ID computed from its record alone, so the live
+  # view, history and a tail give it the same one: a call keeps its own, a
+  # Codex item the ID Codex gave it, numbered after the first when one item
+  # gives several, and any other Claude item a digest of its row and its
+  # place in the row.
+  defp codex_ids(items, %{"id" => id}) when is_binary(id) and byte_size(id) in 1..120 do
     for {item, n} <- Enum.with_index(items),
         do: Map.put_new(item, :item_id, if(n == 0, do: id, else: "#{id}:#{n}"))
   end
 
-  def identified(items, task, row) when is_list(items) and is_map(task) and is_map(row), do: items
+  defp codex_ids(items, _), do: items
+
+  defp claude_ids(items, %{"uuid" => row}) when is_binary(row) do
+    for {item, n} <- Enum.with_index(items),
+        do: Map.put_new_lazy(item, :item_id, fn -> digest(%{row: row, part: n}) end)
+  end
+
+  defp claude_ids(items, _), do: items
+
+  @doc """
+  What a phone reads of an item: what kind of call ran, never its command,
+  files or words, and no reasoning summary or token count. Takes an item
+  with atom keys, as a page gives it, or string keys, as the live view keeps
+  it.
+  """
+  @spec phone(map()) :: [map()]
+  def phone(item) when is_map(item) do
+    if to_string(item[:kind] || item["kind"]) in @phone_hidden,
+      do: [],
+      else: [Map.reject(item, fn {key, _} -> to_string(key) in @phone_dropped end)]
+  end
+
+  defp shown(items, :desktop), do: items
+  defp shown(items, :phone), do: Enum.flat_map(items, &phone/1)
+
+  @doc """
+  The row Claude Code writes to its transcript for a frame it streams: the
+  stream names a few keys its own way, and marks an API error by the error
+  rather than by `isApiErrorMessage`. A frame without a time takes `now`.
+  """
+  @spec claude_row(map(), DateTime.t()) :: map()
+  def claude_row(frame, %DateTime{} = now) when is_map(frame) do
+    renamed =
+      for {from, to} <- [{"session_id", "sessionId"}, {"tool_use_result", "toolUseResult"}],
+          is_map_key(frame, from),
+          into: %{},
+          do: {to, frame[from]}
+
+    error? =
+      frame["type"] == "assistant" and
+        (frame["error"] != nil or is_integer(frame["api_error_status"]))
+
+    frame
+    |> Map.drop(["session_id", "tool_use_result"])
+    |> Map.merge(renamed)
+    |> Map.put_new("timestamp", DateTime.to_iso8601(now))
+    |> then(&if(error?, do: Map.put(&1, "isApiErrorMessage", true), else: &1))
+  end
+
+  @doc """
+  The end of a Claude helper that Claude Code reports by its call's ID, in
+  Claude Code's own status word, as its transcript later says it.
+  """
+  @spec helper_ended(String.t(), term(), term(), DateTime.t()) :: [map()]
+  def helper_ended(use, status, calls, %DateTime{} = at) when is_binary(use) do
+    case Map.fetch(@reported, status) do
+      {:ok, shown} ->
+        [ended(use, shown, if(is_integer(calls), do: calls), DateTime.to_iso8601(at))]
+
+      :error ->
+        []
+    end
+  end
 
   @spec claude(map(), :phone | :desktop, map()) :: [map()]
   def claude(row, audience, place \\ %{})
+      when is_map(row) and audience in [:phone, :desktop] and is_map(place),
+      do: row |> claude_items(place) |> claude_ids(row) |> shown(audience)
 
-  def claude(%{"type" => "assistant", "isApiErrorMessage" => true}, _, _),
+  # An API error shows as a warning, never in the vendor's words: the row
+  # can quote the account, credentials or the server's answer.
+  defp claude_items(%{"type" => "assistant", "isApiErrorMessage" => true}, _),
     do: [%{kind: "warning", status: "failed"}]
 
   # Claude Code writes a background helper's report to the agent in the
   # owner's voice, though nobody typed it: a user row once the turn has
   # ended, or a queued attachment while it runs. Only its end is shown.
-  def claude(
-        %{"origin" => %{"kind" => "task-notification"}, "message" => %{"content" => text}} = row,
-        _,
-        _
-      ),
-      do: reported(text, row)
+  defp claude_items(
+         %{"origin" => %{"kind" => "task-notification"}, "message" => %{"content" => text}} = row,
+         _
+       ),
+       do: reported(text, row)
 
-  def claude(%{"origin" => %{"kind" => "task-notification"}}, _, _), do: []
+  defp claude_items(%{"origin" => %{"kind" => "task-notification"}}, _), do: []
 
-  def claude(
-        %{
-          "type" => "attachment",
-          "attachment" => %{
-            "type" => "queued_command",
-            "origin" => %{"kind" => "task-notification"},
-            "prompt" => text
-          }
-        } = row,
-        _,
-        _
-      ),
-      do: reported(text, row)
+  defp claude_items(
+         %{
+           "type" => "attachment",
+           "attachment" => %{
+             "type" => "queued_command",
+             "origin" => %{"kind" => "task-notification"},
+             "prompt" => text
+           }
+         } = row,
+         _
+       ),
+       do: reported(text, row)
 
   # A helper's call answers when its helper ends, or at once with
   # `async_launched` when it runs in the background and reports later.
-  def claude(
-        %{
-          "type" => "user",
-          "toolUseResult" => %{"agentId" => _} = answer,
-          "message" => %{"content" => [%{"type" => "tool_result", "tool_use_id" => id} = result]}
-        } = row,
-        _,
-        _
-      ),
-      do: if(row["isSidechain"] == true, do: [], else: answered(id, result, answer, row))
+  defp claude_items(
+         %{
+           "type" => "user",
+           "toolUseResult" => %{"agentId" => _} = answer,
+           "message" => %{"content" => [%{"type" => "tool_result", "tool_use_id" => id} = result]}
+         } = row,
+         _
+       ),
+       do: if(row["isSidechain"] == true, do: [], else: answered(id, result, answer, row))
 
-  def claude(%{"type" => role, "message" => %{"content" => body}} = row, audience, place)
-      when role in ["user", "assistant"] do
+  defp claude_items(%{"type" => role, "message" => %{"content" => body}} = row, place)
+       when role in ["user", "assistant"] do
     if row["isMeta"] == true or row["isSidechain"] == true or synthetic?(row),
       do: [],
-      else: content(body, role, audience, Map.put(place, :at, time(row["timestamp"])))
+      else: content(body, role, Map.put(place, :at, time(row["timestamp"])))
   end
 
-  def claude(%{"type" => "system", "subtype" => "compact_boundary"}, _, _),
+  defp claude_items(%{"type" => "system", "subtype" => "compact_boundary"}, _),
     do: [%{kind: "compaction"}]
 
-  def claude(_, _, _), do: []
+  defp claude_items(_, _), do: []
 
-  defp content(body, "assistant", audience, place), do: parts(body, "reply", audience, place)
+  defp content(body, "assistant", place), do: parts(body, "reply", place)
 
-  defp content(body, "user", audience, place) when is_list(body),
-    do: owner(Enum.reject(body, &interrupt?/1), audience, place[:copies])
+  defp content(body, "user", place) when is_list(body),
+    do: owner(Enum.reject(body, &interrupt?/1), place[:copies])
 
-  defp content(body, "user", audience, place),
-    do: if(interrupt?(body), do: [], else: owner([body], audience, place[:copies]))
+  defp content(body, "user", place),
+    do: if(interrupt?(body), do: [], else: owner([body], place[:copies]))
 
   # The owner's words, then the files the message carried as chips on its
   # last words: each picture by kind, since the agent keeps no name for it,
   # then each file named in the block Fermix added after the words.
-  defp owner(blocks, audience, copies) do
+  defp owner(blocks, copies) do
     pictures = for block <- blocks, picture?(block), do: %{kind: "picture"}
-    {items, files} = Enum.flat_map_reduce(blocks, [], &said(&1, &2, audience, copies))
+    {items, files} = Enum.flat_map_reduce(blocks, [], &said(&1, &2, copies))
     chips(items, pictures ++ files)
   end
 
-  defp said(text, files, _, copies) when is_binary(text), do: words(text, files, copies)
-  defp said(%{"type" => "text", "text" => text}, files, _, copies), do: words(text, files, copies)
-  defp said(block, files, audience, _), do: {block(block, "user", audience, %{}), files}
+  defp said(text, files, copies) when is_binary(text), do: words(text, files, copies)
+  defp said(%{"type" => "text", "text" => text}, files, copies), do: words(text, files, copies)
+  defp said(block, files, _), do: {block(block, "user", %{}), files}
 
   defp words(text, files, copies) do
     {shown, named} = AttachedFiles.detach(text, copies)
@@ -201,25 +260,24 @@ defmodule FermixCoding.Items do
     end
   end
 
-  defp parts(body, kind, audience, place) when is_list(body),
-    do: Enum.flat_map(body, &block(&1, kind, audience, place))
+  defp parts(body, kind, place) when is_list(body),
+    do: Enum.flat_map(body, &block(&1, kind, place))
 
-  defp parts(body, kind, _, _), do: text_item(kind, body)
+  defp parts(body, kind, _), do: text_item(kind, body)
 
-  defp block(%{"type" => "text", "text" => text}, kind, _, _), do: text_item(kind, text)
+  defp block(%{"type" => "text", "text" => text}, kind, _), do: text_item(kind, text)
 
   # A helper is a subagent item from its call, whose result or report ends
   # it under the call's ID.
-  defp block(%{"type" => "tool_use", "name" => name} = use, _, audience, place)
+  defp block(%{"type" => "tool_use", "name" => name} = use, _, place)
        when name in @helper_calls do
     input = if is_map(use["input"]), do: use["input"], else: %{}
     step = Map.merge(%{kind: "subagent"}, role(input["subagent_type"]))
     started = if is_integer(place[:at]), do: Map.put(step, :started_at, place[:at]), else: step
-    [started |> call(use["id"]) |> said_as(Calls.claude(name, input, place[:dir]), audience)]
+    [started |> call(use["id"]) |> said_as(Calls.claude(name, input, place[:dir]))]
   end
 
-  defp block(%{"type" => "tool_use", "name" => name} = use, _, audience, place)
-       when is_binary(name) do
+  defp block(%{"type" => "tool_use", "name" => name} = use, _, place) when is_binary(name) do
     kind =
       case name do
         "Bash" -> "command"
@@ -229,17 +287,16 @@ defmodule FermixCoding.Items do
 
     words = Calls.claude(name, use["input"], place[:dir])
     step = %{kind: kind, name: limit(name, 128)}
-    item = step |> call(use["id"]) |> said_as(words, audience)
-    shown = if audience == :desktop, do: Map.merge(item, facts(name, use["input"])), else: item
-    [shown | checklist(name, use["input"])]
+    item = step |> call(use["id"]) |> said_as(words) |> Map.merge(facts(name, use["input"]))
+    [item | checklist(name, use["input"])]
   end
 
-  defp block(%{"type" => "tool_result"} = block, _, _, _) do
+  defp block(%{"type" => "tool_result"} = block, _, _) do
     status = if block["is_error"] == true, do: "failed", else: "completed"
     [call(%{kind: "tool_result", status: status}, block["tool_use_id"])]
   end
 
-  defp block(_, _, _, _), do: []
+  defp block(_, _, _), do: []
 
   defp answered(id, result, answer, row) do
     status = if result["is_error"] == true, do: "failed", else: "completed"
@@ -258,10 +315,12 @@ defmodule FermixCoding.Items do
     end
   end
 
-  defp ended(id, status, calls, row) do
+  defp ended(id, status, calls, %{} = row), do: ended(id, status, calls, row["timestamp"])
+
+  defp ended(id, status, calls, at) do
     %{kind: "subagent", status: status}
     |> call(id)
-    |> Map.merge(%{calls: calls, ended_at: time(row["timestamp"])})
+    |> Map.merge(%{calls: calls, ended_at: time(at)})
     |> Map.reject(fn {_, value} -> is_nil(value) end)
   end
 
@@ -292,15 +351,12 @@ defmodule FermixCoding.Items do
 
   defp checklist(_, _), do: []
 
-  defp described(step, item, audience, place),
-    do: said_as(step, Calls.codex(item, place[:dir]), audience)
+  defp described(step, item, place), do: said_as(step, Calls.codex(item, place[:dir]))
 
   # Every app counts a call by its category and server. Only the desktop
-  # reads what it ran, so only the desktop gets its words.
-  defp said_as(step, words, audience) do
-    shown = if audience == :desktop, do: words, else: Map.delete(words, "summary")
-    Map.merge(step, Map.new(shown, fn {key, value} -> {field(key), value} end))
-  end
+  # reads what it ran (`phone/1`).
+  defp said_as(step, words),
+    do: Map.merge(step, Map.new(words, fn {key, value} -> {field(key), value} end))
 
   defp field("category"), do: :category
   defp field("summary"), do: :summary
@@ -313,16 +369,13 @@ defmodule FermixCoding.Items do
 
   defp call(item, _), do: item
 
-  # The desktop reads what a step ran or changed, as Codex's command carries.
+  # The desktop reads what a step ran or changed, as Codex's command
+  # carries, and the file any other step names, such as a read.
   defp facts("Bash", %{"command" => command}) when is_binary(command),
     do: %{command: limit(command, 2048)}
 
   defp facts("NotebookEdit", input), do: file(input, "notebook_path")
-
-  defp facts(name, input) when name in ["Write", "Edit", "MultiEdit"],
-    do: file(input, "file_path")
-
-  defp facts(_, _), do: %{}
+  defp facts(_, input), do: file(input, "file_path")
 
   defp file(input, key) do
     case input do

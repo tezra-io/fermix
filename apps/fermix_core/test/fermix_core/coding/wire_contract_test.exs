@@ -3,6 +3,8 @@ defmodule FermixCore.Coding.WireContractTest do
   # vendor: the golden replies, and the rows the engine itself lists.
   use ExUnit.Case, async: true
 
+  alias FermixCoding.Claude
+  alias FermixCore.Coding.Activity
   alias FermixCore.Coding.Folders
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
@@ -15,7 +17,8 @@ defmodule FermixCore.Coding.WireContractTest do
     "r1" => "coding_list_result",
     "r2" => "coding_open_result",
     "r3" => "coding_history_result",
-    "r4" => "coding_live_result"
+    "r4" => "coding_live_result",
+    "r5" => "coding_live_result"
   }
 
   defp frames(name) do
@@ -33,7 +36,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 5
+    assert length(replies) == 6
 
     for frame <- replies do
       case frame do
@@ -47,6 +50,83 @@ defmodule FermixCore.Coding.WireContractTest do
     refute errors(drifted, "coding_list_result") == []
     renamed = update_in(list, ["rows", Access.at(0)], &Map.put(&1, "source", "cli"))
     refute errors(renamed, "coding_list_result") == []
+  end
+
+  test "the items a live view keeps hold to the live item schema, and a retired kind does not" do
+    session = "70000000-0000-4000-8000-000000000001"
+    driver = %{Claude.new(%{"cwd" => "/project", "session_id" => session}) | stage: :running}
+    say = &%{"type" => "assistant", "uuid" => &1, "session_id" => session, "message" => &2}
+
+    bash = %{
+      "type" => "tool_use",
+      "id" => "b1",
+      "name" => "Bash",
+      "input" => %{"command" => "ls"}
+    }
+
+    ran = %{"type" => "tool_result", "tool_use_id" => "b1", "is_error" => false}
+
+    delta = %{
+      "type" => "content_block_delta",
+      "delta" => %{"type" => "text_delta", "text" => "So"}
+    }
+
+    frames = [
+      say.("a-1", %{"content" => [%{"type" => "text", "text" => "Looking"}]}),
+      say.("a-2", %{"content" => [bash]}),
+      %{
+        "type" => "user",
+        "uuid" => "u-1",
+        "session_id" => session,
+        "message" => %{"content" => [ran]}
+      },
+      Map.put(say.("a-3", %{"content" => []}), "error", "rate_limit"),
+      %{"type" => "system", "subtype" => "api_retry", "session_id" => session},
+      %{"type" => "stream_event", "session_id" => session, "event" => delta}
+    ]
+
+    events =
+      Enum.flat_map_reduce(frames, driver, fn frame, s ->
+        {:ok, next, out} = Claude.native(s, frame)
+        {out, next}
+      end)
+      |> elem(0)
+
+    huge = %{
+      "type" => "item",
+      "kind" => "plan",
+      "item_id" => "p1",
+      "text" => String.duplicate("x", 17_000)
+    }
+
+    usage = %{"type" => "item", "kind" => "usage", "scope" => "turn", "input" => 3}
+
+    view =
+      Enum.reduce(
+        for({:event, e} <- events, do: e) ++ [huge, usage],
+        %{},
+        &Activity.append(&2, &1)
+      )
+
+    for client <- [:phone, :desktop] do
+      items =
+        view
+        |> Map.put(:cards, %{})
+        |> Map.put(:r, %{turn_id: "t"})
+        |> Activity.snapshot(client, 0)
+
+      kinds = Enum.map(items.items, & &1["kind"])
+
+      assert Enum.sort(Enum.uniq(kinds)) ==
+               ~w(command gap progress reply tool_result usage warning) --
+                 if(client == :phone, do: ["usage"], else: [])
+
+      for item <- items.items,
+          do: assert(errors(wire(item), "coding_live_item") == [], inspect(item))
+    end
+
+    refute errors(%{"kind" => "edit", "seq" => 1}, "coding_live_item") == []
+    refute errors(%{"kind" => "reply", "text" => "no place"}, "coding_live_item") == []
   end
 
   test "the rows in the session fixture hold to the row schema" do

@@ -321,7 +321,9 @@ defmodule FermixCoding.ClaudeTest do
         "message" => %{"content" => [%{"type" => "text", "text" => "private diagnostic"}]}
       }
 
-      assert {:ok, ^s, []} = Claude.native(s, diagnostic)
+      assert {:ok, ^s, [{:event, warning}]} = Claude.native(s, diagnostic)
+      assert %{"kind" => "warning", "status" => "failed", "phase" => "final"} = warning
+      refute inspect(warning) =~ "private"
 
       result = %{
         "type" => "result",
@@ -392,31 +394,30 @@ defmodule FermixCoding.ClaudeTest do
     {s, final}
   end
 
-  test "a Bash step names its command when it starts and when its result arrives" do
+  test "a Bash step names its command when it starts, and its result names the call" do
     {s, id} = running()
     input = %{"command" => "python3 -m unittest -v test_tip", "description" => "Run the tests"}
     {s, started} = step(s, id, "b1", "Bash", input)
     {_, final} = result(s, id, "b1", false)
-
-    for item <- [started, final] do
-      assert %{"kind" => "command", "item_id" => "b1", "name" => "Bash"} = item
-      assert item["text"] == "python3 -m unittest -v test_tip"
-    end
-
+    assert %{"kind" => "command", "item_id" => "b1", "name" => "Bash"} = started
+    assert started["command"] == "python3 -m unittest -v test_tip"
+    refute Map.has_key?(started, "text")
     assert started["phase"] == "started" and started["status"] == "running"
-    assert final["phase"] == "final" and final["status"] == "completed"
+
+    assert final == %{
+             "type" => "item",
+             "kind" => "tool_result",
+             "item_id" => "b1",
+             "phase" => "final",
+             "status" => "completed"
+           }
   end
 
-  test "a call says what it did in the agent's words, from its start to its result" do
+  test "a call says what it did in the agent's words" do
     {s, id} = running()
     bash = %{"command" => "python3 -m unittest -q", "description" => "Run the tests"}
     {s, started} = step(s, id, "b1", "Bash", bash)
-    {s, final} = result(s, id, "b1", false)
-
-    for item <- [started, final] do
-      assert %{"category" => "run", "summary" => "Run the tests"} = item
-    end
-
+    assert %{"category" => "run", "summary" => "Run the tests"} = started
     {s, read} = step(s, id, "r1", "Read", %{"file_path" => "/project/src/tip.py"})
     assert %{"category" => "read", "summary" => "src/tip.py"} = read
     {_, mcp} = step(s, id, "m1", "mcp__github__list_pulls", %{"state" => "open"})
@@ -446,60 +447,35 @@ defmodule FermixCoding.ClaudeTest do
              "count" => 1
            } = checklist
 
-    assert {_, %{"kind" => "tool", "item_id" => "t1", "status" => "completed"}} =
+    assert {_, %{"kind" => "tool_result", "item_id" => "t1", "status" => "completed"}} =
              result(s, id, "t1", false)
   end
 
-  test "an edit names its file under the same kind from start to result" do
+  test "an edit names its file, as history's file change does" do
     {s, id} = running()
     input = %{"file_path" => "/project/src/tip.py", "old_string" => "a", "new_string" => "b"}
     {s, started} = step(s, id, "e1", "Edit", input)
     {_, final} = result(s, id, "e1", true)
-
-    for item <- [started, final] do
-      assert %{"kind" => "edit", "item_id" => "e1", "name" => "Edit"} = item
-      assert item["files"] == ["tip.py"] and item["count"] == 1
-    end
-
-    assert final["status"] == "failed"
+    assert %{"kind" => "files", "item_id" => "e1", "name" => "Edit"} = started
+    assert started["files"] == ["tip.py"] and started["count"] == 1
+    assert %{"kind" => "tool_result", "item_id" => "e1", "status" => "failed"} = final
     refute inspect([started, final]) =~ "/project/src"
   end
 
-  test "a read keeps its name and file on its result, and an unknown result stays a bare tool" do
+  test "a read keeps its name and file, and any result names its call" do
     {s, id} = running()
     {s, started} = step(s, id, "r1", "Read", %{"file_path" => "/project/README.md"})
-    {s, final} = result(s, id, "r1", false)
-
-    for item <- [started, final] do
-      assert %{"kind" => "tool", "item_id" => "r1", "name" => "Read", "count" => 1} = item
-      assert item["files"] == ["README.md"]
-    end
-
-    {_, unknown} = result(s, id, "r1", false)
+    assert %{"kind" => "tool", "item_id" => "r1", "name" => "Read", "count" => 1} = started
+    assert started["files"] == ["README.md"]
+    {_, unknown} = result(s, id, "unknown", false)
 
     assert unknown == %{
              "type" => "item",
-             "kind" => "tool",
-             "item_id" => "r1",
+             "kind" => "tool_result",
+             "item_id" => "unknown",
              "phase" => "final",
              "status" => "completed"
            }
-  end
-
-  test "open steps are remembered up to a bound, and a result past it stays a bare tool" do
-    {s, id} = running()
-
-    s =
-      Enum.reduce(1..65, s, fn n, s ->
-        {s, _} = step(s, id, "c#{n}", "Bash", %{"command" => "echo #{n}"})
-        s
-      end)
-
-    {s, first} = result(s, id, "c1", false)
-    assert %{"kind" => "command", "text" => "echo 1"} = first
-    {_, past} = result(s, id, "c65", false)
-    assert %{"kind" => "tool", "item_id" => "c65"} = past
-    refute Map.has_key?(past, "name")
   end
 
   defp card(s, tool, input, suggestions \\ []) do
@@ -984,15 +960,26 @@ defmodule FermixCoding.ClaudeTest do
     refute Map.has_key?(started, "name")
 
     assert {:ok, s, []} =
-             launched(s, id, "a1", %{"status" => "async_launched", "isAsync" => true})
+             launched(s, id, "a1", %{
+               "status" => "async_launched",
+               "isAsync" => true,
+               "agentId" => "a0"
+             })
 
     assert {:ok, s, []} = Claude.native(s, helper(id, "h1", %{"tool_use_id" => "a1"}))
     progress = %{"usage" => %{"tool_uses" => 3}}
     frame = Map.merge(helper(id, "h1", %{"tool_use_id" => "a1"}), progress)
     frame = %{frame | "subtype" => "task_progress"}
     assert {:ok, s, [{:event, counted}]} = Claude.native(s, frame)
-    assert Map.drop(counted, ["calls"]) == started
-    assert counted["calls"] == 3
+
+    assert counted == %{
+             "type" => "item",
+             "kind" => "subagent",
+             "item_id" => "a1",
+             "calls" => 3,
+             "phase" => "started",
+             "status" => "running"
+           }
 
     report =
       Map.merge(reported(id, "h1"), %{"tool_use_id" => "a1", "usage" => %{"tool_uses" => 4}})
@@ -1002,14 +989,21 @@ defmodule FermixCoding.ClaudeTest do
     assert %{"kind" => "subagent", "item_id" => "a1", "status" => "completed", "calls" => 4} =
              ended
 
-    assert %{"role" => "Explore", "started_at" => at, "phase" => "final"} = ended
-    assert at == started["started_at"] and is_integer(ended["ended_at"])
+    assert %{"phase" => "final"} = ended
+    assert is_integer(ended["ended_at"])
   end
 
   test "a helper the agent waited for ends with its result, and a stopped one reads stopped" do
     {s, id} = running()
     {s, _} = step(s, id, "a1", "Task", %{"description" => "Count", "subagent_type" => "count"})
-    answer = %{"status" => "completed", "totalToolUseCount" => 5, "agentId" => "a0"}
+
+    answer = %{
+      "status" => "completed",
+      "totalToolUseCount" => 5,
+      "agentId" => "a0",
+      "agentType" => "count"
+    }
+
     assert {:ok, s, [{:event, done}]} = launched(s, id, "a1", answer)
 
     assert %{"kind" => "subagent", "status" => "completed", "calls" => 5, "role" => "count"} =
@@ -1024,7 +1018,10 @@ defmodule FermixCoding.ClaudeTest do
 
     refute Map.has_key?(failed, "role")
     {s, _} = step(s, id, "a3", "Agent", %{"description" => "Wait"})
-    assert {:ok, s, []} = launched(s, id, "a3", %{"status" => "async_launched"})
+
+    assert {:ok, s, []} =
+             launched(s, id, "a3", %{"status" => "async_launched", "agentId" => "a3"})
+
     report = Map.merge(reported(id, "h3"), %{"tool_use_id" => "a3", "status" => "killed"})
 
     assert {:ok, s, [{:event, %{"status" => "stopped", "item_id" => "a3"}}]} =

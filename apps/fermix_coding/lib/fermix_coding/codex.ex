@@ -1,10 +1,10 @@
 defmodule FermixCoding.Codex do
   @moduledoc "One app-server connection. No user input until the engine commits the returned native thread id."
   @behaviour FermixCoding.Driver
-  alias FermixCoding.Calls
   alias FermixCoding.Checklist
   alias FermixCoding.Codex.Approvals
   alias FermixCoding.Driver
+  alias FermixCoding.Items
 
   @access %{"readOnly" => "read-only", "workspaceWrite" => "workspace-write"}
   @status %{"completed" => "completed", "interrupted" => "interrupted", "failed" => "failed"}
@@ -314,7 +314,7 @@ defmodule FermixCoding.Codex do
         "params" => %{"threadId" => thread, "item" => %{"type" => type} = item}
       })
       when is_map_key(s.helpers, thread) and type in @calls do
-    facts = Map.update!(s.helpers[thread], "calls", &(&1 + 1))
+    facts = Map.update!(s.helpers[thread], :calls, &(&1 + 1))
     {:ok, put_in(patches(s, item, "item/completed").helpers[thread], facts), [running(facts)]}
   end
 
@@ -443,17 +443,12 @@ defmodule FermixCoding.Codex do
 
   defp notification(s, method, %{"item" => %{"type" => "subAgentActivity"} = item})
        when method in ["item/started", "item/completed"],
-       do: helper(s, activity(item))
+       do: helper(s, activity(item), item)
 
   defp notification(s, method, %{"item" => item})
-       when method in ["item/started", "item/completed"] do
+       when method in ["item/started", "item/completed"] and is_map(item) do
     state = s |> patches(item, method) |> commands(item, method)
-    view = project(item, method, s.cwd)
-    {:ok, state, view}
-  end
-
-  defp notification(s, "turn/diff/updated", %{"diff" => diff}) when is_binary(diff) do
-    {:ok, s, [Driver.item("edit", %{"count" => length(:binary.matches(diff, "diff --git "))})]}
+    {:ok, state, project(item, method, s.cwd)}
   end
 
   defp notification(s, "error", %{"willRetry" => true}),
@@ -496,34 +491,44 @@ defmodule FermixCoding.Codex do
 
   defp reason(_), do: :native_error
 
-  # A helper is one item from its start to its end. Codex sends each
-  # activity as started and again as completed; the first one says it.
-  defp helper(s, {:started, thread, fields})
+  # A helper is one item from its start to its end, as history gives its
+  # start and its end under one ID. Codex sends each activity as started and
+  # again as completed; the first one says it. The live view also counts
+  # the calls the helper makes, which history does not keep.
+  defp helper(s, {:started, thread, _}, item)
        when not is_map_key(s.helpers, thread) and map_size(s.helpers) < 64 do
-    facts =
-      fields
-      |> Map.merge(Calls.codex(%{"type" => "subAgentActivity"}, s.cwd))
-      |> Map.put("calls", 0)
-
-    {:ok, put_in(s.helpers[thread], facts), [running(facts)]}
+    [start] = Items.codex(item, :desktop, %{dir: s.cwd})
+    facts = %{item_id: start.item_id, calls: 0}
+    {:ok, put_in(s.helpers[thread], facts), [running(Map.merge(start, facts))]}
   end
 
-  defp helper(s, {:ended, thread, fields}) when is_map_key(s.helpers, thread) do
+  defp helper(s, {:ended, thread, _}, item) when is_map_key(s.helpers, thread) do
     {facts, helpers} = Map.pop(s.helpers, thread)
-    ended = facts |> Map.merge(fields) |> Map.put("phase", "final")
-    {:ok, %{s | helpers: helpers}, [Driver.item("subagent", ended)]}
+    ended = for shown <- Items.codex(item, :desktop, %{dir: s.cwd}), do: Map.merge(shown, facts)
+
+    {:ok, %{s | helpers: helpers},
+     Enum.map(ended, &Driver.projected(Map.put(&1, :phase, "final")))}
   end
 
-  defp helper(s, _), do: {:ok, s, []}
+  defp helper(s, _, _), do: {:ok, s, []}
 
   defp running(facts),
-    do: Driver.item("subagent", Map.merge(facts, %{"phase" => "started", "status" => "running"}))
+    do:
+      Driver.projected(Map.merge(facts, %{kind: "subagent", phase: "started", status: "running"}))
 
+  # A summary's parts are items of their own, numbered as history numbers
+  # them after the first.
   defp delta(s, kind, %{"delta" => text} = p) when is_binary(text) do
+    id =
+      case {p["itemId"], p["summaryIndex"]} do
+        {item, n} when is_binary(item) and is_integer(n) and n > 0 -> "#{item}:#{n}"
+        {item, _} -> item
+      end
+
     {:ok, s,
      [
        Driver.item(kind, %{
-         "item_id" => p["itemId"],
+         "item_id" => id,
          "text" => Driver.text(text, 8_192),
          "phase" => "delta"
        })
@@ -568,44 +573,16 @@ defmodule FermixCoding.Codex do
   defp rest(s, result),
     do: {:ok, %{s | stage: :idle}, [{:event, Map.put(result, "idle", true)}]}
 
-  defp project(%{"id" => id, "type" => kind} = item, method, dir) do
-    phase = if method == "item/completed", do: "final", else: "started"
-    tags = %{"item_id" => id, "phase" => phase}
-    status = step_status(item["status"])
-    projected(kind, item, if(status, do: Map.put(tags, "status", status), else: tags), dir)
-  end
-
-  defp project(_, _, _), do: []
-
-  defp projected("reasoning", _, %{"phase" => "started"}, _),
+  # Each item shows as history gives it, through the one projection, so the
+  # live item is the item history gives. A reasoning item says only that the
+  # agent is thinking until it ends with its summary.
+  defp project(%{"type" => "reasoning"}, "item/started", _),
     do: [Driver.item("progress", %{"phase" => "thinking"})]
 
-  defp projected(kind, item, %{"phase" => "final"} = tags, _)
-       when kind in ["agentMessage", "plan"] do
-    name = if kind == "plan", do: "plan", else: "reply"
-    [Driver.item(name, Map.put(tags, "text", Driver.text(item["text"], 8_192)))]
+  defp project(item, method, dir) do
+    phase = if method == "item/completed", do: "final", else: "started"
+
+    for shown <- Items.codex(item, :desktop, %{dir: dir}),
+        do: Driver.projected(Map.put(shown, :phase, phase))
   end
-
-  defp projected("commandExecution", item, tags, dir) do
-    text = if is_binary(item["command"]), do: shown_command(item["command"]), else: ""
-    fields = Map.merge(tags, Calls.codex(item, dir))
-    [Driver.item("command", Map.put(fields, "text", Driver.text(text, 256)))]
-  end
-
-  defp projected("fileChange", %{"changes" => changes} = item, tags, dir) when is_list(changes) do
-    names =
-      for %{"path" => path} <- Enum.take(changes, 32), is_binary(path), do: Path.basename(path)
-
-    fields = Map.merge(tags, %{"files" => names, "count" => length(changes)})
-    [Driver.item("edit", Map.merge(fields, Calls.codex(item, dir)))]
-  end
-
-  defp projected("contextCompaction", _, tags, _), do: [Driver.item("compaction", tags)]
-
-  defp projected(kind, item, tags, dir) when kind in @tools do
-    fields = Map.merge(tags, Calls.codex(item, dir))
-    [Driver.item("tool", Map.put(fields, "name", kind))]
-  end
-
-  defp projected(_, _, _, _), do: []
 end

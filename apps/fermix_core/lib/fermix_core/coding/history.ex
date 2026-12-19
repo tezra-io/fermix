@@ -218,8 +218,6 @@ defmodule FermixCore.Coding.History do
         do: Items.claude(row, client, place),
         else: Items.codex(row, client, place)
 
-    items = Items.identified(items, task, row)
-
     case {task.reference, items, output_bytes(row)} do
       {%{} = ctx, [entry], {item, bytes}} ->
         shown = %{position: position, item: item, sha: Files.sha256(bytes), helper: task[:helper]}

@@ -63,7 +63,12 @@ defmodule FermixCoding.StreamTest do
   test "a native line past the line bound becomes a gap, and the lines after it are read" do
     small = long_reply(10)
     assert {:ok, s, actions} = feed(bound(), long_reply(17_000_000) <> small)
-    assert [{:event, %{"kind" => "gap", "reason" => "item_too_large"}}, {:event, reply}] = actions
+
+    assert [{:event, %{"kind" => "gap", "reason" => "item_too_large"} = gap}, {:event, reply}] =
+             actions
+
+    # A live app keeps a gap as it keeps any item, by its kind and ID.
+    assert is_binary(gap["item_id"]) and byte_size(gap["item_id"]) > 16
     assert %{"kind" => "reply"} = reply
     assert byte_size(IO.iodata_to_binary(s.tail)) == 0
   end

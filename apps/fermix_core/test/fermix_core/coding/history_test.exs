@@ -172,9 +172,15 @@ defmodule FermixCore.Coding.HistoryTest do
 
     assert [%{files: ["a.ipynb"], count: 1}] = Items.claude(notebook, :desktop)
 
-    for {row, name} <- [{bash, "Bash"}, {edit, "Edit"}, {notebook, "NotebookEdit"}] do
+    for {row, name, extra} <- [
+          {bash, "Bash", []},
+          {edit, "Edit", [:count]},
+          {notebook, "NotebookEdit", [:count]}
+        ] do
       assert [%{name: ^name} = phone] = Items.claude(row, :phone)
-      assert Map.keys(phone) |> Enum.sort() == [:category, :item_id, :kind, :name]
+
+      assert Map.keys(phone) |> Enum.sort() ==
+               Enum.sort([:category, :item_id, :kind, :name] ++ extra)
     end
   end
 
@@ -1014,26 +1020,25 @@ defmodule FermixCore.Coding.HistoryTest do
             }} = History.page(ctx.task, :phone, %{}, ctx.opts)
   end
 
+  # The worker computes a live item's ID without knowing the task, so an ID
+  # is a function of its record alone: the live view, history and a tail
+  # give the same one.
   test "every item a row gives has an ID that stays the same each time the row is read" do
-    task = %{agent: "claude", task_id: "t"}
     call = %{"type" => "tool_use", "id" => "call-1", "name" => "Bash", "input" => %{}}
     text = %{"type" => "text", "text" => "Looking"}
     row = %{"uuid" => "row-1", "type" => "assistant", "message" => %{"content" => [text, call]}}
-    items = Items.identified(Items.claude(row, :desktop), task, row)
+    items = Items.claude(row, :desktop)
     assert [%{kind: "reply", item_id: reply}, %{kind: "command", item_id: "call-1"}] = items
     assert byte_size(reply) == 43
-    assert Items.identified(Items.claude(row, :desktop), task, row) == items
-    other = Items.identified(Items.claude(row, :desktop), %{task | task_id: "u"}, row)
-    refute hd(other).item_id == reply
+    refute reply =~ "row-1"
+    assert Items.claude(row, :desktop) == items
+    assert Enum.map(Items.claude(row, :phone), & &1.item_id) == [reply, "call-1"]
+    refute hd(Items.claude(%{row | "uuid" => "row-2"}, :desktop)).item_id == reply
 
     thinking = %{"type" => "reasoning", "id" => "rs_1", "summary" => ["One", "Two"]}
-    codex = %{agent: "codex", task_id: "t"}
-
-    assert [%{item_id: "rs_1"}, %{item_id: "rs_1:1"}] =
-             Items.identified(Items.codex(thinking, :desktop), codex, thinking)
-
+    assert [%{item_id: "rs_1"}, %{item_id: "rs_1:1"}] = Items.codex(thinking, :desktop)
     reply = %{"type" => "agentMessage", "id" => "msg_1", "text" => "Done"}
-    assert [%{item_id: "msg_1"}] = Items.identified(Items.codex(reply, :phone), codex, reply)
+    assert [%{item_id: "msg_1"}] = Items.codex(reply, :phone)
   end
 
   test "a tail starts after the last whole line, in the turn of the last prompt, and reads on as history does",

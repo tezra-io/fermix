@@ -21,6 +21,7 @@ defmodule FermixCore.Coding.Live do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Review
   alias FermixCore.Coding.ReviewPolicy
+  alias FermixCore.Coding.Segments
   alias FermixCore.Coding.Spec
   alias FermixCore.Coding.Telemetry
   alias FermixCore.Coding.WorkerManager
@@ -241,6 +242,7 @@ defmodule FermixCore.Coding.Live do
       buffer: "",
       bound: false,
       started: false,
+      turn_ref: nil,
       steer: program[:steer] == true,
       steering: nil,
       stopping: false,
@@ -603,9 +605,13 @@ defmodule FermixCore.Coding.Live do
     end
   end
 
+  # Each item the turn shows names its turn as history names it, so an app
+  # groups a live item where the same item from history goes.
   defp event(%{bound: true} = s, %{"type" => "started", "native_turn" => id} = ev) do
     with {:ok, :observed} <- transition(s, {:observed, id, ev["model"]}),
-         do: {:ok, %{s | started: true, seen: ev["model"]}}
+         do:
+           {:ok,
+            %{s | started: true, seen: ev["model"], turn_ref: Segments.reference(s.r.task_id, id)}}
   end
 
   defp event(%{bound: true} = s, %{"type" => "item", "kind" => "usage", "scope" => scope} = ev)
@@ -738,6 +744,7 @@ defmodule FermixCore.Coding.Live do
   defp item(s, ev) do
     s = capture_conclusion(s, ev)
     tick = s.activity_tick || Process.send_after(self(), :activity, 350)
+    ev = if s.turn_ref, do: Map.put(ev, "turn_ref", s.turn_ref), else: ev
     updated = Activity.append(%{s | observed_at: System.system_time(:second)}, ev)
 
     changed =

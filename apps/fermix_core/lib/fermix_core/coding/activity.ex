@@ -1,22 +1,25 @@
 defmodule FermixCore.Coding.Activity do
   @moduledoc "A bounded view of a running turn. Native history is authoritative after the turn."
   require Logger
+  alias FermixCoding.Items
   alias FermixCore.Coding.Journal
   alias FermixCore.Memory.Repo
 
   @window 48
   @budget 28_000
   @empty %{seq: 0, floor: 0, items: []}
-  @kinds ~w(progress plan checklist tool command edit subagent reply warning usage summary attachment compaction user)
+  @kinds ~w(progress plan checklist tool command files tool_result subagent reply warning usage summary attachment
+             compaction user gap)
   @status ~w(usage progress)
-  @fields ~w(kind text item_id phase status name files count total input output cached reasoning scope estimate digest
-              category summary server steps role started_at ended_at calls)
+  @calls ~w(command files tool subagent)
+  @fields ~w(kind text item_id turn_ref phase status name files count total input output cached reasoning scope estimate
+              digest category summary server steps role started_at ended_at calls command reason truncated)
 
   @spec append(map(), map()) :: map()
   def append(s, %{"kind" => kind} = event) when is_map(s) and kind in @kinds do
     item = Map.take(event, @fields)
     desktop = record(Map.get(s, :desktop, @empty), item)
-    phone = mobile(Map.get(s, :phone, @empty), item)
+    phone = Enum.reduce(Items.phone(item), Map.get(s, :phone, @empty), &record(&2, &1))
     Map.merge(s, %{desktop: desktop, phone: phone})
   end
 
@@ -31,17 +34,6 @@ defmodule FermixCore.Coding.Activity do
   def trail(%{seq: _, floor: _, items: _} = stream, items) when is_list(items),
     do: Enum.reduce(items, stream, &record(&2, Map.new(&1, fn {k, v} -> {to_string(k), v} end)))
 
-  defp mobile(stream, %{"kind" => kind}) when kind in ["usage", "summary"], do: stream
-
-  # A phone reads what kind of call ran, never its command, files or words.
-  defp mobile(stream, %{"kind" => "command"} = item),
-    do: record(stream, Map.drop(item, ["text", "files", "summary"]))
-
-  defp mobile(stream, %{"kind" => kind} = item) when kind in ["edit", "tool", "subagent"],
-    do: record(stream, Map.drop(item, ["files", "summary"]))
-
-  defp mobile(stream, item), do: record(stream, item)
-
   # Items are kept newest first, in the order they first appeared: an
   # updated step keeps its place and takes a new `seq`, so a reload draws
   # it where it started. Usage and progress say how the turn stands now,
@@ -50,10 +42,11 @@ defmodule FermixCore.Coding.Activity do
     seq = stream.seq + 1
 
     items =
-      case Enum.find_index(stream.items, &same?(&1, item)) do
+      case Enum.find_index(stream.items, &same?(&1, item)) || streamed(stream.items, item) do
         nil -> [settled(item, nil, seq) | stream.items]
         at -> placed(stream.items, at, item, seq)
       end
+      |> answered(item, seq)
 
     {kept, dropped} = Enum.split(items, @window)
     floor = Enum.reduce(dropped, stream.floor, &max(&1["seq"], &2))
@@ -67,21 +60,60 @@ defmodule FermixCore.Coding.Activity do
 
   defp placed(items, at, item, seq), do: List.update_at(items, at, &settled(item, &1, seq))
 
+  # An item too large to keep is a gap in its place, as history shows one.
   defp settled(item, old, seq) do
     merged = coalesce(item, old) |> Map.put("seq", seq)
 
-    if byte_size(Jason.encode!(merged)) > 16_384,
-      do: %{"kind" => "gap", "seq" => seq},
-      else: merged
+    if byte_size(Jason.encode!(merged)) > 16_384 do
+      Map.merge(
+        %{"kind" => "gap", "reason" => "item_too_large", "seq" => seq},
+        Map.take(merged, ["item_id", "turn_ref"])
+      )
+    else
+      merged
+    end
   end
 
+  # A result names its call, which history gives as two items: the result
+  # keeps its own place and the call's line takes its status, as a Codex
+  # call's does in place.
+  defp answered(items, %{"kind" => "tool_result", "item_id" => id, "status" => status}, seq)
+       when is_binary(id) do
+    Enum.map(items, fn item ->
+      if item["kind"] in @calls and item["item_id"] == id,
+        do: Map.merge(item, %{"status" => status, "seq" => seq}),
+        else: item
+    end)
+  end
+
+  defp answered(items, _, _), do: items
+
+  # An item is the one before it of its kind and ID; a checklist is also
+  # its turn's, since every turn's list has the same ID.
   defp same?(candidate, %{"kind" => kind} = row) do
     key = row["item_id"]
 
     candidate["kind"] == kind and
-      (kind in @status or (is_binary(key) and candidate["item_id"] == key) or
-         (kind == "reply" and is_nil(key) and candidate["phase"] == "partial"))
+      (kind in @status or
+         (is_binary(key) and candidate["item_id"] == key and turn?(candidate, row)))
   end
+
+  defp turn?(candidate, %{"kind" => "checklist"} = row),
+    do: candidate["turn_ref"] == row["turn_ref"]
+
+  defp turn?(_, _), do: true
+
+  # A reply Claude streams has no ID until it ends, so the next reply takes
+  # its place, unless the owner has spoken since.
+  defp streamed(items, %{"kind" => "reply"}) do
+    items
+    |> Enum.take_while(&(&1["kind"] != "user"))
+    |> Enum.find_index(
+      &(&1["kind"] == "reply" and is_nil(&1["item_id"]) and &1["phase"] == "partial")
+    )
+  end
+
+  defp streamed(_, _), do: nil
 
   defp coalesce(%{"phase" => "delta", "text" => text} = item, old) when is_binary(text) do
     prefix = if old && old["phase"] == "partial", do: old["text"], else: ""

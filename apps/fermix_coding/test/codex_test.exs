@@ -430,15 +430,17 @@ defmodule FermixCoding.CodexTest do
         "status" => "inProgress"
       }
 
-      assert {:ok, _, [{:event, %{"kind" => "command", "text" => text, "status" => "running"}}]} =
+      assert {:ok, _,
+              [{:event, %{"kind" => "command", "command" => text, "status" => "running"} = step}]} =
                Codex.native(s, message("item/started", %{"item" => item}))
 
+      refute Map.has_key?(step, "text")
       text
     end
 
     assert live.("/bin/zsh -lc 'mix test'") == "mix test"
     long = String.duplicate("a", 300)
-    assert live.("/bin/zsh -lc 'echo #{long}'") == String.slice("echo " <> long, 0, 256)
+    assert live.("/bin/zsh -lc 'echo #{long}'") == "echo " <> long
     assert live.(~s(/bin/zsh -lc "mix test")) == ~s(/bin/zsh -lc "mix test")
     assert live.("/bin/zsh -lc 'mix test' ; true") == "/bin/zsh -lc 'mix test' ; true"
   end
@@ -483,7 +485,15 @@ defmodule FermixCoding.CodexTest do
     assert {:ok, s, [{:event, %{"calls" => 1, "status" => "running"} = counted}]} =
              Codex.native(s, child)
 
-    assert Map.drop(counted, ["calls"]) == Map.drop(first, ["calls"])
+    assert counted == %{
+             "type" => "item",
+             "kind" => "subagent",
+             "item_id" => id,
+             "calls" => 1,
+             "phase" => "started",
+             "status" => "running"
+           }
+
     said = %{"id" => "m1", "type" => "agentMessage", "text" => "3"}
     assert {:ok, s, []} = Codex.native(s, put_in(child, ["params", "item"], said))
 
@@ -493,7 +503,7 @@ defmodule FermixCoding.CodexTest do
     assert %{"item_id" => ^id, "status" => "completed", "ended_at" => 1_797_568_452, "calls" => 1} =
              last
 
-    assert %{"started_at" => 1_797_568_449, "phase" => "final"} = last
+    assert %{"role" => "count", "phase" => "final"} = last
     assert {:ok, s, []} = Codex.native(s, %{ended | "method" => "item/completed"})
     assert {:ok, _, []} = Codex.native(s, child)
   end
