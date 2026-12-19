@@ -691,6 +691,46 @@ defmodule FermixCore.Coding.JournalTest do
              Repo.coding({:notices, ctx.context.home, "owner", 0}, server: ctx.repo)
   end
 
+  # The owner stopped waiting for its settle (a store call that timed out)
+  # and exited, but the settle committed: it announced nothing.
+  test "an outcome its owner recorded but never announced is announced once the owner is gone",
+       ctx do
+    registry = :"code_owner_late_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    {:ok, _} = Registry.register(registry, :code_follow, nil)
+    {:ok, _} = Registry.register(registry, {:index, ctx.context.home, "owner"}, :watch)
+
+    observe = %{
+      executor_id: ctx.context.executor_id,
+      home: ctx.context.home,
+      owner: "owner",
+      opts: [registry: registry],
+      trace: Telemetry.metadata(ctx.claim),
+      scratch: nil,
+      attached: nil
+    }
+
+    test = self()
+
+    owner =
+      spawn(fn ->
+        {:ok, {:new, r}} =
+          machine(ctx, {:turn, {:begin, Map.put(ctx.claim, :observe, observe)}})
+
+        {:ok, _change} = machine(ctx, {:turn, {:settle, r, "failed", :release}})
+        send(test, :settled)
+
+        receive do
+          :end -> exit({:outcome_not_recorded, {:store_unavailable, :timeout}})
+        end
+      end)
+
+    assert_receive :settled
+    send(owner, :end)
+    assert_receive {:coding_activity, _, "task", :failed}
+    assert_receive :reconcile
+  end
+
   test "a pre-dispatch failure never acquires a fence or repeats launch on restart", ctx do
     assert {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, ctx.claim}})
     assert {:ok, 1} = machine(ctx, {:turn, :recover})

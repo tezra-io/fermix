@@ -69,6 +69,12 @@ defmodule FermixCore.Harness.MachineStore do
   alias FermixCore.Timeouts
 
   @compiled_env Mix.env()
+  @outcomes %{
+    "completed" => :completed,
+    "failed" => :failed,
+    "interrupted" => :interrupted,
+    "unknown" => :unknown
+  }
   @file_name "coding.db"
   @vendors ~w(codex claude)
 
@@ -449,36 +455,56 @@ defmodule FermixCore.Harness.MachineStore do
     {:noreply, committed(%{state | presets: rest})}
   end
 
-  defp notice({:DOWN, ref, :process, _, _reason}, %{observers: observers} = state)
+  defp notice({:DOWN, ref, :process, _, reason}, %{observers: observers} = state)
        when is_map_key(observers, ref) do
     {{scope, r}, rest} = Map.pop(observers, ref)
     ReviewPolicy.release(scope[:scratch])
     :ok = Attachments.release(scope[:attached])
-    :ok = abandoned(state.conn, scope, r)
+    :ok = abandoned(state.conn, scope, r, reason)
     {:noreply, committed(%{state | observers: rest})}
   end
 
   defp notice(_other, state), do: {:noreply, state}
 
-  # No owner is left to flush the journal to a home on this computer, so
-  # the home is asked to pull it now, as for any outcome recorded here.
-  defp abandoned(conn, scope, r) do
+  # An owner that ended normally closed its own run. One that did not may
+  # have seen its settle fail after it committed (a call that timed out),
+  # so the store closes the run and announces the recorded outcome for it.
+  defp abandoned(conn, scope, r, reason) do
     case Turn.execute(conn, {:abandon, r}) do
       {:ok, {result, _change}} ->
         CodingTelemetry.finish(scope.trace, result, "owner_lost")
-        if Process.whereis(scope.opts[:registry]), do: Activity.publish(scope, r, outcome(result))
-        Follow.reconcile(scope.opts)
+        announced(scope, r, result)
+
+      {:error, :already_terminal} when reason != :normal ->
+        recorded(conn, scope, r)
 
       {:error, :already_terminal} ->
         :ok
 
-      {:error, reason} ->
-        Logger.error("Could not record interrupted coding owner: #{inspect(reason)}")
+      {:error, failure} ->
+        Logger.error("Could not record interrupted coding owner: #{inspect(failure)}")
     end
   end
 
-  defp outcome("interrupted"), do: :interrupted
-  defp outcome("unknown"), do: :unknown
+  defp recorded(conn, scope, r) do
+    case Turn.execute(conn, {:state, r}) do
+      {:ok, status} when is_map_key(@outcomes, status) ->
+        CodingTelemetry.finish(scope.trace, status, "owner_lost")
+        announced(scope, r, status)
+
+      other ->
+        Logger.error("Could not read the outcome of a lost coding owner: #{inspect(other)}")
+    end
+  end
+
+  # No owner is left to flush the journal to a home on this computer, so
+  # the home is asked to pull it now, as for any outcome recorded here.
+  defp announced(scope, r, status) do
+    if Process.whereis(scope.opts[:registry]),
+      do: Activity.publish(scope, r, Map.fetch!(@outcomes, status))
+
+    Follow.reconcile(scope.opts)
+  end
 
   # After every commit: a deferred restart may be due, and a fence may
   # need checking.
