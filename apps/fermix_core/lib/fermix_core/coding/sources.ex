@@ -96,7 +96,11 @@ defmodule FermixCore.Coding.Sources do
     }
   end
 
-  @doc "A rollout name narrows the lookup. Only a matching account-scoped result and file stamp can register it."
+  @doc """
+  A rollout name narrows the lookup. Only an account-scoped result for the
+  same file can register it; the stamp it carries is the file as Codex
+  answered, so a rollout still being written registers on the first look.
+  """
   @spec codex_changes(map(), list(), keyword()) :: {:ok, [map()]} | {:error, term()}
   def codex_changes(s, files, opts)
       when is_map(s) and is_list(files) and length(files) <= 50 and is_list(opts) do
@@ -142,8 +146,8 @@ defmodule FermixCore.Coding.Sources do
     with {:ok, reply, next} <- CodexRPC.call(conn, id, "thread/list", params),
          {:ok, entries, _} <- codex_page(s, params, reply, opts) do
       accepted =
-        for %{native_id: key, source_path: path, stamp: stamp} = row <- entries,
-            files[key] == {path, stamp},
+        for %{native_id: key, source_path: path} = row <- entries,
+            match?({^path, _hint}, files[key]),
             do: row
 
       {:cont, {:ok, Enum.uniq_by(accepted, & &1.native_id) ++ prior, next}}

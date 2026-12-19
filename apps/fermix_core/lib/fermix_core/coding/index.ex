@@ -28,6 +28,10 @@ defmodule FermixCore.Coding.Index do
   # next refresh; the list says why it is incomplete meanwhile.
   @retry_ms [30_000, 120_000, 600_000]
   @coalesce_ms 200
+  # Each look at a changed Codex rollout starts Codex: its changes wait for
+  # a quiet moment, though no longer than this many seconds after the first.
+  @quiet_ms 2_000
+  @quiet_max_s 15
   @watch_start_ms 10_000
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) when is_list(opts),
@@ -217,8 +221,11 @@ defmodule FermixCore.Coding.Index do
 
   def handle_info({:scan, k, token}, state) do
     case state.sources[k] do
-      %{timer: {^token, _}} = item -> {:noreply, launch(state, k, %{item | timer: nil})}
-      _ -> {:noreply, state}
+      %{timer: {^token, _}} = item ->
+        {:noreply, launch(state, k, %{item | timer: nil, quiet: nil})}
+
+      _ ->
+        {:noreply, state}
     end
   end
 
@@ -377,7 +384,8 @@ defmodule FermixCore.Coding.Index do
       cursor: nil,
       status: :indexing,
       retry: nil,
-      retries: 0
+      retries: 0,
+      quiet: nil
     }
 
     state = %{state | ports: Enum.reduce(ports, state.ports, &Map.put(&2, &1, k))}
@@ -464,14 +472,37 @@ defmodule FermixCore.Coding.Index do
 
   defp schedule(state, k, %{watching: :starting} = item), do: put_in(state.sources[k], item)
 
-  defp schedule(state, k, %{pending: pending, timer: nil, active: nil} = item)
-       when not is_nil(pending) do
-    token = make_ref()
-    timer = Process.send_after(self(), {:scan, k, token}, @coalesce_ms)
-    put_in(state.sources[k], %{item | timer: {token, timer}})
+  defp schedule(state, k, %{pending: pending, active: nil} = item) when not is_nil(pending) do
+    case wait(state, item) do
+      nil ->
+        put_in(state.sources[k], item)
+
+      {delay, quiet} ->
+        cancel(item.timer)
+        token = make_ref()
+        timer = Process.send_after(self(), {:scan, k, token}, delay)
+        put_in(state.sources[k], %{item | timer: {token, timer}, quiet: quiet})
+    end
   end
 
   defp schedule(state, k, item), do: put_in(state.sources[k], item)
+
+  # How long the next job waits, and since when the source has waited for
+  # quiet, or nil to keep the timer already set. Each new change to a Codex
+  # rollout starts the quiet wait again until it has lasted @quiet_max_s.
+  defp wait(state, %{source: %{vendor: "codex"}, pending: %MapSet{}} = item) do
+    now = state.clock.()
+    since = item.quiet || now
+
+    cond do
+      now - since < @quiet_max_s -> {@quiet_ms, since}
+      is_nil(item.timer) -> {0, since}
+      true -> nil
+    end
+  end
+
+  defp wait(_state, %{timer: nil}), do: {@coalesce_ms, nil}
+  defp wait(_state, _item), do: nil
 
   defp launch(state, k, item) do
     cond do

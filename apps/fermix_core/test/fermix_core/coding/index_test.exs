@@ -97,6 +97,31 @@ defmodule FermixCore.Coding.IndexTest do
         message: %{content: "personal prompt"}
       }) <> "\n"
 
+  # Each look at a changed Codex rollout starts Codex, so a rollout being
+  # written is looked at once it goes quiet, or every 15 seconds at most.
+  test "a Codex rollout being written is looked at once it goes quiet, at most every 15 s",
+       ctx do
+    s = %{ctx.source | vendor: "codex"}
+    assert :ok = Index.activate(s, ctx.index)
+    assert_receive {:reported, ^s, {:ok, _}}
+    rollout = Path.join(ctx.source.dir, "rollout.jsonl")
+    Index.hint(ctx.index, s, rollout)
+    assert {token, timer} = timer(ctx, s)
+    assert Process.read_timer(timer) in 201..2_000
+    Index.hint(ctx.index, s, rollout)
+    assert {again, _} = timer(ctx, s)
+    refute again == token
+    Agent.update(ctx.clock, &(&1 + 15))
+    Index.hint(ctx.index, s, rollout)
+    assert {^again, _} = timer(ctx, s)
+  end
+
+  defp timer(ctx, s) do
+    %{sources: %{{"h", "owner", "codex"} => %{timer: timer}}} = :sys.get_state(ctx.index)
+    assert s.vendor == "codex"
+    timer
+  end
+
   test "no discovery before first use, coalesced hints after close and bounded quiet repair",
        ctx do
     s = ctx.source

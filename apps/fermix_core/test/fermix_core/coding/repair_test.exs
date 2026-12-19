@@ -68,6 +68,7 @@ defmodule FermixCore.Coding.RepairTest do
       IFS= read -r req
       printf '%s\n' "$req" >> "$CODEX_HOME/requests"
       id=$(printf '%s\n' "$req" | sed -E 's/^.*"id":([0-9]+).*$/\1/')
+      if [ -f "$CODEX_HOME/grow" ]; then printf '{}\n' >> "$(cat "$CODEX_HOME/grow")"; fi
       printf '{"id":%s,"result":%s}\n' "$id" "$(cat "$CODEX_HOME/reply")"
     done
     """)
@@ -178,6 +179,14 @@ defmodule FermixCore.Coding.RepairTest do
     assert req["params"]["includedThreadIds"] == [@id]
     assert req["params"]["currentAccountOnly"] and req["params"]["archived"] == false
     assert req["params"]["cursor"] == nil
+  end
+
+  test "a rollout Codex keeps writing while it is looked up registers at once", ctx do
+    File.write!(Path.join(ctx.source.dir, "grow"), ctx.rollout)
+    assert {:ok, %{changed: 1, reads: 1}} = repair(ctx, [row(ctx)])
+
+    assert [_] =
+             File.read!(Path.join(ctx.source.dir, "requests")) |> String.split("\n", trim: true)
   end
 
   test "a rollout missing from the native index stays pending, never failing the agent",
