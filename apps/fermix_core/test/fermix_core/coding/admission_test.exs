@@ -34,6 +34,7 @@ defmodule FermixCore.Coding.AdmissionTest do
 
   # A session a real Code turn left loaded: begun with the test as the owner
   # the store watches, dispatched on `pgid`, and settled idle by the test.
+  # Returns the turn's receipt and its claim.
   defp kept_session(store, id, pgid, limit \\ 1) do
     root = SafeRm.make_tmp_dir!("code-admission-" <> id)
     on_exit(fn -> SafeRm.rm_rf!(root) end)
@@ -43,12 +44,17 @@ defmodule FermixCore.Coding.AdmissionTest do
     {:ok, [_]} = exec(store, {:catalog, {:folders, source, [folder]}})
     {:ok, :approved} = exec(store, {:catalog, {:grant, source, folder.folder_id, 1}})
     claim = turn_claim(id, root, limit)
-    owner = Map.take(claim, [:home, :owner]) |> Map.put(:executor_id, "executor")
-    scope = Map.merge(owner, %{opts: [registry: nil], trace: Telemetry.metadata(claim)})
-    assert {:ok, {:new, r}} = exec(store, {:turn, {:begin, Map.put(claim, :observe, scope)}})
+    assert {:ok, {:new, r}} = begin(store, claim)
     assert {:ok, :dispatching} = exec(store, {:dispatch, id, r.generation, "worker_1", pgid})
     assert {:ok, %{outcome: "completed"}} = exec(store, {:turn, {:settle, r, "completed", :idle}})
-    r
+    {r, claim}
+  end
+
+  # A Code turn's begin as its owner sends it: the store watches the caller.
+  defp begin(store, claim) do
+    owner = Map.take(claim, [:home, :owner]) |> Map.put(:executor_id, "executor")
+    scope = Map.merge(owner, %{opts: [registry: nil], trace: Telemetry.metadata(claim)})
+    exec(store, {:turn, {:begin, Map.put(claim, :observe, scope)}})
   end
 
   defp turn_claim(id, root, limit) do
@@ -431,15 +437,17 @@ defmodule FermixCore.Coding.AdmissionTest do
   end
 
   test "an uncertain outcome keeps the writer fenced across restart", ctx do
-    a = run("a", :one_shot, "/repo/app")
+    a = run("a", :one_shot, "/repo/app", %{action: "preset"})
     b = run("b", :code, "/repo")
     assert {:ok, {:new, _}} = exec(ctx.store, {:reserve, a})
-    assert {:error, :stale_generation} = exec(ctx.store, {:release, "a", "prior"})
-    assert {:ok, :fenced} = exec(ctx.store, {:fence, "a", "boot_1"})
+    assert {:ok, :dispatching} = exec(ctx.store, {:dispatch, "a", "boot_1", "worker_1", 321})
+    assert {:error, :stale_generation} = exec(ctx.store, {:finish_preset, "a", "prior"})
+    # It ends while its group is still recorded: no proof yet that it exited.
+    assert {:ok, :fenced} = exec(ctx.store, {:finish_preset, "a", "boot_1"})
     :ok = stop_supervised(MachineStore)
     again = start_supervised!({MachineStore, name: nil, path: ctx.db_path, open?: true})
     assert {:error, {:workspace_locked, "/repo"}} = exec(again, {:reserve, b})
-    assert {:ok, :released} = exec(again, {:release, "a", "boot_1"})
+    assert {:ok, :released} = exec(again, {:reaped, "a", "boot_1", "worker_1", 321})
     assert {:ok, {:new, "b"}} = exec(again, {:reserve, b})
   end
 
@@ -461,7 +469,7 @@ defmodule FermixCore.Coding.AdmissionTest do
     assert {:ok, :deferred} = exec(s, {:restart, :defer, both.revision, self()})
     assert {:ok, :released} = exec(s, {:release, "b", "boot_1"})
     refute_received {:coding_drained, _}
-    assert {:ok, :released} = exec(s, {:idle, "a", "boot_1"})
+    assert {:ok, :released} = exec(s, {:release, "a", "boot_1"})
     assert_receive {:coding_drained, revision}
     assert revision == both.revision
     assert {:error, :restart_pending} = exec(s, {:reserve, b})
@@ -512,33 +520,39 @@ defmodule FermixCore.Coding.AdmissionTest do
 
   test "a retained session keeps its slot and its process but no roots, and its next turn reuses both",
        %{store: s} do
-    a = run("a", :code, "/repo")
-    assert {:ok, {:new, _}} = exec(s, {:reserve, a})
-    assert {:ok, :dispatching} = exec(s, {:dispatch, "a", "boot_1", "worker_1", 321})
-    assert {:ok, :idle} = exec(s, {:idle, "a", "boot_1"})
-    assert {:ok, {:new, "x"}} = exec(s, {:reserve, run("x", :one_shot, "/repo")})
+    {%{generation: lease} = first, claim} = kept_session(s, "a", 321)
+    [root] = claim.roots
+    assert {:ok, {:new, "x"}} = exec(s, {:reserve, run("x", :one_shot, root)})
     assert {:ok, :released} = exec(s, {:release, "x", "boot_1"})
     full = run("c", :code, "/c", %{displace: false})
     assert {:error, :code_capacity_full} = exec(s, {:reserve, full})
 
-    next = %{a | request_id: "request_a2", digest: "digest_a2"}
-    assert {:ok, {:new, "a"}} = exec(s, {:reserve, next})
+    task = %{home: "home", owner: "owner"}
+    assert {:ok, %{revision: rev}} = exec(s, {:catalog, {:open, task, first.task_id}})
 
-    assert {:error, {:workspace_locked, "/repo"}} =
-             exec(s, {:reserve, run("y", :one_shot, "/repo")})
+    next = %{
+      claim
+      | action: "continue",
+        expected_rev: rev,
+        request_id: "turn_request_a2",
+        digest: "turn_digest_a2",
+        turn_id: "turn_a2"
+    }
 
-    assert {:error, :stale_generation} = exec(s, {:dispatch, "a", "boot_1", "worker_2", 999})
-    assert {:ok, :dispatching} = exec(s, {:dispatch, "a", "boot_1", "worker_1", 321})
+    assert {:ok, {:new, %{generation: ^lease} = second}} = begin(s, next)
+    assert {:error, {:workspace_locked, _}} = exec(s, {:reserve, run("y", :one_shot, root)})
+    assert {:error, :stale_generation} = exec(s, {:dispatch, "a", lease, "worker_2", 999})
+    assert {:ok, :dispatching} = exec(s, {:dispatch, "a", lease, "worker_1", 321})
 
     # A turn whose CLI already exited leaves nothing loaded.
-    assert {:ok, :reaped} = exec(s, {:reaped, "a", "boot_1", "worker_1", 321})
-    assert {:ok, :released} = exec(s, {:idle, "a", "boot_1"})
+    assert {:ok, :reaped} = exec(s, {:reaped, "a", lease, "worker_1", 321})
+    assert {:ok, _} = exec(s, {:turn, {:settle, second, "completed", :idle}})
     assert {:ok, {:new, "c"}} = exec(s, {:reserve, full})
   end
 
   test "at the limit an idle session is marked releasing, its owner asked once, and its slot reassigned only once its exact group is gone",
        %{store: s} do
-    %{generation: lease} = kept_session(s, "a", 321)
+    {%{generation: lease}, _claim} = kept_session(s, "a", 321)
     b = run("b", :code, "/new")
 
     # Roots are checked before any session is displaced.
@@ -560,7 +574,7 @@ defmodule FermixCore.Coding.AdmissionTest do
   end
 
   test "a worker's exit for a row the fence check already freed is confirmed", ctx do
-    %{generation: lease} = kept_session(ctx.store, "a", 42)
+    {%{generation: lease}, _claim} = kept_session(ctx.store, "a", 42)
     test = self()
     assert {:error, {:displace, ^test}} = exec(ctx.store, {:reserve, run("b", :code, "/b")})
     prove(ctx, 42, {:error, :esrch})
@@ -581,14 +595,9 @@ defmodule FermixCore.Coding.AdmissionTest do
   end
 
   test "a retained or releasing session left by a crash is settled by the fence check", ctx do
-    for {id, pgid} <- [{"a", 42}, {"b", 43}] do
-      claim = run(id, :code, "/" <> id, %{limit: 2})
-      assert {:ok, {:new, _}} = exec(ctx.store, {:reserve, claim})
-      assert {:ok, :dispatching} = exec(ctx.store, {:dispatch, id, "boot_1", "worker_1", pgid})
-      assert {:ok, :idle} = exec(ctx.store, {:idle, id, "boot_1"})
-    end
-
-    assert {:ok, :releasing} = exec(ctx.store, {:releasing, "b", "boot_1"})
+    _a = kept_session(ctx.store, "a", 42, 2)
+    {%{generation: lease}, _claim} = kept_session(ctx.store, "b", 43, 2)
+    assert {:ok, :releasing} = exec(ctx.store, {:releasing, "b", lease})
     :ok = stop_supervised(MachineStore)
 
     s =

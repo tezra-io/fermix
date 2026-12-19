@@ -7,6 +7,7 @@ defmodule FermixCore.Coding.CatalogTest do
   alias FermixCore.Coding.Store.Inventory
   alias FermixCore.Coding.Store.Pages
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Harness.Workspace
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
 
@@ -313,31 +314,44 @@ defmodule FermixCore.Coding.CatalogTest do
   test "a session Fermix keeps loaded stays Fermix's, whatever the live list or a read says",
        ctx do
     s = %{ctx.source | vendor: "claude"}
-    row = %{entry(2, ctx) | agent: "claude", holder: "idle"}
+    # A turn's roots are physical: the session is listed where they are.
+    {:ok, [dir]} = Workspace.physical_roots([ctx.folder])
+    row = %{entry(2, ctx) | agent: "claude", holder: "idle", cwd: dir, root: dir}
     assert {:ok, :active} = catalog(ctx, {:activate, s})
     assert {:ok, 1} = catalog(ctx, {:page, s, [row], nil, :complete})
     assert [%{task_id: task}] = list(ctx, s)
     assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
-    assert {:ok, %{thread_id: thread}} = catalog(ctx, {:open, s, task})
+    assert {:ok, %{thread_id: thread, revision: rev}} = catalog(ctx, {:open, s, task})
     machine = &MachineStore.operation(&1, server: ctx.store)
 
+    # A Fermix turn on the session that leaves it loaded.
     claim = %{
       holder: thread,
       source: :code,
-      roots: [ctx.folder],
+      roots: [dir],
+      cwd: dir,
       generation: "lease",
       actor: "phone",
       home: "home1",
+      owner: "owner",
       request_id: "request",
       digest: "digest",
       action: "continue",
-      expected_rev: 0,
+      expected_rev: rev,
+      folder_revision: 2,
+      vendor_config: %{},
+      profile: s.generation,
+      task_id: task,
+      turn_id: "turn",
+      agent: "claude",
+      account_id: s.account_id,
+      folder_id: "folder",
       limit: 1
     }
 
-    assert {:ok, {:new, ^thread}} = machine.({:reserve, claim})
+    assert {:ok, {:new, r}} = machine.({:turn, {:begin, claim}})
     assert {:ok, :dispatching} = machine.({:dispatch, thread, "lease", "worker", 4242})
-    assert {:ok, :idle} = machine.({:idle, thread, "lease"})
+    assert {:ok, _} = machine.({:turn, {:settle, r, "completed", :idle}})
 
     later = System.os_time(:second) + 60
     assert {:ok, []} = catalog(ctx, {:holders, s, ["native_2"], later})

@@ -29,14 +29,15 @@ defmodule FermixCore.Coding.Store.Admission do
           limit: pos_integer()
         }
 
-  # A releasing session's turns have all settled: it was idle when marked.
+  # Every releasing or fenced row's turns have settled. A row is marked
+  # releasing only once idle, and fenced only in the transaction that
+  # settles its turn, run or preset (`Turn.settle`, `OneShot`, `:finish_preset`,
+  # `recover_presets/1`).
   @spec execute(term(), tuple() | :fences) :: {:ok, term()} | {:error, term()}
   def execute(conn, :fences) do
     sql = """
     SELECT g.holder,g.generation,g.worker_generation,g.process_group,g.boot_id
-    FROM coding_reservations g
-    WHERE g.state='releasing' OR (g.state='fenced' AND EXISTS(SELECT 1 FROM coding_requests r
-      WHERE r.holder=g.holder AND r.generation=g.generation AND r.phase='settled'))
+    FROM coding_reservations g WHERE g.state IN ('releasing','fenced')
     ORDER BY g.updated_at,g.holder
     """
 
@@ -83,9 +84,10 @@ defmodule FermixCore.Coding.Store.Admission do
     end)
   end
 
-  def execute(conn, {op, holder, generation})
-      when op in [:release, :idle, :fence] and is_binary(holder) and is_binary(generation) do
-    DB.in_transaction(conn, fn -> retire(conn, op, holder, generation) end)
+  # The fence check's proof for a row whose group was never recorded.
+  def execute(conn, {:release, holder, generation})
+      when is_binary(holder) and is_binary(generation) do
+    DB.in_transaction(conn, fn -> retire(conn, :release, holder, generation) end)
   end
 
   def execute(_conn, _operation), do: {:error, :unknown_operation}

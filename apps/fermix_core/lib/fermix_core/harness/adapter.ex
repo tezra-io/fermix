@@ -74,7 +74,8 @@ defmodule FermixCore.Harness.Adapter do
               optional(:usage) => map(),
               optional(:result_text) => String.t(),
               optional(:phase) => String.t(),
-              optional(:failure) => String.t() | nil
+              optional(:failure) => String.t() | nil,
+              optional(:failure_text) => String.t()
             }
 
   @doc """
