@@ -38,6 +38,16 @@ defmodule FermixCore.Harness.Manager do
       designed at-least-once duplicate. After the hand-off, outside the lease,
       the run's agent is marked signed out (reason `signed_out`) or its mark
       cleared (`completed`) in this machine's coding store (`Harness.SignIn`).
+    * **Repair while running.** A store or home write that fails is repaired
+      here without a restart, on one bounded schedule (`@repair_waits`). After
+      any failed admission the boot path itself (`Ledger.recover_pending/1`)
+      closes a claim the home never published (a store that answered too late
+      leaves one, holding the run's folder and slot); a local terminal write
+      that failed is written again with the outcome the run reported. What is
+      still not written after the last try is logged once and left to the next
+      start's reconciliation. A pass that finds nothing to repair logs
+      nothing; a repair that has to try again is logged once when that
+      starts and once when it ends.
     * **Monitoring.** An abnormal `Harness.Run` DOWN with a still-active row →
       `failed/:run_crashed` + delivery, exactly mirroring the scheduler's monitor
       map + `:normal`/`:shutdown` drop-only handling.
@@ -107,6 +117,9 @@ defmodule FermixCore.Harness.Manager do
   # default, so the hand-off takes at most 80 s; 120 s leaves margin. A test locks
   # the invariant.
   @handoff_lease_ms 120_000
+  # The repair's waits: about four minutes in all, past the coding tree's 60 s
+  # restart cooldown (`Coding.RestartGuard`), then it gives up for this boot.
+  @repair_waits [2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000, 60_000]
 
   @type run_id :: String.t()
   @type request :: %{
@@ -323,6 +336,12 @@ defmodule FermixCore.Harness.Manager do
     {:noreply, handle_down(ref, reason, state)}
   end
 
+  def handle_info({:harness_repair, token}, %{repair: %{token: token}} = state) do
+    {:noreply, repair_pass(state)}
+  end
+
+  def handle_info({:harness_repair, _stale}, state), do: {:noreply, state}
+
   def handle_info(:harness_gc, state) do
     {:noreply, state |> run_gc() |> arm_gc_timer()}
   end
@@ -448,9 +467,9 @@ defmodule FermixCore.Harness.Manager do
       |> admit_attrs(plan, run_id, worktree_root, lock_roots, "starting", state)
       |> Map.put(:vendor_config, VendorConfig.fingerprint(lock_roots, plan.cwd))
 
-    case Ledger.admit(attrs, server: state.repo) do
-      {:ok, row} -> launch(row, plan, request, state)
-      {:error, reason} -> {{:error, reason}, state}
+    case admit(attrs, state) do
+      {{:ok, row}, state} -> launch(row, plan, request, state)
+      {{:error, reason}, state} -> {{:error, reason}, state}
     end
   end
 
@@ -491,9 +510,9 @@ defmodule FermixCore.Harness.Manager do
     run_id = Ledger.generate_id()
     attrs = admit_attrs(request, nil, run_id, request.cwd, [], "starting", state)
 
-    case Ledger.admit(attrs, server: state.repo) do
-      {:ok, _row} -> terminalize_and_notify(state, run_id, block_outcome(reason), nil)
-      {:error, admit_error} -> log_block_unledgered(run_id, reason, admit_error, state)
+    case admit(attrs, state) do
+      {{:ok, _row}, state} -> terminalize_and_notify(state, run_id, block_outcome(reason), nil)
+      {{:error, admit_error}, state} -> log_block_unledgered(run_id, reason, admit_error, state)
     end
   end
 
@@ -609,9 +628,9 @@ defmodule FermixCore.Harness.Manager do
   defp admit_cloud_row(request, submit, state) do
     run_id = Ledger.generate_id()
 
-    case Ledger.admit(cloud_admit_attrs(request, run_id, "submitting", state), server: state.repo) do
-      {:ok, row} -> prepare_and_submit(row, submit, request, state)
-      {:error, reason} -> {{:error, reason}, state}
+    case admit(cloud_admit_attrs(request, run_id, "submitting", state), state) do
+      {{:ok, row}, state} -> prepare_and_submit(row, submit, request, state)
+      {{:error, reason}, state} -> {{:error, reason}, state}
     end
   end
 
@@ -752,9 +771,9 @@ defmodule FermixCore.Harness.Manager do
   defp ledger_cloud_block(request, reason, state) do
     run_id = Ledger.generate_id()
 
-    case Ledger.admit(cloud_admit_attrs(request, run_id, "submitting", state), server: state.repo) do
-      {:ok, _row} -> terminalize_and_notify(state, run_id, block_outcome(reason), nil)
-      {:error, admit_error} -> log_block_unledgered(run_id, reason, admit_error, state)
+    case admit(cloud_admit_attrs(request, run_id, "submitting", state), state) do
+      {{:ok, _row}, state} -> terminalize_and_notify(state, run_id, block_outcome(reason), nil)
+      {{:error, admit_error}, state} -> log_block_unledgered(run_id, reason, admit_error, state)
     end
   end
 
@@ -1249,12 +1268,19 @@ defmodule FermixCore.Harness.Manager do
   # dead-letters it; a failed attempt or a Manager death leaves it pending, and
   # the DeliveryWorker takes it over when the lease ends.
   defp terminalize_and_notify(state, run_id, outcome, run_info) do
+    case write_terminal(state, run_id, outcome, run_info) do
+      {:written, next} -> next
+      {:failed, reason} -> after_terminalize_error(state, run_id, reason, run_info, outcome)
+    end
+  end
+
+  defp write_terminal(state, run_id, outcome, run_info) do
     fields = Map.put(outcome.ledger_fields, :next_delivery_at, handoff_lease_end(state))
 
     case Ledger.terminalize(run_id, outcome.status, fields, server: state.repo) do
-      {:ok, row} -> post_terminal(state, run_id, row, outcome, run_info)
-      {:error, :already_terminal} -> resolve_after_race(state, run_id, run_info)
-      {:error, reason} -> after_terminalize_error(state, run_id, reason, run_info)
+      {:ok, row} -> {:written, post_terminal(state, run_id, row, outcome, run_info)}
+      {:error, :already_terminal} -> {:written, resolve_after_race(state, run_id, run_info)}
+      {:error, reason} -> {:failed, reason}
     end
   end
 
@@ -1267,14 +1293,16 @@ defmodule FermixCore.Harness.Manager do
   # bounded by `poll_deadline`; a restart also re-arms the persisted row) rather
   # than drop it — the next tick re-derives the terminal outcome and retries the
   # write. Never stop polling a live cloud task without a terminal row. A local
-  # run (or a `nil` submit-time run_info) has no live poll to re-arm and is dropped.
-  defp after_terminalize_error(state, run_id, _reason, %{cloud: true} = info) do
+  # run (or a `nil` submit-time run_info) has no live poll: the repair writes
+  # its outcome again.
+  defp after_terminalize_error(state, run_id, _reason, %{cloud: true} = info, _outcome) do
     Logger.warning("harness cloud run #{run_id} terminalize failed; re-arming poll")
     put_and_arm(state, run_id, info, state.cloud_poll_ms)
   end
 
-  defp after_terminalize_error(state, run_id, reason, run_info) do
-    log_terminalize_error(state, run_id, reason, run_info)
+  defp after_terminalize_error(state, run_id, reason, run_info, outcome) do
+    Logger.error("harness run #{run_id} terminalize failed: #{inspect(reason)}; trying again")
+    state |> drop_run(run_id, run_info) |> repair(%{run_id => {outcome, reason}})
   end
 
   # The sign-in mark (M98 D10) is written after the hand-off, outside the
@@ -1299,11 +1327,6 @@ defmodule FermixCore.Harness.Manager do
   # re-deliver and never re-continue (the winning path already handed the
   # outcome off).
   defp resolve_after_race(state, run_id, run_info) do
-    drop_run(state, run_id, run_info)
-  end
-
-  defp log_terminalize_error(state, run_id, reason, run_info) do
-    Logger.error("harness run #{run_id} terminalize failed: #{inspect(reason)}")
     drop_run(state, run_id, run_info)
   end
 
@@ -1582,15 +1605,92 @@ defmodule FermixCore.Harness.Manager do
     end)
   end
 
+  # --- Repair while running -----------------------------------------------
+
+  # Every admission goes through here. A failed one may have left a claim
+  # the home never published (a store that answered too late), so the
+  # repair looks for one.
+  defp admit(attrs, state) do
+    case Ledger.admit(attrs, server: state.repo) do
+      {:ok, row} -> {{:ok, row}, state}
+      {:error, reason} -> {{:error, reason}, repair(state, %{})}
+    end
+  end
+
+  # `unwritten` maps a run id to its outcome and the write's last error.
+  defp repair(%{repair: nil} = state, unwritten),
+    do: arm_repair(%{state | repair: %{attempt: 0, unwritten: unwritten}})
+
+  defp repair(%{repair: repair} = state, unwritten),
+    do: %{state | repair: %{repair | unwritten: Map.merge(repair.unwritten, unwritten)}}
+
+  defp arm_repair(%{repair: repair} = state) do
+    token = make_ref()
+    wait = Enum.at(@repair_waits, repair.attempt)
+
+    timer =
+      if state.timer_enabled?, do: Process.send_after(self(), {:harness_repair, token}, wait)
+
+    %{
+      state
+      | repair: Map.merge(repair, %{attempt: repair.attempt + 1, token: token, timer: timer})
+    }
+  end
+
+  defp repair_pass(%{repair: repair} = state) do
+    pending = Ledger.recover_pending(server: state.repo)
+    retrying = %{state | repair: %{repair | unwritten: %{}}}
+    state = Enum.reduce(repair.unwritten, retrying, &write_again/2)
+    repaired(state, pending)
+  end
+
+  defp write_again({run_id, {outcome, _reason}}, state) do
+    case write_terminal(state, run_id, outcome, nil) do
+      {:written, next} -> next
+      {:failed, reason} -> put_in(state.repair.unwritten[run_id], {outcome, reason})
+    end
+  end
+
+  defp repaired(%{repair: %{unwritten: unwritten} = repair} = state, :ok)
+       when map_size(unwritten) == 0 do
+    if repair.attempt > 1, do: Logger.info("harness: repaired after #{repair.attempt} tries")
+    %{state | repair: nil}
+  end
+
+  defp repaired(%{repair: %{attempt: attempt} = repair} = state, pending) do
+    left = %{
+      pending: pending,
+      unwritten: Map.new(repair.unwritten, fn {id, {_, r}} -> {id, r} end)
+    }
+
+    cond do
+      attempt == length(@repair_waits) ->
+        Logger.error(
+          "harness: gave up repairing after #{attempt} tries (#{inspect(left)}); " <>
+            "the next start reconciles what is left"
+        )
+
+        %{state | repair: nil}
+
+      attempt == 1 ->
+        Logger.warning("harness: could not repair yet (#{inspect(left)}); trying again")
+        arm_repair(state)
+
+      true ->
+        arm_repair(state)
+    end
+  end
+
   # --- Reconciliation + GC ------------------------------------------------
 
   defp reconcile(state) do
     opts = [server: state.repo]
 
-    case Ledger.recover_pending(opts) do
-      :ok -> :ok
-      {:error, reason} -> log_reconcile_scan_error({:pending, reason}, state)
-    end
+    state =
+      case Ledger.recover_pending(opts) do
+        :ok -> state
+        {:error, reason} -> repair(log_reconcile_scan_error({:pending, reason}, state), %{})
+      end
 
     case Ledger.active_runs(opts) do
       {:ok, []} ->
@@ -1778,6 +1878,7 @@ defmodule FermixCore.Harness.Manager do
       sign_in_opts: Keyword.get(opts, :sign_in, []),
       runs: %{},
       run_monitors: %{},
+      repair: nil,
       gc_timer: nil
     }
   end

@@ -5,6 +5,10 @@ defmodule FermixCore.Harness.ManagerTest do
   # All artifacts land under SafeRm tmp dirs; the vendor CLI is a generated stub.
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
+  alias FermixCore.Coding.Cutover
+  alias FermixCore.Coding.OneShot
   alias FermixCore.Coding.WorkerManager
   alias FermixCore.Harness.Adapters.ClaudeHeadless
   alias FermixCore.Harness.Adapters.CodexExec
@@ -17,6 +21,7 @@ defmodule FermixCore.Harness.ManagerTest do
   alias FermixCore.Harness.RunSupervisor
   alias FermixCore.Harness.SignIn
   alias FermixCore.Harness.VendorConfig
+  alias FermixCore.Harness.Workspace
   alias FermixCore.Memory.Repo
   alias FermixCore.Timeouts
   alias FermixCore.Tools.HarnessSupport
@@ -1034,6 +1039,97 @@ defmodule FermixCore.Harness.ManagerTest do
 
       assert %{cancelled: 1} = Manager.stop_all(manager)
       assert await_status(ctx.repo, other, "cancelled")
+    end
+  end
+
+  describe "a store or home write that fails while the engine runs" do
+    # A store under a name of its own, so the test can stop it and start it
+    # again while the home Repo keeps pointing at it.
+    setup do
+      unique = System.unique_integer([:positive])
+      store = :"harness_manager_named_store_#{unique}"
+      repo = :"harness_manager_named_repo_#{unique}"
+      dir = FermixTestSupport.SafeRm.make_tmp_dir!("harness-manager-named-store")
+      on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(dir) end)
+      path = MachineStore.path(dir)
+
+      store_spec =
+        Supervisor.child_spec({MachineStore, name: store, path: path, open?: true}, id: store)
+
+      start_supervised!(store_spec)
+
+      start_supervised!(
+        Supervisor.child_spec(
+          {Repo,
+           name: repo,
+           enabled: true,
+           coding_store: store,
+           database_path: Path.join(dir, "home.db")},
+          id: repo
+        )
+      )
+
+      %{repo: repo, store: store, store_spec: store_spec}
+    end
+
+    test "a claim an unanswered admission left behind is closed without a restart", ctx do
+      # What an admission whose store answered too late leaves: the home
+      # claimed the run, the machine reserved its folder, nothing published it.
+      {:ok, context} = Cutover.ensure(server: ctx.repo)
+      {:ok, roots} = Workspace.physical_roots([ctx.workspace])
+
+      run = %{
+        id: "hr_0a1b2c3d4e5f",
+        vendor: "codex",
+        status: "starting",
+        worktree_root: ctx.workspace,
+        lock_roots: roots
+      }
+
+      claim = OneShot.claim(run, context.home, 2)
+      assert {:ok, :claimed} = Repo.coding({:claim_run, context, claim}, server: ctx.repo)
+
+      assert {:ok, :reserved} =
+               MachineStore.operation({:one_shot, context.executor_id, {:start, run, claim}},
+                 server: ctx.store
+               )
+
+      manager = start_manager(ctx)
+      request = chat_request(ctx, completing_stub(ctx))
+      assert {:error, {:workspace_locked, _}} = Manager.start_run(request, manager)
+
+      assert %{repair: %{token: token}} = :sys.get_state(manager)
+      send(manager, {:harness_repair, token})
+      assert %{repair: nil} = :sys.get_state(manager)
+      assert {:ok, 0} = Repo.coding(:pending_run_count, server: ctx.repo)
+
+      assert {:ok, run_id} = Manager.start_run(request, manager)
+      assert await_status(ctx.repo, run_id, "completed")
+    end
+
+    test "a terminal write the store missed is written once it answers again", ctx do
+      run_id = seed_active_run(ctx.repo, ctx.workspace)
+      manager = start_manager(ctx)
+      :ok = stop_supervised(ctx.store)
+
+      log =
+        capture_log(fn ->
+          assert :ok = Manager.cancel(run_id, :owner, manager)
+          assert %{repair: %{token: token}} = :sys.get_state(manager)
+          send(manager, {:harness_repair, token})
+          assert %{repair: %{token: again}} = :sys.get_state(manager)
+          assert {:ok, %{status: "starting"}} = Ledger.get(run_id, server: ctx.repo)
+
+          start_supervised!(ctx.store_spec)
+          send(manager, {:harness_repair, again})
+          assert %{repair: nil} = :sys.get_state(manager)
+        end)
+
+      assert log =~ "harness run #{run_id} terminalize failed"
+      assert length(String.split(log, "could not repair yet")) == 2
+      assert {:ok, %{status: "cancelled"}} = Ledger.get(run_id, server: ctx.repo)
+      assert_receive {:delivered, "123", text}, @arrival_ms
+      assert text =~ "[run #{run_id}] cancelled"
     end
   end
 
