@@ -1,5 +1,6 @@
 defmodule FermixCore.Coding.BriefRecallTest do
   use ExUnit.Case, async: true
+  alias FermixCore.AgentLoop
   alias FermixCore.Capabilities.Builtin
   alias FermixCore.Capabilities.UntrustedContent
   alias FermixCore.Coding.BriefBatch
@@ -7,11 +8,16 @@ defmodule FermixCore.Coding.BriefRecallTest do
   alias FermixCore.Tools.CodingBrief
   import FermixTestSupport.CodeBriefs
 
+  @read {:tool, "coding_brief"}
+
   setup do
     c = start!() |> select()
     observe(c, 1)
     assert {:ok, %{saved: 1}} = BriefBatch.run(at(c, 500))
+    Map.merge(c, turn(c))
+  end
 
+  defp turn(c) do
     context = %{
       source_trust: :operator,
       agent_name: "main",
@@ -31,10 +37,18 @@ defmodule FermixCore.Coding.BriefRecallTest do
       metadata: %{mobile_request_type: "msg"}
     }
 
-    Map.merge(c, %{ctx: context, msg: msg})
+    %{ctx: context, msg: msg}
   end
 
-  test "only a verified private first-party turn with every provider approved can see a brief",
+  # The turn as the agent loop leaves it once the lookup's result entered it.
+  defp read(ctx), do: Map.update!(ctx, :outside_sources, &MapSet.put(&1, @read))
+
+  defp lookup(ctx, args \\ %{}) do
+    assert {:ok, %{success: true, output: text}} = CodingBrief.execute(args, ctx)
+    text
+  end
+
+  test "only a verified private first-party turn with every provider approved can read a brief",
        c do
     other = %{c.key | base_url: "https://unapproved.invalid"}
 
@@ -52,7 +66,7 @@ defmodule FermixCore.Coding.BriefRecallTest do
           %{ordered_routes: []}
         ] do
       context = Map.merge(c.ctx, override)
-      assert {nil, ^context} = BriefRecall.prepare(c.msg, context, c.opts)
+      assert ^context = BriefRecall.prepare(c.msg, context, c.opts)
       refute CodingBrief.advertise?(context)
       assert {:ok, %{success: false}} = CodingBrief.execute(%{}, context)
     end
@@ -62,8 +76,7 @@ defmodule FermixCore.Coding.BriefRecallTest do
           %{c.msg | metadata: %{}},
           %{c.msg | channel: "discord"}
         ] do
-      assert {nil, ctx} = BriefRecall.prepare(message, c.ctx, c.opts)
-      refute CodingBrief.advertise?(ctx)
+      refute CodingBrief.advertise?(BriefRecall.prepare(message, c.ctx, c.opts))
     end
 
     desktop = %{
@@ -73,78 +86,89 @@ defmodule FermixCore.Coding.BriefRecallTest do
       content: "Checkout"
     }
 
-    assert {note, _} = BriefRecall.prepare(desktop, %{c.ctx | channel: "companion"}, c.opts)
-    assert note =~ "Delay the rollout."
-    refute inspect(note) =~ c.dir
+    ctx = BriefRecall.prepare(desktop, %{c.ctx | channel: "companion"}, c.opts)
+    text = lookup(ctx, %{"project" => "Checkout"})
+    assert text =~ "Delay the rollout."
+    refute text =~ c.dir
 
-    assert {nil, _} =
-             BriefRecall.prepare(
-               put_in(desktop.metadata.caller, :daemon_descendant),
-               %{c.ctx | channel: "companion"},
-               c.opts
-             )
+    daemon = put_in(desktop.metadata.caller, :daemon_descendant)
+
+    refute CodingBrief.advertise?(
+             BriefRecall.prepare(daemon, %{c.ctx | channel: "companion"}, c.opts)
+           )
   end
 
-  test "a shared label in an ordinary personal request does not disable tools or expose a brief",
+  test "naming a shared project never makes a turn private before the agent reads a summary",
        c do
     for text <- [
-          "Remind me to ask for late checkout.",
-          "Buy some milk at checkout.",
-          "When is hotel checkout?"
+          "Remind me Friday to review the Checkout build.",
+          "Where did Checkout land?",
+          "Which project decisions are waiting for me?",
+          "Buy some milk at checkout."
         ] do
-      assert {nil, ctx} = BriefRecall.prepare(%{c.msg | content: text}, c.ctx, c.opts)
+      ctx = BriefRecall.prepare(%{c.msg | content: text}, c.ctx, c.opts)
       refute BriefRecall.exposed?(ctx)
+      refute Builtin.private_turn?(ctx)
       assert CodingBrief.advertise?(ctx)
     end
+  end
+
+  defmodule NoCall do
+    def chat(_, _, opts) do
+      send(Keyword.fetch!(opts, :test), :provider_called)
+      {:ok, %{content: "", tool_calls: [], provider_state: %{}, usage: %{}, model: "fixture"}}
+    end
+
+    def supports_streaming?, do: false
+  end
+
+  test "a turn holding a summary without its provider check never reaches a provider", c do
+    context = Map.merge(read(c.ctx), %{agent_name: "main", conversation_key: :brief})
+
+    assert {:error, reason} =
+             AgentLoop.run(
+               messages: [%{role: "user", content: "Where did Checkout land?"}],
+               routes: [{c.key, [adapter: NoCall, test: self()]}],
+               context: context
+             )
+
+    assert inspect(reason) =~ "private_scope_missing"
+    refute_received :provider_called
   end
 
   test "brief reads run with their own deadline outside the owner turn", c do
     owner = self()
 
-    assert {note, _} =
-             BriefRecall.prepare(
-               c.msg,
-               c.ctx,
-               Keyword.put(c.opts, :enabled?, fn ->
-                 send(owner, {:lookup_pid, self()})
-                 true
-               end)
-             )
+    enabled = fn ->
+      send(owner, {:lookup_pid, self()})
+      true
+    end
 
-    assert note =~ "Delay the rollout."
+    ctx = BriefRecall.prepare(c.msg, c.ctx, Keyword.put(c.opts, :enabled?, enabled))
+    assert lookup(ctx) =~ "Delay the rollout."
     assert_receive {:lookup_pid, pid}
     refute pid == owner
   end
 
-  test "the note is bounded and attributed, unrelated questions get no note and no outside content",
-       c do
-    assert {note, ctx} = BriefRecall.prepare(c.msg, c.ctx, c.opts)
-    assert String.length(note) <= 1200 and UntrustedContent.framed?(note)
-    assert note =~ "Delay the rollout." and note =~ "Agent"
-    assert BriefRecall.exposed?(ctx)
-
-    assert {nil, unrelated} =
-             BriefRecall.prepare(%{c.msg | content: "Who is coming to lunch?"}, c.ctx, c.opts)
-
-    refute BriefRecall.exposed?(unrelated)
-    assert CodingBrief.advertise?(unrelated)
+  test "the lookup is attributed and marks what it read as private outside content", c do
+    ctx = BriefRecall.prepare(c.msg, c.ctx, c.opts)
+    text = lookup(ctx)
+    assert text =~ "Delay the rollout." and text =~ "Agent"
+    refute text =~ c.source.account_id
     capability = Builtin.from_tool_module(CodingBrief)
     assert capability.policy_class == :read_only
     assert capability.metadata.private_result?
     assert Builtin.private_result?("coding_brief")
     refute Builtin.private_result?("memory_recall")
-    refute Builtin.private_turn?(unrelated)
-    assert Builtin.private_turn?(ctx)
+    refute Builtin.private_turn?(ctx)
+    assert Builtin.private_turn?(read(ctx))
     assert UntrustedContent.external?(capability)
-    assert UntrustedContent.outside_source(capability) == {:tool, "coding_brief"}
-    assert {:ok, %{success: true, output: text}} = CodingBrief.execute(%{}, unrelated)
-    assert text =~ "Delay the rollout."
-    refute text =~ c.source.account_id
-    assert {:ok, %{success: false}} = CodingBrief.execute(%{"path" => "/tmp"}, unrelated)
+    assert UntrustedContent.outside_source(capability) == @read
+    assert {:ok, %{success: false}} = CodingBrief.execute(%{"path" => "/tmp"}, ctx)
   end
 
   test "a correction or forgetting during a personal turn invalidates the in-flight answer", c do
-    {_, ctx} = BriefRecall.prepare(c.msg, c.ctx, c.opts)
+    ctx = read(BriefRecall.prepare(c.msg, c.ctx, c.opts))
     assert {:ok, %{rows: [row]}} = call(c, "list")
 
     edit = %{
@@ -158,15 +182,15 @@ defmodule FermixCore.Coding.BriefRecallTest do
     assert {:error, :brief_revoked} =
              BriefRecall.finish(ctx, %{outside_sources: ctx.outside_sources})
 
-    {latest, ctx} = BriefRecall.prepare(c.msg, c.ctx, c.opts)
-    assert latest =~ "We will decide on Friday."
+    ctx = BriefRecall.prepare(c.msg, c.ctx, c.opts)
+    assert lookup(ctx) =~ "We will decide on Friday."
     assert {:ok, _} = call(c, "forget", %{"task_id" => row["task_id"], "expected_rev" => rev})
     assert {:error, :brief_revoked} = BriefRecall.authorize(ctx)
   end
 
   test "sensitive provider options discard streaming and prevent an unapproved actual endpoint",
        c do
-    {_, ctx} = BriefRecall.prepare(c.msg, c.ctx, c.opts)
+    ctx = read(BriefRecall.prepare(c.msg, c.ctx, c.opts))
 
     assert {:error, :brief_revoked} =
              BriefRecall.provider_options(ctx, %{c.key | model: "another"}, [])
@@ -181,7 +205,7 @@ defmodule FermixCore.Coding.BriefRecallTest do
     refute CodingBrief.advertise?(%{ctx | channel: "discord"})
   end
 
-  test "asking what the owner decided for a named project recalls the correction even when it is settled",
+  test "asking for a named project recalls the owner's correction in place of the older brief",
        c do
     assert {:ok, %{rows: [row]}} = call(c, "list")
 
@@ -192,45 +216,37 @@ defmodule FermixCore.Coding.BriefRecallTest do
     }
 
     assert {:ok, _} = call(c, "correct", correction)
-
-    question = %{c.msg | content: "What did I decide for Checkout and why? Use the Code update."}
-    assert {note, ctx} = BriefRecall.prepare(question, c.ctx, c.opts)
-    assert BriefRecall.exposed?(ctx)
-    assert note =~ correction["text"]
-    refute note =~ "Delay the rollout."
+    text = lookup(BriefRecall.prepare(c.msg, c.ctx, c.opts), %{"project" => "checkout"})
+    assert text =~ correction["text"]
+    refute text =~ "Delay the rollout."
   end
 
-  test "an outstanding decision can surface on a general project follow-up, without flooding unrelated chat",
-       c do
-    assert {:ok, %{rows: [row]}} = call(c, "list")
+  test "a lookup across more shared projects than it reads names the ones it left out" do
+    labels = ~w(Checkout Alder Birch Cedar Larch Rowan)
+    c = start!(labels)
 
-    edit = %{
-      "task_id" => row["task_id"],
-      "expected_rev" => row["revision"],
-      "text" => "Need to choose the rollout date."
-    }
+    for {label, n} <- Enum.with_index(labels, 1) do
+      p = project(c, label) |> select()
+      observe(p, n, "Plan the #{label} launch.")
+    end
 
-    assert {:ok, _} = call(c, "correct", edit)
+    assert {:ok, %{saved: 4}} = BriefBatch.run(at(c, 900))
+    assert {:ok, %{saved: 2}} = BriefBatch.run(at(c, 1_000))
+    c = Map.merge(c, turn(c))
+    text = lookup(BriefRecall.prepare(c.msg, c.ctx, c.opts))
+    shown = Enum.filter(labels, &(text =~ "Plan the #{&1} launch."))
+    left = labels -- shown
+    assert length(shown) == 4
+    assert text =~ "Not read in this lookup: " <> Enum.join(Enum.sort(left), ", ")
 
-    assert {note, _} =
-             BriefRecall.prepare(
-               %{c.msg | content: "Which project decisions are waiting for me?"},
-               c.ctx,
-               c.opts
-             )
-
-    unrelated = %{c.msg | content: "What did I decide about the dress code for lunch?"}
-    assert {nil, ctx} = BriefRecall.prepare(unrelated, c.ctx, c.opts)
-    refute BriefRecall.exposed?(ctx)
-
-    assert note =~ "Need to choose the rollout date."
-
-    assert {nil, _} =
-             BriefRecall.prepare(%{c.msg | content: "What is the weather?"}, c.ctx, c.opts)
+    for label <- left do
+      assert lookup(BriefRecall.prepare(c.msg, c.ctx, c.opts), %{"project" => label}) =~
+               "Plan the #{label} launch."
+    end
   end
 
   test "a stale snapshot grants no lookup after revocation or a later re-enable", c do
-    assert {_, ctx} = BriefRecall.prepare(c.msg, c.ctx, c.opts)
+    ctx = BriefRecall.prepare(c.msg, c.ctx, c.opts)
     assert :ok = BriefRecall.authorize(ctx)
     assert {:ok, _} = call(c, "exclude", %{"expected_rev" => 1})
     assert {:error, :brief_revoked} = BriefRecall.authorize(ctx)

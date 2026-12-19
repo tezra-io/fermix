@@ -546,34 +546,43 @@ defmodule FermixCore.Agents.TurnRunnerTest do
     :ok
   end
 
+  # Plays `:script`, one argument-less tool call per step (a project lookup by
+  # default), then answers `:reply`, telling the test what its first step was
+  # offered and what each later step was handed.
   defmodule BriefLookupAdapter do
     def chat(messages, tools, opts) do
       send(opts[:test_pid], {:offered_briefs, messages, Enum.map(tools, & &1.name)})
-
-      {:ok,
-       %{
-         content: "",
-         tool_calls: [%{id: "ask", call_id: "ask", name: "coding_brief", arguments: "{}"}],
-         provider_state: %{},
-         usage: %{prompt_tokens: 1, completion_tokens: 2, total_tokens: 3},
-         model: "fixture"
-       }}
+      step(Keyword.get(opts, :script, ["coding_brief"]), opts)
     end
 
-    def continue(_state, results, opts) do
+    def continue(%{script: rest}, results, opts) do
       send(opts[:test_pid], {:brief_answer, results, opts})
-
-      {:ok,
-       %{
-         content: "Derived private answer",
-         tool_calls: [],
-         provider_state: %{},
-         usage: %{prompt_tokens: 1, completion_tokens: 2, total_tokens: 3},
-         model: "fixture"
-       }}
+      step(rest, opts)
     end
 
     def supports_streaming?, do: false
+
+    defp step([name | rest], _opts),
+      do: reply("", [%{id: name, call_id: name, name: name, arguments: "{}"}], rest)
+
+    defp step([], opts), do: reply(Keyword.get(opts, :reply, "Derived private answer"), [], [])
+
+    defp reply(content, calls, rest) do
+      {:ok,
+       %{
+         content: content,
+         tool_calls: calls,
+         provider_state: %{script: rest},
+         usage: %{prompt_tokens: 1, completion_tokens: 2, total_tokens: 3},
+         model: "fixture"
+       }}
+    end
+  end
+
+  # An action tool standing in for a reminder: it tells the test it ran.
+  def remind(_args, _context, test_pid) do
+    send(test_pid, {:reminded, self()})
+    {:ok, %{success: true, output: "Reminder saved.", error: nil}}
   end
 
   describe "project briefs in a real personal turn" do
@@ -630,15 +639,18 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       %{fixture: c, state: state, msg: msg}
     end
 
-    test "an injected note never enters replay, compaction, memory review or content traces",
+    test "a summary the lookup read never enters replay, compaction, memory review or content traces",
          ctx do
-      %{state: state, msg: msg} = ctx
+      %{msg: msg} = ctx
+      c = ctx.fixture
+      route = [adapter: BriefLookupAdapter, test_pid: self()]
+      state = %{ctx.state | ordered_routes: [{c.key, route}]}
 
-      assert {:ok, "captured", %{private_brief: true} = ran} =
+      assert {:ok, "Derived private answer", %{private_brief: true} = ran} =
                TurnRunner.run(msg, state, fn _ -> :ok end)
 
-      assert_receive {:captured_turn, messages, _, opts}
-      assert inspect(messages) =~ "Delay the rollout."
+      assert_receive {:brief_answer, results, opts}
+      assert inspect(results) =~ "Delay the rollout."
       assert opts[:agent] == "code_brief_reply"
       assert_receive {:telemetry, [:fermix, :agent, :message], _, event}
       refute Map.has_key?(event, :output)
@@ -652,7 +664,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       assert {:ok, _} = CodeBriefs.call(ctx.fixture, "exclude", %{"expected_rev" => 1})
 
       assert {:ok, _, later} =
-               TurnRunner.run(%{msg | content: "What about dinner?"}, state, fn _ -> :ok end)
+               TurnRunner.run(%{msg | content: "What about dinner?"}, ctx.state, fn _ -> :ok end)
 
       refute later[:private_brief]
       assert_receive {:captured_turn, replay, tools, _}
@@ -686,6 +698,69 @@ defmodule FermixCore.Agents.TurnRunnerTest do
 
       refute inspect(event) =~ "rollout"
       refute_received {:telemetry, [:fermix, :tool, :exec], _, %{tool: "coding_brief"}}
+    end
+
+    test "an action request that names a shared project keeps its tools and an ordinary reply",
+         ctx do
+      state = with_reminder(ctx, ["remind_owner"], "I will remind you on Friday.")
+      msg = %{ctx.msg | content: "Remind me Friday to review the Checkout build."}
+
+      assert {:ok, "I will remind you on Friday.", ran} =
+               TurnRunner.run(msg, state, fn _ -> :ok end)
+
+      refute ran[:private_brief]
+      assert_receive {:offered_briefs, prompt, offered}
+      assert "remind_owner" in offered and "coding_brief" in offered
+      refute inspect(prompt) =~ "Delay the rollout."
+      assert_receive {:reminded, _}
+      assert_receive {:brief_answer, results, opts}
+      assert inspect(results) =~ "Reminder saved."
+      refute opts[:agent] == "code_brief_reply"
+    end
+
+    test "once a turn reads a project summary, every other tool is refused and the answer stays private",
+         ctx do
+      state = with_reminder(ctx, ["coding_brief", "remind_owner"], "Derived private answer")
+      msg = %{ctx.msg | content: "What did we decide for Checkout? Remind me about it on Friday."}
+
+      assert {:ok, "Derived private answer", %{private_brief: true}} =
+               TurnRunner.run(msg, state, fn _ -> :ok end)
+
+      assert_receive {:brief_answer, read, _}
+      assert inspect(read) =~ "Delay the rollout."
+      assert_receive {:brief_answer, refused, opts}
+      assert inspect(refused) =~ "Private project summaries can only answer a question."
+      assert opts[:agent] == "code_brief_reply"
+      refute Keyword.has_key?(opts, :stream_callback)
+      refute_received {:reminded, _}
+    end
+
+    defp with_reminder(ctx, script, reply) do
+      action =
+        Capability.new(%{
+          name: "remind_owner",
+          description: "Save a reminder for the owner",
+          parameters: %{"type" => "object", "properties" => %{}},
+          kind: :builtin,
+          policy_class: :read_only,
+          executor: {__MODULE__, :remind, [self()]}
+        })
+
+      runtime = ctx.state.runtime_context
+
+      profile =
+        runtime.operator_profile
+        |> Map.update!(:capabilities, &[action | &1])
+        |> Map.update!(:dispatchable, &[action | &1])
+
+      runtime = %{
+        runtime
+        | operator_profile: profile,
+          harness_free_profiles: %{runtime.harness_free_profiles | operator: profile}
+      }
+
+      route = [adapter: BriefLookupAdapter, test_pid: self(), script: script, reply: reply]
+      %{ctx.state | runtime_context: runtime, ordered_routes: [{ctx.fixture.key, route}]}
     end
   end
 

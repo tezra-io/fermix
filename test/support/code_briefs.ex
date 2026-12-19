@@ -10,18 +10,19 @@ defmodule FermixTestSupport.CodeBriefs do
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
 
-  @spec start!() :: map()
-  def start! do
+  @doc "One granted repository per name; the first name is the project `c.project` names."
+  @spec start!([String.t()]) :: map()
+  def start!(names \\ ["Checkout"]) when is_list(names) and names != [] do
     root = SafeRm.make_tmp_dir!("code-briefs")
     on_exit(fn -> SafeRm.rm_rf!(root) end)
-    dir = Path.join(root, "Checkout")
-    File.mkdir_p!(Path.join(dir, ".git"))
+    for name <- names, do: File.mkdir_p!(Path.join([root, name, ".git"]))
     store = CodingStore.start!()
 
     repo =
       start_supervised!(
         {Repo,
-         name: nil, enabled: true, coding_store: store, database_path: Path.join(root, "home.db")}
+         name: nil, enabled: true, coding_store: store, database_path: Path.join(root, "home.db")},
+        id: make_ref()
       )
 
     index =
@@ -33,7 +34,8 @@ defmodule FermixTestSupport.CodeBriefs do
          enabled?: fn -> true end,
          watch: fn _ -> {:ok, []} end,
          profile_mark: fn _ -> :fixture end,
-         scan: fn _, _, _ -> {:ok, %{changed: 0, cursor: nil}} end}
+         scan: fn _, _, _ -> {:ok, %{changed: 0, cursor: nil}} end},
+        id: make_ref()
       )
 
     check = fn vendor, _ -> %{vendor: vendor, account_id: "cli", ready: true, state: :ready} end
@@ -78,27 +80,43 @@ defmodule FermixTestSupport.CodeBriefs do
     assert {:ok, s, _} = Service.open(identity, opts)
     assert {:ok, _} = Service.call(s, request(s, "continue", %{"expected_rev" => 0}))
 
-    assert {:ok, %{folders: [%{folder_id: folder, revision: rev}]}} =
-             Service.call(s, request(s, "folders"))
+    assert {:ok, %{folders: folders}} = Service.call(s, request(s, "folders"))
+    assert length(folders) == length(names)
 
-    assert {:ok, _} =
-             Service.call(s, request(s, "grant", %{"folder_id" => folder, "expected_rev" => rev}))
+    for %{folder_id: folder, revision: rev} <- folders do
+      grant = %{"folder_id" => folder, "expected_rev" => rev}
+      assert {:ok, _} = Service.call(s, request(s, "grant", grant))
+    end
 
-    assert {:ok, %{projects: [%{project_id: project}]}} = Service.call(s, request(s, "projects"))
+    assert {:ok, %{projects: rows}} = Service.call(s, request(s, "projects"))
     assert {:ok, all} = MachineStore.operation({:catalog, :sources}, server: store)
     source = Enum.find(all, &(&1.vendor == "codex"))
+
+    projects =
+      for %{project_id: id, label: label, destinations: [%{"folder_id" => folder}]} <- rows,
+          do: %{project: id, label: label, folder: folder, dir: Path.join(root, label)}
+
+    main = Enum.find(projects, &(&1.label == hd(names)))
 
     %{
       s: s,
       opts: opts,
-      project: project,
-      dir: dir,
-      folder: folder,
+      project: main.project,
+      dir: main.dir,
+      folder: main.folder,
+      projects: projects,
       store: store,
       source: source,
       key: key,
       now: now
     }
+  end
+
+  @doc "The same fixture, aimed at another of its projects."
+  @spec project(map(), String.t()) :: map()
+  def project(c, label) do
+    p = Enum.find(c.projects, &(&1.label == label))
+    %{c | project: p.project, folder: p.folder, dir: p.dir}
   end
 
   @spec observe(map(), integer(), String.t()) :: :ok
