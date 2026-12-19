@@ -191,6 +191,61 @@ defmodule FermixCoding.CodexTest do
     end
   end
 
+  # Codex 0.179.0's app-server signed out three ways, as recorded
+  # (fixtures/README.md): each turn ends signed_out in Codex's own words, at
+  # its last error, never at one Codex says it will retry.
+  test "a recorded signed-out Codex ends the turn signed_out, in its words, at its last error" do
+    for name <- ~w(not_signed_in refresh_failed refused) do
+      lines = recording(name)
+      opened = Enum.find_value(lines, &(&1["id"] == 2 and &1["result"]))
+      errors = Enum.filter(lines, &(&1["method"] == "error"))
+      last = List.last(errors)
+      assert last["params"]["willRetry"] == false
+      retried = Enum.count(errors, & &1["params"]["willRetry"])
+      policy = %{"sandbox" => "read-only", "approval" => "on-request", "reviewer" => "user"}
+      s = Codex.new(%{"cwd" => opened["cwd"], "permissions" => policy})
+
+      assert {:ok, s, [{:write, %{"id" => 1}}]} =
+               Codex.control(s, %{"type" => "open", "native_id" => nil})
+
+      {s, said} = Enum.reduce(lines, {s, []}, &replay/2)
+      assert s.stage == :done
+      said = Enum.reverse(said)
+      assert [{^last, ended}] = for({line, %{"type" => "error"} = e} <- said, do: {line, e})
+      words = last["params"]["error"]["message"]
+      assert ended == %{"type" => "error", "code" => "signed_out", "vendor_message" => words}
+      retries = for {_, %{"kind" => "progress", "phase" => "retry"}} <- said, do: :retry
+      assert length(retries) == retried, name
+    end
+
+    assert Enum.count(recording("not_signed_in"), &(&1["params"]["willRetry"] == true)) == 9
+  end
+
+  defp recording(name) do
+    __DIR__
+    |> Path.join("fixtures/codex_0_179_0_app_server_#{name}.jsonl")
+    |> File.read!()
+    |> String.split("\n", trim: true)
+    |> Enum.map(&Jason.decode!/1)
+  end
+
+  # One recorded line through the driver as the worker feeds it, each event
+  # kept with its line; the send goes once the thread is bound, as the
+  # engine's does.
+  defp replay(line, {s, said}) do
+    assert {:ok, s, actions} = Codex.native(s, line)
+    said = Enum.reverse(for({:event, e} <- actions, do: {line, e})) ++ said
+
+    if Enum.any?(actions, &match?({:event, %{"type" => "bound"}}, &1)) do
+      assert {:ok, s, [{:write, %{"id" => 3, "method" => "turn/start"}}]} =
+               Codex.control(s, %{"type" => "send", "text" => "Reply with the word ready."})
+
+      {s, said}
+    else
+      {s, said}
+    end
+  end
+
   test "only the matching native contention reply marks the session watch-only" do
     {s, _} = init("thread-A")
 
