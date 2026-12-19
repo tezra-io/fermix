@@ -8,6 +8,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Mistral 5 Flash on the Mistral provider.** The Mistral model list offers
+  `mistral-5-flash`, Mistral's fast open-weight model, a public preview. A
+  conversation on it compacts against the 1,048,576-token window Mistral's API
+  serves. The default stays `mistral-large-latest`.
 - **GPT-Live-1.2 in Talk to Fermix, and OpenAI's newer Live voices.** The
   Voice model menu offers `gpt-live-1.2`, OpenAI's newest GPT-Live model, above
   `gpt-live-1.1`; a call on it hears, speaks and hands tasks to the Fermix agent

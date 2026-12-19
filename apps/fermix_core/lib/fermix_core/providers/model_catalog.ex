@@ -474,11 +474,15 @@ defmodule FermixCore.Providers.ModelCatalog do
   # serve a 128k context window ([verify] against docs.mistral.ai/models when
   # adding tiers); `reasoning_effort` is omitted (see the descriptor entry).
   #
-  # Mistral Large 4 is the one pinned id: a public preview from 2026-10-06 that
+  # Mistral Large 4 is one of two pinned ids: a public preview from 2026-10-06 that
   # no `-latest` alias names yet, listed by `GET /v1/models` as
   # `mistral-large-4-0`. Mistral announces a 1M window, but the window its API
   # serves is listed at 524,288 tokens, and `context_window` is the compaction
   # denominator, so it takes the served figure. It does not move the default.
+  #
+  # Mistral 5 Flash is the other: a public preview that no `-latest` alias
+  # names, listed by `GET /v1/models` as `mistral-5-flash` (alias
+  # `mistral-5-0-flash`) with a 1,048,576-token window (read 2026-12-19).
   @mistral [
     %Entry{
       id: "mistral-large-latest",
@@ -495,6 +499,11 @@ defmodule FermixCore.Providers.ModelCatalog do
       id: "mistral-small-latest",
       label: "Mistral Small (fast, cheap)",
       context_window: 128_000
+    },
+    %Entry{
+      id: "mistral-5-flash",
+      label: "Mistral 5 Flash (preview)",
+      context_window: 1_048_576
     }
   ]
 

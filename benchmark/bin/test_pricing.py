@@ -567,6 +567,16 @@ def test_mistral_publishes_a_cached_input_discount():
         assert rate.cached_input_per_mtok == pytest.approx(0.1 * rate.input_per_mtok), model
 
 
+def test_mistral_5_flash_is_carded_at_its_published_rates():
+    # Read first-party 2026-12-19: 0.21 in, 0.60 out, and a cached-input rate
+    # published as 0.025, which is NOT the -90% of the three rolling tiers.
+    rate = pricing.CARD[("mistral", "mistral-5-flash")]
+    assert rate.input_per_mtok == pytest.approx(0.21)
+    assert rate.output_per_mtok == pytest.approx(0.60)
+    assert rate.cached_input_per_mtok == pytest.approx(0.025)
+    assert pricing.classification("mistral", "mistral-5-flash") == "priced"
+
+
 def test_mistral_large_really_is_cheaper_than_mistral_medium():
     # Not a transposition: Large 3 is the open-weight generalist and took a ~75%
     # cut in Dec 2025; Medium 3.5 is the frontier agentic tier.
