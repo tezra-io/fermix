@@ -3,46 +3,13 @@ defmodule FermixCore.Coding.Store.Projects do
   A home owns project names and destination references. Each computer
   owns the corresponding folder grants. A reference never grants access.
   First Send reads the destination in the same transaction as its route.
+  This module is the records, run inside `Memory.Repo`; the requests that
+  reach them are `Coding.Home.Projects`.
   """
   alias FermixCore.Coding.Executor.Native
-  alias FermixCore.Coding.Home.Route
-  alias FermixCore.Memory.Repo
   alias FermixCore.StoreSql, as: DB
 
   @key "home=? AND owner=? AND project_id=?"
-
-  @spec call(map(), map()) :: {:ok, map()} | {:error, term()}
-  def call(s, %{"type" => "coding_projects"} = req) do
-    home(s, {:list, s, req["cursor"], Map.get(req, "limit", 50)})
-  end
-
-  def call(s, %{"type" => "coding_grant"} = req) do
-    with {:ok, approved} <- Route.call(s, req),
-         {:ok, _} <- home(s, {:discover, s, normalize(approved)}) do
-      {:ok, approved}
-    end
-  end
-
-  def call(s, %{"type" => op} = req)
-      when op in ["coding_project_create", "coding_project_attach"] do
-    lookup =
-      Map.take(req, ~w(coding_v request_id executor_id binding_revision folder_id))
-      |> Map.put("type", "coding_destination")
-
-    with {:ok, folder} <- Route.call(s, lookup) do
-      home(s, {:write, s, req, normalize(folder)})
-    end
-  end
-
-  def call(s, %{"type" => "coding_project_" <> _} = req), do: home(s, {:write, s, req, nil})
-
-  defp home(s, op), do: Repo.coding({:projects, op}, server: s.repo)
-
-  defp normalize(row) do
-    for key <- ~w(project_id name worktree_name folder_revision folder_id)a,
-        into: %{},
-        do: {key, Map.get(row, key, row[Atom.to_string(key)])}
-  end
 
   @spec execute(term(), tuple()) :: {:ok, term()} | {:error, term()}
   def execute(conn, {:list, s, cursor, limit}) when limit in 1..50 do

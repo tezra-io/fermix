@@ -17,11 +17,11 @@ defmodule FermixCore.Coding.Home.Service do
   alias FermixCore.Coding.Home.Cutover
   alias FermixCore.Coding.Home.Dictation
   alias FermixCore.Coding.Home.Follow
+  alias FermixCore.Coding.Home.Projects
   alias FermixCore.Coding.Home.Requests
   alias FermixCore.Coding.Home.Route
   alias FermixCore.Coding.Home.Sync
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Store.Projects
   alias FermixCore.Coding.Telemetry
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.MachineStore
