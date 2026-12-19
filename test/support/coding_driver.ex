@@ -45,7 +45,7 @@ defmodule FermixTestSupport.CodingDriver do
     IFS= read -r open
     printf '%s\n' '{"type":"bound","native_id":"session-A"}'
     IFS= read -r prompt
-    printf '%s\n' '{"type":"item","kind":"progress","text":"Testing"}'
+    printf '%s\n' '{"type":"item","kind":"progress","phase":"thinking"}'
     printf '%s\n' '{"type":"decision","ref":"link-1","kind":"command","title":"Run tests","detail":"make test","choices":[{"id":"yes","kind":"allow_once","label":"Allow once"},{"id":"no","kind":"deny","label":"Deny"}]}'
     IFS= read -r answer
     printf '%s\n' "$answer" >> answers

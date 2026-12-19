@@ -2064,8 +2064,12 @@ takes effect; the turn's outcome, `completed`, `failed`, `stopped` or
 connection's tail ended. With `status` `progress` it also carries `seq`,
 the newest position of the session's live view.
 
-`pending` holds live cards. If a card says `must_open`, fetch
-`coding_decision` using its ID before offering a response. Use only the
+`pending`, in the `coding_live` and `coding_open` replies, holds the
+session's waiting cards, each a whole card (`coding_decision_card` in
+coding.schema.json). When together they pass 10,000 bytes, each is its
+header instead (`coding_decision_header`): `decision_id`, `turn_id`,
+`task_id`, `kind` and `must_open: true`, and nothing else. For a header,
+fetch `coding_decision` using its ID before offering a response. Use only the
 displayed actions and field options. `coding_answer` must identify the
 exact turn, task revision, decision, digest, and selected choice. Question
 answers are a list of `field_id` and `value` pairs. Never reconstruct a

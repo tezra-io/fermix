@@ -2220,7 +2220,7 @@
           }
         },
         "pending": {
-          "type": "array"
+          "$ref": "#/$defs/coding_pending"
         },
         "seq": {
           "type": "integer"
@@ -2562,6 +2562,9 @@
           "items": {
             "$ref": "#/$defs/coding_live_item"
           }
+        },
+        "pending": {
+          "$ref": "#/$defs/coding_pending"
         }
       }
     },
@@ -4147,6 +4150,17 @@
         }
       }
     },
+    "coding_decision_kind": {
+      "enum": [
+        "command",
+        "edit",
+        "permission",
+        "question",
+        "tool",
+        "network",
+        "elicitation"
+      ]
+    },
     "coding_decision_card": {
       "type": "object",
       "additionalProperties": false,
@@ -4175,15 +4189,7 @@
           "minLength": 1
         },
         "kind": {
-          "enum": [
-            "command",
-            "edit",
-            "permission",
-            "question",
-            "tool",
-            "network",
-            "elicitation"
-          ]
+          "$ref": "#/$defs/coding_decision_kind"
         },
         "title": {
           "type": "string",
@@ -4289,6 +4295,50 @@
         "blocked_reason": {
           "const": "action_too_large"
         }
+      }
+    },
+    "coding_decision_header": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "decision_id",
+        "turn_id",
+        "task_id",
+        "kind",
+        "must_open"
+      ],
+      "properties": {
+        "decision_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "task_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "$ref": "#/$defs/coding_decision_kind"
+        },
+        "must_open": {
+          "const": true
+        }
+      }
+    },
+    "coding_pending": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/coding_decision_card"
+          },
+          {
+            "$ref": "#/$defs/coding_decision_header"
+          }
+        ]
       }
     },
     "through_seq": {

@@ -897,6 +897,26 @@ defmodule FermixCore.Coding.WireRepliesTest do
     reply
   end
 
+  # The scripted CLI, its card's detail that many bytes long.
+  defp long_card(bytes) do
+    fn task, request, opts ->
+      {:ok, %{argv: ["-c", script]} = launch} = CodingDriver.prepare(task, request, opts)
+      long = String.replace(script, ~s("detail":"make test"), ~s("detail":"#{fill(bytes)}"))
+      assert long != script
+      {:ok, %{launch | argv: ["-c", long]}}
+    end
+  end
+
+  defp fill(bytes), do: String.duplicate("x", bytes)
+
+  # The two replies that carry a session's waiting cards.
+  defp carriers(s, id) do
+    [
+      {"coding_open_result", call(s, "open", %{"task_id" => id})},
+      {"coding_live_result", call(s, "live", %{"task_id" => id, "after_seq" => 0})}
+    ]
+  end
+
   test "the Code hello holds to its schema and its golden", ctx do
     frame = Protocol.wire(Map.merge(ctx.hello, %{type: "coding_hello", primary_epoch: 3}))
     held(frame, "coding_hello", "coding_hello")
@@ -946,6 +966,39 @@ defmodule FermixCore.Coding.WireRepliesTest do
     inbox = held(call(ctx.s, "inbox", %{}), "coding_inbox_result", "r16")
     retyped = put_in(inbox, ["notices", Access.at(0), "kind"], "interrupted")
     refute errors(retyped, "coding_inbox_result") == []
+  end
+
+  # A waiting card rides the open and live replies whole until the cards
+  # pass 10,000 bytes; past that each rides as its header, which says to
+  # fetch the card. Either way each entry of `pending` is one the contract
+  # names, and nothing else is.
+  test "a waiting card rides the open and live replies whole, as the card schema says", ctx do
+    {_sent, %{"task_id" => id}} = waiting(ctx)
+
+    for {name, reply} <- carriers(ctx.s, id) do
+      assert errors(reply, name) == [], name
+      assert [card] = reply["pending"]
+      assert errors(card, "coding_decision_card") == [], name
+      refute errors(%{reply | "pending" => [Map.put(card, "must_open", true)]}, name) == []
+      refute errors(%{reply | "pending" => [Map.delete(card, "digest")]}, name) == []
+    end
+  end
+
+  test "a card past 10,000 bytes rides the open and live replies as its header", ctx do
+    s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, long_card(12_000))}
+    {_sent, %{"task_id" => id}} = waiting(%{ctx | s: s})
+
+    for {name, reply} <- carriers(s, id) do
+      assert errors(reply, name) == [], name
+      assert [%{"must_open" => true, "decision_id" => decision} = header] = reply["pending"]
+      assert errors(header, "coding_decision_header") == [], name
+      refute errors(%{reply | "pending" => [Map.delete(header, "kind")]}, name) == []
+      refute errors(%{reply | "pending" => [Map.put(header, "title", "Run")]}, name) == []
+      card = call(s, "decision", %{"task_id" => id, "decision_id" => decision})
+      assert errors(card, "coding_decision_card") == []
+      assert card["detail"] == fill(12_000)
+      assert Map.take(card, Map.keys(header)) == Map.delete(header, "must_open")
+    end
   end
 
   # A folder's size is the filesystem's own, so it is left out of the
