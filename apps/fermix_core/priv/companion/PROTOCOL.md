@@ -1819,10 +1819,19 @@ original request ID. Never resend a start or approval automatically.
 
 List and open rows identify the execution `folder_id` and `folder_revision`,
 task `revision`, `project_id`, `project_label` and `project_revision`,
-`agent`, `source`, `holder`, `activity`, `observed_at`, `updated_at`,
+`agent`, `holder`, `activity`, `observed_at`, `updated_at`,
 `selected_model`, `effective_model`, `active_turn_id`, `active_agent`,
 `needs_input`, `last_result`, `unread_count`, `children` and latest
 `review_id`. The home attaches the current project label and unread count.
+A row no longer carries `source`, the agent's own word for where a session
+came from; a helper's row from `coding_children` keeps it. `holder` is one
+of `managed`, `external`, `idle` and `unknown`; read the hold from
+`activity` and `restriction`, which carry it as well. `coding.schema.json`
+holds the shape of a row (`coding_row`), an item (`coding_item`, its
+`kind` one of `coding_item_kind`), coverage and the list, rows, open,
+history and live replies, with a golden reply for each in
+`fixtures/coding_replies.jsonl`. Every history item, a `gap` included,
+carries an `item_id`.
 The primary model stays attached to the task even during review. Unknown
 observations and handles are null. Pages carry `coverage` for each source
 with its agent, state and last observation in Unix seconds. An

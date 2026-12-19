@@ -187,7 +187,6 @@ defmodule FermixCore.Coding.Executor do
           :source_revision,
           :spec_id,
           :purpose,
-          :source,
           :holder,
           :activity
         ])

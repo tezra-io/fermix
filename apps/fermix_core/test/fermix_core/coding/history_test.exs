@@ -779,6 +779,50 @@ defmodule FermixCore.Coding.HistoryTest do
     assert plain.attachments == [%{kind: "picture"}]
   end
 
+  test "every item a Claude history page sends holds to the item schema", ctx do
+    schema =
+      Path.expand("../../../priv/companion/coding.schema.json", __DIR__)
+      |> File.read!()
+      |> Jason.decode!()
+
+    use = fn id, name, input -> %{type: "tool_use", id: id, name: name, input: input} end
+    result = %{type: "tool_result", tool_use_id: "call-1", content: "ok"}
+
+    rows = [
+      %{type: "user", uuid: "user-1", message: %{content: "Check the totals"}},
+      %{
+        type: "assistant",
+        uuid: "reply-1",
+        message: %{
+          content: [
+            %{type: "text", text: "Looking."},
+            use.("call-1", "Bash", %{command: "make totals", description: "Run totals"}),
+            use.("call-2", "Edit", %{file_path: Path.join(ctx.root, "a.txt")}),
+            use.("call-3", "WebSearch", %{query: "ledger"}),
+            use.("call-4", "Task", %{description: "Check", subagent_type: "general-purpose"})
+          ]
+        }
+      },
+      %{type: "user", uuid: "user-2", message: %{content: [result]}},
+      %{type: "assistant", uuid: "reply-2", message: %{content: "Done."}}
+    ]
+
+    line = &(Jason.encode!(Map.merge(&1, %{sessionId: @id, cwd: ctx.root})) <> "\n")
+    File.write!(ctx.task.source_path, Enum.map_join(rows, "", line) <> "{broken\n")
+
+    for audience <- [:phone, :desktop] do
+      assert {:ok, %{items: items}} = History.page(ctx.task, audience, %{}, ctx.opts)
+      kinds = items |> Enum.map(& &1.kind) |> Enum.uniq()
+      assert ~w(user reply command files tool subagent tool_result gap) -- kinds == []
+
+      for item <- items do
+        wire = item |> Jason.encode!() |> Jason.decode!()
+        ref = FermixTestSupport.WireSchema.ref("coding_item")
+        assert FermixTestSupport.WireSchema.errors(wire, ref, schema) == [], inspect(item)
+      end
+    end
+  end
+
   test "a Codex message lists its pictures and the files Fermix named after it" do
     copies = "/copies"
     text = "Check these\n\nAttached files:\n- notes.txt: /copies/n1.txt"

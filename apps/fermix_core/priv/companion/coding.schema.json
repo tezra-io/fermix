@@ -12,6 +12,619 @@
         "scan_stopped"
       ]
     },
+    "coding_activity": {
+      "enum": [
+        "running",
+        "stopping",
+        "needs_answer",
+        "open_elsewhere",
+        "idle"
+      ]
+    },
+    "coding_restriction": {
+      "enum": [
+        "missing_cli",
+        "access_required",
+        "stopping",
+        "vendor_config_changed",
+        "external_writer",
+        "outcome_unknown",
+        "missing_native_session",
+        "verification_required",
+        "folder_unavailable",
+        "folder_unreadable"
+      ]
+    },
+    "coding_action": {
+      "enum": [
+        "open",
+        "history",
+        "options",
+        "turn",
+        "fork",
+        "update",
+        "forget",
+        "grant",
+        "answer",
+        "cancel",
+        "steer",
+        "configuration",
+        "notify"
+      ]
+    },
+    "coding_holder": {
+      "enum": [
+        "managed",
+        "external",
+        "idle",
+        "unknown"
+      ]
+    },
+    "coding_coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "agent",
+        "state"
+      ],
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "missing",
+            "indexing",
+            "complete",
+            "incomplete"
+          ]
+        },
+        "observed_at": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "reason": {
+          "$ref": "#/$defs/coverage_reason"
+        },
+        "observation": {
+          "enum": [
+            "starting",
+            "live",
+            "refresh_only",
+            "paused"
+          ]
+        }
+      }
+    },
+    "coding_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task_id",
+        "revision",
+        "title",
+        "agent",
+        "activity",
+        "allowed_actions",
+        "restricted"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        },
+        "agent": {
+          "enum": [
+            "claude",
+            "codex"
+          ]
+        },
+        "activity": {
+          "$ref": "#/$defs/coding_activity"
+        },
+        "allowed_actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/coding_action"
+          }
+        },
+        "restricted": {
+          "type": "boolean"
+        },
+        "restriction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/coding_restriction"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "holder": {
+          "$ref": "#/$defs/coding_holder"
+        },
+        "folder_id": {
+          "type": "string"
+        },
+        "folder_name": {
+          "type": "string"
+        },
+        "folder_revision": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "project_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "project_label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "project_revision": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "unread_count": {
+          "type": "integer"
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "archived": {
+          "type": "boolean"
+        },
+        "children": {
+          "type": "integer"
+        },
+        "configuration_pending": {
+          "type": "boolean"
+        },
+        "needs_input": {
+          "type": "boolean"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "selected_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "effective_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "model_state": {
+          "enum": [
+            "confirmed",
+            "pending",
+            "unknown"
+          ]
+        },
+        "last_result": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "review_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "active_turn_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "active_agent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "observed_at": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "updated_at": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "coding_item_kind": {
+      "enum": [
+        "user",
+        "reply",
+        "plan",
+        "summary",
+        "command",
+        "files",
+        "tool",
+        "tool_result",
+        "subagent",
+        "checklist",
+        "compaction",
+        "warning",
+        "gap"
+      ]
+    },
+    "coding_attachment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "picture",
+            "file"
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "coding_item": {
+      "type": "object",
+      "required": [
+        "kind",
+        "item_id"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/coding_item_kind"
+        },
+        "item_id": {
+          "type": "string"
+        },
+        "turn_ref": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/coding_attachment"
+          }
+        }
+      }
+    },
+    "coding_list_result": {
+      "type": "object",
+      "required": [
+        "revision",
+        "rows",
+        "next_cursor",
+        "coverage",
+        "change_cursor"
+      ],
+      "properties": {
+        "executor_id": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/coding_row"
+          }
+        },
+        "next_cursor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "coverage": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/coding_coverage"
+          }
+        },
+        "change_cursor": {
+          "type": "string"
+        }
+      }
+    },
+    "coding_rows": {
+      "type": "object",
+      "required": [
+        "type",
+        "executor_id",
+        "from_cursor",
+        "change_cursor",
+        "revision",
+        "rows",
+        "removed",
+        "coverage",
+        "more"
+      ],
+      "properties": {
+        "type": {
+          "const": "coding_rows"
+        },
+        "coding_v": {
+          "const": 1
+        },
+        "executor_id": {
+          "type": "string"
+        },
+        "from_cursor": {
+          "type": "string"
+        },
+        "change_cursor": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/coding_row"
+          }
+        },
+        "removed": {
+          "type": "array"
+        },
+        "coverage": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/coding_coverage"
+          }
+        },
+        "more": {
+          "type": "boolean"
+        }
+      }
+    },
+    "coding_history_result": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/coding_item"
+          }
+        },
+        "next_cursor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "task_id": {
+          "type": "string"
+        }
+      }
+    },
+    "coding_live_result": {
+      "type": "object",
+      "required": [
+        "items",
+        "seq",
+        "tail"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/coding_item"
+          }
+        },
+        "pending": {
+          "type": "array"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "resync": {
+          "type": "boolean"
+        },
+        "tail": {
+          "type": "boolean"
+        }
+      }
+    },
+    "coding_open_result": {
+      "type": "object",
+      "required": [
+        "executor_id",
+        "task_id",
+        "revision",
+        "agent",
+        "activity",
+        "allowed_actions"
+      ],
+      "properties": {
+        "executor_id": {
+          "type": "string"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "agent": {
+          "enum": [
+            "claude",
+            "codex"
+          ]
+        },
+        "activity": {
+          "$ref": "#/$defs/coding_activity"
+        },
+        "allowed_actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/coding_action"
+          }
+        },
+        "restriction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/coding_restriction"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "holder": {
+          "$ref": "#/$defs/coding_holder"
+        },
+        "tail": {
+          "type": "boolean"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/coding_item"
+          }
+        }
+      }
+    },
     "through_seq": {
       "type": "integer",
       "minimum": 0,

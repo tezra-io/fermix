@@ -335,8 +335,9 @@ defmodule FermixCore.Coding.Pages do
     )
     |> place(folder, cwd)
     # The store's own word decides the actions and the state above; the
-    # apps read `activity` and `last_result`, never it.
-    |> Map.delete(:status)
+    # apps read `activity` and `last_result`, never it. The vendor's own
+    # word for where a session came from stays on its helpers' rows.
+    |> Map.drop([:status, :source])
   end
 
   # Every row names its working folder, which can be below the project

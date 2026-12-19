@@ -96,7 +96,7 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
              MachineStore.operation({:catalog, {:delta, c.source, [doc]}}, server: c.store)
 
     assert {:ok, %{rows: rows}} = Service.call(c.s, request(c.s, "list"))
-    task = Enum.find(rows, &(&1.source == "exec"))
+    task = Enum.find(rows, &(&1.task_id != c.task.task_id))
     view = %{c | entry: doc, rollout: doc.source_path, task: task}
     assert {:ok, %{armed: true}} = notify(view, task.revision, true)
 

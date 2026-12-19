@@ -417,7 +417,7 @@ defmodule FermixCore.Coding.History do
           {:error, :partial_history}
 
         [_] ->
-          gap = %{kind: "gap", reason: "item_too_large"}
+          gap = gap(task, offset, "item_too_large")
           {:ok, {[{[offset, group], [gap]}], [offset + @line_cap, "discard"]}}
       end
     end
@@ -483,7 +483,7 @@ defmodule FermixCore.Coding.History do
             native_entry(task, client, position, row, acc)
 
           {:error, _reason} when client in [:phone, :desktop] ->
-            invalid(position, acc)
+            invalid(task, position, acc)
 
           _ ->
             acc
@@ -493,10 +493,18 @@ defmodule FermixCore.Coding.History do
     {:ok, {Enum.reverse(entries), [after_line, last]}}
   end
 
-  defp invalid(position, {entries, group}) do
-    gap = %{kind: "gap", reason: "invalid_record"}
-    {[{[position, group], [gap]} | entries], nil}
+  defp invalid(task, position, {entries, group}) do
+    {[{[position, group], [gap(task, position, "invalid_record")]} | entries], nil}
   end
+
+  # A gap is an item like any other: its ID names its place in the
+  # session's transcript, the same on every read.
+  defp gap(task, offset, reason),
+    do: %{
+      kind: "gap",
+      reason: reason,
+      item_id: Protocol.digest(%{task: task.task_id, gap: offset})
+    }
 
   # A helper's rows are its own line, outside its session's turns.
   defp native_entry(task, client, position, row, {entries, group}) do
@@ -652,7 +660,9 @@ defmodule FermixCore.Coding.History do
     bytes = byte_size(Jason.encode!(item)) + 1
 
     if bytes > @budget do
-      gap = %{kind: "gap", reason: "item_too_large"}
+      gap =
+        Map.merge(%{kind: "gap", reason: "item_too_large"}, Map.take(item, [:item_id, :turn_ref]))
+
       {gap, byte_size(Jason.encode!(gap)) + 1}
     else
       {item, bytes}
