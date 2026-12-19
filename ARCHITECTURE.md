@@ -1627,7 +1627,9 @@ before answering calls. A writer failure restarts its dependents under
 Discovery has a separate restart budget. `Coding.Executor.RestartGuard` gives an
 exhausted subtree a local cooldown and starts its infrastructure again
 without restarting chat, once a minute and at most 30 times; past that it
-stays stopped until the engine restarts. Losing discovery alone leaves
+stays stopped until the engine restarts. A start ends the count only once
+the subtree has stayed up a minute, so one that starts and fails again (its
+store failing in `handle_continue`) is one more retry. Losing discovery alone leaves
 running work intact.
 The private `WorkerManager` opens the packaged `erlexec` on demand with
 `coding.boot`, verifies the build and watches each operation owner. Only

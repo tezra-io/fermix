@@ -4,6 +4,9 @@ defmodule FermixCore.Coding.Executor.RestartGuard do
   ordinary failures. An exhausted restart budget delays its next start
   locally instead of restarting the home: it is tried again once a minute,
   at most 30 times, then it stays stopped until the engine restarts.
+  A start ends the failure only once the subsystem has stayed up for a
+  minute; one that starts and fails again before that (its store failing
+  in `handle_continue`, say) counts as one more retry.
   One failure is logged when it starts and once when it ends, whether the
   subsystem runs again or the retries run out.
   Only infrastructure is restarted. A paid turn is never a child spec here.
@@ -26,28 +29,35 @@ defmodule FermixCore.Coding.Executor.RestartGuard do
 
   @impl true
   def handle_info({:EXIT, child, reason}, %{child: child} = state) when is_pid(child),
-    do: {:noreply, failed(state.target, reason, 0)}
+    do: {:noreply, failed(state.target, reason, state.retries)}
 
   def handle_info({:retry, token}, %{retry: token} = state) when is_reference(token),
     do: {:noreply, start(state.target, state.retries)}
 
+  def handle_info({:settled, token}, %{settle: token} = state) when is_reference(token) do
+    :ok = recovered(state.target, state.retries)
+    {:noreply, %{state | retries: 0}}
+  end
+
   def handle_info(_, state), do: {:noreply, state}
 
   # `retries` counts the starts tried since this failure began; 0 is none.
+  # It is kept while a started child has not yet stayed up a cooldown.
   defp start({module, opts} = target, retries) do
     case module.start_link(opts) do
       {:ok, child} ->
-        :ok = recovered(module, retries)
-        %{target: target, child: child}
+        token = make_ref()
+        Process.send_after(self(), {:settled, token}, @cooldown_ms)
+        %{target: target, child: child, retries: retries, settle: token}
 
       {:error, reason} ->
         failed(target, reason, retries)
     end
   end
 
-  defp recovered(_module, 0), do: :ok
+  defp recovered(_target, 0), do: :ok
 
-  defp recovered(module, retries) do
+  defp recovered({module, _opts}, retries) do
     Logger.warning("#{inspect(module)} is running again after #{retries} retries")
   end
 
