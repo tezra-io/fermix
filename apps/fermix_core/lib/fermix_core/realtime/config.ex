@@ -42,9 +42,17 @@ defmodule FermixCore.Realtime.Config do
   # The Live frontend's models, newest first for the dropdown. A Live model under
   # the Realtime engine (or the reverse) is a configuration error with a named
   # remedy, never a silent substitution. Every Live model bills at
-  # `LiveLedger`'s one rate ($0.05 a session minute, the same for all three as
-  # read 2026-12-18); a Live model priced otherwise needs its own rate there.
+  # `LiveLedger`'s voice rate ($0.05 a session minute, the same for all three as
+  # read 2026-12-18), and 1.2 at its shown rate ($0.07) while it sees a source;
+  # a Live model priced otherwise needs its own rate there.
   @live_models ~w(gpt-live-1.2 gpt-live-1.1 gpt-live-1)
+
+  # The Live models that take pictures, over WebRTC only (OpenAI's WebRTC
+  # guide, *Share video*): a call on one that can show something opens the
+  # WebRTC connection and its voice sees what it shows (M117 Stage 3,
+  # `LiveSessionServer`). An older model accepts a video offer too, so this
+  # list, not the vendor, keeps video from one.
+  @seeing_models ~w(gpt-live-1.2)
 
   # Grok Voice is pinned to one model (M70 §06).
   @grok_models ~w(grok-voice-3.0)
@@ -241,6 +249,11 @@ defmodule FermixCore.Realtime.Config do
   @doc "True when this config selects the OpenAI Live engine (its wire, not Grok's)."
   @spec live?(t()) :: boolean()
   def live?(%__MODULE__{engine: engine}), do: engine == "openai_live"
+
+  @doc "True when this config's voice model takes pictures (GPT-Live 1.2)."
+  @spec voice_sees?(t()) :: boolean()
+  def voice_sees?(%__MODULE__{engine: engine, model: model}),
+    do: engine == "openai_live" and model in @seeing_models
 
   @doc """
   True when this config selects a task engine: one that hands every task to

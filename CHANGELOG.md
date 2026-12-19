@@ -11,9 +11,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **GPT-Live-1.2 in Talk to Fermix, and OpenAI's newer Live voices.** The
   Voice model menu offers `gpt-live-1.2`, OpenAI's newest GPT-Live model, above
   `gpt-live-1.1`; a call on it hears, speaks and hands tasks to the Fermix agent
-  as on the other GPT-Live models, at the same price for its audio. Its live
-  video is not used yet: the voice stays blind, and the phone's camera still
-  reaches the agent as a still at each hand-off. A setup that names GPT-Live
+  as on the other GPT-Live models, at the same price for its audio. Its voice
+  sees only on a build that carries the WebRTC helper (below); otherwise it
+  stays blind, and the phone's camera still reaches the agent as a still at
+  each hand-off. A setup that names GPT-Live
   without a model still lands on `gpt-live-1`. The GPT-Live voice menu, here and
   for phone calls, now holds OpenAI's whole Live voice table, forty-eight voices
   in all, each accepted by every GPT-Live model.
@@ -29,6 +30,20 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   release finds the screen switch off, and turns it on there). A still screen
   stays visible to the agent for as long as it is shared. Pictures are never
   kept. It needs a Mac app release that carries the controls.
+- **A GPT-Live-1.2 voice that sees what the call shows.** On a Mac whose
+  build carries the new WebRTC helper (`fermix-webrtc`, which no release
+  carries yet; a source checkout places a local build in
+  `apps/fermix_core/priv/webrtc_helper/bin/`), a `gpt-live-1.2` call that can
+  show a camera or the screen connects to OpenAI over WebRTC, and its voice
+  sees the newest picture itself: it speaks of it when asked, and still hands
+  the agent the newest picture with each task. The app is told the voice
+  sees. The minutes a camera or the screen is on are priced at OpenAI's video
+  rate, 7 cents a minute instead of 5, counted by Fermix's clock, and the
+  call's cost limit follows that estimate. A WebRTC connection that fails
+  ends the call with its own reason (a network that does not carry UDP to
+  OpenAI, OpenAI refusing the session in its words, the helper failing);
+  nothing falls back to the WebSocket. Other models, Grok, an Always On
+  server and a build without the helper keep the blind voice.
 
 ### Fixed
 

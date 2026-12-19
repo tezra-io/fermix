@@ -291,7 +291,7 @@
         },
         "seen_by": {
           "enum": ["agent", "voice"],
-          "description": "v6, task engines (openai_live, xai_realtime) only: who sees what the call shows. agent: the voice sees nothing, and the Fermix agent reads the newest still when the voice hands it a task; voice is reserved for a voice that sees the stills itself. Present only on a call that can show something (a source the endpoint's hello offered, its setting on): a client shows its camera and screen controls only when it is present."
+          "description": "v6, task engines (openai_live, xai_realtime) only: who sees what the call shows. agent: the voice sees nothing, and the Fermix agent reads the newest still when the voice hands it a task; voice: on an openai_live gpt-live-1.2 call on a daemon that carries its WebRTC helper, the voice sees the stills itself as well, and the agent still reads the newest at a hand-off. Present only on a call that can show something (a source the endpoint's hello offered, its setting on): a client shows its camera and screen controls only when it is present."
         }
       }
     },

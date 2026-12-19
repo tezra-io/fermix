@@ -3595,7 +3595,7 @@ defmodule FermixOpik.AggregationTest do
              voice_cost_millicents: 5_167,
              backend_turns: 1,
              accounting_complete: 1
-           }, voice_live_meta(%{reason: "call_stop"})}
+           }, voice_live_meta(%{reason: "call_stop", connection: "websocket"})}
         ])
 
       assert [%{trace: trace, spans: spans}] = closed
@@ -3635,6 +3635,8 @@ defmodule FermixOpik.AggregationTest do
       assert trace.metadata.engine == "openai_live"
       assert trace.metadata.provider == "openai"
       assert trace.metadata.model == "gpt-live-1"
+      # M117 Stage 3: which connection a GPT Live call opened.
+      assert trace.metadata.connection == "websocket"
       assert started.metadata.engine == "openai_live"
       assert started.metadata.provider == "openai"
     end

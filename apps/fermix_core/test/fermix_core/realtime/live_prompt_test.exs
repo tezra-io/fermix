@@ -569,6 +569,28 @@ defmodule FermixCore.Realtime.LivePromptTest do
       assert rule =~ "Hand off anything about what the camera or screen shows"
     end
 
+    # M117 Stage 3: a voice that sees (GPT-Live 1.2 on WebRTC) is told, each
+    # time sharing changes, what OpenAI's video guide tells it, silently; and
+    # it speaks of the picture only when asked.
+    test "a voice that sees is told of sharing on and off in the guide's words" do
+      for {source, name} <- [camera: "camera", screen: "screen"] do
+        on = LivePrompt.sharing_on_note(source)
+        off = LivePrompt.sharing_off_note(source)
+
+        assert on =~ "The owner is sharing their #{name} with you now."
+        assert on =~ "Use new frames to describe the current view only when the owner asks"
+        assert on =~ "never describe or mention it unprompted"
+        assert on =~ "Hand off anything to be done with what it shows"
+        refute on =~ "cannot see"
+
+        assert off =~ "The owner stopped sharing their #{name}."
+        assert off =~ "Treat earlier images as history."
+        assert off =~ "If asked what's visible now, say you have no live view."
+
+        for note <- [on, off], do: assert(String.ends_with?(note, "Don't announce this change."))
+      end
+    end
+
     test "a task with no current picture is told which source is on" do
       assert LivePrompt.no_picture_note(:camera) =~ "The owner's camera is on, but there is no"
       assert LivePrompt.no_picture_note(:screen) =~ "The owner's screen share is on, but there is"

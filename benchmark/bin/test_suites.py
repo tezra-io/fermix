@@ -194,6 +194,63 @@ def test_every_requirement_the_loader_accepts_is_one_the_runner_checks(tmp_path)
         assert isinstance(why, str) and why, need
 
 
+def _voice_home(tmp_path, model):
+    home = tmp_path / "voice-eval"
+    home.mkdir()
+    (home / "config.toml").write_text(
+        f'[fermix_core.realtime]\nenabled = true\nengine = "openai_live"\nmodel = "{model}"\n')
+    return str(home)
+
+
+def _helper(tmp_path, executable=True):
+    helper = tmp_path / "fermix-webrtc"
+    helper.write_text("#!/bin/sh\nexit 0\n")
+    helper.chmod(0o755 if executable else 0o644)
+    return str(helper)
+
+
+def test_a_voice_that_sees_needs_gpt_live_1_2_and_the_helper_on_a_mac(tmp_path):
+    # M117 Stage 3: the one home and build whose GPT-Live voice sees.
+    helper = _helper(tmp_path)
+    assert run_eval.voice_sees_problem(_voice_home(tmp_path, "gpt-live-1.2"), helper,
+                                       "darwin") is None
+
+
+def test_a_voice_that_sees_is_held_out_anywhere_else(tmp_path):
+    home = _voice_home(tmp_path, "gpt-live-1.2")
+    helper = _helper(tmp_path)
+
+    assert "gpt-live-1.2" in run_eval.voice_sees_problem(str(tmp_path / "none"), helper, "darwin")
+    assert "macOS" in run_eval.voice_sees_problem(home, helper, "linux")
+    assert "fermix-webrtc" in run_eval.voice_sees_problem(home, str(tmp_path / "absent"),
+                                                          "darwin")
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert "fermix-webrtc" in run_eval.voice_sees_problem(
+        home, _helper(plain, executable=False), "darwin")
+    older = tmp_path / "older"
+    older.mkdir()
+    assert "gpt-live-1.1" in run_eval.voice_sees_problem(_voice_home(older, "gpt-live-1.1"),
+                                                         helper, "darwin")
+
+
+def test_a_blind_voice_is_every_home_but_the_one_whose_voice_sees(tmp_path):
+    # The hand-off cases run wherever the voice_sees cases are held out.
+    home = _voice_home(tmp_path, "gpt-live-1.2")
+    helper = _helper(tmp_path)
+
+    assert "hand" in run_eval.voice_blind_problem(home, helper, "darwin")
+    assert run_eval.voice_blind_problem(home, helper, "linux") is None
+    assert run_eval.voice_blind_problem(home, str(tmp_path / "absent"), "darwin") is None
+    older = tmp_path / "older"
+    older.mkdir()
+    assert run_eval.voice_blind_problem(_voice_home(older, "gpt-live-1.1"), helper,
+                                        "darwin") is None
+    # Not a voice home at all: no call to be blind on.
+    assert "could not be read" in run_eval.voice_blind_problem(str(tmp_path / "none"), helper,
+                                                               "darwin")
+
+
 def test_a_case_that_needs_a_ready_gmail_is_held_out_unless_the_daemon_registers_one(
         tmp_path, monkeypatch):
     cases = [dict(BASE_CASE, requires=["gmail_ready"]), dict(FILLER_CASE)]
@@ -1146,6 +1203,8 @@ def test_the_shipped_numbered_rubrics_parse():
                       # voice_camera_and_screen.yaml
                       "big_text_on_the_shared_screen": 2,
                       "label_held_up_to_the_mac_camera": 2,
+                      "voice_reads_the_shared_screen": 2,
+                      "voice_reads_the_label_on_the_camera": 2,
                       # voice_greeting_goodbye.yaml
                       "greeted_then_asked_if_heard": 4,
                       # phone_reach.yaml

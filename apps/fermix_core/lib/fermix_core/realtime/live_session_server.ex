@@ -64,6 +64,14 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   is not its end), which also closes it; only the client's `interrupt` is an
   interruption, since Live's own barge-in cannot be told from the echo.
 
+  A GPT-Live 1.2 call that can show something sees it (M117 Stage 3): it
+  opens the WebRTC connection (`OpenAILiveRtc`) instead of the WebSocket
+  (`connection/3`, chosen once as the call starts, never changed), its voice
+  is shown the call's newest still for as long as the call holds it, told
+  each change to what the call shows (`LivePrompt.sharing_on_note/1`), and
+  the seconds a source is on are priced at `LiveLedger`'s shown rate. That
+  connection's end reaches the owner and the trace in its own words.
+
   A call in the chat leaves a gist and one chat row (M56 §4.2): the settle
   closes the record with the settled cost and what the call owes the chat,
   then hands a snapshot of what was said and the tasks to `CallGist`, under
@@ -79,6 +87,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   alias FermixCore.Memory.Config, as: MemoryConfig
   alias FermixCore.Memory.Repo
   alias FermixCore.Prompt.IdentityName
+  alias FermixCore.Realtime.CallFrames
   alias FermixCore.Realtime.CallGoodbye
   alias FermixCore.Realtime.CallLease
   alias FermixCore.Realtime.CallRecord
@@ -89,6 +98,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   alias FermixCore.Realtime.ConversationRecorder
   alias FermixCore.Realtime.DeviceIdentity
   alias FermixCore.Realtime.Endpoint
+  alias FermixCore.Realtime.JpegSides
   alias FermixCore.Realtime.LiveChat
   alias FermixCore.Realtime.LiveFrames
   alias FermixCore.Realtime.LiveLedger
@@ -98,6 +108,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   alias FermixCore.Realtime.LiveTranscript
   alias FermixCore.Realtime.LiveTurn
   alias FermixCore.Realtime.OpenAILiveClient
+  alias FermixCore.Realtime.OpenAILiveRtc
   alias FermixCore.Realtime.SessionControl
   alias FermixCore.Realtime.VoiceBridge
 
@@ -108,6 +119,10 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   # Bounds the design fixes (M41 §8). All internal constants: the operator
   # configures a ceiling and a max duration, not a protocol.
   @start_deadline_ms 5_000
+  # A WebRTC start carries the helper's start, the create and the connection,
+  # whose own bound is 10 s from OpenAI's answer (`OpenAILiveRtc`): its own
+  # end, in its own words, comes before this one.
+  @rtc_start_deadline_ms 20_000
   @close_deadline_ms 15_000
   @usage_tick_ms 5_000
   # How long after its audio has had time to play a reply counts as over: the
@@ -164,6 +179,20 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   @spec live_pid(GenServer.server()) :: pid() | nil
   def live_pid(server), do: GenServer.call(server, :live_pid)
 
+  @doc """
+  The connection a call opens, chosen once as it starts (M117 Stage 3): the
+  WebRTC one (`OpenAILiveRtc`) when its model sees (`Config.voice_sees?/1`),
+  it can show something (`shows`) and this build carries the helper on macOS
+  (`helper?`, `OpenAILiveRtc.available?/1`); the WebSocket otherwise. Nothing
+  moves a call from one to the other: a WebRTC connection that fails ends its
+  call in its own words.
+  """
+  @spec connection(Config.t(), [:camera | :screen], boolean()) :: :websocket | :webrtc
+  def connection(%Config{} = config, shows, helper?)
+      when is_list(shows) and is_boolean(helper?) do
+    if Config.voice_sees?(config) and shows != [] and helper?, do: :webrtc, else: :websocket
+  end
+
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
@@ -206,6 +235,13 @@ defmodule FermixCore.Realtime.LiveSessionServer do
 
   defp initial_state(opts, config) do
     clock = Keyword.get(opts, :clock, &monotonic_ms/0)
+    shows = Keyword.get(opts, :shows, [])
+
+    connection =
+      Keyword.get_lazy(opts, :connection, fn ->
+        connection(config, shows, OpenAILiveRtc.available?())
+      end)
+
     session_scope = Keyword.get(opts, :session_scope, "voice_live:unknown")
     companion = Keyword.fetch!(opts, :companion)
     # The trace session id, a counter that restarts with the VM.
@@ -228,7 +264,10 @@ defmodule FermixCore.Realtime.LiveSessionServer do
       api_key: Keyword.get(opts, :api_key),
       device_id: device_id,
       agent_id: Keyword.get(opts, :agent_id, MemoryConfig.agent_id()),
-      live_client: Keyword.get(opts, :live_client, OpenAILiveClient),
+      # The call's connection, chosen once (`connection/3`), and its client; a
+      # test names its own.
+      connection: connection,
+      live_client: Keyword.get(opts, :live_client, live_client(connection)),
       live_pid: nil,
       voice_bridge: Keyword.get(opts, :voice_bridge),
       # The call's tasks, their record and what the call leaves the chat.
@@ -240,7 +279,14 @@ defmodule FermixCore.Realtime.LiveSessionServer do
           device_id: device_id,
           voice_provider: :openai,
           meta:
-            telemetry_meta(config, call_id, call_uuid, device_id, Keyword.fetch!(opts, :endpoint)),
+            telemetry_meta(
+              config,
+              call_id,
+              call_uuid,
+              device_id,
+              Keyword.fetch!(opts, :endpoint),
+              connection
+            ),
           clock: clock,
           record_opts: CallRecord.repo_opts(Keyword.get(opts, :record_repo, Repo)),
           persist?: config.persist_transcripts?
@@ -253,7 +299,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
       recorder_opts: Keyword.get(opts, :recorder_opts, []),
       clock: clock,
       unix_clock: Keyword.get(opts, :unix_clock, &unix_seconds/0),
-      start_deadline_ms: Keyword.get(opts, :start_deadline_ms, @start_deadline_ms),
+      start_deadline_ms: Keyword.get(opts, :start_deadline_ms, start_deadline_ms(connection)),
       close_deadline_ms: Keyword.get(opts, :close_deadline_ms, @close_deadline_ms),
       usage_tick_ms: Keyword.get(opts, :usage_tick_ms, @usage_tick_ms),
       reply_margin_ms: Keyword.get(opts, :reply_margin_ms, @reply_margin_ms),
@@ -263,7 +309,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
       goodbye: goodbye(Keyword.get(opts, :ends_on_goodbye, false)),
       # The sources this call can show (M117): what the endpoint offered and
       # the owner's settings allow, `CallClient`'s to name; `[]` shows nothing.
-      shows: Keyword.get(opts, :shows, []),
+      shows: shows,
       reply_open?: false,
       greeting: nil,
       provider_ready?: false,
@@ -275,6 +321,12 @@ defmodule FermixCore.Realtime.LiveSessionServer do
       # camera or a screen share first turns on, `:owed` until the provider
       # session is up to hear it, `:said`.
       sharing_rule: :unsaid,
+      # On the WebRTC connection, the source the voice was last told it is
+      # shown (`nil`: none), and the stills it could not be shown.
+      voice_told: nil,
+      voice_unshown: 0,
+      # The connection's own sentence for how it ended, if it said one.
+      end_detail: nil,
       provider_muted?: false,
       speaking?: false,
       turn: LiveTurn.new(),
@@ -346,12 +398,13 @@ defmodule FermixCore.Realtime.LiveSessionServer do
     {:reply, :ok, state}
   end
 
-  # M87 Phase 2, M117: Live sees nothing, so the first camera or screen share
-  # on tells the voice so, once its session is up to hear it; a change lets
-  # the newest still go.
+  # M87 Phase 2, M117: a voice that sees nothing is told so as the first
+  # camera or screen share turns on, once its session is up to hear it; a
+  # voice that sees is told each change (Stage 3). A change lets the newest
+  # still go.
   def handle_call({:sharing, source}, _from, state) do
-    state = %{state | tasks: CallTasks.share(state.tasks, source)}
-    {:reply, :ok, if(source, do: owe_sharing_rule(state), else: state)}
+    state = show_voice(%{state | tasks: CallTasks.share(state.tasks, source)}, state.tasks.frame)
+    {:reply, :ok, tell_sharing(state, source)}
   end
 
   # `SessionControl` waits for `cancel_task` and `call_stop` with no timeout, so
@@ -403,8 +456,10 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   @impl true
   def handle_cast({:chat, event}, state), do: {:noreply, mirror_chat(state, event)}
 
-  def handle_cast({:frame, frame}, state),
-    do: {:noreply, %{state | tasks: CallTasks.put_frame(state.tasks, frame)}}
+  def handle_cast({:frame, frame}, state) do
+    tasks = CallTasks.put_frame(state.tasks, frame)
+    {:noreply, show_voice(%{state | tasks: tasks}, state.tasks.frame)}
+  end
 
   def handle_cast({:audio_chunk, audio}, state) do
     case audio_route(state, audio) do
@@ -431,6 +486,15 @@ defmodule FermixCore.Realtime.LiveSessionServer do
 
   def handle_info({:openai_live_disconnect, _status}, %{closing?: true} = state),
     do: {:noreply, state}
+
+  # The WebRTC connection's end, in its own words (`OpenAILiveRtc`): a
+  # refusal before the voice was reached, a disconnect after.
+  def handle_info({:openai_live_disconnect, %{reason: reason, detail: detail}}, state)
+      when reason in [:provider_refused, :provider_disconnected] and is_binary(detail) do
+    Logger.warning("voice_live: the WebRTC connection ended: #{detail}")
+    LiveTelemetry.provider_error(state.tasks.meta, detail)
+    end_call(%{state | end_detail: detail}, reason)
+  end
 
   def handle_info({:openai_live_disconnect, status}, state) do
     Logger.warning("voice_live: provider socket disconnected: #{inspect(status)}")
@@ -486,8 +550,10 @@ defmodule FermixCore.Realtime.LiveSessionServer do
     {:noreply, tell(%{state | tasks: tasks}, told)}
   end
 
-  def handle_info({:frame_stale, ref}, state),
-    do: {:noreply, %{state | tasks: CallTasks.frame_stale(state.tasks, ref)}}
+  def handle_info({:frame_stale, ref}, state) do
+    tasks = CallTasks.frame_stale(state.tasks, ref)
+    {:noreply, show_voice(%{state | tasks: tasks}, state.tasks.frame)}
+  end
 
   def handle_info({:delegation_event, delegation_id, revision, event}, state) do
     {tasks, told} =
@@ -650,7 +716,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   # conditions with their own published kinds and no vendor words to quote.
   defp open_socket(state, api_key) do
     case state.live_client.start_link(
-           url: OpenAILiveClient.url(),
+           url: connection_url(state.connection),
            headers: OpenAILiveClient.headers(api_key),
            parent: self()
          ) do
@@ -658,6 +724,15 @@ defmodule FermixCore.Realtime.LiveSessionServer do
       {:error, reason} -> {:error, {:provider_refused, reason}}
     end
   end
+
+  defp live_client(:websocket), do: OpenAILiveClient
+  defp live_client(:webrtc), do: OpenAILiveRtc
+
+  defp connection_url(:websocket), do: OpenAILiveClient.url()
+  defp connection_url(:webrtc), do: OpenAILiveRtc.url()
+
+  defp start_deadline_ms(:websocket), do: @start_deadline_ms
+  defp start_deadline_ms(:webrtc), do: @rtc_start_deadline_ms
 
   ## Provider events
 
@@ -679,6 +754,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
           |> start_timers()
           |> sync_mute()
           |> say_sharing_rule()
+          |> say_sight()
           |> say_greeting()
           |> notify_call_ready()
           |> release_held_audio()
@@ -697,9 +773,11 @@ defmodule FermixCore.Realtime.LiveSessionServer do
         {:noreply, forward_reply_audio(%{state | turn: turn}, delta, plays_for_ms)}
 
       # Live pads its output with silence between replies, and the pet plays
-      # the stream as it comes; padding is not speech.
+      # the stream as it comes; padding is not speech, and it reaches the pet
+      # as the digital silence the wire promises (a WebRTC track's decoded
+      # silence is near zero, not zero).
       {:silence, turn} ->
-        notify(state, LiveFrames.audio_delta(delta))
+        notify(state, LiveFrames.audio_delta(digital_silence(delta)))
         {:noreply, %{state | turn: turn}}
 
       {:drop, turn} ->
@@ -785,6 +863,10 @@ defmodule FermixCore.Realtime.LiveSessionServer do
     Logger.debug("voice_live: no handler for provider event #{inspect(event)}")
     {:noreply, state}
   end
+
+  # As many zero bytes as the chunk carried, so the pet's stream keeps its time.
+  defp digital_silence(delta),
+    do: Base.encode64(:binary.copy(<<0>>, byte_size(Base.decode64!(delta))))
 
   # A private call keeps only the hand-off window, as it always did (M56 §5).
   defp keep_speech(state, speaker, delta) do
@@ -935,7 +1017,8 @@ defmodule FermixCore.Realtime.LiveSessionServer do
     state = %{state | tasks: CallTasks.close_bridge_call(state.tasks)}
 
     {seconds, state} = graceful_close(state)
-    state = %{state | ledger: LiveLedger.finalize(state.ledger, seconds)}
+    ledger = state.ledger |> LiveLedger.hide(now(state)) |> LiveLedger.finalize(seconds)
+    state = %{state | ledger: ledger}
 
     ending = ending(state, reason)
     owes = CallTasks.close_record(state.tasks, ending)
@@ -974,6 +1057,11 @@ defmodule FermixCore.Realtime.LiveSessionServer do
     state
     |> notify_usage("limit_reached")
     |> notify_error(:cost_limit)
+  end
+
+  defp notify_terminal(%{end_detail: detail} = state, reason) when is_binary(detail) do
+    notify(state, LiveFrames.error(reason, detail))
+    state
   end
 
   defp notify_terminal(state, reason), do: notify_error(state, reason)
@@ -1063,17 +1151,19 @@ defmodule FermixCore.Realtime.LiveSessionServer do
         Config.conversation(state.config),
         state.provider_session_id,
         state.expires_at,
-        seen_by(state.shows)
+        seen_by(state)
       )
     )
 
     state
   end
 
-  # Who reads what the call shows (Realtime v6, M117): the agent, at a
-  # hand-off, and only on a call that can show something.
-  defp seen_by([]), do: nil
-  defp seen_by(_shows), do: "agent"
+  # Who reads what the call shows (Realtime v6, M117), only on a call that
+  # can show something: the agent, at a hand-off, and on the WebRTC
+  # connection the voice as well (Stage 3).
+  defp seen_by(%{shows: []}), do: nil
+  defp seen_by(%{connection: :webrtc}), do: "voice"
+  defp seen_by(_state), do: "agent"
 
   defp notify_usage(state, status \\ nil) do
     notify(
@@ -1143,6 +1233,80 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   end
 
   defp say_sharing_rule(state), do: state
+
+  ## What a voice that sees is shown and told (M117 Stage 3)
+
+  defp tell_sharing(%{connection: :webrtc} = state, _source),
+    do: state |> price_shown() |> say_sight()
+
+  defp tell_sharing(state, nil), do: state
+  defp tell_sharing(state, _source), do: owe_sharing_rule(state)
+
+  # Decision 10 A: the seconds a source is on, by this session's clock.
+  defp price_shown(%{tasks: %{sharing: nil}} = state),
+    do: %{state | ledger: LiveLedger.hide(state.ledger, now(state))}
+
+  defp price_shown(state), do: %{state | ledger: LiveLedger.show(state.ledger, now(state))}
+
+  # Each change to what the call shows, once the session is up to hear it.
+  defp say_sight(%{connection: :webrtc, provider_ready?: true} = state) do
+    case {state.voice_told, state.tasks.sharing} do
+      {same, same} -> state
+      {told, nil} -> say_sight(state, nil, LivePrompt.sharing_off_note(told))
+      {_told, source} -> say_sight(state, source, LivePrompt.sharing_on_note(source))
+    end
+  end
+
+  defp say_sight(state), do: state
+
+  defp say_sight(state, told, note) do
+    event = OpenAILiveClient.instructions_append_event(OpenAILiveClient.new_event_id(), nil, note)
+    send_append(%{state | voice_told: told}, event, :instructions, nil)
+  end
+
+  # The call's newest still, for as long as the call holds it (`CallTasks`),
+  # as a task would read it: a new one goes to the voice, and none left takes
+  # the picture away. `before` is the still held before the change.
+  defp show_voice(%{connection: :webrtc, live_pid: pid} = state, before) when is_pid(pid) do
+    case {before, state.tasks.frame} do
+      {%{ref: ref}, %{ref: ref}} -> state
+      {nil, nil} -> state
+      {_gone, nil} -> picture_off(state)
+      {_older, frame} -> picture(state, frame)
+    end
+  end
+
+  defp show_voice(state, _before), do: state
+
+  # Its sides as its JPEG gives them, never as a client said them.
+  defp picture(state, frame) do
+    case JpegSides.read(frame.data) do
+      {:ok, {width, height}} ->
+        :ok = state.live_client.picture(state.live_pid, frame.data, width, height)
+        state
+
+      :error ->
+        unshown(state)
+    end
+  end
+
+  defp picture_off(state) do
+    :ok = state.live_client.picture_off(state.live_pid)
+    state
+  end
+
+  defp unshown(state) do
+    count = state.voice_unshown + 1
+
+    if CallFrames.logged?(count),
+      do:
+        Logger.info(
+          "voice_live: a still the voice could not be shown (its JPEG's sides are " <>
+            "unreadable); #{count} so far"
+        )
+
+    %{state | voice_unshown: count}
+  end
 
   ## The greeting (M96 §4.3)
 
@@ -1255,6 +1419,11 @@ defmodule FermixCore.Realtime.LiveSessionServer do
     do: {:drop, :odd_pcm16_frame}
 
   defp audio_route(%{provider_ready?: true}, _audio), do: :send
+
+  # The WebRTC connection plays the microphone on its own clock, so held
+  # audio released at once would stay as delay for the rest of the call
+  # (`OpenAILiveRtc`): nothing is held for it.
+  defp audio_route(%{connection: :webrtc}, _audio), do: {:drop, :provider_not_ready}
 
   defp audio_route(%{live_pid: pid, closing?: false}, _audio) when is_pid(pid), do: :hold
 
@@ -1436,7 +1605,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
 
   # The call's telemetry metadata, held by its tasks from here on: the
   # provider session id joins it once the session starts.
-  defp telemetry_meta(config, call_id, call_uuid, device_id, endpoint) do
+  defp telemetry_meta(config, call_id, call_uuid, device_id, endpoint, connection) do
     %{
       session_id: call_id,
       call_uuid: call_uuid,
@@ -1446,6 +1615,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
       provider: config.provider,
       model: config.model,
       voice: config.voice,
+      connection: Atom.to_string(connection),
       provider_session_id: nil
     }
   end

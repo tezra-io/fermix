@@ -112,6 +112,18 @@ defmodule FermixCore.Realtime.LivePrompt do
                   "anything about what the camera or screen shows, and your Fermix agent " <>
                   "reads the newest picture."
 
+  # M117 Stage 3: a voice that sees (GPT-Live 1.2 on the WebRTC connection)
+  # is told of each change to what the call shows instead, in the words of
+  # OpenAI's video guide (*Keep the conversation in sync*), silently. A voice
+  # told only not to announce a change still described the picture unasked,
+  # so it is told to speak of it only when asked.
+  @sharing_on_note "with you now. Use new frames to describe the current view only when the " <>
+                     "owner asks about it; never describe or mention it unprompted. Hand off " <>
+                     "anything to be done with what it shows; your Fermix agent gets the " <>
+                     "newest picture. Don't announce this change."
+  @sharing_off_note "Treat earlier images as history. If asked what's visible now, say you " <>
+                      "have no live view. Don't announce this change."
+
   # M96 §5.4: told only to a call that ends on the owner's goodbye.
   @goodbye_rule "When the owner says goodbye, say a short goodbye back and ask nothing more: " <>
                   "the call ends once you've said it."
@@ -297,6 +309,23 @@ defmodule FermixCore.Realtime.LivePrompt do
   """
   @spec sharing_rule() :: String.t()
   def sharing_rule, do: @sharing_rule
+
+  @doc """
+  What a voice that sees is told as its call starts showing `source`, a
+  camera or the shared screen (M117 Stage 3): to speak of the current view
+  only when asked, and to hand off what is to be done with it.
+  """
+  @spec sharing_on_note(:camera | :screen) :: String.t()
+  def sharing_on_note(source) when source in [:camera, :screen],
+    do: "The owner is sharing their #{source} " <> @sharing_on_note
+
+  @doc """
+  What a voice that sees is told as its call stops showing `source`
+  (M117 Stage 3): earlier pictures are history, and it has no live view.
+  """
+  @spec sharing_off_note(:camera | :screen) :: String.t()
+  def sharing_off_note(source) when source in [:camera, :screen],
+    do: "The owner stopped sharing their #{source}. " <> @sharing_off_note
 
   @doc """
   What a task-engine voice is told when its call is ready (M96 §4): the owner

@@ -431,6 +431,7 @@ defmodule FermixOpik.Mapper do
           provider: Map.get(metadata, :provider),
           model: Map.get(metadata, :model),
           voice: Map.get(metadata, :voice),
+          connection: Map.get(metadata, :connection),
           provider_session_id: Map.get(metadata, :provider_session_id),
           delegation_id: Map.get(metadata, :delegation_id),
           revision: Map.get(metadata, :revision),

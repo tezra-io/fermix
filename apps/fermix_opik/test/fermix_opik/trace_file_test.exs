@@ -495,6 +495,7 @@ defmodule FermixOpik.TraceFileTest do
           "device_id" => "dev-1",
           "model" => "gpt-live-1",
           "voice" => "marin",
+          "connection" => "webrtc",
           "provider_session_id" => "sess_live_abc",
           "delegation_id" => "dlg_1",
           "revision" => 1,
@@ -514,6 +515,7 @@ defmodule FermixOpik.TraceFileTest do
       assert meta.provider == "openai"
       assert meta.turn_session_id == "voice_delegation_7"
       assert meta.endpoint == "phone:0d7f6a52"
+      assert meta.connection == "webrtc"
       assert meas.duration_ms == 1_250
     end
   end

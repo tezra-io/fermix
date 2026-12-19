@@ -47,10 +47,20 @@ _TOP_KEYS = {
 # (run_eval.py, `gmail_ready_problem`); `no_mail_plugin`: its opposite, no mail
 # plugin `email_draft` can name (Gmail, AgentMail) ready on the eval home, read the
 # same way (run_eval.py, `no_mail_plugin_problem`), which a fresh home is.
+# `voice_sees`: no seed alone makes it: the home's voice is GPT-Live 1.2
+# (`--voice --voice-engine openai_live --voice-model gpt-live-1.2`), and this
+# checkout, on a Mac, carries the fermix-webrtc helper its daemon runs, which no
+# release ships (run_eval.py, `voice_sees_problem`): the one home whose call's
+# voice sees what it shows (M117 Stage 3). `voice_blind`: its opposite, any home
+# whose voice does not, so one home runs either the cases a voice that sees
+# answers itself or the cases it would hand off.
 GMAIL_READY = "gmail_ready"
 NO_MAIL_PLUGIN = "no_mail_plugin"
+VOICE_SEES = "voice_sees"
+VOICE_BLIND = "voice_blind"
 REQUIREMENTS = ("cues", "computers", "coding_signed_out", "phone_calls", "owner_inbox_cli",
-                "owner_inbox_app", phone_drive.REQUIREMENT, GMAIL_READY, NO_MAIL_PLUGIN)
+                "owner_inbox_app", phone_drive.REQUIREMENT, GMAIL_READY, NO_MAIL_PLUGIN,
+                VOICE_SEES, VOICE_BLIND)
 # A phone case's turn may instead be the call's own report (`await: call_report`:
 # no query, the out-of-turn turn Fermix starts when the call ends), or wait for
 # every call of the attempt to end before its query (`after: call_end`).

@@ -67,7 +67,10 @@ for every home (`harness_lines`); it and both folders are machine.toml keys.
 voice_greeting_goodbye.yaml): `[fermix_core.realtime]` enabled with one task
 engine and its one model. `--voice-engine` picks it: `xai_realtime` (Grok Voice,
 `grok-voice-3.0`, the default) or `openai_live` (GPT-Live, `gpt-live-1`), so a
-suite that covers both engines runs once per engine. `--voice-conversation
+suite that covers both engines runs once per engine. `--voice-model` names another
+of the engine's models instead (`VOICE_MODELS`): `gpt-live-1.2` makes the home whose
+calls' voice sees what they show, on a Mac whose checkout carries the WebRTC helper
+(the `voice_sees` requirement, run_eval.py). `--voice-conversation
 private` keeps each call apart from the chat, as **Voice calls join the chat:
 No** does, so a suite reaches what a private call's tasks say; the default is
 the chat, which writes nothing. The voice key is the
@@ -292,6 +295,13 @@ VOICE_ENGINES = {
     "openai_live": ("gpt-live-1", "OPENAI_API_KEY"),
 }
 DEFAULT_VOICE_ENGINE = "xai_realtime"
+# The models `--voice-model` may name instead of the engine's default above
+# (`Realtime.Config`'s): GPT-Live 1.2 is the one whose voice sees what a call
+# shows (M117 Stage 3, the `voice_sees` requirement).
+VOICE_MODELS = {
+    "xai_realtime": ("grok-voice-3.0",),
+    "openai_live": ("gpt-live-1", "gpt-live-1.1", "gpt-live-1.2"),
+}
 # Where a task engine's call runs its tasks: `chat`, the product default,
 # writes nothing; `private` keeps each call apart, its answers only said.
 VOICE_CONVERSATIONS = ("chat", "private")
@@ -506,6 +516,7 @@ def render_config(
     home: str, pid: str, blk: dict, profile: str | None,
     explicit: bool = False, voice: str | None = None, cues: dict | None = None,
     computers: bool = False, voice_conversation: str = "chat", phone_engine: str | None = None,
+    voice_model: str | None = None,
     owner_inbox_cli: bool = False, owner_inbox_app: bool = False,
     paired_phone_port: int | None = None,
 ) -> str:
@@ -625,7 +636,7 @@ def render_config(
     lines += ["[fermix_core.personalization]", 'user_name = "Eval Operator"',
               'timezone = "America/New_York"', 'communication_style = "concise"', ""]
     if voice:
-        lines += voice_lines(voice, voice_conversation)
+        lines += voice_lines(voice, voice_conversation, voice_model)
     if cues:
         lines += cue_lines(home, cues)
     if computers:
@@ -1187,7 +1198,7 @@ def paired_phone_lines(port: int) -> list[str]:
             f'bind = "{PHONE_LISTENER_HOST}"', f"port = {port}", ""]
 
 
-def voice_lines(engine: str, conversation: str = "chat") -> list[str]:
+def voice_lines(engine: str, conversation: str = "chat", model: str | None = None) -> list[str]:
     """Voice on with one task engine, for the `drive: voice` suites. Turning
     voice on is the one human decision a voice case needs, on either engine:
     neither has a consent of its own that is off by default (`camera_share`
@@ -1196,13 +1207,18 @@ def voice_lines(engine: str, conversation: str = "chat") -> list[str]:
     conversation is the product default (the chat), so the cases see what an
     owner's call does, unless `conversation` is `private`. No other gate is
     granted: computer history stays off (above), so nothing it guards can reach
-    the voice provider."""
+    the voice provider. `model` is one of the engine's (`VOICE_MODELS`), its
+    default model when None."""
     if engine not in VOICE_ENGINES:
         raise ValueError(f"voice engine must be one of {sorted(VOICE_ENGINES)}, got {engine!r}")
     if conversation not in VOICE_CONVERSATIONS:
         raise ValueError(f"voice conversation must be one of {list(VOICE_CONVERSATIONS)}, "
                          f"got {conversation!r}")
-    model, key_env = VOICE_ENGINES[engine]
+    default_model, key_env = VOICE_ENGINES[engine]
+    model = model or default_model
+    if model not in VOICE_MODELS[engine]:
+        raise ValueError(f"voice model must be one of {list(VOICE_MODELS[engine])} for "
+                         f"{engine}, got {model!r}")
     private = ['conversation = "private"'] if conversation == "private" else []
     return [f"# Voice for drive: voice ({engine}). The key is {key_env} on the daemon",
             "# process, read at boot; the socket needs a daemon run with realtime on.",
@@ -1505,6 +1521,10 @@ def parse_args() -> argparse.Namespace:
                         help=f"with --voice: the task engine (default {DEFAULT_VOICE_ENGINE}; "
                              + ", ".join(f"{engine} needs {key}" for engine, (_model, key)
                                          in sorted(VOICE_ENGINES.items())) + ")")
+    parser.add_argument("--voice-model", dest="voice_model",
+                        help="with --voice: one of the engine's models instead of its default ("
+                             + "; ".join(f"{engine}: {', '.join(models)}" for engine, models
+                                         in sorted(VOICE_MODELS.items())) + ")")
     parser.add_argument("--voice-conversation", dest="voice_conversation",
                         choices=VOICE_CONVERSATIONS,
                         help="with --voice: where a call's tasks run (default chat, the "
@@ -1596,6 +1616,8 @@ def main() -> None:
         die("--cue-mandates and --cue-filter-model need --cues")
     if args.voice_engine and not args.voice:
         die("--voice-engine needs --voice")
+    if args.voice_model and not args.voice:
+        die("--voice-model needs --voice")
     if args.owner_inbox_cli and args.owner_inbox_app:
         die("the owner has one inbox: --owner-inbox-cli or --owner-inbox-app, not both")
     if args.voice_conversation and not args.voice:
@@ -1605,6 +1627,9 @@ def main() -> None:
     phone_engine = (args.phone_engine or DEFAULT_PHONE_ENGINE) if args.phone_calls else None
     voice_conversation = args.voice_conversation or "chat"
     voice_engine = (args.voice_engine or DEFAULT_VOICE_ENGINE) if args.voice else None
+    if args.voice_model and args.voice_model not in VOICE_MODELS[voice_engine]:
+        die(f"--voice-model {args.voice_model} is not a {voice_engine} model; one of "
+            f"{', '.join(VOICE_MODELS[voice_engine])}")
     allowed_roots = tuple(
         os.path.abspath(os.path.expanduser(p)) for p in args.allow_roots)
 
@@ -1668,7 +1693,7 @@ def main() -> None:
                                           phone_port=phone["port"] if phone else None)
     config = render_config(home, pid, blk, profile, explicit=bool(args.provider),
                            voice=voice_engine, cues=cues, computers=args.computers,
-                           voice_conversation=voice_conversation,
+                           voice_conversation=voice_conversation, voice_model=args.voice_model,
                            phone_engine=phone_engine, owner_inbox_cli=args.owner_inbox_cli,
                            owner_inbox_app=args.owner_inbox_app,
                            paired_phone_port=phone["port"] if phone else None)
@@ -1694,7 +1719,8 @@ def main() -> None:
               f"{'/'.join(cues['filter'])}, mandates {'on' if cues['mandates'] else 'off'}; "
               "run seed_cues.exs next, daemon still down")
     if voice_engine:
-        model, key_env = VOICE_ENGINES[voice_engine]
+        default_model, key_env = VOICE_ENGINES[voice_engine]
+        model = args.voice_model or default_model
         print(f"voice: {voice_engine} ({model}) on; {key_env} must be set on the daemon "
               "process, started with realtime on (mix fermix.dev, not --no-realtime)")
         if voice_conversation == "private":

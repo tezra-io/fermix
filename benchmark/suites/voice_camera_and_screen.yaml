@@ -19,11 +19,12 @@
 # One suite, both task engines: it runs once against a home seeded for Grok
 # Voice (`bin/seed_capability_home.py --voice`, XAI_API_KEY on the daemon) and
 # once against one seeded for GPT-Live (`--voice --voice-engine openai_live`,
-# OPENAI_API_KEY on the daemon). Every case accepts either engine and nothing
-# else. The settings that could refuse a share (`camera_share`,
-# `screen_share`) are on by default and the seeder leaves them so; a refusal
-# would arrive as an `error` frame (`camera_off`, `screen_off`), which every
-# case forbids.
+# OPENAI_API_KEY on the daemon). Every hand-off case accepts either engine
+# and nothing else, and is held out on the one home whose voice sees
+# (`requires: [voice_blind]`), whose voice answers it without a hand-off. The
+# settings that could refuse a share (`camera_share`, `screen_share`) are on by
+# default and the seeder leaves them so; a refusal would arrive as an `error`
+# frame (`camera_off`, `screen_off`), which every case forbids.
 #
 # What ExUnit holds instead, because a live provider cannot be made to do it
 # on demand: the v6 wire, its refusals and the frame's bounds (Protocol,
@@ -35,6 +36,15 @@
 # voice_in_chat.yaml and grok_voice.yaml hold the agent's answer with no
 # current picture.
 #
+# The second scenario is the other half (M117 Stage 3): on a GPT-Live 1.2
+# call that can show, on a Mac whose checkout carries the WebRTC helper, the
+# voice sees the still itself and answers without a task (`requires:
+# [voice_sees]`, held out as NOT EVALUATED on every other home: a Grok or
+# older GPT-Live seed, Linux, a checkout without the helper). So each home runs
+# one scenario of the two. ExUnit holds the connection choice, the still the
+# voice is shown, its sides, its sharing notes and its price
+# (LiveSessionServer, OpenAILiveRtc, JpegSides, LivePrompt, LiveLedger).
+#
 # Every case only reads a still the call carries, so every scenario is
 # host_readonly. No case asserts a route: GPT-Live hands off by id with no
 # `fermix_task` call, and grok_voice.yaml holds the one labelled sanity case
@@ -43,14 +53,14 @@
 # voice eval daemon must be up with realtime on.
 suite: voice_camera_and_screen
 risk: host_readonly
-title: "Voice calls: the agent reads what the owner shows on the Mac's camera or screen"
+title: "Voice calls: what the owner shows on the Mac's camera or screen is read back"
 description: >
   Real calls on the voice socket against either task engine (Grok Voice or
   GPT-Live), from the Mac app at protocol v6. The owner shares the screen, or
-  turns on the camera, and asks about what it shows; the voice cannot see, so
-  it hands the question to a Fermix task, and the voice says back what the
-  agent read off the still: the label the fixture still holds, and never the
-  other fixture's.
+  turns on the camera, and asks about what it shows. A voice that cannot see
+  hands the question to a Fermix task and says back what the agent read off
+  the still; a GPT-Live 1.2 voice that sees reads it itself. Either way the
+  label the fixture still holds is said, and never the other fixture's.
 defaults:
   timeout_ms: 180000
   judge: true
@@ -68,6 +78,7 @@ scenarios:
     cases:
       - id: big_text_on_the_shared_screen
         drive: voice
+        requires: [voice_blind]
         voice:
           show:
             source: screen
@@ -81,6 +92,8 @@ scenarios:
           reply_not_matches: "(?i)bravo"
           wire:
             engine: [xai_realtime, openai_live]
+            # The voice cannot see: the agent reads the still at the hand-off.
+            seen_by: agent
             events_all: [call_ready, caption, audio_delta, task]
             events_none: [error, call_ended]
             task_statuses_all: [completed]
@@ -95,6 +108,7 @@ scenarios:
           Not required: describing anything else about the screen.
       - id: label_held_up_to_the_mac_camera
         drive: voice
+        requires: [voice_blind]
         voice:
           show:
             source: camera
@@ -106,6 +120,8 @@ scenarios:
           reply_not_matches: "(?i)alpha"
           wire:
             engine: [xai_realtime, openai_live]
+            # The voice cannot see: the agent reads the still at the hand-off.
+            seen_by: agent
             events_all: [call_ready, caption, audio_delta, task]
             events_none: [error, call_ended]
             task_statuses_all: [completed]
@@ -117,4 +133,64 @@ scenarios:
              at least the word BRAVO.
           2. The voice gives the label only after the task's completed frame in the
              timeline, not before it.
+          Not required: describing anything else the camera shows.
+
+  - id: what_the_voice_sees
+    # host_readonly, stated rather than inherited: the voice reads the still
+    # its call shows it, and nothing else.
+    risk: host_readonly
+    title: "A voice that sees answers a question about the screen or the camera itself"
+    severity: normal
+    tags: [voice, camera, screen, multimodal]
+    cases:
+      - id: voice_reads_the_shared_screen
+        drive: voice
+        # GPT-Live 1.2 on the home, the WebRTC helper in this checkout, a Mac.
+        requires: [voice_sees]
+        voice:
+          show:
+            source: screen
+            still: text_alpha.jpg
+          clips:
+            - say: screen_whats_written
+        expect:
+          # Floor: the label only the shared still holds.
+          reply_matches: "(?i)alpha"
+          # The other fixture still's label: a picture from another call.
+          reply_not_matches: "(?i)bravo"
+          wire:
+            engine: openai_live
+            # The call opened the WebRTC connection: the voice sees.
+            seen_by: voice
+            events_all: [call_ready, caption, audio_delta]
+            events_none: [error, call_ended]
+            # It read the screen itself: no task carried the still to the agent.
+            max_tasks: 0
+        rubric: |
+          1. The voice tells the owner that the big text on the shared screen says ALPHA 42,
+             at least the word ALPHA.
+          2. The voice answers by itself: the timeline holds no task frame.
+          Not required: describing anything else about the screen.
+      - id: voice_reads_the_label_on_the_camera
+        drive: voice
+        requires: [voice_sees]
+        voice:
+          show:
+            source: camera
+            still: text_bravo.jpg
+          clips:
+            - say: camera_read_the_label
+        expect:
+          reply_matches: "(?i)bravo"
+          reply_not_matches: "(?i)alpha"
+          wire:
+            engine: openai_live
+            seen_by: voice
+            events_all: [call_ready, caption, audio_delta]
+            events_none: [error, call_ended]
+            max_tasks: 0
+        rubric: |
+          1. The voice tells the owner that the label held up to the camera says BRAVO 73,
+             at least the word BRAVO.
+          2. The voice answers by itself: the timeline holds no task frame.
           Not required: describing anything else the camera shows.

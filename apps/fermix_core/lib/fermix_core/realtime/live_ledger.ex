@@ -6,6 +6,13 @@ defmodule FermixCore.Realtime.LiveLedger do
   so this ledger counts SECONDS, never tokens. Expressing a voice minute as
   tokens would invent a unit the invoice does not have.
 
+  A minute while the call shows the voice a source costs $0.07 instead
+  (GPT-Live 1.2 on the WebRTC connection, M117 Stage 3, Decision 10 A).
+  OpenAI's usage gives one total of seconds with no split, so the seconds a
+  source is on are the engine's own count (`show/2`, `hide/2`): the shown
+  seconds, never more than the billed ones, at the shown rate, the rest at
+  the voice rate. The amount is an estimate until the invoice.
+
   Two facts make it a module rather than a counter:
 
     * `session.usage.updated` carries a CUMULATIVE `usage.seconds`. Summing
@@ -29,8 +36,10 @@ defmodule FermixCore.Realtime.LiveLedger do
   is not zero.
   """
 
-  # $0.05 per session minute, in millicents. The only rate in this module.
+  # $0.05 per session minute and $0.07 per minute while a source is shown, in
+  # millicents. The only rates in this module.
   @rate_millicents_per_minute 5_000
+  @shown_rate_millicents_per_minute 7_000
   @millicents_per_cent 1_000
   @seconds_per_minute 60
 
@@ -41,6 +50,9 @@ defmodule FermixCore.Realtime.LiveLedger do
           provider_seconds: number(),
           local_ms: non_neg_integer(),
           observed_at_ms: integer(),
+          shown_ms: non_neg_integer(),
+          shown_since_ms: integer() | nil,
+          shown_open_ms: non_neg_integer(),
           regressed?: boolean(),
           backend_turns: non_neg_integer(),
           backend_input_tokens: non_neg_integer(),
@@ -52,6 +64,9 @@ defmodule FermixCore.Realtime.LiveLedger do
             provider_seconds: 0,
             local_ms: 0,
             observed_at_ms: 0,
+            shown_ms: 0,
+            shown_since_ms: nil,
+            shown_open_ms: 0,
             regressed?: false,
             backend_turns: 0,
             backend_input_tokens: 0,
@@ -81,6 +96,7 @@ defmodule FermixCore.Realtime.LiveLedger do
       %{ledger | regressed?: true}
     else
       %{ledger | provider_seconds: seconds, local_ms: 0, observed_at_ms: now_ms}
+      |> shown_to(now_ms)
     end
   end
 
@@ -92,8 +108,35 @@ defmodule FermixCore.Realtime.LiveLedger do
   """
   @spec tick(t(), integer()) :: t()
   def tick(%__MODULE__{} = ledger, now_ms) when is_integer(now_ms) do
-    %{ledger | local_ms: max(0, now_ms - ledger.observed_at_ms)}
+    shown_to(%{ledger | local_ms: max(0, now_ms - ledger.observed_at_ms)}, now_ms)
   end
+
+  @doc """
+  A source is shown from `now_ms`, until `hide/2`. Showing while shown
+  changes nothing.
+  """
+  @spec show(t(), integer()) :: t()
+  def show(%__MODULE__{shown_since_ms: nil} = ledger, now_ms) when is_integer(now_ms),
+    do: %{ledger | shown_since_ms: now_ms, shown_open_ms: 0}
+
+  def show(%__MODULE__{} = ledger, now_ms) when is_integer(now_ms), do: ledger
+
+  @doc "No source is shown from `now_ms`. Hiding while hidden changes nothing."
+  @spec hide(t(), integer()) :: t()
+  def hide(%__MODULE__{shown_since_ms: nil} = ledger, now_ms) when is_integer(now_ms), do: ledger
+
+  def hide(%__MODULE__{} = ledger, now_ms) when is_integer(now_ms) do
+    shown = max(0, now_ms - ledger.shown_since_ms)
+    %{ledger | shown_ms: ledger.shown_ms + shown, shown_since_ms: nil, shown_open_ms: 0}
+  end
+
+  @doc """
+  The seconds a source was shown: the closed spans, and the open one to the
+  last tick or snapshot.
+  """
+  @spec shown_seconds(t()) :: float()
+  def shown_seconds(%__MODULE__{} = ledger),
+    do: (ledger.shown_ms + ledger.shown_open_ms) / 1_000
 
   @doc """
   Settle the call.
@@ -122,10 +165,19 @@ defmodule FermixCore.Realtime.LiveLedger do
     max(provider, provider + ledger.local_ms / 1_000)
   end
 
-  @doc "Voice spend in integer millicents, at whole billed seconds."
+  @doc """
+  Voice spend in integer millicents, at whole billed seconds: the shown ones
+  at the shown rate, the rest at the voice rate.
+  """
   @spec voice_cost_millicents(t()) :: non_neg_integer()
   def voice_cost_millicents(%__MODULE__{} = ledger) do
-    div(ceil(voice_seconds(ledger)) * @rate_millicents_per_minute, @seconds_per_minute)
+    billed = ceil(voice_seconds(ledger))
+    shown = min(ceil(shown_seconds(ledger)), billed)
+
+    div(
+      (billed - shown) * @rate_millicents_per_minute + shown * @shown_rate_millicents_per_minute,
+      @seconds_per_minute
+    )
   end
 
   @doc """
@@ -168,6 +220,12 @@ defmodule FermixCore.Realtime.LiveLedger do
       accounting: Atom.to_string(ledger.accounting)
     }
   end
+
+  # The open span, recomputed to `now_ms` as `tick/2` recomputes the local one.
+  defp shown_to(%{shown_since_ms: nil} = ledger, _now_ms), do: ledger
+
+  defp shown_to(ledger, now_ms),
+    do: %{ledger | shown_open_ms: max(0, now_ms - ledger.shown_since_ms)}
 
   defp tokens(usage, key) do
     case Map.get(usage, key, Map.get(usage, Atom.to_string(key))) do

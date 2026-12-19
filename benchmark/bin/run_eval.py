@@ -58,7 +58,8 @@ from evallib.phone_sim import PHONE_SCRIPTS_DIR
 from evallib import session_ids
 from evallib.session_ids import eval_marker, sess
 from evallib.suites import (ALWAYS_STICKY_GATES, GMAIL_READY, NO_MAIL_PLUGIN, RISK_LEVELS,
-                            STICKY_GATE_KEYS, SuiteError, load_all, platform_of)
+                            STICKY_GATE_KEYS, VOICE_BLIND, VOICE_SEES, SuiteError, load_all,
+                            platform_of)
 
 _DEFAULT_PROFILES = {"host_readonly"}
 _ISOLATED_PROFILES = {"isolated_mutation", "external_write", "desktop_input", "destructive"}
@@ -370,6 +371,60 @@ def gmail_ready_problem(registered: set[str] | str | None) -> str | None:
     return None
 
 
+# Where this checkout's development daemon finds the WebRTC helper a GPT-Live 1.2
+# call's voice sees through (`OpenAILiveRtc.default_binary_path/0`, priv linked
+# into the dev build). No release ships it; a local build is placed there by hand.
+VOICE_HELPER = os.path.join(REPO_ROOT, "apps", "fermix_core", "priv", "webrtc_helper", "bin",
+                            "fermix-webrtc")
+VOICE_SEES_MODEL = "gpt-live-1.2"
+
+
+def home_voice_model(home: str) -> tuple[str | None, str | None]:
+    """The eval home's voice model (`[fermix_core.realtime] model`), and why it
+    could not be read, one of the two None."""
+    path = os.path.join(os.path.expanduser(home), "config.toml")
+    try:
+        with open(path, "rb") as handle:
+            realtime = tomllib.load(handle).get("fermix_core", {}).get("realtime", {})
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        return None, f"the eval home's voice model could not be read ({exc})"
+    return realtime.get("model"), None
+
+
+def voice_sees_problem(home: str, helper: str = VOICE_HELPER,
+                       platform: str = sys.platform) -> str | None:
+    """Why a call on `home` would not have a voice that sees what it shows, or
+    None (M117 Stage 3): the daemon picks the WebRTC connection only for a
+    GPT-Live 1.2 call, on macOS, with the helper in its build."""
+    if platform != "darwin":
+        return "a voice that sees runs on macOS only, where the WebRTC helper runs"
+    model, unreadable = home_voice_model(home)
+    if unreadable:
+        return (f"{unreadable}: seed it with "
+                f"--voice --voice-engine openai_live --voice-model {VOICE_SEES_MODEL}")
+    if model != VOICE_SEES_MODEL:
+        return (f"the eval home's voice model is {model!r}, not {VOICE_SEES_MODEL}: seed it with "
+                f"--voice --voice-engine openai_live --voice-model {VOICE_SEES_MODEL}")
+    if not (os.path.isfile(helper) and os.access(helper, os.X_OK)):
+        return (f"this checkout carries no fermix-webrtc helper at {helper}; no release ships "
+                "it, so a local build is placed there by hand")
+    return None
+
+
+def voice_blind_problem(home: str, helper: str = VOICE_HELPER,
+                        platform: str = sys.platform) -> str | None:
+    """Why a call on `home` would not have a voice that cannot see, or None:
+    the home is not a voice home, or its voice sees, and answers about the
+    picture itself the cases a blind voice hands off."""
+    _model, unreadable = home_voice_model(home)
+    if unreadable:
+        return f"{unreadable}: seed it with --voice"
+    if voice_sees_problem(home, helper, platform) is None:
+        return ("the eval home's voice sees what the call shows (GPT-Live 1.2 with the "
+                "WebRTC helper), so it answers about the picture without handing it off")
+    return None
+
+
 # The mail plugins `email_draft` can name a mailbox from (EmailDraft's @mail_plugins).
 MAIL_PLUGINS = ("gmail", "agentmail")
 
@@ -435,6 +490,10 @@ def requirement_problem(need: str, home: str, reset_home: bool = False,
         return gmail_ready_problem(registered)
     if need == NO_MAIL_PLUGIN:
         return no_mail_plugin_problem(registered)
+    if need == VOICE_SEES:
+        return voice_sees_problem(home)
+    if need == VOICE_BLIND:
+        return voice_blind_problem(home)
     raise ValueError(f"unknown requirement {need!r}")
 
 

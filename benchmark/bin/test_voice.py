@@ -232,6 +232,7 @@ def test_a_voice_case_without_its_voice_map_is_named(tmp_path):
     ({"caption_not_matches": ""}, "`wire.caption_not_matches` must be a non-empty regex"),
     ({"max_tasks": -1}, "`wire.max_tasks` must be a non-negative integer"),
     ({"max_tasks": True}, "`wire.max_tasks` must be a non-negative integer"),
+    ({"seen_by": "pet"}, "`wire.seen_by` must be `agent` or `voice`"),
     ({"task_terminal_once": False}, "`wire.task_terminal_once` must be true"),
     ({"spoke_while_task_running": "yes"}, "`wire.spoke_while_task_running` must be true"),
 ])
@@ -369,25 +370,41 @@ def test_the_camera_and_screen_suite_shows_each_source_on_either_task_engine():
         raw = yaml.safe_load(handle)
     # A missing risk would skip silently: every scenario states it, read-only.
     assert all(scenario.get("risk") == "host_readonly" for scenario in raw["scenarios"])
-    cases = {case.id: case for scenario in suite.scenarios for case in scenario.cases}
-    assert all(case.drive == "voice" and case.rubric for case in cases.values())
-    # A still of each source, the label only that still holds as the floor.
-    shown = {case.voice["show"]["source"]: (case.voice["show"]["still"],
-                                            case.expect["reply_matches"])
-             for case in cases.values()}
-    assert shown == {"screen": ("text_alpha.jpg", "(?i)alpha"),
-                     "camera": ("text_bravo.jpg", "(?i)bravo")}
-    # The other still's label is never said: a picture from another call.
-    assert {case.voice["show"]["source"]: case.expect["reply_not_matches"]
-            for case in cases.values()} == {"screen": "(?i)bravo", "camera": "(?i)alpha"}
-    for case in cases.values():
+    by_scenario = {scenario.id: {case.id: case for case in scenario.cases}
+                   for scenario in suite.scenarios}
+    assert set(by_scenario) == {"what_the_mac_shows", "what_the_voice_sees"}
+    every = {**by_scenario["what_the_mac_shows"], **by_scenario["what_the_voice_sees"]}
+    assert all(case.drive == "voice" and case.rubric for case in every.values())
+    # One home runs one scenario: the hand-off cases where the voice is blind,
+    # the voice's own where it sees (GPT-Live 1.2 over WebRTC, M117 Stage 3).
+    for scenario, need in (("what_the_mac_shows", "voice_blind"),
+                           ("what_the_voice_sees", "voice_sees")):
+        cases = by_scenario[scenario]
+        assert all(case.requires == (need,) for case in cases.values())
+        # A still of each source, the label only that still holds as the floor,
+        # and the other still's label never said: a picture from another call.
+        shown = {case.voice["show"]["source"]: (case.voice["show"]["still"],
+                                                case.expect["reply_matches"],
+                                                case.expect["reply_not_matches"])
+                 for case in cases.values()}
+        assert shown == {"screen": ("text_alpha.jpg", "(?i)alpha", "(?i)bravo"),
+                         "camera": ("text_bravo.jpg", "(?i)bravo", "(?i)alpha")}
+        for case in cases.values():
+            wire = case.expect["wire"]
+            # A refused share (camera_off, screen_off) is an error frame.
+            assert {"error", "call_ended"} <= set(wire["events_none"])
+            assert not case.expect.get("tools_any")
+    for case in by_scenario["what_the_mac_shows"].values():
         wire = case.expect["wire"]
-        # One suite, run once per engine: every case takes either task engine.
+        # One suite, run once per engine: every hand-off case takes either.
         assert wire["engine"] == ["xai_realtime", "openai_live"]
-        # A refused share (camera_off, screen_off) is an error frame.
-        assert {"error", "call_ended"} <= set(wire["events_none"])
+        assert wire["seen_by"] == "agent"
         assert wire["task_statuses_all"] == ["completed"] and wire["max_tasks"] == 1
-        assert "reply_not_matches" in case.expect and not case.expect.get("tools_any")
+    for case in by_scenario["what_the_voice_sees"].values():
+        wire = case.expect["wire"]
+        # The voice reads the still itself: no task carries it to the agent.
+        assert wire["engine"] == "openai_live"
+        assert wire["seen_by"] == "voice" and wire["max_tasks"] == 0
 
 
 def test_the_goodbye_clips_are_whole_goodbyes_and_the_others_only_carry_the_word():
@@ -534,7 +551,7 @@ def _evidence(frames, clips=({"say": "ask", "start_ms": 100.0, "end_ms": 2_000.0
 def _good():
     return [{"type": "state", "state": "listening", "t_ms": 5},
             {"type": "call_ready", "engine": "xai_realtime", "call_id": "voice_live:3",
-             "t_ms": 50},
+             "seen_by": "agent", "t_ms": 50},
             {"type": "task", "delegation_id": "d1", "revision": 1, "status": "running",
              "t_ms": 2_500},
             {"type": "caption", "speaker": "assistant", "delta": "Lentils work well.",
@@ -546,7 +563,8 @@ def _good():
              "t_ms": 9_500}]
 
 
-_EVERY_KEY = {"engine": "xai_realtime", "events_all": ["call_ready", "task", "caption"],
+_EVERY_KEY = {"engine": "xai_realtime", "seen_by": "agent",
+              "events_all": ["call_ready", "task", "caption"],
               "events_none": ["error"], "task_statuses_all": ["completed"],
               "task_statuses_none": ["failed", "cancelled", "superseded"],
               "caption_not_matches": "(?i)osprey", "max_tasks": 1,
@@ -557,7 +575,7 @@ def test_every_wire_gate_passes_on_the_evidence_it_describes():
     gates = voice.wire_gates(_evidence(_good()), _EVERY_KEY)
 
     assert [g.key for g in gates] == [
-        "wire.engine", "wire.events_all", "wire.events_none", "wire.task_statuses_all",
+        "wire.engine", "wire.seen_by", "wire.events_all", "wire.events_none", "wire.task_statuses_all",
         "wire.task_statuses_none", "wire.caption_not_matches", "wire.max_tasks",
         "wire.task_terminal_once", "wire.spoke_while_task_running"]
     assert all(g.passed for g in gates), [g.detail for g in gates if not g.passed]
@@ -567,6 +585,8 @@ def _broken(key):
     frames = _good()
     if key == "engine":
         frames[1]["engine"] = "openai_live"
+    elif key == "seen_by":
+        frames[1]["seen_by"] = "voice"
     elif key == "events_all":
         frames = [f for f in frames if f["type"] != "caption"]
     elif key == "events_none":
@@ -1392,12 +1412,13 @@ def test_the_runner_dry_runs_the_camera_and_screen_suite_only_with_the_flag(caps
 
     assert run_eval.main(argv) == 4
     out = capsys.readouterr().out
-    assert "0 case trial(s) would run" in out and "2 voice trial(s) would skip" in out
+    assert "0 case trial(s) would run" in out and "4 voice trial(s) would skip" in out
 
+    # A dry run reads no home, so both scenarios plan side by side.
     assert run_eval.main(argv + ["--voice"]) == 0
     out = capsys.readouterr().out
-    assert "2 case trial(s) would each open one paid voice call" in out
-    assert out.count("[host_readonly; run]") == 2
+    assert "4 case trial(s) would each open one paid voice call" in out
+    assert out.count("[host_readonly; run]") == 4
 
 
 def test_driving_voice_cases_needs_the_isolation_attestations(capsys):

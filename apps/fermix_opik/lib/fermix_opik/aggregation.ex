@@ -816,6 +816,9 @@ defmodule FermixOpik.Aggregation do
           voice: Map.get(meta, :voice),
           engine: Map.get(meta, :engine),
           provider: Map.get(meta, :provider),
+          # Which connection a GPT Live call opened (M117 Stage 3): websocket,
+          # or webrtc for a 1.2 call whose voice sees; absent on Grok.
+          connection: Map.get(meta, :connection),
           provider_session_id: Map.get(meta, :provider_session_id),
           # WHY the call ended (call_stop / cost_limit / max_session_duration /
           # provider_disconnected / session_expired).

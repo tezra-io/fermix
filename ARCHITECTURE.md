@@ -2028,7 +2028,13 @@ the `VoiceBridge` behaviour, implemented in channels by `Voice.Bridge`:
 Grok Voice behind its one `fermix_task` function (`GrokTaskCall`), with
 `GrokTurn` the one arbiter of a continuation, client-reported playback
 (`GrokPlayback`, wire v3) and its own ledger (`GrokLedger`). Each speaks its
-own provider wire (`OpenAILiveClient`, `XAIRealtimeClient`); what their tasks
+own provider wire (`OpenAILiveClient`, `XAIRealtimeClient`); a GPT-Live 1.2
+call that can show something, on a Mac whose build carries the
+`fermix-webrtc` helper, opens `OpenAILiveRtc` instead, the same three
+functions and parent messages over a helper Port held to
+`OpenAILiveRtc.Protocol` (exported as `priv/webrtc_helper/PROTOCOL.md`),
+which makes the session's create itself through `PhoneCalls.OpenAILive` and
+shows the voice the call's newest still; what their tasks
 share, admission, the request built from the call's transcript, results said
 and shown, hand-over at the end, the call's record and gist, is one
 `CallTasks`, which answers what the voice must be told and never names a

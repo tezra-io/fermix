@@ -117,7 +117,11 @@ _JPEG_MAGIC = b"\xff\xd8\xff"
 _JPEG_SOF = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
 WIRE_KEYS = {"engine", "events_all", "events_none", "task_statuses_all", "task_statuses_none",
              "caption_not_matches", "max_tasks", "task_terminal_once",
-             "spoke_while_task_running", "spoke_first_on", "call_ended", "call_stop_sent"}
+             "spoke_while_task_running", "spoke_first_on", "call_ended", "call_stop_sent",
+             "seen_by"}
+# Who sees what the call shows (`call_ready.seen_by`, v6): the agent alone, or
+# the voice as well (a GPT-Live 1.2 call on the WebRTC connection, M117 Stage 3).
+SEEN_BY = ("agent", "voice")
 
 MAX_CLIPS = 4
 DEFAULT_GAP_MS = 1_500
@@ -315,6 +319,8 @@ def wire_problems(wire, where: str) -> list[str]:
                         "ended the call with")
     if "call_stop_sent" in wire and not isinstance(wire["call_stop_sent"], bool):
         problems.append(f"{where}: `wire.call_stop_sent` must be true or false")
+    if "seen_by" in wire and wire["seen_by"] not in SEEN_BY:
+        problems.append(f"{where}: `wire.seen_by` must be `agent` or `voice`")
     for key, vocabulary in (("events_all", FRAME_TYPES), ("events_none", FRAME_TYPES),
                             ("task_statuses_all", ENDED_STATUSES),
                             ("task_statuses_none", ENDED_STATUSES)):
@@ -634,6 +640,10 @@ def wire_gates(evidence: Evidence, wire: dict) -> list[GateResult]:
         allowed = wire["engine"] if isinstance(wire["engine"], list) else [wire["engine"]]
         add("engine", engine in allowed,
             f"call_ready.engine {engine!r}, expected {wire['engine']!r}")
+    if "seen_by" in wire:
+        seen_by = evidence.call_ready().get("seen_by")
+        add("seen_by", seen_by == wire["seen_by"],
+            f"call_ready.seen_by {seen_by!r}, expected {wire['seen_by']!r}")
     if "events_all" in wire:
         missing = [e for e in wire["events_all"] if e not in seen]
         add("events_all", not missing, f"all{wire['events_all']}: missing={missing or 'none'} "

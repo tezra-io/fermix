@@ -203,16 +203,24 @@ one whose JPEG decodes to more than 60 KiB with `reason: "frame_too_large"`,
 and a `frame` from any endpoint but the Mac at version 6 or later with
 `unsupported_by_endpoint`; the connection closes after each.
 
-The voice never sees a still. While a source is on, the daemon holds its newest
-still for 8 s, and each task the voice hands the Fermix agent carries it; a
-task with none tells the agent there is no current picture, and the agent says
-so. No still is kept after the call. `call_ready.seen_by` says who sees what
-the call shows: `agent`, the Fermix agent at a hand-off; `voice`, a voice that
-sees the stills itself, is reserved and not sent today. It is there only on a
-call that can show something: a task-engine call from an endpoint whose hello
-offered a source at its version, with that source's setting on when the call
-opened. **A client shows its camera and screen controls only when
-`call_ready` carries `seen_by`**, and may say beside them who sees. With it
+While a source is on, the daemon holds its newest still for 8 s, and each
+task the voice hands the Fermix agent carries it; a task with none tells the
+agent there is no current picture, and the agent says so. No still is kept
+after the call. On most calls the voice never sees a still. On an
+`openai_live` call whose model is `gpt-live-1.2`, on a daemon whose build
+carries its WebRTC helper (the Mac's), the voice sees them too: the daemon
+shows it the newest still for as long as it holds one and tells it each time
+a source turns on or off, asking it to speak of the picture only when
+asked; the agent still reads the newest at a hand-off. Such a call is priced
+at OpenAI's video rate for the seconds a source is on (`usage` counts them in
+`voice_cost_cents`, with no field of their own). `call_ready.seen_by` says
+who sees what the call shows: `agent`, the Fermix agent at a hand-off, the
+voice seeing nothing; `voice`, the voice as well as the agent. It is there
+only on a call that can show something: a task-engine call from an endpoint
+whose hello offered a source at its version, with that source's setting on
+when the call opened. **A client shows its camera and screen controls only when
+`call_ready` carries `seen_by`**, and may say beside them who sees; nothing
+else about the call changes with it. With it
 there, the one source whose own setting is off is refused `camera_off` or
 `screen_off` as above, and the call goes on.
 
@@ -343,7 +351,7 @@ words heard during a reply, or for 2 s after it, as the operator's turn.
 | `usage` | token/cost fields | Per-turn usage. The task engines add `call_uuid`, `status: "live"`, `voice_seconds`, `voice_cost_cents` (3 decimals), `backend_turns`, `backend_cost: "unknown"` and `accounting` (`complete` \| `incomplete` \| `running`). Grok adds `voice_text_items`, the text items the call sent the voice provider, each billed as a text event; SpaceXAI reports no settled usage, so a Grok call's final `accounting` is always `incomplete`. Unknown is not zero: a backend on a subscription allowance reports `unknown`, never `0`. |
 | `error` | `reason`, plus context fields | A failure; the daemon closes the connection after most errors. `reason: "call_in_progress"` refuses a `call_start` while another call is up, on any engine and from any endpoint, and optional `held_by` names the endpoint holding it (see *One call at a time*). `reason: "voice_device_elsewhere"` refuses this socket's `call_start` while the owner's voice device is a paired accessory, with `voice_device` and the daemon's `sentence`, and `reason: "voice_device_unreadable"` while the choice cannot be read, with `sentence` (see *One call at a time*). On a Grok call, `unknown_playback`, `playback_regressed` and `playback_beyond_sent` refuse a `playback_progress`, and `playback_stalled`, `playback_overflow` and `call_ids_exhausted` end one (see *Playback feedback*). For a `camera` or a `screen`, `unsupported_by_endpoint` and `unsupported_by_engine` end the call, and `camera_off` or `screen_off` refuses that object alone and the call goes on: the two `error`s that do not end a call (see *Version 4* and *Version 6*). For a `frame`, `invalid_frame`, `frame_too_large` and `unsupported_by_endpoint` end the call (see *Version 6*). Optional `kind` (`update_required` \| `provider_refused` \| `cost_limit` \| `session_expired` \| `close_timeout` \| `bridge_unavailable` \| `max_session_duration` \| `provider_disconnected`) is the typed failure, and optional `detail` carries the vendor's own bounded sentence. |
 | `playback_stop` | — | The assistant's audio playback has stopped. |
-| `call_ready` | `engine`, `call_id`, `call_uuid?`, `conversation?`, `tasks_outlive_call?`, `provider_session_id?`, `expires_at?`, `captions`, `seen_by?` | **v2.** The provider session is established. Under `openai_live` the call carries audio from the `listening` before it (see *Live call sequence*). `call_uuid` is the call's durable identity and the key of its record, the same on every `task` and `usage` of the call; `call_id` stays the trace session id and restarts with the daemon. `conversation` (`chat` \| `private`, task engines only) says where the call's tasks run: `chat`, the chat's own conversation, where a task reads what was typed and the chat later reads what was asked aloud; `private`, a conversation of the call's own, kept apart from the chat. `tasks_outlive_call` (task engines only) is `true` for a call in the chat: a task still running when the call ends is not cancelled but finishes into the chat (see *A task that outlives its call*); `false` for a private call, whose tasks end with it. `expires_at` is unix seconds and is absent when the provider did not say; `captions` is true when `caption` frames will follow. `seen_by` (**v6**, task engines only) says who sees what the call shows, `agent` today, the Fermix agent reading the newest still at a hand-off; it is there only on a call that can show something, and a client shows its camera and screen controls only then (see *Version 6*). |
+| `call_ready` | `engine`, `call_id`, `call_uuid?`, `conversation?`, `tasks_outlive_call?`, `provider_session_id?`, `expires_at?`, `captions`, `seen_by?` | **v2.** The provider session is established. Under `openai_live` the call carries audio from the `listening` before it (see *Live call sequence*). `call_uuid` is the call's durable identity and the key of its record, the same on every `task` and `usage` of the call; `call_id` stays the trace session id and restarts with the daemon. `conversation` (`chat` \| `private`, task engines only) says where the call's tasks run: `chat`, the chat's own conversation, where a task reads what was typed and the chat later reads what was asked aloud; `private`, a conversation of the call's own, kept apart from the chat. `tasks_outlive_call` (task engines only) is `true` for a call in the chat: a task still running when the call ends is not cancelled but finishes into the chat (see *A task that outlives its call*); `false` for a private call, whose tasks end with it. `expires_at` is unix seconds and is absent when the provider did not say; `captions` is true when `caption` frames will follow. `seen_by` (**v6**, task engines only) says who sees what the call shows: `agent`, the Fermix agent reading the newest still at a hand-off, the voice seeing nothing; `voice`, on a `gpt-live-1.2` call on a daemon that carries its WebRTC helper, the voice seeing the stills as well; it is there only on a call that can show something, and a client shows its camera and screen controls only then (see *Version 6*). |
 | `caption` | `speaker` (`user` \| `assistant`), `delta`, `start_ms`, `end_ms` | **v2.** One verbatim transcript fragment. Concatenate `delta` bytes as received — never trim them or insert spaces — and allow user and assistant captions to overlap in time. A missing fragment is not proof of silence. |
 | `call_ended` | `reason` | **v5.** The daemon ended the call itself, normally, after `state: "idle"` and before the call's last `task` and `usage` (see *Version 5*). `reason` is `goodbye` today: the owner said goodbye and the voice's goodbye has played. A client treats any `reason` as its own hang-up: no error, and the connection stays open for a fresh `call_start`. Sent only to a client at version 5 or later. |
 | `task` | `call_uuid?`, `delegation_id`, `revision`, `status`, `summary?`, `server_seq?`, `detached?` | **v2.** Lifecycle of one backend delegation: `pending` \| `running` \| `completed` \| `failed` \| `cancelled`. `revision` fences a re-asked task so a late frame from an earlier revision can be dropped. `summary` is bounded to 240 characters. Backend progress belongs here, outside the spoken captions. `server_seq` (a task-engine call in the chat) is the chat timeline row the result was shown at: a result too long to say, or that cannot be said (a link, code, a table), is written to the chat whole while the voice says a short line, so a client can say the result is in the chat. Absent when nothing was shown. `detached` (a task-engine call in the chat) is `true` on the one `running` frame the daemon sends as the call ends for a task that will finish into the chat; no later `task` frame names it, since the call is over. Absent on every other frame. |
@@ -367,7 +375,7 @@ sending the operator's words for a moment and no reply has started (words heard
 during a reply or just after it do not count: they are its echo), and `listening` once the voice
 of a reply has had time to play out. They drive only the pet's presentation. Live's output
 never stops: between replies `audio_delta` carries digital silence, one chunk
-every 100 ms, so a pet must read speaking from the daemon's `state` and from
+every 100 ms (every 20 ms on a `gpt-live-1.2` call whose voice sees), so a pet must read speaking from the daemon's `state` and from
 the voice in the audio, never from audio merely arriving.
 
 ```

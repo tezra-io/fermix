@@ -61,6 +61,67 @@ defmodule FermixCore.Realtime.LiveLedgerTest do
     end
   end
 
+  # M117 Stage 3, Decision 10 A: the seconds a source is on cost 7 cents a
+  # minute, by the engine's clock; OpenAI's total of seconds has no split.
+  describe "show/2 and hide/2" do
+    test "the seconds a source is on are priced at the shown rate, the rest at the voice rate" do
+      ledger =
+        100
+        |> LiveLedger.new(0)
+        |> LiveLedger.show(10_000)
+        |> LiveLedger.hide(40_000)
+        |> LiveLedger.observe_usage(60, 60_000)
+
+      assert LiveLedger.shown_seconds(ledger) == 30.0
+      # 30 seconds at 5_000 and 30 at 7_000 millicents per 60 seconds.
+      assert LiveLedger.voice_cost_millicents(ledger) == 6_000
+    end
+
+    test "an open span counts to the last tick or snapshot, recomputed, never summed" do
+      ledger = 100 |> LiveLedger.new(0) |> LiveLedger.show(0)
+
+      ledger = ledger |> LiveLedger.tick(20_000) |> LiveLedger.tick(30_000)
+      assert LiveLedger.shown_seconds(ledger) == 30.0
+      assert LiveLedger.voice_cost_millicents(ledger) == 3_500
+
+      ledger = LiveLedger.observe_usage(ledger, 31, 31_000)
+      assert LiveLedger.shown_seconds(ledger) == 31.0
+    end
+
+    test "a second show while shown and a hide while hidden change nothing" do
+      ledger =
+        100
+        |> LiveLedger.new(0)
+        |> LiveLedger.hide(5_000)
+        |> LiveLedger.show(10_000)
+        |> LiveLedger.show(20_000)
+        |> LiveLedger.hide(30_000)
+        |> LiveLedger.hide(50_000)
+        |> LiveLedger.tick(60_000)
+
+      assert LiveLedger.shown_seconds(ledger) == 20.0
+    end
+
+    test "shown seconds never cost more than the billed seconds" do
+      ledger =
+        100
+        |> LiveLedger.new(0)
+        |> LiveLedger.show(0)
+        |> LiveLedger.hide(30_000)
+        |> LiveLedger.finalize(20)
+
+      assert LiveLedger.voice_cost_millicents(ledger) == div(20 * 7_000, 60)
+    end
+
+    test "the ceiling follows the shown rate" do
+      ledger = LiveLedger.new(7, 0)
+      shown = LiveLedger.show(ledger, 0)
+
+      refute LiveLedger.over_ceiling?(LiveLedger.tick(ledger, 60_000))
+      assert LiveLedger.over_ceiling?(LiveLedger.tick(shown, 60_000))
+    end
+  end
+
   describe "over_ceiling?/1" do
     test "trips when the priced duration reaches the configured ceiling" do
       ledger = LiveLedger.new(5, 0)

@@ -385,6 +385,105 @@ defmodule FermixCore.PhoneCalls.OpenAILiveTest do
     end
   end
 
+  # M117 Stage 3: the same create starts a voice call's WebRTC connection, the
+  # helper's offer as the transport's `sdp`, and its answer comes back with
+  # the session id. The session's half of the body is the SIP call's.
+  describe "create_session/2 with the WebRTC transport" do
+    @offer "v=0\r\no=- 4518726730184459922 1797664943 IN IP4 0.0.0.0\r\ns=-\r\n"
+    @answer "v=0\r\no=- 794215324097187443 1797664943 IN IP4 0.0.0.0\r\ns=-\r\n"
+
+    defp webrtc_request(overrides \\ %{}) do
+      request()
+      |> Map.drop([:destination, :trunk])
+      |> Map.merge(%{model: "gpt-live-1.2", sdp: @offer})
+      |> Map.merge(overrides)
+    end
+
+    defp create_webrtc(base_url, overrides \\ %{}) do
+      OpenAILive.create_session(webrtc_request(overrides), base_url: base_url, egress: @direct)
+    end
+
+    test "the offer rides as the transport's sdp, and the answer comes back with the id" do
+      answer = %{
+        "session" => %{"id" => "live_InventedRtc01"},
+        "transport" => %{"type" => "webrtc", "sdp" => @answer}
+      }
+
+      base = vendor!(201, Jason.encode!(answer))
+
+      assert {:ok,
+              %{
+                session_id: "live_InventedRtc01",
+                http_status: 201,
+                transport_type: "webrtc",
+                sdp: @answer
+              }} = create_webrtc(base)
+
+      assert_receive {:vendor_saw, "POST", "/v1/live/sessions", headers, raw}, @arrival_ms
+      assert {"authorization", "Bearer " <> @api_key} in headers
+
+      sip_session = OpenAILive.create_body(request())["session"]
+
+      assert Jason.decode!(raw) == %{
+               "session" => %{sip_session | "model" => "gpt-live-1.2"},
+               "transport" => %{"type" => "webrtc", "sdp" => @offer}
+             }
+    end
+
+    test "a refusal keeps the vendor's own words" do
+      body =
+        ~s({"error":{"message":"Invented: video is not available for this model.",) <>
+          ~s("type":"invalid_request_error","code":"unsupported_model"}})
+
+      base = vendor!(400, body)
+
+      assert {:error,
+              {:rejected, 400,
+               %{
+                 message: "Invented: video is not available for this model.",
+                 code: "unsupported_model",
+                 type: "invalid_request_error"
+               }}} = create_webrtc(base)
+    end
+
+    test "a success with no answer carries no sdp, for the caller to refuse" do
+      base =
+        vendor!(201, ~s({"session":{"id":"live_InventedRtc02"},"transport":{"type":"webrtc"}}))
+
+      assert {:ok, created} = create_webrtc(base)
+      refute Map.has_key?(created, :sdp)
+    end
+
+    test "an offer off the documented shape is refused before any I/O, by name only" do
+      for sdp <- [nil, "", :binary.copy("v", 65_537), <<0xFF, 0xFE>>] do
+        assert {:error, {:not_sent, {:invalid, :sdp}}} =
+                 create_webrtc("http://127.0.0.1:1", %{sdp: sdp})
+      end
+
+      assert {:error, {:not_sent, {:invalid, :api_key}}} =
+               create_webrtc("http://127.0.0.1:1", %{api_key: ""})
+    end
+
+    # The connection's media is the helper's, never a sideband's: where the
+    # proxy would carry the sideband a SIP dial is refused, and this create
+    # still goes (to the loopback the proxy leaves alone, refused there).
+    test "a WebRTC create asks no sideband route" do
+      proxied = Egress.new(proxy: "http://proxy.invented.test:3128", proxy_bypass: ["127.0.0.1"])
+
+      opts = [
+        base_url: "http://127.0.0.1:1",
+        ws_base_url: "wss://api.openai.com",
+        egress: proxied
+      ]
+
+      assert {:error, {:not_sent, :proxy_unsupported_transport}} =
+               OpenAILive.create_session(request(), opts)
+
+      assert {:error, {:not_sent, {:transport, :econnrefused}}} =
+               OpenAILive.create_session(webrtc_request(), opts)
+    end
+  end
+
   describe "classify_create/2 for transport failures" do
     test "a timeout is unknown, a pool with no connection is not sent" do
       assert {:error, {:unknown, {:transport, :timeout}}} =

@@ -18,6 +18,7 @@ defmodule FermixCore.Realtime.LiveSessionServerTest do
   alias FermixCore.Realtime.LiveText
   alias FermixCore.Realtime.LiveTranscript
   alias FermixCore.Realtime.OpenAILiveClient
+  alias FermixCore.Realtime.OpenAILiveRtc
   alias FermixCore.Realtime.SessionControl
   alias FermixCore.Realtime.SessionServer
 
@@ -46,13 +47,16 @@ defmodule FermixCore.Realtime.LiveSessionServerTest do
 
     def start_agent(test_pid) do
       Agent.start_link(
-        fn -> %{test_pid: test_pid, events: [], closed?: false, answer_close?: true} end,
+        fn ->
+          %{test_pid: test_pid, events: [], pictures: [], closed?: false, answer_close?: true}
+        end,
         name: @name
       )
     end
 
     def start_link(opts) do
-      Agent.update(@name, &Map.put(&1, :parent, Keyword.fetch!(opts, :parent)))
+      opened = %{parent: Keyword.fetch!(opts, :parent), url: Keyword.fetch!(opts, :url)}
+      Agent.update(@name, &Map.merge(&1, opened))
       {:ok, Process.whereis(@name)}
     end
 
@@ -65,6 +69,14 @@ defmodule FermixCore.Realtime.LiveSessionServerTest do
     def send_event(_pid, event), do: record(event)
 
     def close(_pid), do: Agent.update(@name, &%{&1 | closed?: true})
+
+    # The WebRTC connection's own two (`OpenAILiveRtc`), kept apart from the
+    # events.
+    def picture(_pid, jpeg, width, height), do: put_picture({:picture, jpeg, width, height})
+    def picture_off(_pid), do: put_picture(:picture_off)
+    def pictures, do: Agent.get(@name, & &1.pictures)
+    def url, do: Agent.get(@name, & &1.url)
+
     def events, do: Agent.get(@name, & &1.events)
     def closed?, do: Agent.get(@name, & &1.closed?)
 
@@ -90,6 +102,11 @@ defmodule FermixCore.Realtime.LiveSessionServerTest do
 
     defp record(event) do
       Agent.update(@name, fn state -> %{state | events: state.events ++ [event]} end)
+      :ok
+    end
+
+    defp put_picture(picture) do
+      Agent.update(@name, fn state -> %{state | pictures: state.pictures ++ [picture]} end)
       :ok
     end
   end
@@ -1987,6 +2004,158 @@ defmodule FermixCore.Realtime.LiveSessionServerTest do
     end
   end
 
+  # M117 Stage 3: a GPT-Live 1.2 call that can show something opens the
+  # WebRTC connection (`OpenAILiveRtc`, here the fake), and its voice sees.
+  describe "the WebRTC connection" do
+    setup %{clock: clock} do
+      scope = "voice_live:rtc_#{System.unique_integer([:positive, :monotonic])}"
+      %{scope: scope, opts: rtc_opts(clock, scope)}
+    end
+
+    test "a call opens the connection its model, its sources and the build allow" do
+      sees = live_config(model: "gpt-live-1.2")
+
+      assert LiveSessionServer.connection(sees, [:camera], true) == :webrtc
+      assert LiveSessionServer.connection(sees, [:screen, :camera], true) == :webrtc
+      assert LiveSessionServer.connection(sees, [], true) == :websocket
+      assert LiveSessionServer.connection(sees, [:camera], false) == :websocket
+
+      for model <- ~w(gpt-live-1.1 gpt-live-1),
+          do:
+            assert(
+              LiveSessionServer.connection(live_config(model: model), [:camera], true) ==
+                :websocket
+            )
+    end
+
+    test "it dials the API origin, says the voice sees, and traces its connection", ctx do
+      attach_call_start_handler([ctx.scope])
+      session = start_session(ctx.opts)
+      :ok = SessionControl.call_start(session)
+      start_provider_session(session)
+
+      assert FakeLiveClient.url() == OpenAILiveRtc.url()
+      assert_receive {:realtime, %{type: "call_ready", seen_by: "voice"}}
+      assert_receive {:call_start, %{connection: "webrtc"}}
+      # It outlasts the connection's own 10 s bound from OpenAI's answer, so
+      # that end comes in its own words.
+      assert sync(session).start_deadline_ms == 20_000
+    end
+
+    test "a WebSocket call that can show says the agent sees", %{clock: clock, scope: scope} do
+      attach_call_start_handler([scope])
+      session = start_session(clock: clock, shows: [:camera], session_scope: scope)
+
+      :ok = SessionControl.call_start(session)
+      start_provider_session(session)
+
+      assert FakeLiveClient.url() == OpenAILiveClient.url()
+      assert_receive {:realtime, %{type: "call_ready", seen_by: "agent"}}
+      assert_receive {:call_start, %{connection: "websocket"}}
+    end
+
+    test "each still goes to the voice with the sides its JPEG says, until it goes", ctx do
+      session = rtc_session(ctx)
+      :ok = SessionControl.sharing(session, :camera)
+      :ok = SessionControl.frame(session, jpeg(sized_jpeg(64, 48)))
+      # The sides a client claims are not the ones the voice is given.
+      :ok = SessionControl.frame(session, Map.put(jpeg(sized_jpeg(48, 64)), :width, 4_000))
+      %{ref: ref} = sync(session).tasks.frame
+      send(session, {:frame_stale, ref})
+      :ok = SessionControl.frame(session, jpeg(sized_jpeg(64, 48)))
+      :ok = SessionControl.sharing(session, nil)
+      sync(session)
+
+      assert FakeLiveClient.pictures() == [
+               {:picture, sized_jpeg(64, 48), 64, 48},
+               {:picture, sized_jpeg(48, 64), 48, 64},
+               :picture_off,
+               {:picture, sized_jpeg(64, 48), 64, 48},
+               :picture_off
+             ]
+    end
+
+    test "a still whose sides cannot be read is not shown to the voice, and is counted", ctx do
+      session = rtc_session(ctx)
+      :ok = SessionControl.sharing(session, :camera)
+      :ok = SessionControl.frame(session, jpeg(<<0xFF, 0xD8, 0xFF, "no frame header">>))
+
+      assert %{voice_unshown: 1} = sync(session)
+      assert FakeLiveClient.pictures() == []
+    end
+
+    test "sharing on and off tell the voice in the guide's words, never that it cannot see",
+         ctx do
+      session = rtc_session(ctx)
+
+      for source <- [:camera, :camera, :screen, nil],
+          do: assert(:ok = SessionControl.sharing(session, source))
+
+      assert sight_notes() == [
+               LivePrompt.sharing_on_note(:camera),
+               LivePrompt.sharing_on_note(:screen),
+               LivePrompt.sharing_off_note(:screen)
+             ]
+
+      refute Enum.any?(FakeLiveClient.events(), &sharing_rule?/1)
+    end
+
+    test "sharing on before the session is up is told once it is", ctx do
+      session = start_session(ctx.opts)
+      :ok = SessionControl.call_start(session)
+      :ok = SessionControl.sharing(session, :screen)
+
+      assert sight_notes() == []
+      start_provider_session(session)
+      assert sight_notes() == [LivePrompt.sharing_on_note(:screen)]
+    end
+
+    test "no microphone is held while the call starts", ctx do
+      session = start_session(ctx.opts)
+      :ok = SessionControl.call_start(session)
+      :ok = SessionControl.audio_chunk(session, :binary.copy(<<5, 0>>, 2_400))
+      start_provider_session(session)
+
+      assert appended_audio() == []
+    end
+
+    test "the seconds a source is on are priced at the shown rate", %{clock: clock} = ctx do
+      session = rtc_session(ctx)
+      :ok = SessionControl.sharing(session, :camera)
+      sync(session)
+      Agent.update(clock, &(&1 + 60_000))
+      :ok = SessionControl.sharing(session, nil)
+
+      assert %{ledger: %{shown_ms: 60_000}} = sync(session)
+    end
+
+    test "a WebSocket call's sources are priced at the voice rate", %{clock: clock} do
+      session = start_session(clock: clock, shows: [:camera])
+      :ok = SessionControl.call_start(session)
+      start_provider_session(session)
+      :ok = SessionControl.sharing(session, :camera)
+      Agent.update(clock, &(&1 + 60_000))
+      :ok = SessionControl.sharing(session, nil)
+
+      assert %{ledger: %{shown_ms: 0}} = sync(session)
+      assert FakeLiveClient.pictures() == []
+    end
+
+    test "the connection's end reaches the owner and the trace in its own words", ctx do
+      Process.flag(:trap_exit, true)
+      attach_provider_error_handler(ctx.scope)
+      session = start_session(ctx.opts)
+      :ok = SessionControl.call_start(session)
+      detail = "No network path to OpenAI's media servers answered within 8 seconds."
+
+      send(session, {:openai_live_disconnect, %{reason: :provider_refused, detail: detail}})
+
+      assert_receive {:realtime, %{type: "error", reason: "provider_refused", detail: ^detail}}
+      assert_receive {:provider_error, %{reason: ^detail}}
+      assert_receive {:EXIT, ^session, {:shutdown, :provider_refused}}
+    end
+  end
+
   describe "delegations" do
     setup %{clock: clock} do
       session = start_session(clock: clock)
@@ -2881,6 +3050,20 @@ defmodule FermixCore.Realtime.LiveSessionServerTest do
       refute_received {:realtime, %{type: "state", state: "speaking"}}
     end
 
+    # Measured on GPT-Live 1.2's WebRTC track (M117 Stage 3): its decoded
+    # silence is near zero, not zero. The wire promises digital silence
+    # between replies, so a pet can read the voice from the audio.
+    test "padding that is near zero reaches the pet as digital silence", %{clock: clock} do
+      session = listening_session(clock)
+      hiss = Base.encode64(:binary.copy(<<3, 0, 253, 255>>, 240))
+
+      send(session, {:openai_live_event, {:audio_delta, hiss}})
+
+      assert_receive {:realtime, %{type: "audio_delta", audio: forwarded}}
+      assert Base.decode64!(forwarded) == :binary.copy(<<0>>, 960)
+      refute_received {:realtime, %{type: "state", state: "speaking"}}
+    end
+
     test "a reply ends while padding keeps streaming after it", %{clock: clock} do
       session = listening_session(clock, reply_margin_ms: 10)
 
@@ -3341,7 +3524,7 @@ defmodule FermixCore.Realtime.LiveSessionServerTest do
     Config.normalize(
       enabled: true,
       engine: "openai_live",
-      model: "gpt-live-1",
+      model: Keyword.get(opts, :model, "gpt-live-1"),
       voice: "marin",
       max_session_minutes: 15,
       max_estimated_cost_cents_per_session: Keyword.get(opts, :cost_cents, 100),
@@ -3378,6 +3561,38 @@ defmodule FermixCore.Realtime.LiveSessionServerTest do
   defp sharing_rule?(_event), do: false
 
   defp jpeg(data), do: %{source: :camera, mime_type: "image/jpeg", data: data}
+
+  # A JPEG with only the header that names its sides: enough for the engine
+  # to read them (`JpegSides`).
+  defp sized_jpeg(width, height) do
+    sof = <<8, height::16, width::16, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1>>
+    <<0xFF, 0xD8, 0xFF, 0xC0, byte_size(sof) + 2::16>> <> sof <> <<0xFF, 0xD9>>
+  end
+
+  # A GPT-Live 1.2 call that can show both sources, on the WebRTC connection.
+  defp rtc_opts(clock, scope) do
+    [
+      clock: clock,
+      config: live_config(model: "gpt-live-1.2"),
+      shows: [:camera, :screen],
+      connection: :webrtc,
+      session_scope: scope
+    ]
+  end
+
+  defp rtc_session(ctx) do
+    session = start_session(ctx.opts)
+    :ok = SessionControl.call_start(session)
+    start_provider_session(session)
+    session
+  end
+
+  # What a voice that sees was told of what the call shows.
+  defp sight_notes do
+    for %{type: "session.instructions.append", content: "The owner " <> _rest = note} <-
+          FakeLiveClient.events(),
+        do: note
+  end
 
   defp mirror?(%{type: "session.thinking.append", delegation_id: nil}), do: true
   defp mirror?(_event), do: false

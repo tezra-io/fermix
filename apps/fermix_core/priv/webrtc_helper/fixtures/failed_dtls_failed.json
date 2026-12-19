@@ -1,0 +1,1 @@
+{"event":"failed","reason":"dtls_failed","detail":"the DTLS handshake failed, or OpenAI's certificate does not match the answer's fingerprint"}

@@ -132,6 +132,21 @@ defmodule FermixCore.Realtime.LiveFramesTest do
         refute Map.has_key?(frame, :seen_by)
       end
 
+      # M117 Stage 3: a GPT-Live 1.2 call on the WebRTC connection, whose
+      # voice sees the stills itself.
+      frame =
+        LiveFrames.call_ready(
+          "openai_live",
+          "voice_live:1",
+          @call_uuid,
+          "chat",
+          nil,
+          nil,
+          "voice"
+        )
+
+      assert frame.seen_by == "voice"
+
       assert_raise FunctionClauseError, fn ->
         LiveFrames.call_ready("openai_live", "voice_live:1", @call_uuid, "chat", nil, nil, "pet")
       end

@@ -29,7 +29,7 @@ scenarios:                     # required, >= 1
 ### `requires`
 
 What the suite needs the eval home to have been seeded with, beyond the defaults.
-Five values: `cues` — the home was seeded with `seed_capability_home.py
+The values: `cues` — the home was seeded with `seed_capability_home.py
 --cues` and `seed_cues.exs` (`FERMIX_CAP_SEED_ARGS=--cues capability-daemon.sh up`
 does both), which turns cues on, writes the door, the local-push sources and the
 default filter model, and makes the watchers. It is opt-in because cues add
@@ -157,6 +157,21 @@ same way: a `gmail_*` or `agentmail_*` tool among the running daemon's, or a dae
 that does not answer, holds the case out as **NOT EVALUATED** with that reason. The
 two `email_drafts` cases of a draft made with no mail plugin require it, so one home
 runs either them or the cases that need Gmail.
+
+`voice_sees` — the eval home's voice is GPT-Live 1.2 (`seed_capability_home.py
+--voice --voice-engine openai_live --voice-model gpt-live-1.2`) and this checkout,
+on a Mac, carries the WebRTC helper its development daemon runs
+(`apps/fermix_core/priv/webrtc_helper/bin/fermix-webrtc`, which no release ships
+and a local build is placed at by hand): the one home whose call opens the WebRTC
+connection and whose voice sees what the call shows (M117 Stage 3). `run_eval.py`
+reads the home's `config.toml` and looks for the executable helper
+(`voice_sees_problem`); on any other home or host the case is **NOT EVALUATED**
+with the reason. Only `run_eval.py` reads it.
+
+`voice_blind` — its opposite: any home whose voice does not see what a call
+shows, which is every home but that one. `voice_camera_and_screen.yaml`'s
+hand-off cases require it, because a voice that sees answers them without a
+hand-off, so one home runs either them or the cases that need `voice_sees`.
 
 A **case** may declare `requires:` too, from the same values, when its suite runs
 without that seed (`coding_harness.yaml`'s `claude_code_signed_out_run`): the
@@ -1003,6 +1018,7 @@ record, one `wire.<key>` gate per key, and is required on every voice case:
 | Key | Type | Passes when |
 |---|---|---|
 | `engine` | str or [str] | `call_ready.engine` equals it, or is one of the list (`xai_realtime` for Grok, `openai_live` for GPT-Live; drawn from those and `openai_realtime`). A suite that covers both task engines lists both and runs once against a home seeded for each |
+| `seen_by` | str | `call_ready.seen_by` equals it: `agent` (the Fermix agent alone sees what the call shows) or `voice` (a GPT-Live 1.2 call on the WebRTC connection, whose voice sees it too) |
 | `events_all` | [str] | every listed frame type arrived; drawn from `state`, `call_ready`, `caption`, `audio_delta`, `playback_stop`, `task`, `usage`, `error`, `call_ended` |
 | `events_none` | [str] | none of the listed frame types arrived |
 | `task_statuses_all` | [str] | every listed status is how some task revision ended; drawn from `pending`, `running`, `completed`, `failed`, `cancelled`, `superseded` |

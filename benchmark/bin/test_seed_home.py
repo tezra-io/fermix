@@ -428,6 +428,9 @@ def test_an_unknown_voice_engine_is_refused():
     (["--voice"], "xai_realtime", "grok-voice-3.0"),
     (["--voice", "--voice-engine", "xai_realtime"], "xai_realtime", "grok-voice-3.0"),
     (["--voice", "--voice-engine", "openai_live"], "openai_live", "gpt-live-1"),
+    # M117 Stage 3: a home whose GPT-Live voice can see.
+    (["--voice", "--voice-engine", "openai_live", "--voice-model", "gpt-live-1.2"],
+     "openai_live", "gpt-live-1.2"),
 ])
 def test_the_voice_engine_is_chosen_at_seed_time(tmp_path, monkeypatch, capsys, flags, engine,
                                                  model):
@@ -437,6 +440,16 @@ def test_the_voice_engine_is_chosen_at_seed_time(tmp_path, monkeypatch, capsys, 
             doc["fermix_core"]["realtime"]["model"]) == (engine, model)
     key_env = seed.VOICE_ENGINES[engine][1]
     assert f"voice: {engine} ({model}) on; {key_env} must be set" in capsys.readouterr().out
+
+
+def test_a_voice_model_needs_voice_and_one_of_its_engines_models(tmp_path, monkeypatch):
+    with pytest.raises(SystemExit):
+        _seed_main(monkeypatch, tmp_path / "x-eval", "--voice-model", "gpt-live-1.2")
+    # The default engine is Grok, whose one model this is not.
+    with pytest.raises(SystemExit):
+        _seed_main(monkeypatch, tmp_path / "x-eval", "--voice", "--voice-model", "gpt-live-1.2")
+    with pytest.raises(ValueError, match="voice model must be one of"):
+        seed.voice_lines("openai_live", "chat", "grok-voice-3.0")
 
 
 def test_a_voice_engine_needs_voice(tmp_path, monkeypatch):

@@ -315,6 +315,7 @@ defmodule FermixCore.Realtime.LiveTelemetry do
       device_id: Map.get(meta, :device_id),
       model: Map.get(meta, :model),
       voice: Map.get(meta, :voice),
+      connection: Map.get(meta, :connection),
       provider_session_id: Map.get(meta, :provider_session_id)
     }
   end

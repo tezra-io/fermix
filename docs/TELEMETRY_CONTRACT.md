@@ -1321,10 +1321,14 @@ Every emission goes through `FermixCore.Realtime.LiveTelemetry` (the
 detached task's owner included) — never hand-rolled. The eight events are `[:fermix, :voice_live, :call_start |
 :session_started | :delegation_start | :delegation_stop | :provider_error |
 :call_stop | :phone_detached | :phone_resumed]`. Shared metadata: `agent: "voice_live"`, `session_id` (the call
-id), `call_uuid`, `engine`, `provider`, `device_id`, `model`, `voice`, and
+id), `call_uuid`, `engine`, `provider`, `device_id`, `model`, `voice`,
+`connection` on a GPT Live call (`websocket`, or `webrtc` for a GPT-Live 1.2
+call whose voice sees what it shows, M117 Stage 3; absent on Grok), and
 `provider_session_id` once the vendor has named its session — that last one is
 the only handle a vendor-side investigation has, and it exists nowhere else in
-the trace. `engine` and `provider` are **required on every event**, passed by
+the trace. A WebRTC connection's end is a `provider_error` whose `reason` is
+that connection's own sentence (the helper's failure, its error, its crash or
+OpenAI's refusal of the session's create), sent before the call stops. `engine` and `provider` are **required on every event**, passed by
 the caller and never defaulted: `openai_live` with `openai` on a GPT Live call,
 `xai_realtime` with `xai` and Grok's one pinned model on a Grok call. A caller
 that leaves either out raises at the emitter rather than being filed under

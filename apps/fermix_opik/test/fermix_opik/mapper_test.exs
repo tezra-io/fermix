@@ -1062,6 +1062,7 @@ defmodule FermixOpik.MapperTest do
             device_id: "dev-1",
             model: "gpt-live-1",
             voice: "marin",
+            connection: "webrtc",
             provider_session_id: "sess_live_abc",
             delegation_id: "dlg_1",
             revision: 2,
@@ -1086,6 +1087,8 @@ defmodule FermixOpik.MapperTest do
       assert span.metadata.status == "completed"
       assert span.metadata.provider_session_id == "sess_live_abc"
       assert span.metadata.model == "gpt-live-1"
+      # M117 Stage 3: which connection a GPT Live call opened.
+      assert span.metadata.connection == "webrtc"
 
       # The delegation's elapsed time is the span's own extent, not a dropped
       # measurement: a point span would erase how long the backend turn took.

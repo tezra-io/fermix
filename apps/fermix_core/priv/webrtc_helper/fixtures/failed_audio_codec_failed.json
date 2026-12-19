@@ -1,0 +1,1 @@
+{"event":"failed","reason":"audio_codec_failed","detail":"a packet OpenAI sent does not decode: reading an Opus packet: it holds no frame"}

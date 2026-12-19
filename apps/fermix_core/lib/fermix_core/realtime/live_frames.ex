@@ -78,10 +78,12 @@ defmodule FermixCore.Realtime.LiveFrames do
   `tasks_outlive_call` follows from it (M56 §4.6): a task still running when a
   call in the chat ends finishes into the chat, and a private call's tasks
   end with the call. `seen_by` says who reads what a camera or a shared
-  screen shows (Realtime v6, M117): `"agent"`, at a hand-off, on both task
-  engines, whose voices see nothing. It is absent (`nil`) on a call that can
-  show nothing, so a client shows its camera and screen controls only when
-  it is there.
+  screen shows (Realtime v6, M117): `"agent"`, at a hand-off, on a task
+  engine whose voice sees nothing; `"voice"` on a GPT-Live 1.2 call on the
+  WebRTC connection, whose voice sees the stills itself and whose agent still
+  reads the newest at a hand-off (M117 Stage 3). It is absent (`nil`) on a
+  call that can show nothing, so a client shows its camera and screen
+  controls only when it is there.
   """
   @spec call_ready(
           String.t(),
@@ -102,7 +104,7 @@ defmodule FermixCore.Realtime.LiveFrames do
         seen_by
       )
       when is_binary(engine) and is_binary(call_id) and is_binary(call_uuid) and
-             conversation in @conversations and seen_by in [nil, "agent"] do
+             conversation in @conversations and seen_by in [nil, "agent", "voice"] do
     compact(%{
       type: "call_ready",
       engine: engine,

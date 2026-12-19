@@ -1402,6 +1402,7 @@ exits 3. What makes each group run:
 | every `drive: phone` case (`requires: [paired_phone]`) | `--paired-phone` |
 | every `email_drafts` case that names Gmail (`requires: [gmail_ready]`) | no seed: a Gmail the owner connected on the eval home, which the running daemon registers Gmail's tools for |
 | `email_drafts`'s two cases with no mail plugin (`requires: [no_mail_plugin]`) | no seed: a home with no Gmail or AgentMail connected, as a fresh one is, which the running daemon registers neither's tools for |
+| `voice_camera_and_screen`'s `what_the_voice_sees` (`requires: [voice_sees]`) | `--voice --voice-engine openai_live --voice-model gpt-live-1.2`, on a Mac whose checkout carries the WebRTC helper at `apps/fermix_core/priv/webrtc_helper/bin/fermix-webrtc` (no release ships it); the suite's hand-off cases (`requires: [voice_blind]`) run on every other voice home instead |
 
 ### Auto Heal (M106)
 

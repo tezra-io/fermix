@@ -5,6 +5,13 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
   in-call controls are `OpenAILive.Sideband`, `OpenAILive.Events` and
   `OpenAILive.Controls`.
 
+  The same create starts a voice call's WebRTC connection (M117 Stage 3,
+  `Realtime.OpenAILiveRtc`): the request names an `sdp`, the WebRTC helper's
+  offer, instead of a `destination` and a `trunk`, the body carries the same
+  session with the transport `%{"type" => "webrtc", "sdp" => offer}`, and a
+  success also returns the answer, `sdp`. That create asks no sideband route:
+  the connection's media is the helper's, whose route its caller checks.
+
   Every wire shape here is from OpenAI's pages: *Telephony and SIP*, the
   *Create Live session* reference, *Usage and graceful close*, *Server-side
   controls* and the *Sideband WebSocket* reference.
@@ -106,6 +113,8 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
   @provider_url ~r/\Asips:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?(?:;transport=tcp)?\z/
   @max_input_items 128
   @max_session_id_bytes 512
+  # A WebRTC offer, as the helper bounds it (`priv/webrtc_helper/PROTOCOL.md`).
+  @max_sdp_bytes 65_536
 
   @type trunk :: %{
           provider_url: String.t(),
@@ -114,7 +123,8 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
           caller_number: String.t()
         }
 
-  @type create_request :: %{
+  @typedoc "A create that places a phone call over the trunk."
+  @type sip_request :: %{
           api_key: String.t(),
           model: String.t(),
           instructions: String.t(),
@@ -124,12 +134,26 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
           trunk: trunk()
         }
 
+  @typedoc "A create that starts a voice call's WebRTC connection from the helper's offer."
+  @type webrtc_request :: %{
+          api_key: String.t(),
+          model: String.t(),
+          instructions: String.t(),
+          input: [map()],
+          voice: String.t(),
+          sdp: String.t()
+        }
+
+  @type create_request :: sip_request() | webrtc_request()
+
   @type vendor :: CallTransport.vendor()
 
+  @typedoc "A created session; `sdp` is the answer, present when the vendor sent one."
   @type created :: %{
-          session_id: String.t(),
-          http_status: 200 | 201,
-          transport_type: String.t() | nil
+          required(:session_id) => String.t(),
+          required(:http_status) => 200 | 201,
+          required(:transport_type) => String.t() | nil,
+          optional(:sdp) => String.t()
         }
 
   @type create_result ::
@@ -145,7 +169,8 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
   def api_base_url, do: @api_base_url
 
   @doc """
-  Places one outbound call: creates the Live session with the SIP transport.
+  Creates one Live session: places an outbound call (the SIP transport), or
+  starts a voice call's WebRTC connection (a request naming an `sdp`).
 
   `request` is every input, explicit (see `t:create_request/0`); nothing is
   read from configuration. `opts`:
@@ -164,20 +189,20 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
     origins = origins(opts)
 
     with :ok <- validate_request(request),
-         :ok <- sideband_route(origins.ws, egress) do
+         :ok <- transport_route(request, origins.ws, egress) do
       request
       |> create_req(origins.http)
-      |> HttpClient.request_once("openai_live_sip_create", egress)
+      |> HttpClient.request_once(create_label(request), egress)
       |> classify_create(secrets(request))
     end
   end
 
   @doc """
-  The create body for `request`, as JSON-ready maps. Pure. It carries the trunk
-  password, so it goes nowhere but the wire.
+  The create body for `request`, as JSON-ready maps. Pure. A SIP body carries
+  the trunk password, so it goes nowhere but the wire.
   """
   @spec create_body(create_request()) :: map()
-  def create_body(%{trunk: %{} = trunk} = request) do
+  def create_body(request) do
     session = %{
       "model" => request.model,
       "instructions" => request.instructions,
@@ -186,23 +211,26 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
       "store" => false
     }
 
+    %{"session" => put_input(session, request.input), "transport" => transport_body(request)}
+  end
+
+  defp transport_body(%{trunk: %{} = trunk} = request) do
     %{
-      "session" => put_input(session, request.input),
-      "transport" => %{
-        "type" => "sip",
-        "destination" => request.destination,
-        "trunk" => %{
-          "provider_url" => trunk.provider_url,
-          "auth" => %{
-            "type" => "digest",
-            "username" => trunk.username,
-            "password" => trunk.password
-          },
-          "caller_number" => trunk.caller_number
-        }
+      "type" => "sip",
+      "destination" => request.destination,
+      "trunk" => %{
+        "provider_url" => trunk.provider_url,
+        "auth" => %{
+          "type" => "digest",
+          "username" => trunk.username,
+          "password" => trunk.password
+        },
+        "caller_number" => trunk.caller_number
       }
     }
   end
+
+  defp transport_body(%{sdp: sdp}), do: %{"type" => "webrtc", "sdp" => sdp}
 
   @doc """
   Reads one `request_once/3` result for a create. Pure; `secrets` are scrubbed
@@ -216,7 +244,8 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
       when status in [200, 201] and is_list(secrets) do
     case decode(response.body) do
       {:ok, %{"session" => %{"id" => id}} = body} when is_binary(id) and id != "" ->
-        {:ok, %{session_id: id, http_status: status, transport_type: transport_type(body)}}
+        created = %{session_id: id, http_status: status, transport_type: transport_type(body)}
+        {:ok, put_answer(created, body)}
 
       _no_id ->
         {:error, {:unknown, {:success_without_session_id, status}}}
@@ -341,6 +370,16 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
   def control_route(opts \\ []) when is_list(opts),
     do: sideband_route(origins(opts).ws, egress(opts))
 
+  # A phone call is controlled over the sideband; a WebRTC connection's events
+  # ride its own data channel, so it has no sideband to route.
+  defp transport_route(%{trunk: _trunk}, ws_base_url, egress),
+    do: sideband_route(ws_base_url, egress)
+
+  defp transport_route(%{sdp: _sdp}, _ws_base_url, _egress), do: :ok
+
+  defp create_label(%{trunk: _trunk}), do: "openai_live_sip_create"
+  defp create_label(%{sdp: _sdp}), do: "openai_live_webrtc_create"
+
   # The sideband cannot tunnel through a proxy. A call it could not attach to
   # could not be controlled, so the create is refused before it is sent.
   defp sideband_route(ws_base_url, egress) do
@@ -354,17 +393,25 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
   end
 
   defp validate_request(request) do
-    trunk = Map.get(request, :trunk)
-
     with :ok <- check(CallTransport.sendable_api_key?(request[:api_key]), :api_key),
          :ok <- check(present?(request[:model]), :model),
          :ok <- check(present?(request[:instructions]), :instructions),
          :ok <- check(valid_input?(request[:input]), :input),
-         :ok <- check(present?(request[:voice]), :voice),
-         :ok <- check(UsNumbers.e164?(request[:destination]), :destination) do
-      validate_trunk(trunk)
+         :ok <- check(present?(request[:voice]), :voice) do
+      validate_transport(request)
     end
   end
+
+  # The transport the request names: an offer's `sdp`, else the SIP fields.
+  defp validate_transport(%{sdp: sdp}), do: check(sdp?(sdp), :sdp)
+
+  defp validate_transport(request) do
+    with :ok <- check(UsNumbers.e164?(request[:destination]), :destination),
+         do: validate_trunk(Map.get(request, :trunk))
+  end
+
+  defp sdp?(sdp),
+    do: is_binary(sdp) and byte_size(sdp) in 1..@max_sdp_bytes and String.valid?(sdp)
 
   defp validate_trunk(%{} = trunk) do
     with :ok <- check(provider_url?(trunk[:provider_url]), :provider_url),
@@ -392,6 +439,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
   defp valid_session_id?(id), do: id != "" and byte_size(id) <= @max_session_id_bytes
 
   defp secrets(%{api_key: api_key, trunk: %{password: password}}), do: [api_key, password]
+  defp secrets(%{api_key: api_key, sdp: _sdp}), do: [api_key]
 
   # What the caller named, else the vendor's.
   defp origins(opts) do
@@ -405,6 +453,12 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
 
   defp transport_type(%{"transport" => %{"type" => type}}) when is_binary(type), do: type
   defp transport_type(_body), do: nil
+
+  # A WebRTC create's answer to the offer; a SIP create has none.
+  defp put_answer(created, %{"transport" => %{"sdp" => sdp}}) when is_binary(sdp) and sdp != "",
+    do: Map.put(created, :sdp, sdp)
+
+  defp put_answer(created, _body), do: created
 
   defp decode(body) when is_binary(body) and body != "", do: Jason.decode(body)
   defp decode(_body), do: {:error, :empty}

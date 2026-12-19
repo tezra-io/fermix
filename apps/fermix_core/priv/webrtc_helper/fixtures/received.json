@@ -1,0 +1,1 @@
+{"event":"received","payload":{"type":"session.output_transcript.delta","start_ms":5200,"end_ms":5400,"delta":"It says","event_id":"event_InventedTranscript01"}}

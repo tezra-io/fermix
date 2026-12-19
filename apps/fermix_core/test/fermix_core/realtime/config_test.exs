@@ -227,6 +227,15 @@ defmodule FermixCore.Realtime.ConfigTest do
       assert Config.normalize([]).model == Config.default_model("openai_realtime")
     end
 
+    # M117 Stage 3: of the voice models only GPT-Live 1.2 takes pictures.
+    test "voice_sees?/1 is true for GPT-Live 1.2 only" do
+      assert Config.voice_sees?(Config.normalize(engine: "openai_live", model: "gpt-live-1.2"))
+      refute Config.voice_sees?(Config.normalize(engine: "openai_live", model: "gpt-live-1.1"))
+      refute Config.voice_sees?(Config.normalize(engine: "openai_live", model: "gpt-live-1"))
+      refute Config.voice_sees?(Config.normalize(engine: "xai_realtime"))
+      refute Config.voice_sees?(Config.normalize([]))
+    end
+
     test "live?/1 answers for a normalized config" do
       assert Config.live?(Config.normalize(engine: "openai_live"))
       refute Config.live?(Config.normalize(engine: "openai_realtime"))

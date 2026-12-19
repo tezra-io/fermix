@@ -1,0 +1,1 @@
+{"op":"send","payload":{"type":"session.instructions.append","event_id":"ev_share_on","delegation_id":null,"content":"Sharing has started. Use new frames to describe the current view. Don't announce this change."}}
