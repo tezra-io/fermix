@@ -92,6 +92,25 @@ defmodule FermixCore.Coding.WireContractTest do
     assert Enum.sort(account) == Enum.sort(Protocol.account_failures())
   end
 
+  test "every code a coding_error can carry is in the contract, and the error is closed" do
+    assert Protocol.error_codes() -- enum("coding_error_code") == []
+    assert enum("coding_error_code") -- Protocol.error_codes() == []
+
+    for code <- Protocol.error_codes() do
+      frame = wire(Map.put(Protocol.error("r1", String.to_atom(code)), :coding_v, 1))
+      assert errors(frame, "coding_error") == [], code
+    end
+
+    stale = wire(Map.put(Protocol.error(nil, {:stale_revision, 4}), :coding_v, 1))
+    assert errors(stale, "coding_error") == []
+    refute errors(%{stale | "code" => "busy_elsewhere"}, "coding_error") == []
+    refute errors(Map.put(stale, "detail", "/Users/a"), "coding_error") == []
+    refute errors(Map.delete(stale, "message"), "coding_error") == []
+
+    for %{"type" => "coding_error"} = frame <- frames("coding_session.jsonl"),
+        do: assert(errors(frame, "coding_error") == [], frame["code"])
+  end
+
   test "a turn's failure is one of the contract's words wherever an app reads it" do
     word = "model_unavailable"
     %{"result" => opened} = reply("r2")

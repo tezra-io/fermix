@@ -1996,7 +1996,8 @@ explain it. A `stale_revision` also returns the current `revision`.
 changed. A store, git or file fault keeps its own code, such as
 `store_unavailable` or `no_commit`. Every code arrives with a `message`
 of its own; a failure the computer has no sentence for arrives as
-`operation_failed`.
+`operation_failed`. coding.schema.json lists every code in
+`coding_error_code` and closes the reply as `coding_error`.
 
 On Send use the `coding_turn` variant for the intent. Store the receipt's
 `executor_id`, `task_id`, `thread_id`, `turn_id` and `revision`.
