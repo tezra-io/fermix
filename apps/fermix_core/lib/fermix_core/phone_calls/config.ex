@@ -89,8 +89,9 @@ defmodule FermixCore.PhoneCalls.Config do
   @doc """
   The guards on the section's values (`Setup.ConfigStore.settings_guards/0`):
   the engine and the voice checked against it, one group, so a newer file's
-  engine or voice this build refuses withholds both, and calls run on the
-  default engine in its default voice.
+  engine or voice this build refuses withholds both, and the section runs
+  with `enabled = false`: no call is answered on an engine the file did not
+  choose.
   """
   @spec settings_guards() :: %{String.t() => [SettingsGeneration.guard()]}
   def settings_guards do
@@ -100,7 +101,8 @@ defmodule FermixCore.PhoneCalls.Config do
     %{
       "fermix_core.phone_calls" => [
         {["engine", "voice"],
-         %{"engine" => {:exact, engines}, "voice" => {:by, "engine", @default_engine, voices}}}
+         %{"engine" => {:exact, engines}, "voice" => {:by, "engine", @default_engine, voices}},
+         %{"enabled" => false}}
       ]
     }
   end

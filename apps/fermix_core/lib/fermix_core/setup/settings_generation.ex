@@ -18,17 +18,19 @@ defmodule FermixCore.Setup.SettingsGeneration do
   file is taken out before any validator sees it, and so is every value a
   guard that stops the boot would refuse (a provider, a backend, a mode it
   does not know: `SettingsRegistry.guards/1`), with every key its guard
-  withholds beside it, and the engine runs on what it knows. The boot read
-  names what it left, once, at warning (`notice/3`,
+  withholds beside it, and the engine runs on what it knows, its section
+  switched off where the guard says running without the value would widen
+  it. The boot read names what it left, once, at warning (`notice/3`,
   `ConfigStore.say_retired_settings/0`).
 
   **Saving.** What a newer Fermix wrote stays in the file: a save renders the
   file from what this build knows, and `carried/5` puts back, verbatim, each
   key and table of the file it replaces that this build does not know, where
-  the render has none, and the keys each guard withheld wherever the render
-  writes them as it would for the file unchanged (a default it rendered for a
-  withheld value included), so a value someone chose on this build is never
-  turned back. A rollback followed by an upgrade back loses nothing.
+  the render has none, and the keys each guard withheld, with the switches
+  it turned off, wherever the render writes them as it would for the file
+  unchanged (a default it rendered for a withheld value included), so a
+  value someone chose on this build is never turned back. A rollback
+  followed by an upgrade back loses nothing.
 
   **Raising it.** By one, in the change that adds or removes a key or table
   of the registry, or a value one of its guards accepts or a key it withholds;
@@ -49,12 +51,14 @@ defmodule FermixCore.Setup.SettingsGeneration do
   @typedoc """
   What a newer file holds that this build runs without: a key or a table it
   does not know, or the values one guard withholds (the keys it withholds,
-  with the value of each the file holds).
+  with the value of each the file holds, and the switches its table runs
+  with meanwhile).
   """
   @type entry ::
           {:key, [String.t()], String.t()}
           | {:table, [String.t()]}
-          | {:values, [String.t()], [String.t(), ...], [{String.t(), term()}, ...]}
+          | {:values, [String.t()], [String.t(), ...], [{String.t(), term()}, ...],
+             [{String.t(), term()}]}
   @typedoc """
   The values one key's guard accepts: as written, `:folded`, trimmed and
   lowercased first, `:any` (a key whose guard checks only its form), a list
@@ -73,8 +77,14 @@ defmodule FermixCore.Setup.SettingsGeneration do
   withheld together, so none is checked against a default it was not
   written for; `:table` withholds the whole table (a source that cannot run
   without the value), and `"*"` in the table's path stands for any name.
+  A guard whose keys' defaults would widen what the table shares, what it
+  runs unasked or who receives its data names, third, the table's switches,
+  each at the value that turns it off: while it withholds, the table runs
+  with them, so its section does not run.
   """
-  @type guard :: {[String.t(), ...] | :table, %{String.t() => domain()}}
+  @type guard ::
+          {[String.t(), ...] | :table, %{String.t() => domain()}}
+          | {[String.t(), ...], %{String.t() => domain()}, %{String.t() => term()}}
   @type guards :: %{[String.t()] => [guard()]}
 
   @doc "This build's settings generation."
@@ -183,13 +193,23 @@ defmodule FermixCore.Setup.SettingsGeneration do
   defp tables_at(_not_a_table, _pattern, _path), do: []
 
   defp withheld_from(path, table, guards) do
-    refusing = for {_withholds, domains} = guard <- guards, refuses?(table, domains), do: guard
+    refusing =
+      for guard <- guards,
+          {_withholds, domains, _off} = parts = with_off(guard),
+          refuses?(table, domains),
+          do: parts
 
-    if Enum.any?(refusing, &match?({:table, _domains}, &1)),
+    if Enum.any?(refusing, &match?({:table, _domains, _off}, &1)),
       do: [{:table, path}],
       else:
-        for({keys, _domains} <- refusing, do: {:values, path, Enum.sort(keys), held(table, keys)})
+        for(
+          {keys, _domains, off} <- refusing,
+          do: {:values, path, Enum.sort(keys), held(table, keys), Enum.sort(off)}
+        )
   end
+
+  defp with_off({withholds, domains}), do: {withholds, domains, %{}}
+  defp with_off({_withholds, _domains, _off} = guard), do: guard
 
   defp refuses?(table, domains) do
     Enum.any?(domains, fn {key, domain} ->
@@ -284,8 +304,10 @@ defmodule FermixCore.Setup.SettingsGeneration do
 
   defp without({:key, path, key}, document), do: delete_at(document, path, key)
 
-  defp without({:values, path, _keys, pairs}, document),
-    do: Enum.reduce(pairs, document, fn {key, _value}, acc -> delete_at(acc, path, key) end)
+  defp without({:values, path, _keys, pairs, off}, document) do
+    cleared = Enum.reduce(pairs, document, fn {key, _value}, acc -> delete_at(acc, path, key) end)
+    Enum.reduce(off, cleared, fn {key, value}, acc -> put_at(acc, path, key, value) end)
+  end
 
   defp without({:table, path}, document) do
     {parent, [name]} = Enum.split(path, -1)
@@ -297,6 +319,15 @@ defmodule FermixCore.Setup.SettingsGeneration do
   defp delete_at(document, [table | rest], name) do
     case document do
       %{^table => %{} = sub} -> Map.put(document, table, delete_at(sub, rest, name))
+      _gone -> document
+    end
+  end
+
+  defp put_at(document, [], key, value), do: Map.put(document, key, value)
+
+  defp put_at(document, [table | rest], key, value) do
+    case document do
+      %{^table => %{} = sub} -> Map.put(document, table, put_at(sub, rest, key, value))
       _gone -> document
     end
   end
@@ -318,19 +349,21 @@ defmodule FermixCore.Setup.SettingsGeneration do
   defp named({:key, path, key}), do: "[#{Enum.join(path, ".")}] #{key}"
   defp named({:table, path}), do: "[#{Enum.join(path, ".")}]"
 
-  defp named({:values, path, _keys, pairs}),
+  defp named({:values, path, _keys, pairs, off}),
     do:
       "[#{Enum.join(path, ".")}] " <>
-        Enum.map_join(pairs, ", ", fn {key, value} -> "#{key} = #{inspect(value)}" end)
+        Enum.map_join(pairs, ", ", fn {key, value} -> "#{key} = #{inspect(value)}" end) <>
+        if(off == [], do: "", else: " (the section is off until a Fermix that knows them)")
 
   @doc """
   `rendered`, a settings file this build just rendered, `file` by name, with
   what a newer Fermix wrote into `previous`, the file it replaces (`old`,
   decoded), put back, verbatim: each key and table this build does not know
-  in that file where `rendered` has none, and the keys each guard withheld
-  where `rendered` writes them as `baseline`, called only then, does (what
-  this build renders for `previous` as it reads it), so nothing someone
-  chose on this build is ever turned back. Stamped, as its first table, with
+  in that file where `rendered` has none, and the keys each guard withheld,
+  with the switches it turned off, where `rendered` writes them all as
+  `baseline`, called only then, does (what this build renders for
+  `previous` as it reads it), so nothing someone chose on this build is
+  ever turned back. Stamped, as its first table, with
   the larger of this build's generation and the one `old` carried. The
   registry is collected only for a newer file.
   """
@@ -370,18 +403,18 @@ defmodule FermixCore.Setup.SettingsGeneration do
              is_function(baseline, 0) and is_integer(generation) and is_map(registry) and
              is_map(guards) do
     entries = if stamp(old) > generation, do: withheld(old, registry, guards), else: []
-    base = if Enum.any?(entries, &match?({:values, _, _, _}, &1)), do: baseline.()
+    base = if Enum.any?(entries, &match?({:values, _, _, _, _}, &1)), do: baseline.()
 
     entries
     |> Enum.sort_by(&put_order/1)
-    |> Enum.reduce(rendered, &put_back(&1, &2, previous, base))
+    |> Enum.reduce(rendered, &put_back(&1, &2, previous, {rendered, base}))
     |> stamp_first(stamp_for(old, generation))
   end
 
   # A table first, whole, so a key put back into it later finds it there.
   defp put_order({:table, _path}), do: 0
   defp put_order({:key, _path, _key}), do: 1
-  defp put_order({:values, _path, _keys, _pairs}), do: 2
+  defp put_order({:values, _path, _keys, _pairs, _off}), do: 2
 
   @doc """
   `text`, a settings file a writer changed in place, stamped with the larger
@@ -411,14 +444,14 @@ defmodule FermixCore.Setup.SettingsGeneration do
 
   defp stamp_block(stamp), do: "[#{@stamp_section}]\n#{@stamp_key} = #{stamp}\n"
 
-  defp put_back({:key, [], key}, text, previous, _base) do
+  defp put_back({:key, [], key}, text, previous, _renders) do
     case {ConfigText.value(text, "", key), ConfigText.value(previous, "", key)} do
       {:absent, {:ok, raw}} -> "#{key} = #{raw}\n" <> text
       _kept -> text
     end
   end
 
-  defp put_back({:key, path, key}, text, previous, _base) do
+  defp put_back({:key, path, key}, text, previous, _renders) do
     table = Enum.join(path, ".")
 
     case {ConfigText.value(text, table, key), ConfigText.value(previous, table, key)} do
@@ -427,18 +460,22 @@ defmodule FermixCore.Setup.SettingsGeneration do
     end
   end
 
-  # A guard's keys, all together, as `previous` holds them (one it does not
-  # is left out), unless the render writes one of them otherwise than
-  # `base` does: someone chose it on this build.
-  defp put_back({:values, path, keys, _pairs}, text, previous, base) do
+  # A guard's keys and the switches it turned off, all together, as
+  # `previous` holds them (one it does not is left out), unless the save's
+  # render writes one of them otherwise than `base` does: someone chose it on
+  # this build. The render as the save made it, not `text`, where a guard
+  # before this one may have put back a switch they share.
+  defp put_back({:values, path, keys, _pairs, off}, text, previous, {rendered, base}) do
     table = Enum.join(path, ".")
+    keys = keys ++ for {key, _value} <- off, do: key
+    same? = &(ConfigText.value(rendered, table, &1) == ConfigText.value(base, table, &1))
 
-    if Enum.all?(keys, &(ConfigText.value(text, table, &1) == ConfigText.value(base, table, &1))),
+    if Enum.all?(keys, same?),
       do: Enum.reduce(keys, text, &restored(&2, table, &1, previous)),
       else: text
   end
 
-  defp put_back({:table, path}, text, previous, _base) do
+  defp put_back({:table, path}, text, previous, _renders) do
     table = Enum.join(path, ".")
 
     case ConfigText.tables(text, table) do

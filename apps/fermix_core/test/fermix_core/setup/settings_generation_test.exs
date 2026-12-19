@@ -226,7 +226,7 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
       {known, left} = SettingsGeneration.known(document, 2, registry, @guards)
 
       assert left == [
-               {:values, ["fermix_core", "agent"], ["provider"], [{"provider", "orchard"}]}
+               {:values, ["fermix_core", "agent"], ["provider"], [{"provider", "orchard"}], []}
              ]
 
       assert known["fermix_core"]["agent"] == %{"name" => "Juniper"}
@@ -277,7 +277,7 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
       }
 
       {known, left} = SettingsGeneration.known(document, 2, registry, guards)
-      assert left == [{:values, path, ["grants"], [{"grants", ["openai", "orchard"]}]}]
+      assert left == [{:values, path, ["grants"], [{"grants", ["openai", "orchard"]}], []}]
       assert known["fermix_core"]["history"] == %{}
 
       accepted = put_in(document, ["fermix_core", "history", "grants"], ["xai", "openai"])
@@ -308,9 +308,9 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
 
       assert left.(%{"voice" => "reed"}) == []
       assert left.(%{"engine" => "heron", "voice" => "anything"}) == []
-      assert [{:values, ^path, ["voice"], [{"voice", "wren"}]}] = left.(%{"voice" => "wren"})
+      assert [{:values, ^path, ["voice"], [{"voice", "wren"}], []}] = left.(%{"voice" => "wren"})
 
-      assert [{:values, ^path, ["voice"], [{"voice", "reed"}]}] =
+      assert [{:values, ^path, ["voice"], [{"voice", "reed"}], []}] =
                left.(%{"engine" => "orchard", "voice" => "reed"})
     end
 
@@ -396,7 +396,7 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
 
       assert left == [
                {:values, path, ["engine", "pace", "voice"],
-                [{"engine", "heron"}, {"voice", "reed"}]}
+                [{"engine", "heron"}, {"voice", "reed"}], []}
              ]
 
       assert known["fermix_core"]["voice"] == %{"rate" => 3}
@@ -445,6 +445,66 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
       carried = carry.(String.replace(unchanged, "wren", "reed"))
       assert ConfigText.value(carried, "fermix_core.voice", "engine") == {:ok, ~s("lark")}
       assert ConfigText.value(carried, "fermix_core.voice", "pace") == {:ok, ~s("slow")}
+    end
+
+    # A guard whose default would widen what its section shares or where its
+    # data goes names the section's switch: while it withholds, the section
+    # runs with the switch off and the notice says so, and a save puts the
+    # switch back with the keys, as the file held them, unless one of them
+    # was chosen on this build.
+    test "a guard naming its section's switch runs the section off while it withholds" do
+      path = ["fermix_core", "voice"]
+      registry = Map.put(@registry, path, ["enabled", "engine", "rate"])
+      guards = %{path => [{["engine"], %{"engine" => {:exact, ["lark"]}}, %{"enabled" => false}}]}
+
+      document = %{
+        "fermix_core" => %{
+          "settings" => %{"generation" => 3},
+          "voice" => %{"enabled" => true, "engine" => "heron", "rate" => 3}
+        }
+      }
+
+      {known, left} = SettingsGeneration.known(document, 2, registry, guards)
+      assert left == [{:values, path, ["engine"], [{"engine", "heron"}], [{"enabled", false}]}]
+      assert known["fermix_core"]["voice"] == %{"enabled" => false, "rate" => 3}
+
+      assert SettingsGeneration.notice("config.toml", 3, left) =~
+               ~s(keeps them in the file: [fermix_core.voice] engine = "heron" ) <>
+                 "(the section is off until a Fermix that knows them)."
+
+      own = put_in(document, ["fermix_core", "settings", "generation"], 2)
+      assert SettingsGeneration.known(own, 2, registry, guards) == {own, []}
+
+      previous = """
+      [fermix_core.settings]
+      generation = 3
+
+      [fermix_core.voice]
+      enabled = true
+      engine = "heron"
+      rate = 3
+      """
+
+      unchanged = "[fermix_core.voice]\nenabled = false\nengine = \"lark\"\nrate = 3\n"
+
+      carry =
+        &SettingsGeneration.carried(
+          &1,
+          previous,
+          document,
+          fn -> unchanged end,
+          2,
+          registry,
+          guards
+        )
+
+      carried = carry.(unchanged)
+      assert ConfigText.value(carried, "fermix_core.voice", "enabled") == {:ok, "true"}
+      assert ConfigText.value(carried, "fermix_core.voice", "engine") == {:ok, ~s("heron")}
+
+      carried = carry.(String.replace(unchanged, "false", "true"))
+      assert ConfigText.value(carried, "fermix_core.voice", "enabled") == {:ok, "true"}
+      assert ConfigText.value(carried, "fermix_core.voice", "engine") == {:ok, ~s("lark")}
     end
   end
 
@@ -526,17 +586,24 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
     held =
       for file <- SettingsRegistry.files(),
           {path, guards} <- SettingsRegistry.guards(file),
-          {withholds, domains} <- guards,
-          do: {Enum.join(path, "."), withholds, Enum.sort(Map.keys(domains))}
+          guard <- guards,
+          do: {Enum.join(path, "."), guard_keys(guard)}
 
-    for {table, guards} <- ConfigStore.settings_guards(), {withholds, domains} <- guards do
-      withholds = if withholds == :table, do: :table, else: Enum.sort(withholds)
-
-      declared =
-        {table, withholds, domains |> Map.keys() |> Enum.map(&to_string/1) |> Enum.sort()}
-
+    for {table, guards} <- ConfigStore.settings_guards(), guard <- guards do
+      declared = {table, guard_keys(guard)}
       assert declared in held, "#{inspect(declared)} is in neither file's registry"
     end
+  end
+
+  # What a guard withholds, the keys it checks and the switches it turns
+  # off, as strings in order.
+  defp guard_keys({withholds, domains}), do: guard_keys({withholds, domains, %{}})
+
+  defp guard_keys({withholds, domains, off}) do
+    names = &(&1 |> Enum.map(fn key -> to_string(key) end) |> Enum.sort())
+
+    {if(withholds == :table, do: :table, else: names.(withholds)), names.(Map.keys(domains)),
+     names.(Map.keys(off))}
   end
 
   # The gate that keeps the generation honest: a key or table added to or
@@ -588,6 +655,9 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
     |> Jason.OrderedObject.new()
   end
 
+  # The switches a guard turns off are this build's own way to run without
+  # a value: no older build reads them, so they raise nothing.
+  defp guard_json({withholds, domains, _off}), do: guard_json({withholds, domains})
   defp guard_json({:table, domains}), do: guard_json({"table", domains})
 
   defp guard_json({withholds, domains}) do

@@ -7,14 +7,20 @@ defmodule FermixCore.Setup.ConfigStoreTest do
   alias FermixCore.Cues.Config, as: CuesConfig
   alias FermixCore.Cues.SourceManager
   alias FermixCore.Cues.SourceSupervisor
+  alias FermixCore.Harness.Config, as: HarnessConfig
   alias FermixCore.Home.Archive.ConfigText
   alias FermixCore.Meetings.Config, as: MeetingsConfig
   alias FermixCore.OpenLoops.Config, as: OpenLoopsConfig
+  alias FermixCore.PhoneCalls.Config, as: PhoneCallsConfig
   alias FermixCore.Plugins.Retired
   alias FermixCore.Providers.Descriptor
+  alias FermixCore.Providers.PrimaryConfig
+  alias FermixCore.Realtime.Config, as: RealtimeConfig
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.MachineFile
   alias FermixCore.Setup.SettingsGeneration
+  alias FermixCore.Tools.Media.Registry, as: MediaRegistry
+  alias FermixCore.Tools.PlaceSearch.Config, as: PlaceSearchConfig
 
   setup do
     fermix_home = System.get_env("FERMIX_HOME")
@@ -4301,7 +4307,12 @@ defmodule FermixCore.Setup.ConfigStoreTest do
 
       assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
       assert loaded.fermix_core[:agent] == [name: "Juniper"]
-      refute Keyword.has_key?(loaded.fermix_core[:transcription] || [], :backend)
+      assert ComputerHistoryConfig.remote_summaries(loaded.fermix_core[:computer_history]) == []
+
+      assert {:error, unchosen} =
+               MediaRegistry.active_backend(:image, loaded.fermix_core[:tools][:generate_image])
+
+      assert unchosen =~ "has no configured backend"
 
       {_boot_log, log} = boot_and_say()
       assert occurrences(log, "config.toml was saved by a newer Fermix") == 1, log
@@ -4317,6 +4328,9 @@ defmodule FermixCore.Setup.ConfigStoreTest do
         assert ConfigText.value(config, table, key) == {:ok, raw}, "#{table} #{key}\n#{config}"
       end
 
+      for table <- ["fermix_core.harness", "fermix_core.cues", "fermix_core.meetings"],
+          do: assert(ConfigText.value(config, table, "enabled") == :absent, config)
+
       generation = SettingsGeneration.generation()
       File.write!(Path.join(home, "config.toml"), refused_values_toml(generation))
 
@@ -4328,7 +4342,8 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     # Keys checked against each other (the voice engine against its model,
     # voice and engine-only settings): one refused withholds the group, so
     # none is checked against the default engine, and a save puts the group
-    # back as the newer file held it, a key it did not hold left out.
+    # back as the newer file held it, a key it did not hold left out, with
+    # the section's switch.
     test "keys checked against each other are withheld, named and put back together", %{
       home: home,
       newer: newer
@@ -4360,10 +4375,15 @@ defmodule FermixCore.Setup.ConfigStoreTest do
 
       {_boot_log, log} = boot_and_say()
 
+      off = " (the section is off until a Fermix that knows them)"
+
       assert log =~
-               ~s([fermix_core.phone_calls] engine = "orchard_voice", voice = "eve", ) <>
-                 ~s([fermix_core.realtime] camera_share = false, engine = "orchard_live", ) <>
-                 ~s(voice = "eve", [fermix_core.realtime] input_audio_format = "opus", ) <>
+               ~s([fermix_core.phone_calls] engine = "orchard_voice", voice = "eve") <>
+                 off <>
+                 ~s(, [fermix_core.realtime] camera_share = false, engine = "orchard_live", ) <>
+                 ~s(voice = "eve") <>
+                 off <>
+                 ~s(, [fermix_core.realtime] input_audio_format = "opus", ) <>
                  ~s([fermix_core.realtime] persist_audio = true.),
              log
 
@@ -4371,6 +4391,7 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       config = File.read!(Path.join(home, "config.toml"))
 
       for {table, key, raw} <- [
+            {"realtime", "enabled", "true"},
             {"realtime", "engine", ~s("orchard_live")},
             {"realtime", "voice", ~s("eve")},
             {"realtime", "camera_share", "false"},
@@ -4400,14 +4421,53 @@ defmodule FermixCore.Setup.ConfigStoreTest do
                {:ok, ~s("openai_realtime")}
 
       assert ConfigText.value(config, "fermix_core.realtime", "voice") == {:ok, ~s("cedar")}
+      assert ConfigText.value(config, "fermix_core.realtime", "enabled") == {:ok, "false"}
 
       assert ConfigText.value(config, "fermix_core.phone_calls", "engine") ==
                {:ok, ~s("orchard_voice")}
     end
 
-    # A cue source whose kind this build refuses, or an env source whose
-    # source it does not know, does not run: the whole table is withheld,
-    # named once, and put back on save, while the other sources run.
+    # A withheld value whose default would share more, run unasked or send
+    # data where the file did not (another voice engine with the camera and
+    # screen shares on, calls answered on another engine, a coding agent or a
+    # decision model picked for it) runs its section off: the engine reads
+    # the switch off, names the section once, and a save keeps the switch
+    # and the values as the file held them.
+    test "a withheld value whose default would widen runs its section off", %{
+      home: home,
+      newer: newer
+    } do
+      for {section, rows, enabled?} <- off_cases() do
+        table = "fermix_core.#{section}"
+        written = Enum.map_join(rows, "", fn {key, raw} -> "#{key} = #{raw}\n" end)
+
+        File.write!(
+          Path.join(home, "config.toml"),
+          "[fermix_core.settings]\ngeneration = #{newer}\n\n[#{table}]\n" <> written
+        )
+
+        assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+        {_boot_log, log} = boot_and_say()
+        refute enabled?.(), table
+
+        named = for {key, raw} <- rows, key != "enabled", do: "#{key} = #{raw}"
+
+        assert log =~
+                 "[#{table}] #{Enum.join(named, ", ")} " <>
+                   "(the section is off until a Fermix that knows them)",
+               log
+
+        assert :ok = ConfigStore.save_snapshot(loaded)
+        config = File.read!(Path.join(home, "config.toml"))
+
+        for {key, raw} <- rows,
+            do: assert(ConfigText.value(config, table, key) == {:ok, raw}, "#{key}\n#{config}")
+      end
+    end
+
+    # A cue source whose kind this build refuses does not run: the whole
+    # table is withheld, named once, and put back on save, while the other
+    # sources run.
     test "a source a guard refuses is withheld whole while the others run", %{
       home: home,
       newer: newer
@@ -4434,20 +4494,10 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       mode = "delegate"
       """)
 
-      File.write!(Path.join(home, "machine.toml"), """
-      [fermix_core.settings]
-      generation = #{newer}
-
-      [sandbox.env.orchard_token]
-      source = "keychain"
-      name = "ORCHARD_TOKEN"
-      """)
-
       assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
       cues = loaded.fermix_core[:cues]
       assert Map.keys(cues[:sources]) == ["meadow-notes"]
       assert cues[:mandates]["orchard-issues"] == [job: "orchard_watch_7c2d"]
-      assert loaded.sandbox.env.sources == %{}
 
       {_boot_log, log} = boot_and_say()
 
@@ -4456,11 +4506,8 @@ defmodule FermixCore.Setup.ConfigStoreTest do
                  ~s(mode = "delegate", [fermix_core.cues.sources.orchard-wire].),
              log
 
-      assert log =~ "keeps them in the file: [sandbox.env.orchard_token].", log
-
       assert :ok = ConfigStore.save_snapshot(loaded)
       config = File.read!(Path.join(home, "config.toml"))
-      machine = File.read!(Path.join(home, "machine.toml"))
       wire = "fermix_core.cues.sources.orchard-wire"
       assert ConfigText.value(config, wire, "kind") == {:ok, ~s("carrier_pigeon")}
       assert ConfigText.value(config, wire, "lantern") == {:ok, ~s("kept")}
@@ -4471,9 +4518,56 @@ defmodule FermixCore.Setup.ConfigStoreTest do
 
       assert ConfigText.value(config, "fermix_core.cues.mandates.orchard-issues", "mode") ==
                {:ok, ~s("delegate")}
+    end
 
-      assert ConfigText.value(machine, "sandbox.env.orchard_token", "source") ==
-               {:ok, ~s("keychain")}
+    # An env source whose `source` this build does not know has no default
+    # that supplies nothing: without it, an allowed name is read from the
+    # engine's own environment, a value nobody chose for it. That file still
+    # stops the boot, naming the source.
+    test "an env source whose source this build does not know still stops the boot", %{
+      home: home,
+      newer: newer
+    } do
+      for header <- ["sandbox.env.ORCHARD_TOKEN", "sandbox.env.sources.ORCHARD_TOKEN"] do
+        File.write!(Path.join(home, "machine.toml"), """
+        [fermix_core.settings]
+        generation = #{newer}
+
+        [sandbox.env]
+        allow = ["ORCHARD_TOKEN"]
+
+        [#{header}]
+        source = "keychain"
+        """)
+
+        assert_raise ArgumentError, ~r/invalid sandbox source "keychain"/, fn ->
+          ConfigStore.load_runtime_config(resolve_secrets: false)
+        end
+      end
+    end
+
+    # A withheld choice with no state for none and no switch would run on
+    # this build's default: turns on the default provider, voice notes on
+    # the default backend, place searches on the backend the home picks. A
+    # newer file naming one this build lacks still stops the boot, naming it.
+    test "a provider or backend with no state for none still stops the boot", %{
+      home: home,
+      newer: newer
+    } do
+      for {table, key, running} <- unchosen_refusals() do
+        File.write!(
+          Path.join(home, "config.toml"),
+          "[fermix_core.settings]\ngeneration = #{newer}\n\n[#{table}]\n#{key} = \"orchard\"\n"
+        )
+
+        case refusal(fn -> ConfigStore.load_runtime_config(resolve_secrets: false) end) do
+          {:refused, message} ->
+            assert message =~ ~s("orchard"), message
+
+          {:ok, loaded} ->
+            flunk("[#{table}] #{key} withheld runs on #{inspect(running.(loaded))}")
+        end
+      end
     end
 
     # Each kind of guard (a list, keys checked together, a table) withholds
@@ -4613,11 +4707,8 @@ defmodule FermixCore.Setup.ConfigStoreTest do
   # One value each value guard refuses, as the file holds it.
   defp refused_raw do
     [
-      {"fermix_core.agent", "provider", ~s("orchard")},
-      {"fermix_core.transcription", "backend", ~s("orchard-ear")},
       {"fermix_core.meetings", "transcription_backend", ~s("orchard-ear")},
       {"fermix_core.tools.generate_image", "backend", ~s("orchard-paint")},
-      {"fermix_core.tools.place_search", "backend", ~s("orchard-maps")},
       {"fermix_core.compaction", "reasoning_effort", ~s("orchard")},
       {"fermix_channels.slack", "mode", ~s("orchard")},
       {"fermix_channels.telegram", "streaming", ~s("orchard")},
@@ -4639,6 +4730,49 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       {"fermix_core.realtime", ~s(engine = "orchard_live")},
       {"fermix_core.cues.sources.orchard-wire", ~s(kind = "carrier_pigeon")}
     ]
+  end
+
+  # Per section, a newer value whose default would widen, with the
+  # section's switch on, as the file holds them, and the engine's reading of
+  # that switch.
+  defp off_cases do
+    [
+      {:realtime,
+       [{"enabled", "true"}, {"engine", ~s("orchard_live")}, {"screen_share", "false"}],
+       &RealtimeConfig.enabled?/0},
+      {:phone_calls, [{"enabled", "true"}, {"engine", ~s("orchard_voice")}],
+       &PhoneCallsConfig.enabled?/0},
+      {:harness, [{"default_vendor", ~s("orchard")}, {"enabled", "true"}],
+       &HarnessConfig.enabled?/0},
+      {:cues, [{"enabled", "true"}, {"screen", ~s("orchard")}], &CuesConfig.enabled?/0},
+      {:cues, [{"decision_provider", ~s("orchard")}, {"enabled", "true"}],
+       &CuesConfig.enabled?/0},
+      {:meetings, [{"enabled", "true"}, {"transcription_backend", ~s("orchard-ear")}],
+       &MeetingsConfig.enabled?/0}
+    ]
+  end
+
+  # Per choice with no state for none and no switch, what the engine runs
+  # on without it: the provider turns go to, the backend voice notes go to,
+  # the place search section the home then decides for.
+  defp unchosen_refusals do
+    [
+      {"fermix_core.agent", "provider",
+       &PrimaryConfig.primary_in(&1.fermix_core[:providers] || [], &1.fermix_core[:agent] || [])},
+      {"fermix_core.transcription", "backend",
+       &(:fermix_core
+         |> Application.get_env(:transcription, [])
+         |> Keyword.merge(&1.fermix_core[:transcription] || [])
+         |> Keyword.get(:backend))},
+      {"fermix_core.tools.place_search", "backend",
+       &PlaceSearchConfig.normalize(&1.fermix_core[:tools][:place_search])}
+    ]
+  end
+
+  defp refusal(load) do
+    load.()
+  rescue
+    error in ArgumentError -> {:refused, Exception.message(error)}
   end
 
   defp refused_values do

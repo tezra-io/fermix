@@ -67,9 +67,9 @@ defmodule FermixCore.Setup.SettingsRegistry do
 
   @doc """
   The guards on `file`'s values (`ConfigStore.settings_guards/0`), by table
-  path, each whose keys the file holds: a value outside its domain in a
-  newer file is left out as an unknown key is, with every key the guard
-  withholds beside it.
+  path, each whose keys and switches the file holds: a value outside its
+  domain in a newer file is left out as an unknown key is, with every key
+  the guard withholds beside it, and its switches turned off.
   """
   @spec guards(String.t()) :: SettingsGeneration.guards()
   def guards(file) when file in @files do
@@ -82,11 +82,15 @@ defmodule FermixCore.Setup.SettingsRegistry do
         held = for(guard <- table_guards, held?(guard, keys), do: guard_strings(guard)),
         held != [],
         into: %{},
-        do: {path, Enum.sort(held)}
+        do: {path, Enum.sort_by(held, &{elem(&1, 0), elem(&1, 1)})}
   end
 
-  defp held?({withholds, domains}, keys),
-    do: Enum.all?(withheld_keys(withholds) ++ Map.keys(domains), &(to_string(&1) in keys))
+  defp held?({withholds, domains}, keys), do: held?({withholds, domains, %{}}, keys)
+
+  defp held?({withholds, domains, off}, keys) do
+    named = withheld_keys(withholds) ++ Map.keys(domains) ++ Map.keys(off)
+    Enum.all?(named, &(to_string(&1) in keys))
+  end
 
   defp withheld_keys(:table), do: []
   defp withheld_keys(keys), do: keys
@@ -95,6 +99,11 @@ defmodule FermixCore.Setup.SettingsRegistry do
     do:
       {withheld_strings(withholds),
        Map.new(domains, fn {key, domain} -> {to_string(key), domain_sorted(domain)} end)}
+
+  defp guard_strings({withholds, domains, off}) do
+    {withholds, domains} = guard_strings({withholds, domains})
+    {withholds, domains, Map.new(off, fn {key, value} -> {to_string(key), value} end)}
+  end
 
   defp withheld_strings(:table), do: :table
   defp withheld_strings(keys), do: strings(keys)

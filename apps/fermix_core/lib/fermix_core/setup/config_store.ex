@@ -24,7 +24,6 @@ defmodule FermixCore.Setup.ConfigStore do
   alias FermixCore.Cues.Config, as: CuesConfig
   alias FermixCore.Cues.SourceManager
   alias FermixCore.Harness.Config, as: HarnessConfig
-  alias FermixCore.Harness.Vendors
   alias FermixCore.Home.Archive.ConfigText
   alias FermixCore.Home.Candidate
   alias FermixCore.Home.DesktopLink
@@ -32,6 +31,7 @@ defmodule FermixCore.Setup.ConfigStore do
   alias FermixCore.Home.ServerSandbox
   alias FermixCore.Home.Snapshot.Config, as: SnapshotConfig
   alias FermixCore.IMessage
+  alias FermixCore.Meetings.Config, as: MeetingsConfig
   alias FermixCore.Memory.CompactionConfig
   alias FermixCore.Net.Egress
   alias FermixCore.OpenLoops.Config, as: OpenLoopsConfig
@@ -4310,7 +4310,10 @@ defmodule FermixCore.Setup.ConfigStore do
   boot: the keys a refused value withholds, with the values each key it
   checks accepts. A key withholds itself alone, unless its section's module
   declares its guards beside its validator, as one whose keys are checked
-  against each other does (`RealtimeConfig.settings_guards/0`).
+  against each other does (`RealtimeConfig.settings_guards/0`), and as one
+  whose default would widen what the section shares, what it runs unasked or
+  who receives its data does, naming the switch that turns the section off
+  while the value is withheld (`MeetingsConfig.settings_guards/0`).
   Each domain is the list that guard reads, `{:folded, list}` where the guard
   trims and lowercases a value first (blank among them where blank means
   unset), `{:exact, list}` otherwise, and `{:each, domain}` for a list,
@@ -4320,11 +4323,17 @@ defmodule FermixCore.Setup.ConfigStore do
   Not here, each because running without the value is worse than stopping:
   `[fermix_core] secret_store`, since a secret written to a store nobody
   chose is a secret nobody finds (`normalize_secret_store/1`); `[sandbox]
-  mode` (`SandboxConfig.settings_guards/0`); `[fermix_core.engine] role`,
-  since an engine without it runs as the primary (`Home.Role`), beside the
-  one that is; and `[fermix_core.computer_history] summarizer`, in either
-  file, since a home without it summarizes raw activity on the default
-  provider, one nobody chose for it.
+  mode` and an env source's `source` (`SandboxConfig.settings_guards/0`);
+  `[fermix_core.engine] role`, since an engine without it runs as the
+  primary (`Home.Role`), beside the one that is; `[fermix_core.computer_history]
+  summarizer`, in either file, since a home without it summarizes raw
+  activity on the default provider, one nobody chose for it; and, for the
+  same reason, with no switch to turn off and no state where nothing is
+  chosen, `[fermix_core.agent] provider` (turns would go to
+  `PrimaryConfig.primary/0`'s default), `[fermix_core.transcription]
+  backend` (voice notes to the compiled default backend) and
+  `[fermix_core.tools.place_search] backend` (searches to the backend
+  `PlaceSearch.Backend.resolve/2` picks for the home).
   """
   @spec settings_guards() :: %{String.t() => [SettingsGeneration.guard()]}
   def settings_guards do
@@ -4336,7 +4345,9 @@ defmodule FermixCore.Setup.ConfigStore do
 
     [
       SandboxConfig.settings_guards(),
+      HarnessConfig.settings_guards(),
       CuesConfig.settings_guards(),
+      MeetingsConfig.settings_guards(),
       RealtimeConfig.settings_guards(),
       PhoneCallsConfig.settings_guards()
     ]
@@ -4359,17 +4370,9 @@ defmodule FermixCore.Setup.ConfigStore do
   end
 
   defp guarded_values do
-    backends = transcription_backend_names()
-
     %{
-      "fermix_core.agent" => %{provider: {:exact, Enum.map(Descriptor.ids(), &Atom.to_string/1)}},
-      "fermix_core.transcription" => %{backend: {:folded, backends}},
-      "fermix_core.meetings" => %{transcription_backend: {:folded, ["" | backends]}},
       "fermix_core.tools.generate_image" => %{
         backend: {:folded, image_backend_names() ++ @retired_image_backends}
-      },
-      "fermix_core.tools.place_search" => %{
-        backend: {:folded, Enum.map(PlaceSearchConfig.backends(), &Atom.to_string/1)}
       },
       "fermix_core.compaction" => %{
         reasoning_effort: {:folded, Enum.map(ReasoningEffort.levels(), &Atom.to_string/1)}
@@ -4380,7 +4383,6 @@ defmodule FermixCore.Setup.ConfigStore do
       "fermix_core.computer_use" => %{
         courtesy: {:exact, Enum.map(ComputerUseConfig.courtesies(), &Atom.to_string/1)}
       },
-      "fermix_core.harness" => %{default_vendor: {:exact, Vendors.vendors()}},
       "fermix_core.snapshots" => %{
         s3_credentials: {:exact, ["" | SnapshotConfig.s3_credentials()]}
       },

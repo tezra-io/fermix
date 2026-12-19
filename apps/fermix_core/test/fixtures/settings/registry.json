@@ -644,28 +644,6 @@
           }
         }
       ],
-      "fermix_core.agent": [
-        {
-          "withholds": [
-            "provider"
-          ],
-          "accepts": {
-            "provider": {
-              "exact": [
-                "anthropic",
-                "mistral",
-                "ollama",
-                "openai",
-                "openai_codex",
-                "openrouter",
-                "venice",
-                "vercel",
-                "xai"
-              ]
-            }
-          }
-        }
-      ],
       "fermix_core.compaction": [
         {
           "withholds": [
@@ -1199,39 +1177,6 @@
             }
           }
         }
-      ],
-      "fermix_core.tools.place_search": [
-        {
-          "withholds": [
-            "backend"
-          ],
-          "accepts": {
-            "backend": {
-              "folded": [
-                "apple_maps",
-                "brave",
-                "computer"
-              ]
-            }
-          }
-        }
-      ],
-      "fermix_core.transcription": [
-        {
-          "withholds": [
-            "backend"
-          ],
-          "accepts": {
-            "backend": {
-              "folded": [
-                "deepgram",
-                "local",
-                "openai",
-                "xai"
-              ]
-            }
-          }
-        }
       ]
     },
     "machine.toml": {
@@ -1276,32 +1221,6 @@
               "exact": [
                 "all",
                 "selected"
-              ]
-            }
-          }
-        }
-      ],
-      "sandbox.env.*": [
-        {
-          "withholds": "table",
-          "accepts": {
-            "source": {
-              "exact": [
-                "command",
-                "env"
-              ]
-            }
-          }
-        }
-      ],
-      "sandbox.env.sources.*": [
-        {
-          "withholds": "table",
-          "accepts": {
-            "source": {
-              "exact": [
-                "command",
-                "env"
               ]
             }
           }

@@ -167,8 +167,10 @@ defmodule FermixCore.Realtime.Config do
   The engine and every key `normalize/1` checks against it are one group: a
   newer file's value this build refuses in any of them withholds them all,
   so none is checked against an engine it was not written for, and the
-  section runs on the default engine as if it named none. The audio formats
-  and `persist_audio` are each alone.
+  section runs with `enabled = false`: the default engine would take the
+  voice elsewhere, with the camera and the screen shared by default. The
+  audio formats and `persist_audio` are each alone, their defaults the
+  narrowest.
   """
   @spec settings_guards() :: %{String.t() => [SettingsGeneration.guard()]}
   def settings_guards do
@@ -189,7 +191,7 @@ defmodule FermixCore.Realtime.Config do
 
     %{
       "fermix_core.realtime" => [
-        {Map.keys(engine_group), engine_group},
+        {Map.keys(engine_group), engine_group, %{"enabled" => false}},
         {["input_audio_format"], %{"input_audio_format" => {:exact, ["pcm16"]}}},
         {["output_audio_format"], %{"output_audio_format" => {:exact, ["pcm16"]}}},
         {["persist_audio"], %{"persist_audio" => {:exact, [false, "false"]}}}

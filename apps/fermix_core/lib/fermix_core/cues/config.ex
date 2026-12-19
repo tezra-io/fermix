@@ -203,19 +203,22 @@ defmodule FermixCore.Cues.Config do
 
   @doc """
   The guards on the section's values (`Setup.ConfigStore.settings_guards/0`),
-  by table, each the list `normalize/1` refuses any other value by: a newer
-  file's screen runs as the keyword one, its decision provider as Automatic
-  and a mandate's mode as `approve`. A source with a kind, preset, check or
-  id this build refuses cannot run on another, so it is withheld whole and
-  the other sources run.
+  by table, each the list `normalize/1` refuses any other value by. A newer
+  file's screen or decision provider this build refuses runs the section
+  with `enabled = false`: the keyword screen and Automatic, the model
+  `DecisionModel.route/1` picks, would read items the file did not send
+  them. A mandate's mode runs as `approve`. A source with a kind, preset,
+  check or id this build refuses cannot run on another, so it is withheld
+  whole and the other sources run.
   """
   @spec settings_guards() :: %{String.t() => [SettingsGeneration.guard()]}
   def settings_guards do
     %{
       "fermix_core.cues" => [
-        {["screen"], %{"screen" => {:exact, names(@screens)}}},
+        {["screen"], %{"screen" => {:exact, names(@screens)}}, %{"enabled" => false}},
         {["decision_provider"],
-         %{"decision_provider" => {:exact, names(DecisionModel.choices())}}}
+         %{"decision_provider" => {:exact, names(DecisionModel.choices())}},
+         %{"enabled" => false}}
       ],
       "fermix_core.cues.sources.*" => [
         {:table,

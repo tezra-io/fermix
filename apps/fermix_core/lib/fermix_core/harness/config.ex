@@ -33,6 +33,7 @@ defmodule FermixCore.Harness.Config do
   """
 
   alias FermixCore.Harness.Vendors
+  alias FermixCore.Setup.SettingsGeneration
 
   @type t :: keyword()
 
@@ -107,6 +108,22 @@ defmodule FermixCore.Harness.Config do
   """
   @spec config_keys() :: [atom()]
   def config_keys, do: @config_keys
+
+  @doc """
+  The guard on the section's values (`Setup.ConfigStore.settings_guards/0`):
+  a newer file's `default_vendor` this build does not know is withheld, and
+  the section runs with `enabled = false`, since without it a run naming no
+  agent would go to whichever one is ready, one the file did not choose.
+  """
+  @spec settings_guards() :: %{String.t() => [SettingsGeneration.guard()]}
+  def settings_guards do
+    %{
+      "fermix_core.harness" => [
+        {["default_vendor"], %{"default_vendor" => {:exact, Vendors.vendors()}},
+         %{"enabled" => false}}
+      ]
+    }
+  end
 
   @doc "The keys that are this computer's own, in its `machine.toml`, in the order it writes them."
   @spec machine_keys() :: [atom(), ...]
