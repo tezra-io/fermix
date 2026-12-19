@@ -464,7 +464,12 @@ defmodule FermixCoding.Codex do
 
   defp notification(s, _, _), do: {:ok, s, []}
 
-  defp failure(s, %{"codexErrorInfo" => info}), do: Driver.failed(s, reason(info))
+  # The type is Fermix's, from Codex's structured `codexErrorInfo` only; the
+  # words are Codex's own, its error's `message`.
+  defp failure(s, %{"codexErrorInfo" => info} = error),
+    do: Driver.failed(s, reason(info), error["message"])
+
+  defp failure(s, %{} = error), do: Driver.failed(s, :native_error, error["message"])
   defp failure(s, _), do: Driver.failed(s, :native_error)
 
   defp reason("unauthorized"), do: :signed_out

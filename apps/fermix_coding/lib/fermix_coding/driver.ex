@@ -37,10 +37,13 @@ defmodule FermixCoding.Driver do
     Enum.join([one, two, three, four, five], "-")
   end
 
-  @doc "Project a terminal provider error without losing earlier events decoded in the same packet."
-  @spec failed(map(), atom()) :: reply()
-  def failed(state, code) when is_map(state) and is_atom(code),
-    do: {:ok, %{state | stage: :done}, [{:event, Wire.failure(code)}]}
+  @doc """
+  Project a terminal provider error, with the provider's own words for it
+  when it gave any, without losing earlier events decoded in the same packet.
+  """
+  @spec failed(map(), atom(), term()) :: reply()
+  def failed(state, code, words \\ nil) when is_map(state) and is_atom(code),
+    do: {:ok, %{state | stage: :done}, [{:event, Wire.failure(code, words)}]}
 
   @doc """
   A control the provider no longer takes, such as an answer racing the

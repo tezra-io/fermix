@@ -14,9 +14,15 @@ defmodule FermixCoding.Wire do
 
   # What ends a turn as the worker reports it: the provider's own failure,
   # or a provider frame or engine control the worker cannot take.
-  @failures ~w(signed_out external_writer forbidden rate_limited quota context_full
-               sandbox_unavailable model_unavailable provider_busy incompatible
-               permission_denied unsupported_decision input_failed native_error)
+  @failures ~w(signed_out authentication_required external_writer forbidden rate_limited
+               quota context_full sandbox_unavailable model_unavailable provider_busy
+               incompatible permission_denied unsupported_decision input_failed native_error)
+
+  # The vendor's own words for a failure travel as one line of at most this
+  # many bytes: the type is Fermix's, the words are the vendor's.
+  @vendor_bytes 500
+  @dropped ~r/\p{Cf}/u
+  @breaks ~r/[\s\p{Cc}\x{2028}\x{2029}]+/u
 
   # A control the provider no longer takes, and the word for why. The turn
   # runs on: an answer to a request already resolved or withdrawn, a steer
@@ -43,17 +49,62 @@ defmodule FermixCoding.Wire do
   @spec max_frame() :: pos_integer()
   def max_frame, do: @max
 
-  @doc "The event that ends a turn for `code`. A code the worker does not name is `native_error`."
-  @spec failure(atom()) :: map()
-  def failure(code) when is_atom(code) do
+  @doc """
+  The event that ends a turn for `code`, with the provider's own `words`
+  for it when it gave any (`vendor_message/1`). A code the worker does not
+  name is `native_error`.
+  """
+  @spec failure(atom(), term()) :: map()
+  def failure(code, words \\ nil) when is_atom(code) do
     name = Atom.to_string(code)
-    %{"type" => "error", "code" => if(name in @failures, do: name, else: "native_error")}
+    event = %{"type" => "error", "code" => if(name in @failures, do: name, else: "native_error")}
+
+    case vendor_message(words) do
+      nil -> event
+      line -> Map.put(event, "vendor_message", line)
+    end
   end
 
   @doc "The code of an event that ends a turn, as the engine reads it."
   @spec failure_code(map()) :: {:ok, String.t()} | :error
   def failure_code(%{"type" => "error", "code" => code}) when code in @failures, do: {:ok, code}
   def failure_code(_event), do: :error
+
+  @doc "The provider's words on an event that ends a turn, as the engine reads them, or nil."
+  @spec failure_words(map()) :: String.t() | nil
+  def failure_words(%{"type" => "error"} = event), do: vendor_message(event["vendor_message"])
+  def failure_words(_event), do: nil
+
+  @doc """
+  A provider's own words for a failure as one line: format characters
+  dropped, each run of whitespace or control characters one space, at most
+  #{@vendor_bytes} bytes cut on a character boundary. Nil for no words.
+  """
+  @spec vendor_message(term()) :: String.t() | nil
+  def vendor_message(text) when is_binary(text) do
+    line = if String.valid?(text), do: one_line(text), else: ""
+    if line == "", do: nil, else: line
+  end
+
+  def vendor_message(_text), do: nil
+
+  defp one_line(text) do
+    text
+    |> String.replace(@dropped, "")
+    |> String.replace(@breaks, " ")
+    |> String.trim()
+    |> cut()
+  end
+
+  defp cut(text) when byte_size(text) <= @vendor_bytes, do: text
+
+  # A cut inside a character drops that character's first bytes, at most three.
+  defp cut(text) do
+    Enum.find_value(0..3, fn drop ->
+      head = binary_part(text, 0, @vendor_bytes - drop)
+      if String.valid?(head), do: String.trim_trailing(head)
+    end)
+  end
 
   @doc "The event saying the provider no longer takes `control`; the turn runs on."
   @spec rejection(String.t()) :: map()

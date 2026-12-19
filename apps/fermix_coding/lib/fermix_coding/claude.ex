@@ -17,6 +17,23 @@ defmodule FermixCoding.Claude do
   # as a helper's report when the helper died without one.
   @hold_ms 1_800_000
   @calls ~w(command files tool subagent)
+  # Claude Code's closed set of API error tags (`SDKAssistantMessageError`),
+  # each on the failure word that says what the owner can do about it. A tag
+  # it adds later is `native_error` until it has a word here.
+  @tags %{
+    "authentication_failed" => :signed_out,
+    "cloud_credential_error" => :authentication_required,
+    "oauth_org_not_allowed" => :forbidden,
+    "account_on_hold" => :forbidden,
+    "billing_error" => :quota,
+    "rate_limit" => :rate_limited,
+    "overloaded" => :provider_busy,
+    "server_error" => :provider_busy,
+    "model_not_found" => :model_unavailable,
+    "invalid_request" => :native_error,
+    "max_output_tokens" => :native_error,
+    "unknown" => :native_error
+  }
 
   @doc """
   What Claude takes as a picture: a PNG, JPEG, GIF or WebP of up to `bytes`
@@ -47,7 +64,8 @@ defmodule FermixCoding.Claude do
       tasks: %{},
       agents: %{},
       held: 0,
-      usage: nil
+      usage: nil,
+      failure: nil
     }
   end
 
@@ -255,20 +273,14 @@ defmodule FermixCoding.Claude do
 
   # Claude ends a turn it was asked to stop with an error result
   # (`error_during_execution`), so the stop asked of it names the outcome.
+  # An API error ends it typed by `failure/1`, in Claude Code's own words.
   def native(s, %{"type" => "result", "subtype" => kind, "session_id" => id} = m)
       when id == s.id do
-    cond do
-      is_integer(m["api_error_status"]) ->
-        Driver.failed(s, Driver.http_error(m["api_error_status"]))
+    {code, words} = s.failure || {nil, nil}
 
-      kind == "success" and m["is_error"] == false ->
-        settle(s, m)
-
-      s.stopped or m["stop_reason"] in ["interrupted", "cancelled"] ->
-        finish(s, "interrupted", m["usage"])
-
-      true ->
-        finish(s, "failed", m["usage"])
+    case failure(m) do
+      {:decided, status} -> Driver.failed(s, status, words || said(m))
+      :unchanged -> closed(s, kind, m, {code, words || said(m)})
     end
   end
 
@@ -283,7 +295,7 @@ defmodule FermixCoding.Claude do
   def native(s, %{"type" => "assistant", "message" => %{"content" => items}} = m)
       when is_list(items) and length(items) <= 256 do
     shown = Items.claude(Items.claude_row(m, DateTime.utc_now()), :desktop, %{dir: s.dir})
-    {:ok, started(s, shown), Enum.map(shown, &live/1)}
+    {:ok, %{started(s, shown) | failure: kept(s.failure, m)}, Enum.map(shown, &live/1)}
   end
 
   # A step's result answers the approval it may have asked for. A helper's
@@ -319,6 +331,24 @@ defmodule FermixCoding.Claude do
 
   def native(s, %{"type" => _}), do: {:ok, s, []}
   def native(_, _), do: {:error, :invalid_native_frame}
+
+  # A result with no HTTP status: a success, a stop asked for, the API error
+  # the main agent's message tagged, or a failure Claude Code did not type.
+  defp closed(s, kind, m, {code, words}) do
+    cond do
+      kind == "success" and m["is_error"] == false ->
+        settle(s, m)
+
+      s.stopped or m["stop_reason"] in ["interrupted", "cancelled"] ->
+        finish(s, "interrupted", m["usage"])
+
+      code != nil ->
+        Driver.failed(s, code, words)
+
+      true ->
+        finish(s, "failed", m["usage"])
+    end
+  end
 
   # Claude Code reports a helper started in the background after its call
   # has answered, then answers the report in a turn of its own. The Fermix
@@ -356,7 +386,8 @@ defmodule FermixCoding.Claude do
         tasks: %{},
         agents: %{},
         held: 0,
-        usage: nil
+        usage: nil,
+        failure: nil
     }
 
   defp hold(s, usage) do
@@ -430,6 +461,56 @@ defmodule FermixCoding.Claude do
     started? = kind in @calls and not is_map_key(item, :status)
     tags = if started?, do: %{phase: "started", status: "running"}, else: %{phase: "final"}
     Driver.projected(Map.merge(item, tags))
+  end
+
+  @doc """
+  The one rule that types a Claude API error, for a Code session's turn and
+  for a one-shot run alike, from Claude Code's structured signals only and
+  never from its words: a result's HTTP status first (`Driver.http_error/1`),
+  then the tag of the main agent's latest message (`tagged/1`). A message
+  with no tag clears the failure; a frame that says nothing of one, a
+  helper's own message among them, leaves it as it was.
+  """
+  @spec failure(map()) :: {:decided, atom() | nil} | :unchanged
+  def failure(%{"parent_tool_use_id" => use}) when is_binary(use), do: :unchanged
+
+  def failure(%{"type" => "result", "api_error_status" => status}) when is_integer(status),
+    do: {:decided, Driver.http_error(status)}
+
+  def failure(%{"type" => "assistant", "error" => tag}) when is_binary(tag),
+    do: {:decided, tagged(tag)}
+
+  def failure(%{"type" => "assistant"}), do: {:decided, nil}
+  def failure(frame) when is_map(frame), do: :unchanged
+
+  @doc "The failure word for one of Claude Code's API error tags."
+  @spec tagged(String.t()) :: atom()
+  def tagged(tag) when is_binary(tag), do: Map.get(@tags, tag, :native_error)
+
+  @doc """
+  What Claude Code said of an API error: the text of its tagged message, or
+  an error result's own words. Never its stderr.
+  """
+  @spec said(map()) :: String.t() | nil
+  def said(%{"type" => "assistant", "message" => %{"content" => body}}) when is_list(body) do
+    case for(%{"type" => "text", "text" => text} <- body, is_binary(text), do: text) do
+      [] -> nil
+      texts -> Enum.join(texts, " ")
+    end
+  end
+
+  def said(%{"type" => "result", "is_error" => true, "result" => text}) when is_binary(text),
+    do: text
+
+  def said(frame) when is_map(frame), do: nil
+
+  # The failure the main agent's latest message leaves the turn, and its words.
+  defp kept(failure, m) do
+    case failure(m) do
+      {:decided, nil} -> nil
+      {:decided, code} -> {code, said(m)}
+      :unchanged -> failure
+    end
   end
 
   @spec mode(term()) :: String.t() | nil

@@ -321,7 +321,7 @@ defmodule FermixCoding.ClaudeTest do
         "message" => %{"content" => [%{"type" => "text", "text" => "private diagnostic"}]}
       }
 
-      assert {:ok, ^s, [{:event, warning}]} = Claude.native(s, diagnostic)
+      assert {:ok, _, [{:event, warning}]} = Claude.native(s, diagnostic)
       assert %{"kind" => "warning", "status" => "failed", "phase" => "final"} = warning
       refute inspect(warning) =~ "private"
 
@@ -334,11 +334,148 @@ defmodule FermixCoding.ClaudeTest do
         "result" => "private diagnostic"
       }
 
-      assert {:ok, %{stage: :done}, [{:event, %{"type" => "error", "code" => ^code} = safe}]} =
-               Claude.native(s, result)
+      assert {:ok, %{stage: :done}, [{:event, ended}]} = Claude.native(s, result)
 
-      refute inspect(safe) =~ "private"
+      assert ended == %{
+               "type" => "error",
+               "code" => code,
+               "vendor_message" => "private diagnostic"
+             }
     end
+  end
+
+  # Claude Code 2.1.353's own frames for an API error with no HTTP status, as
+  # captured (`claude_2_1_353_*.jsonl` in the engine's harness fixtures): a
+  # synthetic assistant message carrying the tag, then an error result.
+  defp api_error(id, tag, words) do
+    tagged = %{
+      "type" => "assistant",
+      "session_id" => id,
+      "parent_tool_use_id" => nil,
+      "uuid" => "api-error-1",
+      "error" => tag,
+      "is_api_error_message" => true,
+      "message" => %{
+        "model" => "<synthetic>",
+        "role" => "assistant",
+        "content" => [%{"type" => "text", "text" => words}]
+      }
+    }
+
+    result = %{
+      "type" => "result",
+      "subtype" => "success",
+      "is_error" => true,
+      "session_id" => id,
+      "api_error_status" => nil,
+      "terminal_reason" => "api_error",
+      "result" => words
+    }
+
+    {tagged, result}
+  end
+
+  test "a sign-in failure with no HTTP status ends the turn signed_out, in Claude Code's words" do
+    for words <- [
+          "Failed to authenticate: OAuth session expired and could not be refreshed",
+          "Not logged in · Please run /login"
+        ] do
+      {s, id} = running()
+      {tagged, result} = api_error(id, "authentication_failed", words)
+      assert {:ok, s, [{:event, %{"kind" => "warning"}}]} = Claude.native(s, tagged)
+      assert {:ok, %{stage: :done}, [{:event, ended}]} = Claude.native(s, result)
+      assert ended == %{"type" => "error", "code" => "signed_out", "vendor_message" => words}
+    end
+  end
+
+  test "an ordinary reply after a tagged message clears it, and a stop still ends interrupted" do
+    {s, id} = running()
+    {tagged, result} = api_error(id, "rate_limit", "Rate limited")
+    assert {:ok, tagged_s, _} = Claude.native(s, tagged)
+
+    reply = %{
+      "type" => "assistant",
+      "session_id" => id,
+      "message" => %{"model" => "actual", "content" => [%{"type" => "text", "text" => "Done"}]}
+    }
+
+    assert {:ok, cleared, _} = Claude.native(tagged_s, reply)
+
+    assert {:ok, %{stage: :done}, [{:event, %{"type" => "result", "outcome" => "failed"}}]} =
+             Claude.native(cleared, result)
+
+    assert {:ok, stopping, [{:write, _}]} = Claude.control(tagged_s, %{"type" => "interrupt"})
+
+    assert {:ok, %{stage: :done}, [{:event, %{"type" => "result", "outcome" => "interrupted"}}]} =
+             Claude.native(stopping, result)
+  end
+
+  test "a send after a failed turn starts with no failure kept" do
+    {s, id} = running()
+    {tagged, _result} = api_error(id, "authentication_failed", "Not logged in")
+    assert {:ok, s, _} = Claude.native(s, tagged)
+
+    assert {:ok, s, _} =
+             Claude.control(%{s | stage: :idle}, %{"type" => "send", "text" => "Again"})
+
+    assert s.failure == nil
+  end
+
+  test "every tag Claude Code names is one failure word, and the result's HTTP status comes first" do
+    tags = %{
+      "authentication_failed" => :signed_out,
+      "oauth_org_not_allowed" => :forbidden,
+      "account_on_hold" => :forbidden,
+      "billing_error" => :quota,
+      "rate_limit" => :rate_limited,
+      "overloaded" => :provider_busy,
+      "invalid_request" => :native_error,
+      "model_not_found" => :model_unavailable,
+      "server_error" => :provider_busy,
+      "max_output_tokens" => :native_error,
+      "cloud_credential_error" => :authentication_required,
+      "unknown" => :native_error,
+      "a_tag_from_a_later_release" => :native_error
+    }
+
+    for {tag, code} <- tags do
+      assert Claude.failure(%{"type" => "assistant", "error" => tag}) == {:decided, code}
+    end
+
+    assert Claude.failure(%{"type" => "assistant", "message" => %{}}) == {:decided, nil}
+    helper = %{"type" => "assistant", "error" => "rate_limit", "parent_tool_use_id" => "t1"}
+    assert Claude.failure(helper) == :unchanged
+    assert Claude.failure(%{"type" => "result", "api_error_status" => nil}) == :unchanged
+
+    assert Claude.failure(%{"type" => "result", "api_error_status" => 429}) ==
+             {:decided, :rate_limited}
+
+    assert Claude.failure(%{"type" => "system", "subtype" => "api_retry"}) == :unchanged
+
+    {s, id} = running()
+    {tagged, result} = api_error(id, "authentication_failed", "Request not allowed")
+    assert {:ok, s, _} = Claude.native(s, tagged)
+
+    assert {:ok, _,
+            [{:event, %{"code" => "forbidden", "vendor_message" => "Request not allowed"}}]} =
+             Claude.native(s, %{result | "api_error_status" => 403})
+  end
+
+  test "Claude Code's words reach the engine as one bounded line" do
+    {s, id} = running()
+    long = "Failed to authenticate:\n\tline two\u0007\u202E " <> String.duplicate("é", 400)
+    {tagged, result} = api_error(id, "authentication_failed", long)
+    assert {:ok, s, _} = Claude.native(s, tagged)
+    assert {:ok, _, [{:event, %{"vendor_message" => line}}]} = Claude.native(s, result)
+    assert String.starts_with?(line, "Failed to authenticate: line two ")
+    assert byte_size(line) <= 500 and String.valid?(line)
+    refute line =~ ~r/[\x00-\x1F\x7F\x{202E}]/u
+
+    {s, id} = running()
+    {tagged, result} = api_error(id, "authentication_failed", " \n ")
+    assert {:ok, s, _} = Claude.native(s, tagged)
+    assert {:ok, _, [{:event, ended}]} = Claude.native(s, %{result | "result" => nil})
+    assert ended == %{"type" => "error", "code" => "signed_out"}
   end
 
   test "usage from the final result is a turn total and never double counts reasoning" do

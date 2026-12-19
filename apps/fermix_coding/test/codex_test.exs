@@ -157,19 +157,23 @@ defmodule FermixCoding.CodexTest do
       {"other", "native_error"}
     ]
 
+    words = "Your access token could not be refreshed.\nPlease log out and sign in again."
+    said = "Your access token could not be refreshed. Please log out and sign in again."
+
     for {info, code} <- codes do
-      error = %{"codexErrorInfo" => info, "message" => "private diagnostic suggesting login"}
+      error = %{"codexErrorInfo" => info, "message" => words}
       frame = message("error", %{"willRetry" => false, "error" => error})
-
-      assert {:ok, %{stage: :done}, [{:event, %{"type" => "error", "code" => ^code} = safe}]} =
-               Codex.native(s, frame)
-
-      refute inspect(safe) =~ "private"
+      ended = %{"type" => "error", "code" => code, "vendor_message" => said}
+      assert {:ok, %{stage: :done}, [{:event, ^ended}]} = Codex.native(s, frame)
       result = %{"id" => "turn-1", "status" => "failed", "error" => error}
 
-      assert {:ok, %{stage: :done}, [{:event, %{"code" => ^code}}]} =
+      assert {:ok, %{stage: :done}, [{:event, ^ended}]} =
                Codex.native(s, message("turn/completed", %{"turn" => result}))
     end
+
+    untyped = message("error", %{"willRetry" => false, "error" => %{"message" => words}})
+    ended = %{"type" => "error", "code" => "native_error", "vendor_message" => said}
+    assert {:ok, %{stage: :done}, [{:event, ^ended}]} = Codex.native(s, untyped)
 
     retry =
       message("error", %{"willRetry" => true, "error" => %{"codexErrorInfo" => "unauthorized"}})
