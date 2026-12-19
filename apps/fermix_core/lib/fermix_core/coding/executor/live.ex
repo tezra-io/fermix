@@ -284,8 +284,7 @@ defmodule FermixCore.Coding.Executor.Live do
 
       case event(%{s | handshake: token}, s.loaded.binding) do
         {:ok, next} -> {:noreply, next}
-        {:end_turn, result, reason} -> halt(s, result, reason)
-        {:end_turn, result, reason, words} -> halt(%{s | said: words}, result, reason)
+        {:end_turn, next, result, reason} -> halt(next, result, reason)
         {:error, _reason} -> halt(s, "failed", "invalid_event")
       end
     else
@@ -522,9 +521,8 @@ defmodule FermixCore.Coding.Executor.Live do
          {:ok, next} <- event(s, event) do
       {:cont, {:noreply, next}}
     else
-      :rest -> {:cont, {:rest, s}}
-      {:end_turn, result, reason} -> {:halt, halt(s, result, reason)}
-      {:end_turn, result, reason, words} -> {:halt, halt(%{s | said: words}, result, reason)}
+      {:rest, next} -> {:cont, {:rest, next}}
+      {:end_turn, next, result, reason} -> {:halt, halt(next, result, reason)}
       _ -> {:halt, halt(s, "failed", "invalid_event")}
     end
   end
@@ -556,9 +554,9 @@ defmodule FermixCore.Coding.Executor.Live do
     end
   end
 
-  defp event(%{stopping: true}, %{"type" => "result", "outcome" => status})
+  defp event(%{stopping: true} = s, %{"type" => "result", "outcome" => status})
        when status in ~w(completed interrupted failed),
-       do: {:end_turn, status, if(status == "interrupted", do: "owner_stop")}
+       do: {:end_turn, s, status, if(status == "interrupted", do: "owner_stop")}
 
   defp event(%{stopping: true} = s, _), do: {:ok, s}
 
@@ -583,7 +581,7 @@ defmodule FermixCore.Coding.Executor.Live do
       Activity.publish(s.scope, s.r, :running)
       {:ok, %{s | bound: true, prompt: nil, binding: ev}}
     else
-      {:error, reason} -> {:end_turn, "failed", bind_failure(reason)}
+      {:error, reason} -> {:end_turn, s, "failed", bind_failure(reason)}
     end
   end
 
@@ -616,7 +614,7 @@ defmodule FermixCore.Coding.Executor.Live do
        when is_binary(text) do
     if byte_size(text) <= 16_384,
       do: item(%{s | finding: text}, ev),
-      else: {:end_turn, "failed", "review_too_large"}
+      else: {:end_turn, s, "failed", "review_too_large"}
   end
 
   # The owner's own words enter the live view only through an accepted Steer.
@@ -624,11 +622,12 @@ defmodule FermixCore.Coding.Executor.Live do
 
   defp event(%{bound: true} = s, %{"type" => "item"} = ev), do: item(s, ev)
 
-  defp event(%{c: %{action: "review_once"}}, %{"type" => "decision"}),
-    do: {:end_turn, "failed", "review_not_isolated"}
+  defp event(%{c: %{action: "review_once"}} = s, %{"type" => "decision"}),
+    do: {:end_turn, s, "failed", "review_not_isolated"}
 
-  defp event(%{bound: true, cards: cards}, %{"type" => "decision"}) when map_size(cards) >= 8,
-    do: {:end_turn, "failed", "too_many_decisions"}
+  defp event(%{bound: true, cards: cards} = s, %{"type" => "decision"})
+       when map_size(cards) >= 8,
+       do: {:end_turn, s, "failed", "too_many_decisions"}
 
   defp event(%{bound: true} = s, %{"type" => "decision"} = ev) when map_size(s.cards) < 8 do
     with {:ok, card} <- Decision.issue(ev, s.r, s.stream.generation),
@@ -637,7 +636,7 @@ defmodule FermixCore.Coding.Executor.Live do
       Activity.publish(s.scope, s.r, :needs_input)
       {:ok, put_in(s.cards[card.id], card)}
     else
-      _ -> {:end_turn, "failed", "unsupported_decision"}
+      _ -> {:end_turn, s, "failed", "unsupported_decision"}
     end
   end
 
@@ -656,20 +655,20 @@ defmodule FermixCore.Coding.Executor.Live do
          %{"type" => "result", "outcome" => "completed", "idle" => true}
        )
        when cards == %{} do
-    if keeps?(s), do: :rest, else: {:end_turn, "completed", nil}
+    if keeps?(s), do: {:rest, s}, else: {:end_turn, s, "completed", nil}
   end
 
   defp event(%{bound: true} = s, %{"type" => "result", "outcome" => status})
        when is_map_key(@outcomes, status) do
     if status == "completed" and s.cards != %{},
-      do: {:end_turn, "failed", "pending_decision"},
-      else: {:end_turn, status, nil}
+      do: {:end_turn, s, "failed", "pending_decision"},
+      else: {:end_turn, s, status, nil}
   end
 
   # The failure word is Fermix's; the words beside it are the provider's own.
-  defp event(_, %{"type" => "error"} = ev) do
+  defp event(s, %{"type" => "error"} = ev) do
     case Wire.failure_code(ev) do
-      {:ok, code} -> {:end_turn, "failed", code, Wire.failure_words(ev)}
+      {:ok, code} -> {:end_turn, %{s | said: Wire.failure_words(ev)}, "failed", code}
       :error -> {:error, :unexpected_event}
     end
   end
@@ -702,8 +701,7 @@ defmodule FermixCore.Coding.Executor.Live do
   defp verified(s, ev, :ok) do
     case event(%{s | resume_cli: nil}, ev) do
       {:ok, next} -> {:noreply, next}
-      {:end_turn, result, reason} -> halt(s, result, reason)
-      {:end_turn, result, reason, words} -> halt(%{s | said: words}, result, reason)
+      {:end_turn, next, result, reason} -> halt(next, result, reason)
       {:error, _reason} -> halt(s, "failed", "resume_unconfirmed")
     end
   end
