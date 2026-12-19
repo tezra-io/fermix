@@ -373,6 +373,11 @@ failing `settings_generation_test.exs` at generation 1.
 - `1d515a49b`: the writers that change a settings file in place stamp it.
 - `331cf830b`: the rule's text naming every refusal and the record (taken from
   the head, as above).
+- `81f64bd90`: the record's entries are inline tables naming each table by
+  path, and the settings decoder reads an array of them; its changes under
+  `scripts/release/` are the rehearsal's and stay on Code's line.
+- `2011b67cf`: a recorded refusal this build cannot find in the file still
+  stops it.
 
 `68c516b31`, `482d524ef` and `e29cf12a5` are `coding.db`'s floor on Code's
 multi-version store and Code's own floors; they do not apply to `dev`'s store,
