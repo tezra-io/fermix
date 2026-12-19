@@ -11,8 +11,12 @@ defmodule FermixCore.Coding.CatalogTest do
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
 
+  # The store's clock: what a row's minute of another app's writes is read
+  # against, never SQLite's own clock or the test's.
+  @now 1_765_432_100
+
   setup do
-    store = CodingStore.start!()
+    store = CodingStore.start!(clock: fn -> @now end)
     {:ok, executor} = MachineStore.operation(:executor_id, server: store)
     project = SafeRm.make_tmp_dir!("code-catalog")
     on_exit(fn -> SafeRm.rm_rf!(project) end)
@@ -206,7 +210,7 @@ defmodule FermixCore.Coding.CatalogTest do
   test "a session another app wrote to in the last minute reads open elsewhere until a row change ends the minute",
        ctx do
     s = ctx.source
-    now = System.os_time(:second)
+    now = @now
     assert {:ok, :active} = catalog(ctx, {:activate, s})
     rows = [%{entry(1, ctx) | updated_at: now - 5}, %{entry(2, ctx) | updated_at: now - 600}]
     assert {:ok, 2} = catalog(ctx, {:page, s, rows, nil, :complete})
@@ -233,7 +237,7 @@ defmodule FermixCore.Coding.CatalogTest do
   test "a session's growth moves its row only when what the row shows changes, its time once a minute",
        ctx do
     s = ctx.source
-    now = System.os_time(:second)
+    now = @now
     assert {:ok, :active} = catalog(ctx, {:activate, s})
 
     row =

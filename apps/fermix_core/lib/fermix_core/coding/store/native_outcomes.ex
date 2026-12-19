@@ -24,27 +24,29 @@ defmodule FermixCore.Coding.Store.NativeOutcomes do
       AND (h.checked_stamp IS NULL OR h.checked_stamp IS NOT h.fingerprint)
   """
 
-  @spec execute(term(), tuple()) :: {:ok, term()} | {:error, term()}
-  def execute(conn, {:notify, s, task, turn}) when is_map(s) and is_map(task) do
-    DB.in_transaction(conn, fn -> notify(conn, s, task, turn) end)
+  @doc "Runs `op` at `now`, the store's clock; a notify reads the session at it."
+  @spec execute(term(), tuple(), integer()) :: {:ok, term()} | {:error, term()}
+  def execute(conn, {:notify, s, task, turn}, now)
+      when is_map(s) and is_map(task) and is_integer(now) do
+    DB.in_transaction(conn, fn -> notify(conn, s, task, turn, now) end)
   end
 
-  def execute(conn, {:pending, s}) when is_map(s) do
+  def execute(conn, {:pending, s}, _now) when is_map(s) do
     sql = @pending <> " ORDER BY t.updated_at DESC,t.task_id LIMIT 50"
     with {:ok, rows} <- DB.query_all(conn, sql, source(s)), do: {:ok, Enum.map(rows, &decode/1)}
   end
 
-  def execute(conn, {:observed, s, row, outcome})
+  def execute(conn, {:observed, s, row, outcome}, _now)
       when outcome in [nil, "completed", "interrupted", "failed"] do
     DB.in_transaction(conn, fn -> checked(conn, s, row, outcome) end)
   end
 
   defp source(s), do: [s.home, s.owner, s.vendor, s.account_id, s.generation]
 
-  defp notify(conn, s, task, turn) do
+  defp notify(conn, s, task, turn, now) do
     sql = "UPDATE coding_threads SET notify_turn=?,checked_stamp=NULL WHERE thread_id=?"
 
-    with {:ok, ^task} <- Pages.details(conn, s, task.task_id),
+    with {:ok, ^task} <- Pages.details(conn, s, task.task_id, now),
          false <- task.holder == "managed",
          :ok <- DB.execute(conn, sql, [turn, task.thread_id]),
          {:ok, rev} <- advance(conn, task.task_id) do

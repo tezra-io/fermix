@@ -32,7 +32,11 @@ defmodule FermixCore.Harness.MachineStore do
   group probe, `FermixNif.check_pgid/1` unless a test passes its own),
   `:read_boot` (how this boot's identity is read, `Coding.Executor.BootIdentity.read/0`:
   read at start and recorded beside each group dispatched; under `mix test` a
-  fixed one unless the test passes its own, so no test spawns a host command) and
+  fixed one unless the test passes its own, so no test spawns a host command),
+  `:clock` (this computer's time in Unix seconds, `System.os_time(:second)`
+  unless a test passes its own: every catalog operation runs at it, so a
+  list, a session's details and an observation read another app's writes in
+  the last minute against it, never SQLite's own clock) and
   `:timer_enabled` (dark under `mix test`, where a test delivers the
   fence recheck by hand; see `Coding.Store.Recovery`). A caller passes `server:` and may
   pass `timeout:`. A sign-in mark is never worth a run: a store process that
@@ -222,6 +226,7 @@ defmodule FermixCore.Harness.MachineStore do
       group_check: Keyword.get(opts, :group_check, &FermixNif.check_pgid/1),
       read_boot: read_boot,
       boot: read_boot.(),
+      clock: Keyword.get(opts, :clock, fn -> System.os_time(:second) end),
       timer_enabled: Keyword.get(opts, :timer_enabled, @compiled_env != :test),
       fences: Recovery.idle()
     }
@@ -364,7 +369,7 @@ defmodule FermixCore.Harness.MachineStore do
     result =
       if Map.has_key?(state, :drain) and launching?(op),
         do: {:error, :restart_pending},
-        else: execute(state.conn, stamped(op, state.boot))
+        else: execute(state.conn, stamped(op, state))
 
     tracked = observe(state, pid, op, result)
     {:reply, displaced(tracked, result), committed(tracked)}
@@ -611,7 +616,7 @@ defmodule FermixCore.Harness.MachineStore do
     do: LoginStatus.active(conn, s, vendor, task, turn)
 
   defp execute(conn, {:config_review, op}), do: ConfigReview.execute(conn, op)
-  defp execute(conn, {:catalog, op}), do: Catalog.execute(conn, op)
+  defp execute(conn, {:catalog, op, now}), do: Catalog.execute(conn, op, now)
   defp execute(conn, :restart_snapshot), do: Restart.snapshot(conn)
   defp execute(conn, {:turn, op}), do: Turn.execute(conn, op)
   defp execute(conn, {:journal, op}), do: Journal.execute(conn, op)
@@ -732,14 +737,16 @@ defmodule FermixCore.Harness.MachineStore do
 
   # A dispatched group is recorded with the boot it was started in, or none
   # when this boot could not be read (`Coding.Store.Recovery` then asks about the
-  # group by its number alone, as it did before boots were recorded).
-  defp stamped({:dispatch, holder, generation, worker, pgid}, {:ok, boot}),
+  # group by its number alone, as it did before boots were recorded). A
+  # catalog operation runs at the store's clock.
+  defp stamped({:dispatch, holder, generation, worker, pgid}, %{boot: {:ok, boot}}),
     do: {:dispatch, holder, generation, worker, pgid, boot}
 
-  defp stamped({:dispatch, holder, generation, worker, pgid}, {:error, _unread}),
+  defp stamped({:dispatch, holder, generation, worker, pgid}, %{boot: {:error, _unread}}),
     do: {:dispatch, holder, generation, worker, pgid, nil}
 
-  defp stamped(op, _boot), do: op
+  defp stamped({:catalog, op}, %{clock: clock}), do: {:catalog, op, clock.()}
+  defp stamped(op, _state), do: op
 
   # The harness on and a vendor CLI found when this engine started: the same
   # detection the run tools' advertisement reads (`Vendors.detected?/1`).

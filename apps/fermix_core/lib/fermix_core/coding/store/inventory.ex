@@ -41,18 +41,23 @@ defmodule FermixCore.Coding.Store.Inventory do
   def refused?(id, cwd) when is_binary(id) and is_binary(cwd),
     do: id in [unavailable(cwd), unreadable(cwd)]
 
-  @spec merge(term(), map(), list()) :: {:ok, non_neg_integer()} | {:error, term()}
-  def merge(conn, s, rows) when is_map(s) and is_list(rows) and length(rows) <= 50 do
+  @doc """
+  Records provider rows observed at `now`, the store's clock, which a row's
+  minute of another app's writes is read against.
+  """
+  @spec merge(term(), map(), list(), integer()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def merge(conn, s, rows, now)
+      when is_map(s) and is_list(rows) and length(rows) <= 50 and is_integer(now) do
     Enum.reduce_while(rows, {:ok, 0}, fn row, {:ok, n} ->
-      case merge_row(conn, s, row) do
+      case merge_row(conn, s, row, now) do
         {:ok, count} -> {:cont, {:ok, n + count}}
         {:error, reason} -> {:halt, {:error, reason}}
       end
     end)
   end
 
-  defp merge_row(conn, s, row) do
-    with {:ok, n} <- observe(conn, s, row), :ok <- mark(conn, s, row), do: {:ok, n}
+  defp merge_row(conn, s, row, now) do
+    with {:ok, n} <- observe(conn, s, row, now), :ok <- mark(conn, s, row), do: {:ok, n}
   end
 
   @spec mark(term(), map(), map()) :: :ok | {:error, term()}
@@ -69,11 +74,11 @@ defmodule FermixCore.Coding.Store.Inventory do
 
   def mark(_conn, _s, _row), do: :ok
 
-  defp observe(conn, s, %{source: "subAgent" <> _, parent_id: nil, native_id: id})
+  defp observe(conn, s, %{source: "subAgent" <> _, parent_id: nil, native_id: id}, _now)
        when is_binary(id),
        do: withdraw(conn, s, id)
 
-  defp observe(conn, s, %{native_id: id, updated_at: at, source: source} = row)
+  defp observe(conn, s, %{native_id: id, updated_at: at, source: source} = row, now)
        when is_binary(id) and byte_size(id) in 1..256 and is_integer(at) and is_binary(source) do
     case status(conn, s, id) do
       {:ok, :suppressed} ->
@@ -83,14 +88,14 @@ defmodule FermixCore.Coding.Store.Inventory do
         create(conn, s, row)
 
       {:ok, {:known, task, thread, fingerprint, role}} ->
-        refresh(conn, s, row, task, thread, fingerprint, role)
+        refresh(conn, s, row, task, thread, fingerprint, role, now)
 
       {:error, reason} ->
         {:error, reason}
     end
   end
 
-  defp observe(_conn, _s, _row), do: {:error, :invalid_session}
+  defp observe(_conn, _s, _row, _now), do: {:error, :invalid_session}
 
   defp status(conn, s, id) do
     sql = """
@@ -261,22 +266,22 @@ defmodule FermixCore.Coding.Store.Inventory do
     ])
   end
 
-  defp refresh(conn, s, row, task, thread, stamp, role) do
+  defp refresh(conn, s, row, task, thread, stamp, role, now) do
     if stamp == Protocol.digest(row) do
       {:ok, 0}
     else
       with {:ok, homed} <- rehome(conn, s, row, task, role),
-           {:ok, n} <- observed(conn, row, task, thread, role),
+           {:ok, n} <- observed(conn, row, task, thread, role, now),
            do: {:ok, homed + n}
     end
   end
 
-  defp observed(conn, row, task, thread, role) do
+  defp observed(conn, row, task, thread, role, now) do
     with {:ok, 0} <- own_observation(conn, row, thread),
-         {:ok, before} <- shown(conn, task, thread),
+         {:ok, before} <- shown(conn, task, thread, now),
          :ok <- update_thread(conn, row, thread),
          :ok <- Segments.observe(conn, task, thread, row),
-         {:ok, current} <- shown(conn, task, thread) do
+         {:ok, current} <- shown(conn, task, thread, now) do
       update_task(conn, row, task, role, before != current)
     else
       {:ok, 1} -> released(conn, row, task, thread)
@@ -369,15 +374,15 @@ defmodule FermixCore.Coding.Store.Inventory do
   # What a row shows of a session besides its title, archive and time: its
   # hold, model, the minute of another app's writes and its turns. A growth
   # that changes none of these keeps the thread current and no revision.
-  defp shown(conn, task, thread) do
+  defp shown(conn, task, thread, now) do
     sql = """
-    SELECT h.holder,h.model,#{Pages.written_now()},
+    SELECT h.holder,h.model,#{Pages.written()},
       (SELECT MAX(seq) FROM coding_turns WHERE task_id=t.task_id),
       (SELECT native_turn IS NOT NULL FROM coding_turns WHERE task_id=t.task_id ORDER BY seq DESC LIMIT 1)
-    FROM coding_tasks t JOIN coding_threads h ON h.thread_id=?2 WHERE t.task_id=?1
+    FROM coding_tasks t JOIN coding_threads h ON h.thread_id=?3 WHERE t.task_id=?2
     """
 
-    case DB.query_all(conn, sql, [task, thread]) do
+    case DB.query_all(conn, sql, [now, task, thread]) do
       {:ok, [values]} -> {:ok, values}
       {:ok, []} -> {:error, :invalid_session}
       {:error, reason} -> {:error, reason}

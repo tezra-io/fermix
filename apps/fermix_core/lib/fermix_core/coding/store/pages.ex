@@ -6,11 +6,12 @@ defmodule FermixCore.Coding.Store.Pages do
 
   # Another app wrote to a session in the last minute: its native file
   # grew more than a few seconds after Fermix's own last turn there ended,
-  # since the agent itself writes a few rows after its result.
+  # since the agent itself writes a few rows after its result. `?1` is the
+  # time it is read at, the first parameter of every query that holds it.
   @written_s 60
   @own_tail_s 5
   @written """
-    h.observed_at>?-#{@written_s} AND h.observed_at>COALESCE((SELECT MAX(x.ended_at) FROM coding_turns x
+    h.observed_at>?1-#{@written_s} AND h.observed_at>COALESCE((SELECT MAX(x.ended_at) FROM coding_turns x
       WHERE x.task_id=t.task_id AND x.intent!='external'),0)+#{@own_tail_s}
   """
 
@@ -30,7 +31,7 @@ defmodule FermixCore.Coding.Store.Pages do
     (SELECT COUNT(*) FROM coding_threads x WHERE x.task_id=t.task_id AND x.role!='primary'),
     EXISTS (SELECT 1 FROM coding_config_reviews g WHERE g.state='pending' AND
       (g.directory=t.worktree_root OR substr(g.directory,1,length(t.worktree_root)+1)=t.worktree_root||'/')),
-    #{String.replace(@written, "?", "unixepoch()")}
+    #{@written}
   """
   @attribute_keys ~w(folder_revision observed_at selected_model effective_model model_state last_result review_id
     active_turn_id active_agent resumable children configuration_pending written)a
@@ -63,8 +64,9 @@ defmodule FermixCore.Coding.Store.Pages do
   a row that moves above the place since comes in the changes from the
   first page's `change_cursor`.
   """
-  @spec page(term(), map(), map()) :: {:ok, map()} | {:error, term()}
-  def page(conn, %{home: home, owner: owner} = scope, query) when is_map(query) do
+  @spec page(term(), map(), map(), integer()) :: {:ok, map()} | {:error, term()}
+  def page(conn, %{home: home, owner: owner} = scope, query, now)
+      when is_map(query) and is_integer(now) do
     limit = Map.get(query, :limit, 50)
     filters = Map.take(query, [:project_id, :archived, :filter, :search])
     key = Protocol.digest(%{home: home, owner: owner, filters: filters, list: true})
@@ -74,7 +76,7 @@ defmodule FermixCore.Coding.Store.Pages do
            DB.query_all(conn, "SELECT revision,secret FROM coding_index", []),
          {:ok, after_place} <- place_of(query[:cursor], secret, key),
          {:ok, sources} <- coverage(conn, scope),
-         {:ok, rows} <- rows(conn, scope, filters, after_place, limit),
+         {:ok, rows} <- rows(conn, scope, filters, after_place, limit, now),
          {:ok, page} <- pack(rows, limit, fn [_attention | row] -> view(row) end) do
       next =
         if length(rows) > length(page),
@@ -91,8 +93,10 @@ defmodule FermixCore.Coding.Store.Pages do
     end
   end
 
-  @spec changes(term(), map(), String.t(), pos_integer()) :: {:ok, map()} | {:error, term()}
-  def changes(conn, s, cursor, limit) when is_binary(cursor) and limit in 1..50 do
+  @spec changes(term(), map(), String.t(), pos_integer(), integer()) ::
+          {:ok, map()} | {:error, term()}
+  def changes(conn, s, cursor, limit, now)
+      when is_binary(cursor) and limit in 1..50 and is_integer(now) do
     key = change_key(s)
 
     with {:ok, [[rev, secret]]} <-
@@ -101,7 +105,7 @@ defmodule FermixCore.Coding.Store.Pages do
          :ok <- contiguous(conn, seq, rev),
          {:ok, sources} <- coverage(conn, s),
          {:ok, events} <- latest(conn, s, seq, limit),
-         {:ok, entries} <- changed_rows(conn, s, events),
+         {:ok, entries} <- changed_rows(conn, s, events, now),
          {:ok, page} <- pack(entries, limit, & &1) do
       more = length(events) > length(page)
       through = if more, do: hd(Enum.at(events, length(page) - 1)), else: rev
@@ -153,9 +157,9 @@ defmodule FermixCore.Coding.Store.Pages do
     DB.query_all(conn, sql, [s.home, s.owner, seq, limit + 1])
   end
 
-  defp changed_rows(_conn, _s, []), do: {:ok, []}
+  defp changed_rows(_conn, _s, [], _now), do: {:ok, []}
 
-  defp changed_rows(conn, s, events) do
+  defp changed_rows(conn, s, events, now) do
     ids = for [_, id, _, 0] <- events, do: id
 
     sql = """
@@ -163,7 +167,7 @@ defmodule FermixCore.Coding.Store.Pages do
     WHERE t.home=? AND t.owner=? AND s.coverage!='checking' AND t.task_id IN (SELECT value FROM json_each(?))
     """
 
-    with {:ok, rows} <- DB.query_all(conn, sql, [s.home, s.owner, Jason.encode!(ids)]),
+    with {:ok, rows} <- DB.query_all(conn, sql, [now, s.home, s.owner, Jason.encode!(ids)]),
          true <- length(ids) == length(rows) do
       by_id = Map.new(rows, &{hd(&1), view(&1)})
 
@@ -193,22 +197,23 @@ defmodule FermixCore.Coding.Store.Pages do
     end
   end
 
-  defp rows(conn, scope, query, after_place, limit) do
+  defp rows(conn, scope, query, after_place, limit, now) do
     sql = """
     #{String.replace_prefix(@select, "  SELECT ", "  SELECT #{@attention},")}
-    WHERE t.home=?1 AND t.owner=?2 AND s.coverage!='checking' AND (?3 IS NULL OR t.project_id=?3) AND t.archived=?4
-      AND (?5 IS NULL OR instr(lower(t.title),lower(?5))>0)
-      AND (?6 IS NULL OR (?6='ungrouped' AND t.project_id IS NULL) OR (?6='pinned' AND t.pinned=1) OR (?6='attention' AND v.status='needs_input') OR
-        (?6='active' AND (h.holder='external' OR v.status IN ('reserved','dispatching','running','needs_input','stopping'))))
-      AND (?8 IS NULL OR (#{@attention},-t.pinned,-t.updated_at,t.task_id)>(?8,?9,?10,?11))
+    WHERE t.home=?2 AND t.owner=?3 AND s.coverage!='checking' AND (?4 IS NULL OR t.project_id=?4) AND t.archived=?5
+      AND (?6 IS NULL OR instr(lower(t.title),lower(?6))>0)
+      AND (?7 IS NULL OR (?7='ungrouped' AND t.project_id IS NULL) OR (?7='pinned' AND t.pinned=1) OR (?7='attention' AND v.status='needs_input') OR
+        (?7='active' AND (h.holder='external' OR v.status IN ('reserved','dispatching','running','needs_input','stopping'))))
+      AND (?9 IS NULL OR (#{@attention},-t.pinned,-t.updated_at,t.task_id)>(?9,?10,?11,?12))
     ORDER BY #{@attention},t.pinned DESC,t.updated_at DESC,t.task_id
-    LIMIT ?7
+    LIMIT ?8
     """
 
     archived = if query[:archived], do: 1, else: 0
     [attention, pinned, updated, id] = after_place || [nil, nil, nil, nil]
 
     DB.query_all(conn, sql, [
+      now,
       scope.home,
       scope.owner,
       query[:project_id],
@@ -429,9 +434,12 @@ defmodule FermixCore.Coding.Store.Pages do
     with {:ok, [[due]]} <- DB.query_all(conn, sql, [now]), do: {:ok, due}
   end
 
-  @doc "Whether another app wrote to a session in the last minute, as SQL over `t` and `h`."
-  @spec written_now() :: String.t()
-  def written_now, do: String.replace(@written, "?", "unixepoch()")
+  @doc """
+  Whether another app wrote to a session in the last minute, as SQL over
+  `t` and `h`, read at the query's first parameter, `?1`.
+  """
+  @spec written() :: String.t()
+  def written, do: @written
 
   @doc """
   End the minutes that closed after `since` and by `now` with a row change
@@ -487,12 +495,13 @@ defmodule FermixCore.Coding.Store.Pages do
 
   defp actions(_, _), do: {nil, ~w(open history options turn fork update forget)}
 
-  @spec children(term(), map(), String.t(), String.t() | nil, pos_integer()) ::
+  @spec children(term(), map(), String.t(), String.t() | nil, pos_integer(), integer()) ::
           {:ok, map()} | {:error, term()}
   # One row per helper, with its latest turn's status, in thread order;
   # `next_cursor` names the last helper, so a change to the session since
   # does not end the paging.
-  def children(conn, s, id, cursor, limit) when is_map(s) and is_binary(id) and limit in 1..50 do
+  def children(conn, s, id, cursor, limit, now)
+      when is_map(s) and is_binary(id) and limit in 1..50 and is_integer(now) do
     key = Protocol.digest(%{home: s.home, owner: s.owner, task: id, children: true})
 
     sql = """
@@ -503,7 +512,7 @@ defmodule FermixCore.Coding.Store.Pages do
     ORDER BY h.thread_id LIMIT ?3
     """
 
-    with {:ok, t} <- details(conn, s, id),
+    with {:ok, t} <- details(conn, s, id, now),
          {:ok, [[secret]]} <- DB.query_all(conn, "SELECT secret FROM coding_index", []),
          {:ok, last} <- helper_of(cursor, secret, key),
          {:ok, rows} <- DB.query_all(conn, sql, [id, last, limit + 1]),
@@ -555,8 +564,8 @@ defmodule FermixCore.Coding.Store.Pages do
     do: Map.get(@child_status, status)
 
   @doc "Local lookup only. Native IDs, paths and handles never form the companion response."
-  @spec details(term(), map(), String.t()) :: {:ok, map()} | {:error, term()}
-  def details(conn, scope, id) when is_map(scope) and is_binary(id) do
+  @spec details(term(), map(), String.t(), integer()) :: {:ok, map()} | {:error, term()}
+  def details(conn, scope, id, now) when is_map(scope) and is_binary(id) and is_integer(now) do
     sql = """
     SELECT s.coverage,r.approved,t.task_id,t.revision,t.title,t.folder_id,t.project_id,t.worktree_root,r.root,
       h.thread_id,h.vendor,h.account_id,h.native_id,h.model_provider,h.model,h.mode,h.source,h.holder,
@@ -565,7 +574,7 @@ defmodule FermixCore.Coding.Store.Pages do
     WHERE t.home=? AND t.owner=? AND t.task_id=?
     """
 
-    case DB.query_all(conn, sql, [scope.home, scope.owner, id]) do
+    case DB.query_all(conn, sql, [now, scope.home, scope.owner, id]) do
       {:ok, [["checking" | _]]} -> {:error, :account_checking}
       {:ok, [["missing" | _]]} -> {:error, :cli_unavailable}
       {:ok, [[_, approved | row]]} -> opened(details_map(row), approved)

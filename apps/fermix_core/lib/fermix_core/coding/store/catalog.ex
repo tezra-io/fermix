@@ -19,10 +19,59 @@ defmodule FermixCore.Coding.Store.Catalog do
   # The most transcripts one complete scan looks for.
   @transcripts 4096
 
+  @doc """
+  Runs `op` in the writer at `now`, the store's clock in Unix seconds
+  (`Harness.MachineStore`'s `:clock`). A list, a change page, a session's
+  details or helpers, an observation of the provider's rows and an outcome
+  watch read whether another app wrote to a session in the last minute
+  against `now`; every other operation reads no clock (`execute/2`).
+  """
+  @spec execute(term(), tuple() | atom(), integer()) :: {:ok, term()} | {:error, term()}
+  def execute(conn, {:list, s, query}, now) when is_map(query) and is_integer(now),
+    do: Pages.page(conn, s, query, now)
+
+  def execute(conn, {:open, s, id}, now) when is_binary(id) and is_integer(now),
+    do: Pages.details(conn, s, id, now)
+
+  def execute(conn, {:changes, s, cursor, limit}, now)
+      when is_map(s) and is_binary(cursor) and is_integer(now),
+      do: Pages.changes(conn, s, cursor, limit, now)
+
+  def execute(conn, {:children, s, id, cursor, limit}, now)
+      when is_map(s) and is_binary(id) and is_integer(now),
+      do: Pages.children(conn, s, id, cursor, limit, now)
+
+  def execute(conn, {:page, s, rows, next, status}, now)
+      when is_list(rows) and length(rows) <= 50 and is_integer(now) do
+    DB.in_transaction(conn, fn ->
+      with {:ok, coverage, reason} <- coverage(status),
+           {:ok, encoded} <- Jason.encode(next),
+           {:ok, :updated} <-
+             update_source(conn, s, "cursor=?,coverage=?,reason=?,observed_at=unixepoch()", [
+               encoded,
+               coverage,
+               reason
+             ]),
+           {:ok, n} <- Inventory.merge(conn, s, rows, now) do
+        {:ok, n}
+      end
+    end)
+  end
+
+  def execute(conn, {:delta, s, rows}, now)
+      when is_list(rows) and length(rows) <= 50 and is_integer(now) do
+    DB.in_transaction(conn, fn ->
+      with {:ok, _} <- execute(conn, {:progress, s}), do: Inventory.merge(conn, s, rows, now)
+    end)
+  end
+
+  def execute(conn, {:outcomes, op}, now) when is_integer(now),
+    do: NativeOutcomes.execute(conn, op, now)
+
+  def execute(conn, op, now) when is_integer(now), do: execute(conn, op)
+
   @spec execute(term(), tuple() | :sources | :seal_key | :index_revision) ::
           {:ok, term()} | {:error, term()}
-  def execute(conn, {:outcomes, op}), do: NativeOutcomes.execute(conn, op)
-
   def execute(conn, {:review, op}), do: ReviewStore.execute(conn, op)
 
   def execute(conn, {:spec, op}), do: Spec.execute(conn, op)
@@ -122,28 +171,6 @@ defmodule FermixCore.Coding.Store.Catalog do
     if Protocol.coverage_reason?(reason),
       do: update_source(conn, s, "coverage='incomplete',reason=?", [reason]),
       else: {:error, :invalid_field}
-  end
-
-  def execute(conn, {:page, s, rows, next, status}) when is_list(rows) and length(rows) <= 50 do
-    DB.in_transaction(conn, fn ->
-      with {:ok, coverage, reason} <- coverage(status),
-           {:ok, encoded} <- Jason.encode(next),
-           {:ok, :updated} <-
-             update_source(conn, s, "cursor=?,coverage=?,reason=?,observed_at=unixepoch()", [
-               encoded,
-               coverage,
-               reason
-             ]),
-           {:ok, n} <- Inventory.merge(conn, s, rows) do
-        {:ok, n}
-      end
-    end)
-  end
-
-  def execute(conn, {:delta, s, rows}) when is_list(rows) and length(rows) <= 50 do
-    DB.in_transaction(conn, fn ->
-      with {:ok, _} <- execute(conn, {:progress, s}), do: Inventory.merge(conn, s, rows)
-    end)
   end
 
   def execute(conn, {:marks, s, paths}) when is_list(paths) and length(paths) <= 50 do
@@ -399,15 +426,6 @@ defmodule FermixCore.Coding.Store.Catalog do
       do: {:error, :empty_update},
       else: update_task(conn, sql, args)
   end
-
-  def execute(conn, {:changes, s, cursor, limit}) when is_map(s) and is_binary(cursor),
-    do: Pages.changes(conn, s, cursor, limit)
-
-  def execute(conn, {:children, s, id, cursor, limit}) when is_map(s) and is_binary(id),
-    do: Pages.children(conn, s, id, cursor, limit)
-
-  def execute(conn, {:list, s, query}) when is_map(query), do: Pages.page(conn, s, query)
-  def execute(conn, {:open, s, id}) when is_binary(id), do: Pages.details(conn, s, id)
 
   def execute(conn, {:titles, s, ids}) when is_list(ids) and length(ids) <= 100,
     do: Pages.titles(conn, s, ids)
