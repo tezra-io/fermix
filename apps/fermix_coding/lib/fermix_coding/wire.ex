@@ -94,7 +94,7 @@ defmodule FermixCoding.Wire do
   @spec exit_result(map()) :: {:ok, map()} | {:error, term()}
   def exit_result(%{"exit" => code} = frame)
       when is_integer(code) and not is_map_key(frame, "error"),
-      do: {:ok, %{exit: code, truncated?: false}}
+      do: {:ok, Map.merge(%{exit: code, truncated?: false}, last_words(frame))}
 
   def exit_result(%{"error" => reason}) when is_map_key(@exits, reason),
     do: {:error, Map.fetch!(@exits, reason)}
@@ -114,6 +114,16 @@ defmodule FermixCoding.Wire do
     do: {:error, {:cleanup_unconfirmed, :session_lost}}
 
   def exit_result(_frame), do: {:error, {:cleanup_unconfirmed, :invalid_exit}}
+
+  # The tail of an interactive CLI's stderr, for the engine's local log only:
+  # at most 4 KiB as read, each invalid byte replaced by three.
+  defp last_words(%{"stderr" => text}) when is_binary(text) and byte_size(text) <= 12_288,
+    do: %{stderr: text}
+
+  defp last_words(%{"stderr_error" => posix}) when is_binary(posix) and byte_size(posix) <= 64,
+    do: %{stderr_error: posix}
+
+  defp last_words(_frame), do: %{}
 
   @doc """
   The word a turn or a run records when its operation ended without the

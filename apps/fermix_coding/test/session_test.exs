@@ -61,6 +61,57 @@ defmodule FermixCoding.SessionTest do
     refute_received {:out, _, _}
   end
 
+  # A real interactive session around a plain script, with no vendor driver,
+  # and the private file it keeps the CLI's stderr in.
+  defp plain(dir, script) do
+    spec = %{
+      "program" => "/bin/sh",
+      "argv" => ["-c", script],
+      "cwd" => dir,
+      "env" => %{},
+      "mode" => "interactive"
+    }
+
+    {:ok, pid} = GenServer.start_link(Session, {self(), "plain", spec})
+    assert_receive {:out, "plain", %{"type" => "prepared"}}
+    {pid, :sys.get_state(pid).stderr}
+  end
+
+  @tag :tmp_dir
+  test "a CLI that fails at once leaves its last words in the exit and nothing on disk",
+       %{tmp_dir: dir} do
+    {pid, path} = plain(dir, "printf 'error: unknown option --permission-mode\\n' >&2; exit 2")
+    assert File.regular?(path)
+    ref = Process.monitor(pid)
+    send(pid, {:control, %{"type" => "dispatch"}})
+    words = "error: unknown option --permission-mode\n"
+    assert_receive {:out, "plain", %{"type" => "exit", "exit" => 2, "stderr" => ^words}}
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+    refute File.exists?(path)
+  end
+
+  @tag :tmp_dir
+  test "the kept stderr stays bounded however much the CLI writes there", %{tmp_dir: dir} do
+    script = ~S"""
+    head -c 2000000 /dev/zero | tr '\000' x >&2
+    printf 'last words\n' >&2
+    echo ready
+    IFS= read -r never
+    """
+
+    {pid, path} = plain(dir, script)
+    send(pid, {:control, %{"type" => "dispatch"}})
+    assert_receive {:out, "plain", %{"type" => "data", "data" => data}}, 10_000
+    assert Base.decode64!(data) == "ready\n"
+    send(pid, :trim_stderr)
+    _ = :sys.get_state(pid)
+    kept = File.read!(path)
+    assert byte_size(kept) <= 4_096
+    assert String.ends_with?(kept, "xlast words\n")
+    GenServer.stop(pid)
+    refute File.exists?(path)
+  end
+
   # A real session around a script that answers as Claude Code does.
   defp scripted(dir, script) do
     id = Driver.uuid()

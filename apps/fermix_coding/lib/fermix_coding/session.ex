@@ -5,6 +5,7 @@ defmodule FermixCoding.Session do
   wall-clock or silence timer. The engine records the group before dispatch.
   """
   use GenServer, restart: :temporary
+  alias FermixCoding.Driver
   alias FermixCoding.Stream, as: NativeStream
   alias FermixCoding.Wire
 
@@ -12,6 +13,12 @@ defmodule FermixCoding.Session do
   @window 32
   @backlog 2_097_152
   @gate ~S(IFS= read -r gate && [ "$gate" = run ] || exit 125; exec "$@")
+  # An interactive CLI's stderr goes to a private file named by the first
+  # argument, so a CLI that fails says why in the engine's local log.
+  @kept_gate ~S(f=$1; shift; IFS= read -r gate && [ "$gate" = run ] || exit 125; exec "$@" 2>>"$f")
+  @stderr_tail 4_096
+  @stderr_cap 1_048_576
+  @stderr_check_ms 10_000
 
   @spec start_link({pid(), String.t(), map()}) :: GenServer.on_start()
   def start_link({owner, id, spec}) when is_pid(owner) and is_binary(id) and is_map(spec) do
@@ -42,7 +49,9 @@ defmodule FermixCoding.Session do
       signal: &FermixNif.kill_pgid/2,
       probe: &FermixNif.check_pgid/1,
       check: nil,
-      checks_left: 3
+      checks_left: 3,
+      stderr: nil,
+      stderr_error: nil
     }
 
     {:ok, state, {:continue, {:prepare, spec}}}
@@ -51,9 +60,10 @@ defmodule FermixCoding.Session do
   @impl true
   def handle_continue({:prepare, spec}, state) do
     case launch(spec) do
-      {:ok, port, pgid} ->
+      {:ok, port, pgid, stderr} ->
+        if stderr, do: Process.send_after(self(), :trim_stderr, @stderr_check_ms)
         emit(state, %{"type" => "prepared", "pgid" => pgid})
-        {:noreply, %{state | port: port, pgid: pgid}}
+        {:noreply, %{state | port: port, pgid: pgid, stderr: stderr}}
 
       {:error, reason} ->
         finish(state, %{"error" => reason})
@@ -76,21 +86,73 @@ defmodule FermixCoding.Session do
 
   defp launch(_spec), do: {:error, "invalid_launch"}
 
+  # The shell executes only a constant gate. No text, arg or path is
+  # interpolated. The gate keeps even a fast command behind the group receipt.
+  # Providers can print account names and machine paths to stderr, so an
+  # interactive CLI's stderr reaches only the engine's local log, and native
+  # protocols consume only structured errors on stdout.
+  defp spawn_group(program, args, dir, env, "interactive") do
+    with {:ok, path} <- stderr_file() do
+      case open_shell(["-c", @kept_gate, "coding", path, program | args], dir, env, "interactive") do
+        {:ok, port, pgid} -> {:ok, port, pgid, path}
+        {:error, reason} -> discard(path, reason)
+      end
+    end
+  end
+
   defp spawn_group(program, args, dir, env, mode) do
-    # The shell executes only this constant gate. No text, arg or path is
-    # interpolated. The gate keeps even a fast command behind the group receipt.
-    # Providers can print account names and machine paths to stderr. For
-    # native protocols consume only structured errors on stdout.
     gate =
       case mode do
         "one_shot" -> @gate <> " </dev/null"
         "probe" -> @gate <> " </dev/null 2>/dev/null"
-        _duplex -> @gate <> " 2>/dev/null"
+        "account" -> @gate <> " 2>/dev/null"
       end
 
-    case Wire.command("/bin/sh", ["-c", gate, "coding", program | args]) do
+    with {:ok, port, pgid} <- open_shell(["-c", gate, "coding", program | args], dir, env, mode),
+         do: {:ok, port, pgid, nil}
+  end
+
+  defp open_shell(argv, dir, env, mode) do
+    case Wire.command("/bin/sh", argv) do
       {:ok, executable, argv} -> open_group(executable, argv, dir, env, mode)
       {:error, :unsupported_platform} -> {:error, "unsupported_platform"}
+    end
+  end
+
+  # A file only this account reads, created new so no other file is reused.
+  defp stderr_file do
+    case System.tmp_dir() do
+      nil -> {:error, "launch_failed"}
+      dir -> create(Path.join(dir, "fermix-coding-" <> Driver.token()))
+    end
+  end
+
+  defp create(path) do
+    with {:ok, fd} <- :file.open(path, [:write, :exclusive, :raw]),
+         :ok <- :file.close(fd),
+         :ok <- :file.change_mode(path, 0o600) do
+      {:ok, path}
+    else
+      {:error, _posix} -> discard(path, "launch_failed")
+    end
+  end
+
+  # A launch that fails takes its file with it; one it cannot remove is a
+  # failed launch whatever the first reason was.
+  defp discard(path, reason) do
+    case remove(path) do
+      :ok -> {:error, reason}
+      {:error, _posix} -> {:error, "launch_failed"}
+    end
+  end
+
+  defp remove(nil), do: :ok
+
+  defp remove(path) do
+    case :file.delete(path, [:raw]) do
+      :ok -> :ok
+      {:error, :enoent} -> :ok
+      {:error, posix} -> {:error, posix}
     end
   end
 
@@ -162,6 +224,18 @@ defmodule FermixCoding.Session do
       when is_map(driver),
       do: forward(state, NativeStream.expired(driver, control))
 
+  def handle_info(:trim_stderr, %{stderr: path, stderr_error: nil, port: port} = state)
+      when is_binary(path) and is_port(port) do
+    case trim(path) do
+      :ok ->
+        Process.send_after(self(), :trim_stderr, @stderr_check_ms)
+        {:noreply, state}
+
+      {:error, reason} ->
+        {:noreply, %{state | stderr_error: reason}}
+    end
+  end
+
   def handle_info(:timeout, state), do: stop_group(state, "timeout")
   def handle_info(:kill, %{check: nil} = state), do: sweep(state, %{"error" => state.stopping})
   def handle_info(_other, state), do: {:noreply, state}
@@ -181,7 +255,10 @@ defmodule FermixCoding.Session do
       end
     end
 
-    :ok
+    case remove(state.stderr) do
+      :ok -> :ok
+      {:error, posix} -> exit({:worker_cleanup, {:stderr, posix}})
+    end
   end
 
   defp control(%{driver: nil} = s, data), do: input(s, data)
@@ -290,13 +367,71 @@ defmodule FermixCoding.Session do
 
   defp finish(state, result) do
     message =
-      Wire.exit_frame(Map.merge(result, %{"timeout_ms" => state.timeout, "bytes" => state.bytes}))
+      result
+      |> Map.merge(%{"timeout_ms" => state.timeout, "bytes" => state.bytes})
+      |> Map.merge(last_words(state))
+      |> Wire.exit_frame()
 
     emit(state, message)
     {:stop, :normal, state}
   end
 
   defp emit(state, msg), do: send(state.bridge, {:out, state.id, msg})
+
+  defp last_words(%{stderr: nil}), do: %{}
+
+  defp last_words(%{stderr_error: reason}) when is_atom(reason) and not is_nil(reason),
+    do: %{"stderr_error" => Atom.to_string(reason)}
+
+  defp last_words(%{stderr: path}) do
+    case tail(path) do
+      {:ok, ""} -> %{}
+      {:ok, text} -> %{"stderr" => text}
+      {:error, reason} -> %{"stderr_error" => Atom.to_string(reason)}
+    end
+  end
+
+  # Bytes the CLI writes between the read and the rewrite are lost, which a
+  # diagnostic tail can afford; it appends, so it writes on at the new end.
+  defp trim(path) do
+    case :file.read_file_info(path, [:raw]) do
+      {:ok, info} ->
+        if File.Stat.from_record(info).size > @stderr_cap, do: keep_tail(path), else: :ok
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp keep_tail(path) do
+    with {:ok, text} <- tail(path), do: :file.write_file(path, text, [:raw])
+  end
+
+  defp tail(path) do
+    with {:ok, fd} <- :file.open(path, [:read, :raw, :binary]) do
+      try do
+        read_tail(fd)
+      after
+        :file.close(fd)
+      end
+    end
+  end
+
+  defp read_tail(fd) do
+    case :file.position(fd, :eof) do
+      {:ok, 0} -> {:ok, ""}
+      {:ok, size} -> pread(fd, max(size - @stderr_tail, 0), min(size, @stderr_tail))
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp pread(fd, at, bytes) do
+    case :file.pread(fd, at, bytes) do
+      {:ok, data} -> {:ok, String.replace_invalid(data)}
+      :eof -> {:ok, ""}
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   defp sweep(state, result) do
     outcome = state.signal.(state.pgid, :sigkill)

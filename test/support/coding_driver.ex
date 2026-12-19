@@ -80,6 +80,8 @@ defmodule FermixTestSupport.CodingDriver do
           {:frame, map()}
           | {:long, map(), pos_integer()}
           | {:read, String.t()}
+          | {:stderr, String.t()}
+          | {:exit, 0..255}
           | :handshake
           | :started
 
@@ -96,7 +98,8 @@ defmodule FermixTestSupport.CodingDriver do
   driver of `vendor`, as Claude Code's stream-json or Codex's app-server
   would write them. `:handshake` answers the driver's opening requests and
   `:started` reads the prompt into `sent` and starts the native turn, so a
-  test scripts only what the turn does.
+  test scripts only what the turn does. `{:stderr, text}` writes a line to
+  the CLI's stderr and `{:exit, code}` ends the CLI with that status.
   """
   @spec provider(String.t(), [step()], map()) :: (map(), map(), keyword() -> {:ok, map()})
   def provider(vendor, steps, extra \\ %{})
@@ -113,6 +116,12 @@ defmodule FermixTestSupport.CodingDriver do
   defp native("codex"), do: %{driver: "codex", steer: true}
 
   defp step(_vendor, {:frame, frame}, _cwd), do: print(frame)
+
+  defp step(_vendor, {:stderr, text}, _cwd) when is_binary(text),
+    do: "printf '%s\\n' #{shell(text)} >&2"
+
+  defp step(_vendor, {:exit, code}, _cwd) when is_integer(code) and code in 0..255,
+    do: "exit #{code}"
 
   defp step(_vendor, {:read, name}, _cwd),
     do: ~s(IFS= read -r line; printf '%s\\n' "$line" >> #{name})

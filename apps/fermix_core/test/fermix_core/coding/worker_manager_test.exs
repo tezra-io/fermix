@@ -97,6 +97,17 @@ defmodule FermixCore.Coding.WorkerManagerTest do
     assert {:ok, %{truncated?: true}} = Wire.exit_result(%{"error" => "output_limit"})
   end
 
+  test "a CLI's exit carries the last words it wrote to stderr, or why they could not be read" do
+    assert {:ok, %{exit: 2, truncated?: false, stderr: "bad flag\n"}} =
+             Wire.exit_result(%{"exit" => 2, "stderr" => "bad flag\n"})
+
+    assert {:ok, %{exit: 2, stderr_error: "eacces"}} =
+             Wire.exit_result(%{"exit" => 2, "stderr_error" => "eacces"})
+
+    assert {:ok, %{exit: 0, truncated?: false} = plain} = Wire.exit_result(%{"exit" => 0})
+    refute Map.has_key?(plain, :stderr)
+  end
+
   test "a blocked writer bounds pending input but preserves credit, cancellation and other operations" do
     worker = start_worker()
     assert {:ok, %{ref: ref} = a} = WorkerManager.start(command("first"), worker)

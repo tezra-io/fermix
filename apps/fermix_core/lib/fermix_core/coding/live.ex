@@ -21,6 +21,7 @@ defmodule FermixCore.Coding.Live do
   alias FermixCore.Coding.WorkerManager
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig
+  alias FermixCore.Management.Text
 
   @limit 262_144
   # How long a CLI may take from launch to its native session identity. It
@@ -675,12 +676,23 @@ defmodule FermixCore.Coding.Live do
   end
 
   # The exit code is not a word the apps know: it goes to the log.
-  defp ended(s, {:ok, %{exit: code}} = result) when is_integer(code) do
-    Logger.info("Coding turn #{s.r.turn_id}: the CLI exited #{code} without a result")
+  defp ended(s, {:ok, %{exit: code} = exit} = result) when is_integer(code) do
+    Logger.warning(
+      "Coding turn #{s.r.turn_id}: the CLI exited #{code} without a result#{last_words(exit)}"
+    )
+
     Wire.reason(result)
   end
 
   defp ended(_s, result), do: Wire.reason(result)
+
+  # The CLI's own words stay in this computer's log, scrubbed of secrets;
+  # the app sees only the reason.
+  defp last_words(%{stderr: text}),
+    do: ". Its last words on stderr: " <> Text.truncate(Text.scrub(text), 2_000)
+
+  defp last_words(%{stderr_error: posix}), do: ". Its stderr could not be read (#{posix})"
+  defp last_words(_exit), do: ""
 
   defp settle(s, outcome, reason) do
     release = if outcome == "unknown", do: :fence, else: :release
