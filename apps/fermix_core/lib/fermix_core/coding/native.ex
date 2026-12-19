@@ -125,7 +125,7 @@ defmodule FermixCore.Coding.Native do
         drain(s, mon, [data | chunks], left - byte_size(data), deadline)
 
       {:command_host_data, ^ref, _} ->
-        abort(s, :output_limit)
+        abort(s, mon, :output_limit)
 
       {:command_host_exit, ^ref, {:ok, info}} ->
         {:ok, Map.put(info, :stdout, IO.iodata_to_binary(Enum.reverse(chunks)))}
@@ -136,12 +136,13 @@ defmodule FermixCore.Coding.Native do
       {:DOWN, ^mon, :process, _, _} ->
         {:error, :worker_lost}
     after
-      timeout -> abort(s, :transport_timeout)
+      timeout -> abort(s, mon, :transport_timeout)
     end
   end
 
-  defp abort(s, reason) do
-    case WorkerManager.cancel(s) do
+  # The stream's own exit is taken here, never left to the caller's mailbox.
+  defp abort(s, mon, reason) do
+    case close(s, mon) do
       :ok -> {:error, reason}
       {:error, other} -> {:error, {reason, other}}
     end

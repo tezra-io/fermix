@@ -3,6 +3,7 @@ defmodule FermixCore.Coding.WorkerManagerTest do
 
   alias FermixCoding.Wire
   alias FermixCore.BuildInfo
+  alias FermixCore.Coding.Native
   alias FermixCore.Coding.WorkerBoot
   alias FermixCore.Coding.WorkerManager
   alias FermixCore.Harness.MachineStore
@@ -437,6 +438,49 @@ defmodule FermixCore.Coding.WorkerManagerTest do
     assert Process.read_timer(timer) in 60_001..70_000
     assert :ok = WorkerManager.cancel(stream)
     assert_receive {:command_host_exit, ^ref, {:error, :cancelled}}, 10_000
+  end
+
+  # Answers one probe as the manager does, and confirms its cancel with the
+  # exit before the reply, so that exit is already queued when cancel returns.
+  defp silent_manager do
+    receive do
+      {:"$gen_call", from, {:launch, %{mode: "probe"}, nil}} ->
+        stream = %{host: self(), ref: make_ref(), generation: "g", pgid: 4242}
+        GenServer.reply(from, {:prepared, stream, 4242})
+        silent_manager(from, stream.ref)
+    end
+  end
+
+  defp silent_manager({owner, _}, ref) do
+    receive do
+      {:"$gen_call", from, {:dispatch, ^ref}} ->
+        GenServer.reply(from, :ok)
+        silent_manager({owner, nil}, ref)
+
+      {:"$gen_call", from, {:cancel, ^ref}} ->
+        send(owner, {:command_host_exit, ref, {:error, :cancelled}})
+        GenServer.reply(from, :ok)
+    end
+  end
+
+  test "a probe the worker never answers takes its own exit with it when it gives up" do
+    manager = spawn_link(&silent_manager/0)
+
+    spec = %{
+      id: "silent-probe",
+      vendor: "codex",
+      mode: "probe",
+      source: "setup",
+      program: "/bin/cat",
+      argv: [],
+      cwd: System.tmp_dir!(),
+      env: %{},
+      max_output_bytes: 1024,
+      timeout_ms: 1
+    }
+
+    assert {:error, :transport_timeout} = Native.run(spec, worker: manager)
+    refute_received {:command_host_exit, _, _}
   end
 
   test "a command finishes with its own output and inherited secrets absent" do
