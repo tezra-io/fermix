@@ -161,6 +161,27 @@ defmodule FermixCore.Coding.Catalog do
     end
   end
 
+  # The marks of the transcripts a full scan need not read again: those of
+  # sessions whose folder it found. A session whose folder it could not
+  # read or find is looked at again until it is found.
+  def execute(conn, {:settled, s, paths}) when is_list(paths) and length(paths) <= 50 do
+    placeholders = Enum.map_join(paths, ",", fn _ -> "?" end)
+
+    sql = """
+    SELECT m.file_path,m.stamp,t.folder_id,t.worktree_root FROM coding_file_marks m
+    LEFT JOIN coding_threads h ON h.source_path=m.file_path AND h.vendor=m.vendor
+      AND h.account_id=m.account_id AND h.role='primary'
+    LEFT JOIN coding_tasks t ON t.task_id=h.task_id AND t.home=m.home AND t.owner=m.owner
+    WHERE m.home=? AND m.owner=? AND m.vendor=? AND m.account_id=? AND m.file_path IN (#{placeholders})
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, key(s) ++ paths) do
+      {refused, settled} = Enum.split_with(rows, fn [_, _, id, root] -> refused?(id, root) end)
+      marks = Map.new(settled, fn [path, stamp, _, _] -> {path, stamp} end)
+      {:ok, Map.drop(marks, Enum.map(refused, &hd/1))}
+    end
+  end
+
   def execute(conn, :sources) do
     sql =
       "SELECT home,owner,vendor,account_id,generation,executor_id FROM coding_sources CROSS JOIN coding_executor"
@@ -517,6 +538,9 @@ defmodule FermixCore.Coding.Catalog do
   end
 
   defp coverage(_status), do: {:error, :invalid_field}
+
+  defp refused?(id, root) when is_binary(id) and is_binary(root), do: Folders.refused?(id, root)
+  defp refused?(_id, _root), do: false
 
   defp key(s), do: [s.home, s.owner, s.vendor, s.account_id]
   defp binding_key(s), do: key(s) ++ [s.generation]

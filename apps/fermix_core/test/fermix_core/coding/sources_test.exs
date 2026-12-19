@@ -333,4 +333,126 @@ defmodule FermixCore.Coding.SourcesTest do
     assert entry.(damaged).folder_id == Folders.unreadable(damaged)
     assert entry.(damaged).cwd == damaged
   end
+
+  @other "1a2b3c4d-0001-4e5f-8a9b-0c1d2e3f4a02"
+
+  test "a full scan reads again only the transcripts that changed, and every hold still follows Claude Code's list",
+       ctx do
+    other = String.replace(ctx.transcript, @id, @other)
+    File.write!(ctx.transcript, titled(ctx, @id, "First"))
+    File.write!(other, titled(ctx, @other, "Second"))
+    {store, list, opts} = scanning(ctx)
+
+    assert {{:ok, %{changed: 2}}, read} =
+             headers_read(fn -> Sources.scan(ctx.source, store, opts) end)
+
+    assert Enum.sort(read) == Enum.sort([ctx.transcript, other])
+    assert %{"First" => %{holder: "idle"}, "Second" => %{holder: "idle"}} = rows(store, ctx)
+
+    # The second session grows and another app opens the first.
+    File.write!(other, custom_title(@other, "Second, renamed"), [:append])
+    File.write!(list, Jason.encode!([%{"sessionId" => @id, "pid" => 321, "status" => "busy"}]))
+
+    # The list is read after the first scan's observations ended.
+    opts = Keyword.put(opts, :clock, fn -> 4_102_444_800 end)
+
+    assert {{:ok, %{changed: 2}}, [^other]} =
+             headers_read(fn -> Sources.scan(ctx.source, store, opts) end)
+
+    assert %{"First" => %{holder: "external"}, "Second, renamed" => %{holder: "idle"}} =
+             rows(store, ctx)
+  end
+
+  test "a session whose folder could not be found is looked at again by each full scan until it is",
+       ctx do
+    later = Path.join(Path.dirname(ctx.project), "later")
+    File.write!(ctx.transcript, String.replace(titled(ctx, @id, "Later"), ctx.project, later))
+    {store, _list, opts} = scanning(ctx)
+
+    assert {:ok, %{changed: 1}} = Sources.scan(ctx.source, store, opts)
+    assert %{"Later" => %{folder_id: gone}} = rows(store, ctx)
+    assert gone == Folders.unavailable(later)
+
+    # The folder appears; its transcript is as it was.
+    File.mkdir_p!(later)
+
+    assert {{:ok, %{changed: 1}}, [_]} =
+             headers_read(fn -> Sources.scan(ctx.source, store, opts) end)
+
+    assert %{"Later" => %{folder_id: found}} = rows(store, ctx)
+    refute found == gone
+  end
+
+  defp titled(ctx, id, title),
+    do: String.replace(user(ctx), @id, id) <> custom_title(id, title)
+
+  defp custom_title(id, title),
+    do: Jason.encode!(%{type: "custom-title", customTitle: title, sessionId: id}) <> "\n"
+
+  # An active store and a Claude Code stub whose list of running sessions
+  # is the file the test writes.
+  defp scanning(ctx) do
+    store = CodingStore.start!()
+
+    assert {:ok, :active} =
+             MachineStore.operation({:catalog, {:activate, ctx.source}}, server: store)
+
+    list = Path.join(Path.dirname(ctx.project), "agents.json")
+    File.write!(list, "[]")
+    stub = Path.join(Path.dirname(ctx.project), "claude")
+    File.write!(stub, "#!/bin/sh\ncat '#{list}'\n")
+    File.chmod!(stub, 0o700)
+    File.mkdir_p!(ctx.opts[:home])
+
+    opts =
+      ctx.opts ++
+        [
+          worker: start_supervised!({WorkerManager, name: nil}),
+          find_executable: fn "claude" -> stub end,
+          user: "fixture",
+          path: "/bin:/usr/bin"
+        ]
+
+    {store, list, opts}
+  end
+
+  defp rows(store, ctx) do
+    assert {:ok, %{rows: rows}} =
+             MachineStore.operation({:catalog, {:list, ctx.source, %{}}}, server: store)
+
+    Map.new(rows, &{&1.title, &1})
+  end
+
+  # The transcripts a scan reads the header of. A process does not see its
+  # own calls traced, so a process of the test's own scans.
+  defp headers_read(scan) do
+    test = self()
+
+    reader =
+      spawn_link(fn ->
+        receive do
+          :scan -> send(test, {:scanned, scan.()})
+        end
+      end)
+
+    session = :trace.session_create(:sources_headers_read, self(), [])
+    on_exit(fn -> :trace.session_destroy(session) end)
+    Code.ensure_loaded!(Transcript)
+    assert :trace.function(session, {Transcript, :header, 1}, true, [:local]) == 1
+    assert :trace.process(session, reader, true, [:call]) == 1
+    send(reader, :scan)
+    assert_receive {:scanned, result}, 10_000
+    ref = :trace.delivered(session, :all)
+    assert_receive {:trace_delivered, :all, ^ref}, 10_000
+    :trace.session_destroy(session)
+    {result, headers([])}
+  end
+
+  defp headers(acc) do
+    receive do
+      {:trace, _, :call, {Transcript, :header, [path]}} -> headers([path | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
 end

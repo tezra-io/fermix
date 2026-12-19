@@ -79,10 +79,13 @@ defmodule FermixCore.Coding.ClaudeHost do
   @doc "The sessions a live Claude Code process holds on this computer."
   @spec held(String.t(), keyword()) :: {:ok, [String.t()]} | {:error, :agent_list_unavailable}
   def held(exe, opts) when is_binary(exe) and is_list(opts) do
-    with {:ok, entries} <- agents(exe, opts) do
-      {:ok, for(%{"sessionId" => id} = e <- entries, active?(e, id), uniq: true, do: id)}
-    end
+    with {:ok, entries} <- agents(exe, opts), do: {:ok, live(entries)}
   end
+
+  @doc "The sessions a list `agents/2` read says a live process holds."
+  @spec live([map()]) :: [String.t()]
+  def live(entries) when is_list(entries),
+    do: for(%{"sessionId" => id} = e <- entries, active?(e, id), uniq: true, do: id)
 
   @spec agents(String.t(), keyword()) :: {:ok, [map()]} | {:error, :agent_list_unavailable}
   def agents(exe, opts) when is_binary(exe) and is_list(opts) do

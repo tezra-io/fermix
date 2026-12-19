@@ -12,6 +12,7 @@ defmodule FermixCore.Coding.Sources do
   alias FermixCore.Coding.NativeEvidence
   alias FermixCore.Coding.Transcript
   alias FermixCore.Coding.Watcher
+  alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.Vendors
 
   @kinds ~w(cli vscode exec appServer subAgent subAgentReview subAgentCompact subAgentThreadSpawn subAgentOther unknown)
@@ -38,14 +39,19 @@ defmodule FermixCore.Coding.Sources do
     end
   end
 
-  # Claude Code's list of running sessions says who holds each one. Without
-  # it the sessions are still listed, their holds unknown until it is read
-  # again, and the list says why it is incomplete.
+  # Claude Code's list of running sessions says who holds each one. A scan
+  # that read it reads again only the transcripts that changed since it last
+  # looked, and the list moves every other session's hold, as it does for an
+  # open one (Shown). Without it every transcript is read again, the holds
+  # unknown until the list is read again, and the list says why it is
+  # incomplete.
   def scan(%{vendor: "claude"} = source, store, opts) when is_list(opts) do
     with {:ok, binary} <- cli("claude", opts) do
+      read_at = Keyword.get(opts, :clock, fn -> System.os_time(:second) end).()
+
       case ClaudeHost.agents(binary, opts) do
         {:ok, list} ->
-          Discovery.batch(source, store, &claude_page(source, &1, list, opts), current(opts))
+          claude_scan(source, store, {list, read_at}, opts)
 
         {:error, why} ->
           Logger.warning("Claude Code's list of running sessions is unreadable: #{inspect(why)}")
@@ -53,6 +59,16 @@ defmodule FermixCore.Coding.Sources do
           Discovery.batch(source, store, fetch, current(opts), "agent_list_unavailable")
       end
     end
+  end
+
+  defp claude_scan(source, store, {list, read_at}, opts) do
+    known = &catalog(store, {:settled, source, &1})
+    fetch = &claude_page(source, &1, list, opts, known)
+
+    with {:ok, result} <- Discovery.batch(source, store, fetch, current(opts)),
+         true <- current(opts).() or {:error, :profile_changed},
+         {:ok, moved} <- catalog(store, {:holders, source, ClaudeHost.live(list), read_at}),
+         do: {:ok, %{result | changed: result.changed + length(moved)}}
   end
 
   defp codex_app(opts) do
@@ -251,21 +267,39 @@ defmodule FermixCore.Coding.Sources do
   end
 
   # A transcript the computer cannot read yet, such as one still being
-  # written, is left for the next pass; it never fails the page.
-  @spec claude_page(map(), String.t() | nil, list() | :passive, keyword()) ::
+  # written, is left for the next pass; it never fails the page. `known`
+  # gives the marks of the page's transcripts that need no new look; one
+  # whose mark is unchanged is not read.
+  @spec claude_page(map(), String.t() | nil, list() | :passive, keyword(), function()) ::
           {:ok, list(), String.t() | nil} | {:error, term()}
-  def claude_page(%{dir: dir} = source, cursor, active, opts)
-      when is_binary(dir) and (is_list(active) or active == :passive) do
-    with {:ok, files} <- files(dir, cursor) do
+  def claude_page(%{dir: dir} = source, cursor, active, opts, known \\ fn _ -> {:ok, %{}} end)
+      when is_binary(dir) and (is_list(active) or active == :passive) and is_function(known, 1) do
+    with {:ok, files} <- files(dir, cursor),
+         page = Enum.take(files, 50),
+         {:ok, marks} <- known.(page) do
       opts = Folders.for_scan(opts)
       next = if length(files) > 50, do: Enum.at(files, 49)
-      results = for path <- Enum.take(files, 50), do: claude_entry(path, source, active, opts)
+
+      results =
+        for path <- page, changed?(path, marks), do: claude_entry(path, source, active, opts)
+
       rows = for {:ok, row} <- results, do: row
       pending = length(results) - length(rows)
       if pending > 0, do: Logger.debug("Code left #{pending} Claude transcripts pending")
       {:ok, rows, next}
     end
   end
+
+  defp changed?(path, marks) when is_map_key(marks, path) do
+    case File.lstat(path, time: :posix) do
+      {:ok, stat} -> Transcript.stamp(stat) != marks[path]
+      {:error, _} -> true
+    end
+  end
+
+  defp changed?(_path, _marks), do: true
+
+  defp catalog(store, op), do: MachineStore.operation({:catalog, op}, server: store)
 
   @spec files(String.t(), String.t() | nil) :: {:ok, [String.t()]} | {:error, term()}
   def files(dir, cursor) when is_binary(dir) and (is_nil(cursor) or is_binary(cursor)) do
