@@ -170,6 +170,13 @@ defmodule FermixCore.Coding.Schema do
   @spec coverage_reason() :: String.t()
   def coverage_reason, do: "ALTER TABLE coding_sources ADD COLUMN reason TEXT;"
 
+  @doc """
+  The boot of this computer a writer's process group was started in
+  (`Coding.BootIdentity`), NULL where it could not be read.
+  """
+  @spec boot_identity() :: String.t()
+  def boot_identity, do: "ALTER TABLE coding_reservations ADD COLUMN boot_id TEXT;"
+
   @spec login_status() :: String.t()
   def login_status do
     """

@@ -1162,7 +1162,10 @@ defmodule FermixCore.Harness.ManagerTest do
 
       manager = start_manager(ctx, timer_enabled: true)
       _ = :sys.get_state(manager)
-      assert {:ok, [[^id, ^id, "previous", 778]]} = MachineStore.operation(:fences, server: store)
+
+      assert {:ok, [[^id, ^id, "previous", 778, "test-boot"]]} =
+               MachineStore.operation(:fences, server: store)
+
       recheck_fences(store)
       assert_received {:probe, 778}
       assert {:ok, []} = MachineStore.operation(:fences, server: store)

@@ -29,7 +29,10 @@ defmodule FermixCore.Harness.MachineStore do
   closed for that one write; SQLite serializes it with the process's writes.
   Options: `:path` (the file), `:name` (nil for none, a test's seam),
   `:open?` (whether an agent can run here), `:group_check` (the process
-  group probe, `FermixNif.check_pgid/1` unless a test passes its own) and
+  group probe, `FermixNif.check_pgid/1` unless a test passes its own),
+  `:boot` (this boot's identity, `Coding.BootIdentity.read/0` read once at
+  start, recorded beside each group dispatched; under `mix test` a fixed one
+  unless the test passes its own, so no test spawns a host command) and
   `:timer_enabled` (dark under `mix test`, where a test delivers the
   fence recheck by hand; see `Coding.Recovery`). A caller passes `server:` and may
   pass `timeout:`. A sign-in mark is never worth a run: a store process that
@@ -48,6 +51,7 @@ defmodule FermixCore.Harness.MachineStore do
   alias FermixCore.Coding.Admission
   alias FermixCore.Coding.Attachments
   alias FermixCore.Coding.Binding
+  alias FermixCore.Coding.BootIdentity
   alias FermixCore.Coding.BriefStore
   alias FermixCore.Coding.Catalog
   alias FermixCore.Coding.ConfigReview
@@ -219,6 +223,7 @@ defmodule FermixCore.Harness.MachineStore do
       path: file,
       status: :absent,
       group_check: Keyword.get(opts, :group_check, &FermixNif.check_pgid/1),
+      boot: Keyword.get_lazy(opts, :boot, &boot/0),
       timer_enabled: Keyword.get(opts, :timer_enabled, @compiled_env != :test),
       fences: Recovery.idle()
     }
@@ -361,7 +366,7 @@ defmodule FermixCore.Harness.MachineStore do
     result =
       if Map.has_key?(state, :drain) and launching?(op),
         do: {:error, :restart_pending},
-        else: execute(state.conn, op)
+        else: execute(state.conn, stamped(op, state.boot))
 
     tracked = observe(state, pid, op, result)
     {:reply, result, committed(tracked)}
@@ -556,7 +561,7 @@ defmodule FermixCore.Harness.MachineStore do
   defp execute(conn, {:transfer, _, _} = op), do: OneShot.execute(conn, op)
   defp execute(conn, :fences), do: Admission.execute(conn, :fences)
   defp execute(conn, {:reserve, _} = op), do: Admission.execute(conn, op)
-  defp execute(conn, {:dispatch, _, _, _, _} = op), do: Admission.execute(conn, op)
+  defp execute(conn, {:dispatch, _, _, _, _, _} = op), do: Admission.execute(conn, op)
   defp execute(conn, {:reaped, _, _, _, _} = op), do: Admission.execute(conn, op)
 
   defp execute(conn, {kind, _, _} = op) when kind in [:release, :fence, :idle, :finish_preset],
@@ -644,6 +649,21 @@ defmodule FermixCore.Harness.MachineStore do
   defp busy_timeout(conn), do: Sqlite3.execute(conn, "PRAGMA busy_timeout=5000;")
 
   # --- helpers --------------------------------------------------------------------
+
+  defp boot do
+    if @compiled_env == :test, do: {:ok, "test-boot"}, else: BootIdentity.read()
+  end
+
+  # A dispatched group is recorded with the boot it was started in, or none
+  # when this boot could not be read (`Coding.Recovery` then asks about the
+  # group by its number alone, as it did before boots were recorded).
+  defp stamped({:dispatch, holder, generation, worker, pgid}, {:ok, boot}),
+    do: {:dispatch, holder, generation, worker, pgid, boot}
+
+  defp stamped({:dispatch, holder, generation, worker, pgid}, {:error, _unread}),
+    do: {:dispatch, holder, generation, worker, pgid, nil}
+
+  defp stamped(op, _boot), do: op
 
   # The harness on and a vendor CLI found when this engine started: the same
   # detection the run tools' advertisement reads (`Vendors.detected?/1`).

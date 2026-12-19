@@ -143,7 +143,7 @@ defmodule FermixCore.Coding.AdmissionTest do
     assert {:ok, :deferred} = exec(s, {:restart, :defer, rev, self()})
     Task.shutdown(task, :brutal_kill)
     assert_receive {:coding_drained, ^rev}
-    assert {:ok, [["preset", "boot_1", "worker", 321]]} = exec(s, :fences)
+    assert {:ok, [["preset", "boot_1", "worker", 321, "test-boot"]]} = exec(s, :fences)
     assert {:ok, :cancelled} = exec(s, {:restart, :cancel, rev, self()})
     assert {:error, {:workspace_locked, _}} = exec(s, {:reserve, run("other", :code, "/repo")})
     assert {:ok, :released} = exec(s, {:reaped, "preset", "boot_1", "worker", 321})
@@ -223,11 +223,84 @@ defmodule FermixCore.Coding.AdmissionTest do
       end)
 
     assert length(String.split(log, "the writer of a (boot_1) could not be checked")) == 2
-    assert {:ok, [["a", "boot_1", "w", 42]]} = exec(ctx.store, :fences)
+    assert {:ok, [["a", "boot_1", "w", 42, "test-boot"]]} = exec(ctx.store, :fences)
     assert {:ok, {:new, _}} = exec(ctx.store, {:reserve, run("c", :one_shot, "/two")})
 
     assert {:error, {:workspace_locked, _}} =
              exec(ctx.store, {:reserve, run("d", :one_shot, "/one")})
+  end
+
+  describe "a fence recorded under a boot" do
+    # The store records which boot of this computer each group was started
+    # in. A reboot ends every process and may hand a recorded number to
+    # another, so a group from an earlier boot is gone without asking.
+    setup ctx do
+      :ok = stop_supervised(MachineStore)
+      %{ctx | store: boot_store(ctx, {:ok, "boot-a"})}
+    end
+
+    test "is released after a reboot without asking about its number", ctx do
+      fence(ctx.store, "a", "/one", 42)
+      s = restart(ctx, {:ok, "boot-b"})
+
+      assert {:ok, %{released: 1, held: 0}} = exec(s, :recheck_fences)
+      refute_received {:probe, 42}
+      assert {:ok, {:new, _}} = exec(s, {:reserve, run("next", :one_shot, "/one")})
+    end
+
+    test "is asked about in the boot that recorded it", ctx do
+      fence(ctx.store, "a", "/one", 42)
+      s = restart(ctx, {:ok, "boot-a"})
+
+      assert {:ok, %{released: 0, held: 1}} = exec(s, :recheck_fences)
+      assert_received {:probe, 42}
+    end
+
+    test "stays fenced, said once, while this boot cannot be read", ctx do
+      fence(ctx.store, "a", "/one", 42)
+      s = restart(ctx, {:error, :enoent})
+
+      log =
+        capture_log(fn ->
+          assert {:ok, %{released: 0, failed: failed}} = exec(s, :recheck_fences)
+          assert failed == %{{"a", "boot_1"} => {:boot_unverified, :enoent}}
+          assert {:ok, %{released: 0, failed: ^failed}} = exec(s, :recheck_fences)
+        end)
+
+      assert length(String.split(log, "the writer of a (boot_1) could not be checked")) == 2
+      refute_received {:probe, 42}
+    end
+
+    test "one recorded without a boot is asked about by its number", ctx do
+      :ok = stop_supervised(MachineStore)
+      unread = boot_store(ctx, {:error, :enoent})
+      fence(unread, "a", "/one", 42)
+      s = restart(ctx, {:ok, "boot-b"})
+
+      assert {:ok, %{released: 0, held: 1}} = exec(s, :recheck_fences)
+      assert_received {:probe, 42}
+      prove(ctx, 42, {:error, :esrch})
+      assert {:ok, %{released: 1}} = exec(s, :recheck_fences)
+    end
+  end
+
+  defp boot_store(ctx, boot) do
+    start_supervised!(
+      {MachineStore,
+       name: nil, path: ctx.db_path, open?: true, group_check: ctx.check, boot: boot}
+    )
+  end
+
+  defp restart(ctx, boot) do
+    :ok = stop_supervised(MachineStore)
+    boot_store(ctx, boot)
+  end
+
+  defp fence(store, id, root, pgid) do
+    preset = run(id, :one_shot, root, %{action: "preset"})
+    assert {:ok, {:new, _}} = exec(store, {:reserve, preset})
+    assert {:ok, :dispatching} = exec(store, {:dispatch, id, "boot_1", "w", pgid})
+    assert {:ok, :fenced} = exec(store, {:finish_preset, id, "boot_1"})
   end
 
   test "a settled preset drops its owner monitor even when the caller lives on", %{store: s} do

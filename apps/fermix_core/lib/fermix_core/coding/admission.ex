@@ -32,7 +32,8 @@ defmodule FermixCore.Coding.Admission do
   @spec execute(term(), tuple() | :fences) :: {:ok, term()} | {:error, term()}
   def execute(conn, :fences) do
     sql = """
-    SELECT g.holder,g.generation,g.worker_generation,g.process_group FROM coding_reservations g
+    SELECT g.holder,g.generation,g.worker_generation,g.process_group,g.boot_id
+    FROM coding_reservations g
     WHERE g.state='fenced' AND EXISTS(SELECT 1 FROM coding_requests r
       WHERE r.holder=g.holder AND r.generation=g.generation AND r.phase='settled')
     ORDER BY g.updated_at,g.holder
@@ -41,10 +42,14 @@ defmodule FermixCore.Coding.Admission do
     DB.query_all(conn, sql, [])
   end
 
-  def execute(conn, {:dispatch, holder, generation, worker, pgid})
-      when is_binary(holder) and
-             is_binary(generation) and is_binary(worker) and is_integer(pgid) and pgid > 1 do
-    DB.in_transaction(conn, fn -> record_dispatch(conn, holder, generation, worker, pgid) end)
+  # `boot` is the boot of this computer the group was started in, nil when it
+  # could not be read (`Coding.BootIdentity`).
+  def execute(conn, {:dispatch, holder, generation, worker, pgid, boot})
+      when is_binary(holder) and is_binary(generation) and is_binary(worker) and
+             is_integer(pgid) and pgid > 1 and (is_binary(boot) or is_nil(boot)) do
+    DB.in_transaction(conn, fn ->
+      record_dispatch(conn, holder, generation, worker, pgid, boot)
+    end)
   end
 
   def execute(conn, {:reaped, holder, token, worker, pgid})
@@ -111,13 +116,13 @@ defmodule FermixCore.Coding.Admission do
     end
   end
 
-  defp record_dispatch(conn, holder, generation, worker, pgid) do
+  defp record_dispatch(conn, holder, generation, worker, pgid, boot) do
     sql = """
-    UPDATE coding_reservations SET process_group=?,worker_generation=?,state='running'
+    UPDATE coding_reservations SET process_group=?,worker_generation=?,boot_id=?,state='running'
     WHERE holder=? AND generation=? AND state='starting' AND process_group IS NULL
     """
 
-    case DB.execute_changes(conn, sql, [pgid, worker, holder, generation]) do
+    case DB.execute_changes(conn, sql, [pgid, worker, boot, holder, generation]) do
       {:ok, 1} -> dispatch_receipt(conn, holder, generation)
       {:ok, _} -> {:error, :stale_generation}
       {:error, reason} -> {:error, reason}

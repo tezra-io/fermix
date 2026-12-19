@@ -27,7 +27,9 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   # started after it, so it must find Code unavailable here: floor 2. 3-17
   # add tables, columns with a default or none, indexes and triggers that an
   # engine knowing 2 reads past, and all of them first ship with 2, so no
-  # released engine knows 2 without them. 19 makes the floor table itself.
+  # released engine knows 2 without them. 18 adds the boot a writer's
+  # process group was started in, a column with no default that an engine
+  # without it never reads. 19 makes the floor table itself.
   @migrations [
     {2, 2, &Schema.device/0},
     {3, 0, &Schema.catalog/0},
@@ -45,6 +47,7 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     {15, 0, &Schema.config_reviews/0},
     {16, 0, &Schema.folder_grants/0},
     {17, 0, &Schema.coverage_reason/0},
+    {18, 0, &Schema.boot_identity/0},
     {19, 0, &StoreFloor.schema/0}
   ]
   @schema_version elem(List.last(@migrations), 0)

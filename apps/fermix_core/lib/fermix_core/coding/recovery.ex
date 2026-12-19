@@ -3,6 +3,10 @@ defmodule FermixCore.Coding.Recovery do
   Check an interrupted writer's group without signalling a persisted OS
   identity. Only an absent group or a previously recorded reap releases
   the same reservation generation. This never changes the turn outcome.
+  A group recorded under another boot of this computer is absent (its
+  restart ended it, and its number may now name another), known without
+  asking; while this boot cannot be read (`Coding.BootIdentity`), a group
+  recorded under a boot stays fenced, as `{:boot_unverified, reason}`.
 
   The fence check runs only inside `Harness.MachineStore`, on one schedule
   the store keeps in its state under `:fences`: at boot, on
@@ -89,8 +93,8 @@ defmodule FermixCore.Coding.Recovery do
   process, and schedules the next check while a fence is left.
   """
   @spec pass(map()) :: {{:ok, counts()} | {:error, term()}, map()}
-  def pass(%{status: :open, conn: conn, group_check: check} = state) do
-    result = reconcile(&Admission.execute(conn, &1), check)
+  def pass(%{status: :open, conn: conn, group_check: check, boot: boot} = state) do
+    result = reconcile(&Admission.execute(conn, &1), check, boot)
     {result, scheduled(state, result)}
   end
 
@@ -177,16 +181,16 @@ defmodule FermixCore.Coding.Recovery do
   defp named(:fences), do: "the list of fenced writers"
   defp named({holder, generation}), do: "the writer of #{holder} (#{generation})"
 
-  defp reconcile(execute, check) do
+  defp reconcile(execute, check, boot) do
     with {:ok, rows} <- execute.(:fences) do
       counts = %{released: 0, held: 0, failed: %{}, left: []}
-      {:ok, Enum.reduce(rows, counts, &recover(&1, &2, execute, check))}
+      {:ok, Enum.reduce(rows, counts, &recover(&1, &2, execute, {check, boot}))}
     end
   end
 
   # One row's failure is that row's: it is reported and the rest go on.
-  defp recover([holder, generation | _] = row, counts, execute, check) do
-    case proof(row, execute, check) do
+  defp recover([holder, generation | _] = row, counts, execute, probes) do
+    case proof(row, execute, probes) do
       {:ok, :released} ->
         %{counts | released: counts.released + 1}
 
@@ -202,12 +206,31 @@ defmodule FermixCore.Coding.Recovery do
     end
   end
 
-  defp proof([holder, gen, nil, nil], execute, _) do
+  defp proof([holder, gen, nil, nil, _boot], execute, _) do
     execute.({:release, holder, gen})
   end
 
-  defp proof([holder, gen, worker, pgid], execute, check)
+  defp proof([holder, gen, worker, pgid, recorded] = row, execute, {check, boot})
        when is_binary(worker) and pgid in 2..2_147_483_647 do
+    case booted(recorded, boot) do
+      :same -> group(row, execute, check)
+      :restarted -> execute.({:reaped, holder, gen, worker, pgid})
+      {:error, reason} -> {:error, {:boot_unverified, reason}}
+    end
+  end
+
+  defp proof(_, _, _), do: {:error, :invalid_group}
+
+  # A group recorded under another boot of this computer was ended by its
+  # restart. One recorded under no boot (this boot was unreadable when it
+  # started) is asked about by its number; one recorded under a boot, while
+  # this boot cannot be read, cannot be told apart and stays fenced.
+  defp booted(nil, _boot), do: :same
+  defp booted(recorded, {:ok, recorded}), do: :same
+  defp booted(_recorded, {:ok, _other}), do: :restarted
+  defp booted(_recorded, {:error, reason}), do: {:error, reason}
+
+  defp group([holder, gen, worker, pgid, _boot], execute, check) do
     case check.(pgid) do
       {:error, :esrch} ->
         execute.({:reaped, holder, gen, worker, pgid})
@@ -222,6 +245,4 @@ defmodule FermixCore.Coding.Recovery do
         {:error, {:group_unverified, reason}}
     end
   end
-
-  defp proof(_, _, _), do: {:error, :invalid_group}
 end
