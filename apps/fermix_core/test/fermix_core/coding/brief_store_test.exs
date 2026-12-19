@@ -115,7 +115,8 @@ defmodule FermixCore.Coding.BriefStoreTest do
               "git push origin dev",
               "sk-CJq7iekhr3hNpu29",
               "https://private",
-              "do\nstuff"
+              "```\nmix test\n```",
+              "`retry.ex` is done"
             ],
             2
           ) do
@@ -123,9 +124,20 @@ defmodule FermixCore.Coding.BriefStoreTest do
       assert {:error, :unsafe_brief} = brief(c, {:correct, "t", 1, text, 501})
     end
 
-    assert {:ok, jobs} = brief(c, {:pending, 550})
-    assert length(jobs) == 4
-    assert Enum.all?(jobs, &match?([%{"kind" => "observed"}], &1["sources"]))
+    rows = every_row(c, 550)
+    assert length(rows) == 8
+    assert Enum.all?(rows, &match?([%{"kind" => "observed"}], &1["sources"]))
+  end
+
+  # Every task's job, paged four at a time; three pages cover the fixture.
+  defp every_row(c, now) do
+    Enum.reduce_while(1..3, {[], ""}, fn _, {rows, cursor} ->
+      case brief(c, {:list, now, cursor}) do
+        {:ok, []} -> {:halt, {rows, cursor}}
+        {:ok, page} -> {:cont, {rows ++ page, List.last(page)["task_id"]}}
+      end
+    end)
+    |> elem(0)
   end
 
   defp facts(job) do

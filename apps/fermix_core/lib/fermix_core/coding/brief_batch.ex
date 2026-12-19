@@ -75,24 +75,33 @@ defmodule FermixCore.Coding.BriefBatch do
   defp process(_, _, _, %{calls: @tasks} = acc), do: {:halt, acc}
 
   defp process(s, g, job, acc) do
+    case prompt(job, @budget - acc.bytes) do
+      {:ok, [only], _size} -> {:cont, publish(s, g, job, [only], {:ok, [only["id"]]}, acc)}
+      {:ok, offered, size} -> charge(s, g, job, {offered, size}, acc)
+      {:error, :batch_full} -> {:halt, acc}
+      {:error, :invalid_evidence} -> {:cont, error(acc, :invalid_evidence)}
+    end
+  end
+
+  # A single candidate leaves nothing to select, so it is published without
+  # a call. Any choice among several costs one counted call.
+  defp charge(s, g, job, {offered, size}, acc) do
     id =
       "code_brief_" <>
         Protocol.digest(%{executor: s.executor_id, project: g.project_id, attempt: key(job)})
 
     now = BriefLink.now(s.opts)
 
-    with {:ok, messages, size} <- prompt(job, @budget - acc.bytes),
-         {:ok, %{"status" => "current"}} <- BriefLink.call(s, g, "check", key(job)),
+    with {:ok, %{"status" => "current"}} <- BriefLink.call(s, g, "check", key(job)),
          :ok <- Briefs.current(s, g),
          {:ok, route} <- Briefs.resolve(s.opts, g.route_id),
          {:ok, :reserved} <- Briefs.home(s.opts, {:reserve, s, g, id, now}) do
       charged = %{acc | calls: acc.calls + 1, bytes: acc.bytes + size}
-      result = summarize(s.opts, route, id, messages)
-      {:cont, publish(s, g, job, result, charged)}
+      result = summarize(s.opts, route, id, messages(offered))
+      {:cont, publish(s, g, job, offered, result, charged)}
     else
       {:error, :already_charged} -> {:cont, commit(s, g, job, {:error, :already_charged}, acc)}
-      {:error, reason} when reason in [:batch_full, :budget_or_permission_changed] -> {:halt, acc}
-      {:error, :invalid_evidence} -> {:cont, error(acc, :invalid_evidence)}
+      {:error, :budget_or_permission_changed} -> {:halt, acc}
       _ -> {:cont, error(acc, :reservation_failed)}
     end
   end
@@ -105,32 +114,52 @@ defmodule FermixCore.Coding.BriefBatch do
     %{acc | errors: acc.errors + 1, reasons: reasons}
   end
 
+  # The candidates are the prior brief's facts and the new evidence, newest
+  # last, each with its revision so later statements read as later. The
+  # owner's correction is pinned by the store and is never a choice. A job
+  # that does not fit what is left of this batch waits for the next sweep;
+  # only evidence beyond a whole batch's budget loses its oldest part.
   # Byte accounting is conservative for byte-tokenizing models. Do not
   # rely on the English-only approximation of four characters per token.
-  defp prompt(%{"sources" => evidence}, remaining)
+  defp prompt(%{"sources" => evidence} = job, remaining)
        when is_list(evidence) and length(evidence) in 1..18 do
-    sources =
-      evidence |> Enum.filter(&valid?/1) |> latest() |> Enum.map(&Map.take(&1, ~w(id kind text)))
+    pinned = get_in(job, ["correction", "id"])
+    prior = MapSet.new(List.wrap(job["facts"]), & &1["id"])
 
-    text = Jason.encode!(%{sources: sources})
-    size = byte_size(@instruction) + byte_size(text) + 48
-
-    cond do
-      sources == [] ->
-        {:error, :invalid_evidence}
-
-      size > remaining ->
-        {:error, :batch_full}
-
-      true ->
-        {:ok, [%{role: "system", content: @instruction}, %{role: "user", content: text}], size}
-    end
+    evidence
+    |> Enum.filter(&(valid?(&1) and &1["id"] != pinned))
+    |> Enum.reverse()
+    |> Enum.uniq_by(&{&1["kind"], &1["text"]})
+    |> Enum.reverse()
+    |> Enum.map(&Map.take(&1, ~w(id kind text revision)))
+    |> Enum.split_with(&MapSet.member?(prior, &1["id"]))
+    |> fit(remaining)
   end
 
   defp prompt(_, _), do: {:error, :invalid_evidence}
 
-  defp latest(rows) do
-    rows |> Enum.reverse() |> Enum.uniq_by(& &1["kind"]) |> Enum.reverse()
+  defp fit({_, []}, _), do: {:error, :invalid_evidence}
+
+  defp fit({kept, new}, remaining) do
+    offered = trim(kept, new)
+    size = size(offered)
+    if size <= remaining, do: {:ok, offered, size}, else: {:error, :batch_full}
+  end
+
+  defp trim(kept, new) do
+    Enum.reduce_while(0..(length(new) - 1), kept ++ [List.last(new)], fn drop, newest ->
+      offered = kept ++ Enum.drop(new, drop)
+      if size(offered) <= @budget, do: {:halt, offered}, else: {:cont, newest}
+    end)
+  end
+
+  defp size(sources), do: byte_size(@instruction) + byte_size(Jason.encode!(sources)) + 60
+
+  defp messages(sources) do
+    [
+      %{role: "system", content: @instruction},
+      %{role: "user", content: Jason.encode!(%{sources: sources})}
+    ]
   end
 
   defp valid?(%{"id" => id, "kind" => kind, "text" => text})
@@ -170,20 +199,20 @@ defmodule FermixCore.Coding.BriefBatch do
   defp count(n) when n in 0..1_000_000_000, do: n
   defp count(_), do: nil
 
-  defp publish(s, g, job, result, acc) do
+  defp publish(s, g, job, offered, result, acc) do
     with :ok <- Briefs.current(s, g),
          {:ok, _} <- Briefs.resolve(s.opts, g.route_id) do
-      commit(s, g, job, selection(job, result), acc)
+      commit(s, g, job, selection(offered, result), acc)
     else
       _ -> error(acc, :route_changed)
     end
   end
 
-  defp selection(job, {:ok, ids}) do
-    sources = job["sources"] |> Enum.filter(&valid?/1) |> latest() |> Map.new(&{&1["id"], &1})
+  defp selection(offered, {:ok, ids}) do
+    by_id = Map.new(offered, &{&1["id"], &1})
 
-    if Enum.all?(ids, &Map.has_key?(sources, &1)),
-      do: Enum.map(ids, &Map.take(sources[&1], ~w(id kind text))),
+    if Enum.all?(ids, &Map.has_key?(by_id, &1)),
+      do: Enum.map(ids, &Map.take(by_id[&1], ~w(id kind text))),
       else: {:error, :invalid_summary}
   end
 
