@@ -27,6 +27,7 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
   @call_ms 5_000
   @launch_ms @boot_ms + @prepare_ms + @call_ms
   @budget_window_ms 60_000
+  @setup_modes Wire.setup_modes()
   @type stream :: %{host: pid(), ref: reference(), generation: String.t(), pgid: pos_integer()}
   @type server :: GenServer.server()
   @type launch :: %{request: :gen_server.request_id(), lease: map() | nil, mode: String.t()}
@@ -95,7 +96,7 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
     end
   end
 
-  defp record_group(mode, _, _) when mode in ["probe", "account"], do: :ok
+  defp record_group(mode, _, _) when mode in @setup_modes, do: :ok
 
   defp record_group(%{holder: id, generation: token, store: store}, worker, group) do
     with {:ok, :dispatching} <-
@@ -287,7 +288,7 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
   defp validate_scope("one_shot", origin, _) when origin in ["chat", "job", "preset", "cloud"],
     do: :ok
 
-  defp validate_scope(mode, "setup", _) when mode in ["probe", "account"], do: :ok
+  defp validate_scope(mode, "setup", _) when mode in @setup_modes, do: :ok
   defp validate_scope(_, _, _), do: {:error, :invalid_execution_scope}
 
   defp interactive(%{task_id: task, turn_id: turn} = spec)

@@ -43,6 +43,12 @@ defmodule FermixCoding.SessionTest do
     refute Port.info(port)
   end
 
+  test "the setup reads are two of the worker's launch modes" do
+    assert FermixCoding.Wire.modes() == ~w(interactive one_shot probe account)
+    assert FermixCoding.Wire.setup_modes() == ~w(probe account)
+    assert FermixCoding.Wire.setup_modes() -- FermixCoding.Wire.modes() == []
+  end
+
   test "a platform the worker has no launch for is refused by name" do
     assert {:error, :unsupported_platform} =
              FermixCoding.Wire.command("/bin/sh", ["-c", "true"], {:unix, :freebsd})

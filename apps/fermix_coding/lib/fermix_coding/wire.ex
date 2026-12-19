@@ -27,6 +27,19 @@ defmodule FermixCoding.Wire do
     "interrupt" => "not_running"
   }
 
+  # How the worker opens a CLI: an interactive Code session, a one-shot
+  # run, or one of the two setup reads, a version probe and an account check.
+  @modes ~w(interactive one_shot probe account)
+  @setup_modes ~w(probe account)
+
+  @doc "Every mode a launch can name."
+  @spec modes() :: [String.t(), ...]
+  def modes, do: @modes
+
+  @doc "The setup reads: launch modes with no Code turn and no reservation behind them."
+  @spec setup_modes() :: [String.t(), ...]
+  def setup_modes, do: @setup_modes
+
   @spec max_frame() :: pos_integer()
   def max_frame, do: @max
 

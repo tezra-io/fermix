@@ -19,6 +19,7 @@ defmodule FermixCoding.Session do
   @stderr_tail 4_096
   @stderr_cap 1_048_576
   @stderr_check_ms 10_000
+  @modes Wire.modes()
 
   @spec start_link({pid(), String.t(), map()}) :: GenServer.on_start()
   def start_link({owner, id, spec}) when is_pid(owner) and is_binary(id) and is_map(spec) do
@@ -78,7 +79,7 @@ defmodule FermixCoding.Session do
          "mode" => mode
        })
        when is_list(args) and is_binary(dir) and is_map(env) and
-              mode in ["interactive", "one_shot", "probe", "account"] do
+              mode in @modes do
     if File.regular?(executable) and File.dir?(dir),
       do: spawn_group(executable, args, dir, env, mode),
       else: {:error, "cli_unavailable"}
