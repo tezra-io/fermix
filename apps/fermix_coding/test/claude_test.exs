@@ -427,7 +427,7 @@ defmodule FermixCoding.ClaudeTest do
     assert s.failure == nil
   end
 
-  test "every tag Claude Code names is one failure word, and the result's HTTP status comes first" do
+  test "every tag Claude Code names is one failure word, and a status Fermix has a word for comes first" do
     tags = %{
       "authentication_failed" => :signed_out,
       "oauth_org_not_allowed" => :forbidden,
@@ -456,6 +456,10 @@ defmodule FermixCoding.ClaudeTest do
     assert Claude.failure(%{"type" => "result", "api_error_status" => 429}) ==
              {:decided, :rate_limited}
 
+    for status <- [400, 404, 500] do
+      assert Claude.failure(%{"type" => "result", "api_error_status" => status}) == :unchanged
+    end
+
     assert Claude.failure(%{"type" => "system", "subtype" => "api_retry"}) == :unchanged
 
     {s, id} = running()
@@ -465,6 +469,18 @@ defmodule FermixCoding.ClaudeTest do
     assert {:ok, _,
             [{:event, %{"code" => "forbidden", "vendor_message" => "Request not allowed"}}]} =
              Claude.native(s, %{result | "api_error_status" => 403})
+
+    for {tag, status, code} <- [
+          {"model_not_found", 404, "model_unavailable"},
+          {"server_error", 500, "provider_busy"}
+        ] do
+      {s, id} = running()
+      {tagged, result} = api_error(id, tag, "Refused")
+      assert {:ok, s, _} = Claude.native(s, tagged)
+
+      assert {:ok, _, [{:event, %{"code" => ^code, "vendor_message" => "Refused"}}]} =
+               Claude.native(s, %{result | "api_error_status" => status})
+    end
   end
 
   test "Claude Code's words reach the engine as one bounded line" do

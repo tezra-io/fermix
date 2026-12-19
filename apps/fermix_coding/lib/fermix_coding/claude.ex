@@ -466,16 +466,22 @@ defmodule FermixCoding.Claude do
   @doc """
   The one rule that types a Claude API error, for a Code session's turn and
   for a one-shot run alike, from Claude Code's structured signals only and
-  never from its words: a result's HTTP status first (`Driver.http_error/1`),
-  then the tag of the main agent's latest message (`tagged/1`). A message
-  with no tag clears the failure; a frame that says nothing of one, a
-  helper's own message among them, leaves it as it was.
+  never from its words: a result's HTTP status when Fermix has a word for it
+  (`Driver.http_error/1`), else the tag of the main agent's latest message
+  (`tagged/1`). A status Fermix has no word for (a 404, a 500) says less
+  than the tag, so the tag stays. A message with no tag clears the failure;
+  a frame that says nothing of one, a helper's own message among them,
+  leaves it as it was.
   """
   @spec failure(map()) :: {:decided, atom() | nil} | :unchanged
   def failure(%{"parent_tool_use_id" => use}) when is_binary(use), do: :unchanged
 
-  def failure(%{"type" => "result", "api_error_status" => status}) when is_integer(status),
-    do: {:decided, Driver.http_error(status)}
+  def failure(%{"type" => "result", "api_error_status" => status}) when is_integer(status) do
+    case Driver.http_error(status) do
+      :native_error -> :unchanged
+      code -> {:decided, code}
+    end
+  end
 
   def failure(%{"type" => "assistant", "error" => tag}) when is_binary(tag),
     do: {:decided, tagged(tag)}

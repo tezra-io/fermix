@@ -233,7 +233,8 @@ defmodule FermixCore.Harness.RunTest do
 
     # The same rule as a Code turn's (`FermixCoding.Claude.failure/1`): the
     # result's HTTP status first, then the tag of the latest message.
-    test "a claude result's HTTP status, else its message's tag, is the run's reason", ctx do
+    test "a claude result's HTTP status Fermix has a word for, else its message's tag, is the run's reason",
+         ctx do
       tagged = fn tag ->
         Jason.encode!(%{
           "type" => "assistant",
@@ -258,6 +259,9 @@ defmodule FermixCore.Harness.RunTest do
             {[init, result.(401)], "signed_out"},
             {[init, tagged.("authentication_failed"), result.(403)], "forbidden"},
             {[init, tagged.("rate_limit"), result.(nil)], "rate_limited"},
+            {[init, tagged.("model_not_found"), result.(404)], "model_unavailable"},
+            {[init, tagged.("server_error"), result.(500)], "provider_busy"},
+            {[init, result.(500)], "exit_1"},
             {[init, tagged.("rate_limit"), tagged.(nil), result.(nil)], "exit_1"}
           ] do
         stub = FakeVendorCli.write!(ctx.stub_dir, lines: lines, exit_code: 1)

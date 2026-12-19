@@ -319,12 +319,13 @@ defmodule FermixCore.Harness.Adapters.ClaudeHeadlessTest do
       end
     end
 
-    # The bad-model stream's result carries HTTP 404, which comes first and
-    # names nothing Fermix has a word for.
-    test "a result's HTTP status comes before its message's tag" do
+    # The bad-model stream's result carries HTTP 404, a status Fermix has no
+    # word for, so the tag Claude Code put on its message names the failure.
+    test "a result's HTTP status Fermix has no word for leaves its message's tag" do
       events = read_events("claude_stream_failure.jsonl")
+      assert Enum.any?(events, &(&1["api_error_status"] == 404))
       assert Enum.any?(events, &(&1["error"] == "model_not_found"))
-      assert last_failure(events) == "native_error"
+      assert last_failure(events) == "model_unavailable"
     end
 
     test "words name no failure, and a completed stream names none" do
