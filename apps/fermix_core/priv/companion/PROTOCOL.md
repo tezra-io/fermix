@@ -2296,7 +2296,10 @@ An expired or consumed transfer needs a new deliberate recording request.
 ### Scoped previews
 
 `coding_files` lists one directory of an approved task. Descend using a
-returned handle. `coding_preview` opens the named file, its unified diff
+returned handle. A file carries `changed`, true when its bytes differ
+from the commit's as its diff against HEAD compares them, a file the
+commit lacks included; a directory, and every entry of a folder outside
+Git or of a repository with no commit, carries none. `coding_preview` opens the named file, its unified diff
 against HEAD, or a history row’s `output_id` with `view = "output"`.
 The opaque reference is valid only for this device, task, computer,
 account and current grant. No absolute path is accepted.

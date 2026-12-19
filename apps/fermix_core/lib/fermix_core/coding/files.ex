@@ -1,5 +1,7 @@
 defmodule FermixCore.Coding.Files do
   @moduledoc "Read explicit checkout files on the executor. Never open a client-supplied path."
+  require Logger
+  alias FermixCore.Coding.Checkout
   alias FermixCore.Coding.Reference
   alias FermixCore.Sandbox.Config
   alias FermixCore.Sandbox.PathPolicy
@@ -30,14 +32,42 @@ defmodule FermixCore.Coding.Files do
   end
 
   defp entries(ctx, task, dir, names, opts) do
-    for name <- names,
-        rel = if(dir == "", do: name, else: Path.join(dir, name)),
-        {:ok, _, %{type: type} = stat} <- [locate(task, rel, opts)],
+    found =
+      for name <- names,
+          rel = if(dir == "", do: name, else: Path.join(dir, name)),
+          {:ok, _, stat} <- [locate(task, rel, opts)],
+          do: {name, rel, stat}
+
+    changed = changed(task, for({_, rel, %{type: :regular}} <- found, do: rel))
+
+    for {name, rel, stat} <- found,
         id = Reference.issue(ctx, %{relative: rel, stamp: stamp(stat)}),
         byte_size(id) <= 2048 do
-      %{file_id: id, name: name, directory: type == :directory, size: stat.size}
+      %{file_id: id, name: name, directory: stat.type == :directory, size: stat.size}
+      |> mark(rel, stat, changed)
     end
   end
+
+  # A folder outside Git, or a repository with no commit, has no word on
+  # change; any other fault is logged and leaves the word out.
+  defp changed(task, files) do
+    case Checkout.changed(task, files) do
+      {:ok, changed} ->
+        changed
+
+      {:error, :no_commit} ->
+        nil
+
+      {:error, reason} ->
+        Logger.warning("Code could not compare listed files with the commit: #{inspect(reason)}")
+        nil
+    end
+  end
+
+  defp mark(item, rel, %{type: :regular}, %MapSet{} = changed),
+    do: Map.put(item, :changed, MapSet.member?(changed, rel))
+
+  defp mark(item, _rel, _stat, _changed), do: item
 
   defp directory(_ctx, t, nil, _opts), do: {:ok, "", t.cwd}
 

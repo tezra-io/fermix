@@ -1,0 +1,95 @@
+defmodule FermixCore.Coding.FilesTest do
+  # A listed file says whether it differs from the commit, as its diff
+  # preview compares it: the working bytes against the committed blob.
+  use ExUnit.Case, async: true
+
+  alias FermixCore.Coding.Files
+  alias FermixCore.CommandRunner
+  alias FermixCore.Sandbox.PathPolicy
+  alias FermixTestSupport.CatalogStub
+  alias FermixTestSupport.SafeRm
+
+  setup do
+    root = SafeRm.make_tmp_dir!("coding-files")
+    on_exit(fn -> SafeRm.rm_rf!(root) end)
+    File.mkdir_p!(Path.join(root, "repo"))
+    # Files open only a checkout's physical path (macOS's tmp is a link).
+    {:ok, dir} = PathPolicy.resolve_links(Path.join(root, "repo"))
+
+    s = %{
+      store:
+        CatalogStub.start!(fn
+          :seal_key -> {:ok, "seal"}
+          {:folder, _, "f1"} -> {:ok, %{approved: true, revision: 1, cwd: dir}}
+        end),
+      opts: [protected: [], home: Path.join(root, "private")],
+      home: "home",
+      owner: "owner",
+      actor: "owner",
+      executor_id: "lab",
+      binding_revision: 1
+    }
+
+    task = %{
+      task_id: "t1",
+      revision: 3,
+      root: dir,
+      cwd: dir,
+      folder_id: "f1",
+      project_id: "p1",
+      account_id: "a",
+      generation: "g"
+    }
+
+    %{dir: dir, s: s, task: task}
+  end
+
+  test "a listed file says whether it differs from the commit, as its diff does", ctx do
+    dir = ctx.dir
+    File.mkdir_p!(Path.join(dir, "lib"))
+    File.write!(Path.join(dir, "kept.txt"), "The retry waits.\n")
+    File.write!(Path.join(dir, "edited.txt"), "Three attempts.\n")
+    File.write!(Path.join(dir, "lib/inner.txt"), "Inner.\n")
+    git(dir, ~w(init -q))
+    git(dir, ~w(add kept.txt edited.txt lib/inner.txt))
+    git(dir, ~w(-c user.name=Fixture -c user.email=fixture@example.test commit -q -m init))
+    File.write!(Path.join(dir, "edited.txt"), "Five attempts.\n")
+    File.write!(Path.join(dir, "added.txt"), "New.\n")
+    File.write!(Path.join(dir, "lib/inner.txt"), "Inner, changed.\n")
+
+    assert {:ok, %{files: files}} = Files.page(ctx.s, ctx.task, %{})
+    shown = Map.new(files, &{&1.name, Map.get(&1, :changed)})
+
+    assert shown == %{
+             "added.txt" => true,
+             "edited.txt" => true,
+             "kept.txt" => false,
+             "lib" => nil
+           }
+
+    lib = Enum.find(files, &(&1.name == "lib"))
+
+    assert {:ok, %{files: [inner]}} =
+             Files.page(ctx.s, ctx.task, %{"directory_id" => lib.file_id})
+
+    assert inner.name == "inner.txt" and inner.changed
+  end
+
+  test "a folder outside Git lists its files with no word on change", ctx do
+    File.write!(Path.join(ctx.dir, "notes.txt"), "Plain.\n")
+    assert {:ok, %{files: [file]}} = Files.page(ctx.s, ctx.task, %{})
+    refute Map.has_key?(file, :changed)
+  end
+
+  defp git(dir, args) do
+    opts = [
+      cwd: dir,
+      env_mode: :replace,
+      env: [{"HOME", dir}, {"GIT_CONFIG_NOSYSTEM", "1"}, {"PATH", "/usr/bin:/bin"}],
+      timeout_ms: 10_000
+    ]
+
+    assert {:ok, %{exit: 0}} =
+             CommandRunner.run(System.find_executable("git"), ["-C", dir | args], opts)
+  end
+end

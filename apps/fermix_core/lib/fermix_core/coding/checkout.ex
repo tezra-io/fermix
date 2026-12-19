@@ -76,6 +76,41 @@ defmodule FermixCore.Coding.Checkout do
     end
   end
 
+  @doc """
+  Which of these files, relative to the task's folder, differ from the
+  commit as `diff/2` compares them: the raw working bytes against the
+  committed blob, with no filter run. A file the commit lacks differs.
+  """
+  @spec changed(map(), [String.t()]) :: {:ok, MapSet.t()} | {:error, term()}
+  def changed(_t, []), do: {:ok, MapSet.new()}
+
+  def changed(t, relatives) when is_map(t) and is_list(relatives) and length(relatives) <= 10 do
+    names = Enum.map(relatives, &Path.relative_to(Path.join(t.cwd, &1), t.root))
+
+    with {:ok, base} <- head(t.root),
+         {:ok, tree} <- git(t.root, ["ls-tree", "-z", base, "--" | names]),
+         {:ok, data} <- git(t.root, ["hash-object", "--no-filters", "--" | names]) do
+      committed = committed(tree)
+      working = String.split(data, "\n", trim: true)
+
+      differ =
+        for {rel, name, oid} <- Enum.zip([relatives, names, working]),
+            Map.get(committed, name) != oid,
+            into: MapSet.new(),
+            do: rel
+
+      {:ok, differ}
+    end
+  end
+
+  defp committed(tree) do
+    for entry <- String.split(tree, <<0>>, trim: true),
+        [meta, name] <- [:binary.split(entry, "\t")],
+        [_mode, "blob", oid] <- [String.split(meta)],
+        into: %{},
+        do: {name, oid}
+  end
+
   defp staged(_, ""), do: {:ok, ""}
 
   defp staged(root, data) do
