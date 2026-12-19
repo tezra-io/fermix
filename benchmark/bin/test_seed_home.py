@@ -412,8 +412,8 @@ def test_voice_can_turn_gpt_live_on_with_its_engine_and_no_key():
         "max_session_minutes": 5}
     assert "openai" not in doc["fermix_core"]["providers"]
     assert "api_key" not in cfg and "OPENAI_API_KEY" in cfg
-    # No consent of its own to grant, and none granted: the Realtime-only and
-    # phone-only settings stay at the product's defaults, computer history off.
+    # No consent of its own to grant, and none granted: the camera and screen
+    # switches stay at the product's defaults (on), computer history off.
     realtime = doc["fermix_core"]["realtime"]
     assert "screen_share" not in realtime and "camera_share" not in realtime
     assert "computer_history" not in doc["fermix_core"]

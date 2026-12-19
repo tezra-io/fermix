@@ -26,7 +26,11 @@ defmodule FermixCore.Realtime.Protocol do
   whether the endpoint has one, and the `camera` object that turns it on and
   off (`CallClient` decides who may send it). Version 5 adds the call that
   ends itself (M96): `call_ended`, a normal end the daemon starts, today when
-  the owner says goodbye; only a peer at 5 or later is given one. An older companion is
+  the owner says goodbye; only a peer at 5 or later is given one. Version 6
+  adds the Mac's camera and screen (M117): `client_hello`'s optional `screen`
+  flag, the `screen` object that turns it on and off as `camera` does, `frame`,
+  one JPEG still on this wire (its bounds the phone's `call_frame` has), and
+  `call_ready`'s `seen_by`. An older companion is
   still served for the engines it can render; a call whose engine needs a newer
   version refuses it at `call_start` with `update_required` (the rule lives in
   `CallClient`, the one place that knows both the peer's version and the
@@ -36,13 +40,13 @@ defmodule FermixCore.Realtime.Protocol do
   alias FermixCore.Realtime.Config
 
   # Bumped in lockstep with any wire-shape change.
-  @protocol_version 5
+  @protocol_version 6
   # A literal, not derived from the version: a v1 companion still runs the
   # Realtime engine, and the N/N-1 window this once was would have dropped it
   # silently at v3. Raising the floor is a release decision of its own.
   @min_supported_version 1
 
-  @client_events ~w(client_hello call_start audio_chunk interrupt mute call_stop task_cancel playback_progress camera)
+  @client_events ~w(client_hello call_start audio_chunk interrupt mute call_stop task_cancel playback_progress camera screen frame)
   @server_events ~w(server_hello state audio_delta transcript_delta assistant_text_delta assistant_text_done tool_event usage error playback_stop call_ready caption task call_ended)
 
   # One call per home (`CallLease`): a `call_start` while another call is up or
@@ -54,11 +58,39 @@ defmodule FermixCore.Realtime.Protocol do
   # companion echoes it back in `playback_progress`.
   @playback_id_max_bytes 64
 
+  # A `frame`'s bounds (v6), the ones the phone's `call_frame` has
+  # (`priv/mobile/PROTOCOL.md`): one JPEG of 1 byte to 60 KiB, opening with
+  # its start-of-image marker and the next marker's first byte, whose sides are
+  # 1 to 4,096 pixels.
+  @frame_max_jpeg_bytes 60 * 1_024
+  @frame_max_side 4_096
+  @jpeg_magic <<0xFF, 0xD8, 0xFF>>
+  @frame_sources %{"camera" => :camera, "screen" => :screen}
+
+  # The longest line the wire reads: a `frame` whose JPEG is at its bound. Its
+  # base64 is 4 bytes for every 3, and an encoder may escape each `/` in it as
+  # `\/` (Apple's JSONEncoder does by default), which at worst doubles it; 1 KiB
+  # holds the other fields. Every other event is far shorter, and an
+  # `audio_chunk` is held to `max_chunk_bytes` once decoded.
+  @max_line_bytes 2 * 4 * div(@frame_max_jpeg_bytes + 2, 3) + 1_024
+
   @type event :: %{type: String.t(), payload: map()}
 
   @doc "The daemon's current wire protocol version."
   @spec protocol_version() :: pos_integer()
   def protocol_version, do: @protocol_version
+
+  @doc "The most bytes a `frame`'s JPEG may decode to (v6): the phone's `call_frame` bound."
+  @spec frame_max_jpeg_bytes() :: pos_integer()
+  def frame_max_jpeg_bytes, do: @frame_max_jpeg_bytes
+
+  @doc """
+  The most bytes one line may hold before its newline: a longer one is
+  refused with `line_too_large` and the connection closes. Sized from the
+  `frame` bound (v6).
+  """
+  @spec max_line_bytes() :: pos_integer()
+  def max_line_bytes, do: @max_line_bytes
 
   @doc """
   The `error.reason` that refuses a `call_start` while another call is up or
@@ -172,8 +204,9 @@ defmodule FermixCore.Realtime.Protocol do
 
   defp payload_for("client_hello", decoded, _config) do
     with {:ok, version} <- fetch_protocol_version(decoded),
-         {:ok, camera?} <- fetch_hello_camera(decoded) do
-      {:ok, %{"protocol_version" => version, "camera" => camera?}}
+         {:ok, camera?} <- fetch_hello_flag(decoded, "camera", :invalid_camera),
+         {:ok, screen?} <- fetch_hello_flag(decoded, "screen", :invalid_screen) do
+      {:ok, %{"protocol_version" => version, "camera" => camera?, "screen" => screen?}}
     end
   end
 
@@ -181,6 +214,28 @@ defmodule FermixCore.Realtime.Protocol do
     do: {:ok, %{"on" => on?}}
 
   defp payload_for("camera", _decoded, _config), do: {:error, :invalid_camera}
+
+  defp payload_for("screen", %{"on" => on?}, _config) when is_boolean(on?),
+    do: {:ok, %{"on" => on?}}
+
+  defp payload_for("screen", _decoded, _config), do: {:error, :invalid_screen}
+
+  defp payload_for("frame", decoded, _config) do
+    with {:ok, source} <- fetch_frame_source(decoded),
+         {:ok, jpeg} <- fetch_frame_jpeg(decoded),
+         {:ok, width} <- fetch_frame_side(decoded, "width"),
+         {:ok, height} <- fetch_frame_side(decoded, "height"),
+         {:ok, captured_ms} <- fetch_captured_ms(decoded) do
+      {:ok,
+       %{
+         "source" => source,
+         "jpeg" => jpeg,
+         "width" => width,
+         "height" => height,
+         "captured_ms" => captured_ms
+       }}
+    end
+  end
 
   defp payload_for("task_cancel", decoded, _config) do
     case Map.get(decoded, "delegation_id") do
@@ -215,12 +270,46 @@ defmodule FermixCore.Realtime.Protocol do
     end
   end
 
-  # v4: whether the endpoint has a camera. A hello that says nothing of it,
-  # every older peer's, has none.
-  defp fetch_hello_camera(decoded) do
-    case Map.get(decoded, "camera", false) do
-      camera? when is_boolean(camera?) -> {:ok, camera?}
-      _other -> {:error, :invalid_camera}
+  # Whether the endpoint has a camera (v4) or a screen (v6) it can share. A
+  # hello that says nothing of one, every older peer's, has none.
+  defp fetch_hello_flag(decoded, field, invalid) do
+    case Map.get(decoded, field, false) do
+      flag? when is_boolean(flag?) -> {:ok, flag?}
+      _other -> {:error, invalid}
+    end
+  end
+
+  defp fetch_frame_source(decoded) do
+    case Map.fetch(@frame_sources, Map.get(decoded, "source")) do
+      {:ok, source} -> {:ok, source}
+      :error -> {:error, :invalid_frame}
+    end
+  end
+
+  # Decoded before it is measured, so the bound is on the JPEG itself, as the
+  # phone's `call_frame` bounds its raw bytes.
+  defp fetch_frame_jpeg(%{"jpeg" => encoded}) when is_binary(encoded) do
+    case Base.decode64(encoded) do
+      {:ok, jpeg} when byte_size(jpeg) > @frame_max_jpeg_bytes -> {:error, :frame_too_large}
+      {:ok, @jpeg_magic <> _rest = jpeg} -> {:ok, jpeg}
+      _not_a_jpeg -> {:error, :invalid_frame}
+    end
+  end
+
+  defp fetch_frame_jpeg(_decoded), do: {:error, :invalid_frame}
+
+  defp fetch_frame_side(decoded, field) do
+    case Map.get(decoded, field) do
+      side when is_integer(side) and side in 1..@frame_max_side -> {:ok, side}
+      _other -> {:error, :invalid_frame}
+    end
+  end
+
+  defp fetch_captured_ms(decoded) do
+    case Map.get(decoded, "captured_ms") do
+      nil -> {:ok, nil}
+      ms when is_integer(ms) and ms >= 0 -> {:ok, ms}
+      _other -> {:error, :invalid_frame}
     end
   end
 

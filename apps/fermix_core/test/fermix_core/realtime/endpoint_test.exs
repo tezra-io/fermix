@@ -85,13 +85,30 @@ defmodule FermixCore.Realtime.EndpointTest do
       refute Endpoint.screen_share?({:computer, @computer})
     end
 
-    # M87 Phase 2: the camera is the phone's, whose frames ride its own
-    # session; the Mac's socket and an accessory carry none.
-    test "the camera is a phone's alone" do
+    # M87 Phase 2 and M117: a camera is the phone's, whose stills ride its own
+    # session, and the Mac's, whose stills ride the Realtime wire's `frame`;
+    # an accessory and a computer bridged to its server carry none (M97 D21).
+    test "a camera is a phone's and the Mac's" do
       assert Endpoint.camera?({:phone, @phone})
-      refute Endpoint.camera?(:desktop)
+      assert Endpoint.camera?(:desktop)
       refute Endpoint.camera?({:accessory, "desk-robot"})
       refute Endpoint.camera?({:computer, @computer})
+    end
+
+    # M117: the Mac shares its screen as stills; a phone's screen is not a
+    # source (M117 decision 7).
+    test "a screen is the Mac's alone" do
+      assert Endpoint.screen?(:desktop)
+      refute Endpoint.screen?({:phone, @phone})
+      refute Endpoint.screen?({:accessory, "desk-robot"})
+      refute Endpoint.screen?({:computer, @computer})
+    end
+
+    test "only the Mac's stills ride the Realtime wire" do
+      assert Endpoint.wire_frames?(:desktop)
+      refute Endpoint.wire_frames?({:phone, @phone})
+      refute Endpoint.wire_frames?({:accessory, "desk-robot"})
+      refute Endpoint.wire_frames?({:computer, @computer})
     end
 
     # The Realtime engine runs no chat and leaves no gist, and its screen_share

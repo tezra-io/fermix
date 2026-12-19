@@ -523,22 +523,24 @@ defmodule FermixChannels.Voice.Bridge do
     })
   end
 
-  # A phone camera that is on with no fresh frame (M87 Phase 2): the turn is
-  # told there is no current picture in its prompt, never in the words the
-  # chat keeps.
-  defp prompt_addendum(conversation, %{camera_on?: true, frame: nil}),
-    do: LivePrompt.backend_addendum(conversation) <> "\n\n" <> LivePrompt.no_picture_note()
+  # A camera or a screen share that is on with no fresh frame (M87 Phase 2,
+  # M117): the turn is told there is no current picture of it in its prompt,
+  # never in the words the chat keeps.
+  defp prompt_addendum(conversation, %{sharing: source, frame: nil})
+       when source in [:camera, :screen],
+       do:
+         LivePrompt.backend_addendum(conversation) <>
+           "\n\n" <> LivePrompt.no_picture_note(source)
 
-  defp prompt_addendum(conversation, %{camera_on?: camera_on?})
-       when is_boolean(camera_on?),
-       do: LivePrompt.backend_addendum(conversation)
+  defp prompt_addendum(conversation, %{sharing: source}) when source in [nil, :camera, :screen],
+    do: LivePrompt.backend_addendum(conversation)
 
   defp delegation_message_id(%{delegation_id: delegation_id, revision: revision}) do
     "voice-delegation-#{delegation_id}-#{revision}"
   end
 
-  # The picture the task reads: the newest fresh frame of the phone's camera
-  # (M87 Phase 2) or of a shared screen, an attachment the session already
+  # The picture the task reads: the newest fresh frame of a camera (M87 Phase
+  # 2) or of a shared screen (M117), an attachment the session already
   # rendered, so it rides the turn like any inbound picture and its bytes are
   # never persisted (M67).
   defp frame_attachments(%{frame: nil}), do: []

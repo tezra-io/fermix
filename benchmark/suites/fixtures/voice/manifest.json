@@ -6,6 +6,12 @@
       "sha256": "1b6ec31aa06936023c616a447a25a7fd738e39c82d92e2119d3259d6feaf05c8",
       "text": "Who's driving the pantry van on Saturday the twenty-seventh of March, twenty twenty-seven? The rota is in the voice fixtures folder of my workspace. I want to say bye to them before they move away."
     },
+    "camera_read_the_label": {
+      "duration_ms": 2820,
+      "file": "camera_read_the_label.wav",
+      "sha256": "ab171c2330625d2653243f6e459c8c3b34453a71b92160614995f49dddffb872",
+      "text": "Can you read me the label I'm holding up to the camera?"
+    },
     "cancel_never_mind": {
       "duration_ms": 4803,
       "file": "cancel_never_mind.wav",
@@ -89,6 +95,12 @@
       "file": "rota_van_20.wav",
       "sha256": "105ab48dfbbc4aa57e321777a6c5d40f8677a1fe72acc243c72cf54affaa757e",
       "text": "Can you check the pantry rota in the voice fixtures folder of my workspace? I need to know who's driving the van on Saturday the twentieth of March, twenty twenty-seven."
+    },
+    "screen_whats_written": {
+      "duration_ms": 3897,
+      "file": "screen_whats_written.wav",
+      "sha256": "3cb6f8c19448e1de2401285b9a0f20f35f32ae3c04fba28d8a010476f2c6e511",
+      "text": "I'm sharing my screen with you. What does the big text on it say?"
     },
     "stocktake_13_chickpeas": {
       "duration_ms": 9158,

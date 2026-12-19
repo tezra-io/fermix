@@ -302,79 +302,83 @@ defmodule FermixCore.Realtime.GrokSessionServerTest do
     end
   end
 
-  # M87 Phase 2: a phone's camera. Grok sees nothing, so the voice is told so
-  # once, as a quiet system item, the first time the camera turns on, and each
-  # task carries the camera's newest fresh frame.
-  describe "the phone's camera" do
-    test "the first Camera on tells the voice it cannot see, once", %{clock: clock} do
+  # What the call shows (M87 Phase 2, M117): a camera, or the Mac's screen.
+  # Grok sees nothing, so the voice is told so once, as a quiet system item,
+  # the first time either turns on, and each task carries the newest fresh
+  # still.
+  describe "what the call shows" do
+    test "the first source on tells the voice it cannot see, once", %{clock: clock} do
       session = ready_session(clock)
 
-      for on? <- [true, false, true], do: assert(:ok = SessionControl.camera(session, on?))
+      for source <- [:screen, nil, :camera, :screen],
+          do: assert(:ok = SessionControl.sharing(session, source))
 
-      assert [%{role: "system"}] = camera_rules()
+      assert [%{role: "system"}] = sharing_rules()
       refute Enum.any?(FakeXAI.events(), &(&1.type == "response.create"))
     end
 
     test "a Camera on before the session is ready is told once it is", %{clock: clock} do
       session = start_session(clock: clock)
       :ok = SessionControl.call_start(session)
-      :ok = SessionControl.camera(session, true)
-      assert camera_rules() == []
+      :ok = SessionControl.sharing(session, :camera)
+      assert sharing_rules() == []
 
       configure(session)
 
-      assert [%{role: "system"}] = camera_rules()
+      assert [%{role: "system"}] = sharing_rules()
     end
 
-    test "a task carries the camera's newest fresh frame", %{clock: clock} do
+    test "a task carries the newest fresh still, named by its source", %{clock: clock} do
       session = ready_session(clock)
-      :ok = SessionControl.camera(session, true)
-      user_says(session, "u1", "what am I holding", clock)
-      :ok = SessionControl.camera_frame(session, %{mime_type: "image/jpeg", data: "jpeg"})
+      :ok = SessionControl.sharing(session, :screen)
+      user_says(session, "u1", "what is on my screen", clock)
+      still = %{source: :screen, mime_type: "image/jpeg", data: "jpeg"}
+      :ok = SessionControl.frame(session, still)
 
-      call(session, "r1", "call_1", %{action: "submit", request: "Say what the owner holds"})
+      call(session, "r1", "call_1", %{action: "submit", request: "Say what the screen shows"})
 
-      assert_receive {:bridge_submit, %{frame: frame, camera_on?: true}}
-      assert frame == %{source: :camera, mime_type: "image/jpeg", data: "jpeg"}
+      assert_receive {:bridge_submit, %{frame: ^still, sharing: :screen}}
     end
 
     test "the frame is let go when its own timer says it is no longer fresh", %{clock: clock} do
       session = ready_session(clock)
-      :ok = SessionControl.camera(session, true)
-      :ok = SessionControl.camera_frame(session, %{mime_type: "image/jpeg", data: "jpeg"})
+      :ok = SessionControl.sharing(session, :camera)
+
+      :ok =
+        SessionControl.frame(session, %{source: :camera, mime_type: "image/jpeg", data: "jpeg"})
+
       %{ref: ref} = :sys.get_state(session).tasks.frame
 
-      send(session, {:camera_frame_stale, ref})
+      send(session, {:frame_stale, ref})
 
       assert :sys.get_state(session).tasks.frame == nil
     end
 
     # The rule is a billable item: one the budget cannot afford is not sent,
-    # and stays owed, so the next Camera on says it.
+    # and stays owed, so the next source on says it.
     test "a rule the budget refused is said at the next chance", %{clock: clock} do
       session = ready_session(clock)
       ledger = :sys.get_state(session).ledger
       :sys.replace_state(session, &%{&1 | ledger: %{ledger | ceiling_millicents: 0}})
 
-      :ok = SessionControl.camera(session, true)
-      assert camera_rules() == []
-      assert :sys.get_state(session).camera_rule == :owed
+      :ok = SessionControl.sharing(session, :camera)
+      assert sharing_rules() == []
+      assert :sys.get_state(session).sharing_rule == :owed
 
       :sys.replace_state(session, &%{&1 | ledger: ledger})
-      :ok = SessionControl.camera(session, false)
-      :ok = SessionControl.camera(session, true)
+      :ok = SessionControl.sharing(session, :screen)
 
-      assert [%{role: "system"}] = camera_rules()
-      assert :sys.get_state(session).camera_rule == :said
+      assert [%{role: "system"}] = sharing_rules()
+      assert :sys.get_state(session).sharing_rule == :said
     end
 
     # A crash report prints the session's state and the message it was
     # handling: a picture, either voice's audio and the key are their sizes.
     test "its printed status carries no picture, audio or key", %{clock: clock} do
       session = ready_session(clock)
-      picture = %{mime_type: "image/jpeg", data: <<0xFF, 0xD8, 0xFF, "picture">>}
-      :ok = SessionControl.camera(session, true)
-      :ok = SessionControl.camera_frame(session, picture)
+      picture = %{source: :camera, mime_type: "image/jpeg", data: <<0xFF, 0xD8, 0xFF, "picture">>}
+      :ok = SessionControl.sharing(session, :camera)
+      :ok = SessionControl.frame(session, picture)
 
       :sys.replace_state(session, fn state ->
         queue = :queue.in({"p1", "Z3Jvay1zZWNyZXQtdm9pY2U=", 17}, state.playback.queue)
@@ -393,7 +397,7 @@ defmodule FermixCore.Realtime.GrokSessionServerTest do
       assert printed =~ "bytes: 10"
 
       for message <- [
-            {:"$gen_cast", {:camera_frame, picture}},
+            {:"$gen_cast", {:frame, picture}},
             {:"$gen_cast", {:audio_chunk, "mic-secret-audio"}}
           ] do
         status =
@@ -1371,9 +1375,9 @@ defmodule FermixCore.Realtime.GrokSessionServerTest do
         do: item
   end
 
-  defp camera_rules do
+  defp sharing_rules do
     for %{type: "conversation.item.create", item: %{type: "message"} = item} <- FakeXAI.events(),
-        Enum.any?(item.content, &(&1.text == LivePrompt.camera_rule())),
+        Enum.any?(item.content, &(&1.text == LivePrompt.sharing_rule())),
         do: item
   end
 

@@ -33,7 +33,8 @@ defmodule FermixCore.Realtime.LocalVoiceSocket do
   require Logger
 
   @accept_retry_ms 1_000
-  @max_wire_line_bytes 65_536
+  # The wire's line cap, sized from the `frame` bound (`Protocol`).
+  @max_wire_line_bytes Protocol.max_line_bytes()
   @default_max_clients 4
   # What a connection's `CallClient` is built from besides the handshake. The
   # socket's own `session_opts` become the client's `starter_opts`.
@@ -518,7 +519,7 @@ defmodule FermixCore.Realtime.LocalVoiceSocket do
     send_error_and_stop(:unexpected_client_hello, state)
   end
 
-  defp handle_client_hello(%{"protocol_version" => version}, state) do
+  defp handle_client_hello(%{"protocol_version" => version} = hello, state) do
     case Protocol.hello_reply(version) do
       # A peer that broke mid-handshake is expected, not a bug: stop the loop
       # so the handler exits cleanly and its owned socket closes (peer EOF),
@@ -526,7 +527,7 @@ defmodule FermixCore.Realtime.LocalVoiceSocket do
       # into a handler crash.
       {:ok, reply} ->
         case send_event(state.conn, reply) do
-          :ok -> {:cont, %{state | client: new_client(state, version)}}
+          :ok -> {:cont, %{state | client: new_client(state, hello)}}
           {:error, _reason} -> {:stop, state}
         end
 
@@ -538,7 +539,7 @@ defmodule FermixCore.Realtime.LocalVoiceSocket do
 
   # A bridged socket's calls are the bridge's to carry, at the version the
   # handshake negotiated (`SocketBridge`).
-  defp new_client(%{bridge: {module, bridge_opts}} = state, version) do
+  defp new_client(%{bridge: {module, bridge_opts}} = state, %{"protocol_version" => version}) do
     conn = state.conn
 
     bridge =
@@ -555,16 +556,18 @@ defmodule FermixCore.Realtime.LocalVoiceSocket do
   end
 
   # Every call on this socket is the Mac app's: the `desktop` endpoint, at the
-  # version the handshake negotiated.
-  defp new_client(state, version) do
+  # version the handshake negotiated, showing what its hello said it has.
+  defp new_client(state, hello) do
     conn = state.conn
 
     state.client_opts
     |> Keyword.merge(
       endpoint: :desktop,
-      protocol_version: version,
+      protocol_version: Map.fetch!(hello, "protocol_version"),
       config: state.config,
-      emit: fn event -> send_event(conn, event) end
+      emit: fn event -> send_event(conn, event) end,
+      camera?: Map.fetch!(hello, "camera"),
+      screen?: Map.fetch!(hello, "screen")
     )
     |> CallClient.new()
   end

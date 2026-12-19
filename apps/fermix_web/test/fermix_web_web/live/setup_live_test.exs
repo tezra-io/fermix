@@ -3408,7 +3408,7 @@ defmodule FermixWebWeb.SetupLiveTest do
       assert Keyword.get(realtime, :engine) == "xai_realtime"
       assert Keyword.get(realtime, :model) == "grok-voice-3.0"
       assert Keyword.get(realtime, :voice) == "rex"
-      assert Keyword.get(realtime, :screen_share) == false
+      assert Keyword.get(realtime, :screen_share) == true
       refute Keyword.has_key?(realtime, :reasoning_effort)
 
       contents = File.read!(Path.join(tmp_home, "config.toml"))

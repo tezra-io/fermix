@@ -889,6 +889,21 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
     refute reference =~ "No camera yet"
   end
 
+  # M117 Stage 2: a call from the Mac shows the agent its camera or its screen
+  # on GPT-Live and Grok alike, so "can you see my screen?" on a task-engine
+  # call is not answered with "this engine cannot watch the screen".
+  test "documents a Mac call's camera and screen on both task engines" do
+    reference = File.read!(reference_path("voice"))
+
+    for required <- ["**Share the Mac's screen**", "one at a time", "No move changes"] do
+      assert reference =~ required, "the voice reference does not say #{required}"
+    end
+
+    for stale <- ["this engine cannot watch the screen", "under Grok it is off"] do
+      refute reference =~ stale, "the voice reference still says #{stale}"
+    end
+  end
+
   # After the first provider, the primary moves only by an explicit action; a
   # self-reference that says saving a provider promotes it sends an owner to
   # the wrong control.

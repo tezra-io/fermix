@@ -14,8 +14,11 @@ coordination point across the two independently-released repos.
 - **Socket:** a Unix-domain stream socket at `$FERMIX_HOME/realtime.sock`
   (default `~/.fermix/realtime.sock`), mode `0600`, owned by the daemon.
 - **Framing:** newline-delimited JSON. Each frame is one JSON object followed by
-  a single `\n`. There is no length prefix; a line exceeding the daemon's wire
-  cap is rejected with `error: line_too_large` and the connection is closed.
+  a single `\n`. There is no length prefix; a line longer than the daemon's wire
+  cap, 164,864 bytes before its newline, is rejected with
+  `error: line_too_large` and the connection is closed. The cap is sized for
+  the longest line the wire carries, a `frame` whose JPEG is at its 60 KiB
+  bound, even with every `/` of its base64 escaped as `\/`.
 - **Direction:** *client events* flow pet → daemon; *server events* flow
   daemon → pet.
 
@@ -33,9 +36,9 @@ Current values (see the schema's `x-protocol-version` / `x-supported-version-ran
 
 | Field | Value |
 |---|---|
-| `protocol_version` (pet declares) | `3`; a phone with a camera, `4`; a client that takes `call_ended`, `5` |
+| `protocol_version` (pet declares) | `3`; a phone with a camera, `4`; a client that takes `call_ended`, `5`; a Mac that shares its camera and screen, `6` |
 | daemon `min_version` | `1` |
-| daemon `max_version` | `5` |
+| daemon `max_version` | `6` |
 
 Unknown fields are ignored by older peers, so an additive optional field does
 not need a version bump.
@@ -57,7 +60,7 @@ The refusal is
 
 ```json
 {"type":"error","reason":"unsupported_protocol_version","kind":"update_required",
- "direction":"client_too_old","client_version":1,"min_version":2,"max_version":5,
+ "direction":"client_too_old","client_version":1,"min_version":2,"max_version":6,
  "required_for":"openai_live"}
 ```
 
@@ -93,7 +96,7 @@ OpenAI call carries `playback_id`, and `playback_progress` is refused there with
 
 ```json
 {"type":"error","reason":"unsupported_protocol_version","kind":"update_required",
- "direction":"client_too_old","client_version":2,"min_version":3,"max_version":5,
+ "direction":"client_too_old","client_version":2,"min_version":3,"max_version":6,
  "required_for":"xai_realtime"}
 ```
 
@@ -103,12 +106,13 @@ Version 4 adds the camera of a call from the phone (M87): `client_hello` gains
 an optional `camera` flag, `true` from an endpoint that has a camera it can
 share, and a new client object, `camera` with `on`, turns it on and off. No
 engine requires version 4, and no server frame changed: a v1 to v3 pet is served
-exactly as before, and the Mac's socket and a StackChan never send `camera`.
+exactly as before. A StackChan never sends `camera`, and the Mac sends it only
+at version 6 (see *Version 6*).
 
 `camera` states the state it wants, so a repeat is harmless, and no frame
 answers it. It is taken only during a call on a task engine (`openai_live`,
-`xai_realtime`), from an endpoint whose `client_hello` at version 4 or later
-said `camera: true`. Anything else is the client's bug, and closes the
+`xai_realtime`), from an endpoint whose `client_hello` said `camera: true`, a
+phone at version 4 or later. Anything else is the client's bug, and closes the
 connection after an `error`: `unsupported_by_endpoint` from any other endpoint,
 and `unsupported_by_engine` under `openai_realtime`. Turning it on also needs
 the daemon's `[fermix_core.realtime] camera_share` setting, as the call read it
@@ -118,10 +122,10 @@ setting before the owner turned it off (a phone's `caps.call.camera`, read when
 it connected), so `on: true` while the call's reading is off is refused with
 `error` `reason: "camera_off"` and **the call goes on**: that `camera` alone is
 refused, the camera stays off, and the client should take the error as "the
-camera is off" and stop its camera. `camera_off` is the one `error` on this wire
-that does not end the call; `on: false` is never refused for it. The camera's
-frames do not ride this wire: each endpoint carries them on its own transport (a
-phone's `call_frame`, `priv/mobile/PROTOCOL.md`), and the voice never sees them.
+camera is off" and stop its camera. `camera_off` does not end the call (nor,
+since version 6, does `screen_off`); `on: false` is never refused for it. A
+phone's frames do not ride this wire: it carries them on its own transport (its
+`call_frame`, `priv/mobile/PROTOCOL.md`), and the voice never sees them.
 While the camera is on, each task the voice hands the Fermix agent carries the
 newest frame no older than 8 s, and a task with none tells the agent there is no
 current picture.
@@ -154,6 +158,75 @@ for an older client the daemon never ends a call on what the owner says, and
 the owner keeps the button. On every version the voice greets the owner first
 when a task-engine call is ready; that is ordinary `audio_delta` and `caption`
 after `call_ready`, and needs no version.
+
+### Version 6 — the Mac's camera and screen
+
+Version 6 lets a call from the Mac show the Fermix agent its camera or its
+screen (M117). `client_hello` gains an optional `screen` flag, `true` from an
+endpoint that has a screen it can share, and the Mac may now say
+`camera: true` too. A new client object, `screen` with `on`, turns the screen
+share on and off as `camera` turns the camera, and a new client object,
+`frame`, carries one JPEG still of whichever is on. `call_ready` gains
+`seen_by`. No engine requires version 6: a v1 to v5 client is served exactly
+as before, and a Mac below version 6 is refused a `camera` as it always was.
+
+`screen` is taken only during a call on a task engine (`openai_live`,
+`xai_realtime`) from the Mac, whose `client_hello` at version 6 or later said
+`screen: true`, and the Mac's `camera` from a `client_hello` at version 6 or
+later that said `camera: true`. Their refusals are the camera's: from any
+other endpoint `unsupported_by_endpoint`, under `openai_realtime`
+`unsupported_by_engine`, and the connection closes after either. `on: true`
+while the call's `[fermix_core.realtime] screen_share` reading is off is
+refused with `error` `reason: "screen_off"` and **the call goes on**, as
+`camera_off` does for `camera_share`: `camera_off` and `screen_off` are the two
+`error`s on this wire that do not end the call. Neither object is answered.
+
+A call shows **one source at a time**. Turning one on turns the other off, so
+the camera and the screen are never on together; turning off the one that is
+not on changes nothing.
+
+```json
+{"type":"frame","source":"screen","jpeg":"/9j/4AAQSkZJRgABAQAAAQABAAD/2Q==","width":1440,"height":900,"captured_ms":81250}
+```
+
+`frame` is the Mac's alone. `source` is `camera` or `screen`; `jpeg` is the
+picture, base64, which decodes to 1 byte to 60 KiB and opens with `FF D8 FF`;
+`width` and `height` are its sides, 1 to 4,096 pixels; `captured_ms`, optional,
+is when the client took it, in its own milliseconds, and the daemon times a
+still by when it arrives. These are the bounds of a phone's `call_frame`. A
+client sends at most one still a second, and only of the source that is on.
+The daemon drops, without an answer, a still of a source that is off and one
+past the call's bounds, one a second and 60 a minute. A still the same as the
+last is taken: it says the picture is still current, so a screen that does not
+change keeps its still held. A malformed `frame` is refused with `error` `reason: "invalid_frame"`,
+one whose JPEG decodes to more than 60 KiB with `reason: "frame_too_large"`,
+and a `frame` from any endpoint but the Mac at version 6 or later with
+`unsupported_by_endpoint`; the connection closes after each.
+
+The voice never sees a still. While a source is on, the daemon holds its newest
+still for 8 s, and each task the voice hands the Fermix agent carries it; a
+task with none tells the agent there is no current picture, and the agent says
+so. No still is kept after the call. `call_ready.seen_by` says who sees what
+the call shows: `agent`, the Fermix agent at a hand-off; `voice`, a voice that
+sees the stills itself, is reserved and not sent today. It is there only on a
+call that can show something: a task-engine call from an endpoint whose hello
+offered a source at its version, with that source's setting on when the call
+opened. **A client shows its camera and screen controls only when
+`call_ready` carries `seen_by`**, and may say beside them who sees. With it
+there, the one source whose own setting is off is refused `camera_off` or
+`screen_off` as above, and the call goes on.
+
+```
+pet  -> daemon:  client_hello { protocol_version: 6, camera: true, screen: true }
+daemon -> pet:   server_hello { min_version, max_version }
+pet  -> daemon:  call_start
+daemon -> pet:   call_ready { …, seen_by: "agent" }
+pet  -> daemon:  screen { on: true }
+pet  -> daemon:  frame { source: "screen", jpeg, width, height } …   (at most one a second)
+pet  -> daemon:  camera { on: true }                                 (the screen share stops)
+pet  -> daemon:  frame { source: "camera", jpeg, width, height } …
+pet  -> daemon:  camera { on: false }
+```
 
 ## Handshake state machine
 
@@ -222,7 +295,7 @@ and `CompanionState.swift` (pet) together.
 
 | `type` | Fields | Notes |
 |---|---|---|
-| `client_hello` | `protocol_version` (int > 0, required), `camera` (bool, optional, default `false`) | First frame. Opens the handshake. `camera` (**v4**) says the endpoint has a camera it can share in a call. |
+| `client_hello` | `protocol_version` (int > 0, required), `camera` (bool, optional, default `false`), `screen` (bool, optional, default `false`) | First frame. Opens the handshake. `camera` (**v4**; the Mac's, **v6**) says the endpoint has a camera it can share in a call, and `screen` (**v6**) a screen. |
 | `call_start` | — | Begins a voice call; starts the realtime session. Requires a completed handshake. |
 | `audio_chunk` | `audio` (base64 PCM16, required) | Mic audio. Decoded size is capped by `[fermix_core.realtime] max_chunk_bytes`. |
 | `interrupt` | `audio_end_ms` (int ≥ 0, optional) | Barge-in; `audio_end_ms` is how much of the assistant's audio actually played. |
@@ -230,7 +303,9 @@ and `CompanionState.swift` (pet) together.
 | `call_stop` | — | Ends the active call and closes the session. |
 | `task_cancel` | `delegation_id` (non-empty string, required) | **v2.** Cancels one backend delegation of a task-engine call (`openai_live`, `xai_realtime`). Under `openai_realtime` it is refused with `error: unsupported_by_engine` and the connection closes. |
 | `playback_progress` | `playback_id` (non-empty string ≤ 64 bytes, required), `played_ms` (int ≥ 0, required), `drained` (bool, required) | **v3**, `xai_realtime` only. How much of one playback id's audio the pet has rendered (see *Playback feedback*). Under the OpenAI engines it is refused with `error: unsupported_by_engine` and the connection closes. |
-| `camera` | `on` (bool, required) | **v4**, a task-engine call from an endpoint whose hello said `camera: true`. Turns the call's camera on or off (see *Version 4*). Refused with `error: unsupported_by_endpoint` or `unsupported_by_engine`, and the connection closes; for `on: true` while the call's `camera_share` reading is off, refused alone with `error: camera_off`, and the call goes on. |
+| `camera` | `on` (bool, required) | **v4** (the Mac's, **v6**), a task-engine call from an endpoint whose hello said `camera: true`. Turns the call's camera on or off, and a shared screen off (see *Version 4* and *Version 6*). Refused with `error: unsupported_by_endpoint` or `unsupported_by_engine`, and the connection closes; for `on: true` while the call's `camera_share` reading is off, refused alone with `error: camera_off`, and the call goes on. |
+| `screen` | `on` (bool, required) | **v6**, a task-engine call from the Mac, whose hello said `screen: true`. Turns the call's screen share on or off, and the camera off (see *Version 6*). Refused with `error: unsupported_by_endpoint` or `unsupported_by_engine`, and the connection closes; for `on: true` while the call's `screen_share` reading is off, refused alone with `error: screen_off`, and the call goes on. |
+| `frame` | `source` (`camera` \| `screen`, required), `jpeg` (base64 JPEG, 1 B–60 KiB decoded, required), `width` and `height` (int 1–4,096, required), `captured_ms` (int ≥ 0, optional) | **v6**, the Mac only. One still of the source that is on, at most one a second (see *Version 6*). A still of a source that is off, or past the call's bounds, is dropped unanswered. Refused with `error: invalid_frame` or `frame_too_large`, or from any other endpoint `unsupported_by_endpoint`, and the connection closes. |
 
 ## Client audio
 
@@ -266,9 +341,9 @@ words heard during a reply, or for 2 s after it, as the operator's turn.
 | `assistant_text_done` | `text` | Realtime only. The reply's whole text, once its words are done. It follows the reply's deltas and is never itself a delta. |
 | `tool_event` | `status`, `name`, `reason?` | Realtime only. One tool call's lifecycle, as the voice model calls Fermix's tools itself, several at once. `status` is one of three: `running` when the call starts, then `completed` or `error` when it settles; `name` is the tool's name; `reason` comes only with `error`. No field identifies the call, so a client counts the calls running. A provider reconnect (`state: "reconnecting"`) abandons every call still running: no further `tool_event` names any of them. |
 | `usage` | token/cost fields | Per-turn usage. The task engines add `call_uuid`, `status: "live"`, `voice_seconds`, `voice_cost_cents` (3 decimals), `backend_turns`, `backend_cost: "unknown"` and `accounting` (`complete` \| `incomplete` \| `running`). Grok adds `voice_text_items`, the text items the call sent the voice provider, each billed as a text event; SpaceXAI reports no settled usage, so a Grok call's final `accounting` is always `incomplete`. Unknown is not zero: a backend on a subscription allowance reports `unknown`, never `0`. |
-| `error` | `reason`, plus context fields | A failure; the daemon closes the connection after most errors. `reason: "call_in_progress"` refuses a `call_start` while another call is up, on any engine and from any endpoint, and optional `held_by` names the endpoint holding it (see *One call at a time*). `reason: "voice_device_elsewhere"` refuses this socket's `call_start` while the owner's voice device is a paired accessory, with `voice_device` and the daemon's `sentence`, and `reason: "voice_device_unreadable"` while the choice cannot be read, with `sentence` (see *One call at a time*). On a Grok call, `unknown_playback`, `playback_regressed` and `playback_beyond_sent` refuse a `playback_progress`, and `playback_stalled`, `playback_overflow` and `call_ids_exhausted` end one (see *Playback feedback*). For a `camera`, `unsupported_by_endpoint` and `unsupported_by_engine` end the call, and `camera_off` refuses that `camera` alone and the call goes on: the one `error` that does not end a call (see *Version 4*). Optional `kind` (`update_required` \| `provider_refused` \| `cost_limit` \| `session_expired` \| `close_timeout` \| `bridge_unavailable` \| `max_session_duration` \| `provider_disconnected`) is the typed failure, and optional `detail` carries the vendor's own bounded sentence. |
+| `error` | `reason`, plus context fields | A failure; the daemon closes the connection after most errors. `reason: "call_in_progress"` refuses a `call_start` while another call is up, on any engine and from any endpoint, and optional `held_by` names the endpoint holding it (see *One call at a time*). `reason: "voice_device_elsewhere"` refuses this socket's `call_start` while the owner's voice device is a paired accessory, with `voice_device` and the daemon's `sentence`, and `reason: "voice_device_unreadable"` while the choice cannot be read, with `sentence` (see *One call at a time*). On a Grok call, `unknown_playback`, `playback_regressed` and `playback_beyond_sent` refuse a `playback_progress`, and `playback_stalled`, `playback_overflow` and `call_ids_exhausted` end one (see *Playback feedback*). For a `camera` or a `screen`, `unsupported_by_endpoint` and `unsupported_by_engine` end the call, and `camera_off` or `screen_off` refuses that object alone and the call goes on: the two `error`s that do not end a call (see *Version 4* and *Version 6*). For a `frame`, `invalid_frame`, `frame_too_large` and `unsupported_by_endpoint` end the call (see *Version 6*). Optional `kind` (`update_required` \| `provider_refused` \| `cost_limit` \| `session_expired` \| `close_timeout` \| `bridge_unavailable` \| `max_session_duration` \| `provider_disconnected`) is the typed failure, and optional `detail` carries the vendor's own bounded sentence. |
 | `playback_stop` | — | The assistant's audio playback has stopped. |
-| `call_ready` | `engine`, `call_id`, `call_uuid?`, `conversation?`, `tasks_outlive_call?`, `provider_session_id?`, `expires_at?`, `captions` | **v2.** The provider session is established. Under `openai_live` the call carries audio from the `listening` before it (see *Live call sequence*). `call_uuid` is the call's durable identity and the key of its record, the same on every `task` and `usage` of the call; `call_id` stays the trace session id and restarts with the daemon. `conversation` (`chat` \| `private`, task engines only) says where the call's tasks run: `chat`, the chat's own conversation, where a task reads what was typed and the chat later reads what was asked aloud; `private`, a conversation of the call's own, kept apart from the chat. `tasks_outlive_call` (task engines only) is `true` for a call in the chat: a task still running when the call ends is not cancelled but finishes into the chat (see *A task that outlives its call*); `false` for a private call, whose tasks end with it. `expires_at` is unix seconds and is absent when the provider did not say; `captions` is true when `caption` frames will follow. |
+| `call_ready` | `engine`, `call_id`, `call_uuid?`, `conversation?`, `tasks_outlive_call?`, `provider_session_id?`, `expires_at?`, `captions`, `seen_by?` | **v2.** The provider session is established. Under `openai_live` the call carries audio from the `listening` before it (see *Live call sequence*). `call_uuid` is the call's durable identity and the key of its record, the same on every `task` and `usage` of the call; `call_id` stays the trace session id and restarts with the daemon. `conversation` (`chat` \| `private`, task engines only) says where the call's tasks run: `chat`, the chat's own conversation, where a task reads what was typed and the chat later reads what was asked aloud; `private`, a conversation of the call's own, kept apart from the chat. `tasks_outlive_call` (task engines only) is `true` for a call in the chat: a task still running when the call ends is not cancelled but finishes into the chat (see *A task that outlives its call*); `false` for a private call, whose tasks end with it. `expires_at` is unix seconds and is absent when the provider did not say; `captions` is true when `caption` frames will follow. `seen_by` (**v6**, task engines only) says who sees what the call shows, `agent` today, the Fermix agent reading the newest still at a hand-off; it is there only on a call that can show something, and a client shows its camera and screen controls only then (see *Version 6*). |
 | `caption` | `speaker` (`user` \| `assistant`), `delta`, `start_ms`, `end_ms` | **v2.** One verbatim transcript fragment. Concatenate `delta` bytes as received — never trim them or insert spaces — and allow user and assistant captions to overlap in time. A missing fragment is not proof of silence. |
 | `call_ended` | `reason` | **v5.** The daemon ended the call itself, normally, after `state: "idle"` and before the call's last `task` and `usage` (see *Version 5*). `reason` is `goodbye` today: the owner said goodbye and the voice's goodbye has played. A client treats any `reason` as its own hang-up: no error, and the connection stays open for a fresh `call_start`. Sent only to a client at version 5 or later. |
 | `task` | `call_uuid?`, `delegation_id`, `revision`, `status`, `summary?`, `server_seq?`, `detached?` | **v2.** Lifecycle of one backend delegation: `pending` \| `running` \| `completed` \| `failed` \| `cancelled`. `revision` fences a re-asked task so a late frame from an earlier revision can be dropped. `summary` is bounded to 240 characters. Backend progress belongs here, outside the spoken captions. `server_seq` (a task-engine call in the chat) is the chat timeline row the result was shown at: a result too long to say, or that cannot be said (a link, code, a table), is written to the chat whole while the voice says a short line, so a client can say the result is in the chat. Absent when nothing was shown. `detached` (a task-engine call in the chat) is `true` on the one `running` frame the daemon sends as the call ends for a task that will finish into the chat; no later `task` frame names it, since the call is over. Absent on every other frame. |
@@ -300,7 +375,7 @@ pet  -> daemon:  call_start
 daemon -> pet:   state { state: "listening" }      (the call is accepted)
 pet  -> daemon:  audio_chunk …                     (continuous PCM, including silence)
                  daemon opens the provider session and the backend bridge, holding the audio
-daemon -> pet:   call_ready { engine: "openai_live", call_id, call_uuid, conversation, tasks_outlive_call, provider_session_id?, expires_at?, captions }
+daemon -> pet:   call_ready { engine: "openai_live", call_id, call_uuid, conversation, tasks_outlive_call, provider_session_id?, expires_at?, captions, seen_by? }
                  daemon passes the held audio on, in order, then each chunk as it arrives
 daemon -> pet:   audio_delta … / caption …         (the voice greets the owner first; Live may stay silent)
 daemon -> pet:   caption …                         (user and assistant fragments, overlapping)
@@ -350,7 +425,7 @@ pet  -> daemon:  call_start
 daemon -> pet:   state { state: "listening" }      (the call is accepted)
 pet  -> daemon:  audio_chunk …                     (continuous PCM, including silence)
                  daemon opens the provider session and the backend bridge, holding the audio
-daemon -> pet:   call_ready { engine: "xai_realtime", call_id, call_uuid, conversation, tasks_outlive_call, provider_session_id?, captions }
+daemon -> pet:   call_ready { engine: "xai_realtime", call_id, call_uuid, conversation, tasks_outlive_call, provider_session_id?, captions, seen_by? }
 daemon -> pet:   audio_delta { playback_id, audio } … / caption …   (the voice greets the owner first)
 daemon -> pet:   caption …                         (each finished utterance once)
 daemon -> pet:   state { state: "thinking" | "speaking" | "listening" }      (as the turn moves)
@@ -500,7 +575,7 @@ call. An app speaks to it exactly as above, but for these:
 
   ```json
   {"type":"error","reason":"unsupported_protocol_version","kind":"update_required",
-   "direction":"client_too_old","client_version":2,"min_version":3,"max_version":5,
+   "direction":"client_too_old","client_version":2,"min_version":3,"max_version":6,
    "sentence":"Update the Fermix app on this computer to call your server from it."}
   ```
 
@@ -511,9 +586,11 @@ call. An app speaks to it exactly as above, but for these:
   `call_in_progress` with `held_by` `phone:<device_id>` or
   `computer:<device_id>`; a phone is refused the same way, `held_by`
   naming this computer, while it holds the call.
-- **No screen and no camera.** A bridged call's voice is offered no screen
-  share, whatever the server's `screen_share`, and a `camera` is refused
-  `unsupported_by_endpoint`, which ends the call.
+- **No screen and no camera.** A bridged call shows nothing: its voice is
+  offered no screen share, whatever the server's `screen_share`, and its
+  `call_ready` carries no `seen_by`, so the app shows no camera or screen
+  controls. A `camera` or a `screen` is refused `unsupported_by_endpoint`,
+  which ends the call, and a `frame` is dropped.
 - **A link too slow, or silent.** Audio that waited 300 ms is dropped on
   either side. A link that keeps the server's audio waiting 5 s, or that
   carries nothing from this computer for 1.5 s while the server holds audio

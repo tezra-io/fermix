@@ -927,8 +927,9 @@ a case.
 ```
 
 The runner (`bin/evallib/voice.py`) is the Mac app's voice call on
-`<FERMIX_HOME>/realtime.sock`, protocol v5 as `apps/fermix_core/priv/realtime/PROTOCOL.md`
-documents it: `client_hello`, `call_start`, then from the daemon's `listening`
+`<FERMIX_HOME>/realtime.sock`, protocol v6 as `apps/fermix_core/priv/realtime/PROTOCOL.md`
+documents it: `client_hello` (saying the Mac has a camera and a screen it can
+share), `call_start`, then from the daemon's `listening`
 a continuous microphone of 100 ms `audio_chunk`s (24 kHz mono PCM16) at
 real-time pace, silence included, until the call ends. The voice's audio goes to
 a simulated speaker that plays it in real time, in arrival order, and sends
@@ -967,12 +968,36 @@ The case's `voice:` map is the call:
   the runner stops the microphone, sends nothing more, `call_stop` and playback
   reports included, reads until the final `usage`, at most 10 s, and closes the
   connection. Clips the call ended before are recorded as abandoned.
+- `show` (optional) — what the owner shows Fermix in the call (v6), a map of
+  two keys. `source` is `camera` or `screen`, the Mac's; `still` names a JPEG
+  beside the manifest in `suites/fixtures/voice/`, which the loader refuses
+  unless it decodes as a `frame` the daemon takes: at most 60 KiB, opening with
+  `FF D8 FF`, sides 1–4096 read off its start-of-frame. Once `call_ready`
+  arrives the runner sends `<source> {on: true}`, and as each clip begins it
+  sends the still as `frame {source, jpeg, width, height}`, just before the
+  clip's first audio, as the owner shows the thing while asking about it. The
+  daemon holds the newest still 8 s, so a hand-off reads the still sent as its
+  clip began: keep the question in one clip and short. A refused share (`camera_off`, `screen_off`) is an
+  `error` frame, so `events_none: [error]` catches it.
+
+```yaml
+- id: big_text_on_the_shared_screen
+  drive: voice
+  voice:
+    show:
+      source: screen
+      still: text_alpha.jpg               # beside the manifest
+    clips:
+      - say: screen_whats_written
+```
 
 The case's one turn is its clips' fixture texts, so reports and the judge see
 what was said. Everything the daemon sends is recorded in arrival order with
 its time since `call_start`: `state`, `call_ready`, `caption`, `task`, `usage`,
 `error`, `playback_stop`, `call_ended`, and `audio_delta` by size only; a frame type the
-runner does not know is kept by its type. `expect.wire` is graded against that
+runner does not know is kept by its type. What the runner showed (each source
+turned on, each still sent) is recorded beside them and reaches the judge's
+timeline as `owner_shared` and `owner_showed`. `expect.wire` is graded against that
 record, one `wire.<key>` gate per key, and is required on every voice case:
 
 | Key | Type | Passes when |

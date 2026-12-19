@@ -261,6 +261,9 @@ defmodule FermixCore.Realtime.LiveSessionServer do
       # older than wire version 5; whether a reply's words have begun and its
       # voice not yet gone quiet; and the greeting, until it is said.
       goodbye: goodbye(Keyword.get(opts, :ends_on_goodbye, false)),
+      # The sources this call can show (M117): what the endpoint offered and
+      # the owner's settings allow, `CallClient`'s to name; `[]` shows nothing.
+      shows: Keyword.get(opts, :shows, []),
       reply_open?: false,
       greeting: nil,
       provider_ready?: false,
@@ -268,9 +271,10 @@ defmodule FermixCore.Realtime.LiveSessionServer do
       expires_at: nil,
       max_duration_ms: config.max_session_minutes * @minute_ms,
       muted?: false,
-      # The phone camera's rule (M87 Phase 2): `:unsaid` until the camera first
-      # turns on, `:owed` until the provider session is up to hear it, `:said`.
-      camera_rule: :unsaid,
+      # The rule of what a call shows (M87 Phase 2, M117): `:unsaid` until a
+      # camera or a screen share first turns on, `:owed` until the provider
+      # session is up to hear it, `:said`.
+      sharing_rule: :unsaid,
       provider_muted?: false,
       speaking?: false,
       turn: LiveTurn.new(),
@@ -342,11 +346,12 @@ defmodule FermixCore.Realtime.LiveSessionServer do
     {:reply, :ok, state}
   end
 
-  # M87 Phase 2: Live sees nothing, so the first Camera on tells the voice so,
-  # once its session is up to hear it; off lets the camera's frame go.
-  def handle_call({:camera, on?}, _from, state) do
-    state = %{state | tasks: CallTasks.camera(state.tasks, on?)}
-    {:reply, :ok, if(on?, do: owe_camera_rule(state), else: state)}
+  # M87 Phase 2, M117: Live sees nothing, so the first camera or screen share
+  # on tells the voice so, once its session is up to hear it; a change lets
+  # the newest still go.
+  def handle_call({:sharing, source}, _from, state) do
+    state = %{state | tasks: CallTasks.share(state.tasks, source)}
+    {:reply, :ok, if(source, do: owe_sharing_rule(state), else: state)}
   end
 
   # `SessionControl` waits for `cancel_task` and `call_stop` with no timeout, so
@@ -398,7 +403,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   @impl true
   def handle_cast({:chat, event}, state), do: {:noreply, mirror_chat(state, event)}
 
-  def handle_cast({:camera_frame, frame}, state),
+  def handle_cast({:frame, frame}, state),
     do: {:noreply, %{state | tasks: CallTasks.put_frame(state.tasks, frame)}}
 
   def handle_cast({:audio_chunk, audio}, state) do
@@ -481,7 +486,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
     {:noreply, tell(%{state | tasks: tasks}, told)}
   end
 
-  def handle_info({:camera_frame_stale, ref}, state),
+  def handle_info({:frame_stale, ref}, state),
     do: {:noreply, %{state | tasks: CallTasks.frame_stale(state.tasks, ref)}}
 
   def handle_info({:delegation_event, delegation_id, revision, event}, state) do
@@ -516,7 +521,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   def terminate(_reason, _state), do: :ok
 
   # A crash report, and `:sys.get_status/1`, print the state and the message
-  # being handled: the camera's frame, the owner's held microphone audio and
+  # being handled: the call's still, the owner's held microphone audio and
   # the provider key print as their sizes or not at all, never their bytes.
   @impl true
   def format_status(status) do
@@ -673,7 +678,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
           state
           |> start_timers()
           |> sync_mute()
-          |> say_camera_rule()
+          |> say_sharing_rule()
           |> say_greeting()
           |> notify_call_ready()
           |> release_held_audio()
@@ -1057,12 +1062,18 @@ defmodule FermixCore.Realtime.LiveSessionServer do
         state.call_uuid,
         Config.conversation(state.config),
         state.provider_session_id,
-        state.expires_at
+        state.expires_at,
+        seen_by(state.shows)
       )
     )
 
     state
   end
+
+  # Who reads what the call shows (Realtime v6, M117): the agent, at a
+  # hand-off, and only on a call that can show something.
+  defp seen_by([]), do: nil
+  defp seen_by(_shows), do: "agent"
 
   defp notify_usage(state, status \\ nil) do
     notify(
@@ -1115,23 +1126,23 @@ defmodule FermixCore.Realtime.LiveSessionServer do
     end
   end
 
-  defp owe_camera_rule(%{camera_rule: :unsaid} = state),
-    do: say_camera_rule(%{state | camera_rule: :owed})
+  defp owe_sharing_rule(%{sharing_rule: :unsaid} = state),
+    do: say_sharing_rule(%{state | sharing_rule: :owed})
 
-  defp owe_camera_rule(state), do: state
+  defp owe_sharing_rule(state), do: state
 
-  defp say_camera_rule(%{camera_rule: :owed, provider_ready?: true} = state) do
+  defp say_sharing_rule(%{sharing_rule: :owed, provider_ready?: true} = state) do
     event =
       OpenAILiveClient.instructions_append_event(
         OpenAILiveClient.new_event_id(),
         nil,
-        LivePrompt.camera_rule()
+        LivePrompt.sharing_rule()
       )
 
-    send_append(%{state | camera_rule: :said}, event, :instructions, nil)
+    send_append(%{state | sharing_rule: :said}, event, :instructions, nil)
   end
 
-  defp say_camera_rule(state), do: state
+  defp say_sharing_rule(state), do: state
 
   ## The greeting (M96 §4.3)
 

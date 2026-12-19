@@ -1,13 +1,14 @@
-defmodule FermixChannels.Mobile.CallFramesTest do
+defmodule FermixCore.Realtime.CallFramesTest do
   @moduledoc """
-  The bounds on a phone call's camera frames (M87 Phase 2): one a second and 60
-  a minute, enforced by the primary whatever the phone sends, which admit the
-  phone's documented cadence, and a count of every frame dropped, by why.
+  The bounds on a call's stills, a phone's camera (M87 Phase 2) or what the
+  Mac shares (M117): one a second and 60 a minute, enforced by the primary
+  whatever the endpoint sends, which admit the documented cadence, and a
+  count of every still dropped, by why.
   """
 
   use ExUnit.Case, async: true
 
-  alias FermixChannels.Mobile.CallFrames
+  alias FermixCore.Realtime.CallFrames
   @second CallFrames.min_interval_ms()
 
   test "a frame a second is taken; one sooner is dropped, give or take the link's jitter" do
@@ -38,14 +39,16 @@ defmodule FermixChannels.Mobile.CallFramesTest do
     assert {:ok, _frames} = CallFrames.admit(frames, "next minute", 60_000)
   end
 
-  test "a frame identical to the last one taken is dropped, until the picture is forgotten" do
+  # A shared screen that does not change sends the same bytes each time, and
+  # each one says the picture is still the current one (M117): dropping it
+  # would let the held still age out while the owner still shows it.
+  test "a frame identical to the last one taken is taken, within the same bounds" do
     {:ok, frames} = CallFrames.admit(CallFrames.new(), "same", 0)
 
-    assert {:drop, :unchanged, 1, frames} = CallFrames.admit(frames, "same", 2 * @second)
-    assert {:drop, :unchanged, 2, frames} = CallFrames.admit(frames, "same", 3 * @second)
-
-    assert {:ok, _frames} =
-             frames |> CallFrames.forget_picture() |> CallFrames.admit("same", 4 * @second)
+    assert {:ok, frames} = CallFrames.admit(frames, "same", @second)
+    assert {:drop, :too_soon, 1, frames} = CallFrames.admit(frames, "same", @second + 10)
+    assert {:ok, frames} = CallFrames.admit(frames, "same", 2 * @second)
+    assert frames.minute_frames == 3
   end
 
   test "a dropped frame is not counted against the ceiling" do
@@ -83,7 +86,14 @@ defmodule FermixChannels.Mobile.CallFramesTest do
 
     assert {1, frames} = CallFrames.drop(frames, :camera_off)
     assert {2, frames} = CallFrames.drop(frames, :camera_off)
+    assert {1, frames} = CallFrames.drop(frames, :screen_off)
     assert {1, _frames} = CallFrames.drop(frames, :not_attached)
+  end
+
+  # A drop is logged at the first of its kind and every 20th after, so an
+  # endpoint that floods says so without flooding the log.
+  test "a drop's count is logged at the first and every 20th" do
+    assert Enum.filter(1..45, &CallFrames.logged?/1) == [1, 21, 41]
   end
 
   # When each still of `cadence` ({every ms, for ms}) reaches the primary: one

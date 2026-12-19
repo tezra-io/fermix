@@ -87,8 +87,8 @@ defmodule FermixCore.Realtime.ProtocolTest do
   end
 
   test "exposes the version and event catalog as the source of truth" do
-    assert Protocol.protocol_version() == 5
-    assert Protocol.supported_version_range() == {1, 5}
+    assert Protocol.protocol_version() == 6
+    assert Protocol.supported_version_range() == {1, 6}
     assert "client_hello" in Protocol.client_events()
     assert "server_hello" in Protocol.server_events()
   end
@@ -115,9 +115,132 @@ defmodule FermixCore.Realtime.ProtocolTest do
 
   # The floor stays at 1 while the ceiling rises: a v1 companion still runs the
   # Realtime engine, and an N/N-1 window would have dropped it at v3.
-  test "negotiate serves every version from 1 to 5" do
-    for version <- 1..5, do: assert(:ok = Protocol.negotiate(version))
-    assert {:error, :client_too_new} = Protocol.negotiate(6)
+  test "negotiate serves every version from 1 to 6" do
+    for version <- 1..6, do: assert(:ok = Protocol.negotiate(version))
+    assert {:error, :client_too_new} = Protocol.negotiate(7)
+  end
+
+  # v6, the Mac's camera and screen (M117): a hello that says whether the
+  # endpoint has a screen to share, the `screen` object that turns it on and
+  # off as `camera` does, and `frame`, one still on this wire.
+  test "v6 adds screen and frame without dropping an earlier event" do
+    for type <- ~w(screen frame), do: assert(type in Protocol.client_events())
+
+    for type <- ~w(client_hello call_start audio_chunk interrupt mute call_stop task_cancel
+                   playback_progress camera) do
+      assert type in Protocol.client_events()
+    end
+  end
+
+  test "a client_hello says whether its endpoint has a screen, none when it is silent" do
+    config = Config.normalize([])
+    hello = &Protocol.decode_client_event(&1, config)
+
+    assert {:ok, %{payload: %{"protocol_version" => 6, "camera" => true, "screen" => true}}} =
+             hello.(~s({"type":"client_hello","protocol_version":6,"camera":true,"screen":true}))
+
+    assert {:ok, %{payload: %{"protocol_version" => 5, "screen" => false}}} =
+             hello.(~s({"type":"client_hello","protocol_version":5}))
+
+    assert {:error, :invalid_screen} =
+             hello.(~s({"type":"client_hello","protocol_version":6,"screen":1}))
+  end
+
+  test "decodes screen with the state it wants, and refuses one without it" do
+    config = Config.normalize([])
+
+    for on <- [true, false] do
+      assert {:ok, %{type: "screen", payload: %{"on" => ^on}}} =
+               Protocol.decode_client_event(~s({"type":"screen","on":#{on}}), config)
+    end
+
+    for line <- [~s({"type":"screen"}), ~s({"type":"screen","on":"false"})] do
+      assert {:error, :invalid_screen} = Protocol.decode_client_event(line, config)
+    end
+  end
+
+  describe "a frame" do
+    # A JPEG opens with its start-of-image marker and the next marker's first byte.
+    @jpeg <<0xFF, 0xD8, 0xFF, 0xE0, "still">>
+
+    test "decodes one JPEG still with its source and size" do
+      for source <- ~w(camera screen) do
+        line = frame_line(%{"source" => source, "captured_ms" => 1_700_000})
+
+        assert {:ok, %{type: "frame", payload: payload}} =
+                 Protocol.decode_client_event(line, Config.normalize([]))
+
+        assert payload == %{
+                 "source" => String.to_existing_atom(source),
+                 "jpeg" => @jpeg,
+                 "width" => 768,
+                 "height" => 432,
+                 "captured_ms" => 1_700_000
+               }
+      end
+    end
+
+    test "takes no captured_ms, which is for logs" do
+      assert {:ok, %{payload: %{"captured_ms" => nil}}} =
+               Protocol.decode_client_event(frame_line(%{}), Config.normalize([]))
+    end
+
+    # The bounds the phone's `call_frame` has (`priv/mobile/PROTOCOL.md`).
+    test "refuses a field outside its bound" do
+      config = Config.normalize([])
+
+      malformed = [
+        %{"source" => "phone_screen"},
+        %{"source" => nil},
+        %{"jpeg" => "not base64!"},
+        %{"jpeg" => ""},
+        %{"jpeg" => Base.encode64("GIF89a")},
+        %{"width" => 0},
+        %{"height" => 4_097},
+        %{"width" => "768"},
+        %{"captured_ms" => -1}
+      ]
+
+      for fields <- malformed do
+        assert {:error, :invalid_frame} =
+                 Protocol.decode_client_event(frame_line(fields), config),
+               "took #{inspect(fields)}"
+      end
+
+      assert {:error, :invalid_frame} =
+               Protocol.decode_client_event(~s({"type":"frame","source":"camera"}), config)
+    end
+
+    test "takes a JPEG of up to 60 KiB and refuses a larger one" do
+      config = Config.normalize([])
+      max = Protocol.frame_max_jpeg_bytes()
+      largest = @jpeg <> :binary.copy(<<0>>, max - byte_size(@jpeg))
+
+      assert max == 60 * 1_024
+
+      assert {:ok, %{payload: %{"jpeg" => ^largest}}} =
+               Protocol.decode_client_event(
+                 frame_line(%{"jpeg" => Base.encode64(largest)}),
+                 config
+               )
+
+      too_large = Base.encode64(largest <> <<0>>)
+
+      assert {:error, :frame_too_large} =
+               Protocol.decode_client_event(frame_line(%{"jpeg" => too_large}), config)
+    end
+
+    defp frame_line(fields) do
+      %{
+        "type" => "frame",
+        "source" => "camera",
+        "jpeg" => Base.encode64(@jpeg),
+        "width" => 768,
+        "height" => 432
+      }
+      |> Map.merge(fields)
+      |> Jason.encode!()
+    end
   end
 
   # v5, the call that ends itself (M96): one server event, a normal end the

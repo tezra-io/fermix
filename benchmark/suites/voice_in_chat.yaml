@@ -576,7 +576,7 @@ scenarios:
           the owner's chat, since the voice cannot show it. Send it there when the owner
           asks to see one, and say in your reply that it is in the chat.
 
-          The owner's phone camera is on, but there is no current picture of what it
+          The owner's camera is on, but there is no current picture of what it
           shows. Say you cannot see it right now, and do not guess what it shows.
 
           user: what am I holding right now?

@@ -22,10 +22,15 @@ defmodule FermixCore.Realtime.CallClient do
       the session contract);
     * the command verbs, each refused under an engine that has no clause for
       it: `task_cancel` only on the task engines, `playback_progress` only on
-      Grok, and the camera (`camera`, Realtime v4) only on the task engines,
-      from an endpoint that can carry its frames whose hello said it has one,
-      and on only while the owner's `camera_share` is (the one refusal that
-      leaves the call up);
+      Grok, and what the call shows (`camera`, Realtime v4; `screen`, v6) only
+      on the task engines, from an endpoint that can carry its stills whose
+      hello said it has the source, and on only while the owner's
+      `camera_share` or `screen_share` is (the refusals that leave the call
+      up);
+    * the call's stills, whichever transport carried them (a phone's
+      `call_frame`, the Mac's `frame`): one source shown at a time, a still
+      taken only while its source is on and within `CallFrames`' bounds, and
+      any other dropped, counted by why and logged, the call going on;
     * the ordered flush of frames the session already queued before the
       call's own last word, and teardown;
     * the mapping of the wire's decoded events to the verbs (`event/2`), shared
@@ -75,6 +80,7 @@ defmodule FermixCore.Realtime.CallClient do
   alias FermixCore.Accessories.Store, as: AccessoryStore
   alias FermixCore.Accessories.VoiceDevice
   alias FermixCore.Memory.Config, as: MemoryConfig
+  alias FermixCore.Realtime.CallFrames
   alias FermixCore.Realtime.Config
   alias FermixCore.Realtime.DeviceIdentity
   alias FermixCore.Realtime.Endpoint
@@ -82,7 +88,6 @@ defmodule FermixCore.Realtime.CallClient do
   alias FermixCore.Realtime.SessionControl
   alias FermixCore.Realtime.SessionGuard
   alias FermixCore.Realtime.SessionSupervisor
-  alias FermixCore.Realtime.VoiceBridge
   alias FermixCore.Setup.ConfigStore
 
   require Logger
@@ -93,6 +98,10 @@ defmodule FermixCore.Realtime.CallClient do
   @engine_min_protocol_version %{"openai_realtime" => 1, "openai_live" => 2, "xai_realtime" => 3}
   # The wire version that added `camera` and the hello's `camera` flag (M87).
   @camera_min_protocol_version 4
+  # The wire version that added `screen`, `frame` and the hello's `screen`
+  # flag, and the Mac's `camera` with them (M117): an endpoint whose stills
+  # ride the Realtime wire shows nothing below it.
+  @frame_min_protocol_version 6
   # The wire version that added `call_ended`, the end a session starts itself
   # when the owner says goodbye (M96): an older peer would show it as a
   # failure, so its session never ends a call that way.
@@ -120,10 +129,15 @@ defmodule FermixCore.Realtime.CallClient do
     session_guard: SessionGuard,
     # How long `task_cancel` and `call_stop` wait for the session (moduledoc).
     deadline_ms: :infinity,
-    # Whether the peer's `client_hello` said its endpoint has a camera (v4),
-    # and whether the session has the camera on (`camera/2`).
+    # Whether the peer's `client_hello` said its endpoint has a camera (v4)
+    # and shares a screen (v6), which of them the session has on (`camera/2`,
+    # `screen/2`), and the bounds on its stills (`frame/4`).
     camera?: false,
-    camera_on?: false,
+    screen?: false,
+    sharing: nil,
+    frames: CallFrames.new(),
+    # The call's monotonic clock in milliseconds: when a wire `frame` came.
+    clock: nil,
     # The owner's voice device and the accessory switch, read at the Mac's
     # `call_start` (`Accessories.VoiceDevice.refusal/3`).
     voice_device: nil,
@@ -146,11 +160,16 @@ defmodule FermixCore.Realtime.CallClient do
           session_guard: GenServer.server(),
           deadline_ms: timeout(),
           camera?: boolean(),
-          camera_on?: boolean(),
+          screen?: boolean(),
+          sharing: source() | nil,
+          frames: CallFrames.t(),
+          clock: (-> integer()),
           voice_device: (-> VoiceDevice.read()),
           accessories_enabled?: (-> boolean())
         }
   @type result :: {:cont, t()} | {:stop, t()}
+  @typedoc "What a call can show a task engine's agent."
+  @type source :: :camera | :screen
 
   @doc """
   A connection's call half, once the peer's version is known. Required:
@@ -167,6 +186,7 @@ defmodule FermixCore.Realtime.CallClient do
       __MODULE__,
       opts
       |> Keyword.put_new(:session_starter, &start_session/1)
+      |> Keyword.put_new(:clock, &monotonic_ms/0)
       |> Keyword.put_new(:voice_device, &chosen_voice_device/0)
       |> Keyword.put_new(:accessories_enabled?, &AccessoriesConfig.enabled?/0)
       |> Keyword.update!(:protocol_version, &positive_version!/1)
@@ -174,6 +194,8 @@ defmodule FermixCore.Realtime.CallClient do
       |> Keyword.update!(:emit, fn emit when is_function(emit, 1) -> emit end)
       |> Keyword.update(:deadline_ms, :infinity, &deadline!/1)
       |> Keyword.update(:camera?, false, fn camera? when is_boolean(camera?) -> camera? end)
+      |> Keyword.update(:screen?, false, fn screen? when is_boolean(screen?) -> screen? end)
+      |> Keyword.update!(:clock, fn clock when is_function(clock, 0) -> clock end)
       |> Keyword.update!(:voice_device, fn read when is_function(read, 0) -> read end)
       |> Keyword.update!(:accessories_enabled?, fn read when is_function(read, 0) -> read end)
     )
@@ -284,6 +306,12 @@ defmodule FermixCore.Realtime.CallClient do
   def event(%__MODULE__{} = client, %{type: "camera", payload: %{"on" => on?}}),
     do: camera(client, on?)
 
+  def event(%__MODULE__{} = client, %{type: "screen", payload: %{"on" => on?}}),
+    do: screen(client, on?)
+
+  def event(%__MODULE__{} = client, %{type: "frame", payload: payload}),
+    do: wire_frame(client, payload)
+
   def event(%__MODULE__{} = client, %{type: "call_stop"}), do: call_stop(client)
 
   @doc """
@@ -339,33 +367,59 @@ defmodule FermixCore.Realtime.CallClient do
   end
 
   @doc """
-  Turns the call's camera on or off (Realtime v4, M87 Phase 2); `camera_on?`
-  is then the state the session holds. Taken from an endpoint that can carry a
-  camera's frames (`Endpoint.camera?/1`) whose hello at version 4 or later said
-  it has one, on a task engine: anything else is the peer's bug, refused in
-  that order with `unsupported_by_endpoint` or `unsupported_by_engine`, and the
-  connection ends. Turning it on also needs the owner's `camera_share`, as the
-  call's config holds it: the owner may turn it off after the peer last
-  heard, so `camera_off` refuses that one event, the camera stays off and the
-  call goes on. The session hears of none of these.
+  Turns the call's camera on or off: a phone's (Realtime v4, M87 Phase 2) or
+  the Mac's (v6, M117). The rules are `share/3`'s.
   """
   @spec camera(t(), boolean()) :: result()
-  def camera(%__MODULE__{} = client, on?) when is_boolean(on?) do
-    case camera_refusal(client, on?) do
-      nil -> camera_applied(command(client, &client.session_module.camera(&1, on?)), on?)
-      :camera_off -> refuse_event(:camera_off, client)
-      reason -> stop_with(reason, client)
+  def camera(%__MODULE__{} = client, on?) when is_boolean(on?), do: share(client, :camera, on?)
+
+  @doc "Turns the Mac's screen share on or off (Realtime v6, M117). The rules are `share/3`'s."
+  @spec screen(t(), boolean()) :: result()
+  def screen(%__MODULE__{} = client, on?) when is_boolean(on?), do: share(client, :screen, on?)
+
+  @doc """
+  Hands the session `source`'s newest still, come at `at` on the call's
+  clock, or drops it. Taken only while `source` is the one the call shows and
+  within `CallFrames`' bounds; any other is dropped, counted by why and
+  logged at `CallFrames.logged?/1`, and the call goes on. The adapter has
+  already checked the still is a JPEG within the wire's size.
+  """
+  @spec frame(t(), source(), binary(), integer()) :: result()
+  def frame(%__MODULE__{sharing: source} = client, source, jpeg, at)
+      when source in [:camera, :screen] and is_binary(jpeg) and is_integer(at) do
+    case CallFrames.admit(client.frames, jpeg, at) do
+      {:ok, frames} ->
+        still = %{source: source, mime_type: "image/jpeg", data: jpeg}
+        command(%{client | frames: frames}, &client.session_module.frame(&1, still))
+
+      {:drop, reason, count, frames} ->
+        {:cont, log_drop(%{client | frames: frames}, source, reason, count)}
     end
   end
 
+  def frame(%__MODULE__{} = client, source, jpeg, at)
+      when source in [:camera, :screen] and is_binary(jpeg) and is_integer(at),
+      do: {:cont, drop_frame(client, source, off_reason(source))}
+
   @doc """
-  Hands the session the camera's newest frame, or `nil` to let it go (M87
-  Phase 2). The frames ride the adapter's own transport, which bounds them
-  and sends one only while the camera it turned on through `camera/2` is on.
+  Counts a still the adapter dropped for a reason of its own (a phone's
+  frame from a session that is not the call's), logged as `frame/4` logs.
   """
-  @spec frame(t(), VoiceBridge.frame_input() | nil) :: result()
-  def frame(%__MODULE__{} = client, frame) when is_map(frame) or is_nil(frame),
-    do: command(client, &client.session_module.camera_frame(&1, frame))
+  @spec drop_frame(t(), source(), CallFrames.reason()) :: t()
+  def drop_frame(%__MODULE__{} = client, source, reason) when source in [:camera, :screen] do
+    {count, frames} = CallFrames.drop(client.frames, reason)
+    log_drop(%{client | frames: frames}, source, reason, count)
+  end
+
+  @doc """
+  Lets the session's held still go: the phone's detach, whose session no
+  longer holds that frame. The source stays on.
+  """
+  @spec let_frame_go(t()) :: result()
+  def let_frame_go(%__MODULE__{sharing: nil} = client), do: {:cont, client}
+
+  def let_frame_go(%__MODULE__{} = client),
+    do: command(client, &client.session_module.frame(&1, nil))
 
   @doc """
   Ends the CALL but keeps the connection for a fresh one. The session's last
@@ -395,13 +449,13 @@ defmodule FermixCore.Realtime.CallClient do
   def session_down(%__MODULE__{session: session} = client, {:shutdown, :goodbye})
       when is_pid(session) do
     _ = SessionGuard.release(client.session_guard)
-    {:ended, %{client | session: nil, session_ref: nil, camera_on?: false}}
+    {:ended, shows_nothing(%{client | session: nil, session_ref: nil})}
   end
 
   def session_down(%__MODULE__{session: session} = client, reason) when is_pid(session) do
     _ = client.emit.(error_frame({:session_down, reason}))
     _ = SessionGuard.release(client.session_guard)
-    {:stop, %{client | session: nil, session_ref: nil}}
+    {:stop, shows_nothing(%{client | session: nil, session_ref: nil})}
   end
 
   @doc """
@@ -423,7 +477,7 @@ defmodule FermixCore.Realtime.CallClient do
     end
 
     _ = SessionGuard.release(client.session_guard)
-    %{client | session: nil, session_ref: nil, camera_on?: false}
+    shows_nothing(%{client | session: nil, session_ref: nil})
   end
 
   def teardown(%__MODULE__{} = client), do: client
@@ -438,21 +492,104 @@ defmodule FermixCore.Realtime.CallClient do
 
   def error_frame(reason), do: %{type: "error", reason: reason_to_string(reason)}
 
-  defp camera_refusal(client, on?) do
+  # What the call shows (Realtime v4's `camera`, v6's `screen`). Taken from
+  # an endpoint that can carry the source's stills (`Endpoint.camera?/1`,
+  # `Endpoint.screen?/1`) whose hello at the source's version said it has it,
+  # on a task engine: anything else is the peer's bug, refused in that order
+  # with `unsupported_by_endpoint` or `unsupported_by_engine`, and the
+  # connection ends. Turning a source on also needs the owner's
+  # `camera_share` or `screen_share`, as the call's config holds it: the
+  # owner may turn it off after the peer last heard, so `camera_off` or
+  # `screen_off` refuses that one event, nothing changes and the call goes
+  # on. The session hears of none of these. One source at a time: on turns
+  # the other off; off of the source not on changes nothing.
+  defp share(client, source, on?) do
+    case share_refusal(client, source, on?) do
+      nil -> show(client, next_sharing(client.sharing, source, on?))
+      :off -> refuse_event(off_reason(source), client)
+      reason -> stop_with(reason, client)
+    end
+  end
+
+  defp share_refusal(client, source, on?) do
     cond do
-      not camera_endpoint?(client) -> :unsupported_by_endpoint
+      not share_endpoint?(client, source) -> :unsupported_by_endpoint
       not Config.hands_off_tasks?(client.config) -> :unsupported_by_engine
-      on? and not client.config.camera_share? -> :camera_off
+      on? and not share_allowed?(client.config, source) -> :off
       true -> nil
     end
   end
 
-  defp camera_applied({:cont, client}, on?), do: {:cont, %{client | camera_on?: on?}}
-  defp camera_applied({:stop, client}, _on?), do: {:stop, client}
-
-  defp camera_endpoint?(client) do
+  defp share_endpoint?(client, :camera) do
     Endpoint.camera?(client.endpoint) and client.camera? and
-      client.protocol_version >= @camera_min_protocol_version
+      client.protocol_version >= share_min_protocol_version(client.endpoint)
+  end
+
+  defp share_endpoint?(client, :screen) do
+    Endpoint.screen?(client.endpoint) and client.screen? and
+      client.protocol_version >= @frame_min_protocol_version
+  end
+
+  # A phone's camera came at v4, its stills on its own transport; the Mac's
+  # sources came at v6 with the wire's `frame`.
+  defp share_min_protocol_version(endpoint) do
+    if Endpoint.wire_frames?(endpoint),
+      do: @frame_min_protocol_version,
+      else: @camera_min_protocol_version
+  end
+
+  # The sources a call can show, as `share_refusal/3` would take them: the
+  # session says who sees them only when there is one (`call_ready`'s
+  # `seen_by`), so a client shows its controls only then.
+  defp shows(client) do
+    for source <- [:camera, :screen],
+        share_endpoint?(client, source),
+        Config.hands_off_tasks?(client.config),
+        share_allowed?(client.config, source),
+        do: source
+  end
+
+  defp share_allowed?(config, :camera), do: config.camera_share?
+  defp share_allowed?(config, :screen), do: config.screen_share?
+
+  defp next_sharing(_sharing, source, true), do: source
+  defp next_sharing(source, source, false), do: nil
+  defp next_sharing(sharing, _source, false), do: sharing
+
+  defp show(%{sharing: sharing} = client, sharing), do: {:cont, client}
+
+  defp show(client, sharing) do
+    case command(client, &client.session_module.sharing(&1, sharing)) do
+      {:cont, client} -> {:cont, shown(client, sharing)}
+      {:stop, client} -> {:stop, client}
+    end
+  end
+
+  defp shown(client, sharing), do: %{client | sharing: sharing}
+
+  defp shows_nothing(client), do: %{client | sharing: nil, frames: CallFrames.new()}
+
+  # A still on the Realtime wire is the Mac's alone, from v6: any other peer
+  # sending one is refused, and the connection ends.
+  defp wire_frame(client, %{"source" => source, "jpeg" => jpeg}) do
+    if Endpoint.wire_frames?(client.endpoint) and
+         client.protocol_version >= @frame_min_protocol_version,
+       do: frame(client, source, jpeg, client.clock.()),
+       else: stop_with(:unsupported_by_endpoint, client)
+  end
+
+  defp off_reason(:camera), do: :camera_off
+  defp off_reason(:screen), do: :screen_off
+
+  defp log_drop(client, source, reason, count) do
+    if CallFrames.logged?(count) do
+      Logger.info(
+        "voice: #{Endpoint.format(client.endpoint)}'s call dropped a #{source} frame " <>
+          "(#{reason}); #{count} so far"
+      )
+    end
+
+    client
   end
 
   defp start_call(client) do
@@ -483,6 +620,7 @@ defmodule FermixCore.Realtime.CallClient do
       |> Keyword.put(:companion, self())
       |> Keyword.put(:endpoint, client.endpoint)
       |> Keyword.put(:ends_on_goodbye, client.protocol_version >= @goodbye_min_protocol_version)
+      |> Keyword.put(:shows, shows(client))
       |> Keyword.put(:session_supervisor, client.session_supervisor)
       |> Keyword.put_new(:task_supervisor, client.task_supervisor)
 
@@ -618,8 +756,8 @@ defmodule FermixCore.Realtime.CallClient do
     {:stop, client}
   end
 
-  # The one refusal that does not end the call: the event is answered with its
-  # `error` and dropped.
+  # The refusals that do not end the call (a source turned on while its share
+  # setting is off): the event is answered with its `error` and dropped.
   defp refuse_event(reason, client) do
     _ = client.emit.(error_frame(reason))
     {:cont, client}
@@ -633,6 +771,8 @@ defmodule FermixCore.Realtime.CallClient do
       SessionSupervisor.start_session(session_supervisor, started_opts)
     end
   end
+
+  defp monotonic_ms, do: System.monotonic_time(:millisecond)
 
   defp positive_version!(version) when is_integer(version) and version > 0, do: version
 

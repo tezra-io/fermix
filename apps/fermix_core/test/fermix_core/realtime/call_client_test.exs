@@ -18,8 +18,11 @@ defmodule FermixCore.Realtime.CallClientTest do
   alias FermixCore.Setup.ConfigStore
   alias FermixTestSupport.CallLeases
 
+  require Logger
+
   @robot {:accessory, "desk-robot"}
   @phone {:phone, "0d7f6a52-91c3-4b8e-a1f0-5e2d9c4b7a13"}
+  @jpeg <<0xFF, 0xD8, 0xFF, 0xE0, "a still">>
 
   # A session double. `call_start` queues a frame for the adapter, then answers
   # what the test scripted; `call_stop` tells the test and ends the session; a
@@ -37,8 +40,8 @@ defmodule FermixCore.Realtime.CallClientTest do
     def call_stop(pid), do: GenServer.call(pid, :call_stop)
     def cancel_task(pid, id), do: GenServer.call(pid, {:forwarded, {:cancel_task, id}})
     def mute(pid, enabled?), do: GenServer.call(pid, {:forwarded, {:mute, enabled?}})
-    def camera(pid, on?), do: GenServer.call(pid, {:forwarded, {:camera, on?}})
-    def camera_frame(pid, frame), do: GenServer.cast(pid, {:forwarded, {:camera_frame, frame}})
+    def sharing(pid, source), do: GenServer.call(pid, {:forwarded, {:sharing, source}})
+    def frame(pid, frame), do: GenServer.cast(pid, {:forwarded, {:frame, frame}})
 
     def playback_progress(pid, id, played_ms, drained?),
       do: GenServer.call(pid, {:forwarded, {:playback_progress, id, played_ms, drained?}})
@@ -387,83 +390,196 @@ defmodule FermixCore.Realtime.CallClientTest do
     end
   end
 
-  # M87 Phase 2, Realtime v4: the camera is a phone's, on a task engine, and
-  # only when its hello said it has one: anything else is the peer's bug and
-  # ends the connection with its reason, before the session hears of it.
-  # Turning it on also needs the owner's camera_share, which can go off
-  # between the phone's hello_ack and its call: that refuses the one event and
-  # the call goes on, the camera off.
-  describe "the phone's camera" do
-    test "reaches a task engine's session from a phone whose v4 hello has one", ctx do
+  # What a call shows a task engine's agent (M87 Phase 2, M117): a phone's
+  # camera from Realtime v4, and the Mac's camera or a screen from v6, each
+  # only when the endpoint's hello said it has one; anything else is the
+  # peer's bug and ends the connection with its reason, before the session
+  # hears of it. Turning a source on also needs the owner's `camera_share` or
+  # `screen_share`, which can go off after the peer last heard: that refuses
+  # the one event and the call goes on. One source at a time.
+  describe "what a call shows" do
+    # M117: the session says who sees what the call shows (`call_ready`'s
+    # `seen_by`) only when the call can show something, so a client shows its
+    # camera and screen controls only then: the sources this endpoint's hello
+    # offered at their version, on a task engine, whose setting is on.
+    test "the session is told the sources the call can show", ctx do
+      realtime =
+        Config.normalize(enabled: true, engine: "openai_realtime", model: "gpt-realtime-2")
+
+      no_screen =
+        Config.normalize(
+          enabled: true,
+          engine: "openai_live",
+          model: "gpt-live-1",
+          screen_share: false
+        )
+
+      mac = [camera?: true, screen?: true, protocol_version: 6]
+
+      for {config, opts, shows} <- [
+            {live_config(), mac, [:camera, :screen]},
+            {no_screen, mac, [:camera]},
+            {live_config(), [camera?: true, screen?: true, protocol_version: 5], []},
+            {live_config(), [endpoint: @phone, camera?: true, protocol_version: 4], [:camera]},
+            {live_config(), [endpoint: {:computer, "studio"}] ++ mac, []},
+            {realtime, mac, []}
+          ] do
+        client = new_client(ctx, [config: config] ++ opts)
+        assert {:cont, client} = CallClient.call_start(client)
+        assert_receive {:session_started, _session, session_opts}
+        assert Keyword.fetch!(session_opts, :shows) == shows, inspect({config.engine, opts})
+        assert {:cont, _client} = CallClient.call_stop(client)
+      end
+    end
+
+    test "a phone's camera reaches a task engine's session, with its stills", ctx do
       client = camera_client(ctx, live_config())
 
-      refute client.camera_on?
+      assert client.sharing == nil
 
       assert {:cont, client} =
                CallClient.event(client, %{type: "camera", payload: %{"on" => true}})
 
-      assert_receive {:forwarded, {:camera, true}}
-      assert client.camera_on?
+      assert_receive {:forwarded, {:sharing, :camera}}
+      assert client.sharing == :camera
+
+      assert {:cont, client} = CallClient.frame(client, :camera, @jpeg, 0)
+      assert_receive {:forwarded, {:frame, %{source: :camera, data: @jpeg} = frame}}
+      assert frame.mime_type == "image/jpeg"
+
+      assert {:cont, client} = CallClient.let_frame_go(client)
+      assert_receive {:forwarded, {:frame, nil}}
 
       assert {:cont, client} = CallClient.camera(client, false)
-      assert_receive {:forwarded, {:camera, false}}
-      refute client.camera_on?
+      assert_receive {:forwarded, {:sharing, nil}}
+      assert client.sharing == nil
 
-      frame = %{mime_type: "image/jpeg", data: "jpeg"}
-      assert {:cont, client} = CallClient.frame(client, frame)
-      assert_receive {:forwarded, {:camera_frame, ^frame}}
-
-      assert {:cont, client} = CallClient.frame(client, nil)
-      assert_receive {:forwarded, {:camera_frame, nil}}
-
-      # The call's end takes the camera with its session.
+      # The call's end takes what it showed with its session.
       assert {:cont, client} = CallClient.camera(client, true)
-      refute CallClient.teardown(client).camera_on?
+      assert CallClient.teardown(client).sharing == nil
     end
 
-    test "is refused from an endpoint that has none", ctx do
+    test "the Mac shows its camera or a screen at v6, one at a time", ctx do
+      client = mac_client(ctx, live_config())
+
+      assert {:cont, client} =
+               CallClient.event(client, %{type: "screen", payload: %{"on" => true}})
+
+      assert_receive {:forwarded, {:sharing, :screen}}
+      assert {:cont, client} = CallClient.event(client, frame_event(:screen, @jpeg))
+      assert_receive {:forwarded, {:frame, %{source: :screen, data: @jpeg}}}
+
+      # The camera turns the screen off; the screen's next still is dropped.
+      assert {:cont, client} = CallClient.camera(client, true)
+      assert_receive {:forwarded, {:sharing, :camera}}
+      assert client.sharing == :camera
+      set_clock(1_000)
+      assert {:cont, client} = CallClient.event(client, frame_event(:screen, "late"))
+      refute_received {:forwarded, {:frame, %{data: "late"}}}
+
+      # The camera's still is taken, the screen's bytes or not.
+      assert {:cont, client} = CallClient.event(client, frame_event(:camera, @jpeg))
+      assert_receive {:forwarded, {:frame, %{source: :camera, data: @jpeg}}}
+
+      # Turning off the source that is not on changes nothing.
+      assert {:cont, client} = CallClient.screen(client, false)
+      refute_received {:forwarded, {:sharing, _source}}
+      assert client.sharing == :camera
+
+      assert {:cont, client} = CallClient.screen(client, true)
+      assert_receive {:forwarded, {:sharing, :screen}}
+      assert %{screen_off: 1} = client.frames.dropped
+      assert CallClient.teardown(client).frames.dropped == %{}
+    end
+
+    test "a still is held to the call's bounds; a drop is counted and logged", ctx do
+      client = mac_client(ctx, live_config())
+      {:cont, client} = CallClient.screen(client, true)
+      assert_receive {:forwarded, {:sharing, :screen}}
+      {:cont, client} = CallClient.event(client, frame_event(:screen, @jpeg))
+      assert_receive {:forwarded, {:frame, %{data: @jpeg}}}
+
+      set_clock(500)
+      log_drops()
+
+      {{:cont, client}, log} =
+        ExUnit.CaptureLog.with_log([level: :info], fn ->
+          CallClient.event(client, frame_event(:screen, @jpeg <> "moved"))
+        end)
+
+      assert log =~ "desktop's call dropped a screen frame (too_soon); 1 so far"
+      # The same picture a second later is taken: it keeps the held still current.
+      set_clock(1_000)
+      {:cont, client} = CallClient.event(client, frame_event(:screen, @jpeg))
+      assert_receive {:forwarded, {:frame, %{data: @jpeg}}}
+      {:cont, client} = CallClient.event(client, frame_event(:camera, @jpeg))
+      refute_received {:forwarded, {:frame, _frame}}
+      assert client.frames.dropped == %{too_soon: 1, camera_off: 1}
+    end
+
+    test "a frame from a session that is not the call's is counted", ctx do
+      client = camera_client(ctx, live_config())
+      log_drops()
+
+      log =
+        ExUnit.CaptureLog.capture_log([level: :info], fn ->
+          client = CallClient.drop_frame(client, :camera, :not_attached)
+          assert client.frames.dropped == %{not_attached: 1}
+        end)
+
+      assert log =~ "call dropped a camera frame (not_attached); 1 so far"
+    end
+
+    test "is refused from an endpoint, or a hello, that does not have it", ctx do
       refusals = [
-        new_client(ctx,
-          endpoint: :desktop,
-          config: live_config(),
-          camera?: true,
-          protocol_version: 4
-        ),
-        new_client(ctx,
-          endpoint: @robot,
-          config: live_config(),
-          camera?: true,
-          protocol_version: 4
-        ),
-        new_client(ctx,
-          endpoint: @phone,
-          config: live_config(),
-          camera?: false,
-          protocol_version: 4
-        ),
-        new_client(ctx,
-          endpoint: @phone,
-          config: live_config(),
-          camera?: true,
-          protocol_version: 3
-        )
+        {:camera, desktop: [camera?: true, protocol_version: 5]},
+        {:camera, desktop: [camera?: false, protocol_version: 6]},
+        {:camera, robot: [camera?: true, protocol_version: 6]},
+        {:camera, phone: [camera?: false, protocol_version: 4]},
+        {:camera, phone: [camera?: true, protocol_version: 3]},
+        {:camera, computer: [camera?: true, protocol_version: 6]},
+        {:screen, desktop: [screen?: true, protocol_version: 5]},
+        {:screen, desktop: [screen?: false, protocol_version: 6]},
+        {:screen, robot: [screen?: true, protocol_version: 6]},
+        {:screen, phone: [camera?: true, screen?: true, protocol_version: 6]},
+        {:screen, computer: [screen?: true, protocol_version: 6]}
       ]
 
-      for client <- refusals do
-        {:cont, client} = CallClient.call_start(client)
-        assert_receive {:realtime, %{type: "state", state: "listening"}}
+      for {source, [{endpoint, opts}]} <- refusals do
+        client = started_client(ctx, live_config(), [endpoint: endpoint(endpoint)] ++ opts)
 
-        assert {:stop, client} = CallClient.camera(client, true)
+        assert {:stop, client} = share(client, source, true)
         assert_receive {:emitted, %{type: "error", reason: "unsupported_by_endpoint"}}
         # One session per adapter process: the next client's call needs this one gone.
         %CallClient{session: nil} = CallClient.teardown(client)
       end
 
-      refute_received {:forwarded, {:camera, _on?}}
+      refute_received {:forwarded, {:sharing, _source}}
+    end
+
+    test "a still on the wire is the Mac's alone", ctx do
+      for endpoint <- [@phone, @robot, {:computer, "studio"}] do
+        client =
+          started_client(ctx, live_config(),
+            endpoint: endpoint,
+            camera?: true,
+            protocol_version: 6
+          )
+
+        assert {:stop, client} = CallClient.event(client, frame_event(:camera, @jpeg))
+        assert_receive {:emitted, %{type: "error", reason: "unsupported_by_endpoint"}}
+        %CallClient{session: nil} = CallClient.teardown(client)
+      end
+
+      client = started_client(ctx, live_config(), camera?: true, protocol_version: 5)
+      assert {:stop, _client} = CallClient.event(client, frame_event(:camera, @jpeg))
+      assert_receive {:emitted, %{type: "error", reason: "unsupported_by_endpoint"}}
+      refute_received {:forwarded, {:frame, _frame}}
     end
 
     # A phone's call never starts under OpenAI Realtime (`engine_not_for_phones`),
-    # so a camera there is refused for the engine before any session is asked.
+    # so a camera there is refused for the engine before any session is asked;
+    # the Mac's call does start there, and neither source is the engine's.
     test "is refused under OpenAI Realtime", ctx do
       realtime = Config.normalize(enabled: true)
 
@@ -473,20 +589,37 @@ defmodule FermixCore.Realtime.CallClientTest do
       assert {:stop, _client} = CallClient.camera(client, true)
       assert_receive {:emitted, %{type: "error", reason: "unsupported_by_engine"}}
       refute_received {:session_started, _session, _opts}
+
+      for source <- [:camera, :screen] do
+        client =
+          new_client(ctx, config: realtime, camera?: true, screen?: true, protocol_version: 6)
+
+        assert {:stop, _client} = share(client, source, true)
+        assert_receive {:emitted, %{type: "error", reason: "unsupported_by_engine"}}
+      end
     end
 
-    test "on is refused while camera_share is off, the call going on; off is always taken",
+    test "on is refused while its share setting is off, the call going on; off is taken",
          ctx do
-      config = Config.normalize(enabled: true, engine: "xai_realtime", camera_share: false)
-      client = camera_client(ctx, config)
+      config =
+        Config.normalize(
+          enabled: true,
+          engine: "xai_realtime",
+          camera_share: false,
+          screen_share: false
+        )
+
+      client = mac_client(ctx, config)
 
       assert {:cont, client} = CallClient.camera(client, true)
       assert_receive {:emitted, %{type: "error", reason: "camera_off"}}
-      refute_received {:forwarded, {:camera, true}}
-      refute client.camera_on?
+      assert {:cont, client} = CallClient.screen(client, true)
+      assert_receive {:emitted, %{type: "error", reason: "screen_off"}}
+      refute_received {:forwarded, {:sharing, _source}}
+      assert client.sharing == nil
 
-      assert {:cont, _client} = CallClient.camera(client, false)
-      assert_receive {:forwarded, {:camera, false}}
+      assert {:cont, _client} = CallClient.screen(client, false)
+      refute_received {:emitted, _frame}
     end
   end
 
@@ -736,6 +869,8 @@ defmodule FermixCore.Realtime.CallClientTest do
       task_supervisor: ctx.tasks,
       deadline_ms: Keyword.get(opts, :deadline_ms, :infinity),
       camera?: Keyword.get(opts, :camera?, false),
+      screen?: Keyword.get(opts, :screen?, false),
+      clock: fn -> Process.get(:call_client_clock, 0) end,
       voice_device: Keyword.get(opts, :voice_device, fn -> {:ok, :desktop} end),
       accessories_enabled?: Keyword.get(opts, :accessories_enabled?, fn -> true end)
     )
@@ -744,6 +879,40 @@ defmodule FermixCore.Realtime.CallClientTest do
   # A phone's call at v4 whose hello said it has a camera, up under `config`.
   defp camera_client(ctx, config),
     do: started_client(ctx, config, endpoint: @phone, camera?: true, protocol_version: 4)
+
+  # The Mac's call at v6 whose hello said it has a camera and shares a screen.
+  defp mac_client(ctx, config),
+    do: started_client(ctx, config, camera?: true, screen?: true, protocol_version: 6)
+
+  defp share(client, :camera, on?), do: CallClient.camera(client, on?)
+  defp share(client, :screen, on?), do: CallClient.screen(client, on?)
+
+  defp endpoint(:desktop), do: :desktop
+  defp endpoint(:robot), do: @robot
+  defp endpoint(:phone), do: @phone
+  defp endpoint(:computer), do: {:computer, "studio"}
+
+  # The suite logs warnings and up; the call's drop lines are info.
+  defp log_drops do
+    Logger.put_module_level(CallClient, :info)
+    on_exit(fn -> Logger.delete_module_level(CallClient) end)
+  end
+
+  # The call's clock, read in the test's own process, where every verb runs.
+  defp set_clock(ms), do: Process.put(:call_client_clock, ms)
+
+  # A `frame` as `Protocol.decode_client_event/2` hands it on.
+  defp frame_event(source, jpeg) do
+    payload = %{
+      "source" => source,
+      "jpeg" => jpeg,
+      "width" => 640,
+      "height" => 480,
+      "captured_ms" => nil
+    }
+
+    %{type: "frame", payload: payload}
+  end
 
   # A client whose call is up under `config`, its start's frames drained.
   defp started_client(ctx, config, opts \\ []) do

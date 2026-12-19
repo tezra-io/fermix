@@ -1190,8 +1190,9 @@ def paired_phone_lines(port: int) -> list[str]:
 def voice_lines(engine: str, conversation: str = "chat") -> list[str]:
     """Voice on with one task engine, for the `drive: voice` suites. Turning
     voice on is the one human decision a voice case needs, on either engine:
-    neither has a consent of its own (`screen_share` is read only by the
-    Realtime engine, `camera_share` only by a phone's call). The call's
+    neither has a consent of its own that is off by default (`camera_share`
+    and `screen_share`, which a call reads before it shows the agent a camera
+    or a screen, are on until the owner turns them off). The call's
     conversation is the product default (the chat), so the cases see what an
     owner's call does, unless `conversation` is `private`. No other gate is
     granted: computer history stays off (above), so nothing it guards can reach

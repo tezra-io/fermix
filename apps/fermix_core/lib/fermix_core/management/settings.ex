@@ -494,8 +494,8 @@ defmodule FermixCore.Management.Settings do
   # both are real: choosing a transcription backend snaps the shared model key to
   # that backend's default (the key is shared across backends and an
   # OpenAI-shaped model on Deepgram fails at the provider), and choosing a voice
-  # model of another engine moves the engine, the voice, the reasoning effort
-  # and, onto Grok, screen sharing with it.
+  # model of another engine moves the engine, the voice, the reasoning effort,
+  # the conversation and the camera switch with it.
   defp side_effects(before, current, switch) do
     transcription_side_effects(before, current) ++ engine_side_effects(switch)
   end
@@ -524,7 +524,6 @@ defmodule FermixCore.Management.Settings do
         Keyword.has_key?(previous, :conversation),
         Keyword.has_key?(now, :conversation)
       ) ++
-      screen_share_sentence(screen_share?(previous), screen_share?(now), realtime_engine(now)) ++
       camera_share_sentence(camera_share(previous), camera_share(now))
   end
 
@@ -555,37 +554,14 @@ defmodule FermixCore.Management.Settings do
 
   defp conversation_sentence(_previous, _now), do: []
 
-  # Grok has no continuous screen perception, so the journey onto it turns the
-  # switch off and the journey off it turns it back on. Only Realtime shares the
-  # screen, so the switch coming back on is news only there: a task engine
-  # takes no images whatever it says.
-  defp screen_share_sentence(true, false, _engine),
-    do: ["Screen sharing during calls was turned off because this engine does not support it."]
-
-  defp screen_share_sentence(false, true, engine) do
-    if RealtimeConfig.hands_off_tasks?(%RealtimeConfig{engine: engine}),
-      do: [],
-      else: ["Screen sharing during calls was turned back on."]
-  end
-
-  defp screen_share_sentence(_previous, _now, _engine), do: []
-
-  # An absent key is the struct default, which is on.
-  defp screen_share?(block),
-    do: Keyword.get(block, :screen_share, %RealtimeConfig{}.screen_share?) == true
-
-  # A task-engine setting (M87 Phase 2): the journey onto the Realtime engine,
-  # which takes no calls from the phone, drops it, and the journey back puts it
+  # A task-engine setting (M87 Phase 2, M117): the journey onto the Realtime
+  # engine, whose calls show no camera, drops it, and the journey back puts it
   # on. A switch the owner turned off on Live stays off on Grok and is no news.
   defp camera_share_sentence(previous, nil) when is_boolean(previous),
-    do: [
-      "Sharing the phone's camera was removed because this engine takes no calls from the phone."
-    ]
+    do: ["Camera sharing during calls was removed because this engine does not use it."]
 
   defp camera_share_sentence(nil, true),
-    do: [
-      "Sharing the phone's camera was turned on because this engine takes calls from the phone."
-    ]
+    do: ["Camera sharing during calls was turned on because this engine uses it."]
 
   defp camera_share_sentence(_previous, _now), do: []
 

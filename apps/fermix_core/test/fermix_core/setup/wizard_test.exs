@@ -1936,7 +1936,8 @@ defmodule FermixCore.Setup.WizardTest do
     assert Keyword.get(realtime, :engine) == "xai_realtime"
     assert Keyword.get(realtime, :model) == "grok-voice-3.0"
     assert Keyword.get(realtime, :voice) == "eve"
-    assert Keyword.get(realtime, :screen_share) == false
+    # M117: Grok takes the Mac's screen as GPT Live does; the move keeps it on.
+    assert Keyword.get(realtime, :screen_share) == true
     refute Keyword.has_key?(realtime, :reasoning_effort)
     assert Keyword.get(realtime, :max_session_minutes) == 20
     assert Keyword.get(realtime, :max_estimated_cost_cents_per_session) == 250
@@ -1944,7 +1945,7 @@ defmodule FermixCore.Setup.WizardTest do
 
     contents = File.read!(Path.join(tmp_home, "config.toml"))
     assert contents =~ ~s(provider = "xai")
-    assert contents =~ "screen_share = false"
+    assert contents =~ "screen_share = true"
     refute contents =~ "reasoning_effort"
 
     assert RealtimeConfig.normalize(realtime) == RealtimeConfig.current()
@@ -1966,7 +1967,7 @@ defmodule FermixCore.Setup.WizardTest do
     assert persisted.fermix_core |> Keyword.get(:realtime, []) |> Keyword.get(:voice) == "rex"
   end
 
-  test "save_answers moving from Grok to Live puts OpenAI back and keeps the conversation" do
+  test "save_answers moving from Grok to Live puts OpenAI back and keeps the owner's switches" do
     realtime_engine_home!()
 
     {:ok, _report} =
@@ -1974,7 +1975,8 @@ defmodule FermixCore.Setup.WizardTest do
       |> Wizard.save_answers(
         realtime_enabled: "yes",
         realtime_model: "grok-voice-3.0",
-        realtime_conversation: "private"
+        realtime_conversation: "private",
+        realtime_screen_share: "false"
       )
 
     {:ok, _report} =
@@ -1988,8 +1990,8 @@ defmodule FermixCore.Setup.WizardTest do
     assert Keyword.get(realtime, :engine) == "openai_live"
     assert Keyword.get(realtime, :voice) == "marin"
     assert Keyword.get(realtime, :conversation) == "private"
-    # Leaving Grok drops the screen-sharing switch its move turned off.
-    assert Keyword.get(realtime, :screen_share) == true
+    # Screen sharing is the owner's on every engine: no move changes it.
+    assert Keyword.get(realtime, :screen_share) == false
   end
 
   test "save_answers moving from Grok to Realtime drops the conversation and restores effort" do

@@ -40,8 +40,8 @@ defmodule FermixChannels.Desktop.TwoEnginesVoiceTest do
     def audio_chunk(pid, audio), do: GenServer.cast(pid, {:verb, {:audio, audio}})
     def interrupt(pid, end_ms), do: GenServer.call(pid, {:verb, {:interrupt, end_ms}})
     def mute(pid, enabled?), do: GenServer.call(pid, {:verb, {:mute, enabled?}})
-    def camera(pid, on?), do: GenServer.call(pid, {:verb, {:camera, on?}})
-    def camera_frame(pid, frame), do: GenServer.cast(pid, {:verb, {:camera_frame, frame}})
+    def sharing(pid, source), do: GenServer.call(pid, {:verb, {:sharing, source}})
+    def frame(pid, frame), do: GenServer.cast(pid, {:verb, {:frame, frame}})
     def cancel_task(pid, id), do: GenServer.call(pid, {:verb, {:cancel_task, id}})
 
     def playback_progress(pid, id, played, drained?),

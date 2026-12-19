@@ -108,6 +108,7 @@ defmodule FermixCore.Management.Settings.Voice do
 
     realtime_switch_rows(config, restart) ++
       realtime_engine_rows(config, snapshot, restart) ++
+      [realtime_screen_row(config, restart)] ++
       realtime_key_row(config, snapshot) ++ realtime_budget_rows(config, restart)
   end
 
@@ -178,8 +179,8 @@ defmodule FermixCore.Management.Settings.Voice do
   # engine question too (M56 §5): the Realtime engine hands nothing off. The row
   # shows the value in force, so an unset key reads as the chat it means.
   #
-  # So is the phone's camera (M87 Phase 2): only a task engine takes calls from
-  # the phone, and its hand-offs are what carry the picture.
+  # So is a camera (M87 Phase 2, M117): only a task engine's hand-offs carry
+  # what a call shows.
   defp realtime_engine_rows(config, snapshot, restart) do
     speaker = Map.fetch!(@speaking_engines, config.engine)
 
@@ -199,15 +200,36 @@ defmodule FermixCore.Management.Settings.Voice do
         options: Enum.map(RealtimeConfig.conversations(), &conversation_option/1),
         restart: restart
       ),
-      Row.new("realtime_camera_share", :toggle, "Share the phone's camera",
+      Row.new("realtime_camera_share", :toggle, "Share a camera",
         footer:
-          "Lets a call from the phone show your Fermix agent what its camera sees, " <>
+          "Lets a call from the phone or the Mac show your Fermix agent what a camera sees, " <>
             "once you turn the camera on in the call. " <>
             "The voice itself cannot see, and no picture is kept.",
         value: config.camera_share?,
         restart: restart
       )
     ]
+  end
+
+  # One key and one switch on every engine (M117): whether a call may see the
+  # Mac's screen. Under a task engine the agent reads what the Mac shares at a
+  # hand-off; under the Realtime engine the voice watches it when asked (M9.5).
+  defp realtime_screen_row(config, restart) do
+    Row.new("realtime_screen_share", :toggle, "Share the Mac's screen",
+      footer: screen_share_footer(config.engine),
+      value: config.screen_share?,
+      restart: restart
+    )
+  end
+
+  defp screen_share_footer("openai_realtime"),
+    do:
+      "Lets the voice watch your screen during a call when you ask it to. It needs computer use."
+
+  defp screen_share_footer(_task_engine) do
+    "Lets a call from the Mac show your Fermix agent your screen, " <>
+      "once you share it in the call. " <>
+      "The voice itself cannot see, and no picture is kept."
   end
 
   # Named, not hidden: this is the voice provider's own slot, and `secret.set`

@@ -1615,6 +1615,12 @@ FERMIX_EVAL_HOME="$VOICE_HOME" OPIK_PROJECT=fermix-voice-eval uv run bin/run_eva
   --confirm-isolated-env
 ```
 
+`suites/voice_camera_and_screen.yaml` (M117: the owner shows the Mac's screen or
+camera on a call, and the agent reads the still) also covers both task engines and
+runs the same way, once per engine, with `--suite voice_camera_and_screen`. Its
+stills are `suites/fixtures/voice/text_alpha.jpg` and `text_bravo.jpg`, made from
+the fixtures' `text_alpha.png` and `text_bravo.png` (`sips -s format jpeg`).
+
 `suites/voice_lists_and_trips.yaml` runs once on a home whose calls join the chat
 (the default above) and once on one whose calls are private, where each task's
 answer is only said: stop the daemon, reseed with `--voice --voice-conversation

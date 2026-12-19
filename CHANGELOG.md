@@ -17,6 +17,18 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   without a model still lands on `gpt-live-1`. The GPT-Live voice menu, here and
   for phone calls, now holds OpenAI's whole Live voice table, forty-eight voices
   in all, each accepted by every GPT-Live model.
+- **Show Fermix your Mac's camera or screen during a call.** On GPT-Live and
+  Grok, a call from the Mac app can now turn on the Mac's camera or share its
+  screen, one at a time. The voice still sees nothing: when you ask about what
+  is shown, it hands the question to the Fermix agent, which reads the newest
+  picture, as it does for the phone's camera. Settings > Voice has **Share a
+  camera** and a new **Share the Mac's screen** switch, both on by default; the
+  screen switch shows under every model, Realtime's included, where it lets
+  the voice watch the screen when asked. Screen sharing is no longer turned off
+  when the voice model moves to Grok (a home that moved to Grok before this
+  release finds the screen switch off, and turns it on there). A still screen
+  stays visible to the agent for as long as it is shared. Pictures are never
+  kept. It needs a Mac app release that carries the controls.
 
 ### Fixed
 

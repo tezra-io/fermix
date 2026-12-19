@@ -2,7 +2,7 @@
 
 The socket is the Mac app's voice call: newline-delimited JSON, a mandatory
 `client_hello`, and the wire `apps/fermix_core/priv/realtime/PROTOCOL.md`
-documents (protocol v5). The runner speaks it the way the app does, so a
+documents (protocol v6). The runner speaks it the way the app does, so a
 `drive: voice` case exercises the whole spoken path: the provider's voice model
 hears fixture audio, decides to hand the request to Fermix, and Fermix's task
 runs through the real VoiceBridge and agent loop. `fermix ask` and the
@@ -23,6 +23,13 @@ A case is one call (the `voice:` map of the case):
 - `quiet_ms` — the call has settled once every clip was said, every task's
   newest revision ended, everything the voice sent has played, and nothing new
   arrived for this long. Then the runner ends the call.
+- `show` — what the owner shows Fermix in the call (v6): `source`, the Mac's
+  `camera` or its `screen`, and `still`, a JPEG beside the manifest. The hello
+  always says the Mac has both; with `show` the runner turns the source on once
+  the call is ready, and sends the still as a `frame` as each clip begins, as
+  the owner shows the thing while asking about it. The daemon holds the newest
+  still 8 s and drops one identical to the last, so what a later hand-off reads
+  is the still sent as the first clip began.
 
 The voice speaks first on a task engine (M96: it greets the owner after
 `call_ready`), so the owner waits for it, as a person on a call would: the
@@ -77,7 +84,7 @@ from datetime import datetime, timedelta, timezone
 from .grade import GateResult
 from .opik import parse_ts
 
-PROTOCOL_VERSION = 5
+PROTOCOL_VERSION = 6
 SOCKET_NAME = "realtime.sock"
 SAMPLE_RATE = 24_000
 BYTES_PER_MS = 48                       # PCM16, 24 kHz, mono
@@ -97,8 +104,17 @@ TERMINAL_STATUSES = ("completed", "failed", "cancelled")
 # revision a newer revision of the same task replaced reads `superseded`.
 ENDED_STATUSES = (*TASK_STATUSES, "superseded")
 AFTER_CONDITIONS = ("task_running", "task_settled")
-SPEC_KEYS = {"clips", "quiet_ms"}
+SPEC_KEYS = {"clips", "quiet_ms", "show"}
 CLIP_KEYS = {"say", "gap_ms", "after"}
+SHOW_KEYS = {"source", "still"}
+# What the Mac can show (`frame.source`), and a frame's bounds: the daemon's
+# (`FermixCore.Realtime.Protocol`), whose contract test holds the schema to them.
+SOURCES = ("camera", "screen")
+STILL_MAX_BYTES = 60 * 1024
+STILL_MAX_SIDE = 4_096
+_JPEG_MAGIC = b"\xff\xd8\xff"
+# The start-of-frame markers, every one of which carries the picture's sides.
+_JPEG_SOF = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
 WIRE_KEYS = {"engine", "events_all", "events_none", "task_statuses_all", "task_statuses_none",
              "caption_not_matches", "max_tasks", "task_terminal_once",
              "spoke_while_task_running", "spoke_first_on", "call_ended", "call_stop_sent"}
@@ -184,6 +200,8 @@ def spec_problems(spec, where: str, fixtures_dir: str) -> list[str]:
     clips = spec.get("clips")
     if not isinstance(clips, list) or not 1 <= len(clips) <= MAX_CLIPS:
         return problems + [f"{where}: `voice.clips` must be a list of 1..{MAX_CLIPS} clips"]
+    if "show" in spec:
+        problems.extend(show_problems(spec["show"], where, fixtures_dir))
     manifest, error = load_manifest(fixtures_dir)
     if error:
         return problems + [f"{where}: {error}"]
@@ -213,6 +231,65 @@ def _clip_entry_problems(clip, index: int, where: str, manifest: dict,
         return problems
     problem = clip_problem(fixtures_dir, key, manifest[key])
     return problems + ([f"{where}: {problem}"] if problem else [])
+
+
+def show_problems(show, where: str, fixtures_dir: str) -> list[str]:
+    """What is wrong with a case's `voice.show` map, its still checked as the
+    daemon reads a `frame`."""
+    if not isinstance(show, dict):
+        return [f"{where}: `voice.show` must be a map"]
+    problems = [f"{where}: unknown `voice.show` key `{key}`" for key in show
+                if key not in SHOW_KEYS]
+    if show.get("source") not in SOURCES:
+        problems.append(f"{where}: `voice.show.source` must be one of {list(SOURCES)}")
+    problem = still_problem(fixtures_dir, show.get("still"))
+    return problems + ([f"{where}: {problem}"] if problem else [])
+
+
+def still_problem(fixtures_dir: str, name) -> str | None:
+    """Why a still cannot be sent as a `frame`: not a JPEG beside the manifest,
+    unreadable, over the frame's bound, or sides the daemon refuses."""
+    if not isinstance(name, str) or os.path.basename(name) != name \
+            or not name.endswith((".jpg", ".jpeg")):
+        return "`voice.show.still` must name a .jpg beside the manifest"
+    try:
+        jpeg, width, height = read_still(fixtures_dir, name)
+    except OSError as exc:
+        return f"voice still `{name}` cannot be read: {exc}"
+    except ValueError as exc:
+        return str(exc)
+    if len(jpeg) > STILL_MAX_BYTES:
+        return (f"voice still `{name}` is {len(jpeg)} bytes; a frame carries at most "
+                f"{STILL_MAX_BYTES}")
+    if not (1 <= width <= STILL_MAX_SIDE and 1 <= height <= STILL_MAX_SIDE):
+        return f"voice still `{name}` is {width}x{height}; a frame's sides are 1..{STILL_MAX_SIDE}"
+    return None
+
+
+def read_still(fixtures_dir: str, name: str) -> tuple[bytes, int, int]:
+    """The still's bytes and its sides. Raises OSError when it cannot be read,
+    ValueError when it is not a JPEG whose sides can be read."""
+    with open(os.path.join(fixtures_dir, FIXTURE_SUBDIR, name), "rb") as handle:
+        jpeg = handle.read()
+    sides = jpeg_sides(jpeg)
+    if not jpeg.startswith(_JPEG_MAGIC) or sides is None:
+        raise ValueError(f"voice still `{name}` is not a JPEG whose sides can be read")
+    return jpeg, sides[0], sides[1]
+
+
+def jpeg_sides(jpeg: bytes) -> tuple[int, int] | None:
+    """A JPEG's (width, height) from its first start-of-frame segment, or None.
+    Walks the marker segments after the start-of-image, bounded by the bytes."""
+    at = 2
+    while at + 4 <= len(jpeg) and jpeg[at] == 0xFF:
+        marker, length = jpeg[at + 1], int.from_bytes(jpeg[at + 2:at + 4], "big")
+        if marker in _JPEG_SOF and at + 9 <= len(jpeg):
+            height = int.from_bytes(jpeg[at + 5:at + 7], "big")
+            return int.from_bytes(jpeg[at + 7:at + 9], "big"), height
+        if marker in (0xD9, 0xDA) or length < 2:
+            return None
+        at += 2 + length
+    return None
 
 
 def spoken_text(spec: dict, fixtures_dir: str) -> str:
@@ -285,13 +362,24 @@ class Clip:
 
 
 @dataclass(frozen=True)
+class Show:
+    source: str
+    still: str
+    jpeg: bytes
+    width: int
+    height: int
+
+
+@dataclass(frozen=True)
 class Plan:
     clips: tuple[Clip, ...]
     quiet_ms: int = DEFAULT_QUIET_MS
+    show: Show | None = None
 
 
 def plan_for(spec: dict, fixtures_dir: str) -> Plan:
-    """The validated `voice:` map with each clip's PCM read off its WAV."""
+    """The validated `voice:` map with each clip's PCM read off its WAV and
+    the still it shows, if any, read off its JPEG."""
     manifest, error = load_manifest(fixtures_dir)
     if error:
         raise VoiceError(error)
@@ -302,7 +390,15 @@ def plan_for(spec: dict, fixtures_dir: str) -> Plan:
             pcm = handle.readframes(handle.getnframes())
         clips.append(Clip(clip["say"], pcm, clip.get("gap_ms", DEFAULT_GAP_MS),
                           clip.get("after")))
-    return Plan(tuple(clips), spec.get("quiet_ms", DEFAULT_QUIET_MS))
+    return Plan(tuple(clips), spec.get("quiet_ms", DEFAULT_QUIET_MS), _show_for(spec, fixtures_dir))
+
+
+def _show_for(spec: dict, fixtures_dir: str) -> Show | None:
+    show = spec.get("show")
+    if show is None:
+        return None
+    jpeg, width, height = read_still(fixtures_dir, show["still"])
+    return Show(show["source"], show["still"], jpeg, width, height)
 
 
 # --- the simulated speaker ----------------------------------------------------
@@ -406,7 +502,7 @@ class PlaybackSink:
 _KEPT_FIELDS = {
     "state": ("state",),
     "call_ready": ("engine", "call_id", "call_uuid", "conversation", "tasks_outlive_call",
-                   "provider_session_id", "captions"),
+                   "provider_session_id", "captions", "seen_by"),
     "caption": ("speaker", "delta", "start_ms", "end_ms"),
     "task": ("delegation_id", "revision", "status", "summary", "server_seq", "detached"),
     "usage": ("status", "accounting", "voice_seconds", "voice_cost_cents", "voice_text_items",
@@ -455,6 +551,8 @@ class Evidence:
     abandoned: list[str] = field(default_factory=list)
     reports_sent: int = 0
     call_stop_sent: bool = False        # the runner ended the call; False when the daemon did
+    shown: list[dict] = field(default_factory=list)          # {"source", "t_ms"}: turned on
+    stills_sent: list[dict] = field(default_factory=list)    # {"source", "t_ms", "bytes"}
 
     def of(self, kind: str) -> list[dict]:
         return [frame for frame in self.frames if frame["type"] == kind]
@@ -499,7 +597,8 @@ class Evidence:
                 "frames": counts, "playback_reports": self.reports_sent,
                 "clips": [{"say": c["say"], "start_ms": c["start_ms"], "end_ms": c["end_ms"]}
                           for c in self.clips],
-                "abandoned_clips": list(self.abandoned), "call_stop_sent": self.call_stop_sent}
+                "abandoned_clips": list(self.abandoned), "call_stop_sent": self.call_stop_sent,
+                "shown": list(self.shown), "stills_sent": list(self.stills_sent)}
 
 
 def _in_flight_while(evidence: Evidence, after_ms: float) -> bool:
@@ -917,7 +1016,9 @@ def drive(fermix_home: str, plan: Plan, timeout_s: float) -> Evidence:
 
 
 def _hello(conn: Connection, deadline: float) -> None:
-    conn.send({"type": "client_hello", "protocol_version": PROTOCOL_VERSION})
+    """The Mac app's hello: it has a camera and a screen it can share."""
+    conn.send({"type": "client_hello", "protocol_version": PROTOCOL_VERSION,
+               "camera": True, "screen": True})
     reply = conn.recv(deadline)
     if reply is None or reply.get("type") != "server_hello":
         raise VoiceError(f"handshake refused: {reply!r}")
@@ -942,11 +1043,12 @@ def _converse(conn: Connection, plan: Plan, call: _Call, mic: _Mic, sink: Playba
                              f"({_pending(call, mic, sink)})")
         if call.ready_at_ms is None and now - origin > READY_WAIT_S:
             raise VoiceError(f"no call_ready within {READY_WAIT_S:.0f}s of call_start")
+        if plan.show and call.ready_at_ms is not None and not evidence.shown:
+            _turn_on(conn, plan.show, _ms(origin), evidence)
         for _ in range(_MAX_CATCH_UP):
             if now < next_chunk:
                 break
-            pcm = mic.chunk((next_chunk - origin) * 1000.0, call, sink)
-            conn.send({"type": "audio_chunk", "audio": base64.b64encode(pcm).decode("ascii")})
+            _send_chunk(conn, plan, mic, call, sink, (next_chunk - origin) * 1000.0, evidence)
             next_chunk += CHUNK_MS / 1000.0
         _send_reports(conn, sink.tick(_ms(origin)), evidence)
         if _settled(call, mic, sink, plan, _ms(origin)):
@@ -954,6 +1056,28 @@ def _converse(conn: Connection, plan: Plan, call: _Call, mic: _Mic, sink: Playba
         frame = conn.recv(min(next_chunk, time.monotonic() + _TICK_S, deadline))
         if frame is not None:
             _take(conn, call, sink, frame, _ms(origin), evidence)
+
+
+def _turn_on(conn: Connection, show: Show, now_ms: float, evidence: Evidence) -> None:
+    """The owner turns on what the case shows, once the call is ready."""
+    conn.send({"type": show.source, "on": True})
+    evidence.shown.append({"source": show.source, "t_ms": round(now_ms, 1)})
+
+
+def _send_chunk(conn: Connection, plan: Plan, mic: _Mic, call: _Call, sink: PlaybackSink,
+                at_ms: float, evidence: Evidence) -> None:
+    """The next microphone chunk; when it opens a clip of a case that shows a
+    still, the still goes first, as the owner shows the thing while asking."""
+    begun = len(mic.played)
+    pcm = mic.chunk(at_ms, call, sink)
+    if plan.show and len(mic.played) > begun:
+        show = plan.show
+        conn.send({"type": "frame", "source": show.source,
+                   "jpeg": base64.b64encode(show.jpeg).decode("ascii"),
+                   "width": show.width, "height": show.height})
+        evidence.stills_sent.append({"source": show.source, "t_ms": round(at_ms, 1),
+                                     "bytes": len(show.jpeg)})
+    conn.send({"type": "audio_chunk", "audio": base64.b64encode(pcm).decode("ascii")})
 
 
 def _await_listening(conn: Connection, call: _Call, origin: float, deadline: float) -> None:
@@ -1133,6 +1257,10 @@ def judge_evidence(evidence: Evidence) -> dict:
     what the voice model heard and said, and every task frame."""
     timeline = [{"t_ms": clip["start_ms"], "owner_said_clip": clip["say"]}
                 for clip in evidence.clips]
+    timeline += [{"t_ms": shown["t_ms"], "owner_shared": shown["source"]}
+                 for shown in evidence.shown]
+    timeline += [{"t_ms": still["t_ms"], "owner_showed": still["source"]}
+                 for still in evidence.stills_sent]
     for frame in evidence.frames:
         if frame["type"] == "caption":
             timeline.append({"t_ms": frame["t_ms"], "caption": frame.get("speaker"),

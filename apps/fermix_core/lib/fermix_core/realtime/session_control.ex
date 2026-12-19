@@ -12,8 +12,8 @@ defmodule FermixCore.Realtime.SessionControl do
 
   Every engine handles the call verbs (`call_start` through `reload_runtime`).
   The task engines, Live and Grok, which hand every task to the Fermix agent,
-  also handle `cancel_task`, the phone camera's verbs (`camera`,
-  `camera_frame`) and the chat's verbs (`chat_typed`, `chat_answered`,
+  also handle `cancel_task`, the verbs of what a call shows (`sharing`,
+  `frame`) and the chat's verbs (`chat_typed`, `chat_answered`,
   `call_context`); only Grok handles `playback_progress`. A caller that could
   reach the wrong engine is refused before it sends: a connection by engine
   (`CallClient`), the chat through `CallRegistry`, which only a task-engine
@@ -114,37 +114,37 @@ defmodule FermixCore.Realtime.SessionControl do
       do: GenServer.call(server, {:playback_progress, playback_id, played_ms, drained?})
 
   @doc """
-  Turns the call's camera on or off (M87 Phase 2, Realtime v4). Task engines
-  only: `CallClient` refuses `camera` elsewhere before any session call. The
-  first time it turns on, the voice is told it cannot see; off lets the
-  camera's newest frame go.
+  What the call shows now: a camera (a phone's, M87 Phase 2; the Mac's,
+  M117), the Mac's screen, or nothing (`nil`), one at a time. Task engines
+  only: `CallClient` refuses `camera` and `screen` elsewhere before any
+  session call. The first time either source turns on, the voice is told it
+  cannot see; a change lets the newest still go.
   """
-  @spec camera(GenServer.server(), boolean()) :: :ok
-  def camera(server, on?) when is_session(server) and is_boolean(on?),
-    do: GenServer.call(server, {:camera, on?})
+  @spec sharing(GenServer.server(), VoiceBridge.source() | nil) :: :ok
+  def sharing(server, source) when is_session(server) and source in [nil, :camera, :screen],
+    do: GenServer.call(server, {:sharing, source})
 
   @doc """
-  The camera's newest frame, for the call's next hand-offs while it is fresh,
-  or `nil` to let the frame go (M87 Phase 2). A cast, as audio is: media is
-  fire-and-forget, and the adapter bounds what it sends.
+  The newest still of what the call shows, for the call's next hand-offs
+  while it is fresh, or `nil` to let the still go. A cast, as audio is: media
+  is fire-and-forget, and the call bounds what it sends (`CallClient`).
   """
-  @spec camera_frame(GenServer.server(), VoiceBridge.frame_input() | nil) :: :ok
-  def camera_frame(server, nil) when is_session(server),
-    do: GenServer.cast(server, {:camera_frame, nil})
+  @spec frame(GenServer.server(), VoiceBridge.frame() | nil) :: :ok
+  def frame(server, nil) when is_session(server), do: GenServer.cast(server, {:frame, nil})
 
-  def camera_frame(server, %{mime_type: mime, data: data} = frame)
-      when is_session(server) and is_binary(mime) and is_binary(data),
-      do: GenServer.cast(server, {:camera_frame, frame})
+  def frame(server, %{source: source, mime_type: mime, data: data} = frame)
+      when is_session(server) and source in [:camera, :screen] and is_binary(mime) and
+             is_binary(data),
+      do: GenServer.cast(server, {:frame, frame})
 
   @doc """
   A message this module cast to a session, as the session's crash report may
-  print it (its `format_status/1`): a camera frame's and the microphone's
-  bytes as their size. Any other message is returned as it is.
+  print it (its `format_status/1`): a still's and the microphone's bytes as
+  their size. Any other message is returned as it is.
   """
   @spec printable_message(term()) :: term()
-  def printable_message({:"$gen_cast", {:camera_frame, %{data: data} = frame}})
-      when is_binary(data),
-      do: {:"$gen_cast", {:camera_frame, %{frame | data: {:bytes, byte_size(data)}}}}
+  def printable_message({:"$gen_cast", {:frame, %{data: data} = frame}}) when is_binary(data),
+    do: {:"$gen_cast", {:frame, %{frame | data: {:bytes, byte_size(data)}}}}
 
   def printable_message({:"$gen_cast", {:audio_chunk, audio}}) when is_binary(audio),
     do: {:"$gen_cast", {:audio_chunk, {:bytes, byte_size(audio)}}}

@@ -2,7 +2,7 @@
 #
 # `voice_in_chat` drives what a hand-off persists, typed, because no driver
 # spoke the voice wire. `drive: voice` does (bin/evallib/voice.py): the runner
-# is the Mac app's call on `<FERMIX_HOME>/realtime.sock`, protocol v5. It
+# is the Mac app's call on `<FERMIX_HOME>/realtime.sock`, protocol v6. It
 # streams fixture audio (suites/fixtures/voice/, made by
 # bin/make_voice_fixtures.py) as the microphone at real-time pace, silence
 # included, plays the voice's audio on a simulated speaker that sends
@@ -302,7 +302,8 @@ scenarios:
   # carries the camera's newest fresh frame as an attached still, or, with the
   # camera on and no fresh frame, a line after the addendum saying there is no
   # current picture. No driver speaks the phone's call channel (`drive: voice` is
-  # the Mac's socket, which takes no camera), so these cases drive the hand-off
+  # the Mac's socket, whose own camera and screen voice_camera_and_screen.yaml
+  # drives), so these cases drive the hand-off
   # as what reaches the model, as `voice_in_chat` does: the addendum in front of a
   # Grok-shaped request, the owner's words and then the voice model's own summary
   # of the task (`fermix_task`'s argument), verbatim (`LivePromptTest` holds the
@@ -392,7 +393,7 @@ scenarios:
           the owner's chat, since the voice cannot show it. Send it there when the owner
           asks to see one, and say in your reply that it is in the chat.
 
-          The owner's phone camera is on, but there is no current picture of what it
+          The owner's camera is on, but there is no current picture of what it
           shows. Say you cannot see it right now, and do not guess what it shows.
 
           user: what colour is this mug I'm showing you?

@@ -234,9 +234,10 @@ defmodule FermixCore.Realtime.GrokSessionServer do
       # `session.created`), `:configuring` (awaiting `session.updated`) and
       # `:ready`.
       phase: :idle,
-      # The phone camera's rule (M87 Phase 2): `:unsaid` until the camera first
-      # turns on, `:owed` until the session is ready to hear it, `:said`.
-      camera_rule: :unsaid,
+      # The rule of what a call shows (M87 Phase 2, M117): `:unsaid` until a
+      # camera or a screen share first turns on, `:owed` until the session is
+      # ready to hear it, `:said`.
+      sharing_rule: :unsaid,
       # When the socket opened, on the call's clock: the provider's session
       # and its bill start there.
       connected_ms: nil,
@@ -256,6 +257,9 @@ defmodule FermixCore.Realtime.GrokSessionServer do
       # Whether the owner's goodbye ends the call (M96), `nil` for a client
       # older than wire version 5.
       goodbye: goodbye(Keyword.get(opts, :ends_on_goodbye, false)),
+      # The sources this call can show (M117): what the endpoint offered and
+      # the owner's settings allow, `CallClient`'s to name; `[]` shows nothing.
+      shows: Keyword.get(opts, :shows, []),
       transcript: LiveTranscript.new(),
       speech: CallSpeech.new(),
       # VAD bounds of the owner's utterances awaiting their transcript.
@@ -352,12 +356,12 @@ defmodule FermixCore.Realtime.GrokSessionServer do
 
   def handle_call(:socket_pid, _from, state), do: {:reply, state.socket, state}
 
-  # M87 Phase 2: Grok sees nothing, so the first Camera on tells the voice so,
-  # as one quiet system item once the session is ready; off lets the camera's
-  # frame go.
-  def handle_call({:camera, on?}, _from, state) do
-    state = %{state | tasks: CallTasks.camera(state.tasks, on?)}
-    {:reply, :ok, if(on?, do: owe_camera_rule(state), else: state)}
+  # M87 Phase 2, M117: Grok sees nothing, so the first camera or screen share
+  # on tells the voice so, as one quiet system item once the session is
+  # ready; a change lets the newest still go.
+  def handle_call({:sharing, source}, _from, state) do
+    state = %{state | tasks: CallTasks.share(state.tasks, source)}
+    {:reply, :ok, if(source, do: owe_sharing_rule(state), else: state)}
   end
 
   def handle_call(:call_context, _from, state) do
@@ -375,7 +379,7 @@ defmodule FermixCore.Realtime.GrokSessionServer do
   @impl true
   def handle_cast({:chat, event}, state), do: {:noreply, mirror_chat(state, event)}
 
-  def handle_cast({:camera_frame, frame}, state),
+  def handle_cast({:frame, frame}, state),
     do: {:noreply, %{state | tasks: CallTasks.put_frame(state.tasks, frame)}}
 
   def handle_cast({:audio_chunk, audio}, state) do
@@ -479,7 +483,7 @@ defmodule FermixCore.Realtime.GrokSessionServer do
     {:noreply, tell(%{state | tasks: tasks}, told)}
   end
 
-  def handle_info({:camera_frame_stale, ref}, state),
+  def handle_info({:frame_stale, ref}, state),
     do: {:noreply, %{state | tasks: CallTasks.frame_stale(state.tasks, ref)}}
 
   def handle_info({:delegation_event, task_id, revision, event}, state) do
@@ -513,7 +517,7 @@ defmodule FermixCore.Realtime.GrokSessionServer do
   def terminate(_reason, _state), do: :ok
 
   # A crash report, and `:sys.get_status/1`, print the state and the message
-  # being handled: the camera's frame, the owner's held microphone audio, the
+  # being handled: the call's still, the owner's held microphone audio, the
   # voice's audio held back and the provider key print as their sizes or not
   # at all, never their bytes.
   @impl true
@@ -674,7 +678,7 @@ defmodule FermixCore.Realtime.GrokSessionServer do
         {:noreply,
          state
          |> start_timers()
-         |> say_camera_rule()
+         |> say_sharing_rule()
          |> say_greeting()
          |> notify_call_ready()
          |> release_held_audio()
@@ -1421,25 +1425,25 @@ defmodule FermixCore.Realtime.GrokSessionServer do
   defp taint_if(tasks, true), do: CallTasks.mark_tainted(tasks)
   defp taint_if(tasks, false), do: tasks
 
-  ## The phone's camera
+  ## What the call shows
 
   # Owed until it is sent: a rule the budget could not afford is tried again
-  # at the next Camera on.
-  defp owe_camera_rule(%{camera_rule: :said} = state), do: state
-  defp owe_camera_rule(state), do: say_camera_rule(%{state | camera_rule: :owed})
+  # at the next camera or screen share on.
+  defp owe_sharing_rule(%{sharing_rule: :said} = state), do: state
+  defp owe_sharing_rule(state), do: say_sharing_rule(%{state | sharing_rule: :owed})
 
   # A quiet item like a mirrored chat line, never followed by `response.create`.
   # Marked said only once it is sent.
-  defp say_camera_rule(%{camera_rule: :owed, phase: :ready, closing?: false} = state) do
+  defp say_sharing_rule(%{sharing_rule: :owed, phase: :ready, closing?: false} = state) do
     if GrokLedger.affords_text_item?(state.ledger) do
-      send_billable_item(%{state | camera_rule: :said}, "system", LivePrompt.camera_rule())
+      send_billable_item(%{state | sharing_rule: :said}, "system", LivePrompt.sharing_rule())
     else
-      Logger.warning("voice_grok: the camera's rule waits: the call's budget is spent")
+      Logger.warning("voice_grok: the sharing rule waits: the call's budget is spent")
       state
     end
   end
 
-  defp say_camera_rule(state), do: state
+  defp say_sharing_rule(state), do: state
 
   ## The greeting (M96 §4.2)
 
@@ -1590,12 +1594,18 @@ defmodule FermixCore.Realtime.GrokSessionServer do
         state.call_uuid,
         Config.conversation(state.config),
         state.provider_session_id,
-        state.unix_clock.() + div(ends_in_ms, 1_000)
+        state.unix_clock.() + div(ends_in_ms, 1_000),
+        seen_by(state.shows)
       )
     )
 
     notify_state(state, "listening")
   end
+
+  # Who reads what the call shows (Realtime v6, M117): the agent, at a
+  # hand-off, and only on a call that can show something.
+  defp seen_by([]), do: nil
+  defp seen_by(_shows), do: "agent"
 
   defp notify_usage(state, status \\ nil) do
     notify(

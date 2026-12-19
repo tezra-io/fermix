@@ -2,7 +2,7 @@
 # hello first, and a goodbye said aloud ends the call without a button.
 #
 # `drive: voice` (bin/evallib/voice.py) is the Mac app's call on
-# `<FERMIX_HOME>/realtime.sock`, protocol v5: fixture audio is the microphone,
+# `<FERMIX_HOME>/realtime.sock`, protocol v6: fixture audio is the microphone,
 # a simulated speaker acknowledges the voice's audio, every frame is recorded.
 # The runner stays silent at the start of every call while the voice greets: up
 # to 4 s for it to begin, then until it has finished. So a greeting case proves

@@ -355,7 +355,7 @@ defmodule FermixCore.Realtime.ProtocolContractTest do
       assert %{"type" => "error", "reason" => reason} in golden, "no golden #{reason} row"
     end
 
-    assert description =~ "the one reason that does not end the call"
+    assert description =~ "the two reasons that do not end the call"
     assert defs["camera"]["description"] =~ "the call goes on"
 
     clients =
@@ -393,6 +393,70 @@ defmodule FermixCore.Realtime.ProtocolContractTest do
       |> Enum.map(&Jason.decode!/1)
 
     assert %{"type" => "client_hello", "protocol_version" => 5} in clients
+  end
+
+  # v6, the Mac's camera and screen (M117 Stage 2): an optional screen flag on
+  # the hello, a screen object that states its state as camera does, and frame,
+  # one JPEG still on this wire under the bounds the daemon reads it with. The
+  # line cap PROTOCOL.md states is the one the socket reads with, and every
+  # task-engine call_ready says who sees what the call shows.
+  test "the v6 defs publish the Mac's camera and screen as the daemon reads them",
+       %{schema: schema} do
+    defs = schema["$defs"]
+
+    assert %{"type" => "boolean"} = defs["client_hello"]["properties"]["screen"]
+    refute "screen" in defs["client_hello"]["required"]
+
+    assert defs["screen"]["required"] == ["type", "on"]
+    assert %{"type" => "boolean"} = defs["screen"]["properties"]["on"]
+    assert defs["screen"]["description"] =~ "the call goes on"
+
+    frame = defs["frame"]
+    assert frame["required"] == ["type", "source", "jpeg", "width", "height"]
+    assert frame["properties"]["source"]["enum"] == ["camera", "screen"]
+    base64_bound = 4 * div(Protocol.frame_max_jpeg_bytes() + 2, 3)
+    assert %{"type" => "string", "maxLength" => ^base64_bound} = frame["properties"]["jpeg"]
+
+    for side <- ~w(width height) do
+      assert %{"type" => "integer", "minimum" => 1, "maximum" => 4_096} =
+               frame["properties"][side]
+    end
+
+    assert %{"type" => "integer", "minimum" => 0} = frame["properties"]["captured_ms"]
+
+    description = defs["error"]["properties"]["reason"]["description"]
+    golden = @server_fixtures |> fixture_lines() |> Enum.map(&Jason.decode!/1)
+
+    for reason <- ~w(screen_off frame_too_large) do
+      assert description =~ reason, "the error def does not publish #{reason}"
+      assert %{"type" => "error", "reason" => reason} in golden, "no golden #{reason} row"
+    end
+
+    assert %{"enum" => ["agent", "voice"]} = defs["call_ready"]["properties"]["seen_by"]
+    refute "seen_by" in defs["call_ready"]["required"]
+
+    for ready <- Enum.filter(golden, &(&1["type"] == "call_ready")),
+        do: assert(ready["seen_by"] == "agent", "golden #{ready["engine"]} has no seen_by")
+
+    clients = @client_fixtures |> fixture_lines() |> Enum.map(&Jason.decode!/1)
+
+    assert %{
+             "type" => "client_hello",
+             "protocol_version" => 6,
+             "camera" => true,
+             "screen" => true
+           } in clients
+
+    for on <- [true, false],
+        do: assert(%{"type" => "screen", "on" => on} in clients, "no golden screen #{on}")
+
+    for source <- ~w(camera screen) do
+      assert Enum.any?(clients, &(&1["type"] == "frame" and &1["source"] == source)),
+             "no golden #{source} frame"
+    end
+
+    protocol_md = File.read!(Path.join(Path.dirname(@schema_path), "PROTOCOL.md"))
+    assert protocol_md =~ delimited(Protocol.max_line_bytes())
   end
 
   test "the playback refusals are published error reasons with golden rows", %{schema: schema} do
@@ -509,6 +573,15 @@ defmodule FermixCore.Realtime.ProtocolContractTest do
       assert Jason.decode!(String.trim_trailing(line)) == decoded,
              "encoder did not round-trip golden server frame: #{frame}"
     end
+  end
+
+  # 164864 as PROTOCOL.md writes it: 164,864.
+  defp delimited(number) do
+    number
+    |> Integer.to_string()
+    |> String.reverse()
+    |> String.replace(~r/(\d{3})(?=\d)/, "\\1,")
+    |> String.reverse()
   end
 
   defp fixture_lines(path) do

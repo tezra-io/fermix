@@ -3,8 +3,8 @@
   "$id": "https://fermix.sh/realtime/protocol.schema.json",
   "title": "Fermix Realtime voice socket protocol",
   "description": "Newline-delimited JSON wire contract between the Fermix daemon and the FermixPet companion. Source of truth: FermixCore.Realtime.Protocol. See PROTOCOL.md.",
-  "x-protocol-version": 5,
-  "x-supported-version-range": { "min": 1, "max": 5 },
+  "x-protocol-version": 6,
+  "x-supported-version-range": { "min": 1, "max": 6 },
   "$defs": {
     "clientEvent": {
       "type": "object",
@@ -20,7 +20,9 @@
             "call_stop",
             "task_cancel",
             "playback_progress",
-            "camera"
+            "camera",
+            "screen",
+            "frame"
           ]
         }
       },
@@ -48,6 +50,14 @@
         {
           "if": { "required": ["type"], "properties": { "type": { "const": "camera" } } },
           "then": { "$ref": "#/$defs/camera" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "screen" } } },
+          "then": { "$ref": "#/$defs/screen" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "frame" } } },
+          "then": { "$ref": "#/$defs/frame" }
         }
       ]
     },
@@ -117,7 +127,11 @@
         "protocol_version": { "type": "integer", "minimum": 1 },
         "camera": {
           "type": "boolean",
-          "description": "v4, optional: whether this endpoint has a camera it can share in a call (a phone). Absent means false, which is every older client's hello."
+          "description": "v4, optional: whether this endpoint has a camera it can share in a call (a phone at version 4 or later, the Mac at version 6 or later). Absent means false, which is every older client's hello."
+        },
+        "screen": {
+          "type": "boolean",
+          "description": "v6, optional: whether this endpoint has a screen it can share in a call (the Mac). Absent means false, which is every older client's hello."
         }
       }
     },
@@ -171,11 +185,42 @@
     },
     "camera": {
       "type": "object",
-      "description": "v4: turns the call's camera on or off, stating the state it wants, so a repeat is harmless. Taken only during a call on a task engine (openai_live, xai_realtime), from an endpoint whose client_hello at version 4 or later said camera: true; the frames themselves ride the endpoint's own transport. Refused with error(unsupported_by_endpoint) from any other endpoint, error(unsupported_by_engine) under openai_realtime, and the connection closes after either. For on: true while the call's camera_share reading (taken when the call opened, kept for its life) is off, error(camera_off) refuses that camera alone: the camera stays off and the call goes on. No frame answers it.",
+      "description": "v4: turns the call's camera on or off, stating the state it wants, so a repeat is harmless. Taken only during a call on a task engine (openai_live, xai_realtime), from an endpoint whose client_hello said camera: true, a phone at version 4 or later and the Mac at version 6 or later; a phone's frames ride its own transport, and the Mac's ride this wire as frame. A call shows one source at a time: turning the camera on turns a shared screen off. Refused with error(unsupported_by_endpoint) from any other endpoint, error(unsupported_by_engine) under openai_realtime, and the connection closes after either. For on: true while the call's camera_share reading (taken when the call opened, kept for its life) is off, error(camera_off) refuses that camera alone: the camera stays off and the call goes on. No frame answers it.",
       "required": ["type", "on"],
       "properties": {
         "type": { "const": "camera" },
         "on": { "type": "boolean", "description": "The state the camera should be in." }
+      }
+    },
+    "screen": {
+      "type": "object",
+      "description": "v6: turns the call's screen share on or off, stating the state it wants, so a repeat is harmless. Taken only during a call on a task engine (openai_live, xai_realtime) from the Mac, whose client_hello at version 6 or later said screen: true. A call shows one source at a time: sharing the screen turns the camera off. Refused with error(unsupported_by_endpoint) from any other endpoint, error(unsupported_by_engine) under openai_realtime, and the connection closes after either. For on: true while the call's screen_share reading (taken when the call opened, kept for its life) is off, error(screen_off) refuses that screen alone: the screen stays unshared and the call goes on. No frame answers it.",
+      "required": ["type", "on"],
+      "properties": {
+        "type": { "const": "screen" },
+        "on": { "type": "boolean", "description": "The state the screen share should be in." }
+      }
+    },
+    "frame": {
+      "type": "object",
+      "description": "v6, the Mac only: one JPEG still of the source the call shows, sent at most once a second. The voice never sees it: the daemon holds the newest still of the source that is on for 8 s and hands it to the Fermix agent with each task. A still of a source that is off, or past the call's bounds (one a second, 60 a minute), is dropped, and no frame answers it; a picture the same as the last is taken, keeping the held still current. From any other endpoint, or the Mac below version 6, refused with error(unsupported_by_endpoint), and the connection closes; a still outside its bounds is refused with error(invalid_frame) or error(frame_too_large), and the connection closes.",
+      "required": ["type", "source", "jpeg", "width", "height"],
+      "properties": {
+        "type": { "const": "frame" },
+        "source": { "enum": ["camera", "screen"], "description": "What the still shows." },
+        "jpeg": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "maxLength": 81920,
+          "description": "The JPEG, base64: it decodes to 1 byte to 60 KiB and opens with FF D8 FF."
+        },
+        "width": { "type": "integer", "minimum": 1, "maximum": 4096 },
+        "height": { "type": "integer", "minimum": 1, "maximum": 4096 },
+        "captured_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Optional: when the client captured the still, in its own milliseconds. The daemon times a still by when it arrives."
+        }
       }
     },
     "server_hello": {
@@ -243,6 +288,10 @@
         "captions": {
           "type": "boolean",
           "description": "True when caption frames will be sent for this call."
+        },
+        "seen_by": {
+          "enum": ["agent", "voice"],
+          "description": "v6, task engines (openai_live, xai_realtime) only: who sees what the call shows. agent: the voice sees nothing, and the Fermix agent reads the newest still when the voice hands it a task; voice is reserved for a voice that sees the stills itself. Present only on a call that can show something (a source the endpoint's hello offered, its setting on): a client shows its camera and screen controls only when it is present."
         }
       }
     },
@@ -316,7 +365,7 @@
         "type": { "const": "error" },
         "reason": {
           "type": "string",
-          "description": "The failure's code. call_in_progress refuses a call_start while another call is up or still settling, on any engine and from any endpoint; the connection closes after it. voice_device_elsewhere refuses this socket's call_start while the owner's voice device is a paired accessory, before any session, with voice_device and sentence, and voice_device_unreadable while that choice cannot be read, with sentence; the connection closes after either. On an xai_realtime call, unknown_playback, playback_regressed and playback_beyond_sent refuse a playback_progress (an id never sent, an offset that went backwards, an offset beyond the audio sent) and close the connection; playback_stalled ends a call whose sent audio went unacknowledged for 2 seconds, playback_overflow one whose reply outgrew the audio the daemon holds, and call_ids_exhausted one that raised more function calls than it can remember. A camera from an endpoint whose client_hello did not say camera: true at version 4 or later is refused with unsupported_by_endpoint, and the connection closes after it; a camera with on: true while the call's camera_share reading is off with camera_off, and the call goes on: the one reason that does not end the call."
+          "description": "The failure's code. call_in_progress refuses a call_start while another call is up or still settling, on any engine and from any endpoint; the connection closes after it. voice_device_elsewhere refuses this socket's call_start while the owner's voice device is a paired accessory, before any session, with voice_device and sentence, and voice_device_unreadable while that choice cannot be read, with sentence; the connection closes after either. On an xai_realtime call, unknown_playback, playback_regressed and playback_beyond_sent refuse a playback_progress (an id never sent, an offset that went backwards, an offset beyond the audio sent) and close the connection; playback_stalled ends a call whose sent audio went unacknowledged for 2 seconds, playback_overflow one whose reply outgrew the audio the daemon holds, and call_ids_exhausted one that raised more function calls than it can remember. A camera or screen from an endpoint whose client_hello did not say it has one, at the version it needs, is refused with unsupported_by_endpoint, as is a frame from any endpoint but the Mac at version 6 or later, and the connection closes after it; a camera with on: true while the call's camera_share reading is off is refused with camera_off, and a screen with on: true while its screen_share reading is off with screen_off, and the call goes on after either: the two reasons that do not end the call. A frame whose JPEG decodes to more than 60 KiB is refused with frame_too_large, and one otherwise malformed with invalid_frame; the connection closes after either."
         },
         "kind": {
           "enum": [

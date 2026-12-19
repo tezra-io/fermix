@@ -94,15 +94,14 @@ defmodule FermixChannels.Mobile.Call do
   config's, read when the call opens and kept for its life: `camera{on: true}`
   while it is off is refused alone with `camera_off`, and the call goes on
   with the camera off. Its stills ride `call_frame`, one JPEG each, and go on
-  to the voice session as the camera's newest frame
-  (`SessionControl.camera_frame/2`), which a task carries only while it is
-  fresh. A frame is taken only from the attached session, only while the
-  camera is on, and within the call's bounds (`CallFrames`); any other is
-  dropped, counted by why, with a log line at the first drop of each kind and
-  every `@frame_drop_log_every`th, and the call goes on. A detach lets the
-  session's frame go (the camera stays on, and the phone's next frame after
-  the resume is taken), as Camera off does. A frame's bytes are never kept
-  here or logged.
+  to the voice session as the camera's newest frame (`CallClient.frame/4`,
+  `SessionControl.frame/2`), which a task carries only while it is fresh. A
+  frame is taken only from the attached session, only while the camera is
+  on, and within the call's bounds (`CallFrames`); any other is dropped,
+  counted by why, with a log line at the first drop of each kind and every
+  20th, and the call goes on. A detach lets the session's frame go (the
+  camera stays on, and the phone's next frame after the resume is taken), as
+  Camera off does. A frame's bytes are never kept here or logged.
 
   ## Staying responsive
 
@@ -121,7 +120,6 @@ defmodule FermixChannels.Mobile.Call do
   require Logger
 
   alias FermixChannels.Mobile.CallAudio
-  alias FermixChannels.Mobile.CallFrames
   alias FermixCore.Realtime.CallClient
   alias FermixCore.Realtime.Config
   alias FermixCore.Realtime.Endpoint
@@ -142,10 +140,6 @@ defmodule FermixChannels.Mobile.Call do
   @max_held_lines 512
   @max_emitted 256
   @task_unsettled ~w(pending running)
-  # A dropped camera frame is logged at the first of its kind and at every
-  # this many after, its count named, so a phone that floods says so without
-  # flooding the log.
-  @frame_drop_log_every 20
   # What a client may give a call besides the device, the call and its session.
   @client_opts [:session_module, :session_starter, :session_supervisor, :session_guard]
   # The endpoints whose calls ride a mobile session.
@@ -342,8 +336,6 @@ defmodule FermixChannels.Mobile.Call do
        window: nil,
        control_seq: 0,
        muted?: false,
-       camera?: false,
-       frames: CallFrames.new(),
        held_lines: :queue.new(),
        held_count: 0,
        audio: CallAudio.new(),
@@ -482,7 +474,7 @@ defmodule FermixChannels.Mobile.Call do
       "call_id" => state.call_id,
       "resumed" => resumed?,
       "muted" => state.muted?,
-      "camera" => state.camera?,
+      "camera" => camera_on?(state),
       "control_seq" => state.control_seq
     })
 
@@ -656,18 +648,18 @@ defmodule FermixChannels.Mobile.Call do
     end
   end
 
-  defp phone_frame("call_frame", _header, jpeg, at, %{camera?: true} = state) do
-    case CallFrames.admit(state.frames, jpeg, at) do
-      {:ok, frames} ->
-        frame_up(jpeg, %{state | frames: frames})
-
-      {:drop, reason, count, frames} ->
-        {:noreply, log_drop(%{state | frames: frames}, reason, count)}
+  defp phone_frame("call_frame", _header, jpeg, at, %{client: %CallClient{}} = state) do
+    case run_client(state, &CallClient.frame(&1, :camera, jpeg, at)) do
+      {:cont, state} -> {:noreply, state}
+      {:stop, state} -> end_on_error(state)
     end
   end
 
-  defp phone_frame("call_frame", _header, _jpeg, _at, state),
-    do: {:noreply, drop_frame(state, :camera_off)}
+  # No camera can be on before the handshake.
+  defp phone_frame("call_frame", _header, _jpeg, _at, state) do
+    Logger.info("voice: #{who(state)}'s call dropped a camera frame before its handshake")
+    {:noreply, state}
+  end
 
   defp put_control_seq(state, seq) when is_integer(seq), do: %{state | control_seq: seq}
   defp put_control_seq(state, nil), do: state
@@ -679,46 +671,28 @@ defmodule FermixChannels.Mobile.Call do
     end
   end
 
-  defp frame_up(jpeg, state) do
-    case run_client(state, &CallClient.frame(&1, %{mime_type: "image/jpeg", data: jpeg})) do
-      {:cont, state} -> {:noreply, state}
-      {:stop, state} -> end_on_error(state)
-    end
-  end
+  # Only a camera frame is counted, once the call has its client: any other
+  # frame from a session that is not the call's is dropped as it always was.
+  defp stray_frame("call_frame", %{client: %CallClient{} = client} = state),
+    do: %{state | client: CallClient.drop_frame(client, :camera, :not_attached)}
 
-  # Only a camera frame is counted: any other frame from a session that is not
-  # the call's is dropped as it always was.
-  defp stray_frame("call_frame", state), do: drop_frame(state, :not_attached)
   defp stray_frame(_type, state), do: state
-
-  defp drop_frame(state, reason) do
-    {count, frames} = CallFrames.drop(state.frames, reason)
-    log_drop(%{state | frames: frames}, reason, count)
-  end
-
-  defp log_drop(state, reason, count) do
-    if rem(count, @frame_drop_log_every) == 1 do
-      Logger.info(
-        "voice: #{who(state)}'s call dropped a camera frame (#{reason}); " <>
-          "#{count} so far"
-      )
-    end
-
-    state
-  end
 
   # A detach lets the session's frame go, and the picture it was, so the
   # phone's first frame after a resume is taken whatever it shows. The match
-  # holds because `SessionControl.camera_frame/2` is a cast, which answers `:ok`
-  # whatever the session's state, so `CallClient.frame/2` cannot stop while the
-  # session is a pid; a verb that could would need its `{:stop, _}` handled here.
-  defp let_frame_go(%{camera?: true, client: %CallClient{session: session}} = state)
-       when is_pid(session) do
-    {:cont, state} = run_client(state, &CallClient.frame(&1, nil))
-    %{state | frames: CallFrames.forget_picture(state.frames)}
+  # holds because `SessionControl.frame/2` is a cast, which answers `:ok`
+  # whatever the session's state, so `CallClient.let_frame_go/1` cannot stop
+  # while the session is a pid; a verb that could would need its `{:stop, _}`
+  # handled here.
+  defp let_frame_go(%{client: %CallClient{session: session}} = state) when is_pid(session) do
+    {:cont, state} = run_client(state, &CallClient.let_frame_go/1)
+    state
   end
 
   defp let_frame_go(state), do: state
+
+  defp camera_on?(%{client: %CallClient{sharing: :camera}}), do: true
+  defp camera_on?(_state), do: false
 
   defp phone_line(state, bytes) do
     case Protocol.decode_client_event(bytes, state.config) do
@@ -770,27 +744,12 @@ defmodule FermixChannels.Mobile.Call do
     end
   end
 
-  # The camera is what the client holds once it ran the event: `camera_off`
-  # refuses the event alone and leaves it off.
-  defp line(%{type: "camera"} = event, state) do
-    case run_client(state, &CallClient.event(&1, event)) do
-      {:cont, state} -> {:noreply, camera_now(state, state.client.camera_on?)}
-      {:stop, state} -> end_on_error(state)
-    end
-  end
-
   defp line(%{type: "call_stop"} = event, state) do
     {_verdict, state} = run_client(state, &CallClient.event(&1, event))
     close(state, "ended")
   end
 
   defp line(event, state), do: client_event(event, state)
-
-  # Camera off lets the picture go here as the session lets its frame go.
-  defp camera_now(state, true), do: %{state | camera?: true}
-
-  defp camera_now(state, false),
-    do: %{state | camera?: false, frames: CallFrames.forget_picture(state.frames)}
 
   defp forward_progress(event, %{config: %{engine: "xai_realtime"}} = state),
     do: client_event(event, state)
@@ -823,7 +782,8 @@ defmodule FermixChannels.Mobile.Call do
         end,
         task_supervisor: state.task_supervisor,
         deadline_ms: state.deadline_ms,
-        camera?: Map.fetch!(hello, "camera")
+        camera?: Map.fetch!(hello, "camera"),
+        screen?: Map.fetch!(hello, "screen")
       )
       |> CallClient.new()
 

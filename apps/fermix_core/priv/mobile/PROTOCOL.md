@@ -1584,8 +1584,9 @@ each two otherwise, and each six once the scene is still). The primary takes
 at most one a second (give or take 100 ms of the link's jitter) and at most 60
 a minute (a fixed minute from the first still taken), whatever the phone
 sends, so a phone at that cadence is never dropped. It drops a still past
-those bounds, one identical to the last one it took, one that comes while the
-camera is off, and one from a session the call is not attached to; a dropped
+those bounds, one that comes while the camera is off, and one from a session
+the call is not attached to, and takes one identical to the last, which says
+the picture is still current; a dropped
 still is counted in the primary's log and never ends the call. The voice never
 sees a still. The primary keeps the newest still for 8 s, the phone's longest
 gap and 2 s for the link's jitter, so each task the voice hands the Fermix

@@ -21,9 +21,12 @@ defmodule FermixChannels.Desktop.CallBridge do
   ahead of its server speaks the server's versions), then the `call_start`
   as the first control line. After it, each Realtime line the app sends is
   one `call_line`, word for word, its controls (`call_start`, `mute`,
-  `camera`, `interrupt`, `task_cancel`, `call_stop`) numbered `control_seq`,
-  and each `audio_chunk` is one or more `call_audio` frames of raw PCM16,
-  at most 100 ms each. Down, each `call_line` is written to the app as the
+  `camera`, `screen`, `interrupt`, `task_cancel`, `call_stop`) numbered
+  `control_seq`, and each `audio_chunk` is one or more `call_audio` frames
+  of raw PCM16, at most 100 ms each. A bridged call shows nothing (D21): the
+  server refuses `camera` and `screen` from a computer, so no source is ever
+  on, and a `frame` is dropped here as the server would drop it (it would
+  not fit a `call_line` either). Down, each `call_line` is written to the app as the
   line it is, but the server's `server_hello`, which belongs to the call
   and not to the connection, and each `call_audio` becomes `audio_delta`
   with its `playback_id`, which the server gives every engine's audio: the
@@ -88,7 +91,9 @@ defmodule FermixChannels.Desktop.CallBridge do
   # The playback feedback a bridged call needs for every engine came with
   # version 3; an app below it could report none.
   @min_app_version 3
-  @controls ~w(call_start mute camera interrupt task_cancel call_stop)
+  @controls ~w(call_start mute camera screen interrupt task_cancel call_stop)
+  # The errors that refuse one event and leave the call up.
+  @call_goes_on ~w(camera_off screen_off)
 
   @enforce_keys [:write, :emit, :relay, :protocol_version, :mint, :window_ms, :schedule]
   defstruct [:write, :emit, :relay, :protocol_version, :mint, :window_ms, :schedule, call: nil]
@@ -121,6 +126,9 @@ defmodule FermixChannels.Desktop.CallBridge do
   def event(%__MODULE__{call: nil} = bridge, %{type: type})
       when type in ["audio_chunk", "playback_progress"],
       do: {:cont, bridge}
+
+  # The moduledoc's *The mapping*: no source is ever on in a bridged call.
+  def event(%__MODULE__{} = bridge, %{type: "frame"}), do: {:cont, bridge}
 
   def event(%__MODULE__{call: nil} = bridge, %{type: _control}),
     do: refuse(bridge, %{type: "error", reason: "not_connected"})
@@ -380,7 +388,7 @@ defmodule FermixChannels.Desktop.CallBridge do
       {:ok, %{"type" => "server_hello"}} ->
         {:cont, %{bridge | call: %{call | answered?: true}}}
 
-      {:ok, %{"type" => "error", "reason" => "camera_off"}} ->
+      {:ok, %{"type" => "error", "reason" => reason}} when reason in @call_goes_on ->
         written(bridge, json)
 
       {:ok, %{"type" => "error"}} ->

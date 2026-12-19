@@ -1143,6 +1143,9 @@ def test_the_shipped_numbered_rubrics_parse():
                       "holds_digest_anything_done": 3, "holds_digest_sorted_yet": 3,
                       "river_digest_coming_through_empty": 3, "river_digest_no_reading_any_more": 3,
                       "holds_digest_what_would_change": 3,
+                      # voice_camera_and_screen.yaml
+                      "big_text_on_the_shared_screen": 2,
+                      "label_held_up_to_the_mac_camera": 2,
                       # voice_greeting_goodbye.yaml
                       "greeted_then_asked_if_heard": 4,
                       # phone_reach.yaml

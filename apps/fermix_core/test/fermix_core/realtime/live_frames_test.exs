@@ -14,7 +14,7 @@ defmodule FermixCore.Realtime.LiveFramesTest do
       LiveFrames.audio_delta("AAAA", "p1"),
       LiveFrames.playback_stop(),
       LiveFrames.caption("user", "hi", 0, 100),
-      LiveFrames.call_ready("openai_live", "voice_live:1", @call_uuid, "chat", nil, nil),
+      LiveFrames.call_ready("openai_live", "voice_live:1", @call_uuid, "chat", nil, nil, "agent"),
       LiveFrames.task(@call_uuid, "dg_1", 1, "running", nil),
       LiveFrames.usage(@call_uuid, LiveLedger.usage_payload(LiveLedger.new(100, 0))),
       LiveFrames.error(:cost_limit),
@@ -58,9 +58,18 @@ defmodule FermixCore.Realtime.LiveFramesTest do
     end
   end
 
-  describe "call_ready/6" do
+  describe "call_ready/7" do
     test "omits the provider session and expiry while they are unknown" do
-      frame = LiveFrames.call_ready("openai_live", "voice_live:1", @call_uuid, "chat", nil, nil)
+      frame =
+        LiveFrames.call_ready(
+          "openai_live",
+          "voice_live:1",
+          @call_uuid,
+          "chat",
+          nil,
+          nil,
+          "agent"
+        )
 
       assert frame == %{
                type: "call_ready",
@@ -69,17 +78,19 @@ defmodule FermixCore.Realtime.LiveFramesTest do
                call_uuid: @call_uuid,
                conversation: "chat",
                tasks_outlive_call: true,
-               captions: true
+               captions: true,
+               seen_by: "agent"
              }
     end
 
     # M56 §4.6, §6: a call in the chat's tasks finish into the chat after it
     # ends; a private call's die with it.
     test "says whether the call's tasks outlive it" do
-      chat = LiveFrames.call_ready("openai_live", "voice_live:1", @call_uuid, "chat", nil, nil)
+      chat =
+        LiveFrames.call_ready("openai_live", "voice_live:1", @call_uuid, "chat", nil, nil, nil)
 
       private =
-        LiveFrames.call_ready("openai_live", "voice_live:1", @call_uuid, "private", nil, nil)
+        LiveFrames.call_ready("openai_live", "voice_live:1", @call_uuid, "private", nil, nil, nil)
 
       assert chat.tasks_outlive_call == true
       assert private.tasks_outlive_call == false
@@ -89,13 +100,40 @@ defmodule FermixCore.Realtime.LiveFramesTest do
     test "names the conversation the call's hand-offs run in" do
       for conversation <- ~w(chat private) do
         frame =
-          LiveFrames.call_ready("openai_live", "voice_live:1", @call_uuid, conversation, nil, nil)
+          LiveFrames.call_ready(
+            "openai_live",
+            "voice_live:1",
+            @call_uuid,
+            conversation,
+            nil,
+            nil,
+            nil
+          )
 
         assert frame.conversation == conversation
       end
 
       assert_raise FunctionClauseError, fn ->
-        LiveFrames.call_ready("openai_live", "voice_live:1", @call_uuid, "shared", nil, nil)
+        LiveFrames.call_ready("openai_live", "voice_live:1", @call_uuid, "shared", nil, nil, nil)
+      end
+    end
+
+    # M117 (Realtime v6): who reads what a camera or a shared screen shows,
+    # said only on a call that can show something, so a client shows its
+    # controls only then.
+    test "says who sees what the call shows, only when it can show something" do
+      for engine <- ~w(openai_live xai_realtime) do
+        frame =
+          LiveFrames.call_ready(engine, "voice_live:1", @call_uuid, "chat", nil, nil, "agent")
+
+        assert frame.seen_by == "agent"
+
+        frame = LiveFrames.call_ready(engine, "voice_live:1", @call_uuid, "chat", nil, nil, nil)
+        refute Map.has_key?(frame, :seen_by)
+      end
+
+      assert_raise FunctionClauseError, fn ->
+        LiveFrames.call_ready("openai_live", "voice_live:1", @call_uuid, "chat", nil, nil, "pet")
       end
     end
 
@@ -107,7 +145,8 @@ defmodule FermixCore.Realtime.LiveFramesTest do
           @call_uuid,
           "chat",
           "sess_1",
-          1_788_000_000
+          1_788_000_000,
+          nil
         )
 
       assert frame.provider_session_id == "sess_1"

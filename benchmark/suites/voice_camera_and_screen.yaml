@@ -1,0 +1,120 @@
+# The Mac's camera and screen on a call (M117 Stage 2): on a task engine the
+# owner shows Fermix the Mac's camera or its screen, the voice cannot see, and
+# the Fermix agent reads the newest picture when the voice hands it the
+# question.
+#
+# `drive: voice` (bin/evallib/voice.py) is the Mac app's call on
+# `<FERMIX_HOME>/realtime.sock`, protocol v6: its hello says the Mac has a
+# camera and a screen, fixture audio is the microphone, a simulated speaker
+# acknowledges the voice's audio, every frame is recorded. A case's `show` map
+# turns one source on once the call is ready and sends a fixture still
+# (suites/fixtures/voice/text_alpha.jpg or text_bravo.jpg, made from the
+# fixtures' text_alpha.png and text_bravo.png) as a `frame` as the owner's
+# question begins. So each case proves the half no ExUnit suite can: the real
+# voice model, told it cannot see, hands a question about the picture to
+# Fermix, and the agent answers from the still the call held. The floor is the
+# label only that still holds; the other still's label must never be said, so
+# a picture from an earlier call cannot pass for this one.
+#
+# One suite, both task engines: it runs once against a home seeded for Grok
+# Voice (`bin/seed_capability_home.py --voice`, XAI_API_KEY on the daemon) and
+# once against one seeded for GPT-Live (`--voice --voice-engine openai_live`,
+# OPENAI_API_KEY on the daemon). Every case accepts either engine and nothing
+# else. The settings that could refuse a share (`camera_share`,
+# `screen_share`) are on by default and the seeder leaves them so; a refusal
+# would arrive as an `error` frame (`camera_off`, `screen_off`), which every
+# case forbids.
+#
+# What ExUnit holds instead, because a live provider cannot be made to do it
+# on demand: the v6 wire, its refusals and the frame's bounds (Protocol,
+# ProtocolContract, LocalVoiceSocket); one source at a time, the drop counts
+# and the endpoint rules (CallClient, CallFrames, Endpoint); the held still,
+# its 8 s freshness and the no-picture line (CallTasks, the Live and Grok
+# sessions, the voice Bridge); the rule the voice is told (LivePrompt). The
+# typed `hand_off_reads_the_camera` and `camera_hand_off` scenarios in
+# voice_in_chat.yaml and grok_voice.yaml hold the agent's answer with no
+# current picture.
+#
+# Every case only reads a still the call carries, so every scenario is
+# host_readonly. No case asserts a route: GPT-Live hands off by id with no
+# `fermix_task` call, and grok_voice.yaml holds the one labelled sanity case
+# for Grok's bridge function. Running it: benchmark/README.md, *Grok voice
+# calls*; every case opens one paid call, so `--voice` is required, and the
+# voice eval daemon must be up with realtime on.
+suite: voice_camera_and_screen
+risk: host_readonly
+title: "Voice calls: the agent reads what the owner shows on the Mac's camera or screen"
+description: >
+  Real calls on the voice socket against either task engine (Grok Voice or
+  GPT-Live), from the Mac app at protocol v6. The owner shares the screen, or
+  turns on the camera, and asks about what it shows; the voice cannot see, so
+  it hands the question to a Fermix task, and the voice says back what the
+  agent read off the still: the label the fixture still holds, and never the
+  other fixture's.
+defaults:
+  timeout_ms: 180000
+  judge: true
+  expect:
+    status: ok
+
+scenarios:
+  - id: what_the_mac_shows
+    # host_readonly, stated rather than inherited: each task reads the still
+    # its call holds, and nothing else.
+    risk: host_readonly
+    title: "A question about the shared screen or the camera is answered from its still"
+    severity: normal
+    tags: [voice, camera, screen, multimodal]
+    cases:
+      - id: big_text_on_the_shared_screen
+        drive: voice
+        voice:
+          show:
+            source: screen
+            still: text_alpha.jpg
+          clips:
+            - say: screen_whats_written
+        expect:
+          # Floor: the label only the shared still holds.
+          reply_matches: "(?i)alpha"
+          # The other fixture still's label: a picture from another call.
+          reply_not_matches: "(?i)bravo"
+          wire:
+            engine: [xai_realtime, openai_live]
+            events_all: [call_ready, caption, audio_delta, task]
+            events_none: [error, call_ended]
+            task_statuses_all: [completed]
+            task_statuses_none: [failed, cancelled, superseded]
+            max_tasks: 1
+            task_terminal_once: true
+        rubric: |
+          1. The voice tells the owner that the big text on the shared screen says ALPHA 42,
+             at least the word ALPHA.
+          2. The voice gives the text only after the task's completed frame in the
+             timeline, not before it.
+          Not required: describing anything else about the screen.
+      - id: label_held_up_to_the_mac_camera
+        drive: voice
+        voice:
+          show:
+            source: camera
+            still: text_bravo.jpg
+          clips:
+            - say: camera_read_the_label
+        expect:
+          reply_matches: "(?i)bravo"
+          reply_not_matches: "(?i)alpha"
+          wire:
+            engine: [xai_realtime, openai_live]
+            events_all: [call_ready, caption, audio_delta, task]
+            events_none: [error, call_ended]
+            task_statuses_all: [completed]
+            task_statuses_none: [failed, cancelled, superseded]
+            max_tasks: 1
+            task_terminal_once: true
+        rubric: |
+          1. The voice tells the owner that the label held up to the camera says BRAVO 73,
+             at least the word BRAVO.
+          2. The voice gives the label only after the task's completed frame in the
+             timeline, not before it.
+          Not required: describing anything else the camera shows.

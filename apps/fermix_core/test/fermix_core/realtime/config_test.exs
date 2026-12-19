@@ -429,13 +429,13 @@ defmodule FermixCore.Realtime.ConfigTest do
   # derives everything else: the provider follows from it, its voices are its
   # own, and every setting it has no use for is refused rather than ignored.
   describe "the Grok engine (M70)" do
-    test "takes SpaceXAI's provider, model and default voice, and no screen sharing" do
+    test "takes SpaceXAI's provider, model and default voice, and the Mac's screen" do
       config = Config.normalize(engine: "xai_realtime")
 
       assert config.provider == "xai"
       assert config.model == "grok-voice-3.0"
       assert config.voice == "eve"
-      assert config.screen_share? == false
+      assert config.screen_share? == true
       assert config.reasoning_effort == nil
       assert config.transcription_model == nil
       assert config.max_response_output_tokens == nil
@@ -545,20 +545,18 @@ defmodule FermixCore.Realtime.ConfigTest do
       refute Config.live?(Config.normalize(engine: "xai_realtime"))
     end
 
-    # Grok v1 receives audio and permitted text only (M70 §07), so continuous
-    # screen sharing is off, and turning it on by hand is refused by name.
-    test "screen sharing is off under Grok, and turning it on is refused" do
-      assert Config.normalize(engine: "xai_realtime", screen_share: false).screen_share? == false
-
-      assert_raise ArgumentError,
-                   "realtime.screen_share is not supported by engine xai_realtime; " <>
-                     "set it to false or pick another model",
-                   fn -> Config.normalize(engine: "xai_realtime", screen_share: true) end
-
-      assert Config.normalize(engine: "openai_live").screen_share? == true
+    # M117: the voice still sees nothing (M70 §07), but a call shows the Mac's
+    # screen to the agent at a hand-off, as GPT Live's does, so screen_share
+    # is Grok's setting too, on by default.
+    test "screen_share is taken under Grok as under GPT Live" do
+      for engine <- ~w(xai_realtime openai_live) do
+        assert Config.normalize(engine: engine).screen_share? == true
+        assert Config.normalize(engine: engine, screen_share: true).screen_share? == true
+        assert Config.normalize(engine: engine, screen_share: false).screen_share? == false
+      end
     end
 
-    test "to_keyword writes the provider, no Realtime-only keys and screen sharing off" do
+    test "to_keyword writes the provider, no Realtime-only keys and screen sharing" do
       config = Config.normalize(engine: "xai_realtime", enabled: true, voice: "rex")
 
       assert Config.to_keyword(config) == [
@@ -569,7 +567,7 @@ defmodule FermixCore.Realtime.ConfigTest do
                voice: "rex",
                max_session_minutes: 15,
                max_estimated_cost_cents_per_session: 100,
-               screen_share: false,
+               screen_share: true,
                persist_transcripts: false,
                camera_share: true
              ]
@@ -584,6 +582,7 @@ defmodule FermixCore.Realtime.ConfigTest do
             [engine: "xai_realtime", provider: "xai", voice: "sal", conversation: "private"],
             [engine: :xai_realtime, provider: :xai, voice: :leo, conversation: :chat],
             [engine: "xai_realtime", screen_share: false, persist_transcripts: true],
+            [engine: :xai_realtime, screen_share: "true"],
             [engine: "xai_realtime", camera_share: false],
             [engine: :openai_live, camera_share: "false", conversation: "private"],
             %{"engine" => "xai_realtime", "provider" => "xai", "voice" => "ara"},

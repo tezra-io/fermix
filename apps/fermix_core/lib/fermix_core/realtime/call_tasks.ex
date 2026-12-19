@@ -24,12 +24,13 @@ defmodule FermixCore.Realtime.CallTasks do
       reply drawn from Computer History reaches the voice only when its
       provider may carry it (M56 §9, `LiveChat.history_permitted?/1`); a private
       call shows nothing.
-    * **The camera** (M87 Phase 2). While a phone's camera is on, the call
-      keeps the newest frame it was given, and a task carries it to the agent
-      only while it is fresh (`frame_fresh_ms/0`); with the camera on and no
-      fresh frame, the request says the camera is on, and the agent is told
-      there is no current picture. Turning the camera off, a clear and the
-      call's end let the frame go, and no frame is ever persisted.
+    * **What the call shows** (M87 Phase 2, M117). While a camera (a
+      phone's or the Mac's) or the Mac's screen share is on, one at a time,
+      the call keeps the newest still it was given, and a task carries it to
+      the agent only while it is fresh (`frame_fresh_ms/0`); with a source on
+      and no fresh still, the request says which is on, and the agent is told
+      there is no current picture. Turning the source off or to the other, a
+      clear and the call's end let the still go, and none is ever persisted.
     * **The end.** A private call cancels its tasks; a call in the chat hands
       the running one over to finish into the chat (M56 §4.6). The call's
       record, its gist and its one chat row are settled once (M56 §4.2).
@@ -85,14 +86,15 @@ defmodule FermixCore.Realtime.CallTasks do
   @summary_max_chars 240
   @tool_progress_interval_ms 2_000
 
-  # How long the camera's newest frame stands for what the camera shows (M87
-  # Phase 2): a task raised later than this after it reads no picture rather
-  # than an old one, which may show something the owner has since put away.
-  # It outlasts the phone's longest documented gap, so a hand-off at any
-  # moment finds a frame while the camera is on: the phone sends a still each
+  # How long the newest still stands for what a camera or a shared screen
+  # shows (M87 Phase 2, M117): a task raised later than this after it reads
+  # no picture rather than an old one, which may show something the owner has
+  # since put away. It outlasts the longest documented gap, so a hand-off at
+  # any moment finds a still while a source is on: the apps send one each
   # second while the owner speaks, each two otherwise, and each six once the
-  # scene is still (the app's `CallStills`), so 6 s, and 2 s for the link's
-  # jitter. A scene still that long is the same picture.
+  # scene is still (the phone's `CallStills`, which the Mac's app keeps), so
+  # 6 s, and 2 s for the link's jitter. A scene still that long is the same
+  # picture.
   @frame_fresh_ms 8_000
 
   # What the voice is told about a result shown in the chat (M56 §4.5), after
@@ -174,15 +176,17 @@ defmodule FermixCore.Realtime.CallTasks do
           access_confirms: %{reference() => {String.t(), pos_integer()}},
           detached: %{String.t() => {pos_integer(), VoiceBridge.forward()}},
           outbox: [map()],
-          camera_on?: boolean(),
+          sharing: VoiceBridge.source() | nil,
           frame: held_frame() | nil
         }
 
   @typedoc """
-  The camera's newest frame as the call holds it: when it came, by `clock`, and
-  the timer that lets it go once it is no longer fresh, named by `ref`.
+  The newest still of what the call shows, as the call holds it: when it
+  came, by `clock`, and the timer that lets it go once it is no longer fresh,
+  named by `ref`.
   """
   @type held_frame :: %{
+          source: VoiceBridge.source(),
           mime_type: String.t(),
           data: binary(),
           at: integer(),
@@ -248,9 +252,9 @@ defmodule FermixCore.Realtime.CallTasks do
     # The `task` frames of the step in progress, newest first, handed to the
     # session behind what the voice is told (`emit/2`).
     outbox: [],
-    # The phone's camera (M87 Phase 2): whether it is on, and its newest frame
-    # (`t:held_frame/0`). Never persisted.
-    camera_on?: false,
+    # What the call shows (M87 Phase 2, M117): a camera, a screen or nothing,
+    # and its newest still (`t:held_frame/0`). Never persisted.
+    sharing: nil,
     frame: nil
   ]
 
@@ -319,45 +323,51 @@ defmodule FermixCore.Realtime.CallTasks do
   def fetch(%__MODULE__{} = tasks, id) when is_binary(id),
     do: LiveDelegation.fetch(tasks.delegations, id)
 
-  ## The camera
+  ## What the call shows
 
-  @doc "How long the camera's newest frame stands for what the camera shows."
+  @doc "How long the newest still stands for what its source shows."
   @spec frame_fresh_ms() :: pos_integer()
   def frame_fresh_ms, do: @frame_fresh_ms
 
   @doc """
-  Turns the call's camera on or off (M87 Phase 2). Off lets the newest frame
-  go, so no later task reads a picture taken before it.
+  What the call shows now: a camera, a screen, or nothing (`nil`). A change
+  lets the newest still go, so no later task reads a picture of what the
+  owner turned away from; the same source again keeps it.
   """
-  @spec camera(t(), boolean()) :: t()
-  def camera(%__MODULE__{} = tasks, true), do: %{tasks | camera_on?: true}
-  def camera(%__MODULE__{} = tasks, false), do: %{let_frame_go(tasks) | camera_on?: false}
+  @spec share(t(), VoiceBridge.source() | nil) :: t()
+  def share(%__MODULE__{sharing: source} = tasks, source), do: tasks
+
+  def share(%__MODULE__{} = tasks, source) when source in [nil, :camera, :screen],
+    do: %{let_frame_go(tasks) | sharing: source}
 
   @doc """
-  Keeps `frame` as the camera's newest, stamped with when it came, for as long
-  as it is fresh: it arms a timer that sends this process
-  `{:camera_frame_stale, ref}` at the freshness bound, for the session to hand
-  to `frame_stale/2`, and a newer frame's timer replaces it. `nil` lets the
-  frame go (the phone's link detached). A frame that comes while the camera is
-  off is not kept: the phone sends none then, and one that crossed a Camera off
-  on its way is the picture the owner turned away from.
+  Keeps `frame` as the newest still, stamped with when it came, for as long
+  as it is fresh: it arms a timer that sends this process `{:frame_stale,
+  ref}` at the freshness bound, for the session to hand to `frame_stale/2`,
+  and a newer still's timer replaces it. `nil` lets the still go (the phone's
+  link detached). A still of a source that is not the one shown is not kept:
+  the call sends none then, and one that crossed a change on its way is the
+  picture the owner turned away from.
   """
-  @spec put_frame(t(), VoiceBridge.frame_input() | nil) :: t()
+  @spec put_frame(t(), VoiceBridge.frame() | nil) :: t()
   def put_frame(%__MODULE__{} = tasks, nil), do: let_frame_go(tasks)
-  def put_frame(%__MODULE__{camera_on?: false} = tasks, %{}), do: tasks
 
-  def put_frame(%__MODULE__{} = tasks, %{mime_type: mime, data: data})
-      when is_binary(mime) and is_binary(data) do
+  def put_frame(%__MODULE__{sharing: source} = tasks, %{source: source} = frame)
+      when source in [:camera, :screen] and is_binary(frame.mime_type) and
+             is_binary(frame.data) do
     ref = make_ref()
-    timer = Process.send_after(self(), {:camera_frame_stale, ref}, @frame_fresh_ms)
-    frame = %{mime_type: mime, data: data, at: now(tasks), ref: ref, timer: timer}
-    %{let_frame_go(tasks) | frame: frame}
+    timer = Process.send_after(self(), {:frame_stale, ref}, @frame_fresh_ms)
+    held = Map.merge(frame, %{at: now(tasks), ref: ref, timer: timer})
+    %{let_frame_go(tasks) | frame: held}
   end
 
+  def put_frame(%__MODULE__{} = tasks, %{source: source}) when source in [:camera, :screen],
+    do: tasks
+
   @doc """
-  Lets the frame `ref` names go: its timer fired, so it is no longer fresh. A
-  newer frame's timer replaced that one, so a stale message for an earlier
-  frame changes nothing.
+  Lets the still `ref` names go: its timer fired, so it is no longer fresh. A
+  newer still's timer replaced that one, so a stale message for an earlier
+  still changes nothing.
   """
   @spec frame_stale(t(), reference()) :: t()
   def frame_stale(%__MODULE__{frame: %{ref: ref}} = tasks, ref) when is_reference(ref),
@@ -367,13 +377,13 @@ defmodule FermixCore.Realtime.CallTasks do
 
   @doc """
   The call's tasks as a crash report or `:sys.get_status/1` may print them:
-  the camera's frame as its source and size, never its bytes.
+  the newest still as its source and size, never its bytes.
   """
   @spec printable(t()) :: t()
   def printable(%__MODULE__{frame: nil} = tasks), do: tasks
 
   def printable(%__MODULE__{frame: frame} = tasks),
-    do: %{tasks | frame: %{source: :camera, bytes: byte_size(frame.data), at: frame.at}}
+    do: %{tasks | frame: %{source: frame.source, bytes: byte_size(frame.data), at: frame.at}}
 
   ## The call's record and bridge call
 
@@ -860,18 +870,16 @@ defmodule FermixCore.Realtime.CallTasks do
       revision: record.revision,
       turn_session_id: turn_session_id,
       text: text,
-      frame: camera_frame(tasks.frame),
-      camera_on?: tasks.camera_on?,
+      frame: request_frame(tasks.frame),
+      sharing: tasks.sharing,
       outside_sources: tasks.outside_sources
     }
   end
 
-  defp camera_frame(nil), do: nil
+  defp request_frame(nil), do: nil
+  defp request_frame(frame), do: Map.take(frame, [:source, :mime_type, :data])
 
-  defp camera_frame(%{mime_type: mime, data: data}),
-    do: %{source: :camera, mime_type: mime, data: data}
-
-  # The newest frame stands for what the camera shows only while it is fresh;
+  # The newest still stands for what its source shows only while it is fresh;
   # past that it is let go, so no task reads it.
   defp drop_stale_frame(%{frame: %{at: at}} = tasks) do
     if now(tasks) - at > @frame_fresh_ms, do: let_frame_go(tasks), else: tasks

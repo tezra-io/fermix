@@ -178,12 +178,27 @@ defmodule FermixChannels.Desktop.CallBridgeTest do
       assert_receive {:closed, "call-1"}
     end
 
-    # The one error line that leaves a call up.
-    test "camera_off is passed on and the call goes on", ctx do
+    # The error lines that leave a call up.
+    test "camera_off and screen_off are passed on and the call goes on", ctx do
       bridge = call_up!(ctx.relay)
       {:cont, bridge} = down(bridge, "call_line", ~s({"type":"error","reason":"camera_off"}))
+      {:cont, bridge} = down(bridge, "call_line", ~s({"type":"error","reason":"screen_off"}))
       {:cont, bridge} = down(bridge, "call_line", ~s({"type":"state","state":"idle"}))
       assert {:cont, _bridge} = down(bridge, "call_close", <<>>, %{"reason" => "ended"})
+    end
+
+    # A bridged call shows nothing (M97 D21): `screen` goes up as `camera`
+    # does, for the server to refuse, and a still is never carried.
+    test "screen is a control the server answers; a still is not carried", ctx do
+      bridge = call_up!(ctx.relay)
+      {:cont, bridge} = CallBridge.event(bridge, event("screen", %{"on" => true}))
+      assert_receive {:up, "call_line", %{"control_seq" => 2}, screen}
+      assert Jason.decode!(screen) == %{"type" => "screen", "on" => true}
+
+      still = %{"source" => :screen, "jpeg" => <<0xFF, 0xD8, 0xFF>>, "width" => 1, "height" => 1}
+      assert {:cont, _bridge} = CallBridge.event(bridge, event("frame", still))
+      _ = :sys.get_state(ctx.relay)
+      refute_received {:up, _type, _fields, _bytes}
     end
 
     test "the app leaving ends the call on the server", ctx do
@@ -232,6 +247,7 @@ defmodule FermixChannels.Desktop.CallBridgeTest do
       assert {:cont, bridge} = CallBridge.event(bridge, event("call_stop"))
       assert_received {:app_event, %{type: "state", state: "idle"}}
       assert {:cont, bridge} = CallBridge.event(bridge, audio(@pcm))
+      assert {:cont, bridge} = CallBridge.event(bridge, event("frame", %{"source" => :camera}))
       assert {:stop, _bridge} = CallBridge.event(bridge, event("mute", %{"enabled" => true}))
       assert_received {:app_event, %{type: "error", reason: "not_connected"}}
     end

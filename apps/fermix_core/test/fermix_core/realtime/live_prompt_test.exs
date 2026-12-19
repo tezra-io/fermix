@@ -507,7 +507,7 @@ defmodule FermixCore.Realtime.LivePromptTest do
     test "the no-picture line each voice eval carries is the one a hand-off is told" do
       told =
         one_spaced(LivePrompt.backend_addendum("chat")) <>
-          " " <> one_spaced(LivePrompt.no_picture_note())
+          " " <> one_spaced(LivePrompt.no_picture_note(:camera))
 
       for path <- [@voice_in_chat_suite, @grok_voice_suite] do
         assert String.contains?(one_spaced(File.read!(path)), told), Path.basename(path)
@@ -555,15 +555,27 @@ defmodule FermixCore.Realtime.LivePromptTest do
     end
   end
 
-  describe "camera_rule/0" do
-    # M87 Phase 2, after M41's rule for a screen: the voice sees nothing, so it
-    # never implies it does, and hands off anything about the picture.
-    test "tells the voice it cannot see and to hand off what the camera shows" do
-      rule = LivePrompt.camera_rule()
+  describe "sharing_rule/0 and no_picture_note/1" do
+    # M87 Phase 2 and M117, after M41's rule for a screen: the voice sees
+    # nothing, so it never implies it does, and hands off anything about the
+    # picture, whichever source shows it; it is told once, so it covers both.
+    test "tells the voice it cannot see and to hand off what a camera or screen shows" do
+      rule = LivePrompt.sharing_rule()
 
+      assert rule =~ "a camera or a shared screen"
+      refute rule =~ "phone"
       assert rule =~ "You cannot see"
       assert rule =~ "never say or imply that you can see"
-      assert rule =~ "Hand off anything about what the camera shows"
+      assert rule =~ "Hand off anything about what the camera or screen shows"
+    end
+
+    test "a task with no current picture is told which source is on" do
+      assert LivePrompt.no_picture_note(:camera) =~ "The owner's camera is on, but there is no"
+      assert LivePrompt.no_picture_note(:screen) =~ "The owner's screen share is on, but there is"
+
+      for source <- [:camera, :screen] do
+        assert LivePrompt.no_picture_note(source) =~ "do not guess what it shows"
+      end
     end
   end
 

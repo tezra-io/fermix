@@ -84,8 +84,8 @@ defmodule FermixCore.Realtime.Config do
   @realtime_only_keys [:reasoning_effort, :transcription_model, :max_response_output_tokens]
 
   # The mirror image: settings the Realtime wire has no use for, refused under
-  # `openai_realtime` the same way (M56 §5). `camera_share` is one because only
-  # a task engine takes calls from the phone (M87).
+  # `openai_realtime` the same way (M56 §5). `camera_share` is one because
+  # only a task engine's call shows a camera (M87, M117).
   @live_only_keys [:conversation, :camera_share]
 
   # Where a task engine's hand-offs run (M56 §5): in the chat's own
@@ -130,17 +130,22 @@ defmodule FermixCore.Realtime.Config do
             max_response_output_tokens: 4_096,
             max_session_minutes: 15,
             max_estimated_cost_cents_per_session: 100,
-            # Continuous screen perception during a call (M9.5). On by default but
-            # inert on its own: it needs computer-use enabled AND installed to
-            # capture anything, and only ever starts because the operator asked for
-            # it by voice. The flag exists as a hard off switch for a
-            # privacy-sensitive machine — the ONE knob this feature adds; every
-            # cadence/retention/budget bound is an internal constant.
+            # Whether a call may see the Mac's screen. Under the Realtime engine:
+            # continuous screen perception (M9.5), on by default but inert on its
+            # own: it needs computer-use enabled AND installed to capture
+            # anything, and only ever starts because the operator asked for it
+            # by voice. Under a task engine: whether the Mac's app may share a
+            # screen in a call (M117), whose newest fresh still rides each
+            # hand-off to the Fermix agent, the owner still turning it on in
+            # each call. Either way a hard off switch for a privacy-sensitive
+            # machine, and every cadence/retention/budget bound is an internal
+            # constant.
             screen_share?: true,
-            # Whether a call from the phone may share its camera (M87 Phase 2):
-            # the newest fresh frame rides each hand-off to the Fermix agent, and
-            # the owner still turns the camera on in each call. A task-engine
-            # setting, off under the Realtime engine, which takes no phone calls.
+            # Whether a call may share a camera, the phone's (M87 Phase 2) or the
+            # Mac's (M117): the newest fresh frame rides each hand-off to the
+            # Fermix agent, and the owner still turns the camera on in each call.
+            # A task-engine setting, off under the Realtime engine, whose calls
+            # show no camera.
             camera_share?: true,
             persist_transcripts?: false,
             persist_audio?: false,
@@ -324,7 +329,7 @@ defmodule FermixCore.Realtime.Config do
       max_session_minutes: positive_int(config, :max_session_minutes, 15),
       max_estimated_cost_cents_per_session:
         positive_int(config, :max_estimated_cost_cents_per_session, 100),
-      screen_share?: screen_share(config, engine),
+      screen_share?: bool(config, :screen_share, true),
       camera_share?: camera_share(config, engine),
       persist_transcripts?: bool(config, :persist_transcripts, false),
       persist_audio?: bool(config, :persist_audio, false),
@@ -433,23 +438,8 @@ defmodule FermixCore.Realtime.Config do
     end
   end
 
-  # Grok receives audio and permitted text only (M70 §07), so continuous screen
-  # perception is off under it, and a hand-set `true` is refused rather than
-  # silently ignored.
-  defp screen_share(config, "xai_realtime") do
-    if bool(config, :screen_share, false) do
-      raise ArgumentError,
-            "realtime.screen_share is not supported by engine xai_realtime; " <>
-              "set it to false or pick another model"
-    end
-
-    false
-  end
-
-  defp screen_share(config, _openai_engine), do: bool(config, :screen_share, true)
-
   # `reject_live_only_keys!/2` has already refused the key under the Realtime
-  # engine, which takes no calls from the phone and so shares no camera.
+  # engine, whose calls show no camera.
   defp camera_share(_config, "openai_realtime"), do: false
   defp camera_share(config, _task_engine), do: bool(config, :camera_share, true)
 

@@ -15,6 +15,7 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
   # each call only when that accept times out, so these calls in a row would
   # need over 5 s; answered at once they take a few milliseconds.
   @calls_in_a_row 101
+  @still <<0xFF, 0xD8, 0xFF, 0xE0, "a shared screen">>
   @calls_bound_ms 2_500
 
   # A provider socket that takes `session.start` and never answers: enough for a
@@ -74,6 +75,9 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
 
     def playback_progress(pid, playback_id, played_ms, drained?),
       do: tell_observer(pid, {:playback_progress, playback_id, played_ms, drained?})
+
+    def sharing(pid, source), do: tell_observer(pid, {:sharing, source})
+    def frame(pid, frame), do: tell_observer(pid, {:frame, frame})
 
     def call_stop(pid), do: Agent.stop(pid)
 
@@ -285,7 +289,7 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
     assert Jason.decode!(String.trim(line)) == %{
              "type" => "server_hello",
              "min_version" => 1,
-             "max_version" => 5
+             "max_version" => 6
            }
 
     :gen_tcp.close(conn)
@@ -319,7 +323,7 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
              "direction" => "client_too_new",
              "client_version" => 99,
              "min_version" => 1,
-             "max_version" => 5
+             "max_version" => 6
            } = Jason.decode!(String.trim(line))
 
     assert {:error, :closed} = :gen_tcp.recv(conn, 0, 1_000)
@@ -927,7 +931,7 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
              "direction" => "client_too_old",
              "client_version" => 1,
              "min_version" => 2,
-             "max_version" => 5,
+             "max_version" => 6,
              "required_for" => "openai_live"
            }
 
@@ -1057,7 +1061,7 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
                "direction" => "client_too_old",
                "client_version" => version,
                "min_version" => 3,
-               "max_version" => 5,
+               "max_version" => 6,
                "required_for" => "xai_realtime"
              }
 
@@ -1077,8 +1081,9 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
   end
 
   # M87 Phase 2, wire v4: the Mac's socket may speak v4, the hello's camera flag
-  # included, but the camera is a phone's. A `camera` here is the client's bug:
-  # refused with unsupported_by_endpoint, and the connection closes.
+  # included, but the Mac's camera came with v6 (M117). A `camera` from an
+  # older Mac is the client's bug: refused with unsupported_by_endpoint, and
+  # the connection closes.
   test "a v4 companion runs a Live call, and its camera is refused", %{
     socket_path: socket_path
   } do
@@ -1087,7 +1092,7 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
     {:ok, conn} = connect(socket_path)
     :ok = :gen_tcp.send(conn, ~s({"type":"client_hello","protocol_version":4,"camera":true}\n))
     assert {:ok, line} = recv_line(conn)
-    assert %{"type" => "server_hello", "max_version" => 5} = Jason.decode!(String.trim(line))
+    assert %{"type" => "server_hello", "max_version" => 6} = Jason.decode!(String.trim(line))
 
     :ok = :gen_tcp.send(conn, ~s({"type":"call_start"}\n))
     assert_receive {:session_started, _session, _opts}
@@ -1101,6 +1106,52 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
              Jason.decode!(String.trim(line))
 
     assert {:error, :closed} = :gen_tcp.recv(conn, 0, 1_000)
+  end
+
+  # M117, wire v6: the Mac shows its camera or a screen on a task engine when
+  # its hello said it has them, and its stills ride the wire as `frame`.
+  test "a v6 Mac shows its screen, and its stills reach the session", %{
+    socket_path: socket_path
+  } do
+    put_realtime_env(engine: "openai_live")
+    {conn, session} = start_mac_call(socket_path)
+    observe(session)
+
+    :ok = :gen_tcp.send(conn, ~s({"type":"screen","on":true}\n))
+    assert_receive {:sharing, :screen}
+
+    :ok = :gen_tcp.send(conn, frame_line("screen", @still) <> "\n")
+    assert_receive {:frame, %{source: :screen, mime_type: "image/jpeg", data: @still}}
+
+    :ok = :gen_tcp.send(conn, ~s({"type":"camera","on":true}\n))
+    assert_receive {:sharing, :camera}
+
+    :gen_tcp.close(conn)
+  end
+
+  # The line cap is sized from the frame's bound: a JPEG at 60 KiB whose
+  # base64 has every `/` escaped, as Apple's JSON encoder writes it, is read
+  # whole; a line past the cap is still refused.
+  test "a frame line at its bound is read whole; a longer line is refused", %{
+    socket_path: socket_path
+  } do
+    put_realtime_env(engine: "openai_live")
+    {conn, session} = start_mac_call(socket_path)
+    observe(session)
+    :ok = :gen_tcp.send(conn, ~s({"type":"camera","on":true}\n))
+    assert_receive {:sharing, :camera}
+
+    # `0xFF` bytes are `/` in base64, the worst case for an escaping encoder.
+    largest = <<0xFF, 0xD8, 0xFF>> <> :binary.copy(<<0xFF>>, Protocol.frame_max_jpeg_bytes() - 3)
+    line = String.replace(frame_line("camera", largest), "/", "\\/")
+    assert byte_size(line) > 2 * Protocol.frame_max_jpeg_bytes()
+
+    :ok = :gen_tcp.send(conn, line <> "\n")
+    assert_receive {:frame, %{source: :camera, data: ^largest}}
+
+    :ok = :gen_tcp.send(conn, :binary.copy("x", Protocol.max_line_bytes() + 1))
+    assert {:ok, error} = recv_line(conn)
+    assert %{"type" => "error", "reason" => "line_too_large"} = Jason.decode!(error)
   end
 
   test "a hello whose camera flag is not a boolean is refused", %{socket_path: socket_path} do
@@ -1378,7 +1429,7 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
     :ok = :gen_tcp.send(conn, ~s({"type":"client_hello","protocol_version":#{version}}\n))
     assert {:ok, line} = recv_line(conn)
 
-    assert %{"type" => "server_hello", "min_version" => 1, "max_version" => 5} =
+    assert %{"type" => "server_hello", "min_version" => 1, "max_version" => 6} =
              Jason.decode!(String.trim(line))
 
     :ok
@@ -1395,6 +1446,38 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
     assert %{"type" => "state", "state" => "listening"} = Jason.decode!(String.trim(line))
 
     {conn, session}
+  end
+
+  # The Mac's call at v6, its hello saying it has a camera and shares a
+  # screen, up to its `listening`.
+  defp start_mac_call(socket_path) do
+    {:ok, conn} = connect(socket_path)
+
+    :ok =
+      :gen_tcp.send(
+        conn,
+        ~s({"type":"client_hello","protocol_version":6,"camera":true,"screen":true}\n)
+      )
+
+    assert {:ok, line} = recv_line(conn)
+    assert %{"type" => "server_hello", "max_version" => 6} = Jason.decode!(String.trim(line))
+    :ok = :gen_tcp.send(conn, ~s({"type":"call_start"}\n))
+
+    assert_receive {:session_started, session, _opts}
+    assert {:ok, line} = recv_line(conn)
+    assert %{"type" => "state", "state" => "listening"} = Jason.decode!(String.trim(line))
+
+    {conn, session}
+  end
+
+  defp frame_line(source, jpeg) do
+    Jason.encode!(%{
+      type: "frame",
+      source: source,
+      jpeg: Base.encode64(jpeg),
+      width: 1_280,
+      height: 800
+    })
   end
 
   # Puts this test in the session double's state, so what the double is told

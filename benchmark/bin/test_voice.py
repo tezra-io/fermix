@@ -68,6 +68,22 @@ def _fixtures(tmp_path, clips=None):
     return root
 
 
+def _still(root, name="shown.jpg", width=64, height=32, pad=0):
+    """A minimal JPEG beside the manifest: its start-of-image, one baseline
+    start-of-frame carrying its sides, `pad` bytes of comment, its end."""
+    sof = (b"\xff\xc0\x00\x11\x08" + height.to_bytes(2, "big") + width.to_bytes(2, "big")
+           + b"\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01")
+    comments = b""
+    while pad > 0:
+        chunk = min(pad, 60_000)
+        comments += b"\xff\xfe" + (chunk + 2).to_bytes(2, "big") + b"x" * chunk
+        pad -= chunk
+    data = b"\xff\xd8" + comments + sof + b"\xff\xd9"
+    (root / name).write_bytes(data)
+    return data
+
+
+_SHOW = {"source": "screen", "still": "shown.jpg"}
 _WIRE = {"engine": "xai_realtime", "task_statuses_all": ["completed"]}
 
 
@@ -131,6 +147,61 @@ def test_a_malformed_voice_case_is_named(tmp_path, override, fragment):
     _fixtures(tmp_path)
     problems = _problems(tmp_path, [_case("a", **override), _case("b")])
     assert any(fragment in p for p in problems), problems
+
+
+def test_a_case_that_shows_a_still_loads_and_plans_it(tmp_path):
+    root = _fixtures(tmp_path)
+    jpeg = _still(root, width=640, height=320)
+    cases = [_case("a", voice={"clips": [{"say": "ask"}], "show": dict(_SHOW)}), _case("b")]
+
+    case = _load(tmp_path, cases)[0].scenarios[0].cases[0]
+    plan = voice.plan_for(case.voice, str(tmp_path / "fixtures"))
+
+    assert plan.show == voice.Show("screen", "shown.jpg", jpeg, 640, 320)
+    assert voice.plan_for(_case("b")["voice"], str(tmp_path / "fixtures")).show is None
+
+
+@pytest.mark.parametrize("show, still, fragment", [
+    ("screen", {}, "`voice.show` must be a map"),
+    ({"source": "screen", "still": "shown.jpg", "loud": 1}, {},
+     "unknown `voice.show` key `loud`"),
+    ({"source": "window", "still": "shown.jpg"}, {}, "`voice.show.source` must be one of"),
+    ({"source": "camera"}, {}, "`voice.show.still` must name a .jpg beside the manifest"),
+    ({"source": "camera", "still": "../shown.jpg"}, {},
+     "`voice.show.still` must name a .jpg beside the manifest"),
+    ({"source": "camera", "still": "absent.jpg"}, {}, "voice still `absent.jpg` cannot be read"),
+    ({"source": "camera", "still": "shown.jpg"}, {"pad": 61_440},
+     "a frame carries at most 61440"),
+    ({"source": "camera", "still": "shown.jpg"}, {"width": 4_097},
+     "a frame's sides are 1..4096"),
+    ({"source": "camera", "still": "shown.jpg"}, {"height": 0}, "a frame's sides are 1..4096"),
+])
+def test_a_malformed_show_map_is_named(tmp_path, show, still, fragment):
+    root = _fixtures(tmp_path)
+    _still(root, **still)
+    voice_map = {"clips": [{"say": "ask"}], "show": show}
+
+    problems = _problems(tmp_path, [_case("a", voice=voice_map), _case("b")])
+
+    assert any(fragment in p for p in problems), problems
+
+
+def test_a_still_that_is_not_a_jpeg_is_named(tmp_path):
+    root = _fixtures(tmp_path)
+    (root / "shown.jpg").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(32))
+    voice_map = {"clips": [{"say": "ask"}], "show": dict(_SHOW)}
+
+    problems = _problems(tmp_path, [_case("a", voice=voice_map), _case("b")])
+
+    assert any("is not a JPEG whose sides can be read" in p for p in problems), problems
+
+
+def test_the_shipped_stills_are_frames_the_daemon_takes():
+    fixtures = os.path.join(SUITES_DIR, "fixtures")
+    for name in ("text_alpha.jpg", "text_bravo.jpg"):
+        assert voice.still_problem(fixtures, name) is None
+        jpeg, width, height = voice.read_still(fixtures, name)
+        assert (width, height) == (640, 320) and len(jpeg) <= voice.STILL_MAX_BYTES
 
 
 def test_a_voice_case_without_its_voice_map_is_named(tmp_path):
@@ -290,6 +361,33 @@ def test_the_greeting_and_goodbye_suite_runs_on_either_task_engine():
         assert {"error", "call_ended"} <= set(wire["events_none"])
         assert wire["task_statuses_all"] == ["completed"]
         assert "spoke_first_on" not in wire
+
+
+def test_the_camera_and_screen_suite_shows_each_source_on_either_task_engine():
+    suite = _shipped("voice_camera_and_screen")
+    with open(suite.path, encoding="utf-8") as handle:
+        raw = yaml.safe_load(handle)
+    # A missing risk would skip silently: every scenario states it, read-only.
+    assert all(scenario.get("risk") == "host_readonly" for scenario in raw["scenarios"])
+    cases = {case.id: case for scenario in suite.scenarios for case in scenario.cases}
+    assert all(case.drive == "voice" and case.rubric for case in cases.values())
+    # A still of each source, the label only that still holds as the floor.
+    shown = {case.voice["show"]["source"]: (case.voice["show"]["still"],
+                                            case.expect["reply_matches"])
+             for case in cases.values()}
+    assert shown == {"screen": ("text_alpha.jpg", "(?i)alpha"),
+                     "camera": ("text_bravo.jpg", "(?i)bravo")}
+    # The other still's label is never said: a picture from another call.
+    assert {case.voice["show"]["source"]: case.expect["reply_not_matches"]
+            for case in cases.values()} == {"screen": "(?i)bravo", "camera": "(?i)alpha"}
+    for case in cases.values():
+        wire = case.expect["wire"]
+        # One suite, run once per engine: every case takes either task engine.
+        assert wire["engine"] == ["xai_realtime", "openai_live"]
+        # A refused share (camera_off, screen_off) is an error frame.
+        assert {"error", "call_ended"} <= set(wire["events_none"])
+        assert wire["task_statuses_all"] == ["completed"] and wire["max_tasks"] == 1
+        assert "reply_not_matches" in case.expect and not case.expect.get("tools_any")
 
 
 def test_the_goodbye_clips_are_whole_goodbyes_and_the_others_only_carry_the_word():
@@ -755,7 +853,7 @@ class FakeVoiceDaemon:
     def _on(self, frame):
         kind = frame["type"]
         if kind == "client_hello":
-            self.send({"type": "server_hello", "min_version": 1, "max_version": 5})
+            self.send({"type": "server_hello", "min_version": 1, "max_version": 6})
         elif kind == "call_start" and self.mode == "refuse":
             self.send({"type": "error", "reason": "call_in_progress"})
             return "close"
@@ -873,7 +971,11 @@ def test_a_call_is_driven_until_it_settles_and_then_hung_up(daemon):
     assert [c["say"] for c in evidence.clips] == ["ask"]
     kinds = [frame["type"] for frame in fake.received]
     assert kinds[:2] == ["client_hello", "call_start"] and kinds[-1] == "call_stop"
-    assert fake.sent("client_hello")[0]["protocol_version"] == 5
+    # The Mac app at v6: it has a camera and a screen to share, and shares
+    # neither in a case that shows nothing.
+    assert fake.sent("client_hello") == [{"type": "client_hello", "protocol_version": 6,
+                                          "camera": True, "screen": True}]
+    assert not {"camera", "screen", "frame"} & set(kinds)
     assert evidence.call_stop_sent and evidence.summary()["call_stop_sent"] is True
     # Every chunk is 100 ms of 24 kHz mono PCM16.
     assert {len(base64.b64decode(f["audio"])) for f in fake.sent("audio_chunk")} == {4_800}
@@ -1009,9 +1111,58 @@ def test_a_daemon_that_never_says_listening_cannot_hold_the_start_open(monkeypat
     assert raised == ["the call was not accepted within 0s"]
 
 
-def test_the_clients_frames_are_the_vendored_protocol_shapes(daemon):
+_JPEG = b"\xff\xd8\xff\xe0" + bytes(64) + b"\xff\xd9"
+
+
+def _shown_plan(source="screen"):
+    return voice.Plan(_plan().clips, quiet_ms=1_000,
+                      show=voice.Show(source, "shown.jpg", _JPEG, 640, 320))
+
+
+def test_a_call_that_shows_the_screen_turns_it_on_then_sends_the_still_as_the_owner_asks(
+        daemon):
     fake = daemon(mode="answer")
-    voice.drive(fake.home, _plan(), timeout_s=30)
+
+    evidence = voice.drive(fake.home, _shown_plan(), timeout_s=30)
+
+    assert evidence.ok, evidence.error
+    kinds = [frame["type"] for frame in fake.received]
+    first_voice = next(i for i, frame in enumerate(fake.received)
+                       if frame["type"] == "audio_chunk"
+                       and any(base64.b64decode(frame["audio"])))
+    # The share is on once the call is up, and the still is sent as the clip
+    # begins: the last frame before its first voiced chunk.
+    assert fake.sent("screen") == [{"type": "screen", "on": True}]
+    assert kinds.index("screen") < kinds.index("frame") == first_voice - 1
+    assert fake.sent("frame") == [{"type": "frame", "source": "screen",
+                                   "jpeg": base64.b64encode(_JPEG).decode("ascii"),
+                                   "width": 640, "height": 320}]
+    summary = evidence.summary()
+    assert [s["source"] for s in summary["shown"]] == ["screen"]
+    assert [(s["source"], s["bytes"]) for s in summary["stills_sent"]] == [
+        ("screen", len(_JPEG))]
+    timeline = voice.judge_evidence(evidence)["voice_call"]["timeline"]
+    assert [item["owner_shared"] for item in timeline if "owner_shared" in item] == ["screen"]
+    assert [item["owner_showed"] for item in timeline if "owner_showed" in item] == ["screen"]
+
+
+def test_a_still_goes_out_as_each_clip_begins(daemon):
+    fake = daemon(mode="pending")
+    plan = voice.Plan(_plan("task_running").clips, quiet_ms=1_000,
+                      show=voice.Show("camera", "shown.jpg", _JPEG, 640, 320))
+
+    evidence = voice.drive(fake.home, plan, timeout_s=30)
+
+    assert evidence.ok, evidence.error
+    assert fake.sent("camera") == [{"type": "camera", "on": True}]
+    assert [f["source"] for f in fake.sent("frame")] == ["camera", "camera"]
+    assert len(evidence.summary()["stills_sent"]) == len(evidence.clips) == 2
+
+
+@pytest.mark.parametrize("plan", [_plan, _shown_plan], ids=["shows nothing", "shows a still"])
+def test_the_clients_frames_are_the_vendored_protocol_shapes(daemon, plan):
+    fake = daemon(mode="answer")
+    voice.drive(fake.home, plan(), timeout_s=30)
     with open(CLIENT_FIXTURES, encoding="utf-8") as handle:
         vendored = {}
         for line in handle:
@@ -1234,6 +1385,19 @@ def test_the_runner_dry_runs_the_greeting_suite_only_with_the_flag(capsys):
     assert "6 case trial(s) would run" in out
     assert "6 case trial(s) would each open one paid voice call" in out
     assert out.count("[host_readonly; run]") == 6
+
+
+def test_the_runner_dry_runs_the_camera_and_screen_suite_only_with_the_flag(capsys):
+    argv = ["--suite", "voice_camera_and_screen", "--judge", "--dry-run"]
+
+    assert run_eval.main(argv) == 4
+    out = capsys.readouterr().out
+    assert "0 case trial(s) would run" in out and "2 voice trial(s) would skip" in out
+
+    assert run_eval.main(argv + ["--voice"]) == 0
+    out = capsys.readouterr().out
+    assert "2 case trial(s) would each open one paid voice call" in out
+    assert out.count("[host_readonly; run]") == 2
 
 
 def test_driving_voice_cases_needs_the_isolation_attestations(capsys):

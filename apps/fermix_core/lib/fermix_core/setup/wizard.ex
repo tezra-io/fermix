@@ -70,6 +70,7 @@ defmodule FermixCore.Setup.Wizard do
           | {:realtime_persist_transcripts, boolean() | String.t()}
           | {:realtime_conversation, String.t()}
           | {:realtime_camera_share, boolean() | String.t()}
+          | {:realtime_screen_share, boolean() | String.t()}
           | {:computer_use_enabled, boolean() | String.t()}
           | {:computer_use_background, boolean() | String.t()}
           | {:computer_history_enabled, boolean() | String.t()}
@@ -2022,6 +2023,11 @@ defmodule FermixCore.Setup.Wizard do
         normalize_realtime_bool(
           Keyword.get(answers, :realtime_camera_share),
           :realtime_camera_share
+        ),
+      screen_share:
+        normalize_realtime_bool(
+          Keyword.get(answers, :realtime_screen_share),
+          :realtime_screen_share
         )
     ]
     |> reject_nil_values()
@@ -2084,21 +2090,10 @@ defmodule FermixCore.Setup.Wizard do
   defp switch_realtime_engine(existing, nil), do: existing
 
   defp switch_realtime_engine(existing, engine) do
-    from = realtime_engine(existing)
-
-    if from == engine do
-      existing
-    else
-      existing |> leave_realtime_engine(from) |> move_realtime_engine(engine)
-    end
+    if realtime_engine(existing) == engine,
+      do: existing,
+      else: move_realtime_engine(existing, engine)
   end
-
-  # The move onto Grok turned screen sharing off, so the move off it puts the
-  # default back: otherwise only a hand edit of config.toml could restore it.
-  defp leave_realtime_engine(existing, "xai_realtime"),
-    do: Keyword.delete(existing, :screen_share)
-
-  defp leave_realtime_engine(existing, _from), do: existing
 
   defp move_realtime_engine(existing, "openai_live") do
     existing
@@ -2108,20 +2103,17 @@ defmodule FermixCore.Setup.Wizard do
     |> put_realtime_voice("openai_live")
   end
 
-  # Grok has no continuous screen perception (M70 §07), so the move turns it off
-  # rather than leaving a value the configuration refuses.
   defp move_realtime_engine(existing, "xai_realtime") do
     existing
     |> Keyword.drop(@realtime_only_keys)
-    |> Keyword.put(:screen_share, false)
     |> put_realtime_provider("xai_realtime")
     |> put_realtime_model("xai_realtime")
     |> put_realtime_voice("xai_realtime")
   end
 
   # The task-engine settings go with the move: whether calls join the chat,
-  # and the phone's camera, since the Realtime engine takes no calls from the
-  # phone (M87).
+  # and the camera, since the Realtime engine's calls show no camera (M87,
+  # M117).
   defp move_realtime_engine(existing, "openai_realtime") do
     existing
     |> Keyword.drop([:conversation, :camera_share])
