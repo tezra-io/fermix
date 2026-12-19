@@ -1605,19 +1605,81 @@ routes, request claims, queued Stops, notices, briefs and dictation, which
 reach their records through `Memory.Repo`. `Coding.Executor.*` runs on the
 computer that runs the CLI: discovery, sessions, turns, the worker and its
 CLIs, which reach `device/coding.db` through `Harness.MachineStore`;
-`Coding.Executor` itself is the entry both routes reach. `Coding.Store.*`
-is the in-store code a store runs in its own writer: the `execute(conn, op)`
-operations `MachineStore` and `Memory.Repo.CodingSql` dispatch to, and the
-fence schedule and restart drain `MachineStore` keeps in its state. An
-in-store module never names either store process, or a Home or Executor
-module that reaches one, since that call would wait on itself
-(`:calling_self`). A module that does both halves of one job is split in
-two, one per side, under the same name (`Store.ConfigReview` and
-`Executor.ConfigReview`, `Home.Sync` and `Executor.Sync`, and so on). Three
-modules serve every role and stay at `Coding.*`: `Protocol` (the wire
-vocabulary: request types from `coding.schema.json`, turn outcomes, opaque
-handles), `Telemetry` and `BriefEvidence`. `Coding.RoleBoundaryTest` holds
-the split by scanning the source.
+`Coding.Executor` itself is the entry both routes reach. The home computer
+runs its own executor in the same VM, and there the two halves meet
+directly: `Home.Service` opens that executor's store and names its own
+sessions in a notice, `Home.Sync` drains its journal into `memory.db`,
+`Home.Cutover` moves the old ledger into `device/coding.db` once, and
+`Executor.Activity`, `Executor.Index` and `Executor.Preset` reach the home
+back on that same local path. Each of these serves this computer only,
+never a linked one: `Service.titled/2` takes no scope with a `:peer`, and
+`Activity.publish/3` drains to the home only for a scope that carries the
+home's `:repo`. `Coding.Store.*` is the in-store code a store runs in its
+own writer: the `execute(conn, op)` operations `MachineStore` and
+`Memory.Repo.CodingSql` dispatch to, and the fence schedule and restart
+drain `MachineStore` keeps in its state. An in-store module never names
+either store process, or a Home or Executor module that reaches one, since
+that call would wait on itself (`:calling_self`). A module that does both
+halves of one job is split in two, one per side, under the same name
+(`Store.ConfigReview` and `Executor.ConfigReview`, `Home.Sync` and
+`Executor.Sync`, and so on). Three modules serve every role and stay at
+`Coding.*`: `Protocol` (the wire vocabulary: request types from
+`coding.schema.json`, turn outcomes, opaque handles), `Telemetry` and
+`BriefEvidence`. `Coding.RoleBoundaryTest` scans the source and holds five
+rules: no in-store module names a store process or a Home or Executor
+module; no shared module names a store process or any role module; every
+module sits in its role's folder or is one of the four at the root; the
+store processes' own code calls a Home or Executor module only through a
+listed few that reach no store; and every call across the Home and Executor
+split is listed by module, function and store operation. Both lists only
+shrink.
+
+A Code session whose turn completed with nothing running and no card
+stays loaded for ten minutes (`Executor.Live`): its reservation turns
+`idle`, keeps its slot and gives up its write roots, and a follow-up Send
+with the same choices runs in the same CLI process once the workspace,
+access and account are checked again. At the limit the begin's
+transaction rolls back and, in the same store call,
+`Admission.displacing/2` marks the longest-idle session `releasing`, still
+counted; `MachineStore` sends `{:unload, generation}` to the owner it
+watches for that session before it answers, and the Send waits on that
+owner at most 30 s and tries once more (`Executor.Execution`). A running or
+waiting turn is never displaced, and with no idle session the Send is
+refused `code_capacity_full`. No unload, revoke or lost owner deletes a
+reservation: the worker's confirmed exit of that session's own lease,
+generation and process group frees it, or the fence check does once the
+group is gone. While a session's reservation is idle, releasing or fenced,
+a read, another app's list or the file of Fermix's own turn leaves the
+session's holder as it is, so it is not offered a turn it would refuse.
+Whether another app wrote to a session in the last minute is read against
+the store's clock (`MachineStore`'s `:clock`), never SQLite's.
+`tla/specs/coding_capacity` models the slots, kept sessions and
+displacement.
+
+`MachineStore` records each process group it dispatches with this boot's
+identity (`Executor.BootIdentity`: `kern.bootsessionuuid` on macOS; on
+Linux the kernel's `boot_id` with the start of process 1, since a
+container started again keeps the kernel's boot id). The fence check
+(`Store.Recovery`, run only inside `MachineStore`, on its own schedule)
+counts a group recorded under another boot as gone without asking about
+its number, which may since name another process. While this boot cannot
+be read, a group recorded under a boot stays fenced as
+`{:boot_unverified, reason}`, and each pass reads the boot again; a group
+recorded with no boot is asked about by its number alone.
+`device/coding.db` carries store floors (*Configuration*, *Rollback*): an
+engine that does not know a floor the file holds leaves it as it is and
+finds the store unavailable.
+
+A failed turn names one `failure` from the closed set `Protocol.failures/0`
+(the worker's `Wire.failures/0` and `Wire.reasons/0` and the engine's own;
+`wire_contract_test` holds the schema's `coding_failure` and *How a turn
+failed* in `PROTOCOL.md` to it). A word outside it, such as one an older
+engine recorded, is served as `operation_failed` and logged. The
+provider's own words for that failure travel only as the turn's
+`vendor_message`, one line of at most 500 bytes
+(`FermixCoding.Wire.vendor_message/1`), never in an error reply, a notice
+or a push. A turn whose access the store could not check fails
+`store_unavailable`, never `access_changed`.
 
 `FermixCore.Coding.Executor.Supervisor` lives in the daemon ahead of the home Repo
 and personal agent. Primary and linked computers share this local runtime.

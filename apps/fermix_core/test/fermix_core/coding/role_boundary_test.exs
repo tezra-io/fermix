@@ -7,7 +7,11 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
   (`:calling_self`), so no in-store module names either store process, and
   none names a `Coding.Home` or `Coding.Executor` module, which do.
   `Coding.Home.*` runs on the home and `Coding.Executor.*` on the computer
-  that runs the CLI; both reach the records only through a store process.
+  that runs the CLI. A home module reaches `memory.db` through `Memory.Repo`
+  and an executor module `device/coding.db` through `MachineStore`. The
+  calls across, nearly all for the home computer's own executor in the same
+  VM, are listed by module, function and store operation, and the list only
+  shrinks.
 
   Three modules serve all three roles and stay at `Coding.*`:
   `Coding.Protocol` (the wire vocabulary and its handles),
@@ -54,6 +58,61 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
     {"harness/machine_store.ex", "FermixCore.Coding.Executor.BootIdentity", :read},
     {"harness/machine_store.ex", "FermixCore.Coding.Executor.ReviewPolicy", :release},
     {"harness/machine_store.ex", "FermixCore.Coding.Home.Follow", :reconcile}
+  ]
+
+  # The calls across the Home and Executor split. A home module reaches
+  # `memory.db` through `Memory.Repo` and an executor module `device/coding.db`
+  # through `MachineStore`; these are the only calls across, by module,
+  # function and store operation. The list only shrinks: a call not on it
+  # fails, and so does an entry no module makes.
+  @cross_role [
+    # The home computer runs its own executor in the same VM, and the home
+    # reaches it directly: `Service` opens the local store, names its own
+    # sessions in a notice (never a linked computer's: `titled/2` takes no
+    # scope with a `:peer`), answers for its files, capacity, sign-in and
+    # host, and stops its turns when the feature is turned off; `Sync`
+    # drains the local journal into `memory.db`; `Cutover` moves the old
+    # ledger into `device/coding.db` once.
+    {"home/cutover.ex", "FermixCore.Harness.MachineStore", {:operation, :import_ledger}},
+    {"home/cutover.ex", "FermixCore.Harness.MachineStore", {:operation, :placement}},
+    {"home/service.ex", "FermixCore.Coding.Executor.Attachments", :admit},
+    {"home/service.ex", "FermixCore.Coding.Executor.Attachments", :offer},
+    {"home/service.ex", "FermixCore.Coding.Executor.Capacity", :facts},
+    {"home/service.ex", "FermixCore.Coding.Executor.Capacity", :total},
+    {"home/service.ex", "FermixCore.Coding.Executor.Challenge", :surface},
+    {"home/service.ex", "FermixCore.Coding.Executor.Host", :passive},
+    {"home/service.ex", "FermixCore.Coding.Executor.Index", nil},
+    {"home/service.ex", "FermixCore.Coding.Executor.Live", :revoke},
+    {"home/service.ex", "FermixCore.Harness.MachineStore", {:operation, :activate_store}},
+    {"home/service.ex", "FermixCore.Harness.MachineStore", {:operation, {:catalog, :titles}}},
+    {"home/sync.ex", "FermixCore.Harness.MachineStore", {:operation, {:journal, :ack}}},
+    {"home/sync.ex", "FermixCore.Harness.MachineStore", {:operation, {:journal, :pending}}},
+    # The executor's half of that same local path: a turn status the home
+    # records (input needed, resolved, stopping, an outcome) is drained to
+    # it at once (`publish/3`, for a scope that carries the home's `:repo`),
+    # the built-in presets run on the home computer against its
+    # `Memory.Repo`, and a change in what the executor watches wakes the
+    # home's follow (a signal through `Coding.Registry`).
+    {"executor/activity.ex", "FermixCore.Coding.Home.Sync", :committed},
+    {"executor/activity.ex", "FermixCore.Coding.Home.Sync", :flush},
+    {"executor/index.ex", "FermixCore.Coding.Home.Follow", :reconcile},
+    {"executor/preset.ex", "FermixCore.Coding.Home.Cutover", :ensure},
+    {"executor/preset.ex", "FermixCore.Memory.Repo", nil},
+    # Signals through `Coding.Registry`, which reach no store.
+    {"home/follow.ex", "FermixCore.Coding.Executor.Activity", :signal},
+    {"home/service.ex", "FermixCore.Coding.Executor.Activity", :announce},
+    {"home/service.ex", "FermixCore.Coding.Executor.Activity", :signal},
+    {"home/sync.ex", "FermixCore.Coding.Executor.Activity", :announce},
+    {"home/sync.ex", "FermixCore.Coding.Executor.Activity", :progress},
+    {"home/sync.ex", "FermixCore.Coding.Executor.Activity", :signal},
+    {"home/sync.ex", "FermixCore.Coding.Executor.Activity", :tail},
+    # The executor's request check, brief clock, link parser and signal
+    # bound, which the home applies to what it sends or reads.
+    {"home/brief_batch.ex", "FermixCore.Coding.Executor.BriefLink", :now},
+    {"home/brief_link.ex", "FermixCore.Coding.Executor.BriefLink", :valid?},
+    {"home/briefs.ex", "FermixCore.Coding.Executor.BriefLink", :now},
+    {"home/route.ex", "FermixCore.Coding.Executor.Link", :parse},
+    {"home/sync.ex", "FermixCore.Coding.Executor.Sync", :max_signals}
   ]
 
   setup_all do
@@ -116,6 +175,30 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
              Enum.map_join(unused, "\n", &inspect/1)
   end
 
+  test "a home module reaches the computer's store or an executor module, and an executor module the home's store or a home module, only through the listed calls",
+       %{parsed: parsed} do
+    made =
+      for {file, ast} <- parsed,
+          [role, _file] <- [Path.split(file)],
+          {module, call} <- calls(ast),
+          crosses?(role, module),
+          uniq: true,
+          do: {file, module, call}
+
+    unlisted = Enum.sort(made -- @cross_role)
+    unused = Enum.sort(@cross_role -- made)
+
+    assert unlisted == [],
+           "A home module reaches the records through Memory.Repo and an executor module " <>
+             "through MachineStore. A call across, to the other role's store or modules, " <>
+             "is listed with the local path it serves:\n" <>
+             Enum.map_join(unlisted, "\n", &inspect/1)
+
+    assert unused == [],
+           "No module makes these listed calls across the roles any more; take them off " <>
+             "the list:\n" <> Enum.map_join(unused, "\n", &inspect/1)
+  end
+
   test "the call scan names each remote call and each module named outside a call" do
     source = """
     defmodule FermixCore.Harness.Planted do
@@ -144,6 +227,41 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
              {"FermixCore.Coding.Home.Follow", :reconcile},
              {"FermixCore.Coding.Home.Route", :call},
              {"FermixCore.Coding.Home.Sync", nil}
+           ]
+  end
+
+  test "the call scan names a store process's call by its operation" do
+    source = """
+    defmodule FermixCore.Coding.Home.Planted do
+      alias FermixCore.Harness
+      alias Harness.MachineStore
+      alias FermixCore.Memory.Repo
+
+      def a(s), do: MachineStore.operation({:catalog, {:titles, s, []}}, server: s.store)
+      def b(s, plan), do: MachineStore.operation({:import_ledger, plan}, server: s.store)
+      def c(s, op), do: {MachineStore.operation(:placement), MachineStore.operation(op)}
+      def d(s, e), do: {Repo.coding({:journal, {:ack, e}}), Repo.coding({:change, s, e})}
+      def e(s), do: {MachineStore.operation({:binding, :revoke}), Repo.revoke(s), Repo}
+    end
+    """
+
+    found =
+      "planted.ex"
+      |> TestSourceScan.parse!(source)
+      |> calls()
+      |> Enum.filter(fn {module, _} -> module in @store_processes end)
+      |> Enum.sort()
+
+    assert found == [
+             {"FermixCore.Harness.MachineStore", {:operation, :import_ledger}},
+             {"FermixCore.Harness.MachineStore", {:operation, nil}},
+             {"FermixCore.Harness.MachineStore", {:operation, :placement}},
+             {"FermixCore.Harness.MachineStore", {:operation, {:binding, :revoke}}},
+             {"FermixCore.Harness.MachineStore", {:operation, {:catalog, :titles}}},
+             {"FermixCore.Memory.Repo", nil},
+             {"FermixCore.Memory.Repo", :revoke},
+             {"FermixCore.Memory.Repo", {:coding, :change}},
+             {"FermixCore.Memory.Repo", {:coding, {:journal, :ack}}}
            ]
   end
 
@@ -247,6 +365,19 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
     end)
   end
 
+  # A home module crosses by naming the computer's store or an executor
+  # module other than the `Coding.Executor` entry; an executor module by
+  # naming the home's store or a home module.
+  defp crosses?("home", module) do
+    module == "FermixCore.Harness.MachineStore" or
+      (module != "FermixCore.Coding.Executor" and role_module?(module, ["Executor"]))
+  end
+
+  defp crosses?("executor", module),
+    do: module == "FermixCore.Memory.Repo" or role_module?(module, ["Home"])
+
+  defp crosses?(_role, _module), do: false
+
   defp placed?(file, name) do
     case Path.split(file) do
       [role, _file] when role in @roles ->
@@ -301,10 +432,10 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
           {:alias_directive, acc}
 
         {{:., _, [{:__aliases__, _, parts}, function]}, _, args}, acc when is_atom(function) ->
-          {{:__block__, [], args}, put_named(acc, parts, aliases, function)}
+          {{:__block__, [], args}, put_named(acc, parts, aliases, function, args)}
 
         {:__aliases__, _, parts} = node, acc ->
-          {node, put_named(acc, parts, aliases, nil)}
+          {node, put_named(acc, parts, aliases, nil, [])}
 
         atom, acc when is_atom(atom) ->
           {atom,
@@ -317,11 +448,34 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
     MapSet.to_list(found)
   end
 
-  defp put_named(acc, parts, aliases, function) do
-    if Enum.all?(parts, &is_atom/1),
-      do: MapSet.put(acc, {resolve(parts, aliases), function}),
-      else: acc
+  defp put_named(acc, parts, aliases, function, args) do
+    if Enum.all?(parts, &is_atom/1) do
+      module = resolve(parts, aliases)
+      MapSet.put(acc, {module, called(module, function, args)})
+    else
+      acc
+    end
   end
+
+  # One function of a store process carries every operation, so a call to
+  # it is named by its operation as well: `MachineStore.operation({:catalog,
+  # {:titles, s, ids}}, ...)` is `{:operation, {:catalog, :titles}}`, and an
+  # operation held in a variable is `{:operation, nil}`.
+  defp called(module, function, [op | _])
+       when module in @store_processes and function in [:operation, :coding],
+       do: {function, operation(op)}
+
+  defp called(_module, function, _args), do: function
+
+  defp operation(op) when is_atom(op), do: op
+  defp operation({kind, detail}) when is_atom(kind), do: operation(kind, detail)
+  defp operation({:{}, _, [kind, detail | _]}) when is_atom(kind), do: operation(kind, detail)
+  defp operation(_variable), do: nil
+
+  defp operation(kind, detail) when is_atom(detail), do: {kind, detail}
+  defp operation(kind, {detail, _}) when is_atom(detail), do: {kind, detail}
+  defp operation(kind, {:{}, _, [detail | _]}) when is_atom(detail), do: {kind, detail}
+  defp operation(kind, _variable), do: kind
 
   defp elixir_atom(atom, acc) do
     case Atom.to_string(atom) do
