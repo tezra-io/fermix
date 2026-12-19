@@ -83,12 +83,17 @@ defmodule FermixCore.Coding.BriefEvidence do
     }
   end
 
+  @doc """
+  The facts to publish: the selection, verified against the job's evidence,
+  led by the owner's correction. Only the owner replaces a correction, by
+  correcting the brief again or forgetting it; no synthesis drops it.
+  """
   @spec facts(map(), list()) :: {:ok, list()} | {:error, atom()}
   def facts(job, selected) when is_map(job) and is_list(selected) and length(selected) in 1..6 do
     evidence = Enum.map(job["sources"], &Map.take(&1, ~w(id kind text)))
 
     if Enum.uniq(selected) == selected and Enum.all?(selected, &(&1 in evidence)) do
-      {:ok, protect(job["correction"], selected, job["sources"])}
+      {:ok, protect(job["correction"], selected)}
     else
       {:error, :invalid_evidence}
     end
@@ -96,15 +101,8 @@ defmodule FermixCore.Coding.BriefEvidence do
 
   def facts(_, _), do: {:error, :invalid_evidence}
 
-  defp protect(nil, selected, _), do: selected
+  defp protect(nil, selected), do: selected
 
-  defp protect(decision, selected, sources) do
-    newer =
-      Enum.any?(sources, fn s ->
-        s["kind"] == "owner" and s["revision"] > decision["revision"] and
-          Enum.any?(selected, &(&1["id"] == s["id"]))
-      end)
-
-    if newer, do: selected, else: Enum.uniq([Map.take(decision, ~w(id kind text)) | selected])
-  end
+  defp protect(decision, selected),
+    do: Enum.take(Enum.uniq([Map.take(decision, ~w(id kind text)) | selected]), 6)
 end

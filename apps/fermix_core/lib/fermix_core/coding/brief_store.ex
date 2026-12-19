@@ -183,7 +183,7 @@ defmodule FermixCore.Coding.BriefStore do
     with {:ok, row} <- find(conn, key, job, now),
          {:ok, verified} <- BriefEvidence.facts(row, facts),
          :ok <- publish(conn, key, row, verified, now) do
-      clear(conn, key, row, verified)
+      clear(conn, key, row)
     end
   end
 
@@ -300,20 +300,15 @@ defmodule FermixCore.Coding.BriefStore do
     ])
   end
 
-  defp clear(conn, key, row, facts) do
-    keep = row["correction"] && Enum.any?(facts, &(&1["id"] == row["correction"]["id"]))
-
+  # The owner's correction stays with the job: only another correction or
+  # forgetting the task replaces it (`BriefEvidence.facts/2`).
+  defp clear(conn, key, row) do
     sql = """
-    UPDATE coding_brief_jobs SET sources='[]',stamp=?,due=NULL,attempts=0,
-      correction=CASE WHEN ? THEN correction END WHERE #{@key} AND task_id=? AND stamp=?
+    UPDATE coding_brief_jobs SET sources='[]',stamp=?,due=NULL,attempts=0
+      WHERE #{@key} AND task_id=? AND stamp=?
     """
 
-    change(
-      conn,
-      sql,
-      [Native.id(), if(keep, do: 1, else: 0)] ++ key ++ [row["task_id"], row["stamp"]],
-      :saved
-    )
+    change(conn, sql, [Native.id()] ++ key ++ [row["task_id"], row["stamp"]], :saved)
   end
 
   defp change(conn, sql, params, value) do

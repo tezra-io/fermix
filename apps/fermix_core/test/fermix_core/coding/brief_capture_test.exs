@@ -132,6 +132,17 @@ defmodule FermixCore.Coding.BriefCaptureTest do
     })
   end
 
+  defp continue(ctx, task, text) do
+    assert {:ok, view} = Service.call(ctx.s, request(ctx.s, "open", %{"task_id" => task}))
+
+    turn(ctx, %{
+      "text" => text,
+      "intent" => "continue",
+      "task_id" => task,
+      "expected_rev" => view.revision
+    })
+  end
+
   defp summarize(ctx) do
     Agent.update(ctx.clock, &(&1 + 3_600))
     assert {:ok, %{saved: 1}} = BriefBatch.run(ctx.s.opts)
@@ -152,5 +163,22 @@ defmodule FermixCore.Coding.BriefCaptureTest do
 
     refute inspect(row) =~ "retry.ex"
     refute inspect(row) =~ "mix test"
+  end
+
+  test "an owner correction survives a later ordinary owner prompt in that session", ctx do
+    task = start(ctx, @goal)
+    row = summarize(ctx)
+
+    edit = %{
+      "task_id" => task,
+      "expected_rev" => row["revision"],
+      "text" => "Do not deploy until Monday."
+    }
+
+    assert {:ok, _} = CodeBriefs.call(ctx.c, "correct", edit)
+    continue(ctx, task, "Add a test for the retry path.")
+    row = summarize(ctx)
+    assert "Do not deploy until Monday." in texts(row, "owner")
+    assert "Add a test for the retry path." in texts(row, "owner")
   end
 end

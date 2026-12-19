@@ -62,6 +62,37 @@ defmodule FermixCore.Coding.BriefEvidenceTest do
   end
 
   describe "facts/2" do
+    test "keeps the owner's correction when a newer owner statement is selected" do
+      correction = %{
+        "id" => "c1",
+        "kind" => "owner",
+        "text" => "Ship on Friday.",
+        "revision" => 2
+      }
+
+      later = source("o2", "owner", "Add a test for the retry path.", 3)
+      job = %{"correction" => correction, "sources" => [correction, later]}
+
+      assert {:ok, facts} = BriefEvidence.facts(job, [take(later)])
+      assert facts == [take(correction), take(later)]
+    end
+
+    test "a correction leads at most six facts" do
+      correction = %{
+        "id" => "c1",
+        "kind" => "owner",
+        "text" => "Ship on Friday.",
+        "revision" => 1
+      }
+
+      chosen = for n <- 1..6, do: source("a#{n}", "agent", "Step #{n} is done.", 2)
+      job = %{"correction" => correction, "sources" => [correction | chosen]}
+
+      assert {:ok, facts} = BriefEvidence.facts(job, Enum.map(chosen, &take/1))
+      assert length(facts) == 6
+      assert hd(facts) == take(correction)
+    end
+
     test "refuses a selection the job's evidence does not hold" do
       kept = source("a1", "agent", "The check is in place.", 1)
       job = %{"correction" => nil, "sources" => [kept]}
