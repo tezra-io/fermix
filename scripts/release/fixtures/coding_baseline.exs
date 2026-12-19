@@ -5,8 +5,42 @@ alias Exqlite.Sqlite3
 alias FermixCore.ComputerHistory.Spool
 alias FermixCore.Harness.{Ledger, MachineStore}
 alias FermixCore.Memory.Repo
+alias FermixCore.Setup.SettingsRegistry
 {:ok, _} = Application.ensure_all_started(:exqlite)
 root = System.fetch_env!("FERMIX_HOME")
+
+# The target's settings registry, for the candidate's settings step, beside the
+# home: each file's tables with their keys, and the values each guard accepts,
+# by table and key, with whether a value outside them stops the boot.
+domain = fn
+  {kind, values}, _domain when kind in [:exact, :folded] -> %{"values" => values}
+  {:each, inner}, domain -> %{"each" => domain.(inner, domain)}
+  _other, _domain -> %{}
+end
+
+guarded = fn guard ->
+  refuses = tuple_size(guard) == 3 and elem(guard, 2) == :refuse
+
+  for {key, accepted} <- elem(guard, 1),
+      do: {key, Map.put(domain.(accepted, domain), "refuse", refuses)}
+end
+
+registry =
+  Map.new(SettingsRegistry.files(), fn file ->
+    tables =
+      for {path, keys} <- SettingsRegistry.tables(file),
+          into: %{},
+          do: {Enum.join(path, "."), keys}
+
+    guards =
+      for {path, table_guards} <- SettingsRegistry.guards(file),
+          into: %{},
+          do: {Enum.join(path, "."), Map.new(Enum.flat_map(table_guards, guarded))}
+
+    {file, %{"files" => tables, "guards" => guards}}
+  end)
+
+File.write!(Path.join(System.user_home!(), "target_registry.json"), Jason.encode!(registry))
 file = MachineStore.path(root)
 File.mkdir_p!(root)
 File.mkdir!(Path.join(root, "checkout"))

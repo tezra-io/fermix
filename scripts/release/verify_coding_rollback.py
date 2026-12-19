@@ -22,11 +22,18 @@ and leave it unchanged; refusing memory.db, it starts nothing and changes
 nothing in the home. That is the gate before a tag (rollback_rehearsal_test.exs):
 it proves the fixtures and this script run against the tree, not that two
 releases can trade a home.
+
+The seed writes the target's settings registry beside the home, and the
+candidate's settings step writes one key and one guarded value it lacks, and one
+key a declaration records, each of which must come back after the target's save.
+On one build the target's registry is the candidate's own, so the source run
+takes the last key of each table and the last value of each guard from it.
 """
 
 import argparse
 import contextlib
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -298,7 +305,8 @@ def rehearse(root: Path, old: Engine, reader: Engine, candidate: Engine, target:
     compare([s.build for s in done], [s.records for s in done])
     return (
         f"Verified candidate {done[0].build} with target {target['tag']} ({done[1].build}, "
-        f"{outcomes(done[1].receipt)}) and two forward starts"
+        f"{outcomes(done[1].receipt)}) and two forward starts; kept across the rollback: "
+        f"{settings_written(root, every_kind=False)}"
     )
 
 
@@ -332,16 +340,59 @@ def refused_by_unknown_floor(root: Path, engine: Engine, store: str) -> str:
     return store
 
 
+def older(registry: dict) -> dict:
+    """The target's registry less the last key of each table and the last value of each guard."""
+
+    def fewer(domain: dict) -> dict:
+        if "values" in domain:
+            return domain | {"values": domain["values"][:-1]}
+        if "each" in domain:
+            return domain | {"each": fewer(domain["each"])}
+        return domain
+
+    return {
+        file: {
+            "files": {table: keys[:-1] if isinstance(keys, list) else keys for table, keys in held["files"].items()},
+            "guards": {
+                table: {key: fewer(domain) for key, domain in keys.items()} for table, keys in held["guards"].items()
+            },
+        }
+        for file, held in registry.items()
+    }
+
+
+KINDS = ("key", "value", "record")
+
+
+def kept_settings(written: list[dict], every_kind: bool) -> str:
+    """What the settings step wrote and the target's save kept, each by its kind, file, table and key."""
+    missing = [kind for kind in KINDS if kind not in {item["kind"] for item in written}]
+    if every_kind and missing:
+        raise ValueError(f"the settings step wrote no {', '.join(missing)} the target lacks")
+    return ", ".join(
+        f"{item['kind']} {item['file']} [{item['table']}] {item['key']} = {item['raw']}"
+        + (f" ({item['entry']})" if "entry" in item else "")
+        for item in written
+    )
+
+
+def settings_written(root: Path, every_kind: bool) -> str:
+    return kept_settings(json.loads((root / "rehearsal_settings.json").read_text(encoding="utf-8")), every_kind)
+
+
 def rehearse_source(root: Path) -> str:
     install_secret_writer(root)
     seeded(root, SOURCE, "", "source tree")
+    dumped = root / "target_registry.json"
+    dumped.write_text(json.dumps(older(json.loads(dumped.read_text(encoding="utf-8")))), encoding="utf-8")
     upgraded = stage(root, SOURCE, "upgrade")
     refused = [refused_by_unknown_floor(root, SOURCE, store) for store in ("coding.db", "history.db", "memory.db")]
     done = back_and_forth(root, SOURCE, SOURCE, upgraded)
     unchanged([s.records for s in done])
     return (
         f"Verified the source tree in every role: {outcomes(done[1].receipt)}; "
-        f"refused by unknown floor {UNKNOWN_FLOOR}: {', '.join(refused)}"
+        f"refused by unknown floor {UNKNOWN_FLOOR}: {', '.join(refused)}; "
+        f"kept across the rollback: {settings_written(root, every_kind=True)}"
     )
 
 

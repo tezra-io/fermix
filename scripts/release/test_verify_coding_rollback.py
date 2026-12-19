@@ -257,6 +257,44 @@ class RollbackTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "without refusing a one-shot run"):
                     drill.refused_by_unknown_floor(root, drill.SOURCE, "coding.db")
 
+    # On one build the target's registry is the candidate's own, so the source
+    # run takes a key from each table and a value from each guard of it, and
+    # the settings step has something the target lacks to write.
+    def test_the_source_tree_rehearses_against_its_own_registry_less_a_key_and_a_value_each(self):
+        registry = {
+            "config.toml": {
+                "files": {"a": ["x", "y"], "b": "any", "c": ["z"]},
+                "guards": {"a": {"x": {"values": ["p", "q"], "refuse": False},
+                                 "y": {"each": {"values": ["r", "s"]}, "refuse": True}, "z": {"refuse": False}}},
+            }
+        }
+        self.assertEqual(
+            drill.older(registry),
+            {
+                "config.toml": {
+                    "files": {"a": ["x"], "b": "any", "c": []},
+                    "guards": {"a": {"x": {"values": ["p"], "refuse": False},
+                                     "y": {"each": {"values": ["r"]}, "refuse": True}, "z": {"refuse": False}}},
+                }
+            },
+        )
+
+    def test_what_the_settings_step_kept_is_named_and_the_source_run_needs_each_kind(self):
+        written = [
+            {"kind": "key", "file": "machine.toml", "table": "t", "key": "k", "raw": "true"},
+            {"kind": "value", "file": "config.toml", "table": "u", "key": "v", "raw": '"w"'},
+            {"kind": "record", "file": "config.toml", "table": "p", "key": "primary", "raw": "true",
+             "entry": "[p] primary refuse"},
+        ]
+        self.assertEqual(
+            drill.kept_settings(written, every_kind=True),
+            'key machine.toml [t] k = true, value config.toml [u] v = "w", '
+            "record config.toml [p] primary = true ([p] primary refuse)",
+        )
+        self.assertEqual(drill.kept_settings(written[2:], every_kind=False), "record config.toml [p] primary = true ([p] primary refuse)")
+        with self.assertRaisesRegex(ValueError, "key, value"):
+            drill.kept_settings(written[2:], every_kind=True)
+
     def test_uncheckpointed_writes_cannot_be_skipped_by_an_immutable_read(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "coding.db"

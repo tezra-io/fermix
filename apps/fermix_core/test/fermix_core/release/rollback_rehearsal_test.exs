@@ -2,7 +2,8 @@ defmodule FermixCore.Release.RollbackRehearsalTest do
   @moduledoc """
   The rollback rehearsal's driver and its three fixtures run in every suite
   against this tree's test build (`verify_coding_rollback.py --source`), in
-  every role, the target's refusal of each store by an unknown floor included.
+  every role, the target's refusal of each store by an unknown floor and the
+  settings step included.
   A fixture that names a module, a function or a shape this tree no longer has
   fails here, before a tag, instead of in the release job after one
   (docs/RELEASING.md, Rollback).
@@ -29,6 +30,12 @@ defmodule FermixCore.Release.RollbackRehearsalTest do
     assert output =~
              "Verified the source tree in every role: memory.db opened, coding.db opened, " <>
                "history.db opened; refused by unknown floor 9001: coding.db, history.db, memory.db"
+
+    # A key and a guarded value the target's registry lacks, and one key a
+    # declaration records, each back after the target's save.
+    assert output =~
+             ~r/kept across the rollback: key \S+ \[\S+\] \S+ = .+, value \S+ \[\S+\] \S+ = .+, record \S+ \[\S+\] \S+ = .+ \(\[\S+\] \S+ \S+\)/,
+           output
   end
 
   # `mix test` runs with cwd set to the app directory; the driver runs from the

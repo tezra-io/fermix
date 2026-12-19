@@ -2,13 +2,27 @@ defmodule Fermix.CodingRollback do
   @moduledoc """
   The candidate's half of the packaged rollback rehearsal, run inside an
   isolated release eval; the target's half is `coding_target.exs`.
+
+  Its settings step writes what the target's registry lacks, taken from the
+  two registries (the seed wrote the target's beside the home): one key, and
+  one value a guard of the target's refuses where a value outside it does
+  not stop the boot, each the first this build reads and saves as written;
+  and one key a declaration of this build records (`settings_requires/0`) at
+  a table the target knows. Each must come back, with its record entry,
+  after the target's save.
   """
   alias Exqlite.Sqlite3
   alias FermixCore.Coding.{Home.Cutover, Home.Sync, Protocol}
   alias FermixCore.ComputerHistory.Spool
   alias FermixCore.Harness.{Config, Ledger, MachineStore, VendorConfig}
+  alias FermixCore.Home.Archive.ConfigText
   alias FermixCore.Memory.Repo
-  alias FermixCore.Setup.ConfigStore
+  alias FermixCore.Setup.{ConfigStore, SettingsRegistry}
+
+  # The values a key the target lacks is tried with, in turn, and the most
+  # settings the step tries before it gives up.
+  @probes ["true", "1", ~s("rehearsal")]
+  @max_tries 60
 
   @spec main(String.t()) :: :ok
   def main(stage) when stage in ~w(upgrade forward) do
@@ -54,25 +68,181 @@ defmodule Fermix.CodingRollback do
   defp settings(home, "upgrade") do
     {:ok, config} = ConfigStore.load_runtime_config(resolve_secrets: false)
     false = config.fermix_core[:harness][:approved]
+    target = Jason.decode!(File.read!(beside_home("target_registry.json")))
 
-    File.write!(
-      Path.join(home, "machine.toml"),
-      "code_briefs = true\n\n[fermix_core.computer]\ncoding = true\n",
-      [:append]
-    )
+    written =
+      for {kind, candidates} <- [
+            {"key", newer_keys(target)},
+            {"value", newer_values(target)},
+            {"record", recorded(target)}
+          ],
+          item = written(home, candidates),
+          do: Map.put(item, "kind", kind)
 
+    File.write!(beside_home("rehearsal_settings.json"), Jason.encode!(written))
     settings(home, "roundtrip")
   end
 
-  # The candidate's own settings, which the target may not know, survived the
-  # target's save, beside the setting it saved.
-  defp settings(_, stage) do
+  # What the step wrote, which the target may not know, survived the target's
+  # save, each with its record entry, beside the setting the target saved.
+  defp settings(home, stage) do
     {:ok, config} = ConfigStore.load_runtime_config(resolve_secrets: false)
     false = config.fermix_core[:harness][:approved]
-    true = config.fermix_core[:harness][:code_briefs]
-    true = config.fermix_core[:computer][:coding]
     if stage == "forward", do: true = config.fermix_core[:agent][:name] == "Garden"
+
+    for item <- Jason.decode!(File.read!(beside_home("rehearsal_settings.json"))) do
+      :ok = kept(File.read!(Path.join(home, item["file"])), item)
+    end
+
+    :ok
   end
+
+  defp beside_home(name), do: Path.join(System.user_home!(), name)
+
+  defp kept(text, %{"table" => table, "key" => key, "raw" => raw} = item) do
+    held? = ConfigText.value(text, table, key) == {:ok, raw}
+    if held? and recorded?(text, item["entry"]), do: :ok, else: {:missing, item}
+  end
+
+  defp recorded?(_text, nil), do: true
+
+  defp recorded?(text, entry) do
+    case ConfigText.value(text, "fermix_core.settings", "requires") do
+      {:ok, raw} -> String.contains?(raw, Jason.encode!(entry))
+      :absent -> false
+    end
+  end
+
+  # The first of `candidates` this build reads and saves as written, nil when
+  # there are none; each that is not goes back as the files were.
+  defp written(_home, []), do: nil
+
+  defp written(home, candidates) do
+    files = Map.new(~w(config.toml machine.toml), &{&1, File.read!(Path.join(home, &1))})
+
+    candidates
+    |> Enum.take(@max_tries)
+    |> Enum.find(&probe(home, files, &1)) ||
+      raise "none of the #{length(candidates)} settings the target lacks could be written: " <>
+              inspect(Enum.take(candidates, 3))
+  end
+
+  defp probe(home, files, %{"file" => file, "table" => table, "key" => key, "raw" => raw} = item) do
+    path = Path.join(home, file)
+    File.write!(path, ConfigText.put(File.read!(path), table, key, raw))
+
+    if saved?(path, item) do
+      true
+    else
+      Enum.each(files, fn {name, text} -> File.write!(Path.join(home, name), text) end)
+      false
+    end
+  end
+
+  # A refusal is this build's answer that the value is not one it reads.
+  defp saved?(path, item) do
+    with {:ok, config} <- ConfigStore.load_runtime_config(resolve_secrets: false),
+         :ok <- ConfigStore.save_snapshot(config) do
+      kept(File.read!(path), item) == :ok
+    else
+      _refused -> false
+    end
+  rescue
+    ArgumentError -> false
+  end
+
+  # Each key of a table this build names whole that the target's registry
+  # does not hold for that file, with each probe value; not one this build
+  # records as refused, which stops the target by design.
+  defp newer_keys(target) do
+    for file <- SettingsRegistry.files(),
+        refused = refused_keys(file),
+        {table, keys} <- own_tables(file),
+        known = get_in(target, [file, "files", table]),
+        known != "any",
+        key <- keys -- List.wrap(known),
+        not Enum.any?(refused, fn {pattern, name} ->
+          name == key and same_table?(pattern, String.split(table, "."))
+        end),
+        raw <- @probes,
+        do: %{"file" => file, "table" => table, "key" => key, "raw" => raw}
+  end
+
+  # Each value a guard of this build accepts and the target's guard on the
+  # same key does not, where a value outside the target's does not stop it.
+  defp newer_values(target) do
+    for file <- SettingsRegistry.files(),
+        {path, guards} <- Enum.sort(SettingsRegistry.guards(file)),
+        table = Enum.join(path, "."),
+        "*" not in path,
+        guard <- guards,
+        {key, domain} <- Enum.sort(elem(guard, 1)),
+        %{"refuse" => false} = theirs <- [get_in(target, [file, "guards", table, key])],
+        raw <- newer_raw(domain_json(domain), theirs),
+        do: %{"file" => file, "table" => table, "key" => key, "raw" => raw}
+  end
+
+  defp newer_raw(%{"values" => ours}, %{"values" => theirs}),
+    do: for(value <- ours -- theirs, raw = toml(value), raw != nil, do: raw)
+
+  defp newer_raw(%{"each" => ours}, %{"each" => theirs}),
+    do: for(raw <- newer_raw(ours, theirs), do: "[#{raw}]")
+
+  defp newer_raw(_ours, _theirs), do: []
+
+  defp domain_json({kind, values}) when kind in [:exact, :folded],
+    do: %{"values" => Jason.decode!(Jason.encode!(values))}
+
+  defp domain_json({:each, inner}), do: %{"each" => domain_json(inner)}
+  defp domain_json(_other), do: %{}
+
+  # Each key this build declares a requirement for, at a table it names that
+  # the target knows with the key, with the first value the declaration names.
+  defp recorded(target) do
+    for file <- SettingsRegistry.files(),
+        {pattern, keys} <- Enum.sort(SettingsRegistry.requires(file)),
+        {key, {action, [value | _]}} <- Enum.sort(keys),
+        raw = toml(value),
+        raw != nil,
+        {table, _keys} <- own_tables(file),
+        same_table?(pattern, String.split(table, ".")),
+        key in List.wrap(get_in(target, [file, "files", table])),
+        do: %{
+          "file" => file,
+          "table" => table,
+          "key" => key,
+          "raw" => raw,
+          "entry" => entry(table, key, action)
+        }
+  end
+
+  defp refused_keys(file) do
+    for {pattern, keys} <- SettingsRegistry.requires(file),
+        {key, {:refuse, _values}} <- keys,
+        do: {pattern, key}
+  end
+
+  defp entry(table, key, :refuse), do: "[#{table}] #{key} refuse"
+  defp entry(table, key, {:off, switch}), do: "[#{table}] #{key} off #{switch}"
+
+  defp same_table?(pattern, path),
+    do:
+      length(pattern) == length(path) and
+        Enum.all?(Enum.zip(pattern, path), fn {a, b} -> a in [b, "*"] end)
+
+  # This build's tables of `file` it names whole, with their keys, in order;
+  # the stamp's table is the engine's own.
+  defp own_tables(file) do
+    for {path, keys} <- Enum.sort(SettingsRegistry.tables(file)),
+        "*" not in path,
+        path != ["fermix_core", "settings"],
+        is_list(keys),
+        do: {Enum.join(path, "."), keys}
+  end
+
+  defp toml(value) when is_binary(value), do: Jason.encode!(value)
+  defp toml(value) when is_boolean(value) or is_integer(value), do: to_string(value)
+  defp toml(_value), do: nil
 
   defp check(stage, repo, store, root) do
     {:ok, %{home: h} = base} = Cutover.ensure(server: repo, epoch: 1)
