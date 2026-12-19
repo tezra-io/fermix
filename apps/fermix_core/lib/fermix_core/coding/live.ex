@@ -23,6 +23,9 @@ defmodule FermixCore.Coding.Live do
   alias FermixCore.Harness.VendorConfig
 
   @limit 262_144
+  # How long a CLI may take from launch to its native session identity. It
+  # covers a cold worker boot, the launch and the CLI's own startup.
+  @handshake_ms 90_000
   @outcomes %{
     "completed" => :completed,
     "interrupted" => :interrupted,
@@ -162,6 +165,7 @@ defmodule FermixCore.Coding.Live do
         if(program[:driver] == "claude" and is_binary(c.native_id), do: program.program),
       claim: nil,
       launch: nil,
+      handshake: nil,
       brief: %{owner: BriefEvidence.excerpt(req["text"]), started: System.system_time(:second)},
       stream: nil,
       watch: nil,
@@ -207,8 +211,14 @@ defmodule FermixCore.Coding.Live do
     worker = Keyword.get(s.scope.opts, :worker, WorkerManager)
 
     case authorized(s) do
-      :ok -> {:noreply, %{s | launch: WorkerManager.request(spec(s, program), worker)}}
-      {:error, _reason} -> settle(s, "failed", "launch_failed")
+      :ok ->
+        launch = WorkerManager.request(spec(s, program), worker)
+        token = make_ref()
+        Process.send_after(self(), {:handshake, token}, @handshake_ms)
+        {:noreply, %{s | launch: launch, handshake: token}}
+
+      {:error, _reason} ->
+        settle(s, "failed", "launch_failed")
     end
   end
 
@@ -230,9 +240,13 @@ defmodule FermixCore.Coding.Live do
     end
   end
 
-  # Of what reaches a turn still starting, only a revocation concerns it.
+  # Of what reaches a turn still starting, only a revocation or the
+  # handshake's bound concerns it.
   defp launching(%{outcome: nil} = s, :revoked),
     do: {:noreply, %{s | outcome: "interrupted", reason: "access_revoked"}}
+
+  defp launching(%{outcome: nil, stopping: false, handshake: token} = s, {:handshake, token}),
+    do: {:noreply, %{s | outcome: "failed", reason: "handshake_timeout"}}
 
   defp launching(s, _message), do: {:noreply, s}
 
@@ -389,6 +403,10 @@ defmodule FermixCore.Coding.Live do
     do: halt(s, "interrupted", "owner_stop")
 
   def handle_info(:revoked, %{outcome: nil} = s), do: halt(s, "interrupted", "access_revoked")
+
+  def handle_info({:handshake, token}, %{handshake: token, bound: false} = s)
+      when is_nil(s.outcome) and not s.stopping,
+      do: halt(s, "failed", "handshake_timeout")
 
   def handle_info(:answer_failed, %{outcome: nil} = s),
     do: halt(s, "failed", "answer_unconfirmed")

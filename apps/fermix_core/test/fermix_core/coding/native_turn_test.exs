@@ -339,6 +339,17 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert %{last_result: "stopped", failure: "owner_stop"} = detail(ctx, id)
   end
 
+  test "a CLI that never answers its opening handshake fails the turn at a bound", ctx do
+    receipt = start(ctx, "claude", [{:read, "opened"}, {:read, "rest"}])
+    id = receipt.task_id
+    s = ctx.s
+    assert [{live, _}] = Registry.lookup(s.opts[:active], {s.home, s.executor_id, s.owner, id})
+    %{handshake: token} = :sys.get_state(live)
+    send(live, {:handshake, token})
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+    assert %{last_result: "failed", failure: "handshake_timeout"} = detail(ctx, id)
+  end
+
   test "a steer before the native turn starts is refused and reaches no agent" do
     s = %{
       r: %{turn_id: "turn"},
