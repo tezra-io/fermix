@@ -2,8 +2,7 @@ defmodule FermixCore.Coding.Executor.Activity do
   @moduledoc "A bounded view of a running turn. Native history is authoritative after the turn."
   require Logger
   alias FermixCoding.Items
-  alias FermixCore.Coding.Store.Journal
-  alias FermixCore.Memory.Repo
+  alias FermixCore.Coding.Home.Sync
 
   @window 48
   @budget 28_000
@@ -245,18 +244,10 @@ defmodule FermixCore.Coding.Executor.Activity do
 
   defp notify_entries(entries, event), do: Enum.each(entries, fn {pid, _} -> send(pid, event) end)
 
-  @spec committed(map()) :: :ok | {:error, term()}
-  def committed(s) when is_map(s) do
-    with {:ok, cursor} <- Repo.coding({:head, s}, server: s.repo) do
-      :ok = signal(s.opts, :deliveries, :drain)
-      announce(s, {:coding_cursor, s.executor_id, cursor})
-    end
-  end
-
   defp flush(scope) do
-    case Journal.flush(scope, server: scope.repo) do
+    case Sync.flush(scope, server: scope.repo) do
       {:ok, 0} -> :idle
-      {:ok, _} -> committed(scope)
+      {:ok, _} -> Sync.committed(scope)
       {:error, reason} -> Logger.warning("Code notice delivery deferred: #{inspect(reason)}")
     end
   end

@@ -1,9 +1,9 @@
 defmodule FermixChannels.Companion.CodeDispatcherTest do
   use ExUnit.Case, async: true
   alias FermixChannels.Companion.CodeDispatcher
-  alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Home.Alert
   alias FermixCore.Coding.Home.Service
+  alias FermixCore.Coding.Home.Sync
   alias FermixTestSupport.TelemetryCapture
   import FermixTestSupport.CodeNotices
   import FermixTestSupport.CodingDriver, only: [request: 3]
@@ -98,7 +98,7 @@ defmodule FermixChannels.Companion.CodeDispatcherTest do
 
     assert {:ok, nil} = delivery(p, :next)
     publish(p, 2)
-    :ok = Activity.committed(p)
+    :ok = Sync.committed(p)
     assert_receive {:coding_notice, %{notice_id: second}}
     assert_receive {:telemetry, _, _, %{notice_id: ^second, phase: :live}}
     Agent.update(now, fn _ -> 6_000 end)

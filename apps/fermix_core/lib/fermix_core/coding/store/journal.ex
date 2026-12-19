@@ -3,11 +3,10 @@ defmodule FermixCore.Coding.Store.Journal do
   Transactional change log for the execution computer. The primary commits
   each contiguous change before acknowledging it. Only the receipt and
   outcome cross this path. A dropped acknowledgement cannot relaunch a CLI.
+  The home drains it through `Coding.Home.Sync`.
   """
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.LoginStatus
-  alias FermixCore.Harness.MachineStore
-  alias FermixCore.Memory.Repo
   alias FermixCore.StoreSql, as: DB
 
   @page 100
@@ -154,26 +153,6 @@ defmodule FermixCore.Coding.Store.Journal do
 
       {:error, reason} ->
         {:error, reason}
-    end
-  end
-
-  @doc "Drain at most one page. Schedule another page when there is more work."
-  @spec flush(map(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
-  def flush(%{store: store, home: home, executor_id: id}, opts \\ []) when is_list(opts) do
-    with {:ok, pending} <- MachineStore.operation({:journal, {:pending, home}}, server: store) do
-      Enum.reduce_while(pending, {:ok, 0}, fn event, {:ok, n} ->
-        deliver(store, id, event, n, opts)
-      end)
-    end
-  end
-
-  defp deliver(store, id, event, n, opts) do
-    with {:ok, status} when status in [:accepted, :duplicate] <-
-           Repo.coding({:change, id, event}, opts),
-         {:ok, :acknowledged} <- MachineStore.operation({:journal, {:ack, event}}, server: store) do
-      {:cont, {:ok, n + 1}}
-    else
-      {:error, reason} -> {:halt, {:error, reason}}
     end
   end
 end

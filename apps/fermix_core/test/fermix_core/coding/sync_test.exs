@@ -2,6 +2,7 @@ defmodule FermixCore.Coding.SyncTest do
   use ExUnit.Case, async: true
 
   alias FermixCore.Coding.Executor.Sync
+  alias FermixCore.Coding.Home
   alias FermixCore.Computers.Outcome
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
@@ -77,7 +78,7 @@ defmodule FermixCore.Coding.SyncTest do
       opts: [invoke: fn _, _, _, _, _, _ -> {:ok, answer} end, registry: ctx.registry]
     }
 
-    Sync.pull(s)
+    Home.Sync.pull(s)
   end
 
   test "a linked computer's turn words reach the owner's apps, and a tail's only its connection",

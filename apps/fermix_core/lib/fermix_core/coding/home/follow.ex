@@ -8,8 +8,8 @@ defmodule FermixCore.Coding.Home.Follow do
   require Logger
 
   alias FermixCore.Coding.Executor.Activity
-  alias FermixCore.Coding.Executor.Sync
   alias FermixCore.Coding.Home.Service
+  alias FermixCore.Coding.Home.Sync
   alias FermixCore.Harness.Config
   alias FermixCore.Memory.Repo
 
@@ -121,13 +121,13 @@ defmodule FermixCore.Coding.Home.Follow do
 
     with {:ok, _} <- Registry.register(registry, {:following, s.executor_id}, nil),
          {:ok, _, rev} <- Sync.follow(s, seen),
-         :ok <- Activity.committed(s),
+         :ok <- Sync.committed(s),
          do: {:renew, rev}
   end
 
   defp local(s) do
     with {:ok, n} <- Sync.pull(s),
-         :ok <- Activity.committed(s) do
+         :ok <- Sync.committed(s) do
       if n == 100, do: :renew, else: :idle
     end
   end

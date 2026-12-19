@@ -2,7 +2,7 @@ defmodule FermixCore.Coding.AlertTest do
   use ExUnit.Case, async: true
   alias FermixCore.Coding.Home.Alert
   alias FermixCore.Coding.Home.Service
-  alias FermixCore.Coding.Store.Journal
+  alias FermixCore.Coding.Home.Sync
   alias FermixCore.Harness.MachineStore
   import FermixTestSupport.CodeNotices
   import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
@@ -114,7 +114,7 @@ defmodule FermixCore.Coding.AlertTest do
     assert {:ok, :active} =
              MachineStore.operation({:catalog, {:activate, deadline}}, server: p.store)
 
-    assert {:ok, 1} = Journal.flush(p, server: p.repo)
+    assert {:ok, 1} = Sync.flush(p, server: p.repo)
 
     opts =
       Keyword.merge(p.opts,

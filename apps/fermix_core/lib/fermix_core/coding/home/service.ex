@@ -13,12 +13,12 @@ defmodule FermixCore.Coding.Home.Service do
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.Native
-  alias FermixCore.Coding.Executor.Sync
   alias FermixCore.Coding.Home.Briefs
   alias FermixCore.Coding.Home.Cutover
   alias FermixCore.Coding.Home.Dictation
   alias FermixCore.Coding.Home.Follow
   alias FermixCore.Coding.Home.Route
+  alias FermixCore.Coding.Home.Sync
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Projects
   alias FermixCore.Coding.Store.Requests
@@ -368,7 +368,7 @@ defmodule FermixCore.Coding.Home.Service do
              %{notice_id: id, revision: rev, executor_id: scope.executor_id},
              :read
            ),
-         :ok <- Activity.committed(scope),
+         :ok <- Sync.committed(scope),
          do: {:ok, row}
   end
 

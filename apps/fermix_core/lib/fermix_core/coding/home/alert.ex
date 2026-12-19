@@ -4,9 +4,8 @@ defmodule FermixCore.Coding.Home.Alert do
   revision. The only fields offered to a push transport are the route
   binding, opaque reference, revision and attempt count.
   """
-  alias FermixCore.Coding.Executor.Activity
-  alias FermixCore.Coding.Executor.Sync
   alias FermixCore.Coding.Home.Service
+  alias FermixCore.Coding.Home.Sync
   alias FermixCore.Coding.Telemetry
   alias FermixCore.Memory.Repo
 
@@ -45,7 +44,7 @@ defmodule FermixCore.Coding.Home.Alert do
 
   defp withdraw(s, d) do
     with {:ok, :withdrawn} <- db(s.opts, {:withdraw_exact, s, d}),
-         :ok <- Activity.committed(s),
+         :ok <- Sync.committed(s),
          do: :stale
   end
 

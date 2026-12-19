@@ -3,7 +3,7 @@ defmodule Fermix.CodingRollback do
   The candidate's half of the packaged rollback rehearsal, run inside an
   isolated release eval; the target's half is `coding_target.exs`.
   """
-  alias FermixCore.Coding.{Home.Cutover, Protocol, Store.Journal}
+  alias FermixCore.Coding.{Home.Cutover, Home.Sync, Protocol}
   alias FermixCore.Harness.{Config, Ledger, MachineStore, VendorConfig}
   alias FermixCore.Memory.Repo
   alias FermixCore.Setup.ConfigStore
@@ -85,7 +85,7 @@ defmodule Fermix.CodingRollback do
     true = Protocol.available?()
     verify_switch()
     {:ok, 0} = machine(store, {:turn, :recover})
-    {:ok, 0} = Journal.flush(base, server: repo)
+    {:ok, 0} = Sync.flush(base, server: repo)
     {:ok, true} = Repo.coding({:device, scope}, server: repo)
 
     {:ok, [%{kind: "completed", read_revision: 0, notice_id: id}]} =
@@ -160,7 +160,7 @@ defmodule Fermix.CodingRollback do
     after_config = VendorConfig.fingerprint(c.roots, c.cwd)
     finished = Map.put(r, :after_config, after_config)
     {:ok, _} = machine(store, {:turn, {:settle, finished, "completed", :release}})
-    {:ok, 1} = Journal.flush(s, server: repo)
+    {:ok, 1} = Sync.flush(s, server: repo)
     File.mkdir!(c.cwd <> "-fenced")
 
     {:ok, {:new, _}} =

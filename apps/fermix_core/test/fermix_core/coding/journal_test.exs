@@ -8,8 +8,8 @@ defmodule FermixCore.Coding.JournalTest do
   alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Home.Cutover
+  alias FermixCore.Coding.Home.Sync
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Store.Journal
   alias FermixCore.Coding.Store.Recovery
   alias FermixCore.Coding.Telemetry
   alias FermixCore.Harness.MachineStore
@@ -177,14 +177,14 @@ defmodule FermixCore.Coding.JournalTest do
     assert {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, ctx.claim}})
     r = Map.put(r, :failure, "authentication_required")
     assert {:ok, _} = machine(ctx, {:turn, {:settle, r, "failed", :release}})
-    assert {:ok, 2} = Journal.flush(ctx.context, server: ctx.repo)
+    assert {:ok, 2} = Sync.flush(ctx.context, server: ctx.repo)
     inbox = fn -> Repo.coding({:notices, ctx.context.home, "owner", 0}, server: ctx.repo) end
     assert {:ok, [result, auth]} = inbox.()
     assert result.kind == "failed" and auth.kind == "login" and auth.subject == "login.codex"
     assert auth.task_id == result.task_id and auth.turn_id == result.turn_id
     refute inspect(auth) =~ "authentication_required"
     assert {:ok, :forgotten} = machine(ctx, {:catalog, {:forget, ctx.claim, "task", 2}})
-    assert {:ok, 1} = Journal.flush(ctx.context, server: ctx.repo)
+    assert {:ok, 1} = Sync.flush(ctx.context, server: ctx.repo)
     assert {:ok, []} = inbox.()
   end
 
@@ -449,8 +449,8 @@ defmodule FermixCore.Coding.JournalTest do
     assert {:ok, :duplicate} =
              Repo.coding({:change, ctx.context.executor_id, change}, server: ctx.repo)
 
-    assert {:ok, 1} = Journal.flush(ctx.context, server: ctx.repo)
-    assert {:ok, 0} = Journal.flush(ctx.context, server: ctx.repo)
+    assert {:ok, 1} = Sync.flush(ctx.context, server: ctx.repo)
+    assert {:ok, 0} = Sync.flush(ctx.context, server: ctx.repo)
 
     assert {:ok, [notice]} =
              Repo.coding({:notices, ctx.context.home, "owner", 0}, server: ctx.repo)
@@ -563,7 +563,7 @@ defmodule FermixCore.Coding.JournalTest do
 
     assert {:ok, :observed} = machine(c, {:turn, {:transition, r, {:observed, "target", nil}}})
     assert {:ok, 1} = machine(c, {:turn, :recover})
-    assert {:ok, 1} = Journal.flush(c.context, server: c.repo)
+    assert {:ok, 1} = Sync.flush(c.context, server: c.repo)
     inbox = fn -> Repo.coding({:notices, c.context.home, "owner", 0}, server: c.repo) end
     assert {:ok, [%{kind: "unknown"} = before]} = inbox.()
     File.mkdir_p!(Path.join(c.root, "sessions"))
@@ -603,7 +603,7 @@ defmodule FermixCore.Coding.JournalTest do
     assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
     assert {:ok, 1} = Recovery.refresh(s, c.store)
     assert {:ok, 0} = Recovery.refresh(s, c.store)
-    assert {:ok, 1} = Journal.flush(c.context, server: c.repo)
+    assert {:ok, 1} = Sync.flush(c.context, server: c.repo)
     assert {:ok, [%{kind: "completed"} = finished]} = inbox.()
     assert finished.notice_id == before.notice_id and finished.revision > before.revision
     assert {:ok, "completed"} = machine(c, {:turn, {:state, r}})
@@ -686,7 +686,7 @@ defmodule FermixCore.Coding.JournalTest do
     assert_receive {:begun, {:ok, {:new, _r}}}
     Process.exit(owner, :kill)
     assert_receive :reconcile
-    assert {:ok, 1} = Journal.flush(ctx.context, server: ctx.repo)
+    assert {:ok, 1} = Sync.flush(ctx.context, server: ctx.repo)
 
     assert {:ok, [%{kind: "stopped"}]} =
              Repo.coding({:notices, ctx.context.home, "owner", 0}, server: ctx.repo)
@@ -737,7 +737,7 @@ defmodule FermixCore.Coding.JournalTest do
     assert {:ok, 1} = machine(ctx, {:turn, :recover})
     assert {:ok, "interrupted"} = machine(ctx, {:turn, {:state, r}})
     assert {:ok, %{count: 0}} = machine(ctx, :restart_snapshot)
-    assert {:ok, 1} = Journal.flush(ctx.context, server: ctx.repo)
+    assert {:ok, 1} = Sync.flush(ctx.context, server: ctx.repo)
 
     assert {:ok, [%{kind: "stopped"}]} =
              Repo.coding({:notices, ctx.context.home, "owner", 0}, server: ctx.repo)
