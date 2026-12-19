@@ -8,11 +8,14 @@ defmodule FermixCore.Coding.Executor.BootIdentity do
 
   macOS says it through `sysctl -n kern.bootsessionuuid`, run when the store
   starts through the command runner's one-shot path (the supervised command
-  host starts later), bounded by a timeout; Linux through
-  `/proc/sys/kernel/random/boot_id`. Elsewhere, or when either cannot be
-  read, it is an error with its reason, and `Coding.Store.Recovery` holds a group
-  recorded under a boot, logged as unverified, and reads the boot again on
-  each pass until it can be read.
+  host starts later), bounded by a timeout. Linux says it through the
+  kernel's `/proc/sys/kernel/random/boot_id` and the start of process 1
+  (`/proc/1/stat`, field 22, counted from that boot): a container started
+  again with a fresh process namespace keeps the kernel's boot id, yet ended
+  every process in it, and its new first process starts later. Elsewhere, or
+  when any of them cannot be read, it is an error with its reason, and
+  `Coding.Store.Recovery` holds a group recorded under a boot, logged as
+  unverified, and reads the boot again on each pass until it can be read.
   """
 
   alias FermixCore.CommandRunner
@@ -20,6 +23,10 @@ defmodule FermixCore.Coding.Executor.BootIdentity do
   @sysctl "/usr/sbin/sysctl"
   @sysctl_timeout_ms 5_000
   @linux_boot_id "/proc/sys/kernel/random/boot_id"
+  @first_process_stat "/proc/1/stat"
+  # Field 22 of a stat line, counted among the fields after its name, which
+  # start at field 3.
+  @start_field 22 - 3
   @max_bytes 128
 
   @type t :: {:ok, String.t()} | {:error, term()}
@@ -43,13 +50,26 @@ defmodule FermixCore.Coding.Executor.BootIdentity do
   end
 
   def read({:unix, :linux}, _run, read_file) when is_function(read_file, 1) do
-    case read_file.(@linux_boot_id) do
-      {:ok, text} -> identity(text)
-      {:error, reason} -> {:error, reason}
+    with {:ok, boot_text} <- read_file.(@linux_boot_id),
+         {:ok, boot} <- identity(boot_text),
+         {:ok, stat} <- read_file.(@first_process_stat),
+         {:ok, start} <- started(stat) do
+      identity(boot <> ":" <> start)
     end
   end
 
   def read({_family, _name} = os, _run, _read_file), do: {:error, {:unsupported_platform, os}}
+
+  # `pid (name) state …`: the name may hold spaces and parentheses, so the
+  # fields are read past its LAST ")" (`SocketPeer` reads stat lines so).
+  defp started(stat) do
+    start = stat |> String.split(")") |> List.last() |> String.split() |> Enum.at(@start_field)
+
+    case start && Integer.parse(start) do
+      {ticks, ""} when ticks >= 0 -> {:ok, start}
+      _unparsed -> {:error, :invalid_first_process_stat}
+    end
+  end
 
   defp identity(text) do
     case String.trim(text) do
