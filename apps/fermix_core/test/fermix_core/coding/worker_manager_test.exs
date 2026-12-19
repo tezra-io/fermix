@@ -432,6 +432,40 @@ defmodule FermixCore.Coding.WorkerManagerTest do
     assert_receive {:command_host_exit, ^ref, {:error, :transport_timeout}}, 10_000
   end
 
+  # Takes one call and holds it until the test says to answer, so the caller's
+  # own 5 s bound is what ends the wait.
+  defp unanswering_host(test) do
+    receive do
+      {:"$gen_call", from, message} ->
+        send(test, {:holding, message})
+
+        receive do
+          {:answer_late, sync} ->
+            GenServer.reply(from, :ok)
+            send(test, {:answered, sync})
+        end
+    end
+  end
+
+  test "a call the worker host never answers returns transport_timeout at its bound" do
+    test = self()
+    host = spawn_link(fn -> unanswering_host(test) end)
+    stream = %{host: host, ref: make_ref(), generation: "g", pgid: 4242}
+
+    assert {:error, :transport_timeout} = WorkerManager.input(stream, "late")
+    assert_received {:holding, {:input, _, "late"}}
+
+    sync = make_ref()
+    send(host, {:answer_late, sync})
+    assert_receive {:answered, ^sync}
+    refute_received {_, :ok}
+
+    gone = spawn(fn -> :ok end)
+    ref = Process.monitor(gone)
+    assert_receive {:DOWN, ^ref, :process, ^gone, _}
+    assert {:error, :worker_unavailable} = WorkerManager.cancel(%{stream | host: gone})
+  end
+
   test "a one-shot command's exit is awaited one cancel bound past its own limit" do
     target = start_worker()
 
