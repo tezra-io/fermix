@@ -44,7 +44,7 @@ defmodule FermixCore.Coding.Store.Admission do
   end
 
   # `boot` is the boot of this computer the group was started in, nil when it
-  # could not be read (`Coding.BootIdentity`).
+  # could not be read (`Coding.Executor.BootIdentity`).
   def execute(conn, {:dispatch, holder, generation, worker, pgid, boot})
       when is_binary(holder) and is_binary(generation) and is_binary(worker) and
              is_integer(pgid) and pgid > 1 and (is_binary(boot) or is_nil(boot)) do

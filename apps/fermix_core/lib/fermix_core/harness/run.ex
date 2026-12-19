@@ -10,7 +10,7 @@ defmodule FermixCore.Harness.Run do
        (inline argv vs. an oversized-`brief.md` pointer, `Harness.Prompt`),
        substitute the plan's `:prompt`/`:output_file` placeholders, build the
        replacement environment (`Harness.Env`), open the event spool, and start
-       the stream through `Coding.WorkerManager`. The run
+       the stream through `Coding.Executor.WorkerManager`. The run
        row's `started_at` is recorded here; `run_start` telemetry is the
        Manager's single emission point, not this module's.
     2. For each streamed chunk: reassemble lines (`Harness.EventStream`), spool
@@ -45,8 +45,8 @@ defmodule FermixCore.Harness.Run do
   require Logger
 
   alias FermixCoding.Wire
-  alias FermixCore.Coding.Native
-  alias FermixCore.Coding.WorkerManager
+  alias FermixCore.Coding.Executor.Native
+  alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Harness.Artifacts
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.Env

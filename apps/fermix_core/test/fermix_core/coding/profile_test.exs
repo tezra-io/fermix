@@ -1,6 +1,6 @@
 defmodule FermixCore.Coding.ProfileTest do
   use ExUnit.Case, async: true
-  alias FermixCore.Coding.Index
+  alias FermixCore.Coding.Executor.Index
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
 

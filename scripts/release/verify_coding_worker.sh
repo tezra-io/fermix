@@ -40,7 +40,7 @@ Spec = #{id => <<"release">>, vendor => <<"codex">>, mode => <<"probe">>,
          source => <<"setup">>, program => <<"/bin/echo">>, argv => [<<"ready">>],
          env => #{}, cwd => <<"/">>, timeout_ms => 10000, max_output_bytes => 64},
 {ok,#{exit := 0, stdout := <<"ready\n">>}} =
-    'Elixir.FermixCore.Coding.Native':run(Spec,[{supervised,false}]),
+    'Elixir.FermixCore.Coding.Executor.Native':run(Spec,[{supervised,false}]),
 io:format("fermix-coding-ok~n"), halt(0).
 ERLANG
 )

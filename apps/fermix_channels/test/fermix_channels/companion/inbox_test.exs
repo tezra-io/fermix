@@ -11,7 +11,7 @@ defmodule FermixChannels.Companion.InboxTest do
 
   alias FermixChannels.Companion.Inbox
   alias FermixChannels.Mobile.MediaStore
-  alias FermixCore.Coding.Attachments
+  alias FermixCore.Coding.Executor.Attachments
   alias FermixTestSupport.SafeRm
 
   setup do

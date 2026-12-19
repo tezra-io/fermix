@@ -5,7 +5,7 @@ defmodule FermixCore.Coding.Store.ConfigReview do
   with admission and the comparison with settlement. Recovery without a
   final comparison leaves a pending check, even after the writer exits.
   """
-  alias FermixCore.Coding.Folders
+  alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Admission
   alias FermixCore.Coding.Store.Catalog

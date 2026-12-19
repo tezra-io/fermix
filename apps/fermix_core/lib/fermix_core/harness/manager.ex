@@ -70,8 +70,8 @@ defmodule FermixCore.Harness.Manager do
 
   require Logger
 
-  alias FermixCore.Coding.Native
-  alias FermixCore.Coding.WorkerManager
+  alias FermixCore.Coding.Executor.Native
+  alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Delivery.Continuation, as: DeliveryContinuation
   alias FermixCore.Harness.Adapters.CodexCloud
   alias FermixCore.Harness.Artifacts
@@ -118,7 +118,7 @@ defmodule FermixCore.Harness.Manager do
   # the invariant.
   @handoff_lease_ms 120_000
   # The repair's waits: about four minutes in all, past the coding tree's 60 s
-  # restart cooldown (`Coding.RestartGuard`), then it gives up for this boot.
+  # restart cooldown (`Coding.Executor.RestartGuard`), then it gives up for this boot.
   @repair_waits [2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000, 60_000]
 
   @type run_id :: String.t()

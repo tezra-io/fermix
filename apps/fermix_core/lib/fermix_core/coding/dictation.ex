@@ -7,7 +7,7 @@ defmodule FermixCore.Coding.Dictation do
   use GenServer, restart: :temporary
   require Logger
   alias FermixCore.Coding.Clip
-  alias FermixCore.Coding.Native
+  alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Route
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Transcription

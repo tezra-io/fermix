@@ -4,7 +4,7 @@ defmodule FermixCore.Sandbox.CommandTool do
   """
 
   alias FermixCore.Capabilities.Builtin.Tool
-  alias FermixCore.Coding.Preset
+  alias FermixCore.Coding.Executor.Preset
   alias FermixCore.CommandRunner
   alias FermixCore.Sandbox
   alias FermixCore.Sandbox.Config

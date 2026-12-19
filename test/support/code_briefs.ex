@@ -3,7 +3,7 @@ defmodule FermixTestSupport.CodeBriefs do
   import ExUnit.Assertions
   import ExUnit.Callbacks
   import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
-  alias FermixCore.Coding.Index
+  alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Service
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo

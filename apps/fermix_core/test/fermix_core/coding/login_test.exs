@@ -1,8 +1,8 @@
 defmodule FermixCore.Coding.LoginTest do
   use ExUnit.Case, async: true
   alias FermixCore.Coding.Executor
-  alias FermixCore.Coding.Login
-  alias FermixCore.Coding.WorkerManager
+  alias FermixCore.Coding.Executor.Login
+  alias FermixCore.Coding.Executor.WorkerManager
   alias FermixTestSupport.SafeRm
 
   setup do

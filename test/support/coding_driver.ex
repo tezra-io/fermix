@@ -1,7 +1,7 @@
 defmodule FermixTestSupport.CodingDriver do
   @moduledoc "Disposable execution computer with a real worker and a deterministic native event stream."
   import ExUnit.Callbacks, only: [start_supervised!: 1]
-  alias FermixCore.Coding.WorkerManager
+  alias FermixCore.Coding.Executor.WorkerManager
 
   @spec options() :: keyword()
   def options do

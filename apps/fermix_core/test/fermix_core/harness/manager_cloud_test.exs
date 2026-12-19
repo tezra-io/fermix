@@ -5,7 +5,7 @@ defmodule FermixCore.Harness.ManagerCloudTest do
   # is injected ms-scale so full poll cycles run with no wall-clock coordination.
   use ExUnit.Case, async: false
 
-  alias FermixCore.Coding.WorkerManager
+  alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Harness.Ledger
   alias FermixCore.Harness.Manager
   alias FermixCore.Harness.RunSupervisor

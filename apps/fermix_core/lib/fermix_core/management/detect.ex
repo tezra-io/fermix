@@ -29,9 +29,9 @@ defmodule FermixCore.Management.Detect do
   require Logger
 
   alias FermixCore.Auth.AnthropicLogin
-  alias FermixCore.Coding.Capacity
-  alias FermixCore.Coding.Challenge
-  alias FermixCore.Coding.Host
+  alias FermixCore.Coding.Executor.Capacity
+  alias FermixCore.Coding.Executor.Challenge
+  alias FermixCore.Coding.Executor.Host
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.SignIn
   alias FermixCore.Harness.Vendors

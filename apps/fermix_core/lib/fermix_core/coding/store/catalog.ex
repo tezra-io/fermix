@@ -5,9 +5,9 @@ defmodule FermixCore.Coding.Store.Catalog do
   Only metadata is imported. Native history stays on its original machine.
   """
 
-  alias FermixCore.Coding.Folders
+  alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.Spec
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Spec
   alias FermixCore.Coding.Store.Inventory
   alias FermixCore.Coding.Store.LoginStatus
   alias FermixCore.Coding.Store.NativeOutcomes

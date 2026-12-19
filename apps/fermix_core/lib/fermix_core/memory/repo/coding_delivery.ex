@@ -4,7 +4,7 @@ defmodule FermixCore.Memory.Repo.CodingDelivery do
   presentation and transport acceptance are independent. A lease bounds
   a delivery attempt only. It never changes provider execution.
   """
-  alias FermixCore.Coding.Native
+  alias FermixCore.Coding.Executor.Native
   alias FermixCore.Memory.Repo.CodingNotices
   alias FermixCore.StoreSql, as: DB
 

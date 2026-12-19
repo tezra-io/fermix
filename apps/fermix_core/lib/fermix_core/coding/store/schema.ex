@@ -172,7 +172,7 @@ defmodule FermixCore.Coding.Store.Schema do
 
   @doc """
   The boot of this computer a writer's process group was started in
-  (`Coding.BootIdentity`), NULL where it could not be read.
+  (`Coding.Executor.BootIdentity`), NULL where it could not be read.
   """
   @spec boot_identity() :: String.t()
   def boot_identity, do: "ALTER TABLE coding_reservations ADD COLUMN boot_id TEXT;"

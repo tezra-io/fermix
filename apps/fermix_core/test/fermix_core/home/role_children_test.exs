@@ -107,7 +107,7 @@ defmodule FermixCore.Home.RoleChildrenTest do
   end
 
   test "only serving daemons own the local execution subtree, outside the personal restart chain" do
-    executor = FermixCore.Coding.Supervisor
+    executor = FermixCore.Coding.Executor.Supervisor
 
     for role <- [:primary, :device] do
       children = modules(full_tree(role))

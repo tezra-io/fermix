@@ -4,8 +4,8 @@ defmodule FermixCore.Coding.AdmissionTest do
   import ExUnit.CaptureLog
 
   alias Exqlite.Sqlite3
-  alias FermixCore.Coding.RestartGuard
-  alias FermixCore.Coding.Supervisor, as: CodingSupervisor
+  alias FermixCore.Coding.Executor.RestartGuard
+  alias FermixCore.Coding.Executor.Supervisor, as: CodingSupervisor
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.SafeRm
 
@@ -62,8 +62,8 @@ defmodule FermixCore.Coding.AdmissionTest do
     assert {:ok, {%{strategy: :rest_for_one}, [store | rest]}} = CodingSupervisor.init([])
     assert store.id == MachineStore
     assert %{restart: :permanent} = Supervisor.child_spec(CodingSupervisor, [])
-    index = Enum.find(rest, &(&1.id == FermixCore.Coding.Index))
-    refute match?({FermixCore.Coding.Index, :start_link, _}, index.start)
+    index = Enum.find(rest, &(&1.id == FermixCore.Coding.Executor.Index))
+    refute match?({FermixCore.Coding.Executor.Index, :start_link, _}, index.start)
   end
 
   test "a supervised writer recovers a lost preset before the first admission", ctx do

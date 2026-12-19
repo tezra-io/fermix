@@ -1,6 +1,6 @@
 defmodule FermixCore.Coding.ClaudeHostTest do
   use ExUnit.Case, async: true
-  alias FermixCore.Coding.ClaudeHost
+  alias FermixCore.Coding.Executor.ClaudeHost
 
   @host %{binary: "/bin/sh", models: []}
   @selected %{model: "chosen", effort: nil, permissions: %{"mode" => "manual"}}

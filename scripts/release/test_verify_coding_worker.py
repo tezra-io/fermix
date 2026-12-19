@@ -31,7 +31,7 @@ set -eu
 [ "$0" = "$BINDIR/erlexec" ] || exit 1
 if printenv OPENAI_API_KEY >/dev/null; then exit 1; fi
 case "$*" in
-  *"$ROOTDIR/releases/1.2.3/coding"*"FermixCore.Coding.Native"*"-extra 1.2.3"*)
+  *"$ROOTDIR/releases/1.2.3/coding"*"FermixCore.Coding.Executor.Native"*"-extra 1.2.3"*)
     echo "fermix-coding-ok" ;;
   *) exit 9 ;;
 esac

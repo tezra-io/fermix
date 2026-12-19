@@ -1,0 +1,214 @@
+defmodule FermixCore.Coding.Executor.ClaudeHost do
+  @moduledoc """
+  Ask Claude Code which account model choices and native mode apply on
+  the executor. The sessionless capability probe sends no user message.
+  """
+  alias FermixCoding.Claude
+  alias FermixCoding.Driver
+  alias FermixCore.Coding.Executor.Native
+  alias FermixCore.Coding.Executor.Probe
+  alias FermixCore.Coding.Executor.ReviewPolicy
+  alias FermixCore.Coding.Executor.Transcript
+  alias FermixCore.Coding.Executor.WorkerManager
+
+  @argv ~w(-p --verbose --input-format stream-json --output-format stream-json --include-partial-messages
+           --permission-prompt-tool stdio --permission-prompts host)
+
+  @spec probe(map(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def probe(task, exe, opts) when is_map(task) and is_binary(exe) and is_list(opts) do
+    worker = Keyword.get(opts, :worker, WorkerManager)
+
+    flags =
+      if Keyword.has_key?(opts, :review),
+        do: ReviewPolicy.flags(opts),
+        else: ["--no-session-persistence"]
+
+    with :ok <- exclusive(task, exe, opts),
+         {:ok, spec} <- Native.setup("claude", exe, @argv ++ flags, opts),
+         inspect = %{
+           spec
+           | cwd: Keyword.get(opts, :probe_dir, task.cwd),
+             mode: "account",
+             max_output_bytes: 8_388_608
+         },
+         {:ok, stream} <- WorkerManager.start(inspect, worker) do
+      mon = Process.monitor(stream.host)
+
+      try do
+        metadata(%{stream: stream, monitor: mon, rest: ""})
+      after
+        Native.close(stream, mon)
+      end
+    end
+  end
+
+  defp exclusive(%{native_id: nil}, _, _), do: :ok
+
+  defp exclusive(%{native_id: id} = t, exe, opts) when is_binary(id) do
+    with {:ok, _} <- Transcript.resolve(t, opts),
+         {:ok, entries} <- agents(exe, opts) do
+      if Enum.any?(entries, &active?(&1, id)), do: {:error, :external_writer}, else: :ok
+    else
+      {:error, _} -> {:error, :resume_unconfirmed}
+    end
+  end
+
+  @doc "Claude can initialize twice on one ID. Verify the sole process again immediately before sending."
+  @spec claim(String.t(), String.t(), pos_integer(), keyword()) :: :ok | {:error, atom()}
+  def claim(exe, id, pid, opts)
+      when is_binary(exe) and is_binary(id) and is_integer(pid) and pid > 1 and is_list(opts) do
+    with {:ok, entries} <- agents(exe, opts) do
+      case Enum.filter(entries, &active?(&1, id)) do
+        [%{"pid" => ^pid}] -> :ok
+        [] -> {:error, :resume_unconfirmed}
+        _ -> {:error, :external_writer}
+      end
+    end
+  end
+
+  # An interactive session reports its `status` and a background one its
+  # `state`; `--all` also lists background sessions that have finished.
+  @finished ~w(stopped completed failed)
+
+  @spec active?(map(), String.t()) :: boolean()
+  def active?(%{"sessionId" => id} = entry, id) when is_binary(id),
+    do: entry["status"] not in @finished and entry["state"] not in @finished
+
+  def active?(_, _), do: false
+
+  @doc "The sessions a live Claude Code process holds on this computer."
+  @spec held(String.t(), keyword()) :: {:ok, [String.t()]} | {:error, :agent_list_unavailable}
+  def held(exe, opts) when is_binary(exe) and is_list(opts) do
+    with {:ok, entries} <- agents(exe, opts), do: {:ok, live(entries)}
+  end
+
+  @doc "The sessions a list `agents/2` read says a live process holds."
+  @spec live([map()]) :: [String.t()]
+  def live(entries) when is_list(entries),
+    do: for(%{"sessionId" => id} = e <- entries, active?(e, id), uniq: true, do: id)
+
+  @spec agents(String.t(), keyword()) :: {:ok, [map()]} | {:error, :agent_list_unavailable}
+  def agents(exe, opts) when is_binary(exe) and is_list(opts) do
+    with {:ok, spec} <- Native.setup("claude", exe, ~w(agents --json --all), opts),
+         {:ok, %{exit: 0, stdout: data, truncated?: false}} <-
+           Native.run(%{spec | max_output_bytes: 2_097_152}, opts),
+         {:ok, entries} when is_list(entries) <- Jason.decode(data),
+         true <- Enum.all?(entries, &is_map/1) do
+      {:ok, entries}
+    else
+      _ -> {:error, :agent_list_unavailable}
+    end
+  end
+
+  defp metadata(conn) do
+    with {:ok, %{"models" => rows} = init, next} when is_list(rows) and length(rows) <= 100 <-
+           request(conn, "initialize"),
+         {:ok, %{"applied" => applied} = settings, _} when is_map(applied) <-
+           request(next, "get_settings"),
+         mode when is_binary(mode) <- Claude.mode(init["current_permission_mode"]) do
+      models =
+        for %{"value" => name, "displayName" => label} = m <- rows,
+            is_binary(name) and is_binary(label),
+            do: model(m)
+
+      auto = Enum.any?(rows, &(&1["supportsAutoMode"] == true))
+
+      config = %{
+        "mode" => mode,
+        "bash_sandbox" => init["sandbox_enabled"],
+        "model" => applied["model"],
+        "effort" => applied["effort"],
+        "settings" => settings["effective"]
+      }
+
+      {:ok, %{models: models, config: config, default_model: applied["model"], auto: auto}}
+    else
+      _ -> {:error, :unverified_cli}
+    end
+  end
+
+  defp model(m) do
+    efforts =
+      for name <- m["supportedEffortLevels"] || [],
+          name in ~w(low medium high xhigh max),
+          do: name
+
+    %{
+      model: m["value"],
+      auto: m["supportsAutoMode"] == true,
+      resolved: m["resolvedModel"],
+      label: m["displayName"],
+      efforts: efforts,
+      default: m["value"] == "default"
+    }
+  end
+
+  defp request(conn, method) do
+    id = Native.id()
+    msg = %{type: "control_request", request_id: id, request: %{subtype: method}}
+
+    with :ok <- WorkerManager.input(conn.stream, Jason.encode!(msg) <> "\n") do
+      Probe.next(
+        conn,
+        fn
+          %{
+            "type" => "control_response",
+            "response" => %{"request_id" => ^id, "subtype" => "success", "response" => response}
+          } ->
+            {:done, response}
+
+          %{"type" => "control_response", "response" => %{"request_id" => ^id}} ->
+            {:error, :request_failed}
+
+          %{"type" => "control_request"} ->
+            {:error, :unavailable}
+
+          _ ->
+            :skip
+        end,
+        10_000
+      )
+    end
+  end
+
+  @spec plan(map(), map(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def plan(task, host, selected, opts)
+      when is_map(task) and is_map(host) and is_map(selected) and is_list(opts) do
+    id = task.native_id || Driver.uuid()
+    session = session(task, id)
+    model = Enum.find(host.models, &(&1.model == selected.model))
+    expected = if model, do: model.resolved, else: selected.model
+
+    args =
+      @argv ++
+        session ++
+        flag("--model", selected.model) ++
+        flag("--effort", selected.effort) ++
+        flag("--permission-mode", selected.permissions["mode"])
+
+    with {:ok, cli} <- Native.plan("claude", host.binary, args, opts) do
+      attrs =
+        Map.merge(selected, %{
+          driver: "claude",
+          resume_claim: true,
+          session_id: id,
+          cwd: task.cwd,
+          expected_model: expected
+        })
+
+      {:ok, Native.spec(cli, attrs)}
+    end
+  end
+
+  # A fork copies the source's history into a new session of its own ID
+  # and leaves the source as it was, even while another app holds it.
+  defp session(%{native_id: id}, id) when is_binary(id), do: ["--resume", id]
+
+  defp session(%{fork_of: source}, id) when is_binary(source),
+    do: ["--resume", source, "--fork-session", "--session-id", id]
+
+  defp session(_, id), do: ["--session-id", id]
+
+  defp flag(_, nil), do: []
+  defp flag(name, value) when is_binary(value) and value != "", do: [name, value]
+end

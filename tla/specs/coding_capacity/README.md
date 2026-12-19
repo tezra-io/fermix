@@ -2,12 +2,12 @@
 
 Models the Code slots of one execution computer (M61 "Capacity" and "When a
 session counts"): the `coding_reservations` ledger in the machine store, each
-task's live owner (`Coding.Live`), the Send that admits a session
-(`Coding.Execution`), and the worker that holds each session's CLI process
-group (`Coding.WorkerManager`). A session whose turn completed with nothing
-running stays loaded and idle, holding its slot and no write roots, until a
-follow-up reuses it, its idle time runs out, access is revoked, or a Send at
-the limit displaces it.
+task's live owner (`Coding.Executor.Live`), the Send that admits a
+session (`Coding.Executor.Execution`), and the worker that holds each
+session's CLI process group (`Coding.Executor.WorkerManager`). A session whose
+turn completed with nothing running stays loaded and idle, holding its slot
+and no write roots, until a follow-up reuses it, its idle time runs out,
+access is revoked, or a Send at the limit displaces it.
 
 Two sessions, one slot, two cold starts each and two worker generations cover
 the races that matter: two starts for the last slot, a kept session displaced

@@ -4,7 +4,7 @@ defmodule FermixCore.Coding.Store.Projects do
   owns the corresponding folder grants. A reference never grants access.
   First Send reads the destination in the same transaction as its route.
   """
-  alias FermixCore.Coding.Native
+  alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Route
   alias FermixCore.Memory.Repo
   alias FermixCore.StoreSql, as: DB

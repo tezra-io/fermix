@@ -34,7 +34,7 @@ defmodule FermixCore.Computers.Facts do
 
   alias FermixCore.BootProfile
   alias FermixCore.BuildInfo
-  alias FermixCore.Coding.Capacity
+  alias FermixCore.Coding.Executor.Capacity
   alias FermixCore.ComputerHistory
   alias FermixCore.ComputerUse.Reach
   alias FermixCore.ComputerUse.SidecarInstaller

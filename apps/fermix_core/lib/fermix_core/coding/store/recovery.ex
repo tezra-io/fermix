@@ -5,7 +5,7 @@ defmodule FermixCore.Coding.Store.Recovery do
   the same reservation generation. This never changes the turn outcome.
   A group recorded under another boot of this computer is absent (its
   restart ended it, and its number may now name another), known without
-  asking; while this boot cannot be read (`Coding.BootIdentity`), a group
+  asking; while this boot cannot be read (`Coding.Executor.BootIdentity`), a group
   recorded under a boot stays fenced, as `{:boot_unverified, reason}`.
 
   The fence check runs only inside `Harness.MachineStore`, on one schedule
@@ -20,7 +20,7 @@ defmodule FermixCore.Coding.Store.Recovery do
   """
   require Logger
 
-  alias FermixCore.Coding.NativeEvidence
+  alias FermixCore.Coding.Executor.NativeEvidence
   alias FermixCore.Coding.Store.Admission
   alias FermixCore.Harness.MachineStore
 

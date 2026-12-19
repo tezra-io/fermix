@@ -5,7 +5,7 @@ defmodule FermixCore.Harness.RunTest do
   # All artifacts land under SafeRm tmp dirs; the vendor CLI is a generated stub.
   use ExUnit.Case, async: false
 
-  alias FermixCore.Coding.WorkerManager
+  alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Harness.Adapters.ClaudeHeadless
   alias FermixCore.Harness.Adapters.CodexExec
   alias FermixCore.Harness.Ledger

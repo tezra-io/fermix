@@ -1597,12 +1597,12 @@ in the originating chat or scheduled job.
 
 ### Coding worker
 
-`FermixCore.Coding.Supervisor` lives in the daemon ahead of the home Repo
+`FermixCore.Coding.Executor.Supervisor` lives in the daemon ahead of the home Repo
 and personal agent. Primary and linked computers share this local runtime.
 Its first child, `MachineStore`, finishes recovery in `handle_continue`
 before answering calls. A writer failure restarts its dependents under
 `:rest_for_one`, so a stale lease or monitor cannot authorize another turn.
-Discovery has a separate restart budget. `Coding.RestartGuard` gives an
+Discovery has a separate restart budget. `Coding.Executor.RestartGuard` gives an
 exhausted subtree a local cooldown and starts its infrastructure again
 without restarting chat, once a minute and at most 30 times; past that it
 stays stopped until the engine restarts. Losing discovery alone leaves
@@ -1632,7 +1632,7 @@ the notification inbox. It records consent only after the selected executor
 accepts Continue. `Coding.Route` sends a linked request over the existing
 computer connection. `Coding.Store.Requests` preserves an uncertain result until
 the original executor can answer a status query. On the execution computer
-`Coding.Index` tracks CLI history and `Coding.Live` owns the interactive
+`Coding.Executor.Index` tracks CLI history and `Coding.Executor.Live` owns the interactive
 turn. Disconnecting a subscriber leaves that turn running. Private project
 summaries recheck their recipients on each provider attempt. The capability's
 `private_result?` flag excludes that content from telemetry and compaction.

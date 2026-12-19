@@ -1,8 +1,8 @@
 defmodule FermixCore.Coding.IndexTest do
   use ExUnit.Case, async: true
-  alias FermixCore.Coding.Discovery
-  alias FermixCore.Coding.Index
-  alias FermixCore.Coding.Sources
+  alias FermixCore.Coding.Executor.Discovery
+  alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Executor.Sources
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm

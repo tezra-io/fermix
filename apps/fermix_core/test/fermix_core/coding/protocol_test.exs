@@ -2,7 +2,7 @@ defmodule FermixCore.Coding.ProtocolTest do
   use ExUnit.Case, async: true
 
   alias FermixCoding.Claude.Approvals
-  alias FermixCore.Coding.Decision
+  alias FermixCore.Coding.Executor.Decision
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Route
   alias FermixCore.Computers.Capabilities.Coding

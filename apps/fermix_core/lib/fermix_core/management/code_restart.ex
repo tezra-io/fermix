@@ -5,8 +5,8 @@ defmodule FermixCore.Management.CodeRestart do
   deferral instead waits for the writer transaction with no lease timer.
   """
   require Logger
+  alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Follow
-  alias FermixCore.Coding.Live
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Management.Lifecycle
   alias FermixCore.Management.PhoneCalls

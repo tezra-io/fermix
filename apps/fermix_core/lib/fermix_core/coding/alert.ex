@@ -4,9 +4,9 @@ defmodule FermixCore.Coding.Alert do
   revision. The only fields offered to a push transport are the route
   binding, opaque reference, revision and attempt count.
   """
-  alias FermixCore.Coding.Activity
+  alias FermixCore.Coding.Executor.Activity
+  alias FermixCore.Coding.Executor.Sync
   alias FermixCore.Coding.Service
-  alias FermixCore.Coding.Sync
   alias FermixCore.Coding.Telemetry
   alias FermixCore.Memory.Repo
 

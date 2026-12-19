@@ -3,9 +3,9 @@ defmodule FermixCore.Coding.ReviewTest do
   # a preview whose selection or evidence really changed reads as stale.
   use ExUnit.Case, async: true
 
-  alias FermixCore.Coding.Files
-  alias FermixCore.Coding.Review
-  alias FermixCore.Coding.ReviewSnapshot
+  alias FermixCore.Coding.Executor.Files
+  alias FermixCore.Coding.Executor.Review
+  alias FermixCore.Coding.Executor.ReviewSnapshot
   alias FermixCore.CommandRunner
   alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.CatalogStub

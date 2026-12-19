@@ -1,12 +1,12 @@
 defmodule FermixCore.Coding.ExecutionTest do
   use ExUnit.Case, async: true
-  alias FermixCore.Coding.Files
-  alias FermixCore.Coding.Folders
-  alias FermixCore.Coding.Index
-  alias FermixCore.Coding.Live
+  alias FermixCore.Coding.Executor.Files
+  alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Executor.Live
+  alias FermixCore.Coding.Executor.Shown
+  alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Service
-  alias FermixCore.Coding.Shown
-  alias FermixCore.Coding.WorkerManager
   alias FermixCore.CommandRunner
   alias FermixCore.Harness.Ledger
   alias FermixCore.Harness.MachineStore

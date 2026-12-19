@@ -1,6 +1,6 @@
 defmodule FermixCore.Coding.NativeEvidenceTest do
   use ExUnit.Case, async: true
-  alias FermixCore.Coding.NativeEvidence
+  alias FermixCore.Coding.Executor.NativeEvidence
   alias FermixTestSupport.SafeRm
 
   setup do

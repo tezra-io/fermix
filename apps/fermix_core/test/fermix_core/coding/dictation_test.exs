@@ -1,7 +1,7 @@
 defmodule FermixCore.Coding.DictationTest do
   use ExUnit.Case, async: true
   alias FermixCore.Coding.Clip
-  alias FermixCore.Coding.Index
+  alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Service
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodingDriver

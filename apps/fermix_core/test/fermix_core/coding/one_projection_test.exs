@@ -7,8 +7,8 @@ defmodule FermixCore.Coding.OneProjectionTest do
   use ExUnit.Case, async: true
   alias FermixCoding.Claude
   alias FermixCoding.Codex
-  alias FermixCore.Coding.Activity
-  alias FermixCore.Coding.History
+  alias FermixCore.Coding.Executor.Activity
+  alias FermixCore.Coding.Executor.History
   alias FermixTestSupport.SafeRm
 
   @id "70000000-0000-4000-8000-000000000001"
@@ -263,7 +263,7 @@ defmodule FermixCore.Coding.OneProjectionTest do
     File.chmod!(stub, 0o700)
 
     [
-      worker: start_supervised!({FermixCore.Coding.WorkerManager, name: nil}),
+      worker: start_supervised!({FermixCore.Coding.Executor.WorkerManager, name: nil}),
       home: home,
       user: "owner",
       path: "/bin:/usr/bin",

@@ -4,8 +4,8 @@ defmodule FermixCore.Coding.NativeTurnTest do
   the real live owner, fed by a script of the vendor's own frames.
   """
   use ExUnit.Case, async: true
-  alias FermixCore.Coding.Index
-  alias FermixCore.Coding.Live
+  alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Service
   alias FermixCore.Coding.Store.Segments
   alias FermixCore.Harness.MachineStore

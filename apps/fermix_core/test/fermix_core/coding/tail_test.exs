@@ -1,7 +1,7 @@
 defmodule FermixCore.Coding.TailTest do
   use ExUnit.Case, async: true
-  alias FermixCore.Coding.History
-  alias FermixCore.Coding.Tail
+  alias FermixCore.Coding.Executor.History
+  alias FermixCore.Coding.Executor.Tail
   alias FermixTestSupport.SafeRm
 
   @id "70000000-0000-4000-8000-0000000000a1"
@@ -313,7 +313,7 @@ defmodule FermixCore.Coding.TailTest do
     opts =
       ctx.opts ++
         [
-          worker: start_supervised!({FermixCore.Coding.WorkerManager, name: nil}),
+          worker: start_supervised!({FermixCore.Coding.Executor.WorkerManager, name: nil}),
           home: home,
           user: "owner",
           path: "/bin:/usr/bin",

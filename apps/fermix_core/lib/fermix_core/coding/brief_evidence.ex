@@ -8,7 +8,7 @@ defmodule FermixCore.Coding.BriefEvidence do
   computer.
   """
 
-  alias FermixCore.Coding.Native
+  alias FermixCore.Coding.Executor.Native
 
   @max 384
   # Words, numbers and ordinary punctuation only: a sentence holding a path,

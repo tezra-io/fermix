@@ -1,7 +1,7 @@
 defmodule FermixCore.Coding.Store.Inventory do
   @moduledoc false
-  alias FermixCore.Coding.Folders
-  alias FermixCore.Coding.Native
+  alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.BriefStore
   alias FermixCore.Coding.Store.Journal

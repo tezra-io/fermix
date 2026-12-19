@@ -87,7 +87,7 @@ defmodule FermixCore.Computers.Switches do
   rests on that is no switch: the recorder's setting.
   """
 
-  alias FermixCore.Coding.Index, as: CodingIndex
+  alias FermixCore.Coding.Executor.Index, as: CodingIndex
   alias FermixCore.Home.Archive.ConfigText
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.RestartState

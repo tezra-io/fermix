@@ -21,7 +21,7 @@ defmodule FermixCore.Harness.Vendors do
   `:supervised`, and the config-dir overrides to stay hermetic.
   """
 
-  alias FermixCore.Coding.Native
+  alias FermixCore.Coding.Executor.Native
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.Identity
 

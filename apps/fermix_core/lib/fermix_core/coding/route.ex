@@ -4,7 +4,7 @@ defmodule FermixCore.Coding.Route do
   A transport invocation is replaceable. The caller, executor, grant and
   request ID are fixed. A missing link never selects a different computer.
   """
-  alias FermixCore.Coding.Link
+  alias FermixCore.Coding.Executor.Link
   alias FermixCore.Coding.Protocol
   alias FermixCore.Computers
   alias FermixCore.Computers.Capabilities.Coding

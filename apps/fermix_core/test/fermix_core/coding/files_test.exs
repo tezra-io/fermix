@@ -3,7 +3,7 @@ defmodule FermixCore.Coding.FilesTest do
   # preview compares it: the working bytes against the committed blob.
   use ExUnit.Case, async: true
 
-  alias FermixCore.Coding.Files
+  alias FermixCore.Coding.Executor.Files
   alias FermixCore.CommandRunner
   alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.CatalogStub

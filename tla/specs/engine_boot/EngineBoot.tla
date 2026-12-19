@@ -77,9 +77,10 @@
 (*    group, dispatch an agent or infer completion.                      *)
 (*  - Code index restoration observes previously authorized native       *)
 (*    metadata. It never claims a turn or resumes a provider command.      *)
-(*  - Coding.Shown starts with no open session and settles nothing at its  *)
-(*    start. It reads Claude Code's live list for sessions an app opened, *)
-(*    and moves only the hold of a session no turn is running.            *)
+(*  - Coding.Executor.Shown starts with no open session and settles       *)
+(*    nothing at its start. It reads Claude Code's live list for          *)
+(*    sessions an app opened, and moves only the hold of a session no     *)
+(*    turn is running.                                                    *)
 (*  - Coding.Tails starts empty and holds nothing over a restart. A tail   *)
 (*    only reads a session an app opened (a Claude transcript, a Codex     *)
 (*    rollout and its turns) and writes nothing; a restart ends it, and    *)
@@ -114,8 +115,8 @@
 (* engine's worker, or the end of a process.                               *)
 (***************************************************************************)
 
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/supervisor.ex @ 5d4a32dbf59f
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/restart_guard.ex @ 8b2a4e230078
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/supervisor.ex @ 5d4a32dbf59f
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/restart_guard.ex @ 8b2a4e230078
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex#init,handle_continue @ b17949805126
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/turn.ex#recover,recover_row @ 636d6a91ea24
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex#pass,reconcile,recover @ d1c27d31ff49

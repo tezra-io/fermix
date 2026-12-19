@@ -1,0 +1,55 @@
+defmodule FermixCore.Coding.Executor.Supervisor do
+  @moduledoc """
+  The execution computer's local runtime. In the daemon tree it precedes
+  the home Repo and the main agent. A connected device runs this subtree
+  without starting the primary's chat or delivery services.
+  """
+  use Supervisor
+
+  alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Executor.Login
+  alias FermixCore.Coding.Executor.RestartGuard
+  alias FermixCore.Coding.Executor.Shown
+  alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Harness.MachineStore
+
+  @spec child_spec(keyword()) :: Supervisor.child_spec()
+  def child_spec(opts) when is_list(opts),
+    do:
+      Supervisor.child_spec({RestartGuard, {__MODULE__, opts}},
+        id: __MODULE__,
+        restart: :permanent,
+        shutdown: :infinity
+      )
+
+  @spec start_link(keyword()) :: Supervisor.on_start()
+  def start_link([:discovery]), do: Supervisor.start_link(__MODULE__, [:discovery])
+
+  def start_link(opts) when is_list(opts) do
+    Supervisor.start_link(__MODULE__, opts, name: __MODULE__)
+  end
+
+  @impl true
+  def init([:discovery]) do
+    Supervisor.init([Index, Shown], strategy: :one_for_one, max_restarts: 3, max_seconds: 60)
+  end
+
+  @impl true
+  def init(_opts) do
+    children = [
+      {MachineStore, recover: true},
+      {Registry, keys: :unique, name: FermixCore.Coding.Active},
+      {Registry, keys: :duplicate, name: FermixCore.Coding.Registry},
+      {DynamicSupervisor, strategy: :one_for_one, name: FermixCore.Coding.Sessions},
+      # One tail per app and open Claude or Codex session; past the cap an
+      # app reads history again instead.
+      {DynamicSupervisor,
+       strategy: :one_for_one, name: FermixCore.Coding.Tails, max_children: 64},
+      WorkerManager,
+      Login,
+      Supervisor.child_spec({RestartGuard, {__MODULE__, [:discovery]}}, id: Index)
+    ]
+
+    Supervisor.init(children, strategy: :rest_for_one, max_restarts: 3, max_seconds: 60)
+  end
+end

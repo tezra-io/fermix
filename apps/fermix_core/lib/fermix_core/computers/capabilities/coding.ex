@@ -4,11 +4,11 @@ defmodule FermixCore.Computers.Capabilities.Coding do
   result or a receipt. Its lifetime never owns an executing provider.
   """
   @behaviour FermixCore.Computers.Capability
-  alias FermixCore.Coding.BriefLink
   alias FermixCore.Coding.Executor
-  alias FermixCore.Coding.Link
+  alias FermixCore.Coding.Executor.BriefLink
+  alias FermixCore.Coding.Executor.Link
+  alias FermixCore.Coding.Executor.Sync
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Sync
 
   @fields ~w(home actor stream client device peer_id project_grant request)
   @labels %{

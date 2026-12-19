@@ -3,7 +3,7 @@ defmodule FermixCore.Coding.BriefCaptureTest do
   # agent's final reply through the summary call to the saved brief.
   use ExUnit.Case, async: true
   alias FermixCore.Coding.BriefBatch
-  alias FermixCore.Coding.Index
+  alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Service
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodeBriefs

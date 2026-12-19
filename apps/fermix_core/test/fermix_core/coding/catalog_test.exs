@@ -1,11 +1,11 @@
 defmodule FermixCore.Coding.CatalogTest do
   use ExUnit.Case, async: true
 
-  alias FermixCore.Coding.Discovery
-  alias FermixCore.Coding.Folders
+  alias FermixCore.Coding.Executor.Discovery
+  alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Store.Catalog
   alias FermixCore.Coding.Store.Pages
-  alias FermixCore.Coding.Transcript
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm

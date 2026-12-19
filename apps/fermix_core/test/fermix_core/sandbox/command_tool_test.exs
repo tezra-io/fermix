@@ -1,7 +1,7 @@
 defmodule FermixCore.Sandbox.CommandToolTest do
   use ExUnit.Case, async: false
 
-  alias FermixCore.Coding.WorkerManager
+  alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Memory.Repo
   alias FermixCore.Sandbox.CommandTool
   alias FermixCore.Sandbox.Config

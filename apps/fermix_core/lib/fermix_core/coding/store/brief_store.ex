@@ -5,7 +5,7 @@ defmodule FermixCore.Coding.Store.BriefStore do
   after deletion and re-creation of a brief at the same revision.
   """
   alias FermixCore.Coding.BriefEvidence
-  alias FermixCore.Coding.Native
+  alias FermixCore.Coding.Executor.Native
   alias FermixCore.StoreSql, as: DB
 
   @key "home=? AND owner=? AND project_id=?"

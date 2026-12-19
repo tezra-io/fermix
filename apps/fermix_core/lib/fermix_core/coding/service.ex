@@ -5,23 +5,23 @@ defmodule FermixCore.Coding.Service do
   No request on this path is a personal-agent message.
   """
 
-  alias FermixCore.Coding.Activity
-  alias FermixCore.Coding.Attachments
   alias FermixCore.Coding.Briefs
-  alias FermixCore.Coding.Capacity
-  alias FermixCore.Coding.Challenge
   alias FermixCore.Coding.Cutover
   alias FermixCore.Coding.Dictation
+  alias FermixCore.Coding.Executor.Activity
+  alias FermixCore.Coding.Executor.Attachments
+  alias FermixCore.Coding.Executor.Capacity
+  alias FermixCore.Coding.Executor.Challenge
+  alias FermixCore.Coding.Executor.Host
+  alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Executor.Live
+  alias FermixCore.Coding.Executor.Native
+  alias FermixCore.Coding.Executor.Sync
   alias FermixCore.Coding.Follow
-  alias FermixCore.Coding.Host
-  alias FermixCore.Coding.Index
-  alias FermixCore.Coding.Live
-  alias FermixCore.Coding.Native
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Route
   alias FermixCore.Coding.Store.Projects
   alias FermixCore.Coding.Store.Requests
-  alias FermixCore.Coding.Sync
   alias FermixCore.Coding.Telemetry
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.MachineStore

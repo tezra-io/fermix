@@ -5,7 +5,7 @@ defmodule FermixCore.Coding.Store.LoginStatus do
   fresh explicit choice. The clock can compare a known issuer deadline,
   never infer one or run a credential probe.
   """
-  alias FermixCore.Coding.Native
+  alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Store.Journal
   alias FermixCore.StoreSql, as: DB
 

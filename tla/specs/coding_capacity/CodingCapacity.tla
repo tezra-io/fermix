@@ -2,9 +2,9 @@
 (***************************************************************************)
 (* Code slots on one execution computer (M61 "Capacity" and "When a       *)
 (* session counts"): the coding_reservations ledger in the machine store, *)
-(* each task's live owner (Coding.Live), the Send that admits a session    *)
-(* (Coding.Execution), and the worker that holds each session's CLI        *)
-(* process group (Coding.WorkerManager).                                   *)
+(* each task's live owner (Coding.Executor.Live), the Send that admits a  *)
+(* session (Coding.Executor.Execution), and the worker that holds each    *)
+(* session's CLI process group (Coding.Executor.WorkerManager).           *)
 (*                                                                         *)
 (* A session whose turn completed with nothing running stays loaded and    *)
 (* idle, holding its slot and no write roots, until a follow-up reuses it, *)
@@ -36,11 +36,11 @@
 (* one GenServer callback, or one effect at the platform.                  *)
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ bc12638cdbf5
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/live.ex @ 857acba0aa8a
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/execution.ex @ b05e164a485f
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 857acba0aa8a
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ b05e164a485f
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ 59d9812ddb4c
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ ba3ea38e08ac
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/worker_manager.ex @ 59f558ce6a14
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ 59f558ce6a14
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ c557b9994608
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/claude.ex @ 75566aa11530
 EXTENDS Naturals, FiniteSets

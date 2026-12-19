@@ -1,10 +1,10 @@
 defmodule FermixCore.Coding.RepairTest do
   use ExUnit.Case, async: true
 
-  alias FermixCore.Coding.Provider
-  alias FermixCore.Coding.Repair
-  alias FermixCore.Coding.Sources
-  alias FermixCore.Coding.WorkerManager
+  alias FermixCore.Coding.Executor.Provider
+  alias FermixCore.Coding.Executor.Repair
+  alias FermixCore.Coding.Executor.Sources
+  alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.CodingStore

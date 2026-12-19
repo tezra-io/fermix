@@ -1,7 +1,7 @@
 defmodule FermixCore.Coding.DecisionTest do
   use ExUnit.Case, async: true
-  alias FermixCore.Coding.Activity
-  alias FermixCore.Coding.Decision
+  alias FermixCore.Coding.Executor.Activity
+  alias FermixCore.Coding.Executor.Decision
 
   @r %{thread_id: "native", task_id: "task", turn_id: "turn"}
   @question %{

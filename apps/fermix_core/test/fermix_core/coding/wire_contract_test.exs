@@ -4,8 +4,8 @@ defmodule FermixCore.Coding.WireContractTest do
   use ExUnit.Case, async: true
 
   alias FermixCoding.Claude
-  alias FermixCore.Coding.Activity
-  alias FermixCore.Coding.Folders
+  alias FermixCore.Coding.Executor.Activity
+  alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm

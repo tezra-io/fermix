@@ -1,7 +1,7 @@
 defmodule FermixCore.Coding.OptionsTest do
   use ExUnit.Case, async: true
-  alias FermixCore.Coding.Folders
-  alias FermixCore.Coding.Options
+  alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig

@@ -1,7 +1,7 @@
 defmodule FermixCore.Coding.SyncTest do
   use ExUnit.Case, async: true
 
-  alias FermixCore.Coding.Sync
+  alias FermixCore.Coding.Executor.Sync
   alias FermixCore.Computers.Outcome
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo

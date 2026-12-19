@@ -4,7 +4,7 @@ defmodule FermixCore.Coding.Store.Segments do
   A header can identify a turn. A file stamp can mark an interval, never
   a turn outcome. Adjacent unlabelled observations share one segment.
   """
-  alias FermixCore.Coding.Native
+  alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Protocol
   alias FermixCore.StoreSql, as: DB
 

@@ -4,7 +4,7 @@ defmodule FermixCore.Coding.RestartGuardTest do
 
   import ExUnit.CaptureLog
 
-  alias FermixCore.Coding.RestartGuard
+  alias FermixCore.Coding.Executor.RestartGuard
 
   # The guard's retry cap, as `RestartGuard` defines it.
   @max_retries 30

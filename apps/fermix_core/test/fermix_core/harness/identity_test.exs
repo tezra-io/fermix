@@ -3,9 +3,9 @@ defmodule FermixCore.Harness.IdentityTest do
   # so these tests mutate it and restore it (env_test.exs idiom).
   use ExUnit.Case, async: false
 
-  alias FermixCore.Coding.Native
-  alias FermixCore.Coding.Transcript
-  alias FermixCore.Coding.Watcher
+  alias FermixCore.Coding.Executor.Native
+  alias FermixCore.Coding.Executor.Transcript
+  alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Harness.Identity
 
   setup do

@@ -7,9 +7,9 @@ defmodule FermixCore.Coding.Follow do
   use GenServer
   require Logger
 
-  alias FermixCore.Coding.Activity
+  alias FermixCore.Coding.Executor.Activity
+  alias FermixCore.Coding.Executor.Sync
   alias FermixCore.Coding.Service
-  alias FermixCore.Coding.Sync
   alias FermixCore.Harness.Config
   alias FermixCore.Memory.Repo
 

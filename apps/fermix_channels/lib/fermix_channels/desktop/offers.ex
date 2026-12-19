@@ -42,7 +42,7 @@ defmodule FermixChannels.Desktop.Offers do
   require Logger
 
   alias FermixChannels.Desktop.Relay
-  alias FermixCore.Coding.Link
+  alias FermixCore.Coding.Executor.Link
   alias FermixCore.Computers.Consent
   alias FermixCore.Computers.Facts
   alias FermixCore.Computers.Offers

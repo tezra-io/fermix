@@ -4,7 +4,7 @@ defmodule FermixCore.Coding.BootIdentityTest do
   # the file are the test's.
   use ExUnit.Case, async: true
 
-  alias FermixCore.Coding.BootIdentity
+  alias FermixCore.Coding.Executor.BootIdentity
 
   @uuid "6F1B4C2A-0D3E-4A5B-9C8D-7E6F5A4B3C2D"
 

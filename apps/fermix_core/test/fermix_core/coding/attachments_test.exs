@@ -3,7 +3,7 @@ defmodule FermixCore.Coding.AttachmentsTest do
 
   import ExUnit.CaptureLog
 
-  alias FermixCore.Coding.Attachments
+  alias FermixCore.Coding.Executor.Attachments
   alias FermixTestSupport.AttachmentFixtures, as: Fixtures
   alias FermixTestSupport.SafeRm
 

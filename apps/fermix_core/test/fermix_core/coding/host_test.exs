@@ -1,8 +1,8 @@
 defmodule FermixCore.Coding.HostTest do
   use ExUnit.Case, async: true
 
-  alias FermixCore.Coding.Host
-  alias FermixCore.Coding.WorkerManager
+  alias FermixCore.Coding.Executor.Host
+  alias FermixCore.Coding.Executor.WorkerManager
   alias FermixTestSupport.SafeRm
 
   setup do

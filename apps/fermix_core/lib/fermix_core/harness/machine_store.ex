@@ -13,7 +13,7 @@ defmodule FermixCore.Harness.MachineStore do
   roots in one transaction. Only the primary stores delivery destinations.
 
   One GenServer holds the store's connection, first under
-  `Coding.Supervisor` (the Manager reads it at boot), the
+  `Coding.Executor.Supervisor` (the Manager reads it at boot), the
   `ComputerHistory.Spool` shape. It never raises on its input or its I/O
   (AGENTS.md "Cascade roots"): a store that does not open stays up, logs why
   once and answers every request `{:error, {:store_unavailable, reason}}`,
@@ -30,7 +30,7 @@ defmodule FermixCore.Harness.MachineStore do
   Options: `:path` (the file), `:name` (nil for none, a test's seam),
   `:open?` (whether an agent can run here), `:group_check` (the process
   group probe, `FermixNif.check_pgid/1` unless a test passes its own),
-  `:boot` (this boot's identity, `Coding.BootIdentity.read/0` read once at
+  `:boot` (this boot's identity, `Coding.Executor.BootIdentity.read/0` read once at
   start, recorded beside each group dispatched; under `mix test` a fixed one
   unless the test passes its own, so no test spawns a host command) and
   `:timer_enabled` (dark under `mix test`, where a test delivers the
@@ -47,12 +47,12 @@ defmodule FermixCore.Harness.MachineStore do
   require Logger
 
   alias Exqlite.Sqlite3
-  alias FermixCore.Coding.Activity
-  alias FermixCore.Coding.Attachments
-  alias FermixCore.Coding.BootIdentity
   alias FermixCore.Coding.Cutover
+  alias FermixCore.Coding.Executor.Activity
+  alias FermixCore.Coding.Executor.Attachments
+  alias FermixCore.Coding.Executor.BootIdentity
+  alias FermixCore.Coding.Executor.ReviewPolicy
   alias FermixCore.Coding.Follow
-  alias FermixCore.Coding.ReviewPolicy
   alias FermixCore.Coding.Store.Admission
   alias FermixCore.Coding.Store.Binding
   alias FermixCore.Coding.Store.BriefStore
@@ -731,7 +731,7 @@ defmodule FermixCore.Harness.MachineStore do
   defp stat_shape?(_other), do: false
 
   # One raise inside a request must not end this process, the first child of
-  # `Coding.Supervisor`'s `:rest_for_one` tree, and with it every session
+  # `Coding.Executor.Supervisor`'s `:rest_for_one` tree, and with it every session
   # after it (AGENTS.md "Cascade roots"). The request is answered
   # `{:error, {:store_failed, kind}}` and logged once, a transaction it left
   # open is rolled back, and the process keeps the state it had before it.

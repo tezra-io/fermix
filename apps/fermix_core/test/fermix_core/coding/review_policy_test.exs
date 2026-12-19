@@ -1,6 +1,6 @@
 defmodule FermixCore.Coding.ReviewPolicyTest do
   use ExUnit.Case, async: true
-  alias FermixCore.Coding.ReviewPolicy
+  alias FermixCore.Coding.Executor.ReviewPolicy
   alias FermixTestSupport.SafeRm
 
   setup do

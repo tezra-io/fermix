@@ -1,0 +1,190 @@
+defmodule FermixCore.Coding.Executor.Permissions do
+  @moduledoc """
+  Provider-specific choices for one checked installation. A field describes
+  part of a choice. Only a complete, opaque choice ID can select it. The
+  driver's reply is the only authority for what actually took effect.
+  """
+  alias FermixCore.Coding.Protocol
+
+  @fields %{
+    "codex" => [
+      {"sandbox", "Access"},
+      {"approval", "Approvals"},
+      {"reviewer", "Reviewer"},
+      {"network", "Network access"}
+    ],
+    "claude" => [{"mode", "Mode"}, {"bash_sandbox", "Bash sandbox"}]
+  }
+  @labels %{
+    "manual" => "Manual",
+    "acceptEdits" => "Accept edits",
+    "plan" => "Plan",
+    "auto" => "Auto",
+    "read-only" => "Read-only",
+    "workspace-write" => "Workspace write",
+    "on-request" => "On request",
+    "user" => "You",
+    "auto_review" => "Auto-review",
+    "untrusted" => "Untrusted commands"
+  }
+
+  @spec describe(map(), map(), String.t(), String.t(), map() | nil) :: map()
+  def describe(t, host, key, source, selected)
+      when is_map(t) and is_map(host) and is_binary(key) do
+    reported = reported(t.agent, host.config)
+    entries = choices(t.agent, host, reported)
+    permissions = Enum.map(entries, &choice(key, &1))
+    picked = Enum.find(permissions, &(&1.values == selected))
+
+    fields =
+      for {name, label} <- Map.fetch!(@fields, t.agent) do
+        field(name, label, permissions, reported, selected, t[:effective])
+      end
+
+    %{
+      permissions: permissions,
+      permission_fields: fields,
+      host: reported,
+      selected: selected,
+      selected_permission_id: picked && picked.id,
+      source: source,
+      effective: t[:effective]
+    }
+  end
+
+  defp reported("claude", config), do: Map.take(config, ~w(mode bash_sandbox))
+
+  defp reported("codex", c) do
+    network =
+      if c["sandbox_mode"] == "workspace-write",
+        do: get_in(c, ["sandbox_workspace_write", "network_access"])
+
+    %{
+      "sandbox" => text(c["sandbox_mode"]),
+      "approval" => text(c["approval_policy"]),
+      "reviewer" => text(c["approvals_reviewer"]),
+      "network" => network
+    }
+  end
+
+  defp text(nil), do: nil
+  defp text(value) when is_binary(value) and byte_size(value) <= 48, do: value
+  defp text(_), do: "custom"
+
+  defp field(key, label, permissions, reported, selected, effective) do
+    choices =
+      permissions
+      |> Enum.filter(&Map.has_key?(&1.values, key))
+      |> Enum.group_by(& &1.values[key], & &1.id)
+      |> Enum.sort()
+      |> Enum.map(fn {value, ids} ->
+        %{value: value, label: Map.fetch!(@labels, value), permission_ids: ids}
+      end)
+
+    reason = reason(key, choices)
+
+    %{
+      id: key,
+      label: label,
+      choices: choices,
+      applicability: "next_turn",
+      editable: is_nil(reason),
+      reason: reason,
+      requested: selected[key],
+      reported: reported[key],
+      effective: effective[key]
+    }
+  end
+
+  defp reason(key, _) when key in ["network", "bash_sandbox"], do: "reported_by_provider"
+  defp reason(_, []), do: "not_available"
+  defp reason("sandbox", [_]), do: "managed_policy"
+  defp reason(_, [_]), do: "single_choice"
+  defp reason(_, _), do: nil
+
+  defp choices("codex", host, reported) do
+    policy = Map.get(host, :requirements, %{})
+
+    allowed =
+      for sandbox <- ~w(read-only workspace-write),
+          reviewer <- reviewers(host, policy),
+          is_nil(policy["allowedPermissionProfiles"]),
+          permits?(policy["allowedSandboxModes"], sandbox),
+          permits?(policy["allowedApprovalPolicies"], "on-request") do
+        %{"sandbox" => sandbox, "reviewer" => reviewer, "approval" => "on-request"}
+      end
+
+    if compatible?(reported, policy), do: [%{} | allowed], else: allowed
+  end
+
+  defp choices("claude", host, _) do
+    modes = if host.auto, do: ~w(manual acceptEdits auto plan), else: ~w(manual acceptEdits plan)
+    [%{} | Enum.map(modes, &%{"mode" => &1})]
+  end
+
+  defp compatible?(c, policy) do
+    s = c["sandbox"]
+    a = c["approval"]
+
+    s in [nil, "read-only", "workspace-write"] and a in [nil, "on-request", "untrusted"] and
+      c["reviewer"] in [nil, "user", "auto_review"] and
+      permits?(policy["allowedSandboxModes"], s) and
+      permits?(policy["allowedApprovalPolicies"], a)
+  end
+
+  defp permits?(nil, _), do: true
+  defp permits?(allowed, value) when is_list(allowed), do: value in allowed
+  defp permits?(_, _), do: false
+
+  defp reviewers(host, p) do
+    if host.config["approvals_reviewer"] == "auto_review" or mandatory(p) != [],
+      do: ["user", "auto_review"],
+      else: ["user"]
+  end
+
+  defp mandatory(policy), do: get_in(policy, ["autoReview", "requiredOnModels"]) || []
+
+  defp choice(key, values) do
+    id = Protocol.digest(%{key: key, permission: values})
+
+    %{
+      id: id,
+      values: values,
+      label: label(values),
+      source: if(values == %{}, do: "host", else: "native")
+    }
+  end
+
+  defp label(%{"mode" => mode}), do: Map.fetch!(@labels, mode)
+
+  defp label(%{"sandbox" => access, "reviewer" => who}),
+    do: @labels[access] <> " · " <> @labels[who]
+
+  defp label(_), do: "Use host settings"
+
+  @spec eligible?(map(), map(), String.t() | nil) :: boolean()
+  def eligible?(%{config: config, models: models} = host, permission, model)
+      when is_map(permission) do
+    current = model || host.default_model
+    required = mandatory(Map.get(host, :requirements, %{}))
+
+    cond do
+      (permission["mode"] || config["mode"]) == "auto" ->
+        supports_auto?(host, models, current)
+
+      current in required ->
+        (permission["reviewer"] || config["approvals_reviewer"]) == "auto_review"
+
+      permission["reviewer"] == "auto_review" ->
+        config["approvals_reviewer"] == "auto_review"
+
+      true ->
+        true
+    end
+  end
+
+  defp supports_auto?(host, models, selected) do
+    row = Enum.find(models, &(&1.model == selected or &1[:resolved] == selected))
+    if row, do: Map.get(row, :auto, host.auto), else: false
+  end
+end

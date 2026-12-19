@@ -6,8 +6,8 @@ defmodule FermixCore.Coding.BriefBatch do
   """
   require Logger
   alias FermixCore.Coding.BriefEvidence
-  alias FermixCore.Coding.BriefLink
   alias FermixCore.Coding.Briefs
+  alias FermixCore.Coding.Executor.BriefLink
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Service
   alias FermixCore.Providers.Adapter

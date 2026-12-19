@@ -1,6 +1,6 @@
 defmodule FermixCore.Coding.WatcherTest do
   use ExUnit.Case, async: true
-  alias FermixCore.Coding.Watcher
+  alias FermixCore.Coding.Executor.Watcher
   alias FermixTestSupport.SafeRm
 
   setup do

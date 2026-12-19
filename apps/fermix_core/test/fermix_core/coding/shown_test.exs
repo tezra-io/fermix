@@ -1,7 +1,7 @@
 defmodule FermixCore.Coding.ShownTest do
   use ExUnit.Case, async: true
 
-  alias FermixCore.Coding.Shown
+  alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm

@@ -1,8 +1,8 @@
 defmodule FermixCore.Coding.ServiceTest do
   use ExUnit.Case, async: true
 
-  alias FermixCore.Coding.Folders
-  alias FermixCore.Coding.Index
+  alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Service
   alias FermixCore.Coding.Store.Requests

@@ -1,6 +1,6 @@
 defmodule FermixCore.Coding.CapacityTest do
   use ExUnit.Case, async: true
-  alias FermixCore.Coding.Capacity
+  alias FermixCore.Coding.Executor.Capacity
   alias FermixCore.Computers.Facts
 
   @gib 1_073_741_824

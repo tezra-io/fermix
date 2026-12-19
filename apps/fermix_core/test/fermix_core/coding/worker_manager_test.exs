@@ -3,9 +3,9 @@ defmodule FermixCore.Coding.WorkerManagerTest do
 
   alias FermixCoding.Wire
   alias FermixCore.BuildInfo
-  alias FermixCore.Coding.Native
-  alias FermixCore.Coding.WorkerBoot
-  alias FermixCore.Coding.WorkerManager
+  alias FermixCore.Coding.Executor.Native
+  alias FermixCore.Coding.Executor.WorkerBoot
+  alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
 

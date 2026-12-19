@@ -2,26 +2,26 @@ defmodule FermixCore.Coding.Executor do
   @moduledoc "Operations on one authorized execution computer, reached locally or through its home."
   require Logger
 
-  alias FermixCore.Coding.Attachments
-  alias FermixCore.Coding.Capacity
-  alias FermixCore.Coding.Challenge
-  alias FermixCore.Coding.Execution
-  alias FermixCore.Coding.Files
-  alias FermixCore.Coding.Folders
-  alias FermixCore.Coding.History
-  alias FermixCore.Coding.Host
-  alias FermixCore.Coding.Index
-  alias FermixCore.Coding.Live
-  alias FermixCore.Coding.Options
-  alias FermixCore.Coding.Preview
+  alias FermixCore.Coding.Executor.Attachments
+  alias FermixCore.Coding.Executor.Capacity
+  alias FermixCore.Coding.Executor.Challenge
+  alias FermixCore.Coding.Executor.Execution
+  alias FermixCore.Coding.Executor.Files
+  alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.History
+  alias FermixCore.Coding.Executor.Host
+  alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Executor.Live
+  alias FermixCore.Coding.Executor.Options
+  alias FermixCore.Coding.Executor.Preview
+  alias FermixCore.Coding.Executor.Reference
+  alias FermixCore.Coding.Executor.Review
+  alias FermixCore.Coding.Executor.Shown
+  alias FermixCore.Coding.Executor.Spec
+  alias FermixCore.Coding.Executor.Tail
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Reference
-  alias FermixCore.Coding.Review
-  alias FermixCore.Coding.Shown
-  alias FermixCore.Coding.Spec
   alias FermixCore.Coding.Store.ConfigReview
   alias FermixCore.Coding.Store.Recovery
-  alias FermixCore.Coding.Tail
   alias FermixCore.Harness.MachineStore
 
   @spec call(map(), map()) :: {:ok, map()} | {:error, term()}

@@ -3,7 +3,7 @@ defmodule FermixCore.Coding.SpecTest do
   # the owner would review an unchanged file while the database is down.
   use ExUnit.Case, async: true
 
-  alias FermixCore.Coding.Spec
+  alias FermixCore.Coding.Executor.Spec
   alias FermixTestSupport.CatalogStub
 
   @fault {:store_unavailable, :disk_io}

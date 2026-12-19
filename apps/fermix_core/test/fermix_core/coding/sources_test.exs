@@ -1,9 +1,9 @@
 defmodule FermixCore.Coding.SourcesTest do
   use ExUnit.Case, async: true
-  alias FermixCore.Coding.Folders
-  alias FermixCore.Coding.Sources
-  alias FermixCore.Coding.Transcript
-  alias FermixCore.Coding.WorkerManager
+  alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.Sources
+  alias FermixCore.Coding.Executor.Transcript
+  alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm

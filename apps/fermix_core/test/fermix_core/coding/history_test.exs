@@ -1,8 +1,8 @@
 defmodule FermixCore.Coding.HistoryTest do
   use ExUnit.Case, async: true
   alias FermixCoding.Items
-  alias FermixCore.Coding.History
-  alias FermixCore.Coding.Transcript
+  alias FermixCore.Coding.Executor.History
+  alias FermixCore.Coding.Executor.Transcript
   alias FermixTestSupport.SafeRm
 
   @id "70000000-0000-4000-8000-000000000001"
@@ -451,7 +451,7 @@ defmodule FermixCore.Coding.HistoryTest do
     File.chmod!(stub, 0o700)
 
     opts = [
-      worker: start_supervised!({FermixCore.Coding.WorkerManager, name: nil}),
+      worker: start_supervised!({FermixCore.Coding.Executor.WorkerManager, name: nil}),
       home: home,
       user: "owner",
       path: "/bin:/usr/bin",
@@ -917,7 +917,7 @@ defmodule FermixCore.Coding.HistoryTest do
     File.chmod!(stub, 0o700)
 
     opts = [
-      worker: start_supervised!({FermixCore.Coding.WorkerManager, name: nil}),
+      worker: start_supervised!({FermixCore.Coding.Executor.WorkerManager, name: nil}),
       home: home,
       user: "owner",
       path: "/bin:/usr/bin",

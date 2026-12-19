@@ -22,7 +22,7 @@ defmodule FermixCore.Application do
   alias FermixCore.Capabilities.MCP.RuntimeStatus, as: McpRuntimeStatus
   alias FermixCore.Capabilities.MCP.Supervisor, as: McpSupervisor
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
-  alias FermixCore.Coding.Capacity, as: CodingCapacity
+  alias FermixCore.Coding.Executor.Capacity, as: CodingCapacity
   alias FermixCore.CommandHost.Supervisor, as: CommandHostSupervisor
   alias FermixCore.Companion.OriginBackfill
   alias FermixCore.ComputerHistory
@@ -499,7 +499,7 @@ defmodule FermixCore.Application do
       {McpSupervisor, capability_registry: CapabilityRegistry, serve?: daemon?},
       # The executor has no dependency on the primary's memory or MainAgent.
       # The candidate's allowlist excludes this child.
-      if(daemon?, do: FermixCore.Coding.Supervisor, else: []),
+      if(daemon?, do: FermixCore.Coding.Executor.Supervisor, else: []),
       Repo,
       # Prompt-template reconciliation (M43 §9.3) runs here and nowhere else:
       # it needs the resource registry, so it cannot join `BootstrapRename` and

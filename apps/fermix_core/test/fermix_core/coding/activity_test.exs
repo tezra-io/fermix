@@ -1,6 +1,6 @@
 defmodule FermixCore.Coding.ActivityTest do
   use ExUnit.Case, async: true
-  alias FermixCore.Coding.Activity
+  alias FermixCore.Coding.Executor.Activity
 
   defp initial, do: %{seq: 0, items: [], cards: %{}, r: %{turn_id: "turn"}}
   defp row(s, kind, attrs), do: Activity.append(s, Map.put(attrs, "kind", kind))
