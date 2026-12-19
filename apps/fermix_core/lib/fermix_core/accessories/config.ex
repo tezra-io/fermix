@@ -26,6 +26,10 @@ defmodule FermixCore.Accessories.Config do
 
   defstruct enabled?: false
 
+  @doc "Every key the section takes (`Setup.SettingsRegistry`)."
+  @spec config_keys() :: [String.t(), ...]
+  def config_keys, do: ["enabled"]
+
   @doc "The section application environment holds, normalized."
   @spec current() :: t()
   def current, do: :fermix_channels |> Application.get_env(:accessories, []) |> normalize()

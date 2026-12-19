@@ -8,6 +8,11 @@ defmodule FermixCore.Sandbox.Config do
   @modes ~w(strict standard open)a
   @env_modes ~w(selected all)a
   @command_profiles ~w(bare assistant extended)a
+  @sandbox_keys ~w(mode home os_home workspace_root allowed_roots blocked_roots)
+  @env_keys ~w(mode allow deny)
+  @source_keys ~w(source name command args timeout_ms)
+  @commands_keys ~w(profile presets enabled_presets)
+  @command_keys ~w(command enabled args pass_env timeout_ms description)
   @old_mode_names %{
     "workspace" => "strict",
     "developer" => "standard",
@@ -108,6 +113,19 @@ defmodule FermixCore.Sandbox.Config do
     }
   end
 
+  @doc """
+  The keys each table of the section takes (`Setup.SettingsRegistry`):
+  `[sandbox]`, `[sandbox.env]`, an env source, `[sandbox.commands]` and a
+  command. Every other entry of `[sandbox.env]` and `[sandbox.commands]` names
+  a source or a command.
+  """
+  @spec config_keys(:sandbox | :env | :source | :commands | :command) :: [String.t(), ...]
+  def config_keys(:sandbox), do: @sandbox_keys
+  def config_keys(:env), do: @env_keys
+  def config_keys(:source), do: @source_keys
+  def config_keys(:commands), do: @commands_keys
+  def config_keys(:command), do: @command_keys
+
   @doc "Every sandbox mode, least to most permissive."
   @spec modes() :: [atom()]
   def modes, do: @modes
@@ -162,18 +180,7 @@ defmodule FermixCore.Sandbox.Config do
     section_commands =
       config
       |> entries()
-      |> Enum.reject(fn {key, _value} ->
-        key in [
-          "profile",
-          :profile,
-          "presets",
-          :presets,
-          "enabled_presets",
-          :enabled_presets,
-          "explicit",
-          :explicit
-        ]
-      end)
+      |> Enum.reject(fn {key, _value} -> to_string(key) in ["explicit" | @commands_keys] end)
       |> Enum.into(%{}, fn {name, spec} -> {to_string(name), normalize_command_spec(spec)} end)
 
     Map.merge(explicit, section_commands)
@@ -209,9 +216,7 @@ defmodule FermixCore.Sandbox.Config do
     section_sources =
       config
       |> entries()
-      |> Enum.reject(fn {key, _value} ->
-        key in ["mode", :mode, "allow", :allow, "deny", :deny, "sources", :sources]
-      end)
+      |> Enum.reject(fn {key, _value} -> to_string(key) in ["sources" | @env_keys] end)
       |> Enum.into(%{}, fn {name, source} -> {to_string(name), normalize_source(source)} end)
 
     Map.merge(explicit, section_sources)

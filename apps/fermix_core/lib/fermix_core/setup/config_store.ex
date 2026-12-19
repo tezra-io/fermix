@@ -48,6 +48,7 @@ defmodule FermixCore.Setup.ConfigStore do
   alias FermixCore.Setup.RestartState
   alias FermixCore.Setup.SecretStore
   alias FermixCore.Setup.SecretWriter
+  alias FermixCore.Setup.SettingsGeneration
   alias FermixCore.Setup.WebListener
   alias FermixCore.SkillCuration.Config, as: SkillCurationConfig
   alias FermixCore.Tools.Media.Registry, as: MediaRegistry
@@ -222,7 +223,9 @@ defmodule FermixCore.Setup.ConfigStore do
   @doc """
   Names, once each at warning, the settings this build retired that the boot
   read found in the settings files and dropped (`bootstrap_runtime_config/1`),
-  and forgets them, so a second call names nothing. No load names them. Each engine process calls it once, where its logging is
+  and those a newer Fermix wrote that it ran without
+  (`SettingsGeneration.notice/3`), and forgets them, so a second call names
+  nothing. No load names them. Each engine process calls it once, where its logging is
   in place: an app engine or a source boot once its tree has started
   (`FermixCore.Application`), and every process of a packaged binary in
   `Fermix.CLI.main/1`, after a verb's tree where it starts one. It reads no
@@ -253,13 +256,15 @@ defmodule FermixCore.Setup.ConfigStore do
   # word. The `[mcp.*]` blocks have their own reader, which drops a retired
   # one and names it from the same text (`McpConfig.retired_notices/1`).
   defp loaded(config, machine, opts) do
-    machine = decode_document(text(machine))
+    {machine, machine_newer} = known_document(text(machine), "machine.toml")
+    {home, home_newer} = known_document(text(config), "config.toml")
     :ok = HarnessConfig.machine_file!(get_in(machine, ["fermix_core", "harness"]))
     :ok = BrowserConfig.machine_file!(get_in(machine, ["fermix_core", "browser"]))
-    document = MachineFile.join(decode_document(text(config)), machine)
+    document = MachineFile.join(home, machine)
     {snapshot, retired} = normalize_document(document)
     {snapshot, machine_retired} = with_machine_history(snapshot, machine)
-    retired = retired ++ machine_retired ++ McpConfig.retired_notices(text(config))
+    newer = Enum.reject([home_newer, machine_newer], &is_nil/1)
+    retired = newer ++ retired ++ machine_retired ++ McpConfig.retired_notices(text(config))
 
     with {:ok, checked} <- platform_checked(snapshot, opts),
          do: {:ok, checked, Enum.uniq(retired)}
@@ -281,6 +286,15 @@ defmodule FermixCore.Setup.ConfigStore do
       )
 
     {snapshot, ComputerHistoryConfig.retired_notices(table)}
+  end
+
+  # A settings file as this build reads it (`SettingsGeneration.known/3`):
+  # what a newer Fermix wrote taken out, with the sentence naming it (nil for
+  # none), which only the boot read keeps.
+  defp known_document(contents, file) do
+    document = decode_document(contents)
+    {known, left} = SettingsGeneration.known(document)
+    {known, SettingsGeneration.notice(file, SettingsGeneration.stamp(document), left)}
   end
 
   defp read_settings(file) do
@@ -542,7 +556,7 @@ defmodule FermixCore.Setup.ConfigStore do
     file = MachineFile.path(home)
 
     case File.read(file) do
-      {:ok, contents} -> {:ok, contents |> decode_document() |> get_in(String.split(table, "."))}
+      {:ok, contents} -> {:ok, contents |> known_table() |> get_in(String.split(table, "."))}
       {:error, :enoent} -> {:ok, nil}
       {:error, reason} -> {:error, {:config, file, reason}}
     end
@@ -602,15 +616,15 @@ defmodule FermixCore.Setup.ConfigStore do
       end
 
     with {:ok, text} <- contents,
-         text =
+         put =
            Enum.reduce(pairs, text, fn {key, raw}, acc -> ConfigText.put(acc, table, key, raw) end),
-         :ok <- write_atomic(file, text) do
+         :ok <- write_atomic(file, SettingsGeneration.stamped(put, decode_document(text))) do
       persisted_baseline(home)
     end
   end
 
   defp decode_section(contents, file, section, normalize) do
-    {:ok, contents |> decode_document() |> get_in(["fermix_core", section]) |> normalize.()}
+    {:ok, contents |> known_table() |> get_in(["fermix_core", section]) |> normalize.()}
   rescue
     error in [ArgumentError, BadMapError] -> {:error, {:config, file, Exception.message(error)}}
   end
@@ -798,15 +812,38 @@ defmodule FermixCore.Setup.ConfigStore do
 
   defp write_snapshot(snapshot, opts) do
     with {:ok, contents} <- read_home_document(fermix_home()),
+         {:ok, machine} <- read_machine_document(fermix_home()),
          mcp = mcp_document(contents),
          {_home_only, dropped} = MachineFile.strip(contents),
          {:ok, persisted} <- persisted_snapshot(snapshot, opts),
          :ok <- File.mkdir_p(fermix_home()),
          :ok <- ensure_workspace(),
-         :ok <- write_atomic(MachineFile.path(fermix_home()), dump_machine(persisted)),
-         :ok <- File.write(path(), dump_snapshot(Map.put(persisted, :mcp, mcp))) do
+         :ok <-
+           write_atomic(
+             MachineFile.path(fermix_home()),
+             carried(dump_machine(persisted), machine)
+           ),
+         :ok <-
+           File.write(path(), carried(dump_snapshot(Map.put(persisted, :mcp, mcp)), contents)) do
       :ok = said_dropped(dropped)
       RestartState.record_persisted_baseline()
+    end
+  end
+
+  # A file a save renders, with what a newer Fermix wrote in the file it
+  # replaces kept and the generation stamped (`SettingsGeneration.carried/3`).
+  defp carried(rendered, previous),
+    do: SettingsGeneration.carried(rendered, previous, decode_document(previous))
+
+  # The machine file a save replaces, "" when there is none. One that cannot
+  # be read is refused rather than replaced, as `config.toml` is.
+  defp read_machine_document(home) do
+    file = MachineFile.path(home)
+
+    case File.read(file) do
+      {:ok, contents} -> {:ok, contents}
+      {:error, :enoent} -> {:ok, ""}
+      {:error, reason} -> {:error, {:config_unreadable, file, reason}}
     end
   end
 
@@ -1124,7 +1161,7 @@ defmodule FermixCore.Setup.ConfigStore do
          :ok <-
            File.write(
              home_document_path(home),
-             render_document(parse_document(contents), servers)
+             carried(render_document(parse_document(contents), servers), contents)
            ) do
       RestartState.record_persisted_baseline()
     end
@@ -1567,7 +1604,9 @@ defmodule FermixCore.Setup.ConfigStore do
   The renderer emits the sections this module owns and the `[mcp.servers.*]`
   blocks their own reader returns. A settings file carrying any other section
   would lose it in a re-render, so this write **refuses** it and names the
-  section instead. It runs under the config lock, like every writer of the file.
+  section instead, unless a newer Fermix saved the file: what that one wrote
+  is put back as it was (`SettingsGeneration.carried/3`). It runs under the
+  config lock, like every writer of the file.
   """
   @spec put_web_port(Path.t(), pos_integer()) :: :ok | {:error, term()}
   def put_web_port(home, port) when is_binary(home) and is_integer(port) do
@@ -1583,7 +1622,7 @@ defmodule FermixCore.Setup.ConfigStore do
 
       File.write(
         home_document_path(home),
-        render_document(document, McpConfig.document(contents))
+        carried(render_document(document, McpConfig.document(contents)), contents)
       )
     end
   end
@@ -1605,10 +1644,18 @@ defmodule FermixCore.Setup.ConfigStore do
   @renderable_sections ~w(fermix_core sandbox fermix_channels fermix_web mcp)
 
   defp renderable_document(contents, remedy) do
-    case contents |> section_names() |> Enum.reject(&(&1 in @renderable_sections)) do
+    case unrenderable_sections(contents) do
       [] -> :ok
       [name | _rest] -> {:error, {:unrenderable_settings, unrenderable_sentence(name, remedy)}}
     end
+  end
+
+  # A newer Fermix's file keeps the tables this build cannot render
+  # (`carried/2`), so only this build's own file is refused one.
+  defp unrenderable_sections(contents) do
+    if SettingsGeneration.stamp(decode_document(contents)) > SettingsGeneration.generation(),
+      do: [],
+      else: contents |> section_names() |> Enum.reject(&(&1 in @renderable_sections))
   end
 
   defp unrenderable_sentence(name, remedy) do
@@ -2420,9 +2467,16 @@ defmodule FermixCore.Setup.ConfigStore do
   # setting goes from the file as at a settings save; the boot read named it.
   defp parse_document(contents) do
     {snapshot, _retired} =
-      contents |> decode_document() |> MachineFile.drop() |> normalize_document()
+      contents |> known_table() |> MachineFile.drop() |> normalize_document()
 
     snapshot
+  end
+
+  # A settings file decoded as this build reads it, for a reader that names
+  # nothing it leaves out (the boot read does, `known_document/2`).
+  defp known_table(contents) do
+    {known, _left} = contents |> decode_document() |> SettingsGeneration.known()
+    known
   end
 
   # The settings file's decoder: one assignment per line under the last
@@ -4249,4 +4303,63 @@ defmodule FermixCore.Setup.ConfigStore do
 
   defp put_if_present(keyword, _key, nil), do: keyword
   defp put_if_present(keyword, key, value), do: Keyword.put(keyword, key, value)
+
+  # The keys of the sections this module reads itself, for
+  # `Setup.SettingsRegistry`; a strict section's list is the one its
+  # validator refuses an unknown key by. A retired key or table is in it
+  # too: this build still reads it, to name it retired.
+  @channel_keys ~w(enabled mode streaming owner_user_id command_allowlist)
+
+  @doc "The tables this module reads itself, each with the keys it takes."
+  @spec settings_keys() :: %{String.t() => [String.t()] | :any}
+  def settings_keys do
+    %{
+      "fermix_core" => ~w(profile secret_store),
+      "fermix_core.always_on" => :any,
+      "fermix_core.settings" => ["generation"],
+      "fermix_core.agent" => ~w(name provider),
+      "fermix_core.personalization" => ~w(user_name timezone communication_style),
+      "fermix_core.jobs" =>
+        ~w(default_delivery_mode network_readiness_enabled confirm_sign_in_jobs every_tool_jobs),
+      "fermix_core.jobs.default_delivery_target" =>
+        ~w(platform channel chat_id reply_target target recipient channel_id thread_ts
+           message_thread_id reply_to),
+      "fermix_core.routing" =>
+        for(
+          use <- ~w(subagent cron meeting filter),
+          part <- ~w(provider model reasoning_effort),
+          do: "#{use}_#{part}"
+        ),
+      "fermix_core.memory" =>
+        ~w(review_interval_hours review_max_messages review_input_token_budget
+           review_failure_backoff_ms),
+      "fermix_core.transcription" => @transcription_keys,
+      "fermix_core.meetings" => @meetings_keys,
+      "fermix_core.tools.web_search" =>
+        ~w(backend tavily_api_key exa_api_key parallel_api_key brave_api_key perplexity_api_key
+           firecrawl_api_key),
+      "fermix_core.tools.tool_search" => ~w(enabled),
+      "fermix_core.tools.generate_image" => @generate_image_keys,
+      "fermix_core.plugins" => ~w(enabled dev_local),
+      "fermix_core.plugins.*" => :any,
+      "fermix_core.oauth" => :any,
+      "fermix_core.plugin_secrets" => :any,
+      "fermix_channels.telegram" => @channel_keys ++ ~w(bot_token allowed_user_ids),
+      "fermix_channels.whatsapp" =>
+        @channel_keys ++
+          ~w(access_token phone_number_id verify_token app_secret allowed_sender_ids),
+      "fermix_channels.discord" => @channel_keys ++ ~w(bot_token bot_user_id allowed_user_ids),
+      "fermix_channels.slack" =>
+        @channel_keys ++ ~w(bot_token signing_secret app_token allowed_user_ids),
+      "fermix_channels.signal" => @channel_keys ++ ~w(account cli_path allowed_sender_ids),
+      "fermix_channels.acp" => ~w(enabled),
+      "fermix_channels.imessage" =>
+        ~w(posture enabled streaming owner_user_id allowed_sender_ids command_allowlist),
+      "fermix_channels.mobile" => ["fcm" | @mobile_keys],
+      "fermix_channels.mobile.fcm" => :any,
+      "fermix_channels.mobile.push" => @mobile_push_keys,
+      "fermix_web" => ~w(port),
+      "mcp" => :any
+    }
+  end
 end

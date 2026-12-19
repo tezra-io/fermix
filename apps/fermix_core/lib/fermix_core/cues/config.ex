@@ -200,6 +200,14 @@ defmodule FermixCore.Cues.Config do
   @spec config_keys() :: [atom()]
   def config_keys, do: @config_keys
 
+  @doc "The keys a `[fermix_core.cues.sources.<ref>]` table takes."
+  @spec source_keys() :: [atom()]
+  def source_keys, do: @source_keys
+
+  @doc "The keys a `[fermix_core.cues.mandates.<name>]` table takes."
+  @spec mandate_keys() :: [atom()]
+  def mandate_keys, do: @mandate_keys
+
   @doc "The most sources a surface may add to one settings file."
   @spec max_sources() :: pos_integer()
   def max_sources, do: @max_sources

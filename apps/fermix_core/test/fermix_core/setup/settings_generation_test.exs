@@ -1,0 +1,221 @@
+defmodule FermixCore.Setup.SettingsGenerationTest do
+  use ExUnit.Case, async: true
+
+  alias FermixCore.Home.Archive.ConfigText
+  alias FermixCore.Setup.SettingsGeneration
+  alias FermixCore.Setup.SettingsRegistry
+
+  # The checked-in copy of the registry, beside the generation it belongs to.
+  @snapshot Path.expand("../../fixtures/settings/registry.json", __DIR__)
+
+  @registry %{
+    ["fermix_core", "agent"] => ["name", "provider"],
+    ["fermix_core", "settings"] => ["generation"],
+    ["fermix_core", "providers", "*"] => ["default_model"],
+    ["mcp"] => :any
+  }
+
+  describe "stamp/1" do
+    test "a file with none is generation 0" do
+      assert SettingsGeneration.stamp(%{}) == 0
+      assert SettingsGeneration.stamp(%{"fermix_core" => %{"agent" => %{}}}) == 0
+    end
+
+    test "a stamp that is not a whole number is refused by name" do
+      assert_raise ArgumentError, ~r/\[fermix_core.settings\] generation .*"two"/, fn ->
+        SettingsGeneration.stamp(stamped_document("two"))
+      end
+
+      assert_raise ArgumentError, ~r/generation is not a whole number: -1/, fn ->
+        SettingsGeneration.stamp(stamped_document(-1))
+      end
+    end
+  end
+
+  describe "known/3" do
+    test "a file at or below the generation is read whole, so its validators still refuse a typo" do
+      document = put_in(newer_document(), ["fermix_core", "settings", "generation"], 2)
+      assert SettingsGeneration.known(document, 2, @registry) == {document, []}
+    end
+
+    test "a newer file loses every key and table the registry does not hold" do
+      {known, left} = SettingsGeneration.known(newer_document(), 2, @registry)
+
+      assert known == %{
+               "fermix_core" => %{
+                 "settings" => %{"generation" => 3},
+                 "agent" => %{"name" => "Juniper"},
+                 "providers" => %{"orchard" => %{"default_model" => "orchard-large"}}
+               },
+               "mcp" => %{"servers" => %{"lantern" => %{"command" => "lantern-mcp"}}}
+             }
+
+      assert left == [
+               {:key, ["fermix_core", "agent"], "lantern"},
+               {:table, ["fermix_core", "orchard_newer"]},
+               {:key, ["fermix_core", "providers", "orchard"], "shade"},
+               {:key, [], "loose"}
+             ]
+    end
+  end
+
+  describe "notice/3" do
+    test "names nothing when nothing was left out" do
+      assert SettingsGeneration.notice("config.toml", 3, []) == nil
+    end
+
+    test "names the file, both generations and each entry left out" do
+      {_known, left} = SettingsGeneration.known(newer_document(), 2, @registry)
+
+      assert SettingsGeneration.notice("config.toml", 3, left) ==
+               "config.toml was saved by a newer Fermix (settings generation 3; this one knows " <>
+                 "#{SettingsGeneration.generation()}). It runs without these settings and keeps " <>
+                 "them in the file: [fermix_core.agent] lantern, [fermix_core.orchard_newer], " <>
+                 "[fermix_core.providers.orchard] shade, loose."
+    end
+  end
+
+  describe "carried/5" do
+    test "puts back each newer key and table verbatim and keeps the newer stamp" do
+      rendered = """
+      [fermix_core.agent]
+      name = "Rowan"
+      """
+
+      carried =
+        SettingsGeneration.carried(rendered, newer_text(), newer_document(), 2, @registry)
+
+      assert ConfigText.value(carried, "", "loose") == {:ok, "1"}
+      assert ConfigText.value(carried, "fermix_core.agent", "name") == {:ok, ~s("Rowan")}
+      assert ConfigText.value(carried, "fermix_core.agent", "lantern") == {:ok, ~s("kept")}
+
+      assert ConfigText.value(carried, "fermix_core.providers.orchard", "shade") ==
+               {:ok, ~s("deep")}
+
+      assert carried |> ConfigText.tables("fermix_core.orchard_newer") |> Enum.map(&String.trim/1) ==
+               [
+                 "[fermix_core.orchard_newer]\nrows = 3",
+                 "[fermix_core.orchard_newer.beds]\nwide = true"
+               ]
+
+      assert ConfigText.value(carried, "fermix_core.settings", "generation") == {:ok, "3"}
+    end
+
+    test "never turns back a key the render sets, and never repeats a table it renders" do
+      rendered = """
+      [fermix_core.agent]
+      name = "Rowan"
+      lantern = "rendered"
+
+      [fermix_core.orchard_newer]
+      rows = 9
+      """
+
+      carried =
+        SettingsGeneration.carried(rendered, newer_text(), newer_document(), 2, @registry)
+
+      assert ConfigText.value(carried, "fermix_core.agent", "lantern") == {:ok, ~s("rendered")}
+      assert carried |> ConfigText.tables("fermix_core.orchard_newer") |> length() == 1
+      assert ConfigText.value(carried, "fermix_core.orchard_newer", "rows") == {:ok, "9"}
+    end
+
+    test "a file of this build's own is only stamped, as its first table" do
+      rendered = "# Managed by Fermix\n\n[fermix_core.agent]\nname = \"Rowan\"\n"
+      own = put_in(newer_document(), ["fermix_core", "settings", "generation"], 1)
+
+      assert SettingsGeneration.carried(rendered, newer_text(), own, 2, @registry) ==
+               "# Managed by Fermix\n\n[fermix_core.settings]\ngeneration = 2\n\n" <>
+                 "[fermix_core.agent]\nname = \"Rowan\"\n"
+    end
+  end
+
+  describe "stamped/3" do
+    test "writes the larger of the build's generation and the file's, every other line kept" do
+      text = "# kept\n[fermix_core.agent]\nname = \"Rowan\"\n"
+      assert String.starts_with?(SettingsGeneration.stamped(text, %{}, 2), text)
+
+      assert text |> SettingsGeneration.stamped(stamped_document(5), 2) |> stamp_of() == "5"
+      assert text |> SettingsGeneration.stamped(stamped_document(1), 2) |> stamp_of() == "2"
+      assert text |> SettingsGeneration.stamped(%{}, 2) |> stamp_of() == "2"
+    end
+  end
+
+  # The gate that keeps the generation honest: a key or table added to or
+  # removed from a section's own list changes the registry, and an older
+  # build would then refuse a file this one writes, or read a newer file's
+  # key as its own, unless the generation moves with it.
+  test "the registry is the one this generation was released with" do
+    registry = registry_json(SettingsRegistry.tables())
+    snapshot = @snapshot |> File.read!() |> Jason.decode!()
+
+    assert snapshot == %{
+             "generation" => SettingsGeneration.generation(),
+             "tables" => Jason.decode!(Jason.encode!(registry))
+           },
+           """
+           The settings registry changed without the settings generation.
+           Raise @generation in FermixCore.Setup.SettingsGeneration by one, then write
+           #{Path.relative_to_cwd(@snapshot)} again with:
+
+           #{Jason.encode!(%{"generation" => SettingsGeneration.generation() + 1, "tables" => registry}, pretty: true)}
+           """
+  end
+
+  defp registry_json(tables) do
+    tables
+    |> Enum.map(fn {path, keys} -> {Enum.join(path, "."), keys_json(keys)} end)
+    |> Enum.sort()
+    |> Jason.OrderedObject.new()
+  end
+
+  defp keys_json(:any), do: "any"
+  defp keys_json(keys), do: keys
+
+  defp stamp_of(text) do
+    {:ok, raw} = ConfigText.value(text, "fermix_core.settings", "generation")
+    raw
+  end
+
+  defp stamped_document(generation),
+    do: %{"fermix_core" => %{"settings" => %{"generation" => generation}}}
+
+  # `newer_text/0` decoded, as `ConfigStore` decodes it.
+  defp newer_document do
+    %{
+      "loose" => 1,
+      "fermix_core" => %{
+        "settings" => %{"generation" => 3},
+        "agent" => %{"name" => "Juniper", "lantern" => "kept"},
+        "providers" => %{"orchard" => %{"default_model" => "orchard-large", "shade" => "deep"}},
+        "orchard_newer" => %{"rows" => 3, "beds" => %{"wide" => true}}
+      },
+      "mcp" => %{"servers" => %{"lantern" => %{"command" => "lantern-mcp"}}}
+    }
+  end
+
+  defp newer_text do
+    """
+    loose = 1
+
+    [fermix_core.settings]
+    generation = 3
+
+    [fermix_core.agent]
+    name = "Juniper"
+    lantern = "kept"
+
+    [fermix_core.providers.orchard]
+    default_model = "orchard-large"
+    shade = "deep"
+
+    [fermix_core.orchard_newer]
+    rows = 3
+
+    [fermix_core.orchard_newer.beds]
+    wide = true
+
+    [mcp.servers.lantern]
+    command = "lantern-mcp"
+    """
+  end
+end

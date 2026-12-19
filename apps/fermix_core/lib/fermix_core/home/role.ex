@@ -212,6 +212,10 @@ defmodule FermixCore.Home.Role do
   @type refusal :: {:device_role, String.t()}
   @type child :: Supervisor.child_spec() | {module(), term()} | module()
 
+  @doc "Every key the section takes (`Setup.SettingsRegistry`)."
+  @spec config_keys() :: [String.t(), ...]
+  def config_keys, do: @config_keys
+
   @doc """
   The role `root` runs in under `config`, the `[fermix_core.engine]` section in
   any of its shapes: the device whenever the section says so, otherwise the

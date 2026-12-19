@@ -63,6 +63,10 @@ defmodule FermixCore.Home.Snapshot.Config do
           secret_access_key: String.t() | nil
         }
 
+  @doc "Every key the section takes (`Setup.SettingsRegistry`)."
+  @spec config_keys() :: [String.t(), ...]
+  def config_keys, do: @keys
+
   @doc "The interval when none is set, in hours."
   @spec default_interval_hours() :: pos_integer()
   def default_interval_hours, do: @default_interval_hours

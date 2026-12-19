@@ -134,6 +134,10 @@ defmodule FermixCore.Computers.Switches do
   @type offer ::
           :files | :shell | :browser | :computer_use | :imessage | :history | :places | :coding
 
+  @doc "Every key the section takes (`Setup.SettingsRegistry`)."
+  @spec config_keys() :: [atom(), ...]
+  def config_keys, do: @keys
+
   @doc "Every switch besides the master and the review, in the order the section lists them."
   @spec switches() :: [switch()]
   def switches, do: @switches

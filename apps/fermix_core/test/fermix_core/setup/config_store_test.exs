@@ -7,12 +7,14 @@ defmodule FermixCore.Setup.ConfigStoreTest do
   alias FermixCore.Cues.Config, as: CuesConfig
   alias FermixCore.Cues.SourceManager
   alias FermixCore.Cues.SourceSupervisor
+  alias FermixCore.Home.Archive.ConfigText
   alias FermixCore.Meetings.Config, as: MeetingsConfig
   alias FermixCore.OpenLoops.Config, as: OpenLoopsConfig
   alias FermixCore.Plugins.Retired
   alias FermixCore.Providers.Descriptor
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.MachineFile
+  alias FermixCore.Setup.SettingsGeneration
 
   setup do
     fermix_home = System.get_env("FERMIX_HOME")
@@ -4101,6 +4103,175 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     ]
 
     providers ++ history ++ plugins ++ tables
+  end
+
+  # WP5 A: a home a newer Fermix saved starts on this one, which runs on
+  # what it knows, names the rest once, and writes it back unchanged.
+  describe "a settings file a newer Fermix saved" do
+    setup :isolated_app_env
+
+    setup do
+      tmp_home = FermixTestSupport.SafeRm.make_tmp_dir!("config-store-newer-generation")
+      on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(tmp_home) end)
+      System.put_env("FERMIX_HOME", tmp_home)
+      newer = SettingsGeneration.generation() + 1
+      File.write!(Path.join(tmp_home, "config.toml"), newer_config_toml(newer))
+      File.write!(Path.join(tmp_home, "machine.toml"), newer_machine_toml(newer))
+      %{home: tmp_home, newer: newer}
+    end
+
+    test "loads with what this build knows, and the boot read names the rest once", %{
+      newer: newer
+    } do
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert loaded.fermix_core[:agent][:name] == "Juniper"
+      assert loaded.fermix_core[:providers][:anthropic][:default_model] == "claude-orchard-1"
+      assert loaded.fermix_core[:harness][:approved] == true
+
+      {boot_log, log} = boot_and_say()
+      refute boot_log =~ "newer Fermix"
+
+      generation = SettingsGeneration.generation()
+
+      assert occurrences(log, "config.toml was saved by a newer Fermix") == 1, log
+      assert occurrences(log, "machine.toml was saved by a newer Fermix") == 1, log
+
+      assert log =~
+               "config.toml was saved by a newer Fermix (settings generation #{newer}; " <>
+                 "this one knows #{generation}). It runs without these settings and keeps " <>
+                 "them in the file: [fermix_core.orchard_newer], " <>
+                 "[fermix_core.providers.anthropic] lantern, [orchard_newer]."
+
+      assert log =~ "keeps them in the file: [fermix_core.harness] lantern_machine."
+      assert occurrences(log, "[warning]") == 2
+    end
+
+    test "a save keeps what it does not know, verbatim, under the newer stamp", %{
+      home: home,
+      newer: newer
+    } do
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      renamed = put_in(loaded, [:fermix_core, :agent, :name], "Rowan")
+      assert :ok = ConfigStore.save_snapshot(renamed)
+
+      config = File.read!(Path.join(home, "config.toml"))
+      machine = File.read!(Path.join(home, "machine.toml"))
+
+      assert ConfigText.value(config, "fermix_core.agent", "name") == {:ok, ~s("Rowan")}
+
+      assert ConfigText.value(config, "fermix_core.providers.anthropic", "lantern") ==
+               {:ok, ~s("kept")}
+
+      assert ConfigText.tables(config, "fermix_core.orchard_newer") ==
+               ["[fermix_core.orchard_newer]\nrows = 3\n"]
+
+      assert ConfigText.tables(config, "orchard_newer") ==
+               ["[orchard_newer]\nrows = 3\nshade = \"deep\"\n"]
+
+      assert ConfigText.value(machine, "fermix_core.harness", "lantern_machine") ==
+               {:ok, ~s("kept")}
+
+      for text <- [config, machine] do
+        assert ConfigText.value(text, "fermix_core.settings", "generation") ==
+                 {:ok, Integer.to_string(newer)}
+      end
+
+      assert {:ok, again} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert again.fermix_core[:agent][:name] == "Rowan"
+    end
+
+    test "a port write keeps the newer file's own tables instead of refusing them", %{
+      home: home,
+      newer: newer
+    } do
+      assert :ok = ConfigStore.put_web_port(home, 4_197)
+
+      config = File.read!(Path.join(home, "config.toml"))
+      assert ConfigText.value(config, "fermix_web", "port") == {:ok, "4197"}
+      assert ConfigText.tables(config, "orchard_newer") != []
+
+      assert ConfigText.value(config, "fermix_core.settings", "generation") ==
+               {:ok, Integer.to_string(newer)}
+    end
+
+    # The registry holds every key this build writes: a newer copy of the
+    # round-trip gate's whole file reads back the same, with nothing left out.
+    test "a newer copy of everything this build writes loses nothing on the way in", %{
+      home: home,
+      newer: newer
+    } do
+      File.write!(Path.join(home, "config.toml"), @roundtrip_toml)
+      File.write!(Path.join(home, "machine.toml"), "")
+      assert :ok = ConfigStore.migrate_machine_file(home, server?: false)
+      assert {:ok, first} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert :ok = ConfigStore.save_snapshot(first)
+
+      for file <- ["config.toml", "machine.toml"] do
+        path = Path.join(home, file)
+        text = File.read!(path)
+        File.write!(path, ConfigText.put(text, "fermix_core.settings", "generation", "#{newer}"))
+      end
+
+      assert {:ok, read} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert read == first
+    end
+
+    test "a file at this build's generation still refuses a key it does not know", %{home: home} do
+      generation = SettingsGeneration.generation()
+      File.write!(Path.join(home, "config.toml"), newer_config_toml(generation))
+      File.write!(Path.join(home, "machine.toml"), "")
+
+      assert_raise ArgumentError,
+                   ~r/\[fermix_core.providers.anthropic\] has unknown key\(s\): lantern/,
+                   fn -> ConfigStore.load_runtime_config(resolve_secrets: false) end
+    end
+
+    test "a save stamps both files with this build's generation", %{home: home} do
+      File.write!(Path.join(home, "config.toml"), "")
+      File.write!(Path.join(home, "machine.toml"), "")
+
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert :ok = ConfigStore.save_snapshot(loaded)
+
+      generation = Integer.to_string(SettingsGeneration.generation())
+
+      for file <- ["config.toml", "machine.toml"] do
+        text = File.read!(Path.join(home, file))
+        assert ConfigText.value(text, "fermix_core.settings", "generation") == {:ok, generation}
+      end
+    end
+  end
+
+  defp newer_config_toml(generation) do
+    """
+    [fermix_core.settings]
+    generation = #{generation}
+
+    [fermix_core.agent]
+    name = "Juniper"
+
+    [fermix_core.providers.anthropic]
+    default_model = "claude-orchard-1"
+    lantern = "kept"
+
+    [fermix_core.orchard_newer]
+    rows = 3
+
+    [orchard_newer]
+    rows = 3
+    shade = "deep"
+    """
+  end
+
+  defp newer_machine_toml(generation) do
+    """
+    [fermix_core.settings]
+    generation = #{generation}
+
+    [fermix_core.harness]
+    approved = true
+    lantern_machine = "kept"
+    """
   end
 
   # What the engine process names for the home on disk: the boot read keeps

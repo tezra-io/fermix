@@ -143,6 +143,19 @@ defmodule FermixCore.Realtime.Config do
             # is the value in force, and only a set value is written back.
             conversation: nil
 
+  @doc """
+  Every key the section takes (`Setup.SettingsRegistry`): one per field of
+  the normalized section, as the file spells it (no `?`).
+  """
+  @spec config_keys() :: [String.t(), ...]
+  def config_keys do
+    %__MODULE__{}
+    |> Map.from_struct()
+    |> Map.keys()
+    |> Enum.map(&(&1 |> Atom.to_string() |> String.trim_trailing("?")))
+    |> Enum.sort()
+  end
+
   @spec current() :: t()
   def current do
     :fermix_core
