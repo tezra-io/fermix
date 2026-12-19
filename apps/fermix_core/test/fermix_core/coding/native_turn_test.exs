@@ -297,6 +297,25 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert %{last_result: "unknown", failure: "cleanup_unconfirmed"} = detail(ctx, id)
   end
 
+  test "a Stop while the worker is still starting is answered at once and ends the turn", ctx do
+    worker = ctx.s.opts[:worker]
+    :ok = :sys.suspend(worker)
+    receipt = start(ctx, "claude", [:handshake, :started, {:read, "rest"}])
+    id = receipt.task_id
+
+    stop =
+      request(ctx.s, "cancel", %{
+        "task_id" => id,
+        "turn_id" => receipt.turn_id,
+        "expected_rev" => detail(ctx, id).revision
+      })
+
+    assert {:ok, %{status: "stopping"}} = Service.call(ctx.s, stop)
+    :ok = :sys.resume(worker)
+    assert_receive {:coding_activity, _, ^id, :interrupted}, 15_000
+    assert %{last_result: "stopped", failure: "owner_stop"} = detail(ctx, id)
+  end
+
   test "a steer before the native turn starts is refused and reaches no agent" do
     s = %{
       r: %{turn_id: "turn"},

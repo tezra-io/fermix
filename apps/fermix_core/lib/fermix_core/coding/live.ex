@@ -161,6 +161,7 @@ defmodule FermixCore.Coding.Live do
       resume_cli:
         if(program[:driver] == "claude" and is_binary(c.native_id), do: program.program),
       claim: nil,
+      launch: nil,
       brief: %{owner: BriefEvidence.excerpt(req["text"]), started: System.system_time(:second)},
       stream: nil,
       watch: nil,
@@ -196,28 +197,57 @@ defmodule FermixCore.Coding.Live do
     end
   end
 
+  # A Stop while the worker starts is applied once the launch answers.
+  def handle_continue(:stop, %{launch: %{}} = s), do: {:noreply, s}
   def handle_continue(:stop, s), do: halt(s, "interrupted", "owner_stop")
 
+  # The launch is answered as a message, so Stop, views and answers are
+  # served while the worker boots and prepares the process group.
   def handle_continue({:launch, program}, s) do
     worker = Keyword.get(s.scope.opts, :worker, WorkerManager)
 
-    with :ok <- authorized(s), {:ok, stream} <- WorkerManager.start(spec(s, program), worker) do
-      next = %{s | stream: stream, watch: Process.monitor(stream.host)}
-
-      open = %{
-        type: "open",
-        native_id: s.c.native_id,
-        fork_of: s.c[:fork_of],
-        model: s.c.model,
-        mode: s.c.mode
-      }
-
-      case input(next, open) do
-        :ok -> {:noreply, next}
-        {:error, _} -> halt(next, "failed", "open_failed")
-      end
-    else
+    case authorized(s) do
+      :ok -> {:noreply, %{s | launch: WorkerManager.request(spec(s, program), worker)}}
       {:error, _reason} -> settle(s, "failed", "launch_failed")
+    end
+  end
+
+  defp launched(s, {:ok, stream}) do
+    next = %{s | stream: stream, watch: Process.monitor(stream.host)}
+
+    cond do
+      s.outcome -> halt(next, s.outcome, s.reason)
+      s.stopping -> halt(next, "interrupted", "owner_stop")
+      true -> open(next)
+    end
+  end
+
+  defp launched(s, {:error, _reason}) do
+    cond do
+      s.outcome -> settle(s, s.outcome, s.reason)
+      s.stopping -> settle(s, "interrupted", "owner_stop")
+      true -> settle(s, "failed", "launch_failed")
+    end
+  end
+
+  # Of what reaches a turn still starting, only a revocation concerns it.
+  defp launching(%{outcome: nil} = s, :revoked),
+    do: {:noreply, %{s | outcome: "interrupted", reason: "access_revoked"}}
+
+  defp launching(s, _message), do: {:noreply, s}
+
+  defp open(s) do
+    open = %{
+      type: "open",
+      native_id: s.c.native_id,
+      fork_of: s.c[:fork_of],
+      model: s.c.model,
+      mode: s.c.mode
+    }
+
+    case input(s, open) do
+      :ok -> {:noreply, s}
+      {:error, _} -> halt(s, "failed", "open_failed")
     end
   end
 
@@ -315,6 +345,13 @@ defmodule FermixCore.Coding.Live do
   @impl true
   def handle_info({:DOWN, ref, :process, pid, _}, {:waiting, pid, ref} = state),
     do: {:stop, :normal, state}
+
+  def handle_info(message, %{launch: %{} = launch} = s) do
+    case WorkerManager.launched(message, launch) do
+      :no_reply -> launching(s, message)
+      result -> launched(%{s | launch: nil}, result)
+    end
+  end
 
   def handle_info({ref, result}, %{claim: {%Task{ref: ref}, ev}} = s) do
     Process.demonitor(ref, [:flush])
