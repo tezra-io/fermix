@@ -40,13 +40,19 @@ defmodule FermixCore.Setup.SettingsGeneration do
   engine that does not know it must do (`ConfigStore.settings_requires/0`):
   turn its section's switch off, or refuse to boot naming it; every other
   key runs without. Every write records, as `requires` beside the stamp,
-  each declared key the file holds (`[table] key refuse`, `[table] key off
-  switch`), and a file this build did not stamp keeps the entries of the
-  keys it does not know. A build reading a newer file applies each entry for
-  a key it does not know, names it once and puts both back on save: off
-  where it knows the switch, a refusal where it does not or where the
-  action is one it cannot read. A switch chosen on this build drops its
-  entry, so the section runs as chosen.
+  each declared key the file holds, one inline table each naming its table
+  by path, a string a segment, so no table name is read two ways:
+  `{path = ["fermix_core", "voice"], key = "lantern", action = "refuse"}`, or
+  `action = "off"` with `switch = "enabled"` beside it. A file this build did
+  not stamp keeps the entries of the keys it does not know, each as written.
+  A build reading a newer file applies each entry for a key it does not
+  know, names it once and puts both back on save: off where it knows the
+  switch, a refusal where it does not or where the action is one it cannot
+  read. A field it does not know is ignored, so a later generation can add
+  one; an entry without a `path` of strings, a `key` or an `action`, or an
+  `off` without its `switch`, cannot be read, and stops the boot naming the
+  record. A switch chosen on this build drops its entry, so the section runs
+  as chosen.
 
   **Raising it.** By one, in the change that adds or removes a key or table
   of the registry, a value one of its guards accepts or a key it withholds,
@@ -68,6 +74,8 @@ defmodule FermixCore.Setup.SettingsGeneration do
   @stamp_section Enum.join(@stamp_table, ".")
   @stamp_key "generation"
   @record_key "requires"
+  # A record entry's own fields, written first and in this order.
+  @record_fields ~w(path key action switch)
 
   @typedoc """
   What a newer file holds that this build runs without: a key or a table it
@@ -254,7 +262,8 @@ defmodule FermixCore.Setup.SettingsGeneration do
   end
 
   # A file's record, each entry as its table's path, its key, its action
-  # and the entry as written; an action this build cannot read is a refusal.
+  # and its fields as written; an action this build cannot read is a
+  # refusal, and a field it does not know is kept but not read.
   defp record(document) do
     case get_in(document, @stamp_table ++ [@record_key]) do
       nil -> []
@@ -263,17 +272,20 @@ defmodule FermixCore.Setup.SettingsGeneration do
     end
   end
 
-  defp record_entry(raw) when is_binary(raw) do
-    case Regex.run(~r/^\[([^\]\s]+)\] (\S+) (.+)$/, raw) do
-      [_raw, table, key, action] -> {String.split(table, "."), key, action(action), raw}
-      nil -> raise ArgumentError, unreadable_record(raw)
-    end
+  defp record_entry(%{"path" => [_ | _] = path, "key" => key, "action" => action} = fields)
+       when is_binary(key) and key != "" and is_binary(action) do
+    if Enum.all?(path, &(is_binary(&1) and &1 != "")),
+      do: {path, key, action(action, fields), fields},
+      else: raise(ArgumentError, unreadable_record(fields))
   end
 
   defp record_entry(other), do: raise(ArgumentError, unreadable_record(other))
 
-  defp action("off " <> switch), do: {:off, switch}
-  defp action(_refuse_or_newer), do: :refuse
+  defp action("off", %{"switch" => switch}) when is_binary(switch) and switch != "",
+    do: {:off, switch}
+
+  defp action("off", fields), do: raise(ArgumentError, unreadable_record(fields))
+  defp action(_refuse_or_newer, _fields), do: :refuse
 
   defp unreadable_record(value) do
     "[#{@stamp_section}] #{@record_key} holds #{inspect(value)}, which this build cannot " <>
@@ -576,7 +588,10 @@ defmodule FermixCore.Setup.SettingsGeneration do
     document = ConfigStore.decode(text)
     kept = if stamp(old) > generation, do: kept_record(old, document, registry, chosen), else: []
 
-    case Enum.sort(Enum.uniq(declared(document, requires) ++ kept)) do
+    case Enum.sort_by(
+           Enum.uniq(declared(document, requires) ++ kept),
+           &{&1["path"], &1["key"], &1}
+         ) do
       [] -> text |> ConfigText.drop(@stamp_section, @record_key) |> elem(0)
       record -> ConfigText.put(text, @stamp_section, @record_key, record_raw(record))
     end
@@ -588,30 +603,55 @@ defmodule FermixCore.Setup.SettingsGeneration do
         {key, {action, values}} <- Enum.sort(keys),
         {:ok, value} <- [value_of(table, key)],
         values == :any or value in values,
-        do: record_line(path, key, action)
+        do: record_fields(path, key, action)
   end
 
   defp kept_record(old, document, registry, chosen) do
     unknown = unknown(document, registry)
 
-    for {path, key, _action, raw} <- record(old),
+    for {path, key, _action, fields} <- record(old),
         {path, key} not in chosen,
         Enum.any?(unknown, &unknown_key?(&1, path, key)),
         {_path, table} <- tables_at(document, path, []),
         match?({:ok, _value}, value_of(table, key)),
-        do: raw
+        do: fields
   end
 
   defp unknown_key?({:key, path, key}, path, key), do: true
   defp unknown_key?({:table, table}, path, _key), do: inside?(path, table)
   defp unknown_key?(_entry, _path, _key), do: false
 
-  defp record_line(path, key, :refuse), do: "[#{Enum.join(path, ".")}] #{key} refuse"
+  defp record_fields(path, key, :refuse),
+    do: %{"path" => path, "key" => key, "action" => "refuse"}
 
-  defp record_line(path, key, {:off, switch}),
-    do: "[#{Enum.join(path, ".")}] #{key} off #{switch}"
+  defp record_fields(path, key, {:off, switch}),
+    do: %{"path" => path, "key" => key, "action" => "off", "switch" => switch}
 
-  defp record_raw(record), do: "[" <> Enum.map_join(record, ", ", &Jason.encode!/1) <> "]"
+  # The record as one TOML array of inline tables on one line, each entry's
+  # own fields first, then any a newer Fermix added, by name.
+  defp record_raw(record), do: "[" <> Enum.map_join(record, ", ", &inline_table/1) <> "]"
+
+  defp inline_table(fields) do
+    {own, added} = Enum.split_with(fields, fn {name, _value} -> name in @record_fields end)
+
+    own =
+      Enum.sort_by(own, fn {name, _value} -> Enum.find_index(@record_fields, &(&1 == name)) end)
+
+    "{" <>
+      Enum.map_join(own ++ Enum.sort(added), ", ", fn {name, value} ->
+        "#{field_name(name)} = #{toml(value)}"
+      end) <> "}"
+  end
+
+  defp field_name(name) do
+    if Regex.match?(~r/\A[A-Za-z0-9_-]+\z/, name), do: name, else: Jason.encode!(name)
+  end
+
+  defp toml(value) when is_binary(value), do: Jason.encode!(value)
+  defp toml(value) when is_boolean(value) or is_integer(value), do: to_string(value)
+  defp toml(value) when is_float(value), do: :erlang.float_to_binary(value, [:short])
+  defp toml(value) when is_list(value), do: "[" <> Enum.map_join(value, ", ", &toml/1) <> "]"
+  defp toml(value) when is_map(value), do: inline_table(value)
 
   # A table first, whole, so a key put back into it later finds it there.
   defp put_order({:table, _path}), do: 0

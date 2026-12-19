@@ -106,11 +106,13 @@ defmodule Fermix.CodingRollback do
 
   defp recorded?(_text, nil), do: true
 
+  # The file's record, as this build decodes it, holds the entry's fields.
   defp recorded?(text, entry) do
-    case ConfigText.value(text, "fermix_core.settings", "requires") do
-      {:ok, raw} -> String.contains?(raw, Jason.encode!(entry))
-      :absent -> false
-    end
+    text
+    |> ConfigStore.decode()
+    |> get_in(["fermix_core", "settings", "requires"])
+    |> List.wrap()
+    |> Enum.any?(&(is_map(&1) and Map.take(&1, Map.keys(entry)) == entry))
   end
 
   # The first of `candidates` this build reads and saves as written, nil when
@@ -205,14 +207,15 @@ defmodule Fermix.CodingRollback do
         raw = toml(value),
         raw != nil,
         {table, _keys} <- own_tables(file),
-        same_table?(pattern, String.split(table, ".")),
+        path = String.split(table, "."),
+        same_table?(pattern, path),
         key in List.wrap(get_in(target, [file, "files", table])),
         do: %{
           "file" => file,
           "table" => table,
           "key" => key,
           "raw" => raw,
-          "entry" => entry(table, key, action)
+          "entry" => entry(path, key, action)
         }
   end
 
@@ -222,8 +225,10 @@ defmodule Fermix.CodingRollback do
         do: {pattern, key}
   end
 
-  defp entry(table, key, :refuse), do: "[#{table}] #{key} refuse"
-  defp entry(table, key, {:off, switch}), do: "[#{table}] #{key} off #{switch}"
+  defp entry(path, key, :refuse), do: %{"path" => path, "key" => key, "action" => "refuse"}
+
+  defp entry(path, key, {:off, switch}),
+    do: %{"path" => path, "key" => key, "action" => "off", "switch" => switch}
 
   defp same_table?(pattern, path),
     do:

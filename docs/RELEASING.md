@@ -138,13 +138,20 @@ generation and store floors its data satisfy, and to no older one.
   without declares what that engine must do instead
   (`ConfigStore.settings_requires/0`): turn its section's switch off, or refuse
   the file naming the key; a key that declares nothing is run without. Every
-  write records each declared key the file holds beside the stamp
-  (`requires = ["[table] key refuse", "[table] key off switch"]` in
-  `[fermix_core.settings]`), and an engine that reads a file stamped above its
-  generation applies each entry for a key it does not know, names it once and
-  writes the entry and the key back when it saves; an action word it does not
-  know reads as refuse. A provider table marked `primary = true` is one such
-  entry. The registry copy carries every declaration.
+  write records each declared key the file holds beside the stamp, as
+  `requires` in `[fermix_core.settings]`: an array of inline tables, each naming
+  its table by path, a string a segment, so a name holding a dot or a space is
+  read one way (`{path = ["fermix_core", "providers", "anthropic"], key =
+  "primary", action = "refuse"}`, or `action = "off"` with `switch` beside it).
+  An engine that reads a file stamped above its generation applies each entry
+  for a key it does not know, names it once and writes the entry, as it was
+  written, and the key back when it saves. An action word it does not know
+  reads as refuse and a field it does not know is ignored, so a later
+  generation can add either; an entry missing its `path`, `key` or `action`, or
+  holding one of the wrong type, stops the boot naming the record. This form
+  is frozen with generation 2, as every reader of it is. A provider table
+  marked `primary = true` is one such entry. The registry copy carries every
+  declaration.
 - **Stores.** `memory.db`, `device/coding.db` and `device/history.db` each hold
   a set of floors (the `store_floor` table, one row per floor, `StoreFloor`):
   each floor is a migration a reader must know to read the file safely. Each

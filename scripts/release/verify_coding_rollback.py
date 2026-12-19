@@ -371,9 +371,17 @@ def kept_settings(written: list[dict], every_kind: bool) -> str:
         raise ValueError(f"the settings step wrote no {', '.join(missing)} the target lacks")
     return ", ".join(
         f"{item['kind']} {item['file']} [{item['table']}] {item['key']} = {item['raw']}"
-        + (f" ({item['entry']})" if "entry" in item else "")
+        + (f" ({entry_text(item['entry'])})" if "entry" in item else "")
         for item in written
     )
+
+
+def entry_text(entry: dict) -> str:
+    """A record entry by its table, key, action and any switch; a path with a segment a dot would split is shown whole."""
+    path = entry["path"]
+    bare = all(re.fullmatch(r"[A-Za-z0-9_-]+", part) for part in path)
+    table = f"[{'.'.join(path)}]" if bare else json.dumps(path)
+    return " ".join([table, entry["key"], entry["action"], *([entry["switch"]] if "switch" in entry else [])])
 
 
 def settings_written(root: Path, every_kind: bool) -> str:

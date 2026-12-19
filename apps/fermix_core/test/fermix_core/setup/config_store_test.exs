@@ -1422,6 +1422,34 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     assert loaded.fermix_core[:plugins][:entries]["google_calendar"] == [{"CALENDARS", calendars}]
   end
 
+  # The settings record is an array of inline tables (`SettingsGeneration`):
+  # an array splits only on the commas outside a string, an array or a table,
+  # and an element in braces reads as a map. One that is not `key = value`
+  # throughout, and an inline table outside an array, read as written, as
+  # every value the decoder does not take always has.
+  test "an array of inline tables reads as maps, each comma inside an element kept" do
+    document =
+      ConfigStore.decode(~S"""
+      [t]
+      entries = [{path = ["a", "b.c", "d e"], key = "k", "odd key" = 1, nested = [["x, y"], {z = true}]}, {}]
+      loose = [{not a pair}, "plain"]
+      bare = {a = 1}
+      """)
+
+    assert document["t"]["entries"] == [
+             %{
+               "path" => ["a", "b.c", "d e"],
+               "key" => "k",
+               "odd key" => 1,
+               "nested" => [["x, y"], %{"z" => true}]
+             },
+             %{}
+           ]
+
+    assert document["t"]["loose"] == ["{not a pair}", "plain"]
+    assert document["t"]["bare"] == "{a = 1}"
+  end
+
   # M38 §4.7. The listener port is a home setting, and the pitfall this file's
   # gate above exists for is a section that normalizes one way: the live app-env
   # shape is what setup actually persists, so the round-trip is seeded with THAT
@@ -4017,7 +4045,14 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       config = File.read!(Path.join(home, "config.toml"))
       machine = File.read!(Path.join(home, "machine.toml"))
 
-      for gone <- ["always_on", "fast =", "openai_codex\"", "eden", "fcm", "mcp.inbound"] do
+      for gone <- [
+            "always_on",
+            "fast =",
+            ~s(backend = "openai_codex"),
+            "eden",
+            "fcm",
+            "mcp.inbound"
+          ] do
         refute config =~ gone, "config.toml still carries #{gone}:\n#{config}"
       end
 
@@ -4624,7 +4659,10 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     } do
       config = Path.join(home, "config.toml")
       primary = "[fermix_core.providers.orchard]\nprimary = true\ndefault_model = \"orchard-1\"\n"
-      record = ~s(requires = ["[fermix_core.providers.orchard] primary refuse"]\n)
+
+      record =
+        ~s(requires = [{path = ["fermix_core", "providers", "orchard"], key = "primary", ) <>
+          ~s(action = "refuse"}]\n)
 
       write = fn generation, stamp, table ->
         File.write!(
@@ -4691,7 +4729,9 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       assert :ok = ConfigStore.save_snapshot(loaded)
 
       assert ConfigText.value(File.read!(config), "fermix_core.settings", "requires") ==
-               {:ok, ~s(["[fermix_core.providers.anthropic] primary refuse"])}
+               {:ok,
+                ~s([{path = ["fermix_core", "providers", "anthropic"], key = "primary", ) <>
+                  ~s(action = "refuse"}])}
 
       providers =
         Keyword.update!(loaded.fermix_core[:providers], :anthropic, &Keyword.delete(&1, :primary))
@@ -4707,6 +4747,9 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     # A key this build does not know, recorded off, runs its section off
     # (meetings here, on its own switch), is named once, and comes back on
     # save with its switch and its record.
+    @orchard_rooms_off ~s([{path = ["fermix_core", "meetings"], key = "orchard_rooms", ) <>
+                         ~s(action = "off", switch = "enabled"}])
+
     test "a key recorded off runs its section off, and a save keeps it with its record", %{
       home: home,
       newer: newer
@@ -4716,7 +4759,7 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       File.write!(config, """
       [fermix_core.settings]
       generation = #{newer}
-      requires = ["[fermix_core.meetings] orchard_rooms off enabled"]
+      requires = #{@orchard_rooms_off}
 
       [fermix_core.meetings]
       enabled = true
@@ -4741,7 +4784,7 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       assert ConfigText.value(saved, "fermix_core.meetings", "enabled") == {:ok, "true"}
 
       assert ConfigText.value(saved, "fermix_core.settings", "requires") ==
-               {:ok, ~s(["[fermix_core.meetings] orchard_rooms off enabled"])}
+               {:ok, @orchard_rooms_off}
     end
 
     # A withheld choice with no state for none and no switch would run on

@@ -284,7 +284,7 @@ class RollbackTest(unittest.TestCase):
             {"kind": "key", "file": "machine.toml", "table": "t", "key": "k", "raw": "true"},
             {"kind": "value", "file": "config.toml", "table": "u", "key": "v", "raw": '"w"'},
             {"kind": "record", "file": "config.toml", "table": "p", "key": "primary", "raw": "true",
-             "entry": "[p] primary refuse"},
+             "entry": {"path": ["p"], "key": "primary", "action": "refuse"}},
         ]
         self.assertEqual(
             drill.kept_settings(written, every_kind=True),
@@ -294,6 +294,11 @@ class RollbackTest(unittest.TestCase):
         self.assertEqual(drill.kept_settings(written[2:], every_kind=False), "record config.toml [p] primary = true ([p] primary refuse)")
         with self.assertRaisesRegex(ValueError, "key, value"):
             drill.kept_settings(written[2:], every_kind=True)
+        off = dict(written[2], entry={"path": ["p", "q.r"], "key": "k", "action": "off", "switch": "enabled"})
+        self.assertEqual(
+            drill.kept_settings([off], every_kind=False),
+            'record config.toml [p] primary = true (["p", "q.r"] k off enabled)',
+        )
 
     def test_uncheckpointed_writes_cannot_be_skipped_by_an_immutable_read(self):
         with tempfile.TemporaryDirectory() as tmp:

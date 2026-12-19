@@ -2337,7 +2337,7 @@ defmodule FermixCore.Setup.ConfigStore do
 
   # `[fermix_core.cues]`, then each source and each mandate as its own section
   # by name, a mandate's `pin_args` as its sub-table (the parser reads one
-  # assignment per line, so it has no inline tables).
+  # assignment per line, and an inline table only inside an array).
   defp render_cues([]), do: nil
 
   defp render_cues(cues) do
@@ -2807,17 +2807,51 @@ defmodule FermixCore.Setup.ConfigStore do
   defp unescape_char("r"), do: "\r"
   defp unescape_char("u" <> hex), do: <<String.to_integer(hex, 16)>>
 
-  # An element is a quoted string, with any comma or escaped quote inside it, or
-  # a bare piece up to the next comma. Splitting on every comma read the quoted
-  # `/tmp/a,/,b` as three elements, one of them `/`.
+  # An element is a quoted string, with any comma or escaped quote inside it,
+  # an array or an inline table, with every comma inside it, or a bare piece up
+  # to the next comma. Splitting on every comma read the quoted `/tmp/a,/,b` as
+  # three elements, one of them `/`.
   defp parse_list_value(value) do
-    elements =
-      value
-      |> String.trim_leading("[")
-      |> String.trim_trailing("]")
+    value |> binary_part(1, byte_size(value) - 2) |> elements() |> Enum.map(&parse_element/1)
+  end
 
-    for [element] <- Regex.scan(~r/(?:"(?:[^"\\]|\\.)*"|[^,"]|")+/, elements),
-        do: parse_value(String.trim(element))
+  # The pieces of an array's or an inline table's inside, each trimmed, split
+  # on the commas outside a string and outside a balanced array or table.
+  defp elements(inside) do
+    pattern =
+      ~r/(?:"(?:[^"\\]|\\.)*"|(?<group>\[(?:"(?:[^"\\]|\\.)*"|[^\[\]{}"]|(?&group))*\]|\{(?:"(?:[^"\\]|\\.)*"|[^\[\]{}"]|(?&group))*\})|[^,"]|")+/
+
+    for [element] <- Regex.scan(pattern, inside, capture: :first), do: String.trim(element)
+  end
+
+  # An element in braces is an inline table (the settings record's entries,
+  # `Setup.SettingsGeneration`), read where an array holds one. A value outside
+  # an array is read as before, so an `[mcp.*]` block, whose own reader parses
+  # its inline tables (`McpConfig`), keeps each as written.
+  defp parse_element(element) do
+    if wrapped?(element, "{", "}"), do: parse_inline_table(element), else: parse_value(element)
+  end
+
+  # Each `key = value` of an inline table, a key bare or quoted; a table
+  # holding a part that is not one is kept as written, as every value this
+  # parser does not take is.
+  defp parse_inline_table(table) do
+    pairs =
+      for part <- elements(binary_part(table, 1, byte_size(table) - 2)),
+          part != "",
+          do: inline_pair(part)
+
+    if Enum.all?(pairs, &match?({_key, _value}, &1)), do: Map.new(pairs), else: table
+  end
+
+  defp inline_pair(part) do
+    case Regex.run(~r/\A("(?:[^"\\]|\\.)*"|[A-Za-z0-9_-]+)\s*=\s*(.*)\z/s, part,
+           capture: :all_but_first
+         ) do
+      [~s(") <> _rest = key, value] -> {parse_quoted_value(key), parse_element(value)}
+      [key, value] -> {key, parse_element(value)}
+      nil -> :not_a_pair
+    end
   end
 
   defp parse_float_value(value) do
