@@ -29,7 +29,10 @@ defmodule FermixCore.Setup.SettingsGeneration do
   the render has none, and the keys each guard withheld, with the switches
   it turned off, wherever the render writes them as it would for the file
   unchanged (a default it rendered for a withheld value included), so a
-  value someone chose on this build is never turned back. A rollback
+  value someone chose on this build is never turned back. That render runs a
+  section off as the read did, so turning it back on is a choice. A value
+  set here equal to that render's default reads as unchanged: it is what
+  this build already ran on, and the newer Fermix keeps its own. A rollback
   followed by an upgrade back loses nothing.
 
   **The record.** A key a newer Fermix adds may narrow what its section

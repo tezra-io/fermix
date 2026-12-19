@@ -4466,6 +4466,40 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       end
     end
 
+    # A section a withheld value turned off, turned back on here, is a
+    # choice: it stays on, on this build's default, and the newer value is
+    # not put back over it. The save's baseline runs the section off as the
+    # read did, so turning it on is what the save sees.
+    test "a section turned back on over a withheld value stays on, on this build's default", %{
+      home: home,
+      newer: newer
+    } do
+      config = Path.join(home, "config.toml")
+
+      File.write!(config, """
+      [fermix_core.settings]
+      generation = #{newer}
+
+      [fermix_core.meetings]
+      enabled = true
+      transcription_backend = "orchard-ear"
+      """)
+
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      refute loaded.fermix_core[:meetings][:enabled]
+
+      on = update_in(loaded, [:fermix_core, :meetings], &Keyword.put(&1, :enabled, true))
+      assert :ok = ConfigStore.save_snapshot(on)
+      saved = File.read!(config)
+      assert ConfigText.value(saved, "fermix_core.meetings", "enabled") == {:ok, "true"}
+
+      refute ConfigText.value(saved, "fermix_core.meetings", "transcription_backend") ==
+               {:ok, ~s("orchard-ear")}
+
+      assert {:ok, reloaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert reloaded.fermix_core[:meetings][:enabled] == true
+    end
+
     # A cue source whose kind this build refuses does not run: the whole
     # table is withheld, named once, and put back on save, while the other
     # sources run.
