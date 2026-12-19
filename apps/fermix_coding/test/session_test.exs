@@ -103,6 +103,7 @@ defmodule FermixCoding.SessionTest do
     IFS= read -r prompt
     printf '{"type":"system","subtype":"init","session_id":"SESSION","cwd":"%s","permissionMode":"default","model":"m"}\n' "$PWD"
     printf '{"type":"result","subtype":"success","is_error":false,"session_id":"SESSION","queued_turn_count":1}\n'
+    printf '{"type":"system","subtype":"api_retry"}\n'
     IFS= read -r never
     """
 
@@ -111,6 +112,8 @@ defmodule FermixCoding.SessionTest do
     assert %{"type" => "bound", "native_id" => ^id} = event(pid)
     control(pid, %{"type" => "send", "text" => "Go"})
     assert %{"type" => "started"} = event(pid)
+    # The frame after the held result says the session has taken it.
+    assert %{"kind" => "progress"} = event(pid)
     send(pid, {:driver_after, %{"type" => "hold_expired", "held" => 1}})
     assert %{"type" => "result", "outcome" => "completed"} = event(pid)
     GenServer.stop(pid)
