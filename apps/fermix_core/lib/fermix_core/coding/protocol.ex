@@ -533,9 +533,15 @@ defmodule FermixCore.Coding.Protocol do
   def error(id, {:store_unavailable, _}), do: error(id, :store_unavailable)
 
   def error(id, {:linked, code}) when is_binary(code) do
-    if Regex.match?(~r/\A[a-z][a-z0-9_]{0,63}\z/, code),
-      do: failure(id, code),
-      else: error(id, :operation_failed)
+    if Regex.match?(~r/\A[a-z][a-z0-9_]{0,63}\z/, code) do
+      failure(id, code)
+    else
+      Logger.warning(
+        "Code answered a request with a linked computer's word that is not a code: #{inspect(code)}"
+      )
+
+      error(id, :operation_failed)
+    end
   end
 
   # The sentence names the file by the name the owner's app gave it.

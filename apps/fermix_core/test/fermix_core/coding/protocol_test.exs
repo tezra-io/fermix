@@ -643,4 +643,13 @@ defmodule FermixCore.Coding.ProtocolUnnamedFaultTest do
 
     assert log =~ "{:errno, 5}" and log =~ "disk_io_5"
   end
+
+  test "a linked computer's word that is no code goes out as operation_failed and the log names it" do
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert %{code: "operation_failed"} = Protocol.error("r", {:linked, "Disk Full!"})
+      end)
+
+    assert log =~ ~s("Disk Full!")
+  end
 end
