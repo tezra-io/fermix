@@ -73,12 +73,9 @@ defmodule FermixCore.Coding.Executor.ReviewSnapshot do
 
   defp spec(s, t, id) do
     with {:ok, record} <- Spec.lookup(s, id),
-         true <- record.project_id == t.project_id,
+         :ok <- Spec.same_project(record, t.project_id),
          {:ok, text} <- Spec.verify(s, record) do
       {:ok, %{text: text, revision: record.source_revision, digest: record.digest}}
-    else
-      false -> {:error, :stale_spec}
-      {:error, reason} -> {:error, reason}
     end
   end
 

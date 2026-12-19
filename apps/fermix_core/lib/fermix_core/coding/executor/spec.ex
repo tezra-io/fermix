@@ -75,8 +75,10 @@ defmodule FermixCore.Coding.Executor.Spec do
 
   defp source(s, req), do: folder(s, req["folder_id"])
 
-  defp same_project(%{project_id: project}, project), do: :ok
-  defp same_project(_task, _project), do: {:error, :wrong_project}
+  @doc "Whether `item`, a session or a specification, belongs to `project`."
+  @spec same_project(map(), term()) :: :ok | {:error, :wrong_project}
+  def same_project(%{project_id: project}, project), do: :ok
+  def same_project(item, _project) when is_map(item), do: {:error, :wrong_project}
 
   # An unapproved folder, or a path that is no longer that folder, needs
   # access again; a store or filesystem fault is reported as itself.
@@ -93,9 +95,9 @@ defmodule FermixCore.Coding.Executor.Spec do
   @spec link(map(), map(), map()) :: {:ok, map()} | {:error, term()}
   def link(s, t, %{"intent" => "build"} = req) do
     with {:ok, spec} <- lookup(s, req["spec_id"]),
+         :ok <- same_project(spec, t.project_id),
          true <-
            spec.digest == req["spec_digest"] and spec.source_revision == req["source_revision"],
-         true <- spec.project_id == t.project_id,
          {:ok, _bytes} <- verify(s, spec) do
       values = %{
         spec_id: req["spec_id"],

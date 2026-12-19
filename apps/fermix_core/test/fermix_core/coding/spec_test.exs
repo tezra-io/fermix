@@ -71,6 +71,28 @@ defmodule FermixCore.Coding.SpecTest do
     assert Spec.call(s, %{req | "expected_rev" => 2}) == {:error, :wrong_project}
   end
 
+  # A build names a specification approved in its own project: one from
+  # another project is refused as such, whatever its digest and revision.
+  test "a build naming another project's specification says so" do
+    s =
+      scope(fn
+        {:spec, {:get, _, "s1"}} -> {:ok, %{@spec_row | project_id: "p2"}}
+        {:folder, _, "f1"} -> {:error, @fault}
+      end)
+
+    link = %{
+      "intent" => "build",
+      "spec_id" => "s1",
+      "spec_digest" => "d1",
+      "source_revision" => 2
+    }
+
+    assert Spec.link(s, %{project_id: "p1"}, link) == {:error, :wrong_project}
+
+    assert Spec.link(s, %{project_id: "p1"}, %{link | "spec_digest" => "d2"}) ==
+             {:error, :wrong_project}
+  end
+
   test "a build whose specification cannot be looked up says the store failed" do
     s = scope(fn {:spec, {:get, _, "s1"}} -> {:error, @fault} end)
     task = %{project_id: "p1"}

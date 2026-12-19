@@ -111,7 +111,8 @@ defmodule FermixCore.Coding.ReviewTest do
     assert Review.selection_for_send(s, gone(ctx), send) == {:error, @fault}
   end
 
-  test "evidence naming a specification the store cannot read says the store failed", ctx do
+  test "evidence naming a specification says the store failed, or that it is another project's",
+       ctx do
     File.mkdir_p!(Path.join(ctx.root, "repo"))
     # Files open only a checkout's physical path (macOS's tmp is a link).
     {:ok, dir} = PathPolicy.resolve_links(Path.join(ctx.root, "repo"))
@@ -125,6 +126,8 @@ defmodule FermixCore.Coding.ReviewTest do
         :seal_key -> {:ok, "seal"}
         {:folder, _, "f1"} -> {:ok, %{approved: true, revision: 1, cwd: dir}}
         {:spec, {:get, _, "s1"}} -> {:error, @fault}
+        {:spec, {:get, _, "s2"}} -> {:ok, %{project_id: "p2", folder_id: "f9"}}
+        {:folder, _, "f9"} -> {:error, @fault}
       end)
 
     t = %{gone(ctx) | root: dir, cwd: dir}
@@ -133,6 +136,8 @@ defmodule FermixCore.Coding.ReviewTest do
 
     assert {:ok, %{files: [%{name: "notes.txt"}]}} = ReviewSnapshot.capture(s, t, req)
     assert ReviewSnapshot.capture(s, t, Map.put(req, "spec_id", "s1")) == {:error, @fault}
+    # A specification from another project is refused as such.
+    assert ReviewSnapshot.capture(s, t, Map.put(req, "spec_id", "s2")) == {:error, :wrong_project}
   end
 
   # A stored review is stale when its commit moved or a reviewed file
