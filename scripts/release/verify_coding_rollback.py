@@ -6,18 +6,22 @@
 """Rehearse a rollback to the target release and back, on one synthetic home.
 
 The target seeds the home, the candidate upgrades it, the target takes it back,
-and the candidate starts on it twice more. The target must open each device
-store exactly when it knows every floor in it and refuse it by floor otherwise,
+and the candidate starts on it twice more. The target must open each store
+exactly when it knows every floor in it and refuse it by floor otherwise,
 refuse a one-shot run while it cannot read the coding ledger, write a message
 the candidate reads back, and save a setting. No settings stamp may go down, no
 store may lose a floor, and no coding record may change (docs/RELEASING.md,
-Rollback).
+Rollback). A target that cannot read memory.db does not start, so the candidate
+has no target: it is its own rollback floor, which rollback_target.json says.
 
 With --source every stage runs on this checkout's test build instead, in every
-role, and the target stage runs once more on a copy of the upgraded home that
-holds a floor no engine knows, so the target's refusal runs too. That is the
-gate before a tag (rollback_rehearsal_test.exs): it proves the fixtures and this
-script run against the tree, not that two releases can trade a home.
+role, and the target stage runs once more for each store (coding.db, history.db,
+then memory.db), each on its own copy of the upgraded home holding a floor no
+engine knows in that store, so the target must refuse that store by that floor
+and leave it unchanged; refusing memory.db, it starts nothing and changes
+nothing in the home. That is the gate before a tag (rollback_rehearsal_test.exs):
+it proves the fixtures and this script run against the tree, not that two
+releases can trade a home.
 """
 
 import argparse
@@ -41,6 +45,9 @@ REPO = HERE.parents[1]
 COMMIT = r"[0-9a-f]{40}"
 # On one build, a floor no engine knows is the only way to make its target refuse.
 UNKNOWN_FLOOR = 9001
+# Each store's file in a home, in the order the target reports them.
+STORES = {"memory.db": "memory.db", "coding.db": "device/coding.db", "history.db": "device/history.db"}
+OUTCOME = r"(opened|refused:\d+)"
 # The seed and the rollback run on the target, which may predate Code.
 FIXTURES = {"seed": "coding_baseline.exs", "rollback": "coding_target.exs"}
 EVAL = """
@@ -117,13 +124,8 @@ def settings_stamp(path: Path) -> int:
 
 def marks(home: Path) -> dict[str, int | frozenset[int]]:
     """Each settings file's stamp and each store's floors."""
-    return {
-        "config.toml": settings_stamp(home / "config.toml"),
-        "machine.toml": settings_stamp(home / "machine.toml"),
-        "memory.db": store_floor(home / "memory.db"),
-        "coding.db": store_floor(home / "device/coding.db"),
-        "history.db": store_floor(home / "device/history.db"),
-    }
+    stamps = {name: settings_stamp(home / name) for name in ("config.toml", "machine.toml")}
+    return stamps | {store: store_floor(home / file) for store, file in STORES.items()}
 
 
 def stamped(found: dict[str, int | frozenset[int]]) -> None:
@@ -160,12 +162,21 @@ def packaged(path: Path) -> Engine:
 
 
 def receipt(stage: str, output: str, commit: str = COMMIT) -> tuple[str, ...]:
-    # The target may predate Code: it reports its build and what it did with the coding store.
-    rest = r"coding\.db=(opened|refused:\d+)" if stage == "rollback" else r"(\S+) (\S+)"
+    # The target may predate Code: it reports its build and what it did with each store, in
+    # STORES' order; one that refused memory.db started nothing else, and reports it alone.
+    stores = rf"memory\.db={OUTCOME}(?: coding\.db={OUTCOME} history\.db={OUTCOME})?"
+    rest = stores if stage == "rollback" else r"(\S+) (\S+)"
     matches = re.findall(rf"^verified-{stage} ({commit}) {rest}$", output, re.M)
     if len(matches) != 1:
         raise ValueError(f"expected a single receipt for {stage}")
+    if stage == "rollback" and (matches[0][1] == "opened") != bool(matches[0][2]):
+        raise ValueError("the target reports every store once memory.db opened, and memory.db alone otherwise")
     return matches[0]
+
+
+def outcomes(rest: tuple[str, ...]) -> str:
+    """The target's receipt, less its build, as `store outcome` for each store it reported."""
+    return ", ".join(f"{store} {outcome}" for store, outcome in zip(STORES, rest) if outcome)
 
 
 def unexpected_errors(output: str) -> list[str]:
@@ -258,12 +269,24 @@ def stage(root: Path, engine: Engine, name: str) -> Stage:
     return Stage(build, tuple(rest), marks(home), (executor, notice, *digests))
 
 
+def started(rollback: Stage) -> None:
+    """A target that refused memory.db did not start: the candidate raises a floor it lacks."""
+    if rollback.receipt[0] != "opened":
+        raise ValueError(
+            f"the target cannot start on this candidate's home (memory.db {rollback.receipt[0]}): "
+            "the candidate raises a memory.db floor, so it is its own rollback floor; say so in "
+            "rollback_target.json (raises_memory_floor)"
+        )
+
+
 def back_and_forth(root: Path, target: Engine, candidate: Engine, upgraded: Stage) -> list[Stage]:
     """The target takes the upgraded home back and the candidate starts on it twice more."""
     stamped(upgraded.marks)
     done = [upgraded]
     for name, engine in [("rollback", target), ("forward", candidate), ("forward", candidate)]:
         done.append(stage(root, engine, name))
+        if name == "rollback":
+            started(done[-1])
         never_lowered(done[-2].marks, done[-1].marks)
     return done
 
@@ -275,34 +298,51 @@ def rehearse(root: Path, old: Engine, reader: Engine, candidate: Engine, target:
     compare([s.build for s in done], [s.records for s in done])
     return (
         f"Verified candidate {done[0].build} with target {target['tag']} ({done[1].build}, "
-        f"coding.db {done[1].receipt[0]}) and two forward starts"
+        f"{outcomes(done[1].receipt)}) and two forward starts"
     )
 
 
-def refused_by_unknown_floor(root: Path, engine: Engine) -> str:
-    """The target stage again, on a copy of the upgraded home holding a floor no engine knows."""
-    copy = root / "unknown-floor"
+def untouched(home: Path, store: str) -> dict[str, bytes]:
+    """The files a target that refused `store` may not change: that store, or the whole home for memory.db."""
+    if store == "memory.db":
+        files = sorted(path for path in home.rglob("*") if path.is_file())
+    else:
+        file = home / STORES[store]
+        files = sorted(file.parent.glob(file.name + "*"))
+    return {str(path.relative_to(home)): path.read_bytes() for path in files}
+
+
+def refused_by_unknown_floor(root: Path, engine: Engine, store: str) -> str:
+    """The target stage again, on a copy of the upgraded home whose `store` holds a floor no engine knows."""
+    copy = root / f"unknown-floor-{store}"
     shutil.copytree(root / "home", copy / "home")
     shutil.copytree(root / "modules", copy / "modules")
-    with contextlib.closing(sqlite3.connect(copy / "home/device/coding.db")) as db:
+    with contextlib.closing(sqlite3.connect(copy / "home" / STORES[store])) as db:
         db.execute("INSERT INTO store_floor (floor) VALUES (?)", (UNKNOWN_FLOOR,))
         db.commit()
+    before = untouched(copy / "home", store)
     output = run(copy, engine, "rollback")
-    if receipt("rollback", output, engine.commit)[1] != f"refused:{UNKNOWN_FLOOR}":
-        raise ValueError(f"the target opened a coding.db holding floor {UNKNOWN_FLOOR}")
-    if not re.search(r"^rollback-refusal \S", output, re.M):
+    said = dict(zip(STORES, receipt("rollback", output, engine.commit)[1:]))
+    if said[store] != f"refused:{UNKNOWN_FLOOR}":
+        raise ValueError(f"the target opened a {store} holding floor {UNKNOWN_FLOOR}")
+    if untouched(copy / "home", store) != before:
+        raise ValueError(f"the target changed the home after refusing {store}")
+    if store == "coding.db" and not re.search(r"^rollback-refusal \S", output, re.M):
         raise ValueError("the target refused coding.db without refusing a one-shot run")
-    return f"refused:{UNKNOWN_FLOOR}"
+    return store
 
 
 def rehearse_source(root: Path) -> str:
     install_secret_writer(root)
     seeded(root, SOURCE, "", "source tree")
     upgraded = stage(root, SOURCE, "upgrade")
-    refused = refused_by_unknown_floor(root, SOURCE)
+    refused = [refused_by_unknown_floor(root, SOURCE, store) for store in ("coding.db", "history.db", "memory.db")]
     done = back_and_forth(root, SOURCE, SOURCE, upgraded)
     unchanged([s.records for s in done])
-    return f"Verified the source tree in every role: coding.db {done[1].receipt[0]}, {refused} on an unknown floor"
+    return (
+        f"Verified the source tree in every role: {outcomes(done[1].receipt)}; "
+        f"refused by unknown floor {UNKNOWN_FLOOR}: {', '.join(refused)}"
+    )
 
 
 def main() -> str:
@@ -322,8 +362,8 @@ def main() -> str:
             target = rollback_target.load(HERE / "rollback_target.json")
         except ValueError as error:
             raise SystemExit(str(error)) from error
-        if target is None:
-            raise SystemExit(rollback_target.FIRST)
+        if isinstance(target, str):
+            raise SystemExit(target)
         return rehearse(Path(folder), *map(packaged, engines), target)
 
 

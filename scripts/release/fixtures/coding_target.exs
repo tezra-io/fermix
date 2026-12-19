@@ -6,13 +6,15 @@ defmodule Fermix.CodingTarget do
   The rollback target's half of the packaged rollback rehearsal; the
   candidate's half is `coding_rollback.exs`.
 
-  Each device store's floors are read here with plain SQL, never through the
-  target's own store code, and the target must open the store exactly when it
-  knows every floor, and otherwise refuse it by the lowest floor it does not
-  know. While it cannot read the coding ledger it must refuse a one-shot run:
-  on this computer because its coding store is refused, and on a computer whose
-  coding store it can open because memory.db holds Code's ledger fence. Then it
-  writes a message the candidate reads back, and saves a setting.
+  Each store's floors are read here with plain SQL, never through the target's
+  own store code, and the target must open the store exactly when it knows
+  every floor, and otherwise refuse it by the lowest floor it does not know.
+  memory.db comes first: a target that refuses it does not start, so it opens
+  no other store, writes nothing and saves nothing. While it cannot read the
+  coding ledger it must refuse a one-shot run: on this computer because its
+  coding store is refused, and on a computer whose coding store it can open
+  because memory.db holds Code's ledger fence. Then it writes a message the
+  candidate reads back, and saves a setting.
   """
   alias Exqlite.Sqlite3
   alias FermixCore.ComputerHistory.Spool
@@ -35,28 +37,38 @@ defmodule Fermix.CodingTarget do
     {:ok, config} = ConfigStore.load_runtime_config(resolve_secrets: false)
     false = Config.enabled?(config.fermix_core[:harness])
 
-    history = known(Spool, "history.db")
-    known = known(MachineStore.Sql, "coding.db")
-    :opened = by_floors("history.db", Spool.path(home), history, &Spool.open/1)
-    coding = by_floors("coding.db", MachineStore.path(home), known, &MachineStore.open/1)
-    {:ok, repo} = repo(home)
+    case memory(Path.join(home, "memory.db"), known(Repo, "memory.db")) do
+      {:opened, repo} -> started(home, repo, config)
+      {:refused, floor} -> report([{"memory.db", {:refused, floor}}], refusal("memory.db", floor))
+    end
+  end
+
+  defp started(home, repo, config) do
+    coding_known = known(MachineStore.Sql, "coding.db")
 
     try do
-      one_shot = one_shot(home, repo, coding, @ledger_move in known)
+      history =
+        by_floors("history.db", Spool.path(home), known(Spool, "history.db"), &Spool.open/1)
+
+      coding = by_floors("coding.db", MachineStore.path(home), coding_known, &MachineStore.open/1)
+      one_shot = one_shot(home, repo, coding, @ledger_move in coding_known)
       write_message(repo)
       save(config)
-
-      IO.puts(
-        "verified-rollback #{FermixCore.BuildInfo.identity().source_commit} #{outcome(coding)}"
-      )
-
-      # The refusal this target logs, in its own words, so the rehearsal can
-      # tell it from an error nobody expected.
-      if one_shot, do: IO.puts("rollback-refusal #{one_shot}")
-      :ok
+      stores = [{"memory.db", :opened}, {"coding.db", coding}, {"history.db", history}]
+      report(stores, one_shot)
     after
       :ok = GenServer.stop(repo)
     end
+  end
+
+  # The receipt: this build and what it did with each store. The refusal this
+  # target logs follows in its own words, so the rehearsal can tell it from an
+  # error nobody expected.
+  defp report(stores, refusal) do
+    said = Enum.map_join(stores, " ", fn {store, outcome} -> "#{store}=#{outcome(outcome)}" end)
+    IO.puts("verified-rollback #{FermixCore.BuildInfo.identity().source_commit} #{said}")
+    if refusal, do: IO.puts("rollback-refusal #{refusal}")
+    :ok
   end
 
   # The migrations this target knows for a store. One that declares none
@@ -93,6 +105,30 @@ defmodule Fermix.CodingTarget do
     end
   end
 
+  # memory.db opens when this target knows every floor in it. Otherwise its
+  # Repo stops in init and the target does not start, as at boot; the stop
+  # would end this process with it, so the refusal is taken here as its answer.
+  defp memory(file, known) do
+    case floors(file) -- known do
+      [] ->
+        {:ok, repo} = repo(file)
+        {:opened, repo}
+
+      [lowest | _] ->
+        Process.flag(:trap_exit, true)
+        refused_memory(repo(file), lowest)
+    end
+  end
+
+  defp refused_memory({:error, {:store_too_new, "memory.db", floor}}, lowest)
+       when floor == lowest,
+       do: {:refused, lowest}
+
+  defp refused_memory(answer, lowest) do
+    raise "the rollback target answered #{inspect(answer)} for memory.db, which holds floor " <>
+            "#{lowest}, a migration it does not know: it must refuse the store by it"
+  end
+
   defp floors(file) do
     {:ok, conn} = Sqlite3.open(file, mode: :readonly)
 
@@ -106,13 +142,13 @@ defmodule Fermix.CodingTarget do
     end
   end
 
-  defp repo(home) do
+  defp repo(file) do
     Repo.start_link(
       name: nil,
       enabled: true,
       history_server?: false,
       history_recorder?: false,
-      database_path: Path.join(home, "memory.db")
+      database_path: file
     )
   end
 
@@ -133,8 +169,10 @@ defmodule Fermix.CodingTarget do
     end
 
     unless knows_ledger_move?, do: fenced(admit(elsewhere(home), home, repo))
-    StoreFloor.sentence(refusal)
+    refusal("coding.db", floor)
   end
+
+  defp refusal(store, floor), do: StoreFloor.sentence({:store_too_new, store, floor})
 
   defp fenced({:error, :machine_ledger_required}), do: :ok
 
@@ -208,8 +246,8 @@ defmodule Fermix.CodingTarget do
     :ok = ConfigStore.save_snapshot(restored)
   end
 
-  defp outcome(:opened), do: "coding.db=opened"
-  defp outcome({:refused, floor}), do: "coding.db=refused:#{floor}"
+  defp outcome(:opened), do: "opened"
+  defp outcome({:refused, floor}), do: "refused:#{floor}"
 end
 
 [_, "rollback"] = System.argv()

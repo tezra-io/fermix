@@ -28,6 +28,29 @@ def floor_store(path, floors):
         db.commit()
 
 
+def upgraded_home(root):
+    """A rehearsal root holding an upgraded home with the three stores, and the fixtures' modules."""
+    (root / "home/device").mkdir(parents=True)
+    (root / "modules").mkdir()
+    for store in drill.STORES.values():
+        floor_store(root / "home" / store, [])
+    for name in ("config.toml", "machine.toml"):
+        (root / "home" / name).write_text("[fermix_core.settings]\ngeneration = 2\n", encoding="utf-8")
+    return root
+
+
+def held(store, output):
+    """A target stage that finds the unknown floor in `store` of its copy, and says `output`."""
+
+    def stage(copy, _engine, _stage):
+        found = drill.store_floor(copy / "home" / drill.STORES[store])
+        if found != {drill.UNKNOWN_FLOOR}:
+            raise AssertionError(f"{store} holds {sorted(found)}")
+        return output
+
+    return stage
+
+
 MARKS = {
     "config.toml": 2,
     "machine.toml": 2,
@@ -44,13 +67,41 @@ class RollbackTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             drill.compare(["a" * 40] * 4, [CANDIDATE, TARGET, CANDIDATE, CANDIDATE])
 
-    def test_the_target_reports_its_build_and_what_it_did_with_the_coding_store(self):
-        for outcome in ("opened", "refused:2"):
-            said = f"verified-rollback {'b' * 40} coding.db={outcome}\n"
-            self.assertEqual(drill.receipt("rollback", said), ("b" * 40, outcome))
-        for said in ("b" * 40, "b" * 40 + " computer notice", "b" * 40 + " coding.db=refused"):
+    # The target reports each store it opened or refused; one that cannot read
+    # memory.db does not start, and so reports that store alone.
+    def test_the_target_reports_its_build_and_what_it_did_with_each_store(self):
+        for stores, outcomes in (
+            ("memory.db=opened coding.db=opened history.db=opened", ("opened", "opened", "opened")),
+            ("memory.db=opened coding.db=refused:2 history.db=refused:3", ("opened", "refused:2", "refused:3")),
+            ("memory.db=refused:90", ("refused:90", "", "")),
+        ):
+            said = f"verified-rollback {'b' * 40} {stores}\n"
+            self.assertEqual(drill.receipt("rollback", said), ("b" * 40, *outcomes))
+        for said in (
+            "b" * 40,
+            "b" * 40 + " computer notice",
+            "b" * 40 + " coding.db=opened",
+            "b" * 40 + " memory.db=opened coding.db=opened",
+            "b" * 40 + " memory.db=opened",
+            "b" * 40 + " memory.db=refused:90 coding.db=opened history.db=opened",
+            "b" * 40 + " memory.db=opened coding.db=refused history.db=opened",
+        ):
             with self.subTest(said=said), self.assertRaises(ValueError):
                 drill.receipt("rollback", f"verified-rollback {said}\n")
+
+    # A release whose memory.db the target cannot read has no target to rehearse:
+    # it is its own rollback floor, and rollback_target.json must say so.
+    def test_a_target_that_cannot_start_on_the_home_says_the_candidate_is_its_own_floor(self):
+        rollback = drill.Stage("b" * 40, ("refused:90", "", ""), MARKS, TARGET)
+        with self.assertRaisesRegex(ValueError, "raises_memory_floor"):
+            drill.started(rollback)
+        drill.started(drill.Stage("b" * 40, ("opened", "opened", "opened"), MARKS, TARGET))
+
+    def test_a_target_file_that_names_no_target_stops_the_rehearsal_with_its_notice(self):
+        argv = ["verify_coding_rollback.py", "/engines/a", "/engines/b", "/engines/c"]
+        with mock.patch("sys.argv", argv), mock.patch.object(drill.rollback_target, "load", return_value="why none"):
+            with self.assertRaisesRegex(SystemExit, "why none"):
+                drill.main()
 
     def test_the_source_tree_reports_no_commit_and_a_packaged_engine_must(self):
         said = "verified-upgrade  computer notice\n"
@@ -155,6 +206,56 @@ class RollbackTest(unittest.TestCase):
                 drill.never_lowered(MARKS, dict(MARKS, **{name: 1}))
         with self.assertRaisesRegex(ValueError, r"coding.db lost floor\(s\) \[2\]"):
             drill.never_lowered(MARKS, dict(MARKS, **{"coding.db": frozenset({21})}))
+
+    def test_the_target_must_refuse_each_store_holding_an_unknown_floor_and_change_nothing(self):
+        refusal = "rollback-refusal it was last opened by a newer Fermix\n"
+        outcomes = {
+            "coding.db": ("memory.db=opened coding.db=refused:9001 history.db=opened", refusal),
+            "history.db": ("memory.db=opened coding.db=opened history.db=refused:9001", ""),
+            "memory.db": ("memory.db=refused:9001", refusal),
+        }
+        for store, (said, logged) in outcomes.items():
+            with self.subTest(store=store), tempfile.TemporaryDirectory() as tmp:
+                root = upgraded_home(Path(tmp))
+                output = f"verified-rollback  {said}\n{logged}"
+                with mock.patch.object(drill, "run", side_effect=held(store, output)) as ran:
+                    self.assertEqual(drill.refused_by_unknown_floor(root, drill.SOURCE, store), store)
+                self.assertEqual(ran.call_args.args[2], "rollback")
+
+    def test_a_target_that_opens_a_store_holding_an_unknown_floor_does_not_pass(self):
+        opened = "verified-rollback  memory.db=opened coding.db=opened history.db=opened\n"
+        for store in ("coding.db", "history.db"):
+            with self.subTest(store=store), tempfile.TemporaryDirectory() as tmp:
+                root = upgraded_home(Path(tmp))
+                with mock.patch.object(drill, "run", side_effect=held(store, opened)):
+                    with self.assertRaisesRegex(ValueError, f"opened a {store} holding floor 9001"):
+                        drill.refused_by_unknown_floor(root, drill.SOURCE, store)
+
+    def test_a_target_that_changes_what_it_refused_does_not_pass(self):
+        cases = {
+            "history.db": ("device/history.db", "memory.db=opened coding.db=opened history.db=refused:9001\n"),
+            "memory.db": ("machine.toml", "memory.db=refused:9001\nrollback-refusal newer\n"),
+        }
+        for store, (changed, said) in cases.items():
+            with self.subTest(store=store), tempfile.TemporaryDirectory() as tmp:
+                root = upgraded_home(Path(tmp))
+
+                def changes(copy, _engine, _stage, changed=changed, said=said):
+                    with open(copy / "home" / changed, "ab") as file:
+                        file.write(b"\n")
+                    return f"verified-rollback  {said}"
+
+                with mock.patch.object(drill, "run", side_effect=changes):
+                    with self.assertRaisesRegex(ValueError, f"changed the home after refusing {store}"):
+                        drill.refused_by_unknown_floor(root, drill.SOURCE, store)
+
+    def test_a_target_that_refuses_coding_db_must_refuse_a_one_shot_run(self):
+        said = "verified-rollback  memory.db=opened coding.db=refused:9001 history.db=opened\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = upgraded_home(Path(tmp))
+            with mock.patch.object(drill, "run", side_effect=held("coding.db", said)):
+                with self.assertRaisesRegex(ValueError, "without refusing a one-shot run"):
+                    drill.refused_by_unknown_floor(root, drill.SOURCE, "coding.db")
 
     def test_uncheckpointed_writes_cannot_be_skipped_by_an_immutable_read(self):
         with tempfile.TemporaryDirectory() as tmp:
