@@ -3032,5 +3032,7 @@ On a linked computer, a local app may also select the `computer` section
 with `coding_v = 1`. The `computer_coding` toggle starts off and applies
 live on macOS and Linux. The home cannot write it over a link. The
 computer-wide master switch remains authoritative. Moves never preselect
-this permission. A compatible reader must understand the `coding` key in
-`[fermix_core.computer]` before the new writer is deployed.
+this permission. An engine from before Code that reads a machine file this
+writer saved runs without the `coding` key in `[fermix_core.computer]`,
+names it once and writes it back when it saves; one from before the first
+floor-aware release refuses the file, and going back to it is not supported.
