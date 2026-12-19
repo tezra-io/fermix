@@ -395,8 +395,9 @@ defmodule FermixCore.Setup.ConfigStore do
          {:ok, config, machine} <- homeward(home, text(config), machine),
          plan = MachineFile.migration(config, machine, server?),
          {:ok, switches} <- upgraded_switches(home, plan.machine || machine),
-         :ok <- write_if(MachineFile.path(home), switches.machine || plan.machine),
-         :ok <- write_if(home_document_path(home), plan.config),
+         stamp = moved_stamp(config, machine),
+         :ok <- write_moved(MachineFile.path(home), switches.machine || plan.machine, stamp),
+         :ok <- write_moved(home_document_path(home), plan.config, stamp),
          :ok <- record_server_sandbox(home, plan) do
       log_notice(switches.notice)
       log_notice(MachineFile.notice(plan))
@@ -418,9 +419,10 @@ defmodule FermixCore.Setup.ConfigStore do
   # to config.toml, which is written first (`MachineFile.homeward/2`).
   defp homeward(home, config, machine) do
     plan = MachineFile.homeward(config, machine)
+    stamp = moved_stamp(config, machine)
 
-    with :ok <- write_if(home_document_path(home), plan.config),
-         :ok <- write_if(MachineFile.path(home), plan.machine) do
+    with :ok <- write_moved(home_document_path(home), plan.config, stamp),
+         :ok <- write_moved(MachineFile.path(home), plan.machine, stamp) do
       if notice = MachineFile.homeward_notice(plan.moved), do: Logger.info(notice)
       {:ok, plan.config || config, plan.machine || machine}
     end
@@ -433,8 +435,20 @@ defmodule FermixCore.Setup.ConfigStore do
 
   defp record_server_sandbox(_home, _plan), do: :ok
 
-  defp write_if(_file, nil), do: :ok
-  defp write_if(file, text), do: write_atomic(file, text)
+  # The migration moves keys from one file to the other, so each file it
+  # writes is stamped as a save stamps it (`SettingsGeneration.stamped/3`),
+  # with the larger of this build's generation and both files' own: the
+  # stamp of the file that holds the larger, decoded.
+  defp moved_stamp(config, machine),
+    do:
+      [config, machine]
+      |> Enum.map(&decode_document(text(&1)))
+      |> Enum.max_by(&SettingsGeneration.stamp/1)
+
+  defp write_moved(_file, nil, _stamp), do: :ok
+
+  defp write_moved(file, text, stamp),
+    do: write_atomic(file, SettingsGeneration.stamped(text, stamp))
 
   defp log_notice(nil), do: :ok
   defp log_notice({:info, sentence}), do: Logger.info(sentence)
