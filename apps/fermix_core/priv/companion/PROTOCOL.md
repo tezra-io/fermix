@@ -1815,7 +1815,9 @@ The project label never identifies the scope of an approval.
 A linked computer can reconnect before its current permissions arrive.
 On `executor_unavailable`, preserve the draft and any outstanding receipt.
 After the computer advertises Code again, check `coding_status` with the
-original request ID. Never resend a start or approval automatically.
+original request ID of a start or a Stop, the only requests it knows; an
+approval has no status there, so read a fresh view to see whether it took.
+Never resend a start or approval automatically.
 
 List and open rows identify the execution `folder_id` and `folder_revision`,
 task `revision`, `project_id`, `project_label` and `project_revision`,
@@ -2348,7 +2350,9 @@ bytes: a longer one is cut at a whole character and carries
 `truncated: true`, live and in history, and no request returns the rest.
 Every history item carries an `item_id`: a call keeps its own, a Codex
 item the ID Codex gave it, and any other item an opaque ID that is the
-same on every read. Key an item by `kind` and `item_id`; only a helper's
+same on every read. That opaque ID changed once with this engine for every
+Claude item that is not a call: an app that kept one from an earlier
+engine drops it and keys the item anew. Key an item by `kind` and `item_id`; only a helper's
 start and end share both (see `subagent` below).
 An item on `coding_live`, from a Fermix turn or from the tail, is the
 item `coding_history` gives for the same record: the same `kind`,
