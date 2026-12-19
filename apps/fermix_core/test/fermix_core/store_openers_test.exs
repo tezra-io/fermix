@@ -15,6 +15,7 @@ defmodule FermixCore.StoreOpenersTest do
 
   use ExUnit.Case, async: true
 
+  alias FermixTestSupport.DeclaredStores
   alias FermixTestSupport.TestSourceScan
 
   @docs [:doc, :moduledoc, :typedoc]
@@ -77,6 +78,28 @@ defmodule FermixCore.StoreOpenersTest do
     assert named -- found == [],
            "These are named in @openers and open nothing now; remove them:\n" <>
              listed(named -- found)
+  end
+
+  # The module that declares each floor-checked store's migrations and their
+  # floors, where the rollback claim reads every store (`DeclaredStores`).
+  @declared %{
+    "coding.db" => FermixCore.Harness.MachineStore.Sql,
+    "history.db" => FermixCore.ComputerHistory.Spool,
+    "memory.db" => FermixCore.Memory.Repo
+  }
+
+  test "every store an opener checks declares its floors where the rollback claim reads them" do
+    checked = for({_opener, {:floor, store, _check}} <- @openers, do: store) |> Enum.uniq()
+
+    assert Enum.sort(checked) == @declared |> Map.keys() |> Enum.sort(),
+           "Name each store an opener checks in @declared, with the module that declares " <>
+             "its migrations and their floors (migration_floors/0), and only those."
+
+    assert @declared |> Map.values() |> Enum.sort() == DeclaredStores.modules(),
+           "These declare migrations and their floors (migration_floors/0) and are not a " <>
+             "store an opener checks in @declared, or the reverse: " <>
+             inspect(DeclaredStores.modules() -- Map.values(@declared)) <>
+             inspect(Map.values(@declared) -- DeclaredStores.modules())
   end
 
   test "every floor-checked opener's file holds the check beside it" do

@@ -7,7 +7,8 @@ defmodule FermixCore.Release.RollbackTargetTest do
 
   - `first_floor_aware: true` only while nothing in the candidate needs a
     newer reader than an engine from before floors: settings generation 1 and
-    no store floor declared by any migration;
+    no floor declared by any migration of any store the code declares
+    (`FermixTestSupport.DeclaredStores`, so a new store is held here unnamed);
   - `raises_memory_floor` only for the release it names, which must be this
     build's own version, and only naming a floor a `memory.db` migration
     declares: an older engine cannot start on a `memory.db` holding a floor it
@@ -25,6 +26,7 @@ defmodule FermixCore.Release.RollbackTargetTest do
   alias FermixCore.Memory.Repo
   alias FermixCore.Setup.SettingsGeneration
   alias FermixCore.StoreFloor
+  alias FermixTestSupport.DeclaredStores
 
   @target Path.expand("../../../../../scripts/release/rollback_target.json", __DIR__)
   @fields ["commit", "first_floor_aware", "raises_memory_floor", "tag"]
@@ -41,11 +43,14 @@ defmodule FermixCore.Release.RollbackTargetTest do
              "Rollback)."
   end
 
+  # A sanity floor: the stores this build has are among those the claim reads.
+  test "the claim reads every store the code declares" do
+    assert [Repo, Sql, Spool] -- DeclaredStores.modules() == []
+  end
+
   describe "a claim checked against a build" do
     setup do
-      %{
-        build: %{version: "0.24.0", generation: 1, floors: [{"memory.db", []}, {"coding.db", []}]}
-      }
+      %{build: %{version: "0.24.0", generation: 1, memory: [], floors: [{"Lantern", []}]}}
     end
 
     test "the first floor-aware claim holds only at generation 1 with no floor declared", ctx do
@@ -53,13 +58,13 @@ defmodule FermixCore.Release.RollbackTargetTest do
 
       assert untrue(first, ctx.build) == []
 
-      assert untrue(first, %{ctx.build | generation: 2, floors: [{"coding.db", [2]}]}) ==
-               ["the settings generation is 2", "coding.db declares floor(s) [2]"]
+      assert untrue(first, %{ctx.build | generation: 2, floors: [{"Lantern", [2]}]}) ==
+               ["the settings generation is 2", "Lantern declares floor(s) [2]"]
     end
 
     test "a raised memory.db floor holds only for this build's version and a declared floor",
          ctx do
-      build = %{ctx.build | floors: [{"memory.db", [90]}, {"coding.db", [2]}]}
+      build = %{ctx.build | memory: [90], floors: [{"Repo", [90]}, {"Lantern", [2]}]}
       own = &%{"first_floor_aware" => false, "raises_memory_floor" => &1}
 
       assert untrue(own.(%{"version" => "0.24.0", "floor" => 90}), build) == []
@@ -77,15 +82,18 @@ defmodule FermixCore.Release.RollbackTargetTest do
     end
   end
 
+  # The floors of memory.db, the home, which a release raising one names, and
+  # of every store the code declares, by the module that declares them.
   defp build do
     %{
       version: BuildInfo.product_version(),
       generation: SettingsGeneration.generation(),
-      floors: [
-        {"memory.db", StoreFloor.required(Repo.migration_floors())},
-        {"coding.db", StoreFloor.required(Sql.migration_floors())},
-        {"history.db", StoreFloor.required(Spool.migration_floors())}
-      ]
+      memory: StoreFloor.required(Repo.migration_floors()),
+      floors:
+        for(
+          store <- DeclaredStores.modules(),
+          do: {inspect(store), StoreFloor.required(store.migration_floors())}
+        )
     }
   end
 
@@ -100,7 +108,7 @@ defmodule FermixCore.Release.RollbackTargetTest do
   end
 
   defp untrue(%{"raises_memory_floor" => %{"version" => version, "floor" => floor}}, build) do
-    {"memory.db", declared} = List.keyfind(build.floors, "memory.db", 0)
+    declared = build.memory
 
     Enum.reject(
       [
