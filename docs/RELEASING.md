@@ -99,11 +99,15 @@ generation and store floors its data satisfy, and to no older one.
   writer's settings generation (`generation` in `[fermix_core.settings]`,
   `Setup.SettingsGeneration`), never lowering a stamp it found. An engine that
   reads a file stamped above its own generation runs without every key and table
-  it does not know, names them once at warning, and writes them back unchanged
-  when it saves; a file at or below its generation is its own, and an unknown key
-  there is still refused as a typo. A change that adds or removes a settings key
-  raises `@generation` by one (`settings_generation_test.exs` fails until it does,
-  and prints the registry copy to check in). A removed key stays readable as
+  it does not know, and every value its boot guards refuse, names them once at
+  warning, and writes them back unchanged when it saves; a file at or below its
+  generation is its own, and an unknown key or refused value there is still
+  refused as a typo. The registry is kept per file, with the values each guard
+  accepts, so a change that adds or removes a settings key, moves one between
+  `config.toml` and `machine.toml`, or adds a value a boot guard accepts (a
+  provider, backend, mode or streaming kind) raises `@generation` by one
+  (`settings_generation_test.exs` fails until it does, and prints the registry
+  copy to check in). A removed key stays readable as
   retired (accepted, dropped and named once at warning, as `sites` is in
   `ComputerHistory.Config`'s `@retired`) for as long as the rollback target can
   still write it: the target knows the key and writes it on every save, and a
