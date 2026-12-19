@@ -180,12 +180,14 @@ defmodule FermixCore.Coding.RepairTest do
     assert req["params"]["cursor"] == nil
   end
 
-  test "a rollout missing from the native index stays pending until the matching row is visible",
+  test "a rollout missing from the native index stays pending, never failing the agent",
        ctx do
-    assert {:ok, %{changed: 0, coverage: :incomplete}} = repair(ctx, [])
+    assert {:ok, %{changed: 0} = missing} = repair(ctx, [])
+    refute Map.has_key?(missing, :coverage)
+    assert {:ok, %{changed: 0}} = repair(ctx, [%{row(ctx) | "id" => @other}])
 
-    assert {:ok, %{changed: 0, coverage: :incomplete}} =
-             repair(ctx, [%{row(ctx) | "id" => @other}])
+    assert {:ok, %{coverage: [%{state: "indexing"}]}} =
+             MachineStore.operation({:catalog, {:list, ctx.source, %{}}}, server: ctx.store)
 
     assert {:ok, %{changed: 1}} = repair(ctx, [row(ctx)])
 

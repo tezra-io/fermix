@@ -60,7 +60,7 @@ defmodule FermixCore.Coding.Catalog do
     INSERT INTO coding_sources(home,owner,vendor,account_id,generation,coverage)
     VALUES(?,?,?,?,?,'indexing')
     ON CONFLICT(home,owner,vendor,account_id) DO UPDATE SET
-      generation=excluded.generation,coverage='indexing',
+      generation=excluded.generation,coverage='indexing',reason=NULL,
       cursor=CASE WHEN generation=excluded.generation THEN cursor END
     WHERE generation!=excluded.generation OR coverage IN ('checking','missing')
     """
@@ -80,7 +80,7 @@ defmodule FermixCore.Coding.Catalog do
   end
 
   def execute(conn, {:pause, s, state}) when state in [:checking, :missing] do
-    sql = "UPDATE coding_sources SET coverage=? WHERE #{@generation}"
+    sql = "UPDATE coding_sources SET coverage=?,reason=NULL WHERE #{@generation}"
 
     DB.in_transaction(conn, fn ->
       with {:ok, 1} <- DB.execute_changes(conn, sql, [Atom.to_string(state) | binding_key(s)]),
@@ -119,18 +119,22 @@ defmodule FermixCore.Coding.Catalog do
     end
   end
 
-  def execute(conn, {:incomplete, s}) when is_map(s) do
-    update_source(conn, s, "coverage='incomplete'", [])
+  # An incomplete list names why, in the words an app reads.
+  def execute(conn, {:incomplete, s, reason}) when is_map(s) and is_binary(reason) do
+    if Protocol.coverage_reason?(reason),
+      do: update_source(conn, s, "coverage='incomplete',reason=?", [reason]),
+      else: {:error, :invalid_field}
   end
 
-  def execute(conn, {:page, s, rows, next, status})
-      when is_list(rows) and length(rows) <= 50 and status in [:complete, :indexing, :incomplete] do
+  def execute(conn, {:page, s, rows, next, status}) when is_list(rows) and length(rows) <= 50 do
     DB.in_transaction(conn, fn ->
-      with {:ok, encoded} <- Jason.encode(next),
+      with {:ok, coverage, reason} <- coverage(status),
+           {:ok, encoded} <- Jason.encode(next),
            {:ok, :updated} <-
-             update_source(conn, s, "cursor=?,coverage=?,observed_at=unixepoch()", [
+             update_source(conn, s, "cursor=?,coverage=?,reason=?,observed_at=unixepoch()", [
                encoded,
-               Atom.to_string(status)
+               coverage,
+               reason
              ]),
            {:ok, n} <- Inventory.merge(conn, s, rows) do
         {:ok, n}
@@ -481,6 +485,17 @@ defmodule FermixCore.Coding.Catalog do
       {:error, reason} -> {:error, reason}
     end
   end
+
+  defp coverage(status) when status in [:complete, :indexing],
+    do: {:ok, Atom.to_string(status), nil}
+
+  defp coverage({:incomplete, reason}) do
+    if Protocol.coverage_reason?(reason),
+      do: {:ok, "incomplete", reason},
+      else: {:error, :invalid_field}
+  end
+
+  defp coverage(_status), do: {:error, :invalid_field}
 
   defp key(s), do: [s.home, s.owner, s.vendor, s.account_id]
   defp binding_key(s), do: key(s) ++ [s.generation]

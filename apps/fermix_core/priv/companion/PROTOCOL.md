@@ -1825,7 +1825,16 @@ task `revision`, `project_id`, `project_label` and `project_revision`,
 `review_id`. The home attaches the current project label and unread count.
 The primary model stays attached to the task even during review. Unknown
 observations and handles are null. Pages carry `coverage` for each source
-with its agent, state and last observation in Unix seconds. A page can end
+with its agent, state and last observation in Unix seconds. An
+`incomplete` source also carries `reason`: `agent_unavailable` when its
+CLI could not run, `list_failed` when its list could not be read,
+`agent_list_unavailable` when Claude Code's list of running sessions could
+not be read, so who holds each session is unknown until it is,
+`events_missed` when the computer missed file events and reads the folder
+again, or `scan_stopped` when a read stopped before its end. A failed
+read is tried again after 30 seconds, 2 minutes and 10 minutes, then on
+Refresh. A session file the computer cannot read yet leaves the rest of
+the list complete. A page can end
 early at the byte limit. Follow `next_cursor` until null.
 
 `activity` is the session's one state. While Fermix runs a turn it is

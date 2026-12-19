@@ -576,7 +576,8 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, :active} = catalog(ctx, {:activate, s})
     fetch = fn _ -> {:ok, [entry(1, ctx)], "loop"} end
     assert {:error, :repeated_cursor} = Discovery.batch(s, ctx.store, fetch)
-    assert {:ok, %{cursor: "loop", coverage: "incomplete"}} = catalog(ctx, {:progress, s})
+    # The observer that ran the batch records the failure and why (IndexTest).
+    assert {:ok, %{cursor: "loop", coverage: "indexing"}} = catalog(ctx, {:progress, s})
     assert {:ok, %{rows: [_]}} = catalog(ctx, {:list, s, %{}})
   end
 

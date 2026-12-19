@@ -24,6 +24,9 @@ defmodule FermixCore.Coding.Index do
   alias FermixCore.Home.Role
 
   @repair_ms 15 * 60_000
+  # A failed scan is tried again after each of these, then waits for the
+  # next refresh; the list says why it is incomplete meanwhile.
+  @retry_ms [30_000, 120_000, 600_000]
   @coalesce_ms 200
   @watch_start_ms 10_000
   @spec start_link(keyword()) :: GenServer.on_start()
@@ -202,6 +205,16 @@ defmodule FermixCore.Coding.Index do
     end
   end
 
+  def handle_info({:retry, k, token}, state) do
+    case state.sources[k] do
+      %{retry: {^token, _}} = item ->
+        {:noreply, queue(put_in(state.sources[k], %{item | retry: nil}), k, :full)}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
   def handle_info({:scan, k, token}, state) do
     case state.sources[k] do
       %{timer: {^token, _}} = item -> {:noreply, launch(state, k, %{item | timer: nil})}
@@ -278,7 +291,9 @@ defmodule FermixCore.Coding.Index do
       pending: nil,
       cursor: nil,
       status: :checking,
-      mark: state.mark.(s)
+      mark: state.mark.(s),
+      retry: nil,
+      retries: 0
     }
 
     state = put_in(state.tasks[task.ref], k)
@@ -334,8 +349,11 @@ defmodule FermixCore.Coding.Index do
     k = key(source)
 
     case state.sources[k] do
-      %{source: ^source, watching: w} when w in [:native, :starting] -> queue(state, k, :full)
-      _ -> observe(detach(state, k), source)
+      %{source: ^source, watching: w} = item when w in [:native, :starting] ->
+        queue(put_in(state.sources[k], %{item | retries: 0}), k, :full)
+
+      _ ->
+        observe(detach(state, k), source)
     end
   end
 
@@ -357,7 +375,9 @@ defmodule FermixCore.Coding.Index do
       timer: nil,
       pending: :full,
       cursor: nil,
-      status: :indexing
+      status: :indexing,
+      retry: nil,
+      retries: 0
     }
 
     state = %{state | ports: Enum.reduce(ports, state.ports, &Map.put(&2, &1, k))}
@@ -407,7 +427,7 @@ defmodule FermixCore.Coding.Index do
   defp file_event(state, k, :overflow) do
     item = state.sources[k]
 
-    case catalog(state, {:incomplete, item.source}) do
+    case catalog(state, {:incomplete, item.source, "events_missed"}) do
       {:ok, :updated} ->
         :ok = signal(state, item.source)
         queue(state, k, :full)
@@ -524,9 +544,56 @@ defmodule FermixCore.Coding.Index do
 
       true ->
         state.report.(item.source, result)
-        state |> schedule(k, progress(item, result)) |> written(result)
+        state |> schedule(k, progress(item, result)) |> written(result) |> settle(k, result)
     end
   end
+
+  # A failed job leaves the source incomplete, says why and tries a full
+  # scan again later, a bounded number of times; a complete scan ends that.
+  defp settle(state, k, {:error, reason}) do
+    item = state.sources[k]
+    word = reason_word(reason)
+
+    Logger.warning(
+      "Code could not list #{item.source.vendor} sessions (#{word}): #{inspect(reason)}"
+    )
+
+    case catalog(state, {:incomplete, item.source, word}) do
+      {:ok, :updated} -> :ok = signal(state, item.source)
+      {:error, why} -> Logger.warning("Code could not record an incomplete list: #{inspect(why)}")
+    end
+
+    retry_later(state, k, item)
+  end
+
+  defp settle(state, k, {:ok, %{coverage: :complete}}) do
+    item = state.sources[k]
+    cancel(item.retry)
+    put_in(state.sources[k], %{item | retry: nil, retries: 0})
+  end
+
+  defp settle(state, _k, _result), do: state
+
+  defp retry_later(state, k, item) do
+    cancel(item.retry)
+
+    case Enum.at(@retry_ms, item.retries) do
+      nil ->
+        put_in(state.sources[k], %{item | retry: nil})
+
+      delay ->
+        token = make_ref()
+        retry = {token, Process.send_after(self(), {:retry, k, token}, delay)}
+        put_in(state.sources[k], %{item | retry: retry, retries: item.retries + 1})
+    end
+  end
+
+  defp cancel(nil), do: :ok
+  defp cancel({_token, timer}), do: _ = Process.cancel_timer(timer)
+
+  defp reason_word(:agent_unavailable), do: "agent_unavailable"
+  defp reason_word(:scanner_stopped), do: "scan_stopped"
+  defp reason_word(_failed_read), do: "list_failed"
 
   defp written(state, {:ok, %{changed: n}}) when n > 0, do: watch_writes(state)
   defp written(state, _), do: state
@@ -596,6 +663,7 @@ defmodule FermixCore.Coding.Index do
 
   defp release(item) do
     Watcher.close(item.ports)
+    cancel(item.retry)
     if item.timer, do: Process.cancel_timer(elem(item.timer, 1))
     if item.active, do: Task.shutdown(item.active, :brutal_kill)
   end

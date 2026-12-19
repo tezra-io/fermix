@@ -166,6 +166,10 @@ defmodule FermixCore.Coding.Schema do
     """
   end
 
+  @doc "Why a source's list is incomplete, in the words an app reads."
+  @spec coverage_reason() :: String.t()
+  def coverage_reason, do: "ALTER TABLE coding_sources ADD COLUMN reason TEXT;"
+
   @spec login_status() :: String.t()
   def login_status do
     """

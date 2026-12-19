@@ -282,14 +282,20 @@ defmodule FermixCore.Coding.Pages do
       else: {:ok, Enum.reverse(page)}
   end
 
+  # An incomplete source says why, in the words of coding.schema.json.
   defp coverage(conn, s) do
     sql =
-      "SELECT vendor,coverage,observed_at FROM coding_sources WHERE home=? AND owner=? ORDER BY vendor"
+      "SELECT vendor,coverage,observed_at,reason FROM coding_sources WHERE home=? AND owner=? ORDER BY vendor"
 
     with {:ok, rows} <- DB.query_all(conn, sql, [s.home, s.owner]) do
-      {:ok, for([agent, state, at] <- rows, do: %{agent: agent, state: state, observed_at: at})}
+      {:ok, for([agent, state, at, why] <- rows, do: covered(agent, state, at, why))}
     end
   end
+
+  defp covered(agent, "incomplete", at, why) when is_binary(why),
+    do: %{agent: agent, state: "incomplete", observed_at: at, reason: why}
+
+  defp covered(agent, state, at, _why), do: %{agent: agent, state: state, observed_at: at}
 
   defp view([
          id,

@@ -3,6 +3,8 @@ defmodule FermixCore.Coding.Sources do
   Native discovery adapters. An explicit refresh uses a short-lived worker.
   File repair only reads local metadata. Neither route issues a model turn.
   """
+  require Logger
+
   alias FermixCore.Coding.ClaudeHost
   alias FermixCore.Coding.CodexRPC
   alias FermixCore.Coding.Discovery
@@ -16,8 +18,7 @@ defmodule FermixCore.Coding.Sources do
 
   @spec scan(map(), GenServer.server(), keyword()) :: {:ok, map()} | {:error, term()}
   def scan(%{vendor: "codex"} = source, store, opts) when is_list(opts) do
-    with {:ok, exe} <- Vendors.binary("codex", opts),
-         {:ok, conn} <- CodexRPC.open(exe, opts) do
+    with {:ok, conn} <- codex_app(opts) do
       try do
         Discovery.batch(
           source,
@@ -37,12 +38,44 @@ defmodule FermixCore.Coding.Sources do
     end
   end
 
+  # Claude Code's list of running sessions says who holds each one. Without
+  # it the sessions are still listed, their holds unknown until it is read
+  # again, and the list says why it is incomplete.
   def scan(%{vendor: "claude"} = source, store, opts) when is_list(opts) do
-    with {:ok, binary} <- Vendors.binary("claude", opts),
-         {:ok, list} <- ClaudeHost.agents(binary, opts) do
-      Discovery.batch(source, store, &claude_page(source, &1, list, opts), current(opts))
-    else
-      _ -> {:error, :agent_list_unavailable}
+    with {:ok, binary} <- cli("claude", opts) do
+      case ClaudeHost.agents(binary, opts) do
+        {:ok, list} ->
+          Discovery.batch(source, store, &claude_page(source, &1, list, opts), current(opts))
+
+        {:error, why} ->
+          Logger.warning("Claude Code's list of running sessions is unreadable: #{inspect(why)}")
+          fetch = &claude_page(source, &1, :passive, opts)
+          Discovery.batch(source, store, fetch, current(opts), "agent_list_unavailable")
+      end
+    end
+  end
+
+  defp codex_app(opts) do
+    with {:ok, exe} <- cli("codex", opts) do
+      case CodexRPC.open(exe, opts) do
+        {:ok, conn} ->
+          {:ok, conn}
+
+        {:error, why} ->
+          Logger.warning("Codex could not start to list its sessions: #{inspect(why)}")
+          {:error, :agent_unavailable}
+      end
+    end
+  end
+
+  defp cli(vendor, opts) do
+    case Vendors.binary(vendor, opts) do
+      {:ok, path} ->
+        {:ok, path}
+
+      {:error, why} ->
+        Logger.warning("The #{vendor} CLI is unavailable to list its sessions: #{inspect(why)}")
+        {:error, :agent_unavailable}
     end
   end
 
@@ -89,7 +122,7 @@ defmodule FermixCore.Coding.Sources do
   defp fetch_changes(groups, _, _) when map_size(groups) == 0, do: {:ok, []}
 
   defp fetch_changes(groups, s, opts) do
-    with {:ok, exe} <- Vendors.binary("codex", opts), {:ok, conn} <- CodexRPC.open(exe, opts) do
+    with {:ok, conn} <- codex_app(opts) do
       try do
         with {:ok, rows, _} <-
                Enum.reduce_while(groups, {:ok, [], conn}, &changed_page(s, opts, &1, &2)),
@@ -107,7 +140,7 @@ defmodule FermixCore.Coding.Sources do
     id = if archive, do: 3, else: 2
 
     with {:ok, reply, next} <- CodexRPC.call(conn, id, "thread/list", params),
-         {_, entries, _} <- codex_page(s, params, reply, opts) do
+         {:ok, entries, _} <- codex_page(s, params, reply, opts) do
       accepted =
         for %{native_id: key, source_path: path, stamp: stamp} = row <- entries,
             files[key] == {path, stamp},
@@ -119,8 +152,9 @@ defmodule FermixCore.Coding.Sources do
     end
   end
 
+  # A row Codex sent malformed is left out; it never buries the others.
   @spec codex_page(map(), map(), map(), keyword()) ::
-          {:ok | :incomplete, list(), map() | nil} | {:error, term()}
+          {:ok, list(), map() | nil} | {:error, term()}
   def codex_page(source, params, %{"data" => rows} = reply, opts)
       when is_list(rows) and length(rows) <= 50 do
     archive = params["archived"]
@@ -130,8 +164,9 @@ defmodule FermixCore.Coding.Sources do
     entries =
       for row <- rows, item = codex(row, archive, source, page_opts), item != :invalid, do: item
 
-    coverage = if length(entries) == length(rows), do: :ok, else: :incomplete
-    {coverage, entries, next}
+    skipped = length(rows) - length(entries)
+    if skipped > 0, do: Logger.debug("Code left out #{skipped} malformed Codex rows")
+    {:ok, entries, next}
   end
 
   def codex_page(_, _, _, _), do: {:error, :invalid_page}
@@ -211,16 +246,20 @@ defmodule FermixCore.Coding.Sources do
     if rollout_id(path) == id, do: NativeEvidence.codex_marker(path, stat)
   end
 
-  @spec claude_page(map(), String.t() | nil, list(), keyword()) ::
-          {:ok | :incomplete, list(), String.t() | nil} | {:error, term()}
+  # A transcript the computer cannot read yet, such as one still being
+  # written, is left for the next pass; it never fails the page.
+  @spec claude_page(map(), String.t() | nil, list() | :passive, keyword()) ::
+          {:ok, list(), String.t() | nil} | {:error, term()}
   def claude_page(%{dir: dir} = source, cursor, active, opts)
-      when is_binary(dir) and is_list(active) do
+      when is_binary(dir) and (is_list(active) or active == :passive) do
     with {:ok, files} <- files(dir, cursor) do
       opts = Folders.for_scan(opts)
       next = if length(files) > 50, do: Enum.at(files, 49)
       results = for path <- Enum.take(files, 50), do: claude_entry(path, source, active, opts)
       rows = for {:ok, row} <- results, do: row
-      if length(rows) == length(results), do: {:ok, rows, next}, else: {:incomplete, rows, next}
+      pending = length(results) - length(rows)
+      if pending > 0, do: Logger.debug("Code left #{pending} Claude transcripts pending")
+      {:ok, rows, next}
     end
   end
 

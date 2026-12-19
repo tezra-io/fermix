@@ -8,7 +8,7 @@ defmodule FermixCore.Coding.IndexTest do
   alias FermixTestSupport.SafeRm
   import ExUnit.CaptureLog
 
-  setup do
+  setup ctx do
     root = SafeRm.make_tmp_dir!("code-file-index")
     on_exit(fn -> SafeRm.rm_rf!(root) end)
     dir = Path.join(root, ".claude/projects")
@@ -38,9 +38,15 @@ defmodule FermixCore.Coding.IndexTest do
     report = fn s, result -> send(test, {:reported, s, result}) end
     opts = [home: Path.join(root, "fermix"), os_home: root, protected: []]
 
+    # A test tagged `failing: n` sees the first n scans fail.
+    failures = start_supervised!({Agent, fn -> ctx[:failing] || 0 end}, id: :failures)
+
     scan = fn s, server, options ->
       send(test, {:scan, s})
-      Discovery.batch(s, server, &Sources.claude_page(s, &1, [], options))
+
+      if Agent.get_and_update(failures, &{&1, &1 - 1}) > 0,
+        do: {:error, :rpc_rejected},
+        else: Discovery.batch(s, server, &Sources.claude_page(s, &1, [], options))
     end
 
     clock = start_supervised!({Agent, fn -> System.os_time(:second) end})
@@ -70,6 +76,16 @@ defmodule FermixCore.Coding.IndexTest do
   defp list(ctx) do
     {:ok, page} = MachineStore.operation({:catalog, {:list, ctx.source, %{}}}, server: ctx.store)
     page.rows
+  end
+
+  defp coverage(ctx) do
+    {:ok, page} = MachineStore.operation({:catalog, {:list, ctx.source, %{}}}, server: ctx.store)
+    page.coverage
+  end
+
+  defp retry(ctx) do
+    %{sources: %{{"h", "owner", "claude"} => %{retry: retry}}} = :sys.get_state(ctx.index)
+    retry
   end
 
   defp initial(ctx),
@@ -163,12 +179,46 @@ defmodule FermixCore.Coding.IndexTest do
     refute_received {:reported, _, _}
   end
 
-  test "a corrupt header never hides a valid row or fabricates a new one", ctx do
+  test "a corrupt header never hides a valid row, fabricates a new one or fails the agent", ctx do
     File.write!(file(ctx), initial(ctx))
     invalid = String.replace(file(ctx), @id, "99999999-2323-4123-b234-123456789abc")
     File.write!(invalid, "not json\n")
     assert :ok = Index.activate(ctx.source, ctx.index)
-    assert_receive {:reported, _, {:ok, %{changed: 1, coverage: :incomplete}}}, 10_000
+    assert_receive {:reported, _, {:ok, %{changed: 1, coverage: :complete}}}, 10_000
     assert [_] = list(ctx)
+    assert [%{agent: "claude", state: "complete"}] = coverage(ctx)
+  end
+
+  @tag failing: 1
+  test "a failed scan is retried on a schedule, and the list says why until one succeeds", ctx do
+    s = ctx.source
+    assert :ok = Index.activate(s, ctx.index)
+    assert_receive {:reported, ^s, {:error, :rpc_rejected}}
+    assert {token, timer} = retry(ctx)
+    assert [%{agent: "claude", state: "incomplete", reason: "list_failed"}] = coverage(ctx)
+    assert Process.read_timer(timer) in 1..30_000
+
+    send(ctx.index, {:retry, {"h", "owner", "claude"}, token})
+    assert_receive {:reported, ^s, {:ok, %{coverage: :complete}}}, 10_000
+    assert retry(ctx) == nil
+    assert [%{state: "complete"} = row] = coverage(ctx)
+    refute Map.has_key?(row, :reason)
+  end
+
+  @tag failing: 10
+  test "a scan that keeps failing is retried three times, then waits for a refresh", ctx do
+    s = ctx.source
+    assert :ok = Index.activate(s, ctx.index)
+    assert_receive {:reported, ^s, {:error, :rpc_rejected}}
+
+    for bound <- [30_000, 120_000, 600_000] do
+      assert {token, timer} = retry(ctx)
+      assert Process.read_timer(timer) in (div(bound, 2) + 1)..bound
+      send(ctx.index, {:retry, {"h", "owner", "claude"}, token})
+      assert_receive {:reported, ^s, {:error, :rpc_rejected}}, 10_000
+    end
+
+    assert retry(ctx) == nil
+    assert [%{state: "incomplete", reason: "list_failed"}] = coverage(ctx)
   end
 end

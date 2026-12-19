@@ -3,7 +3,11 @@ defmodule FermixCore.Coding.SourcesTest do
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Sources
   alias FermixCore.Coding.Transcript
+  alias FermixCore.Coding.WorkerManager
+  alias FermixCore.Harness.MachineStore
+  alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
+  import ExUnit.CaptureLog
 
   @id "1a2b3c4d-0001-4e5f-8a9b-0c1d2e3f4a01"
   setup do
@@ -83,10 +87,53 @@ defmodule FermixCore.Coding.SourcesTest do
     )
 
     assert {:ok, %{title: "Check retries"}} = Transcript.header(ctx.transcript)
+    # One transcript the computer cannot read yet leaves the page whole.
+    other = String.replace(ctx.transcript, @id, "1a2b3c4d-0001-4e5f-8a9b-0c1d2e3f4a09")
+    File.write!(other, "{\"type\":\"us")
     assert {:ok, [row], nil} = Sources.claude_page(ctx.source, nil, [], ctx.opts)
     assert row.holder == "idle"
     assert row.source == "cli"
     refute inspect(row) =~ "private prompt"
+  end
+
+  test "a scan whose Claude Code live list fails still lists the sessions and says why", ctx do
+    File.write!(ctx.transcript, user(ctx))
+    store = CodingStore.start!()
+
+    assert {:ok, :active} =
+             MachineStore.operation({:catalog, {:activate, ctx.source}}, server: store)
+
+    stub = Path.join(Path.dirname(ctx.project), "claude")
+    File.write!(stub, "#!/bin/sh\nexit 3\n")
+    File.chmod!(stub, 0o700)
+    File.mkdir_p!(ctx.opts[:home])
+
+    opts =
+      ctx.opts ++
+        [
+          worker: start_supervised!({WorkerManager, name: nil}),
+          find_executable: fn "claude" -> stub end,
+          user: "fixture",
+          path: "/bin:/usr/bin"
+        ]
+
+    log =
+      capture_log(fn ->
+        assert {:ok, %{changed: 1, coverage: {:incomplete, "agent_list_unavailable"}}} =
+                 Sources.scan(ctx.source, store, opts)
+      end)
+
+    assert log =~ "Claude Code"
+    list = MachineStore.operation({:catalog, {:list, ctx.source, %{}}}, server: store)
+    assert {:ok, %{rows: [task], coverage: [coverage]}} = list
+    assert %{state: "incomplete", reason: "agent_list_unavailable"} = coverage
+
+    # Who holds the session is unknown until Claude Code's list is read again.
+    grant = {:catalog, {:grant, ctx.source, task.folder_id, task.folder_revision}}
+    assert {:ok, :approved} = MachineStore.operation(grant, server: store)
+
+    assert {:ok, %{holder: "unknown"}} =
+             MachineStore.operation({:catalog, {:open, ctx.source, task.task_id}}, server: store)
   end
 
   test "busy and idle Claude processes still own the open session until the CLI releases it",
@@ -230,7 +277,7 @@ defmodule FermixCore.Coding.SourcesTest do
     row = %{"id" => @id, "cwd" => ctx.project, "updatedAt" => 2, "path" => file}
     params = Sources.codex_params(nil)
 
-    assert {:incomplete, [%{stamp: mark, source_path: ^file}], %{"archived" => true}} =
+    assert {:ok, [%{stamp: mark, source_path: ^file}], %{"archived" => true}} =
              Sources.codex_page(source, params, %{"data" => [%{}, row]}, ctx.opts)
 
     assert is_binary(mark)

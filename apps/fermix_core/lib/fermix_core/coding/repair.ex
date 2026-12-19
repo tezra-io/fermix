@@ -4,6 +4,8 @@ defmodule FermixCore.Coding.Repair do
   Claude headers are local. For Codex a new or changed rollout is verified
   against the account-scoped native index before it can acquire an identity.
   """
+  require Logger
+
   alias FermixCore.Coding.Sources
   alias FermixCore.Coding.Transcript
   alias FermixCore.Coding.Watcher
@@ -84,19 +86,16 @@ defmodule FermixCore.Coding.Repair do
          do: save(source, store, opts, rows, length(files), cursor)
   end
 
+  # A file the computer cannot read yet, such as one still being written
+  # or a rollout Codex has not indexed for this account, stays pending for
+  # the next change or pass; it never makes the agent's list incomplete.
   defp save(source, store, opts, rows, count, cursor) do
-    coverage = if count == length(rows), do: :complete, else: :incomplete
+    pending = count - length(rows)
+    if pending > 0, do: Logger.debug("Code left #{pending} #{source.vendor} files pending")
 
     with true <- Sources.current(opts).() or {:error, :profile_changed},
          {:ok, n} <- catalog(store, {:delta, source, rows}),
-         :ok <- coverage(store, source, coverage),
-         do: {:ok, %{changed: n, reads: count, after_file: cursor, coverage: coverage}}
-  end
-
-  defp coverage(_store, _s, :complete), do: :ok
-
-  defp coverage(store, s, :incomplete) do
-    with {:ok, :updated} <- catalog(store, {:incomplete, s}), do: :ok
+         do: {:ok, %{changed: n, reads: count, after_file: cursor}}
   end
 
   defp catalog(store, op), do: MachineStore.operation({:catalog, op}, server: store)
