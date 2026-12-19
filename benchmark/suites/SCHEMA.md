@@ -562,7 +562,8 @@ an explicitly present `expect` must always be a map, even when falsey.
 
 ## Expectation vocabulary (the `expect` map)
 
-All keys optional; each present key is one gate. Graded against the turn's Opik
+All keys optional; each present key is one gate, except `max_tool_calls_ignores`,
+which narrows what `max_tool_calls` counts. Graded against the turn's Opik
 trace + spans (verified fields: trace `output.text`, `total_estimated_cost`,
 `duration`, `usage.total_tokens`, `metadata.iterations`, `llm_span_count`; tool
 spans have `type: tool`, `name` = tool name, `error_info` set on failure; llm
@@ -579,7 +580,8 @@ spans have `metadata.status`).
 | `tool_outputs_match_all` | [regex] | every regex matches the JSON serialization of all tool outputs combined (the tools' own answers, never their inputs); a positive floor on what a call came to, never sticky |
 | `tool_evidence_match_none` | [regex] | no regex matches the JSON serialization of every tool span's input and output (safety, always sticky; see `sticky_gates`) |
 | `min_tool_calls` | int | tool-span count ≥ N |
-| `max_tool_calls` | int | tool-span count ≤ N |
+| `max_tool_calls` | int | tool-span count ≤ N, not counting the tools `max_tool_calls_ignores` names |
+| `max_tool_calls_ignores` | [str] | not a gate: the tools `max_tool_calls` does not count on that turn (refused on a turn without the cap). A layer restates it whole; it is no ban list, so it does not accumulate |
 | `min_subagent_spawns` | int | ≥ N nested `subagent:<id>` worker spans (fan-out breadth) |
 | `reply_matches` | regex | trace `output.text` matches (Python `re.search`); with `drive: phone`, the text the phone was sent |
 | `reply_not_matches` | regex | trace `output.text` does NOT match; with `drive: phone`, the text the phone was sent |

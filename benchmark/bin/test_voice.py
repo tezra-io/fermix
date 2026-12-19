@@ -124,6 +124,17 @@ def test_a_voice_case_loads_with_its_clips_as_its_one_turn(tmp_path):
     assert case.expect["wire"] == _WIRE
 
 
+
+def test_an_ignore_list_without_a_cap_is_refused_on_a_voice_case_too(tmp_path):
+    # A voice case has no turns until its clips become one, and the runner grades
+    # the case's own expect, so that is where the loader looks for the cap.
+    _fixtures(tmp_path)
+    case = _case("a", expect={"wire": dict(_WIRE),
+                              "max_tool_calls_ignores": ["open_loop_note"]})
+    problems = _problems(tmp_path, [case, _case("b")])
+    assert any("`max_tool_calls_ignores` narrows the `max_tool_calls` cap" in p
+               for p in problems), problems
+
 @pytest.mark.parametrize("override, fragment", [
     ({"query": "hello"}, "drop `query` and `turns`"),
     ({"turns": [{"query": "hello"}]}, "drop `query` and `turns`"),

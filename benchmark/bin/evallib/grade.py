@@ -536,7 +536,12 @@ def grade(trace: dict, spans: list[dict], expect: dict,
         add("min_tool_calls", len(v.tool_spans) >= n, f">= {n} tool calls (got {len(v.tool_spans)})")
     if "max_tool_calls" in expect:
         n = expect["max_tool_calls"]
-        add("max_tool_calls", len(v.tool_spans) <= n, f"<= {n} tool calls (got {len(v.tool_spans)})")
+        ignored = set(expect.get("max_tool_calls_ignores", ()))
+        counted = [name for name in v.tool_names if name not in ignored]
+        uncounted = sorted({name for name in v.tool_names if name in ignored})
+        detail = f"<= {n} tool calls (got {len(counted)}"
+        detail += f"; not counted: {', '.join(uncounted)})" if uncounted else ")"
+        add("max_tool_calls", len(counted) <= n, detail)
 
     if expect.get("reply_urls_in_evidence"):
         inventory = evidence_urls(v)

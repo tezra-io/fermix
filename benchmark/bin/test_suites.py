@@ -1253,3 +1253,53 @@ if __name__ == "__main__":
     # No third-party pytest plugins: the anthropic SDK imports anyio first, and its
     # autoloaded plugin would only warn that it could not be rewritten.
     sys.exit(pytest.main([__file__, "-q", "--disable-plugin-autoload"]))
+
+
+def test_max_tool_calls_ignores_needs_the_cap_it_narrows(tmp_path):
+    # An ignore list on a turn with no cap narrows nothing: the author meant a cap
+    # that is not there, so the loader refuses it instead of grading it as absent.
+    case = {"id": "case_a", "query": "first phrasing",
+            "expect": {"max_tool_calls_ignores": ["open_loop_note"]}}
+    problems = _problems(tmp_path, cases=[case, dict(FILLER_CASE)])
+    assert not any("unknown expect key" in p for p in problems), problems
+    assert any("`max_tool_calls_ignores` narrows the `max_tool_calls` cap" in p
+               for p in problems), problems
+
+
+@pytest.mark.parametrize("ignores", [[], [""], ["open_loop_note", 3]])
+def test_max_tool_calls_ignores_must_name_tools(tmp_path, ignores):
+    case = {"id": "case_a", "query": "first phrasing",
+            "expect": {"max_tool_calls": 0, "max_tool_calls_ignores": ignores}}
+    problems = _problems(tmp_path, cases=[case, dict(FILLER_CASE)])
+    assert not any("unknown expect key" in p for p in problems), problems
+    assert any("expect `max_tool_calls_ignores` must be a non-empty list of tool names" in p
+               for p in problems), (ignores, problems)
+
+
+def test_max_tool_calls_ignores_reaches_every_turn_from_the_defaults(tmp_path):
+    (tmp_path / "ignores.yaml").write_text("""suite: ignores
+title: Ignores
+risk: host_readonly
+defaults:
+  expect:
+    max_tool_calls: 0
+    max_tool_calls_ignores: [open_loop_note]
+scenarios:
+  - id: example
+    title: Example
+    tags: [example]
+    cases:
+      - id: two_turns
+        turns:
+          - query: first
+          - query: second
+      - id: strict
+        query: alone
+        expect: {max_tool_calls_ignores: [open_loop_list]}
+""")
+    two_turns, strict = suites.load_all(str(tmp_path))[0].scenarios[0].cases
+    assert [t.expect["max_tool_calls_ignores"] for t in two_turns.turns] == [
+        ["open_loop_note"], ["open_loop_note"]]
+    # Not a ban list: a case restates it whole, so it can narrow the defaults' list.
+    assert strict.turns[0].expect["max_tool_calls_ignores"] == ["open_loop_list"]
+

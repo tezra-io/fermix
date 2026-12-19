@@ -107,6 +107,10 @@ EXPECT_SPEC: dict[str, tuple] = {
     "tool_evidence_match_none": (list,),
     "min_tool_calls": (int,),
     "max_tool_calls": (int,),
+    # Not a gate of its own: the tools `max_tool_calls` does not count on that turn,
+    # such as the follow-ups and reminders Fermix keeps unasked by design (Open
+    # Loops). No ban list, so a layer restates it whole instead of adding to it.
+    "max_tool_calls_ignores": (list,),
     "min_subagent_spawns": (int,),
     "reply_matches": (str,),
     "reply_not_matches": (str,),
@@ -345,6 +349,10 @@ def _validate_expect(expect, where: str, problems: list[str]) -> None:
                 except re.error as exc:
                     problems.append(
                         f"{where}: expect `{key}` contains an invalid regex {pattern!r}: {exc}")
+        if key == "max_tool_calls_ignores" and (
+                not val or not all(isinstance(t, str) and t for t in val)):
+            problems.append(f"{where}: expect `{key}` must be a non-empty list of tool "
+                            f"names, got {val!r}")
         if key == "fixture_state":
             problems.extend(clause_problems(val, f"{where}: expect `fixture_state`"))
         if key == "workspace_paths_absent" and (
@@ -372,6 +380,18 @@ _PROHIBITION_KEYS = ("tools_none", "tools_none_succeeded")
 # Every ban list accumulates across defaults, case and turn: the tool bans and
 # `tool_evidence_match_none`, a ban read from the tools' own record.
 _BAN_LIST_KEYS = (*_PROHIBITION_KEYS, "tool_evidence_match_none")
+
+
+def _uncapped_ignores(expects: list[dict], cloc: str) -> list[str]:
+    """An ignore list on an expect without a cap narrows nothing; its author meant a
+    cap that is not there, so it is refused rather than graded as absent. `expects`
+    is what the runner grades: each turn's, or the case's own for a drive whose
+    turns come later (voice, cue, app)."""
+    if any("max_tool_calls_ignores" in expect and "max_tool_calls" not in expect
+           for expect in expects):
+        return [f"{cloc}: `max_tool_calls_ignores` narrows the `max_tool_calls` cap, "
+                "and an expect it reaches has none"]
+    return []
 
 
 def _final_turn_conflicts(case_declared: dict, turn_declared: dict, cloc: str) -> list[str]:
@@ -1197,6 +1217,7 @@ def _load_one(path: str, fixtures_dir: str, problems: list[str]) -> Suite | None
                                       awaits=waits[ti][0], after=waits[ti][1]))
                 if declared:
                     problems.extend(_final_turn_conflicts(case_declared, declared[-1][1], cloc))
+            problems.extend(_uncapped_ignores([t.expect for t in turns] or [case_expect], cloc))
 
             rubric = cs.get("rubric")
             if rubric is not None and not isinstance(rubric, str):

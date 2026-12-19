@@ -448,7 +448,7 @@ uv run bin/run_eval.py --tag host-safe-core --judge --dry-run
 uv run bin/run_eval.py --suite conversation --judge
 
 # Run specific scenarios, with the LLM judge on:
-uv run bin/run_eval.py --suite chief_of_staff \
+uv run bin/run_eval.py --suite chief_of_staff_briefings \
   --scenario briefing_reprioritization --judge
 
 # Every scenario in the host-read-only profile (higher risks stay excluded):

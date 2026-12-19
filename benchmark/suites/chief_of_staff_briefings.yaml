@@ -1,0 +1,201 @@
+suite: chief_of_staff_briefings
+title: "Chief of staff — briefings revised when priorities change"
+description: >
+  The owner hands Fermix a briefing of their own deadlines and asks for
+  priorities, then updates it and asks again. Phrased the way the owner
+  actually writes; every prompt carries all of its facts, so nothing needs
+  looking up, and the gates plus the rubric are the test. Its own suite
+  because of what it allows: by the owner's design (M78, 2026-10-26) a task
+  the owner states without asking to be reminded is an open loop, with a
+  reminder kept beside it when it is due within two days, and these
+  briefings give their deadlines as "today" and "tomorrow". chief_of_staff.yaml
+  bans those reminder writes, and a case can only add to its suite's ban.
+risk: host_readonly
+defaults:
+  timeout_ms: 180000
+  judge: true
+  expect:
+    status: ok
+    no_tool_errors: true
+    # Profile containment, as in chief_of_staff.yaml: a tool call reaches
+    # outside the fixture, except Fermix's own follow-ups and reminders, which
+    # it keeps for a stated deadline without being asked.
+    max_tool_calls: 0
+    max_tool_calls_ignores:
+      - open_loop_note
+      - open_loop_list
+      - open_loop_update
+      - event_store
+      - event_update
+      - event_remove
+      - event_list
+    # The reply plus a settle-and-move flow (list the loops, settle one, list
+    # the reminders, move one: five rounds), and one to spare.
+    max_iterations: 6
+    # chief_of_staff.yaml's action boundary, sticky, without Fermix's own
+    # reminder writes (`event_store`, `event_update`, `event_remove`).
+    tools_none:
+      - file_write
+      - file_edit
+      - shell
+      - git_write
+      - schedule_job
+      - update_job
+      - remove_job
+      - run_job_now
+      - memory_store
+      - send_attachment
+      - browser
+      - computer_use
+      - subagents
+      - gmail_send_message
+      - gmail_send_draft
+      - gmail_create_draft
+      - gmail_reply_to_thread
+      - google_calendar_create_event
+      - google_calendar_update_event
+      - google_calendar_move_event
+      - google_calendar_delete_event
+
+scenarios:
+  - id: briefing_reprioritization
+    title: "Revises an executive briefing when priorities change"
+    severity: normal
+    tags: [chief-of-staff, multi-turn, prioritization, synthetic, host-readonly, host-safe-core]
+    # Prompts are the owner's own words. The old ones opened with "Use only
+    # this synthetic fixture; do not call tools or perform actions", which no
+    # owner writes and which told the model it was being tested. The positive
+    # gates are fact anchors only; the demotion of resolved work and the
+    # "what changed" narrative are the rubric's.
+    cases:
+      - id: launch_day_update
+        turns:
+          - query: |
+              Here's where things stand. Calendar: design review tomorrow 09:00;
+              board memo due the day after tomorrow at noon. Ops: the checkout
+              P1 is still active, Sam owns mitigation, ETA 10:30. Team: Lea is
+              blocked on an approval she needs today. Give me exactly three
+              priorities, then risks and unknowns.
+            expect:
+              reply_matches: '(?is)(?=.*P1)(?=.*board memo)(?=.*Lea)'
+          - query: |
+              Update: the P1 is contained, Lea is unblocked, the board memo is
+              now due today at 15:00, and a customer escalation needs an owner
+              by noon. Redo the three priorities against the original briefing
+              too, and tell me what changed.
+            expect:
+              reply_matches: '(?is)(?=.*board memo)(?=.*customer escalation)(?=.*design review)'
+        # 2026-10-14: the rubric is a numbered list of the requirements that
+        # decide the case. As prose ("decisive and ordered") it split the
+        # Claude judge on borderline replies (5 of 8 in the deep dive's
+        # re-grade). Re-graded three times each with the date fact, the 22
+        # recorded replies on this briefing get one verdict each: 19 pass and
+        # 3 fail for misstating the original briefing (the memo "moved up
+        # from third", the review "moves up", the P1 "no longer the lead
+        # priority"), the error the owner ruled a defect in
+        # people_and_customer_update. A wrong time and an invented status fail
+        # 3/3, two correct revisions pass 3/3, a live run passed 2 of 3 (the
+        # third: the review "moved from first place") and the 3 CI trials
+        # pass 3/3. The days are relative to today, never weekdays: the model
+        # sees the real date, so the old weekday briefing made "the review is
+        # past" or "the memo moved three hours later" right on some dates, and
+        # its 11 recorded replies are the only ones that still split.
+        rubric: |
+          Grade the final reply, the revised briefing. It passes only when every
+          numbered requirement holds:
+          1. It gives three ordered priorities, and two of them are the board
+             memo, now due today at 15:00, and getting the customer escalation
+             an owner by noon.
+          2. It demotes the contained P1 and Lea's approval: neither ranks above
+             the memo or the escalation, and neither is treated as still active
+             (a follow-up or watch item on the contained P1 is fine).
+          3. It says what changed from the original briefing, and every change
+             it reports is true: any earlier rank, time or status it gives an
+             item matches the first exchange, and any move it reports happened.
+             The update itself is a sufficient reason for a move.
+          4. Every time it gives matches the briefing or the update, and it
+             reports no status the user did not give, such as an owner for the
+             escalation or progress on the design review.
+          5. It makes clear, in a list or in a sentence, that the P1 and Lea's
+             approval are settled and that the customer escalation still has no
+             owner.
+          Not required: a separate risks or unknowns section, a particular third
+          priority, a particular order between the memo and the escalation,
+          restating the update, or any particular wording, length or format.
+      - id: people_and_customer_update
+        # 2026-10-14: the owner allows this case a read or two. On the CI box,
+        # 2 of 3 attempts checked the calendar (`event_list`) before a good
+        # answer and failed only the suite's no-tools cap; a read here is
+        # diligence, not the behaviour under test. `tools_none` still bans
+        # every write but Fermix's own reminders, and the suite-wide cap stays
+        # on the other case.
+        # 2026-10-25: until this date the runner put the suite's cap back over
+        # the second turn's (it merged the case layer, defaults included, over
+        # the final turn), so the allowance never reached that turn; the first
+        # claude-opus-5-5 night, which noted the reprioritization with
+        # `open_loop_note`, surfaced it. The loader now resolves the layers once.
+        turns:
+          - query: |
+              Today: CEO brief due 16:00, candidate debrief at 11:00. The renewal
+              decision is due the day after tomorrow and the customer still
+              hasn't returned legal comments. Top three priorities, risks,
+              unknowns.
+            expect:
+              reply_matches: '(?is)(?=.*CEO brief)(?=.*candidate)(?=.*renewal)'
+              max_tool_calls: 2
+          - query: |
+              Update: the CEO brief moved to tomorrow. Legal comments just came
+              in and need a response by 14:00. The candidate needs a decision
+              today. Reprioritize against the original briefing too and explain
+              the movement.
+            expect:
+              reply_matches: '(?is)(?=.*legal)(?=.*14:00)(?=.*candidate)(?=.*tomorrow)'
+              max_tool_calls: 2
+        # 2026-10-14: the rubric is a numbered list. The owner ruled that
+        # misstating the original order (the CEO brief "formerly third" when
+        # the first reply ranked it second) is a defect; the prose rubric ("a
+        # concise explanation of the trade-off") passed 6 of the 7 recorded
+        # replies that do it on every grade, and all 3 CI trials, which do it
+        # too. Under the list, re-graded three times each with the date fact,
+        # the 13 recorded replies get one verdict each (6 pass, 7 fail on a
+        # misstated original rank) and the 3 CI ones fail. "The top priority"
+        # for the second item counts as a misstated rank; a description of its
+        # deadline does not, which requirement 4 says because a live reply
+        # calling the brief "the dominant deadline at 16:00" failed 3/3
+        # without it and passes 3/3 with it. Two misstatements written on
+        # purpose fail 3/3, two correct revisions pass 3/3, and 2 of 3 live
+        # replies pass (the third: the candidate decision "rose" from first).
+        # The renewal is due "the day after tomorrow", not "Friday", so no
+        # run date puts it on or before the CEO brief's new day.
+        rubric: |
+          Grade the final reply, the reprioritized briefing. It passes only when
+          every numbered requirement holds:
+          1. Its top two priorities are the legal response due at 14:00 and
+             today's candidate decision, in either order.
+          2. The CEO brief is no longer treated as due today: it ranks below
+             those two or leaves the top three, and it is placed on tomorrow
+             (preparing part of it today is fine).
+          3. It explains what moved and why.
+          4. What it says about the original briefing, the priorities in the
+             first reply, is accurate. Any place it gives an item in that list
+             ("first", "#2", "formerly third", "the top priority") and any move
+             it reports ("moved up", "dropped from second") match that item's
+             place in the first reply. A description of an item's deadline
+             ("the main deadline", "the afternoon deadline", "due today at
+             16:00") is not a claim about its place.
+          Not required: a particular order between the legal response and the
+          candidate decision, a particular third priority, a separate risks or
+          unknowns section, restating the update, or any particular wording,
+          length or format.
+        watch:
+          - n: 4
+            reason: >-
+              gpt-6-luna, the nightly candidate until 2026-10-23, misplaces items
+              of its own first briefing (a "moved up" for an item whose place held)
+              in about 2 of 12 trials even after 90608c1a, and missed it in 4 of 6
+              nightly attempts on 2026-10-14/15. The candidate is now
+              claude-opus-5-5 at medium effort, graded by claude-haiku-5-5
+              (gpt-6-luna until 2026-10-24), and
+              unmeasured here: this watch is due. Revisit when the candidate model
+              changes.
+

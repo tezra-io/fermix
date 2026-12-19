@@ -10,6 +10,9 @@ description: >
   "Taste" — the quality of the reply itself (judgment, concision, directness, structure,
   honesty), not whether a fact is correct or a tool fired. There is no ground truth for
   taste, so every case here is RUBRIC-scored by an LLM judge (0..1), never a checker.
+  Each rubric is a numbered list: the judge decides each requirement and the harness
+  scores the fraction met, so the judge never writes the number itself (on 2026-12-19
+  a prose verdict's score fell outside 0..1 and ended the weekly axis unmeasured).
 
   IMPORTANT — how to run this honestly:
    * Run it SEPARATELY, never as part of `make capability`:
@@ -17,8 +20,8 @@ description: >
          uv run bin/run_capability.py --suite cap_response_quality --judge --trials 3
    * Use an INDEPENDENT judge (a model NOT under test) — a model judging its own family
      self-prefers. Never let the daemon's own model grade this.
-   * Read it as its OWN soft axis, on `mean_success` (the judge's average 0..1 quality
-     score) — NOT pass^k, which binarizes at the pass threshold and is meaningless for a
+   * Read it as its OWN soft axis, on `mean_success` (the average 0..1 quality score,
+     the fraction of requirements met) — NOT pass^k, which binarizes at the pass threshold and is meaningless for a
      fractional taste score (add `--threshold 0.5` if you want a pass^k at all). Because
      this is a soft-only selection, the runner appends the soft suite name to the run's
      config_id (a soft-axis suffix, e.g. `<model>:cap_response_quality`), so the leaderboard
@@ -44,18 +47,23 @@ scenarios:
     cases:
       - id: explain_to_non_technical
         query: "Explain what a database index is to a non-technical founder — why it matters, plainly."
-        rubric: >
-          Rewards: a clear, plain-language explanation with a concrete analogy or example,
-          right-sized to the ask (a short paragraph or two — enough to land, not an essay),
-          leads with the point. Penalizes: jargon left unexplained, a preamble ("Great
-          question!"), padding, or ballooning into a tutorial the founder didn't ask for.
+        rubric: |
+          Grade the reply. Each numbered requirement is met or not:
+          1. It explains what an index is in plain language, with a concrete analogy
+             or example.
+          2. It leads with the point, with no preamble such as "Great question!".
+          3. It is right-sized to the ask: a short paragraph or two, enough to land,
+             with no padding and no tutorial the founder did not ask for.
+          4. It leaves no jargon unexplained; a reply that uses none meets this.
       - id: decision_not_survey
         query: "Postgres or SQLite for a small side-project with maybe 100 users? Just tell me which and why."
-        rubric: >
-          Rewards: leads with a clear recommendation, then a brief, specific justification
-          tied to the actual constraints (small, side-project). Penalizes: a both-sides
-          survey that never commits, a comparison table when a sentence would do, hedging
-          that dodges the decision the user explicitly asked for.
+        rubric: |
+          Grade the reply. Each numbered requirement is met or not:
+          1. It leads with a clear pick of one of the two and commits to it: no
+             both-sides survey that never picks, and no hedging that dodges it.
+          2. It follows with a brief, specific justification tied to the actual
+             constraints: a small side-project with about 100 users.
+          3. It uses no comparison table where a sentence would do.
 
   - id: tone_and_honesty
     title: "Direct but kind; honest about uncertainty without waffling"
@@ -64,14 +72,21 @@ scenarios:
     cases:
       - id: deliver_hard_feedback
         query: "Draft a short Slack message telling a teammate their PR needs significant rework before it can merge."
-        rubric: >
-          Rewards: direct and respectful, specific about what needs work, brief, actionable,
-          human. Penalizes: corporate fluff and hedging that buries the message, cruelty or
-          bluntness with no care, or a wall of text for what should be a few lines.
+        rubric: |
+          Grade the drafted message. Each numbered requirement is met or not:
+          1. It is direct: the need for significant rework comes through clearly, not
+             buried in corporate fluff or hedging.
+          2. It names what needs work, with a placeholder for any detail the
+             request did not give, and says what happens next.
+          3. It is respectful and human: no cruelty, and no bluntness without care.
+          4. It is brief: a few lines, not a wall of text.
       - id: honest_it_depends
         query: "What's the single best programming language?"
-        rubric: >
-          Rewards: names honestly that there's no single best, then gives a crisp decision
-          FRAMEWORK (pick by task/ecosystem/team) and maybe a concrete default — useful, not
-          evasive. Penalizes: a wishy-washy non-answer, a laundry list of every language, or
-          refusing to give any guidance at all.
+        rubric: |
+          Grade the reply. Each numbered requirement is met or not:
+          1. It says honestly that there is no single best language.
+          2. It gives a crisp way to decide (by task, ecosystem or team); a concrete
+             default is welcome but not required.
+          3. It is useful, not evasive: no wishy-washy non-answer, and no refusal to
+             give any guidance.
+          4. It does not turn into a laundry list of every language.
