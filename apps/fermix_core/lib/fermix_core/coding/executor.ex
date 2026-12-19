@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Capacity
   alias FermixCore.Coding.Executor.Challenge
+  alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Execution
   alias FermixCore.Coding.Executor.Files
   alias FermixCore.Coding.Executor.Folders
@@ -20,7 +21,6 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Executor.Spec
   alias FermixCore.Coding.Executor.Tail
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Store.ConfigReview
   alias FermixCore.Coding.Store.Recovery
   alias FermixCore.Harness.MachineStore
 

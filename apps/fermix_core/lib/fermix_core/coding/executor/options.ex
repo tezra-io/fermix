@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.Executor.Options do
   approved folder and configuration revision. A preference is a local
   setting. A draft override never writes provider or Fermix configuration.
   """
+  alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Live
@@ -11,7 +12,6 @@ defmodule FermixCore.Coding.Executor.Options do
   alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Executor.ReviewPolicy
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Store.ConfigReview
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig
 
