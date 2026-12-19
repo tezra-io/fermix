@@ -51,13 +51,13 @@ defmodule FermixCore.Harness.MachineStore do
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.BootIdentity
   alias FermixCore.Coding.Executor.ReviewPolicy
-  alias FermixCore.Coding.Home.Cutover
   alias FermixCore.Coding.Home.Follow
   alias FermixCore.Coding.Store.Admission
   alias FermixCore.Coding.Store.Binding
   alias FermixCore.Coding.Store.BriefStore
   alias FermixCore.Coding.Store.Catalog
   alias FermixCore.Coding.Store.ConfigReview
+  alias FermixCore.Coding.Store.Cutover
   alias FermixCore.Coding.Store.Journal
   alias FermixCore.Coding.Store.LoginStatus
   alias FermixCore.Coding.Store.OneShot
