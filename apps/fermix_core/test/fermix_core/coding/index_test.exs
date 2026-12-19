@@ -51,23 +51,29 @@ defmodule FermixCore.Coding.IndexTest do
 
     clock = start_supervised!({Agent, fn -> System.os_time(:second) end})
 
-    index =
-      start_supervised!(
-        {Index,
-         [
-           name: nil,
-           clock: fn -> Agent.get(clock, & &1) end,
-           store: store,
-           watch: watch,
-           report: report,
-           profile_mark: fn _ -> :fixture end,
-           scan: scan,
-           source_opts: opts,
-           enabled?: fn -> true end
-         ]}
-      )
+    index_opts = [
+      name: nil,
+      clock: fn -> Agent.get(clock, & &1) end,
+      store: store,
+      watch: watch,
+      report: report,
+      profile_mark: fn _ -> :fixture end,
+      scan: scan,
+      source_opts: opts,
+      enabled?: fn -> true end
+    ]
 
-    %{index: index, source: source, project: project, store: store, opts: opts, clock: clock}
+    index = start_supervised!({Index, index_opts})
+
+    %{
+      index: index,
+      index_opts: index_opts,
+      source: source,
+      project: project,
+      store: store,
+      opts: opts,
+      clock: clock
+    }
   end
 
   @id "10101010-2345-4789-b010-111111111111"
@@ -158,6 +164,21 @@ defmodule FermixCore.Coding.IndexTest do
     assert list(ctx) == []
     Index.hint(ctx.index, s, file(ctx))
     assert Index.status(ctx.index) == %{}
+  end
+
+  test "a sign-out unloads the retained sessions of that profile", ctx do
+    s = ctx.source
+    registry = :"index_registry_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    child = {Index, Keyword.put(ctx.index_opts, :registry, registry)}
+    index = start_supervised!(Supervisor.child_spec(child, id: :signed_out))
+    profile = {s.home, s.owner, s.vendor}
+    {:ok, _} = Registry.register(registry, :retained, {"thread", "lease", profile})
+    assert :ok = Index.activate(s, index)
+    assert_receive {:reported, ^s, {:ok, _}}
+    refute_received :release
+    assert :ok = Index.suspend(profile, :signed_out, index)
+    assert_receive :release
   end
 
   test "a session another app wrote to changes its row again when that minute ends", ctx do

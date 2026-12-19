@@ -310,6 +310,44 @@ defmodule FermixCore.Coding.CatalogTest do
     assert %{4 => ^free} = state.()
   end
 
+  test "a session Fermix keeps loaded stays Fermix's, whatever the live list or a read says",
+       ctx do
+    s = %{ctx.source | vendor: "claude"}
+    row = %{entry(2, ctx) | agent: "claude", holder: "idle"}
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    assert {:ok, 1} = catalog(ctx, {:page, s, [row], nil, :complete})
+    assert [%{task_id: task}] = list(ctx, s)
+    assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
+    assert {:ok, %{thread_id: thread}} = catalog(ctx, {:open, s, task})
+    machine = &MachineStore.operation(&1, server: ctx.store)
+
+    claim = %{
+      holder: thread,
+      source: :code,
+      roots: [ctx.folder],
+      generation: "lease",
+      actor: "phone",
+      home: "home1",
+      request_id: "request",
+      digest: "digest",
+      action: "continue",
+      expected_rev: 0,
+      limit: 1
+    }
+
+    assert {:ok, {:new, ^thread}} = machine.({:reserve, claim})
+    assert {:ok, :dispatching} = machine.({:dispatch, thread, "lease", "worker", 4242})
+    assert {:ok, :idle} = machine.({:idle, thread, "lease"})
+
+    later = System.os_time(:second) + 60
+    assert {:ok, []} = catalog(ctx, {:holders, s, ["native_2"], later})
+    assert {:ok, _} = catalog(ctx, {:delta, s, [%{row | holder: "external", updated_at: 3}]})
+    assert [%{holder: "idle", activity: "idle"}] = list(ctx, s)
+
+    assert {:ok, :released} = machine.({:reaped, thread, "lease", "worker", 4242})
+    assert {:ok, [^task]} = catalog(ctx, {:holders, s, ["native_2"], later})
+  end
+
   test "a Codex session marked open elsewhere still offers a turn as a try, a Claude one does not",
        ctx do
     c = %{ctx.source | vendor: "claude"}

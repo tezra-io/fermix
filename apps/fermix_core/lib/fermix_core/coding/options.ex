@@ -7,6 +7,7 @@ defmodule FermixCore.Coding.Options do
   alias FermixCore.Coding.ConfigReview
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Host
+  alias FermixCore.Coding.Live
   alias FermixCore.Coding.Permissions
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Provider
@@ -110,7 +111,8 @@ defmodule FermixCore.Coding.Options do
     end
   end
 
-  @spec prepare(map(), map(), map()) :: {:ok, map()} | {:error, term()}
+  @doc "The launch plan of a Send, and the host facts it was built from."
+  @spec prepare(map(), map(), map()) :: {:ok, map(), map()} | {:error, term()}
   def prepare(t, req, s) when is_map(t) and is_map(req) and is_map(s) do
     with {:ok, info} <- look(s, t),
          :ok <- fresh(info.view, req),
@@ -124,7 +126,8 @@ defmodule FermixCore.Coding.Options do
         mode_id: p["mode"] || p["sandbox"]
       }
 
-      Provider.plan(t, info.host, selected, vendor_opts(s))
+      with {:ok, plan} <- Provider.plan(t, info.host, selected, vendor_opts(s)),
+           do: {:ok, plan, info.host}
     end
   end
 
@@ -224,14 +227,25 @@ defmodule FermixCore.Coding.Options do
   end
 
   defp look(s, t) do
-    inspect_agent = Keyword.get(s.opts, :inspect_agent, &Provider.inspect_agent/2)
-
     with :ok <- ConfigReview.before_launch(s, t),
          {:ok, files} <- VendorConfig.project(t.root, t.cwd),
          {:ok, login, opts} <- account(s, t),
-         {:ok, host} <- inspect_agent.(Map.put(t, :cli_version, login[:version]), opts),
+         {:ok, host} <- agent_facts(s, t, login, opts),
          {:ok, {pref, rev}} <- catalog(s, {:preference, s, t.agent, t.account_id}) do
       {:ok, build(s, t, host, pref, rev, files)}
+    end
+  end
+
+  # A session Fermix keeps loaded runs its next turn in the process these
+  # facts describe, so no settings probe starts another one.
+  defp agent_facts(s, t, login, opts) do
+    case Live.loaded(s, t) do
+      %{host: %{} = host} ->
+        {:ok, host}
+
+      _ ->
+        inspect_agent = Keyword.get(s.opts, :inspect_agent, &Provider.inspect_agent/2)
+        inspect_agent.(Map.put(t, :cli_version, login[:version]), opts)
     end
   end
 

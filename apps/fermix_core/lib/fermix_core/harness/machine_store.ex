@@ -409,7 +409,27 @@ defmodule FermixCore.Harness.MachineStore do
   # turn settled and writes nothing.
   defp observe(state, pid, {:turn, {:begin, %{observe: scope}}}, {:ok, {:new, r}}) do
     ref = Process.monitor(pid)
+    state = unwatch_loaded(state, {r.thread_id, r.generation})
     Map.update(state, :observers, %{ref => {scope, r}}, &Map.put(&1, ref, {scope, r}))
+  end
+
+  # A turn that leaves its session loaded is done with its copies. Its owner
+  # is watched on as the session's: an owner lost before the worker confirms
+  # the unload leaves the session releasing, still counted, for the fence
+  # check to prove gone.
+  defp observe(state, _, {:turn, {:settle, r, _, :idle}}, {:ok, _}) do
+    case Enum.find(Map.get(state, :observers, %{}), fn {_, {_, seen}} ->
+           seen.turn_id == r.turn_id
+         end) do
+      {ref, {scope, _}} ->
+        ReviewPolicy.release(scope[:scratch])
+        :ok = Attachments.release(scope[:attached])
+        loaded = Map.put(Map.get(state, :loaded, %{}), ref, {r.thread_id, r.generation})
+        %{Map.put(state, :loaded, loaded) | observers: Map.delete(state.observers, ref)}
+
+      nil ->
+        state
+    end
   end
 
   defp observe(
@@ -435,6 +455,19 @@ defmodule FermixCore.Harness.MachineStore do
   end
 
   defp observe(state, _, _, _), do: state
+
+  defp unwatch_loaded(%{loaded: loaded} = state, session) do
+    case Enum.find(loaded, fn {_, entry} -> entry == session end) do
+      {ref, _} ->
+        Process.demonitor(ref, [:flush])
+        %{state | loaded: Map.delete(loaded, ref)}
+
+      nil ->
+        state
+    end
+  end
+
+  defp unwatch_loaded(state, _session), do: state
 
   @impl true
   def handle_info(message, state) do
@@ -463,6 +496,24 @@ defmodule FermixCore.Harness.MachineStore do
     end
 
     {:noreply, committed(%{state | presets: rest})}
+  end
+
+  defp notice({:DOWN, ref, :process, _, _}, %{loaded: loaded} = state)
+       when is_map_key(loaded, ref) do
+    {{holder, generation}, rest} = Map.pop(loaded, ref)
+
+    case Admission.execute(state.conn, {:releasing, holder, generation}) do
+      {:ok, :releasing} ->
+        :releasing
+
+      {:error, :stale_generation} ->
+        :released
+
+      {:error, reason} ->
+        Logger.error("Could not mark a lost coding session releasing: #{inspect(reason)}")
+    end
+
+    {:noreply, committed(%{state | loaded: rest})}
   end
 
   defp notice({:DOWN, ref, :process, _, reason}, %{observers: observers} = state)

@@ -16,8 +16,11 @@ defmodule FermixCore.Coding.OptionsTest do
     store = CodingStore.start!()
     {:ok, executor} = MachineStore.operation(:executor_id, server: store)
     check = fn v, _ -> %{vendor: v, ready: true, account_id: "acct"} end
+    active = :"options_active_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :unique, name: active})
 
     opts = [
+      active: active,
       store: store,
       inspect_agent: &agent/2,
       check: check,
@@ -85,6 +88,36 @@ defmodule FermixCore.Coding.OptionsTest do
      }}
   end
 
+  test "a session Fermix keeps loaded is described by the facts it was loaded with, not a new probe",
+       ctx do
+    active = ctx.scope.opts[:active]
+    test = self()
+
+    probe = fn task, opts ->
+      send(test, :probed)
+      agent(task, opts)
+    end
+
+    s = %{ctx.scope | opts: Keyword.put(ctx.scope.opts, :inspect_agent, probe)}
+    t = Map.merge(ctx.task, %{task_id: "task-1", thread_id: "thread-1", native_id: "native-1"})
+    stale = %{"policy_revision" => "elsewhere"}
+
+    assert {:error, :stale_options} = Options.prepare(t, stale, s)
+    assert_received :probed
+
+    {:ok, host} = agent(t, [])
+    loaded = %{thread_id: "thread-1", agent: "codex", account_id: "acct", host: host}
+    key = {s.home, s.executor_id, s.owner, "task-1"}
+    {:ok, _} = Registry.register(active, key, {:idle, loaded})
+    assert {:error, :stale_options} = Options.prepare(t, stale, s)
+    refute_received :probed
+
+    # Another thread of the same task is not what was loaded.
+    other = %{t | thread_id: "thread-2"}
+    assert {:error, :stale_options} = Options.prepare(other, stale, s)
+    assert_received :probed
+  end
+
   test "Claude uses its own host-reported modes, keeps native permissions separate from the Bash sandbox, and never takes free-form flags",
        ctx do
     req = %{ctx.req | "agent" => "claude"}
@@ -108,7 +141,7 @@ defmodule FermixCore.Coding.OptionsTest do
         "model_id" => hd(view.models).id
       })
 
-    assert {:ok, plan} = Options.prepare(task, selected, ctx.scope)
+    assert {:ok, plan, _host} = Options.prepare(task, selected, ctx.scope)
     assert plan.driver == "claude"
     assert "--session-id" in plan.argv
     assert "auto" in plan.argv and "stdio" in plan.argv
@@ -281,7 +314,7 @@ defmodule FermixCore.Coding.OptionsTest do
     send =
       Map.merge(first, %{"model_id" => List.last(keys), "policy_revision" => one.policy_revision})
 
-    assert {:ok, %{model: "model-120"}} = Options.prepare(ctx.task, send, target)
+    assert {:ok, %{model: "model-120"}, _host} = Options.prepare(ctx.task, send, target)
   end
 
   test "an unknown native session policy requires a deliberate choice", ctx do
@@ -303,7 +336,7 @@ defmodule FermixCore.Coding.OptionsTest do
     attrs = %{"policy_revision" => view.policy_revision}
     assert {:error, :permission_required} = Options.prepare(t, attrs, ctx.scope)
 
-    assert {:ok, plan} =
+    assert {:ok, plan, _host} =
              Options.prepare(
                t,
                Map.put(attrs, "permission_id", hd(view.permissions).id),
@@ -334,7 +367,7 @@ defmodule FermixCore.Coding.OptionsTest do
       "permission_id" => hd(view.permissions).id
     }
 
-    assert {:ok, %{driver: "codex"}} = Options.prepare(fork, attrs, ctx.scope)
+    assert {:ok, %{driver: "codex"}, _host} = Options.prepare(fork, attrs, ctx.scope)
   end
 
   test "a saved permission is a local account preference and never a CLI configuration edit",
@@ -385,7 +418,7 @@ defmodule FermixCore.Coding.OptionsTest do
         "effort_id" => hd(model.efforts).id
       })
 
-    assert {:ok, spec} = Options.prepare(ctx.task, send, ctx.scope)
+    assert {:ok, spec, %{version: "0.177.4"}} = Options.prepare(ctx.task, send, ctx.scope)
     assert spec.argv == ~w(app-server --listen stdio://)
 
     assert spec.model == "alpha" and spec.effort == "medium" and

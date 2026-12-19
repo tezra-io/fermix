@@ -345,8 +345,10 @@ defmodule FermixCore.Coding.Index do
        when reason not in [:account_changed, :signed_out, :expired, :not_permitted],
        do: catalog(state, {:pause, s, :checking})
 
+  # A sign-out also unloads the sessions this profile keeps loaded.
   defp suspend_profile(state, s, reason) do
     with {:ok, :revoked} = result <- catalog(state, {:revoke, Map.put(s, :suspended, reason)}) do
+      :ok = Live.release(state.registry, {s.home, s.owner, s.vendor})
       :ok = Follow.reconcile(registry: state.registry)
       result
     end

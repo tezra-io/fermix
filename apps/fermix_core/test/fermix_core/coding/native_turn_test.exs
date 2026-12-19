@@ -7,6 +7,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
   alias FermixCore.Coding.Index
   alias FermixCore.Coding.Live
   alias FermixCore.Coding.Service
+  alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
@@ -362,6 +363,210 @@ defmodule FermixCore.Coding.NativeTurnTest do
     id = receipt.task_id
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
     assert %{last_result: "completed", failure: nil} = detail(ctx, id)
+  end
+
+  # Sends a turn whose CLI is `steps`, or the steps a function of the
+  # checkout makes, with the request fields `fields`.
+  defp turn(ctx, agent, steps, fields) do
+    prepare = fn task, req, opts ->
+      steps = if is_function(steps, 1), do: steps.(task.cwd), else: steps
+      CodingDriver.provider(agent, steps).(task, req, opts)
+    end
+
+    s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, prepare)}
+    Service.call(s, request(s, "turn", Map.put_new(fields, "text", "Check the totals")))
+  end
+
+  # Codex opening native thread `thread` in `cwd` and starting its turn.
+  defp opening(thread, cwd) do
+    opened = %{
+      "thread" => %{"id" => thread},
+      "cwd" => cwd,
+      "approvalPolicy" => "on-request",
+      "approvalsReviewer" => "user",
+      "sandbox" => %{"type" => "workspaceWrite"},
+      "model" => "fixture-model",
+      "modelProvider" => "openai"
+    }
+
+    [
+      {:read, "init"},
+      {:frame, %{"id" => 1, "result" => %{"userAgent" => "fermix/0.180.0"}}},
+      {:read, "initialized"},
+      {:read, "sessions"},
+      {:frame, %{"id" => 2, "result" => opened}},
+      {:read, "sent"},
+      {:frame, %{"id" => 3, "result" => %{"turn" => %{"id" => "turn-A"}}}}
+    ]
+  end
+
+  # A session of its own native thread that then runs `steps`.
+  defp session(thread, steps), do: fn cwd -> opening(thread, cwd) ++ steps end
+
+  defp new_turn(ctx, steps, folder) do
+    fields = %{
+      "intent" => "start",
+      "agent" => "codex",
+      "account_id" => "userA",
+      "folder_id" => folder,
+      "expected_rev" => 0
+    }
+
+    turn(ctx, "codex", steps, fields)
+  end
+
+  # Grants a new folder named `name` beside the checkout.
+  defp folder(ctx, name) do
+    File.mkdir_p!(Path.join(Path.dirname(ctx.project), name))
+    assert {:ok, %{folders: folders}} = Service.call(ctx.s, request(ctx.s, "folders"))
+    %{folder_id: id, revision: rev} = Enum.find(folders, &(&1.name == name))
+    grant = request(ctx.s, "grant", %{"folder_id" => id, "expected_rev" => rev})
+    assert {:ok, _} = Service.call(ctx.s, grant)
+    id
+  end
+
+  defp owner(ctx, id) do
+    s = ctx.s
+    assert [entry] = Registry.lookup(s.opts[:active], {s.home, s.executor_id, s.owner, id})
+    entry
+  end
+
+  defp done(turn, thread \\ "thread-A") do
+    params = %{"threadId" => thread, "turn" => %{"id" => turn, "status" => "completed"}}
+    %{"method" => "turn/completed", "params" => params}
+  end
+
+  # A Codex turn that leaves nothing running, after which the CLI waits.
+  defp resident, do: [:handshake, :started, {:frame, done("turn-A")}, {:read, "next"}]
+
+  # A retained session on the checkout; returns its task and live owner.
+  defp retained(ctx, steps) do
+    id = start(ctx, "codex", steps).task_id
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    {pid, _} = owner(ctx, id)
+    assert %{rest: {:idle, _}} = :sys.get_state(pid)
+    assert {^pid, {:idle, _}} = owner(ctx, id)
+    {id, pid}
+  end
+
+  test "a finished Codex turn stays loaded, and the next Send reuses its process and slot", ctx do
+    steps = [
+      :handshake,
+      :started,
+      {:frame, done("turn-A")},
+      {:read, "next"},
+      {:frame, %{"id" => 4, "result" => %{"turn" => %{"id" => "turn-B"}}}},
+      {:frame, done("turn-B")},
+      {:read, "end"}
+    ]
+
+    {id, pid} = retained(ctx, steps)
+    refute Live.active?(ctx.s, id)
+    assert %{holder: "idle", activity: "idle", last_result: "completed"} = detail(ctx, id)
+    %{stream: %{pgid: pgid}, r: %{turn_id: first}} = :sys.get_state(pid)
+
+    fields = %{
+      "intent" => "continue",
+      "task_id" => id,
+      "text" => "And the tax",
+      "expected_rev" => detail(ctx, id).revision
+    }
+
+    assert {:ok, %{turn_id: second}} = turn(ctx, "codex", steps, fields)
+    assert second != first
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert {^pid, {:idle, _}} = owner(ctx, id)
+    assert %{stream: %{pgid: ^pgid}} = :sys.get_state(pid)
+    assert [_one_launch] = lines(ctx, "sessions")
+    assert [%{"id" => 4, "method" => "turn/start"} = sent] = lines(ctx, "next")
+    assert Jason.encode!(sent) =~ "And the tax"
+  end
+
+  test "a Send with choices the kept session was not loaded with unloads it and loads afresh",
+       ctx do
+    {id, pid} = retained(ctx, resident())
+    ref = Process.monitor(pid)
+    prepare = CodingDriver.provider("codex", resident(), %{effort: "high"})
+    s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, prepare)}
+
+    fields = %{
+      "intent" => "continue",
+      "task_id" => id,
+      "text" => "Again, carefully",
+      "expected_rev" => detail(ctx, id).revision
+    }
+
+    assert {:ok, _} = Service.call(s, request(s, "turn", fields))
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert [_, _] = lines(ctx, "sessions")
+  end
+
+  test "a retained session unloads when its idle time runs out, and only then frees its slot",
+       ctx do
+    {_id, pid} = retained(ctx, resident())
+    %{rest: {:idle, token}} = :sys.get_state(pid)
+    send(pid, {:expire, make_ref()})
+    assert %{rest: {:idle, ^token}} = :sys.get_state(pid)
+    ref = Process.monitor(pid)
+    send(pid, {:expire, token})
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+
+    # No owner is left that could be displaced: the slot was freed by proof.
+    steps = session("thread-B", [{:frame, done("turn-A", "thread-B")}, {:read, "next"}])
+    assert {:ok, %{task_id: next}} = new_turn(ctx, steps, folder(ctx, "other"))
+    assert_receive {:coding_activity, _, ^next, :completed}, 15_000
+  end
+
+  test "at the limit a new session displaces the retained one, and never a waiting one", ctx do
+    {_id, pid} = retained(ctx, resident())
+    ref = Process.monitor(pid)
+
+    ask = %{
+      "id" => 7,
+      "method" => "item/commandExecution/requestApproval",
+      "params" => %{"threadId" => "thread-B", "turnId" => "turn-A", "command" => "make"}
+    }
+
+    waiting = session("thread-B", [{:frame, ask}, {:read, "answers"}])
+    assert {:ok, %{task_id: b}} = new_turn(ctx, waiting, folder(ctx, "other"))
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+    assert_receive {:coding_activity, _, ^b, :needs_input}, 15_000
+
+    third = session("thread-C", [{:frame, done("turn-A", "thread-C")}, {:read, "next"}])
+    assert {:error, :code_capacity_full} = new_turn(ctx, third, folder(ctx, "third"))
+    assert {_running, nil} = owner(ctx, b)
+  end
+
+  test "revoked access or coding turned off unloads a retained session", ctx do
+    {_id, pid} = retained(ctx, resident())
+    ref = Process.monitor(pid)
+    :ok = Live.revoke(ctx.s.opts[:registry], :all)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+  end
+
+  test "a sign-out unloads only that profile's retained sessions", ctx do
+    {id, pid} = retained(ctx, resident())
+    ref = Process.monitor(pid)
+    s = ctx.s
+    :ok = Live.release(s.opts[:registry], {s.home, s.owner, "claude"})
+    assert %{rest: {:idle, _}} = :sys.get_state(pid)
+    assert {^pid, {:idle, _}} = owner(ctx, id)
+    :ok = Live.release(s.opts[:registry], {s.home, s.owner, "codex"})
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+  end
+
+  test "a retained session whose owner is lost unconfirmed stays counted until proven gone",
+       ctx do
+    {_id, pid} = retained(ctx, resident())
+    %{r: %{thread_id: thread}, stream: %{pgid: pgid}} = :sys.get_state(pid)
+    worker = ctx.s.opts[:worker]
+    :ok = :sys.suspend(worker)
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+    assert {:ok, [[^thread, _, _, ^pgid]]} = MachineStore.operation(:fences, server: ctx.s.store)
+    :ok = :sys.resume(worker)
   end
 
   # Ends the running turn `id` with `result`, as its worker manager delivers it.

@@ -11,6 +11,12 @@ defmodule FermixCore.Coding.Inventory do
 
   # A session that keeps growing moves its row's time at most this often.
   @heartbeat_s 60
+  # A session Fermix keeps loaded after its turn is Fermix's until it
+  # unloads: its own process is what another app's list or a read sees.
+  @retained """
+  SELECT 1 FROM coding_reservations g WHERE g.holder=coding_threads.thread_id
+    AND g.state IN ('idle','releasing')
+  """
   @title "CASE WHEN membership='manual' THEN title ELSE COALESCE(?1,title) END"
   @archived "CASE WHEN membership='discovered' THEN ?3 ELSE archived END"
 
@@ -323,7 +329,8 @@ defmodule FermixCore.Coding.Inventory do
   defp update_thread(conn, row, thread) do
     sql = """
     UPDATE coding_threads SET observed_at=?,holder=CASE
-      WHEN holder='managed' OR (holder='external' AND ?2 IS NULL) THEN holder ELSE COALESCE(?2,'unknown') END,
+      WHEN holder='managed' OR (holder='external' AND ?2 IS NULL) THEN holder
+      WHEN EXISTS (#{@retained}) THEN holder ELSE COALESCE(?2,'unknown') END,
       source_path=COALESCE(?,source_path),fingerprint=?,model=COALESCE(?,model)
       WHERE thread_id=?
     """
@@ -440,6 +447,7 @@ defmodule FermixCore.Coding.Inventory do
       AND task_id IN (SELECT task_id FROM coding_tasks WHERE home=?1 AND owner=?2)
       AND NOT EXISTS (SELECT 1 FROM coding_turns v WHERE v.task_id=coding_threads.task_id
         AND (v.ended_at IS NULL OR v.ended_at>=?4))
+      AND NOT EXISTS (#{@retained})
     RETURNING task_id
     """
 

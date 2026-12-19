@@ -17,6 +17,9 @@ defmodule FermixCore.Coding.Execution do
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig
 
+  # How long a Send waits for a kept session to unload before it refuses.
+  @unload_ms 30_000
+
   @spec start(map(), map()) :: {:ok, map()} | {:error, term()}
   def start(scope, %{"type" => "coding_turn"} = req) when is_map(scope) do
     case receipt(scope, req["request_id"]) do
@@ -32,21 +35,42 @@ defmodule FermixCore.Coding.Execution do
       else: {:error, :request_conflict}
   end
 
-  defp admit(s, req) do
+  defp admit(s, req, round \\ 1) do
     with {:ok, limit} <-
            Capacity.limit(Keyword.get_lazy(s.opts, :total_memory_bytes, &Capacity.total/0)),
          {:ok, task} <- target(s, req),
          {:ok, task} <- location(s, task),
          :ok <- ConfigReview.before_launch(s, task),
          {:ok, task} <- Spec.link(s, task, req),
-         {:ok, program} <- prepare(s, task, req),
+         {:ok, program, host} <- prepare(s, task, req),
          true <- s.authorized?.(),
          {:ok, attached} <- Attachments.take(s, req, task.agent) do
-      claim = Map.put(claim(s, req, task, program, limit), :attached, attached)
-      reserve(s, req, claim, program)
+      extra = %{attached: attached, host: host, displace: round == 1}
+      claim = Map.merge(claim(s, req, task, program, limit), extra)
+      retry(s, req, round, reserve(s, req, claim, program, Live.loaded(s, task)))
     else
       false -> {:error, :not_authorized}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # A Send waits for at most one kept session to unload, then is admitted
+  # once more from the start, displacing nothing.
+  defp retry(s, req, 1, {:unload, pid, refusal}),
+    do: if(unloaded?(pid), do: admit(s, req, 2), else: {:error, refusal})
+
+  defp retry(_s, _req, _round, {:unload, _pid, refusal}), do: {:error, refusal}
+  defp retry(_s, _req, _round, result), do: result
+
+  defp unloaded?(pid) do
+    ref = Process.monitor(pid)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, _} -> true
+    after
+      @unload_ms ->
+        Process.demonitor(ref, [:flush])
+        false
     end
   end
 
@@ -163,15 +187,17 @@ defmodule FermixCore.Coding.Execution do
   # profile. Running an ordinary probe here could start a user's MCP server.
   defp prepare(s, %{review: %{program: program}} = task, req) do
     case Keyword.fetch(s.opts, :prepare) do
-      {:ok, build} -> build.(task, req, s.opts)
-      :error -> {:ok, program}
+      {:ok, build} -> with {:ok, plan} <- build.(task, req, s.opts), do: {:ok, plan, nil}
+      :error -> {:ok, program, nil}
     end
   end
 
   defp prepare(s, task, req) do
     case Keyword.fetch(s.opts, :prepare) do
       {:ok, build} ->
-        with {:ok, _, _} <- Options.account(s, task), do: build.(task, req, s.opts)
+        with {:ok, _, _} <- Options.account(s, task),
+             {:ok, plan} <- build.(task, req, s.opts),
+             do: {:ok, plan, nil}
 
       :error ->
         Options.prepare(task, req, s)
@@ -200,24 +226,85 @@ defmodule FermixCore.Coding.Execution do
     })
   end
 
-  defp reserve(s, req, c, program) do
+  defp reserve(s, req, c, program, loaded) do
+    if reusable?(c, loaded),
+      do: reuse(s, req, %{c | generation: loaded.generation}, program, loaded.pid),
+      else: launch(s, req, c, program)
+  end
+
+  # A follow-up runs in a kept session only with what that session was
+  # loaded with; any other choice loads the session afresh.
+  defp reusable?(_c, nil), do: false
+
+  defp reusable?(c, loaded) do
+    c.action == "continue" and c.permissions == loaded.permissions and
+      c.effort in [nil, loaded.effort] and (is_nil(c.model) or c.model in loaded.models) and
+      c.fingerprint == loaded.fingerprint
+  end
+
+  defp reuse(s, req, c, program, pid) do
+    case Live.admit(pid, s, c, req, program) do
+      {:ok, receipt} ->
+        {:ok, published(s, receipt)}
+
+      {:error, :busy} ->
+        discard(c, existing(s, req))
+
+      {:error, why} when why in [:unloading, :holder_busy] ->
+        discard(c, {:unload, pid, :turn_active})
+
+      refused ->
+        discard(c, refused)
+    end
+  catch
+    :exit, {why, {GenServer, :call, _}} when why in [:noproc, :normal] ->
+      discard(c, {:unload, pid, :turn_active})
+
+    :exit, {_, {GenServer, :call, _}} ->
+      discard(c, {:error, :outcome_unknown})
+  end
+
+  defp launch(s, req, c, program) do
     sup = Keyword.get(s.opts, :sessions, FermixCore.Coding.Sessions)
 
     case DynamicSupervisor.start_child(sup, {Live, {s, c.task_id, self()}}) do
       {:ok, pid} ->
         case Live.admit(pid, s, c, req, program) do
           {:ok, receipt} -> {:ok, published(s, receipt)}
+          {:error, {:displace, holder, gen}} -> discard(c, displaced(s, holder, gen))
           refused -> discard(c, refused)
         end
 
-      {:error, {:already_started, _}} ->
-        discard(c, existing(s, req))
+      {:error, {:already_started, pid}} ->
+        discard(c, occupied(s, req, c, pid))
 
       {:error, _reason} ->
         discard(c, {:error, :driver_unavailable})
     end
   catch
     :exit, {_, {GenServer, :call, _}} -> discard(c, {:error, :outcome_unknown})
+  end
+
+  # At the limit the store marked one kept session releasing, still
+  # counted: its owner unloads it, and the Send waits for that to finish.
+  defp displaced(s, holder, generation) do
+    registry = Keyword.get(s.opts, :registry, FermixCore.Coding.Registry)
+
+    case Live.displace(registry, holder, generation) do
+      {:ok, pid} -> {:unload, pid, :code_capacity_full}
+      :error -> {:error, :code_capacity_full}
+    end
+  end
+
+  # The task's owner runs a turn, or keeps another session of it loaded
+  # that must unload first (a review of the task, or other choices).
+  defp occupied(s, req, c, pid) do
+    if Live.active?(s, c.task_id) do
+      existing(s, req)
+    else
+      send(pid, :release)
+      {:unload, pid, :turn_active}
+    end
   end
 
   # Copies no turn took. A started turn removes its own when it ends.

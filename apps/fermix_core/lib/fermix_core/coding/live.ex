@@ -3,6 +3,11 @@ defmodule FermixCore.Coding.Live do
   One temporary execution owner per task on this computer. A subscriber may
   close, move between clients or lose its connection. None owns this process.
   No silence timer is armed for a running turn or a live question.
+
+  A session whose turn completed with nothing left running stays loaded,
+  idle, for the next Send. It holds its slot and no write roots until a
+  follow-up takes it, its idle time runs out, another session displaces it,
+  access is revoked, coding is turned off or its profile signs out.
   """
   use GenServer, restart: :temporary
   require Logger
@@ -27,6 +32,8 @@ defmodule FermixCore.Coding.Live do
   # How long a CLI may take from launch to its native session identity. It
   # covers a cold worker boot, the launch and the CLI's own startup.
   @handshake_ms 90_000
+  # How long a session stays loaded after its turn, with nothing running.
+  @retain_ms 600_000
   @outcomes %{
     "completed" => :completed,
     "interrupted" => :interrupted,
@@ -66,9 +73,54 @@ defmodule FermixCore.Coding.Live do
     end
   end
 
-  @doc "Whether Fermix runs a turn on this task now."
+  @doc "Whether Fermix runs a turn on this task now. A session kept loaded runs none."
   @spec active?(map(), String.t()) :: boolean()
-  def active?(s, id) when is_binary(id), do: Registry.lookup(registry(s), key(s, id)) != []
+  def active?(s, id) when is_binary(id),
+    do: match?([{_, nil}], Registry.lookup(registry(s), key(s, id)))
+
+  @doc "What a session kept loaded for task `t` was loaded with, if it is this thread's."
+  @spec loaded(map(), map()) :: map() | nil
+  def loaded(s, %{task_id: id} = t) when is_binary(id) do
+    case Registry.lookup(registry(s), key(s, id)) do
+      [{pid, {:idle, %{thread_id: thread, agent: agent, account_id: account} = loaded}}]
+      when thread == t.thread_id and agent == t.agent and account == t.account_id ->
+        Map.put(loaded, :pid, pid)
+
+      _ ->
+        nil
+    end
+  end
+
+  def loaded(_s, _t), do: nil
+
+  @doc "Unload every session kept loaded for a signed-out `{home, owner, agent}`."
+  @spec release(atom() | nil, {String.t(), String.t(), String.t()}) :: :ok
+  def release(registry, {home, owner, agent} = profile)
+      when is_atom(registry) and is_binary(home) and is_binary(owner) and is_binary(agent) do
+    if registry && Process.whereis(registry),
+      do: Registry.dispatch(registry, :retained, &release_kept(&1, profile))
+
+    :ok
+  end
+
+  defp release_kept(entries, profile),
+    do: for({pid, {_, _, ^profile}} <- entries, do: send(pid, :release))
+
+  @doc "Ask the owner of the idle session `{holder, generation}` to unload it."
+  @spec displace(atom(), String.t(), String.t()) :: {:ok, pid()} | :error
+  def displace(registry, holder, generation)
+      when is_atom(registry) and is_binary(holder) and is_binary(generation) do
+    case Enum.find(Registry.lookup(registry, :retained), fn {_, {h, g, _}} ->
+           h == holder and g == generation
+         end) do
+      {pid, _} ->
+        send(pid, {:unload, generation})
+        {:ok, pid}
+
+      nil ->
+        :error
+    end
+  end
 
   @spec control(map(), map()) :: {:ok, map()} | {:error, term()}
   def control(s, %{"task_id" => task, "turn_id" => turn} = req)
@@ -122,6 +174,14 @@ defmodule FermixCore.Coding.Live do
   defp environment(c, program), do: {:ok, c, program}
 
   defp own(scope, c, req, program, registry) do
+    case begin_turn(scope, c, registry) do
+      {{:ok, {:new, r}}, c} -> initialized(scope, r, c, req, program)
+      {{:ok, {:duplicate, r}}, c} -> refuse(c, {:ok, r})
+      {{:error, reason}, c} -> refuse(c, {:error, reason})
+    end
+  end
+
+  defp begin_turn(scope, c, registry) do
     c = Map.put(c, :trace, Telemetry.metadata(c))
 
     observation =
@@ -134,10 +194,8 @@ defmodule FermixCore.Coding.Live do
     claim = Map.put(c, :observe, observation)
 
     case MachineStore.operation({:turn, {:begin, claim}}, server: scope.store) do
-      {:ok, {:new, r}} -> initialized(scope, r, c, req, program)
-      {:ok, {:duplicate, r}} -> refuse(c, {:ok, r})
-      {:error, {:workspace_locked, _}} -> refuse(c, {:error, :workspace_locked})
-      {:error, reason} -> refuse(c, {:error, reason})
+      {:error, {:workspace_locked, _}} -> {{:error, :workspace_locked}, c}
+      result -> {result, c}
     end
   end
 
@@ -156,8 +214,12 @@ defmodule FermixCore.Coding.Live do
 
   defp initialized(scope, r, c, req, program) do
     :ok = Telemetry.start(c.trace)
+    state = turn_state(scope, r, c, req, program)
+    {:reply, {:ok, r}, state, {:continue, {:launch, program}}}
+  end
 
-    state = %{
+  defp turn_state(scope, r, c, req, program) do
+    %{
       scope: scope,
       r: r,
       c: c,
@@ -184,10 +246,12 @@ defmodule FermixCore.Coding.Live do
       stopping: false,
       interrupt: program[:interrupt] == true or is_binary(program[:driver]),
       outcome: nil,
-      reason: nil
+      reason: nil,
+      binding: nil,
+      seen: nil,
+      rest: nil,
+      loaded: nil
     }
-
-    {:reply, {:ok, r}, state, {:continue, {:launch, program}}}
   end
 
   @impl true
@@ -222,6 +286,28 @@ defmodule FermixCore.Coding.Live do
 
       {:error, _reason} ->
         settle(s, "failed", "launch_failed")
+    end
+  end
+
+  # A follow-up on a kept session: its process group is recorded for the
+  # new turn from the same worker generation, access is checked again, and
+  # the session's own binding is replayed as a cold launch would see it.
+  def handle_continue(:resume, s) do
+    dispatch = {:dispatch, s.r.thread_id, s.r.generation, s.stream.generation, s.stream.pgid}
+
+    with :ok <- authorized(s),
+         {:ok, :dispatching} <- MachineStore.operation(dispatch, server: s.scope.store) do
+      token = make_ref()
+      Process.send_after(self(), {:handshake, token}, @handshake_ms)
+
+      case event(%{s | handshake: token}, s.loaded.binding) do
+        {:ok, next} -> {:noreply, next}
+        {:end_turn, result, reason} -> halt(s, result, reason)
+        {:error, _reason} -> halt(s, "failed", "invalid_event")
+      end
+    else
+      {:error, :access_changed} -> halt(s, "failed", "access_changed")
+      {:error, _reason} -> halt(s, "failed", "launch_failed")
     end
   end
 
@@ -289,6 +375,18 @@ defmodule FermixCore.Coding.Live do
   end
 
   def handle_call(_, _, {:waiting, _, _} = state), do: {:reply, {:error, :inactive}, state}
+
+  def handle_call({:admit, scope, c, request, program}, _, %{rest: {:idle, _}} = s),
+    do: follow(scope, c, request, program, s)
+
+  def handle_call({:admit, _, _, _, _}, _, %{rest: :unloading} = s),
+    do: {:reply, {:error, :unloading}, s}
+
+  def handle_call({:admit, _, _, _, _}, _, s), do: {:reply, {:error, :busy}, s}
+
+  # A kept session runs no turn: there is nothing to view, answer or stop.
+  def handle_call(_, _, %{rest: rest} = s) when not is_nil(rest),
+    do: {:reply, {:error, :inactive}, s}
 
   def handle_call({:question, id}, _, s) do
     case s.cards[id] do
@@ -363,6 +461,8 @@ defmodule FermixCore.Coding.Live do
   def handle_info({:DOWN, ref, :process, pid, _}, {:waiting, pid, ref} = state),
     do: {:stop, :normal, state}
 
+  def handle_info(message, %{rest: rest} = s) when not is_nil(rest), do: kept(s, message)
+
   def handle_info(message, %{launch: %{} = launch} = s) do
     case WorkerManager.launched(message, launch) do
       :no_reply -> launching(s, message)
@@ -422,9 +522,16 @@ defmodule FermixCore.Coding.Live do
     if byte_size(tail) > @limit do
       halt(s, "failed", "invalid_event")
     else
-      Enum.reduce_while(lines, {:noreply, %{s | buffer: tail}}, &line/2)
+      lines |> Enum.reduce_while({:noreply, %{s | buffer: tail}}, &line/2) |> rested()
     end
   end
+
+  # Only a session that went quiet after its completed result stays loaded.
+  defp rested({:rest, %{buffer: ""} = s}), do: retain(s)
+  defp rested({:rest, s}), do: halt(s, "completed", nil)
+  defp rested(result), do: result
+
+  defp line(_line, {:rest, s}), do: {:halt, halt(s, "completed", nil)}
 
   defp line(line, {:noreply, s}) do
     with true <- byte_size(line) <= @limit,
@@ -432,6 +539,7 @@ defmodule FermixCore.Coding.Live do
          {:ok, next} <- event(s, event) do
       {:cont, {:noreply, next}}
     else
+      :rest -> {:cont, {:rest, s}}
       {:end_turn, result, reason} -> {:halt, halt(s, result, reason)}
       _ -> {:halt, halt(s, "failed", "invalid_event")}
     end
@@ -489,7 +597,7 @@ defmodule FermixCore.Coding.Live do
          {:ok, text} <- instruction(s),
          :ok <- input(s, Attachments.send(text, s.c[:attached])) do
       Activity.publish(s.scope, s.r, :running)
-      {:ok, %{s | bound: true, prompt: nil}}
+      {:ok, %{s | bound: true, prompt: nil, binding: ev}}
     else
       {:error, reason} -> {:end_turn, "failed", bind_failure(reason)}
     end
@@ -497,7 +605,7 @@ defmodule FermixCore.Coding.Live do
 
   defp event(%{bound: true} = s, %{"type" => "started", "native_turn" => id} = ev) do
     with {:ok, :observed} <- transition(s, {:observed, id, ev["model"]}),
-         do: {:ok, %{s | started: true}}
+         do: {:ok, %{s | started: true, seen: ev["model"]}}
   end
 
   defp event(%{bound: true} = s, %{"type" => "item", "kind" => "usage", "scope" => scope} = ev)
@@ -553,6 +661,14 @@ defmodule FermixCore.Coding.Live do
     else
       _ -> {:error, :invalid_resolution}
     end
+  end
+
+  defp event(
+         %{bound: true, cards: cards} = s,
+         %{"type" => "result", "outcome" => "completed", "idle" => true}
+       )
+       when cards == %{} do
+    if keeps?(s), do: :rest, else: {:end_turn, "completed", nil}
   end
 
   defp event(%{bound: true} = s, %{"type" => "result", "outcome" => status})
@@ -716,11 +832,14 @@ defmodule FermixCore.Coding.Live do
   defp last_words(_exit), do: ""
 
   defp settle(s, outcome, reason) do
+    s = record(s, outcome, reason, if(outcome == "unknown", do: :fence, else: :release))
+    {:stop, :normal, Map.drop(s, [:cards, :prompt, :phone, :desktop])}
+  end
+
+  defp record(s, outcome, reason, release) do
     # A steer the provider never answered before its turn ended was not read.
     {:ok, s} = if s.steering, do: refused_steer(s), else: {:ok, s}
-    release = if outcome == "unknown", do: :fence, else: :release
-
-    current = if release == :release, do: final_config(s.c)
+    current = if release != :fence, do: final_config(s.c)
 
     record =
       Map.merge(s.r, %{
@@ -740,6 +859,134 @@ defmodule FermixCore.Coding.Live do
         exit({:outcome_not_recorded, error})
     end
 
-    {:stop, :normal, Map.drop(s, [:cards, :prompt, :phone, :desktop])}
+    s
   end
+
+  # Only a session a Fermix turn loaded for the owner's own work is kept: a
+  # review runs in a scratch copy and ends with its finding.
+  defp keeps?(s), do: is_nil(s.c[:scratch]) and s.c.action != "review_once"
+
+  # The outcome is recorded and nothing in the session runs: it stays loaded
+  # and idle, holding its slot and no write roots, for the next Send.
+  defp retain(s) do
+    s = record(s, "completed", nil, :idle)
+    :ok = flush(s)
+    loaded = loaded_with(s)
+    profile = {s.scope.home, s.scope.owner, s.c.agent}
+
+    {:ok, _} =
+      Registry.register(streams(s.scope), :retained, {s.r.thread_id, s.r.generation, profile})
+
+    {_, _} =
+      Registry.update_value(registry(s.scope), key(s.scope, s.r.task_id), fn _ ->
+        {:idle, loaded}
+      end)
+
+    token = make_ref()
+    Process.send_after(self(), {:expire, token}, @retain_ms)
+    kept = %{rest: {:idle, token}, loaded: loaded, cards: %{}, activity_tick: nil, positions: %{}}
+    {:noreply, Map.merge(Map.drop(s, [:phone, :desktop, :prompt]), kept)}
+  end
+
+  defp flush(%{activity_tick: nil}), do: :ok
+
+  defp flush(s) do
+    Process.cancel_timer(s.activity_tick)
+    Activity.progress(s.scope, s.r, s.positions)
+    :ok
+  end
+
+  # What the next Send must match to run in this process: the same thread,
+  # account, permissions, effort, model and project configuration.
+  defp loaded_with(s) do
+    %{
+      thread_id: s.r.thread_id,
+      agent: s.c.agent,
+      account_id: s.c.account_id,
+      generation: s.r.generation,
+      host: s.c[:host],
+      permissions: s.c[:permissions],
+      effort: s.c[:effort],
+      models: Enum.uniq(Enum.reject([s.c.model, s.binding["model"], s.seen], &is_nil/1)),
+      fingerprint: s.c.fingerprint,
+      binding: s.binding
+    }
+  end
+
+  # A follow-up on a kept session: a new turn on the same lease, in the same
+  # loaded process. A refused one leaves the session kept as it was.
+  defp follow(scope, c, req, program, s) do
+    case begin_turn(scope, c, streams(scope)) do
+      {{:ok, {:new, r}}, c} ->
+        resumed(scope, r, c, req, program, s)
+
+      {{:ok, {:duplicate, r}}, c} ->
+        :ok = Attachments.release(c[:attached])
+        {:reply, {:ok, r}, s}
+
+      {{:error, reason}, c} ->
+        :ok = Attachments.release(c[:attached])
+        {:reply, {:error, reason}, s}
+    end
+  end
+
+  defp resumed(scope, r, c, req, program, s) do
+    :ok = Telemetry.start(c.trace)
+    :ok = Registry.unregister(streams(scope), :retained)
+    {_, _} = Registry.update_value(registry(scope), key(scope, r.task_id), fn _ -> nil end)
+    state = turn_state(scope, r, c, req, program)
+
+    {:reply, {:ok, r}, Map.merge(state, Map.take(s, [:stream, :watch, :loaded])),
+     {:continue, :resume}}
+  end
+
+  defp kept(%{rest: {:idle, token}} = s, {:expire, token}), do: unload(s)
+  defp kept(%{rest: {:idle, _}} = s, message) when message in [:revoked, :release], do: unload(s)
+  defp kept(%{rest: {:idle, _}, r: %{generation: g}} = s, {:unload, g}), do: unload(s)
+
+  # Output from a kept session means it no longer rests.
+  defp kept(%{rest: {:idle, _}, stream: %{ref: ref}} = s, {:command_host_data, ref, _}) do
+    :ok = WorkerManager.ack(s.stream)
+    unload(s)
+  end
+
+  defp kept(%{stream: %{ref: ref}} = s, {:command_host_exit, ref, result}) do
+    Process.demonitor(s.watch, [:flush])
+
+    if WorkerManager.unconfirmed?(result),
+      do:
+        Logger.warning(
+          "Coding session #{s.r.thread_id}: its unload was not confirmed (#{Wire.reason(result)}); its slot stays counted until its process group is proven gone"
+        )
+
+    {:stop, :normal, s}
+  end
+
+  defp kept(%{watch: ref} = s, {:DOWN, ref, :process, _, _}), do: {:stop, :normal, s}
+  defp kept(s, _message), do: {:noreply, s}
+
+  # The slot frees only once the worker confirms the exit of the session's
+  # own process group; until then the session counts as unloading. If the
+  # worker cannot be asked, this owner ends and the store marks the session
+  # releasing, still counted, for the fence check to prove.
+  defp unload(s) do
+    :ok = Registry.unregister(streams(s.scope), :retained)
+
+    {_, _} =
+      Registry.update_value(registry(s.scope), key(s.scope, s.r.task_id), fn _ -> :unloading end)
+
+    case WorkerManager.cancel(s.stream) do
+      :ok ->
+        {:noreply, %{s | rest: :unloading}}
+
+      {:error, :stale_operation} ->
+        {:noreply, %{s | rest: :unloading}}
+
+      {:error, reason} ->
+        Logger.warning("Coding session #{s.r.thread_id}: could not unload (#{inspect(reason)})")
+        {:stop, :normal, s}
+    end
+  end
+
+  defp streams(scope), do: Keyword.get(scope.opts, :registry, FermixCore.Coding.Registry)
 end
