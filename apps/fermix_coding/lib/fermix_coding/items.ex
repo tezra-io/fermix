@@ -1,19 +1,26 @@
-defmodule FermixCore.Coding.Items do
+defmodule FermixCoding.Items do
   @moduledoc """
   Positive projection of native items. This is used for history and live
   activity before assigning any device-visible cursor. Neither raw reasoning
   nor opaque vendor metadata can pass through as an unknown item.
   """
+  alias FermixCoding.AttachedFiles
   alias FermixCoding.Calls
   alias FermixCoding.Checklist
   alias FermixCoding.Codex
-  alias FermixCore.Coding.Attachments
-  alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Transcript
 
   @max_bytes 8_192
   @tool_items ~w(mcpToolCall dynamicToolCall collabAgentToolCall webSearch imageView imageGeneration)
   @helper_calls ~w(Agent Task)
+  @interrupts ["[Request interrupted by user]", "[Request interrupted by user for tool use]"]
+  @report_head ~r/\A<task-notification>\s*<task-id>a[0-9a-f]{16}<\/task-id>\s*<tool-use-id>([A-Za-z0-9_-]{1,128})<\/tool-use-id>\s*(?:<output-file>[^<]*<\/output-file>\s*)?<status>([a-z]{1,16})<\/status>/
+  @report_tail ~r/(?:<usage>((?:(?!<\/?usage>).)*)<\/usage>\s*)?<\/task-notification>\s*\z/s
+  @reported %{
+    "completed" => "completed",
+    "failed" => "failed",
+    "killed" => "stopped",
+    "stopped" => "stopped"
+  }
   @helper_fields %{
     "item_id" => :item_id,
     "role" => :role,
@@ -87,7 +94,7 @@ defmodule FermixCore.Coding.Items do
     for {item, n} <- Enum.with_index(items),
         do:
           Map.put_new_lazy(item, :item_id, fn ->
-            Protocol.digest(%{task: task, row: row, part: n})
+            digest(%{task: task, row: row, part: n})
           end)
   end
 
@@ -146,9 +153,9 @@ defmodule FermixCore.Coding.Items do
 
   def claude(%{"type" => role, "message" => %{"content" => body}} = row, audience, place)
       when role in ["user", "assistant"] do
-    if row["isMeta"] == true or row["isSidechain"] == true or Transcript.synthetic?(row),
+    if row["isMeta"] == true or row["isSidechain"] == true or synthetic?(row),
       do: [],
-      else: content(body, role, audience, Map.put(place, :at, Transcript.time(row["timestamp"])))
+      else: content(body, role, audience, Map.put(place, :at, time(row["timestamp"])))
   end
 
   def claude(%{"type" => "system", "subtype" => "compact_boundary"}, _, _),
@@ -159,10 +166,10 @@ defmodule FermixCore.Coding.Items do
   defp content(body, "assistant", audience, place), do: parts(body, "reply", audience, place)
 
   defp content(body, "user", audience, place) when is_list(body),
-    do: owner(Enum.reject(body, &Transcript.interrupt?/1), audience, place[:copies])
+    do: owner(Enum.reject(body, &interrupt?/1), audience, place[:copies])
 
   defp content(body, "user", audience, place),
-    do: if(Transcript.interrupt?(body), do: [], else: owner([body], audience, place[:copies]))
+    do: if(interrupt?(body), do: [], else: owner([body], audience, place[:copies]))
 
   # The owner's words, then the files the message carried as chips on its
   # last words: each picture by kind, since the agent keeps no name for it,
@@ -178,7 +185,7 @@ defmodule FermixCore.Coding.Items do
   defp said(block, files, audience, _), do: {block(block, "user", audience, %{}), files}
 
   defp words(text, files, copies) do
-    {shown, named} = Attachments.detach(text, copies)
+    {shown, named} = AttachedFiles.detach(text, copies)
     {text_item("user", shown), files ++ Enum.map(named, &%{kind: "file", name: &1})}
   end
 
@@ -245,7 +252,7 @@ defmodule FermixCore.Coding.Items do
   end
 
   defp reported(text, row) do
-    case Transcript.report(text) do
+    case report(text) do
       {:ok, %{use: id, status: status, calls: calls}} -> [ended(id, status, calls, row)]
       :none -> []
     end
@@ -254,7 +261,7 @@ defmodule FermixCore.Coding.Items do
   defp ended(id, status, calls, row) do
     %{kind: "subagent", status: status}
     |> call(id)
-    |> Map.merge(%{calls: calls, ended_at: Transcript.time(row["timestamp"])})
+    |> Map.merge(%{calls: calls, ended_at: time(row["timestamp"])})
     |> Map.reject(fn {_, value} -> is_nil(value) end)
   end
 
@@ -348,5 +355,62 @@ defmodule FermixCore.Coding.Items do
       {:incomplete, valid, _} -> :binary.copy(valid)
       {:error, valid, _} -> :binary.copy(valid)
     end
+  end
+
+  @doc """
+  The line Claude Code writes after an interrupt, in the owner's voice
+  though nobody typed it: neither a prompt nor a message to show.
+  """
+  @spec interrupt?(term()) :: boolean()
+  def interrupt?(%{"type" => "text", "text" => text}), do: text in @interrupts
+  def interrupt?(text) when is_binary(text), do: text in @interrupts
+  def interrupt?(_), do: false
+
+  @doc "A reply Claude Code wrote itself, after a stop or for an API error. No model said it."
+  @spec synthetic?(term()) :: boolean()
+  def synthetic?(%{"type" => "assistant", "message" => %{"model" => "<synthetic>"}}), do: true
+  def synthetic?(_), do: false
+
+  # A row's ISO 8601 `timestamp` in Unix seconds, nil when it has none.
+  defp time(value) when is_binary(value) do
+    case DateTime.from_iso8601(value) do
+      {:ok, at, _} -> DateTime.to_unix(at)
+      {:error, _} -> nil
+    end
+  end
+
+  defp time(_), do: nil
+
+  # A background helper's report, as Claude Code writes it to the session:
+  # its task, the call that started it and its status come first, and its
+  # usage last, after the helper's own words, which can quote anything. Only
+  # an agent's report qualifies; a background command's names a task of
+  # another kind.
+  defp report(text) when is_binary(text) do
+    with [use, status] <- Regex.run(@report_head, text, capture: :all_but_first),
+         true <- is_map_key(@reported, status),
+         usage when is_list(usage) <- Regex.run(@report_tail, text, capture: :all_but_first) do
+      {:ok, %{use: use, status: @reported[status], calls: calls(usage)}}
+    else
+      _ -> :none
+    end
+  end
+
+  defp report(_), do: :none
+
+  # A report without its usage still ends the helper, with no count.
+  defp calls([usage]) do
+    case Regex.run(~r/<tool_uses>(\d{1,9})<\/tool_uses>/, usage, capture: :all_but_first) do
+      [n] -> String.to_integer(n)
+      nil -> nil
+    end
+  end
+
+  defp calls([]), do: nil
+
+  defp digest(term) do
+    :sha256
+    |> :crypto.hash(:erlang.term_to_binary(term, [:deterministic]))
+    |> Base.url_encode64(padding: false)
   end
 end

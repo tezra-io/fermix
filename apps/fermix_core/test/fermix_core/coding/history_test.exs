@@ -1,7 +1,7 @@
 defmodule FermixCore.Coding.HistoryTest do
   use ExUnit.Case, async: true
+  alias FermixCoding.Items
   alias FermixCore.Coding.History
-  alias FermixCore.Coding.Items
   alias FermixCore.Coding.Transcript
   alias FermixTestSupport.SafeRm
 
