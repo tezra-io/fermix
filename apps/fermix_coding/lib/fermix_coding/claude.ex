@@ -52,6 +52,7 @@ defmodule FermixCoding.Claude do
       stopped: false,
       review: spec["review"] == true,
       helpers: %{},
+      tasks: %{},
       agents: %{},
       held: 0,
       usage: nil
@@ -65,20 +66,22 @@ defmodule FermixCoding.Claude do
     {:ok, %{s | stage: :opening, open: key}, [request(key, "initialize")]}
   end
 
-  def control(%{stage: :bound} = s, %{"type" => "send", "text" => text} = cmd)
-      when is_binary(text) do
+  # A retained session takes the next send as a turn of its own.
+  def control(%{stage: stage} = s, %{"type" => "send", "text" => text} = cmd)
+      when stage in [:bound, :idle] and is_binary(text) do
     with {:ok, images} <- images(Map.get(cmd, "images", [])) do
       content = images ++ [%{"type" => "text", "text" => text}]
+      turn = if stage == :idle, do: Driver.uuid(), else: s.turn
 
       user = %{
         "type" => "user",
-        "uuid" => s.turn,
+        "uuid" => turn,
         "message" => %{"role" => "user", "content" => content},
         "parent_tool_use_id" => nil,
         "origin" => %{"kind" => "human"}
       }
 
-      {:ok, %{s | stage: :sent}, [{:write, user}]}
+      {:ok, %{fresh(s) | stage: :sent, turn: turn}, [{:write, user}]}
     end
   end
 
@@ -125,6 +128,12 @@ defmodule FermixCoding.Claude do
 
   @impl true
   def native(%{stage: :done} = s, _frame), do: {:ok, s, []}
+
+  # A retained session waits for its next send. A turn it starts on its
+  # own is not Fermix's, and the engine unloads it.
+  def native(%{stage: :idle}, %{"type" => type})
+      when type in ~w(assistant user result stream_event),
+      do: {:error, :incompatible}
 
   def native(s, %{"session_id" => id}) when is_binary(id) and id != s.id,
     do: {:error, :incompatible}
@@ -218,7 +227,13 @@ defmodule FermixCoding.Claude do
         } = m
       )
       when is_binary(task) and map_size(s.helpers) < 64,
-      do: {:ok, %{s | helpers: Map.put(s.helpers, task, m["tool_use_id"])}, []}
+      do: {:ok, %{tracked(s, task) | helpers: Map.put(s.helpers, task, m["tool_use_id"])}, []}
+
+  # Any other task, a background shell for instance, keeps the session busy
+  # until Claude Code reports its end.
+  def native(s, %{"type" => "system", "subtype" => "task_started", "task_id" => task})
+      when is_binary(task),
+      do: {:ok, tracked(s, task), []}
 
   def native(s, %{"type" => "system", "subtype" => "task_progress", "tool_use_id" => id} = m)
       when is_map_key(s.agents, id) do
@@ -230,7 +245,8 @@ defmodule FermixCoding.Claude do
   def native(s, %{"type" => "system", "subtype" => "task_notification", "task_id" => task} = m) do
     status = Map.get(@reported, m["status"])
     calls = get_in(m, ["usage", "tool_uses"])
-    {events, next} = helper_end(%{s | helpers: Map.delete(s.helpers, task)}, m, status, calls)
+    ended = %{s | helpers: Map.delete(s.helpers, task), tasks: Map.delete(s.tasks, task)}
+    {events, next} = helper_end(ended, m, status, calls)
     {:ok, next, events}
   end
 
@@ -304,10 +320,38 @@ defmodule FermixCoding.Claude do
   defp settle(s, m) do
     waiting = map_size(s.helpers) > 0 or (m["queued_turn_count"] || 0) > 0
 
-    if waiting and not s.stopped and s.held < @follow_ups,
-      do: hold(s, m["usage"]),
-      else: finish(s, "completed", m["usage"])
+    cond do
+      waiting and not s.stopped and s.held < @follow_ups -> hold(s, m["usage"])
+      waiting or not quiet?(s) -> finish(s, "completed", m["usage"])
+      true -> rest(s, m["usage"])
+    end
   end
+
+  # Nothing of the turn runs on: no task, question or stop. The session can
+  # take the next send as it is, so the result says it may stay loaded.
+  defp quiet?(s), do: s.tasks == %{} and s.pending == %{} and not s.stopped and not s.review
+
+  defp rest(s, usage) do
+    done = {:event, %{"type" => "result", "outcome" => "completed", "idle" => true}}
+    {:ok, %{s | stage: :idle}, counts(added(s.usage, usage)) ++ [done]}
+  end
+
+  # A task past the bound is never seen to end, so the session never rests.
+  defp tracked(s, task) when map_size(s.tasks) < 64, do: put_in(s.tasks[task], true)
+  defp tracked(s, _task), do: put_in(s.tasks[:untracked], true)
+
+  defp fresh(s),
+    do: %{
+      s
+      | pending: %{},
+        tools: %{},
+        stopped: false,
+        helpers: %{},
+        tasks: %{},
+        agents: %{},
+        held: 0,
+        usage: nil
+    }
 
   defp hold(s, usage) do
     held = s.held + 1

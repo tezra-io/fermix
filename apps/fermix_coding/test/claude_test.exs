@@ -728,10 +728,10 @@ defmodule FermixCoding.ClaudeTest do
     assert {:ok, s, []} = Claude.native(s, reported(id, "h1"))
     assert {:ok, s, []} = Claude.native(s, follow_up(id))
 
-    assert {:ok, %{stage: :done},
+    assert {:ok, %{stage: :idle},
             [
               {:event, %{"kind" => "usage", "input" => 20, "output" => 34}},
-              {:event, %{"type" => "result", "outcome" => "completed"}}
+              {:event, %{"type" => "result", "outcome" => "completed", "idle" => true}}
             ]} = Claude.native(s, answered(id, 4))
   end
 
@@ -742,12 +742,12 @@ defmodule FermixCoding.ClaudeTest do
              Claude.native(s, answered(id, 30, %{"queued_turn_count" => 1}))
 
     assert {:ok, s, []} = Claude.native(s, follow_up(id))
-    assert {:ok, %{stage: :done}, [_, {:event, _}]} = Claude.native(s, answered(id, 4))
+    assert {:ok, %{stage: :idle}, [_, {:event, _}]} = Claude.native(s, answered(id, 4))
 
     {s, id} = running()
     assert {:ok, s, []} = Claude.native(s, helper(id, "h1"))
     assert {:ok, s, []} = Claude.native(s, reported(id, "h1"))
-    assert {:ok, %{stage: :done}, [_, {:event, _}]} = Claude.native(s, answered(id, 30))
+    assert {:ok, %{stage: :idle}, [_, {:event, _}]} = Claude.native(s, answered(id, 30))
   end
 
   test "a helper can ask, and be answered, while the turn waits on it" do
@@ -899,6 +899,58 @@ defmodule FermixCoding.ClaudeTest do
 
     assert {:error, :incompatible} = Claude.native(s, follow_up(id))
   end
+
+  test "a turn that leaves nothing running keeps its session for the next send" do
+    {s, id} = running()
+
+    assert {:ok, %{stage: :idle} = idle,
+            [_, {:event, %{"type" => "result", "outcome" => "completed", "idle" => true}}]} =
+             Claude.native(s, answered(id, 30))
+
+    assert {:ok, %{stage: :sent} = next, [{:write, %{"type" => "user", "uuid" => turn}}]} =
+             Claude.control(idle, %{"type" => "send", "text" => "Again"})
+
+    assert turn != s.turn
+
+    assert {:ok, %{usage: nil, held: 0}, [{:event, %{"native_turn" => ^turn}}]} =
+             Claude.native(next, follow_up(id))
+  end
+
+  test "a background task, a stop or a queued report leaves the session unloaded" do
+    for extra <- [%{"task_type" => "local_bash"}, %{"spawn_depth" => 2}] do
+      {s, id} = running()
+      assert {:ok, s, []} = Claude.native(s, helper(id, "b1", extra))
+      assert {:ok, %{stage: :done}, [_, {:event, result}]} = Claude.native(s, answered(id, 30))
+      refute Map.has_key?(result, "idle")
+    end
+
+    {s, id} = running()
+    assert {:ok, stopping, [{:write, _}]} = Claude.control(s, %{"type" => "interrupt"})
+    assert {:ok, %{stage: :done}, [_, {:event, _}]} = Claude.native(stopping, answered(id, 30))
+  end
+
+  test "a retained session that starts a turn of its own is refused" do
+    {s, id} = running()
+    assert {:ok, idle, [_, {:event, _}]} = Claude.native(s, answered(id, 30))
+
+    for frame <- [follow_up(id), answered(id, 1), claude_text(id)] do
+      assert {:error, :incompatible} = Claude.native(idle, frame)
+    end
+
+    assert {:error, :unsupported_decision} =
+             Claude.native(idle, %{
+               "type" => "control_request",
+               "request_id" => "r",
+               "request" => %{}
+             })
+  end
+
+  defp claude_text(id),
+    do: %{
+      "type" => "assistant",
+      "session_id" => id,
+      "message" => %{"content" => [%{"type" => "text", "text" => "unasked"}]}
+    }
 
   defp launched(s, id, use_id, answer) do
     block = %{"type" => "tool_result", "tool_use_id" => use_id, "content" => "launched"}

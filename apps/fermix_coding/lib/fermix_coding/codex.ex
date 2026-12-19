@@ -114,6 +114,8 @@ defmodule FermixCoding.Codex do
       pending: %{},
       patches: %{},
       helpers: %{},
+      commands: %{},
+      starting: 3,
       counter: 4,
       controls: %{},
       review: spec["review"] == true
@@ -131,8 +133,10 @@ defmodule FermixCoding.Codex do
              (not is_map_key(open, "fork_of") or :erlang.map_get("fork_of", open) == nil),
       do: initialize(s, id, nil)
 
-  def control(%{stage: :bound} = s, %{"type" => "send", "text" => text} = cmd)
-      when is_binary(text) do
+  # The first turn starts with the request ID the opening leaves free; a
+  # retained thread's next turn takes the next free ID.
+  def control(%{stage: stage} = s, %{"type" => "send", "text" => text} = cmd)
+      when stage in [:bound, :idle] and is_binary(text) do
     with {:ok, images} <- images(Map.get(cmd, "images", [])) do
       args = %{
         "threadId" => s.thread,
@@ -141,7 +145,9 @@ defmodule FermixCoding.Codex do
         "effort" => s.effort
       }
 
-      {:ok, %{s | stage: :sent}, [rpc(3, "turn/start", args)]}
+      {id, counter} = if stage == :idle, do: {s.counter, s.counter + 1}, else: {3, s.counter}
+      next = %{s | stage: :sent, starting: id, counter: counter, patches: %{}, commands: %{}}
+      {:ok, next, [rpc(id, "turn/start", args)]}
     end
   end
 
@@ -208,6 +214,12 @@ defmodule FermixCoding.Codex do
   @impl true
   def native(%{stage: :done} = s, _frame), do: {:ok, s, []}
 
+  # A retained thread waits for its next send. A request or a turn it
+  # starts on its own is not Fermix's, and the engine unloads it.
+  def native(%{stage: :idle}, %{"id" => _, "method" => _}), do: {:error, :unsupported_decision}
+  def native(%{stage: :idle}, %{"method" => "turn/started"}), do: {:error, :unexpected_turn}
+  def native(%{stage: :idle} = s, %{"method" => _}), do: {:ok, s, []}
+
   def native(s, %{"id" => _, "method" => _} = req) do
     if s.review, do: {:error, :permission_denied}, else: Approvals.receive_request(s, req)
   end
@@ -252,8 +264,9 @@ defmodule FermixCoding.Codex do
     end
   end
 
-  def native(s, %{"id" => 3, "result" => %{"turn" => %{"id" => id}}}) when is_binary(id),
-    do: started(s, id)
+  def native(%{starting: start} = s, %{"id" => start, "result" => %{"turn" => %{"id" => id}}})
+      when is_binary(id),
+      do: started(s, id)
 
   # A steer the native turn took is the one control the engine waits on.
   def native(s, %{"id" => id, "result" => _}) when is_map_key(s.controls, id) do
@@ -394,11 +407,13 @@ defmodule FermixCoding.Codex do
          "turn" => %{"id" => id, "status" => outcome} = turn
        })
        when is_map_key(@status, outcome) and is_binary(id) do
-    if outcome == "failed",
-      do: failure(s, turn["error"]),
-      else:
-        {:ok, %{s | stage: :done},
-         [{:event, %{"type" => "result", "outcome" => @status[outcome]}}]}
+    result = %{"type" => "result", "outcome" => @status[outcome]}
+
+    cond do
+      outcome == "failed" -> failure(s, turn["error"])
+      outcome == "completed" and quiet?(s) -> rest(s, result)
+      true -> {:ok, %{s | stage: :done}, [{:event, result}]}
+    end
   end
 
   defp notification(s, "thread/tokenUsage/updated", %{"tokenUsage" => %{"total" => totals}})
@@ -432,7 +447,7 @@ defmodule FermixCoding.Codex do
 
   defp notification(s, method, %{"item" => item})
        when method in ["item/started", "item/completed"] do
-    state = patches(s, item, method)
+    state = s |> patches(item, method) |> commands(item, method)
     view = project(item, method, s.cwd)
     {:ok, state, view}
   end
@@ -524,6 +539,34 @@ defmodule FermixCoding.Codex do
 
   defp patches(s, %{"id" => id}, "item/completed"), do: %{s | patches: Map.delete(s.patches, id)}
   defp patches(s, _, _), do: s
+
+  # A command runs until its item ends with an exit code. One that ends
+  # with a terminal process and no exit code may still run in the
+  # background; one past the bound is never seen to end.
+  defp commands(s, %{"type" => "commandExecution", "id" => id}, "item/started")
+       when is_binary(id) do
+    if map_size(s.commands) < 64,
+      do: put_in(s.commands[id], true),
+      else: put_in(s.commands[:untracked], true)
+  end
+
+  defp commands(s, %{"type" => "commandExecution", "id" => id} = item, "item/completed") do
+    if is_binary(item["processId"]) and is_nil(item["exitCode"]),
+      do: put_in(s.commands[id], true),
+      else: %{s | commands: Map.delete(s.commands, id)}
+  end
+
+  defp commands(s, _, _), do: s
+
+  # Nothing of the turn runs on: no command, helper, question or control.
+  # The thread can take the next send as it is, so it may stay loaded.
+  defp quiet?(s),
+    do:
+      s.commands == %{} and s.helpers == %{} and s.pending == %{} and s.controls == %{} and
+        not s.review
+
+  defp rest(s, result),
+    do: {:ok, %{s | stage: :idle}, [{:event, Map.put(result, "idle", true)}]}
 
   defp project(%{"id" => id, "type" => kind} = item, method, dir) do
     phase = if method == "item/completed", do: "final", else: "started"

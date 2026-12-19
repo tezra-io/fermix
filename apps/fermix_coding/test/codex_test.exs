@@ -708,8 +708,68 @@ defmodule FermixCoding.CodexTest do
     assert {:error, :invalid_native_frame} = Codex.native(s, %{"id" => 9, "result" => %{}})
     completed = %{"turn" => %{"id" => "turn-1", "status" => "completed"}}
 
-    assert {:ok, %{stage: :done}, [{:event, %{"type" => "result", "outcome" => "completed"}}]} =
+    assert {:ok, %{stage: :idle},
+            [{:event, %{"type" => "result", "outcome" => "completed", "idle" => true}}]} =
              Codex.native(s, message("turn/completed", completed))
+  end
+
+  defp completed(s, turn \\ "turn-1") do
+    done = %{"turn" => %{"id" => turn, "status" => "completed"}}
+    Codex.native(s, message("turn/completed", done) |> put_in(["params", "turnId"], turn))
+  end
+
+  test "a turn that leaves nothing running keeps its thread loaded for the next send" do
+    s = ready()
+
+    assert {:ok, %{stage: :idle} = idle, [{:event, %{"type" => "result", "idle" => true}}]} =
+             completed(s)
+
+    assert {:ok, next, [{:write, %{"id" => 4, "method" => "turn/start", "params" => args}}]} =
+             Codex.control(idle, %{"type" => "send", "text" => "again"})
+
+    assert args["threadId"] == "thread-A"
+    old = %{"id" => 3, "result" => %{"turn" => %{"id" => "turn-1"}}}
+    assert {:error, :invalid_native_frame} = Codex.native(next, old)
+
+    assert {:ok, next, [{:event, %{"type" => "started", "native_turn" => "turn-2"}}]} =
+             Codex.native(next, %{"id" => 4, "result" => %{"turn" => %{"id" => "turn-2"}}})
+
+    assert {:ok, %{stage: :idle}, [_]} = completed(next, "turn-2")
+  end
+
+  test "a command that may still run, a helper or a stop leaves the thread unloaded" do
+    s = ready()
+    command = %{"id" => "c1", "type" => "commandExecution", "command" => "make serve"}
+    started = message("item/started", %{"item" => Map.put(command, "status", "inProgress")})
+    assert {:ok, s, _} = Codex.native(s, started)
+
+    running =
+      Map.merge(command, %{"status" => "completed", "processId" => "7", "exitCode" => nil})
+
+    assert {:ok, background, _} = Codex.native(s, message("item/completed", %{"item" => running}))
+    assert {:ok, %{stage: :done}, [{:event, result}]} = completed(background)
+    refute Map.has_key?(result, "idle")
+
+    exited = %{running | "exitCode" => 0}
+    assert {:ok, ended, _} = Codex.native(s, message("item/completed", %{"item" => exited}))
+    assert {:ok, %{stage: :idle}, _} = completed(ended)
+
+    assert {:ok, stopping, [_]} = Codex.control(ended, %{"type" => "interrupt"})
+    assert {:ok, %{stage: :done}, _} = completed(stopping)
+  end
+
+  test "a retained thread that is asked to act or starts a turn of its own is refused" do
+    assert {:ok, idle, _} = completed(ready())
+    ask = %{"id" => 9, "method" => "item/commandExecution/requestApproval", "params" => %{}}
+    assert {:error, :unsupported_decision} = Codex.native(idle, ask)
+
+    turn = %{
+      "method" => "turn/started",
+      "params" => %{"threadId" => "thread-A", "turn" => %{"id" => "x"}}
+    }
+
+    assert {:error, :unexpected_turn} = Codex.native(idle, turn)
+    assert {:ok, ^idle, []} = Codex.native(idle, message("thread/tokenUsage/updated", %{}))
   end
 
   test "native turn ids constrain steering, interruption, file decisions and completion" do
