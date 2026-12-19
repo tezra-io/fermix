@@ -46,6 +46,31 @@ defmodule FermixCore.Coding.SpecTest do
     assert Spec.call(s, req) == {:error, @fault}
   end
 
+  # A session named for the approval is read with its project: one from
+  # another project is refused there, whatever its folder and revision.
+  test "approving a specification from another project's session says so" do
+    other = %{project_id: "p2", folder_id: "f1", revision: 1, root: "/w", cwd: "/w"}
+
+    s =
+      scope(fn
+        {:open, _, "t1"} -> {:ok, other}
+        {:folder, _, "f1"} -> {:error, @fault}
+      end)
+
+    req = %{
+      "type" => "coding_approve_spec",
+      "task_id" => "t1",
+      "project_id" => "p1",
+      "folder_id" => "f1",
+      "expected_rev" => 1,
+      "file_id" => "file",
+      "sha256" => "d1"
+    }
+
+    assert Spec.call(s, req) == {:error, :wrong_project}
+    assert Spec.call(s, %{req | "expected_rev" => 2}) == {:error, :wrong_project}
+  end
+
   test "a build whose specification cannot be looked up says the store failed" do
     s = scope(fn {:spec, {:get, _, "s1"}} -> {:error, @fault} end)
     task = %{project_id: "p1"}

@@ -67,12 +67,16 @@ defmodule FermixCore.Coding.Executor.Spec do
   end
 
   defp source(s, %{"task_id" => id, "project_id" => project}) do
-    with {:ok, %{project_id: ^project} = task} <- catalog(s, {:open, s, id}),
+    with {:ok, task} <- catalog(s, {:open, s, id}),
+         :ok <- same_project(task, project),
          :ok <- Folders.recheck(task, s, s.opts),
          do: {:ok, task}
   end
 
   defp source(s, req), do: folder(s, req["folder_id"])
+
+  defp same_project(%{project_id: project}, project), do: :ok
+  defp same_project(_task, _project), do: {:error, :wrong_project}
 
   # An unapproved folder, or a path that is no longer that folder, needs
   # access again; a store or filesystem fault is reported as itself.
