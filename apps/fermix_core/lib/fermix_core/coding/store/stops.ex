@@ -27,8 +27,8 @@ defmodule FermixCore.Coding.Store.Stops do
     """
 
     args = [
-      receipt.task_id,
-      receipt.turn_id,
+      receipt["task_id"],
+      receipt["turn_id"],
       Jason.encode!(stop),
       k.home,
       k.actor,
@@ -114,10 +114,10 @@ defmodule FermixCore.Coding.Store.Stops do
       {:ok, [[_, task, turn, status]]} ->
         {:ok,
          %{
-           executor_id: s.executor_id,
-           task_id: task,
-           turn_id: turn,
-           status: Protocol.outcome(status)
+           "executor_id" => s.executor_id,
+           "task_id" => task,
+           "turn_id" => turn,
+           "status" => Protocol.outcome(status)
          }}
 
       {:error, reason} ->
@@ -129,7 +129,7 @@ defmodule FermixCore.Coding.Store.Stops do
   # The first durable decision wins for both callers.
   defp settled(conn, s, id) do
     case execute(conn, {:status, s, id}) do
-      {:ok, %{status: status} = row} when status != "stop_pending" -> {:ok, {:confirmed, row}}
+      {:ok, %{"status" => status} = row} when status != "stop_pending" -> {:ok, {:confirmed, row}}
       {:error, :previously_rejected} -> {:ok, {:rejected, :previously_rejected}}
       {:error, reason} -> {:error, reason}
       _ -> {:error, :invalid_receipt}

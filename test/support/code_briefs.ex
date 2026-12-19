@@ -80,20 +80,21 @@ defmodule FermixTestSupport.CodeBriefs do
     assert {:ok, s, _} = Service.open(identity, opts)
     assert {:ok, _} = Service.call(s, request(s, "continue", %{"expected_rev" => 0}))
 
-    assert {:ok, %{folders: folders}} = Service.call(s, request(s, "folders"))
+    assert {:ok, %{"folders" => folders}} = Service.call(s, request(s, "folders"))
     assert length(folders) == length(names)
 
-    for %{folder_id: folder, revision: rev} <- folders do
+    for %{"folder_id" => folder, "revision" => rev} <- folders do
       grant = %{"folder_id" => folder, "expected_rev" => rev}
       assert {:ok, _} = Service.call(s, request(s, "grant", grant))
     end
 
-    assert {:ok, %{projects: rows}} = Service.call(s, request(s, "projects"))
+    assert {:ok, %{"projects" => rows}} = Service.call(s, request(s, "projects"))
     assert {:ok, all} = MachineStore.operation({:catalog, :sources}, server: store)
     source = Enum.find(all, &(&1.vendor == "codex"))
 
     projects =
-      for %{project_id: id, label: label, destinations: [%{"folder_id" => folder}]} <- rows,
+      for %{"project_id" => id, "label" => label, "destinations" => [%{"folder_id" => folder}]} <-
+            rows,
           do: %{project: id, label: label, folder: folder, dir: Path.join(root, label)}
 
     main = Enum.find(projects, &(&1.label == hd(names)))
@@ -146,9 +147,9 @@ defmodule FermixTestSupport.CodeBriefs do
 
   @spec select(map(), non_neg_integer()) :: map()
   def select(c, rev \\ 0) do
-    assert {:ok, %{routes: [%{route_id: route}]}} = call(c, "options")
+    assert {:ok, %{"routes" => [%{"route_id" => route}]}} = call(c, "options")
 
-    assert {:ok, %{revision: generation}} =
+    assert {:ok, %{"revision" => generation}} =
              call(c, "select", %{"route_id" => route, "expected_rev" => rev})
 
     Map.put(c, :gen, generation)

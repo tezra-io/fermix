@@ -283,8 +283,8 @@ defmodule FermixChannels.Companion.CodeChannel do
 
   defp track(state, %{"type" => type, "executor_id" => host, "binding_revision" => binding}, view)
        when type in ["coding_list", "coding_changes"] do
-    cursor = view[:change_cursor] || view["change_cursor"]
-    rev = view[:revision] || view["revision"]
+    cursor = view["change_cursor"]
+    rev = view["revision"]
     previous = state.code.watches[host]
 
     if is_binary(cursor) and (is_nil(previous) or previous.rev <= rev) do
@@ -333,15 +333,17 @@ defmodule FermixChannels.Companion.CodeChannel do
     {:noreply, put_in(state.code.watches[host].busy, true)}
   end
 
+  # A page has the wire shape, as every `Service.call/2` answer does, and
+  # its frame adds two fields in that shape.
   defp deliver_rows(state, host, watch, {:ok, page}) do
-    cursor = page[:change_cursor] || page["change_cursor"]
-    more = page[:more] || page["more"]
+    cursor = page["change_cursor"]
+    more = page["more"]
 
     if is_binary(cursor) and permitted?(state, host) do
-      rev = page[:revision] || page["revision"]
+      rev = page["revision"]
       next = %{watch | cursor: cursor, rev: rev, busy: false, dirty: false}
       state = put_in(state.code.watches[host], next)
-      frame = Map.merge(page, %{type: "coding_rows", from_cursor: watch.cursor})
+      frame = Map.merge(page, %{"type" => "coding_rows", "from_cursor" => watch.cursor})
 
       follow_rows(emit(state, frame), host, watch.dirty and more != true)
     else
@@ -408,8 +410,8 @@ defmodule FermixChannels.Companion.CodeChannel do
     end
   end
 
-  defp oversized(state, %{type: "coding_rows"} = frame),
-    do: resync(state, frame[:executor_id] || frame["executor_id"])
+  defp oversized(state, %{"type" => "coding_rows"} = frame),
+    do: resync(state, frame["executor_id"])
 
   defp oversized(state, %{type: "coding_result", request_id: id}),
     do: emit(state, Protocol.error(id, :frame_too_large))

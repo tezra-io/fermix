@@ -88,7 +88,7 @@ defmodule FermixCore.Coding.DictationTest do
     }
 
     req = CodingDriver.request(s, "dictation_begin", attrs)
-    assert {:ok, %{upload_id: id}} = Service.call(s, req)
+    assert {:ok, %{"upload_id" => id}} = Service.call(s, req)
     id
   end
 
@@ -101,7 +101,7 @@ defmodule FermixCore.Coding.DictationTest do
     id = start(s, bytes)
     attrs = %{"offset" => 0, "data" => Base.encode64(bytes)}
     req = command(s, "chunk", id, attrs)
-    assert {:ok, %{offset: size}} = Service.call(s, req)
+    assert {:ok, %{"offset" => size}} = Service.call(s, req)
     assert size == byte_size(bytes)
     {id, command(s, "finish", id, %{"expected_rev" => 1})}
   end
@@ -158,12 +158,17 @@ defmodule FermixCore.Coding.DictationTest do
     assert File.read!(path) == wav()
     send(pid, :done)
 
-    assert {:ok, %{text: "Allow, then check the tests.", draft_id: "unsent", draft_revision: 4}} =
+    assert {:ok,
+            %{
+              "text" => "Allow, then check the tests.",
+              "draft_id" => "unsent",
+              "draft_revision" => 4
+            }} =
              Task.await(task, 10_000)
 
     refute File.exists?(path)
     assert {:error, :already_consumed} = Service.call(s, finish)
-    assert {:ok, %{rows: []}} = Service.call(s, CodingDriver.request(s, "list"))
+    assert {:ok, %{"rows" => []}} = Service.call(s, CodingDriver.request(s, "list"))
     refute_received {:audio, _, _, _}
   end
 
@@ -174,7 +179,7 @@ defmodule FermixCore.Coding.DictationTest do
     task = Task.async(fn -> Service.call(s, finish) end)
     assert_receive {:audio, pid, path, _}, 10_000
 
-    assert {:ok, %{cancelled: true}} =
+    assert {:ok, %{"cancelled" => true}} =
              Service.call(s, command(s, "cancel", id, %{"expected_rev" => 1}))
 
     send(pid, :done)
@@ -200,7 +205,7 @@ defmodule FermixCore.Coding.DictationTest do
     assert {:error, :invalid_audio} = Service.call(s, finish)
     id = start(s, wav())
     chunk = command(s, "chunk", id, %{"offset" => 0, "data" => Base.encode64("short")})
-    assert {:ok, %{offset: 5}} = Service.call(s, chunk)
+    assert {:ok, %{"offset" => 5}} = Service.call(s, chunk)
     assert {:error, :invalid_offset} = Service.call(s, chunk)
 
     assert {:error, :incomplete_upload} =

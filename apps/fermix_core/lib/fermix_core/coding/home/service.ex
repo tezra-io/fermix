@@ -53,6 +53,18 @@ defmodule FermixCore.Coding.Home.Service do
                       ~w(coding_grant coding_projects coding_project_create coding_project_rename
                          coding_project_attach coding_project_detach coding_project_remove)
                     )
+  # The requests the home answers itself, from its own store or process:
+  # every brief and dictation request, the project requests, the notices
+  # and the saved default computer.
+  @answered_here Enum.filter(
+                   Protocol.types(),
+                   &String.starts_with?(&1, ["coding_brief_", "coding_dictation_"])
+                 ) ++
+                   @project_requests ++
+                   Protocol.subset!(
+                     ~w(coding_inbox coding_events coding_notice coding_presented coding_read
+                        coding_default)
+                   )
 
   @spec open(map(), keyword()) :: {:ok, map(), map()} | {:error, term()}
   def open(identity, opts \\ [])
@@ -276,7 +288,7 @@ defmodule FermixCore.Coding.Home.Service do
 
     with {:ok, :pending} <- home(s, {:begin_continue, s, token}),
          {:ok, view} <- Route.call(Map.put(s, :authorized?, check), request),
-         true <- (view[:continued] || view["continued"]) == true,
+         true <- view["continued"] == true,
          :ok <- enabled(s.opts),
          :ok <- validate_window(s, request),
          {:ok, current} <- Route.select(s, s.executor_id),
@@ -325,69 +337,13 @@ defmodule FermixCore.Coding.Home.Service do
     end
   end
 
-  defp route(scope, %{"type" => "coding_brief_" <> _} = req) do
-    Briefs.call(Map.put(scope, :authorized?, fn -> permitted?(scope) end), req)
+  # Every answer has the wire shape. A computer's comes in it from
+  # `Route.call/2`, whichever route it took, and the answers the home gives
+  # itself take it here, so a repeated request's kept receipt reads as the
+  # first answer did.
+  defp route(scope, %{"type" => type} = request) when type in @answered_here do
+    with {:ok, view} <- answer(scope, request), do: {:ok, Protocol.wire(view)}
   end
-
-  defp route(scope, %{"type" => op} = req) when op in @project_requests do
-    Projects.call(Map.put(scope, :authorized?, fn -> permitted?(scope) end), req)
-  end
-
-  defp route(scope, %{"type" => "coding_dictation_" <> _} = req) do
-    Dictation.call(
-      Map.put(scope, :authorized?, fn -> permitted?(scope, scope.executor_id) end),
-      req
-    )
-  end
-
-  defp route(scope, %{"type" => "coding_inbox"} = req) do
-    op = {:inbox, scope, Map.get(req, "after_seq", 0), Map.get(req, "limit", 50)}
-
-    with {:ok, delayed} <- refresh_notices(scope),
-         {:ok, rows} <- home(scope, op),
-         {:ok, rows} <- titled(scope, rows),
-         {:ok, cursor} <- home(scope, {:head, scope}),
-         {:ok, unread} <- home(scope, {:delivery, {:unread, scope}}),
-         do: {:ok, %{notices: rows, notice_cursor: cursor, delayed: delayed, unread: unread}}
-  end
-
-  defp route(scope, %{"type" => "coding_events"} = req) do
-    with {:ok, page} <- home(scope, {:events, scope, req}),
-         {:ok, changes} <- titled(scope, page.changes),
-         do: {:ok, %{page | changes: changes}}
-  end
-
-  defp route(scope, %{"type" => "coding_notice", "notice_id" => id}) do
-    with {:ok, notice} <- home(scope, {:notice, scope, id}),
-         {:ok, [named]} <- titled(scope, [notice]),
-         do: {:ok, named}
-  end
-
-  defp route(scope, %{"type" => "coding_presented", "notice_id" => id, "expected_rev" => rev}) do
-    op = {:presented, scope, id, rev, System.system_time(:millisecond)}
-
-    with {:ok, row} <- home(scope, {:delivery, op}),
-         :ok <-
-           Telemetry.notice(
-             %{notice_id: id, revision: rev, executor_id: scope.executor_id},
-             :presented
-           ),
-         do: {:ok, row}
-  end
-
-  defp route(scope, %{"type" => "coding_read", "notice_id" => id, "expected_rev" => rev}) do
-    with {:ok, row} <- home(scope, {:read, scope, id, rev}),
-         :ok <-
-           Telemetry.notice(
-             %{notice_id: id, revision: rev, executor_id: scope.executor_id},
-             :read
-           ),
-         :ok <- Sync.committed(scope),
-         do: {:ok, row}
-  end
-
-  defp route(scope, %{"type" => "coding_default", "expected_rev" => rev, "clear" => clear}),
-    do: home(scope, {:default, scope, rev, clear})
 
   defp route(scope, %{"type" => type} = request)
        when type in ["coding_list", "coding_changes", "coding_open"] do
@@ -400,29 +356,89 @@ defmodule FermixCore.Coding.Home.Service do
   defp route(scope, request),
     do: Route.call(Map.put(scope, :authorized?, fn -> permitted?(scope) end), request)
 
-  defp enrich(s, %{rows: rows} = page), do: list_info(s, page, :rows, rows)
-  defp enrich(s, %{"rows" => rows} = page), do: list_info(s, page, "rows", rows)
+  defp answer(scope, %{"type" => "coding_brief_" <> _} = req) do
+    Briefs.call(Map.put(scope, :authorized?, fn -> permitted?(scope) end), req)
+  end
+
+  defp answer(scope, %{"type" => op} = req) when op in @project_requests do
+    Projects.call(Map.put(scope, :authorized?, fn -> permitted?(scope) end), req)
+  end
+
+  defp answer(scope, %{"type" => "coding_dictation_" <> _} = req) do
+    Dictation.call(
+      Map.put(scope, :authorized?, fn -> permitted?(scope, scope.executor_id) end),
+      req
+    )
+  end
+
+  defp answer(scope, %{"type" => "coding_inbox"} = req) do
+    op = {:inbox, scope, Map.get(req, "after_seq", 0), Map.get(req, "limit", 50)}
+
+    with {:ok, delayed} <- refresh_notices(scope),
+         {:ok, rows} <- home(scope, op),
+         {:ok, rows} <- titled(scope, rows),
+         {:ok, cursor} <- home(scope, {:head, scope}),
+         {:ok, unread} <- home(scope, {:delivery, {:unread, scope}}),
+         do: {:ok, %{notices: rows, notice_cursor: cursor, delayed: delayed, unread: unread}}
+  end
+
+  defp answer(scope, %{"type" => "coding_events"} = req) do
+    with {:ok, page} <- home(scope, {:events, scope, req}),
+         {:ok, changes} <- titled(scope, page.changes),
+         do: {:ok, %{page | changes: changes}}
+  end
+
+  defp answer(scope, %{"type" => "coding_notice", "notice_id" => id}) do
+    with {:ok, notice} <- home(scope, {:notice, scope, id}),
+         {:ok, [named]} <- titled(scope, [notice]),
+         do: {:ok, named}
+  end
+
+  defp answer(scope, %{"type" => "coding_presented", "notice_id" => id, "expected_rev" => rev}) do
+    op = {:presented, scope, id, rev, System.system_time(:millisecond)}
+
+    with {:ok, row} <- home(scope, {:delivery, op}),
+         :ok <-
+           Telemetry.notice(
+             %{notice_id: id, revision: rev, executor_id: scope.executor_id},
+             :presented
+           ),
+         do: {:ok, row}
+  end
+
+  defp answer(scope, %{"type" => "coding_read", "notice_id" => id, "expected_rev" => rev}) do
+    with {:ok, row} <- home(scope, {:read, scope, id, rev}),
+         :ok <-
+           Telemetry.notice(
+             %{notice_id: id, revision: rev, executor_id: scope.executor_id},
+             :read
+           ),
+         :ok <- Sync.committed(scope),
+         do: {:ok, row}
+  end
+
+  defp answer(scope, %{"type" => "coding_default", "expected_rev" => rev, "clear" => clear}),
+    do: home(scope, {:default, scope, rev, clear})
+
+  defp enrich(s, %{"rows" => rows} = page) do
+    with {:ok, enriched} <- combine(s, rows), do: {:ok, %{page | "rows" => enriched}}
+  end
 
   defp enrich(s, view) do
     with {:ok, [row]} <- combine(s, [view]), do: {:ok, row}
   end
 
-  defp list_info(s, page, key, rows) do
-    with {:ok, enriched} <- combine(s, rows), do: {:ok, Map.put(page, key, enriched)}
-  end
-
   defp combine(_, []), do: {:ok, []}
 
   defp combine(s, rows) when is_list(rows) and length(rows) <= 50 do
-    pairs = for r <- rows, do: [r[:task_id] || r["task_id"], r[:project_id] || r["project_id"]]
+    pairs = for r <- rows, do: [r["task_id"], r["project_id"]]
 
     with {:ok, info} <- home(s, {:row_info, s, pairs}) do
       {:ok, Enum.map(rows, &merge_row(&1, info))}
     end
   end
 
-  defp merge_row(%{task_id: id} = row, info), do: Map.merge(row, Map.fetch!(info, id))
-
+  # The home's own facts about a row join it under their wire names.
   defp merge_row(%{"task_id" => id} = row, info) do
     Enum.reduce(Map.fetch!(info, id), row, fn {key, value}, acc ->
       Map.put(acc, Atom.to_string(key), value)

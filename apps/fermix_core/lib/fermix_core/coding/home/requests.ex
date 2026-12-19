@@ -80,13 +80,11 @@ defmodule FermixCore.Coding.Home.Requests do
   defp offline?(%{peer: peer}), do: not peer.connected
   defp offline?(_local), do: false
 
-  # A linked computer's view arrives with string keys, this computer's own
-  # (`Execution.status/2`) with atom keys; the receipt is read from either.
+  # The original computer's status view, in the wire shape on either
+  # route (`Route.call/2`).
   defp reconcile(s, id, {:ok, %{} = view} = result) do
     receipt =
-      view
-      |> Map.new(fn {key, value} -> {to_string(key), value} end)
-      |> Map.take(~w(executor_id task_id turn_id thread_id project_id revision review_id))
+      Map.take(view, ~w(executor_id task_id turn_id thread_id project_id revision review_id))
 
     case receipt do
       %{"executor_id" => executor, "task_id" => task, "turn_id" => turn}
@@ -107,8 +105,7 @@ defmodule FermixCore.Coding.Home.Requests do
   defp selection(_), do: nil
 
   defp complete(s, k, {:ok, receipt} = outcome) do
-    safe_fields = Store.Requests.safe_fields()
-    safe = Map.take(receipt, safe_fields ++ Enum.map(safe_fields, &Atom.to_string/1))
+    safe = Map.take(receipt, Store.Requests.safe_fields())
     with {:ok, :recorded} <- home(s, {:finished, k, safe}), do: outcome
   end
 

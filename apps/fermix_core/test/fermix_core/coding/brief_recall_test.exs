@@ -169,7 +169,7 @@ defmodule FermixCore.Coding.BriefRecallTest do
 
   test "a correction or forgetting during a personal turn invalidates the in-flight answer", c do
     ctx = read(BriefRecall.prepare(c.msg, c.ctx, c.opts))
-    assert {:ok, %{rows: [row]}} = call(c, "list")
+    assert {:ok, %{"rows" => [row]}} = call(c, "list")
 
     edit = %{
       "task_id" => row["task_id"],
@@ -177,7 +177,7 @@ defmodule FermixCore.Coding.BriefRecallTest do
       "text" => "We will decide on Friday."
     }
 
-    assert {:ok, %{revision: rev}} = call(c, "correct", edit)
+    assert {:ok, %{"revision" => rev}} = call(c, "correct", edit)
 
     assert {:error, :brief_revoked} =
              BriefRecall.finish(ctx, %{outside_sources: ctx.outside_sources})
@@ -207,7 +207,7 @@ defmodule FermixCore.Coding.BriefRecallTest do
 
   test "asking for a named project recalls the owner's correction in place of the older brief",
        c do
-    assert {:ok, %{rows: [row]}} = call(c, "list")
+    assert {:ok, %{"rows" => [row]}} = call(c, "list")
 
     correction = %{
       "task_id" => row["task_id"],

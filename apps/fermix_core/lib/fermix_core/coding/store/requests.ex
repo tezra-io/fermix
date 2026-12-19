@@ -11,10 +11,10 @@ defmodule FermixCore.Coding.Store.Requests do
   alias FermixCore.StoreSql, as: DB
 
   @safe ~w(upload_id login_id cancelled executor_id revision task_id thread_id turn_id status accepted folder_id approved
-    armed forgotten notice_id presented read_revision project_id spec_digest preview_id preview_digest decision_id source_revision spec_id review_id pinned archived)a
+    armed forgotten notice_id presented read_revision project_id spec_digest preview_id preview_digest decision_id source_revision spec_id review_id pinned archived)
 
-  @doc "The receipt fields a route keeps: stable, and never content."
-  @spec safe_fields() :: [atom()]
+  @doc "The receipt fields a route keeps, by their wire names: stable, and never content."
+  @spec safe_fields() :: [String.t()]
   def safe_fields, do: @safe
 
   @spec execute(term(), tuple()) :: {:ok, term()} | {:error, term()}
@@ -59,12 +59,7 @@ defmodule FermixCore.Coding.Store.Requests do
 
     receipt = Jason.encode!(%{device: k.device, receipt: row})
 
-    save(
-      conn,
-      sql,
-      [row[:task_id] || row["task_id"], row[:turn_id] || row["turn_id"], receipt],
-      k
-    )
+    save(conn, sql, [row["task_id"], row["turn_id"], receipt], k)
   end
 
   def execute(conn, {:error, k, state}) do
@@ -146,16 +141,12 @@ defmodule FermixCore.Coding.Store.Requests do
     end
   end
 
+  # A repeated request is answered with the first answer's receipt in the
+  # wire shape the first answer had.
   defp decode(data) when is_binary(data) do
     case Jason.decode(data) do
       {:ok, %{"receipt" => receipt}} when is_map(receipt) ->
-        fields =
-          for key <- @safe,
-              Map.has_key?(receipt, Atom.to_string(key)),
-              into: %{},
-              do: {key, receipt[Atom.to_string(key)]}
-
-        {:ok, {:existing, fields}}
+        {:ok, {:existing, Map.take(receipt, @safe)}}
 
       _ ->
         {:error, :invalid_receipt}

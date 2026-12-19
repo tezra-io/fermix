@@ -35,19 +35,19 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
     active = :"external_#{System.unique_integer([:positive])}"
     start_supervised!({Registry, keys: :unique, name: active})
     s = %{c.s | opts: Keyword.merge(c.s.opts, active: active, vendor_opts: [codex_home: dir])}
-    assert {:ok, %{rows: [task]}} = Service.call(s, request(s, "list"))
+    assert {:ok, %{"rows" => [task]}} = Service.call(s, request(s, "list"))
     Map.merge(c, %{rollout: path, source: source, task: task, s: s, entry: row})
   end
 
   test "finish notifications are specific to one confirmed external turn, never imported retrospectively",
        c do
-    assert {:ok, %{turns: [%{turn_id: key, status: "observed"}]}} =
-             Service.call(c.s, request(c.s, "details", %{"task_id" => c.task.task_id}))
+    assert {:ok, %{"turns" => [%{"turn_id" => key, "status" => "observed"}]}} =
+             Service.call(c.s, request(c.s, "details", %{"task_id" => c.task["task_id"]}))
 
-    assert {:ok, %{armed: true, revision: rev}} = notify(c, c.task.revision, true)
+    assert {:ok, %{"armed" => true, "revision" => rev}} = notify(c, c.task["revision"], true)
 
-    assert {:ok, %{notify_when_finished: true}} =
-             Service.call(c.s, request(c.s, "open", %{"task_id" => c.task.task_id}))
+    assert {:ok, %{"notify_when_finished" => true}} =
+             Service.call(c.s, request(c.s, "open", %{"task_id" => c.task["task_id"]}))
 
     assert {:ok, 0} = NativeOutcomes.refresh(c.source, c.store)
 
@@ -57,7 +57,7 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
     })
 
     assert {:ok, 0} = NativeOutcomes.refresh(c.source, c.store)
-    assert {:ok, %{notices: []}} = Service.call(c.s, request(c.s, "inbox"))
+    assert {:ok, %{"notices" => []}} = Service.call(c.s, request(c.s, "inbox"))
 
     observe_change(c, %{
       type: "event_msg",
@@ -67,18 +67,18 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
     assert {:ok, 1} = NativeOutcomes.refresh(c.source, c.store)
     assert {:ok, 0} = NativeOutcomes.refresh(c.source, c.store)
 
-    assert {:ok, %{notices: [%{kind: "completed"} = n]}} =
+    assert {:ok, %{"notices" => [%{"kind" => "completed"} = n]}} =
              Service.call(c.s, request(c.s, "inbox"))
 
-    assert n.task_id == c.task.task_id
+    assert n["task_id"] == c.task["task_id"]
 
-    assert {:ok, %{revision: latest, turns: [r]}} =
-             Service.call(c.s, request(c.s, "details", %{"task_id" => n.task_id}))
+    assert {:ok, %{"revision" => latest, "turns" => [r]}} =
+             Service.call(c.s, request(c.s, "details", %{"task_id" => n["task_id"]}))
 
-    assert r.turn_id == key and r.status == "completed"
-    assert r.intent == "external" and r.turn_id == n.turn_id and latest > rev
+    assert r["turn_id"] == key and r["status"] == "completed"
+    assert r["intent"] == "external" and r["turn_id"] == n["turn_id"] and latest > rev
     assert {:error, :no_live_external_turn} = notify(c, latest, true)
-    assert {:ok, %{rows: [_]}} = Service.call(c.s, request(c.s, "list"))
+    assert {:ok, %{"rows" => [_]}} = Service.call(c.s, request(c.s, "list"))
   end
 
   test "an independently started Codex exec can signal verified failure without exposing the diagnostic",
@@ -95,10 +95,10 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
     assert {:ok, 1} =
              MachineStore.operation({:catalog, {:delta, c.source, [doc]}}, server: c.store)
 
-    assert {:ok, %{rows: rows}} = Service.call(c.s, request(c.s, "list"))
-    task = Enum.find(rows, &(&1.task_id != c.task.task_id))
+    assert {:ok, %{"rows" => rows}} = Service.call(c.s, request(c.s, "list"))
+    task = Enum.find(rows, &(&1["task_id"] != c.task["task_id"]))
     view = %{c | entry: doc, rollout: doc.source_path, task: task}
-    assert {:ok, %{armed: true}} = notify(view, task.revision, true)
+    assert {:ok, %{"armed" => true}} = notify(view, task["revision"], true)
 
     observe_change(view, %{
       type: "event_msg",
@@ -112,7 +112,7 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
 
     assert {:ok, 1} = NativeOutcomes.refresh(view.source, view.store)
 
-    assert {:ok, %{notices: [%{kind: "failed"} = result]}} =
+    assert {:ok, %{"notices" => [%{"kind" => "failed"} = result]}} =
              Service.call(view.s, request(view.s, "inbox"))
 
     refute inspect(result) =~ "private"
@@ -120,9 +120,9 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
 
   test "an external watch grants neither a stop handle nor a slot, and disarming suppresses the next result",
        c do
-    assert {:ok, %{revision: rev}} = notify(c, c.task.revision, true)
+    assert {:ok, %{"revision" => rev}} = notify(c, c.task["revision"], true)
     assert {:ok, %{count: 0}} = MachineStore.operation(:restart_snapshot, server: c.store)
-    assert {:ok, %{armed: false}} = notify(c, rev, false)
+    assert {:ok, %{"armed" => false}} = notify(c, rev, false)
 
     observe_change(c, %{
       type: "event_msg",
@@ -130,11 +130,11 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
     })
 
     assert {:ok, 0} = NativeOutcomes.refresh(c.source, c.store)
-    assert {:ok, %{notices: []}} = Service.call(c.s, request(c.s, "inbox"))
+    assert {:ok, %{"notices" => []}} = Service.call(c.s, request(c.s, "inbox"))
   end
 
   test "folder revocation fences a previously armed notification", c do
-    assert {:ok, _} = notify(c, c.task.revision, true)
+    assert {:ok, _} = notify(c, c.task["revision"], true)
 
     assert {:ok, _} =
              Service.call(
@@ -148,7 +148,7 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
     })
 
     assert {:ok, 0} = NativeOutcomes.refresh(c.source, c.store)
-    assert {:ok, %{notices: []}} = Service.call(c.s, request(c.s, "inbox"))
+    assert {:ok, %{"notices" => []}} = Service.call(c.s, request(c.s, "inbox"))
   end
 
   defp observe_change(c, event) do
@@ -165,7 +165,7 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
     Service.call(
       c.s,
       request(c.s, "notify", %{
-        "task_id" => c.task.task_id,
+        "task_id" => c.task["task_id"],
         "expected_rev" => rev,
         "notify_when_finished" => on
       })

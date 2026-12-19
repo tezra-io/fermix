@@ -60,7 +60,7 @@ defmodule FermixCore.Coding.BriefsTest do
                CodingDriver.request(s, "continue", %{"expected_rev" => 0})
              )
 
-    assert {:ok, %{rows: []}} = Service.call(s, CodingDriver.request(s, "list"))
+    assert {:ok, %{"rows" => []}} = Service.call(s, CodingDriver.request(s, "list"))
     assert {:error, :briefs_disabled} = call(%{c | s: s}, "options")
     assert {:error, :disabled} = Repo.get_harness_run("missing", server: repo)
     assert %{enabled: false} = :sys.get_state(repo)
@@ -144,19 +144,19 @@ defmodule FermixCore.Coding.BriefsTest do
     assert {:error, :briefs_disabled} = call(off, "options")
     assert {:error, :project_unavailable} = call(%{c | project: "missing"}, "options")
 
-    assert {:ok, %{enabled: false, revision: 0, routes: [choice], day_limit: 12}} =
+    assert {:ok, %{"enabled" => false, "revision" => 0, "routes" => [choice], "day_limit" => 12}} =
              call(c, "options")
 
-    assert choice.model == "fixture" and choice.provider == "openai"
-    assert [%{model: "fixture"}] = choice.recipients
-    refute inspect(choice) =~ "recipient:"
+    assert choice["model"] == "fixture" and choice["provider"] == "openai"
+    assert [%{"model" => "fixture"}] = choice["recipients"]
+    refute inspect(choice) =~ ~s("recipient")
 
     assert {:error, :route_changed} =
              call(c, "select", %{"route_id" => "wrong", "expected_rev" => 0})
 
     c = select(c)
     assert {:ok, %{calls: 0}} = BriefBatch.run(at(c, 900))
-    assert {:ok, %{rows: []}} = call(c, "list")
+    assert {:ok, %{"rows" => []}} = call(c, "list")
     refute_received {:brief_call, _, _}
   end
 
@@ -174,24 +174,29 @@ defmodule FermixCore.Coding.BriefsTest do
     assert {:ok, %{calls: 0}} = BriefBatch.run(at(c, 1000))
 
     assert {:ok,
-            %{rows: [row], category: "coding_task", spent: %{calls: 1, input: 40, output: 12}}} =
+            %{
+              "rows" => [row],
+              "category" => "coding_task",
+              "spent" => %{"calls" => 1, "input" => 40, "output" => 12}
+            }} =
              call(c, "list")
 
     assert row["status"] == "current" and row["covered"] == 1
 
-    assert {:ok, %{revision: next}} =
+    assert {:ok, %{"revision" => next}} =
              call(c, "correct", %{
                "expected_rev" => row["revision"],
                "task_id" => row["task_id"],
                "text" => "Decide in March."
              })
 
-    assert {:ok, %{rows: [%{"facts" => [%{"text" => "Decide in March."}]}]}} = call(c, "list")
+    assert {:ok, %{"rows" => [%{"facts" => [%{"text" => "Decide in March."}]}]}} =
+             call(c, "list")
 
-    assert {:ok, %{forgotten: true}} =
+    assert {:ok, %{"forgotten" => true}} =
              call(c, "forget", %{"expected_rev" => next, "task_id" => row["task_id"]})
 
-    assert {:ok, %{rows: []}} = call(c, "list")
+    assert {:ok, %{"rows" => []}} = call(c, "list")
   end
 
   test "replacing the provider endpoint or adding another recipient invalidates consent", c do
@@ -206,7 +211,7 @@ defmodule FermixCore.Coding.BriefsTest do
     end
 
     refute_received {:brief_call, _, _}
-    assert {:ok, %{revision: 2}} = call(c, "exclude", %{"expected_rev" => 1})
+    assert {:ok, %{"revision" => 2}} = call(c, "exclude", %{"expected_rev" => 1})
     assert {:error, :brief_revoked} = call(c, "list")
     assert {:ok, %{calls: 0}} = BriefBatch.run(opts)
   end
@@ -237,7 +242,7 @@ defmodule FermixCore.Coding.BriefsTest do
     assert catch_exit(BriefBatch.run(opts)) == :lost_answer
     assert {:ok, %{calls: 0}} = BriefBatch.run(at(c, 500))
     assert {:ok, %{calls: 1, saved: 1}} = BriefBatch.run(at(c, 800))
-    assert {:ok, %{spent: %{calls: 2, unreported: 1}}} = call(c, "list")
+    assert {:ok, %{"spent" => %{"calls" => 2, "unreported" => 1}}} = call(c, "list")
     assert {:ok, %{calls: 0}} = BriefBatch.run(at(c, 1100))
   end
 
@@ -251,7 +256,7 @@ defmodule FermixCore.Coding.BriefsTest do
       assert {:ok, %{calls: 4, saved: 0, errors: 4, reasons: %{invalid_summary: 4}}} =
                BriefBatch.run(opts)
 
-      assert {:ok, %{spent: %{calls: spent}}} = call(c, "list")
+      assert {:ok, %{"spent" => %{"calls" => spent}}} = call(c, "list")
       assert spent == 4 * n
     end
 
@@ -277,7 +282,7 @@ defmodule FermixCore.Coding.BriefsTest do
              )
 
     c = select(c, 2)
-    assert {:ok, %{rows: []}} = call(c, "list")
+    assert {:ok, %{"rows" => []}} = call(c, "list")
   end
 
   test "turning off global memory or the machine switch severs the permission, including after restart",
@@ -288,7 +293,7 @@ defmodule FermixCore.Coding.BriefsTest do
     assert {:ok, %{calls: 0}} = BriefBatch.run(off.s.opts)
     assert {:error, :brief_revoked} = call(c, "list")
     assert {:ok, %{calls: 0}} = BriefBatch.run(at(c, 600))
-    assert {:ok, %{enabled: false, revision: 2}} = call(c, "options")
+    assert {:ok, %{"enabled" => false, "revision" => 2}} = call(c, "options")
     assert :ok = Service.revoke(c.s.device, c.s.opts)
     assert {:error, :continue_required} = call(c, "options")
   end

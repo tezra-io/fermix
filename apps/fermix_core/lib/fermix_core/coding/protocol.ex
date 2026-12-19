@@ -85,6 +85,15 @@ defmodule FermixCore.Coding.Protocol do
   def available?(opts \\ []) when is_list(opts),
     do: Keyword.get(opts, :enabled?, &Config.enabled?/0).()
 
+  @doc """
+  `answer` as the wire carries it: string keys and JSON values, the shape a
+  linked computer's answer arrives in. Never turn a wire key into an atom:
+  a linked computer's keys are its own input, and a newer one has keys this
+  engine does not know.
+  """
+  @spec wire(map()) :: map()
+  def wire(answer) when is_map(answer), do: answer |> Jason.encode!() |> Jason.decode!()
+
   @doc "The event budget includes the Code envelope, JSON escapes and line terminator."
   @spec encode_event(map()) :: {:ok, binary()} | {:error, :frame_too_large | :invalid_output}
   def encode_event(frame) when is_map(frame) do

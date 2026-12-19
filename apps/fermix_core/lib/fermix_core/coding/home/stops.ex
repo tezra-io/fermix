@@ -25,11 +25,12 @@ defmodule FermixCore.Coding.Home.Stops do
       generation: s.generation,
       epoch: s.epoch,
       request: req,
+      # In the wire shape, the one the computer's own answer to Stop has.
       receipt: %{
-        status: "stop_pending",
-        task_id: req["task_id"],
-        turn_id: req["turn_id"],
-        executor_id: s.executor_id
+        "status" => "stop_pending",
+        "task_id" => req["task_id"],
+        "turn_id" => req["turn_id"],
+        "executor_id" => s.executor_id
       }
     }
   end
@@ -91,7 +92,7 @@ defmodule FermixCore.Coding.Home.Stops do
 
   defp confirm(s, k, {:ok, %{"status" => status}})
        when status in @confirmed do
-    result = %{k.stop.receipt | status: status}
+    result = %{k.stop.receipt | "status" => status}
     home(s, {:finish, s, k, {:confirmed, result}})
   end
 

@@ -79,7 +79,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
   defp start(ctx, agent, steps) do
     s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, CodingDriver.provider(agent, steps))}
 
-    assert {:ok, %{folders: [%{folder_id: folder, revision: rev}]}} =
+    assert {:ok, %{"folders" => [%{"folder_id" => folder, "revision" => rev}]}} =
              Service.call(s, request(s, "folders"))
 
     grant = request(s, "grant", %{"folder_id" => folder, "expected_rev" => rev})
@@ -105,17 +105,17 @@ defmodule FermixCore.Coding.NativeTurnTest do
 
   # Answers the one live card with the choice of `kind`.
   defp answer(ctx, receipt, kind) do
-    assert %{pending: [card], revision: rev} = detail(ctx, receipt.task_id)
-    choice = Enum.find(card.choices, &(&1.kind == kind))
+    assert %{"pending" => [card], "revision" => rev} = detail(ctx, receipt["task_id"])
+    choice = Enum.find(card["choices"], &(&1["kind"] == kind))
 
     answer =
       request(ctx.s, "answer", %{
-        "task_id" => receipt.task_id,
-        "turn_id" => receipt.turn_id,
+        "task_id" => receipt["task_id"],
+        "turn_id" => receipt["turn_id"],
         "expected_rev" => rev,
-        "decision_id" => card.decision_id,
-        "choice_id" => choice.id,
-        "digest" => card.digest
+        "decision_id" => card["decision_id"],
+        "choice_id" => choice["id"],
+        "digest" => card["digest"]
       })
 
     Service.call(ctx.s, answer)
@@ -171,11 +171,11 @@ defmodule FermixCore.Coding.NativeTurnTest do
     ]
 
     receipt = start(ctx, "claude", steps)
-    id = receipt.task_id
+    id = receipt["task_id"]
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
-    assert {:ok, %{accepted: true}} = answer(ctx, receipt, "allow_once")
+    assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "allow_once")
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
-    assert %{last_result: "completed", failure: nil, pending: []} = detail(ctx, id)
+    assert %{"last_result" => "completed", "failure" => nil, "pending" => []} = detail(ctx, id)
 
     assert [%{"response" => %{"request_id" => "req-1", "response" => %{"behavior" => "allow"}}}] =
              lines(ctx, "answers")
@@ -219,11 +219,11 @@ defmodule FermixCore.Coding.NativeTurnTest do
     ]
 
     receipt = start(ctx, "codex", steps)
-    id = receipt.task_id
+    id = receipt["task_id"]
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
-    assert {:ok, %{accepted: true}} = answer(ctx, receipt, "allow_once")
+    assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "allow_once")
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
-    assert %{last_result: "completed", failure: nil, pending: []} = detail(ctx, id)
+    assert %{"last_result" => "completed", "failure" => nil, "pending" => []} = detail(ctx, id)
     assert [%{"id" => 7, "result" => %{"decision" => "accept"}}] = lines(ctx, "answers")
   end
 
@@ -249,17 +249,17 @@ defmodule FermixCore.Coding.NativeTurnTest do
     ]
 
     receipt = start(ctx, "codex", steps)
-    id = receipt.task_id
+    id = receipt["task_id"]
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
     live = request(ctx.s, "live", %{"task_id" => id, "after_seq" => 0})
-    assert {:ok, %{items: [_ | _] = items}} = Service.call(ctx.s, live)
+    assert {:ok, %{"items" => [_ | _] = items}} = Service.call(ctx.s, live)
     turn = Segments.reference(id, "turn-A")
 
     assert [%{"item_id" => "m1", "turn_ref" => ^turn}] =
              Enum.filter(items, &(&1["kind"] == "reply"))
 
     assert Enum.all?(items, &(&1["turn_ref"] == turn))
-    assert {:ok, %{accepted: true}} = answer(ctx, receipt, "allow_once")
+    assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "allow_once")
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
   end
 
@@ -281,19 +281,19 @@ defmodule FermixCore.Coding.NativeTurnTest do
     ]
 
     receipt = start(ctx, "codex", steps)
-    id = receipt.task_id
+    id = receipt["task_id"]
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
-    assert %{last_result: "completed", observed_model: "fixture-safer"} = detail(ctx, id)
+    assert %{"last_result" => "completed", "observed_model" => "fixture-safer"} = detail(ctx, id)
   end
 
   defp steer(ctx, receipt, text) do
-    rev = detail(ctx, receipt.task_id).revision
+    rev = detail(ctx, receipt["task_id"])["revision"]
 
     Service.call(
       ctx.s,
       request(ctx.s, "steer", %{
-        "task_id" => receipt.task_id,
-        "turn_id" => receipt.turn_id,
+        "task_id" => receipt["task_id"],
+        "turn_id" => receipt["turn_id"],
         "expected_rev" => rev,
         "text" => text
       })
@@ -322,19 +322,19 @@ defmodule FermixCore.Coding.NativeTurnTest do
     ]
 
     receipt = start(ctx, "codex", steps)
-    id = receipt.task_id
+    id = receipt["task_id"]
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
-    assert {:ok, %{accepted: true}} = answer(ctx, receipt, "allow_once")
+    assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "allow_once")
     assert_receive {:coding_activity, _, ^id, :resolved}, 15_000
     assert {:error, :steering_unavailable} = steer(ctx, receipt, "Also check the log")
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
-    assert %{last_result: "completed", failure: nil} = detail(ctx, id)
+    assert %{"last_result" => "completed", "failure" => nil} = detail(ctx, id)
     assert [%{"id" => 4, "method" => "turn/steer"}] = lines(ctx, "steers")
   end
 
   defp live_items(ctx, id) do
     live = request(ctx.s, "live", %{"task_id" => id, "after_seq" => 0})
-    assert {:ok, %{items: items}} = Service.call(ctx.s, live)
+    assert {:ok, %{"items" => items}} = Service.call(ctx.s, live)
     Enum.filter(items, &(&1["kind"] == "user"))
   end
 
@@ -359,47 +359,47 @@ defmodule FermixCore.Coding.NativeTurnTest do
     ]
 
     receipt = start(ctx, "codex", steps)
-    id = receipt.task_id
+    id = receipt["task_id"]
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
-    assert {:ok, %{accepted: true}} = answer(ctx, receipt, "allow_once")
+    assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "allow_once")
     assert_receive {:coding_activity, _, ^id, :resolved}, 15_000
     {receipt, steer(ctx, receipt, "Also check the log")}
   end
 
   defp stop(ctx, receipt) do
-    id = receipt.task_id
+    id = receipt["task_id"]
 
     stop =
       request(ctx.s, "cancel", %{
         "task_id" => id,
-        "turn_id" => receipt.turn_id,
-        "expected_rev" => detail(ctx, id).revision
+        "turn_id" => receipt["turn_id"],
+        "expected_rev" => detail(ctx, id)["revision"]
       })
 
-    assert {:ok, %{status: "stopping"}} = Service.call(ctx.s, stop)
+    assert {:ok, %{"status" => "stopping"}} = Service.call(ctx.s, stop)
     assert_receive {:coding_activity, _, ^id, :interrupted}, 15_000
   end
 
   test "a steer is shown as the owner's words only once Codex takes it", ctx do
     taken = %{"id" => 4, "result" => %{"turnId" => "turn-A"}}
-    assert {receipt, {:ok, %{accepted: true}}} = steered(ctx, taken)
-    assert [%{"text" => "Also check the log"}] = live_items(ctx, receipt.task_id)
+    assert {receipt, {:ok, %{"accepted" => true}}} = steered(ctx, taken)
+    assert [%{"text" => "Also check the log"}] = live_items(ctx, receipt["task_id"])
     stop(ctx, receipt)
   end
 
   test "a steer Codex refuses while its turn runs is refused and never shown", ctx do
     refused = %{"id" => 4, "error" => %{"code" => -32_600, "message" => "turn mismatch"}}
     assert {receipt, {:error, :steering_unavailable}} = steered(ctx, refused)
-    assert [] = live_items(ctx, receipt.task_id)
+    assert [] = live_items(ctx, receipt["task_id"])
     stop(ctx, receipt)
   end
 
   test "a steer still unanswered when the turn ends is refused, never shown", ctx do
     done = codex("turn/completed", %{"turn" => %{"id" => "turn-A", "status" => "completed"}})
     assert {receipt, {:error, :steering_unavailable}} = steered(ctx, done)
-    id = receipt.task_id
+    id = receipt["task_id"]
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
-    assert %{last_result: "completed", failure: nil} = detail(ctx, id)
+    assert %{"last_result" => "completed", "failure" => nil} = detail(ctx, id)
   end
 
   # Sends a turn whose CLI is `steps`, or the steps a function of the
@@ -455,8 +455,8 @@ defmodule FermixCore.Coding.NativeTurnTest do
   # Grants a new folder named `name` beside the checkout.
   defp folder(ctx, name) do
     File.mkdir_p!(Path.join(Path.dirname(ctx.project), name))
-    assert {:ok, %{folders: folders}} = Service.call(ctx.s, request(ctx.s, "folders"))
-    %{folder_id: id, revision: rev} = Enum.find(folders, &(&1.name == name))
+    assert {:ok, %{"folders" => folders}} = Service.call(ctx.s, request(ctx.s, "folders"))
+    %{"folder_id" => id, "revision" => rev} = Enum.find(folders, &(&1["name"] == name))
     grant = request(ctx.s, "grant", %{"folder_id" => id, "expected_rev" => rev})
     assert {:ok, _} = Service.call(ctx.s, grant)
     id
@@ -478,7 +478,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
 
   # A retained session on the checkout; returns its task and live owner.
   defp retained(ctx, steps) do
-    id = start(ctx, "codex", steps).task_id
+    id = start(ctx, "codex", steps)["task_id"]
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
     {pid, _} = owner(ctx, id)
     assert %{rest: {:idle, _}} = :sys.get_state(pid)
@@ -499,17 +499,20 @@ defmodule FermixCore.Coding.NativeTurnTest do
 
     {id, pid} = retained(ctx, steps)
     refute Live.active?(ctx.s, id)
-    assert %{holder: "idle", activity: "idle", last_result: "completed"} = detail(ctx, id)
+
+    assert %{"holder" => "idle", "activity" => "idle", "last_result" => "completed"} =
+             detail(ctx, id)
+
     %{stream: %{pgid: pgid}, r: %{turn_id: first}} = :sys.get_state(pid)
 
     fields = %{
       "intent" => "continue",
       "task_id" => id,
       "text" => "And the tax",
-      "expected_rev" => detail(ctx, id).revision
+      "expected_rev" => detail(ctx, id)["revision"]
     }
 
-    assert {:ok, %{turn_id: second}} = turn(ctx, "codex", steps, fields)
+    assert {:ok, %{"turn_id" => second}} = turn(ctx, "codex", steps, fields)
     assert second != first
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
     # The owner publishes the outcome before it takes its idle value: sync on it first.
@@ -531,7 +534,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
       "intent" => "continue",
       "task_id" => id,
       "text" => "Again, carefully",
-      "expected_rev" => detail(ctx, id).revision
+      "expected_rev" => detail(ctx, id)["revision"]
     }
 
     assert {:ok, _} = Service.call(s, request(s, "turn", fields))
@@ -552,7 +555,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
 
     # No owner is left that could be displaced: the slot was freed by proof.
     steps = session("thread-B", [{:frame, done("turn-A", "thread-B")}, {:read, "next"}])
-    assert {:ok, %{task_id: next}} = new_turn(ctx, steps, folder(ctx, "other"))
+    assert {:ok, %{"task_id" => next}} = new_turn(ctx, steps, folder(ctx, "other"))
     assert_receive {:coding_activity, _, ^next, :completed}, 15_000
   end
 
@@ -567,7 +570,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
     }
 
     waiting = session("thread-B", [{:frame, ask}, {:read, "answers"}])
-    assert {:ok, %{task_id: b}} = new_turn(ctx, waiting, folder(ctx, "other"))
+    assert {:ok, %{"task_id" => b}} = new_turn(ctx, waiting, folder(ctx, "other"))
     assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
     assert_receive {:coding_activity, _, ^b, :needs_input}, 15_000
 
@@ -620,11 +623,11 @@ defmodule FermixCore.Coding.NativeTurnTest do
 
   test "the worker's own reason for ending a turn reaches the turn's row", ctx do
     receipt = start(ctx, "claude", [:handshake, :started, {:read, "rest"}])
-    id = receipt.task_id
+    id = receipt["task_id"]
     assert_receive {:coding_activity, _, ^id, :running}, 15_000
     worker_exit(ctx, id, {:error, {:subscriber_stalled, 2_097_300}})
     assert_receive {:coding_activity, _, ^id, :failed}, 15_000
-    assert %{last_result: "failed", failure: "subscriber_stalled"} = detail(ctx, id)
+    assert %{"last_result" => "failed", "failure" => "subscriber_stalled"} = detail(ctx, id)
   end
 
   test "a CLI that exits without a result leaves its last words, redacted, in the log", ctx do
@@ -633,9 +636,9 @@ defmodule FermixCore.Coding.NativeTurnTest do
     log =
       ExUnit.CaptureLog.capture_log(fn ->
         receipt = start(ctx, "claude", [:handshake, :started, {:stderr, words}, {:exit, 3}])
-        id = receipt.task_id
+        id = receipt["task_id"]
         assert_receive {:coding_activity, _, ^id, :failed}, 15_000
-        assert %{last_result: "failed", failure: "incomplete_result"} = detail(ctx, id)
+        assert %{"last_result" => "failed", "failure" => "incomplete_result"} = detail(ctx, id)
       end)
 
     assert log =~ "the CLI exited 3 without a result"
@@ -645,41 +648,41 @@ defmodule FermixCore.Coding.NativeTurnTest do
 
   test "a cleanup the worker could not confirm leaves the turn unknown, in its words", ctx do
     receipt = start(ctx, "claude", [:handshake, :started, {:read, "rest"}])
-    id = receipt.task_id
+    id = receipt["task_id"]
     assert_receive {:coding_activity, _, ^id, :running}, 15_000
     worker_exit(ctx, id, {:error, {:cleanup_unconfirmed, :process_group}})
     assert_receive {:coding_activity, _, ^id, :unknown}, 15_000
-    assert %{last_result: "unknown", failure: "cleanup_unconfirmed"} = detail(ctx, id)
+    assert %{"last_result" => "unknown", "failure" => "cleanup_unconfirmed"} = detail(ctx, id)
   end
 
   test "a Stop while the worker is still starting is answered at once and ends the turn", ctx do
     worker = ctx.s.opts[:worker]
     :ok = :sys.suspend(worker)
     receipt = start(ctx, "claude", [:handshake, :started, {:read, "rest"}])
-    id = receipt.task_id
+    id = receipt["task_id"]
 
     stop =
       request(ctx.s, "cancel", %{
         "task_id" => id,
-        "turn_id" => receipt.turn_id,
-        "expected_rev" => detail(ctx, id).revision
+        "turn_id" => receipt["turn_id"],
+        "expected_rev" => detail(ctx, id)["revision"]
       })
 
-    assert {:ok, %{status: "stopping"}} = Service.call(ctx.s, stop)
+    assert {:ok, %{"status" => "stopping"}} = Service.call(ctx.s, stop)
     :ok = :sys.resume(worker)
     assert_receive {:coding_activity, _, ^id, :interrupted}, 15_000
-    assert %{last_result: "stopped", failure: "owner_stop"} = detail(ctx, id)
+    assert %{"last_result" => "stopped", "failure" => "owner_stop"} = detail(ctx, id)
   end
 
   test "a CLI that never answers its opening handshake fails the turn at a bound", ctx do
     receipt = start(ctx, "claude", [{:read, "opened"}, {:read, "rest"}])
-    id = receipt.task_id
+    id = receipt["task_id"]
     s = ctx.s
     assert [{live, _}] = Registry.lookup(s.opts[:active], {s.home, s.executor_id, s.owner, id})
     %{handshake: token} = :sys.get_state(live)
     send(live, {:handshake, token})
     assert_receive {:coding_activity, _, ^id, :failed}, 15_000
-    assert %{last_result: "failed", failure: "handshake_timeout"} = detail(ctx, id)
+    assert %{"last_result" => "failed", "failure" => "handshake_timeout"} = detail(ctx, id)
   end
 
   test "a steer before the native turn starts, or to an agent that takes none, is refused" do

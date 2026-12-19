@@ -87,13 +87,13 @@ defmodule FermixCore.Coding.BriefCaptureTest do
     assert {:ok, _} = Service.call(s, request(s, "continue", %{"expected_rev" => 0}))
     {:ok, _} = Registry.register(opts[:registry], {:index, s.home, s.owner}, s.device)
 
-    assert {:ok, %{folders: [%{folder_id: folder, revision: rev}]}} =
+    assert {:ok, %{"folders" => [%{"folder_id" => folder, "revision" => rev}]}} =
              Service.call(s, CodingDriver.request(s, "folders"))
 
     grant = %{"folder_id" => folder, "expected_rev" => rev}
     assert {:ok, _} = Service.call(s, request(s, "grant", grant))
 
-    assert {:ok, %{projects: [%{project_id: id}]}} =
+    assert {:ok, %{"projects" => [%{"project_id" => id}]}} =
              Service.call(s, CodingDriver.request(s, "projects"))
 
     c = CodeBriefs.select(%{s: s, project: id})
@@ -116,7 +116,7 @@ defmodule FermixCore.Coding.BriefCaptureTest do
   end
 
   defp turn(ctx, attrs) do
-    assert {:ok, %{task_id: task}} = Service.call(ctx.s, request(ctx.s, "turn", attrs))
+    assert {:ok, %{"task_id" => task}} = Service.call(ctx.s, request(ctx.s, "turn", attrs))
     assert_receive {:coding_activity, _, ^task, :completed}, 15_000
     task
   end
@@ -139,14 +139,14 @@ defmodule FermixCore.Coding.BriefCaptureTest do
       "text" => text,
       "intent" => "continue",
       "task_id" => task,
-      "expected_rev" => view.revision
+      "expected_rev" => view["revision"]
     })
   end
 
   defp summarize(ctx) do
     Agent.update(ctx.clock, &(&1 + 3_600))
     assert {:ok, %{saved: 1}} = BriefBatch.run(ctx.s.opts)
-    assert {:ok, %{rows: [row]}} = CodeBriefs.call(ctx.c, "list")
+    assert {:ok, %{"rows" => [row]}} = CodeBriefs.call(ctx.c, "list")
     row
   end
 

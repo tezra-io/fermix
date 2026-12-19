@@ -362,7 +362,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     Agent.update(ctx.moment, &(&1 + 400))
     assert {:ok, %{calls: 1, saved: 1}} = BriefBatch.run(opts)
     assert_received {:brief_call, _, _}
-    assert {:ok, %{rows: [%{"covered" => 1}]}} = CodeBriefs.call(c, "list")
+    assert {:ok, %{"rows" => [%{"covered" => 1}]}} = CodeBriefs.call(c, "list")
     assert {:ok, local} = Repo.coding(:store, server: scope.repo)
 
     assert {:error, :brief_revoked} =
@@ -384,23 +384,23 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     offline = %{scope | opts: opts}
     assert {:error, :executor_offline} = Service.call(offline, req)
 
-    assert {:ok, %{delayed: true, notices: [row]}} =
+    assert {:ok, %{"delayed" => true, "notices" => [row]}} =
              Service.call(offline, %{req | "type" => "coding_inbox"})
 
-    assert row.executor_id == ctx.id
+    assert row["executor_id"] == ctx.id
 
     read =
       Map.merge(req, %{
         "type" => "coding_read",
         "request_id" => "seen",
-        "notice_id" => row.notice_id,
-        "expected_rev" => row.revision,
+        "notice_id" => row["notice_id"],
+        "expected_rev" => row["revision"],
         "action_window" => scope.window
       })
 
-    assert {:ok, %{read_revision: 1}} = Service.call(offline, read)
+    assert {:ok, %{"read_revision" => 1}} = Service.call(offline, read)
 
-    assert {:ok, %{changes: [%{read_revision: 1}]}} =
+    assert {:ok, %{"changes" => [%{"read_revision" => 1}]}} =
              Service.call(offline, %{req | "type" => "coding_events"})
   end
 
@@ -485,7 +485,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
         "clear" => false
       })
 
-    assert {:ok, %{revision: 1, executor_id: id}} = Service.call(scope, pick)
+    assert {:ok, %{"revision" => 1, "executor_id" => id}} = Service.call(scope, pick)
     assert id == ctx.id
     :ok = TwoEngines.drop_session!(ctx.e)
     assert {:ok, _, hello} = Service.open(ctx.identity, ctx.opts)
@@ -559,8 +559,8 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     assert {:ok, %{"turn_id" => ^turn}} = Service.call(scope, status)
     never_start_again = fn _, _, _, _, _, _ -> flunk("duplicate dispatch") end
     duplicate = %{scope | opts: Keyword.put(scope.opts, :invoke, never_start_again)}
-    assert {:ok, %{turn_id: ^turn} = saved} = Service.call(duplicate, send_op)
-    refute Map.has_key?(saved, :status)
+    assert {:ok, %{"turn_id" => ^turn} = saved} = Service.call(duplicate, send_op)
+    refute Map.has_key?(saved, "status")
     {:ok, view}
   end
 
@@ -603,7 +603,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
         "request_id" => "project"
       })
 
-    assert {:ok, %{project_id: id}} = Service.call(scope, create)
+    assert {:ok, %{"project_id" => id}} = Service.call(scope, create)
 
     turn =
       Map.merge(base, %{
@@ -649,7 +649,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
        ctx do
     {scope, read, r, project} = start_linked(ctx)
     inbox = %{read | "type" => "coding_inbox", "request_id" => "inbox"}
-    assert {:ok, %{notices: [%{kind: "request"}]}} = Service.call(scope, inbox)
+    assert {:ok, %{"notices" => [%{"kind" => "request"}]}} = Service.call(scope, inbox)
     :ok = TwoEngines.drop_session!(ctx.e)
     :ok = reconnect_executor(ctx.e)
 
@@ -678,8 +678,8 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
 
     assert {:ok, %{"accepted" => true}} = Service.call(scope, answer)
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
-    assert {:ok, %{notices: [%{kind: "completed"}]}} = Service.call(scope, inbox)
-    assert {:ok, %{notices: [%{kind: "completed"}]}} = Service.call(scope, inbox)
+    assert {:ok, %{"notices" => [%{"kind" => "completed"}]}} = Service.call(scope, inbox)
+    assert {:ok, %{"notices" => [%{"kind" => "completed"}]}} = Service.call(scope, inbox)
     assert File.read!(Path.join(project, "starts")) == "opened\n"
 
     assert {:ok, []} =
@@ -744,7 +744,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     task = stop["task_id"]
     turn = stop["turn_id"]
 
-    assert {:ok, %{status: "stop_pending", task_id: ^task, turn_id: ^turn} = pending} =
+    assert {:ok, %{"status" => "stop_pending", "task_id" => ^task, "turn_id" => ^turn} = pending} =
              Service.call(offline, stop)
 
     assert {:ok, ^pending} = Service.call(offline, stop)
@@ -763,10 +763,10 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     assert first == "cancel" and actor == s.actor
     assert_receive {:coding_activity, _, ^task, :interrupted}, 15_000
 
-    assert {:ok, %{notices: [%{kind: "stopped", turn_id: ^turn}]}} =
+    assert {:ok, %{"notices" => [%{"kind" => "stopped", "turn_id" => ^turn}]}} =
              Service.call(watched, inbox)
 
-    assert {:ok, %{status: "stopped", turn_id: ^turn}} = Service.call(watched, lookup)
+    assert {:ok, %{"status" => "stopped", "turn_id" => ^turn}} = Service.call(watched, lookup)
     refute_received {:sent_to_link, "cancel", _}
     assert File.read!(Path.join(project, "starts")) == "opened\n"
   end
@@ -794,9 +794,9 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
 
     assert_receive {:stop_sent, sender}, 10_000
     assert_receive {:coding_activity, _, _, :interrupted}, 15_000
-    assert {:ok, %{notices: [%{kind: "stopped"}]}} = Service.call(s, inbox)
+    assert {:ok, %{"notices" => [%{"kind" => "stopped"}]}} = Service.call(s, inbox)
     send(sender, :release_stop_reply)
-    assert {:ok, %{status: "stopped"} = receipt} = Task.await(slow, 10_000)
+    assert {:ok, %{"status" => "stopped"} = receipt} = Task.await(slow, 10_000)
     assert {:ok, ^receipt} = Service.call(s, stop)
   end
 
@@ -826,7 +826,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     follower = start_supervised!({Follow, opts})
     assert_receive {:pending_watch, first}, 10_000
     offline = unplug(ctx, scope)
-    assert {:ok, %{status: "stop_pending"}} = Service.call(offline, stop)
+    assert {:ok, %{"status" => "stop_pending"}} = Service.call(offline, stop)
     :ok = reconnect_executor(ctx.e)
 
     # The new offer is visible before the old transport reports its loss.
@@ -858,7 +858,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
 
     assert {:ok, _} = Service.call(desktop, consent)
     offline = unplug(ctx, phone)
-    assert {:ok, %{status: "stop_pending"}} = Service.call(offline, stop)
+    assert {:ok, %{"status" => "stop_pending"}} = Service.call(offline, stop)
     assert :ok = stop_supervised(Repo)
 
     repo =
@@ -901,10 +901,10 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     end
 
     drop_reply = %{s | opts: Keyword.put(s.opts, :invoke, invoke)}
-    assert {:ok, %{status: "stop_pending"}} = Service.call(drop_reply, stop)
+    assert {:ok, %{"status" => "stop_pending"}} = Service.call(drop_reply, stop)
     assert_receive {:coding_activity, _, _, :interrupted}, 15_000
-    assert {:ok, %{notices: [%{kind: "stopped"}]}} = Service.call(s, inbox)
-    assert {:ok, %{status: "stopped"}} = Service.call(s, lookup)
+    assert {:ok, %{"notices" => [%{"kind" => "stopped"}]}} = Service.call(s, inbox)
+    assert {:ok, %{"status" => "stopped"}} = Service.call(s, lookup)
     assert File.read!(Path.join(project, "starts")) == "opened\n"
   end
 
@@ -913,7 +913,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     {s, stop, _, inbox, _} = stop_linked(ctx)
     task = stop["task_id"]
     offline = unplug(ctx, s)
-    assert {:ok, %{status: "stop_pending"}} = Service.call(offline, stop)
+    assert {:ok, %{"status" => "stop_pending"}} = Service.call(offline, stop)
     :ok = reconnect_executor(ctx.e)
     assert {:ok, next, _} = Service.open(ctx.identity, ctx.opts)
     owner = self()
@@ -951,8 +951,8 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
 
     log =
       capture_log(fn ->
-        assert {:ok, %{notices: notices}} = Service.call(stuck, inbox)
-        assert [%{kind: "completed"}] = Enum.filter(notices, &(&1.kind != "request"))
+        assert {:ok, %{"notices" => notices}} = Service.call(stuck, inbox)
+        assert [%{"kind" => "completed"}] = Enum.filter(notices, &(&1["kind"] != "request"))
       end)
 
     assert_received :stop_unanswered
@@ -963,7 +963,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
   test "an offline stop cannot be revived by pairing the same device again", ctx do
     {s, stop, lookup, inbox, _} = stop_linked(ctx)
     offline = unplug(ctx, s)
-    assert {:ok, %{status: "stop_pending"}} = Service.call(offline, stop)
+    assert {:ok, %{"status" => "stop_pending"}} = Service.call(offline, stop)
     assert {:ok, :revoked} = Repo.coding({:revoke_all, s.device}, server: s.repo)
     :ok = reconnect_executor(ctx.e)
 
@@ -977,7 +977,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
 
     assert {:ok, _} = Service.call(s, consent)
     monitored = track_calls(s)
-    assert {:ok, %{notices: [%{kind: "request"}]}} = Service.call(monitored, inbox)
+    assert {:ok, %{"notices" => [%{"kind" => "request"}]}} = Service.call(monitored, inbox)
     assert {:error, :previously_rejected} = Service.call(monitored, lookup)
     refute_received {:sent_to_link, "cancel", _}
   end
@@ -987,9 +987,9 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     {s, stop, lookup, inbox, _} = stop_linked(ctx)
     offline = unplug(ctx, s)
     stale = %{stop | "expected_rev" => stop["expected_rev"] - 1}
-    assert {:ok, %{status: "stop_pending"}} = Service.call(offline, stale)
+    assert {:ok, %{"status" => "stop_pending"}} = Service.call(offline, stale)
     :ok = reconnect_executor(ctx.e)
-    assert {:ok, %{notices: [%{kind: "request"}]}} = Service.call(s, inbox)
+    assert {:ok, %{"notices" => [%{"kind" => "request"}]}} = Service.call(s, inbox)
     assert {:error, :previously_rejected} = Service.call(s, lookup)
     assert {:ok, _} = Service.call(s, %{stop | "request_id" => "verified_stop"})
     assert_receive {:coding_activity, _, _, :interrupted}, 15_000

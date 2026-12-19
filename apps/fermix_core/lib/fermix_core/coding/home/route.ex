@@ -126,6 +126,12 @@ defmodule FermixCore.Coding.Home.Route do
     })
   end
 
+  @doc """
+  Run `req` on the scope's computer. Its answer has the wire shape on
+  either route: a linked computer's arrives as decoded JSON, and this
+  computer's own takes that shape here, so a reader on the home reads one
+  shape whichever computer answered.
+  """
   @spec call(map(), map()) :: {:ok, map()} | {:error, term()}
   def call(%{peer: peer} = s, req) when is_map(req) do
     args = %{
@@ -146,7 +152,9 @@ defmodule FermixCore.Coding.Home.Route do
     result(outcome, peer.device_id, op)
   end
 
-  def call(scope, req) when is_map(scope) and is_map(req), do: Coding.local(scope, req)
+  def call(scope, req) when is_map(scope) and is_map(req) do
+    with {:ok, view} <- Coding.local(scope, req), do: {:ok, Protocol.wire(view)}
+  end
 
   defp result({:error, %Outcome{computer: other}}, device, _)
        when not is_nil(other) and other != device,

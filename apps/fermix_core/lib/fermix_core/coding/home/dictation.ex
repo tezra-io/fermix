@@ -217,7 +217,7 @@ defmodule FermixCore.Coding.Home.Dictation do
 
   defp access?(s, _), do: s.authorized?.()
 
-  defp valid_task?({:ok, view}, rev), do: (view[:revision] || view["revision"]) == rev
+  defp valid_task?({:ok, view}, rev), do: view["revision"] == rev
   defp valid_task?(_, _), do: false
 
   @impl true

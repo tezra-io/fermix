@@ -35,9 +35,11 @@ defmodule FermixCore.Coding.Home.Projects do
 
   defp home(s, op), do: Repo.coding({:projects, op}, server: s.repo)
 
+  # The folder fields the home records, read from the computer's answer,
+  # which has the wire shape (`Route.call/2`).
   defp normalize(row) do
     for key <- ~w(project_id name worktree_name folder_revision folder_id)a,
         into: %{},
-        do: {key, Map.get(row, key, row[Atom.to_string(key)])}
+        do: {key, row[Atom.to_string(key)]}
   end
 end

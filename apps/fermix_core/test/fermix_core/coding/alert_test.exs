@@ -52,7 +52,8 @@ defmodule FermixCore.Coding.AlertTest do
     refute Map.has_key?(pushed, :turn_id)
     refute Map.has_key?(pushed, :executor_id)
 
-    assert {:ok, %{notices: [%{accepted: true, presented: false, read_revision: 0}]}} =
+    assert {:ok,
+            %{"notices" => [%{"accepted" => true, "presented" => false, "read_revision" => 0}]}} =
              Service.call(ctx.p, request(ctx.p, "inbox"))
   end
 
@@ -95,7 +96,7 @@ defmodule FermixCore.Coding.AlertTest do
     assert {:ok, rows} = delivery(p, {:claim, 100, 8})
     assert length(rows) == 2
     for item <- rows, do: assert(:stale == Alert.deliver(item, opts))
-    assert {:ok, %{notices: []}} = Service.call(p, request(p, "inbox"))
+    assert {:ok, %{"notices" => []}} = Service.call(p, request(p, "inbox"))
     refute_received {:push, _}
   end
 
@@ -125,7 +126,8 @@ defmodule FermixCore.Coding.AlertTest do
     assert {:ok, [d]} = delivery(p, {:claim, 100, 1})
     assert :ok = Alert.deliver(d, opts)
 
-    assert {:ok, %{notices: [%{alert: "disabled", kind: "login", read_revision: 0}]}} =
+    assert {:ok,
+            %{"notices" => [%{"alert" => "disabled", "kind" => "login", "read_revision" => 0}]}} =
              Service.call(p, request(p, "inbox"))
   end
 end

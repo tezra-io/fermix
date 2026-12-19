@@ -160,7 +160,7 @@ defmodule FermixCore.Coding.ExecutionTest do
   end
 
   defp draft(s) do
-    assert {:ok, %{folders: [%{name: "work", folder_id: folder, revision: rev}]}} =
+    assert {:ok, %{"folders" => [%{"name" => "work", "folder_id" => folder, "revision" => rev}]}} =
              Service.call(s, request(s, "folders"))
 
     attrs = %{
@@ -179,7 +179,7 @@ defmodule FermixCore.Coding.ExecutionTest do
   defp launch(s) do
     {send_req, grant} = draft(s)
     assert {:ok, _} = Service.call(s, grant)
-    assert {:ok, %{task_id: task} = receipt} = Service.call(s, send_req)
+    assert {:ok, %{"task_id" => task} = receipt} = Service.call(s, send_req)
     assert_receive {:coding_activity, _, ^task, :needs_input}, 15_000
     {send_req, receipt}
   end
@@ -194,10 +194,10 @@ defmodule FermixCore.Coding.ExecutionTest do
     s = ctx.phone
     {draft, grant} = draft(s)
     assert %{status: :stopped} = WorkerManager.status(ctx.opts[:worker])
-    assert {:ok, %{rows: []}} = Service.call(s, request(s, "list"))
+    assert {:ok, %{"rows" => []}} = Service.call(s, request(s, "list"))
     assert {:error, :access_required} = Service.call(s, draft)
-    assert {:ok, %{approved: true}} = Service.call(s, grant)
-    assert {:ok, %{approved: true}} = Service.call(s, grant)
+    assert {:ok, %{"approved" => true}} = Service.call(s, grant)
+    assert {:ok, %{"approved" => true}} = Service.call(s, grant)
     assert {:error, :request_conflict} = Service.call(s, Map.put(grant, "folder_id", "other"))
 
     assert {:error, :account_changed} =
@@ -241,7 +241,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     other = fn v, _ -> %{vendor: v, ready: true, state: :ready, account_id: "B"} end
     desktop = %{ctx.desktop | opts: Keyword.put(ctx.opts, :check, other)}
 
-    assert {:ok, %{state: :account_changed, account_revision: rev}} =
+    assert {:ok, %{"state" => "account_changed", "account_revision" => rev}} =
              Service.call(desktop, request(desktop, "check", %{"agent" => "codex"}))
 
     bind =
@@ -249,16 +249,16 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     assert {:error, :turn_active} = Service.call(desktop, bind)
     # The original owner can verify the account, answer or stop the same turn.
-    assert {:ok, %{ready: true}} =
+    assert {:ok, %{"ready" => true}} =
              Service.call(ctx.phone, request(ctx.phone, "check", %{"agent" => "codex"}))
 
-    view = detail(ctx.phone, receipt.task_id)
+    view = detail(ctx.phone, receipt["task_id"])
 
     stop =
       request(ctx.phone, "cancel", %{
-        "task_id" => receipt.task_id,
-        "turn_id" => receipt.turn_id,
-        "expected_rev" => view.revision
+        "task_id" => receipt["task_id"],
+        "turn_id" => receipt["turn_id"],
+        "expected_rev" => view["revision"]
       })
 
     assert {:ok, _} = Service.call(ctx.phone, stop)
@@ -313,7 +313,7 @@ defmodule FermixCore.Coding.ExecutionTest do
                server: ctx.store
              )
 
-    assert {:ok, %{rows: [task]}} = Service.call(s, request(s, "list"))
+    assert {:ok, %{"rows" => [task]}} = Service.call(s, request(s, "list"))
     host = ctx.opts[:home]
     cli = Path.join(host, "claude")
     File.write!(Path.join(host, "owners"), owners)
@@ -343,8 +343,8 @@ defmodule FermixCore.Coding.ExecutionTest do
         "turn",
         Map.merge(
           %{
-            "task_id" => task.task_id,
-            "expected_rev" => task.revision,
+            "task_id" => task["task_id"],
+            "expected_rev" => task["revision"],
             "intent" => "continue",
             "text" => "Private follow-up"
           },
@@ -352,7 +352,7 @@ defmodule FermixCore.Coding.ExecutionTest do
         )
       )
 
-    assert {:ok, %{task_id: id}} = Service.call(next, resume)
+    assert {:ok, %{"task_id" => id}} = Service.call(next, resume)
     {next, id}
   end
 
@@ -384,7 +384,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     {s, id} = claude_resume(ctx, "other")
     assert_receive {:coding_activity, _, ^id, status} when status in [:failed, :completed], 15_000
     assert status == :failed
-    assert %{holder: "external", failure: "external_writer"} = detail(s, id)
+    assert %{"holder" => "external", "failure" => "external_writer"} = detail(s, id)
     refute File.exists?(Path.join(ctx.project, "sent"))
   end
 
@@ -393,7 +393,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     {s, id} = claude_resume(ctx, "none")
     assert_receive {:coding_activity, _, ^id, status} when status in [:failed, :completed], 15_000
     assert status == :failed
-    assert %{failure: "resume_unconfirmed"} = detail(s, id)
+    assert %{"failure" => "resume_unconfirmed"} = detail(s, id)
     refute File.exists?(Path.join(ctx.project, "sent"))
   end
 
@@ -410,9 +410,9 @@ defmodule FermixCore.Coding.ExecutionTest do
     s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, &renewing_driver/3)}
     {start, grant} = draft(s)
     assert {:ok, _} = Service.call(s, grant)
-    assert {:ok, %{task_id: id}} = Service.call(s, start)
+    assert {:ok, %{"task_id" => id}} = Service.call(s, start)
     assert_receive {:coding_activity, _, ^id, :failed}, 15_000
-    assert {:ok, %{ready: true}} = Service.call(s, request(s, "check", %{"agent" => "codex"}))
+    assert {:ok, %{"ready" => true}} = Service.call(s, request(s, "check", %{"agent" => "codex"}))
 
     script = ~S"""
     set -eu
@@ -435,37 +435,43 @@ defmodule FermixCore.Coding.ExecutionTest do
         "intent" => "continue",
         "text" => "Never delivered",
         "task_id" => id,
-        "expected_rev" => detail(s, id).revision
+        "expected_rev" => detail(s, id)["revision"]
       })
 
     assert {:ok, _} = Service.call(s, resume)
     assert_receive {:coding_activity, _, ^id, :failed}, 15_000
     ended(ctx, s, id)
-    held = %{holder: "external", failure: "external_writer", activity: "open_elsewhere"}
+
+    held = %{
+      "holder" => "external",
+      "failure" => "external_writer",
+      "activity" => "open_elsewhere"
+    }
+
     assert ^held = Map.take(detail(s, id), Map.keys(held))
-    assert "turn" in detail(s, id).allowed_actions
+    assert "turn" in detail(s, id)["allowed_actions"]
     again = fn r, rev -> Map.merge(resume, %{"request_id" => r, "expected_rev" => rev}) end
-    assert {:ok, _} = Service.call(s, again.("again", detail(s, id).revision))
+    assert {:ok, _} = Service.call(s, again.("again", detail(s, id)["revision"]))
     assert_receive {:coding_activity, _, ^id, :failed}, 15_000
     ended(ctx, s, id)
     assert ^held = Map.take(detail(s, id), Map.keys(held))
     assert length(read_requests(ctx.project, "sent")) == 1
 
     s = %{s | opts: Keyword.put(s.opts, :prepare, &renewing_driver/3)}
-    assert {:ok, _} = Service.call(s, again.("accepted", detail(s, id).revision))
+    assert {:ok, _} = Service.call(s, again.("accepted", detail(s, id)["revision"]))
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
-    assert %{holder: "idle", activity: "idle"} = opened = detail(s, id)
-    refute Map.has_key?(opened, :status)
+    assert %{"holder" => "idle", "activity" => "idle"} = opened = detail(s, id)
+    refute Map.has_key?(opened, "status")
   end
 
   test "a turn waiting for the owner reads needs an answer on its row and page", ctx do
-    {_, %{task_id: id}} = launch(ctx.phone)
+    {_, %{"task_id" => id}} = launch(ctx.phone)
 
-    assert {:ok, %{rows: [%{activity: "needs_answer"}]}} =
+    assert {:ok, %{"rows" => [%{"activity" => "needs_answer"}]}} =
              Service.call(ctx.phone, request(ctx.phone, "list"))
 
-    assert %{activity: "needs_answer", needs_input: true} = view = detail(ctx.phone, id)
-    refute "fork" in view.allowed_actions
+    assert %{"activity" => "needs_answer", "needs_input" => true} = view = detail(ctx.phone, id)
+    refute "fork" in view["allowed_actions"]
   end
 
   # Codex opens the first session with thread/start and a fork with
@@ -504,22 +510,25 @@ defmodule FermixCore.Coding.ExecutionTest do
     s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, prepare)}
     {start, grant} = draft(s)
     assert {:ok, _} = Service.call(s, grant)
-    assert {:ok, %{task_id: id}} = Service.call(s, start)
+    assert {:ok, %{"task_id" => id}} = Service.call(s, start)
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
     ended(ctx, s, id)
     source = detail(s, id)
-    assert "fork" in source.allowed_actions
+    assert "fork" in source["allowed_actions"]
 
     fields = %{
       "intent" => "fork",
       "task_id" => id,
-      "expected_rev" => source.revision,
+      "expected_rev" => source["revision"],
       "text" => "Try it the other way"
     }
 
-    stale = request(s, "turn", %{fields | "expected_rev" => source.revision + 1})
+    stale = request(s, "turn", %{fields | "expected_rev" => source["revision"] + 1})
     assert {:error, {:stale_revision, _}} = Service.call(s, stale)
-    assert {:ok, %{task_id: fork, revision: 1}} = Service.call(s, request(s, "turn", fields))
+
+    assert {:ok, %{"task_id" => fork, "revision" => 1}} =
+             Service.call(s, request(s, "turn", fields))
+
     refute fork == id
     assert_receive {:prepared, %{task_id: ^fork, native_id: nil, fork_of: "first-native"}}
     assert_receive {:coding_activity, _, ^fork, :completed}, 15_000
@@ -528,46 +537,49 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert [_, %{"method" => "thread/fork", "params" => %{"threadId" => "first-native"}}] =
              read_requests(ctx.project, "sessions")
 
-    assert %{revision: rev, title: title} = detail(s, id)
-    assert rev == source.revision and title == source.title
-    assert %{agent: "codex", title: ^title, folder_id: folder} = forked = detail(s, fork)
-    assert folder == source.folder_id
-    assert %{purpose: "fork", source_task: ^id} = forked
+    assert %{"revision" => rev, "title" => title} = detail(s, id)
+    assert rev == source["revision"] and title == source["title"]
+
+    assert %{"agent" => "codex", "title" => ^title, "folder_id" => folder} =
+             forked = detail(s, fork)
+
+    assert folder == source["folder_id"]
+    assert %{"purpose" => "fork", "source_task" => ^id} = forked
   end
 
   test "a fork of a build names the build as its source, never the build's spec", ctx do
     {_design, attrs, _} = spec(ctx)
     s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, &forking_driver/3)}
     build = %{attrs | "agent" => "codex"}
-    assert {:ok, %{task_id: id}} = Service.call(s, request(s, "turn", build))
+    assert {:ok, %{"task_id" => id}} = Service.call(s, request(s, "turn", build))
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
     ended(ctx, s, id)
     source = detail(s, id)
-    assert %{purpose: "build", spec_id: spec} = source
+    assert %{"purpose" => "build", "spec_id" => spec} = source
     assert is_binary(spec)
 
     fields = %{
       "intent" => "fork",
       "task_id" => id,
-      "expected_rev" => source.revision,
+      "expected_rev" => source["revision"],
       "text" => "Try it the other way"
     }
 
-    assert {:ok, %{task_id: fork}} = Service.call(s, request(s, "turn", fields))
+    assert {:ok, %{"task_id" => fork}} = Service.call(s, request(s, "turn", fields))
     assert_receive {:coding_activity, _, ^fork, :completed}, 15_000
     ended(ctx, s, fork)
-    assert %{purpose: "fork", source_task: ^id, spec_id: nil} = detail(s, fork)
+    assert %{"purpose" => "fork", "source_task" => ^id, "spec_id" => nil} = detail(s, fork)
   end
 
   test "the agent's own writes just after a Fermix turn ends are not another app's", ctx do
     s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, &forking_driver/3)}
     {start, grant} = draft(s)
     assert {:ok, _} = Service.call(s, grant)
-    assert {:ok, %{task_id: id}} = Service.call(s, start)
+    assert {:ok, %{"task_id" => id}} = Service.call(s, start)
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
     ended(ctx, s, id)
 
-    assert {:ok, %{turns: [%{ended_at: at}]}} =
+    assert {:ok, %{"turns" => [%{"ended_at" => at}]}} =
              Service.call(s, request(s, "details", %{"task_id" => id}))
 
     {:ok, sources} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
@@ -578,7 +590,7 @@ defmodule FermixCore.Coding.ExecutionTest do
       fields = %{native_id: "first-native", agent: "codex", source: "cli", updated_at: time}
       delta = {:catalog, {:delta, source, [Map.merge(folder, fields)]}}
       assert {:ok, 1} = MachineStore.operation(delta, server: ctx.store)
-      detail(s, id).activity
+      detail(s, id)["activity"]
     end
 
     assert write.(at + 2) == "idle"
@@ -602,12 +614,12 @@ defmodule FermixCore.Coding.ExecutionTest do
     s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, prepare)}
     {draft, grant} = draft(s)
     assert {:ok, _} = Service.call(s, grant)
-    assert {:ok, %{task_id: id}} = Service.call(s, draft)
+    assert {:ok, %{"task_id" => id}} = Service.call(s, draft)
     assert_receive {:coding_activity, _, ^id, :failed}, 15_000
-    assert %{failure: "forbidden"} = detail(s, id)
-    assert {:ok, %{notices: [%{kind: "failed"}]}} = Service.call(s, request(s, "inbox"))
+    assert %{"failure" => "forbidden"} = detail(s, id)
+    assert {:ok, %{"notices" => [%{"kind" => "failed"}]}} = Service.call(s, request(s, "inbox"))
 
-    assert {:ok, %{turns: [%{failure: "forbidden", failure_message: safe}]}} =
+    assert {:ok, %{"turns" => [%{"failure" => "forbidden", "failure_message" => safe}]}} =
              Service.call(s, request(s, "details", %{"task_id" => id}))
 
     refute safe =~ "private details"
@@ -619,29 +631,29 @@ defmodule FermixCore.Coding.ExecutionTest do
     manager = s.opts[:worker]
     {draft, grant} = draft(s)
     assert {:ok, _} = Service.call(s, grant)
-    assert {:ok, %{task_id: id, thread_id: thread} = original} = Service.call(s, draft)
+    assert {:ok, %{"task_id" => id, "thread_id" => thread} = original} = Service.call(s, draft)
     assert_receive {:coding_activity, _, ^id, :failed}, 15_000
 
-    assert %{last_result: "failed", failure: "signed_out", failure_message: message} =
+    assert %{"last_result" => "failed", "failure" => "signed_out", "failure_message" => message} =
              detail(s, id)
 
     refute message =~ "private"
-    assert {:ok, %{notices: rows}} = Service.call(s, request(s, "inbox"))
-    assert Enum.sort(Enum.map(rows, & &1.kind)) == ["failed", "login"]
+    assert {:ok, %{"notices" => rows}} = Service.call(s, request(s, "inbox"))
+    assert Enum.sort(Enum.map(rows, & &1["kind"])) == ["failed", "login"]
 
     wrong = fn v, _ -> %{vendor: v, account_id: "other", ready: true, state: :ready} end
     check = request(s, "check", %{"agent" => "codex"})
 
-    assert {:ok, %{state: :account_changed}} =
+    assert {:ok, %{"state" => "account_changed"}} =
              Service.call(%{s | opts: Keyword.put(s.opts, :check, wrong)}, check)
 
-    assert {:ok, %{ready: true, account_id: "userA"}} = Service.call(s, check)
-    assert {:ok, %{notices: [%{kind: "failed"}]}} = Service.call(s, request(s, "inbox"))
+    assert {:ok, %{"ready" => true, "account_id" => "userA"}} = Service.call(s, check)
+    assert {:ok, %{"notices" => [%{"kind" => "failed"}]}} = Service.call(s, request(s, "inbox"))
     assert {:ok, ^original} = Service.call(s, draft)
     sent = Path.join(ctx.project, "sent")
     assert length(File.read!(sent) |> String.split("\n", trim: true)) == 1
 
-    assert %{last_result: "failed", revision: rev} = detail(s, id)
+    assert %{"last_result" => "failed", "revision" => rev} = detail(s, id)
 
     resume =
       request(s, "turn", %{
@@ -651,13 +663,18 @@ defmodule FermixCore.Coding.ExecutionTest do
         "expected_rev" => rev
       })
 
-    assert {:ok, %{task_id: ^id, thread_id: ^thread, turn_id: next}} = Service.call(s, resume)
-    assert next != original.turn_id
+    assert {:ok, %{"task_id" => ^id, "thread_id" => ^thread, "turn_id" => next}} =
+             Service.call(s, resume)
+
+    assert next != original["turn_id"]
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
     assert Process.alive?(manager) and WorkerManager.status(manager).active == 0
-    assert {:ok, %{turns: [a, b]}} = Service.call(s, request(s, "details", %{"task_id" => id}))
-    assert a.status == "failed" and a.failure == "signed_out" and is_binary(a.turn_ref)
-    assert b.previous_ref == a.turn_ref and b.status == "completed"
+
+    assert {:ok, %{"turns" => [a, b]}} =
+             Service.call(s, request(s, "details", %{"task_id" => id}))
+
+    assert a["status"] == "failed" and a["failure"] == "signed_out" and is_binary(a["turn_ref"])
+    assert b["previous_ref"] == a["turn_ref"] and b["status"] == "completed"
 
     assert [
              %{"method" => "thread/start"},
@@ -726,7 +743,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     {start, grant} = draft(s)
     assert {:ok, _} = Service.call(s, grant)
     req = Map.put(start, "attach_ids", ["shot_01", "notes_02"])
-    assert {:ok, %{task_id: id} = receipt} = Service.call(s, req)
+    assert {:ok, %{"task_id" => id} = receipt} = Service.call(s, req)
     assert_receive {:coding_activity, _, ^id, :failed}, 15_000
 
     assert [%{"method" => "turn/start", "params" => %{"input" => input}}] =
@@ -808,7 +825,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert File.ls!(dir) == []
     assert %{status: :stopped} = WorkerManager.status(ctx.opts[:worker])
     refute File.exists?(Path.join(ctx.project, "starts"))
-    assert {:ok, %{rows: []}} = Service.call(s, request(s, "list"))
+    assert {:ok, %{"rows" => []}} = Service.call(s, request(s, "list"))
   end
 
   test "a review and a steering message take no files", ctx do
@@ -869,15 +886,15 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, prepare)}
     {_, r} = launch(s)
-    assert %{pending: [card], revision: rev} = detail(s, r.task_id)
-    assert [%{requires_confirmation: true, id: id}] = card.choices
+    assert %{"pending" => [card], "revision" => rev} = detail(s, r["task_id"])
+    assert [%{"requires_confirmation" => true, "id" => id}] = card["choices"]
 
     input = %{
       "expected_rev" => rev,
-      "task_id" => r.task_id,
-      "turn_id" => r.turn_id,
-      "decision_id" => card.decision_id,
-      "digest" => card.digest,
+      "task_id" => r["task_id"],
+      "turn_id" => r["turn_id"],
+      "decision_id" => card["decision_id"],
+      "digest" => card["digest"],
       "choice_id" => id
     }
 
@@ -886,11 +903,11 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     assert {:ok,
             %{
-              confirmation_id: token,
-              rule: %{"match" => "make test", "destination" => "codex_rules"}
+              "confirmation_id" => token,
+              "rule" => %{"match" => "make test", "destination" => "codex_rules"}
             }} = Service.call(s, preview)
 
-    assert {:ok, %{confirmation_id: ^token}} = Service.call(s, preview)
+    assert {:ok, %{"confirmation_id" => ^token}} = Service.call(s, preview)
     data = Map.put(input, "confirmation_id", token)
 
     assert {:error, :confirmation_required} =
@@ -898,9 +915,9 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     refute File.exists?(Path.join(ctx.project, "answer"))
     req = request(s, "answer", data)
-    assert {:ok, %{accepted: true}} = Service.call(s, req)
+    assert {:ok, %{"accepted" => true}} = Service.call(s, req)
     assert_receive {:coding_activity, _, _, :completed}, 15_000
-    assert {:ok, %{accepted: true}} = Service.call(s, req)
+    assert {:ok, %{"accepted" => true}} = Service.call(s, req)
 
     assert %{"choice" => "exact", "ref" => "original"} =
              ctx.project |> Path.join("answer") |> File.read!() |> Jason.decode!()
@@ -939,7 +956,10 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:ok, [_]} = Ledger.unresolved_vendor_config(opts)
     folder = draft["folder_id"]
     read = request(ctx.phone, "configuration", %{"folder_id" => folder})
-    assert {:ok, %{digest: digest, revision: rev, pending: true}} = Service.call(ctx.phone, read)
+
+    assert {:ok, %{"digest" => digest, "revision" => rev, "pending" => true}} =
+             Service.call(ctx.phone, read)
+
     decision = %{"folder_id" => folder, "expected_rev" => rev, "digest" => digest}
     assert {:ok, _} = Service.call(ctx.phone, request(ctx.phone, "acknowledge", decision))
     assert {:ok, []} = Ledger.unresolved_vendor_config(opts)
@@ -954,18 +974,18 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     stop =
       request(ctx.desktop, "cancel", %{
-        "turn_id" => r.turn_id,
-        "task_id" => r.task_id,
-        "expected_rev" => detail(ctx.desktop, r.task_id).revision
+        "turn_id" => r["turn_id"],
+        "task_id" => r["task_id"],
+        "expected_rev" => detail(ctx.desktop, r["task_id"])["revision"]
       })
 
     assert {:ok, _} = Service.call(ctx.desktop, stop)
     assert_receive {:coding_activity, _, _, :interrupted}, 15_000
 
-    assert %{configuration_pending: true, restriction: "vendor_config_changed"} =
-             detail(ctx.phone, r.task_id)
+    assert %{"configuration_pending" => true, "restriction" => "vendor_config_changed"} =
+             detail(ctx.phone, r["task_id"])
 
-    assert {:ok, %{rows: [%{configuration_pending: true}]}} =
+    assert {:ok, %{"rows" => [%{"configuration_pending" => true}]}} =
              Service.call(ctx.phone, request(ctx.phone, "list"))
 
     blocked = %{first | "request_id" => "after_edit", "agent" => "claude"}
@@ -974,10 +994,12 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     peek = request(ctx.phone, "configuration", %{"folder_id" => folder})
 
-    assert {:ok, %{pending: true, revision: rev, digest: digest, changes: changes} = proof} =
+    assert {:ok,
+            %{"pending" => true, "revision" => rev, "digest" => digest, "changes" => changes} =
+              proof} =
              Service.call(ctx.phone, peek)
 
-    assert [%{name: ".mcp.json", change: "created"}] = changes
+    assert [%{"name" => ".mcp.json", "change" => "created"}] = changes
     refute inspect(proof) =~ ctx.project
     refute inspect(proof) =~ "not for the wire"
     params = %{"folder_id" => folder, "expected_rev" => rev, "digest" => digest}
@@ -996,15 +1018,15 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:error, :stale_config} =
              Service.call(ctx.phone, request(ctx.phone, "acknowledge", params))
 
-    assert {:ok, %{digest: current}} = Service.call(ctx.phone, peek)
+    assert {:ok, %{"digest" => current}} = Service.call(ctx.phone, peek)
     refute current == digest
     ack = request(ctx.phone, "acknowledge", %{params | "digest" => current})
-    assert {:ok, %{accepted: true}} = Service.call(ctx.phone, ack)
-    assert {:ok, %{accepted: true}} = Service.call(ctx.phone, ack)
-    assert %{configuration_pending: false} = detail(ctx.phone, r.task_id)
-    assert {:ok, %{pending: false}} = Service.call(ctx.phone, peek)
+    assert {:ok, %{"accepted" => true}} = Service.call(ctx.phone, ack)
+    assert {:ok, %{"accepted" => true}} = Service.call(ctx.phone, ack)
+    assert %{"configuration_pending" => false} = detail(ctx.phone, r["task_id"])
+    assert {:ok, %{"pending" => false}} = Service.call(ctx.phone, peek)
 
-    assert {:ok, %{task_id: next}} =
+    assert {:ok, %{"task_id" => next}} =
              Service.call(ctx.phone, %{blocked | "request_id" => "new_action"})
 
     assert_receive {:coding_activity, _, ^next, :needs_input}, 15_000
@@ -1035,9 +1057,9 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     stop =
       request(ctx.desktop, "cancel", %{
-        "turn_id" => r.turn_id,
-        "task_id" => r.task_id,
-        "expected_rev" => detail(ctx.desktop, r.task_id).revision
+        "turn_id" => r["turn_id"],
+        "task_id" => r["task_id"],
+        "expected_rev" => detail(ctx.desktop, r["task_id"])["revision"]
       })
 
     assert {:ok, _} = Service.call(ctx.desktop, stop)
@@ -1045,7 +1067,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     peek = request(ctx.phone, "configuration", %{"folder_id" => first["folder_id"]})
     assert {:error, :config_unverifiable} = Service.call(ctx.phone, peek)
     File.rename!(settings, settings <> ".removed-again")
-    assert {:ok, %{pending: false}} = Service.call(ctx.phone, peek)
+    assert {:ok, %{"pending" => false}} = Service.call(ctx.phone, peek)
   end
 
   test "startup changes require an owner review before even a model or configuration probe runs",
@@ -1058,9 +1080,9 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     stop =
       request(ctx.desktop, "cancel", %{
-        "turn_id" => r.turn_id,
-        "task_id" => r.task_id,
-        "expected_rev" => detail(ctx.desktop, r.task_id).revision
+        "turn_id" => r["turn_id"],
+        "task_id" => r["task_id"],
+        "expected_rev" => detail(ctx.desktop, r["task_id"])["revision"]
       })
 
     assert {:ok, _} = Service.call(ctx.desktop, stop)
@@ -1077,10 +1099,10 @@ defmodule FermixCore.Coding.ExecutionTest do
     s = %{ctx.phone | opts: Keyword.put(ctx.opts, :check, check)}
     assert {:error, :vendor_config_changed} = Service.call(s, op)
     peek = request(ctx.phone, "configuration", %{"folder_id" => first["folder_id"]})
-    assert {:ok, %{pending: true}} = Service.call(s, peek)
+    assert {:ok, %{"pending" => true}} = Service.call(s, peek)
     File.rename!(path, path <> ".removed")
-    assert {:ok, %{pending: false, changes: []}} = Service.call(s, peek)
-    assert %{configuration_pending: false} = detail(ctx.desktop, r.task_id)
+    assert {:ok, %{"pending" => false, "changes" => []}} = Service.call(s, peek)
+    assert %{"configuration_pending" => false} = detail(ctx.desktop, r["task_id"])
   end
 
   test "a manual restart waits for the last local writer and lets a second app answer", ctx do
@@ -1099,7 +1121,7 @@ defmodule FermixCore.Coding.ExecutionTest do
          end}
       )
 
-    {_, %{task_id: task, turn_id: turn}} = launch(ctx.phone)
+    {_, %{"task_id" => task, "turn_id" => turn}} = launch(ctx.phone)
 
     assert {:ok,
             %{
@@ -1113,23 +1135,23 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:ok, %{"status" => "deferred"}} =
              Lifecycle.prepare_restart({:defer, r}, server: server)
 
-    assert %{pending: [card], revision: rev} = detail(ctx.desktop, task)
+    assert %{"pending" => [card], "revision" => rev} = detail(ctx.desktop, task)
 
     answer =
       request(ctx.desktop, "answer", %{
         "task_id" => task,
         "turn_id" => turn,
         "expected_rev" => rev,
-        "decision_id" => card.decision_id,
-        "choice_id" => hd(card.choices).id,
-        "digest" => card.digest
+        "decision_id" => card["decision_id"],
+        "choice_id" => hd(card["choices"])["id"],
+        "digest" => card["digest"]
       })
 
     refute_received :safe_to_restart
-    assert {:ok, %{accepted: true}} = Service.call(ctx.desktop, answer)
+    assert {:ok, %{"accepted" => true}} = Service.call(ctx.desktop, answer)
     assert_receive {:coding_activity, _, ^task, :completed}, 15_000
     assert_receive :safe_to_restart
-    assert %{last_result: "completed", pending: []} = detail(ctx.desktop, task)
+    assert %{"last_result" => "completed", "pending" => []} = detail(ctx.desktop, task)
   end
 
   test "a dropped receipt recovers the same turn and a second app answers its only live request",
@@ -1139,23 +1161,23 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:ok, ^receipt} = Service.call(s, start)
     assert {:error, :request_conflict} = Service.call(s, %{start | "text" => "new"})
     lookup = request(s, "status", %{"original_request_id" => start["request_id"]})
-    assert {:ok, %{task_id: task, status: "needs_input"}} = Service.call(s, lookup)
-    assert task == receipt.task_id
-    assert {:ok, %{rows: [%{task_id: ^task}]}} = Service.call(s, request(s, "list"))
+    assert {:ok, %{"task_id" => task, "status" => "needs_input"}} = Service.call(s, lookup)
+    assert task == receipt["task_id"]
+    assert {:ok, %{"rows" => [%{"task_id" => ^task}]}} = Service.call(s, request(s, "list"))
     assert :ok = Service.revoke(s.device, s.opts)
     desktop = ctx.desktop
-    assert %{pending: [card], revision: rev} = detail(desktop, task)
-    assert card.detail == "make test"
+    assert %{"pending" => [card], "revision" => rev} = detail(desktop, task)
+    assert card["detail"] == "make test"
     refute inspect(card) =~ "link-1"
-    assert Enum.map(card.choices, & &1.kind) == ~w(allow_once deny)
+    assert Enum.map(card["choices"], & &1["kind"]) == ~w(allow_once deny)
 
     action = %{
       "task_id" => task,
-      "turn_id" => receipt.turn_id,
+      "turn_id" => receipt["turn_id"],
       "expected_rev" => rev,
-      "decision_id" => card.decision_id,
-      "choice_id" => hd(card.choices).id,
-      "digest" => card.digest
+      "decision_id" => card["decision_id"],
+      "choice_id" => hd(card["choices"])["id"],
+      "digest" => card["digest"]
     }
 
     assert {:error, :continue_required} = Service.call(s, request(s, "answer", action))
@@ -1164,16 +1186,16 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:error, :invalid_choice} =
              Service.call(desktop, %{answer | "choice_id" => "yes", "request_id" => "wrong"})
 
-    assert {:ok, %{accepted: true}} = Service.call(desktop, answer)
+    assert {:ok, %{"accepted" => true}} = Service.call(desktop, answer)
     assert_receive {:coding_activity, _, ^task, :completed}, 15_000
-    assert %{pending: [], last_result: "completed"} = detail(desktop, task)
+    assert %{"pending" => [], "last_result" => "completed"} = detail(desktop, task)
 
-    assert {:ok, %{turns: [%{usage: usage}]}} =
+    assert {:ok, %{"turns" => [%{"usage" => usage}]}} =
              Service.call(desktop, request(desktop, "details", %{"task_id" => task}))
 
     assert usage["output"] == 41 and usage["reasoning"] == 11
     refute inspect(usage) =~ "secret"
-    refute Map.has_key?(detail(desktop, task), :usage)
+    refute Map.has_key?(detail(desktop, task), "usage")
     assert File.read!(Path.join(ctx.project, "starts")) == "opened\n"
 
     assert [%{"type" => "answer", "ref" => "link-1", "choice" => "yes"}] =
@@ -1187,19 +1209,19 @@ defmodule FermixCore.Coding.ExecutionTest do
   test "the durable inbox outlives the socket, closes old questions, then marks one result revision read",
        ctx do
     {_, r} = launch(ctx.phone)
-    task = r.task_id
+    task = r["task_id"]
     inbox = request(ctx.desktop, "inbox")
 
-    assert {:ok, %{notices: [%{kind: "request", task_id: ^task} = waiting]}} =
+    assert {:ok, %{"notices" => [%{"kind" => "request", "task_id" => ^task} = waiting]}} =
              Service.call(ctx.desktop, inbox)
 
-    assert %{revision: rev} = detail(ctx.phone, task)
+    assert %{"revision" => rev} = detail(ctx.phone, task)
 
     assert {:ok, _} =
              Service.call(
                ctx.phone,
                request(ctx.phone, "cancel", %{
-                 "turn_id" => r.turn_id,
+                 "turn_id" => r["turn_id"],
                  "task_id" => task,
                  "expected_rev" => rev
                })
@@ -1207,30 +1229,30 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     assert_receive {:coding_activity, _, ^task, :interrupted}, 15_000
 
-    assert {:ok, %{notices: [%{kind: "stopped", read_revision: 0} = finished]}} =
+    assert {:ok, %{"notices" => [%{"kind" => "stopped", "read_revision" => 0} = finished]}} =
              Service.call(ctx.desktop, inbox)
 
-    assert finished.notice_id != waiting.notice_id
+    assert finished["notice_id"] != waiting["notice_id"]
 
     read =
       request(ctx.desktop, "read", %{
-        "expected_rev" => finished.revision,
-        "notice_id" => finished.notice_id
+        "expected_rev" => finished["revision"],
+        "notice_id" => finished["notice_id"]
       })
 
-    assert {:ok, %{read_revision: revision}} = Service.call(ctx.desktop, read)
-    assert revision == finished.revision
+    assert {:ok, %{"read_revision" => revision}} = Service.call(ctx.desktop, read)
+    assert revision == finished["revision"]
 
-    assert {:ok, %{notices: [%{read_revision: ^revision}]}} =
+    assert {:ok, %{"notices" => [%{"read_revision" => ^revision}]}} =
              Service.call(ctx.phone, request(ctx.phone, "inbox"))
   end
 
   test "a notice names its session as the list does, and only this computer's own sessions",
        ctx do
     {start, r} = launch(ctx.phone)
-    task = r.task_id
-    stop = %{"turn_id" => r.turn_id, "task_id" => task}
-    revision = fn -> detail(ctx.phone, task).revision end
+    task = r["task_id"]
+    stop = %{"turn_id" => r["turn_id"], "task_id" => task}
+    revision = fn -> detail(ctx.phone, task)["revision"] end
 
     assert {:ok, _} =
              Service.call(
@@ -1243,48 +1265,51 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:ok, _} = Service.call(ctx.phone, request(ctx.phone, "update", name))
     d = ctx.desktop
 
-    assert {:ok, %{notices: [notice]}} = Service.call(d, request(d, "inbox"))
-    assert {notice.task_id, notice.kind, notice.title} == {task, "stopped", "Checkout fix"}
-    assert %{last_result: "stopped"} = detail(ctx.phone, task)
+    assert {:ok, %{"notices" => [notice]}} = Service.call(d, request(d, "inbox"))
+
+    assert {notice["task_id"], notice["kind"], notice["title"]} ==
+             {task, "stopped", "Checkout fix"}
+
+    assert %{"last_result" => "stopped"} = detail(ctx.phone, task)
     details = request(d, "details", %{"task_id" => task})
-    assert {:ok, %{turns: [%{status: "stopped"}]}} = Service.call(d, details)
+    assert {:ok, %{"turns" => [%{"status" => "stopped"}]}} = Service.call(d, details)
     lookup = request(ctx.phone, "status", %{"original_request_id" => start["request_id"]})
-    assert {:ok, %{status: "stopped"}} = Service.call(ctx.phone, lookup)
+    assert {:ok, %{"status" => "stopped"}} = Service.call(ctx.phone, lookup)
     again = request(ctx.phone, "cancel", Map.put(stop, "expected_rev", revision.()))
-    assert {:ok, %{status: "stopped"}} = Service.call(ctx.phone, again)
-    assert {:ok, %{changes: [_ | _] = changes}} = Service.call(d, request(d, "events"))
-    assert Enum.all?(changes, &(&1.task_id == task and &1.title == "Checkout fix"))
-    fetch = request(d, "notice", %{"notice_id" => notice.notice_id})
-    assert {:ok, %{title: "Checkout fix"}} = Service.call(d, fetch)
+    assert {:ok, %{"status" => "stopped"}} = Service.call(ctx.phone, again)
+    assert {:ok, %{"changes" => [_ | _] = changes}} = Service.call(d, request(d, "events"))
+    assert Enum.all?(changes, &(&1["task_id"] == task and &1["title"] == "Checkout fix"))
+    fetch = request(d, "notice", %{"notice_id" => notice["notice_id"]})
+    assert {:ok, %{"title" => "Checkout fix"}} = Service.call(d, fetch)
 
     linked = Map.put(d, :peer, %{connected: false})
-    assert {:ok, %{notices: [elsewhere]}} = Service.call(linked, request(linked, "inbox"))
-    assert elsewhere.notice_id == notice.notice_id
-    refute Map.has_key?(elsewhere, :title)
+    assert {:ok, %{"notices" => [elsewhere]}} = Service.call(linked, request(linked, "inbox"))
+    assert elsewhere["notice_id"] == notice["notice_id"]
+    refute Map.has_key?(elsewhere, "title")
   end
 
   test "an answer race has one winner and no outcome or request can be replayed as a second write",
        ctx do
     {_, r} = launch(ctx.phone)
-    %{pending: [card], revision: rev} = detail(ctx.phone, r.task_id)
+    %{"pending" => [card], "revision" => rev} = detail(ctx.phone, r["task_id"])
 
     replies =
       for s <- [ctx.phone, ctx.desktop] do
         op =
           request(s, "answer", %{
-            "task_id" => r.task_id,
-            "turn_id" => r.turn_id,
+            "task_id" => r["task_id"],
+            "turn_id" => r["turn_id"],
             "expected_rev" => rev,
-            "decision_id" => card.decision_id,
-            "digest" => card.digest,
-            "choice_id" => List.last(card.choices).id
+            "decision_id" => card["decision_id"],
+            "digest" => card["digest"],
+            "choice_id" => List.last(card["choices"])["id"]
           })
 
         Task.async(fn -> Service.call(s, op) end)
       end
 
     results = Enum.map(replies, &Task.await(&1, 15_000))
-    assert Enum.count(results, &match?({:ok, %{accepted: true}}, &1)) == 1
+    assert Enum.count(results, &match?({:ok, %{"accepted" => true}}, &1)) == 1
     assert Enum.count(results, &match?({:error, _}, &1)) == 1
     assert_receive {:coding_activity, _, _, :completed}, 15_000
 
@@ -1295,26 +1320,26 @@ defmodule FermixCore.Coding.ExecutionTest do
   test "loss of a live owner expires its card, fences uncertainty and never restarts the turn",
        ctx do
     {_, r} = launch(ctx.phone)
-    %{pending: [card], revision: rev} = detail(ctx.phone, r.task_id)
+    %{"pending" => [card], "revision" => rev} = detail(ctx.phone, r["task_id"])
 
     [{pid, _}] =
       Registry.lookup(
         ctx.opts[:active],
-        {ctx.phone.home, ctx.phone.executor_id, "main", r.task_id}
+        {ctx.phone.home, ctx.phone.executor_id, "main", r["task_id"]}
       )
 
     Process.exit(pid, :kill)
     assert_receive {:coding_activity, _, _, :unknown}, 15_000
-    assert %{last_result: "unknown", pending: []} = detail(ctx.desktop, r.task_id)
+    assert %{"last_result" => "unknown", "pending" => []} = detail(ctx.desktop, r["task_id"])
 
     old =
       request(ctx.desktop, "answer", %{
-        "task_id" => r.task_id,
-        "turn_id" => r.turn_id,
+        "task_id" => r["task_id"],
+        "turn_id" => r["turn_id"],
         "expected_rev" => rev,
-        "decision_id" => card.decision_id,
-        "choice_id" => hd(card.choices).id,
-        "digest" => card.digest
+        "decision_id" => card["decision_id"],
+        "choice_id" => hd(card["choices"])["id"],
+        "digest" => card["digest"]
       })
 
     assert {:error, _} = Service.call(ctx.desktop, old)
@@ -1326,11 +1351,11 @@ defmodule FermixCore.Coding.ExecutionTest do
        ctx do
     {start, r} = launch(ctx.phone)
     op = request(ctx.phone, "ungrant", %{"folder_id" => start["folder_id"], "expected_rev" => 2})
-    assert {:ok, %{approved: false}} = Service.call(ctx.phone, op)
+    assert {:ok, %{"approved" => false}} = Service.call(ctx.phone, op)
     assert_receive {:coding_activity, _, _, :interrupted}, 15_000
 
     assert {:error, :access_required} =
-             Service.call(ctx.desktop, request(ctx.desktop, "open", %{"task_id" => r.task_id}))
+             Service.call(ctx.desktop, request(ctx.desktop, "open", %{"task_id" => r["task_id"]}))
 
     refute File.exists?(Path.join(ctx.project, "answers"))
   end
@@ -1339,10 +1364,10 @@ defmodule FermixCore.Coding.ExecutionTest do
     s = ctx.phone
     File.mkdir_p!(Path.join(ctx.project, "app"))
     {_, grant} = draft(s)
-    assert {:ok, %{approved: true, folder_id: work}} = Service.call(s, grant)
+    assert {:ok, %{"approved" => true, "folder_id" => work}} = Service.call(s, grant)
     browse = request(s, "folders", %{"parent_id" => work})
 
-    assert {:ok, %{folders: [%{name: "app", folder_id: app, approved: true}]}} =
+    assert {:ok, %{"folders" => [%{"name" => "app", "folder_id" => app, "approved" => true}]}} =
              Service.call(s, browse)
 
     start = %{
@@ -1354,10 +1379,10 @@ defmodule FermixCore.Coding.ExecutionTest do
       "expected_rev" => 0
     }
 
-    assert {:ok, %{task_id: task}} = Service.call(s, request(s, "turn", start))
+    assert {:ok, %{"task_id" => task}} = Service.call(s, request(s, "turn", start))
     assert_receive {:coding_activity, _, ^task, :needs_input}, 15_000
     op = request(s, "ungrant", %{"folder_id" => work, "expected_rev" => 2})
-    assert {:ok, %{approved: false}} = Service.call(s, op)
+    assert {:ok, %{"approved" => false}} = Service.call(s, op)
     assert_receive {:coding_activity, _, ^task, :interrupted}, 15_000
   end
 
@@ -1375,7 +1400,7 @@ defmodule FermixCore.Coding.ExecutionTest do
 
   test "disabling Code interrupts its managed worker even when discovery is down", ctx do
     {_, r} = launch(ctx.phone)
-    task = r.task_id
+    task = r["task_id"]
     assert :ok = stop_supervised(Index)
     assert :ok = Service.disable(ctx.opts)
     assert_receive {:coding_activity, _, ^task, :interrupted}, 15_000
@@ -1390,7 +1415,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert map_size(Index.status(index)) > 0
     refute Service.permitted?(ctx.phone)
     assert Service.permitted?(ctx.desktop)
-    assert %{activity: "needs_answer"} = detail(ctx.desktop, r.task_id)
+    assert %{"activity" => "needs_answer"} = detail(ctx.desktop, r["task_id"])
     assert :ok = Service.disable(ctx.opts)
     assert Index.status(index) == %{}
     assert_receive {:coding_activity, _, _, :interrupted}, 15_000
@@ -1466,14 +1491,14 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     s = %{s | opts: Keyword.put(s.opts, :shown, shown)}
 
-    assert {:ok, %{rows: [%{task_id: id, activity: "open_elsewhere"}]}} =
+    assert {:ok, %{"rows" => [%{"task_id" => id, "activity" => "open_elsewhere"}]}} =
              Service.call(s, request(s, "list"))
 
-    assert %{activity: "open_elsewhere"} = detail(s, id)
+    assert %{"activity" => "open_elsewhere"} = detail(s, id)
     assert_receive {:listed, reader}
     ref = Process.monitor(reader)
     assert_receive {:DOWN, ^ref, :process, ^reader, _}
-    assert %{holder: "idle", activity: "idle"} = detail(s, id)
+    assert %{"holder" => "idle", "activity" => "idle"} = detail(s, id)
     assert_receive {:listed, _}
     assert {:ok, _} = Service.call(s, request(s, "close", %{"task_id" => id}))
     assert %{leases: leases} = :sys.get_state(shown)
@@ -1499,8 +1524,8 @@ defmodule FermixCore.Coding.ExecutionTest do
     page = {:catalog, {:page, source, [record], nil, :complete}}
     assert {:ok, 1} = MachineStore.operation(page, server: ctx.store)
     s = %{s | opts: Keyword.put(s.opts, :vendor_opts, claude_config_dir: profile)}
-    assert {:ok, %{rows: [%{task_id: id}]}} = Service.call(s, request(s, "list"))
-    assert %{tail: true} = detail(s, id)
+    assert {:ok, %{"rows" => [%{"task_id" => id}]}} = Service.call(s, request(s, "list"))
+    assert %{"tail" => true} = detail(s, id)
     key = {:tail, s.home, s.executor_id, s.owner, s.actor, s.stream, id}
     assert [{tail, _}] = Registry.lookup(ctx.opts[:active], key)
 
@@ -1513,31 +1538,33 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     assert {:ok,
             %{
-              items: [%{"kind" => "reply", "text" => "Done", "item_id" => item}],
-              seq: 1,
-              tail: true
+              "items" => [%{"kind" => "reply", "text" => "Done", "item_id" => item}],
+              "seq" => 1,
+              "tail" => true
             }} =
              Service.call(s, live)
 
-    assert {:ok, %{items: history}} = Service.call(s, request(s, "history", %{"task_id" => id}))
-    assert Enum.any?(history, &(&1[:item_id] == item and &1[:text] == "Done"))
+    assert {:ok, %{"items" => history}} =
+             Service.call(s, request(s, "history", %{"task_id" => id}))
+
+    assert Enum.any?(history, &(&1["item_id"] == item and &1["text"] == "Done"))
 
     ref = Process.monitor(tail)
     assert {:ok, _} = Service.call(s, request(s, "close", %{"task_id" => id}))
     assert_receive {:DOWN, ^ref, :process, ^tail, :normal}
-    assert {:ok, %{tail: false}} = Service.call(s, live)
+    assert {:ok, %{"tail" => false}} = Service.call(s, live)
     elsewhere = Path.join(ctx.opts[:os_home], "other-profile")
     File.mkdir_p!(Path.join(elsewhere, "projects"))
     unread = %{s | opts: Keyword.put(s.opts, :vendor_opts, claude_config_dir: elsewhere)}
-    refute Map.has_key?(detail(unread, id), :tail)
+    refute Map.has_key?(detail(unread, id), "tail")
   end
 
   test "a native turn closes its own private trace and never attaches content", ctx do
     {_, r} = launch(ctx.phone)
-    session = "harness_code_" <> r.turn_id
+    session = "harness_code_" <> r["turn_id"]
     TelemetryCapture.attach([[:fermix, :harness, :run_error]], session_id: session)
-    rev = detail(ctx.desktop, r.task_id).revision
-    attrs = %{"task_id" => r.task_id, "turn_id" => r.turn_id, "expected_rev" => rev}
+    rev = detail(ctx.desktop, r["task_id"])["revision"]
+    attrs = %{"task_id" => r["task_id"], "turn_id" => r["turn_id"], "expected_rev" => rev}
     assert {:ok, _} = Service.call(ctx.desktop, request(ctx.desktop, "cancel", attrs))
 
     assert_receive {:telemetry, [:fermix, :harness, :run_error], _,
@@ -1583,14 +1610,20 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:ok, _} = Service.call(s, grant)
     assert {:ok, r} = Service.call(s, draft)
     assert_receive {:coding_activity, _, _, :running}, 15_000
-    progressed(r.task_id, 1)
-    attrs = %{"turn_id" => r.turn_id, "task_id" => r.task_id, "expected_rev" => r.revision}
+    progressed(r["task_id"], 1)
+
+    attrs = %{
+      "turn_id" => r["turn_id"],
+      "task_id" => r["task_id"],
+      "expected_rev" => r["revision"]
+    }
+
     good = request(s, "steer", Map.put(attrs, "text", "also test"))
 
     assert {:error, {:stale_revision, _}} =
              Service.call(s, %{good | "expected_rev" => 77, "request_id" => "stale"})
 
-    assert {:ok, %{accepted: true}} = Service.call(s, good)
+    assert {:ok, %{"accepted" => true}} = Service.call(s, good)
     assert {:ok, _} = Service.call(s, request(s, "cancel", attrs))
     assert_receive {:coding_activity, _, _, :interrupted}, 15_000
 
@@ -1635,15 +1668,21 @@ defmodule FermixCore.Coding.ExecutionTest do
     {draft, grant} = draft(s)
     assert {:ok, _} = Service.call(s, grant)
     assert {:ok, r} = Service.call(s, draft)
-    progressed(r.task_id, 1)
-    attrs = %{"turn_id" => r.turn_id, "task_id" => r.task_id, "expected_rev" => r.revision}
+    progressed(r["task_id"], 1)
+
+    attrs = %{
+      "turn_id" => r["turn_id"],
+      "task_id" => r["task_id"],
+      "expected_rev" => r["revision"]
+    }
+
     steer = request(s, "steer", Map.put(attrs, "text", "also test"))
-    assert {:ok, %{accepted: true}} = Service.call(s, steer)
-    progressed(r.task_id, 3)
+    assert {:ok, %{"accepted" => true}} = Service.call(s, steer)
+    progressed(r["task_id"], 3)
 
     for app <- [ctx.phone, ctx.desktop] do
-      live = request(app, "live", %{"task_id" => r.task_id, "after_seq" => 0})
-      assert {:ok, %{items: items}} = Service.call(app, live)
+      live = request(app, "live", %{"task_id" => r["task_id"], "after_seq" => 0})
+      assert {:ok, %{"items" => items}} = Service.call(app, live)
 
       assert [{"reply", "Looking", 1}, {"user", "also test", 2}, {"reply", "Also testing", 3}] ==
                Enum.map(items, &{&1["kind"], &1["text"], &1["seq"]})
@@ -1679,22 +1718,31 @@ defmodule FermixCore.Coding.ExecutionTest do
     {draft, grant} = draft(s)
     assert {:ok, _} = Service.call(s, grant)
     assert {:ok, r} = Service.call(s, draft)
-    assert {:ok, %{rows: [starting], change_cursor: cursor}} = Service.call(s, request(s, "list"))
+
+    assert {:ok, %{"rows" => [starting], "change_cursor" => cursor}} =
+             Service.call(s, request(s, "list"))
+
     # A starting turn reads running too; only a Codex turn under way takes steering.
-    assert starting.activity == "running" and starting.revision == r.revision
-    refute "steer" in starting.allowed_actions
+    assert starting["activity"] == "running" and starting["revision"] == r["revision"]
+    refute "steer" in starting["allowed_actions"]
     File.write!(Path.join(ctx.project, "go"), "")
     assert_receive {:coding_activity, _, _, :running}, 15_000
 
-    assert {:ok, %{rows: [running], removed: []}} =
+    assert {:ok, %{"rows" => [running], "removed" => []}} =
              Service.call(s, request(s, "changes", %{"cursor" => cursor}))
 
-    assert {running.task_id, running.activity, running.revision} ==
-             {r.task_id, "running", r.revision}
+    assert {running["task_id"], running["activity"], running["revision"]} ==
+             {r["task_id"], "running", r["revision"]}
 
-    assert "steer" in running.allowed_actions
-    attrs = %{"turn_id" => r.turn_id, "task_id" => r.task_id, "expected_rev" => r.revision}
-    assert {:ok, %{status: "stopping"}} = Service.call(s, request(s, "cancel", attrs))
+    assert "steer" in running["allowed_actions"]
+
+    attrs = %{
+      "turn_id" => r["turn_id"],
+      "task_id" => r["task_id"],
+      "expected_rev" => r["revision"]
+    }
+
+    assert {:ok, %{"status" => "stopping"}} = Service.call(s, request(s, "cancel", attrs))
     assert_receive {:coding_activity, _, _, :interrupted}, 15_000
   end
 
@@ -1710,9 +1758,9 @@ defmodule FermixCore.Coding.ExecutionTest do
   defp project(ctx) do
     s = ctx.phone
     {turn, grant} = draft(s)
-    assert {:ok, %{approved: true}} = Service.call(s, grant)
+    assert {:ok, %{"approved" => true}} = Service.call(s, grant)
 
-    assert {:ok, %{projects: [%{project_id: automatic}]}} =
+    assert {:ok, %{"projects" => [%{"project_id" => automatic}]}} =
              Service.call(s, request(s, "projects"))
 
     create =
@@ -1722,86 +1770,89 @@ defmodule FermixCore.Coding.ExecutionTest do
         "folder_id" => grant["folder_id"]
       })
 
-    assert {:ok, %{project_id: project, revision: 1}} = Service.call(s, create)
+    assert {:ok, %{"project_id" => project, "revision" => 1}} = Service.call(s, create)
     refute automatic == project
-    assert {:ok, %{project_id: ^project, revision: 1}} = Service.call(s, create)
+    assert {:ok, %{"project_id" => ^project, "revision" => 1}} = Service.call(s, create)
     {Map.merge(turn, %{"project_id" => project, "project_revision" => 1}), project}
   end
 
   test "project labels, actionable state and unread counts travel with the task on both apps",
        ctx do
     {turn, project} = project(ctx)
-    assert {:ok, %{task_id: id, turn_id: turn_id}} = Service.call(ctx.phone, turn)
+    assert {:ok, %{"task_id" => id, "turn_id" => turn_id}} = Service.call(ctx.phone, turn)
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
 
     for app <- [ctx.phone, ctx.desktop] do
-      assert {:ok, %{rows: [row]}} = Service.call(app, request(app, "list"))
-      assert row.project_id == project and row.project_label == "Website"
-      assert row.active_turn_id == turn_id
-      assert row.needs_input and row.unread_count == 1
-      assert "answer" in row.allowed_actions and "cancel" in row.allowed_actions
-      refute "turn" in row.allowed_actions
-      refute "steer" in row.allowed_actions
-      assert row.effective_model == detail(app, id).effective_model
+      assert {:ok, %{"rows" => [row]}} = Service.call(app, request(app, "list"))
+      assert row["project_id"] == project and row["project_label"] == "Website"
+      assert row["active_turn_id"] == turn_id
+      assert row["needs_input"] and row["unread_count"] == 1
+      assert "answer" in row["allowed_actions"] and "cancel" in row["allowed_actions"]
+      refute "turn" in row["allowed_actions"]
+      refute "steer" in row["allowed_actions"]
+      assert row["effective_model"] == detail(app, id)["effective_model"]
       refute inspect(row) =~ "make test"
       refute inspect(row) =~ "one confidential"
     end
 
     view = detail(ctx.desktop, id)
-    [card] = view.pending
+    [card] = view["pending"]
 
     answer =
       request(ctx.desktop, "answer", %{
         "task_id" => id,
         "turn_id" => turn_id,
-        "expected_rev" => view.revision,
-        "decision_id" => card.decision_id,
-        "choice_id" => hd(card.choices).id,
-        "digest" => card.digest
+        "expected_rev" => view["revision"],
+        "decision_id" => card["decision_id"],
+        "choice_id" => hd(card["choices"])["id"],
+        "digest" => card["digest"]
       })
 
-    assert {:ok, %{accepted: true}} = Service.call(ctx.desktop, answer)
+    assert {:ok, %{"accepted" => true}} = Service.call(ctx.desktop, answer)
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
 
-    assert {:ok, %{notices: [notice]}} = Service.call(ctx.phone, request(ctx.phone, "inbox"))
-    assert {:ok, %{rows: [result]}} = Service.call(ctx.phone, request(ctx.phone, "list"))
-    assert result.last_result == "completed" and result.unread_count == 1
-    assert result.active_turn_id == nil and not result.needs_input
-    assert "turn" in result.allowed_actions and "options" in result.allowed_actions
-    refute "answer" in result.allowed_actions
+    assert {:ok, %{"notices" => [notice]}} = Service.call(ctx.phone, request(ctx.phone, "inbox"))
+    assert {:ok, %{"rows" => [result]}} = Service.call(ctx.phone, request(ctx.phone, "list"))
+    assert result["last_result"] == "completed" and result["unread_count"] == 1
+    assert result["active_turn_id"] == nil and not result["needs_input"]
+    assert "turn" in result["allowed_actions"] and "options" in result["allowed_actions"]
+    refute "answer" in result["allowed_actions"]
 
     read =
       request(ctx.desktop, "read", %{
-        "notice_id" => notice.notice_id,
-        "expected_rev" => notice.revision
+        "notice_id" => notice["notice_id"],
+        "expected_rev" => notice["revision"]
       })
 
     assert {:ok, _} = Service.call(ctx.desktop, read)
-    assert %{project_label: "Website", unread_count: 0} = detail(ctx.phone, id)
+    assert %{"project_label" => "Website", "unread_count" => 0} = detail(ctx.phone, id)
   end
 
   test "a project shortcut and a replay create one session with explicit membership before dispatch",
        ctx do
     {turn, project} = project(ctx)
-    assert {:ok, %{project_id: ^project, task_id: id} = receipt} = Service.call(ctx.phone, turn)
+
+    assert {:ok, %{"project_id" => ^project, "task_id" => id} = receipt} =
+             Service.call(ctx.phone, turn)
+
     assert {:ok, ^receipt} = Service.call(ctx.phone, turn)
     all = request(ctx.desktop, "list")
     filtered = Map.put(all, "project_id", project)
 
-    assert {:ok, %{rows: [%{task_id: ^id, project_id: ^project}]}} =
+    assert {:ok, %{"rows" => [%{"task_id" => ^id, "project_id" => ^project}]}} =
              Service.call(ctx.desktop, filtered)
 
-    assert {:ok, %{rows: [%{task_id: ^id, project_id: ^project}]}} =
+    assert {:ok, %{"rows" => [%{"task_id" => ^id, "project_id" => ^project}]}} =
              Service.call(ctx.desktop, all)
 
-    assert {:ok, %{rows: []}} = Service.call(ctx.desktop, Map.put(all, "filter", "ungrouped"))
+    assert {:ok, %{"rows" => []}} = Service.call(ctx.desktop, Map.put(all, "filter", "ungrouped"))
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
 
     stop =
       request(ctx.desktop, "cancel", %{
         "task_id" => id,
-        "turn_id" => receipt.turn_id,
-        "expected_rev" => detail(ctx.desktop, id).revision
+        "turn_id" => receipt["turn_id"],
+        "expected_rev" => detail(ctx.desktop, id)["revision"]
       })
 
     assert {:ok, _} = Service.call(ctx.desktop, stop)
@@ -1810,19 +1861,20 @@ defmodule FermixCore.Coding.ExecutionTest do
     update =
       request(ctx.desktop, "update", %{
         "task_id" => id,
-        "expected_rev" => detail(ctx.desktop, id).revision,
+        "expected_rev" => detail(ctx.desktop, id)["revision"],
         "ungrouped" => true,
         "title" => "Manual label",
         "pinned" => true,
         "archived" => true
       })
 
-    assert {:ok, %{task_id: ^id}} = Service.call(ctx.desktop, update)
+    assert {:ok, %{"task_id" => ^id}} = Service.call(ctx.desktop, update)
     replay = request(ctx.phone, "status", %{"original_request_id" => turn["request_id"]})
-    assert {:ok, %{task_id: ^id, project_id: ^project}} = Service.call(ctx.phone, replay)
-    assert {:ok, %{rows: []}} = Service.call(ctx.desktop, filtered)
+    assert {:ok, %{"task_id" => ^id, "project_id" => ^project}} = Service.call(ctx.phone, replay)
+    assert {:ok, %{"rows" => []}} = Service.call(ctx.desktop, filtered)
 
-    assert {:ok, %{rows: [%{project_id: nil, pinned: true, title: "Manual label"}]}} =
+    assert {:ok,
+            %{"rows" => [%{"project_id" => nil, "pinned" => true, "title" => "Manual label"}]}} =
              Service.call(
                ctx.desktop,
                Map.merge(all, %{"filter" => "ungrouped", "archived" => true})
@@ -1833,25 +1885,28 @@ defmodule FermixCore.Coding.ExecutionTest do
        ctx do
     s = ctx.phone
     {start, receipt} = launch(s)
-    assert {:ok, %{projects: [%{project_id: id}]}} = Service.call(s, request(s, "projects"))
-    assert receipt.project_id == id
-    detail = detail(s, receipt.task_id)
+
+    assert {:ok, %{"projects" => [%{"project_id" => id}]}} =
+             Service.call(s, request(s, "projects"))
+
+    assert receipt["project_id"] == id
+    detail = detail(s, receipt["task_id"])
 
     stop =
       request(s, "cancel", %{
-        "task_id" => receipt.task_id,
-        "turn_id" => receipt.turn_id,
-        "expected_rev" => detail.revision
+        "task_id" => receipt["task_id"],
+        "turn_id" => receipt["turn_id"],
+        "expected_rev" => detail["revision"]
       })
 
     assert {:ok, _} = Service.call(s, stop)
     assert_receive {:coding_activity, _, _, :interrupted}, 15_000
-    view = detail(s, receipt.task_id)
+    view = detail(s, receipt["task_id"])
 
     edit =
       request(s, "update", %{
-        "task_id" => receipt.task_id,
-        "expected_rev" => view.revision,
+        "task_id" => receipt["task_id"],
+        "expected_rev" => view["revision"],
         "title" => "Mine"
       })
 
@@ -1876,10 +1931,10 @@ defmodule FermixCore.Coding.ExecutionTest do
                server: ctx.store
              )
 
-    assert %{title: "Mine", project_id: ^id} = detail(s, receipt.task_id)
-    assert receipt.task_id == detail.task_id
-    assert {:ok, %{task_id: task}} = Service.call(s, start)
-    assert task == receipt.task_id
+    assert %{"title" => "Mine", "project_id" => ^id} = detail(s, receipt["task_id"])
+    assert receipt["task_id"] == detail["task_id"]
+    assert {:ok, %{"task_id" => task}} = Service.call(s, start)
+    assert task == receipt["task_id"]
   end
 
   test "a changed project blocks first Send and removal never creates an orphan", ctx do
@@ -1893,20 +1948,20 @@ defmodule FermixCore.Coding.ExecutionTest do
         "label" => "Storefront"
       })
 
-    assert {:ok, %{project_id: ^project, revision: 2}} = Service.call(s, rename)
+    assert {:ok, %{"project_id" => ^project, "revision" => 2}} = Service.call(s, rename)
     assert {:error, {:stale_revision, 2}} = Service.call(s, turn)
 
-    assert {:ok, %{projects: projects}} =
+    assert {:ok, %{"projects" => projects}} =
              Service.call(ctx.desktop, request(ctx.desktop, "projects"))
 
-    assert %{label: "Storefront"} = Enum.find(projects, &(&1.project_id == project))
+    assert %{"label" => "Storefront"} = Enum.find(projects, &(&1["project_id"] == project))
     remove = request(s, "project_remove", %{"project_id" => project, "expected_rev" => 2})
     assert {:ok, _} = Service.call(s, remove)
 
     assert {:error, :project_unavailable} =
              Service.call(s, %{turn | "request_id" => "again", "project_revision" => 2})
 
-    assert {:ok, %{rows: []}} = Service.call(s, request(s, "list"))
+    assert {:ok, %{"rows" => []}} = Service.call(s, request(s, "list"))
     refute File.exists?(Path.join(ctx.project, "starts"))
   end
 
@@ -1914,39 +1969,39 @@ defmodule FermixCore.Coding.ExecutionTest do
     s = ctx.phone
     {turn, _} = project(ctx)
     File.mkdir!(Path.join(Path.dirname(ctx.project), "other"))
-    {:ok, %{folders: folders}} = Service.call(s, request(s, "folders"))
-    other = Enum.find(folders, &(&1.name == "other"))
+    {:ok, %{"folders" => folders}} = Service.call(s, request(s, "folders"))
+    other = Enum.find(folders, &(&1["name"] == "other"))
 
     assert {:ok, _} =
              Service.call(
                s,
                request(s, "grant", %{
-                 "folder_id" => other.folder_id,
-                 "expected_rev" => other.revision
+                 "folder_id" => other["folder_id"],
+                 "expected_rev" => other["revision"]
                })
              )
 
-    assert {:error, :wrong_project} = Service.call(s, %{turn | "folder_id" => other.folder_id})
-    refute File.exists?(Path.join([Path.dirname(ctx.project), other.name, "starts"]))
+    assert {:error, :wrong_project} = Service.call(s, %{turn | "folder_id" => other["folder_id"]})
+    refute File.exists?(Path.join([Path.dirname(ctx.project), other["name"], "starts"]))
     assert %{status: :stopped} = WorkerManager.status(ctx.opts[:worker])
   end
 
   defp stopped(ctx) do
     {_, r} = launch(ctx.phone)
-    rev = detail(ctx.phone, r.task_id).revision
+    rev = detail(ctx.phone, r["task_id"])["revision"]
 
     assert {:ok, _} =
              Service.call(
                ctx.phone,
                request(ctx.phone, "cancel", %{
-                 "task_id" => r.task_id,
-                 "turn_id" => r.turn_id,
+                 "task_id" => r["task_id"],
+                 "turn_id" => r["turn_id"],
                  "expected_rev" => rev
                })
              )
 
     assert_receive {:coding_activity, _, _, :interrupted}, 15_000
-    r.task_id
+    r["task_id"]
   end
 
   test "scoped file handles serve one checked version and never follow links or read private entries",
@@ -1960,26 +2015,29 @@ defmodule FermixCore.Coding.ExecutionTest do
     File.write!(Path.join(ctx.project, ".env"), "sensitive")
     File.write!(Path.join(ctx.project, "credential.pem"), "private")
     File.ln_s!(file, Path.join(ctx.project, "alias"))
-    assert {:ok, %{files: entries}} = Service.call(s, request(s, "files", attrs))
-    names = Enum.map(entries, & &1.name)
+    assert {:ok, %{"files" => entries}} = Service.call(s, request(s, "files", attrs))
+    names = Enum.map(entries, & &1["name"])
     assert "notes.txt" in names
     for bad <- [".git", ".env", "credential.pem", "alias"], do: refute(bad in names)
     refute inspect(entries) =~ ctx.project
-    id = Enum.find(entries, &(&1.name == "notes.txt")).file_id
+    id = Enum.find(entries, &(&1["name"] == "notes.txt"))["file_id"]
     preview = Map.merge(attrs, %{"file_id" => id, "view" => "file"})
     assert {:error, _} = Service.call(ctx.desktop, request(ctx.desktop, "preview", preview))
 
     assert {:error, _} =
              Service.call(s, request(s, "preview", %{preview | "file_id" => "../../escape"}))
 
-    assert {:ok, %{blob_id: blob, mime: "text/plain", sha256: hash, size: n}} =
+    assert {:ok, %{"blob_id" => blob, "mime" => "text/plain", "sha256" => hash, "size" => n}} =
              Service.call(s, request(s, "preview", preview))
 
     assert n == byte_size(data) and
              hash == Base.encode16(:crypto.hash(:sha256, data), case: :lower)
 
     fetch = Map.merge(attrs, %{"blob_id" => blob, "sha256" => hash, "offset" => 0})
-    assert {:ok, %{data: part, next_offset: next}} = Service.call(s, request(s, "blob", fetch))
+
+    assert {:ok, %{"data" => part, "next_offset" => next}} =
+             Service.call(s, request(s, "blob", fetch))
+
     assert binary_part(data, 0, next) == Base.decode64!(part)
     assert byte_size(part) < 32_768
     assert {:error, :invalid_offset} = Service.call(s, request(s, "blob", fetch))
@@ -2002,19 +2060,22 @@ defmodule FermixCore.Coding.ExecutionTest do
     File.write!(Path.join(ctx.project, "validation.png"), image)
     File.write!(Path.join(ctx.project, "broken.png"), <<0, 1, 2, 3>>)
     attrs = %{"task_id" => task}
-    assert {:ok, %{files: entries}} = Service.call(s, request(s, "files", attrs))
+    assert {:ok, %{"files" => entries}} = Service.call(s, request(s, "files", attrs))
 
     open = fn name ->
-      item = Enum.find(entries, &(&1.name == name))
+      item = Enum.find(entries, &(&1["name"] == name))
 
       Service.call(
         s,
-        request(s, "preview", Map.merge(attrs, %{"file_id" => item.file_id, "view" => "file"}))
+        request(s, "preview", Map.merge(attrs, %{"file_id" => item["file_id"], "view" => "file"}))
       )
     end
 
     assert {:error, :unsupported_format} = open.("broken.png")
-    assert {:ok, %{blob_id: id, sha256: sha, mime: "image/png"}} = open.("validation.png")
+
+    assert {:ok, %{"blob_id" => id, "sha256" => sha, "mime" => "image/png"}} =
+             open.("validation.png")
+
     fetch = Map.merge(attrs, %{"blob_id" => id, "sha256" => sha, "offset" => 0})
     assert {:ok, _} = Service.call(s, request(s, "close", attrs))
     assert {:error, :expired_blob} = Service.call(s, request(s, "blob", fetch))
@@ -2031,22 +2092,25 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     folder =
       Enum.reduce(dirs, nil, fn name, parent ->
-        attrs = %{"task_id" => r.task_id}
+        attrs = %{"task_id" => r["task_id"]}
         attrs = if parent, do: Map.put(attrs, "directory_id", parent), else: attrs
-        assert {:ok, %{files: rows}} = Service.call(ctx.phone, request(ctx.phone, "files", attrs))
-        Enum.find(rows, &(&1.name == name)).file_id
+
+        assert {:ok, %{"files" => rows}} =
+                 Service.call(ctx.phone, request(ctx.phone, "files", attrs))
+
+        Enum.find(rows, &(&1["name"] == name))["file_id"]
       end)
 
     {seen, nil} =
       Enum.reduce_while(1..10, {[], nil}, fn _, {seen, cursor} ->
-        req = %{"task_id" => r.task_id, "directory_id" => folder}
+        req = %{"task_id" => r["task_id"], "directory_id" => folder}
         req = if cursor, do: Map.put(req, "cursor", cursor), else: req
 
-        assert {:ok, %{files: files, next_cursor: next} = page} =
+        assert {:ok, %{"files" => files, "next_cursor" => next} = page} =
                  Service.call(ctx.phone, request(ctx.phone, "files", req))
 
         assert byte_size(Jason.encode!(page)) < 32_000
-        {if(next, do: :cont, else: :halt), {seen ++ Enum.map(files, & &1.name), next}}
+        {if(next, do: :cont, else: :halt), {seen ++ Enum.map(files, & &1["name"]), next}}
       end)
 
     assert Enum.sort(seen) == Enum.sort(names)
@@ -2073,12 +2137,17 @@ defmodule FermixCore.Coding.ExecutionTest do
     s = ctx.desktop
     task = stopped(ctx)
     attrs = %{"task_id" => task}
-    assert {:ok, %{files: files}} = Service.call(s, request(s, "files", attrs))
-    item = Enum.find(files, &(&1.name == "code.txt"))
-    op = request(s, "preview", Map.merge(attrs, %{"view" => "diff", "file_id" => item.file_id}))
-    assert {:ok, %{blob_id: id, sha256: digest, mime: "text/x-diff"}} = Service.call(s, op)
+    assert {:ok, %{"files" => files}} = Service.call(s, request(s, "files", attrs))
+    item = Enum.find(files, &(&1["name"] == "code.txt"))
+
+    op =
+      request(s, "preview", Map.merge(attrs, %{"view" => "diff", "file_id" => item["file_id"]}))
+
+    assert {:ok, %{"blob_id" => id, "sha256" => digest, "mime" => "text/x-diff"}} =
+             Service.call(s, op)
+
     fetch = Map.merge(attrs, %{"blob_id" => id, "sha256" => digest, "offset" => 0})
-    assert {:ok, %{data: data, done: true}} = Service.call(s, request(s, "blob", fetch))
+    assert {:ok, %{"data" => data, "done" => true}} = Service.call(s, request(s, "blob", fetch))
     patch = Base.decode64!(data)
     assert patch =~ "-before\n+after"
     refute patch =~ cwd
@@ -2100,17 +2169,17 @@ defmodule FermixCore.Coding.ExecutionTest do
   defp spec(ctx) do
     design = stopped(ctx)
     s = ctx.phone
-    %{revision: rev, project_id: project} = detail(s, design)
+    %{"revision" => rev, "project_id" => project} = detail(s, design)
 
-    assert {:ok, %{projects: [%{revision: project_rev, destinations: [root]}]}} =
+    assert {:ok, %{"projects" => [%{"revision" => project_rev, "destinations" => [root]}]}} =
              Service.call(s, request(s, "projects"))
 
     text = "Build the selected revision only."
     path = Path.join(ctx.project, "proposal.md")
     File.write!(path, text)
     attrs = %{"task_id" => design}
-    assert {:ok, %{files: files}} = Service.call(s, request(s, "files", attrs))
-    file = Enum.find(files, &(&1.name == "proposal.md"))
+    assert {:ok, %{"files" => files}} = Service.call(s, request(s, "files", attrs))
+    file = Enum.find(files, &(&1["name"] == "proposal.md"))
 
     approve =
       request(
@@ -2118,7 +2187,7 @@ defmodule FermixCore.Coding.ExecutionTest do
         "approve_spec",
         Map.merge(attrs, %{
           "expected_rev" => rev,
-          "file_id" => file.file_id,
+          "file_id" => file["file_id"],
           "folder_id" => root["folder_id"],
           "project_id" => project,
           "project_revision" => project_rev,
@@ -2126,7 +2195,7 @@ defmodule FermixCore.Coding.ExecutionTest do
         })
       )
 
-    assert {:ok, %{spec_id: id, spec_digest: digest, source_revision: ^rev}} =
+    assert {:ok, %{"spec_id" => id, "spec_digest" => digest, "source_revision" => ^rev}} =
              Service.call(s, approve)
 
     build = %{
@@ -2150,13 +2219,16 @@ defmodule FermixCore.Coding.ExecutionTest do
        ctx do
     s = ctx.phone
     {_turn, grant} = draft(s)
-    assert {:ok, %{project_id: project, folder_revision: rev}} = Service.call(s, grant)
+    assert {:ok, %{"project_id" => project, "folder_revision" => rev}} = Service.call(s, grant)
     attrs = %{"folder_id" => grant["folder_id"]}
     File.write!(Path.join(ctx.project, "external.md"), "External plan")
-    assert {:ok, %{files: [%{file_id: file}]}} = Service.call(s, request(s, "spec_files", attrs))
+
+    assert {:ok, %{"files" => [%{"file_id" => file}]}} =
+             Service.call(s, request(s, "spec_files", attrs))
+
     read = Map.merge(attrs, %{"file_id" => file, "offset" => 0})
 
-    assert {:ok, %{sha256: sha, data: data, done: true}} =
+    assert {:ok, %{"sha256" => sha, "data" => data, "done" => true}} =
              Service.call(s, request(s, "spec_read", read))
 
     assert Base.decode64!(data) == "External plan"
@@ -2170,10 +2242,10 @@ defmodule FermixCore.Coding.ExecutionTest do
         "sha256" => sha
       })
 
-    assert {:ok, %{spec_id: _, spec_digest: ^sha}} =
+    assert {:ok, %{"spec_id" => _, "spec_digest" => ^sha}} =
              Service.call(s, request(s, "approve_spec", attrs))
 
-    assert {:ok, %{rows: []}} = Service.call(s, request(s, "list"))
+    assert {:ok, %{"rows" => []}} = Service.call(s, request(s, "list"))
     assert %{status: :stopped} = WorkerManager.status(ctx.opts[:worker])
   end
 
@@ -2189,23 +2261,29 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     s = %{ctx.desktop | opts: Keyword.put(ctx.desktop.opts, :prepare, prepare)}
     op = request(s, "turn", attrs)
-    assert {:ok, %{task_id: build, project_id: project} = receipt} = Service.call(s, op)
+    assert {:ok, %{"task_id" => build, "project_id" => project} = receipt} = Service.call(s, op)
     assert project == attrs["project_id"] and build != design
     assert_receive {:prepared, "claude", nil}
     assert_receive {:coding_activity, _, ^build, :needs_input}, 15_000
     assert {:ok, ^receipt} = Service.call(s, op)
-    assert %{source_task: ^design, source_revision: rev, purpose: "build"} = detail(s, build)
+
+    assert %{"source_task" => ^design, "source_revision" => rev, "purpose" => "build"} =
+             detail(s, build)
+
     assert rev == attrs["source_revision"]
-    assert {:ok, %{rows: rows}} = Service.call(s, request(s, "list", %{"project_id" => project}))
-    assert Enum.sort(Enum.map(rows, & &1.task_id)) == Enum.sort([design, build])
+
+    assert {:ok, %{"rows" => rows}} =
+             Service.call(s, request(s, "list", %{"project_id" => project}))
+
+    assert Enum.sort(Enum.map(rows, & &1["task_id"])) == Enum.sort([design, build])
 
     assert {:ok, _} =
              Service.call(
                s,
                request(s, "cancel", %{
                  "task_id" => build,
-                 "turn_id" => receipt.turn_id,
-                 "expected_rev" => detail(s, build).revision
+                 "turn_id" => receipt["turn_id"],
+                 "expected_rev" => detail(s, build)["revision"]
                })
              )
 
@@ -2239,15 +2317,15 @@ defmodule FermixCore.Coding.ExecutionTest do
     # The fake driver is invoked only after the executor has verified
     # the snapshot, permission revision, actor and child reservation.
     {_, r} = launch(ctx.phone)
-    %{revision: rev, pending: [card]} = detail(ctx.phone, r.task_id)
+    %{"revision" => rev, "pending" => [card]} = detail(ctx.phone, r["task_id"])
 
     answer = %{
-      "task_id" => r.task_id,
-      "turn_id" => r.turn_id,
+      "task_id" => r["task_id"],
+      "turn_id" => r["turn_id"],
       "expected_rev" => rev,
-      "decision_id" => card.decision_id,
-      "digest" => card.digest,
-      "choice_id" => hd(card.choices).id
+      "decision_id" => card["decision_id"],
+      "digest" => card["digest"],
+      "choice_id" => hd(card["choices"])["id"]
     }
 
     assert {:ok, _} = Service.call(ctx.phone, request(ctx.phone, "answer", answer))
@@ -2275,10 +2353,13 @@ defmodule FermixCore.Coding.ExecutionTest do
     scope = review_client(ctx, provider)
     preview = preview_request(scope, r, provider)
     assert {:ok, view} = Service.call(scope, preview)
-    assert view.instruction == "Check the implementation."
+    assert view["instruction"] == "Check the implementation."
 
-    assert [%{name: "logic.txt", staged: true, unstaged: true}, %{name: "test_logic.txt"}] =
-             view.files
+    assert [
+             %{"name" => "logic.txt", "staged" => true, "unstaged" => true},
+             %{"name" => "test_logic.txt"}
+           ] =
+             view["files"]
 
     refute inspect(view) =~ "excluded other file"
 
@@ -2286,11 +2367,11 @@ defmodule FermixCore.Coding.ExecutionTest do
       request(scope, "turn", %{
         "intent" => "review_once",
         "text" => preview["text"],
-        "task_id" => r.task_id,
+        "task_id" => r["task_id"],
         "expected_rev" => preview["expected_rev"],
-        "source_turn_id" => r.turn_id,
-        "preview_id" => view.preview_id,
-        "preview_digest" => view.preview_digest,
+        "source_turn_id" => r["turn_id"],
+        "preview_id" => view["preview_id"],
+        "preview_digest" => view["preview_digest"],
         "reviewer_id" => "userA"
       })
 
@@ -2359,10 +2440,10 @@ defmodule FermixCore.Coding.ExecutionTest do
   end
 
   defp preview_request(s, r, vendor) do
-    task = %{"task_id" => r.task_id}
-    {:ok, %{files: files}} = Service.call(s, request(s, "files", task))
-    file = Enum.find(files, &(&1.name == "logic.txt"))
-    test_file = Enum.find(files, &(&1.name == "test_logic.txt"))
+    task = %{"task_id" => r["task_id"]}
+    {:ok, %{"files" => files}} = Service.call(s, request(s, "files", task))
+    file = Enum.find(files, &(&1["name"] == "logic.txt"))
+    test_file = Enum.find(files, &(&1["name"] == "test_logic.txt"))
 
     {:ok, opts} =
       Service.call(
@@ -2375,15 +2456,15 @@ defmodule FermixCore.Coding.ExecutionTest do
       )
 
     request(s, "review_preview", %{
-      "task_id" => r.task_id,
-      "expected_rev" => detail(s, r.task_id).revision,
-      "source_turn_id" => r.turn_id,
+      "task_id" => r["task_id"],
+      "expected_rev" => detail(s, r["task_id"])["revision"],
+      "source_turn_id" => r["turn_id"],
       "reviewer_id" => "userA",
       "agent" => vendor,
-      "model_id" => hd(opts.models).id,
-      "policy_revision" => opts.policy_revision,
+      "model_id" => hd(opts["models"])["id"],
+      "policy_revision" => opts["policy_revision"],
       "text" => "Check the implementation.",
-      "files" => [file.file_id, test_file.file_id]
+      "files" => [file["file_id"], test_file["file_id"]]
     })
   end
 
@@ -2392,27 +2473,37 @@ defmodule FermixCore.Coding.ExecutionTest do
     test "a confirmed #{reviewer} review stays inside the build with its own findings and receipt",
          ctx do
       {s, confirm, file} = review_case(ctx, ctx.reviewer)
-      assert {:ok, %{task_id: id, review_id: child} = r} = Service.call(s, confirm)
+      assert {:ok, %{"task_id" => id, "review_id" => child} = r} = Service.call(s, confirm)
       assert id == confirm["task_id"] and child != id
       assert_receive {:reviewer, reviewer, nil}
       assert reviewer == ctx.reviewer
       assert_receive {:coding_activity, _, ^id, :completed}, 15_000
       assert {:ok, ^r} = Service.call(s, confirm)
 
-      assert {:ok, %{rows: [%{task_id: ^id, agent: "codex", children: 1, review_id: ^child}]}} =
+      assert {:ok,
+              %{
+                "rows" => [
+                  %{"task_id" => ^id, "agent" => "codex", "children" => 1, "review_id" => ^child}
+                ]
+              }} =
                Service.call(s, request(s, "list"))
-
-      assert {:ok, %{children: [%{role: "review", thread_id: ^child, agent: ^reviewer} = ref]}} =
-               Service.call(s, request(s, "children", %{"task_id" => id}))
-
-      refute Map.has_key?(ref, :native_id)
-      refute Map.has_key?(ref, :account_id)
 
       assert {:ok,
               %{
-                turns: [
-                  %{role: "primary"},
-                  %{role: "review", review_id: ^child, source_turn_id: source}
+                "children" => [
+                  %{"role" => "review", "thread_id" => ^child, "agent" => ^reviewer} = ref
+                ]
+              }} =
+               Service.call(s, request(s, "children", %{"task_id" => id}))
+
+      refute Map.has_key?(ref, "native_id")
+      refute Map.has_key?(ref, "account_id")
+
+      assert {:ok,
+              %{
+                "turns" => [
+                  %{"role" => "primary"},
+                  %{"role" => "review", "review_id" => ^child, "source_turn_id" => source}
                 ]
               }} =
                Service.call(ctx.desktop, request(ctx.desktop, "details", %{"task_id" => id}))
@@ -2420,17 +2511,20 @@ defmodule FermixCore.Coding.ExecutionTest do
       assert source == confirm["source_turn_id"]
 
       review = request(s, "findings", %{"task_id" => id, "review_id" => child})
-      assert {:ok, %{stale: false, findings: [%{text: text}]}} = Service.call(s, review)
+
+      assert {:ok, %{"stale" => false, "findings" => [%{"text" => text}]}} =
+               Service.call(s, review)
+
       assert text =~ "empty branch"
       File.write!(file, "changed")
-      assert {:ok, %{stale: true}} = Service.call(s, review)
+      assert {:ok, %{"stale" => true}} = Service.call(s, review)
     end
   end
 
   test "a secret-like value added to the selected evidence blocks a new preview", ctx do
     {s, confirm, file} = review_case(ctx, "codex")
     File.write!(file, ~s(api_key="not-a-real-credential"))
-    source = %{task_id: confirm["task_id"], turn_id: confirm["source_turn_id"]}
+    source = %{"task_id" => confirm["task_id"], "turn_id" => confirm["source_turn_id"]}
     op = preview_request(s, source, "codex")
     assert {:error, :sensitive_evidence} = Service.call(s, op)
     refute_received {:reviewer, _, _}
@@ -2448,7 +2542,7 @@ defmodule FermixCore.Coding.ExecutionTest do
         "offset" => 0
       })
 
-    assert {:ok, %{data: block, done: true, sha256: sha}} = Service.call(s, op)
+    assert {:ok, %{"data" => block, "done" => true, "sha256" => sha}} = Service.call(s, op)
     bytes = Base.decode64!(block)
     assert Files.sha256(bytes) == sha
 
@@ -2466,20 +2560,21 @@ defmodule FermixCore.Coding.ExecutionTest do
   test "only selected, current findings are forwarded as quoted data to the original provider",
        ctx do
     {s, confirm, _} = review_case(ctx, "claude")
-    {:ok, %{task_id: id, review_id: child}} = Service.call(s, confirm)
+    {:ok, %{"task_id" => id, "review_id" => child}} = Service.call(s, confirm)
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
     desktop = ctx.desktop
     lookup = request(desktop, "findings", %{"task_id" => id, "review_id" => child})
 
-    assert {:ok, %{findings: [%{anchor: %{file: "test_logic.txt", line: 1}} = item]}} =
+    assert {:ok,
+            %{"findings" => [%{"anchor" => %{"file" => "test_logic.txt", "line" => 1}} = item]}} =
              Service.call(desktop, lookup)
 
     attrs = %{
       "intent" => "continue",
       "task_id" => id,
-      "expected_rev" => detail(desktop, id).revision,
+      "expected_rev" => detail(desktop, id)["revision"],
       "review_id" => child,
-      "finding_ids" => [item.id],
+      "finding_ids" => [item["id"]],
       "text" => "Please address this finding."
     }
 
@@ -2496,15 +2591,15 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert prompt =~ "empty branch"
     refute prompt =~ "review-temp"
     refute prompt =~ "excluded other file"
-    assert detail(desktop, id).agent == "codex"
+    assert detail(desktop, id)["agent"] == "codex"
 
     assert {:ok, _} =
              Service.call(
                desktop,
                request(desktop, "cancel", %{
                  "task_id" => id,
-                 "turn_id" => receipt.turn_id,
-                 "expected_rev" => detail(desktop, id).revision
+                 "turn_id" => receipt["turn_id"],
+                 "expected_rev" => detail(desktop, id)["revision"]
                })
              )
 
@@ -2522,28 +2617,28 @@ defmodule FermixCore.Coding.ExecutionTest do
     File.write!(file, "changed")
     assert {:error, :stale_preview} = Service.call(s, req)
     refute_received {:reviewer, _, _}
-    assert {:ok, %{rows: [%{children: 0}]}} = Service.call(s, request(s, "list"))
+    assert {:ok, %{"rows" => [%{"children" => 0}]}} = Service.call(s, request(s, "list"))
   end
 
   test "Stop addresses a single turn, holds its root until cleanup, closes the decision and releases its slot",
        ctx do
     s = ctx.phone
     {_, r} = launch(s)
-    %{revision: rev} = detail(s, r.task_id)
+    %{"revision" => rev} = detail(s, r["task_id"])
 
     stop =
       request(s, "cancel", %{
-        "task_id" => r.task_id,
-        "turn_id" => r.turn_id,
+        "task_id" => r["task_id"],
+        "turn_id" => r["turn_id"],
         "expected_rev" => rev
       })
 
     assert {:error, :wrong_turn} =
              Service.call(s, %{stop | "turn_id" => "old", "request_id" => "old"})
 
-    assert {:ok, %{status: "stopping"}} = Service.call(s, stop)
+    assert {:ok, %{"status" => "stopping"}} = Service.call(s, stop)
     assert_receive {:coding_activity, _, _, :interrupted}, 15_000
-    assert %{last_result: "stopped", pending: []} = detail(s, r.task_id)
+    assert %{"last_result" => "stopped", "pending" => []} = detail(s, r["task_id"])
     assert {:ok, %{count: 0}} = MachineStore.operation(:restart_snapshot, server: ctx.store)
     assert %{status: :stopped} = WorkerManager.status(ctx.opts[:worker])
   end
