@@ -110,6 +110,17 @@ defmodule FermixCore.Coding.Protocol do
       "Fermix lost contact with the coding worker. Check the native session before continuing.",
     "stop_unconfirmed" => "Fermix could not confirm the stop. Check the original computer.",
     "incomplete_result" => "The CLI closed without a final result. Check for partial changes.",
+    "subscriber_stalled" =>
+      "Fermix fell behind the coding agent’s output and stopped the turn. Check for partial changes.",
+    "input_stalled" =>
+      "The CLI stopped reading what Fermix sent, so the turn was stopped. Check for partial changes.",
+    "port_closed" => "The CLI closed its input before the turn ended. Check for partial changes.",
+    "invalid_input" =>
+      "Fermix could not pass its input to the CLI and stopped the turn. Check for partial changes.",
+    "output_limit" =>
+      "The coding agent’s output passed its limit, so the turn was stopped. Check for partial changes.",
+    "cleanup_unconfirmed" =>
+      "Fermix could not confirm that the coding agent stopped. Check the execution computer before continuing.",
     "launch_failed" => "The coding agent could not start. Check the CLI and project access.",
     "answer_unconfirmed" => "Fermix could not confirm the answer. Reopen the native session.",
     "invalid_event" =>

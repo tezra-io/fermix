@@ -124,6 +124,26 @@ defmodule FermixCore.Coding.ProtocolTest do
     assert Protocol.failure_message(nil) == nil
   end
 
+  test "every way the worker can end a turn without a result has its own sentence" do
+    results = [
+      {:ok, %{exit: 1, truncated?: false}},
+      {:ok, %{exit: nil, truncated?: true}},
+      {:error, {:subscriber_stalled, 2_097_300}},
+      {:error, {:cleanup_unconfirmed, :process_group}},
+      {:error, :input_stalled},
+      {:error, :port_closed},
+      {:error, :invalid_input},
+      {:error, :worker_lost}
+    ]
+
+    generic = Protocol.failure_message("native_error")
+
+    for result <- results do
+      refute Protocol.failure_message(FermixCoding.Wire.reason(result)) == generic,
+             "no sentence for #{inspect(result)}"
+    end
+  end
+
   test "a folder no grant can cover says so rather than failing generically" do
     message = Protocol.error("r", :folder_unavailable).message
     refute message == Protocol.error("r", :operation_failed).message
