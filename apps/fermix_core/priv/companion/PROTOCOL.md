@@ -1772,7 +1772,12 @@ Never retarget work automatically.
 Use `coding_continue` after the first-use disclosure for that computer.
 It authorizes discovery for this pairing, separately from any folder
 approval. `coding_list` returns up to 50 rows and an opaque cursor.
-Keep the filters while paging. On `stale_page` restart the list.
+Keep the filters while paging. A page's `next_cursor` names its last
+row's place in the list's order, not a revision, so paging goes on while
+sessions change: a row that moved since comes in the changes from the
+first page's `change_cursor`, and a row that comes twice keeps its higher
+revision. On `stale_page`, which a cursor from another list or filter
+gets, restart the list.
 `coding_changed` invalidates the named executor. Open a row and fetch
 `coding_history` pages separately. A restricted row requires its folder's
 current revision on `coding_grant`. A terminal-owned session is watch-only.
@@ -1900,7 +1905,9 @@ role, agent, source, model, holder, observation and latest state. A
 child's `status` reads as a step's: `running`, `completed`, `failed` or
 `stopped`, absent when Fermix ran no turn there or its end is unknown.
 A thread a Codex session ran for itself with no parent named, such as its
-approval reviewer, is neither a row nor a child. A review
+approval reviewer, is neither a row nor a child. Each child comes once,
+with its latest turn's state, and its `next_cursor` names the last child
+listed, so a change to the session does not end the paging. A review
 thread ID selects the corresponding `coding_findings`. Do not create
 sidebar sessions from these rows.
 

@@ -535,9 +535,40 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, 1} =
              catalog(ctx, {:page, s, [%{entry(290, ctx) | archived: true}], nil, :complete})
 
-    assert {:error, :stale_page} = catalog(ctx, {:list, s, %{cursor: cursor}})
+    assert {:ok, %{rows: [_ | _]}} = catalog(ctx, {:list, s, %{cursor: cursor}})
     assert {:ok, %{rows: [_]}} = catalog(ctx, {:list, s, %{archived: true}})
     assert {:ok, %{count: 0}} = MachineStore.operation(:restart_snapshot, server: ctx.store)
+  end
+
+  test "the list pages on while sessions change, and the first page's changes cover what moved",
+       ctx do
+    s = ctx.source
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+
+    for chunk <- Enum.chunk_every(1..120, 40) do
+      assert {:ok, 40} = catalog(ctx, {:delta, s, Enum.map(chunk, &entry(&1, ctx))})
+    end
+
+    assert {:ok, %{rows: first, next_cursor: cursor, change_cursor: changes}} =
+             catalog(ctx, {:list, s, %{}})
+
+    # Another app writes to a session on the last page and a new one starts.
+    moved = %{entry(3, ctx) | updated_at: 5_000}
+    assert {:ok, 2} = catalog(ctx, {:delta, s, [moved, entry(121, ctx)]})
+
+    rest =
+      Enum.reduce_while(1..10, {[], cursor}, fn _, {all, token} ->
+        assert {:ok, %{rows: page, next_cursor: next}} =
+                 catalog(ctx, {:list, s, %{cursor: token}})
+
+        {if(next, do: :cont, else: :halt), {all ++ page, next}}
+      end)
+
+    assert {later, nil} = rest
+    assert {:ok, %{rows: changed, more: false}} = catalog(ctx, {:changes, s, changes, 50})
+    ids = Enum.map(first ++ later ++ changed, & &1.task_id)
+    assert length(Enum.uniq(ids)) == 121
+    assert {:error, :stale_page} = catalog(ctx, {:list, s, %{cursor: cursor, archived: true}})
   end
 
   test "a repeated provider cursor cannot loop or replace earlier data with an empty page", ctx do
@@ -573,6 +604,45 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, :forgotten} = catalog(ctx, {:forget, s, task.task_id, task.revision})
     assert {:ok, 0} = catalog(ctx, {:page, s, [parent, child], nil, :complete})
     assert {:ok, %{rows: []}} = catalog(ctx, {:list, s, %{}})
+  end
+
+  test "a session's helpers list once each and page on while the session changes", ctx do
+    home = SafeRm.make_tmp_dir!("code-children")
+    on_exit(fn -> SafeRm.rm_rf!(home) end)
+    path = MachineStore.path(home)
+    child = {MachineStore, name: nil, path: path, open?: true}
+    ctx = %{ctx | store: start_supervised!(Supervisor.child_spec(child, id: :children))}
+    s = ctx.source
+    parent = entry(42, ctx)
+    helper = &Map.put(entry(&1, ctx), :parent_id, parent.native_id)
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    assert {:ok, _} = catalog(ctx, {:page, s, [parent | Enum.map(1..3, helper)], nil, :complete})
+    assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
+    assert {:ok, %{rows: [task]}} = catalog(ctx, {:list, s, %{}})
+    assert {:ok, %{children: [first | _]}} = catalog(ctx, {:children, s, task.task_id, nil, 5})
+
+    # Two turns ran on the first helper: it is still one helper, as its last turn left it.
+    {:ok, db} = Exqlite.Sqlite3.open(path)
+
+    for {seq, status} <- [{1, "completed"}, {2, "failed"}] do
+      sql = """
+      INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,status,started_at,ended_at)
+      VALUES('turn#{seq}','#{task.task_id}',#{seq},'#{first.thread_id}','owner','turn','#{status}',1,2)
+      """
+
+      :ok = Exqlite.Sqlite3.execute(db, sql)
+    end
+
+    :ok = Exqlite.Sqlite3.close(db)
+
+    assert {:ok, %{children: listed, next_cursor: cursor}} =
+             catalog(ctx, {:children, s, task.task_id, nil, 2})
+
+    assert [%{status: "failed"}, _] = listed
+    assert {:ok, _} = catalog(ctx, {:page, s, [helper.(4)], nil, :complete})
+    assert {:ok, %{children: rest}} = catalog(ctx, {:children, s, task.task_id, cursor, 5})
+    ids = Enum.map(listed ++ rest, & &1.thread_id)
+    assert ids == Enum.uniq(ids) and length(ids) >= 3
   end
 
   test "a vendor's helper thread with no parent is no session, and one listed before is withdrawn",

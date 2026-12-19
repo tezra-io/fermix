@@ -46,6 +46,10 @@ defmodule FermixCore.Coding.Pages do
     SELECT MAX(seq) FROM coding_turns WHERE task_id=t.task_id AND thread_id=h.thread_id)
   """
 
+  # The list's order: a session waiting on the owner first, then pinned,
+  # then by last activity, the task ID breaking ties.
+  @attention "CASE WHEN v.status='needs_input' THEN 0 ELSE 1 END"
+
   @select """
     SELECT t.task_id,t.revision,t.title,t.folder_id,r.root,t.project_id,t.updated_at,t.pinned,t.archived,
       h.vendor,h.model,h.source,h.holder,CASE WHEN s.coverage='missing' THEN 0 ELSE r.approved END,
@@ -53,20 +57,29 @@ defmodule FermixCore.Coding.Pages do
     #{@tables}
   """
 
+  @doc """
+  One page of the list. `next_cursor` names the last row's place in the
+  list's order, not a revision, so paging goes on while sessions change:
+  a row that moves above the place since comes in the changes from the
+  first page's `change_cursor`.
+  """
   @spec page(term(), map(), map()) :: {:ok, map()} | {:error, term()}
   def page(conn, %{home: home, owner: owner} = scope, query) when is_map(query) do
     limit = Map.get(query, :limit, 50)
     filters = Map.take(query, [:project_id, :archived, :filter, :search])
-    key = Protocol.digest(%{home: home, owner: owner, filters: filters})
+    key = Protocol.digest(%{home: home, owner: owner, filters: filters, list: true})
 
     with true <- limit in 1..50,
          {:ok, [[rev, secret]]} <-
            DB.query_all(conn, "SELECT revision,secret FROM coding_index", []),
-         {:ok, offset} <- offset(query[:cursor], rev, secret, key),
+         {:ok, after_place} <- place_of(query[:cursor], secret, key),
          {:ok, sources} <- coverage(conn, scope),
-         {:ok, rows} <- rows(conn, scope, filters, offset, limit),
-         {:ok, page} <- pack(rows, limit, &view/1) do
-      next = if length(rows) > length(page), do: token(rev, offset + length(page), secret, key)
+         {:ok, rows} <- rows(conn, scope, filters, after_place, limit),
+         {:ok, page} <- pack(rows, limit, fn [_attention | row] -> view(row) end) do
+      next =
+        if length(rows) > length(page),
+          do: place_token(Enum.at(rows, length(page) - 1), secret, key)
+
       cursor = token(0, rev, secret, change_key(scope))
 
       {:ok,
@@ -180,18 +193,20 @@ defmodule FermixCore.Coding.Pages do
     end
   end
 
-  defp rows(conn, scope, query, offset, limit) do
+  defp rows(conn, scope, query, after_place, limit) do
     sql = """
-    #{@select}
+    #{String.replace_prefix(@select, "  SELECT ", "  SELECT #{@attention},")}
     WHERE t.home=?1 AND t.owner=?2 AND s.coverage!='checking' AND (?3 IS NULL OR t.project_id=?3) AND t.archived=?4
       AND (?5 IS NULL OR instr(lower(t.title),lower(?5))>0)
       AND (?6 IS NULL OR (?6='ungrouped' AND t.project_id IS NULL) OR (?6='pinned' AND t.pinned=1) OR (?6='attention' AND v.status='needs_input') OR
         (?6='active' AND (h.holder='external' OR v.status IN ('reserved','dispatching','running','needs_input','stopping'))))
-    ORDER BY CASE WHEN v.status='needs_input' THEN 0 ELSE 1 END,t.pinned DESC,t.updated_at DESC,t.task_id
-    LIMIT ?7 OFFSET ?8
+      AND (?8 IS NULL OR (#{@attention},-t.pinned,-t.updated_at,t.task_id)>(?8,?9,?10,?11))
+    ORDER BY #{@attention},t.pinned DESC,t.updated_at DESC,t.task_id
+    LIMIT ?7
     """
 
     archived = if query[:archived], do: 1, else: 0
+    [attention, pinned, updated, id] = after_place || [nil, nil, nil, nil]
 
     DB.query_all(conn, sql, [
       scope.home,
@@ -201,9 +216,52 @@ defmodule FermixCore.Coding.Pages do
       query[:search],
       query[:filter],
       limit + 1,
-      offset
+      attention,
+      pinned && -pinned,
+      updated && -updated,
+      id
     ])
   end
+
+  # A list place is the last row's sort key, sealed to the filters.
+  defp place_token(
+         [attention, id, _rev, _title, _folder, _cwd, _project, updated, pinned | _],
+         secret,
+         key
+       )
+       when is_binary(id) and is_integer(updated),
+       do: seal(<<attention::8, pinned::8, updated::signed-64, id::binary>>, secret, key)
+
+  defp place_of(nil, _secret, _key), do: {:ok, nil}
+
+  defp place_of(encoded, secret, key) do
+    with {:ok, <<attention::8, pinned::8, updated::signed-64, id::binary>>} when id != "" <-
+           unseal(encoded, secret, key) do
+      {:ok, [attention, pinned, updated, id]}
+    else
+      _ -> {:error, :stale_page}
+    end
+  end
+
+  # A place in a list, sealed to the list it came from: a place another
+  # list, filter or index secret sealed is `stale_page`.
+  defp seal(place, secret, key) when is_binary(place) do
+    mac = :crypto.mac(:hmac, :sha256, secret, [key, place])
+    Base.url_encode64(place <> mac, padding: false)
+  end
+
+  defp unseal(encoded, secret, key) when is_binary(encoded) and byte_size(encoded) <= 1024 do
+    with {:ok, raw} when byte_size(raw) > 32 <- Base.url_decode64(encoded, padding: false),
+         size = byte_size(raw) - 32,
+         <<place::binary-size(size), mac::binary-size(32)>> = raw,
+         true <- :crypto.hash_equals(mac, :crypto.mac(:hmac, :sha256, secret, [key, place])) do
+      {:ok, place}
+    else
+      _ -> {:error, :stale_page}
+    end
+  end
+
+  defp unseal(_bad, _secret, _key), do: {:error, :stale_page}
 
   # Reserve room for the home to add the largest project label and
   # unread count to each row, plus the Code envelope. Continue after the
@@ -414,25 +472,39 @@ defmodule FermixCore.Coding.Pages do
 
   @spec children(term(), map(), String.t(), String.t() | nil, pos_integer()) ::
           {:ok, map()} | {:error, term()}
+  # One row per helper, with its latest turn's status, in thread order;
+  # `next_cursor` names the last helper, so a change to the session since
+  # does not end the paging.
   def children(conn, s, id, cursor, limit) when is_map(s) and is_binary(id) and limit in 1..50 do
     key = Protocol.digest(%{home: s.home, owner: s.owner, task: id, children: true})
 
     sql = """
     SELECT h.thread_id,h.role,h.vendor,h.source,h.holder,h.observed_at,h.model,h.parent_turn,v.status
-    FROM coding_threads h LEFT JOIN coding_turns v ON v.thread_id=h.thread_id
-    WHERE h.task_id=? AND h.role!='primary' ORDER BY h.thread_id LIMIT ? OFFSET ?
+    FROM coding_threads h LEFT JOIN coding_turns v ON v.turn_id=(
+      SELECT x.turn_id FROM coding_turns x WHERE x.thread_id=h.thread_id ORDER BY x.seq DESC LIMIT 1)
+    WHERE h.task_id=?1 AND h.role!='primary' AND (?2 IS NULL OR h.thread_id>?2)
+    ORDER BY h.thread_id LIMIT ?3
     """
 
     with {:ok, t} <- details(conn, s, id),
          {:ok, [[secret]]} <- DB.query_all(conn, "SELECT secret FROM coding_index", []),
-         {:ok, n} <- offset(cursor, t.revision, secret, key),
-         {:ok, rows} <- DB.query_all(conn, sql, [id, limit + 1, n]),
+         {:ok, last} <- helper_of(cursor, secret, key),
+         {:ok, rows} <- DB.query_all(conn, sql, [id, last, limit + 1]),
          {:ok, children} <- pack(rows, limit, &child/1) do
       next =
         if length(rows) > length(children),
-          do: token(t.revision, n + length(children), secret, key)
+          do: seal(List.last(children).thread_id, secret, key)
 
       {:ok, %{task_id: id, revision: t.revision, children: children, next_cursor: next}}
+    end
+  end
+
+  defp helper_of(nil, _secret, _key), do: {:ok, nil}
+
+  defp helper_of(encoded, secret, key) do
+    case unseal(encoded, secret, key) do
+      {:ok, thread} when thread != "" -> {:ok, thread}
+      _ -> {:error, :stale_page}
     end
   end
 
