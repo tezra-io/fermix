@@ -17,7 +17,14 @@ defmodule Fermix.CodingRollback do
     settings(home, stage)
     {:ok, history} = Spool.open(Spool.path(home))
     :ok = Sqlite3.close(history)
-    {:ok, store} = MachineStore.start_link(name: nil, path: MachineStore.path(home), open?: true)
+
+    {:ok, store} =
+      MachineStore.start_link(
+        name: nil,
+        path: MachineStore.path(home),
+        open?: true,
+        recover: true
+      )
 
     try do
       run_home(stage, store, home)
@@ -182,21 +189,36 @@ defmodule Fermix.CodingRollback do
     {:ok, 1} = Sync.flush(s, server: repo)
     File.mkdir!(c.cwd <> "-fenced")
 
-    {:ok, {:new, _}} =
-      machine(
-        store,
-        {:reserve,
-         %{
-           c
-           | holder: "unconfirmed",
-             generation: "orphan",
-             roots: [c.cwd <> "-fenced"],
-             request_id: "uncertain",
-             digest: "unconfirmed"
-         }}
-      )
+    # An uncertain writer, fenced the way the product fences one: a preset that
+    # ends while its group is still recorded. The group is this stage's own,
+    # which it shares with the rehearsal's driver for every stage, so the
+    # forward stage's boot fence check finds it present and its folder stays
+    # locked across the rollback; a group that is gone would free it there.
+    preset = %{
+      holder: "unconfirmed",
+      generation: "orphan",
+      source: :one_shot,
+      action: "preset",
+      actor: c.actor,
+      home: c.home,
+      roots: [c.cwd <> "-fenced"],
+      request_id: "uncertain",
+      digest: "unconfirmed",
+      expected_rev: 0,
+      limit: 1
+    }
 
-    {:ok, _} = machine(store, {:fence, "unconfirmed", "orphan"})
+    {:ok, {:new, _}} = machine(store, {:reserve, preset})
+
+    {:ok, :dispatching} =
+      machine(store, {:dispatch, "unconfirmed", "orphan", "worker", own_group()})
+
+    {:ok, :fenced} = machine(store, {:finish_preset, "unconfirmed", "orphan"})
+  end
+
+  defp own_group do
+    {pgid, 0} = System.cmd("ps", ["-o", "pgid=", "-p", System.pid()])
+    pgid |> String.trim() |> String.to_integer()
   end
 
   defp claim(home, root) do
