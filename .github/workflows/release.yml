@@ -463,7 +463,9 @@ jobs:
   # home, the candidate upgrades it, the target takes it back and saves a
   # setting, and the candidate starts on it twice more. The target is named in
   # scripts/release/rollback_target.json; the first floor-aware release names
-  # none, and any other file without a target fails here.
+  # none, and any other file without a target fails here. A release that says it
+  # is the first floor-aware one rehearses nothing, so its claim (settings
+  # generation 1, no store floor declared) is checked against the code instead.
   rollback-rehearsal:
     name: Rehearse rollback to the target release
     needs: sign-candidate
@@ -485,20 +487,25 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        if: steps.target.outputs.tag != ''
         with:
           otp-version: ${{ env.OTP_VERSION }}
           elixir-version: ${{ env.ELIXIR_VERSION }}
 
-      # The fixtures run with the isolated secret writer the test build holds.
-      - name: Build the test tree the fixtures load
-        if: steps.target.outputs.tag != ''
+      # The claim check is an ExUnit test, and the fixtures run with the isolated
+      # secret writer the test build holds.
+      - name: Build the test tree
         env:
           MIX_ENV: test
         run: |
           set -euo pipefail
           mix deps.get
           mix compile --warnings-as-errors
+
+      - name: Check the first floor-aware claim
+        if: steps.target.outputs.tag == ''
+        env:
+          MIX_ENV: test
+        run: mix test --warnings-as-errors apps/fermix_core/test/fermix_core/release/rollback_target_test.exs
 
       - name: Download signed release candidate
         if: steps.target.outputs.tag != ''

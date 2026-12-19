@@ -133,7 +133,11 @@ generation and store floors its data satisfy, and to no older one.
   stamp that went down, a floor a store lost, a newer setting the target did not
   write back, and any change to the coding records. A target file that names no
   release fails the run, unless it says the candidate is the first floor-aware
-  release.
+  release; the job then checks that claim against the code instead of rehearsing
+  (`rollback_target_test.exs`: settings generation 1 and no store floor declared
+  by any migration), and fails when it does not hold. The same test runs in every
+  CI suite, so a merge that keeps the claim on a tree that raised a floor or the
+  generation fails before any tag.
 
 Run the rehearsal by hand against extracted app engines (each must support the
 release `eval` command and carry its source commit), after

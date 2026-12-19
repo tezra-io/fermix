@@ -95,6 +95,23 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertIn("uv run scripts/release/verify_coding_rollback.py", job)
         self.assertIn("mix compile --warnings-as-errors", job)
 
+    # The first floor-aware release names no target and rehearses nothing, so
+    # its claim is held to the code by a step that fails, never by a notice alone.
+    def test_the_first_floor_aware_claim_is_checked_by_a_step_that_can_fail(self):
+        job = self.release.split("  rollback-rehearsal:\n", 1)[1].split("\n  stage-release:\n", 1)[0]
+        steps = job.split("\n      - ")
+        claim = [step for step in steps if "rollback_target_test.exs" in step]
+        self.assertEqual(len(claim), 1, "one step checks the first floor-aware claim")
+        self.assertIn("if: steps.target.outputs.tag == ''", claim[0])
+        self.assertIn(
+            "mix test --warnings-as-errors apps/fermix_core/test/fermix_core/release/rollback_target_test.exs",
+            claim[0],
+        )
+        for step in steps:
+            if "erlef/setup-beam@" in step or "mix compile --warnings-as-errors" in step:
+                with self.subTest(step=step.splitlines()[0]):
+                    self.assertNotIn("if:", step, "the claim check needs the build as much as the rehearsal")
+
     def test_ci_runs_intel_and_release_script_tests_as_required_gates(self):
         self.assertIn("macos-15-intel", self.ci)
         self.assertIn('for t in scripts/release/test_*.py; do echo "== $t =="; uv run "$t" || exit 1; done', self.ci)
