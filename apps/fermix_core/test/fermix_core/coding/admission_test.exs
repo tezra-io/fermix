@@ -273,6 +273,46 @@ defmodule FermixCore.Coding.AdmissionTest do
       refute_received {:probe, 42}
     end
 
+    # A boot that could not be read is read again on each pass while it is
+    # unread, so the folder is not locked for the engine's whole life.
+    test "is released once this boot can be read again, with no restart", ctx do
+      fence(ctx.store, "a", "/one", 42)
+      reads = start_supervised!(Supervisor.child_spec({Agent, fn -> [] end}, id: :boot_reads))
+      answers = start_supervised!(Supervisor.child_spec({Agent, fn -> :enoent end}, id: :boot))
+
+      read_boot = fn ->
+        Agent.update(reads, &[:read | &1])
+
+        case Agent.get(answers, & &1) do
+          :enoent -> {:error, :enoent}
+          boot -> {:ok, boot}
+        end
+      end
+
+      :ok = stop_supervised(MachineStore)
+
+      s =
+        start_supervised!(
+          {MachineStore,
+           name: nil, path: ctx.db_path, open?: true, group_check: ctx.check, read_boot: read_boot}
+        )
+
+      capture_log(fn ->
+        assert {:ok, %{released: 0, failed: failed}} = exec(s, :recheck_fences)
+        assert failed == %{{"a", "boot_1"} => {:boot_unverified, :enoent}}
+      end)
+
+      Agent.update(answers, fn _ -> "boot-b" end)
+      assert {:ok, %{released: 1, failed: failed}} = exec(s, :recheck_fences)
+      assert failed == %{}
+      refute_received {:probe, 42}
+
+      # Read once it answers, never again.
+      reads_then = length(Agent.get(reads, & &1))
+      assert {:ok, %{released: 0}} = exec(s, :recheck_fences)
+      assert length(Agent.get(reads, & &1)) == reads_then
+    end
+
     test "one recorded without a boot is asked about by its number", ctx do
       :ok = stop_supervised(MachineStore)
       unread = boot_store(ctx, {:error, :enoent})
@@ -289,7 +329,11 @@ defmodule FermixCore.Coding.AdmissionTest do
   defp boot_store(ctx, boot) do
     start_supervised!(
       {MachineStore,
-       name: nil, path: ctx.db_path, open?: true, group_check: ctx.check, boot: boot}
+       name: nil,
+       path: ctx.db_path,
+       open?: true,
+       group_check: ctx.check,
+       read_boot: fn -> boot end}
     )
   end
 

@@ -30,9 +30,9 @@ defmodule FermixCore.Harness.MachineStore do
   Options: `:path` (the file), `:name` (nil for none, a test's seam),
   `:open?` (whether an agent can run here), `:group_check` (the process
   group probe, `FermixNif.check_pgid/1` unless a test passes its own),
-  `:boot` (this boot's identity, `Coding.Executor.BootIdentity.read/0` read once at
-  start, recorded beside each group dispatched; under `mix test` a fixed one
-  unless the test passes its own, so no test spawns a host command) and
+  `:read_boot` (how this boot's identity is read, `Coding.Executor.BootIdentity.read/0`:
+  read at start and recorded beside each group dispatched; under `mix test` a
+  fixed one unless the test passes its own, so no test spawns a host command) and
   `:timer_enabled` (dark under `mix test`, where a test delivers the
   fence recheck by hand; see `Coding.Store.Recovery`). A caller passes `server:` and may
   pass `timeout:`. A sign-in mark is never worth a run: a store process that
@@ -213,13 +213,15 @@ defmodule FermixCore.Harness.MachineStore do
   @impl true
   def init(opts) do
     file = Keyword.get_lazy(opts, :path, fn -> path(ConfigStore.fermix_home()) end)
+    read_boot = Keyword.get(opts, :read_boot, &boot/0)
 
     state = %{
       conn: nil,
       path: file,
       status: :absent,
       group_check: Keyword.get(opts, :group_check, &FermixNif.check_pgid/1),
-      boot: Keyword.get_lazy(opts, :boot, &boot/0),
+      read_boot: read_boot,
+      boot: read_boot.(),
       timer_enabled: Keyword.get(opts, :timer_enabled, @compiled_env != :test),
       fences: Recovery.idle()
     }

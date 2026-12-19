@@ -6,7 +6,8 @@ defmodule FermixCore.Coding.Store.Recovery do
   A group recorded under another boot of this computer is absent (its
   restart ended it, and its number may now name another), known without
   asking; while this boot cannot be read (`Coding.Executor.BootIdentity`), a group
-  recorded under a boot stays fenced, as `{:boot_unverified, reason}`.
+  recorded under a boot stays fenced, as `{:boot_unverified, reason}`, and
+  each pass reads the boot again (the store's `:read_boot`) until it answers.
 
   The fence check runs only inside `Harness.MachineStore`, on one schedule
   the store keeps in its state under `:fences`: at boot, on
@@ -41,10 +42,18 @@ defmodule FermixCore.Coding.Store.Recovery do
   process, and schedules the next check while a fence is left.
   """
   @spec pass(map()) :: {{:ok, counts()} | {:error, term()}, map()}
-  def pass(%{status: :open, conn: conn, group_check: check, boot: boot} = state) do
+  def pass(%{status: :open} = state) do
+    %{conn: conn, group_check: check, boot: boot} = state = boot_read(state)
     result = reconcile(&Admission.execute(conn, &1), check, boot)
     {result, scheduled(state, result)}
   end
+
+  # This boot, read again while it could not be read: a host command or a
+  # file, run here in the store's process, at most once a pass.
+  defp boot_read(%{boot: {:error, _unread}, read_boot: read_boot} = state),
+    do: %{state | boot: read_boot.()}
+
+  defp boot_read(state), do: state
 
   @doc """
   After each store commit: a fence that was not there before starts the

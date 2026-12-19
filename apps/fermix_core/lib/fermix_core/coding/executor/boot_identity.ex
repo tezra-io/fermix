@@ -6,12 +6,13 @@ defmodule FermixCore.Coding.Executor.BootIdentity do
   known gone without asking about its number. A restart of the computer ends
   every process, and the number may since name another.
 
-  macOS says it through `sysctl -n kern.bootsessionuuid`, run once when the
-  store starts through the command runner's one-shot path (the supervised
-  command host starts later), bounded by a timeout; Linux through
+  macOS says it through `sysctl -n kern.bootsessionuuid`, run when the store
+  starts through the command runner's one-shot path (the supervised command
+  host starts later), bounded by a timeout; Linux through
   `/proc/sys/kernel/random/boot_id`. Elsewhere, or when either cannot be
   read, it is an error with its reason, and `Coding.Store.Recovery` holds a group
-  recorded under a boot, logged as unverified, until this boot can be read.
+  recorded under a boot, logged as unverified, and reads the boot again on
+  each pass until it can be read.
   """
 
   alias FermixCore.CommandRunner
