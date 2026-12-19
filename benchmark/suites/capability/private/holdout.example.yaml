@@ -11,9 +11,9 @@
 #      (or `--private-data ~/fermix-eval-holdout`).
 # The runner refuses --private without that path, so this example never scores as
 # a "private" set by accident.
-# Candidate prompts/replies still enter the daemon's configured Opik trace store;
+# Candidate prompts/replies still enter the daemon's configured trace store;
 # use a private local eval-only project. The flag only suppresses held-out
-# dataset/experiment/feedback writeback.
+# dataset/experiment/score write-back.
 #
 # CANARY (replace with your own): fermix-holdout-EXAMPLE-replace-me-do-not-train
 # ============================================================================

@@ -47,7 +47,8 @@ from evallib import run_record as rr  # noqa: E402
 # Anything the script reads must be established by the test, never inherited.
 CONTROLLED = ("ANTHROPIC_API_KEY", "EVAL_JUDGE_API_KEY", "CONFIRM_DAEMON_ISOLATED",
               "CONFIRM_ISOLATED_ENV", "CONFIRM_COST", "STUB_KEYCHAIN_KEY",
-              "STUB_KEYCHAIN_ITEM", "STUB_SECURITY_LOG", "HOME")
+              "STUB_KEYCHAIN_ITEM", "STUB_SECURITY_LOG", "HOME", "EVAL_TRACE_BACKEND",
+              "OPIK_PROJECT", "ARIZE_PHOENIX_PROJECT")
 KEYCHAIN_ITEM = "fermix:ANTHROPIC_API_KEY"
 KEYCHAIN_SOURCE = f"<keychain {KEYCHAIN_ITEM}>"
 # An invented key: it may reach the runner's environment, never any output.
@@ -497,6 +498,7 @@ sys.exit(code)
 # (check | sweep), then the environment a runner reads, tab-separated, then its argv.
 SEEN = ('seen() {\n'
         '  printf "%s\\t" "$1" "$PWD" "${FERMIX_EVAL_HOME:-}" "${OPIK_PROJECT:-}" \\\n'
+        '    "${EVAL_TRACE_BACKEND:-}" "${ARIZE_PHOENIX_PROJECT:-}" \\\n'
         '    "${CONFIRM_DAEMON_ISOLATED:-}" "${CONFIRM_ISOLATED_ENV:-}" "${CONFIRM_COST:-}" \\\n'
         '    "${ANTHROPIC_API_KEY:-}" >> "$STAND_IN_LOG"\n'
         '  shift; printf "%s\\n" "$*" >> "$STAND_IN_LOG"\n'
@@ -527,8 +529,8 @@ def _uv_stub(tmp_path, *, sync_ok=True, check=0) -> None:
     uv.chmod(0o755)
 
 
-_SEEN_FIELDS = ("kind", "cwd", "home", "project", "daemon_isolated", "isolated_env", "cost",
-                "key")
+_SEEN_FIELDS = ("kind", "cwd", "home", "project", "backend", "phoenix_project",
+                "daemon_isolated", "isolated_env", "cost", "key")
 
 
 def _seen(tmp_path) -> list[dict]:
@@ -559,12 +561,13 @@ def _script(*, up: str, down_exit: int, own: int) -> str:
 
 
 def _wrapper_env(tmp_path, stub_path, *, public, private, opt_out,
-                 judge_key=INVENTED_KEY) -> dict:
+                 judge_key=INVENTED_KEY, backend="opik") -> dict:
     """The wrapper's environment: the judge's key exported unless `judge_key` is None, and
     the keychain stub answering nothing, so None leaves the judge with no credential."""
     env = {**{k: v for k, v in os.environ.items() if k not in CONTROLLED}, **UV_ENV,
            "HOME": BARE_HOME, "BENCH": BENCH, "BIN_DIR": HERE,
            "HOME_DIR": str(tmp_path / "disposable-eval"), "PROJECT": "test-eval",
+           "BACKEND": backend,
            "STAND_IN_BIN": HERE, "STAND_IN_CAPABILITY": str(_capability(tmp_path)),
            "STAND_IN_HANG_MARK": str(tmp_path / "hanging"),
            "STAND_IN_LOG": str(tmp_path / "stand-in.log"),
@@ -582,11 +585,12 @@ def _capability(tmp_path) -> Path:
 
 
 def _wrapper_run(tmp_path, stub_path, *, public=0, private=0, sync_ok=True, check=0,
-                 up="acquired=1", down_exit=0, own=0, opt_out=False, judge_key=INVENTED_KEY):
+                 up="acquired=1", down_exit=0, own=0, opt_out=False, judge_key=INVENTED_KEY,
+                 backend="opik"):
     """The wrapper's run, to its end. Returns the finished process."""
     _uv_stub(tmp_path, sync_ok=sync_ok, check=check)
     env = _wrapper_env(tmp_path, stub_path, public=public, private=private, opt_out=opt_out,
-                       judge_key=judge_key)
+                       judge_key=judge_key, backend=backend)
     return subprocess.run(["bash", "-c", _script(up=up, down_exit=down_exit, own=own)],
                           env=env, capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
 
@@ -775,6 +779,18 @@ def test_each_requested_component_is_checked_first_as_its_sweep_will_run(tmp_pat
         assert _env_of(check) == _env_of(sweep)
         assert check["argv"] == [*_without_place(sweep["argv"]), "--check"]
     assert seen[1]["key"] == INVENTED_KEY and "--judge" in seen[1]["argv"]
+
+
+@pytest.mark.parametrize("backend, opik_project, phoenix_project", [
+    ("opik", "test-eval", ""), ("arize_phoenix", "", "test-eval")])
+def test_every_check_and_sweep_reads_the_store_and_project_the_daemon_exports_to(
+        tmp_path, stub_path, backend, opik_project, phoenix_project):
+    result = _wrapper_run(tmp_path, stub_path, backend=backend)
+    assert result.returncode == 0, result.stderr
+    seen = _seen(tmp_path)
+    assert len(seen) == 4
+    assert {(s["backend"], s["project"], s["phoenix_project"]) for s in seen} == {
+        (backend, opik_project, phoenix_project)}
 
 
 def test_a_public_only_run_checks_no_judge_and_needs_no_credential(tmp_path, stub_path):

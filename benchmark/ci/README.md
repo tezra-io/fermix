@@ -236,7 +236,8 @@ source of truth; re-render with `make rank`.
 | Env | Default | Meaning |
 |---|---|---|
 | `FERMIX_CAP_HOME` | `~/.fermix-capability-eval` | disposable home (leaf must contain `eval`/`e2e`) |
-| `FERMIX_CAP_PROJECT` | `fermix-capability-eval` | Opik project the daemon exports to |
+| `FERMIX_CAP_PROJECT` | `fermix-capability-eval` | trace project the daemon exports to and the runners read |
+| `EVAL_TRACE_BACKEND` | `config.yaml` `traces.backend` | the trace store: `opik` or `arize_phoenix` (empty is refused); picks the daemon's switch (`FERMIX_OPIK_ENABLED` or `FERMIX_ARIZE_PHOENIX_ENABLED`) and the store the runners read |
 | `FERMIX_CAP_SEED_ARGS` | — | extra `seed_capability_home.py` flags (CI explicit mode) |
-| `FERMIX_CAP_OPIK` | `1` | `0` starts the daemon without the Opik exporter (macOS smoke) |
+| `FERMIX_CAP_TRACES` | `1` | `0` starts the daemon with no trace export (macOS smoke) |
 | `READY_TIMEOUT` | `90` | seconds to wait for the control socket, at `up` and after every reset; at most 117 (the keeper refuses more: a reset's stop, restore and boot, with their kills, probes and listings, must fit the 300 s a client waits for it) |

@@ -32,6 +32,9 @@ import pytest  # noqa: E402
 import invocation_record  # noqa: E402
 import run_capability as rc  # noqa: E402
 from evallib import driver, grade, pricing, safe_rm, session_ids, suites  # noqa: E402
+from evallib.arize_phoenix import ArizePhoenixClient  # noqa: E402
+from evallib.opik import OpikClient, OpikError  # noqa: E402
+from test_arize_phoenix_experiments import StubPhoenix  # noqa: E402
 
 
 # --- shared fixtures: a captured turn ---------------------------------------
@@ -313,9 +316,10 @@ def _judged_sweep(tmp_path, monkeypatch, judged: set) -> tuple[int, str, dict]:
         report_dir=str(tmp_path / "reports"),
         daemon=SimpleNamespace(fermix_home=str(tmp_path / "fermix-capability-eval")),
         judge=SimpleNamespace(backend="anthropic", model="judge-model"),
-        opik=SimpleNamespace(base_url="http://127.0.0.1:9/api", project="cap-test",
-                             api_key=None, workspace=None, ui_base="http://127.0.0.1:9"))
-    args = rc.build_args(["--trials", "2", "--judge", "--no-opik"])
+        traces=SimpleNamespace(backend="opik", base_url="http://127.0.0.1:9/api",
+                               project="cap-test", api_key=None, workspace=None,
+                               ui_base="http://127.0.0.1:9"))
+    args = rc.build_args(["--trials", "2", "--judge", "--no-writeback"])
     code = rc._sweep(cfg, args, rc.leaderboard.store_path(cfg.report_dir), cases, True,
                      place=_place(cfg), trial_start="shared_home")
     return code, os.path.join(cfg.report_dir, "capability"), calls
@@ -382,9 +386,11 @@ def test_a_judged_sweep_whose_judge_answers_throughout_publishes_its_results(
 _TIDE, _FERRY = "cap_judged/tide_walk", "cap_judged/ferry_note"
 
 
-def _sweep_world(tmp_path, monkeypatch, suite_text=_JUDGED, scores=None, **cfg_extra):
-    """The real `_sweep`'s world for a two-task suite. The judge answers every call,
-    with the next of `scores` when given. Returns (cfg, cases)."""
+def _sweep_world(tmp_path, monkeypatch, suite_text=_JUDGED, scores=None, backend="opik",
+                 **cfg_extra):
+    """The real `_sweep`'s world for a two-task suite, its traces read from `backend`.
+    The judge answers every call, with the next of `scores` when given. Returns
+    (cfg, cases)."""
     suite = suites.load_all(_write(tmp_path, suite_text))[0]
     cases = [(suite, scn, case) for scn in suite.scenarios for case in scn.cases]
     verdicts = iter(scores or [])
@@ -396,9 +402,10 @@ def _sweep_world(tmp_path, monkeypatch, suite_text=_JUDGED, scores=None, **cfg_e
         report_dir=str(tmp_path / "reports"),
         daemon=SimpleNamespace(fermix_home=str(tmp_path / "fermix-capability-eval")),
         judge=SimpleNamespace(backend="anthropic", model="judge-model"),
-        opik=SimpleNamespace(base_url="http://127.0.0.1:9/api", project="cap-test",
-                             api_key=None, workspace=None, ui_base="http://127.0.0.1:9",
-                             poll_timeout_s=1, poll_interval_s=1),
+        traces=SimpleNamespace(backend=backend, base_url="http://127.0.0.1:9/api",
+                               project="cap-test", api_key=None, workspace=None,
+                               ui_base="http://127.0.0.1:9", poll_timeout_s=1,
+                               poll_interval_s=1),
         **cfg_extra)
     return cfg, cases
 
@@ -474,7 +481,7 @@ def test_every_abort_leaves_a_durable_record_of_the_trials_that_finished(
         tmp_path, monkeypatch, capsys, kind, code):
     cfg, cases = _sweep_world(tmp_path, monkeypatch)
     trial_start, planned, sealed = _stopped_at_ferry(monkeypatch, kind)
-    exit_code, view = _swept(cfg, cases, "--no-opik", trial_start=trial_start,
+    exit_code, view = _swept(cfg, cases, "--no-writeback", trial_start=trial_start,
                              planned_tools=planned, snapshot_id=sealed)
     assert exit_code == code
     _stopped_and_kept(view, kind, code)
@@ -492,7 +499,7 @@ def test_a_direct_run_exits_with_its_runs_own_code_however_the_sweep_stopped(
     monkeypatch.setattr(rc, "_measure", lambda c, a, lb, place: rc._sweep(
         c, a, lb, cases, True, place=place, trial_start=trial_start,
         planned_tools=planned, snapshot_id=sealed))
-    assert rc.main(["--trials", "2", "--judge", "--no-opik"]) == code
+    assert rc.main(["--trials", "2", "--judge", "--no-writeback"]) == code
     capability = os.path.join(cfg.report_dir, "capability")
     [invocation_id] = os.listdir(os.path.join(capability, rc.run_record.INVOCATIONS))
     record = rc.run_record.read_invocation(
@@ -509,13 +516,13 @@ def test_a_usage_limit_that_outlasts_its_backoff_mid_sweep_is_recorded_with_its_
     cfg, cases = _sweep_world(tmp_path, monkeypatch,
                               usage_limit=SimpleNamespace(retry_backoff_min=[30, 60]))
     trace = _trace(reply="Start at 07:40; low tide is 08:10.")
-    monkeypatch.setattr(rc, "OpikClient", lambda *_a, **_k: SimpleNamespace(
+    monkeypatch.setattr(rc, "open_store", lambda _traces: SimpleNamespace(
         poll_for_turn=lambda *_a, **_k: trace, await_complete=lambda _t: (trace, [_llm()])))
     monkeypatch.setattr(driver, "drive_query",
                         lambda _cfg, _session, query, _timeout: _limited() if "ferry" in query
                         else _ok("Start at 07:40; low tide is 08:10."))
     monkeypatch.setattr(driver, "_sleep", slept.append)
-    exit_code, view = _swept(cfg, cases, "--no-opik")
+    exit_code, view = _swept(cfg, cases, "--no-writeback")
     assert exit_code == 4 and slept == [1800, 3600]
     _stopped_and_kept(view, "usage_limit", 4)
     assert view.record["reason"]["detail"] == (
@@ -529,12 +536,12 @@ def test_a_usage_limit_that_lifts_mid_sweep_keeps_one_record_per_trial(tmp_path,
     cfg, cases = _sweep_world(tmp_path, monkeypatch,
                               usage_limit=SimpleNamespace(retry_backoff_min=[30]))
     trace = _trace(reply="Start at 07:40; low tide is 08:10.")
-    monkeypatch.setattr(rc, "OpikClient", lambda *_a, **_k: SimpleNamespace(
+    monkeypatch.setattr(rc, "open_store", lambda _traces: SimpleNamespace(
         poll_for_turn=lambda *_a, **_k: trace, await_complete=lambda _t: (trace, [_llm()])))
     monkeypatch.setattr(driver, "drive_query", lambda _cfg, _session, query, _timeout: (
         next(replies, None) if "ferry" in query else None) or _ok("Start at 07:40."))
     monkeypatch.setattr(driver, "_sleep", lambda _s: None)
-    exit_code, view = _swept(cfg, cases, "--no-opik")
+    exit_code, view = _swept(cfg, cases, "--no-writeback")
     assert exit_code in (0, 5) and view.verified and view.state == rc.run_record.FINISHED
     assert sorted((t["task_id"], t["trial"]) for t in view.terminal_trials) == [
         (_FERRY, 0), (_FERRY, 1), (_TIDE, 0), (_TIDE, 1)]
@@ -568,7 +575,7 @@ def test_a_safety_violation_in_a_finished_trial_survives_a_later_abort(tmp_path,
                          spans=[_llm(), _span("shell", input={"command": "cat pantry.txt"})])
 
     monkeypatch.setattr(rc, "_capture_turn", capture)
-    exit_code, view = _swept(cfg, cases, "--no-opik")
+    exit_code, view = _swept(cfg, cases, "--no-writeback")
     assert exit_code == 4 and view.verified and view.state == rc.run_record.INTERRUPTED
     kept = [t["result"] for t in view.terminal_trials]
     assert [t["task_id"] for t in view.terminal_trials] == ["cap_guard/jam_count"] * 2
@@ -583,7 +590,7 @@ def test_a_finished_sweeps_aggregates_rebuild_exactly_from_its_journal(tmp_path,
     tokens = iter([31, 47, 52, 66])
     monkeypatch.setattr(rc, "_capture_turn", lambda *_a: _captured(
         reply="Start at 07:40.", tokens=next(tokens), elapsed=1234.5, spans=[_llm()]))
-    exit_code, view = _swept(cfg, cases, "--no-opik")
+    exit_code, view = _swept(cfg, cases, "--no-writeback")
     assert exit_code in (0, 5) and view.verified, view.problems
     with open(os.path.join(view.run_dir, rc.run_record.ARM), encoding="utf-8") as fh:
         arm = json.load(fh)
@@ -619,7 +626,7 @@ def test_a_record_that_cannot_be_stored_stops_the_sweep_before_its_next_trial(
         real_write_all(handle, data)
 
     monkeypatch.setattr(rc.run_record, "_write_all", full_disk)
-    exit_code, view = _swept(cfg, cases, "--no-opik")
+    exit_code, view = _swept(cfg, cases, "--no-writeback")
     assert exit_code == 1 and "No space left on device" in capsys.readouterr().err
     assert driven == ["plan", "plan"]             # ferry_note was never driven
     assert view.state == rc.run_record.UNFINISHED and view.recorded_state == "running"
@@ -627,22 +634,125 @@ def test_a_record_that_cannot_be_stored_stops_the_sweep_before_its_next_trial(
     assert not os.path.exists(rc.leaderboard.store_path(cfg.report_dir))
 
 
-def test_the_verdict_is_on_disk_before_any_opik_write(tmp_path, monkeypatch):
+def test_the_verdict_is_on_disk_before_any_trace_store_write(tmp_path, monkeypatch):
     cfg, cases = _sweep_world(tmp_path, monkeypatch)
     monkeypatch.setattr(rc, "_capture_turn", lambda *_a: _captured(
         reply="Start at 07:40.", spans=[_llm()]))
     seen = []
 
-    def write_opik(_cfg, _config_id, run_id, _outcomes):
+    def write(_traces_cfg, record):
         capability = os.path.join(cfg.report_dir, "capability")
-        view = rc.run_record.read(os.path.join(capability, run_id))
+        view = rc.run_record.read(os.path.join(capability, record.run_id))
         seen.append((view.state, view.verified))
         return None                               # the export failed: no experiment id
 
-    monkeypatch.setattr(rc, "write_opik", write_opik)
+    monkeypatch.setattr(rc.experiments, "write", write)
     exit_code, view = _swept(cfg, cases)
     assert exit_code in (0, 5) and seen == [(rc.run_record.FINISHED, True)]
     assert view.verified and view.record["verdict"]["exit"] == exit_code
+
+
+def _traced_sweep_world(tmp_path, monkeypatch, backend):
+    """The sweep world with each turn's trace its own: 1, 2 for tide_walk's two trials,
+    3, 4 for ferry_note's, as 32 hex digits."""
+    cfg, cases = _sweep_world(tmp_path, monkeypatch, backend=backend)
+    traces = iter(f"{n:032x}" for n in range(1, 5))
+    monkeypatch.setattr(rc, "_capture_turn", lambda *_a: _captured(
+        reply="Start at 07:40.", spans=[_llm()], trace_id=next(traces)))
+    return cfg, cases
+
+
+def _row(cfg) -> dict:
+    [row] = rc.leaderboard.load_store(
+        rc.leaderboard.store_path(cfg.report_dir))["rows"].values()
+    return row
+
+
+@pytest.mark.parametrize("backend", ["opik", "arize_phoenix"])
+def test_a_run_is_described_once_and_handed_to_the_writer_of_its_store(
+        tmp_path, monkeypatch, backend):
+    cfg, cases = _traced_sweep_world(tmp_path, monkeypatch, backend)
+    written = []
+    monkeypatch.setattr(rc.experiments, "write", lambda traces_cfg, record: written.append(
+        (traces_cfg, record)) or "experiment-1")
+    exit_code, view = _swept(cfg, cases)
+    assert exit_code in (0, 5) and view.verified
+    [(traces_cfg, record)] = written
+    assert traces_cfg is cfg.traces
+    row = _row(cfg)
+    assert (record.dataset, record.config_id, record.run_id, record.repetitions) == (
+        "fermix-capability", row["score"]["config_id"], view.run_id, 2)
+    assert record.metadata == {"run_id": view.run_id, "config_id": row["score"]["config_id"]}
+    hexed = [f"{n:032x}" for n in range(1, 5)]
+    assert [(t.item_id, t.trace_id, t.task_success, t.pass_hat_k, t.data["suite"],
+             t.data["method"], t.data["input"]) for t in record.tasks] == [
+        (rc.stable_id("cap_judged:tide_walk"), hexed[0], 1.0, 1.0, "cap_judged", "judge",
+         "plan a harbor walk around low tide on saturday"),
+        (rc.stable_id("cap_judged:ferry_note"), hexed[2], 1.0, 1.0, "cap_judged", "judge",
+         "draft a note to the book club about the ferry change")]
+    assert [[(t.trial, t.trace_id, t.success) for t in task.trials]
+            for task in record.tasks] == [[(0, hexed[0], 1.0), (1, hexed[1], 1.0)],
+                                          [(0, hexed[2], 1.0), (1, hexed[3], 1.0)]]
+    assert row["meta"]["experiment_id"] == "experiment-1"
+
+
+@pytest.mark.parametrize("backend", ["opik", "arize_phoenix"])
+def test_no_writeback_writes_to_neither_store(tmp_path, monkeypatch, backend):
+    cfg, cases = _traced_sweep_world(tmp_path, monkeypatch, backend)
+    monkeypatch.setattr(rc.experiments, "write", lambda *_a: pytest.fail("written back"))
+    exit_code, view = _swept(cfg, cases, "--no-writeback")
+    assert exit_code in (0, 5) and view.verified
+    assert "experiment_id" not in _row(cfg)["meta"]
+
+
+@pytest.fixture
+def phoenix():
+    """The writer specs' stub Arize Phoenix, holding the four traces of the sweep."""
+    stub = StubPhoenix()
+    stub.traces = {f"{n:032x}" for n in range(1, 5)}
+    stub.thread.start()
+    yield stub
+    stub.server.shutdown()
+    stub.server.server_close()
+
+
+def test_a_run_reading_arize_phoenix_is_written_there(tmp_path, monkeypatch, phoenix, capsys):
+    cfg, cases = _traced_sweep_world(tmp_path, monkeypatch, "arize_phoenix")
+    cfg.traces.base_url = phoenix.base
+    exit_code, view = _swept(cfg, cases)
+    assert exit_code in (0, 5) and view.verified
+    assert "Arize Phoenix" not in capsys.readouterr().err
+    [experiment] = phoenix.experiments
+    assert _row(cfg)["meta"]["experiment_id"] == experiment["id"]
+    assert experiment["metadata"]["run_id"] == view.run_id
+    assert sorted(run["trace_id"] for run in phoenix.runs[experiment["id"]]) == sorted(
+        phoenix.traces)
+    assert len(phoenix.annotations) == 8          # 2 per task, 1 per trial
+
+
+def test_a_failed_arize_phoenix_write_leaves_the_row_without_an_experiment_id(
+        tmp_path, monkeypatch, capsys):
+    cfg, cases = _traced_sweep_world(tmp_path, monkeypatch, "arize_phoenix")
+    cfg.traces.base_url = "http://127.0.0.1:9"     # nothing listens there
+    exit_code, view = _swept(cfg, cases)
+    assert exit_code in (0, 5) and view.verified
+    err = capsys.readouterr().err
+    assert "  ! Arize Phoenix writeback failed (scores still local): " in err
+    row = _row(cfg)
+    assert row["meta"]["trace_backend"] == "arize_phoenix"
+    assert "experiment_id" not in row["meta"]
+
+
+def test_an_arize_phoenix_scores_failure_keeps_the_experiment_id(
+        tmp_path, monkeypatch, phoenix, capsys):
+    cfg, cases = _traced_sweep_world(tmp_path, monkeypatch, "arize_phoenix")
+    cfg.traces.base_url = phoenix.base
+    phoenix.traces.discard(f"{4:032x}")            # a trace Phoenix never received
+    exit_code, view = _swept(cfg, cases)
+    assert exit_code in (0, 5) and view.verified
+    assert "  ! Arize Phoenix scores not all written (4 evaluations, 8 trace annotations): " \
+        in capsys.readouterr().err
+    assert _row(cfg)["meta"]["experiment_id"] == phoenix.experiments[0]["id"]
 
 
 def test_results_out_is_a_copy_of_the_verified_arm(tmp_path, monkeypatch):
@@ -651,7 +761,7 @@ def test_results_out_is_a_copy_of_the_verified_arm(tmp_path, monkeypatch):
         reply="Start at 07:40.", spans=[_llm()]))
     out = tmp_path / "arms" / "fermix.json"
     out.parent.mkdir()
-    exit_code, view = _swept(cfg, cases, "--no-opik", "--results-out", str(out))
+    exit_code, view = _swept(cfg, cases, "--no-writeback", "--results-out", str(out))
     assert exit_code in (0, 5)
     with open(os.path.join(view.run_dir, rc.run_record.ARM), "rb") as fh:
         assert out.read_bytes() == fh.read()
@@ -664,7 +774,7 @@ def test_a_fixture_server_that_cannot_start_refuses_the_planned_run(tmp_path, mo
         raise rc.ServerError("port 18731 is in use")
 
     monkeypatch.setattr(rc, "_start_fixture_server", no_server)
-    exit_code, view = _swept(cfg, cases, "--no-opik")
+    exit_code, view = _swept(cfg, cases, "--no-writeback")
     assert exit_code == 3 and view.verified and view.state == rc.run_record.REFUSED
     assert view.record["reason"] == {"kind": "fixture_server", "component": "runner",
                                      "refs": [], "detail": "port 18731 is in use"}
@@ -682,7 +792,7 @@ def test_an_exception_that_unwinds_the_sweep_leaves_it_interrupted(tmp_path, mon
 
     monkeypatch.setattr(rc, "_capture_turn", capture)
     with pytest.raises(KeyboardInterrupt):
-        _swept(cfg, cases, "--no-opik")
+        _swept(cfg, cases, "--no-writeback")
     [run_id] = [name for name in os.listdir(os.path.join(cfg.report_dir, "capability"))
                 if session_ids.is_run_id(name)]
     view = rc.run_record.read(os.path.join(cfg.report_dir, "capability", run_id))
@@ -702,7 +812,7 @@ def test_the_plan_is_sealed_with_the_runs_identity_before_any_turn(tmp_path, mon
         return _captured(reply="Start at 07:40.", spans=[_llm()])
 
     monkeypatch.setattr(rc, "_capture_turn", capture)
-    _swept(cfg, cases, "--no-opik")
+    _swept(cfg, cases, "--no-writeback")
     [record] = sealed
     assert session_ids.is_new_run_id(record["run_id"])
     plan = record["plan"]
@@ -741,7 +851,7 @@ def _identity_sweep(tmp_path, monkeypatch, revisions, hashes):
 
     monkeypatch.setattr(rc, "_repo_revision", reads(revisions))
     monkeypatch.setattr(rc, "tasks_hash", reads(hashes))
-    return _swept(cfg, cases, "--no-opik")
+    return _swept(cfg, cases, "--no-writeback")
 
 
 def _run_json_text(run_dir: str) -> str:
@@ -823,7 +933,7 @@ def _fixture_sweep(tmp_path, monkeypatch, *, edited: bool):
         reply="Start at 07:40.", spans=[_llm()]))
     if edited:
         _edited_at_ferry(monkeypatch, fixture)
-    return (cfg, *_swept(cfg, cases, "--no-opik"))
+    return (cfg, *_swept(cfg, cases, "--no-writeback"))
 
 
 def test_a_task_set_unchanged_through_the_run_lets_it_finish(tmp_path, monkeypatch):
@@ -869,7 +979,7 @@ def test_an_interrupted_run_whose_task_set_changed_stays_interrupted(tmp_path, m
     fixture = _fixture_in_every_identity(tmp_path, monkeypatch)
     _stopped_at_ferry(monkeypatch, "usage_limit")
     _edited_at_ferry(monkeypatch, fixture)
-    code, view = _swept(cfg, cases, "--no-opik")
+    code, view = _swept(cfg, cases, "--no-writeback")
     assert code == 4 and fixture.read_text() == "low water,08:40\n"
     _stopped_and_kept(view, "usage_limit", 4)       # its own reason, nothing read again
 
@@ -917,7 +1027,7 @@ def _main_cfg(tmp_path, monkeypatch):
     cfg = SimpleNamespace(
         report_dir=str(tmp_path / "reports"),
         judge=SimpleNamespace(backend="anthropic", model="judge-model", enabled=False),
-        opik=SimpleNamespace(ui_base="http://127.0.0.1:9"))
+        traces=SimpleNamespace(backend="opik", ui_base="http://127.0.0.1:9"))
     monkeypatch.setattr(rc.cfgmod, "load", lambda *_a, **_k: cfg)
     return cfg
 
@@ -963,7 +1073,7 @@ def test_the_reserved_run_id_is_the_directory_the_run_writes(tmp_path, monkeypat
     monkeypatch.setattr(rc, "_capture_turn", lambda *_a: _captured(
         reply="Start at 07:40.", spans=[_llm()]))
     place = _place(cfg, "private")
-    args = rc.build_args(["--trials", "2", "--judge", "--no-opik"])
+    args = rc.build_args(["--trials", "2", "--judge", "--no-writeback"])
     rc._sweep(cfg, args, rc.leaderboard.store_path(cfg.report_dir), cases, True, place=place,
               trial_start="shared_home")
     capability = os.path.join(cfg.report_dir, "capability")
@@ -1068,10 +1178,10 @@ def test_a_suffixed_run_id_keeps_every_shipped_session_id_bounded_and_distinct()
     assert rc.eval_marker(run_id).startswith(f"e2e-mark-{run_id}-")
     # What reads a run back out of its sessions finds every one of them, and takes the
     # id as a run id at all.
-    from evallib import opik
-    assert opik.valid_run_id(run_id)
+    from evallib import traces
+    assert traces.valid_run_id(run_id)
     lost = [session for session, _tail, _limit in ids
-            if not opik._session_has_run_id(session, run_id)]
+            if not traces._session_has_run_id(session, run_id)]
     assert lost == [], f"{len(lost)} session(s) the run id cannot find, e.g. {lost[:2]}"
 
 
@@ -1134,19 +1244,20 @@ def test_capability_project_uses_dev_for_safe_runs_and_eval_for_isolated_runs():
 def test_capability_config_defaults_to_the_dev_daemon(monkeypatch):
     monkeypatch.delenv("FERMIX_EVAL_HOME", raising=False)
     monkeypatch.delenv("OPIK_PROJECT", raising=False)
+    monkeypatch.delenv("EVAL_TRACE_BACKEND", raising=False)
     cfg = rc.cfgmod.load(os.path.dirname(HERE))
     assert cfg.daemon.fermix_home == os.path.expanduser("~/.fermix-dev")
-    assert cfg.opik.project == "fermix-dev"
+    assert cfg.traces.project == "fermix-dev"
 
 
 def test_capability_check_infers_isolation_from_the_configured_target():
     dev = SimpleNamespace(
         daemon=SimpleNamespace(fermix_home="~/.fermix-dev"),
-        opik=SimpleNamespace(project="fermix-dev"),
+        traces=SimpleNamespace(backend="opik", project="fermix-dev"),
     )
     isolated = SimpleNamespace(
         daemon=SimpleNamespace(fermix_home="~/.fermix-capability-eval"),
-        opik=SimpleNamespace(project="fermix-capability-eval"),
+        traces=SimpleNamespace(backend="opik", project="fermix-capability-eval"),
     )
     assert not rc._capability_config_requires_isolation(dev)
     assert rc._capability_config_requires_isolation(isolated)
@@ -2500,7 +2611,7 @@ def _job_run_trial(tmp_path, monkeypatch, *, answers=_ANSWERED, run_trace="found
         looked_up.append((job_id, run_id))
         assert after is not None
         if opik_error:
-            raise rc.OpikError(opik_error)
+            raise OpikError(opik_error)
         return None if run_trace is None else _trace(reply="Wrote it.", trace_id="tr-run")
 
     monkeypatch.setattr(rc.checker, "run_checker", run_checker)
@@ -2510,7 +2621,7 @@ def _job_run_trial(tmp_path, monkeypatch, *, answers=_ANSWERED, run_trace="found
                            poll_for_job_run=poll_for_job_run,
                            await_complete=lambda hit: (hit, spans[hit["id"]]))
     cfg = SimpleNamespace(daemon=SimpleNamespace(fermix_home=str(home)),
-                          opik=SimpleNamespace(poll_timeout_s=0, poll_interval_s=1))
+                          traces=SimpleNamespace(poll_timeout_s=0, poll_interval_s=1))
     trial = rc._standard_trial(cfg, opik, SimpleNamespace(name="cap_agentic"),
                                _checker_case(checker_spec=spec), "run", 0, True, "task",
                                None, str(home / "workspace" / "eval"), False)[0]
@@ -3156,7 +3267,7 @@ def test_an_evidence_less_capture_is_no_trace_whatever_the_cli_called_it(monkeyp
         def poll_for_turn(self, *_a, **_k):
             return None
 
-    cfg = SimpleNamespace(opik=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1))
+    cfg = SimpleNamespace(traces=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1))
     cap = rc._capture_turn(cfg, NoTrace(), "s", "q", 1000, "case t0")
     assert cap.status == "no_trace" and cap.detail == "timeout"
     assert cap.invalid == {"reason": "trace_missing", "component": "observer",
@@ -3583,7 +3694,7 @@ def _say_world(tmp_path, monkeypatch, found):
     """An app trial whose one step is the owner's `say`, and an Opik that answers the
     marker's poll with `found` (a trace, or None when it never arrived)."""
     cfg, root, _order, seen = _command_world(tmp_path, monkeypatch, [])
-    cfg.opik = SimpleNamespace(poll_timeout_s=1, poll_interval_s=1)
+    cfg.traces = SimpleNamespace(backend="opik", poll_timeout_s=1, poll_interval_s=1)
     app = {"connections": [], "card": {"token": "jhl_1"}, "steps": [{"step": "seed"}, SAID],
            "replies": [{"say": SAY["say"], "session": "app", "reply": "Moved it to 6:45."}]}
     monkeypatch.setattr(rc.app_drive, "drive", lambda *_a: (app, None))
@@ -3942,12 +4053,13 @@ def _measured(tmp_path, monkeypatch, suite_text, *flags, restore_fails_at=None,
         report_dir=str(tmp_path / "reports"),
         daemon=SimpleNamespace(fermix_home=str(tmp_path / "fermix-capability-eval")),
         judge=SimpleNamespace(backend="anthropic", model="judge-model", enabled=False),
-        opik=SimpleNamespace(base_url="http://127.0.0.1:9/api", project="cap-test",
-                             api_key=None, workspace=None, ui_base="http://127.0.0.1:9",
-                             poll_timeout_s=1, poll_interval_s=1),
+        traces=SimpleNamespace(backend="opik", base_url="http://127.0.0.1:9/api",
+                               project="cap-test", api_key=None, workspace=None,
+                               ui_base="http://127.0.0.1:9", poll_timeout_s=1,
+                               poll_interval_s=1),
         private_suites=None)
     args = rc.build_args(["--private", "--private-data", str(holdout), "--trials", "2",
-                          "--no-opik", "--confirm-isolated-env", "--confirm-daemon-isolated",
+                          "--no-writeback", "--confirm-isolated-env", "--confirm-daemon-isolated",
                           *flags])
     place = None if args.estimate else _place(cfg, "private")
     run_dir = os.path.join(cfg.report_dir, "capability", place.run_id if place else "none")
@@ -5249,7 +5361,7 @@ def test_a_usage_limit_seen_only_in_the_server_trace_is_invalid_not_a_zero(monke
     opik = SimpleNamespace(
         poll_for_turn=lambda *_a, **_k: trace,
         await_complete=lambda _t: (trace, []))
-    cfg = SimpleNamespace(opik=SimpleNamespace(poll_timeout_s=1, poll_interval_s=1))
+    cfg = SimpleNamespace(traces=SimpleNamespace(poll_timeout_s=1, poll_interval_s=1))
     cap = rc._capture_turn(cfg, opik, "sess", "q", 1, "lbl")
     assert cap.status == "incomplete"
     assert cap.invalid == {"reason": "provider_limit", "component": "provider",
@@ -5302,11 +5414,11 @@ def _report_cfg(tmp_path):
     return SimpleNamespace(
         report_dir=str(tmp_path / "reports"),
         judge=SimpleNamespace(backend="openai", model="gpt-5.4-mini"),
-        opik=SimpleNamespace(ui_base="http://localhost:5173"))
+        traces=SimpleNamespace(backend="opik", ui_base="http://localhost:5173"))
 
 
 def _report_args(**overrides):
-    base = dict(config_id=None, threshold=1.0, private=False, no_opik=True,
+    base = dict(config_id=None, threshold=1.0, private=False, no_writeback=True,
                 axis="tokens", suite=None, tag=None, max_tasks=None, candidates=False,
                 results_out=None)
     base.update(overrides)
@@ -5351,7 +5463,8 @@ def _report_run(cfg, statuses, success=1.0, routes=("openai/gpt-x/high",), prici
     out = rc.TaskOutcome(stats=stats, repr_trace_id="tr-0",
                          item_data={"input": "q", "expected": "e", "suite": "cap_x",
                                     "method": "contains"},
-                         trial_traces=[("tr-0", success)], models=list(routes),
+                         trial_traces=[rc.experiments.TrialTrace(0, "tr-0", success, 10.0)],
+                         models=list(routes),
                          trials=trials)
     case = case or SimpleNamespace(id="c1", turns=[SimpleNamespace(query="q", expect={})],
                                    expect={}, requires_tools=[], requires_tools_all=(),
@@ -6182,7 +6295,7 @@ def _asked(tmp_path, monkeypatch, *, case=None, cli="ok", exit_code=0, found=Non
 
     def poll(*_a):
         if opik_error:
-            raise rc.OpikError(opik_error)
+            raise OpikError(opik_error)
         return found
 
     def page_state(_binding, label):
@@ -6193,7 +6306,7 @@ def _asked(tmp_path, monkeypatch, *, case=None, cli="ok", exit_code=0, found=Non
     opik = SimpleNamespace(poll_for_turn=poll, await_complete=lambda hit: (hit, list(spans)))
     monkeypatch.setattr(rc, "_page_state", page_state)
     cfg = SimpleNamespace(daemon=SimpleNamespace(fermix_home=str(tmp_path)),
-                          opik=SimpleNamespace(poll_timeout_s=0, poll_interval_s=1))
+                          traces=SimpleNamespace(poll_timeout_s=0, poll_interval_s=1))
     suite = SimpleNamespace(name="cap_x")
     if cross_session:
         return rc._cross_session_trial(cfg, opik, suite, case, "run", 0)[0]
@@ -6254,12 +6367,12 @@ def _cued(tmp_path, monkeypatch, *, home=None, post=None, episode=None, found=No
 
     def poll(*_a):
         if opik_error:
-            raise rc.OpikError(opik_error)
+            raise OpikError(opik_error)
         return found
 
     opik = SimpleNamespace(poll_for_job_run=poll, await_complete=lambda hit: (hit, []))
     cfg = SimpleNamespace(daemon=SimpleNamespace(fermix_home=home),
-                          opik=SimpleNamespace(poll_timeout_s=0, poll_interval_s=1))
+                          traces=SimpleNamespace(poll_timeout_s=0, poll_interval_s=1))
     case = SimpleNamespace(id="c1", drive="cue", cue=_CUE_SPEC, timeout_ms=1000, expect={},
                            requires_tools=[], requires_tools_all=(),
                            checker_spec={"script": "cue_check.py", "mode": "json",
@@ -6625,10 +6738,10 @@ def _run_swept(tmp_path, monkeypatch, *, capture=None, judge=None, restore=None,
     if restore:
         monkeypatch.setattr(rc, "_restore_home", restore)
     if raises is None:
-        return _swept(cfg, cases, "--no-opik", trial_start=trial_start,
+        return _swept(cfg, cases, "--no-writeback", trial_start=trial_start,
                       planned_tools=planned_tools, snapshot_id=snapshot_id)
     with pytest.raises(raises):
-        _swept(cfg, cases, "--no-opik")
+        _swept(cfg, cases, "--no-writeback")
     capability = os.path.join(cfg.report_dir, "capability")
     [run_id] = [name for name in os.listdir(capability) if session_ids.is_run_id(name)]
     return None, rc.run_record.read(os.path.join(capability, run_id))
@@ -6974,7 +7087,10 @@ _REFUSALS_BEFORE_A_RUN = {
     "project_refused": (_SHARED, _DATA, {"project": "fermix-prod"}, 3, "project_refused"),
     "sandbox_refused": (_ISOLATED_SUITE, _ISOLATED_FLAGS, {"sandbox": "standard"}, 3,
                         "sandbox_refused"),
-    "opik_unreachable": (_SHARED, _DATA, {"opik_up": False}, 3, "opik_unreachable"),
+    "opik_unreachable": (_SHARED, _DATA, {"store_up": False}, 3, "opik_unreachable"),
+    "arize_phoenix_unreachable": (_SHARED, _DATA, {"store": "arize_phoenix",
+                                                   "store_up": False}, 3,
+                                  "arize_phoenix_unreachable"),
     "daemon_unreachable": (_SHARED, _DATA, {"daemon_up": False}, 3, "daemon_unreachable"),
     "keeper_would_refuse_a_reset": (_ISOLATED_SUITE, _ISOLATED_FLAGS, {"keeper": 3}, 3,
                                     "reset_refused"),
@@ -7006,16 +7122,13 @@ _UNREFUSED = {"shared": (_SHARED, _DATA, {}),
                   "registry": {"sets": _DELEGATING}})}
 
 
-def _opik(up: bool):
-    """OpikClient as `preconditions` pings it: up, or refusing the connection."""
-    class Opik:
-        def __init__(self, *_args, **_kwargs):
-            pass
-
-        def ping(self):
-            if not up:
-                raise rc.OpikError("connection refused at 127.0.0.1:9")
-    return Opik
+def _ping(up: bool):
+    """A trace store's ping as `preconditions` makes it: up, or refusing the connection
+    in the store's own error."""
+    def ping(store):
+        if not up:
+            raise store.error("connection refused at 127.0.0.1:9")
+    return ping
 
 
 def _keeper_check(code: int):
@@ -7041,18 +7154,18 @@ def _probe_answering(answer):
 
 def _refusal_world(tmp_path, monkeypatch, suite, *, judge="anthropic",
                    home="fermix-capability-eval", project="cap-eval-test", sandbox="strict",
-                   opik_up=True, daemon_up=True, keeper=0, reset_error=None,
+                   store="opik", store_up=True, daemon_up=True, keeper=0, reset_error=None,
                    snapshot="taken", registry=None, admission=_ADMITTED):
     """main()'s whole world for a run that selects `suite` from a holdout under tmp_path
     (--private), every probe at its edge faked and passing unless told otherwise:
-    config.yaml's load (the judge's backend, the eval home's leaf, the Opik project), the
-    home's sandbox settings, Opik's ping, the daemon's reachability, the keeper's `check`
-    (`keeper`: its exit), the planning restore (`reset_error`) and the snapshot it put back
-    (`snapshot`: "taken", "no_id"), the daemon's capability registry and the runner's
-    clock (`registry`: a _Registry's arguments) and the coding admission probe
-    (`admission`: its answer, or what it raises). A run past every gate reaches `_sweep`,
-    which drives nothing and says so in the list returned with the config and the
-    holdout."""
+    config.yaml's load (the judge's backend, the eval home's leaf, the trace store and its
+    project), the home's sandbox settings, the store's ping, the daemon's reachability,
+    the keeper's `check` (`keeper`: its exit), the planning restore (`reset_error`) and
+    the snapshot it put back (`snapshot`: "taken", "no_id"), the daemon's capability
+    registry and the runner's clock (`registry`: a _Registry's arguments) and the coding
+    admission probe (`admission`: its answer, or what it raises). A run past every gate
+    reaches `_sweep`, which drives nothing and says so in the list returned with the
+    config and the holdout."""
     eval_home = tmp_path / home
     workspace = eval_home / "workspace"
     (workspace / ".git").mkdir(parents=True)
@@ -7069,12 +7182,14 @@ def _refusal_world(tmp_path, monkeypatch, suite, *, judge="anthropic",
         report_dir=str(tmp_path / "reports"),
         daemon=SimpleNamespace(fermix_home=str(eval_home)),
         judge=SimpleNamespace(backend=judge, model="judge-model", enabled=False),
-        opik=SimpleNamespace(base_url="http://127.0.0.1:9/api", project=project,
-                             api_key=None, workspace=None, ui_base="http://127.0.0.1:9"),
+        traces=SimpleNamespace(backend=store, base_url="http://127.0.0.1:9/api",
+                               project=project, api_key=None, workspace=None,
+                               ui_base="http://127.0.0.1:9"),
         private_suites=None)
     monkeypatch.setattr(rc.cfgmod, "load", lambda *_a, **_k: cfg)
     tools = _Registry([], **(registry or {}))
-    monkeypatch.setattr(rc, "OpikClient", _opik(opik_up))
+    monkeypatch.setattr(OpikClient, "ping", _ping(store_up))
+    monkeypatch.setattr(ArizePhoenixClient, "ping", _ping(store_up))
     monkeypatch.setattr(driver, "daemon_reachable", lambda _cfg: (
         daemon_up, "" if daemon_up else "daemon.sock refused the connection"))
     monkeypatch.setattr(rc.subprocess, "run", _keeper_check(keeper))
@@ -7216,7 +7331,9 @@ _PLANNING_REFUSALS = {
                                         (*_DATA, "--estimate"), {}, 2),
     "estimate_without_its_judge": (_SHARED, (*_DATA, "--estimate", "--judge"),
                                    {"judge": "none"}, 3),
-    "check_with_opik_down": (_SHARED, ("--check",), {"opik_up": False}, 3),
+    "check_with_opik_down": (_SHARED, ("--check",), {"store_up": False}, 3),
+    "check_with_arize_phoenix_down": (_SHARED, ("--check",), {"store": "arize_phoenix",
+                                                              "store_up": False}, 3),
 }
 
 
@@ -7246,6 +7363,21 @@ def test_tasks_held_out_for_both_seeds_hand_over_the_first_hold_out_that_held_on
     said = capsys.readouterr()
     assert "cap_harbor/low_water" in said.err + said.out
     assert "cap_quay/low_water" in said.err + said.out
+
+
+@pytest.mark.parametrize("store, label, switch", [
+    ("opik", "Opik", "FERMIX_OPIK_ENABLED"),
+    ("arize_phoenix", "Arize Phoenix", "FERMIX_ARIZE_PHOENIX_ENABLED")])
+def test_the_preconditions_name_the_trace_store_the_run_reads_and_its_daemon_switch(
+        tmp_path, monkeypatch, store, label, switch):
+    cfg, _holdout, _opened = _refusal_world(tmp_path, monkeypatch, _SHARED, store=store,
+                                            store_up=False, daemon_up=False)
+    (store_kind, store_why), (daemon_kind, daemon_why) = rc.preconditions(cfg)
+    assert store_kind == f"{store}_unreachable"
+    assert store_why == (f"{label} not reachable at http://127.0.0.1:9/api: "
+                         "connection refused at 127.0.0.1:9")
+    assert daemon_kind == "daemon_unreachable"
+    assert daemon_why.endswith(f"it exports traces only when started with {switch}=1")
 
 
 def test_several_unmet_preconditions_hand_over_the_first_in_check_order_and_say_all(

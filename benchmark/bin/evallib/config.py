@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 
 import yaml
 
+from .traces import BACKENDS as TRACE_BACKENDS
+
 
 def _expand(path: str) -> str:
     if not isinstance(path, str) or not path.strip():
@@ -82,14 +84,17 @@ class DaemonCfg:
 
 
 @dataclass
-class OpikCfg:
+class TracesCfg:
+    """The trace store a run reads (`traces.backend`) and that store's settings, the
+    only ones a runner sees."""
+    backend: str          # opik | arize_phoenix
     base_url: str
     project: str
+    ui_base: str          # where report links point; Phoenix's is its base_url
     poll_timeout_s: int
     poll_interval_s: float
-    ui_base: str
-    # Hosted (Comet cloud) auth — env-only (OPIK_API_KEY / OPIK_WORKSPACE),
-    # never from config.yaml; None for a local unauthenticated Opik.
+    # Hosted (Comet cloud) Opik auth — env-only (OPIK_API_KEY / OPIK_WORKSPACE),
+    # never from config.yaml; None for a local unauthenticated Opik, and for Phoenix.
     api_key: str | None = None
     workspace: str | None = None
 
@@ -127,7 +132,7 @@ class PrivateSuitesCfg:
 @dataclass
 class Config:
     daemon: DaemonCfg
-    opik: OpikCfg
+    traces: TracesCfg
     judge: JudgeCfg
     budgets: BudgetCfg
     usage_limit: UsageLimitCfg
@@ -138,14 +143,71 @@ class Config:
 
     @property
     def env(self) -> dict:
-        """Environment for driving `fermix ask` against the Opik-enabled daemon."""
+        """Environment for driving `fermix ask` against the trace-exporting daemon."""
         e = dict(os.environ)
         e["FERMIX_HOME"] = self.daemon.fermix_home
         return e
 
 
-def load(skill_dir: str, path: str | None = None) -> Config:
-    cfg_path = path or os.path.join(skill_dir, "config.yaml")
+def _store_section(raw: dict, key: str, defaults: dict[str, str],
+                   env: dict[str, str]) -> dict[str, str]:
+    """A store's address settings: each from its env var, else the file, else the
+    default, with no trailing slash on a URL."""
+    section = _section(raw, key)
+    out = {}
+    for name, default in defaults.items():
+        value = _nonempty_string(os.environ.get(env[name], section.get(name, default)),
+                                 f"{key}.{name}")
+        out[name] = value if name == "project" else value.rstrip("/")
+    return out
+
+
+def trace_backend(raw: dict) -> str:
+    """The trace store a run reads: EVAL_TRACE_BACKEND when it is set, else the file's
+    `traces.backend`, else opik. A value that names no store is refused from either
+    source, an empty one included: empty is a value, not unset."""
+    variable = os.environ.get("EVAL_TRACE_BACKEND")
+    backend = variable if variable is not None else _section(raw, "traces").get("backend",
+                                                                                "opik")
+    if backend not in TRACE_BACKENDS:
+        source = "EVAL_TRACE_BACKEND" if variable is not None else "the config file"
+        raise ValueError(f"config `traces.backend` must be {' or '.join(TRACE_BACKENDS)}, "
+                         f"got {backend!r} (from {source})")
+    return backend
+
+
+def _traces(raw: dict) -> TracesCfg:
+    """The active trace store's settings. Only that store's section is resolved: a run
+    never reads the other one."""
+    t = _section(raw, "traces")
+    for key in ("opik", "arize_phoenix"):
+        for moved in ("poll_timeout_s", "poll_interval_s"):
+            if moved in _section(raw, key):
+                raise ValueError(f"config `{key}.{moved}` moved to `traces.{moved}`")
+    backend = trace_backend(raw)
+    poll = {"poll_timeout_s": _positive_int(t.get("poll_timeout_s", 90),
+                                            "traces.poll_timeout_s"),
+            "poll_interval_s": _positive_float(t.get("poll_interval_s", 2),
+                                               "traces.poll_interval_s")}
+    if backend == "arize_phoenix":
+        store = _store_section(
+            raw, "arize_phoenix",
+            {"base_url": "http://localhost:6006", "project": "fermix"},
+            {"base_url": "ARIZE_PHOENIX_BASE_URL",
+             "project": TRACE_BACKENDS["arize_phoenix"].harness_project})
+        return TracesCfg(backend=backend, ui_base=store["base_url"], **store, **poll)
+    store = _store_section(
+        raw, "opik",
+        {"base_url": "http://localhost:5173/api/v1/private", "project": "fermix",
+         "ui_base": "http://localhost:5173"},
+        {"base_url": "OPIK_BASE_URL", "project": TRACE_BACKENDS["opik"].harness_project,
+         "ui_base": "OPIK_UI_BASE"})
+    return TracesCfg(backend=backend, **store, **poll,
+                     api_key=os.environ.get("OPIK_API_KEY") or None,
+                     workspace=os.environ.get("OPIK_WORKSPACE") or None)
+
+
+def _read(cfg_path: str) -> dict:
     try:
         with open(cfg_path, "r", encoding="utf-8") as fh:
             raw = yaml.safe_load(fh) or {}
@@ -153,9 +215,20 @@ def load(skill_dir: str, path: str | None = None) -> Config:
         raise ValueError(f"invalid YAML in {cfg_path}: {exc}") from exc
     if not isinstance(raw, dict):
         raise ValueError("config top level must be a map")
+    return raw
+
+
+def load_trace_backend(cfg_path: str) -> str:
+    """The trace store a run loading `cfg_path` reads, and nothing else of it: for a
+    caller that starts or drives the daemon the run reads (capability-daemon.sh, through
+    bin/trace_backend.py, and run_arms.py)."""
+    return trace_backend(_read(cfg_path))
+
+
+def load(skill_dir: str, path: str | None = None) -> Config:
+    raw = _read(path or os.path.join(skill_dir, "config.yaml"))
 
     d = _section(raw, "daemon")
-    o = _section(raw, "opik")
     j = _section(raw, "judge")
     b = _section(raw, "budgets")
     r = _section(raw, "report")
@@ -173,23 +246,7 @@ def load(skill_dir: str, path: str | None = None) -> Config:
             os.environ.get("FERMIX_EVAL_TIMEOUT_MS", d.get("default_timeout_ms", 300000)),
             "daemon.default_timeout_ms"),
     )
-    base_url = _nonempty_string(
-        os.environ.get("OPIK_BASE_URL", o.get("base_url", "http://localhost:5173/api/v1/private")),
-        "opik.base_url")
-    project = _nonempty_string(
-        os.environ.get("OPIK_PROJECT", o.get("project", "fermix")), "opik.project")
-    ui_base = _nonempty_string(
-        os.environ.get("OPIK_UI_BASE", o.get("ui_base", "http://localhost:5173")),
-        "opik.ui_base")
-    opik = OpikCfg(
-        base_url=base_url.rstrip("/"),
-        project=project,
-        poll_timeout_s=_positive_int(o.get("poll_timeout_s", 90), "opik.poll_timeout_s"),
-        poll_interval_s=_positive_float(o.get("poll_interval_s", 2), "opik.poll_interval_s"),
-        ui_base=ui_base.rstrip("/"),
-        api_key=os.environ.get("OPIK_API_KEY") or None,
-        workspace=os.environ.get("OPIK_WORKSPACE") or None,
-    )
+    traces = _traces(raw)
     backend = os.environ.get("EVAL_JUDGE_BACKEND", j.get("backend", "anthropic"))
     if backend not in ("anthropic", "openai", "none"):
         raise ValueError("config `judge.backend` must be anthropic, openai or none")
@@ -223,7 +280,7 @@ def load(skill_dir: str, path: str | None = None) -> Config:
         raise ValueError("config `policy.rubric_failures` must be fail or warn")
     return Config(
         daemon=daemon,
-        opik=opik,
+        traces=traces,
         judge=judge,
         budgets=budgets,
         usage_limit=usage_limit,

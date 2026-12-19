@@ -29,6 +29,27 @@ common commands.
   mix fermix.dev
   ```
 
+**The trace store.** The runners grade the traces the daemon exported, read from the
+store `traces.backend` names in `config.yaml` (`behavioral_config.yaml` for
+`run_eval.py`): `opik`, the default, or `arize_phoenix`. `EVAL_TRACE_BACKEND` overrides
+it for one run. Each store's address and project are its own section: `opik`
+(`OPIK_BASE_URL`, `OPIK_PROJECT`) and `arize_phoenix` (`ARIZE_PHOENIX_BASE_URL`, default
+`http://localhost:6006`, and `ARIZE_PHOENIX_PROJECT`). The daemon must export to the store
+and project the run reads: `FERMIX_OPIK_ENABLED=1 FERMIX_OPIK_PROJECT=<project>` for Opik,
+`FERMIX_ARIZE_PHOENIX_ENABLED=1 FERMIX_ARIZE_PHOENIX_PROJECT=<project>` for Arize Phoenix
+(a daemon may export to both). The graders are the same either way, but `max_cost_usd` is
+checked only when the store prices the turn's model, and Arize Phoenix prices current
+models that local Opik does not: a run reading Phoenix checks cost ceilings that the same
+run reading Opik reports as n/a, and those ceilings were calibrated in July. A capability
+run writes its results back to the store it read (`evallib/experiments.py`): the task set
+as a dataset, the run as an experiment with metadata `{run_id, config_id}`, and
+`cap_task_success`, `cap_pass_hat_k` and `cap_trial_success` on the daemon's traces, as
+Opik feedback scores or Arize Phoenix trace annotations. In Arize Phoenix each traced
+trial is also a run of its task's example, carrying its trace and a `cap_trial_success`
+evaluation. The leaderboard is saved first; a write that fails is one line on stderr,
+and the row then has no experiment id (or keeps it, when only the scores failed).
+`--no-writeback` skips the write-back to either store.
+
 The production home `~/.fermix` is always forbidden. Only
 `isolated_mutation`, `external_write`, `desktop_input`, and `destructive` runs
 must move to a disposable eval/e2e home and project. For those runs, use a strict
@@ -83,7 +104,7 @@ Verify everything is ready:
 
 ```sh
 cd benchmark
-uv run bin/run_eval.py --check     # development behavioral daemon + Opik
+uv run bin/run_eval.py --check     # development behavioral daemon + trace store
 uv run bin/run_eval.py --check --judge  # also preflight the restricted judge route
 uv run bin/run_capability.py --check --judge  # capability + judge preflight
 ```
@@ -92,8 +113,9 @@ uv run bin/run_capability.py --check --judge  # capability + judge preflight
 tests. Behavioral and capability E2E commands do not invoke it implicitly. It is the
 same set on every machine, the gate and CI included: no test in it reads or writes a
 service it did not start itself, so an Opik that happens to be up changes nothing
-(`bin/test_experiments.py` holds the Opik writer to its requests against a server of
-its own), and no test skips by what the machine holds. A run that passes prints
+(`bin/test_experiments.py` and `bin/test_arize_phoenix_experiments.py` hold the Opik and
+Arize Phoenix writers to their requests against servers of their own), and no test skips
+by what the machine holds. A run that passes prints
 nothing of the code it tests: a test of a failure path reads what the code logs or
 prints and asserts it, so a traceback in the output always means a failure.
 `bin/test_developer_set.py` holds the set to both.
@@ -108,6 +130,14 @@ with no trace, is a failure, never a skip. To keep it off the dev project's trac
 ```sh
 OPIK_PROJECT=fermix-capability-eval make opik-live
 ```
+
+`make arize-phoenix-live` is its Arize Phoenix twin, run only when asked for too. It
+writes to the Phoenix that `config.yaml`'s `arize_phoenix` section points at (or
+`ARIZE_PHOENIX_BASE_URL`), never to a project of yours: it makes a project of three
+invented traces and, through the runner's own write path, a dataset, an experiment, its
+runs and evaluations and the trace annotations, all named `fermix-writeback-probe-<run>`.
+It reads each back, proves a second write of the same run adds nothing and a changed task
+is updated in place, then deletes all of it. A Phoenix it cannot reach is a failure.
 
 ---
 
@@ -255,7 +285,7 @@ one decided the outcome:
 | `0` | measurement valid, leaderboard written, release gate green — or not applicable: a soft-only (taste) selection such as `cap_response_quality` is a directional signal with no release verdict, and prints *"release gate: not applicable — soft taste axis"* |
 | `1` | the run's own record (`run.json`, `trials.jsonl`) or its invocation's could not be written (full or failing storage): the sweep stops where it stands, nothing after the last durable record is driven or scored, the run and its invocation read as unfinished, and there is no verdict |
 | `2` | usage / selection / argument refusal — nothing was driven |
-| `3` | preconditions (Opik or daemon down, a judge it could not use, whether `--check` (the release wrapper's preflight) or the planning gate before any run or `--estimate` finds it, a reset the keeper would refuse for a run that starts every trial from the eval home's snapshot, the eval home's engine refusing coding launches, or its admission probe failing, before a sweep that holds a delegated task (*A delegated task's coding admission is asked first*, below), a trial's starting state that could not be put back before any trial had finished, the restore a run on the disposable home takes before it reads what it is planned on, or a snapshot id that restore left unreadable, or a registry that never held still after it) |
+| `3` | preconditions (the trace store or daemon down, a judge it could not use, whether `--check` (the release wrapper's preflight) or the planning gate before any run or `--estimate` finds it, a reset the keeper would refuse for a run that starts every trial from the eval home's snapshot, the eval home's engine refusing coding launches, or its admission probe failing, before a sweep that holds a delegated task (*A delegated task's coding admission is asked first*, below), a trial's starting state that could not be put back before any trial had finished, the restore a run on the disposable home takes before it reads what it is planned on, or a snapshot id that restore left unreadable, or a registry that never held still after it) |
 | `4` | measurement INVALID — no route served the sweep once its trials ran: no trace names a model, whatever `--config-id` says (the one exception is a selection every task of which reaches no model by design, typed owner commands and app drives with no `say`: it is reported on the `no-model` row and exits by its trials; a run with an invalid trial, or whose task set changed, is that invalid measurement, whatever its traces name), missing trace evidence, a checker/evaluator failure, a delegated trial's coding launch the host withheld (a resource refusal or the owner's acknowledgment gate), more than one route, a task set that changed while the run ran (its tasks hash, read again as it finalizes, differs from the one its plan sealed, or cannot be read again), a usage limit, invalidated auth, an unavailable judge, or a trial's starting state (the home's snapshot, the one its plan sealed, the capabilities its run was planned on advertised again, a task's jobs and reminders, a coding admission probe that could not answer) that could not be put back once a trial had finished. No leaderboard row. No route is found at report time and kept in `run.json` alone, with the sentence on stderr; the five kinds after it are found at report time too and keep `results.invalid.json` + a banner-marked report for diagnosis; the abort kinds stop the sweep where it stood, print the reason to stderr and leave the run `interrupted` (its `run.json` names the reason and the trial it stopped on, its `trials.jsonl` keeps every trial that finished), because there is no completed set of outcomes to score. A starting state not put back before any trial finished is interrupted the same way, on exit `3`: nothing was measured |
 | `5` | measurement valid and recorded, release gate RED |
 
@@ -370,8 +400,13 @@ Under the hood (`bin/capability-daemon.sh` + `bin/seed_capability_home.py`) it:
    prior sweep can't make a later fresh `skill_create` fail "already exists".
 2. **Starts it in the background, through its keeper** — `bin/eval_daemon_keeper.py`,
    one process that owns the daemon for its whole life: it starts `mix fermix.dev
-   --no-web --no-realtime` with `FERMIX_OPIK_PROJECT=fermix-capability-eval` and a
-   headless browser, holds that environment in its own memory (never on disk) and the
+   --no-web --no-realtime` exporting its traces to `fermix-capability-eval` in the store
+   the capability runners read, by their own rule (`traces.backend` in `config.yaml`, or
+   `EVAL_TRACE_BACKEND`, an empty or unknown one refused): `FERMIX_OPIK_ENABLED=1
+   FERMIX_OPIK_PROJECT=…` for `opik`,
+   `FERMIX_ARIZE_PHOENIX_ENABLED=1 FERMIX_ARIZE_PHOENIX_PROJECT=…` for `arize_phoenix`
+   (never a switch the caller's environment carries, and none with `FERMIX_CAP_TRACES=0`),
+   and a headless browser, holds that environment in its own memory (never on disk) and the
    id of the snapshot `up` took, and is the only thing that ever stops, restores and
    starts the daemon again (`capability-daemon.sh reset`, which both runners ask for
    before every trial of a run on the disposable home, and once before such a run reads
@@ -381,8 +416,8 @@ Under the hood (`bin/capability-daemon.sh` + `bin/seed_capability_home.py`) it:
    restarted daemon therefore has `up`'s environment, never a runner's, and a reset is
    refused on exit 3, replacing nothing, when no keeper runs for the home (a daemon
    started by hand), when a daemon the keeper did not start answers it, when the
-   snapshot was taken again since `up`, or when the run reads another Opik project than
-   the daemon exports to; `capability-daemon.sh check` asks the same and that the daemon
+   snapshot was taken again since `up`, or when the run reads a trace store and project
+   the daemon does not export to; `capability-daemon.sh check` asks the same and that the daemon
    answers, changes nothing, and is what the runners ask before any spend. A fresh `up`
    starts a new `daemon.log`; every reset appends to it, under a line naming the start.
    The keeper serves one request at a time over `<home>/keeper.sock` and survives
@@ -433,7 +468,7 @@ Under the hood (`bin/capability-daemon.sh` + `bin/seed_capability_home.py`) it:
    on exit 3. The preflight checks each
    sweep, in sweep order, as it will run: `bin/tier.sh --check <tier>` with the sweep's
    own environment, so the runner's `--check` sees what the sweep would (the eval home's
-   isolation settings, Opik and the daemon reachable, and for the judged private tier the
+   isolation settings, the trace store and the daemon reachable, and for the judged private tier the
    judge's credential, resolved where `tier.sh` resolves it). A private sweep whose judge
    has no credential therefore stops the run before the public sweep spends anything;
    the first check that fails gives the run its code. `CAPABILITY_PRIVATE=0` checks no
@@ -525,7 +560,8 @@ the same way. Each way out below is a sequence that works from the state it name
 | the keeper's own daemon runs and does not answer `hello` (hung) | `up`, `check`, `reset` (naming its pid) | `down`, which stops it, then `up` |
 | another process answers the home and cannot say which process it is | `up`, `check`, `reset`, `down` | find it (`lsof <home>/daemon.sock`), stop it, then `up` (`down` and `up` while a keeper runs) |
 | the snapshot was taken again since `up`, or is gone | `check`, `reset` | `down`, then `up` |
-| the daemon exports to another Opik project than the run reads | `check`, `reset`, `up` with that `FERMIX_CAP_PROJECT` | `down`, then `FERMIX_CAP_OPIK=1 FERMIX_CAP_PROJECT=<project> up` |
+| the daemon does not export to the trace store and project the run reads (both are named) | `check`, `reset`, `up` with that `FERMIX_CAP_PROJECT` | `down`, then `FERMIX_CAP_TRACES=1 EVAL_TRACE_BACKEND=<store> FERMIX_CAP_PROJECT=<project> up` |
+| the keeper is from an `up` before the trace store was chosen, so it cannot say where its daemon exports | `check`, `reset`, `up` | `down`, then `up` |
 | a reset failed: its restore failed or ran past 60 s, or the daemon it started exited during its boot or never answered as itself within `READY_TIMEOUT` (it says what it stopped, restored and started; `check` says the same until a start) | `reset`, then `up`, `check` | fix what `daemon.log` says, then `down` and `up` |
 | `up`'s daemon exited during its boot, or never answered as itself within `READY_TIMEOUT` (its keeper stopped it, and itself) | `up` (with the log's last lines) | fix what `daemon.log` says, then `up` |
 | a daemon that never answered as itself within `READY_TIMEOUT` could not be stopped either, it or what it had started (neither `up` nor `reset` then says that nothing runs for the home) | `up`, `reset`, then `check` | end what `daemon.log` names, then `down` and `up` |
@@ -562,7 +598,7 @@ Useful flags on `bin/run_capability.py`:
 | `--confirm-daemon-isolated` | attest that an isolated-profile run is using the declared disposable daemon |
 | `--confirm-isolated-env` | attest selected `isolated_mutation` tasks use the disposable capability home/workspace |
 | `--confirm-cost` | acknowledge selected `expensive` cases may spawn several billed calls |
-| `--private` | run the private holdout (`private_suites.dir` in config.yaml, or `--private-data <dir>`, OUTSIDE the repo) under a separate local `:private` row; skips Opik dataset/experiment/feedback writeback, but candidate turns still appear in the configured Opik trace store |
+| `--private` | run the private holdout (`private_suites.dir` in config.yaml, or `--private-data <dir>`, OUTSIDE the repo) under a separate local `:private` row; skips the trace store's dataset/experiment/score write-back, but candidate turns still appear in the configured trace store |
 | `--config-id NAME` | override the auto-detected row label (needed to rank `openai` vs `openai_codex` — both report as `openai`) |
 | `--estimate` | print the plan and exit |
 | `--rank-only` | re-render the leaderboard, drive nothing |
@@ -938,7 +974,9 @@ mix fermix.eval.matrix        # JSON: every provider + its curated models
 
    `OPIK_PROJECT` must be the project `up` started the daemon with
    (`FERMIX_CAP_PROJECT`, default `fermix-capability-eval`): the keeper refuses a reset
-   for a run that reads another.
+   for a run that reads another. When the run reads Arize Phoenix (`traces.backend:
+   arize_phoenix`, or `EVAL_TRACE_BACKEND=arize_phoenix` given to both `up` and the run),
+   give the run `ARIZE_PHOENIX_PROJECT` in place of `OPIK_PROJECT`.
 
 3. **Stop the home**: `bin/capability-daemon.sh down`. Skip it and the next model's `up`
    finds the home up, says "already up" and changes nothing, so the next sweep scores
@@ -1015,7 +1053,7 @@ Notes:
 | Goal | Command | Notes |
 |---|---|---|
 | Behavioral regression (did a change break anything) | `make regression` | 23-case `host-safe-core`, independent external Claude judge, development daemon |
-| Overfitting check (public vs held-out) | put your held-out suites in a dir OUTSIDE the repo, set `private_suites.dir` in config.yaml, run `… --private`, compare the `provider/model` vs `…:private` rows | golds stay out of the repo and no held-out dataset/experiment is written; candidate prompts/replies still enter the configured Opik trace project, so choose project separation appropriate to the data; see `suites/capability/private/holdout.example.yaml` |
+| Overfitting check (public vs held-out) | put your held-out suites in a dir OUTSIDE the repo, set `private_suites.dir` in config.yaml, run `… --private`, compare the `provider/model` vs `…:private` rows | golds stay out of the repo and no held-out dataset/experiment is written; candidate prompts/replies still enter the configured trace project, so choose project separation appropriate to the data; see `suites/capability/private/holdout.example.yaml` |
 | **Uplift** (Fermix vs raw model) | `make baseline` then `bin/run_uplift.py --fermix <results.json> --baseline <results.json>` | needs `EVAL_BASELINE_API_KEY` + `EVAL_BASELINE_MODEL` (same model the Fermix arm served). The claim is **the whole Fermix system vs a raw single call**, not the contribution of tools — the arms also differ in scaffold, memory and execution policy |
 | **Configuration arms** (Fermix against another Fermix) | `make arms ARMS=arms/<name>.yaml` | one task selection against several daemon CONFIGURATIONS — §5e |
 | Raw-intelligence baseline (Tier 0) | `make lmeval` (dry-run prints the `lm_eval` command) | needs `pip install lm-eval` + key |

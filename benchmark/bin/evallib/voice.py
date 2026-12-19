@@ -55,7 +55,7 @@ latency: that belongs to the native app.
 What the daemon said is recorded frame by frame (`state`, `call_ready`,
 `caption`, `task`, `usage`, `error`, `playback_stop`, `call_ended`, and
 `audio_delta` by size only) and becomes the `wire.*` gates (`wire_gates`). The
-call's Opik trace, whose root is the call (`voice_live:<n>`) and into which
+call's trace, whose root is the call (`voice_live:<n>`) and into which
 every backend task turn (`voice_delegation_<n>`, `parent_session` = the call)
 nests, is found by `poll_call_trace` and graded by the ordinary gates.
 
@@ -82,7 +82,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from .grade import GateResult
-from .opik import parse_ts
+from .traces import parse_ts
 
 PROTOCOL_VERSION = 6
 SOCKET_NAME = "realtime.sock"
@@ -1173,10 +1173,9 @@ def find_call_trace(client, call_id: str, provider_session_id: str | None,
     if not call_id:
         raise ValueError("call_id must be non-empty")
     # The lookup lives with the driver because the call's root is found by its
-    # name, not by a thread; `_filtered_traces` already bounds and pages it.
-    filters = [{"field": "name", "operator": "=", "value": call_id}]
+    # name, not by a thread; the store's `list_candidates` already bounds and pages it.
     candidates = []
-    for trace in client._filtered_traces(filters, after):
+    for trace in client.list_candidates(after, name=call_id):
         if trace.get("name") != call_id:
             continue
         started = parse_ts(trace.get("start_time"))
@@ -1191,7 +1190,7 @@ def find_call_trace(client, call_id: str, provider_session_id: str | None,
 
 def poll_call_trace(client, call_id: str, provider_session_id: str | None,
                     after: datetime | None, timeout_s: float, interval_s: float) -> dict | None:
-    """Block until the call's trace appears in Opik, or None at the timeout."""
+    """Block until the call's trace appears in the trace store, or None at the timeout."""
     if timeout_s < 0 or interval_s <= 0:
         raise ValueError("timeout_s must be non-negative and interval_s must be positive")
     deadline = time.monotonic() + timeout_s

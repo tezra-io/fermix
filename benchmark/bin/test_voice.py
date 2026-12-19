@@ -1438,7 +1438,7 @@ def _cfg():
     return SimpleNamespace(
         budgets=SimpleNamespace(max_cost_usd=2.0, max_duration_ms=240_000),
         daemon=SimpleNamespace(fermix_home="/nowhere", default_timeout_ms=1_000),
-        opik=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1, ui_base="http://opik"),
+        traces=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1, ui_base="http://opik"),
         rubric_failures="fail")
 
 
@@ -1511,6 +1511,9 @@ class _Traces:
             {"id": "s4", "type": "tool", "name": "shell", "parent_span_id": "s2",
              "start_time": "2026-10-17T09:00:06Z"}]
 
+    def trace_url(self, trace_id):
+        return f"http://store/traces/{trace_id}"
+
     def await_complete(self, found):
         assert found is self.trace
         return dict(self.trace), list(self.spans)
@@ -1553,7 +1556,8 @@ def _graded_goodbye(tmp_path, monkeypatch, trace):
                                          expect={"reply_not_matches": "\\?\\s*$"})
     monkeypatch.setattr(voice, "drive", lambda *_a, **_k: _m96_evidence(_greeted_goodbye()))
     monkeypatch.setattr(voice, "poll_call_trace", lambda *_a, **_k: trace)
-    client = SimpleNamespace(await_complete=lambda found: (dict(found), []))
+    client = SimpleNamespace(await_complete=lambda found: (dict(found), []),
+                             trace_url=lambda trace_id: f"http://store/traces/{trace_id}")
     return run_eval.run_voice_case(_cfg(), client, suite, scenario, case, "run1", 1, False)
 
 
@@ -1612,12 +1616,12 @@ def test_the_call_trace_is_the_one_named_for_the_call_after_it_started():
     seen = []
 
     class Client:
-        def _filtered_traces(self, filters, since):
-            seen.append(filters)
+        def list_candidates(self, since, *, name=None, thread=None):
+            seen.append((since, name, thread))
             return rows
 
     assert voice.find_call_trace(Client(), "voice_live:3", "sess_7", after) is good
-    assert seen == [[{"field": "name", "operator": "=", "value": "voice_live:3"}]]
+    assert seen == [(after, "voice_live:3", None)]
     rows.append(dict(good, id="t-twin"))
     assert voice.find_call_trace(Client(), "voice_live:3", "sess_7", after) is None
 

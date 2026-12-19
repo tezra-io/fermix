@@ -32,8 +32,8 @@
 # `run`'s preflight checks each component it will sweep, in sweep order (public, then
 # private), as that sweep will run: `tier.sh --check` on its tier, with the sweep's own
 # environment, so the runner's own --check sees what the sweep would (the eval home's
-# isolation settings, Opik and the daemon reachable, and the judge's credential for the
-# judged private tier, resolved where tier.sh resolves it). The first check that fails
+# isolation settings, the trace store and the daemon reachable, and the judge's credential
+# for the judged private tier, resolved where tier.sh resolves it). The first check that fails
 # ends the run before either sweep spends anything, with that check's code. A run with
 # the private component left out (CAPABILITY_PRIVATE=0) checks no judge.
 #
@@ -89,14 +89,24 @@
 # `reset` and `check` exit 3, with the reason and what to do from there, and replace
 # nothing when no such keeper runs for the home (a daemon started by hand, say), when a
 # daemon it did not start answers the home, when the snapshot was taken again since its
-# `up`, or (FERMIX_CAP_PROJECT set) when the daemon exports to another Opik project.
+# `up`, or (FERMIX_CAP_PROJECT set) when the daemon does not export to the store and
+# project the run reads.
+#
+# The trace store is the one the capability runners read, resolved by their own rule
+# (bin/trace_backend.py): EVAL_TRACE_BACKEND when set, else config.yaml `traces.backend`,
+# else opik; an empty or unknown value is refused (exit 2) before anything is touched. `up`
+# starts the daemon with that store's switch and FERMIX_CAP_PROJECT as its project
+# (FERMIX_OPIK_ENABLED=1 FERMIX_OPIK_PROJECT, or FERMIX_ARIZE_PHOENIX_ENABLED=1
+# FERMIX_ARIZE_PHOENIX_PROJECT), never with a switch the caller's environment carries;
+# `run` hands its runners the same store and project (OPIK_PROJECT or
+# ARIZE_PHOENIX_PROJECT).
 #
 # Override the home with FERMIX_CAP_HOME (leaf must contain 'eval' or 'e2e'; reset
 # refuses any other home before it stops or touches anything: eval_home_state.py).
-# CI knobs: FERMIX_CAP_PROJECT overrides the Opik project; FERMIX_CAP_SEED_ARGS
+# CI knobs: FERMIX_CAP_PROJECT overrides the trace project; FERMIX_CAP_SEED_ARGS
 # passes extra flags to seed_capability_home.py (e.g. the explicit --provider/
-# --model CI mode, or --cues for the cue suites); FERMIX_CAP_OPIK=0 starts the daemon without the Opik
-# exporter (macOS smoke boxes have no Opik).
+# --model CI mode, or --cues for the cue suites); FERMIX_CAP_TRACES=0 starts the daemon
+# with no trace export (macOS smoke boxes have no trace store).
 #
 # The seed records the runners' fixture-server port in
 # eval-fixtures/fixture_server.json, and the daemon starts with
@@ -113,6 +123,9 @@ PROJECT="${FERMIX_CAP_PROJECT:-fermix-capability-eval}"
 BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"      # benchmark/bin
 BENCH="$(cd "$BIN_DIR/.." && pwd)"                            # benchmark
 REPO_ROOT="$(cd "$BENCH/.." && pwd)"                          # umbrella root
+# The store the capability runners read, by their own rule; refused (exit 2, the reason
+# on stderr) as they refuse it.
+BACKEND="$("$BIN_DIR/trace_backend.py" "$BENCH/config.yaml")" || exit 2
 PIDFILE="$HOME_DIR/daemon.pid"
 KEEPER_PIDFILE="$HOME_DIR/keeper.pid"
 KEEPER="$BIN_DIR/eval_daemon_keeper.py"
@@ -158,8 +171,8 @@ up() {
   # keeper whose daemon exited, a daemon whose keeper is gone, one started by hand) is
   # refused with what clears it; only a home where nothing runs is seeded and started.
   local found=0
-  "$KEEPER" ask check "$HOME_DIR" --for-up ${FERMIX_CAP_PROJECT:+--project "$FERMIX_CAP_PROJECT"} \
-    || found=$?
+  "$KEEPER" ask check "$HOME_DIR" --for-up \
+    ${FERMIX_CAP_PROJECT:+--backend "$BACKEND" --project "$FERMIX_CAP_PROJECT"} || found=$?
   case "$found" in
     0) log "daemon already up (keeper pid $(cat "$KEEPER_PIDFILE"))"; return 0 ;;
     4) acquired=1 ;;
@@ -260,8 +273,17 @@ start_keeper() {
   # starts the daemon with it, and starts it with it again on every reset. A fresh up
   # starts a new log; the keeper marks each start in it and appends.
   log "starting disposable daemon (no web/realtime); log: $LOGFILE"
-  local -a opik_env=(FERMIX_OPIK_ENABLED=1 FERMIX_OPIK_PROJECT="$PROJECT")
-  if [ "${FERMIX_CAP_OPIK:-1}" = "0" ]; then opik_env=(); fi
+  # The daemon exports to the store the runners read, under the run's project, or
+  # nowhere with FERMIX_CAP_TRACES=0; a switch in the caller's environment never reaches
+  # it (`env -u` below drops each first).
+  local -a trace_env=()
+  if [ "${FERMIX_CAP_TRACES:-1}" != "0" ]; then
+    case "$BACKEND" in
+      opik) trace_env=(FERMIX_OPIK_ENABLED=1 FERMIX_OPIK_PROJECT="$PROJECT") ;;
+      arize_phoenix) trace_env=(FERMIX_ARIZE_PHOENIX_ENABLED=1
+                                FERMIX_ARIZE_PHOENIX_PROJECT="$PROJECT") ;;
+    esac
+  fi
   # The fixture origin only from this home's manifest; never one the caller's
   # environment carries (`env -u` below drops it first).
   local -a fixture_env=()
@@ -282,7 +304,9 @@ start_keeper() {
   # for Grok) is the invented one the seed stored; that variable in the caller's
   # environment would overlay it at boot (config/runtime.exs), so that home's
   # daemon starts without it.
-  local -a drop_env=(-u FERMIX_EVAL_FIXTURE_ORIGIN -u EVAL_KEEPER_ENV_END)
+  local -a drop_env=(-u FERMIX_EVAL_FIXTURE_ORIGIN -u EVAL_KEEPER_ENV_END
+    -u FERMIX_OPIK_ENABLED -u FERMIX_OPIK_PROJECT
+    -u FERMIX_ARIZE_PHOENIX_ENABLED -u FERMIX_ARIZE_PHOENIX_PROJECT)
   if [ -f "$HOME_DIR/eval-fixtures/phone_calls.json" ]; then
     if [ ! -f "$FIXTURE_MANIFEST" ]; then
       log "refusing to start: phone calls are on but $FIXTURE_MANIFEST is missing, so the"
@@ -297,7 +321,7 @@ start_keeper() {
   local -a daemon_env=("${drop_env[@]}"
     PATH="$daemon_path"
     FERMIX_HOME="$HOME_DIR"
-    ${opik_env[@]+"${opik_env[@]}"}
+    ${trace_env[@]+"${trace_env[@]}"}
     FERMIX_BROWSER_HEADLESS=1
     ${fixture_env[@]+"${fixture_env[@]}"})
   : >"$LOGFILE"
@@ -369,7 +393,8 @@ down() {
 # started answers: it refuses (exit 3, the reason on stderr) before it stops anything.
 ask_keeper() {
   "$BIN_DIR/eval_home_state.py" check "$HOME_DIR" >/dev/null || return "$REFUSED"
-  "$KEEPER" ask "$1" "$HOME_DIR" ${FERMIX_CAP_PROJECT:+--project "$FERMIX_CAP_PROJECT"}
+  "$KEEPER" ask "$1" "$HOME_DIR" \
+    ${FERMIX_CAP_PROJECT:+--backend "$BACKEND" --project "$FERMIX_CAP_PROJECT"}
 }
 
 reset() {
@@ -413,12 +438,18 @@ component_tier() {
   esac
 }
 
-# tier.sh as a sweep runs it: from benchmark/, against the disposable home and its Opik
-# project, every attestation granted. A component's check runs through it too, so it
-# sees the environment its sweep will, the judge's key resolved the same way.
+# tier.sh as a sweep runs it: from benchmark/, against the disposable home, the trace
+# store its daemon exports to and its project, every attestation granted. A component's
+# check runs through it too, so it sees the environment its sweep will, the judge's key
+# resolved the same way.
 tier_as_swept() {
-  ( cd "$BENCH" && FERMIX_EVAL_HOME="$HOME_DIR" OPIK_PROJECT="$PROJECT" \
-      CONFIRM_DAEMON_ISOLATED=1 CONFIRM_ISOLATED_ENV=1 CONFIRM_COST=1 \
+  local project_env
+  case "$BACKEND" in
+    opik) project_env=OPIK_PROJECT ;;
+    arize_phoenix) project_env=ARIZE_PHOENIX_PROJECT ;;
+  esac
+  ( cd "$BENCH" && env FERMIX_EVAL_HOME="$HOME_DIR" EVAL_TRACE_BACKEND="$BACKEND" \
+      "$project_env=$PROJECT" CONFIRM_DAEMON_ISOLATED=1 CONFIRM_ISOLATED_ENV=1 CONFIRM_COST=1 \
       "$BIN_DIR/tier.sh" "$@" )
 }
 

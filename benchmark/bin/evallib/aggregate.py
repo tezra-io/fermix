@@ -143,9 +143,10 @@ RUNNER_REFUSALS = {
     "attestation_missing": (2, "runner"),     # an operator attestation the run needs
     "judge_unavailable": (3, "judge"),        # the judge the selection needs is unusable
     "home_refused": (3, "home"),              # a FERMIX_HOME this runner never drives
-    "project_refused": (3, "observer"),       # an Opik project it never writes to
+    "project_refused": (3, "observer"),       # a trace project it never writes to
     "sandbox_refused": (3, "home"),           # the home's sandbox settings
     "opik_unreachable": (3, "observer"),      # Opik did not answer
+    "arize_phoenix_unreachable": (3, "observer"),  # Arize Phoenix did not answer
     "daemon_unreachable": (3, "daemon"),      # the daemon did not answer
     "reset_refused": (3, "home"),             # the keeper would refuse a reset
     "restore_failed": (3, "home"),            # the planning restore, or its snapshot id

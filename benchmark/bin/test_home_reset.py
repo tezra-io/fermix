@@ -42,6 +42,7 @@ import run_capability as rc  # noqa: E402
 import run_eval  # noqa: E402
 import seed_capability_home as seed  # noqa: E402
 from evallib import companion, grade, report, safe_rm, suites  # noqa: E402
+from evallib.traces import BACKENDS  # noqa: E402
 
 DAEMON_SCRIPT = os.path.join(HERE, "capability-daemon.sh")
 SCRIPT_TIMEOUT_S = 120
@@ -364,8 +365,16 @@ def _seeded_home(root: Path, leaf: str = "cap-eval") -> Path:
     return home
 
 
+# Where a daemon exports its traces, and which store a run reads: the host's own never
+# reach a spec, which sets what it means.
+TRACE_VARS = ("EVAL_TRACE_BACKEND",
+              *(name for store in BACKENDS.values()
+                for name in (store.daemon_switch, store.daemon_project)))
+
+
 def _script_env(home: Path, drop: tuple = (), **extra) -> dict[str, str]:
-    env = {**os.environ, "FERMIX_CAP_HOME": str(home), "FERMIX_CAP_OPIK": "0",
+    host = {k: v for k, v in os.environ.items() if k not in TRACE_VARS}
+    env = {**host, "FERMIX_CAP_HOME": str(home), "FERMIX_CAP_TRACES": "0",
            "READY_TIMEOUT": "30", **extra}
     for name in drop:
         env.pop(name, None)
@@ -402,7 +411,11 @@ def _up(home: Path, seed_args: str = "", **extra) -> subprocess.CompletedProcess
 
 PROJECT = "fermix-capability-eval"
 # A home whose daemon exports to the runners' project, as `up` starts it by default.
-EXPORTING = {"FERMIX_CAP_OPIK": "1", "FERMIX_CAP_PROJECT": PROJECT}
+EXPORTING = {"FERMIX_CAP_TRACES": "1", "FERMIX_CAP_PROJECT": PROJECT}
+# A caller's own trace switches, which `up` never hands its daemon: the shared home's
+# `up` runs with them, so every spec on it checks they stay out.
+CALLER_EXPORTS = {"FERMIX_ARIZE_PHOENIX_ENABLED": "1",
+                  "FERMIX_ARIZE_PHOENIX_PROJECT": "from-the-caller"}
 # The caller's locale, which the shared home's `up` runs without (CPython then coerces
 # its own: the daemon must not inherit what the keeper's interpreter added).
 LOCALE = ("LANG", "LC_ALL", "LC_CTYPE")
@@ -412,9 +425,9 @@ LOCALE = ("LANG", "LC_ALL", "LC_CTYPE")
 SERVICE = {"INVOCATION_ID": "5d1c0a7e94b34f2c8e6a3b9d0f1e2c47"}
 
 
-def _cfg(home: Path, project: str = PROJECT) -> SimpleNamespace:
+def _cfg(home: Path, project: str = PROJECT, backend: str = "opik") -> SimpleNamespace:
     return SimpleNamespace(daemon=SimpleNamespace(fermix_home=str(home)),
-                           opik=SimpleNamespace(project=project))
+                           traces=SimpleNamespace(backend=backend, project=project))
 
 
 def _check(home: Path, **extra) -> subprocess.CompletedProcess:
@@ -746,7 +759,7 @@ class _SharedHome:
         given = {"PATH": f"{self.stubs}{os.pathsep}{os.environ['PATH']}",
                  "FAKE_DAEMON_WRITES": "0", "EVAL_PROBE_ENV": "from-up",
                  "FERMIX_EVAL_FIXTURE_ORIGIN": "http://127.0.0.1:1", **EXPORTING, **SERVICE,
-                 **extra}
+                 **CALLER_EXPORTS, **extra}
         self.caller = _script_env(self.home, LOCALE, FERMIX_CAP_SEED_ARGS=EXPLICIT, **given)
         return _up(self.home, drop=LOCALE, **given)
 
@@ -828,7 +841,8 @@ def test_a_daemon_has_exactly_the_environment_the_script_built_at_every_start(sh
                     ANTHROPIC_API_KEY="sk-ant-invented-judge-key")
     assert reset.returncode == 0, reset.stderr
     port = json.loads((home / seed.FIXTURE_MANIFEST).read_text())["port"]
-    built = {**shared.caller, "FERMIX_HOME": str(home), "FERMIX_OPIK_ENABLED": "1",
+    caller = {k: v for k, v in shared.caller.items() if k not in CALLER_EXPORTS}
+    built = {**caller, "FERMIX_HOME": str(home), "FERMIX_OPIK_ENABLED": "1",
              "FERMIX_OPIK_PROJECT": PROJECT, "FERMIX_BROWSER_HEADLESS": "1",
              "FERMIX_EVAL_FIXTURE_ORIGIN": f"http://127.0.0.1:{port}"}
     for start in _starts(home)[-2:]:
@@ -881,7 +895,8 @@ def test_a_client_that_goes_away_before_its_reply_leaves_the_keeper_serving(shar
     assert _wait_for(lambda: _log(home).count("a client went away") >= before + 1)
     starts = len(_starts(home))
     conn = _client(home)                                    # asks a reset, goes at once
-    conn.sendall(json.dumps({"op": "reset", "project": None}).encode() + b"\n")
+    conn.sendall(json.dumps({"op": "reset", "backend": None,
+                             "project": None}).encode() + b"\n")
     conn.close()
     assert _wait_for(lambda: _log(home).count("a client went away") >= before + 2, 30)
     assert len(_starts(home)) == starts + 1
@@ -1129,7 +1144,7 @@ def test_a_daemon_that_never_answers_as_itself_is_stopped_at_the_bound_and_said(
         assert said in str(refused.value) and "and was stopped" in str(refused.value)
         assert "then run `capability-daemon.sh down` and `up`" in str(refused.value)
         assert new != was and not _alive(new) and not _alive(was)
-        assert said in kept.problem(None, answers=True)          # what `check` says next
+        assert said in kept.problem(None, None, answers=True)    # what `check` says next
     finally:
         kept.stop()
 
@@ -1275,18 +1290,19 @@ KEPT_LIFE_S = 120
 
 
 def _kept(scratch: Path, stubborn: float | None = None,
-          project: str | None = None) -> tuple[Path, keeper_mod.Keeper]:
+          exports: dict[str, str] | None = None) -> tuple[Path, keeper_mod.Keeper]:
     """The keeper in process, its daemon the stub, started on a seeded home; the daemon
-    ends by itself after KEPT_LIFE_S, whatever the test does. With `project`, the daemon
-    exports to that Opik project, as `up` starts it with FERMIX_CAP_OPIK=1."""
+    ends by itself after KEPT_LIFE_S, whatever the test does. With `exports` (backend →
+    project), the daemon exports to each, as `up` starts it with FERMIX_CAP_TRACES=1."""
     home = _seeded_home(scratch)
     (home / "life").write_text(str(KEPT_LIFE_S))          # the snapshot keeps it
     state.snapshot(str(home))
     if stubborn is not None:
         (home / "stubborn").write_text(str(stubborn))
     env = {"PATH": os.environ["PATH"], "FERMIX_HOME": str(home), "FAKE_DAEMON_WRITES": "0"}
-    if project is not None:
-        env.update(FERMIX_OPIK_ENABLED="1", FERMIX_OPIK_PROJECT=project)
+    for backend, project in (exports or {}).items():
+        store = BACKENDS[backend]
+        env.update({store.daemon_switch: "1", store.daemon_project: project})
     kept = keeper_mod.Keeper(str(home), str(scratch), ["mix", "fermix.dev"], 30.0, env)
     kept.start("up")
     return home, kept
@@ -1615,8 +1631,8 @@ def test_a_listing_that_fails_once_the_daemon_is_stopping_refuses_the_restore(
         monkeypatch.setattr(keeper_mod, "PS", stub)
         problem = kept.problem
 
-        def then_broken(project, answers):
-            said = problem(project, answers)
+        def then_broken(backend, project, answers):
+            said = problem(backend, project, answers)
             broken.write_text("")
             return said
 
@@ -1756,7 +1772,7 @@ def test_after_a_reset_its_keeper_refused_a_later_runs_check_is_refused_in_its_w
     # later run stops at its pre-spend check, on exit 3 with nothing spent. Only `check`
     # repeats them: a reset is not refused for them, and the start it makes ends them.
     import threading
-    home, kept = _kept(scratch, project=PROJECT)
+    home, kept = _kept(scratch, exports={"opik": PROJECT})
     listener = keeper_mod._listen(str(home))
     ended = []
 
@@ -1932,14 +1948,16 @@ def test_a_reset_on_a_snapshot_taken_again_since_up_is_refused(shared):
     assert shared.up().returncode == 0 and _check(home).returncode == 0
 
 
-def test_a_check_for_another_opik_project_names_a_way_to_it(shared):
+def test_a_check_for_another_project_names_a_way_to_it(shared):
     # Its advice used to be an `up` that a running keeper makes a no-op.
     home = shared.home
     other = "fermix-other-eval"
     refused = _check(home, FERMIX_CAP_PROJECT=other)
-    assert refused.returncode == 3 and f"this run reads {other}" in refused.stderr
-    assert f"`capability-daemon.sh down`, then `FERMIX_CAP_OPIK=1 FERMIX_CAP_PROJECT={other} " \
-           "capability-daemon.sh up`" in refused.stderr
+    assert refused.returncode == 3
+    assert (f"the daemon exports its traces to Opik project {PROJECT}, and this run reads "
+            f"Opik project {other}") in refused.stderr
+    assert ("`capability-daemon.sh down`, then `FERMIX_CAP_TRACES=1 EVAL_TRACE_BACKEND=opik "
+            f"FERMIX_CAP_PROJECT={other} capability-daemon.sh up`") in refused.stderr
     # `up` for that project says the same, never "already up".
     up = shared.up(FERMIX_CAP_PROJECT=other)
     assert up.returncode == 3 and f"FERMIX_CAP_PROJECT={other} capability-daemon.sh up" \
@@ -1949,19 +1967,133 @@ def test_a_check_for_another_opik_project_names_a_way_to_it(shared):
     assert _check(home, FERMIX_CAP_PROJECT=other).returncode == 0
 
 
-def test_the_project_advice_on_a_home_up_started_without_opik_ends_in_one(shared):
-    # Followed from the same shell (FERMIX_CAP_OPIK=0 still set), its advice used to start
-    # Opik off again, and the next check refused the same way.
+def test_the_project_advice_on_a_home_up_started_without_trace_export_ends_in_one(shared):
+    # Followed from the same shell (FERMIX_CAP_TRACES=0 still set), its advice used to
+    # start the export off again, and the next check refused the same way. The caller's
+    # own switch (CALLER_EXPORTS) does not turn it on either.
     home = shared.home
     assert _script("down", home).returncode == 0
-    assert shared.up(FERMIX_CAP_OPIK="0").returncode == 0
+    assert shared.up(FERMIX_CAP_TRACES="0").returncode == 0
+    env = _daemon_env(home, _starts(home)[-1]["pid"])
+    assert not set(env) & set(TRACE_VARS) - {"EVAL_TRACE_BACKEND"}
     refused = _check(home, FERMIX_CAP_PROJECT=PROJECT)
-    assert refused.returncode == 3 and "(none: Opik off)" in refused.stderr
-    advised = f"FERMIX_CAP_OPIK=1 FERMIX_CAP_PROJECT={PROJECT} capability-daemon.sh up"
+    assert refused.returncode == 3
+    assert "the daemon exports its traces nowhere (trace export off)" in refused.stderr
+    advised = (f"FERMIX_CAP_TRACES=1 EVAL_TRACE_BACKEND=opik FERMIX_CAP_PROJECT={PROJECT} "
+               "capability-daemon.sh up")
     assert advised in refused.stderr
     assert _script("down", home).returncode == 0
-    assert shared.up(FERMIX_CAP_OPIK="1", FERMIX_CAP_PROJECT=PROJECT).returncode == 0
+    assert shared.up(FERMIX_CAP_TRACES="1", FERMIX_CAP_PROJECT=PROJECT).returncode == 0
     assert _check(home, FERMIX_CAP_PROJECT=PROJECT).returncode == 0
+
+
+def test_up_for_arize_phoenix_starts_the_daemon_with_its_switch_and_the_run_project(shared):
+    # The backend the runners read picks the daemon's switch; the caller's own switches
+    # (CALLER_EXPORTS, Arize Phoenix's own among them) never reach it.
+    home = shared.home
+    assert _script("down", home).returncode == 0
+    up = shared.up(EVAL_TRACE_BACKEND="arize_phoenix")
+    assert up.returncode == 0, up.stderr
+    env = _daemon_env(home, _starts(home)[-1]["pid"])
+    assert env["FERMIX_ARIZE_PHOENIX_ENABLED"] == _digest("1")
+    assert env["FERMIX_ARIZE_PHOENIX_PROJECT"] == _digest(PROJECT)
+    assert "FERMIX_OPIK_ENABLED" not in env and "FERMIX_OPIK_PROJECT" not in env
+    assert _check(home, FERMIX_CAP_PROJECT=PROJECT,
+                  EVAL_TRACE_BACKEND="arize_phoenix").returncode == 0
+    # A run that reads Opik is refused, the store named on both sides.
+    refused = _check(home, FERMIX_CAP_PROJECT=PROJECT)
+    assert refused.returncode == 3
+    assert (f"the daemon exports its traces to Arize Phoenix project {PROJECT}, and this run "
+            f"reads Opik project {PROJECT}") in refused.stderr
+    assert (f"`FERMIX_CAP_TRACES=1 EVAL_TRACE_BACKEND=opik FERMIX_CAP_PROJECT={PROJECT} "
+            "capability-daemon.sh up`") in refused.stderr
+    # And the runners' own check asks for the backend their config reads.
+    assert rc.reset_precondition_error(_cfg(home, backend="arize_phoenix")) is None
+    assert "this run reads Opik project" in rc.reset_precondition_error(_cfg(home))
+
+
+def test_an_unknown_trace_backend_is_refused_before_anything_starts(scratch):
+    home = _seeded_home(scratch)
+    for verb in ("up", "check"):
+        refused = _script(verb, home, EVAL_TRACE_BACKEND="phoenix")
+        assert refused.returncode == 2
+        assert ("`traces.backend` must be opik or arize_phoenix, got 'phoenix' (from "
+                "EVAL_TRACE_BACKEND)") in refused.stderr
+    assert _starts(home) == [] and not (home / "keeper.pid").exists()
+
+
+def _wrapper_beside(root: Path, traces_section: str) -> tuple[Path, Path]:
+    """capability-daemon.sh in a benchmark directory of its own, whose config.yaml holds
+    `traces_section`, with the real resolver of the store the runners read and a keeper
+    that only logs what it is asked (to the returned file)."""
+    bin_dir = root / "benchmark" / "bin"
+    bin_dir.mkdir(parents=True)
+    shutil.copy(DAEMON_SCRIPT, bin_dir / "capability-daemon.sh")
+    (root / "benchmark" / "config.yaml").write_text(f"traces:\n  {traces_section}\n")
+    asked = root / "asked"
+    sibling = {"trace_backend.py": f'#!/bin/sh\nexec "{HERE}/trace_backend.py" "$@"\n',
+               "eval_home_state.py": "#!/bin/sh\nexit 0\n",
+               "eval_daemon_keeper.py": f'#!/bin/sh\necho "$*" >> "{asked}"\nexit 0\n'}
+    for name, body in sibling.items():
+        (bin_dir / name).write_text(body)
+        (bin_dir / name).chmod(0o755)
+    return bin_dir / "capability-daemon.sh", asked
+
+
+@pytest.mark.parametrize("traces_section, variable, reads", [
+    ("backend: arize_phoenix", None, "arize_phoenix"),
+    ("backend: arize_phoenix", "opik", "opik"),
+    ("poll_timeout_s: 90", None, "opik"),
+])
+def test_the_wrapper_asks_for_the_store_the_runners_resolve(scratch, traces_section,
+                                                            variable, reads):
+    # config.yaml's `traces.backend`, which EVAL_TRACE_BACKEND overrides, else opik: the
+    # store the runners read is the one the keeper is asked about (and `up` exports to).
+    script, asked = _wrapper_beside(scratch, traces_section)
+    home = scratch / "cap-eval"
+    chosen = {} if variable is None else {"EVAL_TRACE_BACKEND": variable}
+    done = subprocess.run([str(script), "check"],
+                          env=_script_env(home, FERMIX_CAP_PROJECT=PROJECT, **chosen),
+                          capture_output=True, text=True, timeout=SCRIPT_TIMEOUT_S)
+    assert done.returncode == 0, done.stderr
+    assert asked.read_text().split() == ["ask", "check", str(home), "--backend", reads,
+                                         "--project", PROJECT]
+
+
+def test_an_empty_backend_variable_is_refused_by_the_wrapper_as_by_the_runners(scratch):
+    # Empty is a value, not unset: the runners refuse it, so the wrapper does too, rather
+    # than starting a daemon that exports where no run reads.
+    script, asked = _wrapper_beside(scratch, "backend: arize_phoenix")
+    done = subprocess.run([str(script), "check"],
+                          env=_script_env(scratch / "cap-eval", EVAL_TRACE_BACKEND=""),
+                          capture_output=True, text=True, timeout=SCRIPT_TIMEOUT_S)
+    assert done.returncode == 2
+    assert "got '' (from EVAL_TRACE_BACKEND)" in done.stderr
+    assert not asked.exists()
+
+
+def test_a_daemon_exporting_to_both_stores_serves_a_run_reading_either(scratch, fake_mix):
+    home, kept = _kept(scratch, exports={"opik": "fermix-a-eval",
+                                         "arize_phoenix": "fermix-b-eval"})
+    try:
+        assert kept.problem("opik", "fermix-a-eval", answers=False) is None
+        assert kept.problem("arize_phoenix", "fermix-b-eval", answers=False) is None
+        assert kept.problem(None, None, answers=False) is None
+        said = kept.problem("arize_phoenix", "fermix-a-eval", answers=False)
+        assert ("the daemon exports its traces to Opik project fermix-a-eval and Arize "
+                "Phoenix project fermix-b-eval, and this run reads Arize Phoenix project "
+                "fermix-a-eval") in said
+        assert ("`FERMIX_CAP_TRACES=1 EVAL_TRACE_BACKEND=arize_phoenix "
+                "FERMIX_CAP_PROJECT=fermix-a-eval capability-daemon.sh up`") in said
+        reply = kept.answer({"op": "check", "project": "fermix-a-eval"})
+        assert not reply["ok"] and "names its trace backend too" in reply["error"]
+        reply = kept.answer({"op": "check", "backend": "zipkin", "project": "fermix-a-eval"})
+        assert not reply["ok"] and "names its trace backend too" in reply["error"]
+        assert kept.answer({"op": "check", "backend": "opik",
+                            "project": "fermix-a-eval"})["exports"] == {
+            "opik": "fermix-a-eval", "arize_phoenix": "fermix-b-eval"}
+    finally:
+        kept.stop()
 
 
 def test_a_home_whose_snapshot_is_gone_names_down_and_up(shared):
@@ -2141,12 +2273,46 @@ def test_a_keeper_slower_than_the_client_bound_names_check(scratch, monkeypatch,
     listener.bind(str(home / keeper_mod.SOCKET_NAME))
     listener.listen(1)                                      # accepts, never answers
     try:
-        assert keeper_mod.ask("check", str(home), None, None) == 3
+        assert keeper_mod.ask("check", str(home), None, None, None) == 3
     finally:
         listener.close()
     said = capsys.readouterr().err
     assert "did not answer within 0.3s; a reset may still be under way" in said
     assert "then run `capability-daemon.sh check`" in said
+
+
+def test_a_keeper_older_than_the_trace_store_choice_is_refused_with_down_and_up(scratch,
+                                                                              capsys):
+    # A keeper `up` started before the store was chosen answers `project`, not
+    # `exports`: it cannot say where its daemon exports, so its yes is no answer.
+    import threading
+    home = scratch / "x-eval"
+    home.mkdir()
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(home / keeper_mod.SOCKET_NAME))
+    listener.listen(1)
+    old_reply = {"ok": True, "daemon_pid": 4242, "snapshot_id": "snap-1", "project": PROJECT,
+                 "revived": None, "outlived": None}
+
+    def answer_once():
+        conn, _addr = listener.accept()
+        with conn, conn.makefile("rwb") as stream:
+            stream.readline()
+            stream.write(json.dumps(old_reply).encode() + b"\n")
+            stream.flush()
+
+    keeper = threading.Thread(target=answer_once, daemon=True)
+    keeper.start()
+    try:
+        assert keeper_mod.ask("check", str(home), "opik", PROJECT, None) == 3
+    finally:
+        keeper.join(timeout=10)
+        listener.close()
+    said = capsys.readouterr()
+    assert said.out == ""
+    assert f"this eval daemon's keeper (for {home}) predates the choice of trace store" \
+        in said.err
+    assert "Run `capability-daemon.sh down`, then `up`." in said.err
 
 
 def test_ups_wait_says_its_keeper_stopped_whichever_way_the_race_went(scratch, capsys):
@@ -2156,7 +2322,7 @@ def test_ups_wait_says_its_keeper_stopped_whichever_way_the_race_went(scratch, c
     home.mkdir()
     gone = subprocess.Popen(["true"])
     gone.wait()
-    assert keeper_mod.ask("check", str(home), None, wait_for=gone.pid) == 3
+    assert keeper_mod.ask("check", str(home), None, None, wait_for=gone.pid) == 3
     assert "stopped before its daemon answered" in capsys.readouterr().err
 
 
@@ -2261,8 +2427,9 @@ def test_run_keeps_the_runners_exit_code_whatever_its_teardown_says(tmp_path, fa
     home.mkdir()
     capability = tmp_path / "capability"
     sibling = {
-        # The seeder, the snapshot and owner-lock helper and the private-suite sync: all
-        # succeed.
+        # The store the runners read, the seeder, the snapshot and owner-lock helper and
+        # the private-suite sync: all succeed.
+        "trace_backend.py": "#!/bin/sh\necho opik\n",
         "seed_capability_home.py": "#!/bin/sh\nexit 0\n",
         "eval_home_state.py": "#!/bin/sh\n[ \"$1\" != lockfile ] || echo \"$2/owner.lock\"\n"
                               "exit 0\n",
@@ -2288,7 +2455,7 @@ def test_run_keeps_the_runners_exit_code_whatever_its_teardown_says(tmp_path, fa
         (stubs / name).chmod(0o755)
     done = subprocess.run([str(stubs / "capability-daemon.sh"), "run"],
                           env={**os.environ, "FERMIX_CAP_HOME": str(home),
-                               "CAPABILITY_PRIVATE": "0", "FERMIX_CAP_OPIK": "0"},
+                               "CAPABILITY_PRIVATE": "0", "FERMIX_CAP_TRACES": "0"},
                           capture_output=True, text=True, timeout=SCRIPT_TIMEOUT_S)
     keeper = home / "keeper.pid"
     assert not keeper.exists() or not _alive(int(keeper.read_text()))
@@ -2468,7 +2635,8 @@ def test_the_pre_spend_check_asks_the_keeper_what_a_reset_would_refuse(
     home = shared.home
     starts = len(_starts(home))
     assert rc.reset_precondition_error(_cfg(home)) is None
-    assert "this run reads fermix-dev" in rc.reset_precondition_error(_cfg(home, "fermix-dev"))
+    assert "this run reads Opik project fermix-dev" in \
+        rc.reset_precondition_error(_cfg(home, "fermix-dev"))
     assert len(_starts(home)) == starts                    # the check replaced nothing
 
 
@@ -2675,7 +2843,8 @@ def _seeded_trials(home: Path, reports: Path, monkeypatch, events: list,
     planned = frozenset({"shell", "file_read"})
     monkeypatch.setattr(rc.driver, "advertised_tools", lambda _cfg: set(planned))
     cfg = SimpleNamespace(daemon=SimpleNamespace(fermix_home=str(home)),
-                          opik=SimpleNamespace(project="fermix-capability-eval"))
+                          traces=SimpleNamespace(backend="opik",
+                                                 project="fermix-capability-eval"))
     suite, scenario, case = _seeded_task()
     run_id = "20261127T090000Z5ea1a2e5"
     plan = {"tasks": [{"task_id": f"{suite.name}/{case.id}"}], "trials": 2}

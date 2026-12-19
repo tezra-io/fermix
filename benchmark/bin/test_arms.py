@@ -23,7 +23,7 @@ sys.path.insert(0, HERE)
 
 import run_arms  # noqa: E402
 import seed_capability_home as seed  # noqa: E402
-from evallib import uplift  # noqa: E402
+from evallib import traces, uplift  # noqa: E402
 
 _ARMS_DOC = {
     "title": "Two models",
@@ -42,8 +42,15 @@ def _write_arms(tmp_path, doc=None, name="two.yaml") -> str:
     return path
 
 
-def _plan(tmp_path, doc=None) -> run_arms.Plan:
-    return run_arms.load_plan(_write_arms(tmp_path, doc), os.path.join(str(tmp_path), "out"))
+@pytest.fixture(autouse=True)
+def no_trace_backend(monkeypatch):
+    """The store a run reads is config.yaml's unless a spec names one."""
+    monkeypatch.delenv("EVAL_TRACE_BACKEND", raising=False)
+
+
+def _plan(tmp_path, doc=None, backend="opik") -> run_arms.Plan:
+    return run_arms.load_plan(_write_arms(tmp_path, doc), os.path.join(str(tmp_path), "out"),
+                              backend)
 
 
 def _problems(tmp_path, doc) -> list[str]:
@@ -127,7 +134,7 @@ def test_an_empty_suite_list_is_refused(tmp_path):
 
 def test_the_shipped_example_arms_file_is_valid(tmp_path):
     example = os.path.join(os.path.dirname(HERE), "arms", "model_choice.example.yaml")
-    plan = run_arms.load_plan(example, str(tmp_path))
+    plan = run_arms.load_plan(example, str(tmp_path), "opik")
     assert plan.control.name == "control" and len(plan.arms) == 2
 
 
@@ -141,7 +148,8 @@ def test_an_arm_seeds_scores_and_tears_down(tmp_path):
     assert up.env["FERMIX_CAP_HOME"] == plan.arms[1].home
     assert up.env["FERMIX_CAP_PROJECT"] == plan.arms[1].project
     assert up.env["FERMIX_CAP_SEED_ARGS"] == "--provider openai --model gpt-5.6-sol"
-    assert score.env == {"FERMIX_EVAL_HOME": plan.arms[1].home,
+    assert up.env["EVAL_TRACE_BACKEND"] == down.env["EVAL_TRACE_BACKEND"] == "opik"
+    assert score.env == {"FERMIX_EVAL_HOME": plan.arms[1].home, "EVAL_TRACE_BACKEND": "opik",
                          "OPIK_PROJECT": plan.arms[1].project}
     assert "--results-out" in score.argv
     assert score.argv[score.argv.index("--results-out") + 1] == plan.arms[1].results_path
@@ -152,6 +160,17 @@ def test_an_arm_seeds_scores_and_tears_down(tmp_path):
     assert "--candidates" in score.argv
     for attestation in ("--confirm-daemon-isolated", "--confirm-isolated-env"):
         assert attestation in score.argv
+
+
+@pytest.mark.parametrize("backend", sorted(traces.BACKENDS))
+def test_an_arm_reads_its_project_in_the_store_its_daemon_exports_to(tmp_path, backend):
+    # One store, named to every step: `up` exports there, the run reads its project there
+    # and in no other store.
+    plan = _plan(tmp_path, backend=backend)
+    up, score, down = run_arms.arm_steps(plan, plan.arms[1])
+    assert up.env["EVAL_TRACE_BACKEND"] == down.env["EVAL_TRACE_BACKEND"] == backend
+    assert score.env == {"FERMIX_EVAL_HOME": plan.arms[1].home, "EVAL_TRACE_BACKEND": backend,
+                         traces.BACKENDS[backend].harness_project: plan.arms[1].project}
 
 
 def test_an_extra_config_reaches_the_seeder(tmp_path):
@@ -336,6 +355,18 @@ def test_dry_run_plans_every_command_and_starts_nothing(tmp_path, capsys):
     assert "capability-daemon.sh up" in printed and "run_capability.py" in printed
     assert "nothing was started" in printed
     assert not os.path.exists(os.path.join(str(tmp_path), "arms.md"))
+
+
+def test_the_arms_read_the_store_the_runners_resolve(tmp_path, monkeypatch, capsys):
+    path = _write_arms(tmp_path)
+    monkeypatch.setenv("EVAL_TRACE_BACKEND", "arize_phoenix")
+    assert run_arms.main(["--arms", path, "--out", str(tmp_path), "--dry-run"]) == 0
+    printed = capsys.readouterr().out
+    assert "EVAL_TRACE_BACKEND=arize_phoenix" in printed
+    assert "ARIZE_PHOENIX_PROJECT=fermix-arm-" in printed and "OPIK_PROJECT" not in printed
+    monkeypatch.setenv("EVAL_TRACE_BACKEND", "")
+    assert run_arms.main(["--arms", path, "--out", str(tmp_path), "--dry-run"]) == 2
+    assert "got '' (from EVAL_TRACE_BACKEND)" in capsys.readouterr().err
 
 
 def test_an_invalid_arms_file_exits_usage(tmp_path, capsys):

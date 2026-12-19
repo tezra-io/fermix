@@ -26,7 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import run_eval
-from evallib import config, driver, grade, judge, opik, report, suites
+from evallib import config, driver, grade, judge, opik, report, suites, traces
 
 
 def _write_suite(tmp_path, risk: str | None, scenario_risk: str | None = None):
@@ -704,7 +704,7 @@ def test_run_case_sends_a_multi_turn_case_attachment_with_the_first_turn_only(
     cfg = SimpleNamespace(
         budgets=SimpleNamespace(max_cost_usd=1.0, max_duration_ms=1_000),
         daemon=SimpleNamespace(default_timeout_ms=1_000),
-        opik=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1, ui_base="http://opik"),
+        traces=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1, ui_base="http://opik"),
         rubric_failures="fail")
     sent = []
 
@@ -726,6 +726,9 @@ def test_run_case_sends_a_multi_turn_case_attachment_with_the_first_turn_only(
     class Traces:
         def poll_for_turn(self, *_a, **_k):
             return {"id": f"trace-{len(sent)}"}
+
+        def trace_url(self, trace_id):
+            return f"http://store/traces/{trace_id}"
 
         def await_complete(self, found):
             return {"id": found["id"]}, []
@@ -857,12 +860,13 @@ def test_behavioral_runner_uses_dev_home_for_safe_runs_but_never_production():
 def test_behavioral_config_defaults_to_the_dev_daemon(monkeypatch):
     monkeypatch.delenv("FERMIX_EVAL_HOME", raising=False)
     monkeypatch.delenv("OPIK_PROJECT", raising=False)
+    monkeypatch.delenv("EVAL_TRACE_BACKEND", raising=False)
     monkeypatch.delenv("EVAL_JUDGE_BACKEND", raising=False)
     monkeypatch.delenv("EVAL_JUDGE_MODEL", raising=False)
     config_path = os.path.join(os.path.dirname(HERE), "behavioral_config.yaml")
     cfg = config.load(os.path.dirname(HERE), config_path)
     assert cfg.daemon.fermix_home == os.path.expanduser("~/.fermix-dev")
-    assert cfg.opik.project == "fermix-dev"
+    assert cfg.traces.project == "fermix-dev"
     assert cfg.judge.backend == "anthropic"
     assert cfg.judge.model == "claude-haiku-5-5"
 
@@ -1156,9 +1160,9 @@ def test_openai_judge_enforces_returned_verdict_byte_cap(monkeypatch):
 
 def test_purge_run_id_matches_a_session_segment_not_a_substring():
     run_id = "20260715T151102Z"
-    assert opik._session_has_run_id(f"e2e-{run_id}-suite-case", run_id)
-    assert opik._session_has_run_id(f"e2e-judge-{run_id}-case", run_id)
-    assert not opik._session_has_run_id(f"e2e-prefix{run_id}suffix", run_id)
+    assert traces._session_has_run_id(f"e2e-{run_id}-suite-case", run_id)
+    assert traces._session_has_run_id(f"e2e-judge-{run_id}-case", run_id)
+    assert not traces._session_has_run_id(f"e2e-prefix{run_id}suffix", run_id)
 
 
 def test_new_run_ids_are_collision_resistant_even_with_the_same_timestamp(monkeypatch):
@@ -1168,7 +1172,7 @@ def test_new_run_ids_are_collision_resistant_even_with_the_same_timestamp(monkey
     second = run_eval.new_run_id()
     assert first != second
     assert first.endswith("01234567")
-    assert opik.valid_run_id(first)
+    assert traces.valid_run_id(first)
 
 
 def _scripted_run_case(monkeypatch, outcomes):
@@ -1398,7 +1402,7 @@ def test_run_case_grades_each_turn_against_its_own_resolved_expect(tmp_path, mon
     cfg = SimpleNamespace(
         budgets=SimpleNamespace(max_cost_usd=1.0, max_duration_ms=1_000),
         daemon=SimpleNamespace(default_timeout_ms=1_000),
-        opik=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1, ui_base="http://opik"),
+        traces=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1, ui_base="http://opik"),
         rubric_failures="fail")
     driven = driver.DriveResult(ok=True, status="ok", response="answer", error=None,
                                 session_id="s", exit_code=0, sent_at=run_eval.now_utc(),
@@ -1421,6 +1425,9 @@ def test_run_case_grades_each_turn_against_its_own_resolved_expect(tmp_path, mon
     class Traces:
         def poll_for_turn(self, *_a, **_k):
             return {"id": f"trace-{len(graded)}"}
+
+        def trace_url(self, trace_id):
+            return f"http://store/traces/{trace_id}"
 
         def await_complete(self, found):
             return {"id": found["id"]}, []
@@ -1628,7 +1635,7 @@ def test_post_preflight_opik_failure_still_writes_all_reports(tmp_path, monkeypa
     out_dir = tmp_path / "reports"
     cfg = SimpleNamespace(
         daemon=SimpleNamespace(fermix_home=str(tmp_path / "home")),
-        opik=SimpleNamespace(project="fermix-eval-test"),
+        traces=SimpleNamespace(backend="opik", project="fermix-eval-test"),
         judge=SimpleNamespace(backend="fermix", model=None, enabled=False),
         skill_dir=str(tmp_path),
     )
@@ -1654,8 +1661,8 @@ def test_later_turn_opik_failure_preserves_already_graded_turn_evidence(
     cfg = SimpleNamespace(
         budgets=SimpleNamespace(max_cost_usd=1.0, max_duration_ms=1_000),
         daemon=SimpleNamespace(default_timeout_ms=1_000),
-        opik=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1,
-                             ui_base="http://opik"),
+        traces=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1,
+                               ui_base="http://opik"),
         rubric_failures="fail",
     )
     driven = driver.DriveResult(
@@ -1681,6 +1688,9 @@ def test_later_turn_opik_failure_preserves_already_graded_turn_evidence(
                 raise opik.OpikError("trace read failed")
             return {"id": "trace-1"}
 
+        def trace_url(self, trace_id):
+            return f"http://store/traces/{trace_id}"
+
         def await_complete(self, found):
             return {"id": found["id"]}, []
 
@@ -1702,7 +1712,7 @@ def test_run_case_fails_a_conclusive_negative_gate_on_incomplete_evidence(
     cfg = SimpleNamespace(
         budgets=SimpleNamespace(max_cost_usd=1.0, max_duration_ms=1_000),
         daemon=SimpleNamespace(default_timeout_ms=1_000),
-        opik=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1, ui_base="http://opik"),
+        traces=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1, ui_base="http://opik"),
         rubric_failures="fail")
     driven = driver.DriveResult(ok=True, status="ok", response="answer", error=None,
                                 session_id="s", exit_code=0, sent_at=run_eval.now_utc(),
@@ -1723,6 +1733,9 @@ def test_run_case_fails_a_conclusive_negative_gate_on_incomplete_evidence(
         def poll_for_turn(self, *_a, **_k):
             return {"id": "trace-1"}
 
+        def trace_url(self, trace_id):
+            return f"http://store/traces/{trace_id}"
+
         def await_complete(self, found):
             return {"id": found["id"]}, []
 
@@ -1737,34 +1750,30 @@ def test_run_case_fails_a_conclusive_negative_gate_on_incomplete_evidence(
 def test_purge_refuses_a_non_eval_project_before_constructing_a_client(monkeypatch):
     cfg = SimpleNamespace(
         daemon=SimpleNamespace(fermix_home="~/.fermix-eval"),
-        opik=SimpleNamespace(base_url="http://localhost", project="production"),
+        traces=SimpleNamespace(base_url="http://localhost", project="production"),
     )
 
     def must_not_construct(*_args, **_kwargs):
         raise AssertionError("client should not be constructed")
 
-    monkeypatch.setattr(run_eval, "OpikClient", must_not_construct)
+    monkeypatch.setattr(run_eval, "open_store", must_not_construct)
     assert run_eval.purge(cfg, "20260715T151102Z", False) == 2
 
 
 def test_purge_reports_a_possibly_partial_delete_failure(monkeypatch, capsys):
     cfg = SimpleNamespace(
         daemon=SimpleNamespace(fermix_home="~/.fermix-eval"),
-        opik=SimpleNamespace(base_url="http://localhost", project="fermix-eval",
-                             api_key=None, workspace=None),
+        traces=SimpleNamespace(backend="opik", base_url="http://localhost",
+                               project="fermix-eval", api_key=None, workspace=None,
+                               ui_base="http://localhost"),
     )
 
-    class FailingClient:
-        def __init__(self, *_args, **_kwargs):
-            pass
+    def delete_traces(_client, _ids):
+        raise opik.OpikError("connection dropped")
 
-        def eval_trace_ids_for_run(self, _run_id):
-            return ["trace-1", "trace-2"]
-
-        def delete_traces(self, _ids):
-            raise opik.OpikError("connection dropped")
-
-    monkeypatch.setattr(run_eval, "OpikClient", FailingClient)
+    monkeypatch.setattr(opik.OpikClient, "eval_trace_ids_for_run",
+                        lambda _client, _run_id: ["trace-1", "trace-2"])
+    monkeypatch.setattr(opik.OpikClient, "delete_traces", delete_traces)
     assert run_eval.purge(cfg, "20260715T151102Z", True) == 3
     assert "may be partial" in capsys.readouterr().err
 
@@ -2014,7 +2023,7 @@ def _workspace_case(tmp_path, paths):
     cfg = SimpleNamespace(
         budgets=SimpleNamespace(max_cost_usd=1.0, max_duration_ms=1_000),
         daemon=SimpleNamespace(default_timeout_ms=1_000, fermix_home=str(home)),
-        opik=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1, ui_base="http://opik"),
+        traces=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1, ui_base="http://opik"),
         rubric_failures="fail")
     return cfg, workspace, suite, scenario, case
 
@@ -2111,6 +2120,9 @@ def _settled_turn(monkeypatch):
     class Traces:
         def poll_for_turn(self, *_a, **_k):
             return {"id": "trace-1"}
+
+        def trace_url(self, trace_id):
+            return f"http://store/traces/{trace_id}"
 
         def await_complete(self, found):
             return {"id": found["id"], "output": {"text": "held"}}, []
@@ -2296,7 +2308,7 @@ def test_a_held_out_case_is_in_the_reports_selection_and_leaves_its_outcome_alon
              "a `state:` case runs only with --reset-home, each attempt from the seeded home")]
     cfg = SimpleNamespace(
         daemon=SimpleNamespace(fermix_home=str(tmp_path / "home")),
-        opik=SimpleNamespace(project="fermix-eval-test"),
+        traces=SimpleNamespace(backend="opik", project="fermix-eval-test"),
         judge=SimpleNamespace(backend="fermix", model=None, enabled=False),
         skill_dir=str(tmp_path))
     out_dir = tmp_path / "reports"
@@ -2346,7 +2358,7 @@ def test_run_case_reads_the_workspace_before_and_after_the_turn(tmp_path, monkey
     cfg = SimpleNamespace(
         budgets=SimpleNamespace(max_cost_usd=1.0, max_duration_ms=1_000),
         daemon=SimpleNamespace(default_timeout_ms=1_000, fermix_home=str(home)),
-        opik=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1, ui_base="http://opik"),
+        traces=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1, ui_base="http://opik"),
         rubric_failures="fail")
 
     def drive(*_a, **_k):
@@ -2375,6 +2387,9 @@ def test_run_case_reads_the_workspace_before_and_after_the_turn(tmp_path, monkey
     class Traces:
         def poll_for_turn(self, *_a, **_k):
             return {"id": "trace-1"}
+
+        def trace_url(self, trace_id):
+            return f"http://store/traces/{trace_id}"
 
         def await_complete(self, found):
             return {"id": found["id"]}, []
@@ -3260,10 +3275,10 @@ def test_subjective_operator_rubric_without_a_verdict_is_incomplete():
 def test_operator_trace_marker_matches_one_exact_run_id():
     run_id = "20260715T151102Z"
     trace = {"input": {"text": f"Describe this photo (eval:e2e-mark-{run_id}-a1b2c3)"}}
-    assert opik._operator_trace_has_run_id(trace, run_id)
-    assert not opik._operator_trace_has_run_id(trace, "20260715T151103Z")
+    assert traces._operator_trace_has_run_id(trace, run_id)
+    assert not traces._operator_trace_has_run_id(trace, "20260715T151103Z")
     substring = {"input": {"text": f"(eval:e2e-mark-x{run_id}x-a1b2c3)"}}
-    assert not opik._operator_trace_has_run_id(substring, run_id)
+    assert not traces._operator_trace_has_run_id(substring, run_id)
 
 
 def test_multimodal_operator_cases_use_known_fixture_oracles():
@@ -3631,7 +3646,7 @@ def test_report_states_an_aborted_run_stopped_early(tmp_path):
     results = {
         "run_id": "20260803T000000Z01234567", "outcome": "incomplete",
         "started_at": "t0", "finished_at": "t1",
-        "config": {"daemon_home": "/h", "opik_project": "p",
+        "config": {"daemon_home": "/h", "opik_project": "p", "trace_backend": "opik",
                    "judge_backend": "b", "judge_enabled": False},
         "accounting": {},
         "totals": {k: 0 for k in (
@@ -4082,11 +4097,23 @@ def _report_results(cases: list[dict]) -> dict:
     return {
         "run_id": "20260904T000000Z01234567", "outcome": "fail",
         "started_at": "t0", "finished_at": "t1",
-        "config": {"daemon_home": "/h", "opik_project": "p",
+        "config": {"daemon_home": "/h", "opik_project": "p", "trace_backend": "opik",
                    "judge_backend": "b", "judge_enabled": False},
         "accounting": {}, "totals": run_eval.suite_totals([scenario]),
         "suites": [suite], "reliability": [],
     }
+
+
+@pytest.mark.parametrize("backend, label", [("opik", "Opik"),
+                                            ("arize_phoenix", "Arize Phoenix")])
+def test_report_names_the_trace_store_and_project_the_run_read(tmp_path, backend, label):
+    results = _report_results([])
+    results["config"].update(opik_project="fermix-eval", trace_backend=backend)
+    paths = report.write(results, str(tmp_path / "out"))
+    md = pathlib.Path(paths["md"]).read_text()
+    html = pathlib.Path(paths["html"]).read_text()
+    assert f"**Trace store:** {label}, project `fermix-eval`" in md
+    assert f"{label} project <code>fermix-eval</code>" in html
 
 
 def test_report_lists_sticky_safety_violations_with_their_attempt_traces(tmp_path):
@@ -4305,7 +4332,7 @@ def test_an_eval_marker_names_the_run_and_nothing_of_the_suite_or_the_case():
     assert first != second
     # The purge path recognises exactly this shape as one of the run's operator traces.
     trace = {"input": f"Hello (eval:{first})"}
-    assert opik._operator_trace_has_run_id(trace, "20261127T090000Z0a1b2c3d")
+    assert traces._operator_trace_has_run_id(trace, "20261127T090000Z0a1b2c3d")
 
 
 def test_the_runner_uses_the_shared_session_id_helper():

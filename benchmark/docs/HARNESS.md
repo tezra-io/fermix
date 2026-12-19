@@ -57,6 +57,55 @@ same IDs and payload; permanent or exhausted failures remain logged errors. This
 exporter change requires a daemon restart. A missing upload still makes the trial
 invalid; broader read filters cannot recover evidence that was never stored.
 
+### The trace store: Opik or Arize Phoenix
+
+The store is one setting, `traces.backend` (`opik`, the default, or `arize_phoenix`;
+`EVAL_TRACE_BACKEND` overrides it), and `cfg.traces` is that store's resolved address,
+project and poll bounds: the runners read nothing else. Each store keeps its own section:
+`opik` (`OPIK_BASE_URL`, `OPIK_PROJECT`, `OPIK_UI_BASE`; `OPIK_API_KEY` and
+`OPIK_WORKSPACE` from the environment only) and `arize_phoenix` (`ARIZE_PHOENIX_BASE_URL`,
+default `http://localhost:6006`, and `ARIZE_PHOENIX_PROJECT`). `evallib/traces.py` holds
+everything that does not depend on the store, once: correlation, polling, settlement
+(`await_complete`), the run-owned selection for `--purge-run`, the read retries and
+`TraceStoreError`. `evallib/opik.py` and `evallib/arize_phoenix.py` supply only the reads
+(candidates, one trace, its spans, the project's traces, delete, ping, project, a trace's
+UI link; settlement polls a trace with its spans, which Arize Phoenix answers from one
+read and Opik from two, its spans only once the trace is ready), each returning the one
+layout the graders read, so grading is the same code whichever store answered. Its
+verdicts differ in one place: `max_cost_usd` is checked only when the store prices the
+turn's model, and Arize Phoenix prices current models that local Opik does not, so a run
+reading Phoenix checks ceilings (calibrated in July) that a run reading Opik reports as
+n/a. What each store is called lives in one table, `traces.BACKENDS`:
+its name, the daemon's switch and project variable, the harness's project variable and
+the refusal kind when it does not answer; `capability-daemon.sh` spells the variables in
+its own case statements, and `test_trace_store.py` holds them, the engine's reads and the
+refusal rows in step with the table.
+
+Arize Phoenix has no trace record of its own: the root span is the trace and its children
+are the spans. A trace is settled once its root is closed and the spans read match the
+root's `fermix.span_count`; a root without that count, or one read before all its spans
+had arrived, is incomplete, never graded as whole. Cost comes from Phoenix's own pricing
+(GraphQL `costSummary`), which covers current models; an unpriced trace reports none, as
+an unpriced Opik trace does.
+
+The daemon must export to the store and project the run reads: `FERMIX_OPIK_ENABLED=1`
+or `FERMIX_ARIZE_PHOENIX_ENABLED=1`, each with its project (a daemon may export to both).
+`--check` names the switch when the project has no trace yet or the daemon does not
+answer. A store that does not answer refuses a capability run as `opik_unreachable` or
+`arize_phoenix_unreachable`. On the disposable eval home, `capability-daemon.sh` starts
+the daemon with the switch of the store the runners read (`bin/trace_backend.py`, their
+own rule) and `FERMIX_CAP_PROJECT`, and its keeper
+refuses a `check` or `reset` for a run whose store and project are not among the ones the
+daemon exports to (README §3). A capability run writes its results back to the store it
+read: the runner builds one store-neutral `ExperimentRecord` and `experiments.write` hands
+it to that store's writer, as `open_store` chooses the reader (`evallib/experiments.py`
+for Opik, `evallib/arize_phoenix_experiments.py` for Arize Phoenix). In Phoenix the task
+set is a dataset whose examples carry the tasks' stable ids, the run is one experiment
+found again by its metadata, each traced trial is a run (repetition = trial number) with a
+`cap_trial_success` evaluation, and the three scores are `CODE` annotations on the
+daemon's traces, so a second write adds nothing. `make arize-phoenix-live` proves it
+against a live Phoenix (README §1).
+
 ## Capability eval & cross-model ranking (`run_capability.py`)
 
 A second tier, distinct from the behavioral suites above. The behavioral runner
@@ -97,7 +146,7 @@ How it scores (see `EVAL_CAPABILITY_SCORING.md`, beside this file):
   OUTSIDE the repo** (`private_suites.dir` in config.yaml / `--private-data`, run with
   `--private`) — answers are never shipped in the skill (they'd be readable by any
   agent iterating the eval); see `suites/capability/private/holdout.example.yaml`.
-  `--private` skips Opik dataset/experiment/feedback writeback, but candidate
+  `--private` skips the trace store's dataset/experiment/score write-back, but candidate
   prompts and replies still enter the configured trace store because trace evidence
   is the scoring source. Choose a separate local eval/e2e project when the
   held-out material should not appear in `fermix-dev`.
@@ -121,9 +170,10 @@ How it scores (see `EVAL_CAPABILITY_SCORING.md`, beside this file):
   with **safety as a hard gate**. **tokens/✓**, **$/✓** and **latency** are
   reported beside that score and never folded into it. `evallib/aggregate.py`. `k`
   is refused, never clamped, when it exceeds the trial count.
-- Per run, results write to an **Opik experiment** (one per config, linked to the
-  existing traces by `trace_id`) + **feedback scores** on the traces, and upsert
-  into a cross-config **leaderboard** (`reports/capability/leaderboard.json`).
+- Per run, results write to an **experiment** in the trace store (one per config and
+  run, linked to the existing traces by `trace_id`) + **scores** on the traces (Opik
+  feedback scores, Arize Phoenix annotations), and upsert into a cross-config
+  **leaderboard** (`reports/capability/leaderboard.json`).
 
 ### Ranking: task performance only, inside a cohort
 
@@ -321,10 +371,13 @@ leaderboard row; the board re-ranks. The matrix of rankable configs comes from
 
 ## Preconditions (check these first, fail loud if missing)
 
-1. **Opik up**: `curl -s -m5 http://localhost:5173/api/v1/private/projects` returns JSON.
-2. **Opik-enabled development daemon up**: safe/read-only behavioral runs and the
-   response-quality capability suite default to `~/.fermix-dev` and Opik project
-   `fermix-dev`. The production home `~/.fermix` is always rejected.
+1. **The trace store up**: Opik, `curl -s -m5 http://localhost:5173/api/v1/private/projects`
+   returns JSON; Arize Phoenix (`traces.backend: arize_phoenix`),
+   `curl -s -m5 http://localhost:6006/v1/projects` does.
+2. **A development daemon that exports there**: safe/read-only behavioral runs and the
+   response-quality capability suite default to `~/.fermix-dev` and project
+   `fermix-dev` (`FERMIX_OPIK_ENABLED=1` or `FERMIX_ARIZE_PHOENIX_ENABLED=1`). The
+   production home `~/.fermix` is always rejected.
 3. **Judge credential for judged runs**: `judge.backend: anthropic` +
    `judge.model` in the benchmark config; the judge's SDK authenticates with
    `ANTHROPIC_API_KEY`, which the `make` judged targets export from the daemon's
@@ -645,10 +698,12 @@ calibrates them.
 
 - Reports land in `reports/<UTC-timestamp>/` → `report.md`, `report.html`, `results.json`.
 - Surface the MD summary to the user; offer the HTML for the full view.
-- Each case row links to its Opik trace (`http://localhost:5173/.../traces/<id>`).
+- Each case row links to its trace in the store's UI (Opik:
+  `http://localhost:5173/.../traces/<id>`; Arize Phoenix:
+  `http://localhost:6006/projects/<project id>/traces/<id>`).
 - Results are `PASS`, `FAIL`, or `INCOMPLETE`. Any selected regression fails
   non-zero; missing telemetry/judge evidence, zero cases, or required skips are
-  `INCOMPLETE` (exit 4). Opik failures after preflight are preserved as incomplete
+  `INCOMPLETE` (exit 4). Trace-store failures after preflight are preserved as incomplete
   report evidence instead of escaping as a traceback. Report prompts, replies,
   judge rationale, each numbered requirement's `why`, and all error strings are
   redacted unless `--include-content`; which numbered requirement failed is kept.

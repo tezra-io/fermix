@@ -1314,7 +1314,7 @@ it in the first live Auto Heal run. Only the keeper `capability-daemon.sh up` st
 carries a reset out, restarting the daemon with `up`'s environment; it refuses one,
 replacing nothing, when no keeper runs for the home (a daemon started by hand), when a
 daemon it did not start answers the home, when the snapshot was taken again since its
-`up`, or when the run reads another Opik project than the daemon exports to. A
+`up`, or when the run reads a trace store and project the daemon does not export to. A
 run that restores asks it the same (`capability-daemon.sh check`) and is refused on
 exit 3 before anything runs; a restore that fails mid-sweep stops the sweep as a failed
 seed does, `interrupted`: on exit 3 when no trial had finished, on exit 4 once one had.

@@ -433,7 +433,7 @@ def _cue_suite_case(tmp_path):
 
 def _cfg(home):
     return SimpleNamespace(daemon=SimpleNamespace(fermix_home=home),
-                           opik=SimpleNamespace(poll_timeout_s=0, poll_interval_s=1))
+                           traces=SimpleNamespace(poll_timeout_s=0, poll_interval_s=1))
 
 
 def test_an_unseeded_home_holds_cue_cases_out_as_not_evaluated(tmp_path, capsys):

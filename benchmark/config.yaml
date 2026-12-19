@@ -21,17 +21,31 @@ daemon:
   # failure for being slow rather than wrong.
   default_timeout_ms: 300000
 
+traces:
+  # The trace store every run reads its evidence from: opik | arize_phoenix.
+  # Env: EVAL_TRACE_BACKEND. The daemon must export there: FERMIX_OPIK_ENABLED=1 for
+  # Opik, FERMIX_ARIZE_PHOENIX_ENABLED=1 for Arize Phoenix (both may be on).
+  backend: "opik"
+  # How long to wait for a turn's trace to appear after `fermix ask` returns.
+  poll_timeout_s: 90
+  poll_interval_s: 2
+
 opik:
   # Local Opik REST base (no trailing slash). Env: OPIK_BASE_URL.
   base_url: "http://localhost:5173/api/v1/private"
   # The normal MIX_ENV=dev project. Isolated mutating runs override this with an
   # eval/e2e project alongside FERMIX_EVAL_HOME. Env: OPIK_PROJECT.
   project: "fermix-dev"
-  # How long to wait for a turn's trace to appear after `fermix ask` returns.
-  poll_timeout_s: 90
-  poll_interval_s: 2
   # Web UI base, used only to build clickable trace links in reports.
   ui_base: "http://localhost:5173"
+
+arize_phoenix:
+  # Local Phoenix server (no trailing slash); report links open its trace pages.
+  # Env: ARIZE_PHOENIX_BASE_URL.
+  base_url: "http://localhost:6006"
+  # As `opik.project`: isolated mutating runs override it with an eval/e2e project.
+  # Env: ARIZE_PHOENIX_PROJECT.
+  project: "fermix-dev"
 
 judge:
   # anthropic | openai | none. `anthropic` is an independent external judge: the
@@ -42,8 +56,8 @@ judge:
   # the CI eval box feeds it from the ANTHROPIC_API_KEY repository secret, the key
   # its candidate daemon runs on. `openai` calls an OpenAI-compatible endpoint with
   # EVAL_JUDGE_API_KEY (and EVAL_JUDGE_BASE_URL). The judge model MUST differ from
-  # the candidate model (the CI candidate is claude-opus-5-5). Opik still reports
-  # each candidate turn's token usage/cost.
+  # the candidate model (the CI candidate is claude-opus-5-5). The trace store still
+  # reports each candidate turn's token usage/cost.
   backend: "anthropic"
   model: "claude-haiku-5-5"
   # Judge runs only when enabled here OR `--judge` is passed. Off by default so a

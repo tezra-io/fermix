@@ -3,7 +3,9 @@
 # requires-python = ">=3.11"
 # dependencies = ["pytest>=8"]
 # ///
-"""Tests for Opik authentication, bounded reads/retries, correlation and settlement.
+"""Tests for Opik authentication, bounded reads/retries, correlation and settlement,
+through OpikClient (its own reads, and the matching and settlement it shares with every
+trace store in evallib/traces.py).
 
 Pure; urlopen is monkeypatched, no network. Run: `uv run bin/test_opik_client.py`.
 """
@@ -23,6 +25,7 @@ sys.path.insert(0, HERE)
 
 from evallib.opik import OpikClient, OpikError  # noqa: E402
 import evallib.opik as opik_mod  # noqa: E402
+import evallib.traces as traces_mod  # noqa: E402
 
 
 class _Resp(io.BytesIO):
@@ -59,7 +62,7 @@ def _get_sequence(monkeypatch, *responses):
         return response
 
     monkeypatch.setattr(opik_mod.urllib.request, "urlopen", fake_urlopen)
-    monkeypatch.setattr(opik_mod.time, "sleep", sleeps.append)
+    monkeypatch.setattr(traces_mod.time, "sleep", sleeps.append)
     return calls, sleeps
 
 
@@ -139,7 +142,7 @@ def test_get_uses_a_fresh_request_for_each_attempt(monkeypatch):
         return _Resp(b"{}")
 
     monkeypatch.setattr(opik_mod.urllib.request, "urlopen", fake_urlopen)
-    monkeypatch.setattr(opik_mod.time, "sleep", sleeps.append)
+    monkeypatch.setattr(traces_mod.time, "sleep", sleeps.append)
 
     client = OpikClient("https://example.test/api/v1/private", "proj")
     assert client._get("/projects") == {}
@@ -172,7 +175,7 @@ def _http_error(status: str | int, reason: str):
         "https://example.test", status, reason, None, io.BytesIO(b"body"))
 
 
-@pytest.mark.parametrize("status", sorted(opik_mod.RETRY_STATUSES))
+@pytest.mark.parametrize("status", sorted(traces_mod.RETRY_STATUSES))
 def test_get_retries_a_transient_server_error_then_succeeds(monkeypatch, status):
     """A self-hosted Opik under memory pressure kills one query and serves the next.
 
@@ -531,7 +534,7 @@ def test_settlement_downloads_spans_only_after_trace_closes_and_count_stabilizes
 
     monkeypatch.setattr(client, "get_trace", trace)
     monkeypatch.setattr(client, "get_spans", spans)
-    monkeypatch.setattr(opik_mod.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(traces_mod.time, "sleep", lambda _s: None)
     full, evidence = client.await_complete(_trace(), settle_s=10, interval_s=1)
     assert full["_eval_trace_complete"] and len(evidence) == 2
     assert reads == ["trace", "trace", "trace", "spans"]
@@ -541,7 +544,7 @@ def test_settlement_never_marks_missing_spans_complete(monkeypatch):
     client = OpikClient("http://opik", "eval")
     monkeypatch.setattr(client, "get_trace", lambda _id: _trace(span_count=2))
     monkeypatch.setattr(client, "get_spans", lambda *_a, **_k: [])
-    monkeypatch.setattr(opik_mod.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(traces_mod.time, "sleep", lambda _s: None)
     full, _spans = client.await_complete(_trace(), settle_s=0)
     assert full["_eval_trace_complete"] is False
 
@@ -550,7 +553,7 @@ def test_settlement_never_marks_an_open_span_complete(monkeypatch):
     client = OpikClient("http://opik", "eval")
     monkeypatch.setattr(client, "get_trace", lambda _id: _trace())
     monkeypatch.setattr(client, "get_spans", lambda *_a, **_k: [{"id": "still-open"}])
-    monkeypatch.setattr(opik_mod.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(traces_mod.time, "sleep", lambda _s: None)
     full, _spans = client.await_complete(_trace(), settle_s=1, interval_s=1)
     assert full["_eval_trace_complete"] is False
     assert any("span end_time missing" in issue for issue in full["_eval_trace_issues"])

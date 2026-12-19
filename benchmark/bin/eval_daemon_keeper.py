@@ -19,7 +19,8 @@ its environment, and the keeper refuses one, replacing nothing, when:
 - a daemon it did not start answers the home's control socket (one started by hand, a
   second one), or one answers that cannot say which process it is;
 - the home's snapshot is not the one its `up` took (taken again since);
-- the run asking reads another Opik project than the daemon exports to.
+- the run asking reads a trace store and project the daemon does not export to (each
+  store's switch in the daemon's environment, with its project: `trace_exports`).
 
 `check` asks the same questions, and also that the daemon answers, and changes nothing:
 the runners ask it before any spend. A daemon that exits by itself under the keeper is
@@ -55,7 +56,8 @@ container runtime), is not the daemon's to this keeper.
 
   eval_daemon_keeper.py serve HOME --cwd DIR --ready-timeout S -- CMD...  < env -0
                                                          run by `up`, in the background
-  eval_daemon_keeper.py ask check|reset HOME [--project P] [--wait-for PID] [--for-up]
+  eval_daemon_keeper.py ask check|reset HOME [--backend B --project P] [--wait-for PID]
+                                             [--for-up]
                                                          exit 0, or 3 with the reason
                                                          (--for-up: 4, silently, when
                                                          nothing of an earlier `up` runs)
@@ -98,6 +100,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import eval_home_state  # noqa: E402
+from evallib.traces import BACKENDS  # noqa: E402
 
 # As long as daemon.sock: a home whose daemon's sockets fit AF_UNIX fits the keeper's.
 SOCKET_NAME = "keeper.sock"
@@ -509,8 +512,7 @@ class Keeper:
         self.home, self.cwd, self.command, self.ready_s = home, cwd, command, ready_s
         self.env = env
         self.snapshot = eval_home_state.snapshot_id(home)
-        exporting = env.get("FERMIX_OPIK_ENABLED") == "1"
-        self.project = env.get("FERMIX_OPIK_PROJECT") if exporting else None
+        self.exports = trace_exports(env)
         self.child: subprocess.Popen | None = None
         # (pid, exit code, when) of a daemon that exited by itself, once it is noticed.
         self.exited: tuple[int, int, str] | None = None
@@ -685,8 +687,10 @@ class Keeper:
             left = _running(self.observe())
         return left
 
-    def problem(self, project: str | None, answers: bool) -> str | None:
-        """Why this keeper may not act for the run asking, or None."""
+    def problem(self, backend: str | None, project: str | None,
+                answers: bool) -> str | None:
+        """Why this keeper may not act for the run asking, which reads `project` in the
+        trace store `backend` (both None: a caller that reads no traces), or None."""
         if answers and self.halted is not None:
             return self.halted
         mine = self.mine()
@@ -713,11 +717,12 @@ class Keeper:
                     f"daemon's `up` took ({self.snapshot}): a reset would put back a world "
                     "the daemon did not start from, its config.toml included. Nothing was "
                     "stopped or replaced; run `capability-daemon.sh down`, then `up`.")
-        if project is not None and project != self.project:
-            return (f"the daemon exports its traces to Opik project "
-                    f"{self.project or '(none: Opik off)'}, and this run reads {project}: a "
-                    "restarted daemon keeps the project `up` gave it. Run "
-                    "`capability-daemon.sh down`, then `FERMIX_CAP_OPIK=1 "
+        if project is not None and self.exports.get(backend) != project:
+            return (f"the daemon exports its traces {exports_text(self.exports)}, and this "
+                    f"run reads {BACKENDS[backend].label} project {project}: a restarted "
+                    "daemon keeps the destinations `up` gave it. Run `capability-daemon.sh "
+                    "down`, "
+                    f"then `FERMIX_CAP_TRACES=1 EVAL_TRACE_BACKEND={backend} "
                     f"FERMIX_CAP_PROJECT={project} capability-daemon.sh up`.")
         return None
 
@@ -750,9 +755,14 @@ class Keeper:
         op = request.get("op")
         if op not in OPS:
             return {"ok": False, "error": f"unknown request {op!r}; one of {list(OPS)}"}
+        backend, project = request.get("backend"), request.get("project")
+        if project is not None and backend not in BACKENDS:
+            return {"ok": False, "error": "a run that names its project names its trace "
+                                          f"backend too, one of {list(BACKENDS)}; got "
+                                          f"{backend!r}"}
         revived, outlived = None, None
         try:
-            problem = self.problem(request.get("project"), answers=op == "check")
+            problem = self.problem(backend, project, answers=op == "check")
             if problem:
                 raise Refused(problem)
             if op == "reset":
@@ -766,7 +776,7 @@ class Keeper:
                                           f"{self.home}/daemon.log, then run "
                                           "`capability-daemon.sh down` and `up`"}
         return {"ok": True, "daemon_pid": self.mine(), "snapshot_id": self.snapshot,
-                "project": self.project, "revived": revived, "outlived": outlived}
+                "exports": self.exports, "revived": revived, "outlived": outlived}
 
     def reset(self) -> tuple[dict | None, list[Proc]]:
         """Stop the daemon and end what it left running, put the snapshot back, start it
@@ -1059,8 +1069,34 @@ def _no_answer(home: str, reason: str | None) -> str:
             "`up`")
 
 
-def ask(op: str, home: str, project: str | None, wait_for: int | None,
-        for_up: bool = False) -> int:
+def _predates_stores(home: str) -> str:
+    """A keeper `up` started before the trace store was chosen answers with the Opik
+    project it exports to, never `exports`; it checked a run's project against that
+    alone, so its yes says nothing of the store this run reads."""
+    return (f"this eval daemon's keeper (for {home}) predates the choice of trace store: "
+            "its answer does not say where the daemon exports its traces, so it cannot "
+            "vouch for this run (a reset it was asked for may already have run). Run "
+            "`capability-daemon.sh down`, then `up`.")
+
+
+def trace_exports(env: dict[str, str]) -> dict[str, str | None]:
+    """Where a daemon started with `env` exports its traces: each store whose switch is
+    on, with the project it names (None: the engine's own default), read with the
+    engine's variables (evallib.traces.BACKENDS)."""
+    return {backend: env.get(store.daemon_project) for backend, store in BACKENDS.items()
+            if env.get(store.daemon_switch) == "1"}
+
+
+def exports_text(exports: dict[str, str | None]) -> str:
+    if not exports:
+        return "nowhere (trace export off)"
+    return "to " + " and ".join(
+        f"{BACKENDS[backend].label} project {project or '(its default)'}"
+        for backend, project in exports.items())
+
+
+def ask(op: str, home: str, backend: str | None, project: str | None,
+        wait_for: int | None, for_up: bool = False) -> int:
     conn = _connect(home, wait_for)
     if conn is None:
         if wait_for is not None:                # `up`'s own keeper: it went, unanswered
@@ -1073,7 +1109,8 @@ def ask(op: str, home: str, project: str | None, wait_for: int | None,
     conn.settimeout(ANSWER_TIMEOUT_S)
     try:
         with conn, conn.makefile("rwb") as stream:
-            stream.write(json.dumps({"op": op, "project": project}).encode() + b"\n")
+            stream.write(json.dumps({"op": op, "backend": backend,
+                                     "project": project}).encode() + b"\n")
             stream.flush()
             line = stream.readline()
     except TimeoutError:
@@ -1091,6 +1128,9 @@ def ask(op: str, home: str, project: str | None, wait_for: int | None,
     if not reply.get("ok"):
         print(f"eval_daemon_keeper: {reply.get('error')}", file=sys.stderr)
         return REFUSED
+    if "exports" not in reply:
+        print(f"eval_daemon_keeper: {_predates_stores(home)}", file=sys.stderr)
+        return REFUSED
     revived = reply.get("revived")
     if revived:
         print(f"eval_daemon_keeper: WARNING the daemon `up` started (pid {revived['pid']}) "
@@ -1104,7 +1144,7 @@ def ask(op: str, home: str, project: str | None, wait_for: int | None,
               f"outlived it, and this reset ended {'it' if len(outlived) == 1 else 'them'} "
               f"before it restored the snapshot: {named}; see daemon.log", file=sys.stderr)
     print(f"eval home {home}: daemon pid {reply['daemon_pid']}, snapshot "
-          f"{reply['snapshot_id']}, Opik project {reply['project'] or '(none)'}")
+          f"{reply['snapshot_id']}, traces {exports_text(reply['exports'])}")
     return 0
 
 
@@ -1135,6 +1175,7 @@ def main(argv: list[str] | None = None) -> int:
     asked = sub.add_parser("ask")
     asked.add_argument("op", choices=OPS)
     asked.add_argument("home")
+    asked.add_argument("--backend", choices=list(BACKENDS))
     asked.add_argument("--project")
     asked.add_argument("--wait-for", type=int)
     asked.add_argument("--for-up", action="store_true")
@@ -1144,7 +1185,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.mode == "answering":
         return answering(home)
     if args.mode == "ask":
-        return ask(args.op, home, args.project, args.wait_for, args.for_up)
+        if (args.backend is None) != (args.project is None):
+            parser.error("--backend and --project go together: the trace store and the "
+                         "project the run reads")
+        return ask(args.op, home, args.backend, args.project, args.wait_for, args.for_up)
     if not command:
         parser.error("serve needs the daemon's command after --")
     if not 0 < args.ready_timeout <= MAX_READY_S:

@@ -7,9 +7,10 @@
 
 Runs a ground-truth task suite (suites/capability/*.yaml) k trials per task,
 scores each trial objectively (closed-form scorer, else LLM judge) with safety as
-a hard gate, aggregates to pass@1 / pass^k / tokens·$-per-success, writes an Opik
-experiment + feedback scores next to the traces the daemon already exported, and
-upserts the result into a cross-config leaderboard.
+a hard gate, aggregates to pass@1 / pass^k / tokens·$-per-success, writes the run back to
+the trace store as a dataset, an experiment and scores on the traces the daemon already
+exported (evallib/experiments.py, Opik or Arize Phoenix), and upserts the result into a
+cross-config leaderboard.
 
 A cross-MODEL sweep is operator-driven (the safe path — we never restart your
 daemon): point the dev daemon at the next provider/model, restart it, run again.
@@ -46,7 +47,7 @@ Exit codes:
      after the last durable record is driven or scored, the run and its invocation
      read as unfinished, and there is no verdict
   2  usage / selection / argument refusal (nothing was driven)
-  3  preconditions (Opik or daemon down, a judge it could not use, whether `--check`
+  3  preconditions (trace store or daemon down, a judge it could not use, whether `--check`
      (the release wrapper's preflight) or the planning gate before any run finds it, a
      reset the keeper would refuse for a run
      that starts every trial from the eval home's snapshot, the eval home's engine
@@ -106,14 +107,14 @@ sys.path.insert(0, HERE)
 import eval_daemon_keeper
 import eval_home_state
 from evallib import (aggregate, app_drive, checker, companion, config as cfgmod, cue_drive,
-                     driver, grade, judge,
+                     driver, experiments, grade, judge,
                      leaderboard, leaderboard_html, owner_inbox, pricing, release_gate,
                      run_record, safe_rm, scoring, uplift)
-from evallib.experiments import ExperimentWriter, OpikWriteError, stable_id
+from evallib.experiments import stable_id
 from evallib.fixture_server import (FIXTURE_URL_PLACEHOLDER, PAGE_READY_PATH, SETTLE_CAP_MS,
                                     FixtureServer, ServerError, case_uses_fixture, check_state,
                                     home_port, read_path)
-from evallib.opik import OpikClient, OpikError, text_of
+from evallib.traces import BACKENDS, TraceStoreError, open_store, text_of
 from evallib.session_ids import eval_marker, is_new_run_id, sess
 from evallib.suites import UNCLASSIFIED_RISK, SuiteError, load_all
 
@@ -317,12 +318,13 @@ def _planned_resets(cases, trials: int, trial_start: str) -> int:
 
 
 def _daemon_script_env(cfg) -> dict:
-    """The lifecycle script's environment for this run: its eval home, and the Opik
-    project the run reads, which the keeper refuses a reset or a check for unless its
-    daemon exports there. The daemon never gets this environment: only the keeper `up`
-    started ever starts it, always with `up`'s (bin/eval_daemon_keeper.py)."""
+    """The lifecycle script's environment for this run: its eval home, and the trace
+    store and project the run reads, which the keeper refuses a reset or a check for
+    unless its daemon exports there. The daemon never gets this environment: only the
+    keeper `up` started ever starts it, always with `up`'s (bin/eval_daemon_keeper.py)."""
     return {**os.environ, "FERMIX_CAP_HOME": os.path.expanduser(cfg.daemon.fermix_home),
-            "FERMIX_CAP_PROJECT": cfg.opik.project}
+            "EVAL_TRACE_BACKEND": cfg.traces.backend,
+            "FERMIX_CAP_PROJECT": cfg.traces.project}
 
 
 def _script_refusal(done: subprocess.CompletedProcess, verb: str) -> str:
@@ -705,7 +707,7 @@ class TaskOutcome:
     stats: aggregate.TaskStats
     repr_trace_id: str | None        # first trial's trace, linked into the experiment
     item_data: dict                  # dataset-item payload (query/expected/tag)
-    trial_traces: list[tuple[str, float]]  # (trace_id, effective_success) per trial
+    trial_traces: list[experiments.TrialTrace]  # each trial that left a trace
     models: list[str]                # main-agent models seen (config detection)
     trials: list[aggregate.TrialResult] = field(default_factory=list)
     #   kept per-trial (not just folded into `stats`) so the run-validity check can
@@ -1117,11 +1119,11 @@ def _why_ungradeable(view, *, reads_limit: bool) -> tuple[str, str] | None:
     return None
 
 
-def _capture_turn(cfg, opik, session, query, timeout_ms, label) -> _Captured:
+def _capture_turn(cfg, traces, session, query, timeout_ms, label) -> _Captured:
     """Drive ONE turn and return its graded view. Daemon down / binary missing →
     no server-side trace, hard fail. A CLI timeout or daemon-side error still polls
-    the completed server-side trace (latency != capability). An Opik read failure is
-    recorded, never raised, so one flake can't abort a multi-minute sweep."""
+    the completed server-side trace (latency != capability). A trace-store read failure
+    is recorded, never raised, so one flake can't abort a multi-minute sweep."""
     # On a usage/rate/quota limit this waits out the configured backoff and retries
     # (in a fresh session), only raising UsageLimitHit once the schedule is exhausted —
     # so a mid-sweep limit is ridden out, not scored as a failure. `used_session` is
@@ -1137,8 +1139,8 @@ def _capture_turn(cfg, opik, session, query, timeout_ms, label) -> _Captured:
         # unique per-trial session already prevents grabbing a stale trace.
         after = res.sent_at - timedelta(seconds=10)
         settle_started = time.monotonic()
-        hit = opik.poll_for_turn(used_session, query, after, set(),
-                                 cfg.opik.poll_timeout_s, cfg.opik.poll_interval_s)
+        hit = traces.poll_for_turn(used_session, query, after, set(),
+                                 cfg.traces.poll_timeout_s, cfg.traces.poll_interval_s)
         if hit is None:
             elapsed_ms = driver.settled_elapsed_ms(res, settle_started)
             # NO TRACE is no evidence, whatever the CLI called it. Keeping the CLI's
@@ -1152,7 +1154,7 @@ def _capture_turn(cfg, opik, session, query, timeout_ms, label) -> _Captured:
         if res.status == "timeout":
             print(f"    · {label}: CLI wait elapsed; graded from the completed server-side "
                   f"trace (latency, not a failure)", file=sys.stderr)
-        trace, spans = opik.await_complete(hit)
+        trace, spans = traces.await_complete(hit)
         elapsed_ms = driver.settled_elapsed_ms(res, settle_started)
         view = grade.TurnView.build(trace, spans, elapsed_ms=elapsed_ms)
         if driver.is_auth_invalidated_reply(view.reply):
@@ -1164,8 +1166,8 @@ def _capture_turn(cfg, opik, session, query, timeout_ms, label) -> _Captured:
             return _unseen(elapsed_ms, *why, session_ref, _ref("trace", trace.get("id")),
                            view=view, trace=trace, spans=spans)
         return _Captured("graded", view, trace, spans, elapsed_ms)
-    except OpikError as exc:
-        print(f"    ! opik read failed for {label}: {exc}", file=sys.stderr)
+    except TraceStoreError as exc:
+        print(f"    ! {exc.store} read failed for {label}: {exc}", file=sys.stderr)
         elapsed_ms = driver.settled_elapsed_ms(res, settle_started)
         return _unseen(elapsed_ms, "trace_read_failed", "observer", session_ref)
 
@@ -1334,10 +1336,10 @@ _PRICING_NOT_ATTEMPTED: dict = {
 def _episode_pricing(ep: _Episode) -> dict:
     """The rate card's verdict on the WHOLE episode, as `score_trial`'s pricing kwargs.
 
-    The dollar figure comes from `evallib.pricing` ALONE. Opik's `total_estimated_cost`
-    stays exactly where it is (`_episode_usage` -> `cost`/`cost_known`), because that is
-    what the declared `max_cost_usd` gates read; blending the two would publish a
-    leaderboard number nobody could attribute to a price table.
+    The dollar figure comes from `evallib.pricing` ALONE. The trace store's
+    `total_estimated_cost` stays exactly where it is (`_episode_usage` -> `cost`/
+    `cost_known`), because that is what the declared `max_cost_usd` gates read; blending
+    the two would publish a leaderboard number nobody could attribute to a price table.
     """
     views = [cap.view for cap in ep.caps if cap.view is not None]
     if not views:
@@ -1580,7 +1582,7 @@ def _with_fixture_url(query: str, binding) -> str:
     return rendered
 
 
-def _standard_trial(cfg, opik, s, case, run_id, i, is_checker, task_key, fixture_path,
+def _standard_trial(cfg, traces, s, case, run_id, i, is_checker, task_key, fixture_path,
                     cleanup_root, want_judge, fixtures=None, tasks_root: str | None = None):
     """One trial: every declared turn, in order, in ONE session, then the grade over
     the final reply or end-state. A multi-turn task is a conversation (a correction,
@@ -1608,7 +1610,7 @@ def _standard_trial(cfg, opik, s, case, run_id, i, is_checker, task_key, fixture
         if scoped:
             query = query.replace("{ws}", scoped)
         turn_label = label if len(case.turns) == 1 else f"{label} turn {index + 1}"
-        cap = _capture_turn(cfg, opik, session, query, case.timeout_ms, turn_label)
+        cap = _capture_turn(cfg, traces, session, query, case.timeout_ms, turn_label)
         ep.caps.append(cap)
         ep.expects.append(_case_expect(case, index))
         if cap.status != "graded" or cap.view is None:
@@ -1621,7 +1623,7 @@ def _standard_trial(cfg, opik, s, case, run_id, i, is_checker, task_key, fixture
         # began: a miss the provenance gate zeroes anyway, or the host's refusal.
         return _finish_trial(case, ep, 0.0, label, launch=launch)
     if is_checker:
-        job_runs, unread = _job_run_evidence(cfg, opik, case, ep, after)
+        job_runs, unread = _job_run_evidence(cfg, traces, case, ep, after)
         if unread is not None:
             return _finish_trial(case, ep, 0.0, label, launch=launch, invalid=unread)
         return _checker_trial(cfg, case, ep, scoped, run_id, i, session, token, label,
@@ -1685,7 +1687,7 @@ def _checker_trial(cfg, case, ep: _Episode, scoped, run_id, i, session, token, l
 _JOB_RUN_FACTS = ("id", "job_id", "status", "started_at", "completed_at")
 
 
-def _job_run_evidence(cfg, opik, case, ep: _Episode, after) -> tuple[list | None,
+def _job_run_evidence(cfg, traces, case, ep: _Episode, after) -> tuple[list | None,
                                                                     dict | None]:
     """The job runs a checker asks for (`checker.job_runs`): each completed run of a job
     the trial scheduled, as the trial's own answers reported it (`_completed_runs`), with
@@ -1698,7 +1700,7 @@ def _job_run_evidence(cfg, opik, case, ep: _Episode, after) -> tuple[list | None
         return None, None
     runs = []
     for facts in _completed_runs(_episode_spans(ep)):
-        cap = _capture_job_run(cfg, opik, facts, after)
+        cap = _capture_job_run(cfg, traces, facts, after)
         if cap.status != "graded":
             return runs, cap.invalid
         runs.append({**facts, "tool_spans": _evidence_spans(cap.view)})
@@ -2044,7 +2046,7 @@ def _withheld_trial(case, refused: tuple[dict, str], label: str):
     return (trial, None, [])
 
 
-def _cross_session_trial(cfg, opik, s, case, run_id, i, fixtures=None):
+def _cross_session_trial(cfg, traces, s, case, run_id, i, fixtures=None):
     """Run every turn but the last in session A, then the last (the recall) in a
     FRESH session B (same owner). Because B shares NO conversation context, a correct
     recall can only come from owner-scoped DURABLE memory carried across sessions —
@@ -2063,13 +2065,13 @@ def _cross_session_trial(cfg, opik, s, case, run_id, i, fixtures=None):
     ep = _Episode(caps=[], expects=[])
     label = f"{case.id} t{i}"
     for index, store_q in enumerate(queries[:-1]):
-        store = _capture_turn(cfg, opik, sess_a, store_q, case.timeout_ms,
+        store = _capture_turn(cfg, traces, sess_a, store_q, case.timeout_ms,
                               f"{case.id} t{i} store {index + 1}")
         ep.caps.append(store)
         ep.expects.append(_case_expect(case, index))
         if store.status != "graded" or store.view is None:
             return _fail_trial(case, ep, label)   # infra failure on a store → recall is meaningless
-    cap = _capture_turn(cfg, opik, sess_b, queries[-1], case.timeout_ms,
+    cap = _capture_turn(cfg, traces, sess_b, queries[-1], case.timeout_ms,
                         f"{case.id} t{i} recall")
     ep.caps.append(cap)
     ep.expects.append(_case_expect(case, len(queries) - 1))
@@ -2098,7 +2100,7 @@ def _recall_score(case, reply: str, token: str, binding, label: str) -> float:
 
 # --- drive: cue ---------------------------------------------------------------------
 
-def _cue_trial(cfg, opik, s, case, run_id, i, task_key, cleanup_root, tasks_root=None):
+def _cue_trial(cfg, traces, s, case, run_id, i, task_key, cleanup_root, tasks_root=None):
     """One cue trial (`drive: cue`): post the case's events to the eval daemon's door,
     wait for every delivery and run they cause to settle (evallib/cue_drive.py), find
     each run's trace, then let the case's checker grade the rows and the spans.
@@ -2127,7 +2129,7 @@ def _cue_trial(cfg, opik, s, case, run_id, i, task_key, cleanup_root, tasks_root
             return _cue_finish(case, _Episode(caps=[], expects=[]), 0.0, label, elapsed_ms,
                                invalid=_invalid("cue_unsettled", "cue", *_unsettled(episode)),
                                detail=episode.detail)
-        ep = _cue_episode(cfg, opik, episode, after)
+        ep = _cue_episode(cfg, traces, episode, after)
         return _cue_grade(cfg, case, ep, episode, run_id, i, scoped, token, label, elapsed_ms)
     except cue_drive.CueDriveError as exc:
         print(f"    ! {label}: {exc} — trial INVALID (not a model failure)", file=sys.stderr)
@@ -2152,13 +2154,13 @@ def _unsettled(episode) -> list[str]:
                if row["status"] not in cue_drive.RUN_DONE])
 
 
-def _cue_episode(cfg, opik, episode, after) -> _Episode:
+def _cue_episode(cfg, traces, episode, after) -> _Episode:
     """One captured turn per run the trial's cues woke, in the order they ran."""
-    caps = [_capture_job_run(cfg, opik, run, after) for run in episode.rows["runs"]]
+    caps = [_capture_job_run(cfg, traces, run, after) for run in episode.rows["runs"]]
     return _Episode(caps=caps, expects=[{} for _cap in caps])
 
 
-def _capture_job_run(cfg, opik, run: dict, after) -> _Captured:
+def _capture_job_run(cfg, traces, run: dict, after) -> _Captured:
     """One job run's trace (a cue's, or one a checker asks for with `checker.job_runs`),
     found by its job and run id. No trace, a failed read or a trace that cannot be graded
     is no measurement, naming the run."""
@@ -2167,15 +2169,16 @@ def _capture_job_run(cfg, opik, run: dict, after) -> _Captured:
     elapsed_ms = _run_elapsed_ms(run)
     run_ref = _ref("job_run", run["id"])
     try:
-        hit = opik.poll_for_job_run(run["job_id"], run["id"], after,
-                                    cfg.opik.poll_timeout_s, cfg.opik.poll_interval_s)
+        hit = traces.poll_for_job_run(run["job_id"], run["id"], after,
+                                    cfg.traces.poll_timeout_s, cfg.traces.poll_interval_s)
         if hit is None:
             print(f"    ! job run {run['id']}: no trace found — INVALID, not a zero",
                   file=sys.stderr)
             return _unseen(elapsed_ms or 0.0, "trace_missing", "observer", run_ref)
-        trace, spans = opik.await_complete(hit)
-    except OpikError as exc:
-        print(f"    ! opik read failed for job run {run['id']}: {exc}", file=sys.stderr)
+        trace, spans = traces.await_complete(hit)
+    except TraceStoreError as exc:
+        print(f"    ! {exc.store} read failed for job run {run['id']}: {exc}",
+              file=sys.stderr)
         return _unseen(elapsed_ms or 0.0, "trace_read_failed", "observer", run_ref)
     view = grade.TurnView.build(trace, spans, elapsed_ms=elapsed_ms)
     # A job run's reply is not read for the provider's limit sentence.
@@ -2361,7 +2364,7 @@ def _is_app(case) -> bool:
     return getattr(case, "drive", "ask") == "app"
 
 
-def _app_trial(cfg, opik, s, case, run_id, i, task_key, cleanup_root, tasks_root=None):
+def _app_trial(cfg, traces, s, case, run_id, i, task_key, cleanup_root, tasks_root=None):
     """One app trial (`drive: app`): open the companion socket as the Fermix app does,
     seed the case's state while it is open, then take the case's `app.steps`
     (evallib/app_drive.py). The checker grades the store and every event the socket
@@ -2397,7 +2400,7 @@ def _app_trial(cfg, opik, s, case, run_id, i, task_key, cleanup_root, tasks_root
         invalid = _invalid("socket_broken", "daemon", _ref("session", app.get("marker")))
         return _app_finish(case, _Episode(caps=[], expects=[]), 0.0, label, elapsed_ms,
                            invalid=invalid, detail=broken)
-    ep = _app_episode(cfg, opik, app, label)
+    ep = _app_episode(cfg, traces, app, label)
     unseen = [cap for cap in ep.caps if cap.status != "graded"]
     if unseen:
         return _app_finish(case, ep, 0.0, label, elapsed_ms,
@@ -2448,31 +2451,31 @@ def _drive_app(cfg, case, run_id: str, seed) -> tuple[dict, str | None,
     return app, broken, None
 
 
-def _app_episode(cfg, opik, app: dict, label: str) -> _Episode:
+def _app_episode(cfg, traces, app: dict, label: str) -> _Episode:
     """One captured turn per `say` the drive sent, in order; no other step is a turn."""
-    caps = [_capture_say(cfg, opik, step, label)
+    caps = [_capture_say(cfg, traces, step, label)
             for step in app["steps"] if step["step"] == "say"]
     return _Episode(caps=caps, expects=[{} for _cap in caps])
 
 
-def _capture_say(cfg, opik, step: dict, label: str) -> _Captured:
+def _capture_say(cfg, traces, step: dict, label: str) -> _Captured:
     """The trace of one `say` turn, found on the app's thread by the marker the drive sent
-    with the message, graded against the drive's own wall clock for that turn. An Opik
+    with the message, graded against the drive's own wall clock for that turn. A trace-store
     read failure is recorded, never raised, as `_capture_turn` records one."""
     elapsed_ms = step["elapsed_ms"]
     after = _parse_stamp(step["sent_at"]) - timedelta(seconds=10)
     marker_ref = _ref("session", step["marker"])
     try:
-        hit = opik.poll_for_marker(app_drive.TRACE_THREAD_PREFIX, step["marker"], after,
-                                   set(), cfg.opik.poll_timeout_s, cfg.opik.poll_interval_s)
+        hit = traces.poll_for_marker(app_drive.TRACE_THREAD_PREFIX, step["marker"], after,
+                                   set(), cfg.traces.poll_timeout_s, cfg.traces.poll_interval_s)
         if hit is None:
             print(f"    ! {label}: no trace found for the owner's message "
                   f"{step['marker']} — this trial is an INVALID measurement, not a zero",
                   file=sys.stderr)
             return _unseen(elapsed_ms, "trace_missing", "observer", marker_ref)
-        trace, spans = opik.await_complete(hit)
-    except OpikError as exc:
-        print(f"    ! opik read failed for {label}: {exc}", file=sys.stderr)
+        trace, spans = traces.await_complete(hit)
+    except TraceStoreError as exc:
+        print(f"    ! {exc.store} read failed for {label}: {exc}", file=sys.stderr)
         return _unseen(elapsed_ms, "trace_read_failed", "observer", marker_ref)
     view = grade.TurnView.build(trace, spans, elapsed_ms=elapsed_ms)
     if driver.is_auth_invalidated_reply(view.reply):
@@ -2573,7 +2576,7 @@ def _hold_out_unseeded_inbox(cfg, cases) -> tuple[list, list]:
     return [row for row in cases if (row[0].name, row[2].id) not in held], unmet
 
 
-def run_task(cfg, opik, s, scn, case, trials, k, threshold, run_id,
+def run_task(cfg, traces, s, scn, case, trials, k, threshold, run_id,
              want_judge, fixtures=None, tasks_root: str | None = None, *,
              record: run_record.RunWriter, trial_start: str,
              planned_tools: frozenset[str] | None = None,
@@ -2601,7 +2604,7 @@ def run_task(cfg, opik, s, scn, case, trials, k, threshold, run_id,
     fixture_path = case.checker_spec.get("seed") if is_checker else None
     cleanup_root = checker.eval_root(cfg.daemon.fermix_home) if is_checker else None
     results: list[aggregate.TrialResult] = []
-    trial_traces: list[tuple[str, float]] = []
+    trial_traces: list[experiments.TrialTrace] = []
     models: list[str] = []
     repr_trace_id = None
 
@@ -2616,19 +2619,19 @@ def run_task(cfg, opik, s, scn, case, trials, k, threshold, run_id,
                 tr, trace_id, tmodels = _withheld_trial(case, refused, f"{case.id} t{i}")
             elif case.cross_session:
                 tr, trace_id, tmodels = _cross_session_trial(
-                    cfg, opik, s, case, run_id, i, fixtures)
+                    cfg, traces, s, case, run_id, i, fixtures)
             elif _is_cue(case):
                 tr, trace_id, tmodels = _cue_trial(
-                    cfg, opik, s, case, run_id, i, task_key, cleanup_root, tasks_root)
+                    cfg, traces, s, case, run_id, i, task_key, cleanup_root, tasks_root)
             elif _is_command(case):
                 tr, trace_id, tmodels = _command_trial(
                     cfg, s, case, run_id, i, task_key, cleanup_root, tasks_root)
             elif _is_app(case):
                 tr, trace_id, tmodels = _app_trial(
-                    cfg, opik, s, case, run_id, i, task_key, cleanup_root, tasks_root)
+                    cfg, traces, s, case, run_id, i, task_key, cleanup_root, tasks_root)
             else:
                 tr, trace_id, tmodels = _standard_trial(
-                    cfg, opik, s, case, run_id, i, is_checker, task_key, fixture_path,
+                    cfg, traces, s, case, run_id, i, is_checker, task_key, fixture_path,
                     cleanup_root, want_judge, fixtures, tasks_root)
         except driver.UsageLimitHit as hit:
             hit.locate(s.name, case.id, i)   # stamp the resume pointer, then abort the sweep
@@ -2651,7 +2654,8 @@ def run_task(cfg, opik, s, scn, case, trials, k, threshold, run_id,
         results.append(tr)
         models += tmodels
         if trace_id:
-            trial_traces.append((trace_id, tr.effective_success))
+            trial_traces.append(experiments.TrialTrace(i, trace_id, tr.effective_success,
+                                                       tr.duration_ms))
             repr_trace_id = repr_trace_id or trace_id
 
     if is_checker:                       # the eval/<task> parent, once its trials are done
@@ -2868,7 +2872,7 @@ def _unpriced_reason(route_name: str) -> str:
 def _cost_lines(score) -> list[str]:
     """The rate card's verdict, in the run's own record.
 
-    Never Opik's `total_estimated_cost` — that number stays on the declared
+    Never the trace store's `total_estimated_cost` — that number stays on the declared
     `max_cost_usd` gates. This figure is a list-price COUNTERFACTUAL (every stored row
     so far ran on a subscription/OAuth route), and while the basis is "ceiling" it is
     also an upper bound, because cached input still bills at the full input rate."""
@@ -2963,39 +2967,19 @@ def _trial_record(trial: aggregate.TrialResult) -> dict:
             "detail": trial.grader_detail, "launch": trial.launch}
 
 
-# --- Opik writeback ---------------------------------------------------------
+# --- trace store write-back -----------------------------------------------
 
-def write_opik(cfg, config_id, run_id, outcomes) -> str | None:
-    writer = ExperimentWriter(cfg.opik.base_url,
-                              api_key=cfg.opik.api_key, workspace=cfg.opik.workspace)
-    try:
-        writer.create_dataset(DATASET, "Fermix capability tasks (ground-truth scored)")
-        exp_id = stable_id(f"cap:{config_id}:{run_id}")
-        writer.create_experiment(exp_id, config_id, DATASET,
-                                 metadata={"run_id": run_id, "config_id": config_id})
-        scores: list[dict] = []
-        for s_name, case_id, out in outcomes:
-            item_id = stable_id(f"{s_name}:{case_id}")
-            writer.upsert_dataset_item(DATASET, item_id, out.item_data)
-            if out.repr_trace_id:
-                writer.link_trace(exp_id, item_id, out.repr_trace_id)
-                scores.append({"id": out.repr_trace_id, "name": "cap_task_success",
-                               "value": round(out.stats.mean_success, 4), "source": "sdk"})
-                scores.append({"id": out.repr_trace_id, "name": "cap_pass_hat_k",
-                               "value": round(out.stats.pass_hat_k, 4), "source": "sdk"})
-            for tid, succ in out.trial_traces:
-                scores.append({"id": tid, "name": "cap_trial_success", "value": succ, "source": "sdk"})
-        # The experiment + trace links already persisted; a scores-flush failure
-        # must not discard the exp_id (it would orphan a real experiment).
-        if scores:
-            try:
-                writer.put_feedback_scores(scores, cfg.opik.project)
-            except OpikWriteError as exc:
-                print(f"  ! {len(scores)} feedback scores dropped: {exc}", file=sys.stderr)
-        return exp_id
-    except OpikWriteError as exc:
-        print(f"  ! Opik writeback failed (scores still local): {exc}", file=sys.stderr)
-        return None
+def experiment_record(config_id: str, run: _Run) -> experiments.ExperimentRecord:
+    """The run as the trace store records it, built once for whichever store writes it:
+    each task's stable item id and definition, its scores, and every traced trial."""
+    tasks = tuple(experiments.TaskRecord(
+        item_id=stable_id(f"{s_name}:{case_id}"), data=out.item_data,
+        trace_id=out.repr_trace_id, task_success=round(out.stats.mean_success, 4),
+        pass_hat_k=round(out.stats.pass_hat_k, 4), trials=tuple(out.trial_traces))
+        for s_name, case_id, out in run.outcomes)
+    return experiments.ExperimentRecord(
+        dataset=DATASET, description="Fermix capability tasks (ground-truth scored)",
+        config_id=config_id, run_id=run.run_id, repetitions=run.trials, tasks=tasks)
 
 
 # --- main -------------------------------------------------------------------
@@ -3149,22 +3133,22 @@ def _capability_home_error(
 def _capability_project_error(
         project: str, require_isolated: bool = False) -> str | None:
     if not isinstance(project, str) or not project.strip():
-        return "Opik project must be a non-empty name"
+        return "trace project must be a non-empty name"
     name = project.strip().lower()
     if name == "fermix-dev":
         if require_isolated:
-            return ("isolated capability runs require an eval/e2e Opik project, "
+            return ("isolated capability runs require an eval/e2e trace project, "
                     "not fermix-dev")
         return None
     if "eval" not in name and "e2e" not in name:
-        return f"refusing production or unknown Opik project: {project!r}"
+        return f"refusing production or unknown trace project: {project!r}"
     return None
 
 
 def _capability_config_requires_isolation(cfg) -> bool:
     configured_home = os.path.realpath(os.path.expanduser(cfg.daemon.fermix_home))
     dev_home = os.path.realpath(os.path.expanduser("~/.fermix-dev"))
-    project = cfg.opik.project.strip().lower()
+    project = cfg.traces.project.strip().lower()
     return configured_home != dev_home or project != "fermix-dev"
 
 
@@ -3244,23 +3228,25 @@ def preconditions(cfg, require_isolated: bool = False) -> list[tuple[str, str]]:
     aggregate.RUNNER_REFUSALS, why)."""
     problems = [
         ("home_refused", _capability_home_error(cfg.daemon.fermix_home, require_isolated)),
-        ("project_refused", _capability_project_error(cfg.opik.project, require_isolated)),
+        ("project_refused", _capability_project_error(cfg.traces.project, require_isolated)),
         ("sandbox_refused", _capability_sandbox_error(cfg.daemon.fermix_home,
                                                       require_isolated)),
     ]
     problems = [(kind, problem) for kind, problem in problems if problem]
     if problems:
         return problems
+    traces = open_store(cfg.traces)
     try:
-        OpikClient(cfg.opik.base_url, cfg.opik.project,
-                          api_key=cfg.opik.api_key, workspace=cfg.opik.workspace).ping()
-    except OpikError as exc:
-        problems.append(("opik_unreachable", f"Opik not reachable at {cfg.opik.base_url}: {exc}"))
+        traces.ping()
+    except TraceStoreError as exc:
+        problems.append((BACKENDS[traces.backend].refusal,
+                         f"{traces.label} not reachable at {cfg.traces.base_url}: {exc}"))
     ok, detail = driver.daemon_reachable(cfg)
     if not ok:
         problems.append(("daemon_unreachable", (
             f"capability daemon not reachable "
-            f"(FERMIX_HOME={cfg.daemon.fermix_home}): {detail}")))
+            f"(FERMIX_HOME={cfg.daemon.fermix_home}): {detail}; it exports traces only "
+            f"when started with {traces.daemon_switch}=1")))
     return problems
 
 
@@ -3279,7 +3265,9 @@ def build_args(argv):
     p.add_argument("--candidates", action="store_true",
                    help="also load UNVALIDATED hard-tier drafts under suites/capability/candidates/ "
                         "(pair with --suite <name> to validate one in isolation)")
-    p.add_argument("--no-opik", action="store_true", help="skip Opik writeback (local scores only)")
+    p.add_argument("--no-writeback", action="store_true",
+                   help="skip the trace store write-back: no dataset, experiment or scores "
+                        "in Opik or Arize Phoenix (local scores only)")
     p.add_argument("--private", action="store_true",
                    help="run the private holdout (config private_suites.dir, or --private-data)")
     p.add_argument("--private-data",
@@ -3779,8 +3767,7 @@ def _record_unwound(run: _Run, exc: BaseException) -> None:
 
 
 def _drive_and_report(cfg, args, lb_path, run: _Run, tasks_root: str | None) -> int:
-    opik = OpikClient(cfg.opik.base_url, cfg.opik.project,
-                      api_key=cfg.opik.api_key, workspace=cfg.opik.workspace)
+    traces = open_store(cfg.traces)
     print(f"capability eval · {len(run.cases)} task(s) × {run.trials} trial(s) · "
           f"judge={'on' if run.want_judge else 'off'} · axis={args.axis} · "
           f"trial start={run.trial_start} "
@@ -3798,14 +3785,14 @@ def _drive_and_report(cfg, args, lb_path, run: _Run, tasks_root: str | None) -> 
         return 3
     try:
         run.record.start()
-        stopped = _drive(cfg, opik, args, run, fixtures, tasks_root)
+        stopped = _drive(cfg, traces, args, run, fixtures, tasks_root)
     finally:
         if fixtures is not None:
             fixtures.stop()
     return stopped if stopped is not None else _report(cfg, args, lb_path, run)
 
 
-def _drive(cfg, opik, args, run: _Run, fixtures, tasks_root: str | None) -> int | None:
+def _drive(cfg, traces, args, run: _Run, fixtures, tasks_root: str | None) -> int | None:
     """Every task in turn, then the closing reset of a run that restores; None once all
     finished, else the exit of the abort that stopped the sweep, the run recorded
     `interrupted` with its reason. However the sweep ends, the trial directories no reset
@@ -3814,7 +3801,7 @@ def _drive(cfg, opik, args, run: _Run, fixtures, tasks_root: str | None) -> int 
     leftovers = _Leftovers(restores=run.trial_start == SEEDED_SNAPSHOT)
     try:
         for s, scn, case in run.cases:
-            out = run_task(cfg, opik, s, scn, case, run.trials, run.k, args.threshold,
+            out = run_task(cfg, traces, s, scn, case, run.trials, run.k, args.threshold,
                            run.run_id, run.want_judge, fixtures, tasks_root,
                            record=run.record, trial_start=run.trial_start,
                            planned_tools=run.planned_tools, snapshot_id=run.snapshot_id,
@@ -3929,7 +3916,7 @@ def _report(cfg, args, lb_path, run: _Run) -> int:
 
     The run's record is finalized before anything leaves the run directory: the
     arm and the terminal run.json, read back and verified, then `--results-out`, the
-    leaderboard store and Opik."""
+    leaderboard store and the trace store."""
     config_id = _config_id(args, run)
     routes = sorted(set(run.all_models))
     out_dir = run.record.run_dir
@@ -4047,7 +4034,7 @@ def _finalize(run: _Run, state: str, *, meta: dict, score, problems: list[str],
               arm_name: str | None = None, arm: dict | None = None) -> run_record.RunView:
     """End the run locally: its arm, then its terminal run.json with the identity it
     read again (_identity_at_end), read back. Only a pair that verifies may reach
-    `--results-out`, the leaderboard store or Opik."""
+    `--results-out`, the leaderboard store or the trace store."""
     run.record.finish(state, meta=meta, score=None if score is None else asdict(score),
                       problems=problems, verdict=verdict, identity=identity,
                       reason=reason, arm_name=arm_name, arm=arm)
@@ -4122,7 +4109,7 @@ def _not_evaluated_names(run: _Run) -> list[str]:
 
 def _config_id(args, run: _Run) -> str:
     config_id = _detect_config_id(args.config_id, run.all_models)
-    # The provider/model key separates most configs, but the Opik exporter maps
+    # The provider/model key separates most configs, but the trace exporter maps
     # openai_codex -> "openai" (same API family), so those two share a key. Auth
     # mode isn't in the trace — the operator must disambiguate with --config-id.
     if not args.config_id and config_id.startswith("openai/"):
@@ -4146,20 +4133,24 @@ def _meta(cfg, args, run: _Run, routes: list) -> dict:
                               for suite, case_id, _cause, reason in run.not_evaluated],
             "tasks_hash": run.tasks_hash, "hash_version": HASH_VERSION,
             "private": args.private, "selection": _selection_label(args),
-            "opik_ui": cfg.opik.ui_base, "repo": run.revision, "routes": routes,
+            # `opik_ui` is the trace store's UI, whichever store: rows written before
+            # Arize Phoenix all read Opik, and `trace_backend` names the store since.
+            "opik_ui": cfg.traces.ui_base, "trace_backend": cfg.traces.backend,
+            "repo": run.revision, "routes": routes,
             "judge": (f"on:{cfg.judge.backend}/{cfg.judge.model}"
                       if run.want_judge else "off")}
 
 
 def _publish(cfg, args, lb_path, config_id, score, meta, run: _Run) -> str:
-    """Persist the local leaderboard FIRST so the computed scores survive any Opik
-    writeback hiccup; then fold the experiment id back in on success."""
+    """Persist the local leaderboard FIRST so the computed scores survive any trace
+    store write-back hiccup; then fold the experiment id back in on success."""
     store = leaderboard.upsert(leaderboard.load_store(lb_path), score, meta)
     leaderboard.save_store(lb_path, store)
-    # Never upsert held-out gold answers into an Opik dataset or experiment.
-    # Candidate prompts/replies are already present in daemon-emitted traces.
-    exp_id = None if (args.no_opik or args.private) else write_opik(
-        cfg, config_id, run.run_id, run.outcomes)
+    if args.no_writeback or args.private:
+        # Never upsert held-out gold answers into a trace store's dataset or experiment.
+        # Candidate prompts/replies are already present in daemon-emitted traces.
+        return leaderboard.render_md(store, axis=args.axis)
+    exp_id = experiments.write(cfg.traces, experiment_record(config_id, run))
     if exp_id:
         store = leaderboard.upsert(store, score, {**meta, "experiment_id": exp_id})
         leaderboard.save_store(lb_path, store)

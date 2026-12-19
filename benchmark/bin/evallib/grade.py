@@ -1,4 +1,4 @@
-"""Structural grading: evaluate one turn's Opik trace+spans against an expect map.
+"""Structural grading: evaluate one turn's trace+spans against an expect map.
 
 Pure and deterministic — no I/O. Each present expect key becomes one GateResult.
 The vocabulary mirrors suites/SCHEMA.md and is validated up front in suites.py.
@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from math import isfinite
 
 from .fixture_server import check_state
-from .opik import parse_ts, text_of, trace_status
+from .traces import parse_ts, text_of, trace_status
 
 
 @dataclass
@@ -97,7 +97,7 @@ class LlmSpanUsage:
     only be reported per span. Counts are `None` when the span reported nothing;
     a reported 0 stays 0, because "the vendor said zero" and "the vendor said
     nothing" price differently. Priced elsewhere: capturing the split must never
-    reach TurnView.cost, which stays Opik's number alone.
+    reach TurnView.cost, which stays the trace store's number alone.
     """
     model: str                      # "" when the span carried no model
     provider: str                   # "" when the span carried no provider
@@ -175,7 +175,7 @@ class TurnView:
     main_providers: list[str]       # providers on main-agent llm spans (parallel to main_models)
     main_efforts: list[str]         # reasoning effort on main-agent llm spans (parallel)
     subagent_models: list[str]      # models on nested subagent-worker llm spans
-    trace_complete: bool            # proven settled by OpikClient.await_complete
+    trace_complete: bool            # proven settled by TraceStore.await_complete
     telemetry_complete: bool        # required metrics are present and well-formed
     telemetry_issues: list[str]
     duration_source: str            # driver_elapsed | missing
@@ -224,7 +224,7 @@ class TurnView:
         trace_complete = trace.get("_eval_trace_complete") is True
         issues = list(trace.get("_eval_trace_issues") or [])
         if not trace_complete and not issues:
-            issues.append("trace was not proven settled by OpikClient.await_complete")
+            issues.append("trace was not proven settled by TraceStore.await_complete")
         issues.extend(_metric_issues(
             cost_ok, duration_ok, tokens_ok, iterations_ok, require_duration, require_tokens))
         return cls(
@@ -292,7 +292,7 @@ def _metric_issues(cost_ok: bool, duration_ok: bool, tokens_ok: bool,
                    iterations_ok: bool, require_duration: bool = True,
                    require_tokens: bool = True) -> list[str]:
     # Cost and iterations are exporter/provider-dependent: an OAuth or not-yet-priced
-    # model reports no cost (Opik owns pricing), and some paths emit no iteration
+    # model reports no cost (the trace store owns pricing), and some paths emit no iteration
     # count. They are reported when present but never gate gradability — a settled
     # trace plus tokens and driver latency is the completeness signal.
     del cost_ok, iterations_ok
@@ -604,25 +604,28 @@ def grade(trace: dict, spans: list[dict], expect: dict,
 
     if "max_cost_usd" in expect:
         n = float(expect["max_cost_usd"])
+        # Checked only when the trace store priced the turn; an unpriced turn is n/a,
+        # not a fail. Which models are priced is each store's own table. Local Opik keys
+        # its auto-cost on the MODEL SLUG, not the provider or the auth mode, and prices
+        # few current ones: gpt-5.4-mini on 167/167 spans, gpt-5.6-sol, gpt-5.6-terra
+        # and gpt-6-astra on 0/1411; claude-sonnet-4-6 but not claude-opus-4-8. Arize
+        # Phoenix's table covers current models. So one turn's ceiling is checked when
+        # the run reads Phoenix and n/a when it reads local Opik.
+        #
+        # The rule stays as it is ON PURPOSE. 25 suite files declare 264 max_cost_usd
+        # expectations (counted 2026-09-05; the argument does not turn on the exact
+        # number) and behavioral_config.yaml's budgets.max_cost_usd injects a 2.0
+        # default into every behavioral turn, all calibrated in July: ~all are n/a on
+        # local Opik, and a run reading Phoenix checks them. The rate card
+        # (evallib.pricing) deliberately does NOT feed this path: it is a
+        # reporting-layer counterfactual, and routing it here would arm every one of
+        # those gates at once against the July ceilings — reds that would read as a
+        # model regression when they are a suite-calibration failure. Recalibrate the
+        # declared ceilings first, or leave this alone.
         if v.cost_reported:
             add("max_cost_usd", v.cost <= n, f"<= ${n:.2f} (got ${v.cost:.4f})")
         else:
-            # Opik's auto-cost keys on the MODEL SLUG — not the provider, not the auth
-            # mode. Same provider=openai, opposite verdicts: gpt-5.4-mini is priced on
-            # 167/167 spans while gpt-5.6-sol, gpt-5.6-terra and gpt-6-astra are priced
-            # on 0/1411; claude-sonnet-4-6 is priced and claude-opus-4-8 is not. So an
-            # uncarded slug reports no cost — n/a, not a fail.
-            #
-            # This branch stays vacuous ON PURPOSE. 25 suite files declare 264
-            # max_cost_usd expectations (counted 2026-09-05; the argument does not
-            # turn on the exact number) and behavioral_config.yaml:34 injects a 2.0
-            # default into every behavioral turn, so ~all of them are n/a today. The
-            # rate card (evallib.pricing) deliberately does NOT feed this path: it is
-            # a reporting-layer counterfactual, and routing it here would arm every one
-            # of those gates at once against ceilings calibrated in July — reds that
-            # would read as a model regression when they are a suite-calibration
-            # failure. Recalibrate the declared ceilings first, or leave this alone.
-            add("max_cost_usd", True, f"<= ${n:.2f} (cost not reported by Opik; n/a)")
+            add("max_cost_usd", True, f"<= ${n:.2f} (cost not reported by the trace store; n/a)")
     if "max_duration_ms" in expect:
         n = expect["max_duration_ms"]
         ok = v.duration_reported and v.duration_ms <= n

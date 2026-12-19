@@ -1056,7 +1056,7 @@ def _cfg():
     return SimpleNamespace(
         budgets=SimpleNamespace(max_cost_usd=1.0, max_duration_ms=60_000),
         daemon=SimpleNamespace(default_timeout_ms=1_000),
-        opik=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1, ui_base="http://opik"),
+        traces=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1, ui_base="http://opik"),
         rubric_failures="fail")
 
 
@@ -1125,6 +1125,9 @@ def test_run_case_grades_the_calls_own_report_as_a_turn(tmp_path, monkeypatch):
             asked_for.append((session, list(asked), set(seen), after is not None))
             return {"id": "report"}
 
+        def trace_url(self, trace_id):
+            return f"http://store/traces/{trace_id}"
+
         def await_complete(self, found):
             return {"id": found["id"], "input": "Copperleaf Grill confirmed four at 7:30."}, []
 
@@ -1161,6 +1164,9 @@ def _missing_report_case(tmp_path, monkeypatch, state: dict):
 
         def poll_for_unprompted_turn(self, *_a, **_k):
             return None
+
+        def trace_url(self, trace_id):
+            return f"http://store/traces/{trace_id}"
 
         def await_complete(self, found):
             return {"id": found["id"]}, []

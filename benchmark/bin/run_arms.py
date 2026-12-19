@@ -7,7 +7,7 @@
 
 An arm is a name, seeder arguments and an optional TOML fragment
 (`seed_capability_home.py --extra-config`). Each arm gets its own disposable
-FERMIX_HOME and its own Opik project, is brought up, scored on the same task
+FERMIX_HOME and its own trace project, is brought up, scored on the same task
 selection, torn down, and compared with the FIRST arm — the control — through the
 same paired machinery `run_uplift.py` uses (`evallib/uplift.py`), which refuses
 arms whose k, threshold, validity or task set differ rather than pairing whatever
@@ -48,7 +48,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SKILL_DIR = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 
+from evallib import config as cfgmod  # noqa: E402
 from evallib import uplift  # noqa: E402
+from evallib.traces import BACKENDS  # noqa: E402
 
 EXIT_OK, EXIT_USAGE, EXIT_ARM_FAILED, EXIT_UNPAIRABLE = 0, 2, 3, 4
 # The capability runner's exit codes that mean it MEASURED this arm: 0 (valid,
@@ -61,7 +63,7 @@ DAEMON_SCRIPT = os.path.join(HERE, "capability-daemon.sh")
 CAPABILITY_RUNNER = os.path.join(HERE, "run_capability.py")
 _PLAN_KEYS = {"title", "description", "suites", "trials", "threshold", "arms"}
 _ARM_KEYS = {"name", "description", "seed_args", "extra_config"}
-# An arm name becomes a home leaf, an Opik project and a report column, so it is
+# An arm name becomes a home leaf, a trace project and a report column, so it is
 # kept to one obvious shape rather than sanitized into something else.
 _NAME_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789-")
 MAX_ARMS = 6
@@ -82,7 +84,7 @@ class Arm:
     seed_args: tuple[str, ...]
     extra_config: str | None      # absolute path, or None
     home: str                     # disposable FERMIX_HOME (leaf carries 'eval')
-    project: str                  # its own Opik project
+    project: str                  # its own trace project
     results_path: str             # where this arm's per-task results land
 
 
@@ -94,6 +96,7 @@ class Plan:
     threshold: float
     arms: tuple[Arm, ...]
     out_dir: str
+    trace_backend: str            # the store every arm's daemon exports to and its run reads
 
     @property
     def control(self) -> Arm:
@@ -120,12 +123,15 @@ class ArmRun:
 
 # --- the arms file ----------------------------------------------------------
 
-def load_plan(path: str, out_dir: str) -> Plan:
+def load_plan(path: str, out_dir: str, trace_backend: str) -> Plan:
     """Parse and validate an arms file into a Plan, or raise with every problem.
+    `trace_backend` is the store the runners read (evallib.config.load_trace_backend).
 
     Validated before anything is brought up: an arms run is several daemons and
     several sweeps, and discovering a typo in the third arm's name after two
     metered sweeps is the expensive way to find it."""
+    if trace_backend not in BACKENDS:
+        raise ValueError(f"trace_backend must be one of {list(BACKENDS)}, got {trace_backend!r}")
     with open(path, "r", encoding="utf-8") as handle:
         doc = yaml.safe_load(handle)
     problems: list[str] = []
@@ -154,7 +160,8 @@ def load_plan(path: str, out_dir: str) -> Plan:
     if problems:
         raise PlanError([f"{os.path.basename(path)}: {problem}" for problem in problems])
     return Plan(title=str(title), suites=tuple(suites), trials=trials,
-                threshold=float(threshold), arms=tuple(arms), out_dir=out_dir)
+                threshold=float(threshold), arms=tuple(arms), out_dir=out_dir,
+                trace_backend=trace_backend)
 
 
 def _load_arms(raw, base_dir: str, out_dir: str, problems: list[str]) -> list[Arm]:
@@ -233,7 +240,7 @@ def arm_home(name: str) -> str:
 
 
 def arm_project(name: str) -> str:
-    """Its own Opik project, so one arm's traces are never read as another's."""
+    """Its own trace project, so one arm's traces are never read as another's."""
     return f"fermix-arm-{name}-eval"
 
 
@@ -245,7 +252,8 @@ def arm_steps(plan: Plan, arm: Arm) -> list[Step]:
     if arm.extra_config:
         seed_args += ["--extra-config", arm.extra_config]
     daemon_env = {"FERMIX_CAP_HOME": arm.home, "FERMIX_CAP_PROJECT": arm.project,
-                  "FERMIX_CAP_SEED_ARGS": " ".join(seed_args)}
+                  "FERMIX_CAP_SEED_ARGS": " ".join(seed_args),
+                  "EVAL_TRACE_BACKEND": plan.trace_backend}
     score_argv = ["uv", "run", CAPABILITY_RUNNER, "--trials", str(plan.trials),
                   "--threshold", str(plan.threshold),
                   "--config-id", f"arm:{arm.name}",
@@ -260,8 +268,10 @@ def arm_steps(plan: Plan, arm: Arm) -> list[Step]:
         score_argv += ["--suite", suite]
     return [
         Step("up", (DAEMON_SCRIPT, "up"), daemon_env, SKILL_DIR),
+        # The arm's project in the store `up` starts the daemon exporting to.
         Step("score", tuple(score_argv),
-             {"FERMIX_EVAL_HOME": arm.home, "OPIK_PROJECT": arm.project}, SKILL_DIR),
+             {"FERMIX_EVAL_HOME": arm.home, "EVAL_TRACE_BACKEND": plan.trace_backend,
+              BACKENDS[plan.trace_backend].harness_project: arm.project}, SKILL_DIR),
         Step("down", (DAEMON_SCRIPT, "down"), daemon_env, SKILL_DIR),
     ]
 
@@ -397,7 +407,7 @@ def render_report(plan: Plan, rows: list[ArmRow]) -> str:
              f"Suites: {', '.join(plan.suites)} · {plan.trials} trial(s) per task · "
              f"per-trial pass threshold {plan.threshold}.",
              f"Control: `{plan.control.name}`. Arms ran one after another, on their own "
-             "disposable home and Opik project.", "",
+             "disposable home and trace project.", "",
              "| arm | success | uplift vs control (95% CI) | McNemar p | p50 ms | p95 ms | "
              "main-model calls/task |", "|---|---|---|---|---|---|---|"]
     for row in rows:
@@ -446,6 +456,7 @@ def render_plan(plan: Plan) -> str:
              f"  suites: {', '.join(plan.suites)} · trials {plan.trials} · "
              f"threshold {plan.threshold}",
              f"  control: {plan.control.name}",
+             f"  trace store: {BACKENDS[plan.trace_backend].label}",
              f"  reports: {plan.out_dir}"]
     for arm in plan.arms:
         lines.append(f"  - {arm.name}: home={arm.home} project={arm.project}"
@@ -474,7 +485,12 @@ def main(argv=None) -> int:
     stem = os.path.splitext(os.path.basename(args.arms))[0]
     out_dir = args.out or os.path.join(SKILL_DIR, "reports", "arms", stem)
     try:
-        plan = load_plan(args.arms, out_dir)
+        trace_backend = cfgmod.load_trace_backend(os.path.join(SKILL_DIR, "config.yaml"))
+    except (OSError, ValueError) as exc:
+        print(f"configuration invalid: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        plan = load_plan(args.arms, out_dir, trace_backend)
     except (OSError, yaml.YAMLError) as exc:
         print(f"arms file unreadable: {exc}", file=sys.stderr)
         return EXIT_USAGE

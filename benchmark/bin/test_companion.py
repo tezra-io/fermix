@@ -636,6 +636,9 @@ class FakeOpik:
         self.asked.append(prefix)
         return {"id": f"trace-{marker}"}
 
+    def trace_url(self, trace_id):
+        return f"http://store/traces/{trace_id}"
+
     def await_complete(self, found):
         trace = {"id": found["id"], "output": {"text": self.stored},
                  "_eval_trace_complete": True, "total_estimated_cost": 0.01,
@@ -684,7 +687,7 @@ def test_a_case_that_names_draws_is_graded_on_what_the_app_was_sent(tmp_path, mo
     (home / "config.toml").write_text("")
     cfg = SimpleNamespace(
         daemon=SimpleNamespace(fermix_home=str(home), default_timeout_ms=60_000),
-        opik=SimpleNamespace(poll_timeout_s=1, poll_interval_s=1, ui_base="http://opik"),
+        traces=SimpleNamespace(poll_timeout_s=1, poll_interval_s=1, ui_base="http://opik"),
         budgets=SimpleNamespace(max_cost_usd=1.0, max_duration_ms=600_000),
         rubric_failures="fail")
 

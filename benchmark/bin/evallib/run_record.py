@@ -994,10 +994,11 @@ _INVOCATION_DETAILS = {
     "home_refused": "the configured FERMIX_HOME is one this runner never drives: "
                     "production, the account's home, one not named for eval or e2e, or "
                     "the development home for a selection that mutates state",
-    "project_refused": "the configured Opik project is one this runner never writes to",
+    "project_refused": "the configured trace project is one this runner never writes to",
     "sandbox_refused": "the eval home's sandbox settings (machine.toml) are unreadable, or "
                        "not the strict, home-scoped ones the selection needs",
     "opik_unreachable": "Opik did not answer at the configured address",
+    "arize_phoenix_unreachable": "Arize Phoenix did not answer at the configured address",
     "daemon_unreachable": "the capability daemon did not answer for the configured "
                           "FERMIX_HOME",
     "reset_refused": "the keeper `capability-daemon.sh up` started would refuse a reset "

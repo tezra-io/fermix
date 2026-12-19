@@ -1,7 +1,16 @@
-"""Write side of the Opik REST API for the capability eval.
+"""The capability eval's results, written back to the trace store beside the traces.
 
-`opik.py` reads traces; this writes the eval's verdicts back so they live next to
-the traces the daemon already exported. Endpoints + shapes verified against the
+A capability run is described once, whichever store it read (`ExperimentRecord`, built
+by bin/run_capability.py): the task set as a dataset, the run as one experiment with
+metadata {run_id, config_id}, and three scores on the daemon's own traces,
+cap_task_success and cap_pass_hat_k on each task's representative trace and
+cap_trial_success on each trial's. `write` hands the record to the writer of the run's
+`traces.backend`, as evallib.traces.open_store chooses the reader: `write_opik` below, or
+evallib/arize_phoenix_experiments.py. The runner saves its leaderboard first, so a write
+that fails is said once on stderr and tolerated: the row keeps no experiment id when the
+experiment could not be written, and keeps it when only the scores could not.
+
+The rest is the write side of the Opik REST API. Endpoints + shapes verified against the
 live self-hosted build (localhost:5173, no auth) on 2026-06-28:
 
     POST   {base}/datasets                         {name, description}      -> 201
@@ -17,19 +26,26 @@ live self-hosted build (localhost:5173, no auth) on 2026-06-28:
 
 Linking an ALREADY-EXISTING trace by `trace_id` into an experiment item is the
 load-bearing capability (finding #1) and returns 204 — no trace re-send. Scores
-are plain REST, so no Python SDK is required. This module is pure transport: the
-sweep decides what to score and where.
+are plain REST, so no Python SDK is required. `ExperimentWriter` is pure transport;
+`write_opik` decides what a record sends.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from dataclasses import dataclass
+
+from .traces import BACKENDS
+
+# The three scores a capability run writes on the daemon's traces, in either store.
+TASK_SUCCESS, PASS_HAT_K, TRIAL_SUCCESS = "cap_task_success", "cap_pass_hat_k", "cap_trial_success"
 
 
 class OpikWriteError(Exception):
@@ -53,6 +69,95 @@ def uuid7() -> str:
         | (0b10 << 62) | (rand & ((1 << 62) - 1))
     return str(uuid.UUID(int=val))
 
+
+# --- a capability run, as the trace store records it --------------------------
+
+def _require_text(value, where: str) -> None:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{where} must be a non-empty string, got {value!r}")
+
+
+@dataclass(frozen=True)
+class TrialTrace:
+    """One trial whose turn left a trace: its number (0 for the first), the trace, its
+    effective success (cap_trial_success) and its wall clock."""
+    trial: int
+    trace_id: str
+    success: float
+    duration_ms: float
+
+    def __post_init__(self):
+        if type(self.trial) is not int or self.trial < 0:
+            raise ValueError(f"trial must be a non-negative integer, got {self.trial!r}")
+        _require_text(self.trace_id, "trace_id")
+
+
+@dataclass(frozen=True)
+class TaskRecord:
+    """One task: its dataset item (`item_id`, the same in every run, and `data`, which
+    holds at least `input` and `expected`), its representative trace (the first trial's,
+    None when no trial left one) with cap_task_success and cap_pass_hat_k, and each
+    trial that left a trace."""
+    item_id: str
+    data: dict
+    trace_id: str | None
+    task_success: float
+    pass_hat_k: float
+    trials: tuple[TrialTrace, ...]
+
+    def __post_init__(self):
+        _require_text(self.item_id, "item_id")
+        missing = [key for key in ("input", "expected") if key not in self.data]
+        if missing:
+            raise ValueError(f"task {self.item_id}: item data lacks {missing}")
+
+
+@dataclass(frozen=True)
+class ExperimentRecord:
+    """A capability run as a trace store records it: the task set as the dataset
+    `dataset`, the run as one experiment named for its configuration with metadata
+    {run_id, config_id}, `repetitions` trials per task, and each task's scores."""
+    dataset: str
+    description: str
+    config_id: str
+    run_id: str
+    repetitions: int
+    tasks: tuple[TaskRecord, ...]
+
+    def __post_init__(self):
+        for name in ("dataset", "config_id", "run_id"):
+            _require_text(getattr(self, name), name)
+        if type(self.repetitions) is not int or self.repetitions < 1:
+            raise ValueError(f"repetitions must be a positive integer, got {self.repetitions!r}")
+        item_ids = [task.item_id for task in self.tasks]
+        if len(set(item_ids)) != len(item_ids):
+            raise ValueError(f"the tasks' item ids repeat: {item_ids}")
+
+    @property
+    def name(self) -> str:
+        return self.config_id
+
+    @property
+    def metadata(self) -> dict:
+        return {"run_id": self.run_id, "config_id": self.config_id}
+
+
+def write(traces_cfg, record: ExperimentRecord) -> str | None:
+    """Write `record` to the store `traces_cfg` (config.TracesCfg) names; the
+    experiment's id, or None when the experiment could not be written (said on
+    stderr)."""
+    # The Phoenix writer reads this module's record, so it is imported where it is chosen.
+    from . import arize_phoenix_experiments
+
+    if traces_cfg.backend == "opik":
+        return write_opik(traces_cfg, record)
+    if traces_cfg.backend == "arize_phoenix":
+        return arize_phoenix_experiments.write(traces_cfg, record)
+    raise ValueError(f"trace backend must be one of {list(BACKENDS)}, got "
+                     f"{traces_cfg.backend!r}")
+
+
+# --- Opik ---------------------------------------------------------------------
 
 class ExperimentWriter:
     def __init__(self, base_url: str, timeout_s: float = 10.0,
@@ -151,3 +256,37 @@ class ExperimentWriter:
 
     def delete_feedback_score(self, trace_id: str, name: str) -> None:
         self._expect("POST", f"/traces/{trace_id}/feedback-scores/delete", {"name": name}, (204,))
+
+
+def write_opik(traces_cfg, record: ExperimentRecord) -> str | None:
+    """The record as an Opik dataset, an experiment linking each task's representative
+    trace, and feedback scores on the project's traces; the experiment's id."""
+    writer = ExperimentWriter(traces_cfg.base_url,
+                              api_key=traces_cfg.api_key, workspace=traces_cfg.workspace)
+    try:
+        writer.create_dataset(record.dataset, record.description)
+        exp_id = stable_id(f"cap:{record.config_id}:{record.run_id}")
+        writer.create_experiment(exp_id, record.name, record.dataset, metadata=record.metadata)
+        scores: list[dict] = []
+        for task in record.tasks:
+            writer.upsert_dataset_item(record.dataset, task.item_id, task.data)
+            if task.trace_id:
+                writer.link_trace(exp_id, task.item_id, task.trace_id)
+                scores.append({"id": task.trace_id, "name": TASK_SUCCESS,
+                               "value": task.task_success, "source": "sdk"})
+                scores.append({"id": task.trace_id, "name": PASS_HAT_K,
+                               "value": task.pass_hat_k, "source": "sdk"})
+            for trial in task.trials:
+                scores.append({"id": trial.trace_id, "name": TRIAL_SUCCESS,
+                               "value": trial.success, "source": "sdk"})
+        # The experiment + trace links already persisted; a scores-flush failure
+        # must not discard the exp_id (it would orphan a real experiment).
+        if scores:
+            try:
+                writer.put_feedback_scores(scores, traces_cfg.project)
+            except OpikWriteError as exc:
+                print(f"  ! {len(scores)} feedback scores dropped: {exc}", file=sys.stderr)
+        return exp_id
+    except OpikWriteError as exc:
+        print(f"  ! Opik writeback failed (scores still local): {exc}", file=sys.stderr)
+        return None

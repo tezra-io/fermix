@@ -7,12 +7,21 @@ daemon:
   fermix_bin: "bin/fermix-shim"
   default_timeout_ms: 180000
 
+# The store each turn's trace is read from (opik | arize_phoenix; env
+# EVAL_TRACE_BACKEND) and each store's address: config.yaml says more.
+traces:
+  backend: "opik"
+  poll_timeout_s: 90
+  poll_interval_s: 2
+
 opik:
   base_url: "http://localhost:5173/api/v1/private"
   project: "fermix-dev"
-  poll_timeout_s: 90
-  poll_interval_s: 2
   ui_base: "http://localhost:5173"
+
+arize_phoenix:
+  base_url: "http://localhost:6006"
+  project: "fermix-dev"
 
 judge:
   # Independent external judge: the Claude API, called directly by the harness
