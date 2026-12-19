@@ -245,29 +245,39 @@ defmodule FermixCore.Coding.Store.Lifecycle do
     end
   end
 
-  @spec end_turn(term(), map(), String.t()) :: :ok | {:error, term()}
-  def end_turn(conn, r, status) when is_map(r) and is_binary(status) do
+  @spec end_turn(term(), map()) :: :ok | {:error, term()}
+  def end_turn(conn, r) when is_map(r) do
     expire =
       "UPDATE coding_questions SET state='expired' WHERE turn_id=? AND state IN ('pending','answering')"
-
-    thread =
-      "UPDATE coding_threads SET holder=?1 WHERE thread_id=?2 AND (holder='managed' OR ?1='external')"
-
-    holder =
-      cond do
-        r[:failure] == "external_writer" -> "external"
-        status == "unknown" -> "unknown"
-        true -> "idle"
-      end
 
     fail =
       "UPDATE coding_turns SET failure=?,vendor_message=?,usage=?,last_activity=unixepoch() WHERE turn_id=? AND ended_at IS NULL"
 
     with {:ok, usage} <- metadata(r[:usage]),
-         :ok <- DB.execute(conn, expire, [r.turn_id]),
-         :ok <- DB.execute(conn, thread, [holder, r.thread_id]) do
+         :ok <- DB.execute(conn, expire, [r.turn_id]) do
       DB.execute(conn, fail, [r[:failure], r[:vendor_message], usage, r.turn_id])
     end
+  end
+
+  @doc """
+  Who may hold the session once its turn settled. `ending` is what the
+  settle did with the session's row: a fenced row's process may still hold
+  the session, whatever the turn's outcome, until the fence check proves its
+  group gone.
+  """
+  @spec hold(term(), map(), :released | :idle | :fenced) :: :ok | {:error, term()}
+  def hold(conn, r, ending) when is_map(r) and ending in [:released, :idle, :fenced] do
+    sql =
+      "UPDATE coding_threads SET holder=?1 WHERE thread_id=?2 AND (holder='managed' OR ?1='external')"
+
+    holder =
+      cond do
+        r[:failure] == "external_writer" -> "external"
+        ending == :fenced -> "unknown"
+        true -> "idle"
+      end
+
+    DB.execute(conn, sql, [holder, r.thread_id])
   end
 
   defp metadata(nil), do: {:ok, nil}

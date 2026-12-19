@@ -841,7 +841,71 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert_receive {:coding_activity, _, ^id, :running}, 15_000
     worker_exit(ctx, id, {:error, {:cleanup_unconfirmed, :process_group}})
     assert_receive {:coding_activity, _, ^id, :unknown}, 15_000
-    assert %{"last_result" => "unknown", "failure" => "cleanup_unconfirmed"} = detail(ctx, id)
+
+    assert %{
+             "last_result" => "unknown",
+             "failure" => "cleanup_unconfirmed",
+             "holder" => "unknown"
+           } =
+             detail(ctx, id)
+  end
+
+  # The running turn `id` with this test standing in for its worker: the
+  # owner's cancel comes here, and the real worker, suspended until the test
+  # resumes it, cannot confirm the CLI's end behind the test's back. Returns
+  # the owner, its stream's ref and its thread.
+  defp hosted(ctx, id) do
+    {pid, _} = owner(ctx, id)
+    test = self()
+    :ok = :sys.suspend(ctx.s.opts[:worker])
+    :sys.replace_state(pid, &put_in(&1.stream.host, test))
+    %{stream: %{ref: ref}, r: %{thread_id: thread}} = :sys.get_state(pid)
+    {pid, ref, thread}
+  end
+
+  # The agent's own event, as the worker delivers its output.
+  defp reports(pid, ref, event),
+    do: send(pid, {:command_host_data, ref, Jason.encode!(event) <> "\n"})
+
+  defp fenced?(ctx, thread) do
+    {:ok, rows} = MachineStore.operation(:fences, server: ctx.s.store)
+    Enum.any?(rows, &match?([^thread | _], &1))
+  end
+
+  test "a turn the agent ended keeps its outcome and words when its cleanup is unconfirmed, fenced",
+       ctx do
+    receipt = start(ctx, "claude", [:handshake, :started, {:read, "rest"}])
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :running}, 15_000
+    {pid, ref, thread} = hosted(ctx, id)
+    words = "Usage limit reached for this hour"
+    reports(pid, ref, %{"type" => "error", "code" => "rate_limited", "vendor_message" => words})
+    assert_receive {:"$gen_call", from, {:cancel, ^ref}}, 15_000
+    GenServer.reply(from, :ok)
+    send(pid, {:command_host_exit, ref, {:error, {:cleanup_unconfirmed, :process_group}}})
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+
+    assert %{"last_result" => "failed", "failure" => "rate_limited", "holder" => "unknown"} =
+             view = detail(ctx, id)
+
+    assert view["vendor_message"] == words
+    assert fenced?(ctx, thread)
+    :ok = :sys.resume(ctx.s.opts[:worker])
+  end
+
+  test "a turn the agent completed keeps that outcome when its worker cannot be asked to end it",
+       ctx do
+    receipt = start(ctx, "claude", [:handshake, :started, {:read, "rest"}])
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :running}, 15_000
+    {pid, ref, thread} = hosted(ctx, id)
+    reports(pid, ref, %{"type" => "result", "outcome" => "completed"})
+    assert_receive {:"$gen_call", from, {:cancel, ^ref}}, 15_000
+    GenServer.reply(from, {:error, :worker_unavailable})
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert %{"last_result" => "completed", "holder" => "unknown"} = detail(ctx, id)
+    assert fenced?(ctx, thread)
+    :ok = :sys.resume(ctx.s.opts[:worker])
   end
 
   test "a Stop while the worker is still starting is answered at once and ends the turn", ctx do

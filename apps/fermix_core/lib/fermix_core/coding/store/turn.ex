@@ -319,9 +319,10 @@ defmodule FermixCore.Coding.Store.Turn do
   defp settle(conn, r, result, release) do
     with :ok <- ConfigReview.finish(conn, r),
          :ok <- ReviewStore.finish(conn, r, result),
-         :ok <- Lifecycle.end_turn(conn, r, result),
+         :ok <- Lifecycle.end_turn(conn, r),
          :ok <- finish(conn, r, result),
-         {:ok, _} <- Admission.retire(conn, release, r.thread_id, r.generation),
+         {:ok, ending} <- Admission.retire(conn, release, r.thread_id, r.generation),
+         :ok <- Lifecycle.hold(conn, r, ending),
          :ok <- mark_receipt(conn, r),
          {:ok, change} <- change(conn, r, result),
          :ok <- record_brief(conn, r, result) do

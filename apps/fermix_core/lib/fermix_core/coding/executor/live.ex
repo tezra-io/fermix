@@ -229,6 +229,9 @@ defmodule FermixCore.Coding.Executor.Live do
       outcome: nil,
       reason: nil,
       said: nil,
+      # The agent gave the turn's result, its outcome known whatever its
+      # process's end turns out to be.
+      reported: false,
       binding: nil,
       seen: nil,
       rest: nil,
@@ -469,7 +472,7 @@ defmodule FermixCore.Coding.Executor.Live do
     Process.demonitor(s.watch, [:flush])
 
     cond do
-      WorkerManager.unconfirmed?(result) -> settle(s, "unknown", Wire.reason(result))
+      WorkerManager.unconfirmed?(result) -> unconfirmed(s, Wire.reason(result))
       s.outcome -> settle(s, s.outcome, s.reason)
       s.stopping -> settle(s, "interrupted", "owner_stop")
       true -> settle(s, "failed", ended(s, result))
@@ -477,7 +480,7 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   def handle_info({:DOWN, ref, :process, _, _}, %{watch: ref} = s),
-    do: settle(s, "unknown", "worker_lost")
+    do: unconfirmed(s, "worker_lost")
 
   def handle_info(:activity, s) do
     Activity.progress(s.scope, s.r, s.positions)
@@ -556,7 +559,8 @@ defmodule FermixCore.Coding.Executor.Live do
 
   defp event(%{stopping: true} = s, %{"type" => "result", "outcome" => status})
        when status in ~w(completed interrupted failed),
-       do: {:end_turn, s, status, if(status == "interrupted", do: "owner_stop")}
+       do:
+         {:end_turn, %{s | reported: true}, status, if(status == "interrupted", do: "owner_stop")}
 
   defp event(%{stopping: true} = s, _), do: {:ok, s}
 
@@ -655,21 +659,27 @@ defmodule FermixCore.Coding.Executor.Live do
          %{"type" => "result", "outcome" => "completed", "idle" => true}
        )
        when cards == %{} do
+    s = %{s | reported: true}
     if keeps?(s), do: {:rest, s}, else: {:end_turn, s, "completed", nil}
   end
 
   defp event(%{bound: true} = s, %{"type" => "result", "outcome" => status})
        when is_map_key(@outcomes, status) do
+    reported = %{s | reported: true}
+
     if status == "completed" and s.cards != %{},
-      do: {:end_turn, s, "failed", "pending_decision"},
-      else: {:end_turn, s, status, nil}
+      do: {:end_turn, reported, "failed", "pending_decision"},
+      else: {:end_turn, reported, status, nil}
   end
 
   # The failure word is Fermix's; the words beside it are the provider's own.
   defp event(s, %{"type" => "error"} = ev) do
     case Wire.failure_code(ev) do
-      {:ok, code} -> {:end_turn, %{s | said: Wire.failure_words(ev)}, "failed", code}
-      :error -> {:error, :unexpected_event}
+      {:ok, code} ->
+        {:end_turn, %{s | said: Wire.failure_words(ev), reported: true}, "failed", code}
+
+      :error ->
+        {:error, :unexpected_event}
     end
   end
 
@@ -789,9 +799,23 @@ defmodule FermixCore.Coding.Executor.Live do
     case WorkerManager.cancel(s.stream) do
       :ok -> {:noreply, %{s | outcome: result, reason: reason}}
       {:error, :stale_operation} -> {:noreply, %{s | outcome: result, reason: reason}}
-      {:error, _reason} -> settle(s, "unknown", "stop_unconfirmed")
+      {:error, _reason} -> unconfirmed(%{s | outcome: result, reason: reason}, "stop_unconfirmed")
     end
   end
+
+  # An end of the CLI the worker could not confirm fences the session's
+  # row: it counts, and its folder stays reserved, until the fence check
+  # proves the process group gone. A turn whose agent gave its result keeps
+  # that outcome and its words; any other is unknown, for the worker's reason.
+  defp unconfirmed(%{reported: true} = s, why) do
+    Logger.warning(
+      "Coding turn #{s.r.turn_id}: its CLI's end was not confirmed (#{why}); it keeps its outcome #{s.outcome} and its folder stays reserved until its process group is proven gone"
+    )
+
+    settle(s, s.outcome, s.reason, :fence)
+  end
+
+  defp unconfirmed(s, why), do: settle(s, "unknown", why, :fence)
 
   # An incomplete comparison leaves the review pending, including after a crash.
   defp final_config(c) do
@@ -820,8 +844,8 @@ defmodule FermixCore.Coding.Executor.Live do
   defp last_words(%{stderr_error: posix}), do: ". Its stderr could not be read (#{posix})"
   defp last_words(_exit), do: ""
 
-  defp settle(s, outcome, reason) do
-    s = record(s, outcome, reason, if(outcome == "unknown", do: :fence, else: :release))
+  defp settle(s, outcome, reason, release \\ :release) do
+    s = record(s, outcome, reason, release)
     {:stop, :normal, Map.drop(s, [:cards, :prompt, :phone, :desktop])}
   end
 

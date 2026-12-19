@@ -1870,7 +1870,11 @@ is never an activity: `last_result` reports it. A turn's outcome, in
 `coding_status` or `coding_cancel` answer and a result notice's `kind`, is
 `completed`, `failed`, `stopped` (the owner stopped it, revoked access
 ended it or it stopped before it was sent) or `unknown`, when the computer
-lost track of how it ended. A Claude session's hold
+lost track of how it ended. A turn whose agent gave its result keeps that
+outcome, and with a failure the agent's words, even when the computer cannot
+confirm that the agent's process ended: the row's `holder` is then `unknown`
+and its folder stays reserved until the computer proves that process gone.
+A Claude session's hold
 follows Claude Code's live list, which the computer reads when the session
 opens and every five seconds while it stays open, that is until
 `coding_close` or ten minutes after its last `coding_open`, `coding_live` or
