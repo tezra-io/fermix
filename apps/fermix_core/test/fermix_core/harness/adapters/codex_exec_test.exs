@@ -368,19 +368,57 @@ defmodule FermixCore.Harness.Adapters.CodexExecTest do
                :failure_text
              )
     end
+  end
 
-    # M98 D10: `codex exec --json` says why a turn failed only in words (the
-    # streams codex-cli 0.166.0 printed with no sign-in and with one it could
-    # not refresh), and words never type a run: no event names a failure.
-    test "a run that could not sign in ends on Codex's words, typed by nothing" do
-      for {fixture, words} <- [
-            {"codex_0_166_0_not_signed_in.jsonl", "401 Unauthorized"},
-            {"codex_0_166_0_refresh_failed.jsonl", "Please log out and sign in again."}
+  # M98 D10: `codex exec --json` says why a turn failed only in words: no event
+  # carries a structured failure. So its words are this mode's one source of
+  # the type, pinned per CLI version against streams captured from
+  # `codex exec --json` (codex-cli 0.166.0, throwaway CODEX_HOME, invented
+  # values). Words that match none leave the run untyped, so a reworded CLI
+  # goes quiet, never wrong.
+  describe "extract/1 types a failed turn from Codex's words" do
+    test "the words a 0.166.0 run ends on with no sign-in at all" do
+      assert failure_words("codex_0_166_0_not_signed_in.jsonl") =~ "401 Unauthorized"
+      assert failure_of("codex_0_166_0_not_signed_in.jsonl") == ["signed_out"]
+    end
+
+    test "the words a 0.166.0 run ends on when its sign-in could not be refreshed" do
+      assert failure_words("codex_0_166_0_refresh_failed.jsonl") ==
+               "Your access token could not be refreshed. Please log out and sign in again."
+
+      assert failure_of("codex_0_166_0_refresh_failed.jsonl") == ["signed_out"]
+    end
+
+    test "every other refresh sentence the 0.166.0 binary carries" do
+      for words <- [
+            "Your access token could not be refreshed because your refresh token has expired. " <>
+              "Please log out and sign in again.",
+            "Your access token could not be refreshed because your refresh token was already " <>
+              "used. Please log out and sign in again.",
+            "Your access token could not be refreshed because your refresh token was revoked. " <>
+              "Please log out and sign in again.",
+            "Your access token could not be refreshed because you have since logged out or " <>
+              "signed in to another account. Please sign in again.",
+            "Your authentication session could not be refreshed automatically. Please log out " <>
+              "and sign in again."
           ] do
-        assert failure_words(fixture) =~ words
-        refute Enum.any?(read_events(fixture), &Map.has_key?(CodexExec.extract(&1), :failure))
+        assert %{failure: "signed_out"} = CodexExec.extract(failed(words)), words
       end
     end
+
+    test "words that are not about the sign-in type nothing, nor `codex login status`'s own" do
+      assert failure_of("codex_exec_failure.jsonl") == []
+      refute Map.has_key?(CodexExec.extract(failed("Not logged in")), :failure)
+    end
+  end
+
+  defp failed(message), do: %{"type" => "turn.failed", "error" => %{"message" => message}}
+
+  defp failure_of(fixture) do
+    fixture
+    |> read_events()
+    |> Enum.map(&CodexExec.extract/1)
+    |> Enum.flat_map(&List.wrap(Map.get(&1, :failure)))
   end
 
   describe "resume_hint/1" do

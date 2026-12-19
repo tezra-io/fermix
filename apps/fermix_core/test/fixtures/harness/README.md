@@ -106,8 +106,9 @@ in the output, and no account, email or organization is in them.
   never prints "Not logged in" (that is `codex login status`'s wording).
 - **codex with a sign-in it cannot refresh** ends on an `error` event and a
   `turn.failed` carrying the same sentence, "… Please log out and sign in
-  again." Neither carries a structured failure, and words never type a run, so
-  both end on their exit reason with Codex's words as the result.
+  again." Neither carries a structured failure, so these words are the one
+  source `CodexExec` types the run from: both end `signed_out`, with Codex's
+  words as the result.
 - **claude that cannot sign in** says so in two structured places and never by
   an HTTP status: a synthetic `assistant` event (`message.model` `<synthetic>`,
   `is_api_error_message: true`) tagged `error: "authentication_failed"` whose

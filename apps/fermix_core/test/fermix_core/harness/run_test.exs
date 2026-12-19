@@ -300,12 +300,10 @@ defmodule FermixCore.Harness.RunTest do
       assert File.read!(result_path(ctx.runs_root, run_id)) == message
     end
 
-    # The streams codex-cli 0.166.0 printed with no sign-in and with one it
-    # could not refresh (captured in a throwaway CODEX_HOME), through the real
-    # stream and adapter. `codex exec --json` says why only in words, and words
-    # never type a run, so it keeps its exit reason, with Codex's words kept as
-    # the result.
-    test "a codex run that could not sign in keeps its exit reason, with Codex's words", ctx do
+    # M98 D10: the streams codex-cli 0.166.0 printed with no sign-in and with
+    # one it could not refresh (captured in a throwaway CODEX_HOME), through the
+    # real stream and adapter: `signed_out`, with Codex's words kept as the result.
+    test "a codex run that could not sign in is signed_out, with Codex's words", ctx do
       for {fixture, words} <- [
             {"codex_0_166_0_refresh_failed.jsonl",
              "Your access token could not be refreshed. Please log out and sign in again."},
@@ -318,7 +316,7 @@ defmodule FermixCore.Harness.RunTest do
         assert_receive {:harness_report_terminal, ^run_id, "failed", fields}, @arrival_ms
         refute_run_alive(pid)
 
-        assert fields.reason == "exit_1", fixture
+        assert fields.reason == "signed_out", fixture
         assert fields.exit_code == 1
         assert fields.result_text =~ words
         assert File.read!(result_path(ctx.runs_root, run_id)) =~ words

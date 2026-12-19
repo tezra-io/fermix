@@ -652,11 +652,12 @@ defmodule FermixCore.Harness.Run do
 
   defp from_outcome(:completed, code, _failure), do: {"completed", nil, %{exit_code: code}}
 
-  # M98 D10: a CLI that exited on an API error it typed by a structured signal
+  # M98 D10: a CLI that exited on an API error its adapter typed
   # (`Adapter.extract/1`'s `:failure`) ends with that type, so a `signed_out`
   # run marks its agent and its message names the sign-in; the vendor's words
-  # stay its result. Words never type a run, and a type Fermix has no word for
-  # (`native_error`) leaves the reason the exit gave.
+  # stay its result. Each adapter types from its CLI's one source (Claude
+  # Code's structured signals, `codex exec`'s words), and a type Fermix has no
+  # word for (`native_error`) leaves the reason the exit gave.
   defp from_outcome({:failed, {:exit, code}}, _code, failure)
        when failure in [nil, "native_error"],
        do: {"failed", "exit_#{code}", %{exit_code: code}}
