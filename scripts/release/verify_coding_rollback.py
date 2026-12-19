@@ -12,23 +12,35 @@ refuse a one-shot run while it cannot read the coding ledger, write a message
 the candidate reads back, and save a setting. No settings stamp may go down, no
 store may lose a floor, and no coding record may change (docs/RELEASING.md,
 Rollback).
+
+With --source every stage runs on this checkout's test build instead, in every
+role, and the target stage runs once more on a copy of the upgraded home that
+holds a floor no engine knows, so the target's refusal runs too. That is the
+gate before a tag (rollback_rehearsal_test.exs): it proves the fixtures and this
+script run against the tree, not that two releases can trade a home.
 """
 
 import argparse
 import contextlib
 import hashlib
+import os
 import re
 import shutil
 import sqlite3
 import subprocess
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 import rollback_target
 
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
+COMMIT = r"[0-9a-f]{40}"
+# On one build, a floor no engine knows is the only way to make its target refuse.
+UNKNOWN_FLOOR = 9001
 # The seed and the rollback run on the target, which may predate Code.
 FIXTURES = {"seed": "coding_baseline.exs", "rollback": "coding_target.exs"}
 EVAL = """
@@ -129,10 +141,28 @@ def never_lowered(before: dict, after: dict) -> None:
             raise ValueError(f"{name} lost floor(s) {sorted(value - after[name])} across rollback")
 
 
-def receipt(stage: str, output: str) -> tuple[str, ...]:
+@dataclass(frozen=True)
+class Engine:
+    """A build the fixtures run in: a packaged app engine's release eval, or this checkout's test build."""
+
+    argv: tuple[str, ...]
+    commit: str = COMMIT  # the source commit its receipts carry
+    source: bool = False
+
+
+# A test build carries no source commit, and its fixtures load the isolated
+# secret writer it compiled in.
+SOURCE = Engine(("mix", "run", "--no-start", "--no-compile", "--no-deps-check", "-e"), commit="", source=True)
+
+
+def packaged(path: Path) -> Engine:
+    return Engine((str(path.resolve(strict=True)), "eval"))
+
+
+def receipt(stage: str, output: str, commit: str = COMMIT) -> tuple[str, ...]:
     # The target may predate Code: it reports its build and what it did with the coding store.
     rest = r"coding\.db=(opened|refused:\d+)" if stage == "rollback" else r"(\S+) (\S+)"
-    matches = re.findall(rf"^verified-{stage} ([0-9a-f]{{40}}) {rest}$", output, re.M)
+    matches = re.findall(rf"^verified-{stage} ({commit}) {rest}$", output, re.M)
     if len(matches) != 1:
         raise ValueError(f"expected a single receipt for {stage}")
     return matches[0]
@@ -144,73 +174,158 @@ def unexpected_errors(output: str) -> list[str]:
     return [line for line in output.splitlines() if "[error]" in line and not any(s in line for s in said)]
 
 
-def compare(commits: list[str], records: list[tuple]) -> None:
+def distinct_builds(commits: list[str]) -> None:
     if len(commits) != 4 or commits[0] == commits[1] or commits[2:] != [commits[0]] * 2:
         raise ValueError("expected a candidate, a distinct target and two returns to the candidate")
+
+
+def unchanged(records: list[tuple]) -> None:
     if len(records) != 4 or len({record[2:] for record in records}) != 1:
         raise ValueError("a coding record changed across rollback")
     if len({records[stage][:2] for stage in (0, 2, 3)}) != 1:
         raise ValueError("a receipt or executor identity changed across rollback")
 
 
-def run(root: Path, binary: Path, stage: str) -> str:
+def compare(commits: list[str], records: list[tuple]) -> None:
+    distinct_builds(commits)
+    unchanged(records)
+
+
+def stage_env(root: Path, engine: Engine) -> dict[str, str]:
     env = {
         "PATH": "/bin:/usr/bin", "HOME": str(root), "USER": "fixture",
         "FERMIX_HOME": str(root / "home"), "RELEASE_TMP": str(root / "runtime"),
         "LANG": "en_US.UTF-8", "ERL_FLAGS": "+S 2:2 +fnu", "ERL_CRASH_DUMP": "/dev/null",
     }
+    if engine.source:
+        # mix and Erlang come from the caller's PATH, and Mix keeps Hex under
+        # the caller's own home (MIX_HOME, or ~/.mix as Mix itself reads it).
+        mix_home = os.environ.get("MIX_HOME") or str(Path.home() / ".mix")
+        env |= {"PATH": os.environ["PATH"], "MIX_ENV": "test", "MIX_HOME": mix_home}
+    return env
+
+
+def stage_stderr(stderr: str, engine: Engine) -> str:
+    """What a stage said on stderr, less Mix's note that it waited its turn for the build lock.
+
+    A source-tree stage shares the checkout's build with any other mix command running beside
+    it, and Mix takes that build's lock even for --no-compile. When it waits it says so here and
+    names each umbrella app on stdout; neither is a failure, and every receipt is read by its line.
+    """
+    if not engine.source:
+        return stderr
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", stderr)
+    return re.sub(r"^Waiting for lock on the build directory \(held by process \d+\)\n?", "", plain, flags=re.M)
+
+
+def run(root: Path, engine: Engine, stage: str) -> str:
     fixture = HERE / "fixtures" / FIXTURES.get(stage, "coding_rollback.exs")
     call = subprocess.run(
-        [str(binary.resolve(strict=True)), "eval", EVAL, str(fixture), stage],
-        env=env, cwd=root, text=True, capture_output=True, check=False, timeout=120,
+        [*engine.argv, EVAL, str(fixture), stage],
+        env=stage_env(root, engine), cwd=REPO if engine.source else root,
+        text=True, capture_output=True, check=False, timeout=120,
     )
-    if call.returncode or call.stderr or unexpected_errors(call.stdout):
+    if call.returncode or stage_stderr(call.stderr, engine) or unexpected_errors(call.stdout):
         raise ValueError(f"stage {stage} failed\n{call.stderr[-2400:]}\n{call.stdout[-1200:]}")
     return call.stdout
 
 
-def rehearse(root: Path, old: Path, reader: Path, candidate: Path, target: dict) -> None:
+def install_secret_writer(root: Path) -> None:
     modules = root / "modules"
     modules.mkdir()
     for name in ["SecretWriterStub", "SecretWriterStub.TableOwner"]:
         beam = f"Elixir.FermixTestSupport.{name}.beam"
         shutil.copyfile(REPO / "_build/test/lib/fermix_core/ebin" / beam, modules / beam)
 
-    if run(root, old, "seed").strip() != "baseline-ready " + target["commit"]:
-        raise ValueError(f"the seed must run on the rollback target {target['tag']}")
-    builds, records, seen, outcome = [], [], None, None
-    stages = [("upgrade", candidate), ("rollback", reader)] + [("forward", candidate)] * 2
-    for stage, binary in stages:
-        build, *identity = receipt(stage, run(root, binary, stage))
-        builds.append(build)
-        if stage == "rollback":
-            outcome, identity = identity[0], [None, None]
-        home = root / "home"
-        found = marks(home)
-        if seen is None:
-            stamped(found)
-        else:
-            never_lowered(seen, found)
-        seen = found
-        executor, notice = identity
-        records.append((executor, notice, snapshot(home / "memory.db"), snapshot(home / "device/coding.db")))
-    compare(builds, records)
-    print(
-        f"Verified candidate {builds[0]} with target {target['tag']} ({builds[1]}, coding.db {outcome}) "
-        "and two forward starts"
+
+def seeded(root: Path, engine: Engine, commit: str, name: str) -> None:
+    if len(re.findall(rf"^baseline-ready {commit}$", run(root, engine, "seed"), re.M)) != 1:
+        raise ValueError(f"the seed must run on the rollback target {name}")
+
+
+class Stage(NamedTuple):
+    build: str
+    receipt: tuple[str, ...]  # the rest of the stage's receipt
+    marks: dict
+    records: tuple  # executor, notice, and the two stores' coding digests
+
+
+def stage(root: Path, engine: Engine, name: str) -> Stage:
+    build, *rest = receipt(name, run(root, engine, name), engine.commit)
+    home = root / "home"
+    executor, notice = rest if name != "rollback" else (None, None)
+    digests = (snapshot(home / "memory.db"), snapshot(home / "device/coding.db"))
+    return Stage(build, tuple(rest), marks(home), (executor, notice, *digests))
+
+
+def back_and_forth(root: Path, target: Engine, candidate: Engine, upgraded: Stage) -> list[Stage]:
+    """The target takes the upgraded home back and the candidate starts on it twice more."""
+    stamped(upgraded.marks)
+    done = [upgraded]
+    for name, engine in [("rollback", target), ("forward", candidate), ("forward", candidate)]:
+        done.append(stage(root, engine, name))
+        never_lowered(done[-2].marks, done[-1].marks)
+    return done
+
+
+def rehearse(root: Path, old: Engine, reader: Engine, candidate: Engine, target: dict) -> str:
+    install_secret_writer(root)
+    seeded(root, old, target["commit"], target["tag"])
+    done = back_and_forth(root, reader, candidate, stage(root, candidate, "upgrade"))
+    compare([s.build for s in done], [s.records for s in done])
+    return (
+        f"Verified candidate {done[0].build} with target {target['tag']} ({done[1].build}, "
+        f"coding.db {done[1].receipt[0]}) and two forward starts"
     )
 
 
-if __name__ == "__main__":
+def refused_by_unknown_floor(root: Path, engine: Engine) -> str:
+    """The target stage again, on a copy of the upgraded home holding a floor no engine knows."""
+    copy = root / "unknown-floor"
+    shutil.copytree(root / "home", copy / "home")
+    shutil.copytree(root / "modules", copy / "modules")
+    with contextlib.closing(sqlite3.connect(copy / "home/device/coding.db")) as db:
+        db.execute("INSERT INTO store_floor (floor) VALUES (?)", (UNKNOWN_FLOOR,))
+        db.commit()
+    output = run(copy, engine, "rollback")
+    if receipt("rollback", output, engine.commit)[1] != f"refused:{UNKNOWN_FLOOR}":
+        raise ValueError(f"the target opened a coding.db holding floor {UNKNOWN_FLOOR}")
+    if not re.search(r"^rollback-refusal \S", output, re.M):
+        raise ValueError("the target refused coding.db without refusing a one-shot run")
+    return f"refused:{UNKNOWN_FLOOR}"
+
+
+def rehearse_source(root: Path) -> str:
+    install_secret_writer(root)
+    seeded(root, SOURCE, "", "source tree")
+    upgraded = stage(root, SOURCE, "upgrade")
+    refused = refused_by_unknown_floor(root, SOURCE)
+    done = back_and_forth(root, SOURCE, SOURCE, upgraded)
+    unchanged([s.records for s in done])
+    return f"Verified the source tree in every role: coding.db {done[1].receipt[0]}, {refused} on an unknown floor"
+
+
+def main() -> str:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", action="store_true", help="run every stage on this checkout's test build")
     for argument in ("baseline", "reader", "candidate"):
-        parser.add_argument(argument, type=Path, help="path to the extracted app-engine executable")
+        parser.add_argument(argument, type=Path, nargs="?", help="path to the extracted app-engine executable")
     args = parser.parse_args()
-    try:
-        target = rollback_target.load(HERE / "rollback_target.json")
-    except ValueError as error:
-        raise SystemExit(str(error)) from error
-    if target is None:
-        raise SystemExit(rollback_target.FIRST)
+    engines = (args.baseline, args.reader, args.candidate)
+    given = [engine for engine in engines if engine is not None]
+    if (args.source and given) or (not args.source and len(given) != 3):
+        parser.error("give --source alone, or the baseline, reader and candidate engines")
     with tempfile.TemporaryDirectory(prefix="fermix-rollback-") as folder:
-        rehearse(Path(folder), args.baseline, args.reader, args.candidate, target)
+        if args.source:
+            return rehearse_source(Path(folder))
+        try:
+            target = rollback_target.load(HERE / "rollback_target.json")
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
+        if target is None:
+            raise SystemExit(rollback_target.FIRST)
+        return rehearse(Path(folder), *map(packaged, engines), target)
+
+
+if __name__ == "__main__":
+    print(main())

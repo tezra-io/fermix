@@ -6,10 +6,12 @@
 """A rollback rehearsal needs real, different builds and unchanged coding records."""
 
 import contextlib
+import os
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import verify_coding_rollback as drill
 
@@ -50,6 +52,12 @@ class RollbackTest(unittest.TestCase):
             with self.subTest(said=said), self.assertRaises(ValueError):
                 drill.receipt("rollback", f"verified-rollback {said}\n")
 
+    def test_the_source_tree_reports_no_commit_and_a_packaged_engine_must(self):
+        said = "verified-upgrade  computer notice\n"
+        self.assertEqual(drill.receipt("upgrade", said, drill.SOURCE.commit), ("", "computer", "notice"))
+        with self.assertRaises(ValueError):
+            drill.receipt("upgrade", said)
+
     def test_only_the_refusal_the_target_expected_in_its_own_words_is_an_allowed_error(self):
         said = "coding.db was last opened by a newer Fermix: reading it needs migration 2."
         logged = f"10:00:00.000 [error] coding agents: Code is unavailable here. {said} (/h/coding.db)"
@@ -57,6 +65,31 @@ class RollbackTest(unittest.TestCase):
         self.assertEqual(drill.unexpected_errors(f"{logged}\nrollback-refusal {said}\n"), [])
         self.assertEqual(drill.unexpected_errors(f"{logged}\n"), [logged])
         self.assertEqual(drill.unexpected_errors(f"{logged}\n{other}\nrollback-refusal {said}\n"), [other])
+
+    def test_the_source_tree_runs_with_the_callers_toolchain_and_a_home_of_its_own(self):
+        root = Path("/fixture-root")
+        source = drill.stage_env(root, drill.SOURCE)
+        packaged = drill.stage_env(root, drill.Engine(("engine", "eval")))
+        for env in (source, packaged):
+            self.assertEqual((env["HOME"], env["FERMIX_HOME"]), (str(root), str(root / "home")))
+        self.assertEqual((source["PATH"], source["MIX_ENV"]), (os.environ["PATH"], "test"))
+        self.assertEqual(packaged["PATH"], "/bin:/usr/bin")
+        self.assertNotIn("MIX_ENV", packaged)
+
+    def test_a_source_stage_may_wait_for_the_build_lock_and_say_nothing_else(self):
+        waited = "\x1b[31m\x1b[0mWaiting for lock on the build directory (held by process 52896)\x1b[0m\n"
+        warned = "warning: FermixCore.Coding.Journal.read/1 is undefined\n"
+        self.assertEqual(drill.stage_stderr(waited, drill.SOURCE), "")
+        self.assertEqual(drill.stage_stderr(waited + warned, drill.SOURCE), warned)
+        self.assertEqual(drill.stage_stderr(waited, drill.Engine(("engine", "eval"))), waited)
+
+    def test_the_seed_is_read_by_its_line_beside_the_apps_mix_names_while_it_waits(self):
+        waited = "==> fermix_nif\n==> fermix_core\nbaseline-ready \n"
+        with mock.patch.object(drill, "run", return_value=waited):
+            drill.seeded(Path("/fixture-root"), drill.SOURCE, "", "source tree")
+        with mock.patch.object(drill, "run", return_value="==> fermix_core\nbaseline-ready " + "b" * 40 + "\n"):
+            with self.assertRaisesRegex(ValueError, "must run on the rollback target"):
+                drill.seeded(Path("/fixture-root"), drill.SOURCE, "a" * 40, "v1.0.0")
 
     def test_the_same_labels_on_another_execution_host_do_not_pass(self):
         commits = ["a" * 40, "b" * 40, "a" * 40, "a" * 40]

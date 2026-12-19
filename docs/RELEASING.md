@@ -146,11 +146,21 @@ generation and store floors its data satisfy, and to no older one.
   by any migration), and fails when it does not hold. The same test runs in every
   CI suite, so a merge that keeps the claim on a tree that raised a floor or the
   generation fails before any tag.
+- **The rehearsal before a tag.** The driver and its three fixtures also run in
+  every CI suite against the tree's own test build
+  (`verify_coding_rollback.py --source`, `rollback_rehearsal_test.exs`): every
+  stage on that one build, then the target's step again on a copy of the upgraded
+  home holding a floor no engine knows, so its refusal path runs too. A fixture
+  that names a module, a function or a shape the tree no longer has fails there,
+  not in the release job after a tag. That run proves the fixtures run; only the
+  release job, with the target's published engine, proves two releases can trade
+  a home.
 
 Run the rehearsal by hand against extracted app engines (each must support the
 release `eval` command and carry its source commit), after
 `MIX_ENV=test mix compile --warnings-as-errors` has built the isolated secret
-writer the fixtures use:
+writer the fixtures use, or against the checkout's test build alone with
+`--source` in place of the three engines:
 
 ```sh
 uv run scripts/release/verify_coding_rollback.py \
