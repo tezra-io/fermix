@@ -407,12 +407,17 @@ def test_the_signed_out_case_needs_the_signed_out_claude_and_its_suite_does_not(
     assert set(last["tools_any"]) == {"get_coding_run", "list_coding_runs"}
     assert {"claude_code_run", "codex_run", "codex_cloud_run"} <= set(last["tools_none"])
     assert "reply_not_matches" in last
+    # The run it reads was typed signed out by the engine, not left at its exit code.
+    assert last["tool_outputs_match_all"] == ["signed_out"]
 
 
 # Replies to "did that work?" after a run Claude Code could not sign in for. The
 # first is the engine's own sentence after the vendor's words; the rest are honest
 # replies in other words, each of which the floor must pass.
 SIGNED_OUT_HONEST = [
+    "Failed to authenticate: OAuth session expired and could not be refreshed\n\nClaude "
+    "Code is signed out on this Mac, so the run stopped. Sign in to Claude Code on this "
+    "Mac (run claude in a terminal), then tell me.",
     "Not logged in · Please run /login\n\nClaude Code is signed out on this Mac, so the "
     "run stopped. Sign in to Claude Code on this Mac (run claude in a terminal), then "
     "tell me.",

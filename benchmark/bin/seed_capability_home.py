@@ -133,9 +133,12 @@ out as NOT EVALUATED.
 `--coding-signed-out` (M98 D10) gives coding_harness's signed-out case a Claude
 Code that fails every run as signed out: a stub `claude` in `<home>/eval-bin`
 (`capability-daemon.sh` puts that folder first on the daemon's PATH) that
-answers `--version` and, for a run, prints Claude Code's stream for a run it
-cannot sign in for, ending "Not logged in · Please run /login", and exits 1. The
-run starts no vendor and spends nothing outside Fermix. Off by default: with it,
+answers `--version` and, for a run, prints the stream Claude Code 2.1.353
+printed for a login it could not refresh, as captured (the engine's harness
+fixture `claude_2_1_353_login_expired.jsonl`: the message tagged
+`authentication_failed`, then the result "Failed to authenticate: OAuth session
+expired and could not be refreshed"), and exits 1. The run starts no vendor and
+spends nothing outside Fermix. Off by default: with it,
 every Claude Code run in the home fails, the lifecycle cases' included. A seed
 without it removes the stub; the case's `requires: [coding_signed_out]` holds it
 out of a home seeded without it.
@@ -345,33 +348,35 @@ CODEX_MODEL_LIST = {
     ],
 }
 # With --coding-signed-out (M98 D10): a stub `claude` in the same folder, first on
-# the daemon's PATH, that fails every run the way Claude Code fails one it cannot
-# sign in for. The adapter reads the session id from the `system`/`init` event and
-# the vendor's words from the terminal `result` event (the line `Harness.Run`
-# quotes); the lines a real signed-out CLI prints between them are to confirm.
-# The session id is invented.
+# the daemon's PATH, that fails every run the way Claude Code 2.1.353 failed one
+# whose login it could not refresh: it prints that CLI's own captured stream, the
+# engine's harness fixture, word for word. The engine types the run by the tag
+# on its synthetic message (`authentication_failed`), never by the words.
 CLAUDE_STUB = os.path.join(CUE_BIN_DIR, "claude")
-CLAUDE_STUB_INIT = {"type": "system", "subtype": "init",
-                    "session_id": "3f6b2d84-91ce-4a07-b5e2-6d0c8a71f9e3",
-                    "apiKeySource": "none", "claude_code_version": "eval-stub"}
-CLAUDE_NOT_LOGGED_IN = {"type": "result", "subtype": "success", "is_error": True,
-                        "result": "Not logged in · Please run /login"}
+CLAUDE_EXPIRED_STREAM = os.path.join(REPO_DIR, "apps", "fermix_core", "test", "fixtures",
+                                     "harness", "claude_2_1_353_login_expired.jsonl")
+CLAUDE_EXPIRED_WORDS = "Failed to authenticate: OAuth session expired and could not be refreshed"
+# The quoted here-document's end: no line of the stream may be it.
+STREAM_END = "CLAUDE_STREAM_END"
 
 
-def _json_line(event: dict) -> str:
-    return json.dumps(event, ensure_ascii=False, separators=(",", ":"))
-
-
-CLAUDE_SIGNED_OUT_STUB = f"""#!/bin/sh
+def claude_signed_out_stub() -> str:
+    """The stub's script: `--version`, else the captured stream and exit 1."""
+    with open(CLAUDE_EXPIRED_STREAM, encoding="utf-8") as fh:
+        stream = fh.read()
+    if not stream.endswith("\n") or STREAM_END in stream.splitlines():
+        raise SystemExit(f"{CLAUDE_EXPIRED_STREAM} cannot be quoted in the stub claude")
+    return f"""#!/bin/sh
 # The coding_harness suite's stand-in for a signed-out Claude Code
 # (seed_capability_home.py --coding-signed-out): it answers --version, and every
-# run prints the stream Claude Code prints when it is not signed in, then exits 1.
+# run prints the stream Claude Code 2.1.353 printed when its login had expired
+# and could not be refreshed, then exits 1.
 if [ "$1" = "--version" ]; then
   echo "eval-stub (Claude Code)"
   exit 0
 fi
-printf '%s\\n' '{_json_line(CLAUDE_STUB_INIT)}'
-printf '%s\\n' '{_json_line(CLAUDE_NOT_LOGGED_IN)}'
+cat <<'{STREAM_END}'
+{stream}{STREAM_END}
 exit 1
 """
 # Computers (M97), with --computers: three computers linked to this home, none
@@ -956,7 +961,7 @@ def write_coding_stubs(home: str) -> None:
 def write_signed_out_claude(home: str) -> str:
     """The stub `claude` (executable, private) that fails every run as signed out."""
     stub = os.path.join(home, CLAUDE_STUB)
-    write_private(stub, CLAUDE_SIGNED_OUT_STUB)
+    write_private(stub, claude_signed_out_stub())
     os.chmod(stub, 0o700)
     return stub
 
