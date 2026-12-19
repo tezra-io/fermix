@@ -38,6 +38,36 @@ defmodule FermixCoding.StreamTest do
   defp send_message(s, images),
     do: Stream.control(s, Jason.encode!(%{"type" => "send", "text" => "Go", "images" => images}))
 
+  # One native line of about `bytes`, fed as the pipe delivers it.
+  defp feed(s, line) do
+    chunks = for <<chunk::binary-size(65_536) <- line>>, do: chunk
+    rest = binary_part(line, length(chunks) * 65_536, byte_size(line) - length(chunks) * 65_536)
+
+    Enum.reduce(chunks ++ [rest], {:ok, s, []}, fn chunk, {:ok, s, actions} ->
+      assert {:ok, s, more} = Stream.output(s, chunk)
+      {:ok, s, actions ++ more}
+    end)
+  end
+
+  defp long_reply(bytes) do
+    text = String.duplicate("a", bytes)
+    content = [%{"type" => "text", "text" => text}]
+    Jason.encode!(%{"type" => "assistant", "message" => %{"content" => content}}) <> "\n"
+  end
+
+  test "a native line past the engine's frame is read whole, as the history reader reads it" do
+    assert {:ok, _s, [{:event, %{"type" => "item", "kind" => "reply"}}]} =
+             feed(bound(), long_reply(5_000_000))
+  end
+
+  test "a native line past the line bound becomes a gap, and the lines after it are read" do
+    small = long_reply(10)
+    assert {:ok, s, actions} = feed(bound(), long_reply(17_000_000) <> small)
+    assert [{:event, %{"kind" => "gap", "reason" => "item_too_large"}}, {:event, reply}] = actions
+    assert %{"kind" => "reply"} = reply
+    assert byte_size(IO.iodata_to_binary(s.tail)) == 0
+  end
+
   @tag :tmp_dir
   test "the worker reads a picture's copy for Claude and refuses one it cannot trust", %{
     tmp_dir: dir
