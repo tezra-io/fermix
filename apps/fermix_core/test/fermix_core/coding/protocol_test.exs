@@ -134,12 +134,18 @@ defmodule FermixCore.Coding.ProtocolTest do
       {:error, :port_closed},
       {:error, :invalid_input},
       {:error, :worker_lost},
-      {:error, :transport_timeout}
+      {:error, :transport_timeout},
+      {:error, {:timeout, 600_000}}
     ]
+
+    exits =
+      for word <- ~w(cancelled cli_unavailable input_stalled port_closed invalid_input
+                     launch_failed invalid_launch start_failed unsupported_platform),
+          do: FermixCoding.Wire.exit_result(%{"error" => word})
 
     generic = Protocol.failure_message("native_error")
 
-    for result <- results do
+    for result <- results ++ exits do
       refute Protocol.failure_message(FermixCoding.Wire.reason(result)) == generic,
              "no sentence for #{inspect(result)}"
     end
@@ -147,7 +153,10 @@ defmodule FermixCore.Coding.ProtocolTest do
 
   test "a CLI that never opens its session says so on the turn" do
     generic = Protocol.failure_message("native_error")
-    refute Protocol.failure_message("handshake_timeout") == generic
+
+    for reason <- ~w(handshake_timeout open_failed) do
+      refute Protocol.failure_message(reason) == generic, "no sentence for #{reason}"
+    end
   end
 
   test "a folder no grant can cover says so rather than failing generically" do

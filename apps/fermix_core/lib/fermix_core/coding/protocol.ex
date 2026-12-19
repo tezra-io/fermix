@@ -124,6 +124,18 @@ defmodule FermixCore.Coding.Protocol do
     "cleanup_unconfirmed" =>
       "Fermix could not confirm that the coding agent stopped. Check the execution computer before continuing.",
     "launch_failed" => "The coding agent could not start. Check the CLI and project access.",
+    "invalid_launch" =>
+      "Fermix could not prepare the coding agent’s launch. Check the CLI and project on the execution computer.",
+    "start_failed" =>
+      "The coding agent’s process did not start. Check the CLI on the execution computer.",
+    "unsupported_platform" =>
+      "This computer’s system cannot run coding agents for Fermix. Use a Mac or a Linux computer.",
+    "open_failed" =>
+      "Fermix could not ask the CLI to open the session. Check the native session before continuing.",
+    "cancelled" =>
+      "The work was cancelled before it finished. Check the execution computer before trying again.",
+    "timeout" =>
+      "The coding agent ran past its time limit, so it was stopped. Check for partial changes.",
     "handshake_timeout" =>
       "The CLI did not open its session in time, so the turn was stopped. Check the CLI on the execution computer.",
     "answer_unconfirmed" => "Fermix could not confirm the answer. Reopen the native session.",
