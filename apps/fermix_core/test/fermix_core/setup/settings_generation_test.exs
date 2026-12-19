@@ -12,7 +12,7 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
 
   @registry %{
     ["fermix_core", "agent"] => ["name", "provider"],
-    ["fermix_core", "settings"] => ["generation"],
+    ["fermix_core", "settings"] => ["generation", "requires"],
     ["fermix_core", "providers", "*"] => ["default_model"],
     ["mcp"] => :any
   }
@@ -508,14 +508,155 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
     end
   end
 
-  describe "stamped/3" do
+  # What a newer Fermix records beside the stamp for a key it declares: an
+  # engine that does not know the key runs its section off, or stops.
+  describe "the record of what a key requires" do
+    @voice ["fermix_core", "voice"]
+    @requires %{["fermix_core", "providers", "*"] => %{"primary" => {:refuse, [true]}}}
+
+    test "a key this build does not know, recorded off, runs its section off" do
+      document = recorded_voice(["[fermix_core.voice] lantern off enabled"])
+      {known, left} = SettingsGeneration.known(document, 2, voice_registry())
+
+      assert left == [{:off, @voice, "lantern", "enabled"}]
+      assert known["fermix_core"]["voice"] == %{"enabled" => false, "rate" => 3}
+
+      assert SettingsGeneration.notice("config.toml", 3, left) =~
+               "keeps them in the file: [fermix_core.voice] lantern " <>
+                 "(the section is off until a Fermix that knows it)."
+    end
+
+    test "a key recorded refuse, or off by a switch this build does not know, stops it" do
+      for record <- [
+            "[fermix_core.voice] lantern refuse",
+            "[fermix_core.voice] lantern off shade",
+            "[fermix_core.voice] lantern hush"
+          ] do
+        {_known, left} = SettingsGeneration.known(recorded_voice([record]), 2, voice_registry())
+        assert left == [{:refuse, @voice, ["lantern"], [{"lantern", "wide"}]}], record
+      end
+    end
+
+    test "a newer file whose record says refuse stops the boot, naming the key" do
+      newer = SettingsGeneration.generation() + 1
+
+      document = %{
+        "fermix_core" => %{
+          "settings" => %{
+            "generation" => newer,
+            "requires" => ["[fermix_core.providers.orchard] primary refuse"]
+          },
+          "providers" => %{"orchard" => %{"primary" => true, "default_model" => "orchard-1"}}
+        }
+      }
+
+      message =
+        "config.toml was saved by a newer Fermix (settings generation #{newer}; this one " <>
+          "knows #{SettingsGeneration.generation()}), and this one cannot run without " <>
+          "[fermix_core.providers.orchard] primary = true. Go back to the newer Fermix; " <>
+          "this one will not boot on the file as it is."
+
+      assert_raise ArgumentError, message, fn ->
+        SettingsGeneration.known(document, "config.toml")
+      end
+    end
+
+    test "a key this build knows is unaffected, and a file of its own generation reads whole" do
+      document = recorded_voice(["[fermix_core.voice] rate refuse"])
+      {known, left} = SettingsGeneration.known(document, 2, voice_registry())
+      assert left == [{:key, @voice, "lantern"}]
+      assert known["fermix_core"]["voice"] == %{"enabled" => true, "rate" => 3}
+
+      own = recorded_voice(["[fermix_core.voice] lantern refuse"], 2)
+      assert SettingsGeneration.known(own, 2, voice_registry()) == {own, []}
+    end
+
+    test "a record this build cannot read stops it by name" do
+      for record <- [["lantern refuse"], "[fermix_core.voice] lantern refuse"] do
+        assert_raise ArgumentError, ~r/\[fermix_core.settings\] requires/, fn ->
+          SettingsGeneration.known(recorded_voice(record), 2, voice_registry())
+        end
+      end
+    end
+
+    test "a save records each declared key the file holds, and only those" do
+      registry =
+        Map.put(@registry, ["fermix_core", "providers", "*"], ["default_model", "primary"])
+
+      rendered = """
+      [fermix_core.providers.orchard]
+      primary = true
+
+      [fermix_core.providers.lark]
+      primary = false
+
+      [fermix_core.providers.heron]
+      default_model = "heron-1"
+      """
+
+      stale =
+        ~s([fermix_core.settings]\nrequires = ["[fermix_core.providers.lark] primary refuse"]\n)
+
+      carry =
+        &SettingsGeneration.carried(&1, stale, %{}, fn -> &1 end, 2, registry, %{}, @requires)
+
+      assert record_of(carry.(rendered)) ==
+               {:ok, ~s(["[fermix_core.providers.orchard] primary refuse"])}
+
+      none = String.replace(rendered, "primary = true", "primary = false")
+      assert record_of(carry.(none)) == :absent
+
+      assert none
+             |> SettingsGeneration.stamped(%{}, 2, registry, @requires)
+             |> record_of() == :absent
+
+      assert rendered
+             |> SettingsGeneration.stamped(%{}, 2, registry, @requires)
+             |> record_of() == {:ok, ~s(["[fermix_core.providers.orchard] primary refuse"])}
+    end
+
+    # The key comes back with the record and the switch; a switch chosen on
+    # this build keeps the key and drops its record, so the section runs as
+    # chosen on the next start.
+    test "a save of a newer file puts the key back with its record, unless the switch was chosen" do
+      previous = """
+      [fermix_core.settings]
+      generation = 3
+      requires = ["[fermix_core.voice] lantern off enabled"]
+
+      [fermix_core.voice]
+      enabled = true
+      rate = 3
+      lantern = "wide"
+      """
+
+      old = recorded_voice(["[fermix_core.voice] lantern off enabled"])
+      unchanged = "[fermix_core.voice]\nenabled = false\nrate = 3\n"
+
+      carry =
+        &SettingsGeneration.carried(&1, previous, old, fn -> unchanged end, 2, voice_registry())
+
+      carried = carry.(unchanged)
+      assert ConfigText.value(carried, "fermix_core.voice", "lantern") == {:ok, ~s("wide")}
+      assert ConfigText.value(carried, "fermix_core.voice", "enabled") == {:ok, "true"}
+      assert record_of(carried) == {:ok, ~s(["[fermix_core.voice] lantern off enabled"])}
+
+      carried = carry.(String.replace(unchanged, "false", "true"))
+      assert ConfigText.value(carried, "fermix_core.voice", "lantern") == {:ok, ~s("wide")}
+      assert ConfigText.value(carried, "fermix_core.voice", "enabled") == {:ok, "true"}
+      assert record_of(carried) == :absent
+    end
+  end
+
+  describe "stamped/5" do
     test "writes the larger of the build's generation and the file's, every other line kept" do
       text = "# kept\n[fermix_core.agent]\nname = \"Rowan\"\n"
-      assert String.starts_with?(SettingsGeneration.stamped(text, %{}, 2), text)
+      stamped = &SettingsGeneration.stamped(text, &1, 2, @registry, %{})
+      assert String.starts_with?(stamped.(%{}), text)
 
-      assert text |> SettingsGeneration.stamped(stamped_document(5), 2) |> stamp_of() == "5"
-      assert text |> SettingsGeneration.stamped(stamped_document(1), 2) |> stamp_of() == "2"
-      assert text |> SettingsGeneration.stamped(%{}, 2) |> stamp_of() == "2"
+      assert stamped.(stamped_document(5)) |> stamp_of() == "5"
+      assert stamped.(stamped_document(1)) |> stamp_of() == "2"
+      assert stamped.(%{}) |> stamp_of() == "2"
     end
   end
 
@@ -576,7 +717,7 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
       assert config[history] == ["remote_summaries", "sites", "summarizer"]
 
       for registry <- [config, machine],
-          do: assert(registry[["fermix_core", "settings"]] == ["generation"])
+          do: assert(registry[["fermix_core", "settings"]] == ["generation", "requires"])
     end
   end
 
@@ -595,6 +736,19 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
     end
   end
 
+  # A declaration on a key neither file holds would never be recorded.
+  test "every declared requirement names a key, and switch, one of the settings files holds" do
+    held =
+      for file <- SettingsRegistry.files(),
+          {path, keys} <- SettingsRegistry.requires(file),
+          key <- Map.keys(keys),
+          do: {Enum.join(path, "."), key}
+
+    for {table, keys} <- ConfigStore.settings_requires(), key <- Map.keys(keys) do
+      assert {table, key} in held, "#{table} #{key} is in neither file's registry"
+    end
+  end
+
   # What a guard withholds, the keys it checks and the switches it turns
   # off, as strings in order.
   defp guard_keys({withholds, domains}), do: guard_keys({withholds, domains, %{}})
@@ -610,7 +764,8 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
   # The gate that keeps the generation honest: a key or table added to or
   # removed from a section's own list changes the registry, and an older
   # build would then refuse a file this one writes, or read a newer file's
-  # key as its own, unless the generation moves with it.
+  # key as its own, unless the generation moves with it. Each key added is
+  # named with what an older build does when a file holds it.
   test "the registry is the one this generation was released with" do
     registry =
       Jason.OrderedObject.new(
@@ -624,21 +779,92 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
             do: {file, guards_json(SettingsRegistry.guards(file))}
       )
 
-    snapshot = @snapshot |> File.read!() |> Jason.decode!()
+    requires =
+      Jason.OrderedObject.new(
+        for file <- SettingsRegistry.files(),
+            do: {file, requires_json(SettingsRegistry.requires(file))}
+      )
 
-    assert snapshot == %{
-             "generation" => SettingsGeneration.generation(),
-             "files" => Jason.decode!(Jason.encode!(registry)),
-             "guards" => Jason.decode!(Jason.encode!(guards))
-           },
+    snapshot = @snapshot |> File.read!() |> Jason.decode!()
+    copy = [{"files", registry}, {"guards", guards}, {"requires", requires}]
+
+    assert snapshot ==
+             Map.new([{"generation", SettingsGeneration.generation()} | copy], fn {key, value} ->
+               {key, Jason.decode!(Jason.encode!(value))}
+             end),
            """
            The settings registry changed without the settings generation.
+           #{added_keys(snapshot)}
            Raise @generation in FermixCore.Setup.SettingsGeneration by one, then write
            #{Path.relative_to_cwd(@snapshot)} again with:
 
-           #{Jason.encode!(Jason.OrderedObject.new([{"generation", SettingsGeneration.generation() + 1}, {"files", registry}, {"guards", guards}]), pretty: true)}
+           #{Jason.encode!(Jason.OrderedObject.new([{"generation", SettingsGeneration.generation() + 1} | copy]), pretty: true)}
            """
   end
+
+  # Each key the registry holds that `snapshot` does not, with what an older
+  # build that does not know it does when a file holds it.
+  defp added_keys(snapshot) do
+    added =
+      for file <- SettingsRegistry.files(),
+          requires = SettingsRegistry.requires(file),
+          {path, keys} <- Enum.sort(SettingsRegistry.tables(file)),
+          is_list(keys),
+          copied = get_in(snapshot, ["files", file, Enum.join(path, ".")]),
+          key <- keys -- if(is_list(copied), do: copied, else: []),
+          do:
+            "  #{file} [#{Enum.join(path, ".")}] #{key}: #{declared_action(requires, path, key)}"
+
+    if added == [],
+      do: "",
+      else:
+        "Each key added runs without on an older Fermix unless ConfigStore.settings_requires/0 " <>
+          "declares otherwise:\n" <> Enum.join(added, "\n") <> "\n"
+  end
+
+  defp declared_action(requires, path, key) do
+    found =
+      Enum.find_value(requires, fn {pattern, keys} ->
+        same =
+          length(pattern) == length(path) and
+            Enum.all?(Enum.zip(pattern, path), fn {a, b} -> a in [b, "*"] end)
+
+        if same, do: Map.get(keys, key)
+      end)
+
+    case found do
+      nil -> "runs without it"
+      {:refuse, _values} -> "refuses to boot"
+      {{:off, switch}, _values} -> "runs its section off by #{switch}"
+    end
+  end
+
+  defp requires_json(requires) do
+    requires
+    |> Enum.map(fn {path, keys} ->
+      {Enum.join(path, "."),
+       keys
+       |> Enum.map(fn {key, requirement} -> {key, requirement_json(requirement)} end)
+       |> Enum.sort()
+       |> Jason.OrderedObject.new()}
+    end)
+    |> Enum.sort()
+    |> Jason.OrderedObject.new()
+  end
+
+  defp requirement_json({:refuse, values}),
+    do: Jason.OrderedObject.new([{"action", "refuse"}, {"when", values_json(values)}])
+
+  defp requirement_json({{:off, switch}, values}),
+    do:
+      Jason.OrderedObject.new([
+        {"action", "off"},
+        {"switch", switch},
+        {"when", values_json(values)}
+      ])
+
+  defp values_json(:any), do: "any"
+  defp values_json(values), do: values
 
   defp registry_json(tables) do
     tables
@@ -722,6 +948,20 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
 
   defp keys_json(:any), do: "any"
   defp keys_json(keys), do: keys
+
+  # `[fermix_core.voice]` in a file stamped `generation`, its record `record`.
+  defp recorded_voice(record, generation \\ 3) do
+    %{
+      "fermix_core" => %{
+        "settings" => %{"generation" => generation, "requires" => record},
+        "voice" => %{"enabled" => true, "rate" => 3, "lantern" => "wide"}
+      }
+    }
+  end
+
+  defp voice_registry, do: Map.put(@registry, @voice, ["enabled", "rate"])
+
+  defp record_of(text), do: ConfigText.value(text, "fermix_core.settings", "requires")
 
   defp stamp_of(text) do
     {:ok, raw} = ConfigText.value(text, "fermix_core.settings", "generation")

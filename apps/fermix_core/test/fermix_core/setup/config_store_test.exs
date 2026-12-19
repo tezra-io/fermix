@@ -4549,28 +4549,34 @@ defmodule FermixCore.Setup.ConfigStoreTest do
 
     # A newer provider's table that names itself the primary is the agent
     # provider chosen another way: run without it, turns would go to the
-    # fallback (`PrimaryConfig`: the agent provider, else :openai), so it
-    # stops the boot by name, as a newer agent provider does. One that is
-    # not the primary is withheld and put back as before, and a file of this
-    # build's own reads as it always has.
-    test "a newer provider's table that is the primary still stops the boot", %{
+    # fallback (`PrimaryConfig`: the agent provider, else :openai). The save
+    # that wrote it recorded that (`settings_requires/0`), so it stops the
+    # boot by name; nothing else in this build matches that shape. One that
+    # is not the primary is withheld and put back as before, and a file of
+    # this build's own reads as it always has.
+    test "a newer provider's table that is the primary stops the boot through the record", %{
       home: home,
       newer: newer
     } do
       config = Path.join(home, "config.toml")
       primary = "[fermix_core.providers.orchard]\nprimary = true\ndefault_model = \"orchard-1\"\n"
+      record = ~s(requires = ["[fermix_core.providers.orchard] primary refuse"]\n)
 
-      write = fn generation, table ->
-        File.write!(config, "[fermix_core.settings]\ngeneration = #{generation}\n\n" <> table)
+      write = fn generation, stamp, table ->
+        File.write!(
+          config,
+          "[fermix_core.settings]\ngeneration = #{generation}\n#{stamp}\n" <> table
+        )
       end
 
       load = fn -> refusal(fn -> ConfigStore.load_runtime_config(resolve_secrets: false) end) end
 
-      write.(newer, primary)
+      write.(newer, record, primary)
 
       case load.() do
         {:refused, message} ->
-          assert message =~ "[fermix_core.providers.orchard]", message
+          assert message =~ "cannot run without [fermix_core.providers.orchard] primary = true",
+                 message
 
         {:ok, loaded} ->
           core = loaded.fermix_core
@@ -4580,7 +4586,10 @@ defmodule FermixCore.Setup.ConfigStoreTest do
           )
       end
 
-      write.(newer, String.replace(primary, "primary = true\n", ""))
+      write.(newer, "", primary)
+      assert {:ok, _loaded} = load.()
+
+      write.(newer, "", String.replace(primary, "primary = true\n", ""))
       assert {:ok, loaded} = load.()
       assert :ok = ConfigStore.save_snapshot(loaded)
 
@@ -4591,8 +4600,84 @@ defmodule FermixCore.Setup.ConfigStoreTest do
              ) ==
                {:ok, ~s("orchard-1")}
 
-      write.(SettingsGeneration.generation(), primary)
+      write.(SettingsGeneration.generation(), record, primary)
       assert {:ok, _loaded} = load.()
+    end
+
+    # Every save records the primary provider beside the stamp, so an engine
+    # that does not know it stops rather than sending turns elsewhere; a
+    # home with none records nothing.
+    test "a save records the primary provider beside the stamp, and nothing without one", %{
+      home: home
+    } do
+      config = Path.join(home, "config.toml")
+
+      File.write!(config, """
+      [fermix_core.providers.anthropic]
+      primary = true
+      default_model = "claude-orchard-1"
+
+      [fermix_core.providers.openai]
+      primary = false
+      default_model = "gpt-orchard-1"
+      """)
+
+      File.write!(Path.join(home, "machine.toml"), "")
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert :ok = ConfigStore.save_snapshot(loaded)
+
+      assert ConfigText.value(File.read!(config), "fermix_core.settings", "requires") ==
+               {:ok, ~s(["[fermix_core.providers.anthropic] primary refuse"])}
+
+      providers =
+        Keyword.update!(loaded.fermix_core[:providers], :anthropic, &Keyword.delete(&1, :primary))
+
+      assert :ok =
+               ConfigStore.save_snapshot(
+                 Map.update!(loaded, :fermix_core, &Keyword.put(&1, :providers, providers))
+               )
+
+      assert ConfigText.value(File.read!(config), "fermix_core.settings", "requires") == :absent
+    end
+
+    # A key this build does not know, recorded off, runs its section off
+    # (meetings here, on its own switch), is named once, and comes back on
+    # save with its switch and its record.
+    test "a key recorded off runs its section off, and a save keeps it with its record", %{
+      home: home,
+      newer: newer
+    } do
+      config = Path.join(home, "config.toml")
+
+      File.write!(config, """
+      [fermix_core.settings]
+      generation = #{newer}
+      requires = ["[fermix_core.meetings] orchard_rooms off enabled"]
+
+      [fermix_core.meetings]
+      enabled = true
+      orchard_rooms = ["east"]
+      """)
+
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      {_boot_log, log} = boot_and_say()
+      refute MeetingsConfig.enabled?()
+
+      assert log =~
+               "[fermix_core.meetings] orchard_rooms " <>
+                 "(the section is off until a Fermix that knows it)",
+             log
+
+      assert :ok = ConfigStore.save_snapshot(loaded)
+      saved = File.read!(config)
+
+      assert ConfigText.value(saved, "fermix_core.meetings", "orchard_rooms") ==
+               {:ok, ~s(["east"])}
+
+      assert ConfigText.value(saved, "fermix_core.meetings", "enabled") == {:ok, "true"}
+
+      assert ConfigText.value(saved, "fermix_core.settings", "requires") ==
+               {:ok, ~s(["[fermix_core.meetings] orchard_rooms off enabled"])}
     end
 
     # A withheld choice with no state for none and no switch would run on

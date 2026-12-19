@@ -32,13 +32,28 @@ defmodule FermixCore.Setup.SettingsGeneration do
   value someone chose on this build is never turned back. A rollback
   followed by an upgrade back loses nothing.
 
+  **The record.** A key a newer Fermix adds may narrow what its section
+  does, so running without it would widen it. Each such key declares what an
+  engine that does not know it must do (`ConfigStore.settings_requires/0`):
+  turn its section's switch off, or refuse to boot naming it; every other
+  key runs without. Every write records, as `requires` beside the stamp,
+  each declared key the file holds (`[table] key refuse`, `[table] key off
+  switch`), and a file this build did not stamp keeps the entries of the
+  keys it does not know. A build reading a newer file applies each entry for
+  a key it does not know, names it once and puts both back on save: off
+  where it knows the switch, a refusal where it does not or where the
+  action is one it cannot read. A switch chosen on this build drops its
+  entry, so the section runs as chosen.
+
   **Raising it.** By one, in the change that adds or removes a key or table
-  of the registry, or a value one of its guards accepts or a key it withholds;
+  of the registry, a value one of its guards accepts or a key it withholds,
+  or a key's declared action;
   `settings_generation_test.exs` fails until it is raised and its copy of the
   registry is written again.
   """
 
   alias FermixCore.Home.Archive.ConfigText
+  alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.SettingsRegistry
 
   # 1: the first floor-aware release. 2: Code (M61) adds `code_briefs` to
@@ -47,17 +62,20 @@ defmodule FermixCore.Setup.SettingsGeneration do
   @stamp_table ["fermix_core", "settings"]
   @stamp_section Enum.join(@stamp_table, ".")
   @stamp_key "generation"
+  @record_key "requires"
 
   @typedoc """
   What a newer file holds that this build runs without: a key or a table it
   does not know, or the values one guard withholds (the keys it withholds,
   with the value of each the file holds, and the switches its table runs
-  with meanwhile); or what it cannot run without, which stops the boot
+  with meanwhile), or a key the file records off (`:off`, with the switch its
+  table runs off by); or what it cannot run without, which stops the boot
   (`:refuse`, the keys and the value of each the file holds).
   """
   @type entry ::
           {:key, [String.t()], String.t()}
           | {:table, [String.t()]}
+          | {:off, [String.t()], String.t(), String.t()}
           | {:values, [String.t()], [String.t(), ...], [{String.t(), term()}, ...],
              [{String.t(), term()}]}
           | {:refuse, [String.t()], [String.t(), ...], [{String.t(), term()}, ...]}
@@ -90,14 +108,21 @@ defmodule FermixCore.Setup.SettingsGeneration do
           {[String.t(), ...] | :table, %{String.t() => domain()}}
           | {[String.t(), ...], %{String.t() => domain()}, %{String.t() => term()} | :refuse}
   @type guards :: %{[String.t()] => [guard()]}
+  @typedoc """
+  What an engine that does not know a key must do when a file holds it with
+  one of the values named (`:any`, whatever it holds): refuse to boot naming
+  it, or turn its table's switch off (`{:off, switch}`, the switch set false).
+  """
+  @type requirement :: {:refuse | {:off, String.t()}, :any | [term(), ...]}
+  @type requires :: %{[String.t()] => %{String.t() => requirement()}}
 
   @doc "This build's settings generation."
   @spec generation() :: pos_integer()
   def generation, do: @generation
 
-  @doc "The table the stamp is written in, with its one key (`Setup.SettingsRegistry`)."
+  @doc "The table the stamp is written in, with its keys, the stamp and the record."
   @spec stamp_table() :: {String.t(), [String.t(), ...]}
-  def stamp_table, do: {@stamp_section, [@stamp_key]}
+  def stamp_table, do: {@stamp_section, [@stamp_key, @record_key]}
 
   @doc """
   The generation a decoded settings file is stamped with: 0 when it has none.
@@ -167,11 +192,16 @@ defmodule FermixCore.Setup.SettingsGeneration do
     end
   end
 
-  # The keys and tables `registry` does not hold, then the values `guards`
-  # withhold from what is left; a table withheld whole is named alone, not
-  # beside a key of its own this build does not know.
+  # The keys and tables `registry` does not hold, each as the file's record
+  # says, then the values `guards` withhold from what is left; a table
+  # withheld whole is named alone, not beside a key of its own this build
+  # does not know.
   defp withheld(document, registry, guards) do
-    unknown = unknown(document, registry)
+    record = record(document)
+
+    unknown =
+      Enum.flat_map(unknown(document, registry), &required(&1, record, document, registry))
+
     refused = refused(Enum.reduce(unknown, document, &without/2), guards)
     tables = for {:table, path} <- refused, do: path
 
@@ -181,6 +211,70 @@ defmodule FermixCore.Setup.SettingsGeneration do
 
   defp entry_path({:key, path, key}), do: path ++ [key]
   defp entry_path({:table, path}), do: path
+  defp entry_path({:off, path, key, _switch}), do: path ++ [key]
+  defp entry_path({:refuse, path, _keys, _pairs}), do: path
+
+  # A key this build does not know, as the file's record says: off where
+  # this build knows the switch, else refused; a table it does not know is
+  # run without, beside a refusal for each key in it the record does not
+  # say off.
+  defp required({:key, path, key} = entry, record, document, registry) do
+    case Enum.find(record, &match?({^path, ^key, _action, _raw}, &1)) do
+      nil -> [entry]
+      {_path, _key, action, _raw} -> applied(action, path, key, document, registry)
+    end
+  end
+
+  defp required({:table, table} = entry, record, document, _registry) do
+    refused =
+      for {path, key, action, _raw} <- record,
+          not match?({:off, _switch}, action),
+          inside?(path, table),
+          entry <- applied(:refuse, path, key, document, %{}),
+          do: entry
+
+    [entry | refused]
+  end
+
+  defp applied({:off, switch}, path, key, document, registry) do
+    if key?(registry, path, switch),
+      do: [{:off, path, key, switch}],
+      else: applied(:refuse, path, key, document, registry)
+  end
+
+  defp applied(:refuse, path, key, document, _registry) do
+    for {_path, table} <- tables_at(document, path, []),
+        {:ok, value} <- [value_of(table, key)],
+        do: {:refuse, path, [key], [{key, value}]}
+  end
+
+  # A file's record, each entry as its table's path, its key, its action
+  # and the entry as written; an action this build cannot read is a refusal.
+  defp record(document) do
+    case get_in(document, @stamp_table ++ [@record_key]) do
+      nil -> []
+      entries when is_list(entries) -> Enum.map(entries, &record_entry/1)
+      other -> raise ArgumentError, unreadable_record(other)
+    end
+  end
+
+  defp record_entry(raw) when is_binary(raw) do
+    case Regex.run(~r/^\[([^\]\s]+)\] (\S+) (.+)$/, raw) do
+      [_raw, table, key, action] -> {String.split(table, "."), key, action(action), raw}
+      nil -> raise ArgumentError, unreadable_record(raw)
+    end
+  end
+
+  defp record_entry(other), do: raise(ArgumentError, unreadable_record(other))
+
+  defp action("off " <> switch), do: {:off, switch}
+  defp action(_refuse_or_newer), do: :refuse
+
+  defp unreadable_record(value) do
+    "[#{@stamp_section}] #{@record_key} holds #{inspect(value)}, which this build cannot " <>
+      "read. Go back to the newer Fermix that wrote it; this one will not boot on the file " <>
+      "as it is."
+  end
 
   defp inside?(path, table), do: Enum.take(path, length(table)) == table
 
@@ -326,6 +420,9 @@ defmodule FermixCore.Setup.SettingsGeneration do
   defp without({:refuse, path, keys, pairs}, document),
     do: without({:values, path, keys, pairs, []}, document)
 
+  defp without({:off, path, key, switch}, document),
+    do: document |> delete_at(path, key) |> put_at(path, switch, false)
+
   defp without({:values, path, _keys, pairs, off}, document) do
     cleared = Enum.reduce(pairs, document, fn {key, _value}, acc -> delete_at(acc, path, key) end)
     Enum.reduce(off, cleared, fn {key, value}, acc -> put_at(acc, path, key, value) end)
@@ -373,6 +470,9 @@ defmodule FermixCore.Setup.SettingsGeneration do
 
   defp named({:refuse, path, keys, pairs}), do: named({:values, path, keys, pairs, []})
 
+  defp named({:off, path, key, _switch}),
+    do: "[#{Enum.join(path, ".")}] #{key} (the section is off until a Fermix that knows it)"
+
   defp named({:values, path, _keys, pairs, off}),
     do:
       "[#{Enum.join(path, ".")}] " <>
@@ -388,30 +488,31 @@ defmodule FermixCore.Setup.SettingsGeneration do
   `baseline`, called only then, does (what this build renders for
   `previous` as it reads it), so nothing someone chose on this build is
   ever turned back. Stamped, as its first table, with
-  the larger of this build's generation and the one `old` carried. The
-  registry is collected only for a newer file.
+  the larger of this build's generation and the one `old` carried, and its
+  record written (the moduledoc's "The record"). The guards are collected
+  only for a newer file.
   """
   @spec carried(String.t(), String.t(), map(), (-> String.t()), String.t()) :: String.t()
   def carried(rendered, previous, old, baseline, file)
       when is_binary(rendered) and is_binary(previous) and is_map(old) and
              is_function(baseline, 0) and is_binary(file) do
-    if stamp(old) > @generation,
-      do:
-        carried(
-          rendered,
-          previous,
-          old,
-          baseline,
-          @generation,
-          SettingsRegistry.tables(file),
-          SettingsRegistry.guards(file)
-        ),
-      else: stamp_first(rendered, stamp_for(old, @generation))
+    guards = if stamp(old) > @generation, do: SettingsRegistry.guards(file), else: %{}
+
+    carried(
+      rendered,
+      previous,
+      old,
+      baseline,
+      @generation,
+      SettingsRegistry.tables(file),
+      guards,
+      SettingsRegistry.requires(file)
+    )
   end
 
   @doc """
-  `carried/5` for a build of `generation` that knows `registry` and
-  `guards`, one file's.
+  `carried/5` for a build of `generation` that knows `registry`, `guards`
+  and `requires`, one file's.
   """
   @spec carried(
           String.t(),
@@ -420,22 +521,92 @@ defmodule FermixCore.Setup.SettingsGeneration do
           (-> String.t()),
           pos_integer(),
           SettingsRegistry.t(),
-          guards()
+          guards(),
+          requires()
         ) :: String.t()
-  def carried(rendered, previous, old, baseline, generation, registry, guards \\ %{})
+  def carried(
+        rendered,
+        previous,
+        old,
+        baseline,
+        generation,
+        registry,
+        guards \\ %{},
+        requires \\ %{}
+      )
       when is_binary(rendered) and is_binary(previous) and is_map(old) and
              is_function(baseline, 0) and is_integer(generation) and is_map(registry) and
-             is_map(guards) do
+             is_map(guards) and is_map(requires) do
     entries = if stamp(old) > generation, do: withheld(old, registry, guards), else: []
-    base = if Enum.any?(entries, &withheld_values?/1), do: baseline.()
+    renders = {rendered, baseline(entries, baseline)}
 
     entries
     |> Enum.sort_by(&put_order/1)
-    |> Enum.reduce(rendered, &put_back(&1, &2, previous, {rendered, base}))
+    |> Enum.reduce(rendered, &put_back(&1, &2, previous, renders))
     |> stamp_first(stamp_for(old, generation))
+    |> recorded(old, {generation, registry, requires}, chosen_off(entries, renders))
   end
 
-  defp withheld_values?(entry), do: elem(entry, 0) in [:values, :refuse]
+  # The keys recorded off whose switch the save's render chose.
+  defp chosen_off(entries, renders),
+    do: for({:off, path, key, switch} <- entries, chosen?(renders, path, switch), do: {path, key})
+
+  # What the render is for the file unchanged, read only for a withheld value.
+  defp baseline(entries, baseline) do
+    if Enum.any?(entries, &(elem(&1, 0) in [:values, :refuse, :off])), do: baseline.()
+  end
+
+  # Whether the save's render writes `key` of `path`'s table otherwise than
+  # the render for the file unchanged does: someone chose it on this build.
+  defp chosen?({rendered, base}, path, key) do
+    table = Enum.join(path, ".")
+    ConfigText.value(rendered, table, key) != ConfigText.value(base, table, key)
+  end
+
+  # `text` with its record: each key `requires` declares that the text holds
+  # with a value the declaration names, and each entry `old`, a newer file,
+  # recorded for a key this build does not know that the text still holds,
+  # but those whose switch was chosen here (`chosen`).
+  defp recorded(text, old, {generation, registry, requires}, chosen) do
+    document = ConfigStore.decode(text)
+    kept = if stamp(old) > generation, do: kept_record(old, document, registry, chosen), else: []
+
+    case Enum.sort(Enum.uniq(declared(document, requires) ++ kept)) do
+      [] -> text |> ConfigText.drop(@stamp_section, @record_key) |> elem(0)
+      record -> ConfigText.put(text, @stamp_section, @record_key, record_raw(record))
+    end
+  end
+
+  defp declared(document, requires) do
+    for {pattern, keys} <- Enum.sort(requires),
+        {path, table} <- tables_at(document, pattern, []),
+        {key, {action, values}} <- Enum.sort(keys),
+        {:ok, value} <- [value_of(table, key)],
+        values == :any or value in values,
+        do: record_line(path, key, action)
+  end
+
+  defp kept_record(old, document, registry, chosen) do
+    unknown = unknown(document, registry)
+
+    for {path, key, _action, raw} <- record(old),
+        {path, key} not in chosen,
+        Enum.any?(unknown, &unknown_key?(&1, path, key)),
+        {_path, table} <- tables_at(document, path, []),
+        match?({:ok, _value}, value_of(table, key)),
+        do: raw
+  end
+
+  defp unknown_key?({:key, path, key}, path, key), do: true
+  defp unknown_key?({:table, table}, path, _key), do: inside?(path, table)
+  defp unknown_key?(_entry, _path, _key), do: false
+
+  defp record_line(path, key, :refuse), do: "[#{Enum.join(path, ".")}] #{key} refuse"
+
+  defp record_line(path, key, {:off, switch}),
+    do: "[#{Enum.join(path, ".")}] #{key} off #{switch}"
+
+  defp record_raw(record), do: "[" <> Enum.map_join(record, ", ", &Jason.encode!/1) <> "]"
 
   # A table first, whole, so a key put back into it later finds it there.
   defp put_order({:table, _path}), do: 0
@@ -443,16 +614,34 @@ defmodule FermixCore.Setup.SettingsGeneration do
   defp put_order(_values), do: 2
 
   @doc """
-  `text`, a settings file a writer changed in place, stamped with the larger
-  of this build's generation and the one `old`, the file as it was read,
-  carried: a key the writer adds is then never read as a typo by an older
-  build, and a newer file keeps its own stamp. In place, as the writer's own
-  change (`ConfigText.put/4`), every other line kept.
+  `text`, a settings file `file` by name that a writer changed in place,
+  stamped with the larger of this build's generation and the one `old`, the
+  file as it was read, carried: a key the writer adds is then never read as
+  a typo by an older build, and a newer file keeps its own stamp. In place,
+  as the writer's own change (`ConfigText.put/4`), every other line kept,
+  and its record written as `carried/5` writes it.
   """
-  @spec stamped(String.t(), map(), pos_integer()) :: String.t()
-  def stamped(text, old, generation \\ @generation)
-      when is_binary(text) and is_map(old) and is_integer(generation),
-      do: ConfigText.put(text, @stamp_section, @stamp_key, stamp_for(old, generation))
+  @spec stamped(String.t(), map(), String.t()) :: String.t()
+  def stamped(text, old, file) when is_binary(text) and is_map(old) and is_binary(file),
+    do:
+      stamped(
+        text,
+        old,
+        @generation,
+        SettingsRegistry.tables(file),
+        SettingsRegistry.requires(file)
+      )
+
+  @doc "`stamped/3` for a build of `generation` that knows `registry` and `requires`."
+  @spec stamped(String.t(), map(), pos_integer(), SettingsRegistry.t(), requires()) ::
+          String.t()
+  def stamped(text, old, generation, registry, requires)
+      when is_binary(text) and is_map(old) and is_integer(generation) and is_map(registry) and
+             is_map(requires) do
+    text
+    |> ConfigText.put(@stamp_section, @stamp_key, stamp_for(old, generation))
+    |> recorded(old, {generation, registry, requires}, [])
+  end
 
   defp stamp_for(old, generation), do: Integer.to_string(max(generation, stamp(old)))
 
@@ -491,14 +680,23 @@ defmodule FermixCore.Setup.SettingsGeneration do
   # render writes one of them otherwise than `base` does: someone chose it on
   # this build. The render as the save made it, not `text`, where a guard
   # before this one may have put back a switch they share.
-  defp put_back({:values, path, keys, _pairs, off}, text, previous, {rendered, base}) do
+  defp put_back({:values, path, keys, _pairs, off}, text, previous, renders) do
     table = Enum.join(path, ".")
     keys = keys ++ for {key, _value} <- off, do: key
-    same? = &(ConfigText.value(rendered, table, &1) == ConfigText.value(base, table, &1))
 
-    if Enum.all?(keys, same?),
-      do: Enum.reduce(keys, text, &restored(&2, table, &1, previous)),
-      else: text
+    if Enum.any?(keys, &chosen?(renders, path, &1)),
+      do: text,
+      else: Enum.reduce(keys, text, &restored(&2, table, &1, previous))
+  end
+
+  # A key recorded off always, as this build does not know it, and its
+  # switch as `previous` holds it unless the save's render chose it.
+  defp put_back({:off, path, key, switch}, text, previous, renders) do
+    text = put_back({:key, path, key}, text, previous, renders)
+
+    if chosen?(renders, path, switch),
+      do: text,
+      else: restored(text, Enum.join(path, "."), switch, previous)
   end
 
   defp put_back({:refuse, path, keys, pairs}, text, previous, renders),

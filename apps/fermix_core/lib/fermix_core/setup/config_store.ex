@@ -315,28 +315,9 @@ defmodule FermixCore.Setup.ConfigStore do
   # none), which only the boot read keeps.
   defp known_document(contents, file) do
     document = decode_document(contents)
-    {known, left} = known(document, file)
+    {known, left} = SettingsGeneration.known(document, file)
     {known, SettingsGeneration.notice(file, SettingsGeneration.stamp(document), left)}
   end
-
-  # `SettingsGeneration.known/2`, refusing a newer file whose provider table
-  # this build does not know names itself the primary: that is the agent
-  # provider chosen another way, and without it turns would go to the
-  # fallback `PrimaryConfig` reads, so it stops the boot by name, as a newer
-  # agent provider does (`raise_unknown_agent_provider!/1`).
-  defp known(document, file) do
-    {known, left} = SettingsGeneration.known(document, file)
-
-    case Enum.find(left, &primary_provider_table?(&1, document)) do
-      nil -> {known, left}
-      {:table, [_core, _providers, name]} -> raise_unknown_primary_provider!(name)
-    end
-  end
-
-  defp primary_provider_table?({:table, ["fermix_core", "providers", _name] = path}, document),
-    do: get_in(document, path ++ ["primary"]) == true
-
-  defp primary_provider_table?(_entry, _document), do: false
 
   defp read_settings(file) do
     case File.read(file) do
@@ -504,7 +485,9 @@ defmodule FermixCore.Setup.ConfigStore do
   # with this build's generation, since it moves nothing out of a newer file
   # (`newer_settings?/2`).
   defp write_moved(_file, nil), do: :ok
-  defp write_moved(file, text), do: write_atomic(file, SettingsGeneration.stamped(text, %{}))
+
+  defp write_moved(file, text),
+    do: write_atomic(file, SettingsGeneration.stamped(text, %{}, Path.basename(file)))
 
   defp log_notice(nil), do: :ok
   defp log_notice({:info, sentence}), do: Logger.info(sentence)
@@ -697,7 +680,11 @@ defmodule FermixCore.Setup.ConfigStore do
     with {:ok, text} <- contents,
          put =
            Enum.reduce(pairs, text, fn {key, raw}, acc -> ConfigText.put(acc, table, key, raw) end),
-         :ok <- write_atomic(file, SettingsGeneration.stamped(put, decode_document(text))) do
+         :ok <-
+           write_atomic(
+             file,
+             SettingsGeneration.stamped(put, decode_document(text), "machine.toml")
+           ) do
       persisted_baseline(home)
     end
   end
@@ -2583,9 +2570,13 @@ defmodule FermixCore.Setup.ConfigStore do
   # reader that names nothing it leaves out (the boot read does,
   # `known_document/2`).
   defp known_table(contents, file) do
-    {known, _left} = contents |> decode_document() |> known(file)
+    {known, _left} = contents |> decode_document() |> SettingsGeneration.known(file)
     known
   end
+
+  @doc "A settings file's text as every reader here decodes it (`decode_document/1`)."
+  @spec decode(String.t()) :: map()
+  def decode(contents) when is_binary(contents), do: decode_document(contents)
 
   # The settings file's decoder: one assignment per line under the last
   # `[section]` header, as nested string-keyed maps. Normalisation is separate,
@@ -3575,15 +3566,6 @@ defmodule FermixCore.Setup.ConfigStore do
 
   defp normalize_provider(value), do: raise_unknown_agent_provider!(value)
 
-  defp raise_unknown_primary_provider!(name) do
-    raise ArgumentError,
-          "config.toml [fermix_core.providers.#{name}] is the primary provider, and this " <>
-            "build does not know it; expected one of " <>
-            "#{Enum.map_join(Descriptor.ids(), ", ", &Atom.to_string/1)}. " <>
-            "Mark one of those primary instead, or go back to the newer Fermix; the daemon " <>
-            "will not boot until this is fixed."
-  end
-
   defp raise_unknown_agent_provider!(value) do
     raise ArgumentError,
           "config.toml [fermix_core.agent] provider = #{inspect(value)} is unknown; " <>
@@ -4339,6 +4321,9 @@ defmodule FermixCore.Setup.ConfigStore do
   unset), `{:exact, list}` otherwise, and `{:each, domain}` for a list,
   withheld whole when one item is refused. Every chat channel that takes a
   streaming opt-in has the streaming guard; iMessage refuses one kind of it.
+  A key with no switch and no state where nothing is chosen says `:refuse`,
+  so a value outside it stops the boot by name: a provider's `primary` and
+  `auth_mode` (`refusing_guards/0`).
 
   Not here, each because running without the value is worse than stopping:
   `[fermix_core] secret_store`, since a secret written to a store nobody
@@ -4374,6 +4359,26 @@ defmodule FermixCore.Setup.ConfigStore do
       PhoneCallsConfig.settings_guards()
     ]
     |> Enum.reduce(alone, &Map.merge(&2, &1, fn _table, a, b -> a ++ b end))
+  end
+
+  @doc """
+  What an engine that does not know a key must do when a file holds it with
+  a value named here (`SettingsGeneration.requirement/0`), by table, `"*"`
+  for any name: every write records each such key the file holds beside the
+  stamp, and an older engine applies the record (`Setup.SettingsGeneration`,
+  "The record"). A key not here runs without, the default; one whose absence
+  would widen what its section shares, what it runs unasked or who receives
+  its data names its section's switch, and one with neither switch nor a
+  state where nothing is chosen refuses.
+
+  A provider table marked primary is the agent provider chosen another way:
+  an engine that does not know the provider would send turns to the fallback
+  `PrimaryConfig` reads, so it refuses. Only `true`: the wizard writes
+  `primary = false` on every other provider (`Wizard.mark_primary_provider/2`).
+  """
+  @spec settings_requires() :: %{String.t() => %{String.t() => SettingsGeneration.requirement()}}
+  def settings_requires do
+    %{"fermix_core.providers.*" => %{"primary" => {:refuse, [true]}}}
   end
 
   # A provider's `primary` and `auth_mode` pick who receives its turns and on

@@ -342,7 +342,8 @@
         "subagent_reasoning_effort"
       ],
       "fermix_core.settings": [
-        "generation"
+        "generation",
+        "requires"
       ],
       "fermix_core.skill_curation": [
         "enabled"
@@ -439,7 +440,8 @@
         "dev_local"
       ],
       "fermix_core.settings": [
-        "generation"
+        "generation",
+        "requires"
       ],
       "sandbox": [
         "allowed_roots",
@@ -1696,5 +1698,18 @@
         }
       ]
     }
+  },
+  "requires": {
+    "config.toml": {
+      "fermix_core.providers.*": {
+        "primary": {
+          "action": "refuse",
+          "when": [
+            true
+          ]
+        }
+      }
+    },
+    "machine.toml": {}
   }
 }

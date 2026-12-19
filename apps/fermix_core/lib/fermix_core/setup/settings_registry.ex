@@ -17,7 +17,8 @@ defmodule FermixCore.Setup.SettingsRegistry do
   both. Beside the keys, `guards/1` holds the values each guard that stops
   the boot accepts (`ConfigStore.settings_guards/0`), so a newer file's value
   this build would refuse is left out as an unknown key is, with the keys
-  its guard withholds beside it.
+  its guard withholds beside it, and `requires/1` what an engine that does
+  not know a key must do (`ConfigStore.settings_requires/0`).
 
   `settings_generation_test.exs` holds this against a checked-in copy beside
   the settings generation, so a key, or a value a guard accepts, added or
@@ -84,6 +85,38 @@ defmodule FermixCore.Setup.SettingsRegistry do
         into: %{},
         do: {path, Enum.sort_by(held, &{elem(&1, 0), elem(&1, 1)})}
   end
+
+  @doc """
+  What an engine that does not know a key of `file` must do when the file
+  holds it (`ConfigStore.settings_requires/0`), by table path, each
+  declaration whose key, and switch, a table of the file holds: every write
+  records each such key the file holds (`SettingsGeneration.carried/5`).
+  """
+  @spec requires(String.t()) :: SettingsGeneration.requires()
+  def requires(file) when file in @files do
+    tables = tables(file)
+
+    for {table, keys} <- ConfigStore.settings_requires(),
+        path = String.split(table, "."),
+        held = Map.filter(keys, &declared?(&1, path, tables)),
+        held != %{},
+        into: %{},
+        do: {path, held}
+  end
+
+  defp declared?({key, {action, _values}}, path, tables) do
+    named = [key | for({:off, switch} <- [action], do: switch)]
+
+    Enum.any?(tables, fn {table, keys} ->
+      is_list(keys) and same_table?(path, table) and Enum.all?(named, &(&1 in keys))
+    end)
+  end
+
+  # Whether two table paths name one table, `"*"` in either matching any name.
+  defp same_table?(a, b),
+    do:
+      length(a) == length(b) and
+        Enum.all?(Enum.zip(a, b), fn {x, y} -> x == y or "*" in [x, y] end)
 
   defp held?({withholds, domains}, keys), do: held?({withholds, domains, %{}}, keys)
 
