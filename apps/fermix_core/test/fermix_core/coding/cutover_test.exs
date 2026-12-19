@@ -89,7 +89,8 @@ defmodule FermixCore.Coding.CutoverTest do
   test "the existing one-shot tools and Code cannot reserve the same root in either order", ctx do
     opts = [server: ctx.repo]
     assert {:ok, %{home: home}} = Cutover.ensure(opts)
-    claim = code_claim(home)
+    # A writer the product frees by name: a preset's, finished below.
+    claim = %{code_claim(home) | action: "preset"}
 
     assert {:ok, _} = Ledger.admit(attrs("chat1"), opts)
 
@@ -102,7 +103,7 @@ defmodule FermixCore.Coding.CutoverTest do
     assert {:error, :not_found} = Ledger.get("chat2", opts)
 
     assert {:ok, :released} =
-             MachineStore.operation({:release, "thread", "gen"}, server: ctx.store)
+             MachineStore.operation({:finish_preset, "thread", "gen"}, server: ctx.store)
 
     assert {:ok, _} = Ledger.admit(attrs("chat3"), opts)
   end

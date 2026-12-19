@@ -38,8 +38,9 @@ defmodule FermixCore.Coding.Store.Recovery do
   def idle, do: %{rows: [], wait: nil, token: nil, timer: nil, failed: %{}}
 
   @doc """
-  Checks every fenced writer whose turn has settled, in the store's own
-  process, and schedules the next check while a fence is left.
+  Checks every fenced or releasing writer (a writer is fenced only once its
+  turn has settled), in the store's own process, and schedules the next
+  check while a fence is left.
   """
   @spec pass(map()) :: {{:ok, counts()} | {:error, term()}, map()}
   def pass(%{status: :open} = state) do

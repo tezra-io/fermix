@@ -641,9 +641,7 @@ defmodule FermixCore.Harness.MachineStore do
   defp execute(conn, {:dispatch, _, _, _, _, _} = op), do: Admission.execute(conn, op)
   defp execute(conn, {:reaped, _, _, _, _} = op), do: Admission.execute(conn, op)
 
-  defp execute(conn, {kind, _, _} = op)
-       when kind in [:release, :releasing, :finish_preset],
-       do: Admission.execute(conn, op)
+  defp execute(conn, {:finish_preset, _, _} = op), do: Admission.execute(conn, op)
 
   defp execute(_conn, _op), do: {:error, :unknown_operation}
 

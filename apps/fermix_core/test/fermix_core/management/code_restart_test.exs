@@ -56,6 +56,8 @@ defmodule FermixCore.Management.CodeRestartTest do
   defp decide(c, choice, revision),
     do: request(c, %{"coding_v" => 1, "choice" => choice, "revision" => revision})
 
+  # A writer reserved and freed by name as the product frees one: a
+  # preset's reservation and its finish.
   defp reserve(c, id, source \\ :code) do
     m = %{
       holder: id,
@@ -66,7 +68,7 @@ defmodule FermixCore.Management.CodeRestartTest do
       home: "home",
       request_id: "r" <> id,
       digest: "id" <> id,
-      action: "start",
+      action: "preset",
       expected_rev: 0,
       limit: 8
     }
@@ -74,7 +76,7 @@ defmodule FermixCore.Management.CodeRestartTest do
     MachineStore.operation({:reserve, m}, server: c.store)
   end
 
-  defp release(c, id), do: MachineStore.operation({:release, id, id}, server: c.store)
+  defp release(c, id), do: MachineStore.operation({:finish_preset, id, id}, server: c.store)
 
   test "a ledger fault while taking the restart hold is logged as a fault, not left as busy" do
     view = %{revision: "r1", count: 0, waiting: 0, runs: []}

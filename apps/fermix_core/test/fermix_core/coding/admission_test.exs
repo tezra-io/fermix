@@ -152,6 +152,12 @@ defmodule FermixCore.Coding.AdmissionTest do
     )
   end
 
+  # A claim the product frees by name, as `Executor.Preset` does: reserved
+  # through the store and finished with `{:finish_preset, holder, generation}`,
+  # which the store also runs for a preset whose owner is lost.
+  defp preset(id, source, root), do: run(id, source, root, %{action: "preset"})
+  defp finish(store, id), do: exec(store, {:finish_preset, id, "boot_1"})
+
   test "the executor is created once, stays local and survives a driver disappearing", ctx do
     assert {:ok, id} = exec(ctx.store, :executor_id)
     assert "ex_" <> suffix = id
@@ -454,8 +460,8 @@ defmodule FermixCore.Coding.AdmissionTest do
   test "planned restarts recheck writers, pause only new launches and notify on the last exit", %{
     store: s
   } do
-    a = run("a", :code, "/repo")
-    b = run("b", :one_shot, "/second")
+    a = preset("a", :code, "/repo")
+    b = preset("b", :one_shot, "/second")
     assert {:ok, first} = exec(s, :restart_snapshot)
     assert first.count == 0
     assert {:ok, {:new, _}} = exec(s, {:reserve, a})
@@ -467,9 +473,9 @@ defmodule FermixCore.Coding.AdmissionTest do
     assert {:ok, {:new, _}} = exec(s, {:reserve, b})
     assert {:ok, %{count: 2} = both} = exec(s, :restart_snapshot)
     assert {:ok, :deferred} = exec(s, {:restart, :defer, both.revision, self()})
-    assert {:ok, :released} = exec(s, {:release, "b", "boot_1"})
+    assert {:ok, :released} = finish(s, "b")
     refute_received {:coding_drained, _}
-    assert {:ok, :released} = exec(s, {:release, "a", "boot_1"})
+    assert {:ok, :released} = finish(s, "a")
     assert_receive {:coding_drained, revision}
     assert revision == both.revision
     assert {:error, :restart_pending} = exec(s, {:reserve, b})
@@ -491,10 +497,10 @@ defmodule FermixCore.Coding.AdmissionTest do
   test "a caller crash cannot release an active CLI before the exact process group exits", %{
     store: s
   } do
-    claim = run("old", :one_shot, "/a")
+    claim = preset("old", :one_shot, "/a")
     assert {:ok, {:new, _}} = exec(s, {:reserve, claim})
     assert {:ok, :dispatching} = exec(s, {:dispatch, "old", "boot_1", "worker_1", 321})
-    assert {:ok, :fenced} = exec(s, {:release, "old", "boot_1"})
+    assert {:ok, :fenced} = finish(s, "old")
     other = run("other", :code, "/a")
     assert {:error, {:workspace_locked, "/a"}} = exec(s, {:reserve, other})
     assert {:error, :stale_generation} = exec(s, {:reaped, "old", "boot_1", "wrong", 321})
@@ -505,9 +511,9 @@ defmodule FermixCore.Coding.AdmissionTest do
 
   test "a fenced writer keeps its slot until its exact group is proven gone", %{store: s} do
     for {id, source, pgid} <- [{"chat", :one_shot, 321}, {"code", :code, 322}] do
-      assert {:ok, {:new, _}} = exec(s, {:reserve, run(id, source, "/" <> id)})
+      assert {:ok, {:new, _}} = exec(s, {:reserve, preset(id, source, "/" <> id)})
       assert {:ok, :dispatching} = exec(s, {:dispatch, id, "boot_1", "worker_1", pgid})
-      assert {:ok, :fenced} = exec(s, {:release, id, "boot_1"})
+      assert {:ok, :fenced} = finish(s, id)
     end
 
     assert {:error, :max_active} = exec(s, {:reserve, run("chat2", :one_shot, "/c")})
@@ -522,8 +528,8 @@ defmodule FermixCore.Coding.AdmissionTest do
        %{store: s} do
     {%{generation: lease} = first, claim} = kept_session(s, "a", 321)
     [root] = claim.roots
-    assert {:ok, {:new, "x"}} = exec(s, {:reserve, run("x", :one_shot, root)})
-    assert {:ok, :released} = exec(s, {:release, "x", "boot_1"})
+    assert {:ok, {:new, "x"}} = exec(s, {:reserve, preset("x", :one_shot, root)})
+    assert {:ok, :released} = finish(s, "x")
     full = run("c", :code, "/c", %{displace: false})
     assert {:error, :code_capacity_full} = exec(s, {:reserve, full})
 
@@ -556,9 +562,9 @@ defmodule FermixCore.Coding.AdmissionTest do
     b = run("b", :code, "/new")
 
     # Roots are checked before any session is displaced.
-    assert {:ok, {:new, "o"}} = exec(s, {:reserve, run("o", :one_shot, "/new")})
+    assert {:ok, {:new, "o"}} = exec(s, {:reserve, preset("o", :one_shot, "/new")})
     assert {:error, {:workspace_locked, "/new"}} = exec(s, {:reserve, b})
-    assert {:ok, :released} = exec(s, {:release, "o", "boot_1"})
+    assert {:ok, :released} = finish(s, "o")
     refute_received {:unload, _}
 
     # The store names the owner it watches and asks it in the same call.
@@ -596,8 +602,12 @@ defmodule FermixCore.Coding.AdmissionTest do
 
   test "a retained or releasing session left by a crash is settled by the fence check", ctx do
     _a = kept_session(ctx.store, "a", 42, 2)
-    {%{generation: lease}, _claim} = kept_session(ctx.store, "b", 43, 2)
-    assert {:ok, :releasing} = exec(ctx.store, {:releasing, "b", lease})
+    _b = kept_session(ctx.store, "b", 43, 2)
+    # A Send at the limit marks one of them releasing and asks its owner.
+    claim = run("c", :code, "/c", %{limit: 2})
+    test = self()
+    assert {:error, {:displace, ^test}} = exec(ctx.store, {:reserve, claim})
+    assert_received {:unload, _lease}
     :ok = stop_supervised(MachineStore)
 
     s =
@@ -607,7 +617,6 @@ defmodule FermixCore.Coding.AdmissionTest do
 
     assert {:ok, _} = exec(s, {:turn, :recover})
     assert {:ok, %{held: 2, released: 0}} = exec(s, :recheck_fences)
-    claim = run("c", :code, "/c", %{limit: 2})
     assert {:error, :code_capacity_full} = exec(s, {:reserve, claim})
     prove(ctx, 42, {:error, :esrch})
     assert {:ok, %{held: 1, released: 1}} = exec(s, :recheck_fences)
@@ -623,6 +632,10 @@ defmodule FermixCore.Coding.AdmissionTest do
              exec(s, {:turn, {:begin, %{action: "start", source: :code, roots: ["/busy"]}}})
 
     assert {:error, :unknown_operation} = exec(s, {:unmapped, %{"value" => "bad"}})
+    # Only the store itself frees a writer by name: its fence check, and a
+    # lost owner's session marked releasing.
+    assert {:error, :unknown_operation} = exec(s, {:release, "a", "boot_1"})
+    assert {:error, :unknown_operation} = exec(s, {:releasing, "a", "boot_1"})
     assert {:error, {:workspace_locked, _}} = exec(s, {:reserve, run("b", :one_shot, "/busy")})
   end
 end
