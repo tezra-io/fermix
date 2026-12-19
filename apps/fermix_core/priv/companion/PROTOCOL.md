@@ -2013,7 +2013,9 @@ displayed actions and field options. `coding_answer` must identify the
 exact turn, task revision, decision, digest, and selected choice. Question
 answers are a list of `field_id` and `value` pairs. Never reconstruct a
 choice from history. A stale or already answered question requires a new
-view.
+view. A plan Claude asks to start is a `tool` card titled "Review the
+plan" whose `detail` is the plan's own markdown, offering only Approve plan
+(`allow_once`), Deny and Deny and stop. See `fixtures/coding_plan.jsonl`.
 
 `coding_cancel` requests Stop for exactly one turn at its displayed
 revision. Keep the request ID. When a linked computer is offline or its

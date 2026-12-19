@@ -205,6 +205,34 @@ defmodule FermixCore.Coding.ProtocolTest do
     end
   end
 
+  test "a plan to approve reads as the plan Claude sent, with approve and deny only" do
+    path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_plan.jsonl")
+    [fetch, reply] = File.stream!(path) |> Enum.map(&Jason.decode!/1)
+    assert :ok = Protocol.validate(fetch)
+    shown = reply["result"]
+    assert reply["request_id"] == fetch["request_id"]
+    assert Map.take(shown, ~w(decision_id task_id)) == Map.take(fetch, ~w(decision_id task_id))
+
+    call = %{
+      "subtype" => "can_use_tool",
+      "tool_name" => "ExitPlanMode",
+      "tool_use_id" => "use-plan",
+      "input" => %{"plan" => shown["detail"]}
+    }
+
+    native = %{"request_id" => "req", "request" => call}
+
+    assert {:ok, _, [{:event, card}]} =
+             FermixCoding.Claude.Approvals.receive_request(%{pending: %{}}, native)
+
+    run = %{thread_id: "thread", turn_id: shown["turn_id"], task_id: shown["task_id"]}
+    assert {:ok, %{view: view}} = FermixCore.Coding.Decision.issue(card, run, "worker")
+    ids = Enum.map(shown["choices"], & &1["id"])
+    choices = Enum.zip_with(view.choices, ids, &%{&1 | id: &2})
+    made = %{view | decision_id: shown["decision_id"], digest: shown["digest"], choices: choices}
+    assert Jason.decode!(Jason.encode!(made)) == shown
+  end
+
   test "a queued Stop has a stable receipt and a separate terminal result" do
     path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_stop.jsonl")
     [stop, pending, query, outcome] = File.stream!(path) |> Enum.map(&Jason.decode!/1)
