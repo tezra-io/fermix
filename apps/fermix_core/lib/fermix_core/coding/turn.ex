@@ -57,6 +57,9 @@ defmodule FermixCore.Coding.Turn do
   def execute(conn, {:transition, r, event}) when is_map(r),
     do: transaction(conn, r, fn -> Lifecycle.transition(conn, r, event) end)
 
+  def execute(conn, {:abandon, r}) when is_map(r),
+    do: transaction(conn, r, fn -> abandon(conn, r) end)
+
   def execute(conn, :recover), do: DB.in_transaction(conn, fn -> recover(conn) end)
 
   def execute(_conn, _op), do: {:error, :invalid_turn}
@@ -86,8 +89,7 @@ defmodule FermixCore.Coding.Turn do
   end
 
   defp recover_row(conn, [home, actor, id, phase], n) do
-    {result, release} =
-      if phase == "reserved", do: {"interrupted", :release}, else: {"unknown", :fence}
+    {result, release} = interruption(phase)
 
     with {:ok, r} <- receipt(conn, home, actor, id),
          {:ok, _change} <- settle(conn, r, result, release) do
@@ -95,6 +97,29 @@ defmodule FermixCore.Coding.Turn do
     else
       {:error, reason} -> {:halt, {:error, reason}}
     end
+  end
+
+  # A turn whose owner is gone before it settled, at run time or at boot.
+  # One that never left `reserved` was never dispatched, so no writer ever
+  # touched its checkout: it is interrupted and released. A dispatched one
+  # may still have a writer: its outcome is unknown and its roots fenced.
+  defp interruption("reserved"), do: {"interrupted", :release}
+  defp interruption(_dispatched), do: {"unknown", :fence}
+
+  defp abandon(conn, r) do
+    sql =
+      "SELECT phase FROM coding_requests WHERE home=? AND actor=? AND request_id=? AND turn_id=?"
+
+    case DB.query_all(conn, sql, [r.home, r.actor, r.request_id, r.turn_id]) do
+      {:ok, [["settled"]]} -> {:error, :already_terminal}
+      {:ok, [[phase]]} -> abandon(conn, r, interruption(phase))
+      {:ok, []} -> {:error, :unknown_receipt}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp abandon(conn, r, {result, release}) do
+    with {:ok, change} <- settle(conn, r, result, release), do: {:ok, {result, change}}
   end
 
   defp begin_turn(conn, claim) do

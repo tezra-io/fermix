@@ -356,8 +356,10 @@ defmodule FermixCore.Harness.MachineStore do
   defp reap(state, _operation), do: {{:error, :store_unavailable}, state}
 
   # Register the monitor in the same serialized call as the receipt. Even
-  # a caller killed before reading its reply is accounted for. Normal exit
-  # follows a terminal commit, so it never starts another write.
+  # a caller killed before reading its reply is accounted for, and so is
+  # one that ended normally without settling (a begin it gave up on that
+  # committed after all); after its own settle the owner's exit finds the
+  # turn settled and writes nothing.
   defp observe(state, pid, {:turn, {:begin, %{observe: scope}}}, {:ok, {:new, r}}) do
     ref = Process.monitor(pid)
     Map.update(state, :observers, %{ref => {scope, r}}, &Map.put(&1, ref, {scope, r}))
@@ -413,30 +415,34 @@ defmodule FermixCore.Harness.MachineStore do
     {:noreply, Restart.after_commit(%{state | presets: rest})}
   end
 
-  defp notice({:DOWN, ref, :process, _, reason}, %{observers: observers} = state)
+  defp notice({:DOWN, ref, :process, _, _reason}, %{observers: observers} = state)
        when is_map_key(observers, ref) do
     {{scope, r}, rest} = Map.pop(observers, ref)
     ReviewPolicy.release(scope[:scratch])
     :ok = Attachments.release(scope[:attached])
-    if reason != :normal, do: interrupted(state.conn, scope, r)
+    :ok = abandoned(state.conn, scope, r)
     {:noreply, Restart.after_commit(%{state | observers: rest})}
   end
 
   defp notice(_other, state), do: {:noreply, state}
 
-  defp interrupted(conn, scope, r) do
-    case Turn.execute(conn, {:settle, r, "unknown", :fence}) do
-      {:ok, _} ->
-        CodingTelemetry.finish(scope.trace, "unknown", "owner_lost")
-        if Process.whereis(scope.opts[:registry]), do: Activity.publish(scope, r, :unknown)
+  defp abandoned(conn, scope, r) do
+    case Turn.execute(conn, {:abandon, r}) do
+      {:ok, {result, _change}} ->
+        CodingTelemetry.finish(scope.trace, result, "owner_lost")
+        if Process.whereis(scope.opts[:registry]), do: Activity.publish(scope, r, outcome(result))
+        :ok
 
       {:error, :already_terminal} ->
-        :settled
+        :ok
 
       {:error, reason} ->
         Logger.error("Could not record interrupted coding owner: #{inspect(reason)}")
     end
   end
+
+  defp outcome("interrupted"), do: :interrupted
+  defp outcome("unknown"), do: :unknown
 
   defp activation(:open), do: {:ok, :open}
   defp activation({:unavailable, _file, reason}), do: {:error, {:store_unavailable, reason}}

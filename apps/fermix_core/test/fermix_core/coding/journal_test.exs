@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.JournalTest do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Recovery
   alias FermixCore.Coding.Sources
+  alias FermixCore.Coding.Telemetry
   alias FermixCore.Coding.Transcript
   alias FermixCore.Coding.WorkerManager
   alias FermixCore.Harness.MachineStore
@@ -558,6 +559,51 @@ defmodule FermixCore.Coding.JournalTest do
     assert {:ok, [%{kind: "completed"} = finished]} = inbox.()
     assert finished.notice_id == before.notice_id and finished.revision > before.revision
     assert {:ok, "completed"} = machine(c, {:turn, {:state, r}})
+  end
+
+  # The owner of a begun turn dies before its CLI was dispatched: nothing
+  # ever wrote the checkout, whatever way the owner ended. A normal exit is
+  # the one a begin that timed out and then committed leaves behind.
+  for {ending, exit} <- [{"is killed", :kill}, {"exits normally", :normal}] do
+    test "an owner that #{ending} before dispatch is interrupted and frees the folder", ctx do
+      registry = :"code_owner_loss_#{System.unique_integer([:positive])}"
+      start_supervised!({Registry, keys: :duplicate, name: registry})
+      {:ok, _} = Registry.register(registry, {:index, ctx.context.home, "owner"}, :watch)
+
+      observe = %{
+        executor_id: ctx.context.executor_id,
+        home: ctx.context.home,
+        owner: "owner",
+        opts: [registry: registry],
+        trace: Telemetry.metadata(ctx.claim),
+        scratch: nil,
+        attached: nil
+      }
+
+      test = self()
+
+      owner =
+        spawn(fn ->
+          send(
+            test,
+            {:begun, machine(ctx, {:turn, {:begin, Map.put(ctx.claim, :observe, observe)}})}
+          )
+
+          receive do
+            :end -> exit(unquote(exit))
+          end
+        end)
+
+      assert_receive {:begun, {:ok, {:new, r}}}
+      send(owner, :end)
+      if unquote(exit) == :kill, do: Process.exit(owner, :kill)
+      assert_receive {:coding_activity, _, "task", :interrupted}
+      assert {:ok, "interrupted"} = machine(ctx, {:turn, {:state, r}})
+      assert {:ok, []} = machine(ctx, :fences)
+
+      next = %{ctx.claim | holder: "next", task_id: "next", turn_id: "next", request_id: "next"}
+      assert {:ok, {:new, _}} = machine(ctx, {:turn, {:begin, next}})
+    end
   end
 
   test "a pre-dispatch failure never acquires a fence or repeats launch on restart", ctx do
