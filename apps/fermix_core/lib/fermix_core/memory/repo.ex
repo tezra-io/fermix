@@ -4284,6 +4284,17 @@ defmodule FermixCore.Memory.Repo do
   def migration_floors, do: @migration_floors
 
   @doc """
+  `:ok` when this engine may read the `memory.db` that `conn` is open on:
+  every floor it holds names a migration this engine knows (`StoreFloor`).
+  Any other is `{:store_too_new, "memory.db", floor}`, and nothing may be
+  written to it: this process checks it before it writes a byte, and so does
+  every connection that writes a `memory.db` outside it (`Home.Archive`,
+  `Home.Candidate.Activation`).
+  """
+  @spec readable(term()) :: :ok | {:error, term()}
+  def readable(conn), do: StoreFloor.check(conn, "memory.db", @known_migrations)
+
+  @doc """
   Serves one cue request (M60) with the SQL module that owns it: `CuesSql`,
   `CuesWatchersSql`, `CuesFilterSql`, `CuesRunsSql`, `CuesDeliveriesSql` or
   `CuesMandateSql`, each a `handle(conn, request)` with one head per request
@@ -5798,7 +5809,7 @@ defmodule FermixCore.Memory.Repo do
   # engine and is refused by name (`StoreFloor`). Its connection is closed and the Repo
   # does not start, so the engine does not boot on it.
   defp refuse_newer_store(conn, database_path) do
-    case StoreFloor.check(conn, "memory.db", @known_migrations) do
+    case readable(conn) do
       :ok ->
         :ok
 

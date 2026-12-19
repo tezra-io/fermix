@@ -468,6 +468,25 @@ defmodule FermixCore.Home.Candidate.ActivationTest do
       refute fresh == source_token
     end
 
+    # A staged memory.db holding a floor this engine does not know is one it
+    # changes nothing in (`StoreFloor`): the move's rename refuses it, and
+    # nothing stays staged.
+    test "a store a newer engine raised a floor in is refused, and nothing stays staged", ctx do
+      :ok = seed_history!(ctx.source)
+
+      with_conn(Path.join(ctx.source, "memory.db"), fn conn ->
+        :ok = Sqlite3.execute(conn, "INSERT INTO store_floor (floor) VALUES (9001)")
+      end)
+
+      :ok = recapture!(ctx)
+      continued = [history: :continued] ++ restore_opts()
+
+      assert Activation.stage(ctx.home, ctx.incoming, ctx.pair, %{"device_id" => @mac}, continued) ==
+               {:error, {:history_notes, {:store_too_new, "memory.db", 9001}}}
+
+      refute File.exists?(Candidate.staging_path(ctx.home))
+    end
+
     test "a move that names no computer stages them as they were", ctx do
       :ok = seed_history!(ctx.source)
       :ok = recapture!(ctx)
