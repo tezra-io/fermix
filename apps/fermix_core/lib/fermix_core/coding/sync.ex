@@ -39,16 +39,23 @@ defmodule FermixCore.Coding.Sync do
   end
 
   def valid?(%{"type" => "coding_watch", "executor_id" => id, "binding_revision" => rev} = m)
-      when is_binary(id) and is_integer(rev) and rev > 0 do
-    map_size(m) == 3 or
-      (map_size(m) == 4 and m["after_seq"] in 0..9_007_199_254_740_991) or
-      (map_size(m) == 5 and m["after_seq"] in 0..9_007_199_254_740_991 and
-         m["index_rev"] in 0..9_007_199_254_740_991) or
-      (map_size(m) == 5 and is_binary(m["event_id"]) and
-         is_integer(m["through"]) and m["through"] > 0)
-  end
+      when is_binary(id) and is_integer(rev) and rev > 0,
+      do: valid_watch?(Map.drop(m, ~w(type executor_id binding_revision)))
 
   def valid?(_), do: false
+
+  defp valid_watch?(m) when map_size(m) == 0, do: true
+  defp valid_watch?(%{"after_seq" => seq} = m) when map_size(m) == 1, do: seq?(seq)
+
+  defp valid_watch?(%{"after_seq" => seq, "index_rev" => rev} = m) when map_size(m) == 2,
+    do: seq?(seq) and seq?(rev)
+
+  defp valid_watch?(%{"event_id" => id, "through" => through} = m) when map_size(m) == 2,
+    do: is_binary(id) and is_integer(through) and through > 0
+
+  defp valid_watch?(_), do: false
+
+  defp seq?(n), do: n in 0..9_007_199_254_740_991
 
   defp valid_check?("request", _, m), do: map_size(m) == 6
 
@@ -119,8 +126,7 @@ defmodule FermixCore.Coding.Sync do
           answer(s, [%{kind: "index"}], rev)
 
         {:ok, []} ->
-          if watch = s.opts[:watching], do: watch.(cursor)
-          answer(s, signals(s.executor_id), rev)
+          wait_answer(s, cursor, rev)
 
         {:ok, [%{seq: first} | _] = events} when first <= cursor + 1 ->
           {:ok, %{events: events, signals: [], index_rev: rev}}
@@ -132,6 +138,11 @@ defmodule FermixCore.Coding.Sync do
           {:error, reason}
       end
     end
+  end
+
+  defp wait_answer(s, cursor, rev) do
+    if watch = s.opts[:watching], do: watch.(cursor)
+    answer(s, signals(s.executor_id), rev)
   end
 
   defp answer(s, signals, rev) do
