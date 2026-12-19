@@ -36,13 +36,13 @@
 (* one GenServer callback, or one effect at the platform.                  *)
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ a31588365b9d
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 99808f1b2e15
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 987660460b10
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ c84c5072d39d
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ 6b4d97ff07a8
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ f13fc483d564
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ a42bc03f6804
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ 6b3bf2326e8e
-\* SOURCE: apps/fermix_coding/lib/fermix_coding/claude.ex @ 0dc569ddc075
+\* SOURCE: apps/fermix_coding/lib/fermix_coding/claude.ex @ f0d42d3b20d4
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
