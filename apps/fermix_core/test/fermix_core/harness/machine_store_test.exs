@@ -10,6 +10,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
   alias FermixCore.Coding.OneShot
   alias FermixCore.Coding.Schema
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Memory.StoreFloor
   alias FermixTestSupport.SafeRm
 
   setup do
@@ -70,6 +71,23 @@ defmodule FermixCore.Harness.MachineStoreTest do
         {:ok, rows} = Sqlite3.fetch_all(conn, stmt)
         :ok = Sqlite3.release(conn, stmt)
         assert rows == [["a", 1, 1, 2], ["b", 1, 0, 2], ["c", 0, 0, 1], ["d", 0, 0, 1]]
+      after
+        :ok = Sqlite3.close(conn)
+      end
+    end
+
+    # The ledger move (migration 2) puts one-shot runs in this store, where
+    # an engine from before it never looks: such an engine that checks a floor
+    # knows only the marks (1) and the floor table (19), and must find Code
+    # unavailable here rather than run from the ledger it left behind.
+    test "the ledger move sets the floor an engine from before it refuses", ctx do
+      assert {:ok, conn} = MachineStore.open(ctx.path)
+
+      try do
+        assert StoreFloor.read(conn) == {:ok, 2}
+
+        assert StoreFloor.check(conn, "coding.db", [1, 19]) ==
+                 {:error, {:store_too_new, "coding.db", 2}}
       after
         :ok = Sqlite3.close(conn)
       end

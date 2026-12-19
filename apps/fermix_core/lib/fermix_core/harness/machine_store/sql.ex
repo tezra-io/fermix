@@ -21,9 +21,15 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   # Each migration: its version, the floor it sets (`StoreFloor`: the
   # migration an engine must know to read this store once it ran, or 0 when
   # an older engine reads past it) and its DDL. 1, the sign-in marks, is the
-  # first schema and sets none. 19 makes the floor table itself.
+  # first schema and sets none. 2 is the ledger move: one-shot runs, their
+  # reservations and their fences live here from then on, and an engine from
+  # before it would run from the ledger memory.db kept and never see a run
+  # started after it, so it must find Code unavailable here: floor 2. 3-17
+  # add tables, columns with a default or none, indexes and triggers that an
+  # engine knowing 2 reads past, and all of them first ship with 2, so no
+  # released engine knows 2 without them. 19 makes the floor table itself.
   @migrations [
-    {2, 0, &Schema.device/0},
+    {2, 2, &Schema.device/0},
     {3, 0, &Schema.catalog/0},
     {4, 0, &Schema.link/0},
     {5, 0, &Schema.execution/0},

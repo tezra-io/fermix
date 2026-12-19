@@ -135,12 +135,11 @@ defmodule FermixCore.Memory.Repo do
   # A new migration adds its row here (`store_floor_test.exs` fails on one
   # recorded without it). 1-78 ran before stores had a floor, and every engine
   # that checks a floor knows them all, so a floor naming one would refuse no
-  # engine. 86 makes the floor table itself, which no older engine reads.
-  @migration_floors Map.new(
-                      Enum.to_list(1..39) ++
-                        [41, 42, 43] ++ Enum.to_list(45..78) ++ [@store_floor_migration_version],
-                      &{&1, 0}
-                    )
+  # engine. 79-85 (M61) add Code's home tables, with their own indexes and
+  # triggers, and columns on those same tables; no engine from before them
+  # reads a coding_ table, so it reads past them all. 86 makes the floor table
+  # itself, which no older engine reads.
+  @migration_floors Map.new(Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..86), &{&1, 0})
   @known_migrations @migration_floors |> Map.keys() |> Enum.sort()
   @sqlite_open_intent :readwritecreate
 
