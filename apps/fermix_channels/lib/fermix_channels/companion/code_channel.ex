@@ -3,7 +3,13 @@ defmodule FermixChannels.Companion.CodeChannel do
   Dedicated first-party companion scope. No chat subscription, gateway
   dispatch, general RPC, proposal inbox or arbitrary command surface. The
   connection owns its socket and subscriptions, never a paid turn.
+
+  The sessions the app has open are kept with the binding they were opened
+  under, so a connection that ends, however it ends, closes each one: no
+  tail or live-list read outlives the app that asked for it.
   """
+  require Logger
+
   alias FermixChannels.Companion.Inbox
   alias FermixCore.Coding.Alert
   alias FermixCore.Coding.Protocol
@@ -55,7 +61,7 @@ defmodule FermixChannels.Companion.CodeChannel do
          :ok <- :inet.setopts(state.socket, high_watermark: @budget, low_watermark: 131_072),
          :ok <- subscribe(scope, state),
          :ok <- send_frame(state, Map.merge(hello, %{type: "coding_hello", primary_epoch: epoch})) do
-      code = %{scope: scope, pending: %{}, opened: MapSet.new(), watches: %{}}
+      code = %{scope: scope, pending: %{}, opened: %{}, watches: %{}}
       {:ok, %{state | version: version, scope: :code, code: code}}
     else
       false -> {:error, :unavailable}
@@ -122,7 +128,7 @@ defmodule FermixChannels.Companion.CodeChannel do
       for {_, %{"type" => "coding_open", "executor_id" => host, "task_id" => id} = req} <-
             code.pending,
           not Map.get(req, :detached, false),
-          into: code.opened,
+          into: MapSet.new(Map.keys(code.opened)),
           do: {host, id}
 
     if MapSet.size(readers) >= 8 and not MapSet.member?(readers, key) do
@@ -150,7 +156,7 @@ defmodule FermixChannels.Companion.CodeChannel do
           entry
       end)
 
-    code = %{code | opened: MapSet.delete(code.opened, {host, id}), pending: pending}
+    code = %{code | opened: Map.delete(code.opened, {host, id}), pending: pending}
     task(code, %{state | code: code}, msg)
   end
 
@@ -199,7 +205,7 @@ defmodule FermixChannels.Companion.CodeChannel do
   end
 
   def handle_info({:coding_progress, host, task, seq}, %{code: code} = state) do
-    if MapSet.member?(code.opened, {host, task}) and permitted?(state, host) do
+    if Map.has_key?(code.opened, {host, task}) and permitted?(state, host) do
       emit(state, %{
         type: "coding_changed",
         executor_id: host,
@@ -213,7 +219,7 @@ defmodule FermixChannels.Companion.CodeChannel do
   end
 
   def handle_info({:coding_activity, host, task, status}, %{code: code} = state) do
-    visible = status != :progress or MapSet.member?(code.opened, {host, task})
+    visible = status != :progress or Map.has_key?(code.opened, {host, task})
 
     if visible and permitted?(state, host) do
       frame = %{type: "coding_changed", executor_id: host, task_id: task, status: status}
@@ -276,9 +282,8 @@ defmodule FermixChannels.Companion.CodeChannel do
     end
   end
 
-  defp track(state, %{"type" => "coding_open", "task_id" => task, "executor_id" => host}, _) do
-    update_in(state.code.opened, &MapSet.put(&1, {host, task}))
-  end
+  defp track(state, %{"type" => "coding_open", "task_id" => task, "executor_id" => host} = r, _),
+    do: put_in(state.code.opened[{host, task}], r["binding_revision"])
 
   defp track(state, %{"type" => type, "executor_id" => host, "binding_revision" => binding}, view)
        when type in ["coding_list", "coding_changes"] do
@@ -356,6 +361,42 @@ defmodule FermixChannels.Companion.CodeChannel do
   defp resync(state, host) do
     state = update_in(state.code.watches, &Map.delete(&1, host))
     emit(state, %{type: "coding_changed", executor_id: host, resync: true})
+  end
+
+  @doc """
+  The connection ended: close every session its app had open, as the app's
+  own Close would, in a task of its own so an unanswering computer delays no
+  exit. A close that fails is logged; that session's reads end at their lease.
+  """
+  @spec release(map()) :: :ok
+  def release(%{code: %{opened: opened}}) when map_size(opened) == 0, do: :ok
+
+  def release(%{code: %{scope: scope, opened: opened}, task_supervisor: tasks}) do
+    closes = for {{host, task}, binding} <- opened, do: close_request(host, task, binding)
+    run = fn -> Enum.each(closes, &close_one(scope, &1)) end
+
+    case Task.Supervisor.start_child(tasks, run) do
+      {:ok, _} -> :ok
+      {:error, reason} -> Logger.info("Code sessions left open at disconnect: #{inspect(reason)}")
+    end
+  end
+
+  defp close_request(host, task, binding) do
+    %{
+      "type" => "coding_close",
+      "coding_v" => Protocol.version(),
+      "request_id" => "release",
+      "executor_id" => host,
+      "binding_revision" => binding,
+      "task_id" => task
+    }
+  end
+
+  defp close_one(scope, request) do
+    case Service.call(scope, request) do
+      {:ok, _} -> :ok
+      {:error, reason} -> Logger.info("Code session left open at disconnect: #{inspect(reason)}")
+    end
   end
 
   defp close(state, reason) do

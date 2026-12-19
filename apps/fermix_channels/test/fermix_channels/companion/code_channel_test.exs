@@ -101,6 +101,8 @@ defmodule FermixChannels.Companion.CodeChannelTest do
 
     tasks = start_supervised!({Task.Supervisor, []})
     coding = if ctx[:driven], do: execution(home, coding, test, ctx[:misroute]), else: coding
+    # The live-list reads a session's Close ends reach the test instead.
+    coding = if ctx[:shown], do: Keyword.put(coding, :shown, test), else: coding
 
     pid = if ctx[:descendant], do: ParentProcess.os_pid(), else: String.to_integer(System.pid())
 
@@ -530,7 +532,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     # Deliver the task result ourselves after the close, in the opposite
     # order from the requests. No race against a worker or a timer.
     :sys.replace_state(connection, fn state ->
-      opened = MapSet.new(for i <- 1..7, do: {host, "t#{i}"})
+      opened = Map.new(1..7, &{{host, "t#{&1}"}, target["binding_revision"]})
 
       pending = %{
         "type" => "coding_open",
@@ -551,7 +553,50 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
     assert %{"request_id" => "pending", "code" => "detached"} = Jason.decode!(line)
     refute line =~ "private"
-    refute MapSet.member?(:sys.get_state(connection).code.opened, {host, "t8"})
+    refute Map.has_key?(:sys.get_state(connection).code.opened, {host, "t8"})
+  end
+
+  @tag shown: true
+  test "a dropped connection closes every session it had open", ctx do
+    %{"targets" => [target], "action_window" => window} = hello(ctx)
+    host = target["executor_id"]
+    binding = target["binding_revision"]
+
+    req = %{
+      type: "coding_continue",
+      request_id: "go",
+      action_window: window,
+      expected_rev: 0,
+      coding_v: 1,
+      executor_id: host,
+      binding_revision: binding
+    }
+
+    assert %{"type" => "coding_result"} = send_request(ctx, req)
+    [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
+    opened = make_ref()
+
+    # The open's answer is delivered by hand: no session row is needed.
+    :sys.replace_state(connection, fn state ->
+      pending = %{
+        "type" => "coding_open",
+        "request_id" => "open",
+        "executor_id" => host,
+        "task_id" => "t1",
+        "binding_revision" => binding
+      }
+
+      put_in(state, [:code, :pending, opened], pending)
+    end)
+
+    send(connection, {opened, {:ok, %{task_id: "t1"}}})
+    assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+    assert %{"request_id" => "open", "type" => "coding_result"} = Jason.decode!(line)
+
+    ref = Process.monitor(connection)
+    :ok = :gen_tcp.close(ctx.socket)
+    assert_receive {:DOWN, ^ref, :process, ^connection, _}, 10_000
+    assert_receive {:"$gen_cast", {:close, {_, _, "t1"}}}, 10_000
   end
 
   test "negotiated alerts reach a desktop socket and one presentation does not drain the inbox",

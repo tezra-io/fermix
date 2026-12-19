@@ -351,6 +351,13 @@ defmodule FermixChannels.Companion.Connection do
     {:ok, state, @handover_timeout_ms}
   end
 
+  # However the connection ends, the Code sessions its app had open close.
+  @impl true
+  def terminate(_reason, %{scope: :code, code: code} = state) when not is_nil(code),
+    do: CodeChannel.release(state)
+
+  def terminate(_reason, _state), do: :ok
+
   @impl true
   def handle_info(:socket_handover, state) do
     case SocketPeer.classify(state.socket, state.daemon_os_pid, state.os) do

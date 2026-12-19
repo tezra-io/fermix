@@ -1875,7 +1875,9 @@ Fermix turn. A tail that ends other than by `coding_close`, at its lease or
 on a read the computer cannot make, sends a row change for the session
 (`coding_changed` with `status` `tail_ended`) once it is gone, so the pull
 answers `tail: false`: open the session again, which starts a new tail.
-Without `tail`, read history again on a change.
+Without `tail`, read history again on a change. A connection that ends
+closes every session it had open, as `coding_close` would: an app that
+connects again opens the session again.
 
 Use `allowed_actions` to render the current controls. `restriction` explains
 blocked actions. Opening or following a row grants no launch authority.
