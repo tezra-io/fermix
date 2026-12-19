@@ -3,8 +3,9 @@ defmodule FermixCore.Coding.Shown do
   Claude sessions the owner has open in Code on this computer. Claude Code
   lists every session a live process holds here, so while one is open the
   engine reads that list when it opens and every few seconds after, and
-  each Claude session's hold follows it. Reading a session renews its
-  lease; Close or an expired lease ends the reads. Codex lists no session
+  each Claude session's hold follows it. Each app that has a session open
+  holds a lease of its own, which its reads renew; the reads end when every
+  app has closed the session or let its lease expire. Codex lists no session
   another app holds, so only a refused resume marks one. The list is read
   off this process.
   """
@@ -27,19 +28,22 @@ defmodule FermixCore.Coding.Shown do
   @doc "The owner opened this Claude session: read the list now and while it stays open."
   @spec open(GenServer.server(), map(), String.t()) :: :ok
   def open(server, scope, id) when is_binary(id),
-    do: GenServer.cast(server, {:lease, key(scope), id, :read})
+    do: GenServer.cast(server, {:lease, lease(scope, id), :read})
 
   @doc "The owner read this Claude session again, which keeps it open."
   @spec renew(GenServer.server(), map(), String.t()) :: :ok
   def renew(server, scope, id) when is_binary(id),
-    do: GenServer.cast(server, {:lease, key(scope), id, :keep})
+    do: GenServer.cast(server, {:lease, lease(scope, id), :keep})
 
+  @doc "This app closed the session; another app that has it open keeps its reads."
   @spec close(GenServer.server(), map(), String.t()) :: :ok
   def close(server, scope, id) when is_binary(id),
-    do: GenServer.cast(server, {:close, key(scope), id})
+    do: GenServer.cast(server, {:close, lease(scope, id)})
 
-  defp key(%{home: h, owner: o, executor_id: e}) when is_binary(h) and is_binary(o),
-    do: {h, o, e}
+  # Each app holds its own lease, as each holds its own tail.
+  defp lease(%{home: h, owner: o, executor_id: e, actor: a}, id)
+       when is_binary(h) and is_binary(o) and is_binary(a),
+       do: {{h, o, e}, a, id}
 
   @impl true
   def init(opts) do
@@ -62,14 +66,14 @@ defmodule FermixCore.Coding.Shown do
   end
 
   @impl true
-  def handle_cast({:lease, scope, id, mode}, state) do
-    leases = Map.put(bounded(state.leases, {scope, id}), {scope, id}, state.now.() + @lease_ms)
+  def handle_cast({:lease, key, mode}, state) do
+    leases = Map.put(bounded(state.leases, key), key, state.now.() + @lease_ms)
     state = arm(%{state | leases: leases})
     {:noreply, if(mode == :read, do: read(state), else: state)}
   end
 
-  def handle_cast({:close, scope, id}, state),
-    do: {:noreply, %{state | leases: Map.delete(state.leases, {scope, id})}}
+  def handle_cast({:close, key}, state),
+    do: {:noreply, %{state | leases: Map.delete(state.leases, key)}}
 
   @impl true
   def handle_info({:tick, token}, %{tick: {token, _}} = state) do

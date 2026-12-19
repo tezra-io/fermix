@@ -20,7 +20,8 @@ defmodule FermixCore.Coding.ShownTest do
       account_id: "account",
       vendor: "claude",
       generation: "binding1",
-      executor_id: executor
+      executor_id: executor,
+      actor: "mac-app"
     }
 
     row = %{
@@ -131,6 +132,24 @@ defmodule FermixCore.Coding.ShownTest do
 
     assert "turn" in settled.allowed_actions
     assert row.revision < settled.revision
+  end
+
+  test "one app's Close leaves another app's reads of the same session running", ctx do
+    phone = %{ctx.source | actor: "phone"}
+    :ok = Shown.open(ctx.shown, ctx.source, ctx.id)
+    read(ctx)
+    :ok = Shown.open(ctx.shown, phone, ctx.id)
+    read(ctx)
+    :ok = Shown.close(ctx.shown, ctx.source, ctx.id)
+
+    Agent.update(ctx.live, fn _ -> ["native_1"] end)
+    tick(ctx)
+    read(ctx)
+    assert hold(ctx) == {"external", "open_elsewhere"}
+
+    :ok = Shown.close(ctx.shown, phone, ctx.id)
+    assert %{leases: leases} = :sys.get_state(ctx.shown)
+    assert leases == %{}
   end
 
   test "Close, or a lease no read renews, ends the reads", ctx do
