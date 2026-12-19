@@ -1,0 +1,320 @@
+{
+  "store": "coding.db",
+  "floors": [
+    2
+  ],
+  "tables": {
+    "coding_agent_marks": {
+      "vendor": "TEXT PRIMARY KEY 1",
+      "marked_at": "TEXT NOT NULL",
+      "run_id": "TEXT NOT NULL",
+      "sign_in_file": "TEXT",
+      "file_stat": "TEXT"
+    },
+    "coding_brief_grants": {
+      "home": "TEXT NOT NULL PRIMARY KEY 1",
+      "owner": "TEXT NOT NULL PRIMARY KEY 2",
+      "project_id": "TEXT NOT NULL PRIMARY KEY 3",
+      "generation": "INTEGER NOT NULL",
+      "enabled": "INTEGER NOT NULL",
+      "since": "INTEGER NOT NULL"
+    },
+    "coding_brief_jobs": {
+      "task_id": "TEXT PRIMARY KEY 1",
+      "home": "TEXT NOT NULL",
+      "owner": "TEXT NOT NULL",
+      "project_id": "TEXT NOT NULL",
+      "revision": "INTEGER NOT NULL",
+      "stamp": "TEXT NOT NULL",
+      "sources": "TEXT NOT NULL",
+      "correction": "TEXT",
+      "changed": "INTEGER NOT NULL",
+      "due": "INTEGER",
+      "attempts": "INTEGER NOT NULL DEFAULT 0"
+    },
+    "coding_briefs": {
+      "owner": "TEXT NOT NULL PRIMARY KEY 1",
+      "project_id": "TEXT NOT NULL PRIMARY KEY 2",
+      "task_id": "TEXT NOT NULL PRIMARY KEY 3",
+      "revision": "INTEGER NOT NULL",
+      "sources": "TEXT NOT NULL",
+      "facts": "TEXT NOT NULL",
+      "updated_at": "INTEGER NOT NULL",
+      "expires_at": "INTEGER NOT NULL"
+    },
+    "coding_changes": {
+      "home": "TEXT NOT NULL PRIMARY KEY 1",
+      "seq": "INTEGER NOT NULL PRIMARY KEY 2",
+      "event_id": "TEXT NOT NULL",
+      "owner": "TEXT NOT NULL",
+      "kind": "TEXT NOT NULL",
+      "task_id": "TEXT",
+      "turn_id": "TEXT",
+      "subject": "TEXT NOT NULL",
+      "revision": "INTEGER NOT NULL",
+      "outcome": "TEXT",
+      "created_at": "INTEGER NOT NULL"
+    },
+    "coding_config_reviews": {
+      "source": "TEXT NOT NULL PRIMARY KEY 1",
+      "operation": "TEXT NOT NULL PRIMARY KEY 2",
+      "directory": "TEXT NOT NULL PRIMARY KEY 3",
+      "baseline": "TEXT",
+      "state": "TEXT NOT NULL",
+      "observed": "TEXT",
+      "decision": "TEXT",
+      "actor": "TEXT",
+      "resolved_at": "INTEGER"
+    },
+    "coding_executor": {
+      "singleton": "INTEGER PRIMARY KEY 1",
+      "executor_id": "TEXT NOT NULL",
+      "adopted": "INTEGER NOT NULL DEFAULT 0"
+    },
+    "coding_file_marks": {
+      "home": "TEXT NOT NULL PRIMARY KEY 1",
+      "owner": "TEXT NOT NULL PRIMARY KEY 2",
+      "vendor": "TEXT NOT NULL PRIMARY KEY 3",
+      "account_id": "TEXT NOT NULL PRIMARY KEY 4",
+      "file_path": "TEXT NOT NULL PRIMARY KEY 5",
+      "stamp": "TEXT NOT NULL"
+    },
+    "coding_helpers": {
+      "home": "TEXT NOT NULL PRIMARY KEY 1",
+      "owner": "TEXT NOT NULL PRIMARY KEY 2",
+      "vendor": "TEXT NOT NULL PRIMARY KEY 3",
+      "account_id": "TEXT NOT NULL PRIMARY KEY 4",
+      "native_id": "TEXT NOT NULL PRIMARY KEY 5",
+      "parent_id": "TEXT NOT NULL",
+      "source": "TEXT NOT NULL",
+      "observed_at": "INTEGER NOT NULL"
+    },
+    "coding_index": {
+      "singleton": "INTEGER PRIMARY KEY 1",
+      "revision": "INTEGER NOT NULL",
+      "secret": "TEXT NOT NULL"
+    },
+    "coding_ledger_imports": {
+      "source_id": "TEXT PRIMARY KEY 1",
+      "rows": "INTEGER NOT NULL",
+      "committed_at": "INTEGER NOT NULL"
+    },
+    "coding_link": {
+      "singleton": "INTEGER PRIMARY KEY 1",
+      "peer": "TEXT NOT NULL",
+      "epoch": "INTEGER NOT NULL",
+      "revision": "INTEGER NOT NULL",
+      "home": "TEXT"
+    },
+    "coding_login_status": {
+      "home": "TEXT NOT NULL PRIMARY KEY 1",
+      "owner": "TEXT NOT NULL PRIMARY KEY 2",
+      "vendor": "TEXT NOT NULL PRIMARY KEY 3",
+      "account_id": "TEXT NOT NULL",
+      "revision": "INTEGER NOT NULL",
+      "expires_at": "INTEGER",
+      "alert_task": "TEXT",
+      "alert_turn": "TEXT"
+    },
+    "coding_offsets": {
+      "home": "TEXT PRIMARY KEY 1",
+      "last_seq": "INTEGER NOT NULL DEFAULT 0",
+      "ack": "INTEGER NOT NULL DEFAULT 0"
+    },
+    "coding_permissions": {
+      "home": "TEXT NOT NULL PRIMARY KEY 1",
+      "owner": "TEXT NOT NULL PRIMARY KEY 2",
+      "vendor": "TEXT NOT NULL PRIMARY KEY 3",
+      "account_id": "TEXT NOT NULL PRIMARY KEY 4",
+      "preference": "TEXT NOT NULL",
+      "revision": "INTEGER NOT NULL"
+    },
+    "coding_project_roots": {
+      "home": "TEXT NOT NULL PRIMARY KEY 1",
+      "owner": "TEXT NOT NULL PRIMARY KEY 2",
+      "folder_id": "TEXT NOT NULL PRIMARY KEY 3",
+      "project_id": "TEXT",
+      "root": "TEXT NOT NULL",
+      "revision": "INTEGER NOT NULL",
+      "approved": "INTEGER NOT NULL DEFAULT 0",
+      "granted": "INTEGER NOT NULL DEFAULT 0"
+    },
+    "coding_questions": {
+      "decision_id": "TEXT PRIMARY KEY 1",
+      "task_id": "TEXT NOT NULL",
+      "turn_id": "TEXT NOT NULL",
+      "worker": "TEXT NOT NULL",
+      "digest": "TEXT NOT NULL",
+      "state": "TEXT NOT NULL",
+      "actor": "TEXT",
+      "answer_id": "TEXT",
+      "opened_at": "INTEGER NOT NULL"
+    },
+    "coding_requests": {
+      "home": "TEXT NOT NULL PRIMARY KEY 1",
+      "actor": "TEXT NOT NULL PRIMARY KEY 2",
+      "request_id": "TEXT NOT NULL PRIMARY KEY 3",
+      "digest": "TEXT NOT NULL",
+      "action": "TEXT NOT NULL",
+      "expected_rev": "INTEGER NOT NULL",
+      "holder": "TEXT NOT NULL",
+      "task_id": "TEXT",
+      "turn_id": "TEXT",
+      "generation": "TEXT NOT NULL",
+      "phase": "TEXT NOT NULL",
+      "created_at": "INTEGER NOT NULL",
+      "project_id": "TEXT"
+    },
+    "coding_reservations": {
+      "holder": "TEXT PRIMARY KEY 1",
+      "source": "TEXT NOT NULL",
+      "generation": "TEXT NOT NULL",
+      "request_id": "TEXT NOT NULL",
+      "state": "TEXT NOT NULL",
+      "process_group": "INTEGER",
+      "worker_generation": "TEXT",
+      "updated_at": "INTEGER NOT NULL",
+      "boot_id": "TEXT"
+    },
+    "coding_reviews": {
+      "review_id": "TEXT PRIMARY KEY 1",
+      "source_turn": "TEXT NOT NULL",
+      "base": "TEXT NOT NULL",
+      "manifest": "TEXT NOT NULL",
+      "fingerprint": "TEXT NOT NULL",
+      "findings": "TEXT"
+    },
+    "coding_row_changes": {
+      "seq": "INTEGER PRIMARY KEY 1",
+      "home": "TEXT NOT NULL",
+      "owner": "TEXT NOT NULL",
+      "task_id": "TEXT NOT NULL",
+      "revision": "INTEGER NOT NULL",
+      "removed": "INTEGER NOT NULL"
+    },
+    "coding_runs": {
+      "run_id": "TEXT PRIMARY KEY 1",
+      "vendor": "TEXT NOT NULL",
+      "status": "TEXT NOT NULL",
+      "worktree_root": "TEXT NOT NULL",
+      "lock_roots_json": "TEXT NOT NULL",
+      "lineage": "TEXT NOT NULL",
+      "account_id": "TEXT",
+      "native_id": "TEXT",
+      "created_at": "TEXT NOT NULL",
+      "outcome": "TEXT",
+      "transferred": "INTEGER NOT NULL DEFAULT 0"
+    },
+    "coding_sources": {
+      "home": "TEXT NOT NULL PRIMARY KEY 1",
+      "owner": "TEXT NOT NULL PRIMARY KEY 2",
+      "vendor": "TEXT NOT NULL PRIMARY KEY 3",
+      "account_id": "TEXT NOT NULL PRIMARY KEY 4",
+      "generation": "TEXT NOT NULL",
+      "cursor": "TEXT",
+      "observed_at": "INTEGER",
+      "coverage": "TEXT NOT NULL",
+      "reason": "TEXT"
+    },
+    "coding_specs": {
+      "spec_id": "TEXT PRIMARY KEY 1",
+      "home": "TEXT NOT NULL",
+      "owner": "TEXT NOT NULL",
+      "project_id": "TEXT NOT NULL",
+      "folder_id": "TEXT NOT NULL",
+      "folder_revision": "INTEGER NOT NULL",
+      "relative": "TEXT NOT NULL",
+      "source_task": "TEXT",
+      "source_revision": "INTEGER NOT NULL",
+      "digest": "TEXT NOT NULL",
+      "actor": "TEXT NOT NULL",
+      "approved_at": "INTEGER NOT NULL"
+    },
+    "coding_suppressed": {
+      "home": "TEXT NOT NULL PRIMARY KEY 1",
+      "owner": "TEXT NOT NULL PRIMARY KEY 2",
+      "vendor": "TEXT NOT NULL PRIMARY KEY 3",
+      "account_id": "TEXT NOT NULL PRIMARY KEY 4",
+      "native_id": "TEXT NOT NULL PRIMARY KEY 5"
+    },
+    "coding_tasks": {
+      "task_id": "TEXT PRIMARY KEY 1",
+      "home": "TEXT NOT NULL",
+      "owner": "TEXT NOT NULL",
+      "folder_id": "TEXT NOT NULL",
+      "worktree_root": "TEXT NOT NULL",
+      "title": "TEXT NOT NULL",
+      "primary_thread": "TEXT NOT NULL",
+      "project_id": "TEXT",
+      "membership": "TEXT NOT NULL",
+      "revision": "INTEGER NOT NULL",
+      "pinned": "INTEGER NOT NULL DEFAULT 0",
+      "archived": "INTEGER NOT NULL DEFAULT 0",
+      "source_task": "TEXT",
+      "source_revision": "INTEGER",
+      "artifact_id": "TEXT",
+      "purpose": "TEXT",
+      "parent_task": "TEXT",
+      "source_turn": "TEXT",
+      "updated_at": "INTEGER NOT NULL"
+    },
+    "coding_threads": {
+      "thread_id": "TEXT PRIMARY KEY 1",
+      "task_id": "TEXT NOT NULL",
+      "vendor": "TEXT NOT NULL",
+      "account_id": "TEXT NOT NULL",
+      "native_id": "TEXT",
+      "role": "TEXT NOT NULL",
+      "model_provider": "TEXT",
+      "model": "TEXT",
+      "mode": "TEXT",
+      "source": "TEXT NOT NULL",
+      "parent_turn": "TEXT",
+      "cursor": "TEXT",
+      "observed_at": "INTEGER",
+      "holder": "TEXT NOT NULL DEFAULT 'unknown'",
+      "source_path": "TEXT",
+      "fingerprint": "TEXT",
+      "effective": "TEXT",
+      "notify_turn": "TEXT",
+      "checked_stamp": "TEXT"
+    },
+    "coding_turns": {
+      "turn_id": "TEXT PRIMARY KEY 1",
+      "task_id": "TEXT NOT NULL",
+      "seq": "INTEGER NOT NULL",
+      "thread_id": "TEXT NOT NULL",
+      "actor": "TEXT NOT NULL",
+      "intent": "TEXT NOT NULL",
+      "requested_model": "TEXT",
+      "observed_model": "TEXT",
+      "native_turn": "TEXT",
+      "cursor_start": "TEXT",
+      "cursor_end": "TEXT",
+      "parent_turn": "TEXT",
+      "base": "TEXT",
+      "fingerprint": "TEXT",
+      "status": "TEXT NOT NULL",
+      "started_at": "INTEGER NOT NULL",
+      "ended_at": "INTEGER",
+      "outcome": "TEXT",
+      "failure": "TEXT",
+      "last_activity": "INTEGER",
+      "effort": "TEXT",
+      "requested_policy": "TEXT",
+      "effective_policy": "TEXT",
+      "usage": "TEXT",
+      "vendor_message": "TEXT"
+    },
+    "coding_writes": {
+      "root": "TEXT PRIMARY KEY 1",
+      "holder": "TEXT NOT NULL"
+    },
+    "schema_migrations": {
+      "version": "INTEGER PRIMARY KEY 1"
+    },
+    "store_floor": {
+      "floor": "INTEGER PRIMARY KEY 1"
+    }
+  }
+}

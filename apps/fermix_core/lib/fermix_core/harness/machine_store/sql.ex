@@ -80,6 +80,10 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   @spec schema_version() :: pos_integer()
   def schema_version, do: @schema_version
 
+  @doc "Each migration this engine knows, with the floor it adds (`StoreFloor`)."
+  @spec migration_floors() :: %{pos_integer() => non_neg_integer()}
+  def migration_floors, do: @floors
+
   @doc """
   Advance an empty or v1 file without recreating its installation identity,
   and record the floors this engine's migrations add, all in the caller's one
