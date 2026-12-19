@@ -512,8 +512,9 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert {:ok, %{turn_id: second}} = turn(ctx, "codex", steps, fields)
     assert second != first
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    # The owner publishes the outcome before it takes its idle value: sync on it first.
+    assert %{stream: %{pgid: ^pgid}, rest: {:idle, _}} = :sys.get_state(pid)
     assert {^pid, {:idle, _}} = owner(ctx, id)
-    assert %{stream: %{pgid: ^pgid}} = :sys.get_state(pid)
     assert [_one_launch] = lines(ctx, "sessions")
     assert [%{"id" => 4, "method" => "turn/start"} = sent] = lines(ctx, "next")
     assert Jason.encode!(sent) =~ "And the tax"
