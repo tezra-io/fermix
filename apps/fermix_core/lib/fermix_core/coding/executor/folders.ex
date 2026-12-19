@@ -12,12 +12,6 @@ defmodule FermixCore.Coding.Executor.Folders do
   alias FermixCore.Sandbox.PathPolicy
   alias FermixCore.Setup.ConfigStore
 
-  # A folder that is gone, not a path, or one Code never opens (the home
-  # folder, Fermix's own) has no grant. Any other refusal, such as a
-  # permission error or a damaged repository, is the computer failing to
-  # read it, and the next look tries again.
-  @gone [:folder_unavailable, :protected_root, :invalid_folder]
-
   @doc "Browse directories from opaque handles. The user home is a listing anchor, never a grant."
   @spec page(map(), map()) :: {:ok, map()} | {:error, term()}
   def page(scope, request) when is_map(scope) and is_map(request) do
@@ -101,24 +95,6 @@ defmodule FermixCore.Coding.Executor.Folders do
   end
 
   def folder(_, _, _), do: {:error, :invalid_folder}
-
-  @doc "The handle of a working directory no grant can cover: gone, or one Code never opens."
-  @spec unavailable(String.t()) :: String.t()
-  def unavailable(cwd) when is_binary(cwd), do: Protocol.digest(%{missing: cwd})
-
-  @doc "The handle of a working directory the computer could not read when it last looked."
-  @spec unreadable(String.t()) :: String.t()
-  def unreadable(cwd) when is_binary(cwd), do: Protocol.digest(%{unreadable: cwd})
-
-  @doc "The handle a session takes for its working directory when `folder/3` refuses it."
-  @spec refused(String.t(), term()) :: String.t()
-  def refused(cwd, reason) when is_binary(cwd) and reason in @gone, do: unavailable(cwd)
-  def refused(cwd, _reason) when is_binary(cwd), do: unreadable(cwd)
-
-  @doc "Whether a handle is one `refused/2` gave for this working directory."
-  @spec refused?(String.t(), String.t()) :: boolean()
-  def refused?(id, cwd) when is_binary(id) and is_binary(cwd),
-    do: id in [unavailable(cwd), unreadable(cwd)]
 
   @spec recheck(map(), map(), keyword()) :: :ok | {:error, term()}
   def recheck(%{root: root, cwd: cwd, folder_id: id}, scope, opts)

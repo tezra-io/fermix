@@ -5,7 +5,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   alias FermixCoding.Claude
   alias FermixCore.Coding.Executor.Activity
-  alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Store.Inventory
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
@@ -161,8 +161,8 @@ defmodule FermixCore.Coding.WireContractTest do
     rows = [
       entry(1, folder, "folder", "unknown"),
       entry(2, folder, "folder", "external"),
-      entry(3, inside.("gone"), Folders.unavailable(inside.("gone")), "idle"),
-      entry(4, inside.("locked"), Folders.unreadable(inside.("locked")), "idle"),
+      entry(3, inside.("gone"), Inventory.unavailable(inside.("gone")), "idle"),
+      entry(4, inside.("locked"), Inventory.unreadable(inside.("locked")), "idle"),
       %{entry(5, folder, "folder", "idle") | archived: true}
     ]
 

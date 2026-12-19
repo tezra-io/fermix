@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.SourcesTest do
   alias FermixCore.Coding.Executor.Sources
   alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Store.Inventory
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
@@ -324,13 +325,13 @@ defmodule FermixCore.Coding.SourcesTest do
     end
 
     gone = Path.join(ctx.project, "gone")
-    assert entry.(gone).folder_id == Folders.unavailable(gone)
+    assert entry.(gone).folder_id == Inventory.unavailable(gone)
     home = ctx.opts[:os_home]
-    assert entry.(home).folder_id == Folders.unavailable(home)
+    assert entry.(home).folder_id == Inventory.unavailable(home)
     damaged = Path.join(ctx.project, "damaged")
     File.mkdir_p!(damaged)
     File.write!(Path.join(damaged, ".git"), "gitdir: nowhere\n")
-    assert entry.(damaged).folder_id == Folders.unreadable(damaged)
+    assert entry.(damaged).folder_id == Inventory.unreadable(damaged)
     assert entry.(damaged).cwd == damaged
   end
 
@@ -371,7 +372,7 @@ defmodule FermixCore.Coding.SourcesTest do
 
     assert {:ok, %{changed: 1}} = Sources.scan(ctx.source, store, opts)
     assert %{"Later" => %{folder_id: gone}} = rows(store, ctx)
-    assert gone == Folders.unavailable(later)
+    assert gone == Inventory.unavailable(later)
 
     # The folder appears; its transcript is as it was.
     File.mkdir_p!(later)

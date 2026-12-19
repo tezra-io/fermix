@@ -1,6 +1,5 @@
 defmodule FermixCore.Coding.Store.Inventory do
   @moduledoc false
-  alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.BriefStore
   alias FermixCore.Coding.Store.Journal
@@ -8,6 +7,11 @@ defmodule FermixCore.Coding.Store.Inventory do
   alias FermixCore.Coding.Store.Segments
   alias FermixCore.StoreSql, as: DB
 
+  # A folder that is gone, not a path, or one Code never opens (the home
+  # folder, Fermix's own) has no grant. Any other refusal, such as a
+  # permission error or a damaged repository, is the computer failing to
+  # read it, and the next look tries again.
+  @gone [:folder_unavailable, :protected_root, :invalid_folder]
   # A session that keeps growing moves its row's time at most this often.
   @heartbeat_s 60
   # A session Fermix keeps loaded after its turn is Fermix's until it
@@ -18,6 +22,24 @@ defmodule FermixCore.Coding.Store.Inventory do
   """
   @title "CASE WHEN membership='manual' THEN title ELSE COALESCE(?1,title) END"
   @archived "CASE WHEN membership='discovered' THEN ?3 ELSE archived END"
+
+  @doc "The handle of a working directory no grant can cover: gone, or one Code never opens."
+  @spec unavailable(String.t()) :: String.t()
+  def unavailable(cwd) when is_binary(cwd), do: Protocol.digest(%{missing: cwd})
+
+  @doc "The handle of a working directory the computer could not read when it last looked."
+  @spec unreadable(String.t()) :: String.t()
+  def unreadable(cwd) when is_binary(cwd), do: Protocol.digest(%{unreadable: cwd})
+
+  @doc "The handle a session takes for its working directory when `Executor.Folders.folder/3` refuses it."
+  @spec refused(String.t(), term()) :: String.t()
+  def refused(cwd, reason) when is_binary(cwd) and reason in @gone, do: unavailable(cwd)
+  def refused(cwd, _reason) when is_binary(cwd), do: unreadable(cwd)
+
+  @doc "Whether a handle is one `refused/2` gave for this working directory."
+  @spec refused?(String.t(), String.t()) :: boolean()
+  def refused?(id, cwd) when is_binary(id) and is_binary(cwd),
+    do: id in [unavailable(cwd), unreadable(cwd)]
 
   @spec merge(term(), map(), list()) :: {:ok, non_neg_integer()} | {:error, term()}
   def merge(conn, s, rows) when is_map(s) and is_list(rows) and length(rows) <= 50 do
@@ -136,7 +158,7 @@ defmodule FermixCore.Coding.Store.Inventory do
   Record a working folder once and answer the handle a session there takes,
   with how many sessions moved to it. A grant on a folder that contains it
   covers it at once. One path holds one handle: a folder found where a
-  session's folder was refused (`Folders.refused/2`) takes that handle's
+  session's folder was refused (`refused/2`) takes that handle's
   place, with every session that had it, and a later refusal replaces an
   earlier one. A refusal never displaces a folder found before: an open
   checks the folder again.
@@ -167,8 +189,8 @@ defmodule FermixCore.Coding.Store.Inventory do
 
   defp settle_folder(conn, s, %{folder_id: id, cwd: cwd} = row, held) do
     cond do
-      Folders.refused?(held, cwd) -> replace_folder(conn, s, row, held)
-      Folders.refused?(id, cwd) -> {:ok, held, 0}
+      refused?(held, cwd) -> replace_folder(conn, s, row, held)
+      refused?(id, cwd) -> {:ok, held, 0}
       true -> {:error, :folder_conflict}
     end
   end
@@ -271,7 +293,7 @@ defmodule FermixCore.Coding.Store.Inventory do
 
     case DB.query_all(conn, sql, [task]) do
       {:ok, [[id, root]]} ->
-        if Folders.refused?(id, root), do: move(conn, s, row, task), else: {:ok, 0}
+        if refused?(id, root), do: move(conn, s, row, task), else: {:ok, 0}
 
       {:ok, []} ->
         {:error, :invalid_session}

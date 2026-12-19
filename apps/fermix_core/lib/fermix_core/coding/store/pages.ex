@@ -1,7 +1,7 @@
 defmodule FermixCore.Coding.Store.Pages do
   @moduledoc "Owner and profile scoped list pages. A change invalidates an old cursor explicitly."
-  alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.Inventory
   alias FermixCore.StoreSql, as: DB
 
   # Another app wrote to a session in the last minute: its native file
@@ -354,8 +354,8 @@ defmodule FermixCore.Coding.Store.Pages do
 
   defp refusal(folder, "/" <> _ = cwd) do
     cond do
-      folder == Folders.unavailable(cwd) -> "folder_unavailable"
-      folder == Folders.unreadable(cwd) -> "folder_unreadable"
+      folder == Inventory.unavailable(cwd) -> "folder_unavailable"
+      folder == Inventory.unreadable(cwd) -> "folder_unreadable"
       true -> nil
     end
   end

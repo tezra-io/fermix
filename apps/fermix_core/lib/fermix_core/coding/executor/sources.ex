@@ -12,6 +12,7 @@ defmodule FermixCore.Coding.Executor.Sources do
   alias FermixCore.Coding.Executor.NativeEvidence
   alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Executor.Watcher
+  alias FermixCore.Coding.Store.Inventory
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.Vendors
 
@@ -362,7 +363,7 @@ defmodule FermixCore.Coding.Executor.Sources do
         folder
 
       {:error, reason} ->
-        %{folder_id: Folders.refused(cwd, reason), root: cwd, cwd: cwd, project_id: nil}
+        %{folder_id: Inventory.refused(cwd, reason), root: cwd, cwd: cwd, project_id: nil}
     end
   end
 

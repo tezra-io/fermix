@@ -5,7 +5,6 @@ defmodule FermixCore.Coding.Store.Catalog do
   Only metadata is imported. Native history stays on its original machine.
   """
 
-  alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Inventory
   alias FermixCore.Coding.Store.LoginStatus
@@ -19,9 +18,6 @@ defmodule FermixCore.Coding.Store.Catalog do
   @generation @source <> " AND generation=?"
   # The most transcripts one complete scan looks for.
   @transcripts 4096
-
-  @spec folder(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
-  defdelegate folder(dir, scope, opts), to: Folders
 
   @spec execute(term(), tuple() | :sources | :seal_key | :index_revision) ::
           {:ok, term()} | {:error, term()}
@@ -539,7 +535,7 @@ defmodule FermixCore.Coding.Store.Catalog do
 
   defp coverage(_status), do: {:error, :invalid_field}
 
-  defp refused?(id, root) when is_binary(id) and is_binary(root), do: Folders.refused?(id, root)
+  defp refused?(id, root) when is_binary(id) and is_binary(root), do: Inventory.refused?(id, root)
   defp refused?(_id, _root), do: false
 
   defp key(s), do: [s.home, s.owner, s.vendor, s.account_id]

@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.CatalogTest do
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Store.Catalog
+  alias FermixCore.Coding.Store.Inventory
   alias FermixCore.Coding.Store.Pages
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
@@ -490,7 +491,7 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, :active} = catalog(ctx, {:activate, s})
     gone = Path.join(ctx.folder, "Client work")
     row = %{entry(1, ctx) | cwd: gone, root: gone, project_id: nil}
-    row = %{row | folder_id: Folders.unavailable(gone)}
+    row = %{row | folder_id: Inventory.unavailable(gone)}
     assert {:ok, 1} = catalog(ctx, {:delta, s, [row]})
     assert {:ok, %{rows: [task]}} = catalog(ctx, {:list, s, %{}})
     assert task.restricted and task.folder_name == "Client work"
@@ -503,7 +504,7 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, :active} = catalog(ctx, {:activate, s})
     gone = Path.join(ctx.folder, "Client work")
     row = %{entry(2, ctx) | cwd: gone, root: gone, project_id: nil}
-    row = %{row | folder_id: Folders.unavailable(gone)}
+    row = %{row | folder_id: Inventory.unavailable(gone)}
     assert {:ok, 2} = catalog(ctx, {:delta, s, [entry(1, ctx), row]})
     assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
     task = Enum.find(list(ctx, s), &(&1[:folder_name] == "Client work"))
@@ -518,13 +519,13 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, :active} = catalog(ctx, {:activate, s})
     later = Path.join(ctx.folder, "Client work")
     seen = %{entry(1, ctx) | cwd: later, root: later, project_id: nil}
-    unreadable = %{seen | folder_id: Folders.unreadable(later)}
+    unreadable = %{seen | folder_id: Inventory.unreadable(later)}
     assert {:ok, 2} = catalog(ctx, {:delta, s, [entry(5, ctx), unreadable]})
     assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
     task = client(ctx, s)
     assert task.restriction == "folder_unreadable" and task.allowed_actions == ~w(forget)
     assert {:error, :folder_unreadable} = catalog(ctx, {:open, s, task.task_id})
-    gone = %{seen | folder_id: Folders.unavailable(later), updated_at: 2}
+    gone = %{seen | folder_id: Inventory.unavailable(later), updated_at: 2}
     assert {:ok, 1} = catalog(ctx, {:delta, s, [gone]})
     assert client(ctx, s).restriction == "folder_unavailable"
     found = %{seen | folder_id: "client", project_id: "checkout", updated_at: 3}
@@ -857,12 +858,12 @@ defmodule FermixCore.Coding.CatalogTest do
     File.ln_s!(unsafe, link)
 
     assert {:error, :protected_root} =
-             Catalog.folder(link, ctx.source, home: unsafe, protected: [])
+             Folders.folder(link, ctx.source, home: unsafe, protected: [])
 
     assert {:error, :protected_root} =
-             Catalog.folder(ctx.folder, ctx.source, home: unsafe, protected: [])
+             Folders.folder(ctx.folder, ctx.source, home: unsafe, protected: [])
 
     assert {:error, :protected_root} =
-             Catalog.folder(ctx.folder, ctx.source, home: "/elsewhere", protected: [ctx.folder])
+             Folders.folder(ctx.folder, ctx.source, home: "/elsewhere", protected: [ctx.folder])
   end
 end
