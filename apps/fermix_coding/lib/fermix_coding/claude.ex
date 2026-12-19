@@ -333,7 +333,8 @@ defmodule FermixCoding.Claude do
   def native(_, _), do: {:error, :invalid_native_frame}
 
   # A result with no HTTP status: a success, a stop asked for, the API error
-  # the main agent's message tagged, or a failure Claude Code did not type.
+  # the main agent's message tagged, or a failure Claude Code did not type,
+  # which is `native_error` in the result's own words.
   defp closed(s, kind, m, {code, words}) do
     cond do
       kind == "success" and m["is_error"] == false ->
@@ -342,11 +343,8 @@ defmodule FermixCoding.Claude do
       s.stopped or m["stop_reason"] in ["interrupted", "cancelled"] ->
         finish(s, "interrupted", m["usage"])
 
-      code != nil ->
-        Driver.failed(s, code, words)
-
       true ->
-        finish(s, "failed", m["usage"])
+        Driver.failed(s, code || :native_error, words)
     end
   end
 

@@ -394,6 +394,22 @@ defmodule FermixCoding.ClaudeTest do
     end
   end
 
+  test "an error result Claude Code did not type ends native_error, in its own words" do
+    {s, id} = running()
+    words = "Claude Code could not finish: the session file is locked"
+
+    result = %{
+      "type" => "result",
+      "subtype" => "error_during_execution",
+      "is_error" => true,
+      "session_id" => id,
+      "result" => words
+    }
+
+    assert {:ok, %{stage: :done}, [{:event, ended}]} = Claude.native(s, result)
+    assert ended == %{"type" => "error", "code" => "native_error", "vendor_message" => words}
+  end
+
   test "an ordinary reply after a tagged message clears it, and a stop still ends interrupted" do
     {s, id} = running()
     {tagged, result} = api_error(id, "rate_limit", "Rate limited")
@@ -406,9 +422,8 @@ defmodule FermixCoding.ClaudeTest do
     }
 
     assert {:ok, cleared, _} = Claude.native(tagged_s, reply)
-
-    assert {:ok, %{stage: :done}, [{:event, %{"type" => "result", "outcome" => "failed"}}]} =
-             Claude.native(cleared, result)
+    untyped = %{"type" => "error", "code" => "native_error", "vendor_message" => "Rate limited"}
+    assert {:ok, %{stage: :done}, [{:event, ^untyped}]} = Claude.native(cleared, result)
 
     assert {:ok, stopping, [{:write, _}]} = Claude.control(tagged_s, %{"type" => "interrupt"})
 
@@ -739,7 +754,9 @@ defmodule FermixCoding.ClaudeTest do
       word
     end
 
-    assert outcome.(s, aborted) == "failed"
+    assert {:ok, %{stage: :done}, [{:event, %{"type" => "error", "code" => "native_error"}}]} =
+             Claude.native(s, aborted)
+
     assert {:ok, stopping, [{:write, _}]} = Claude.control(s, %{"type" => "interrupt"})
     assert outcome.(stopping, aborted) == "interrupted"
     success = %{aborted | "subtype" => "success", "is_error" => false}
@@ -1017,7 +1034,7 @@ defmodule FermixCoding.ClaudeTest do
 
     failed = answered(id, 30, %{"subtype" => "error_max_turns", "is_error" => true})
 
-    assert {:ok, %{stage: :done}, [_, {:event, %{"outcome" => "failed"}}]} =
+    assert {:ok, %{stage: :done}, [{:event, %{"type" => "error", "code" => "native_error"}}]} =
              Claude.native(s, failed)
 
     queued = answered(id, 1, %{"queued_turn_count" => 1})
