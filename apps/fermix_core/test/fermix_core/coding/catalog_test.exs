@@ -366,6 +366,77 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, [^task]} = catalog(ctx, {:holders, s, ["native_2"], later})
   end
 
+  # A Fermix turn whose agent gave its result while its process could not
+  # be proven gone holds the session `unknown`, with `turn` withheld, until
+  # the fence check frees it: no read, live list or file of Fermix's own
+  # turn moves it before then, or `turn` would be offered and refused.
+  test "a fenced session stays held whatever a read, the live list or Fermix's own file says",
+       ctx do
+    s = %{ctx.source | vendor: "claude"}
+    {:ok, [dir]} = Workspace.physical_roots([ctx.folder])
+    row = %{entry(2, ctx) | agent: "claude", holder: "idle", cwd: dir, root: dir}
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    assert {:ok, 1} = catalog(ctx, {:page, s, [row], nil, :complete})
+    assert [%{task_id: task}] = list(ctx, s)
+    assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
+    assert {:ok, %{thread_id: thread, revision: rev}} = catalog(ctx, {:open, s, task})
+    machine = &MachineStore.operation(&1, server: ctx.store)
+    r = fenced_turn(machine, s, %{task: task, thread: thread, revision: rev, root: dir})
+
+    held = fn ->
+      [%{holder: holder, allowed_actions: actions}] = list(ctx, s)
+      {holder, "turn" in actions}
+    end
+
+    assert held.() == {"unknown", false}
+    # Well after the turn ended, by the computer's own clock.
+    later = System.os_time(:second) + 3600
+    assert {:ok, []} = catalog(ctx, {:holders, s, [], later})
+    assert {:ok, _} = catalog(ctx, {:delta, s, [%{row | updated_at: 3}]})
+    own = Map.merge(row, %{native_turn: "fermix-turn", updated_at: 4})
+    assert {:ok, _} = catalog(ctx, {:delta, s, [own]})
+    assert held.() == {"unknown", false}
+
+    assert {:ok, :released} = machine.({:reaped, thread, r.generation, "worker", 4242})
+    assert {:ok, [^task]} = catalog(ctx, {:holders, s, [], later})
+    assert held.() == {"idle", true}
+  end
+
+  # Bound, observed and settled on a recorded process group: the fence.
+  defp fenced_turn(machine, s, t) do
+    claim = %{
+      holder: t.thread,
+      source: :code,
+      roots: [t.root],
+      cwd: t.root,
+      generation: "lease",
+      actor: "phone",
+      home: "home1",
+      owner: "owner",
+      request_id: "request",
+      digest: "digest",
+      action: "continue",
+      expected_rev: t.revision,
+      folder_revision: 2,
+      vendor_config: %{},
+      profile: s.generation,
+      task_id: t.task,
+      turn_id: "turn",
+      agent: "claude",
+      account_id: s.account_id,
+      folder_id: "folder",
+      limit: 1
+    }
+
+    assert {:ok, {:new, r}} = machine.({:turn, {:begin, claim}})
+    assert {:ok, :dispatching} = machine.({:dispatch, t.thread, "lease", "worker", 4242})
+    bound = {:bound, "native_2", nil, nil, nil}
+    assert {:ok, :running} = machine.({:turn, {:transition, r, bound}})
+    assert {:ok, :observed} = machine.({:turn, {:transition, r, {:observed, "fermix-turn", nil}}})
+    assert {:ok, _} = machine.({:turn, {:settle, r, "completed", :release}})
+    r
+  end
+
   test "a Codex session marked open elsewhere still offers a turn as a try, a Claude one does not",
        ctx do
     c = %{ctx.source | vendor: "claude"}
