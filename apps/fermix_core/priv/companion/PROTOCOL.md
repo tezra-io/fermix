@@ -1834,7 +1834,9 @@ not be read, so who holds each session is unknown until it is,
 again, or `scan_stopped` when a read stopped before its end. A failed
 read is tried again after 30 seconds, 2 minutes and 10 minutes, then on
 Refresh. A session file the computer cannot read yet leaves the rest of
-the list complete. A page can end
+the list complete. A session whose transcript the agent deleted leaves
+the list, in `removed`, once a complete read finds the file gone, unless
+Fermix ran a turn there; a transcript put back is listed again. A page can end
 early at the byte limit. Follow `next_cursor` until null.
 
 `activity` is the session's one state. While Fermix runs a turn it is

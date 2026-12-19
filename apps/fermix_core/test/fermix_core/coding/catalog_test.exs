@@ -675,6 +675,49 @@ defmodule FermixCore.Coding.CatalogTest do
     assert ids == Enum.uniq(ids) and length(ids) >= 3
   end
 
+  test "a session whose transcript the agent deleted leaves the list after a complete scan",
+       ctx do
+    home = SafeRm.make_tmp_dir!("code-vanished")
+    on_exit(fn -> SafeRm.rm_rf!(home) end)
+    path = MachineStore.path(home)
+    child = {MachineStore, name: nil, path: path, open?: true}
+    ctx = %{ctx | store: start_supervised!(Supervisor.child_spec(child, id: :vanished))}
+    s = ctx.source
+    file = &Path.join(home, "rollout-#{&1}.jsonl")
+    for n <- 1..3, do: File.write!(file.(n), "{}\n")
+    rows = for n <- 1..3, do: Map.put(entry(n, ctx), :source_path, file.(n))
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    assert {:ok, 3} = catalog(ctx, {:page, s, rows, nil, :complete})
+
+    # Fermix ran a turn on the third: its row stays whatever the agent keeps.
+    {:ok, db} = Exqlite.Sqlite3.open(path)
+
+    :ok =
+      Exqlite.Sqlite3.execute(db, """
+      INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,status,started_at,ended_at)
+      SELECT 'turn1',task_id,1,thread_id,'owner','turn','completed',1,2 FROM coding_threads
+      WHERE native_id='native_3'
+      """)
+
+    :ok = Exqlite.Sqlite3.close(db)
+    SafeRm.rm!(file.(2))
+    SafeRm.rm!(file.(3))
+    first = fn nil -> {:ok, [hd(rows)], nil} end
+
+    assert {:ok, %{changed: 0}} =
+             Discovery.batch(s, ctx.store, first, fn -> true end, "list_failed")
+
+    assert length(list(ctx, s)) == 3
+    assert {:ok, %{changed: 1, coverage: :complete}} = Discovery.batch(s, ctx.store, first)
+    assert length(list(ctx, s)) == 2
+
+    # Nothing keeps it out: a transcript put back is listed again.
+    File.write!(file.(2), "{}\n")
+    again = fn nil -> {:ok, [Enum.at(rows, 1)], nil} end
+    assert {:ok, %{changed: 1}} = Discovery.batch(s, ctx.store, again)
+    assert length(list(ctx, s)) == 3
+  end
+
   test "a vendor's helper thread with no parent is no session, and one listed before is withdrawn",
        ctx do
     s = ctx.source

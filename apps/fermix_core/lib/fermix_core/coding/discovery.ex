@@ -49,10 +49,26 @@ defmodule FermixCore.Coding.Discovery do
     with true <- job.current.() or {:error, :profile_changed},
          {:ok, n} <- catalog(job.store, {:page, job.source, rows, next, coverage}) do
       if is_nil(next),
-        do: {:ok, %{changed: changed + n, cursor: nil, coverage: coverage}},
+        do: finish(job, coverage, changed + n),
         else: scan(job, next, seen, changed + n, left - 1)
     end
   end
+
+  # A complete pass saw every session the agent keeps, each at its current
+  # transcript. A session it knows of whose transcript is gone from disk
+  # was deleted by the agent and leaves the list.
+  defp finish(job, :complete, changed) do
+    with {:ok, known} <- catalog(job.store, {:transcripts, job.source}),
+         gone = for([id, revision, path] <- known, deleted?(path), do: [id, revision]),
+         {:ok, n} <- catalog(job.store, {:vanished, job.source, gone}) do
+      {:ok, %{changed: changed + n, cursor: nil, coverage: :complete}}
+    end
+  end
+
+  defp finish(_job, coverage, changed),
+    do: {:ok, %{changed: changed, cursor: nil, coverage: coverage}}
+
+  defp deleted?(path), do: match?({:error, :enoent}, File.lstat(path))
 
   defp advances(nil, _seen), do: :ok
 

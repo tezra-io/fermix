@@ -17,6 +17,8 @@ defmodule FermixCore.Coding.Catalog do
 
   @source "home=? AND owner=? AND vendor=? AND account_id=?"
   @generation @source <> " AND generation=?"
+  # The most transcripts one complete scan looks for.
+  @transcripts 4096
 
   @spec folder(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   defdelegate folder(dir, scope, opts), to: Folders
@@ -184,6 +186,25 @@ defmodule FermixCore.Coding.Catalog do
 
   def execute(conn, {:forget, scope, id, revision}) when is_binary(id) and is_integer(revision) do
     DB.in_transaction(conn, fn -> Inventory.forget(conn, scope, id, revision) end)
+  end
+
+  # The transcripts of the sessions a source lists that only the agent
+  # wrote, the oldest observed first, for a complete scan to look for.
+  def execute(conn, {:transcripts, s}) do
+    sql = """
+    SELECT t.task_id,t.revision,h.source_path FROM coding_tasks t
+    JOIN coding_threads h ON h.thread_id=t.primary_thread
+    WHERE t.home=? AND t.owner=? AND h.vendor=? AND h.account_id=? AND t.membership='discovered'
+      AND h.source_path IS NOT NULL
+      AND NOT EXISTS(SELECT 1 FROM coding_turns WHERE task_id=t.task_id AND intent!='external')
+    ORDER BY h.observed_at LIMIT #{@transcripts}
+    """
+
+    DB.query_all(conn, sql, [s.home, s.owner, s.vendor, s.account_id])
+  end
+
+  def execute(conn, {:vanished, s, gone}) when is_list(gone) and length(gone) <= @transcripts do
+    DB.in_transaction(conn, fn -> Inventory.vanish(conn, s, gone) end)
   end
 
   def execute(conn, {:preference, s, v, account})

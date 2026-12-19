@@ -463,15 +463,35 @@ defmodule FermixCore.Coding.Inventory do
     WHERE t.home=? AND t.owner=? AND t.task_id=? AND t.revision=? AND h.native_id IS NOT NULL
     """
 
-    params = [s.home, s.owner, id, revision]
+    with :ok <- DB.execute(conn, sql, [s.home, s.owner, id, revision]),
+         do: remove(conn, s, id, revision, false)
+  end
 
+  @doc """
+  Remove sessions whose transcripts the agent deleted, as forgetting does
+  but without keeping them out: a transcript put back is listed again. A
+  session Fermix ran a turn on, or one that changed since, stays.
+  """
+  @spec vanish(term(), map(), [[term()]]) :: {:ok, non_neg_integer()} | {:error, term()}
+  def vanish(conn, s, gone) when is_map(s) and is_list(gone) do
+    Enum.reduce_while(gone, {:ok, 0}, fn [id, revision], {:ok, n} ->
+      case remove(conn, s, id, revision, true) do
+        {:ok, :forgotten} -> {:cont, {:ok, n + 1}}
+        {:error, :stale_or_active} -> {:cont, {:ok, n}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  defp remove(conn, s, id, revision, only_discovered) do
     delete = """
-    DELETE FROM coding_tasks WHERE home=? AND owner=? AND task_id=? AND revision=?
-      AND NOT EXISTS(SELECT 1 FROM coding_turns WHERE task_id=? AND ended_at IS NULL)
+    DELETE FROM coding_tasks WHERE home=?1 AND owner=?2 AND task_id=?3 AND revision=?4
+      AND NOT EXISTS(SELECT 1 FROM coding_turns WHERE task_id=?3
+        AND (ended_at IS NULL OR (?5 AND intent!='external')))
     """
 
-    with :ok <- DB.execute(conn, sql, params),
-         {:ok, 1} <- DB.execute_changes(conn, delete, params ++ [id]),
+    with {:ok, 1} <-
+           DB.execute_changes(conn, delete, [s.home, s.owner, id, revision, bool(only_discovered)]),
          :ok <-
            DB.execute(conn, "DELETE FROM coding_briefs WHERE owner=? AND task_id=?", [s.owner, id]),
          {:ok, _} <-
