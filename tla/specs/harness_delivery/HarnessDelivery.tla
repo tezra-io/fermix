@@ -369,7 +369,10 @@ MgrKeeps == UNCHANGED <<origin, runVars, mgrCrashes, wkrVars, sndVars, delivery,
 
 \* handle_info({:harness_report_terminal, ...}) -> finalize_reported/4
 \* (manager.ex:309-311, :1208-1217); an untracked run's report is only logged
-\* (log_unknown_report, :1219-1225).
+\* (log_unknown_report, :1219-1225). "result" stands for every outcome a Run
+\* reports, an unconfirmed worker end included: Run.classify_host_result/3
+\* records that one interrupted with the worker's reason, and the write and
+\* hand-off are the same.
 MgrReport ==
     /\ mpc = "idle" /\ mbox /= <<>> /\ Head(mbox) = "report"
     /\ mbox' = Tail(mbox)
@@ -758,7 +761,8 @@ TerminalizedOnce == writes <= 1
 
 \* supervisor.ex:13-16: the :rest_for_one order sweeps every live Run first, "so
 \* the restarted Manager's boot reconciliation only ever finds genuinely dead
-\* rows". Only reconciliation writes interrupted here.
+\* rows". Only reconciliation writes interrupted here: a Run's own report of
+\* an unconfirmed end is modelled as "result" (see MgrReport).
 ReconcileFindsDeadRuns == status = "interrupted" => rpc = "gone"
 
 \* manager.ex:1177-1183 (cancel_untracked/3): an active row missing from the

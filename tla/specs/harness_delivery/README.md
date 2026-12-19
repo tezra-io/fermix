@@ -654,3 +654,9 @@ verdict moves.
 - `388c4f35e` moved the fence check from the Manager's boot into the machine
   store, which this spec does not model (see Not modelled); no delivery
   changes.
+- `b64338ed7` (staled `run.ex`, pinned whole) records the worker's own reason
+  for a run's end, and an end without proof that the process group is gone
+  as `interrupted` rather than `failed`. That is an outcome the Run reports,
+  which the spec already writes as the reported `result`; its write and
+  hand-off are unchanged, and `ReconcileFindsDeadRuns` still speaks of the
+  `interrupted` that reconciliation writes.
