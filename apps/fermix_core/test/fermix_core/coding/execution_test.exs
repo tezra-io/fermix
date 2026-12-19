@@ -183,6 +183,44 @@ defmodule FermixCore.Coding.ExecutionTest do
     end
   end
 
+  # A build's prompt carries its approved specification and a forwarded
+  # review its selected findings, both read from the store as the turn
+  # binds. A store that cannot answer ends the turn as the store's fault.
+  test "a store fault while a build or review prompt is read ends the turn store_unavailable",
+       ctx do
+    {:ok, folder} = Folders.folder(ctx.project, ctx.phone, ctx.opts)
+    {:ok, config} = VendorConfig.project(folder.root, folder.cwd)
+    claim = Map.merge(folder, %{fingerprint: Protocol.digest(config), folder_revision: 1})
+    fault = {:error, {:store_unavailable, :closed}}
+
+    store =
+      CatalogStub.start!(fn
+        {:folder, _, _} -> {:ok, %{approved: true, revision: 1}}
+        {:turn, {:transition, _, {:bound, "thread", _, _, _}}} -> {:ok, :running}
+        {:spec, {:get, _, "spec"}} -> fault
+        {:review, {:read, _, "review"}} -> fault
+      end)
+
+    build = %{action: "build", spec_id: "spec", spec_digest: "d", source_revision: 1}
+    review = %{forward: {"review", ["f1"]}}
+    bound = Jason.encode!(%{type: "bound", native_id: "thread"}) <> "\n"
+
+    for prompt <- [build, review] do
+      state = checked_state(ctx, claim, nil)
+
+      state = %{
+        state
+        | c: Map.merge(state.c, prompt),
+          scope: %{state.scope | store: store}
+      }
+
+      state = Map.put(state, :prompt, "Carry on.")
+
+      assert {:noreply, %{reason: "store_unavailable"}} =
+               Live.handle_info({:command_host_data, state.stream.ref, bound}, state)
+    end
+  end
+
   defp checked_state(ctx, claim, answer) do
     test = self()
 
