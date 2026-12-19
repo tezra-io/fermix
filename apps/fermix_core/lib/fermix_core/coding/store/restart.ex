@@ -4,10 +4,10 @@ defmodule FermixCore.Coding.Store.Restart do
   exact local writers shown to the owner. A deferred restart is event driven:
   the transaction releasing the final writer wakes the requester. No timer
   ends an active operation or turns a missed approval into a restart.
+  The count a restart prompt shows is `Coding.Executor.Restart.active/0`.
   """
 
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Harness.MachineStore
   alias FermixCore.StoreSql, as: DB
 
   @type snapshot :: %{
@@ -58,16 +58,6 @@ defmodule FermixCore.Coding.Store.Restart do
        runs: runs,
        revision: Protocol.digest(%{writers: rows})
      }}
-  end
-
-  @spec active() :: non_neg_integer() | :unknown
-  def active do
-    case MachineStore.operation(:restart_snapshot) do
-      {:ok, %{count: count}} -> count
-      {:error, :no_coding_agent} -> 0
-      {:error, {:store_unavailable, :not_running}} -> 0
-      {:error, _reason} -> :unknown
-    end
   end
 
   @doc false
