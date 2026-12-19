@@ -150,6 +150,34 @@ defmodule FermixCore.Coding.FilesTest do
     assert Files.page(ctx.s, ctx.task, %{}) == {:error, :folder_unreadable}
   end
 
+  # A folder handle that names no folder Code may list (a file's, a page's,
+  # a forged one or one gone) is `invalid_directory`; a fault that kept the
+  # computer from looking keeps its own code.
+  test "a folder handle names no folder, or the fault that kept the computer from looking",
+       ctx do
+    docs = Path.join(ctx.dir, "docs")
+    File.mkdir_p!(Path.join(docs, "inner"))
+    for n <- 1..10, do: File.write!(Path.join(ctx.dir, "note#{n}.txt"), "Note #{n}.\n")
+
+    assert {:ok, %{files: [folder, note | _], next_cursor: cursor}} =
+             Files.page(ctx.s, ctx.task, %{})
+
+    assert {folder.name, note.name} == {"docs", "note1.txt"}
+    page = %{"directory_id" => folder.file_id}
+    assert {:ok, %{files: [inner]}} = Files.page(ctx.s, ctx.task, page)
+    listing = &Files.page(ctx.s, ctx.task, %{"directory_id" => &1})
+
+    for id <- [note.file_id, cursor, "forged"],
+        do: assert(listing.(id) == {:error, :invalid_directory})
+
+    unsearchable(docs)
+    assert listing.(inner.file_id) == {:error, :folder_unreadable}
+
+    File.chmod!(docs, 0o755)
+    SafeRm.rm_rf!(Path.join(docs, "inner"))
+    assert listing.(inner.file_id) == {:error, :invalid_directory}
+  end
+
   test "opening a file names a store fault as the store's, and a page cursor as no file", ctx do
     for n <- 1..11, do: File.write!(Path.join(ctx.dir, "note#{n}.txt"), "Note #{n}.\n")
     assert {:ok, %{files: [first | _], next_cursor: cursor}} = Files.page(ctx.s, ctx.task, %{})

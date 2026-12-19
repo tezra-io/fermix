@@ -72,12 +72,25 @@ defmodule FermixCore.Coding.Executor.Files do
 
   defp directory(_ctx, t, nil, _opts), do: {:ok, "", t.cwd}
 
+  # A handle that names no folder Code may list (another view's, a file's,
+  # a page's, or one gone or outside the folder) is `invalid_directory`; a
+  # fault that kept the computer from looking keeps its own code.
   defp directory(ctx, t, id, opts) do
     with {:ok, %{"relative" => rel}} <- Reference.open(ctx, id),
          {:ok, path, %{type: :directory}} <- locate(t, rel, opts) do
       {:ok, rel, path}
     else
-      _ -> {:error, :invalid_directory}
+      {:ok, _not_a_folder} ->
+        {:error, :invalid_directory}
+
+      {:ok, _path, _not_a_folder} ->
+        {:error, :invalid_directory}
+
+      {:error, reason} when reason in [:invalid_reference, :access_required] ->
+        {:error, :invalid_directory}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
