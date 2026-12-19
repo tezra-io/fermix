@@ -24,6 +24,7 @@ defmodule FermixCore.Setup.ConfigStore do
   alias FermixCore.Cues.Config, as: CuesConfig
   alias FermixCore.Cues.SourceManager
   alias FermixCore.Harness.Config, as: HarnessConfig
+  alias FermixCore.Harness.Vendors
   alias FermixCore.Home.Archive.ConfigText
   alias FermixCore.Home.Candidate
   alias FermixCore.Home.DesktopLink
@@ -4311,13 +4312,18 @@ defmodule FermixCore.Setup.ConfigStore do
   declares its guards beside its validator (`SandboxConfig.settings_guards/0`).
   Each domain is the list that guard reads, `{:folded, list}` where the guard
   trims and lowercases a value first (blank among them where blank means
-  unset), `{:exact, list}` otherwise. Every chat channel that takes a
+  unset), `{:exact, list}` otherwise, and `{:each, domain}` for a list,
+  withheld whole when one item is refused. Every chat channel that takes a
   streaming opt-in has the streaming guard; iMessage refuses one kind of it.
 
   Not here, each because running without the value is worse than stopping:
   `[fermix_core] secret_store`, since a secret written to a store nobody
-  chose is a secret nobody finds (`normalize_secret_store/1`), and
-  `[sandbox] mode` (`SandboxConfig.settings_guards/0`).
+  chose is a secret nobody finds (`normalize_secret_store/1`); `[sandbox]
+  mode` (`SandboxConfig.settings_guards/0`); `[fermix_core.engine] role`,
+  since an engine without it runs as the primary (`Home.Role`), beside the
+  one that is; and `[fermix_core.computer_history] summarizer`, in either
+  file, since a home without it summarizes raw activity on the default
+  provider, one nobody chose for it.
   """
   @spec settings_guards() :: %{String.t() => [SettingsGeneration.guard()]}
   def settings_guards do
@@ -4327,7 +4333,8 @@ defmodule FermixCore.Setup.ConfigStore do
          for({key, domain} <- domains, do: {[to_string(key)], %{to_string(key) => domain}})}
       end)
 
-    Map.merge(alone, SandboxConfig.settings_guards(), fn _table, a, b -> a ++ b end)
+    [SandboxConfig.settings_guards(), CuesConfig.settings_guards()]
+    |> Enum.reduce(alone, &Map.merge(&2, &1, fn _table, a, b -> a ++ b end))
   end
 
   defp settings_values do
@@ -4366,6 +4373,14 @@ defmodule FermixCore.Setup.ConfigStore do
       "fermix_channels.mobile.push" => %{environment: {:exact, @push_environments}},
       "fermix_core.computer_use" => %{
         courtesy: {:exact, Enum.map(ComputerUseConfig.courtesies(), &Atom.to_string/1)}
+      },
+      "fermix_core.harness" => %{default_vendor: {:exact, Vendors.vendors()}},
+      "fermix_core.snapshots" => %{
+        s3_credentials: {:exact, ["" | SnapshotConfig.s3_credentials()]}
+      },
+      "fermix_core.computer_history" => %{
+        remote_summaries:
+          {:each, {:exact, Enum.map(ComputerHistoryConfig.remote_providers(), &Atom.to_string/1)}}
       }
     }
   end

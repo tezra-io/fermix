@@ -93,6 +93,7 @@ defmodule FermixCore.Setup.SettingsRegistry do
       {strings(withholds),
        Map.new(domains, fn {key, domain} -> {to_string(key), domain_sorted(domain)} end)}
 
+  defp domain_sorted({:each, domain}), do: {:each, domain_sorted(domain)}
   defp domain_sorted({kind, accepted}), do: {kind, accepted |> Enum.uniq() |> Enum.sort()}
 
   # `config.toml`: every table but those the machine file holds whole, and no

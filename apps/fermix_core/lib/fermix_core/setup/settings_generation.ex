@@ -56,10 +56,11 @@ defmodule FermixCore.Setup.SettingsGeneration do
           | {:table, [String.t()]}
           | {:values, [String.t()], [String.t(), ...], [{String.t(), term()}, ...]}
   @typedoc """
-  The values one key's guard accepts: as written, or `:folded`, trimmed and
-  lowercased first.
+  The values one key's guard accepts: as written, `:folded`, trimmed and
+  lowercased first, or, `:each`, a list each of whose items the domain
+  accepts.
   """
-  @type domain :: {:exact | :folded, [term()]}
+  @type domain :: {:exact | :folded, [term()]} | {:each, domain()}
   @typedoc """
   A guard on one table: the keys a value it refuses withholds, together, and
   the domain of each key it checks. Keys checked against each other are one
@@ -181,6 +182,11 @@ defmodule FermixCore.Setup.SettingsGeneration do
     do: String.downcase(String.trim(value)) in accepted
 
   defp accepts?({:folded, _accepted}, _value), do: false
+
+  defp accepts?({:each, domain}, values) when is_list(values),
+    do: Enum.all?(values, &accepts?(domain, &1))
+
+  defp accepts?({:each, _domain}, _value), do: false
 
   @doc "Every key and table of a decoded settings file that `registry` does not hold."
   @spec unknown(map(), SettingsRegistry.t()) :: [entry()]

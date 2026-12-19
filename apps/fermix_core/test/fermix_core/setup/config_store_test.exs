@@ -4325,6 +4325,26 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       end
     end
 
+    # Each kind of guard (a list, keys checked together, a table) withholds
+    # only from a newer file: in one of this build's own it refuses as before.
+    test "a file of this build's own still refuses each kind of guard's value", %{home: home} do
+      generation = SettingsGeneration.generation()
+
+      for {table, rows} <- own_generation_refusals() do
+        File.write!(Path.join(home, "config.toml"), """
+        [fermix_core.settings]
+        generation = #{generation}
+
+        [#{table}]
+        #{rows}
+        """)
+
+        assert_raise ArgumentError, fn ->
+          ConfigStore.load_runtime_config(resolve_secrets: false)
+        end
+      end
+    end
+
     # A renderer that always writes its key writes this build's default for
     # a value the engine ran without: the save puts the newer value back over
     # it, and keeps a value someone chose on this build instead.
@@ -4452,7 +4472,19 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       {"fermix_channels.telegram", "streaming", ~s("orchard")},
       {"fermix_channels.imessage", "streaming", ~s("draft")},
       {"fermix_channels.mobile", "mode", ~s("orchard")},
-      {"fermix_channels.mobile.push", "environment", ~s("orchard")}
+      {"fermix_channels.mobile.push", "environment", ~s("orchard")},
+      {"fermix_core.harness", "default_vendor", ~s("orchard")},
+      {"fermix_core.cues", "screen", ~s("orchard")},
+      {"fermix_core.cues", "decision_provider", ~s("orchard")},
+      {"fermix_core.snapshots", "s3_credentials", ~s("orchard")},
+      {"fermix_core.computer_history", "remote_summaries", ~s(["openai", "orchard"])}
+    ]
+  end
+
+  # One refused value per kind of guard, each a table of its own.
+  defp own_generation_refusals do
+    [
+      {"fermix_core.computer_history", ~s(remote_summaries = ["openai", "orchard"])}
     ]
   end
 

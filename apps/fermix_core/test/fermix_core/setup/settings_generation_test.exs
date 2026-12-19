@@ -261,6 +261,31 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
       assert ConfigText.value(carried, "fermix_core.agent", "provider") == {:ok, ~s("openai")}
     end
 
+    # A list is withheld whole when one of its items is refused: a partial
+    # list would be a second behaviour.
+    test "a list holding one refused item is withheld whole" do
+      path = ["fermix_core", "history"]
+      registry = Map.put(@registry, path, ["grants"])
+      guards = %{path => [{["grants"], %{"grants" => {:each, {:exact, ["openai", "xai"]}}}}]}
+
+      document = %{
+        "fermix_core" => %{
+          "settings" => %{"generation" => 3},
+          "history" => %{"grants" => ["openai", "orchard"]}
+        }
+      }
+
+      {known, left} = SettingsGeneration.known(document, 2, registry, guards)
+      assert left == [{:values, path, ["grants"], [{"grants", ["openai", "orchard"]}]}]
+      assert known["fermix_core"]["history"] == %{}
+
+      accepted = put_in(document, ["fermix_core", "history", "grants"], ["xai", "openai"])
+      assert SettingsGeneration.known(accepted, 2, registry, guards) == {accepted, []}
+
+      own = put_in(document, ["fermix_core", "settings", "generation"], 2)
+      assert SettingsGeneration.known(own, 2, registry, guards) == {own, []}
+    end
+
     # Keys checked against each other: one refused withholds them all, so
     # none is checked against a default it was not written for, and they
     # come back together, a key the newer file did not hold left out.
@@ -471,6 +496,8 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
 
   defp domain_json({kind, accepted}) when kind in [:exact, :folded],
     do: %{Atom.to_string(kind) => accepted}
+
+  defp domain_json({:each, domain}), do: %{"each" => domain_json(domain)}
 
   # Only a withheld value reads what the render would be for the file unchanged.
   defp unread_baseline, do: flunk("the baseline was read with no value withheld")

@@ -685,6 +685,75 @@
           }
         }
       ],
+      "fermix_core.computer_history": [
+        {
+          "withholds": [
+            "remote_summaries"
+          ],
+          "accepts": {
+            "remote_summaries": {
+              "each": {
+                "exact": [
+                  "anthropic",
+                  "mistral",
+                  "openai",
+                  "openai_codex",
+                  "openrouter",
+                  "venice",
+                  "vercel",
+                  "xai"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "fermix_core.cues": [
+        {
+          "withholds": [
+            "decision_provider"
+          ],
+          "accepts": {
+            "decision_provider": {
+              "exact": [
+                "openai",
+                "openrouter",
+                "openrouter_decider",
+                "openrouter_decider_flash",
+                "venice"
+              ]
+            }
+          }
+        },
+        {
+          "withholds": [
+            "screen"
+          ],
+          "accepts": {
+            "screen": {
+              "exact": [
+                "decision_model",
+                "keyword"
+              ]
+            }
+          }
+        }
+      ],
+      "fermix_core.harness": [
+        {
+          "withholds": [
+            "default_vendor"
+          ],
+          "accepts": {
+            "default_vendor": {
+              "exact": [
+                "claude",
+                "codex"
+              ]
+            }
+          }
+        }
+      ],
       "fermix_core.meetings": [
         {
           "withholds": [
@@ -698,6 +767,21 @@
                 "local",
                 "openai",
                 "xai"
+              ]
+            }
+          }
+        }
+      ],
+      "fermix_core.snapshots": [
+        {
+          "withholds": [
+            "s3_credentials"
+          ],
+          "accepts": {
+            "s3_credentials": {
+              "exact": [
+                "",
+                "instance_role"
               ]
             }
           }

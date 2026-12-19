@@ -43,6 +43,7 @@ defmodule FermixCore.Cues.Config do
   alias FermixCore.Cues.XAccounts
   alias FermixCore.Providers.DecisionModel
   alias FermixCore.Setup.SecretWriter
+  alias FermixCore.Setup.SettingsGeneration
 
   @default_door_port 4032
   @door_ports 1024..65_535
@@ -199,6 +200,24 @@ defmodule FermixCore.Cues.Config do
   """
   @spec config_keys() :: [atom()]
   def config_keys, do: @config_keys
+
+  @doc """
+  The guards on the section's values (`Setup.ConfigStore.settings_guards/0`),
+  by table, each the list `normalize/1` refuses any other value by: a newer
+  file's screen runs as the keyword one, its decision provider as Automatic.
+  """
+  @spec settings_guards() :: %{String.t() => [SettingsGeneration.guard()]}
+  def settings_guards do
+    %{
+      "fermix_core.cues" => [
+        {["screen"], %{"screen" => {:exact, names(@screens)}}},
+        {["decision_provider"],
+         %{"decision_provider" => {:exact, names(DecisionModel.choices())}}}
+      ]
+    }
+  end
+
+  defp names(atoms), do: Enum.map(atoms, &Atom.to_string/1)
 
   @doc "The keys a `[fermix_core.cues.sources.<ref>]` table takes."
   @spec source_keys() :: [atom()]

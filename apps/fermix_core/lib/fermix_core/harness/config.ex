@@ -32,6 +32,8 @@ defmodule FermixCore.Harness.Config do
   it is how a boot knows this computer's keys were taken from `config.toml`.
   """
 
+  alias FermixCore.Harness.Vendors
+
   @type t :: keyword()
 
   @default_enabled true
@@ -319,12 +321,18 @@ defmodule FermixCore.Harness.Config do
           "invalid harness.cloud_enabled #{inspect(value)}; expected boolean true or false"
   end
 
-  defp normalize_default_vendor(value) when value in [:codex, "codex"], do: "codex"
-  defp normalize_default_vendor(value) when value in [:claude, "claude"], do: "claude"
-
+  # The one vendor list (`Vendors.vendors/0`), which the settings registry
+  # reads too (`Setup.ConfigStore.settings_guards/0`).
   defp normalize_default_vendor(value) do
-    raise ArgumentError,
+    vendor = if is_atom(value), do: Atom.to_string(value), else: value
+
+    if vendor in Vendors.vendors(),
+      do: vendor,
+      else:
+        raise(
+          ArgumentError,
           "invalid harness.default_vendor #{inspect(value)}; expected \"codex\" or \"claude\""
+        )
   end
 
   defp normalize_path(_key, value) when is_binary(value) do
