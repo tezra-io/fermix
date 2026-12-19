@@ -181,7 +181,8 @@ defmodule FermixCore.Coding.ProtocolTest do
 
     assert Enum.all?(messages, &(is_binary(&1) and byte_size(&1) > 8))
     assert length(Enum.uniq(messages)) == length(messages)
-    refute Protocol.failure_message("unknown /private/home") =~ "private/home"
+    # Only a word failure/1 gave has a sentence: anything else is refused, never echoed.
+    assert_raise FunctionClauseError, fn -> Protocol.failure_message("unknown /private/home") end
     assert Protocol.failure_message(nil) == nil
   end
 

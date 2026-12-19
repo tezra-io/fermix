@@ -2214,7 +2214,9 @@ its sentence, beside it. A stopped turn says who stopped it
 (`owner_stop`, `access_revoked`), and an `unknown` one what the computer
 lost (`worker_lost`, `cleanup_unconfirmed`, `stop_unconfirmed`). No other
 word is sent: a reason the computer has no word for arrives as
-`operation_failed`, and the computer's log names it. Choose the icon and
+`operation_failed`, and the computer's log names it. That holds for a turn
+recorded before this list too: a stored word the list does not name is
+read as `operation_failed`. Choose the icon and
 the alert from `failure`, and draw a word this table does not list, from
 a later engine, as a failure with no recovery of its own. An account issue
 also raises a sign-in notice.

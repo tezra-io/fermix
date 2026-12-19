@@ -355,7 +355,6 @@ defmodule FermixCore.Coding.Store.Catalog do
             started_at: began,
             ended_at: ended,
             failure: failure,
-            failure_message: Protocol.failure_message(failure),
             vendor_message: said,
             usage: counts(usage),
             source_turn_id: parent,
@@ -366,7 +365,7 @@ defmodule FermixCore.Coding.Store.Catalog do
           }
         end
 
-      {:ok, %{turns: turns, task_id: task.task_id, revision: task.revision}}
+      {:ok, %{turns: worded(turns), task_id: task.task_id, revision: task.revision}}
     end
   end
 
@@ -415,6 +414,18 @@ defmodule FermixCore.Coding.Store.Catalog do
 
   def execute(_conn, {:titles, _s, ids}) when is_list(ids), do: {:error, :invalid_field}
   def execute(_conn, _op), do: {:error, :invalid_catalog_operation}
+
+  # Each stored word goes through the contract's one rule once a page: a
+  # word it no longer has reads `operation_failed`, logged once however
+  # many of the page's turns hold it.
+  defp worded(turns) do
+    words = turns |> Enum.map(& &1.failure) |> Enum.uniq() |> Map.new(&{&1, Protocol.failure(&1)})
+
+    Enum.map(turns, fn turn ->
+      failure = Map.fetch!(words, turn.failure)
+      Map.merge(turn, %{failure: failure, failure_message: Protocol.failure_message(failure)})
+    end)
+  end
 
   defp counts(nil), do: nil
 

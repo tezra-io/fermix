@@ -111,15 +111,17 @@ defmodule FermixCore.Coding.Protocol do
   def account_failures, do: @account_failures
 
   @doc """
-  `reason` as a turn records its `failure`: one of `failures/0`, or nil
-  for none. A reason outside them is `operation_failed`, and the log names it.
+  `reason` as a turn's `failure` is written and as every read serves it:
+  one of `failures/0`, or nil for none. A reason outside them, such as a
+  word an earlier engine recorded, is `operation_failed`, and the log
+  names it.
   """
   @spec failure(String.t() | nil) :: String.t() | nil
   def failure(nil), do: nil
   def failure(reason) when reason in @failures, do: reason
 
   def failure(reason) when is_binary(reason) do
-    Logger.warning("A Code turn ended for a reason the contract has no word for: #{reason}")
+    Logger.warning("A Code turn's failure has no word in the contract: #{reason}")
     "operation_failed"
   end
 
@@ -511,11 +513,10 @@ defmodule FermixCore.Coding.Protocol do
   def outcome("interrupted"), do: "stopped"
   def outcome(status) when is_binary(status) or is_nil(status), do: status
 
+  @doc "The sentence for a turn's `failure`, a word `failure/1` gave."
   @spec failure_message(String.t() | nil) :: String.t() | nil
   def failure_message(nil), do: nil
-
-  def failure_message(code) when is_binary(code),
-    do: Map.get(@messages, code, @messages["native_error"])
+  def failure_message(code) when code in @failures, do: Map.fetch!(@messages, code)
 
   @doc """
   A `coding_error` is Fermix's own: it never reflects a filesystem path,

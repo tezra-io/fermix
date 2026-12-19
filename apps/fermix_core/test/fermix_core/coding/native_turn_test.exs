@@ -12,7 +12,6 @@ defmodule FermixCore.Coding.NativeTurnTest do
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodingDriver
-  alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.WireSchema
   import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
@@ -103,7 +102,10 @@ defmodule FermixCore.Coding.NativeTurnTest do
     File.mkdir_p!(Path.join(project, ".git"))
     private = Path.join(root, "private")
     File.mkdir_p!(private)
-    store = CodingStore.start!()
+    ledger = SafeRm.make_tmp_dir!("coding-native-store")
+    on_exit(fn -> SafeRm.rm_rf!(ledger) end)
+    db = MachineStore.path(ledger)
+    store = start_supervised!({MachineStore, name: nil, path: db, open?: true})
 
     repo =
       start_supervised!(
@@ -151,7 +153,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert {:ok, s, _} = Service.open(who, opts)
     assert {:ok, _} = Service.call(s, request(s, "continue", %{"expected_rev" => 0}))
     {:ok, _} = Registry.register(opts[:registry], {:index, s.home, s.owner}, s.device)
-    %{s: s, project: project}
+    %{s: s, project: project, db: db}
   end
 
   # Starts a turn for `agent` whose CLI is `steps`; returns its receipt.
@@ -817,6 +819,36 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert [{live, _}] = Registry.lookup(s.opts[:active], {s.home, s.executor_id, s.owner, id})
     %{stream: %{ref: ref}} = :sys.get_state(live)
     send(live, {:command_host_exit, ref, result})
+  end
+
+  test "a failure stored in a word the contract no longer has reaches the app as operation_failed",
+       ctx do
+    receipt = start(ctx, "claude", [:handshake, :started, {:read, "rest"}])
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :running}, 15_000
+    worker_exit(ctx, id, {:error, :input_stalled})
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+
+    # A turn an engine recorded before the contract closed its words.
+    {:ok, db} = Exqlite.Sqlite3.open(ctx.db)
+    sql = "UPDATE coding_turns SET failure='pool_backpressure' WHERE task_id='#{id}'"
+    :ok = Exqlite.Sqlite3.execute(db, sql)
+    :ok = Exqlite.Sqlite3.close(db)
+    details = request(ctx.s, "details", %{"task_id" => id})
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        send(self(), {:read, detail(ctx, id), Service.call(ctx.s, details)})
+      end)
+
+    assert_received {:read, opened, {:ok, %{"turns" => [turn]} = page}}
+    said = %{"failure" => "operation_failed"}
+    said = Map.put(said, "failure_message", Protocol.failure_message("operation_failed"))
+    assert Map.take(opened, ["failure", "failure_message"]) == said
+    assert Map.take(turn, ["failure", "failure_message"]) == said
+    assert WireSchema.errors(opened, WireSchema.ref("coding_open_result"), @schema) == []
+    assert WireSchema.errors(page, WireSchema.ref("coding_details_result"), @schema) == []
+    assert log =~ "pool_backpressure"
   end
 
   test "the worker's own reason for ending a turn reaches the turn's row", ctx do

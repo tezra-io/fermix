@@ -203,7 +203,11 @@ defmodule FermixCore.Coding.Executor do
         ])
 
       :ok = shown(scope, task, &Shown.open/3)
-      view = Map.put(view, :failure_message, Protocol.failure_message(view.failure))
+      failure = Protocol.failure(view.failure)
+
+      view =
+        Map.merge(view, %{failure: failure, failure_message: Protocol.failure_message(failure)})
+
       view = if tailed(scope, task), do: Map.put(view, :tail, true), else: view
       activity = Map.reject(activity, fn {_, v} -> is_nil(v) end)
       {:ok, Map.merge(view, activity) |> Map.put(:executor_id, scope.executor_id)}

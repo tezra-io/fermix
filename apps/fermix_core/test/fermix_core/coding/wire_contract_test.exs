@@ -497,6 +497,59 @@ defmodule FermixCore.Coding.WireContractTest do
     assert errors(wire(details), "coding_details_result") == []
   end
 
+  test "a page of turns stored in a word the contract no longer has reads operation_failed, logged once" do
+    ledger = SafeRm.make_tmp_dir!("code-wire-retired")
+    on_exit(fn -> SafeRm.rm_rf!(ledger) end)
+    path = MachineStore.path(ledger)
+    store = start_supervised!({MachineStore, name: nil, path: path, open?: true})
+    {:ok, executor} = MachineStore.operation(:executor_id, server: store)
+    catalog = &MachineStore.operation({:catalog, &1}, server: store)
+
+    s = %{
+      home: "home1",
+      owner: "owner",
+      account_id: "account",
+      vendor: "codex",
+      generation: "binding1",
+      executor_id: executor
+    }
+
+    assert {:ok, :active} = catalog.({:activate, s})
+    assert {:ok, 1} = catalog.({:page, s, [entry(7, ledger, "folder", "idle")], nil, :complete})
+    assert {:ok, :approved} = catalog.({:grant, s, "folder", 1})
+    assert {:ok, %{rows: [task]}} = catalog.({:list, s, %{}})
+
+    # Two turns an engine recorded before the contract closed its words.
+    {:ok, db} = Exqlite.Sqlite3.open(path)
+
+    for seq <- 1..2 do
+      :ok =
+        Exqlite.Sqlite3.execute(db, """
+        INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,status,started_at,
+          ended_at,failure)
+        SELECT 'turn#{seq}',task_id,#{seq},thread_id,'code','start','failed',1,2,'queue_backpressure'
+        FROM coding_threads WHERE task_id='#{task.task_id}'
+        """)
+    end
+
+    :ok = Exqlite.Sqlite3.close(db)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        send(self(), {:details, catalog.({:details, task, 0, 10})})
+      end)
+
+    assert_received {:details, {:ok, %{turns: [_, _]} = details}}
+    page = wire(details)
+    assert errors(page, "coding_details_result") == []
+    sentence = Protocol.failure_message("operation_failed")
+
+    for turn <- page["turns"],
+        do: assert(%{"failure" => "operation_failed", "failure_message" => ^sentence} = turn)
+
+    assert length(String.split(log, "queue_backpressure")) == 2
+  end
+
   defp entry(n, cwd, folder, holder) do
     %{
       native_id: "native_#{n}",
