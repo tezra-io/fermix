@@ -2289,7 +2289,10 @@ and `count` 1. A phone receives `count` and neither `command` nor
 comes on `coding_live` as in history, in the place of an item too large
 to keep, with `reason` `item_too_large` and that item's `item_id` and
 `turn_ref`. An API error during a Claude turn is a `warning` item with
-`status` `failed`, live as in history. A helper whose call fails before
+`status` `failed`, live as in history, with `failure`, the type Fermix reads
+from Claude Code's own tag, and `vendor_message`, Claude Code's own words for
+it (one line of at most 500 bytes), each only where Claude Code gave one. A
+warning read from history or a tail raises no notice and no push. A helper whose call fails before
 the helper starts ends there, with no `subagent` end. An MCP call carries
 `server`, the tool's server. The desktop also receives `summary`, at most
 160 bytes: the agent's own short phrase for the step where it gave one,

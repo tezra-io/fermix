@@ -16,7 +16,8 @@ defmodule FermixCore.Coding.Executor.Activity do
   # a question, its answer, a stop, and every outcome a turn settles with.
   @drained [:needs_input, :resolved, :stopping | Map.values(Protocol.outcome_statuses())]
   @fields ~w(kind text item_id turn_ref phase status name files count total input output cached reasoning scope estimate
-              digest category summary server steps role started_at ended_at calls command reason truncated)
+              digest category summary server steps role started_at ended_at calls command reason truncated
+              failure vendor_message)
 
   @spec append(map(), map()) :: map()
   def append(s, %{"kind" => kind} = event) when is_map(s) and kind in @kinds do

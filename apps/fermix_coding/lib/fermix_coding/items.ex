@@ -9,7 +9,9 @@ defmodule FermixCoding.Items do
   alias FermixCoding.AttachedFiles
   alias FermixCoding.Calls
   alias FermixCoding.Checklist
+  alias FermixCoding.Claude
   alias FermixCoding.Codex
+  alias FermixCoding.Wire
 
   @max_bytes 8_192
   @tool_items ~w(mcpToolCall dynamicToolCall collabAgentToolCall webSearch imageView imageGeneration)
@@ -169,10 +171,12 @@ defmodule FermixCoding.Items do
       when is_map(row) and audience in [:phone, :desktop] and is_map(place),
       do: row |> claude_items(place) |> claude_ids(row) |> shown(audience)
 
-  # An API error shows as a warning, never in the vendor's words: the row
-  # can quote the account, credentials or the server's answer.
-  defp claude_items(%{"type" => "assistant", "isApiErrorMessage" => true}, _),
-    do: [%{kind: "warning", status: "failed"}]
+  # An API error shows as a warning, never as a reply: the type is Fermix's,
+  # from Claude Code's own tag by the rule a turn ends by
+  # (`FermixCoding.Claude.failure/1`); the words are the vendor's, one bounded
+  # line (`FermixCoding.Wire.vendor_message/1`).
+  defp claude_items(%{"type" => "assistant", "isApiErrorMessage" => true} = row, _),
+    do: [api_error(row)]
 
   # Claude Code writes a background helper's report to the agent in the
   # owner's voice, though nobody typed it: a user row once the turn has
@@ -221,6 +225,18 @@ defmodule FermixCoding.Items do
     do: [%{kind: "compaction"}]
 
   defp claude_items(_, _), do: []
+
+  defp api_error(row) do
+    failure =
+      case Claude.failure(row) do
+        {:decided, code} when is_atom(code) and not is_nil(code) -> Atom.to_string(code)
+        _untyped -> nil
+      end
+
+    %{kind: "warning", status: "failed", failure: failure}
+    |> Map.put(:vendor_message, Wire.vendor_message(Claude.said(row)))
+    |> Map.reject(fn {_key, value} -> is_nil(value) end)
+  end
 
   defp content(body, "assistant", place), do: parts(body, "reply", place)
 

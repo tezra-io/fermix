@@ -322,8 +322,14 @@ defmodule FermixCoding.ClaudeTest do
       }
 
       assert {:ok, _, [{:event, warning}]} = Claude.native(s, diagnostic)
-      assert %{"kind" => "warning", "status" => "failed", "phase" => "final"} = warning
-      refute inspect(warning) =~ "private"
+
+      assert %{
+               "kind" => "warning",
+               "status" => "failed",
+               "phase" => "final",
+               "failure" => "signed_out",
+               "vendor_message" => "private diagnostic"
+             } = warning
 
       result = %{
         "type" => "result",

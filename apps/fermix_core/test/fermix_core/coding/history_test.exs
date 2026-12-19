@@ -124,16 +124,40 @@ defmodule FermixCore.Coding.HistoryTest do
     assert {:error, :output_changed} = History.output(ctx.task, key, id, opts)
   end
 
-  test "a saved provider rejection cannot resurface diagnostics as a Claude reply" do
-    row = %{
-      "type" => "assistant",
-      "isApiErrorMessage" => true,
-      "message" => %{"content" => [%{"type" => "text", "text" => @secret}]}
-    }
+  # The type is Fermix's, from Claude Code's own tag; the words are Claude
+  # Code's, one bounded line. A row is never a reply, and raises no notice.
+  test "a saved provider rejection is a warning with Claude Code's type and words, never a reply" do
+    words = "Failed to authenticate: OAuth session expired and could not be refreshed"
+
+    row = fn extra, text ->
+      Map.merge(
+        %{
+          "type" => "assistant",
+          "isApiErrorMessage" => true,
+          "message" => %{
+            "model" => "<synthetic>",
+            "content" => [%{"type" => "text", "text" => text}]
+          }
+        },
+        extra
+      )
+    end
 
     for client <- [:phone, :desktop] do
-      assert [%{kind: "warning", status: "failed"} = item] = Items.claude(row, client)
-      refute inspect(item) =~ @secret
+      assert Items.claude(row.(%{"error" => "authentication_failed"}, words), client) ==
+               [
+                 %{
+                   kind: "warning",
+                   status: "failed",
+                   failure: "signed_out",
+                   vendor_message: words
+                 }
+               ]
+
+      assert [%{failure: "rate_limited", vendor_message: "Rate limited"}] =
+               Items.claude(row.(%{"error" => "rate_limit"}, "Rate\nlimited"), client)
+
+      assert Items.claude(row.(%{}, " "), client) == [%{kind: "warning", status: "failed"}]
     end
   end
 
@@ -810,7 +834,14 @@ defmodule FermixCore.Coding.HistoryTest do
         }
       },
       %{type: "user", uuid: "user-2", message: %{content: [result]}},
-      %{type: "assistant", uuid: "reply-2", message: %{content: "Done."}}
+      %{type: "assistant", uuid: "reply-2", message: %{content: "Done."}},
+      %{
+        type: "assistant",
+        uuid: "error-1",
+        error: "rate_limit",
+        isApiErrorMessage: true,
+        message: %{model: "<synthetic>", content: [%{type: "text", text: "Rate limited"}]}
+      }
     ]
 
     line = &(Jason.encode!(Map.merge(&1, %{sessionId: @id, cwd: ctx.root})) <> "\n")
@@ -819,7 +850,7 @@ defmodule FermixCore.Coding.HistoryTest do
     for audience <- [:phone, :desktop] do
       assert {:ok, %{items: items}} = History.page(ctx.task, audience, %{}, ctx.opts)
       kinds = items |> Enum.map(& &1.kind) |> Enum.uniq()
-      assert ~w(user reply command files tool subagent tool_result gap) -- kinds == []
+      assert ~w(user reply command files tool subagent tool_result gap warning) -- kinds == []
 
       for item <- items do
         wire = item |> Jason.encode!() |> Jason.decode!()

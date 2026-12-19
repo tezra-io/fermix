@@ -84,7 +84,11 @@ defmodule FermixCore.Coding.WireContractTest do
         "session_id" => session,
         "message" => %{"content" => [ran]}
       },
-      Map.put(say.("a-3", %{"content" => []}), "error", "rate_limit"),
+      Map.put(
+        say.("a-3", %{"content" => [%{"type" => "text", "text" => "Rate limited"}]}),
+        "error",
+        "rate_limit"
+      ),
       %{"type" => "system", "subtype" => "api_retry", "session_id" => session},
       %{"type" => "stream_event", "session_id" => session, "event" => delta}
     ]
@@ -127,6 +131,10 @@ defmodule FermixCore.Coding.WireContractTest do
 
       for item <- items.items,
           do: assert(errors(wire(item), "coding_live_item") == [], inspect(item))
+
+      # An API error keeps Fermix's type and Claude Code's words, live as in history.
+      assert [%{"failure" => "rate_limited", "vendor_message" => "Rate limited"}] =
+               Enum.filter(items.items, &(&1["kind"] == "warning"))
     end
 
     refute errors(%{"kind" => "edit", "seq" => 1}, "coding_live_item") == []

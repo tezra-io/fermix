@@ -408,6 +408,15 @@
           "items": {
             "$ref": "#/$defs/coding_attachment"
           }
+        },
+        "failure": {
+          "type": "string",
+          "minLength": 1
+        },
+        "vendor_message": {
+          "type": "string",
+          "minLength": 1,
+          "x-max-bytes": 500
         }
       }
     },
@@ -448,6 +457,15 @@
         },
         "text": {
           "type": "string"
+        },
+        "failure": {
+          "type": "string",
+          "minLength": 1
+        },
+        "vendor_message": {
+          "type": "string",
+          "minLength": 1,
+          "x-max-bytes": 500
         }
       }
     },
