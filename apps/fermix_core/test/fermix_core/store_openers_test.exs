@@ -7,9 +7,10 @@ defmodule FermixCore.StoreOpenersTest do
   before it writes a byte. A file that needs no floor says why. A new store,
   or a new way into one, fails here until it is named: either with the floor
   check beside it, or with the reason it needs none. Openers are
-  `Sqlite3.open(`, `Sqlite3NIF.open(`, the `Exqlite` connection driver, and
-  SQL that attaches a file or writes one (`ATTACH DATABASE`, `VACUUM INTO`),
-  keyed by file and function. Doc strings are prose and are not read.
+  `Sqlite3.open(` and `Sqlite3NIF.open(`, under any alias the file gives them
+  and through `apply/3`, the `Exqlite` connection driver, and SQL that
+  attaches a file or writes one (`ATTACH DATABASE`, `VACUUM INTO`), keyed by
+  file and function. Doc strings are prose and are not read.
   """
 
   use ExUnit.Case, async: true
@@ -17,6 +18,7 @@ defmodule FermixCore.StoreOpenersTest do
   alias FermixTestSupport.TestSourceScan
 
   @docs [:doc, :moduledoc, :typedoc]
+  @sqlite [[:Exqlite, :Sqlite3], [:Exqlite, :Sqlite3NIF]]
   @attach ~r/\bATTACH\s+DATABASE\b/i
   @vacuum_into ~r/\bVACUUM\s+INTO\b/i
 
@@ -105,6 +107,26 @@ defmodule FermixCore.StoreOpenersTest do
              ["module", "one/1", "two/2", "three/1", "four/1"]
   end
 
+  test "the scan finds an opener under another alias and through apply/3" do
+    source = """
+    defmodule Invented do
+      alias Exqlite.Sqlite3, as: Lantern
+      alias Exqlite.Sqlite3NIF, as: Wick, warn: false
+      def one(path), do: Lantern.open(path)
+      def two(path), do: Wick.open(path, 6)
+      def three(path), do: apply(Exqlite.Sqlite3, :open, [path])
+      def four(path), do: apply(Lantern, :open, [path])
+      def five(path), do: Kernel.apply(Sqlite3, :open, [path])
+      def six(path), do: Lantern.close(path)
+      def seven(path), do: apply(Lantern, :close, [path])
+      def eight(path), do: Harbor.open(path)
+    end
+    """
+
+    assert source |> Code.string_to_quoted!() |> found_in() |> Enum.uniq() ==
+             ["one/1", "two/1", "three/1", "four/1", "five/1"]
+  end
+
   defp openers(path) do
     source = TestSourceScan.read!(path)
 
@@ -119,19 +141,41 @@ defmodule FermixCore.StoreOpenersTest do
   # Each opener's function as `name/arity`, "module" outside any function, in
   # source order.
   defp found_in(ast) do
+    names = sqlite_names(ast)
+
     {_ast, {_stack, found}} =
-      Macro.traverse(ast, {[], []}, &enter/2, &leave/2)
+      Macro.traverse(ast, {[], []}, &enter(&1, &2, names), &leave/2)
 
     Enum.reverse(found)
   end
 
-  defp enter({:@, _meta, [{name, _, _}]}, acc) when name in @docs, do: {nil, acc}
+  # The names the file calls the SQLite modules by: their own last names, and
+  # any name an alias gives them with `as:`.
+  defp sqlite_names(ast) do
+    {_ast, names} =
+      Macro.prewalk(ast, [:Sqlite3, :Sqlite3NIF], fn
+        {:alias, _, [{:__aliases__, _, module}, opts]} = node, names
+        when module in @sqlite and is_list(opts) ->
+          {node, aliased_as(opts[:as], names)}
 
-  defp enter({kind, _meta, [head | _]} = node, {stack, found}) when kind in [:def, :defp],
-    do: {node, {[function(head) | stack], found}}
+        node, names ->
+          {node, names}
+      end)
 
-  defp enter(node, {stack, found} = acc) do
-    if opener?(node),
+    names
+  end
+
+  defp aliased_as({:__aliases__, _, [name]}, names), do: [name | names]
+  defp aliased_as(_none, names), do: names
+
+  defp enter({:@, _meta, [{name, _, _}]}, acc, _names) when name in @docs, do: {nil, acc}
+
+  defp enter({kind, _meta, [head | _]} = node, {stack, found}, _names)
+       when kind in [:def, :defp],
+       do: {node, {[function(head) | stack], found}}
+
+  defp enter(node, {stack, found} = acc, names) do
+    if opener?(node, names),
       do: {node, {stack, [List.first(stack, "module") | found]}},
       else: {node, acc}
   end
@@ -146,13 +190,21 @@ defmodule FermixCore.StoreOpenersTest do
   defp function({name, _meta, args}) when is_list(args), do: "#{name}/#{length(args)}"
   defp function({name, _meta, _context}), do: "#{name}/0"
 
-  defp opener?({{:., _, [{:__aliases__, _, parts}, :open]}, _, _args}),
-    do: List.last(parts) in [:Sqlite3, :Sqlite3NIF]
+  defp opener?({{:., _, [{:__aliases__, _, parts}, :open]}, _, _args}, names),
+    do: sqlite?(parts, names)
 
-  defp opener?({{:., _, [{:__aliases__, _, [:Exqlite]}, _function]}, _, _args}), do: true
-  defp opener?({:__aliases__, _, [:Exqlite, :Connection]}), do: true
-  defp opener?(text) when is_binary(text), do: text =~ @attach or text =~ @vacuum_into
-  defp opener?(_node), do: false
+  defp opener?({:apply, _, [{:__aliases__, _, parts}, :open, _args]}, names),
+    do: sqlite?(parts, names)
+
+  defp opener?({{:., _, [{:__aliases__, _, [:Kernel]}, :apply]}, meta, args}, names),
+    do: opener?({:apply, meta, args}, names)
+
+  defp opener?({{:., _, [{:__aliases__, _, [:Exqlite]}, _function]}, _, _args}, _names), do: true
+  defp opener?({:__aliases__, _, [:Exqlite, :Connection]}, _names), do: true
+  defp opener?(text, _names) when is_binary(text), do: text =~ @attach or text =~ @vacuum_into
+  defp opener?(_node, _names), do: false
+
+  defp sqlite?(parts, names), do: parts in @sqlite or List.last(parts) in names
 
   defp absolute(path), do: Path.join(TestSourceScan.umbrella_root(), path)
 
