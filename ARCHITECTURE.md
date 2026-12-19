@@ -1597,6 +1597,26 @@ in the originating chat or scheduled job.
 
 ### Coding worker
 
+The coding modules are split by where they run, one namespace each.
+`Coding.Home.*` runs on the home: the Code channel's entry (`Service`),
+routes, request claims, queued Stops, notices, briefs and dictation, which
+reach their records through `Memory.Repo`. `Coding.Executor.*` runs on the
+computer that runs the CLI: discovery, sessions, turns, the worker and its
+CLIs, which reach `device/coding.db` through `Harness.MachineStore`;
+`Coding.Executor` itself is the entry both routes reach. `Coding.Store.*`
+is the in-store code a store runs in its own writer: the `execute(conn, op)`
+operations `MachineStore` and `Memory.Repo.CodingSql` dispatch to, and the
+fence schedule and restart drain `MachineStore` keeps in its state. An
+in-store module never names either store process, or a Home or Executor
+module that reaches one, since that call would wait on itself
+(`:calling_self`). A module that does both halves of one job is split in
+two, one per side, under the same name (`Store.ConfigReview` and
+`Executor.ConfigReview`, `Home.Sync` and `Executor.Sync`, and so on). Three
+modules serve every role and stay at `Coding.*`: `Protocol` (the wire
+vocabulary: request types from `coding.schema.json`, turn outcomes, opaque
+handles), `Telemetry` and `BriefEvidence`. `Coding.RoleBoundaryTest` holds
+the split by scanning the source.
+
 `FermixCore.Coding.Executor.Supervisor` lives in the daemon ahead of the home Repo
 and personal agent. Primary and linked computers share this local runtime.
 Its first child, `MachineStore`, finishes recovery in `handle_continue`
@@ -1630,7 +1650,7 @@ worker and requires reconciliation. No supervisor retries a paid turn.
 The primary owns app consent, request receipts, project destinations and
 the notification inbox. It records consent only after the selected executor
 accepts Continue. `Coding.Home.Route` sends a linked request over the existing
-computer connection. `Coding.Store.Requests` preserves an uncertain result until
+computer connection. `Coding.Home.Requests` preserves an uncertain result until
 the original executor can answer a status query. On the execution computer
 `Coding.Executor.Index` tracks CLI history and `Coding.Executor.Live` owns the interactive
 turn. Disconnecting a subscriber leaves that turn running. Private project
