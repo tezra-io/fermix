@@ -99,26 +99,55 @@ defmodule FermixCore.Coding.Executor.Preview do
       aad != s.aad or req["blob_id"] != s.id -> {:reply, {:error, :expired_blob}, s}
       req["sha256"] != s.file.sha256 -> {:reply, {:error, :wrong_digest}, s}
       req["offset"] != s.offset -> {:reply, {:error, :invalid_offset}, s}
-      not valid?(s, t, scope) -> {:stop, :normal, {:error, :file_changed}, s}
-      true -> chunk(s)
+      true -> served(s, current(s, t, scope))
     end
   end
 
-  defp valid?(%{file: %{native_id: id}}, task, _), do: id == task.native_id
+  # A chunk is served only from the file the preview opened. A changed file
+  # ends the stream, and so does a fault that kept the check from answering.
+  defp served(s, :current), do: chunk(s)
+  defp served(s, :changed), do: {:stop, :normal, {:error, :file_changed}, s}
+  defp served(s, {:error, reason}), do: {:stop, :normal, {:error, reason}, s}
 
-  defp valid?(s, t, scope) do
-    base = s.file[:base]
-    (is_nil(base) or Checkout.head(t.root) == {:ok, base}) and current?(s, t, scope)
+  defp current(%{file: %{native_id: id}}, task, _),
+    do: if(id == task.native_id, do: :current, else: :changed)
+
+  defp current(s, t, scope) do
+    with :current <- base(s.file[:base], t), do: content(s, t, scope)
   end
 
-  defp current?(s, t, scope) do
+  # A diff names the commit it compared with: the checkout moving off it
+  # changes the diff, and a checkout Git cannot read is that fault.
+  defp base(nil, _t), do: :current
+
+  defp base(commit, t) do
+    case Checkout.head(t.root) do
+      {:ok, ^commit} -> :current
+      {:ok, _moved} -> :changed
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp content(s, t, scope) do
     if s.offset == 0 or s.offset + @chunk >= s.file.size or s.file.size <= 131_072 do
       expected = Map.get(s.file, :content_hash, s.file.sha256)
-      match?({:ok, %{sha256: ^expected}}, Files.get(scope, t, s.file.file_id))
+      reopened(Files.get(scope, t, s.file.file_id), expected)
     else
-      Files.current?(scope, t, s.file)
+      Files.current(scope, t, s.file)
     end
   end
+
+  # `fetch/3` checked the grant just before (the stream's aad), so here
+  # `access_required` names the file's path, gone or no longer a file Code
+  # may open, as `invalid_reference` names a folder now in its place.
+  defp reopened({:ok, %{sha256: same}}, same), do: :current
+  defp reopened({:ok, _other_bytes}, _expected), do: :changed
+
+  defp reopened({:error, reason}, _expected)
+       when reason in [:file_changed, :access_required, :invalid_reference],
+       do: :changed
+
+  defp reopened({:error, reason}, _expected), do: {:error, reason}
 
   defp chunk(s) do
     size = min(s.file.size - s.offset, @chunk)

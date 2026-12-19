@@ -100,6 +100,35 @@ defmodule FermixCore.Coding.FilesTest do
 
     SafeRm.rm!(path)
     assert Files.verified(ctx.s, ctx.task, "spec.md", digest) == {:error, :file_changed}
+
+    docs = Path.join(ctx.dir, "docs")
+    File.mkdir_p!(docs)
+    File.write!(Path.join(docs, "plan.md"), "The retry waits.\n")
+    unsearchable(docs)
+    assert Files.verified(ctx.s, ctx.task, "docs/plan.md", digest) == {:error, :eacces}
+  end
+
+  # A file a preview opened is checked again by its stamp alone.
+  test "an opened file is current, changed once edited or gone, or the fault that hid it", ctx do
+    docs = Path.join(ctx.dir, "docs")
+    File.mkdir_p!(docs)
+    path = Path.join(docs, "plan.md")
+    File.write!(path, "The retry waits.\n")
+    assert {:ok, %{files: [folder]}} = Files.page(ctx.s, ctx.task, %{})
+    page = %{"directory_id" => folder.file_id}
+    assert {:ok, %{files: [listed]}} = Files.page(ctx.s, ctx.task, page)
+    assert {:ok, file} = Files.get(ctx.s, ctx.task, listed.file_id)
+    assert Files.current(ctx.s, ctx.task, file) == :current
+
+    unsearchable(docs)
+    assert Files.current(ctx.s, ctx.task, file) == {:error, :eacces}
+
+    File.chmod!(docs, 0o755)
+    File.write!(path, "The retry waits twice.\n")
+    assert Files.current(ctx.s, ctx.task, file) == :changed
+
+    SafeRm.rm!(path)
+    assert Files.current(ctx.s, ctx.task, file) == :changed
   end
 
   test "opening a file names a store fault as the store's, and a page cursor as no file", ctx do
@@ -111,6 +140,12 @@ defmodule FermixCore.Coding.FilesTest do
     fault = {:store_unavailable, :disk_io}
     s = %{ctx.s | store: CatalogStub.start!(fn :seal_key -> {:error, fault} end)}
     assert Files.get(s, ctx.task, first.file_id) == {:error, fault}
+  end
+
+  # The computer can no longer look inside `dir`.
+  defp unsearchable(dir) do
+    File.chmod!(dir, 0o000)
+    on_exit(fn -> File.chmod(dir, 0o755) end)
   end
 
   defp git(dir, args) do

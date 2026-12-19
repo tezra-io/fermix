@@ -134,16 +134,27 @@ defmodule FermixCore.Coding.Executor.Files do
     end
   end
 
-  @spec current?(map(), map(), map()) :: boolean()
-  def current?(s, t, file) when is_map(s) and is_map(t) and is_map(file) do
+  @doc """
+  Whether `file`, opened earlier, is still that file, by its stamp alone:
+  `:current`; `:changed` once it is edited, gone or no longer a file Code
+  may open; or the fault that kept the computer from looking.
+  """
+  @spec current(map(), map(), map()) :: :current | :changed | {:error, term()}
+  def current(s, t, file) when is_map(s) and is_map(t) and is_map(file) do
     case locate(t, file.relative, s.opts) do
-      {:ok, _, stat} -> stamp(stat) == file.stamp
-      {:error, _} -> false
+      {:ok, _, stat} -> if stamp(stat) == file.stamp, do: :current, else: :changed
+      {:error, :access_required} -> :changed
+      {:error, reason} -> {:error, reason}
     end
   end
 
+  @doc """
+  The physical path and status of `rel` inside the task's folder. A path
+  Code may not open, or one that is gone, is `access_required`; a fault that
+  kept the computer from looking keeps its own code.
+  """
   @spec locate(map(), String.t(), keyword()) ::
-          {:ok, String.t(), File.Stat.t()} | {:error, :access_required}
+          {:ok, String.t(), File.Stat.t()} | {:error, atom()}
   def locate(%{cwd: dir}, rel, opts) when is_binary(rel) and is_list(opts) do
     candidate = Path.join(dir, rel)
 
@@ -155,7 +166,11 @@ defmodule FermixCore.Coding.Executor.Files do
          true <- stat.type == :directory or (stat.type == :regular and stat.links == 1) do
       {:ok, candidate, stat}
     else
-      _ -> {:error, :access_required}
+      {:error, reason} when is_atom(reason) and reason not in [:enoent, :enotdir] ->
+        {:error, reason}
+
+      _ ->
+        {:error, :access_required}
     end
   end
 
