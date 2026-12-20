@@ -2536,7 +2536,9 @@ whose `category` is `plan`, in history and live. Codex keeps no copy of
 its checklist, so it appears only on `coding_live`. Both apps receive
 it. `plan` stays Codex's written plan, with `text`. The call by which
 Claude asks to start its plan (`ExitPlanMode`) also has `category` `plan`,
-and on the desktop the `summary` "Proposed a plan".
+and on the desktop the `summary` "Proposed a plan"; a Claude `Skill` call
+has `category` `other` and the `summary` "Used the <skill> skill", never
+its arguments.
 
 A helper agent the agent starts (a Claude Code `Agent` call, a Codex
 subagent) is a `subagent` item, live and in history, from either agent.

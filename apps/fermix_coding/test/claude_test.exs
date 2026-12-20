@@ -756,6 +756,10 @@ defmodule FermixCoding.ClaudeTest do
     {_, plan} = step(s, id, "p1", "ExitPlanMode", %{"plan" => "## Plan\n\n1. Retry"})
     assert %{"kind" => "tool", "category" => "plan", "summary" => "Proposed a plan"} = plan
     refute plan["summary"] =~ "Retry"
+    skill = %{"skill" => "update-config", "args" => "allow npm commands"}
+    {_, used} = step(s, id, "k1", "Skill", skill)
+    assert %{"category" => "other", "summary" => "Used the update-config skill"} = used
+    refute used["summary"] =~ "npm"
   end
 
   test "the agent's todo list arrives as the turn's one checklist, after its call" do

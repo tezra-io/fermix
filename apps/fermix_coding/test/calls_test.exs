@@ -57,6 +57,14 @@ defmodule FermixCoding.CallsTest do
     assert Calls.claude("ExitPlanMode", %{"plan" => "secret"}, @dir) ==
              %{"category" => "plan", "summary" => "Proposed a plan"}
 
+    skill = %{"skill" => "update-config", "args" => "secret"}
+
+    assert Calls.claude("Skill", skill, @dir) ==
+             %{"category" => "other", "summary" => "Used the update-config skill"}
+
+    assert Calls.claude("Skill", %{"skill" => String.duplicate("s", 121)}, @dir) ==
+             %{"category" => "other"}
+
     assert Calls.claude("Bash", "not a map", @dir) == %{"category" => "run"}
   end
 
