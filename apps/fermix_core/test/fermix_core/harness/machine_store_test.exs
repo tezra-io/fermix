@@ -35,7 +35,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       assert MachineStore.status(server: store) == :open
       assert File.stat!(ctx.path).mode |> Bitwise.band(0o777) == 0o600
       assert File.stat!(Path.dirname(ctx.path)).mode |> Bitwise.band(0o777) == 0o700
-      assert versions(ctx.path) == Enum.to_list(1..22)
+      assert versions(ctx.path) == Enum.to_list(1..23)
     end
 
     test "opening it again runs the migrations again and changes nothing", ctx do
@@ -46,7 +46,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       again = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
 
       assert MachineStore.status(server: again) == :open
-      assert versions(ctx.path) == Enum.to_list(1..22)
+      assert versions(ctx.path) == Enum.to_list(1..23)
       assert {:ok, %{"codex" => %{run_id: "hr_0a1b2c3d4e5f"}}} = MachineStore.marks(server: again)
     end
 
@@ -71,6 +71,28 @@ defmodule FermixCore.Harness.MachineStoreTest do
         {:ok, rows} = Sqlite3.fetch_all(conn, stmt)
         :ok = Sqlite3.release(conn, stmt)
         assert rows == [["a", 1, 1, 2], ["b", 1, 0, 2], ["c", 0, 0, 1], ["d", 0, 0, 1]]
+      after
+        :ok = Sqlite3.close(conn)
+      end
+    end
+
+    test "a session the owner filed before titles had their own mark keeps its title" do
+      {:ok, conn} = Sqlite3.open(":memory:")
+
+      try do
+        assert :ok =
+                 Sqlite3.execute(conn, """
+                 CREATE TABLE coding_tasks(task_id TEXT PRIMARY KEY,membership TEXT NOT NULL);
+                 INSERT INTO coding_tasks VALUES('a','manual'),('b','discovered'),('c','none'),
+                   ('d','explicit');
+                 """)
+
+        assert :ok = Sqlite3.execute(conn, Schema.owner_titles())
+
+        {:ok, stmt} = Sqlite3.prepare(conn, "SELECT task_id,named FROM coding_tasks ORDER BY 1")
+        {:ok, rows} = Sqlite3.fetch_all(conn, stmt)
+        :ok = Sqlite3.release(conn, stmt)
+        assert rows == [["a", 1], ["b", 0], ["c", 0], ["d", 0]]
       after
         :ok = Sqlite3.close(conn)
       end

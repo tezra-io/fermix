@@ -411,11 +411,14 @@ defmodule FermixCore.Coding.Store.Catalog do
   end
 
   # A session's time is when it last did something. A pin, a name, an
-  # archive or a project is the owner's filing: the revision tells clients.
+  # archive or a project is the owner's: the revision tells clients. A name
+  # makes the title the owner's (`named`); an archive or a project is
+  # filing (`membership` manual), which leaves the title to the agent.
   def execute(conn, {:update, s, req}) when is_map(req) do
     sql = """
-    UPDATE coding_tasks SET title=COALESCE(?1,title),pinned=COALESCE(?2,pinned),
-      archived=COALESCE(?3,archived),membership=CASE WHEN ?4=1 OR ?1 IS NOT NULL OR ?3 IS NOT NULL THEN 'manual' ELSE membership END,
+    UPDATE coding_tasks SET title=COALESCE(?1,title),named=CASE WHEN ?1 IS NOT NULL THEN 1 ELSE named END,
+      pinned=COALESCE(?2,pinned),archived=COALESCE(?3,archived),
+      membership=CASE WHEN ?4=1 OR ?3 IS NOT NULL THEN 'manual' ELSE membership END,
       project_id=CASE WHEN ?4=1 THEN ?5 ELSE project_id END, revision=revision+1
       WHERE home=?6 AND owner=?7 AND task_id=?8 AND revision=?9
       AND NOT EXISTS(SELECT 1 FROM coding_turns WHERE task_id=?8 AND ended_at IS NULL)

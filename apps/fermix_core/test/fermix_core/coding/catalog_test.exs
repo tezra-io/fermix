@@ -110,6 +110,52 @@ defmodule FermixCore.Coding.CatalogTest do
     end
   end
 
+  test "an archive or a move leaves a session's title to its agent; a rename makes it the owner's",
+       ctx do
+    s = ctx.source
+    id = discovered(ctx, s)
+
+    update(ctx, s, id, %{"archived" => true})
+    update(ctx, s, id, %{"ungrouped" => true})
+    assert observed_title(ctx, s, id, "The agent's name", 6) == "The agent's name"
+
+    update(ctx, s, id, %{"title" => "The owner's name"})
+    assert observed_title(ctx, s, id, "The agent's later name", 7) == "The owner's name"
+  end
+
+  test "a rename leaves a session found on the computer archived as its agent archives it", ctx do
+    s = ctx.source
+    id = discovered(ctx, s)
+
+    update(ctx, s, id, %{"title" => "The owner's name"})
+
+    assert {:ok, 1} =
+             catalog(ctx, {:delta, s, [%{entry(5, ctx) | archived: true, updated_at: 6}]})
+
+    assert {:ok, %{rows: [%{task_id: ^id, title: "The owner's name"}]}} =
+             catalog(ctx, {:list, s, %{archived: true}})
+  end
+
+  defp discovered(ctx, s) do
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    assert {:ok, 1} = catalog(ctx, {:delta, s, [entry(5, ctx)]})
+    assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
+    assert {:ok, %{rows: [%{task_id: id}]}} = catalog(ctx, {:list, s, %{}})
+    id
+  end
+
+  defp update(ctx, s, id, change) do
+    assert {:ok, %{revision: rev}} = catalog(ctx, {:open, s, id})
+    request = Map.merge(change, %{"task_id" => id, "expected_rev" => rev})
+    assert {:ok, _} = catalog(ctx, {:update, s, request})
+  end
+
+  defp observed_title(ctx, s, id, title, n) do
+    assert {:ok, _} = catalog(ctx, {:delta, s, [%{entry(5, ctx) | title: title, updated_at: n}]})
+    assert {:ok, %{title: shown}} = catalog(ctx, {:open, s, id})
+    shown
+  end
+
   test "Claude's interrupt lines after a turn open no turn of their own", ctx do
     s = %{ctx.source | vendor: "claude"}
     id = "1a2b3c4d-0001-4e5f-8a9b-0c1d2e3f4a02"

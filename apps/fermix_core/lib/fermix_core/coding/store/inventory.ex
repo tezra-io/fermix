@@ -21,7 +21,7 @@ defmodule FermixCore.Coding.Store.Inventory do
   SELECT 1 FROM coding_reservations g WHERE g.holder=coding_threads.thread_id
     AND g.state IN ('idle','releasing','fenced')
   """
-  @title "CASE WHEN membership='manual' THEN title ELSE COALESCE(?1,title) END"
+  @title "CASE WHEN named=1 THEN title ELSE COALESCE(?1,title) END"
   @archived "CASE WHEN membership='discovered' THEN ?3 ELSE archived END"
 
   @doc "The handle of a working directory no grant can cover: gone, or one Code never opens."

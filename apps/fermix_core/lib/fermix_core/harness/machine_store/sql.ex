@@ -34,7 +34,10 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   # an engine without it never reads: floor 0. 21 adds the vendor's own
   # names for its models, a table an engine without it never reads: floor 0.
   # 22 marks another app's hold quiet, a column whose default reads as the
-  # working hold an engine without it assumes for every hold: floor 0.
+  # working hold an engine without it assumes for every hold: floor 0. 23
+  # marks a title as the owner's, a column with a default an engine without
+  # it never reads, which reads the title from the owner's filing as
+  # before: floor 0.
   @migrations [
     {2, 2, &Schema.device/0},
     {3, 0, &Schema.catalog/0},
@@ -56,7 +59,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     {19, 0, &StoreFloor.schema/0},
     {20, 0, &Schema.vendor_message/0},
     {21, 0, &Schema.model_labels/0},
-    {22, 0, &Schema.quiet_hold/0}
+    {22, 0, &Schema.quiet_hold/0},
+    {23, 0, &Schema.owner_titles/0}
   ]
   @schema_version elem(List.last(@migrations), 0)
   @floors Map.new([{1, 0} | Enum.map(@migrations, fn {v, floor, _ddl} -> {v, floor} end)])

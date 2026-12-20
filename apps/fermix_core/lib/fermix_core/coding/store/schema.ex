@@ -199,6 +199,21 @@ defmodule FermixCore.Coding.Store.Schema do
   end
 
   @doc """
+  Whether a session's title is the owner's own (`named` 1), which the
+  agent's title never replaces; an archive or a project is filing and leaves
+  the title to the agent. A session the owner filed before this mark counted
+  a rename, an archive and a project alike (`membership` manual), so it
+  keeps its title.
+  """
+  @spec owner_titles() :: String.t()
+  def owner_titles do
+    """
+    ALTER TABLE coding_tasks ADD COLUMN named INTEGER NOT NULL DEFAULT 0;
+    UPDATE coding_tasks SET named=1 WHERE membership='manual';
+    """
+  end
+
+  @doc """
   Whether the other app that holds a session (`holder` external) sits at its
   prompt, working in none of it: 1 for a Claude session Claude Code's live
   list reports idle, 0 for any other hold.

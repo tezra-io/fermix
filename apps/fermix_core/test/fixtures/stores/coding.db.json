@@ -262,7 +262,8 @@
       "purpose": "TEXT",
       "parent_task": "TEXT",
       "source_turn": "TEXT",
-      "updated_at": "INTEGER NOT NULL"
+      "updated_at": "INTEGER NOT NULL",
+      "named": "INTEGER NOT NULL DEFAULT 0"
     },
     "coding_threads": {
       "thread_id": "TEXT PRIMARY KEY 1",
@@ -482,7 +483,7 @@
       "triggers": {}
     },
     "coding_tasks": {
-      "sql": "CREATE TABLE coding_tasks (\n  task_id TEXT PRIMARY KEY, home TEXT NOT NULL, owner TEXT NOT NULL, folder_id TEXT NOT NULL,\n  worktree_root TEXT NOT NULL, title TEXT NOT NULL, primary_thread TEXT NOT NULL UNIQUE,\n  project_id TEXT, membership TEXT NOT NULL, revision INTEGER NOT NULL,\n  pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0,\n  source_task TEXT, source_revision INTEGER, artifact_id TEXT, purpose TEXT,\n  parent_task TEXT, source_turn TEXT, updated_at INTEGER NOT NULL,\n  CHECK(membership != 'explicit' OR project_id IS NOT NULL)\n)",
+      "sql": "CREATE TABLE coding_tasks (\n  task_id TEXT PRIMARY KEY, home TEXT NOT NULL, owner TEXT NOT NULL, folder_id TEXT NOT NULL,\n  worktree_root TEXT NOT NULL, title TEXT NOT NULL, primary_thread TEXT NOT NULL UNIQUE,\n  project_id TEXT, membership TEXT NOT NULL, revision INTEGER NOT NULL,\n  pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0,\n  source_task TEXT, source_revision INTEGER, artifact_id TEXT, purpose TEXT,\n  parent_task TEXT, source_turn TEXT, updated_at INTEGER NOT NULL, named INTEGER NOT NULL DEFAULT 0,\n  CHECK(membership != 'explicit' OR project_id IS NOT NULL)\n)",
       "indexes": {
         "coding_recent": "CREATE INDEX coding_recent ON coding_tasks(home, owner, updated_at DESC, task_id)"
       },
