@@ -141,8 +141,12 @@ defmodule FermixCoding.ClaudeTest do
                "request" => call
              })
 
-    assert [%{"rule" => details}] = Enum.filter(card["choices"], &(&1["kind"] == "save_rule"))
+    assert [%{"rule" => details} = saved] =
+             Enum.filter(card["choices"], &(&1["kind"] == "save_rule"))
+
     assert details["match"] == "Bash(make test)" and details["destination"] == "localSettings"
+    # The engine reads what Claude Code will write from the update it relays.
+    assert saved["update"] == rule
     assert details["impact"] =~ "this project" and details["revoke"] =~ "permissions"
     refute Map.has_key?(hd(card["choices"]), "rule")
   end

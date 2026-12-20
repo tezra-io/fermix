@@ -10,13 +10,23 @@ defmodule FermixCore.Coding.NativeTurnTest do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Segments
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Harness.VendorConfig
   alias FermixCore.Memory.Repo
+  alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.WireSchema
   import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
 
   @session CodingDriver.claude_session()
+  @rule "Bash(python3 -m unittest -v)"
+  # Claude Code's own offer to always allow the unit tests in this project.
+  @always %{
+    "type" => "addRules",
+    "behavior" => "allow",
+    "destination" => "localSettings",
+    "rules" => [%{"toolName" => "Bash", "ruleContent" => "python3 -m unittest -v"}]
+  }
   @schema Path.expand("../../../priv/companion/coding.schema.json", __DIR__)
           |> File.read!()
           |> Jason.decode!()
@@ -301,6 +311,146 @@ defmodule FermixCore.Coding.NativeTurnTest do
 
     assert [%{"response" => %{"request_id" => "req-1", "response" => %{"behavior" => "allow"}}}] =
              lines(ctx, "answers")
+  end
+
+  # Claude Code asks to run the unit tests as call `use`, offering, when
+  # `offer` is true, to always allow them in this project's local settings.
+  defp tests_asked(id, use, offer) do
+    request = %{
+      "subtype" => "can_use_tool",
+      "tool_name" => "Bash",
+      "tool_use_id" => use,
+      "input" => %{"command" => "python3 -m unittest -v"},
+      "permission_suggestions" => if(offer, do: [@always], else: [])
+    }
+
+    {:frame, %{"type" => "control_request", "request_id" => id, "request" => request}}
+  end
+
+  defp tests_ran(use) do
+    ran = %{"type" => "tool_result", "tool_use_id" => use, "content" => "OK"}
+    {:frame, claude(%{"type" => "user", "message" => %{"content" => [ran]}})}
+  end
+
+  # The local settings as Claude Code writes them, holding `rules`.
+  defp saved(rules),
+    do: {:write, ".claude/settings.local.json", Jason.encode!(%{permissions: %{allow: rules}})}
+
+  # Confirms the live card's "Always allow" through its rule preview, as an app does.
+  defp always(ctx, receipt) do
+    assert %{"pending" => [card], "revision" => rev} = detail(ctx, receipt["task_id"])
+    choice = Enum.find(card["choices"], &(&1["kind"] == "save_rule"))
+
+    input = %{
+      "task_id" => receipt["task_id"],
+      "turn_id" => receipt["turn_id"],
+      "expected_rev" => rev,
+      "decision_id" => card["decision_id"],
+      "choice_id" => choice["id"],
+      "digest" => card["digest"]
+    }
+
+    preview = request(ctx.s, "rule_preview", input)
+    assert {:ok, %{"confirmation_id" => token}} = Service.call(ctx.s, preview)
+    Service.call(ctx.s, request(ctx.s, "answer", Map.put(input, "confirmation_id", token)))
+  end
+
+  test "an Always allow the owner confirmed leaves the rest of its turn and its settings alone",
+       ctx do
+    steps = [
+      :handshake,
+      :started,
+      tests_asked("req-1", "b1", true),
+      {:read, "answers"},
+      saved([@rule]),
+      tests_ran("b1"),
+      tests_asked("req-2", "b2", false),
+      {:read, "answers"},
+      tests_ran("b2"),
+      {:frame, claude_result()},
+      {:read, "next"}
+    ]
+
+    receipt = start(ctx, "claude", steps)
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:ok, %{"accepted" => true}} = always(ctx, receipt)
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "allow_once")
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert %{"last_result" => "completed", "configuration_pending" => false} = detail(ctx, id)
+    assert [first, _second] = lines(ctx, "answers")
+    assert get_in(first, ~w(response response updatedPermissions)) == [@always]
+    # The kept session was loaded with the settings as they are now.
+    {pid, _} = owner(ctx, id)
+    dir = PathPolicy.canonical_path(ctx.project)
+    assert {:ok, files} = VendorConfig.project(dir, dir)
+    assert %{rest: {:idle, _}, loaded: %{fingerprint: kept}} = :sys.get_state(pid)
+    assert kept == Protocol.digest(files)
+  end
+
+  test "a rule the owner confirmed and Claude Code saves after its last answer is no settings change",
+       ctx do
+    steps = [
+      :handshake,
+      :started,
+      tests_asked("req-1", "b1", true),
+      {:read, "answers"},
+      saved([@rule]),
+      tests_ran("b1"),
+      {:frame, claude_result()}
+    ]
+
+    receipt = start(ctx, "claude", steps)
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:ok, %{"accepted" => true}} = always(ctx, receipt)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert %{"last_result" => "completed", "configuration_pending" => false} = detail(ctx, id)
+  end
+
+  test "settings that gain more than the rule the owner confirmed are changed access", ctx do
+    steps = [
+      :handshake,
+      :started,
+      tests_asked("req-1", "b1", true),
+      {:read, "answers"},
+      saved([@rule, "Bash(curl:*)"]),
+      tests_ran("b1"),
+      tests_asked("req-2", "b2", false),
+      {:read, "answers"}
+    ]
+
+    receipt = start(ctx, "claude", steps)
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:ok, %{"accepted" => true}} = always(ctx, receipt)
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:error, :access_changed} = answer(ctx, receipt, "allow_once")
+    stop(ctx, receipt)
+    assert %{"configuration_pending" => true} = detail(ctx, id)
+  end
+
+  test "project settings that change with no rule confirmed are changed access", ctx do
+    steps = [
+      :handshake,
+      :started,
+      tests_asked("req-1", "b1", true),
+      {:read, "answers"},
+      saved([@rule]),
+      tests_ran("b1"),
+      tests_asked("req-2", "b2", false),
+      {:read, "answers"}
+    ]
+
+    receipt = start(ctx, "claude", steps)
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "allow_once")
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:error, :access_changed} = answer(ctx, receipt, "allow_once")
+    stop(ctx, receipt)
+    assert %{"configuration_pending" => true} = detail(ctx, id)
   end
 
   test "a Codex helper's approved command resolves its card and the turn completes", ctx do

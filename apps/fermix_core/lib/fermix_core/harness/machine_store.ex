@@ -153,6 +153,13 @@ defmodule FermixCore.Harness.MachineStore do
          do: call({:sql, :operation, [{:config_review, {:pending, dir, thread}}]}, opts)
   end
 
+  def operation({:config_review, {:absorb, turn, dir, from, to}}, opts)
+      when is_binary(dir) and is_list(opts) do
+    with {:ok, [physical]} <- Workspace.physical_roots([dir]),
+         do:
+           call({:sql, :operation, [{:config_review, {:absorb, turn, physical, from, to}}]}, opts)
+  end
+
   def operation(op, opts) when (is_atom(op) or is_tuple(op)) and is_list(opts),
     do: call({:sql, :operation, [op]}, opts)
 

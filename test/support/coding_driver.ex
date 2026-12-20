@@ -73,13 +73,14 @@ defmodule FermixTestSupport.CodingDriver do
   @typedoc """
   One step of a scripted provider CLI: print a provider frame, print one
   whose `@@FILL@@` is that many bytes of filler, read the driver's next
-  line into a file of the checkout, or answer a handshake as the vendor's
-  CLI does.
+  line into a file of the checkout, write a file of the checkout as the
+  vendor's CLI would, or answer a handshake as the vendor's CLI does.
   """
   @type step ::
           {:frame, map()}
           | {:long, map(), pos_integer()}
           | {:read, String.t()}
+          | {:write, String.t(), String.t()}
           | {:stderr, String.t()}
           | {:exit, 0..255}
           | :handshake
@@ -125,6 +126,9 @@ defmodule FermixTestSupport.CodingDriver do
 
   defp step(_vendor, {:read, name}, _cwd),
     do: ~s(IFS= read -r line; printf '%s\\n' "$line" >> #{name})
+
+  defp step(_vendor, {:write, rel, text}, _cwd) when is_binary(rel) and is_binary(text),
+    do: "mkdir -p #{shell(Path.dirname(rel))}; printf '%s' #{shell(text)} > #{shell(rel)}"
 
   defp step(_vendor, {:long, frame, bytes}, _cwd) when is_integer(bytes) and bytes > 0 do
     [head, tail] = frame |> Jason.encode!() |> String.split(@fill, parts: 2)

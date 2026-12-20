@@ -238,7 +238,10 @@ defmodule FermixCore.Coding.Executor.Live do
       binding: nil,
       seen: nil,
       rest: nil,
-      loaded: nil
+      loaded: nil,
+      # The rule the owner confirmed that Claude Code has yet to be seen
+      # saving in the project's settings (`config/2`), in memory only.
+      saving: nil
     }
   end
 
@@ -266,7 +269,7 @@ defmodule FermixCore.Coding.Executor.Live do
     worker = Keyword.get(s.scope.opts, :worker, WorkerManager)
 
     case authorized(s) do
-      :ok ->
+      {:ok, s} ->
         launch = WorkerManager.request(spec(s, program), worker)
         token = make_ref()
         Process.send_after(self(), {:handshake, token}, @handshake_ms)
@@ -283,7 +286,7 @@ defmodule FermixCore.Coding.Executor.Live do
   def handle_continue(:resume, s) do
     dispatch = {:dispatch, s.r.thread_id, s.r.generation, s.stream.generation, s.stream.pgid}
 
-    with :ok <- authorized(s),
+    with {:ok, s} <- authorized(s),
          {:ok, :dispatching} <- MachineStore.operation(dispatch, server: s.scope.store) do
       token = make_ref()
       Process.send_after(self(), {:handshake, token}, @handshake_ms)
@@ -416,25 +419,17 @@ defmodule FermixCore.Coding.Executor.Live do
     do: {:reply, {:error, :already_terminal}, s}
 
   def handle_call({:control, actor, _, %{"type" => "coding_rule_preview"} = req}, _, s) do
-    result =
-      with {:ok, card} <- Map.fetch(s.cards, req["decision_id"]),
-           false <- Map.get(card, :answered, false),
-           :ok <- authorized(s),
-           {:ok, :current} <- transition(s, {:rule_preview, req["expected_rev"]}) do
-        Decision.preview(card, req, actor)
-      else
-        {:error, why} -> {:error, why}
-        _ -> {:error, :already_resolved}
-      end
-
-    {:reply, result, s}
+    with {:ok, card} <- open_card(s, req["decision_id"]),
+         {:ok, s} <- authorized(s) do
+      {:reply, preview(s, card, req, actor), s}
+    else
+      {:error, why} -> {:reply, {:error, why}, s}
+    end
   end
 
   def handle_call({:control, actor, _, %{"type" => "coding_answer"} = req}, _, s) do
-    case answer(s, actor, req) do
-      {:ok, next} -> {:reply, {:ok, %{accepted: true}}, next}
-      {:error, reason} -> {:reply, {:error, reason}, s}
-    end
+    {reply, next} = answer(s, actor, req)
+    {:reply, reply, next}
   end
 
   def handle_call({:control, _, _, %{"type" => "coding_cancel"} = req}, _, s) do
@@ -452,12 +447,19 @@ defmodule FermixCore.Coding.Executor.Live do
   # at a time. Its caller is answered once the provider takes it or refuses.
   def handle_call({:control, _, _, %{"type" => "coding_steer"} = req}, from, s) do
     with true <- s.steer and s.started and s.cards == %{} and is_nil(s.steering),
-         :ok <- authorized(s),
-         {:ok, :current} <- transition(s, {:steer, req["expected_rev"]}),
+         {:ok, s} <- authorized(s) do
+      steer(s, from, req)
+    else
+      false -> {:reply, {:error, :steering_unavailable}, s}
+      {:error, reason} -> {:reply, {:error, reason}, s}
+    end
+  end
+
+  defp steer(s, from, req) do
+    with {:ok, :current} <- transition(s, {:steer, req["expected_rev"]}),
          :ok <- input(s, %{type: "steer", text: req["text"]}) do
       {:noreply, %{s | steering: {from, req["text"]}}}
     else
-      false -> {:reply, {:error, :steering_unavailable}, s}
       {:error, reason} -> {:reply, {:error, reason}, s}
     end
   end
@@ -597,7 +599,7 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   defp event(%{bound: false, resume_cli: nil} = s, %{"type" => "bound", "native_id" => id} = ev) do
-    with :ok <- authorized(s),
+    with {:ok, s} <- authorized(s),
          {:ok, :running} <-
            transition(s, {:bound, id, ev["model"], ev["model_provider"], ev["effective"]}),
          {:ok, text} <- instruction(s),
@@ -771,52 +773,128 @@ defmodule FermixCore.Coding.Executor.Live do
     {:ok, %{updated | activity_tick: tick, positions: changed}}
   end
 
-  defp answer(s, actor, req) do
-    with {:ok, card} <- Map.fetch(s.cards, req["decision_id"]),
-         false <- Map.get(card, :answered, false),
-         {:ok, response} <- Decision.answer(card, req, actor),
-         :ok <- authorized(s),
-         {:ok, :claimed} <- transition(s, {:claim, card.id, card.digest, card.worker, actor, req}) do
-      respond(s, card, response)
-    else
-      {:error, reason} -> {:error, reason}
-      _ -> {:error, :already_resolved}
+  defp open_card(s, id) do
+    case s.cards[id] do
+      %{answered: true} -> {:error, :already_resolved}
+      %{} = card -> {:ok, card}
+      nil -> {:error, :already_resolved}
     end
   end
 
-  defp respond(s, card, response) do
+  defp preview(s, card, req, actor) do
+    with {:ok, :current} <- transition(s, {:rule_preview, req["expected_rev"]}),
+         do: Decision.preview(card, req, actor)
+  end
+
+  # The reply and the state the turn goes on with: access checked again may
+  # have taken the rule the owner confirmed as the turn's own.
+  defp answer(s, actor, req) do
+    with {:ok, card} <- open_card(s, req["decision_id"]),
+         {:ok, response} <- Decision.answer(card, req, actor),
+         {:ok, s} <- authorized(s) do
+      claim(s, card, actor, req, response)
+    else
+      {:error, reason} -> {{:error, reason}, s}
+    end
+  end
+
+  defp claim(s, card, actor, req, response) do
+    case transition(s, {:claim, card.id, card.digest, card.worker, actor, req}) do
+      {:ok, :claimed} -> respond(s, card, card.choices[req["choice_id"]], response)
+      {:error, reason} -> {{:error, reason}, s}
+    end
+  end
+
+  defp respond(s, card, choice, response) do
+    saving = saving(s, choice)
+
     case input(s, response) do
       :ok ->
-        {:ok, put_in(s.cards[card.id], Map.put(card, :answered, true))}
+        answered = put_in(s.cards[card.id], Map.put(card, :answered, true))
+        {{:ok, %{accepted: true}}, %{answered | saving: saving}}
 
       {:error, _reason} ->
         send(self(), :answer_failed)
-        {:error, :outcome_unknown}
+        {{:error, :outcome_unknown}, s}
     end
   end
 
-  # Access is checked again before a launch, a resume, the prompt, a steer
-  # and an answer. A folder or grant that changed (`@access_changes`),
-  # project settings that changed, or a grant withdrawn or moved on is
-  # changed access. Any other reason passes as it came, for each caller to
-  # name: a store fault, a folder the computer may not read, or settings it
-  # cannot verify, none of which is a change of access.
+  # A confirmed rule Claude Code saves in a watched project file: what that
+  # file holds, read just before the answer is relayed, from the update the
+  # driver relays. Any other answer leaves what was known before it.
+  defp saving(s, %{"kind" => "save_rule", "update" => update, "rule" => %{"match" => match}}) do
+    case VendorConfig.saved_rule(s.c.vendor_config, s.c.cwd, update, match) do
+      {:ok, saving} ->
+        saving
+
+      :none ->
+        s.saving
+
+      {:error, reason} ->
+        Logger.warning(
+          "Coding turn #{s.r.turn_id}: the rule it saves cannot be checked (#{inspect(reason)}); a change to its settings is changed access"
+        )
+
+        s.saving
+    end
+  end
+
+  defp saving(s, _choice), do: s.saving
+
+  # Access is checked again before a launch, a resume, the prompt, a steer,
+  # a rule preview and an answer. A folder or grant that changed
+  # (`@access_changes`), project settings that changed (`config/2`), or a
+  # grant withdrawn or moved on is changed access. Any other reason passes
+  # as it came, for each caller to name: a store fault, a folder the
+  # computer may not read, or settings it cannot verify, none of which is a
+  # change of access. The turn goes on with the state the check returns.
   defp authorized(s) do
     with :ok <- Folders.recheck(s.c, s.scope, s.scope.opts),
-         {:ok, fingerprint} <- VendorConfig.project(s.c.root, s.c.cwd),
-         true <- Protocol.digest(fingerprint) == s.c.fingerprint,
+         {:ok, files} <- VendorConfig.project(s.c.root, s.c.cwd),
+         {:ok, s} <- config(s, files),
          {:ok, %{approved: true, revision: rev}} <-
            MachineStore.operation(
              {:catalog, {:folder, s.scope, s.c.folder_id}},
              server: s.scope.store
            ),
          true <- rev == s.c.folder_revision do
-      :ok
+      {:ok, s}
     else
       false -> {:error, :access_changed}
       {:ok, %{approved: false}} -> {:error, :access_changed}
       {:error, reason} when reason in @access_changes -> {:error, :access_changed}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # The project's settings as `files` finds them: as the turn last saw them,
+  # or differing by exactly the rule the owner confirmed in this turn, saved
+  # where Claude Code saves it, which the turn then takes as its own, in its
+  # settings review too. Any other difference is changed access.
+  defp config(s, files) do
+    cond do
+      Protocol.digest(files) == s.c.fingerprint -> {:ok, s}
+      saved?(s, files) -> adopt(s, files)
+      true -> {:error, :access_changed}
+    end
+  end
+
+  defp saved?(%{saving: nil}, _files), do: false
+  defp saved?(s, files), do: VendorConfig.rule_saved?(s.c.vendor_config, files, s.saving)
+
+  defp adopt(%{saving: %{dir: dir}} = s, files) do
+    move = {:absorb, s.r.turn_id, dir, s.c.vendor_config[dir], files[dir]}
+
+    case MachineStore.operation({:config_review, move}, server: s.scope.store) do
+      {:ok, :absorbed} ->
+        c = %{s.c | vendor_config: files, fingerprint: Protocol.digest(files)}
+        {:ok, %{s | c: c, saving: nil}}
+
+      {:error, :stale_config} ->
+        {:error, :access_changed}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -849,11 +927,30 @@ defmodule FermixCore.Coding.Executor.Live do
 
   defp unconfirmed(s, why), do: settle(s, "unknown", why, :fence)
 
-  # An incomplete comparison leaves the review pending, including after a crash.
-  defp final_config(c) do
-    case VendorConfig.project(c.root, c.cwd) do
-      {:ok, files} -> files
-      {:error, reason} -> {:unverified, reason}
+  # An incomplete comparison leaves the review pending, including after a
+  # crash. Settings that hold no more than the rule the owner confirmed are
+  # the turn's own first (`config/2`); any other change is the review's.
+  defp final_config(s) do
+    case VendorConfig.project(s.c.root, s.c.cwd) do
+      {:ok, files} -> {settled(s, files), files}
+      {:error, reason} -> {s, {:unverified, reason}}
+    end
+  end
+
+  defp settled(s, files) do
+    case config(s, files) do
+      {:ok, next} ->
+        next
+
+      {:error, :access_changed} ->
+        s
+
+      {:error, reason} ->
+        Logger.warning(
+          "Coding turn #{s.r.turn_id}: the rule it saved could not be taken as its own (#{inspect(reason)}); its settings review shows the change"
+        )
+
+        s
     end
   end
 
@@ -884,7 +981,7 @@ defmodule FermixCore.Coding.Executor.Live do
   defp record(s, outcome, reason, release) do
     # A steer the provider never answered before its turn ended was not read.
     {:ok, s} = if s.steering, do: refused_steer(s), else: {:ok, s}
-    current = if release != :fence, do: final_config(s.c)
+    {s, current} = if release != :fence, do: final_config(s), else: {s, nil}
 
     record =
       Map.merge(s.r, %{
@@ -932,7 +1029,16 @@ defmodule FermixCore.Coding.Executor.Live do
 
     token = make_ref()
     Process.send_after(self(), {:expire, token}, @retain_ms)
-    kept = %{rest: {:idle, token}, loaded: loaded, cards: %{}, activity_tick: nil, positions: %{}}
+
+    kept = %{
+      rest: {:idle, token},
+      loaded: loaded,
+      cards: %{},
+      activity_tick: nil,
+      positions: %{},
+      saving: nil
+    }
+
     {:noreply, Map.merge(Map.drop(s, [:phone, :desktop, :prompt]), kept)}
   end
 

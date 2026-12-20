@@ -27,6 +27,16 @@ defmodule FermixCore.Harness.VendorConfig do
   diff would. A file planted deeper than the run's cwd, for a later run started
   further down the tree, is outside the watch.
 
+  One change is not flagged, in a Code turn alone: the "Always allow" rule the
+  owner has just confirmed, which Claude Code saves into
+  `.claude/settings.local.json` or `.claude/settings.json` in its cwd. The turn
+  reads that file just before it relays the answer (`saved_rule/4`), and takes
+  a changed fingerprint as its own only when that one file alone changed and
+  now holds exactly what it held plus that one rule in `permissions.allow`
+  (`rule_saved?/3`). This is still a whole-file comparison, against the one
+  content the owner approved a moment before, so any other edit in the same
+  window, to that file or another, is still a change.
+
   A fingerprint is `%{dir => %{relative_path => entry}}`, where an entry is a
   content hash for a regular file (a symlink is followed, as the CLI follows it)
   or a marker for anything else; an absent file has no entry. A directory with
@@ -52,6 +62,13 @@ defmodule FermixCore.Harness.VendorConfig do
   @files ~w(.claude/settings.json .claude/settings.local.json .mcp.json .codex/config.toml
             .codex/hooks.json .vscode/tasks.json .vscode/settings.json)
   @trees ~w(.agents)
+  # Where in its cwd Claude Code saves an "Always allow" rule, by the
+  # destination its own permission update names. Its other destinations,
+  # this session and the user's own settings, are no project file.
+  @rule_files %{
+    "localSettings" => ".claude/settings.local.json",
+    "projectSettings" => ".claude/settings.json"
+  }
 
   # The `.agents` walk visits at most this many entries (files and directories)
   # at most this deep, in sorted order, so a huge or hostile tree costs admission
@@ -66,6 +83,16 @@ defmodule FermixCore.Harness.VendorConfig do
   @type change :: %{String.t() => String.t() | boolean() | nil}
   @type changes :: %{String.t() => %{String.t() => change()}}
   @type unresolved :: %{run_id: String.t(), changes: changes()}
+  @typedoc """
+  A rule Claude Code is to save: its directory and file, the rule as it
+  writes it, and the file's JSON object just before (`:absent` for none).
+  """
+  @type saved_rule :: %{
+          dir: String.t(),
+          file: String.t(),
+          rule: String.t(),
+          before: map() | :absent
+        }
 
   @doc """
   Fingerprints the auto-executing vendor config a run in `cwd` could obey: in
@@ -128,6 +155,131 @@ defmodule FermixCore.Harness.VendorConfig do
       _ -> {:halt, {:error, :config_unverifiable}}
     end
   end
+
+  @doc """
+  What Claude Code saves for an "Always allow" whose own permission `update`
+  adds the one rule `match` to a watched file in `cwd`: that file with its
+  JSON object as `fingerprint` (a `project/2` result) holds it. `:none` for
+  an update that saves no one rule in a watched file (this session, the
+  user's own settings, another vendor's); an error when the file cannot be
+  bound to that fingerprint. Reads one file.
+  """
+  @spec saved_rule(fingerprint(), String.t(), map(), String.t()) ::
+          {:ok, saved_rule()} | :none | {:error, atom()}
+  def saved_rule(
+        fingerprint,
+        cwd,
+        %{
+          "type" => "addRules",
+          "behavior" => "allow",
+          "destination" => destination,
+          "rules" => [%{"toolName" => tool, "ruleContent" => content}]
+        },
+        match
+      )
+      when is_map(fingerprint) and is_binary(cwd) and is_map_key(@rule_files, destination) and
+             is_binary(tool) and is_binary(content) and is_binary(match) do
+    dir = PathPolicy.canonical_path(cwd)
+    file = Map.fetch!(@rule_files, destination)
+    rule = tool <> "(" <> content <> ")"
+
+    with :ok <- check(rule == match, :rule_mismatch),
+         :ok <- check(is_map_key(fingerprint, dir), :config_unverifiable),
+         {:ok, held, digest} <- settings(Path.join(dir, file)),
+         :ok <- check(digest == fingerprint[dir][file], :config_changed),
+         {:ok, before} <- object(held) do
+      {:ok, %{dir: dir, file: file, rule: rule, before: before}}
+    end
+  end
+
+  def saved_rule(fingerprint, cwd, update, match)
+      when is_map(fingerprint) and is_binary(cwd) and is_map(update) and is_binary(match),
+      do: :none
+
+  @doc """
+  Whether `now` differs from `before` (both `project/2` results) by exactly
+  the rule `saved` names: only its one file in its one directory changed,
+  and that file now holds the JSON object it held with the rule added to
+  `permissions.allow`, every other key and value as it was. A file that was
+  absent holds that rule alone. Reads that one file.
+  """
+  @spec rule_saved?(fingerprint(), fingerprint(), saved_rule()) :: boolean()
+  def rule_saved?(before, now, %{dir: dir, file: file, rule: rule, before: was})
+      when is_map(before) and is_map(now) and is_binary(rule) do
+    with true <- Map.delete(before, dir) == Map.delete(now, dir),
+         %{^dir => old} <- before,
+         %{^dir => new} <- now,
+         true <- Map.delete(old, file) == Map.delete(new, file),
+         {:ok, held, digest} <- settings(Path.join(dir, file)),
+         true <- digest == new[file],
+         {:ok, %{} = content} <- object(held) do
+      holds_rule?(content, was, rule)
+    else
+      _ -> false
+    end
+  end
+
+  defp check(true, _why), do: :ok
+  defp check(false, why), do: {:error, why}
+
+  # A watched settings file's bytes and the entry its fingerprint gives
+  # them, or `:absent` with none. Only a regular file is ever opened.
+  defp settings(path) do
+    case File.stat(path) do
+      {:ok, %File.Stat{type: :regular, size: size}} when size <= @file_max_bytes ->
+        bounded(path)
+
+      {:error, reason} when reason in [:enoent, :enotdir] ->
+        {:ok, :absent, nil}
+
+      _ ->
+        {:error, :config_unverifiable}
+    end
+  end
+
+  defp bounded(path) do
+    case File.open(path, [:read, :binary], &IO.binread(&1, @file_max_bytes + 1)) do
+      {:ok, bytes} when is_binary(bytes) and byte_size(bytes) <= @file_max_bytes ->
+        {:ok, bytes, hash(bytes)}
+
+      {:ok, :eof} ->
+        {:ok, "", hash("")}
+
+      _ ->
+        {:error, :config_unverifiable}
+    end
+  end
+
+  defp object(:absent), do: {:ok, :absent}
+
+  defp object(bytes) do
+    case Jason.decode(bytes) do
+      {:ok, %{} = object} -> {:ok, object}
+      _ -> {:error, :invalid_settings}
+    end
+  end
+
+  # Set membership for `permissions.allow` alone, where Claude Code may put
+  # the rule anywhere. Every other key and value is compared whole.
+  defp holds_rule?(content, :absent, rule),
+    do: content == %{"permissions" => %{"allow" => [rule]}}
+
+  defp holds_rule?(%{"permissions" => %{"allow" => allow} = granted} = content, was, rule)
+       when is_list(allow) do
+    case Map.get(was, "permissions", %{}) do
+      %{} = held ->
+        allowed = Map.get(held, "allow", [])
+
+        is_list(allowed) and MapSet.new(allow) == MapSet.put(MapSet.new(allowed), rule) and
+          Map.delete(granted, "allow") == Map.delete(held, "allow") and
+          Map.delete(content, "permissions") == Map.delete(was, "permissions")
+
+      _ ->
+        false
+    end
+  end
+
+  defp holds_rule?(_content, _was, _rule), do: false
 
   @doc """
   Re-fingerprints the directories of `start` and returns what changed since, per

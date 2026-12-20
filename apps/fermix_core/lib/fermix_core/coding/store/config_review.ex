@@ -2,7 +2,9 @@ defmodule FermixCore.Coding.Store.ConfigReview do
   @moduledoc """
   The executing computer checks project startup files, independently of
   the personal sandbox. Keep only fingerprints. The baseline is committed
-  with admission and the comparison with settlement. Recovery without a
+  with admission and the comparison with settlement. In between, a running
+  turn moves its baseline only to settings that differ by no more than the
+  rule its owner confirmed (`Harness.VendorConfig`). Recovery without a
   final comparison leaves a pending check, even after the writer exits.
   This module is the records, run inside `Harness.MachineStore`; the
   executor's launch guard and the review a person answers are
@@ -123,6 +125,30 @@ defmodule FermixCore.Coding.Store.ConfigReview do
 
   def execute(conn, {:pending, root, thread}) when is_binary(root) do
     with :ok <- Admission.quiescent(conn, root, thread), do: pending(conn, [root])
+  end
+
+  # A running turn takes the settings that hold only the rule its owner
+  # confirmed as its own (`Harness.VendorConfig.rule_saved?/3`): its watch
+  # on that one directory moves from what it saw to them, so settlement
+  # compares from there. A watch that saw anything else moves nothing.
+  def execute(conn, {:absorb, id, dir, from, to})
+      when is_binary(id) and is_binary(dir) and is_map(from) and is_map(to) do
+    watch = " WHERE source='code' AND operation=? AND directory=? AND state='watching'"
+    seen = "SELECT baseline FROM coding_config_reviews" <> watch
+    move = "UPDATE coding_config_reviews SET baseline=?" <> watch
+
+    DB.in_transaction(conn, fn ->
+      with {:ok, [[json]]} <- DB.query_all(conn, seen, [id, dir]),
+           {:ok, ^from} <- Jason.decode(json),
+           {:ok, data} <- Jason.encode(to),
+           {:ok, 1} <- DB.execute_changes(conn, move, [data, id, dir]) do
+        {:ok, :absorbed}
+      else
+        {:error, %Jason.DecodeError{}} -> {:error, :invalid_config_check}
+        {:error, reason} -> {:error, reason}
+        _ -> {:error, :stale_config}
+      end
+    end)
   end
 
   def execute(conn, {:resolve_run, id, state})

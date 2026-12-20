@@ -127,9 +127,11 @@ defmodule FermixCoding.Driver do
     end
   end
 
+  # A saved rule also carries the native update its answer relays, which
+  # the engine reads to know what the vendor will write, never to answer.
   defp choice({"save_rule", label, action, rule}, map) do
     {entry, replies} = choice({"save_rule", label, action}, map)
-    {Map.put(entry, "rule", rule), replies}
+    {Map.merge(entry, %{"rule" => rule, "update" => action}), replies}
   end
 
   defp choice({key, label, action}, map) do

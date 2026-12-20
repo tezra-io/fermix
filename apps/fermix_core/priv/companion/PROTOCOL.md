@@ -2281,7 +2281,9 @@ whose access the computer's coding database could not check fails
 again as a turn starts, before it sends the prompt, and before each steer
 or answer: `access_changed` means the folder moved, went or became one
 Code never opens, its project startup settings changed, or its grant was
-withdrawn or changed. A folder it may not read there, such as behind a
+withdrawn or changed. A persistent rule the owner confirmed in that turn,
+saved by the agent exactly as previewed, is not a settings change, there
+or at the end of the turn. A folder it may not read there, such as behind a
 permission error, fails the turn `folder_unreadable`. Any other fault, such
 as project startup settings it cannot verify, fails it `launch_failed` as
 it starts and `input_failed` at the prompt, and the computer's log names
