@@ -121,22 +121,33 @@ defmodule FermixCoding.Driver do
   def shown_path(path, "/" <> _ = dir, home)
       when is_binary(path) and (is_nil(home) or (is_binary(home) and home != "")) do
     full = Path.expand(path, dir)
-    folder = Path.expand(dir)
-    root = if is_binary(home), do: Path.expand(home, "/")
 
-    cond do
-      full == folder -> "."
-      within?(full, folder) -> String.replace_prefix(full, below(folder), "")
-      is_nil(root) -> full
-      full == root -> "~"
-      within?(full, root) -> "~/" <> String.replace_prefix(full, below(root), "")
-      true -> full
+    case from(full, Path.expand(dir)) do
+      {:inside, shown} -> shown
+      :outside -> homed(full, home)
     end
   end
 
-  defp within?(path, folder), do: String.starts_with?(path, below(folder))
-  defp below("/"), do: "/"
-  defp below(folder), do: folder <> "/"
+  defp homed(full, nil), do: full
+
+  defp homed(full, home) do
+    case from(full, Path.expand(home, "/")) do
+      {:inside, "."} -> "~"
+      {:inside, rest} -> "~/" <> rest
+      :outside -> full
+    end
+  end
+
+  # `full` from `folder`, both expanded: the folder itself is `.`.
+  defp from(folder, folder), do: {:inside, "."}
+
+  defp from(full, folder) do
+    below = if folder == "/", do: "/", else: folder <> "/"
+
+    if String.starts_with?(full, below),
+      do: {:inside, String.replace_prefix(full, below, "")},
+      else: :outside
+  end
 
   @spec text(term(), pos_integer()) :: String.t()
   def text(value, limit) when is_integer(limit) and limit > 0 do
