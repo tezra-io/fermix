@@ -997,8 +997,61 @@ defmodule FermixCoding.ClaudeTest do
 
     for {tool, odd} <- [
           {"WebFetch", %{"url" => "not a link", "prompt" => "Read it"}},
-          {"WebSearch", %{"query" => "orchard", "allowed_domains" => ["fixture.example"]}},
-          {"Read", %{"file_path" => "/elsewhere/plan.txt", "offset" => 40}}
+          {"WebSearch", %{"query" => "orchard", "allowed_domains" => "fixture.example"}},
+          {"WebSearch", %{"query" => "orchard", "region" => "fixture"}},
+          {"Read", %{"file_path" => "/elsewhere/plan.txt", "offset" => 0}},
+          {"Read", %{"file_path" => "/elsewhere/plan.pdf", "offset" => 4, "pages" => "1-2"}},
+          {"Read", %{"file_path" => "/elsewhere/plan.txt", "encoding" => "latin1"}}
+        ] do
+      raw = card(s, tool, odd)
+      assert raw["title"] == tool
+      assert Jason.decode!(raw["detail"])["input"] == odd
+    end
+  end
+
+  test "a partial read, a file search, a text search and a filtered web search read as words" do
+    {s, _} = running()
+    path = "/project/lib/shelf.ex"
+
+    for {part, line} <- [
+          {%{"offset" => 40, "limit" => 20}, "Lines 40–59"},
+          {%{"offset" => 40}, "From line 40"},
+          {%{"limit" => 20}, "Lines 1–20"},
+          {%{"pages" => "1-5"}, "Pages 1-5"}
+        ] do
+      read = card(s, "Read", Map.put(part, "file_path", path))
+      assert {read["title"], read["detail"]} == {"Read shelf.ex", "lib/shelf.ex\n" <> line}
+    end
+
+    glob = card(s, "Glob", %{"pattern" => "**/*.ex", "path" => "/project/lib"})
+    assert {glob["title"], glob["detail"]} == {"Find files matching **/*.ex", "In lib"}
+    here = card(s, "Glob", %{"pattern" => "*.md"})
+
+    assert {here["title"], here["detail"]} ==
+             {"Find files matching *.md", "In the current folder"}
+
+    grep = card(s, "Grep", %{"pattern" => "def shelve", "path" => "/project", "glob" => "*.ex"})
+    assert grep["title"] == "Search for def shelve"
+    assert grep["detail"] == "In .\nFiles matching *.ex"
+    plain = card(s, "Grep", %{"pattern" => "TODO"})
+    assert {plain["title"], plain["detail"]} == {"Search for TODO", "In the current folder"}
+
+    filtered = %{
+      "query" => "shelf retry bounds",
+      "allowed_domains" => ["docs.fixture.example", "fixture.example"],
+      "blocked_domains" => ["ads.fixture.example"]
+    }
+
+    search = card(s, "WebSearch", filtered)
+
+    assert search["detail"] ==
+             "shelf retry bounds\nOnly from: docs.fixture.example, fixture.example\nNever from: ads.fixture.example"
+
+    for {tool, odd} <- [
+          {"Glob", %{"pattern" => "*.ex", "depth" => 2}},
+          {"Glob", %{"pattern" => "a\nb"}},
+          {"Grep", %{"pattern" => "TODO", "output_mode" => "content"}},
+          {"Grep", %{"pattern" => String.duplicate("x", 121)}}
         ] do
       raw = card(s, tool, odd)
       assert raw["title"] == tool

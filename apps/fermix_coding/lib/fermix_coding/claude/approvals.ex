@@ -180,15 +180,84 @@ defmodule FermixCoding.Claude.Approvals do
     end
   end
 
-  defp readable("WebSearch", %{"query" => query} = input, _place)
-       when is_binary(query) and map_size(input) == 1,
-       do: {:ok, "Search the web", query}
+  defp readable("WebSearch", %{"query" => query} = input, _place) when is_binary(query) do
+    with true <- only?(input, ~w(query allowed_domains blocked_domains)),
+         {:ok, only} <- domains(input["allowed_domains"], "Only from: "),
+         {:ok, never} <- domains(input["blocked_domains"], "Never from: ") do
+      {:ok, "Search the web", Enum.join([query | only ++ never], "\n")}
+    else
+      _ -> :error
+    end
+  end
 
-  defp readable("Read", %{"file_path" => path} = input, place)
-       when is_binary(path) and map_size(input) == 1,
-       do: {:ok, "Read " <> Path.basename(path), shown(path, place)}
+  defp readable("Read", %{"file_path" => path} = input, place) when is_binary(path) do
+    with true <- only?(input, ~w(file_path offset limit pages)),
+         {:ok, part} <- part(input["offset"], input["limit"], input["pages"]) do
+      {:ok, "Read " <> Path.basename(path), Enum.join([shown(path, place) | part], "\n")}
+    else
+      _ -> :error
+    end
+  end
+
+  defp readable("Glob", %{"pattern" => pattern} = input, place) do
+    with true <- subject?(pattern) and only?(input, ~w(pattern path)),
+         {:ok, folder} <- folder(input["path"], place) do
+      {:ok, "Find files matching " <> pattern, folder}
+    else
+      _ -> :error
+    end
+  end
+
+  defp readable("Grep", %{"pattern" => pattern} = input, place) do
+    with true <- subject?(pattern) and only?(input, ~w(pattern path glob)),
+         {:ok, folder} <- folder(input["path"], place),
+         {:ok, files} <- files(input["glob"]) do
+      {:ok, "Search for " <> pattern, Enum.join([folder | files], "\n")}
+    else
+      _ -> :error
+    end
+  end
 
   defp readable(_, _, _), do: :error
+
+  # A pattern a title names whole, on one line.
+  defp subject?(text),
+    do: is_binary(text) and byte_size(text) in 1..120 and not String.contains?(text, "\n")
+
+  defp folder(nil, _place), do: {:ok, "In the current folder"}
+
+  defp folder(path, place) when is_binary(path) and path != "",
+    do: {:ok, "In " <> shown(path, place)}
+
+  defp folder(_, _), do: :error
+
+  defp files(nil), do: {:ok, []}
+  defp files(glob) when is_binary(glob) and glob != "", do: {:ok, ["Files matching " <> glob]}
+  defp files(_), do: :error
+
+  # Claude Code reads from line `offset`, `limit` lines at most, or the
+  # pages of a PDF.
+  defp part(nil, nil, nil), do: {:ok, []}
+  defp part(from, nil, nil) when is_integer(from) and from > 0, do: {:ok, ["From line #{from}"]}
+  defp part(nil, count, nil) when is_integer(count) and count > 0, do: {:ok, ["Lines 1–#{count}"]}
+
+  defp part(from, count, nil)
+       when is_integer(from) and from > 0 and is_integer(count) and count > 0,
+       do: {:ok, ["Lines #{from}–#{from + count - 1}"]}
+
+  defp part(nil, nil, pages) when is_binary(pages) and pages != "", do: {:ok, ["Pages " <> pages]}
+  defp part(_, _, _), do: :error
+
+  defp domains(nil, _label), do: {:ok, []}
+  defp domains([], _label), do: {:ok, []}
+
+  defp domains(list, label) when is_list(list) and length(list) <= 64 do
+    if Enum.all?(list, &(is_binary(&1) and &1 != "")),
+      do: {:ok, [label <> Enum.join(list, ", ")]},
+      else: :error
+  end
+
+  defp domains(_, _), do: :error
 
   # A card names a path from the session's folder, or in full outside it
   # (`Driver.shown_path/3`); what goes back to Claude keeps the path it gave.
