@@ -140,10 +140,11 @@ defmodule FermixCore.Coding.ChangesTest do
     assert total == %{files: 60, added: 60, removed: 0}
     assert hd(first).name == "crates/crate1.md" and List.last(first).name == "crates/crate50.md"
 
-    assert {:ok, %{files: rest, next_cursor: nil}} =
+    assert {:ok, %{files: rest, total: ^total, next_cursor: nil}} =
              Changes.page(ctx.s, ctx.task, %{"cursor" => cursor})
 
     assert Enum.map(rest, & &1.name) == Enum.map(51..60, &"crates/crate#{&1}.md")
+    assert Enum.all?(rest, &(&1.added == 1 and &1.removed == 0))
     write(ctx.repo, %{"crates/crate61.md" => "Crate 61.\n"})
     assert Changes.page(ctx.s, ctx.task, %{"cursor" => cursor}) == {:error, :stale_page}
   end
@@ -239,10 +240,14 @@ defmodule FermixCore.Coding.ChangesTest do
     few = Keyword.put(opts, :change_caps, %{files: 1})
     assert Changes.state(ctx.task, few) == {:ok, state(nil, short, nil, nil)}
 
-    linked = Path.join(ctx.base, "wt-pears")
-    git(ctx.repo, ["worktree", "add", "-q", "-b", "pears", linked])
-    task = %{ctx.task | root: linked, cwd: linked}
-    assert Changes.state(task, opts) == {:ok, state("pears", short, 0, "wt-pears")}
+    # A linked worktree is named as its folder is, even where Git names its
+    # own record of it otherwise.
+    for {branch, dir} <- [{"pears", "a"}, {"plums", "b"}] do
+      linked = Path.join([ctx.base, dir, "wt-orchard"])
+      git(ctx.repo, ["worktree", "add", "-q", "-b", branch, linked])
+      task = %{ctx.task | root: linked, cwd: linked}
+      assert Changes.state(task, opts) == {:ok, state(branch, short, 0, "wt-orchard")}
+    end
   end
 
   test "a page and a refresh keep the state they read, and only a change moves the row", ctx do
@@ -438,6 +443,65 @@ defmodule FermixCore.Coding.ChangesTest do
     assert Changes.page(ctx.s, ctx.task, %{}) == {:error, :folder_unreadable}
     assert_received {:kept, kept}
     assert kept == state("main", short, nil, nil)
+  end
+
+  # On a folder that ignores case the old name still opens the file, which
+  # is the same one (device and inode) as the new name's.
+  test "a staged rename that changes only the name's case is a rename", ctx do
+    write(ctx.repo, %{"README.md" => "Orchard.\n", "notes.md" => "Notes.\n"})
+    commit(ctx.repo)
+    git(ctx.repo, ~w(mv README.md Readme.md))
+
+    assert {:ok, %{files: [%{name: "Readme.md", change: "renamed", from: "README.md"}]}} =
+             Changes.page(ctx.s, ctx.task, %{})
+  end
+
+  # A name HEAD has as a link or a submodule is not compared, and neither is
+  # it new once a file stands there.
+  test "a committed link that is now a file is neither compared nor new", ctx do
+    write(ctx.repo, %{"notes.md" => "Notes.\n"})
+    File.ln_s!("notes.md", Path.join(ctx.repo, "latest.md"))
+    commit(ctx.repo)
+    SafeRm.rm!(Path.join(ctx.repo, "latest.md"))
+    write(ctx.repo, %{"latest.md" => "Now a file.\n"})
+
+    assert {:ok, %{files: [], total: %{files: 0}}} = Changes.page(ctx.s, ctx.task, %{})
+  end
+
+  test "a renamed binary file has no line counts", ctx do
+    write(ctx.repo, %{"logo.bin" => <<0, 1, 2, 3>>, "notes.md" => "Notes.\n"})
+    commit(ctx.repo)
+    File.mkdir_p!(Path.join(ctx.repo, "art"))
+    File.rename!(Path.join(ctx.repo, "logo.bin"), Path.join(ctx.repo, "art/logo.bin"))
+
+    assert {:ok, %{files: [file], total: total}} = Changes.page(ctx.s, ctx.task, %{})
+
+    assert Map.delete(file, :file_id) ==
+             %{
+               name: "art/logo.bin",
+               change: "renamed",
+               from: "logo.bin",
+               added: nil,
+               removed: nil
+             }
+
+    assert total == %{files: 1, added: 0, removed: 0}
+  end
+
+  # A deleted file's diff shows the committed bytes the list named, even
+  # once HEAD moved on.
+  test "a deleted file's diff removes the bytes the list named after a commit", ctx do
+    write(ctx.repo, %{"ladders.md" => "Two ladders.\n", "notes.md" => "Notes.\n"})
+    commit(ctx.repo)
+    SafeRm.rm!(Path.join(ctx.repo, "ladders.md"))
+
+    assert {:ok, %{files: [%{name: "ladders.md", file_id: id}]}} =
+             Changes.page(ctx.s, ctx.task, %{})
+
+    commit(ctx.repo)
+
+    assert diff(ctx, id) ==
+             "--- a/ladders.md\n+++ b/ladders.md\n@@ -1 +0,0 @@\n-Two ladders.\n"
   end
 
   # The control proves the checkout's own Git would run them.

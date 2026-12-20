@@ -66,13 +66,12 @@ defmodule FermixCore.Coding.Executor.Checkout do
 
   @doc """
   The diff of a committed file the working folder no longer has: every
-  committed line removed. Its bytes are HEAD's at `rel`, none once HEAD
-  lacks it too.
+  line of its committed blob `oid` removed.
   """
-  @spec removal(map(), String.t()) :: {:ok, map()} | {:error, term()}
-  def removal(t, rel) when is_map(t) and is_binary(rel) do
+  @spec removal(map(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def removal(t, rel, oid) when is_map(t) and is_binary(rel) and is_binary(oid) do
     with {:ok, base} <- head(t.root),
-         {:ok, old} <- version(t, rel, base),
+         {:ok, old} <- blob(t.root, oid),
          {:ok, "text/plain"} <- Files.mime(old, rel),
          {:ok, patch} <- compare(old, "", rel) do
       {:ok,

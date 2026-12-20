@@ -40,11 +40,11 @@ defmodule FermixCore.Coding.Executor.Preview do
   end
 
   # A change list's deleted file has no working file: its diff removes
-  # every committed line while nothing is back in its place. A renamed
-  # file compares with the committed blob it was.
-  defp diff(s, t, _id, %{"deleted" => rel}) when is_binary(rel) do
+  # every line of the committed blob the list named while nothing is back
+  # in its place. A renamed file compares with the committed blob it was.
+  defp diff(s, t, _id, %{"deleted" => rel, "blob" => blob}) when is_binary(rel) do
     case Changes.still_deleted(s, t, rel) do
-      :current -> Checkout.removal(t, rel)
+      :current -> Checkout.removal(t, rel, blob)
       :changed -> {:error, :file_changed}
       {:error, reason} -> {:error, reason}
     end

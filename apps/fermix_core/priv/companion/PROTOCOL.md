@@ -1850,8 +1850,9 @@ folder's Git state as the computer that runs the session last read it:
 `branch` (null when HEAD is detached), `commit` (HEAD's short id, null
 before the first commit), `changed` (the number of files
 `coding_changed_files` lists, null when it lists none: before the first
-commit, past its limits or on its fault) and `worktree` (the linked
-worktree's name, null in the main one). `git` is null for a folder
+commit, past its limits or on its fault) and `worktree` (a linked
+worktree's folder name, as `worktree_name` gives it, null in the main
+one). `git` is null for a folder
 outside Git and until the computer first reads it. The computer reads it
 once a turn Fermix runs has ended and that end is announced, when
 `coding_open` asks and on each `coding_changed_files` read, and only in
@@ -2707,31 +2708,32 @@ hooks run. Each entry carries `file_id`, `name` from the session's folder
 `modified`, `deleted`, `renamed` or `untracked`), `from` (a rename's old
 name, else null) and its `added` and `removed` lines, null for a binary
 file, one past 4 MiB, one written while it was read, one the computer may
-not read, or one past the read's counting limits. A rename is
-exact: a deleted file whose bytes are back, unchanged, under another name;
-a file renamed and edited lists as deleted and as added or untracked. The
-list leaves out what `coding_files` never lists (dot names, secrets,
-excluded folders such as `node_modules`, links) and the files Git ignores,
-which `coding_files` still marks `changed`. `total` has the list's `files`
-and, once the computer counted every file in the read (at most 100 files
-and 32 MiB compared), their `added` and `removed`, null otherwise; a
-binary file adds none. A page holds at most 50 files, fewer when long
-names fill its line: follow `next_cursor`, and on `stale_page` start again
-from the first page. A folder outside Git or with no commit answers
-`no_commit`; one with more than 10,000 files to compare or 256 MiB to read
-answers `directory_too_large`, and a committed file the computer may not
-read `folder_unreadable`, since it may or may not have changed. A new
-file is listed past those bytes or unread, as no rename. A page waits for
-a read that starts after it, so it never lists the folder as it was
-before; each read ends within ten seconds and a page within 25, and one
-that cannot answers `executor_timeout`. A page counts lines only within
-its ten seconds; the counts the computer read stay with the list until it
-changes, so a later page or a page read again does not count them again.
-Each `file_id` opens in `coding_preview`. A
-deleted file's diff removes every committed line, it has no `file` view
-(`invalid_reference`), and its chunks end as `file_changed` once a file is
-back at its name; a rename's diff compares the committed bytes it was
-renamed from.
+not read, or one past the read's counting limits. A rename is exact: a
+deleted file whose bytes are back, unchanged, under another name, also one
+that changes only its case on a folder that ignores case; a file renamed
+and edited lists as deleted and as added or untracked. The list leaves out
+what `coding_files` never lists (dot names, secrets, excluded folders such
+as `node_modules`, links, and a name HEAD has as a link or submodule) and
+the files Git ignores, which `coding_files` still marks `changed`. `total`
+has the list's `files` and, once the computer counted every file in the
+read (at most 100 files and 32 MiB compared), their `added` and `removed`,
+null otherwise; a binary file adds none. A page holds at most 50 files,
+fewer when long names fill its line: follow `next_cursor`, and on
+`stale_page` start again from the first page. A folder outside Git or with
+no commit answers `no_commit`; one with more than 10,000 files to compare
+or 256 MiB to read answers `directory_too_large`, and a committed file the
+computer may not read `folder_unreadable`, since it may or may not have
+changed. A new file is listed past those bytes or unread, as no rename. A
+page waits for a read that starts after it, so it never lists the folder
+as it was before; each read ends within ten seconds and a page within 25,
+and one that cannot answers `executor_timeout`. A page counts lines only
+within its ten seconds; the counts the computer read stay with the list
+until it changes, so a later page or a page read again does not count them
+again. Each `file_id` opens in `coding_preview`. A deleted file's diff
+removes every line of the committed file the list named, even once HEAD
+moved on; it has no `file` view (`invalid_reference`), and its chunks end
+as `file_changed` once a file is back at its name; a rename's diff
+compares the committed bytes it was renamed from.
 
 Validate the returned MIME, size and SHA-256. Pull `coding_blob` starting
 at offset zero, with its blob ID and digest, one chunk at a time. Use

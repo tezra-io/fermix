@@ -121,13 +121,14 @@ defmodule FermixCore.Coding.Executor.Changes do
          {:ok, tree} <- listing(t.root, ["ls-tree", "-r", "-z", base], prefix, opts),
          {:ok, index} <- listing(t.root, ~w(ls-files --cached -t -z), prefix, opts),
          {:ok, others} <- listing(t.root, others(), prefix, opts),
-         committed = committed(tree, prefix),
+         {committed, tracked} = committed(tree, prefix),
          {staged, sparse} = indexed(index, prefix),
-         new = fresh(committed, staged, untracked(others, prefix)),
+         new = fresh(tracked, staged, untracked(others, prefix)),
          :ok <- within(map_size(committed) + length(new), caps.files),
          pass = pass(t, opts, hashes, algo(base), caps.bytes),
          {:ok, old, pass} <- compared(pass, committed, sparse),
          {:ok, found, pass} <- found(pass, new),
+         old = aliased(pass, committed, old, found),
          {:ok, entries, pass} <- renamed(pass, old, found) do
       {{:ok, ordered(entries)}, pass.kept}
     else
@@ -217,13 +218,14 @@ defmodule FermixCore.Coding.Executor.Changes do
     end
   end
 
-  # A linked worktree's Git directory is `worktrees/<name>` in the shared one.
+  # A linked worktree's Git directory is `worktrees/<id>` in the shared one;
+  # it is named as `coding_grant` names it, by its folder.
   defp worktree(root, opts) do
     with {:ok, out} <- Checkout.git(root, ~w(rev-parse --git-dir --git-common-dir), opts) do
       case Enum.map(String.split(out, "\n", trim: true), &Path.expand(&1, root)) do
         [dir, common] when dir != common ->
           {:ok,
-           if(Path.dirname(dir) == Path.join(common, "worktrees"), do: shown(Path.basename(dir)))}
+           if(Path.dirname(dir) == Path.join(common, "worktrees"), do: shown(Path.basename(root)))}
 
         [_dir, _common] ->
           {:ok, nil}
@@ -318,15 +320,21 @@ defmodule FermixCore.Coding.Executor.Changes do
        do: name
   end
 
-  # Only plain files are compared: a link or a submodule never is.
+  # Only plain files are compared: a link or a submodule never is, and a
+  # name HEAD has as either is no new file (`tracked`) either.
   defp committed(tree, prefix) do
-    for entry <- String.split(tree, <<0>>, trim: true),
-        [meta, path] <- [:binary.split(entry, "\t")],
-        [mode, "blob", oid] when mode in ~w(100644 100755) <- [String.split(meta)],
-        name = local(path, prefix),
-        name != nil,
-        into: %{},
-        do: {name, oid}
+    entries =
+      for entry <- String.split(tree, <<0>>, trim: true),
+          [meta, path] <- [:binary.split(entry, "\t")],
+          [mode, _type, oid] <- [String.split(meta)],
+          name = local(path, prefix),
+          name != nil,
+          do: {name, mode, oid}
+
+    blobs =
+      for {name, mode, oid} <- entries, mode in ~w(100644 100755), into: %{}, do: {name, oid}
+
+    {blobs, MapSet.new(entries, &elem(&1, 0))}
   end
 
   # The index's files, and those of them a sparse checkout leaves out of the
@@ -350,13 +358,14 @@ defmodule FermixCore.Coding.Executor.Changes do
         do: name
   end
 
-  defp fresh(committed, staged, untracked) do
-    added = for name <- staged, not Map.has_key?(committed, name), do: {name, "added"}
-    others = for name <- untracked, not Map.has_key?(committed, name), do: {name, "untracked"}
+  defp fresh(tracked, staged, untracked) do
+    added = for name <- staged, not MapSet.member?(tracked, name), do: {name, "added"}
+    others = for name <- untracked, not MapSet.member?(tracked, name), do: {name, "untracked"}
     added ++ others
   end
 
-  # One read's state: the folders it has looked at, the blob IDs it may take
+  # One read's state: the folders it has looked at, the committed names
+  # found as files by device and inode (`files`), the blob IDs it may take
   # from the last read (`cached`) and those it keeps for the next (`kept`),
   # the bytes it may still hash and when it must end.
   defp pass(t, opts, hashes, algo, bytes) do
@@ -366,6 +375,7 @@ defmodule FermixCore.Coding.Executor.Changes do
       algo: algo,
       left: bytes,
       dirs: %{},
+      files: %{},
       cached: hashes,
       kept: %{},
       settled: now_s(opts) - @racy_s,
@@ -421,6 +431,7 @@ defmodule FermixCore.Coding.Executor.Changes do
   defp compare(pass, name, oid) do
     with :ok <- in_time(pass.deadline),
          {{:file, path, stat}, pass} <- working(pass, name),
+         pass = %{pass | files: Map.put(pass.files, inode(stat), name)},
          {:ok, work, pass} <- hashed(pass, name, path, stat) do
       if work == oid,
         do: {:same, pass},
@@ -521,6 +532,23 @@ defmodule FermixCore.Coding.Executor.Changes do
       end
     end)
   end
+
+  # On a folder that ignores case or Unicode form, a committed name can open
+  # a new name's file, the same device and inode: that committed name is
+  # gone, and a rename pairs it as any other.
+  defp aliased(pass, committed, old, found) do
+    gone =
+      for entry <- found,
+          was = Map.get(pass.files, inode(entry.stat)),
+          was not in [nil, entry.name],
+          uniq: true,
+          do: was
+
+    kept = Enum.reject(old, &(&1.name in gone))
+    kept ++ for(name <- gone, do: entry(name, "deleted", Map.fetch!(committed, name), nil, nil))
+  end
+
+  defp inode(stat), do: {stat.major_device, stat.inode}
 
   # A deleted file whose exact bytes are a new file's was renamed to it,
   # each paired once, by name. An empty file is no rename.
@@ -837,8 +865,8 @@ defmodule FermixCore.Coding.Executor.Changes do
   end
 
   # The page's files, as many as fit its budget. A deleted file's handle
-  # names it alone; a working file's is `Files`' own, with the committed
-  # blob a rename compares with.
+  # names it and the committed blob it was; a working file's is `Files`'
+  # own, with the committed blob a rename compares with.
   defp pack(ctx, slice, counts) do
     slice
     |> Enum.reduce_while({[], 0}, fn entry, {acc, size} ->
@@ -863,7 +891,7 @@ defmodule FermixCore.Coding.Executor.Changes do
     }
   end
 
-  defp handle(%{change: "deleted", name: name}), do: %{deleted: name}
+  defp handle(%{change: "deleted"} = entry), do: %{deleted: entry.name, blob: entry.oid}
 
   defp handle(%{change: "renamed"} = entry),
     do: %{relative: entry.name, stamp: Files.stamp(entry.stat), blob: entry.oid}
