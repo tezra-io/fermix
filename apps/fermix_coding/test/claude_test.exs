@@ -845,10 +845,62 @@ defmodule FermixCoding.ClaudeTest do
       assert {shown["title"], shown["detail"]} == {"Run a command", command}
     end
 
-    unsandboxed = %{"command" => command, "dangerouslyDisableSandbox" => true}
-    raw = card(s, "Bash", unsandboxed)
-    assert raw["title"] == "Bash"
-    assert Jason.decode!(raw["detail"])["input"] == unsandboxed
+    for odd <- [
+          %{"command" => command, "shell" => "/bin/zsh"},
+          %{"command" => command, "timeout" => "2m"},
+          %{"command" => command, "timeout" => 0},
+          %{"command" => command, "run_in_background" => "yes"},
+          %{"command" => command, "dangerouslyDisableSandbox" => "true"}
+        ] do
+      raw = card(s, "Bash", odd)
+      assert raw["title"] == "Bash"
+      assert Jason.decode!(raw["detail"])["input"] == odd
+    end
+  end
+
+  # What Claude Code commonly sends with a command reads as words, and a
+  # request to leave the sandbox comes first, so it is never missed.
+  test "a command card says it leaves the sandbox first, then runs in the background or within a time" do
+    {s, _} = running()
+    command = "make test"
+
+    unsandboxed = card(s, "Bash", %{"command" => command, "dangerouslyDisableSandbox" => true})
+
+    assert {unsandboxed["title"], unsandboxed["detail"]} ==
+             {"Run a command", "Asks to run outside the sandbox.\n\nmake test"}
+
+    everything = %{
+      "command" => command,
+      "description" => "Run the shelf tests",
+      "run_in_background" => true,
+      "timeout" => 600_000,
+      "dangerouslyDisableSandbox" => true
+    }
+
+    shown = card(s, "Bash", everything)
+    assert shown["title"] == "Run the shelf tests"
+
+    assert shown["detail"] ==
+             "Asks to run outside the sandbox.\n\nmake test\n\nRuns in the background.\nTime limit: 10 minutes"
+
+    quiet = %{
+      "command" => command,
+      "run_in_background" => false,
+      "dangerouslyDisableSandbox" => false
+    }
+
+    assert card(s, "Bash", quiet)["detail"] == command
+
+    for {ms, words} <- [
+          {60_000, "1 minute"},
+          {120_000, "2 minutes"},
+          {90_000, "90 seconds"},
+          {1_000, "1 second"},
+          {1_500, "1500 milliseconds"}
+        ] do
+      timed = card(s, "Bash", %{"command" => command, "timeout" => ms})
+      assert timed["detail"] == command <> "\n\nTime limit: " <> words
+    end
   end
 
   test "an edit card shows the path, the old lines and the new lines" do

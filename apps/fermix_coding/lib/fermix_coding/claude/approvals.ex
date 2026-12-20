@@ -3,6 +3,7 @@ defmodule FermixCoding.Claude.Approvals do
   alias FermixCoding.Driver
 
   @deny [{"deny", "Deny", :deny}, {"cancel", "Deny and stop", :stop}]
+  @command_keys ~w(command description run_in_background timeout dangerouslyDisableSandbox)
   @spec receive_request(map(), map()) :: Driver.reply()
   def receive_request(s, %{
         "request_id" => id,
@@ -116,11 +117,19 @@ defmodule FermixCoding.Claude.Approvals do
   end
 
   # A readable card shows the whole action. An input with a key its form
-  # does not show, such as a sandbox switch, keeps the raw form instead.
+  # does not show keeps the raw form instead. A command asking to run
+  # outside the sandbox says so first, so the owner cannot miss it.
   defp readable("Bash", %{"command" => command} = input, _place) when is_binary(command) do
-    if only?(input, ~w(command description)),
-      do: {:ok, command_title(input["description"]), command},
-      else: :error
+    with true <- only?(input, @command_keys),
+         {:ok, outside} <-
+           flag(input["dangerouslyDisableSandbox"], "Asks to run outside the sandbox."),
+         {:ok, background} <- flag(input["run_in_background"], "Runs in the background."),
+         {:ok, limit} <- time_limit(input["timeout"]) do
+      notes = if background ++ limit == [], do: [], else: [Enum.join(background ++ limit, "\n")]
+      {:ok, command_title(input["description"]), Enum.join(outside ++ [command | notes], "\n\n")}
+    else
+      _ -> :error
+    end
   end
 
   defp readable("Write", %{"file_path" => path, "content" => text} = input, place)
@@ -187,6 +196,24 @@ defmodule FermixCoding.Claude.Approvals do
 
   defp command_title(text) when is_binary(text) and byte_size(text) in 1..120, do: text
   defp command_title(_), do: "Run a command"
+
+  defp flag(nil, _line), do: {:ok, []}
+  defp flag(false, _line), do: {:ok, []}
+  defp flag(true, line), do: {:ok, [line]}
+  defp flag(_value, _line), do: :error
+
+  # Claude Code's time limit is in milliseconds, said in the largest unit
+  # that holds it whole.
+  defp time_limit(nil), do: {:ok, []}
+  defp time_limit(ms) when is_integer(ms) and ms > 0, do: {:ok, ["Time limit: " <> duration(ms)]}
+  defp time_limit(_), do: :error
+
+  defp duration(ms) when rem(ms, 60_000) == 0, do: counted(div(ms, 60_000), "minute")
+  defp duration(ms) when rem(ms, 1_000) == 0, do: counted(div(ms, 1_000), "second")
+  defp duration(ms), do: counted(ms, "millisecond")
+
+  defp counted(1, unit), do: "1 " <> unit
+  defp counted(n, unit), do: "#{n} #{unit}s"
 
   defp change(%{"old_string" => old, "new_string" => new} = edit)
        when is_binary(old) and is_binary(new) do
