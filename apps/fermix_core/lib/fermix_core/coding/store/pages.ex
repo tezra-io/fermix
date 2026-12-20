@@ -475,8 +475,9 @@ defmodule FermixCore.Coding.Store.Pages do
   defp actions(%{status: "running", active_agent: "codex"}, _), do: {nil, ~w(open cancel steer)}
   defp actions(%{active_turn_id: id}, _) when is_binary(id), do: {nil, ~w(open cancel)}
 
+  # A pending review refuses every launch; reading the history launches nothing.
   defp actions(%{configuration_pending: true}, _),
-    do: {"vendor_config_changed", ~w(open configuration)}
+    do: {"vendor_config_changed", ~w(open history configuration)}
 
   # Codex reports no hold by another app, only a refused resume, so a
   # Codex session it marked can still try a turn. Claude's list is exact.

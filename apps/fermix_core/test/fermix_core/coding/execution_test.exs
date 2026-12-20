@@ -1146,8 +1146,12 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:ok, _} = Service.call(ctx.desktop, stop)
     assert_receive {:coding_activity, _, _, :interrupted}, 15_000
 
-    assert %{"configuration_pending" => true, "restriction" => "vendor_config_changed"} =
-             detail(ctx.phone, r["task_id"])
+    # Reading the history launches nothing, so a pending review leaves it open.
+    assert %{
+             "configuration_pending" => true,
+             "restriction" => "vendor_config_changed",
+             "allowed_actions" => ~w(open history configuration)
+           } = detail(ctx.phone, r["task_id"])
 
     assert {:ok, %{"rows" => [%{"configuration_pending" => true}]}} =
              Service.call(ctx.phone, request(ctx.phone, "list"))
