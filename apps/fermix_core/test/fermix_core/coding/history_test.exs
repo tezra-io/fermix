@@ -1424,6 +1424,136 @@ defmodule FermixCore.Coding.HistoryTest do
     assert {:error, :stale_page} = History.page(ctx.task, :phone, %{"cursor" => cursor}, opts)
   end
 
+  # A session Fermix started while its first turn runs, before discovery
+  # has stored its transcript's path.
+  defp first_turn(task, root),
+    do:
+      Map.merge(task, %{
+        source_path: nil,
+        cwd: root,
+        source: "code",
+        active_turn_id: "turn-1",
+        last_result: nil
+      })
+
+  # Claude Code writes a new session's transcript only once its first turn
+  # runs, and Fermix knows the session's ID only once Claude Code opened it:
+  # until then a page is empty, with no cursor to follow.
+  test "a new session's history is an empty page until Claude writes it", ctx do
+    task = first_turn(ctx.task, ctx.root)
+
+    for unwritten <- [%{task | native_id: nil}, task], client <- [:phone, :desktop] do
+      assert {:ok, %{task_id: "t", items: [], next_cursor: nil}} =
+               History.page(unwritten, client, %{}, ctx.opts)
+    end
+
+    rows = [
+      %{type: "user", uuid: "u-1", message: %{content: "Count the crates"}},
+      %{type: "assistant", uuid: "a-1", message: %{content: "Twelve"}}
+    ]
+
+    line = &(Jason.encode!(Map.merge(&1, %{sessionId: @id, cwd: ctx.root})) <> "\n")
+    File.write!(ctx.task.source_path, Enum.map_join(rows, "", line))
+
+    assert {:ok, %{items: [%{kind: "user", text: "Count the crates"}, %{kind: "reply"}]}} =
+             History.page(task, :phone, %{}, ctx.opts)
+  end
+
+  # Only a session Fermix started has no history to verify, and only until
+  # its first turn ends; a file that is there must still be its own.
+  test "history that is missing elsewhere, or there and not the session's own, is unavailable",
+       ctx do
+    task = first_turn(ctx.task, ctx.root)
+
+    for other <- [
+          %{task | source: "cli"},
+          %{task | active_turn_id: nil, last_result: "completed"},
+          %{task | last_result: "failed"}
+        ] do
+      assert {:error, :history_unavailable} = History.page(other, :phone, %{}, ctx.opts)
+    end
+
+    target = Path.join(ctx.root, "elsewhere")
+    File.write!(target, Jason.encode!(%{sessionId: @id, cwd: ctx.root}) <> "\n")
+    File.ln_s!(target, ctx.task.source_path)
+    assert {:error, :history_unavailable} = History.page(task, :phone, %{}, ctx.opts)
+  end
+
+  test "a new Codex session's history is empty until Codex can read its thread" do
+    home = SafeRm.make_tmp_dir!("code-new-thread")
+    on_exit(fn -> SafeRm.rm_rf!(home) end)
+
+    turn = %{
+      "id" => "turn-1",
+      "items" => [
+        %{
+          "type" => "userMessage",
+          "id" => "u1",
+          "content" => [%{"type" => "text", "text" => "Sort the crates"}]
+        },
+        %{"type" => "agentMessage", "id" => "m1", "text" => "Sorted"}
+      ]
+    }
+
+    turns = Jason.encode!(%{"data" => [turn], "nextCursor" => nil})
+    stub = Path.join(home, "codex")
+
+    File.write!(stub, """
+    #!/bin/sh
+    set -eu
+    if [ "$1" = --version ]; then echo 'codex-cli 0.178.0'; exit 0; fi
+    IFS= read -r initialize
+    echo '{"id":1,"result":{"userAgent":"codex-cli/0.178.0"}}'
+    IFS= read -r initialized
+    while IFS= read -r line; do
+      printf '%s\\n' "$line" >> "$HOME/requests"
+      case "$line" in
+        *'"thread/read"'*)
+          if [ -f "$HOME/written" ]; then
+            echo '{"id":2,"result":{"thread":{"id":"thread-new"}}}'
+          else
+            echo '{"id":2,"error":{"code":-32600,"message":"no rollout found for thread id thread-new"}}'
+          fi
+          ;;
+        *'"thread/turns/list"'*) echo '{"id":3,"result":#{turns}}' ;;
+        *) exit 1 ;;
+      esac
+    done
+    """)
+
+    File.chmod!(stub, 0o700)
+
+    opts = [
+      worker: start_supervised!({FermixCore.Coding.Executor.WorkerManager, name: nil}),
+      home: home,
+      user: "owner",
+      path: "/bin:/usr/bin",
+      find_executable: fn name -> if name == "codex", do: stub end,
+      codex_home: Path.join(home, "codex-state"),
+      reference: %{key: :crypto.strong_rand_bytes(32), aad: "one-owner"}
+    ]
+
+    task =
+      first_turn(%{task_id: "t", account_id: "me", native_id: "thread-new", agent: "codex"}, nil)
+
+    assert {:ok, %{task_id: "t", items: [], next_cursor: nil}} =
+             History.page(%{task | native_id: nil}, :desktop, %{}, opts)
+
+    refute File.exists?(Path.join(home, "requests"))
+
+    # A thread whose rollout the computer has seen is there to be read.
+    observed = %{task | source_path: Path.join(home, "rollout-thread-new.jsonl")}
+    assert {:error, :history_unavailable} = History.page(observed, :desktop, %{}, opts)
+
+    assert {:ok, %{task_id: "t", items: [], next_cursor: nil}} =
+             History.page(task, :desktop, %{}, opts)
+
+    File.write!(Path.join(home, "written"), "")
+
+    assert {:ok, %{items: [%{kind: "user", text: "Sort the crates"}, %{kind: "reply"}]}} =
+             History.page(task, :desktop, %{}, opts)
+  end
+
   test "a substituted history path cannot leave the CLI profile", ctx do
     target = Path.join(ctx.root, "elsewhere")
     File.write!(target, "{}\n")

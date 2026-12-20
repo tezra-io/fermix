@@ -1165,6 +1165,46 @@ defmodule FermixCore.Coding.WireRepliesTest do
     end
   end
 
+  # Claude Code writes a new session's transcript once its first turn runs,
+  # in a profile here of this test's own: until then the history is an
+  # empty page with no cursor, and a page asked for after reads it.
+  test "a new session's history is an empty page until its transcript is written", ctx do
+    profile = SafeRm.make_tmp_dir!("coding-wire-history-profile")
+    on_exit(fn -> SafeRm.rm_rf!(profile) end)
+    steps = [:handshake, :started, {:read, "hold"}]
+
+    opts =
+      ctx.s.opts
+      |> Keyword.put(:prepare, CodingDriver.provider("claude", steps))
+      |> Keyword.put(:vendor_opts, home: profile, claude_config_dir: profile)
+
+    s = %{ctx.s | opts: opts}
+    {folder, _, _} = granted(s)
+    sent = request(s, "turn", %{turn(folder) | "agent" => "claude"})
+    assert %{"task_id" => id} = send!(s, sent)
+    assert_receive {:coding_activity, _, ^id, :running}, 15_000
+
+    assert %{"task_id" => ^id, "items" => [], "next_cursor" => nil} =
+             call(s, "history", %{"task_id" => id})
+
+    session = CodingDriver.claude_session()
+    dir = Path.join([profile, "projects", "orchard"])
+    File.mkdir_p!(dir)
+
+    rows = [
+      %{type: "user", uuid: "u-1", message: %{content: "Check the harvest totals"}},
+      %{type: "assistant", uuid: "a-1", message: %{content: "They add up"}}
+    ]
+
+    line = &(Jason.encode!(Map.merge(&1, %{sessionId: session, cwd: ctx.project})) <> "\n")
+    File.write!(Path.join(dir, session <> ".jsonl"), Enum.map_join(rows, line))
+
+    assert %{"items" => [%{"kind" => "user", "text" => "Check the harvest totals"}, reply]} =
+             call(s, "history", %{"task_id" => id})
+
+    assert %{"kind" => "reply", "text" => "They add up"} = reply
+  end
+
   # The app read the options, whose list names `orchard-large`, before its
   # Send, and the CLI bound the session to that model: the open reply names
   # it in the list's words, and keeps the id.

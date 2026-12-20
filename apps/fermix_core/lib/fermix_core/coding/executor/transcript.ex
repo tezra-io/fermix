@@ -48,6 +48,35 @@ defmodule FermixCore.Coding.Executor.Transcript do
     end
   end
 
+  @doc """
+  Whether Claude Code has yet to write a session's transcript: nothing of
+  any kind bears its name in a project folder of the approved profile, or
+  the profile has no project folders yet. Any other answer, more folders
+  than `resolve/2` looks through among them, is that it may be there.
+  """
+  @spec absent?(map(), keyword()) :: boolean()
+  def absent?(%{native_id: id}, opts) when is_binary(id) and is_list(opts) do
+    source = source(opts)
+    name = id <> ".jsonl"
+
+    with true <- name?(name),
+         {:ok, dirs} when length(dirs) <= 2048 <- projects(source.dir) do
+      Enum.all?(dirs, &missing?(Path.join([source.dir, &1, name])))
+    else
+      _ -> false
+    end
+  end
+
+  defp projects(dir) do
+    case File.ls(dir) do
+      {:error, :enoent} -> {:ok, []}
+      listed -> listed
+    end
+  end
+
+  defp missing?(path),
+    do: match?({:error, reason} when reason in [:enoent, :enotdir], File.lstat(path))
+
   @spec source(keyword()) :: map()
   def source(opts) when is_list(opts), do: Watcher.source(%{vendor: "claude"}, opts)
 

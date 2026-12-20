@@ -31,14 +31,49 @@ defmodule FermixCore.Coding.Executor.History do
              copies: opts[:copies],
              helper: request["subagent"]
            }),
-         {:ok, offset, part, file} <- cursor(task, request["cursor"]),
-         {:ok, items, file} <- read(task, client, offset, opts, file) do
-      slice(items, Map.put(task, :file, file), Map.get(request, "limit", 50), part)
+         {:ok, offset, part, file} <- cursor(task, request["cursor"]) do
+      case read(task, client, offset, opts, file) do
+        {:ok, items, file} ->
+          slice(items, Map.put(task, :file, file), Map.get(request, "limit", 50), part)
+
+        {:error, reason} ->
+          unwritten(task, reason, opts)
+      end
     else
       {:error, reason} -> {:error, reason}
       _ -> {:error, :invalid_reference}
     end
   end
+
+  # A session Fermix started has no native history until its first turn
+  # runs: Fermix learns a Claude session's ID only once Claude Code opened
+  # it, Claude Code writes the transcript once it reads the prompt, and
+  # Codex reads a new thread back only once it wrote the thread's rollout.
+  # Until then the page is empty with no cursor, as a page that meets a
+  # line still being written is, and the turn's live view shows what
+  # follows. History there to read and not verifiable, or missing anywhere
+  # else, is `history_unavailable`.
+  defp unwritten(task, reason, opts) when reason in [:history_unavailable, :unwritten] do
+    if pending?(task) and absent?(task, reason, opts),
+      do: {:ok, %{task_id: task.task_id, items: [], next_cursor: nil}},
+      else: {:error, :history_unavailable}
+  end
+
+  defp unwritten(_task, reason, _opts), do: {:error, reason}
+
+  defp pending?(%{source: "code", active_turn_id: turn, last_result: nil, helper: nil})
+       when is_binary(turn),
+       do: true
+
+  defp pending?(_task), do: false
+
+  defp absent?(%{native_id: nil}, _reason, _opts), do: true
+  defp absent?(%{agent: "codex"}, reason, _opts), do: reason == :unwritten
+
+  defp absent?(%{agent: "claude", source_path: nil} = task, _reason, opts),
+    do: Transcript.absent?(task, opts)
+
+  defp absent?(_task, _reason, _opts), do: false
 
   @doc "Re-read only the native page that advertised this output. Never splice a revised item."
   @spec output(map(), map(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
@@ -620,12 +655,18 @@ defmodule FermixCore.Coding.Executor.History do
   defp codex_thread(conn, %{helper: use, native_id: id}) when is_binary(use),
     do: helper_thread(conn, id, use, nil, 0)
 
-  defp codex_thread(conn, %{native_id: id}) do
+  # Codex refuses to read a thread it has yet to write a rollout for; a
+  # thread whose rollout this computer has seen is there to be read.
+  defp codex_thread(conn, %{native_id: id} = task) do
     case CodexRPC.call(conn, 2, "thread/read", %{threadId: id, includeTurns: false}) do
       {:ok, %{"thread" => %{"id" => ^id}}, next} -> {:ok, id, next}
+      {:error, :rpc_rejected} -> refused(task)
       _ -> {:error, :history_unavailable}
     end
   end
+
+  defp refused(%{source_path: nil}), do: {:error, :unwritten}
+  defp refused(_task), do: {:error, :history_unavailable}
 
   # A Codex helper is a thread its session spawned, named by a digest of
   # its ID, looked for among the session's helpers a page at a time.

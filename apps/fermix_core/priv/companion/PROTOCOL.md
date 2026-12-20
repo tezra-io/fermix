@@ -2466,7 +2466,10 @@ past reach.
 `history_unavailable` means the original history cannot be verified.
 A page that reaches a line the agent is still writing ends before it,
 with no `next_cursor`, and the live tail shows that line once it is
-whole. An earlier engine answered `partial_history` there instead, which
+whole; a session Fermix started whose agent has yet to write its history
+likewise answers an empty page with no `next_cursor`, and its running
+turn's live view shows what follows. An earlier engine answered
+`partial_history` for a line still being written instead, which
 asks the client to refresh after the next native write.
 A `user` item can carry `attachments`, the files its message carried in
 order, each `{kind: "picture" | "file", name}`: pictures first and without
