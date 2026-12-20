@@ -40,7 +40,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   # before: floor 0. 24 marks when Fermix last named a session in its CLI, a
   # column with no default that an engine without it never reads, which
   # reads the CLI's own write of the name as another app's as before:
-  # floor 0.
+  # floor 0. 25 keeps each session's Git state, a column with no default
+  # that an engine without it never reads: floor 0.
   @migrations [
     {2, 2, &Schema.device/0},
     {3, 0, &Schema.catalog/0},
@@ -64,7 +65,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     {21, 0, &Schema.model_labels/0},
     {22, 0, &Schema.quiet_hold/0},
     {23, 0, &Schema.owner_titles/0},
-    {24, 0, &Schema.rename_marks/0}
+    {24, 0, &Schema.rename_marks/0},
+    {25, 0, &Schema.git_state/0}
   ]
   @schema_version elem(List.last(@migrations), 0)
   @floors Map.new([{1, 0} | Enum.map(@migrations, fn {v, floor, _ddl} -> {v, floor} end)])

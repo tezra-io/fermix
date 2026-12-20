@@ -1,6 +1,7 @@
 defmodule FermixCore.Coding.Store.Pages do
   @moduledoc "Owner and profile scoped list pages. A change invalidates an old cursor explicitly."
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.GitState
   alias FermixCore.Coding.Store.Inventory
   alias FermixCore.Coding.Store.ModelLabels
   alias FermixCore.StoreSql, as: DB
@@ -35,11 +36,11 @@ defmodule FermixCore.Coding.Store.Pages do
       (g.directory=t.worktree_root OR substr(g.directory,1,length(t.worktree_root)+1)=t.worktree_root||'/')),
     #{@written},#{ModelLabels.sql("h.vendor", "h.model")},
     #{ModelLabels.sql("h.vendor", "COALESCE(vp.observed_model,h.model)")},
-    #{ModelLabels.sql("h.vendor", "vp.requested_model")},h.quiet
+    #{ModelLabels.sql("h.vendor", "vp.requested_model")},h.quiet,t.git
   """
   @attribute_keys ~w(folder_revision observed_at selected_model effective_model model_state last_result review_id
     active_turn_id active_agent resumable children configuration_pending written model_label
-    effective_model_label selected_model_label quiet)a
+    effective_model_label selected_model_label quiet git)a
 
   @tables """
   FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
@@ -399,7 +400,8 @@ defmodule FermixCore.Coding.Store.Pages do
     data = %{
       data
       | configuration_pending: data.configuration_pending == 1,
-        quiet: data.quiet == 1
+        quiet: data.quiet == 1,
+        git: GitState.read(data.git)
     }
 
     merged = Map.merge(fields, data)

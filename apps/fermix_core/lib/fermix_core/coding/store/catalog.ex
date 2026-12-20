@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.Store.Catalog do
   """
 
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.GitState
   alias FermixCore.Coding.Store.Inventory
   alias FermixCore.Coding.Store.LoginStatus
   alias FermixCore.Coding.Store.ModelLabels
@@ -104,6 +105,9 @@ defmodule FermixCore.Coding.Store.Catalog do
     do: ModelLabels.read(conn, agent, model)
 
   def execute(conn, {:spec, op}), do: Spec.execute(conn, op)
+
+  def execute(conn, {:git, s, id, git}) when is_map(s) and is_binary(id),
+    do: GitState.save(conn, s, id, git)
 
   def execute(conn, :seal_key) do
     case DB.query_all(conn, "SELECT secret FROM coding_index", []) do

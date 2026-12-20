@@ -223,6 +223,15 @@ defmodule FermixCore.Coding.Store.Schema do
   def rename_marks, do: "ALTER TABLE coding_tasks ADD COLUMN renamed_at INTEGER;"
 
   @doc """
+  The Git state of a session's folder as the computer that runs it last read
+  it (`Coding.Store.GitState`): JSON of its branch, short commit, count of
+  changed files and linked worktree, NULL before the first read and for a
+  folder outside Git.
+  """
+  @spec git_state() :: String.t()
+  def git_state, do: "ALTER TABLE coding_tasks ADD COLUMN git TEXT;"
+
+  @doc """
   Whether the other app that holds a session (`holder` external) sits at its
   prompt, working in none of it: 1 for a Claude session Claude Code's live
   list reports idle, 0 for any other hold.

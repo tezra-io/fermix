@@ -209,7 +209,8 @@ defmodule FermixCore.Coding.Executor do
           :spec_id,
           :purpose,
           :holder,
-          :activity
+          :activity,
+          :git
         ])
 
       :ok = shown(scope, task, &Shown.open/3)

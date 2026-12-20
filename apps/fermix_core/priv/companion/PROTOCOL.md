@@ -1845,6 +1845,16 @@ task `revision`, `project_id`, `project_label` and `project_revision`,
 `selected_model`, `effective_model`, `active_turn_id`, `active_agent`,
 `needs_input`, `last_result`, `unread_count`, `children` and latest
 `review_id`. The home attaches the current project label and unread count.
+List and open rows, and the rows of `coding_rows`, carry `git`, the session
+folder's Git state as the computer that runs the session last read it:
+`branch` (null when HEAD is detached), `commit` (HEAD's short id, null
+before the first commit), `changed` (the number of files
+`coding_changed_files` lists, null before the first commit or past its
+limits) and `worktree` (the linked worktree's name, null in the main one).
+`git` is null for a folder outside Git and until the computer first reads
+it. A list never runs Git: it shows the value the computer kept. A changed
+value is a new task revision, so it reaches `coding_rows` and
+`coding_changes`. Show it as `fix/x · 2 changed`.
 A session Fermix starts is titled from the first line of its first prompt
 until the agent's own title or the owner's rename replaces it. That title,
 like the one a build or a fork starts with, is also the CLI's own name for

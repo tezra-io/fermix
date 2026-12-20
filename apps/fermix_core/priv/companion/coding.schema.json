@@ -504,6 +504,79 @@
         }
       }
     },
+    "coding_git": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "branch",
+            "commit",
+            "changed",
+            "worktree"
+          ],
+          "properties": {
+            "branch": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "enum": [
+                    null
+                  ]
+                }
+              ]
+            },
+            "commit": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{4,64}$"
+                },
+                {
+                  "enum": [
+                    null
+                  ]
+                }
+              ]
+            },
+            "changed": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "enum": [
+                    null
+                  ]
+                }
+              ]
+            },
+            "worktree": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "enum": [
+                    null
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "enum": [
+            null
+          ]
+        }
+      ]
+    },
     "coding_row": {
       "type": "object",
       "additionalProperties": false,
@@ -787,6 +860,9 @@
               ]
             }
           ]
+        },
+        "git": {
+          "$ref": "#/$defs/coding_git"
         }
       }
     },
@@ -3048,6 +3124,9 @@
         },
         "resync": {
           "type": "boolean"
+        },
+        "git": {
+          "$ref": "#/$defs/coding_git"
         }
       }
     },
