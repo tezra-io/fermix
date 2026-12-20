@@ -19,7 +19,7 @@ defmodule FermixCore.Coding.Executor.Files do
     with {:ok, ctx} <- Reference.context(s, task),
          {:ok, dir, path} <- directory(ctx, task, req["directory_id"], s.opts),
          {:ok, entries} <- Folders.names(path),
-         names = entries |> Enum.filter(&visible?/1) |> Enum.sort(),
+         names = entries |> Enum.filter(&visible?/1) |> order(),
          digest = sha256(:erlang.term_to_binary({dir, names})),
          {:ok, index} <- offset(ctx, digest, req["cursor"]) do
       items = entries(ctx, task, dir, Enum.slice(names, index, limit), s.opts)
@@ -29,6 +29,32 @@ defmodule FermixCore.Coding.Executor.Files do
           do: Reference.issue(ctx, %{page: digest, index: index + limit})
 
       {:ok, %{files: items, next_cursor: next}}
+    end
+  end
+
+  @doc """
+  Names in the order a listing shows them, as Finder orders them: case and
+  accents aside, a run of digits as one unit by its value ("file2" before
+  "file10"), and names equal that way by their exact bytes, so the order
+  is total and a page cursor, an index into it, stays where it was.
+  """
+  @spec order([String.t()]) :: [String.t()]
+  def order(names) when is_list(names), do: Enum.sort_by(names, &{order_key(&1), &1})
+
+  # A character is its folded code point; a run of digits stands where its
+  # first digit would, after any character below `0` and before any above.
+  defp order_key(name) when is_binary(name) do
+    folded =
+      name
+      |> :unicode.characters_to_nfd_binary()
+      |> String.replace(~r/\p{Mn}/u, "")
+      |> String.downcase()
+
+    for [run] <- Regex.scan(~r/[0-9]+|[^0-9]/u, folded) do
+      case run do
+        <<digit, _::binary>> when digit in ?0..?9 -> {?0, String.to_integer(run)}
+        <<char::utf8>> -> {char, 0}
+      end
     end
   end
 

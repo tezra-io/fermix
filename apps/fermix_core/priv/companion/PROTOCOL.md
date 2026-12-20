@@ -2591,7 +2591,10 @@ An expired or consumed transfer needs a new deliberate recording request.
 ### Scoped previews
 
 `coding_files` lists one directory of an approved task. Descend using a
-returned handle. A file carries `changed`, true when its bytes differ
+returned handle. Entries come in Finder's order, case and accents aside
+and a run of digits by its value ("file2" before "file10"), a folder in
+its place by name; draw them as sent, since `next_cursor` follows that
+order. A file carries `changed`, true when its bytes differ
 from the commit's as its diff against HEAD compares them, a file the
 commit lacks included; a directory, and every entry of a folder outside
 Git or of a repository with no commit, carries none. A `directory_id`

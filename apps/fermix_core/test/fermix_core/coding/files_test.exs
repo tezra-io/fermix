@@ -81,6 +81,51 @@ defmodule FermixCore.Coding.FilesTest do
     refute Map.has_key?(file, :changed)
   end
 
+  # Finder's order: case and accents aside, a run of digits by its value,
+  # and names equal that way by their exact bytes, so the order is total.
+  test "names order as Finder orders them, and every tie by the exact name" do
+    assert Files.order(~w(cherry Banana apple)) == ~w(apple Banana cherry)
+    assert Files.order(~w(file10 file2 file1)) == ~w(file1 file2 file10)
+    assert Files.order(~w(file010 file9 file2 file02)) == ~w(file02 file2 file9 file010)
+    assert Files.order(~w(file2b file02a)) == ~w(file02a file2b)
+
+    assert Files.order(["zebra", "Éclair", "fig", "eclair", "ebony"]) ==
+             ["ebony", "eclair", "Éclair", "fig", "zebra"]
+
+    assert Files.order(["e\u0301clair", "\u00E9clair", "eclair"]) ==
+             ["eclair", "e\u0301clair", "\u00E9clair"]
+
+    assert Files.order(~w(readme ReadMe README)) == ~w(README ReadMe readme)
+    assert Files.order(["a b", "ab", "a", "a1", "1a"]) == ["1a", "a", "a b", "a1", "ab"]
+
+    names = ~w(Notes10 notes9 NOTES9 notes09 Notes plan.md Plan2.md 7 70 08)
+
+    for shuffled <- [names, Enum.reverse(names), Enum.sort(names)] do
+      assert Files.order(shuffled) ==
+               ~w(7 08 70 Notes NOTES9 notes09 notes9 Notes10 plan.md Plan2.md)
+    end
+  end
+
+  # Pages follow the one order, folders among files by name, and a cursor
+  # picks up where its page ended.
+  test "a listing pages in Finder's order, a folder in its place by name", ctx do
+    for name <- ~w(b10.txt B2.txt a1.txt A10.txt c.txt) do
+      File.write!(Path.join(ctx.dir, name), "Row.\n")
+    end
+
+    File.mkdir_p!(Path.join(ctx.dir, "Docs"))
+
+    seen =
+      Enum.reduce_while(1..6, {[], nil}, fn _, {seen, cursor} ->
+        req = if cursor, do: %{"limit" => 2, "cursor" => cursor}, else: %{"limit" => 2}
+        assert {:ok, %{files: files, next_cursor: next}} = Files.page(ctx.s, ctx.task, req)
+        names = seen ++ Enum.map(files, & &1.name)
+        if next, do: {:cont, {names, next}}, else: {:halt, names}
+      end)
+
+    assert seen == ~w(a1.txt A10.txt B2.txt b10.txt c.txt Docs)
+  end
+
   # An approved file read again is changed only when its bytes moved or it
   # is gone; a file the computer cannot read keeps its own fault, and one
   # inside a folder it may not read is that folder's.
