@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.GitStateTest do
   # a value that changed is a row change, so a list open elsewhere catches up.
   use ExUnit.Case, async: true
 
+  alias Exqlite.Sqlite3
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.SafeRm
 
@@ -46,7 +47,7 @@ defmodule FermixCore.Coding.GitStateTest do
     assert {:ok, 1} = catalog(store, {:page, s, [row], nil, :complete})
     assert {:ok, :approved} = catalog(store, {:grant, s, "folder", 1})
     assert {:ok, %{rows: [listed], change_cursor: cursor}} = catalog(store, {:list, s, %{}})
-    %{store: store, s: s, task: listed, cursor: cursor}
+    %{store: store, s: s, task: listed, cursor: cursor, path: MachineStore.path(home)}
   end
 
   defp catalog(store, op), do: MachineStore.operation({:catalog, op}, server: store)
@@ -75,6 +76,48 @@ defmodule FermixCore.Coding.GitStateTest do
     assert {:ok, :changed} = catalog(store, {:git, s, task.task_id, nil})
     assert {:ok, %{rows: [plain]}} = catalog(store, {:changes, s, quiet, 50})
     assert plain.git == nil and plain.revision == task.revision + 3
+  end
+
+  # Stop, an answer and a steer hold to the revision the app last read, so
+  # a state read while Fermix runs a turn there waits for the turn's end,
+  # whose own refresh keeps it. Another app's turn holds nothing.
+  test "a session with a Fermix turn running keeps its revision and its kept state", ctx do
+    %{s: s, task: task} = ctx
+    :ok = stop_supervised(MachineStore)
+    sql!(ctx.path, turn("turn-1", "start", "NULL"))
+    store = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
+
+    git = %{branch: "main", commit: "4e0deb1", changed: 1, worktree: nil}
+    assert {:ok, :held} = catalog(store, {:git, s, task.task_id, git})
+    assert {:ok, %{rows: [held]}} = catalog(store, {:list, s, %{}})
+    assert {held.revision, held.git} == {task.revision, nil}
+
+    :ok = stop_supervised(MachineStore)
+    sql!(ctx.path, "UPDATE coding_turns SET ended_at=12 WHERE turn_id='turn-1'")
+    sql!(ctx.path, turn("turn-2", "external", "NULL"))
+    store = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
+    assert {:ok, :changed} = catalog(store, {:git, s, task.task_id, git})
+    assert {:ok, %{rows: [kept]}} = catalog(store, {:list, s, %{}})
+    assert {kept.revision, kept.git} == {task.revision + 1, git}
+  end
+
+  defp turn(id, intent, ended) do
+    """
+    INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,status,started_at,ended_at)
+    SELECT '#{id}',task_id,(SELECT COUNT(*)+1 FROM coding_turns),thread_id,'code','#{intent}',
+      'running',11,#{ended}
+    FROM coding_threads WHERE native_id='native-1'
+    """
+  end
+
+  defp sql!(path, sql) do
+    {:ok, db} = Sqlite3.open(path)
+
+    try do
+      :ok = Sqlite3.execute(db, sql)
+    after
+      :ok = Sqlite3.close(db)
+    end
   end
 
   test "a state for a session the owner does not have, or in another shape, is refused", ctx do

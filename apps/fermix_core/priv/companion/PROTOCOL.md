@@ -1858,7 +1858,10 @@ and only in a folder the owner approved; work another app does there shows
 at the next of those. A list never runs Git: it shows the value the
 computer kept. A changed value is a new task revision, so it reaches
 `coding_rows` and `coding_changes`, and options read before it are stale.
-Show it as `fix/x · 2 changed`.
+While Fermix runs a turn in a session, neither its Git state nor a model's
+new name (`model_label` and the other labels) changes its row, so the
+revision a Stop, an answer or a steer carries stays the one the app read;
+both catch up at the turn's end. Show it as `fix/x · 2 changed`.
 A session Fermix starts is titled from the first line of its first prompt
 until the agent's own title or the owner's rename replaces it. That title,
 like the one a build or a fork starts with, is also the CLI's own name for

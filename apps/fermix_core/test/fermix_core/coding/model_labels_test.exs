@@ -221,6 +221,60 @@ defmodule FermixCore.Coding.ModelLabelsTest do
     assert revision(store, s) == turned + 2
   end
 
+  # Stop, an answer and a steer hold to the revision the app last read, so
+  # a new name leaves the revision of a session Fermix runs a turn in; the
+  # row reads the new name, and the turn's end is its row change.
+  test "a new name leaves the revision of a session with a Fermix turn running", ctx do
+    store = store!(ctx, :named)
+    s = ctx.source
+    {:ok, executor} = MachineStore.operation(:executor_id, server: store)
+    s = Map.put(s, :executor_id, executor)
+
+    row = %{
+      native_id: "native-3",
+      title: "Stack the crates",
+      cwd: ctx.folder,
+      root: ctx.folder,
+      agent: "claude",
+      source: "cli",
+      model: "claude-opus-5-5",
+      holder: "idle",
+      updated_at: 10,
+      project_id: "orchard",
+      folder_id: "folder",
+      archived: false
+    }
+
+    assert {:ok, :active} = catalog(store, {:activate, s})
+    assert {:ok, 1} = catalog(store, {:page, s, [row], nil, :complete})
+    :ok = stop_supervised(:named)
+    {:ok, db} = Sqlite3.open(ctx.path)
+
+    :ok =
+      Sqlite3.execute(db, """
+      INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,requested_model,
+        status,started_at)
+      SELECT 'turn-3',task_id,1,thread_id,'code','start','sonnet','running',11
+      FROM coding_threads WHERE native_id='native-3'
+      """)
+
+    :ok = Sqlite3.close(db)
+    store = store!(ctx, :running)
+    running = revision(store, s)
+    labels = %{"claude-opus-5-5" => "Opus 5.5", "sonnet" => "Sonnet 5"}
+    assert {:ok, 0} = catalog(store, {:model_labels, "claude", labels})
+    assert {:ok, %{rows: [listed]}} = catalog(store, {:list, s, %{}})
+    assert {listed.revision, listed.model_label} == {running, "Opus 5.5"}
+    :ok = stop_supervised(:running)
+
+    {:ok, db} = Sqlite3.open(ctx.path)
+    :ok = Sqlite3.execute(db, "UPDATE coding_turns SET ended_at=12 WHERE turn_id='turn-3'")
+    :ok = Sqlite3.close(db)
+    store = store!(ctx, :ended)
+    assert {:ok, 1} = catalog(store, {:model_labels, "claude", %{"sonnet" => "Sonnet 5 (1M)"}})
+    assert revision(store, s) == running + 1
+  end
+
   defp revision(store, s) do
     assert {:ok, %{rows: [%{revision: revision}]}} = catalog(store, {:list, s, %{}})
     revision

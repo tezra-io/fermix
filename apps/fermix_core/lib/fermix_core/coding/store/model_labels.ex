@@ -7,7 +7,8 @@ defmodule FermixCore.Coding.Store.ModelLabels do
   every projection that shows a model id reads its name beside it (`sql/2`,
   or `read/3` for one id outside a page). A name recorded for the first
   time, or changed, changes the row of every session of that agent whose
-  thread or turn names that model, so a page read before the list catches up.
+  thread or turn names that model, so a page read before the list catches up;
+  a session Fermix runs a turn in catches up at the turn's end.
   """
   alias FermixCore.StoreSql, as: DB
 
@@ -26,6 +27,8 @@ defmodule FermixCore.Coding.Store.ModelLabels do
     LEFT JOIN coding_model_labels l ON l.agent=?1 AND l.model=j.key
   WHERE l.label IS NOT j.value
   """
+  # A session Fermix runs a turn in keeps its revision, which Stop, an
+  # answer and a steer hold to; the turn's end is its row change.
   @touch """
   UPDATE coding_tasks SET revision=revision+1 WHERE task_id IN (
     SELECT h.task_id FROM coding_threads h
@@ -34,6 +37,8 @@ defmodule FermixCore.Coding.Store.ModelLabels do
     SELECT v.task_id FROM coding_turns v JOIN coding_threads h ON h.thread_id=v.thread_id
       WHERE h.vendor=?1 AND (v.requested_model IN (SELECT value FROM json_each(?2))
         OR v.observed_model IN (SELECT value FROM json_each(?2))))
+  AND NOT EXISTS (SELECT 1 FROM coding_turns r WHERE r.task_id=coding_tasks.task_id
+    AND r.ended_at IS NULL AND r.intent!='external')
   """
   @trim """
   DELETE FROM coding_model_labels WHERE agent=?1 AND model NOT IN (
