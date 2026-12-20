@@ -1,5 +1,6 @@
 defmodule FermixCore.Coding.HistoryTest do
   use ExUnit.Case, async: true
+  alias FermixCoding.AttachedFiles
   alias FermixCoding.Items
   alias FermixCore.Coding.Executor.History
   alias FermixCore.Coding.Executor.Transcript
@@ -822,10 +823,10 @@ defmodule FermixCore.Coding.HistoryTest do
     copies = Path.join(ctx.root, "materialized")
 
     sent =
-      "Say what app it shows\n\nAttached files:\n- notes.txt: #{copies}/a1.txt\n- File 2: #{copies}/b2"
+      "Say what app it shows\n\nAttached files:\n- notes.txt: #{copies}/t1/notes.txt\n- File 2: #{copies}/t1/File"
 
     typed =
-      "Keep this\n\nAttached files:\n- notes.txt: #{copies}/a1.txt\n- plan: /elsewhere/plan.md"
+      "Keep this\n\nAttached files:\n- notes.txt: #{copies}/t1/notes.txt\n- plan: /elsewhere/plan.md"
 
     picture = %{type: "image", source: %{type: "base64", media_type: "image/png", data: "AAAA"}}
 
@@ -867,6 +868,13 @@ defmodule FermixCore.Coding.HistoryTest do
              History.page(ctx.task, :phone, %{}, ctx.opts)
 
     assert plain.attachments == [%{kind: "picture"}]
+
+    # Fermix names each copy in a folder of its turn's own, directly in the
+    # copies folder: a path of any other shape is the owner's own words.
+    for stray <- ["#{copies}/notes.txt", "#{copies}/t1/deeper/notes.txt", "#{copies}/t1/"] do
+      words = "Keep this\n\nAttached files:\n- notes.txt: " <> stray
+      assert AttachedFiles.detach(words, copies) == {words, []}
+    end
   end
 
   test "every item a Claude history page sends holds to the item schema", ctx do
@@ -934,7 +942,10 @@ defmodule FermixCore.Coding.HistoryTest do
     use = fn id, name, input -> %{type: "tool_use", id: id, name: name, input: input} end
     at = &"2026-12-18T09:0#{&1}:00Z"
     picture = %{type: "image", source: %{type: "base64", media_type: "image/png", data: "AAAA"}}
-    asked = "Match the totals to the ledger\n\nAttached files:\n- ledger.csv: /copies/l1.csv"
+
+    # The copy's path is as long as the golden's transcript had it, which
+    # keeps the gap's place and so its ID.
+    asked = "Match the totals to the ledger\n\nAttached files:\n- ledger.csv: /copies/t/l.cs"
 
     todos = [
       %{content: "Read the ledger", status: "completed"},
@@ -1029,7 +1040,7 @@ defmodule FermixCore.Coding.HistoryTest do
 
   test "a Codex message lists its pictures and the files Fermix named after it" do
     copies = "/copies"
-    text = "Check these\n\nAttached files:\n- notes.txt: /copies/n1.txt"
+    text = "Check these\n\nAttached files:\n- notes.txt: /copies/t1/notes.txt"
 
     message = %{
       "type" => "userMessage",

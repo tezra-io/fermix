@@ -10,13 +10,14 @@ defmodule FermixCore.Coding.AttachmentsTest do
   setup do
     root = SafeRm.make_tmp_dir!("code-attach")
     on_exit(fn -> SafeRm.rm_rf!(root) end)
-    copies = Path.join(root, "copies")
+    copies = Attachments.copies_dir(home: root)
     File.mkdir_p!(copies)
-    %{copies: copies}
+    %{copies: copies, home: root}
   end
 
-  # The media store as a Code message sees it: each copy is a new file named
-  # for the type the client declared, as `materialize_attachment/2` makes it.
+  # The media store as a Code message sees it: each copy is a new file in
+  # the copies folder named for the type the client declared, as
+  # `materialize_attachment/2` makes it.
   defp source(dir, held) do
     copy = fn id ->
       case Map.fetch(held, id) do
@@ -33,7 +34,8 @@ defmodule FermixCore.Coding.AttachmentsTest do
     %{max_bytes: 20_971_520, copy: copy}
   end
 
-  defp scope(dir, held), do: %{opts: [attachments: source(dir, held)]}
+  defp scope(dir, held),
+    do: %{opts: [home: dir |> Path.dirname() |> Path.dirname(), attachments: source(dir, held)]}
 
   defp turn(ids, intent \\ "start"),
     do: %{"type" => "coding_turn", "intent" => intent, "attach_ids" => ids}
@@ -96,12 +98,15 @@ defmodule FermixCore.Coding.AttachmentsTest do
 
     ids = ~w(shot photo still web report raw)
     assert {:ok, nil} = Attachments.take(scope(ctx.copies, held), %{"intent" => "start"}, "codex")
-    assert {:ok, files} = Attachments.take(scope(ctx.copies, held), turn(ids), "codex")
+
+    assert {:ok, %{dir: dir, files: files} = taken} =
+             Attachments.take(scope(ctx.copies, held), turn(ids), "codex")
 
     assert Enum.map(files, & &1.image) ==
              ["image/png", "image/jpeg", "image/gif", "image/webp", nil, nil]
 
-    assert Enum.map(files, &Path.extname(&1.path)) == ~w(.png .jpg .gif .webp .bin .bin)
+    assert Enum.map(files, &Path.basename(&1.path)) ==
+             ~w(shot.png photo.jpg still.gif web.webp report.pdf File)
 
     assert Enum.map(files, & &1.name) == [
              "shot.png",
@@ -113,11 +118,69 @@ defmodule FermixCore.Coding.AttachmentsTest do
            ]
 
     assert Enum.all?(files, &File.regular?(&1.path))
-    assert length(File.ls!(ctx.copies)) == 6
+    assert File.ls!(ctx.copies) == [Path.basename(dir)]
+    assert length(File.ls!(dir)) == 6
 
-    assert :ok = Attachments.release(files)
+    assert :ok = Attachments.release(taken)
     assert File.ls!(ctx.copies) == []
-    assert :ok = Attachments.release(files)
+    assert :ok = Attachments.release(taken)
+  end
+
+  # The agent names a file as the owner did: each keeps its owner's name,
+  # as one plain file name, in a folder of the turn's own.
+  test "a turn's files sit in a folder of its own, each under its owner's name made safe", ctx do
+    held = %{
+      "readme" => {"README.md", "# Orchard"},
+      "again" => {"readme.MD", "# Second"},
+      "up" => {"../x", "up"},
+      "hidden" => {".hidden", "hidden"},
+      "long" => {String.duplicate("a", 300) <> ".txt", "long"},
+      "unicode" => {"Re\u0301sume\u0301 履歴書.pdf", "unicode"},
+      "glob" => {"notes [draft]*?.md", "glob"},
+      "dots" => {" .. ", "dots"}
+    }
+
+    ids = ~w(readme again up hidden long unicode glob dots)
+
+    assert {:ok, %{dir: dir, files: files} = taken} =
+             Attachments.take(scope(ctx.copies, held), turn(ids), "claude")
+
+    assert Path.dirname(dir) == ctx.copies
+    assert Path.basename(dir) =~ ~r/\A[0-9a-f]{16}\z/
+    assert Enum.all?(files, &(Path.dirname(&1.path) == dir))
+
+    assert Enum.map(files, &Path.basename(&1.path)) == [
+             "README.md",
+             "readme (2).MD",
+             "x",
+             "hidden",
+             String.duplicate("a", 116) <> ".txt",
+             "R\u00e9sum\u00e9 履歴書.pdf",
+             "notes _draft___.md",
+             "File"
+           ]
+
+    assert File.read!(Path.join(dir, "readme (2).MD")) == "# Second"
+
+    assert Enum.map(Enum.take(files, 4), & &1.name) == [
+             "README.md",
+             "readme.MD",
+             "../x",
+             ".hidden"
+           ]
+
+    assert File.ls!(ctx.copies) == [Path.basename(dir)]
+
+    assert %{text: "Read them\n\nAttached files:\n" <> block} =
+             Attachments.send("Read them", taken)
+
+    assert String.starts_with?(
+             block,
+             "- README.md: #{dir}/README.md\n- readme.MD: #{dir}/readme (2).MD\n"
+           )
+
+    assert :ok = Attachments.release(taken)
+    assert File.ls!(ctx.copies) == []
   end
 
   test "the send record carries pictures by path and names every other file after the text" do
@@ -127,13 +190,13 @@ defmodule FermixCore.Coding.AttachmentsTest do
 
     assert Attachments.send("Fix it", nil) == %{type: "send", text: "Fix it"}
 
-    assert Attachments.send("Fix it", [picture]) == %{
+    assert Attachments.send("Fix it", %{dir: "/copies", files: [picture]}) == %{
              type: "send",
              text: "Fix it",
              images: [%{path: "/copies/a.png", media_type: "image/png", bytes: 120}]
            }
 
-    assert Attachments.send("Fix it", [report, picture, nameless]) == %{
+    assert Attachments.send("Fix it", %{dir: "/copies", files: [report, picture, nameless]}) == %{
              type: "send",
              text:
                "Fix it\n\nAttached files:\n- report.pdf: /copies/r.pdf\n- File 2: /copies/n.bin",
@@ -181,8 +244,10 @@ defmodule FermixCore.Coding.AttachmentsTest do
       assert File.ls!(ctx.copies) == []
     end
 
-    assert {:ok, [%{image: "image/gif"}]} = Attachments.take(s, turn(["spin"]), "claude")
-    assert {:ok, [%{image: "image/png"}]} = Attachments.take(s, turn(["wide"]), "codex")
+    assert {:ok, %{files: [%{image: "image/gif"}]}} =
+             Attachments.take(s, turn(["spin"]), "claude")
+
+    assert {:ok, %{files: [%{image: "image/png"}]}} = Attachments.take(s, turn(["wide"]), "codex")
   end
 
   test "a file the store no longer holds, a store that stopped or a failed copy starts nothing",
@@ -205,7 +270,7 @@ defmodule FermixCore.Coding.AttachmentsTest do
         id -> failure.(id)
       end
 
-      stopped = %{opts: [attachments: %{max_bytes: 1, copy: second}]}
+      stopped = %{opts: [home: ctx.home, attachments: %{max_bytes: 1, copy: second}]}
       assert {:error, ^reason} = Attachments.take(stopped, turn(~w(fine next)), "codex")
       assert File.ls!(ctx.copies) == []
     end
@@ -216,13 +281,11 @@ defmodule FermixCore.Coding.AttachmentsTest do
 
   test "a copy that cannot be removed is logged, not raised", ctx do
     dir = Path.join(ctx.copies, "held")
-    File.mkdir_p!(Path.join(dir, "inside"))
-
-    log =
-      capture_log(fn ->
-        assert :ok = Attachments.release([%{path: dir, name: nil, size: 0, image: nil}])
-      end)
-
+    inside = Path.join(dir, "inside")
+    File.mkdir_p!(inside)
+    held = %{dir: dir, files: [%{path: inside, name: nil, size: 0, image: nil}]}
+    log = capture_log(fn -> assert :ok = Attachments.release(held) end)
     assert log =~ "Cannot remove a Code attachment copy"
+    assert log =~ "Cannot remove a Code attachment folder"
   end
 end

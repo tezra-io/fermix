@@ -2199,8 +2199,8 @@ in `message`. Send again with a new request ID.
 A PNG, JPEG, GIF or WebP, recognized by its bytes, reaches the agent as
 a picture. Codex takes still pictures. Claude takes pictures of up to
 7.5 MB and 8,000 pixels a side, 20 MB in one message. Any other file is
-named after the message text with the path of the executor's copy. The
-copies last as long as the turn. An attach ID stays usable while the home
+named after the message text with the path of the executor's copy, which
+keeps the name the app gave the file. The copies last as long as the turn. An attach ID stays usable while the home
 keeps the file, so a later message can name it again.
 
 ### Changed project startup settings

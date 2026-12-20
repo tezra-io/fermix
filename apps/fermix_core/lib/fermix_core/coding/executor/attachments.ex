@@ -18,10 +18,16 @@ defmodule FermixCore.Coding.Executor.Attachments do
   any other file is named with the path of its copy in one short block after
   the message. A refusal starts nothing and keeps no copy.
 
+  Each turn's copies sit in a folder of its own in the copies folder, each
+  under the name its owner gave it, made one plain file name (`taken`): the
+  agent then names the file as the owner does, and the turn's agent can be
+  let read exactly these files.
+
   The copies belong to the turn: the store's own file is shared, durable and
-  can be evicted, so it is never handed out. They are removed when the turn
-  ends or is refused (`release/1`). The attach id itself stays valid as long
-  as the store keeps it, so a later message can name the same file again.
+  can be evicted, so it is never handed out. They are removed with their
+  folder when the turn ends or is refused (`release/1`). The attach id itself
+  stays valid as long as the store keeps it, so a later message can name the
+  same file again.
   """
 
   require Logger
@@ -29,16 +35,25 @@ defmodule FermixCore.Coding.Executor.Attachments do
   alias FermixCoding.AttachedFiles
   alias FermixCore.Attachments.GifFrame
   alias FermixCore.Setup.ConfigStore
+  alias FermixCore.Text
 
   @max_files 8
   @attaching ~w(start build continue fork)
   @agents %{"claude" => "Claude", "codex" => "Codex"}
+  # The names an agent reads each picture's type from, the first the one a
+  # picture named otherwise is given.
   @extensions %{
-    "image/png" => ".png",
-    "image/jpeg" => ".jpg",
-    "image/gif" => ".gif",
-    "image/webp" => ".webp"
+    "image/png" => [".png"],
+    "image/jpeg" => [".jpg", ".jpeg"],
+    "image/gif" => [".gif"],
+    "image/webp" => [".webp"]
   }
+  # A copy's file name: at most this many bytes, its extension kept when it
+  # is at most 16. Claude Code reads the path of a rule as a gitignore
+  # pattern, so no character a pattern reads otherwise is kept.
+  @name_bytes 120
+  @extension_bytes 16
+  @pattern ~r/[*?\[\]\\]/u
   @sof [0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF]
 
   @type file :: %{
@@ -47,6 +62,8 @@ defmodule FermixCore.Coding.Executor.Attachments do
           size: non_neg_integer(),
           image: String.t() | nil
         }
+  @typedoc "A turn's copies and the folder of its own they sit in."
+  @type taken :: %{dir: String.t(), files: [file()]}
 
   @doc """
   What `coding_hello` tells the owner about this computer's target: how many
@@ -89,47 +106,76 @@ defmodule FermixCore.Coding.Executor.Attachments do
   end
 
   @doc """
-  Copy and check every file `req` names for a turn of `agent`. Every copy is
+  Copy and check every file `req` names for a turn of `agent`, each into
+  the turn's own folder in `copies_dir/1`. Every copy and the folder are
   removed again on a refusal.
   """
-  @spec take(map(), map(), String.t()) :: {:ok, [file()] | nil} | {:error, term()}
+  @spec take(map(), map(), String.t()) :: {:ok, taken() | nil} | {:error, term()}
   def take(_scope, req, _agent) when not is_map_key(req, "attach_ids"), do: {:ok, nil}
 
   def take(scope, req, agent) do
     with :ok <- admit(scope, req),
-         %{copy: copy} when is_function(copy, 1) <- Keyword.get(scope.opts, :attachments) do
-      collect(req["attach_ids"], copy, agent)
+         %{copy: copy} when is_function(copy, 1) <- Keyword.get(scope.opts, :attachments),
+         {:ok, dir} <- folder(scope.opts) do
+      collect(req["attach_ids"], copy, agent, dir)
     else
       {:error, _} = error -> error
       _ -> {:error, :attachments_unsupported}
     end
   end
 
-  defp collect(ids, copy, agent) do
+  # A folder of the turn's own, named at random.
+  defp folder(opts) do
+    dir = Path.join(copies_dir(opts), Base.encode16(:crypto.strong_rand_bytes(8), case: :lower))
+
+    case File.mkdir(dir) do
+      :ok -> {:ok, dir}
+      {:error, reason} -> {:error, {:attachment_copy_failed, {:folder, reason}}}
+    end
+  end
+
+  defp collect(ids, copy, agent, dir) do
     taken =
       Enum.reduce_while(ids, {:ok, []}, fn id, {:ok, files} ->
         case copied(copy, id) do
-          {:ok, file} -> {:cont, {:ok, [file | files]}}
-          {:error, reason, file} -> {:halt, {:error, reason, [file | files]}}
+          {:ok, file} -> placed(file, dir, files)
           {:error, reason} -> {:halt, {:error, reason, files}}
         end
       end)
 
     case taken do
-      {:ok, files} -> checked(Enum.reverse(files), agent)
-      {:error, reason, files} -> refuse(files, reason)
+      {:ok, files} -> checked(%{dir: dir, files: Enum.reverse(files)}, agent)
+      {:error, reason, files} -> refuse(%{dir: dir, files: files}, reason)
     end
   end
 
-  defp checked(files, agent) do
+  # The store's copy moves into the turn's folder under its own name, or is
+  # removed.
+  defp placed(file, dir, files) do
+    named = Path.join(dir, unique(stored_name(file), files))
+
+    case File.rename(file.path, named) do
+      :ok ->
+        {:cont, {:ok, [%{file | path: named} | files]}}
+
+      {:error, reason} ->
+        :ok = remove(file.path)
+        {:halt, {:error, {:attachment_copy_failed, reason}, files}}
+    end
+  end
+
+  defp checked(%{files: files} = taken, agent) do
     case fits(files, agent) do
-      :ok -> {:ok, Enum.map(files, &Map.take(&1, [:path, :name, :size, :image]))}
-      {:error, reason} -> refuse(files, reason)
+      :ok ->
+        {:ok, %{taken | files: Enum.map(files, &Map.take(&1, [:path, :name, :size, :image]))}}
+
+      {:error, reason} ->
+        refuse(taken, reason)
     end
   end
 
-  defp refuse(files, reason) do
-    :ok = release(files)
+  defp refuse(taken, reason) do
+    :ok = release(taken)
     {:error, reason}
   end
 
@@ -145,15 +191,28 @@ defmodule FermixCore.Coding.Executor.Attachments do
     :exit, reason -> {:error, {:attachment_copy_failed, {:exit, reason}}}
   end
 
+  # A copy the store made that cannot be taken is removed where it lies.
   defp classify(%{path: path} = stored) do
-    file = %{path: path, name: name(stored[:file_name]), size: 0, image: nil}
+    raw = clean(stored[:file_name])
+    file = %{path: path, name: name(raw), raw: raw, size: 0, image: nil}
 
+    case read(file) do
+      {:ok, file} ->
+        {:ok, file}
+
+      {:error, reason} ->
+        :ok = remove(path)
+        {:error, reason}
+    end
+  end
+
+  defp read(%{path: path} = file) do
     with {:ok, %File.Stat{type: :regular, size: size}} <- File.lstat(path),
          file = %{file | size: size},
          {:ok, head} <- head(path) do
       picture(file, head)
     else
-      _ -> {:error, {:attachment_copy_failed, :unreadable}, file}
+      _ -> {:error, {:attachment_copy_failed, :unreadable}}
     end
   end
 
@@ -174,11 +233,10 @@ defmodule FermixCore.Coding.Executor.Attachments do
   defp picture(file, head) do
     if signature(head) do
       with {:ok, bytes} <- File.read(file.path),
-           {:ok, mime, dims, animated} <- sniff(bytes),
-           {:ok, path} <- extension(file.path, mime) do
-        {:ok, Map.merge(%{file | path: path, image: mime}, %{dims: dims, animated: animated})}
+           {:ok, mime, dims, animated} <- sniff(bytes) do
+        {:ok, Map.merge(%{file | image: mime}, %{dims: dims, animated: animated})}
       else
-        _ -> {:error, unreadable(file), file}
+        _ -> {:error, unreadable(file)}
       end
     else
       {:ok, file}
@@ -241,21 +299,52 @@ defmodule FermixCore.Coding.Executor.Attachments do
 
   defp webp(_), do: :error
 
-  # An agent reads a picture's type from its name, so the copy is named for
-  # its bytes.
-  defp extension(path, mime) do
-    wanted = @extensions[mime]
+  # The owner's name as one plain file name: its last part, with no leading
+  # dot that hides it and no character a gitignore pattern reads otherwise,
+  # composed as Unicode's NFC, "File" when nothing is left. An agent reads a
+  # picture's type from its name, so a picture's extension is its bytes'.
+  defp stored_name(%{raw: raw, image: mime}) do
+    plain =
+      (raw || "")
+      |> String.split(["/", "\\"])
+      |> List.last()
+      |> :unicode.characters_to_nfc_binary()
+      |> String.replace(@pattern, "_")
+      |> String.replace(~r/\A[.\s]+/u, "")
+      |> String.trim()
 
-    if String.downcase(Path.extname(path)) == wanted do
-      {:ok, path}
-    else
-      named = Path.rootname(path) <> wanted
+    {stem, extension} = split(plain)
+    {stem, extension} = typed(stem, extension, @extensions[mime])
+    {if(stem == "", do: "File", else: stem), extension}
+  end
 
-      case File.rename(path, named) do
-        :ok -> {:ok, named}
-        {:error, _} = error -> error
-      end
-    end
+  defp split(plain) do
+    extension = Path.extname(plain)
+
+    if byte_size(extension) in 2..@extension_bytes and not String.contains?(extension, " "),
+      do: {binary_part(plain, 0, byte_size(plain) - byte_size(extension)), extension},
+      else: {plain, ""}
+  end
+
+  defp typed(stem, extension, nil), do: {stem, extension}
+
+  defp typed(stem, extension, [first | _] = wanted),
+    do: if(String.downcase(extension) in wanted, do: {stem, extension}, else: {stem, first})
+
+  # A name no earlier copy of the turn has, as a file system that folds
+  # case compares them: the second "notes.md" is "notes (2).md". Each name
+  # tried differs, so with n earlier copies one of the first n + 1 is free.
+  defp unique({stem, extension}, files) do
+    used = MapSet.new(files, &String.downcase(Path.basename(&1.path)))
+
+    1..(length(files) + 1)
+    |> Enum.map(&bounded(stem, extension, if(&1 == 1, do: "", else: " (#{&1})")))
+    |> Enum.find(&(String.downcase(&1) not in used))
+  end
+
+  defp bounded(stem, extension, suffix) do
+    room = @name_bytes - byte_size(extension) - byte_size(suffix)
+    String.trim_trailing(Text.truncate_utf8(stem, room)) <> suffix <> extension
   end
 
   defp fits(files, agent) do
@@ -323,27 +412,31 @@ defmodule FermixCore.Coding.Executor.Attachments do
     if tenths == 0, do: "#{whole} MB", else: "#{whole}.#{tenths} MB"
   end
 
-  # A client's name for its file, without anything that could break a line.
-  defp name(value) when is_binary(value) do
+  # A client's name for its file, without anything that could break a line,
+  # and the shorter one a person reads.
+  defp clean(value) when is_binary(value) do
     clean =
       if String.valid?(value),
         do: value |> String.replace(~r/[\x00-\x1F\x7F]/u, " ") |> String.trim(),
         else: ""
 
-    if clean == "", do: nil, else: String.slice(clean, 0, 120)
+    if clean == "", do: nil, else: clean
   end
 
-  defp name(_), do: nil
+  defp clean(_), do: nil
+
+  defp name(nil), do: nil
+  defp name(clean), do: String.slice(clean, 0, 120)
 
   @doc """
   The worker's `send` record. Pictures travel as the path, type and size of
   their copies (the worker reads them for an agent that takes bytes); other
   files are named after the message with the path of each copy.
   """
-  @spec send(String.t(), [file()] | nil) :: map()
+  @spec send(String.t(), taken() | nil) :: map()
   def send(text, nil), do: %{type: "send", text: text}
 
-  def send(text, files) when is_list(files) do
+  def send(text, %{files: files}) when is_list(files) do
     {pictures, others} = Enum.split_with(files, & &1.image)
 
     images = Enum.map(pictures, &%{path: &1.path, media_type: &1.image, bytes: &1.size})
@@ -365,22 +458,30 @@ defmodule FermixCore.Coding.Executor.Attachments do
         "materialized"
       ])
 
-  @doc "Remove a turn's copies. A copy already gone is not an error."
-  @spec release([file()] | nil) :: :ok
+  @doc "Remove a turn's copies and their folder. One already gone is not an error."
+  @spec release(taken() | nil) :: :ok
   def release(nil), do: :ok
 
-  def release(files) when is_list(files) do
-    Enum.each(files, fn %{path: "/" <> _ = path} ->
-      case File.rm(path) do
-        :ok ->
-          :ok
+  def release(%{dir: "/" <> _ = dir, files: files}) when is_list(files) do
+    Enum.each(files, fn %{path: "/" <> _ = path} -> :ok = remove(path) end)
 
-        {:error, :enoent} ->
-          :ok
+    case File.rmdir(dir) do
+      :ok ->
+        :ok
 
-        {:error, reason} ->
-          Logger.error("Cannot remove a Code attachment copy: #{inspect(reason)}")
-      end
-    end)
+      {:error, :enoent} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.error("Cannot remove a Code attachment folder: #{inspect(reason)}")
+    end
+  end
+
+  defp remove(path) do
+    case File.rm(path) do
+      :ok -> :ok
+      {:error, :enoent} -> :ok
+      {:error, reason} -> Logger.error("Cannot remove a Code attachment copy: #{inspect(reason)}")
+    end
   end
 end

@@ -544,7 +544,7 @@ defmodule FermixCore.Coding.ServiceTest do
     id = "70000000-0000-4000-8000-000000000002"
     file = Path.join([config, "projects", "source", id <> ".jsonl"])
     File.mkdir_p!(Path.dirname(file))
-    text = "Read the notes\n\nAttached files:\n- notes.txt: #{copies}/n1.txt"
+    text = "Read the notes\n\nAttached files:\n- notes.txt: #{copies}/t1/notes.txt"
     {:ok, cwd} = PathPolicy.resolve_links(ctx.project)
     line = %{type: "user", uuid: "user-1", sessionId: id, cwd: cwd, message: %{content: text}}
     File.write!(file, Jason.encode!(line) <> "\n")

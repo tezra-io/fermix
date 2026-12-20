@@ -1,5 +1,6 @@
 defmodule FermixCore.Coding.ExecutionTest do
   use ExUnit.Case, async: true
+  alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Files
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Host
@@ -1279,9 +1280,10 @@ defmodule FermixCore.Coding.ExecutionTest do
   end
 
   # The owner's media store as Code sees it: each named file is copied into
-  # `dir` for one turn, as `MediaStore.materialize_attachment/2` does.
+  # the computer's copies folder `dir` for one turn, as
+  # `MediaStore.materialize_attachment/2` does.
   defp attaching(ctx, held) do
-    dir = Path.join(ctx.opts[:home], "copies")
+    dir = Attachments.copies_dir(ctx.opts)
     File.mkdir_p!(dir)
 
     copy = fn id ->
@@ -1345,11 +1347,14 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert [%{"type" => "localImage", "path" => shot}, %{"type" => "text", "text" => text}] =
              input
 
-    assert Path.dirname(shot) == dir and Path.extname(shot) == ".png"
-    # The turn has ended and may already have removed its copies: the path
-    # comes from the text, never from the folder.
-    assert "one confidential instruction\n\nAttached files:\n- notes.txt: " <> notes = text
-    assert Path.dirname(notes) == dir and Path.basename(notes) =~ ~r/\Anotes_02-\d+\.bin\z/
+    # Each copy keeps its owner's name in a folder of the turn's own. The
+    # turn has ended and may already have removed them: the paths come from
+    # what the agent was sent, never from the folder.
+    turn = Path.dirname(shot)
+    assert Path.dirname(turn) == dir and Path.basename(shot) == "shot.png"
+
+    assert text ==
+             "one confidential instruction\n\nAttached files:\n- notes.txt: #{turn}/notes.txt"
 
     ended(ctx, s, id)
     assert File.ls!(dir) == []
