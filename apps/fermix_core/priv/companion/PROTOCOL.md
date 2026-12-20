@@ -1775,7 +1775,15 @@ Never retarget work automatically.
 
 Use `coding_continue` after the first-use disclosure for that computer.
 It authorizes discovery for this pairing, separately from any folder
-approval. `coding_list` returns up to 50 rows and an opaque cursor.
+approval. Its reply (`coding_continue_result`) carries `continued: true`,
+the computer's `executor_id`, its `total_memory_bytes` and
+`code_session_limit` or, when its memory cannot be read,
+`code_capacity_error`, and each agent as the computer checked it:
+`vendor`, `state` (one of `coding_agent_state`), `ready`, `recovery` and
+`checked_at` in Unix seconds, with, when known, `version`, and once signed
+in `billing`, `account_id` and, when known, `account_label` and
+`expires_at`; an agent whose account changed adds `account_revision`.
+`coding_list` returns up to 50 rows and an opaque cursor.
 Keep the filters while paging. A page's `next_cursor` names its last
 row's place in the list's order, not a revision, so paging goes on while
 sessions change: a row that moved since comes in the changes from the
@@ -1789,8 +1797,8 @@ A malformed frame closes the stream. An operation error carries the
 original `request_id`. Limit each stream to eight outstanding calls.
 The example exchange in `fixtures/coding_session.jsonl` uses fictitious
 identifiers. An app can receive changes between any two replies. Every frame
-in the `fixtures/coding_*.jsonl` exchanges whose kind `coding.schema.json`
-describes, and every reply whose request names a result schema, holds to it.
+in the `fixtures/coding_*.jsonl` exchanges, every reply among them, holds to
+the schema `coding.schema.json` gives its kind.
 
 For an existing session, show the access question in the selected session.
 Rows in `coding_list`, `coding_changes` and `coding_rows`, granted or not, and
@@ -1814,8 +1822,11 @@ after a matching approved reply with the next revision may the app open
 the still-selected task on the same binding. Never replay an uncertain
 grant, create a new task or send a turn. A stale grant requires fresh
 metadata and a new decision. In both `coding_grant` and `coding_destination`
-replies, `name` identifies the approved working folder. When it sits below
-the checkout root, `worktree_name` supplies the suggested project label.
+replies (`coding_grant_result`), `approved` is true, `folder_id` and
+`folder_revision` name the folder as approved, `project_id` is its project,
+null outside a Git checkout, and `name` identifies the approved working
+folder. When it sits below the checkout root, `worktree_name` supplies the
+suggested project label.
 The project label never identifies the scope of an approval.
 
 A linked computer can reconnect before its current permissions arrive.
@@ -1845,11 +1856,13 @@ replies, each closed at its top as at every level below it, with a golden
 reply for each in `fixtures/coding_replies.jsonl`;
 the history reply is the page the engine gives for a Claude Code
 transcript. The same file has a golden, each the engine's own reply with
-its handles renamed, for the `coding_hello` frame and for the status,
-children, options, files, preview, blob, findings, projects, folders and
-inbox replies and the decision card, each held to a closed schema of its
-own (`coding_status_result` and so on, `coding_decision_card` for the
-card). Every history item, a `gap` included, carries an `item_id`. A
+its handles renamed, for the `coding_hello`, `coding_notice` and
+`coding_inbox_changed` frames and for the status, children, options, files,
+preview, blob, findings, projects, folders, inbox, continue, grant, Send
+(`coding_turn`), Stop (`coding_cancel`), presented and read replies and the
+decision card, each held to a closed schema of its own
+(`coding_status_result` and so on, `coding_decision_card` for the card).
+Every history item, a `gap` included, carries an `item_id`. A
 live item (`coding_live_item`, in a `coding_live` or `coding_open` answer)
 is an item as history gives it, with its `seq`; a `progress` or `usage`
 item, a reply still streaming, a `gap` in place of such a reply, or the
@@ -2040,7 +2053,9 @@ of its own; a failure the computer has no sentence for arrives as
 `coding_error_code` and closes the reply as `coding_error`.
 
 On Send use the `coding_turn` variant for the intent. Store the receipt's
-`executor_id`, `task_id`, `thread_id`, `turn_id` and `revision`.
+`executor_id`, `task_id`, `thread_id`, `turn_id` and `revision`. It also
+carries `project_id`, null outside a project, and for a review its
+`review_id`; its shape is `coding_turn_result`.
 `intent: "fork"` names a session whose `allowed_actions` include `fork`,
 with its `task_id` and current revision as `expected_rev`, and the
 settings `coding_options` gives for it, which it answers for a session
@@ -2093,7 +2108,11 @@ plan" whose `detail` is the plan's own markdown, offering only Approve plan
 
 `coding_cancel` requests Stop for exactly one turn at its displayed
 revision. Keep the request ID. When a linked computer is offline or its
-reply is lost, the home returns `stop_pending`. It delivers the original
+reply is lost, the home returns `stop_pending`. The computer answers a Stop
+with `status` alone: `stopping` while it takes effect, or the turn's outcome
+when the turn had already ended. A `stop_pending` receipt also names the
+`task_id`, `turn_id` and `executor_id` it is kept for. Its shape is
+`coding_cancel_result`. It delivers the original
 Stop first on a verified reconnect, even if the app has closed. The
 executor checks the same turn and revision. Revocation invalidates the
 queued request. A stale Stop requires a fresh view and owner action.
@@ -2661,9 +2680,11 @@ cannot start follow-up actions.
 
 Advertise `notices_v = 1` in the Code hello. The server echoes the
 negotiated version. A phone also negotiates it on the mobile transport.
-A live `coding_notice` gives an executor, opaque ID and revision. Present
-once across live, replay and push. A `coding_inbox_changed` frame carries
-the current `notice_cursor`, including when another client read or
+A live `coding_notice` gives an executor, opaque ID and revision; its shape
+is `coding_notice`, and a notice a request returns is a `coding_notice_row`.
+Present once across live, replay and push. A `coding_inbox_changed` frame
+(its shape named the same) carries its executor and the current
+`notice_cursor`, including when another client read or
 resolved the item. Fetch changes if the local cursor differs. The
 exchange in `fixtures/coding_notices.jsonl` shows both receipts.
 
@@ -2695,7 +2716,10 @@ ordinary conversation keep their own positions.
 
 `coding_presented` confirms that this app displayed or posted this exact
 `expected_rev`. `coding_read` records a deliberate owner read of that revision
-across devices. Neither answers a question. Reading or resolving a notice
+across devices. `coding_presented` answers `presented: true` with the
+notice's `notice_id` and `revision` (`coding_presented_result`), and
+`coding_read` its `notice_id` and `read_revision` (`coding_read_result`).
+Neither answers a question. Reading or resolving a notice
 cancels outstanding delivery. An updated result can become unread again.
 `accepted` says only that a transport accepted a send. `presented` is the
 device's receipt. `alert` names where the alert's delivery stands:

@@ -30,6 +30,26 @@ defmodule FermixChannels.Companion.CodeChannelTest do
   @schema Application.app_dir(:fermix_core, "priv/companion/coding.schema.json")
           |> File.read!()
           |> Jason.decode!()
+  @golden Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_replies.jsonl")
+          |> File.read!()
+          |> String.split("\n", trim: true)
+          |> Enum.map(&Jason.decode!/1)
+
+  defp result(reply, name) do
+    assert WireSchema.errors(reply["result"], WireSchema.ref(name), @schema) == [], name
+    reply
+  end
+
+  # A live frame holds to the schema named after its type and is the
+  # contract's golden frame of that type, the handles minted for this run
+  # aside.
+  defp golden_frame(frame) do
+    assert WireSchema.errors(frame, WireSchema.ref(frame["type"]), @schema) == []
+    golden = Enum.find(@golden, &(&1["type"] == frame["type"]))
+    handles = ~w(executor_id notice_id)
+    assert Map.drop(frame, handles) == Map.drop(golden, handles)
+    frame
+  end
 
   setup ctx do
     home = SafeRm.make_tmp_dir!("companion-code")
@@ -729,10 +749,9 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     action = Map.merge(base, %{expected_rev: 0, action_window: hello["action_window"]})
 
     assert %{"type" => "coding_result"} =
-             send_request(
-               ctx,
-               Map.merge(action, %{type: "coding_continue", request_id: "connect"})
-             )
+             ctx
+             |> send_request(Map.merge(action, %{type: "coding_continue", request_id: "connect"}))
+             |> result("coding_continue_result")
 
     repo = ctx.opts[:repo]
     assert {:ok, home} = Repo.coding(:home_id, server: repo)
@@ -742,7 +761,9 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     opts = Keyword.merge(ctx.opts, epoch: 3, clock: fn -> 1001 end)
     assert :ok = Alert.deliver(d, opts)
     assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
-    assert %{"type" => "coding_notice", "notice_id" => id, "revision" => 1} = Jason.decode!(line)
+
+    assert %{"type" => "coding_notice", "notice_id" => id, "revision" => 1} =
+             golden_frame(Jason.decode!(line))
 
     mark =
       Map.merge(action, %{
@@ -752,10 +773,13 @@ defmodule FermixChannels.Companion.CodeChannelTest do
         type: "coding_presented"
       })
 
-    assert %{"result" => %{"presented" => true}} = send_request(ctx, mark)
+    assert %{"result" => %{"presented" => true}} =
+             ctx |> send_request(mark) |> result("coding_presented_result")
 
     assert %{"result" => %{"unread" => 1, "notice_cursor" => 1}} =
-             send_request(ctx, Map.merge(base, %{request_id: "recover", type: "coding_inbox"}))
+             ctx
+             |> send_request(Map.merge(base, %{request_id: "recover", type: "coding_inbox"}))
+             |> result("coding_inbox_result")
 
     :ok =
       :gen_tcp.send(
@@ -769,12 +793,11 @@ defmodule FermixChannels.Companion.CodeChannelTest do
         Jason.decode!(data)
       end
 
-    assert Enum.any?(
-             events,
-             &match?(%{"type" => "coding_inbox_changed", "notice_cursor" => 2}, &1)
-           )
+    assert [%{"notice_cursor" => 2}] =
+             for(%{"type" => "coding_inbox_changed"} = e <- events, do: golden_frame(e))
 
-    assert Enum.any?(events, &match?(%{"result" => %{"read_revision" => 1}}, &1))
+    assert [%{"result" => %{"read_revision" => 1}}] =
+             for(%{"result" => _} = e <- events, do: result(e, "coding_read_result"))
   end
 
   test "a real Code socket reads no chat, subscribes before scanning and stays read only until Continue",

@@ -3,7 +3,7 @@
 {"coding_v":1,"executor_id":"studio_02","binding_revision":7,"type":"coding_list","request_id":"r1"}
 {"type":"coding_error","coding_v":1,"code":"continue_required","message":"Choose Continue on this computer to see its Code sessions.","request_id":"r1"}
 {"coding_v":1,"executor_id":"studio_02","binding_revision":7,"type":"coding_continue","request_id":"r2","expected_rev":0,"action_window":"w8"}
-{"type":"coding_result","coding_v":1,"request_id":"r2","result":{"continued":true,"agents":[{"vendor":"codex","ready":true,"state":"ready","account_id":"a0"},{"vendor":"claude","ready":true,"state":"ready","account_id":"a1"}]}}
+{"type":"coding_result","coding_v":1,"request_id":"r2","result":{"continued":true,"executor_id":"studio_02","total_memory_bytes":8589934592,"code_session_limit":4,"agents":[{"vendor":"claude","ready":true,"state":"ready","billing":"subscription","account_id":"a1","recovery":"host","version":"2.1.4","checked_at":1799999000},{"vendor":"codex","ready":true,"state":"ready","billing":"subscription","account_id":"a0","recovery":"host","version":"0.177.4","checked_at":1799999000}]}}
 {"type":"coding_changed","coding_v":1,"executor_id":"studio_02"}
 {"coding_v":1,"executor_id":"studio_02","binding_revision":7,"type":"coding_list","request_id":"r3"}
 {"type":"coding_result","coding_v":1,"request_id":"r3","result":{"executor_id":"studio_02","revision":2,"next_cursor":null,"rows":[],"coverage":[{"agent":"claude","state":"complete","observed_at":1799999000,"observation":"live"},{"agent":"codex","state":"complete","observed_at":1799999000,"observation":"live"}],"change_cursor":"Y2hhbmdlLTI"}}

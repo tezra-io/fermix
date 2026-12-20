@@ -7,6 +7,7 @@ defmodule FermixCore.Coding.WireContractTest do
   alias FermixCoding.Codex
   alias FermixCoding.Items
   alias FermixCore.Coding.Executor.Activity
+  alias FermixCore.Coding.Home.Stops
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Inventory
   alias FermixCore.Harness.MachineStore
@@ -33,14 +34,24 @@ defmodule FermixCore.Coding.WireContractTest do
     "r14" => "coding_projects_result",
     "r15" => "coding_folders_result",
     "r16" => "coding_inbox_result",
-    "r17" => "coding_decision_card"
+    "r17" => "coding_decision_card",
+    "r18" => "coding_continue_result",
+    "r19" => "coding_grant_result",
+    "r20" => "coding_turn_result",
+    "r21" => "coding_cancel_result",
+    "r22" => "coding_presented_result",
+    "r23" => "coding_read_result"
   }
   @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
   @companion @priv |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
   # The server frames the contract names after their type, and the replies
   # whose schema is not named after their request.
-  @frame_defs ~w(coding_hello coding_changed coding_error coding_rows)
-  @reply_defs %{"coding_decision" => "coding_decision_card", "coding_notice" => "coding_notice"}
+  @frame_defs ~w(coding_hello coding_changed coding_error coding_rows coding_notice
+                 coding_inbox_changed)
+  @reply_defs %{
+    "coding_decision" => "coding_decision_card",
+    "coding_notice" => "coding_notice_row"
+  }
 
   defp frames(name) do
     @priv
@@ -73,28 +84,31 @@ defmodule FermixCore.Coding.WireContractTest do
     for %{"request_id" => id, "type" => t} <- frames, t in types, into: %{}, do: {id, t}
   end
 
+  # The schema a reply to a request of `type` holds to.
+  defp reply_def(type), do: Map.get(@reply_defs, type, "#{type}_result")
+
   # What an example frame holds to: the value, its schema and the schema's
-  # root, or the word naming a frame the contract gives no schema. A reply
-  # holds its result to it. The golden replies have no requests beside
-  # them: their ids name their schemas.
+  # root. A reply holds its result to its request's; the golden replies
+  # have no requests beside them, so their ids name their schemas. A frame
+  # of a kind the contract does not describe fails.
   defp example_schema("coding_replies.jsonl", %{"type" => "coding_result"} = frame, _),
     do: {frame["result"], WireSchema.ref(@replies[frame["request_id"]]), @schema}
 
-  defp example_schema(_, %{"type" => "coding_result", "request_id" => id} = frame, requests) do
-    name = Map.get(@reply_defs, requests[id], "#{requests[id]}_result")
+  defp example_schema(name, %{"type" => "coding_result", "request_id" => id} = frame, requests),
+    do: {frame["result"], defined!(name, reply_def(requests[id])), @schema}
 
-    if Map.has_key?(@schema["$defs"], name),
-      do: {frame["result"], WireSchema.ref(name), @schema},
-      else: "coding_result to #{requests[id]}"
+  defp example_schema(name, %{"type" => type} = frame, requests) do
+    cond do
+      requests[frame["request_id"]] == type -> {frame, @schema, @schema}
+      type in ~w(client_hello server_hello) -> {frame, @companion["$defs"][type], @companion}
+      type in @frame_defs -> {frame, defined!(name, type), @schema}
+      true -> flunk("#{name}: the contract describes no #{type} frame")
+    end
   end
 
-  defp example_schema(_, %{"type" => type} = frame, requests) do
-    cond do
-      type in @frame_defs -> {frame, WireSchema.ref(type), @schema}
-      type in ~w(client_hello server_hello) -> {frame, @companion["$defs"][type], @companion}
-      Map.has_key?(requests, frame["request_id"]) -> {frame, @schema, @schema}
-      true -> type
-    end
+  defp defined!(file, name) do
+    assert Map.has_key?(@schema["$defs"], name), "#{file}: the contract has no #{name}"
+    WireSchema.ref(name)
   end
 
   # PROTOCOL.md's table of turn failures: each word with its sentence, and
@@ -111,13 +125,12 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 19
+    assert length(replies) == 27
 
     for frame <- replies do
       case frame do
-        %{"type" => "coding_rows"} -> assert errors(frame, "coding_rows") == []
-        %{"type" => "coding_hello"} -> assert errors(frame, "coding_hello") == []
         %{"request_id" => id, "result" => result} -> assert errors(result, @replies[id]) == [], id
+        %{"type" => type} when type in @frame_defs -> assert errors(frame, type) == [], type
       end
     end
 
@@ -138,8 +151,8 @@ defmodule FermixCore.Coding.WireContractTest do
     for frame <- frames("coding_replies.jsonl") do
       {value, name} =
         case frame do
-          %{"type" => type} when type in ~w(coding_rows coding_hello) -> {frame, type}
           %{"request_id" => id, "result" => result} -> {result, @replies[id]}
+          %{"type" => type} when type in @frame_defs -> {frame, type}
         end
 
       refute errors(Map.put(value, "native_id", "019a2b3c"), name) == [], name
@@ -147,11 +160,11 @@ defmodule FermixCore.Coding.WireContractTest do
   end
 
   # The apps read the example exchanges as what the engine sends, so every
-  # frame in them whose kind has a schema holds to it: a server frame by
-  # its type, a request by the root, a reply by its request's type, a
-  # hello by the companion protocol. What has none is named here, so a new
-  # kind of frame is a choice, never a silent pass.
-  test "every frame of a known kind in the example exchanges holds to its schema" do
+  # frame in them holds to the schema of its kind: a server frame to its
+  # type's, a request to the root, a reply to its request's result, a hello
+  # to the companion protocol's. A kind the contract does not describe
+  # fails, so none can come in unchecked.
+  test "every frame in the example exchanges holds to the schema of its kind" do
     checked =
       for name <- example_files(),
           exchange <- [frames(name)],
@@ -164,21 +177,21 @@ defmodule FermixCore.Coding.WireContractTest do
       assert faults == [], "#{name}: #{inspect(faults)} in #{inspect(frame)}"
     end
 
-    held = for {name, %{"type" => type}, {_, _, _}} <- checked, uniq: true, do: {name, type}
+    held = for {name, %{"type" => type}, _} <- checked, uniq: true, do: {name, type}
     assert {"coding_session.jsonl", "coding_hello"} in held
     assert {"coding_session.jsonl", "coding_result"} in held
+  end
 
-    assert Enum.sort(for {_, _, word} when is_binary(word) <- checked, uniq: true, do: word) ==
-             [
-               "coding_inbox_changed",
-               "coding_notice",
-               "coding_result to coding_cancel",
-               "coding_result to coding_continue",
-               "coding_result to coding_grant",
-               "coding_result to coding_presented",
-               "coding_result to coding_read",
-               "coding_result to coding_turn"
-             ]
+  # A Stop for a linked computer that is asleep is kept by the home, whose
+  # receipt names the turn it will deliver the Stop to.
+  test "the receipt for a Stop the home keeps holds to the cancel reply's schema" do
+    stop = %{"type" => "coding_cancel", "task_id" => "task_01", "turn_id" => "turn_01"}
+    s = %{peer: %{connected: false}, device: "phone", generation: "g1", epoch: 3}
+    %{receipt: receipt} = Stops.intent(Map.put(s, :executor_id, "studio_02"), stop)
+    assert %{"status" => "stop_pending"} = kept = wire(receipt)
+    assert errors(kept, "coding_cancel_result") == []
+    refute errors(Map.delete(kept, "turn_id"), "coding_cancel_result") == []
+    assert errors(%{"status" => "stopping"}, "coding_cancel_result") == []
   end
 
   # The words the apps branch on are the code's own: a word the engine can
@@ -786,12 +799,21 @@ defmodule FermixCore.Coding.WireRepliesTest do
           protected: []
         ]
 
-    who = %{device: "phone", client: :phone, role: :primary, owner: "main", caller: :independent}
+    # A paired phone, so a notice it presents has a delivery to mark.
+    who = %{
+      device: "phone",
+      client: :phone,
+      role: :primary,
+      owner: "main",
+      caller: :independent,
+      pairing: "pairing-1"
+    }
+
     assert {:ok, s, hello} = Service.open(who, opts)
-    assert {:ok, _} = Service.call(s, request(s, "continue", %{"expected_rev" => 0}))
+    assert {:ok, continued} = Service.call(s, request(s, "continue", %{"expected_rev" => 0}))
     {:ok, _} = Registry.register(opts[:registry], {:index, s.home, s.owner}, s.device)
     checkout(project)
-    %{s: s, hello: hello, project: project, db: db}
+    %{s: s, hello: hello, continued: continued, project: project, db: db}
   end
 
   defp errors(value, name), do: WireSchema.errors(value, WireSchema.ref(name), @schema)
@@ -883,15 +905,12 @@ defmodule FermixCore.Coding.WireRepliesTest do
              Service.call(s, request(s, "folders"))
 
     grant = request(s, "grant", %{"folder_id" => folder, "expected_rev" => rev})
-    assert {:ok, %{"approved" => true}} = Service.call(s, grant)
-    {folder, page}
+    assert {:ok, %{"approved" => true} = reply} = Service.call(s, grant)
+    {folder, page, reply}
   end
 
-  # A turn whose CLI waits on its one card.
-  defp waiting(ctx) do
-    {folder, _} = granted(ctx.s)
-
-    turn = %{
+  defp turn(folder) do
+    %{
       "text" => "Check the harvest totals",
       "intent" => "start",
       "agent" => "codex",
@@ -899,8 +918,12 @@ defmodule FermixCore.Coding.WireRepliesTest do
       "folder_id" => folder,
       "expected_rev" => 0
     }
+  end
 
-    sent = request(ctx.s, "turn", turn)
+  # A turn whose CLI waits on its one card.
+  defp waiting(ctx) do
+    {folder, _, _} = granted(ctx.s)
+    sent = request(ctx.s, "turn", turn(folder))
     assert {:ok, %{"task_id" => id} = receipt} = Service.call(ctx.s, sent)
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
     {sent, receipt}
@@ -940,9 +963,31 @@ defmodule FermixCore.Coding.WireRepliesTest do
     assert errors(%{frame | "dictation" => unheard}, "coding_hello") == []
   end
 
+  # The replies every app decodes on the way to a running turn and its Stop.
+  test "a Continue, a folder grant, a Send and its Stop hold to their schemas and goldens",
+       ctx do
+    held(ctx.continued, "coding_continue_result", "r18")
+    refute errors(Map.put(ctx.continued, "profile", "/Users/a"), "coding_continue_result") == []
+    {folder, _page, grant} = granted(ctx.s)
+    held(grant, "coding_grant_result", "r19")
+    sent = request(ctx.s, "turn", turn(folder))
+    assert {:ok, %{"task_id" => id, "turn_id" => turn} = receipt} = Service.call(ctx.s, sent)
+    held(receipt, "coding_turn_result", "r20")
+    refute errors(Map.put(receipt, "native_id", "019a2b3c"), "coding_turn_result") == []
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    %{"revision" => rev} = call(ctx.s, "open", %{"task_id" => id})
+    stop = %{"task_id" => id, "turn_id" => turn, "expected_rev" => rev}
+    held(call(ctx.s, "cancel", stop), "coding_cancel_result", "r21")
+    assert_receive {:coding_activity, _, ^id, :interrupted}, 15_000
+
+    # A Stop after the turn ended answers with its outcome.
+    assert %{"status" => "stopped"} = ended = call(ctx.s, "cancel", stop)
+    assert errors(ended, "coding_cancel_result") == []
+  end
+
   test "a folder page, the options for a draft there and its project hold to their schemas and goldens",
        ctx do
-    {folder, page} = granted(ctx.s)
+    {folder, page, _} = granted(ctx.s)
     held(page, "coding_folders_result", "r15")
     draft = %{"agent" => "codex", "account_id" => "userA", "folder_id" => folder}
     options = held(call(ctx.s, "options", draft), "coding_options_result", "r9")
@@ -980,6 +1025,10 @@ defmodule FermixCore.Coding.WireRepliesTest do
     inbox = held(call(ctx.s, "inbox", %{}), "coding_inbox_result", "r16")
     retyped = put_in(inbox, ["notices", Access.at(0), "kind"], "interrupted")
     refute errors(retyped, "coding_inbox_result") == []
+    [%{"notice_id" => notice, "revision" => shown}] = inbox["notices"]
+    seen = %{"notice_id" => notice, "expected_rev" => shown}
+    held(call(ctx.s, "presented", seen), "coding_presented_result", "r22")
+    held(call(ctx.s, "read", seen), "coding_read_result", "r23")
   end
 
   # A waiting card rides the open and live replies whole until the cards
