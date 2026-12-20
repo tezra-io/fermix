@@ -1050,8 +1050,8 @@ defmodule FermixCore.Coding.Executor.Live do
     case operation(s, {:settle, record, outcome, release}) do
       {:ok, _} ->
         :ok = Telemetry.finish(s.c.trace, outcome, reason)
-        _git = read_git(s)
         Activity.publish(s.scope, s.r, Map.fetch!(@outcomes, outcome))
+        _asked = read_git(s)
 
       {:error, error} ->
         exit({:outcome_not_recorded, error})
@@ -1060,16 +1060,16 @@ defmodule FermixCore.Coding.Executor.Live do
     s
   end
 
-  # The session's row shows its folder's Git state as the turn left it,
-  # read before the turn's end is announced, so an app that hears it reads
-  # that row. Each Git call has its 10-second limit and the list its caps
-  # (`Changes`). A review's scratch copy is not the session's folder.
+  # Once the store has ended the turn, the session's reader reads its
+  # folder's Git state as the turn left it, while this process answers; a
+  # changed one is a row change. A review's scratch copy is not the
+  # session's folder.
   defp read_git(s) do
     if keeps?(s) do
       task = s.c |> Map.take([:folder_id, :root, :cwd]) |> Map.put(:task_id, s.r.task_id)
       Changes.refresh(s.scope, task)
     else
-      :same
+      :ok
     end
   end
 

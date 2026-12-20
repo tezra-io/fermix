@@ -255,14 +255,141 @@ defmodule FermixCore.Coding.ChangesTest do
     assert kept == state("main", short, 1, nil)
     assert_received {:coding_index, "lab"}
 
+    # A refresh is answered at once and its read keeps the state; a page
+    # waits for a read that starts after it, so the refresh's has ended.
     :atomics.put(ctx.moved, 1, 0)
-    assert Changes.refresh(ctx.s, ctx.task) == :same
+    assert Changes.refresh(ctx.s, ctx.task) == :ok
+    assert {:ok, _page} = Changes.page(ctx.s, ctx.task, %{})
+    assert_received {:kept, ^kept}
     assert_received {:kept, ^kept}
     refute_received {:coding_index, _}
 
     # Nothing is read in a folder the owner has not approved.
-    assert Changes.refresh(ctx.s, %{ctx.task | folder_id: "f2"}) == :same
+    f2 = %{ctx.task | folder_id: "f2"}
+    assert Changes.refresh(ctx.s, f2) == :ok
+    assert Changes.page(ctx.s, f2, %{}) == {:error, :access_required}
     refute_received {:kept, _}
+  end
+
+  # Each read keeps the Git state once (`{:kept, _}`); the hashing hook
+  # holds a read until the test lets it go.
+  test "a refresh is answered at once, and refreshes during a read make one more", ctx do
+    write(ctx.repo, %{"a.md" => "One.\n"})
+    commit(ctx.repo)
+    write(ctx.repo, %{"a.md" => "Two.\n"})
+    test = self()
+    hold = fn _path -> send(test, {:hashing, self()}) && receive(do: (:go -> :ok)) end
+    s = with_opts(ctx, hashing: hold)
+
+    assert Changes.refresh(s, ctx.task) == :ok
+    assert_receive {:hashing, first}
+    assert Changes.refresh(s, ctx.task) == :ok
+    assert Changes.refresh(s, ctx.task) == :ok
+    refute_received {:hashing, _}
+    send(first, :go)
+    assert_receive {:hashing, second}
+    assert second != first
+    send(second, :go)
+
+    # A page waits for a read that starts after it, which is one more.
+    page = Task.async(fn -> Changes.page(s, ctx.task, %{}) end)
+    assert_receive {:hashing, third}
+    send(third, :go)
+    assert {:ok, %{files: [%{name: "a.md"}]}} = Task.await(page, 10_000)
+    for _read <- 1..3, do: assert_receive({:kept, %{changed: 1}})
+    refute_received {:kept, _}
+    refute_received {:hashing, _}
+  end
+
+  test "a read past its time answers executor_timeout, and one still running is ended", ctx do
+    write(ctx.repo, %{"a.md" => "One.\n"})
+    commit(ctx.repo)
+    write(ctx.repo, %{"a.md" => "Two.\n"})
+    none = with_opts(ctx, change_bound_ms: 0)
+    assert Changes.page(none, ctx.task, %{}) == {:error, :executor_timeout}
+
+    # The reader ends a read still running at its deadline's grace; the
+    # test delivers that moment by hand.
+    test = self()
+    hold = fn _path -> send(test, {:hashing, self()}) && receive(do: (:go -> :ok)) end
+    s = with_opts(ctx, hashing: hold)
+    page = Task.async(fn -> Changes.page(s, ctx.task, %{}) end)
+    assert_receive {:hashing, read}
+    watch = Process.monitor(read)
+
+    [{reader, _}] =
+      Registry.lookup(ctx.s.opts[:active], {:change_reader, "home", "lab", "owner", "t1"})
+
+    send(reader, {:overdue, read})
+    assert Task.await(page, 10_000) == {:error, :executor_timeout}
+    assert_receive {:DOWN, ^watch, :process, ^read, :killed}
+  end
+
+  # A file's blob ID is kept by its stamp once its times are older than
+  # the read's racy window, so the next read hashes only what changed.
+  test "a read hashes a settled file once, and again once its stamp moves", ctx do
+    write(ctx.repo, %{"a.md" => "One.\n", "b.md" => "Bee.\n"})
+    commit(ctx.repo)
+    write(ctx.repo, %{"a.md" => "Two.\n"})
+    test = self()
+    seen = fn path -> send(test, {:hashing, Path.basename(path)}) && :ok end
+    later = System.os_time(:second) + 10
+
+    # Written within the racy window: hashed by every read.
+    s = with_opts(ctx, hashing: seen)
+    assert {:ok, %{files: [%{name: "a.md"}]}} = Changes.page(s, ctx.task, %{})
+    assert {:ok, %{files: [%{name: "a.md"}]}} = Changes.page(s, ctx.task, %{})
+    assert hashed() == ~w(a.md a.md b.md b.md)
+
+    settled = with_opts(ctx, hashing: seen, now_s: fn -> later end)
+    assert {:ok, %{files: [%{name: "a.md"}]}} = Changes.page(settled, ctx.task, %{})
+    assert hashed() == ~w(a.md b.md)
+    assert {:ok, %{files: [%{name: "a.md"}]}} = Changes.page(settled, ctx.task, %{})
+    assert hashed() == []
+
+    write(ctx.repo, %{"b.md" => "Bees.\n"})
+    names = &Enum.map(&1, fn f -> f.name end)
+    assert {:ok, %{files: files}} = Changes.page(settled, ctx.task, %{})
+    assert names.(files) == ~w(a.md b.md)
+    assert hashed() == ~w(b.md)
+  end
+
+  # A file that moves while it is hashed differs from its commit, and one
+  # gone by then is deleted.
+  test "a file written or removed while it is read is modified or deleted", ctx do
+    write(ctx.repo, %{"a.md" => "One.\n", "b.md" => "Bee.\n", "c.md" => "Sea.\n"})
+    commit(ctx.repo)
+    a = Path.join(ctx.repo, "a.md")
+    b = Path.join(ctx.repo, "b.md")
+
+    move = fn
+      ^a -> File.write!(a, "Won, then lost.\n")
+      ^b -> SafeRm.rm!(b)
+      _other -> :ok
+    end
+
+    s = with_opts(ctx, hashing: move)
+    assert {:ok, %{files: files}} = Changes.page(s, ctx.task, %{})
+
+    assert Enum.map(files, &{&1.name, &1.change, &1.added}) == [
+             {"a.md", "modified", nil},
+             {"b.md", "deleted", 0}
+           ]
+  end
+
+  # `Files` never follows a link, so a committed folder that is now a link
+  # to elsewhere has none of its files.
+  test "a folder that became a link reads as deleted, whatever it points at", ctx do
+    write(ctx.repo, %{"cfg/a.md" => "One.\n", "README.md" => "Orchard.\n"})
+    commit(ctx.repo)
+    outside = Path.join(ctx.base, "elsewhere")
+    File.rename!(Path.join(ctx.repo, "cfg"), outside)
+    File.ln_s!(outside, Path.join(ctx.repo, "cfg"))
+
+    assert {:ok, %{files: [%{name: "cfg/a.md", change: "deleted"}]}} =
+             Changes.page(ctx.s, ctx.task, %{})
+
+    assert Changes.still_deleted(ctx.s, ctx.task, "cfg/a.md") == :current
   end
 
   # The control proves the checkout's own Git would run them.
@@ -296,8 +423,8 @@ defmodule FermixCore.Coding.ChangesTest do
 
     assert {:ok, %{files: [_ | _] = files}} = Changes.page(ctx.s, ctx.task, %{})
     for %{file_id: id, added: n} <- files, n != nil, do: diff(ctx, id)
+    assert_received {:kept, %{changed: 7}}
     assert {:ok, %{changed: 7}} = Changes.state(ctx.task, ctx.s.opts)
-    assert Changes.refresh(ctx.s, ctx.task) == :changed
     assert File.ls(marks) == {:ok, []}
   end
 
@@ -389,6 +516,17 @@ defmodule FermixCore.Coding.ChangesTest do
   end
 
   defp capped(ctx, caps), do: %{ctx.s | opts: Keyword.put(ctx.s.opts, :change_caps, caps)}
+
+  defp with_opts(ctx, more), do: %{ctx.s | opts: Keyword.merge(ctx.s.opts, more)}
+
+  # The files hashed since the last look, by name.
+  defp hashed(names \\ []) do
+    receive do
+      {:hashing, name} -> hashed([name | names])
+    after
+      0 -> Enum.sort(names)
+    end
+  end
 
   defp write(repo, files) do
     for {name, bytes} <- files do

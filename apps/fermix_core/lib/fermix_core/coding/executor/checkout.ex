@@ -93,11 +93,15 @@ defmodule FermixCore.Coding.Executor.Checkout do
   @doc """
   How many lines `diff/3` adds and removes from `old` to `new`, both text:
   the `+` and `-` lines of their unified diff below its two header lines.
+  It ends by `opts[:deadline]` as `run_git/3` does.
   """
-  @spec lines(binary(), binary(), String.t()) ::
+  @spec lines(binary(), binary(), String.t(), keyword()) ::
           {:ok, {non_neg_integer(), non_neg_integer()}} | {:error, term()}
-  def lines(old, new, rel) when is_binary(old) and is_binary(new) and is_binary(rel) do
-    with {:ok, patch} <- compare(old, new, rel), do: {:ok, counted(patch)}
+  def lines(old, new, rel, opts)
+      when is_binary(old) and is_binary(new) and is_binary(rel) and is_list(opts) do
+    with {:ok, limit} <- time_left(opts[:deadline]),
+         {:ok, patch} <- compare(old, new, rel, limit),
+         do: {:ok, counted(patch)}
   end
 
   defp counted(""), do: {0, 0}
@@ -333,9 +337,10 @@ defmodule FermixCore.Coding.Executor.Checkout do
     ]
   end
 
-  defp compare(data, data, _rel), do: {:ok, ""}
+  defp compare(old, new, rel, limit \\ @run_ms)
+  defp compare(data, data, _rel, _limit), do: {:ok, ""}
 
-  defp compare(old, new, rel) do
+  defp compare(old, new, rel, limit) do
     dir = Path.join(System.tmp_dir!(), "fermix-diff-" <> Protocol.id())
 
     with {:ok, exe} <- executable("diff", :diff_unavailable, []), :ok <- File.mkdir(dir) do
@@ -343,7 +348,7 @@ defmodule FermixCore.Coding.Executor.Checkout do
         with :ok <- File.chmod(dir, 0o700),
              :ok <- File.write(Path.join(dir, "before"), old, [:exclusive]),
              :ok <- File.write(Path.join(dir, "after"), new, [:exclusive]) do
-          compare_files(exe, dir, rel)
+          compare_files(exe, dir, rel, limit)
         end
       after
         clean(File.rm(Path.join(dir, "before")))
@@ -353,12 +358,13 @@ defmodule FermixCore.Coding.Executor.Checkout do
     end
   end
 
-  defp compare_files(exe, dir, rel) do
+  defp compare_files(exe, dir, rel, limit) do
     args = ["-u", "-L", "a/" <> rel, "-L", "b/" <> rel, "before", "after"]
 
-    case CommandRunner.run(exe, args, options(dir, @run_ms)) do
+    case CommandRunner.run(exe, args, options(dir, limit)) do
       {:ok, %{exit: n, stdout: bytes, truncated?: false}} when n in [0, 1] -> {:ok, bytes}
       {:ok, %{truncated?: true}} -> {:error, :file_too_large}
+      {:error, {:timeout, _ms}} -> {:error, :executor_timeout}
       _ -> {:error, :diff_unavailable}
     end
   end

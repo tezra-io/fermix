@@ -3200,7 +3200,10 @@ defmodule FermixCore.Coding.ExecutionTest do
     {:ok, %{"files" => files}} = Service.call(s, request(s, "files", task))
     file = Enum.find(files, &(&1["name"] == "logic.txt"))
     test_file = Enum.find(files, &(&1["name"] == "test_logic.txt"))
-    # An open reads the folder's Git state and may move the revision, which review options carry.
+    # An open asks for a read of the folder's Git state, which may move the
+    # revision review options carry; a change list waits for that read.
+    _view = detail(s, r["task_id"])
+    {:ok, _changes} = Service.call(s, request(s, "changed_files", task))
     revision = detail(s, r["task_id"])["revision"]
 
     {:ok, opts} =

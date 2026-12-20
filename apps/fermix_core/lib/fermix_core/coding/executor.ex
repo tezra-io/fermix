@@ -166,8 +166,11 @@ defmodule FermixCore.Coding.Executor do
 
   def call(scope, %{"type" => "coding_open", "task_id" => id}) do
     with {:ok, task} <- task(scope, id),
-         {:ok, task} <- refreshed(scope, task),
          {:ok, activity} <- live(scope, id, 0) do
+      # The open shows the kept Git state and asks for a new read, whose
+      # change, if any, reaches the row; it never waits on Git.
+      _asked = Changes.refresh(scope, task)
+
       view =
         Map.take(task, [
           :task_id,
@@ -306,15 +309,6 @@ defmodule FermixCore.Coding.Executor do
   end
 
   def call(_scope, _request), do: {:error, :unsupported_operation}
-
-  # An open shows the folder's Git state as it is now; one that changed is
-  # the task's new revision.
-  defp refreshed(scope, task) do
-    case Changes.refresh(scope, task) do
-      :changed -> task(scope, task.task_id)
-      _kept -> {:ok, task}
-    end
-  end
 
   @spec task(map(), String.t()) :: {:ok, map()} | {:error, term()}
   def task(scope, id) when is_map(scope) and is_binary(id) do

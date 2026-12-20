@@ -11,26 +11,31 @@ defmodule FermixCore.Coding.Executor.Changes do
   raw bytes, as `git hash-object --no-filters` hashes them, so none of the
   checkout's filters, diff drivers, hooks or fsmonitor ever runs. Only a
   file `Files` would show is listed: no dot name, secret, excluded folder,
-  link or file outside the session's folder. A rename is a deleted file
-  whose exact bytes are back under another name.
+  link or file outside the session's folder, nor one beyond a link. A
+  rename is a deleted file whose exact bytes are back under another name.
 
-  The Git state is read at a turn's end, on `coding_open` and on every page
-  of the list, and kept in the store (`{:git, ...}`), whose rows only read
-  it; a changed one tells the owner's apps their list changed.
+  Each read runs in the task's `ChangeReader`, one at a time, within its
+  deadline: at a turn's end, on `coding_open` and for every page of the
+  list. It looks at each folder once, takes a file's blob ID from the last
+  read while its stamp is unchanged and settled, and keeps the Git state in
+  the store (`{:git, ...}`), whose rows only read it; a changed one tells
+  the owner's apps their list changed.
   """
   require Logger
   alias FermixCore.Coding.Executor.Activity
+  alias FermixCore.Coding.Executor.ChangeReader
   alias FermixCore.Coding.Executor.Checkout
   alias FermixCore.Coding.Executor.Files
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Reference
   alias FermixCore.Harness.MachineStore
   alias FermixCore.RawFile
+  alias FermixCore.Sandbox.PathPolicy
 
   # Past `files` listed or `bytes` hashed a list is `directory_too_large`. A
-  # read counts lines for the whole list when it has at most `counted`
-  # files and `counted_bytes` compared; otherwise only for its page, and the
-  # total's lines are unknown.
+  # page counts lines for the whole list when it has at most `counted`
+  # files, otherwise for its own files, until `counted_bytes` are compared;
+  # the total's lines are known once every listed file was counted.
   @caps %{files: 10_000, bytes: 268_435_456, counted: 100, counted_bytes: 33_554_432}
   # Fifty files, or fewer within the budget a Code line leaves them.
   @page 50
@@ -38,12 +43,17 @@ defmodule FermixCore.Coding.Executor.Changes do
   @chunk 1_048_576
   # Folders `Files` never lists, which Git need not walk for untracked files.
   @excluded ~w(node_modules _build .*)
+  # A file changed this close to a read can change again within its stamp's
+  # second, so its blob ID is kept only once its times are older (Git's
+  # racy-file rule).
+  @racy_s 2
 
   @type entry :: %{
           name: String.t(),
           change: String.t(),
           from: String.t() | nil,
           oid: String.t() | nil,
+          work: String.t() | :moving | nil,
           path: String.t() | nil,
           stat: File.Stat.t() | nil
         }
@@ -54,15 +64,14 @@ defmodule FermixCore.Coding.Executor.Changes do
   """
   @spec page(map(), map(), map()) :: {:ok, map()} | {:error, term()}
   def page(s, task, req) when is_map(s) and is_map(task) and is_map(req) do
-    opts = Files.resolved(s.opts)
+    opts = Keyword.put(s.opts, :deadline, ChangeReader.deadline(s.opts))
 
     with {:ok, ctx} <- Reference.context(s, task),
-         listed = list(task, opts),
-         _kept = keep(s, task, known(task, listed, opts)),
-         {:ok, list} <- listed,
+         {:ok, list, kept} <- ChangeReader.list(s, task),
          digest = fingerprint(list),
          {:ok, index} <- offset(ctx, digest, req["cursor"]),
-         {:ok, counts} <- counts(task, counted(list, index, opts), opts) do
+         {:ok, counts, fresh} <- counts(task, counted(list, index, opts), kept, opts) do
+      :ok = ChangeReader.counted(s, task, fresh)
       files = pack(ctx, Enum.slice(list, index, @page), counts)
       next = index + length(files)
       cursor = if next < length(list), do: Reference.issue(ctx, %{changes: digest, index: next})
@@ -71,12 +80,40 @@ defmodule FermixCore.Coding.Executor.Changes do
   end
 
   @doc """
-  The changed files under the task's folder, each named from it, in
-  Finder's order (`Files.order/1`). A folder outside Git, or a repository
-  with no commit, is `no_commit`.
+  One read of the task's folder for its `ChangeReader`: its changed files
+  from `hashes`, the blob IDs the last read kept, and the blob IDs to keep
+  for the next. The folder's Git state is kept in the store with it. A
+  folder the owner has not approved is not read.
   """
-  @spec list(map(), keyword()) :: {:ok, [entry()]} | {:error, term()}
-  def list(t, opts) when is_map(t) and is_list(opts) do
+  @spec read(map(), map(), map(), keyword()) ::
+          {{:ok, [entry()]} | {:error, term()}, map()}
+  def read(s, task, hashes, opts)
+      when is_map(s) and is_map(task) and is_map(hashes) and is_list(opts) do
+    opts = Files.resolved(opts)
+
+    case catalog(s, {:folder, s, task.folder_id}) do
+      {:ok, %{approved: true}} ->
+        {listed, hashes} = list(task, opts, hashes)
+        _kept = keep(s, task, known(task, listed, opts))
+        {listed, hashes}
+
+      {:ok, _not_approved} ->
+        {{:error, :access_required}, hashes}
+
+      {:error, reason} ->
+        _unread = unread(reason)
+        {{:error, reason}, hashes}
+    end
+  end
+
+  @doc """
+  The changed files under the task's folder, each named from it, in
+  Finder's order (`Files.order/1`), and the blob IDs to keep for the next
+  read. A folder outside Git, or a repository with no commit, is
+  `no_commit`; past `opts[:deadline]`, `executor_timeout`.
+  """
+  @spec list(map(), keyword(), map()) :: {{:ok, [entry()]} | {:error, term()}, map()}
+  def list(t, opts, hashes \\ %{}) when is_map(t) and is_list(opts) and is_map(hashes) do
     prefix = if t.cwd == t.root, do: "", else: Path.relative_to(t.cwd, t.root)
     caps = caps(opts)
 
@@ -88,41 +125,47 @@ defmodule FermixCore.Coding.Executor.Changes do
          {staged, sparse} = indexed(index, prefix),
          new = fresh(committed, staged, untracked(others, prefix)),
          :ok <- within(map_size(committed) + length(new), caps.files),
-         algo = if(byte_size(base) == 64, do: :sha256, else: :sha),
-         {:ok, old, left} <- compared(t, committed, sparse, {algo, caps.bytes}, opts),
-         {:ok, found} <- found(t, new, opts),
-         {:ok, entries} <- renamed(old, found, {algo, left}) do
-      {:ok, ordered(entries)}
+         pass = pass(t, opts, hashes, algo(base), caps.bytes),
+         {:ok, old, pass} <- compared(pass, committed, sparse),
+         {:ok, found, pass} <- found(pass, new),
+         {:ok, entries, pass} <- renamed(pass, old, found) do
+      {{:ok, ordered(entries)}, pass.kept}
+    else
+      {:error, reason, pass} -> {{:error, reason}, kept(hashes, pass.kept)}
+      {:error, reason} -> {{:error, reason}, hashes}
     end
   end
 
   @doc """
   The task folder's Git state as a row shows it: its `branch` (nil when
   HEAD is detached), HEAD's short `commit` (nil before the first), how many
-  files `list/2` names as `changed` (nil before the first commit or past
+  files `list/3` names as `changed` (nil before the first commit or past
   its limits) and the linked `worktree`'s name (nil in the main one); nil
   for a folder outside Git.
   """
   @spec state(map(), keyword()) :: {:ok, map() | nil} | {:error, term()}
   def state(t, opts) when is_map(t) and is_list(opts) do
     opts = Files.resolved(opts)
-    known(t, list(t, opts), opts)
+    {listed, _hashes} = list(t, opts)
+    known(t, listed, opts)
   end
 
   @doc """
-  Read the task folder's Git state and keep it: `:changed` when the row
-  changed with it, `:same` when it did not or the owner has not approved
-  the folder (nothing is read there), `:unread` when a fault kept the
-  computer from reading or keeping it, which the log names.
+  Ask the task's `ChangeReader` to read its folder and keep its Git state,
+  without waiting for it: `:unread` when it could not be asked, which the
+  log names.
   """
-  @spec refresh(map(), map()) :: :changed | :same | :unread
+  @spec refresh(map(), map()) :: :ok | :unread
   def refresh(s, task) when is_map(s) and is_map(task) do
-    case catalog(s, {:folder, s, task.folder_id}) do
-      {:ok, %{approved: true}} -> keep(s, task, state(task, s.opts))
-      {:ok, _not_approved} -> :same
+    case ChangeReader.refresh(s, task) do
+      :ok -> :ok
       {:error, reason} -> unread(reason)
     end
   end
+
+  @doc "The most files a list compares."
+  @spec file_limit() :: pos_integer()
+  def file_limit, do: @caps.files
 
   defp known(t, listed, opts) do
     with :git <- repository(t.root),
@@ -221,20 +264,24 @@ defmodule FermixCore.Coding.Executor.Changes do
   end
 
   @doc """
-  Whether a file listed as deleted still is: `:current` while nothing is
-  at `rel`, `:changed` once something is, or the fault that kept the
-  computer from looking.
+  Whether a file listed as deleted still is: `:current` while nothing Code
+  may open is at `rel`, `:changed` once something is, or the fault that kept
+  the computer from looking.
   """
   @spec still_deleted(map(), map(), String.t()) :: :current | :changed | {:error, term()}
   def still_deleted(s, t, rel) when is_map(s) and is_map(t) and is_binary(rel) do
-    case working(t, rel, Files.resolved(s.opts)) do
-      :gone -> :current
-      {:error, reason} -> {:error, reason}
-      _present -> :changed
+    pass = pass(t, Files.resolved(s.opts), %{}, :sha, 0)
+
+    case working(pass, rel) do
+      {:gone, _pass} -> :current
+      {{:error, reason}, _pass} -> {:error, reason}
+      {_present, _pass} -> :changed
     end
   end
 
   defp caps(opts), do: Map.merge(@caps, Keyword.get(opts, :change_caps, %{}))
+
+  defp algo(base), do: if(byte_size(base) == 64, do: :sha256, else: :sha)
 
   defp others, do: ~w(ls-files --others --exclude-standard -z) ++ excluded()
   defp excluded, do: Enum.flat_map(@excluded, &["-x", &1])
@@ -308,15 +355,55 @@ defmodule FermixCore.Coding.Executor.Changes do
     added ++ others
   end
 
+  # One read's state: the folders it has looked at, the blob IDs it may take
+  # from the last read (`cached`) and those it keeps for the next (`kept`),
+  # the bytes it may still hash and when it must end.
+  defp pass(t, opts, hashes, algo, bytes) do
+    %{
+      t: t,
+      roots: [opts[:home] | opts[:protected]],
+      algo: algo,
+      left: bytes,
+      dirs: %{},
+      cached: hashes,
+      kept: %{},
+      settled: now_s(opts) - @racy_s,
+      deadline: opts[:deadline],
+      hashing: opts[:hashing]
+    }
+  end
+
+  # A read the deadline cut short keeps what it hashed beside what the last
+  # one kept, within the file limit.
+  defp kept(hashes, new) do
+    all = Map.merge(hashes, new)
+    if map_size(all) > @caps.files, do: new, else: all
+  end
+
+  defp now_s(opts) do
+    case opts[:now_s] do
+      now when is_function(now, 0) -> now.()
+      nil -> System.os_time(:second)
+    end
+  end
+
+  defp in_time(nil), do: :ok
+
+  defp in_time(deadline) when is_integer(deadline) do
+    if System.monotonic_time(:millisecond) < deadline,
+      do: :ok,
+      else: {:error, :executor_timeout}
+  end
+
   # Each committed file the folder has with other bytes is modified, and one
   # it no longer has is deleted.
-  defp compared(t, committed, sparse, {algo, budget}, opts) do
-    Enum.reduce_while(committed, {:ok, [], budget}, fn {name, oid}, {:ok, acc, left} ->
-      case compare(t, name, oid, algo, left, opts) do
-        {:same, left} -> {:cont, {:ok, acc, left}}
-        {:gone, left} -> {:cont, {:ok, deleted(acc, name, oid, sparse), left}}
-        {entry, left} when is_map(entry) -> {:cont, {:ok, [entry | acc], left}}
-        {:error, reason} -> {:halt, {:error, reason}}
+  defp compared(pass, committed, sparse) do
+    Enum.reduce_while(committed, {:ok, [], pass}, fn {name, oid}, {:ok, acc, pass} ->
+      case compare(pass, name, oid) do
+        {:same, pass} -> {:cont, {:ok, acc, pass}}
+        {:gone, pass} -> {:cont, {:ok, deleted(acc, name, oid, sparse), pass}}
+        {%{} = entry, pass} -> {:cont, {:ok, [entry | acc], pass}}
+        {:error, reason, pass} -> {:halt, {:error, reason, pass}}
       end
     end)
   end
@@ -324,86 +411,151 @@ defmodule FermixCore.Coding.Executor.Changes do
   defp deleted(acc, name, oid, sparse) do
     if MapSet.member?(sparse, name),
       do: acc,
-      else: [%{name: name, change: "deleted", from: nil, oid: oid, path: nil, stat: nil} | acc]
+      else: [entry(name, "deleted", oid, nil, nil) | acc]
   end
 
-  defp compare(t, name, oid, algo, left, opts) do
-    with {:file, path, stat} <- working(t, name, opts),
-         {:ok, hashed, left} <- hashed(path, stat, algo, left) do
-      if hashed == oid,
-        do: {:same, left},
-        else:
-          {%{name: name, change: "modified", from: nil, oid: oid, path: path, stat: stat}, left}
+  defp entry(name, change, oid, path, stat),
+    do: %{name: name, change: change, from: nil, oid: oid, work: nil, path: path, stat: stat}
+
+  defp compare(pass, name, oid) do
+    with :ok <- in_time(pass.deadline),
+         {{:file, path, stat}, pass} <- working(pass, name),
+         {:ok, work, pass} <- hashed(pass, name, path, stat) do
+      if work == oid,
+        do: {:same, pass},
+        else: {%{entry(name, "modified", oid, path, stat) | work: work}, pass}
     else
-      :gone -> {:gone, left}
-      :hidden -> {:same, left}
-      {:error, reason} -> {:error, reason}
+      {:error, reason} -> {:error, reason, pass}
+      {:hidden, pass} -> {:same, pass}
+      {{:error, reason}, pass} -> {:error, reason, pass}
+      other -> other
     end
   end
 
-  # A file Code may open, nothing at the name, something there Code never
-  # opens (a link, a folder's secret, a file with other names), or a fault.
-  defp working(t, name, opts) do
-    case Files.locate(t, name, opts) do
-      {:ok, path, %{type: :regular} = stat} -> {:file, path, stat}
-      {:ok, _path, _folder} -> :gone
-      {:error, :access_required} -> presence(Path.join(t.cwd, name))
-      {:error, reason} -> {:error, reason}
+  # What is at `name`, as `Files.locate/3` would find it: a file Code may
+  # open, nothing (or a folder, or a path beyond a link), an entry Code
+  # never opens (a link, a protected path, a file with other names), or a
+  # fault. Each folder on the way is looked at once a read.
+  defp working(pass, name) do
+    path = Path.join(pass.t.cwd, name)
+
+    case folder(pass, Path.dirname(path)) do
+      {:plain, pass} -> {leaf(pass, path), pass}
+      {:beyond, pass} -> {:gone, pass}
+      {{:error, reason}, pass} -> {{:error, reason}, pass}
     end
   end
 
-  defp presence(path) do
-    case RawFile.lstat(path) do
-      {:ok, _} -> :hidden
-      {:error, reason} when reason in [:enoent, :enotdir] -> :gone
+  defp leaf(pass, path) do
+    case lstat(path) do
+      {:ok, stat} ->
+        if PathPolicy.protected?(path, pass.roots), do: :hidden, else: kind(path, stat)
+
+      {:error, reason} when reason in [:enoent, :enotdir] ->
+        :gone
+
+      {:error, reason} ->
+        {:error, Folders.read_fault(reason)}
+    end
+  end
+
+  defp kind(path, %{type: :regular, links: 1} = stat), do: {:file, path, stat}
+  defp kind(_path, %{type: :directory}), do: :gone
+  defp kind(_path, _other), do: :hidden
+
+  # A folder Code may look in (`:plain`), or one at or beyond a link or
+  # gone (`:beyond`), looked at once a read. The session's folder is
+  # resolved whole once; each folder below it is one `lstat`, so the walk is
+  # as deep as the name, at most 512 levels.
+  defp folder(%{dirs: dirs} = pass, dir) when is_map_key(dirs, dir),
+    do: {Map.fetch!(dirs, dir), pass}
+
+  defp folder(pass, dir) do
+    {verdict, pass} = if dir == pass.t.cwd, do: {top(dir), pass}, else: below(pass, dir)
+    {verdict, %{pass | dirs: Map.put(pass.dirs, dir, verdict)}}
+  end
+
+  defp top(dir) do
+    case PathPolicy.resolve_links(dir) do
+      {:ok, ^dir} -> :plain
+      {:ok, _elsewhere} -> :beyond
+      {:error, reason} when reason in [:enoent, :enotdir] -> :beyond
+      {:error, reason} when is_atom(reason) -> {:error, Folders.read_fault(reason)}
+      {:error, _too_many_links} -> :beyond
+    end
+  end
+
+  defp below(pass, dir) do
+    case folder(pass, Path.dirname(dir)) do
+      {:plain, pass} -> {inner(dir), pass}
+      other -> other
+    end
+  end
+
+  defp inner(dir) do
+    case lstat(dir) do
+      {:ok, %{type: :directory}} -> :plain
+      {:ok, _link_or_file} -> :beyond
+      {:error, reason} when reason in [:enoent, :enotdir] -> :beyond
       {:error, reason} -> {:error, Folders.read_fault(reason)}
     end
   end
 
-  defp found(t, new, opts) do
-    Enum.reduce_while(new, {:ok, []}, fn {name, change}, {:ok, acc} ->
-      case working(t, name, opts) do
-        {:file, path, stat} ->
-          entry = %{name: name, change: change, from: nil, oid: nil, path: path, stat: stat}
-          {:cont, {:ok, [entry | acc]}}
+  # In this process, not the VM's one file server, with the times a stamp
+  # compares.
+  defp lstat(path) do
+    with {:ok, info} <- :file.read_link_info(path, [:raw, {:time, :posix}]),
+         do: {:ok, File.Stat.from_record(info)}
+  end
 
-        {:error, reason} ->
-          {:halt, {:error, reason}}
-
-        _absent ->
-          {:cont, {:ok, acc}}
+  defp found(pass, new) do
+    Enum.reduce_while(new, {:ok, [], pass}, fn {name, change}, {:ok, acc, pass} ->
+      with :ok <- in_time(pass.deadline),
+           {{:file, path, stat}, pass} <- working(pass, name) do
+        {:cont, {:ok, [entry(name, change, nil, path, stat) | acc], pass}}
+      else
+        {:error, reason} -> {:halt, {:error, reason, pass}}
+        {{:error, reason}, pass} -> {:halt, {:error, reason, pass}}
+        {_absent, pass} -> {:cont, {:ok, acc, pass}}
       end
     end)
   end
 
   # A deleted file whose exact bytes are a new file's was renamed to it,
   # each paired once, by name. An empty file is no rename.
-  defp renamed(entries, found, {algo, left}) do
+  defp renamed(pass, entries, found) do
     gone = entries |> Enum.filter(&(&1.change == "deleted")) |> Enum.sort_by(& &1.name)
 
     if gone == [] do
-      {:ok, entries ++ found}
+      {:ok, entries ++ found, pass}
     else
-      with {:ok, hashed} <- hash_new(Enum.sort_by(found, & &1.name), algo, left) do
+      with {:ok, hashed, pass} <- hash_new(pass, Enum.sort_by(found, & &1.name)) do
         {pairs, rest} = pair(hashed, Enum.group_by(gone, & &1.oid))
         kept = Enum.reject(entries, &(&1.change == "deleted" and &1.name in pairs.from))
-        {:ok, kept ++ pairs.renamed ++ rest}
+        {:ok, kept ++ pairs.renamed ++ rest, pass}
       end
     end
   end
 
-  defp hash_new(found, algo, budget) do
-    Enum.reduce_while(found, {:ok, [], budget}, fn entry, {:ok, acc, left} ->
-      case hashed(entry.path, entry.stat, algo, left) do
-        {:ok, oid, left} when entry.stat.size > 0 -> {:cont, {:ok, [{entry, oid} | acc], left}}
-        {:ok, _empty, left} -> {:cont, {:ok, [{entry, nil} | acc], left}}
-        :gone -> {:cont, {:ok, acc, left}}
-        {:error, reason} -> {:halt, {:error, reason}}
+  defp hash_new(pass, found) do
+    Enum.reduce_while(found, {:ok, [], pass}, fn entry, {:ok, acc, pass} ->
+      case hashed(pass, entry.name, entry.path, entry.stat) do
+        {:ok, oid, pass} when is_binary(oid) and entry.stat.size > 0 ->
+          {:cont, {:ok, [{entry, oid} | acc], pass}}
+
+        {:ok, _empty_or_moving, pass} ->
+          {:cont, {:ok, [{entry, nil} | acc], pass}}
+
+        {:gone, pass} ->
+          {:cont, {:ok, acc, pass}}
+
+        {:error, reason, pass} ->
+          {:halt, {:error, reason, pass}}
       end
     end)
     |> case do
-      {:ok, acc, _left} -> {:ok, Enum.reverse(acc)}
-      {:error, reason} -> {:error, reason}
+      {:ok, acc, pass} -> {:ok, Enum.reverse(acc), pass}
+      {:error, reason, pass} -> {:error, reason, pass}
     end
   end
 
@@ -412,7 +564,7 @@ defmodule FermixCore.Coding.Executor.Changes do
       Enum.reduce(hashed, {%{renamed: [], from: []}, [], gone}, fn {entry, oid}, {p, rest, g} ->
         case Map.get(g, oid, []) do
           [old | others] when oid != nil ->
-            moved = %{entry | change: "renamed", from: old.name, oid: oid}
+            moved = %{entry | change: "renamed", from: old.name, oid: oid, work: oid}
 
             {%{renamed: [moved | p.renamed], from: [old.name | p.from]}, rest,
              %{g | oid => others}}
@@ -430,17 +582,50 @@ defmodule FermixCore.Coding.Executor.Changes do
     entries |> Enum.map(& &1.name) |> Files.order() |> Enum.map(&Map.fetch!(by, &1))
   end
 
+  # The file's blob ID: the last read's while its stamp is the same,
+  # otherwise hashed from its bytes, within the bytes a list may hash.
+  defp hashed(pass, name, path, stat) do
+    stamp = Files.stamp(stat)
+    algo = pass.algo
+
+    case pass.cached do
+      %{^name => {^stamp, ^algo, oid}} -> {:ok, oid, remember(pass, name, stamp, oid)}
+      _unknown -> digest_file(pass, name, path, stat)
+    end
+  end
+
+  defp digest_file(%{left: left} = pass, _name, _path, %{size: size}) when size > left,
+    do: {:error, :directory_too_large, pass}
+
+  defp digest_file(pass, name, path, stat) do
+    :ok = if pass.hashing, do: pass.hashing.(path), else: :ok
+    pass = %{pass | left: pass.left - stat.size}
+
+    case blob_id(path, stat, pass.algo) do
+      {:ok, :moving} -> {:ok, :moving, pass}
+      {:ok, oid} -> {:ok, oid, settled(pass, name, stat, oid)}
+      :gone -> {:gone, pass}
+      {:error, reason} -> {:error, reason, pass}
+    end
+  end
+
+  defp settled(pass, name, stat, oid) do
+    if stat.mtime < pass.settled and stat.ctime < pass.settled,
+      do: remember(pass, name, Files.stamp(stat), oid),
+      else: pass
+  end
+
+  defp remember(pass, name, stamp, oid),
+    do: %{pass | kept: Map.put(pass.kept, name, {stamp, pass.algo, oid})}
+
   # Git's blob ID of these raw bytes (`hash-object --no-filters`), read
   # through one descriptor while the file stays the one located. A file
   # whose bytes moved while it was read is changing, so it differs.
-  defp hashed(_path, %{size: size}, _algo, left) when size > left,
-    do: {:error, :directory_too_large}
-
-  defp hashed(path, stat, algo, left) do
+  defp blob_id(path, stat, algo) do
     case :file.open(path, [:binary, :raw, :read]) do
       {:ok, fd} ->
         try do
-          with {:ok, oid} <- digest(fd, path, stat, algo), do: {:ok, oid, left - stat.size}
+          digest(fd, path, stat, algo)
         after
           :ok = :file.close(fd)
         end
@@ -500,49 +685,125 @@ defmodule FermixCore.Coding.Executor.Changes do
   end
 
   # Lines added and removed, file by file, until `counted_bytes` have been
-  # compared; a file past them has none.
-  defp counts(t, entries, opts) do
-    result =
-      Enum.reduce_while(entries, {:ok, %{}, caps(opts).counted_bytes}, fn
-        _entry, {:ok, acc, left} when left <= 0 ->
-          {:halt, {:ok, acc, left}}
+  # compared or the deadline passed; a file past either has none. A
+  # modified or deleted file's counts are kept by its blob IDs (`kept`), so
+  # later pages take them as they are; the new ones are `fresh`.
+  defp counts(t, entries, kept, opts) do
+    start = {:ok, %{}, %{}, caps(opts).counted_bytes}
 
-        entry, {:ok, acc, left} ->
-          case lines(t, entry, opts) do
-            {:ok, counts, used} -> {:cont, {:ok, Map.put(acc, entry.name, counts), left - used}}
-            {:error, reason} -> {:halt, {:error, reason}}
-          end
+    result =
+      Enum.reduce_while(entries, start, fn entry, {:ok, acc, fresh, left} ->
+        case count(t, entry, kept, left, opts) do
+          {:kept, n} ->
+            {:cont, {:ok, Map.put(acc, entry.name, n), fresh, left}}
+
+          {:read, n, used} ->
+            {:cont, {:ok, Map.put(acc, entry.name, n), keyed(fresh, entry, n), left - used}}
+
+          :stop ->
+            {:halt, {:ok, acc, fresh, left}}
+
+          {:error, reason} ->
+            {:halt, {:error, reason}}
+        end
       end)
 
-    with {:ok, acc, _left} <- result, do: {:ok, acc}
+    with {:ok, acc, fresh, _left} <- result, do: {:ok, acc, fresh}
+  end
+
+  defp count(t, entry, kept, left, opts) do
+    key = count_key(entry)
+
+    cond do
+      key != nil and Map.has_key?(kept, key) -> {:kept, Map.fetch!(kept, key)}
+      left <= 0 or in_time(opts[:deadline]) != :ok -> :stop
+      true -> read_lines(t, entry, opts)
+    end
+  end
+
+  # Counting stops at the page's deadline: the files left have no counts.
+  defp read_lines(t, entry, opts) do
+    case lines(t, entry, opts) do
+      {:ok, n, used} -> {:read, n, used}
+      {:error, :executor_timeout} -> :stop
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # Counts are kept by what they compare: a modified file's two blob IDs,
+  # a deleted file's one.
+  defp count_key(%{change: "modified", work: work} = e) when is_binary(work),
+    do: {e.name, e.oid, work}
+
+  defp count_key(%{change: "deleted"} = e), do: {e.name, e.oid, nil}
+  defp count_key(_entry), do: nil
+
+  defp keyed(fresh, entry, n) do
+    case count_key(entry) do
+      nil -> fresh
+      key -> Map.put(fresh, key, n)
+    end
   end
 
   # A binary file, one past 4 MiB or one written since it was listed has
   # no counts; any other fault is the page's.
-  defp lines(_t, %{change: "renamed"}, _opts), do: {:ok, {0, 0}, 0}
-
   defp lines(t, entry, opts) do
-    with {:ok, old} <- old_bytes(t, entry, opts),
-         {:ok, new} <- new_bytes(entry),
-         {:ok, counts} <- text_lines(old, new, entry.name) do
-      {:ok, counts, byte_size(old) + byte_size(new)}
-    else
+    case compared_lines(t, entry, opts) do
+      {:ok, counts, used} -> {:ok, counts, used}
       {:error, reason} when reason in [:file_too_large, :file_changed] -> {:ok, nil, 0}
       {:error, reason} -> {:error, reason}
     end
   end
 
-  defp text_lines(old, new, name) do
+  defp compared_lines(t, %{change: "deleted"} = e, opts) do
+    with {:ok, old} <- Checkout.blob(t.root, e.oid, opts),
+         do: {:ok, if(text?(old, e.name), do: {0, line_count(old)}), byte_size(old)}
+  end
+
+  # A rename's bytes are its committed ones: nothing added or removed.
+  defp compared_lines(_t, %{change: "renamed"} = e, _opts) do
+    with {:ok, new} <- Files.read(e.path, e.stat),
+         do: {:ok, if(text?(new, e.name), do: {0, 0}), byte_size(new)}
+  end
+
+  defp compared_lines(t, %{change: "modified"} = e, opts) do
+    with {:ok, new} <- Files.read(e.path, e.stat),
+         :ok <- hashed_as(new, e),
+         {:ok, old} <- Checkout.blob(t.root, e.oid, opts),
+         {:ok, counts} <- text_lines(old, new, e.name, opts) do
+      {:ok, counts, byte_size(old) + byte_size(new)}
+    end
+  end
+
+  defp compared_lines(_t, e, _opts) do
+    with {:ok, new} <- Files.read(e.path, e.stat),
+         do: {:ok, if(text?(new, e.name), do: {line_count(new), 0}), byte_size(new)}
+  end
+
+  # The bytes read are the ones the list hashed, so their counts may be kept
+  # by that blob ID.
+  defp hashed_as(bytes, %{work: work, oid: oid}) when is_binary(work) do
+    data = ["blob #{byte_size(bytes)}\0", bytes]
+    hash = Base.encode16(:crypto.hash(algo(oid), data), case: :lower)
+    if hash == work, do: :ok, else: {:error, :file_changed}
+  end
+
+  defp hashed_as(_bytes, _moving), do: {:error, :file_changed}
+
+  defp text_lines(old, new, name, opts) do
     if text?(old, name) and text?(new, name),
-      do: Checkout.lines(old, new, name),
+      do: Checkout.lines(old, new, name, opts),
       else: {:ok, nil}
   end
 
-  defp old_bytes(t, %{oid: oid}, opts) when is_binary(oid), do: Checkout.blob(t.root, oid, opts)
-  defp old_bytes(_t, _new, _opts), do: {:ok, ""}
+  # The lines a unified diff adds or removes for a whole file: its line
+  # feeds, and a last line without one.
+  defp line_count(""), do: 0
 
-  defp new_bytes(%{change: "deleted"}), do: {:ok, ""}
-  defp new_bytes(entry), do: Files.read(entry.path, entry.stat)
+  defp line_count(bytes) do
+    feeds = bytes |> :binary.matches("\n") |> length()
+    if :binary.last(bytes) == ?\n, do: feeds, else: feeds + 1
+  end
 
   defp text?("", _name), do: true
   defp text?(bytes, name), do: Files.mime(bytes, name) == {:ok, "text/plain"}

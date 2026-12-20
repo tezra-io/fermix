@@ -1852,12 +1852,15 @@ before the first commit), `changed` (the number of files
 `coding_changed_files` lists, null before the first commit or past its
 limits) and `worktree` (the linked worktree's name, null in the main one).
 `git` is null for a folder outside Git and until the computer first reads
-it. The computer reads it at the end of a turn Fermix runs, before that
-end is announced, on `coding_open` and on each `coding_changed_files` read,
-and only in a folder the owner approved; work another app does there shows
-at the next of those. A list never runs Git: it shows the value the
-computer kept. A changed value is a new task revision, so it reaches
-`coding_rows` and `coding_changes`, and options read before it are stale.
+it. The computer reads it once a turn Fermix runs has ended and that end
+is announced, when `coding_open` asks and on each `coding_changed_files`
+read, and only in a folder the owner approved; work another app does there
+shows at the next of those. Neither a list nor an open waits for Git: both
+show the value the computer kept, and the read an open asks for arrives
+later as a row change. A computer reads one session's folder once at a
+time, and every request made while a read runs shares the next one. A
+changed value is a new task revision, so it reaches `coding_rows` and
+`coding_changes`, and options read before it are stale.
 While Fermix runs a turn in a session, neither its Git state nor a model's
 new name (`model_label` and the other labels) changes its row, so the
 revision a Stop, an answer or a steer carries stays the one the app read;
@@ -2094,8 +2097,9 @@ changed. A store, git or file fault keeps its own code, such as
 `store_unavailable` or `invalid_git_directory`; `no_commit` means only
 that the checkout has no commit to compare with (a repository with none,
 or a folder outside Git). A computer without Git answers
-`git_unavailable`, a Git call past its ten seconds `executor_timeout`, and
-`diff_unavailable` means only that the comparison itself failed. A folder the computer may not read, such as behind a
+`git_unavailable`, a Git or `diff` call past its ten seconds
+`executor_timeout`, and `diff_unavailable` means only that the comparison
+itself failed. A folder the computer may not read, such as behind a
 permission error, answers `folder_unreadable` wherever Code reads it:
 browsing or choosing it, listing it, or opening a file inside it. A later
 request finds it once the folder may be read. A file the computer may not
@@ -2701,7 +2705,8 @@ hooks run. Each entry carries `file_id`, `name` from the session's folder
 (never absolute), `change` (`added` for a file staged but not committed,
 `modified`, `deleted`, `renamed` or `untracked`), `from` (a rename's old
 name, else null) and its `added` and `removed` lines, null for a binary
-file, one past 4 MiB, or one past the read's counting limit. A rename is
+file, one past 4 MiB, one written while it was read, or one past the
+read's counting limits. A rename is
 exact: a deleted file whose bytes are back, unchanged, under another name;
 a file renamed and edited lists as deleted and as added or untracked. The
 list leaves out what `coding_files` never lists (dot names, secrets,
@@ -2713,7 +2718,13 @@ binary file adds none. A page holds at most 50 files, fewer when long
 names fill its line: follow `next_cursor`, and on `stale_page` start again
 from the first page. A folder outside Git or with no commit answers
 `no_commit`; one with more than 10,000 files to compare or 256 MiB to read
-answers `directory_too_large`. Each `file_id` opens in `coding_preview`. A
+answers `directory_too_large`. A page waits for a read that starts after
+it, so it never lists the folder as it was before; each read ends within
+ten seconds and a page within 25, and one that cannot answers
+`executor_timeout`. A page counts lines only within its ten seconds; the
+counts the computer read stay with the list until it changes, so a later
+page or a page read again does not count them again. Each `file_id` opens
+in `coding_preview`. A
 deleted file's diff removes every committed line, it has no `file` view
 (`invalid_reference`), and its chunks end as `file_changed` once a file is
 back at its name; a rename's diff compares the committed bytes it was
