@@ -1678,6 +1678,26 @@ holds or the primary may drive a linked computer's screen, as a GUI-control
 capability that guests never get. Computer history
 reaches a model only when every hop in the provider chain is local or granted.
 
+### `FermixCore.ComputerTask`
+
+`ComputerTask` is the pure half of window control (M119): a spoken command
+that changes one window the owner picked, read without a model call. Its
+`SurfacePolicy` names, per app as the helper reports it, the view-only
+controls that may change, and `validate/1` refuses any label the matcher could
+misread or the helper would not report as written; `Choice.listing_request/0`
+is the one `elements` request to send, and `Choice.offer/2` turns the policy and
+that listing into at most 24 opaque per-request choices (no element ref,
+coordinate or pixel); `Matcher` reads the instruction into a `Plan` of one to
+four `{choice, state}` goals or a stop `{reason, detail, about}` (a closed
+reason, a countable detail, and the policy's own labels for the sentence), and
+`Plan.validate/2` holds every plan to the offered choices; `Outcome` is the
+typed result and its spoken sentence. Nothing in it does I/O; the executor and
+the tool call into it.
+
+Architecture Invariant: a build compiled for anything but `:dev` or `:test`
+admits no window-control surface (`SurfacePolicy.admits_any?/0` is false), and
+the matcher refuses whole any instruction with a word or symbol it cannot place.
+
 ### `FermixCore.Transcription` and `Meetings`
 
 `Transcription` sends audio to the configured backend (`openai`, `xai`,

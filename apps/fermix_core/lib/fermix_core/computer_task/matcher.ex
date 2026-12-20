@@ -1,0 +1,545 @@
+defmodule FermixCore.ComputerTask.Matcher do
+  @moduledoc """
+  Reads the owner's spoken instruction against the choices offered for one
+  window, with no model (M119 decision 4, section 05 "How the matcher reads a
+  command"). A pure function: it keeps nothing between requests, calls
+  nothing, and returns a plan of one to four ordered goals or one stop.
+
+  **Reading.** The instruction and every label are read the same way
+  (`tokens/1`): Unicode NFC, case folded, apostrophes dropped so "don't" is
+  one word, and every other character that is not a letter, a mark on one or
+  a digit kept as a token of its own: `, ; . : !` and `?` as marks, anything
+  else as a symbol. So "A.M. clock" is named by its own text, and a symbol is
+  never silently dropped.
+
+  The rules:
+
+  - **Names.** A control is named when its label's tokens appear in the
+    instruction, consecutive and exact. A label inside a longer label counts
+    for the longer one only. The controls that can be named are the offered
+    choices and the reviewed controls the window does not show now
+    (`unseen`): a name only an unseen control has is `:not_shown`, and a name
+    an offered control shares with an unseen one is still two controls.
+  - **One name, two controls.** A section from a control's own ancestor
+    path, said right before the name ("Shared Previews") or after it with
+    "in", "under", "inside" or "within" and an optional "the" ("Previews in
+    the Shared"), keeps the controls whose path holds it. One left is named;
+    more than one is a question that lists them.
+  - **States.** Each operation keeps a short fixed table of one-word state
+    names (`ComputerTask.Operation`). A verb ("open", "show", "enable",
+    "hide", …, and "on" or "off" right after "turn", "switch" or "set") binds
+    to the next named control in its clause; a bare "on" or "off" binds to
+    the nearest, counted in words, and halfway between two is a question. A
+    clause ends at a mark and at "and", "then" and "but". Every control named
+    takes exactly one state word.
+  - **Nothing left over.** Every token is part of a name, a state word, a
+    clause end or a fixed joining word, filler or role noun ("checkbox",
+    "section", …). Anything else stops the plan as `:unsupported` before any
+    write, which refuses "enable Grid and send the file to Jo" whole. A word
+    the recognizer got wrong fits nothing, so it stops the plan the same way.
+  - **No guessing.** A question mark, speech that ends on a joining word, a
+    negation (contracted or not), a pronoun or other reference ("it", "the
+    other one", "both"), a name more than one control answers, two names run
+    together, a state word with no control or halfway between two, a control
+    with no state word or two, and a control asked for twice each stop the
+    plan as `:ambiguous`, and the owner is asked.
+  - **Polite requests.** Transcripts punctuate a polite request as a
+    question. A request whose first words, after any fillers ("okay",
+    "please", …) and commas, are an opener from a short fixed table ("can
+    you", "could you", "would you", "will you", "can we") is read as a
+    command: the opener carries nothing and each question mark ends a clause
+    like a full stop. Anywhere else ("Grid on, can you?") the question mark
+    still stops the plan, and the opener's words are read as any others.
+
+  The order of precedence: a question, then cut-off speech, then anything
+  left over (when part of a request cannot be done, asking which control was
+  meant helps nobody), then a control not shown, a negation, a pronoun, a
+  shared name, overlapping names, a state the control's operation lacks, and
+  last the questions of binding. Goals come in the order their controls were
+  named, except that a goal on a section goes before the goals inside it.
+
+  **A stop** is `{:stop, reason, detail, about}`. `reason` is from a closed
+  set (`stop_reasons/0`); `detail` sub-codes `:ambiguous` and `:unsupported`
+  (`details/0`) and is `nil` for the rest. Both are codes, never words, so
+  what the matcher refuses can be counted without keeping what was said.
+  `about` lists the controls the stop concerns, as the reviewed policy names
+  them (`ComputerTask.Choice.subject/1`), so the question asked back can name
+  them; it is empty when no control is concerned.
+
+  Beyond the design's two stop reasons: `:too_long` (over 512 bytes, refused
+  intact), `:too_many_choices` (more than 24 offered), `:too_many_goals`
+  (more than four: a limit of the contract, counted apart from the language
+  it cannot read) and `:nothing_to_do` (no control named and no state asked).
+  """
+
+  alias FermixCore.ComputerTask.Choice
+  alias FermixCore.ComputerTask.Operation
+  alias FermixCore.ComputerTask.Plan
+
+  @max_bytes 512
+  @apostrophes ["'", "’", "ʼ", "`"]
+  @marks [",", ";", ".", ":", "!", "?"]
+  @token ~r/(?<word>[\p{L}\p{M}\p{N}]+)|(?<other>\S)/u
+
+  # Words that end a clause, beside the marks.
+  @separators ~w(and then but)
+  # Words that carry neither a control nor a state.
+  @joining ~w(also too the do turn switch set to can could would you just back again now)
+  @fillers ~w(um uh erm okay ok hey thanks thank please)
+  @role_nouns ~w(checkbox checkboxes box boxes option options setting settings section sections row rows)
+  @negations ~w(not no never dont doesnt didnt cant cannot couldnt wont wouldnt shouldnt isnt arent
+                wasnt werent hasnt havent hadnt mustnt neednt aint neither nor without except)
+  @references ~w(it its them they their that this those these one ones other others another both
+                 all every everything each either rest same former latter)
+  # Words that put a section after a name: "Previews in Shared".
+  @qualifiers ~w(in under inside within)
+  # What a polite request opens with, after any fillers ("please" is one):
+  # "Okay, can you turn on Grid?" is a command.
+  @openers [~w(can you), ~w(could you), ~w(would you), ~w(will you), ~w(can we)]
+  # Words a finished request never ends on.
+  @dangling ~w(and then but the to turn switch set also)
+  # State words that bind to the nearest control; every other one is a verb.
+  @particles ~w(on off)
+  # Words after which "on" or "off" is part of a verb: "turn on Grid".
+  @phrasal ~w(turn switch set)
+  @state_words Operation.state_words()
+  @joining_words @joining ++ @fillers ++ @role_nouns
+  @vocabulary Enum.uniq(
+                @separators ++
+                  @joining_words ++
+                  @negations ++
+                  @references ++ @qualifiers ++ List.flatten(@openers) ++ @state_words
+              )
+
+  @stop_reasons [
+    :ambiguous,
+    :unsupported,
+    :too_long,
+    :too_many_choices,
+    :too_many_goals,
+    :nothing_to_do
+  ]
+
+  @details %{
+    ambiguous: [
+      :question,
+      :truncated,
+      :negation,
+      :pronoun,
+      :same_name,
+      :overlapping_names,
+      :no_control,
+      :tie,
+      :two_states,
+      :no_state,
+      :repeated_control
+    ],
+    unsupported: [:invalid_text, :leftover_word, :not_shown, :wrong_operation]
+  }
+
+  @type stop_reason ::
+          :ambiguous
+          | :unsupported
+          | :too_long
+          | :too_many_choices
+          | :too_many_goals
+          | :nothing_to_do
+
+  @type detail ::
+          :question
+          | :truncated
+          | :negation
+          | :pronoun
+          | :same_name
+          | :overlapping_names
+          | :no_control
+          | :tie
+          | :two_states
+          | :no_state
+          | :repeated_control
+          | :invalid_text
+          | :leftover_word
+          | :not_shown
+          | :wrong_operation
+
+  @type stop :: {:stop, stop_reason(), detail() | nil, [Choice.subject()]}
+
+  @typedoc "A reviewed control the window does not show now (a policy control)."
+  @type unseen :: %{
+          required(:label) => String.t(),
+          required(:path) => [String.t()],
+          required(:operation) => Operation.kind(),
+          optional(atom()) => term()
+        }
+
+  @type token :: String.t() | {:mark, String.t()} | {:symbol, String.t()}
+
+  @doc "Every reason the matcher may stop for."
+  @spec stop_reasons() :: [stop_reason()]
+  def stop_reasons, do: @stop_reasons
+
+  @doc "The details each stop reason that has them may carry; every other carries `nil`."
+  @spec details() :: %{stop_reason() => [detail()]}
+  def details, do: @details
+
+  @doc """
+  Every word the matcher gives a meaning of its own (state words, clause
+  ends, joining words, fillers, role nouns, negations, references and
+  section qualifiers). A reviewed label made only of these could never be
+  told from an instruction (`ComputerTask.SurfacePolicy.validate/1`).
+  """
+  @spec vocabulary() :: [String.t()]
+  def vocabulary, do: @vocabulary
+
+  @doc """
+  The tokens a text is read as, the same for an instruction and a label.
+  Raises `ArgumentError` on text that is not UTF-8.
+  """
+  @spec tokens(String.t()) :: [token()]
+  def tokens(text) when is_binary(text) do
+    unless String.valid?(text), do: raise(ArgumentError, "tokens/1 needs UTF-8 text")
+
+    folded =
+      text
+      |> String.replace(@apostrophes, "")
+      |> :string.casefold()
+      |> :unicode.characters_to_nfc_binary()
+
+    @token |> Regex.scan(folded, capture: :all_names) |> Enum.map(&token/1)
+  end
+
+  @doc """
+  The plan `instruction` asks for over `choices`, or why there is none.
+  `unseen` are the reviewed controls the window does not show now
+  (`ComputerTask.Choice.unoffered/2`).
+  """
+  @spec match(String.t(), [Choice.t()], [unseen()]) :: {:ok, Plan.t()} | stop()
+  def match(instruction, choices, unseen)
+      when is_binary(instruction) and is_list(choices) and is_list(unseen) do
+    cond do
+      byte_size(instruction) > @max_bytes -> stop(:too_long)
+      not String.valid?(instruction) -> stop(:unsupported, :invalid_text)
+      length(choices) > Choice.max_choices() -> stop(:too_many_choices)
+      true -> instruction |> tokens() |> read(choices, unseen)
+    end
+  end
+
+  defp stop(reason, detail \\ nil, about \\ []), do: {:stop, reason, detail, about}
+
+  # Named-capture order is alphabetical: "other", then "word".
+  defp token(["", word]), do: word
+  defp token([other, ""]) when other in @marks, do: {:mark, other}
+  defp token([other, ""]), do: {:symbol, other}
+
+  defp read(tokens, choices, unseen) do
+    names = names(tokens, choices, unseen)
+    rest = tokens |> unnamed(names) |> polite()
+
+    case refusal(tokens, names, rest) do
+      nil -> names |> clauses(rest) |> read_clauses(choices)
+      refused -> refused
+    end
+  end
+
+  # --- refusals before any binding ----------------------------------------------
+
+  defp refusal(tokens, names, rest) do
+    kinds = MapSet.new(rest, fn {token, _at} -> kind(token) end)
+
+    cond do
+      :question in kinds -> stop(:ambiguous, :question)
+      dangling?(tokens, rest) -> stop(:ambiguous, :truncated)
+      :leftover in kinds -> stop(:unsupported, :leftover_word)
+      true -> unclear(kinds, names)
+    end
+  end
+
+  defp unclear(kinds, names) do
+    hidden = Enum.find(names, &(&1.choices == []))
+    shared = Enum.find(names, &(length(&1.choices) + length(&1.unseen) > 1))
+
+    cond do
+      hidden -> stop(:unsupported, :not_shown, subjects(hidden.unseen))
+      :negation in kinds -> stop(:ambiguous, :negation)
+      :reference in kinds -> stop(:ambiguous, :pronoun)
+      shared -> stop(:ambiguous, :same_name, subjects(shared.choices ++ shared.unseen))
+      overlapping?(names) -> stop(:ambiguous, :overlapping_names)
+      true -> nil
+    end
+  end
+
+  # The last word, fillers aside, is no name's and needs another after it.
+  defp dangling?(tokens, rest) do
+    last =
+      tokens
+      |> Enum.with_index()
+      |> Enum.reverse()
+      |> Enum.find(fn {token, _at} -> is_binary(token) and token not in @fillers end)
+
+    last != nil and last in rest and elem(last, 0) in @dangling
+  end
+
+  defp kind({:mark, "?"}), do: :question
+  defp kind({:mark, _mark}), do: :boundary
+  defp kind({:symbol, _symbol}), do: :leftover
+  defp kind(word) when word in @separators, do: :boundary
+  defp kind(word) when word in @joining_words, do: :joining
+  defp kind(word) when word in @negations, do: :negation
+  defp kind(word) when word in @references, do: :reference
+  defp kind(word) when word in @state_words, do: :state
+  defp kind(_word), do: :leftover
+
+  # --- names --------------------------------------------------------------------
+
+  defp names(tokens, choices, unseen) do
+    (Enum.map(choices, &{:choice, &1}) ++ Enum.map(unseen, &{:unseen, &1}))
+    |> Enum.group_by(fn {_kind, control} -> tokens(control.label) end)
+    |> Enum.reject(fn {label, _members} -> label == [] end)
+    |> Enum.flat_map(fn {label, members} -> occurrences(tokens, label, members) end)
+    |> Enum.map(&qualified(&1, tokens))
+    |> outermost()
+  end
+
+  defp occurrences(tokens, label, members) do
+    size = length(label)
+    choices = for {:choice, control} <- members, do: control
+    unseen = for {:unseen, control} <- members, do: control
+
+    tokens
+    |> Enum.chunk_every(size, 1, :discard)
+    |> Enum.with_index()
+    |> Enum.filter(fn {chunk, _at} -> chunk == label end)
+    |> Enum.map(fn {_chunk, at} ->
+      %{from: at, to: at + size, choices: choices, unseen: unseen}
+    end)
+  end
+
+  # A name more than one control answers, narrowed to the controls whose own
+  # path holds a section said next to it. The section's words become part of
+  # the name, so they are never left over.
+  defp qualified(%{choices: choices, unseen: unseen} = name, tokens)
+       when length(choices) + length(unseen) > 1 do
+    members = Enum.map(choices, &{:choice, &1}) ++ Enum.map(unseen, &{:unseen, &1})
+
+    found =
+      for {_kind, control} = member <- members,
+          section <- control.path,
+          span <- qualifier_spans(name, tokens(section), tokens, member),
+          do: span
+
+    if found == [], do: name, else: narrowed(name, found)
+  end
+
+  defp qualified(name, _tokens), do: name
+
+  defp qualifier_spans(_name, [], _tokens, _member), do: []
+
+  defp qualifier_spans(%{from: from, to: to}, section, tokens, member) do
+    size = length(section)
+
+    before =
+      if from >= size and Enum.slice(tokens, from - size, size) == section,
+        do: [{member, from - size, to}],
+        else: []
+
+    case after_qualifier(to, section, tokens) do
+      nil -> before
+      at -> before ++ [{member, from, at}]
+    end
+  end
+
+  # Where a section said after the name ends: "in", "under", … then an
+  # optional "the", then the section's words.
+  defp after_qualifier(to, section, tokens) do
+    size = length(section)
+
+    cond do
+      Enum.at(tokens, to) not in @qualifiers ->
+        nil
+
+      Enum.slice(tokens, to + 1, size) == section ->
+        to + 1 + size
+
+      Enum.at(tokens, to + 1) == "the" and Enum.slice(tokens, to + 2, size) == section ->
+        to + 2 + size
+
+      true ->
+        nil
+    end
+  end
+
+  defp narrowed(name, found) do
+    %{
+      name
+      | from: found |> Enum.map(&elem(&1, 1)) |> Enum.min(),
+        to: found |> Enum.map(&elem(&1, 2)) |> Enum.max(),
+        choices: Enum.uniq(for {{:choice, control}, _from, _to} <- found, do: control),
+        unseen: Enum.uniq(for {{:unseen, control}, _from, _to} <- found, do: control)
+    }
+  end
+
+  # A label inside a longer one counts for the longer one only.
+  defp outermost(names),
+    do: Enum.reject(names, fn name -> Enum.any?(names, &holds?(&1, name)) end)
+
+  defp holds?(outer, inner) do
+    outer.from <= inner.from and inner.to <= outer.to and
+      outer.to - outer.from > inner.to - inner.from
+  end
+
+  defp overlapping?(names) do
+    names
+    |> Enum.sort_by(& &1.from)
+    |> Enum.chunk_every(2, 1, :discard)
+    |> Enum.any?(fn [first, second] -> second.from < first.to end)
+  end
+
+  defp unnamed(tokens, names) do
+    named = MapSet.new(for name <- names, at <- name.from..(name.to - 1)//1, do: at)
+    tokens |> Enum.with_index() |> Enum.reject(fn {_token, at} -> MapSet.member?(named, at) end)
+  end
+
+  # A request whose first words, fillers and commas aside, are a polite opener,
+  # none of them a name, is a command: the opener carries nothing, and each
+  # question mark ends a clause as a full stop does. Positions are compared, so
+  # a name anywhere before the opener keeps the request a question.
+  defp polite(rest) do
+    {lead, after_lead} = Enum.split_while(rest, &lead_in?/1)
+    starts? = &(Enum.take(after_lead, length(&1)) == Enum.with_index(&1, length(lead)))
+
+    case Enum.find(@openers, starts?) do
+      nil ->
+        rest
+
+      opener ->
+        lead ++ (after_lead |> Enum.drop(length(opener)) |> Enum.map(&question_as_full_stop/1))
+    end
+  end
+
+  defp lead_in?({token, _at}), do: token in @fillers or token == {:mark, ","}
+
+  defp question_as_full_stop({{:mark, "?"}, at}), do: {{:mark, "."}, at}
+  defp question_as_full_stop(other), do: other
+
+  # --- clauses and states -------------------------------------------------------
+
+  # Names and state words by position, split where a clause ends.
+  defp clauses(names, rest) do
+    previous = Map.new(rest, fn {token, at} -> {at + 1, token} end)
+
+    states =
+      for {word, at} <- rest,
+          kind(word) == :state,
+          do: {at, {:state, word, binding(word, previous[at])}}
+
+    ends = for {token, at} <- rest, kind(token) == :boundary, do: {at, :end}
+    named = for name <- names, do: {name.from, {:name, name}}
+
+    (states ++ ends ++ named)
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.chunk_by(&(elem(&1, 1) == :end))
+    |> Enum.reject(fn [{_at, item} | _rest] -> item == :end end)
+  end
+
+  defp binding(word, previous) when word in @particles and previous not in @phrasal, do: :nearest
+  defp binding(_word, _previous), do: :forward
+
+  defp read_clauses(clauses, choices) do
+    bound = Enum.map(clauses, &bind/1)
+
+    goals =
+      bound
+      |> Enum.flat_map(& &1.pairs)
+      |> Enum.sort_by(fn {name, _word} -> name.from end)
+      |> Enum.map(&goal/1)
+
+    case Enum.find(goals, &match?({:error, _choice}, &1)) do
+      {:error, choice} -> stop(:unsupported, :wrong_operation, subjects([choice]))
+      nil -> clause_issue(bound) || planned(goals, choices)
+    end
+  end
+
+  # Each state word with its control, and what the clause left unclear.
+  defp bind(clause) do
+    names = for {_at, {:name, name}} <- clause, do: name
+    targets = for {at, {:state, word, mode}} <- clause, do: {target(names, at, mode), word}
+    pairs = for {%{} = name, word} <- targets, do: {name, word}
+    counts = Enum.frequencies_by(pairs, fn {name, _word} -> name.from end)
+
+    %{
+      pairs: pairs,
+      no_control: Enum.any?(targets, &match?({:none, _word}, &1)),
+      tie: Enum.any?(targets, &match?({:tie, _word}, &1)),
+      two_states: Enum.filter(names, &(Map.get(counts, &1.from, 0) > 1)),
+      no_state: Enum.filter(names, &(Map.get(counts, &1.from, 0) == 0))
+    }
+  end
+
+  # Names come in the order they were said, so the first after a verb is the
+  # one it opens, shows or turns on.
+  defp target(names, at, :forward) do
+    case Enum.find(names, &(&1.from > at)) do
+      nil -> :none
+      name -> name
+    end
+  end
+
+  defp target([], _at, :nearest), do: :none
+
+  defp target(names, at, :nearest) do
+    {_distance, nearest} = names |> Enum.group_by(&distance(&1, at)) |> Enum.min_by(&elem(&1, 0))
+
+    case nearest do
+      [name] -> name
+      _tied -> :tie
+    end
+  end
+
+  defp distance(%{from: from}, at) when at < from, do: from - at
+  defp distance(%{to: to}, at), do: at - to + 1
+
+  defp clause_issue(bound) do
+    two_states = Enum.flat_map(bound, & &1.two_states)
+    no_state = Enum.flat_map(bound, & &1.no_state)
+
+    cond do
+      Enum.any?(bound, & &1.no_control) -> stop(:ambiguous, :no_control)
+      Enum.any?(bound, & &1.tie) -> stop(:ambiguous, :tie)
+      two_states != [] -> stop(:ambiguous, :two_states, name_subjects(two_states))
+      no_state != [] -> stop(:ambiguous, :no_state, name_subjects(no_state))
+      true -> nil
+    end
+  end
+
+  defp goal({%{choices: [choice]}, word}) do
+    case Operation.state_for(choice.operation, word) do
+      {:ok, state} -> %{id: choice.id, state: state}
+      :error -> {:error, choice}
+    end
+  end
+
+  defp planned(goals, choices) do
+    by_id = Choice.by_id(choices)
+    repeated = for {id, count} <- Enum.frequencies_by(goals, & &1.id), count > 1, do: by_id[id]
+
+    cond do
+      goals == [] -> stop(:nothing_to_do)
+      repeated != [] -> stop(:ambiguous, :repeated_control, subjects(repeated))
+      length(goals) > Plan.max_goals() -> stop(:too_many_goals)
+      true -> {:ok, %Plan{goals: sections_first(goals, by_id)}}
+    end
+  end
+
+  # A section's goal moves to just before the first goal inside it.
+  defp sections_first(goals, by_id) do
+    planned = Map.new(goals, &{&1.id, &1})
+
+    goals
+    |> Enum.flat_map(fn goal -> List.wrap(planned[by_id[goal.id].parent]) ++ [goal] end)
+    |> Enum.uniq()
+  end
+
+  defp name_subjects(names), do: names |> Enum.flat_map(& &1.choices) |> Enum.uniq() |> subjects()
+
+  defp subjects(controls), do: Enum.map(controls, &Choice.subject/1)
+end
