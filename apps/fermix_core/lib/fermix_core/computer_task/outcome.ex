@@ -27,8 +27,16 @@ defmodule FermixCore.ComputerTask.Outcome do
   **Reasons, and the status each is reported under** (`status_of/1`). Found
   before any input, by the matcher, the validator, the offer or the policy
   (`refused/3`): those of `Matcher.stop_reasons/0`, `Plan.rejections/0` and
-  `Choice.offer/2`, and `:no_surface` (no reviewed policy for the window's
-  app). Found acting on one goal, which `unresolved` names: `:not_found`,
+  `Choice.offer/2`, `:no_surface` (no reviewed policy for the window's
+  app), and `:not_allowed`, its detail saying which: found by the
+  executor's admission before anything is read (access set to look only, a
+  call waiting for the owner's approval, Computer Use off, a window on
+  another computer, a turn that is not the owner's, a delegated worker's, one
+  nobody attends, or one whose call ended and handed its tasks over), or by
+  the session before a write (the input seat another conversation holds, a
+  seat whose holder cannot be established, input control this Mac has not
+  granted, or a session that looks only), which is reported `:partial` once a
+  goal is done. Found acting on one goal, which `unresolved` names: `:not_found`,
   `:disabled`, `:state_unknown`, `:not_verified`, `:secure_field`,
   `:unsupported_verb`, `:partial_dispatch`, and `:ambiguous` with `matches`.
   Found acting on the request: `:dialog_opened` (a dialog or menu appeared),
@@ -67,6 +75,7 @@ defmodule FermixCore.ComputerTask.Outcome do
     contradictory_goals: :blocked,
     incompatible_state: :blocked,
     no_surface: :blocked,
+    not_allowed: :blocked,
     incomplete_view: :failed,
     not_found: :failed,
     disabled: :blocked,
@@ -98,6 +107,7 @@ defmodule FermixCore.ComputerTask.Outcome do
     :contradictory_goals,
     :incompatible_state,
     :no_surface,
+    :not_allowed,
     :incomplete_view
   ]
   @goal_reasons [
@@ -118,7 +128,20 @@ defmodule FermixCore.ComputerTask.Outcome do
     :budget_exhausted,
     :not_held
   ]
-  @while_acting [:ambiguous, :incomplete_view] ++ @goal_reasons ++ @request_reasons
+  @while_acting [:ambiguous, :incomplete_view, :not_allowed] ++ @goal_reasons ++ @request_reasons
+  @not_allowed [
+    :look_only,
+    :approval_pending,
+    :computer_use_off,
+    :other_computer,
+    :not_owner,
+    :worker,
+    :unattended,
+    :handed_over,
+    :input_busy,
+    :input_unavailable,
+    :input_control_denied
+  ]
   @reasons Map.keys(@status_of)
 
   @enforce_keys [:status, :last_dispatch, :any_input]
@@ -142,6 +165,7 @@ defmodule FermixCore.ComputerTask.Outcome do
           | Choice.offer_error()
           | Plan.rejection()
           | :no_surface
+          | :not_allowed
           | :not_found
           | :disabled
           | :state_unknown
@@ -156,7 +180,19 @@ defmodule FermixCore.ComputerTask.Outcome do
           | :helper_failed
           | :budget_exhausted
           | :not_held
-  @type detail :: Matcher.detail() | Plan.detail()
+  @type not_allowed ::
+          :look_only
+          | :approval_pending
+          | :computer_use_off
+          | :other_computer
+          | :not_owner
+          | :worker
+          | :unattended
+          | :handed_over
+          | :input_busy
+          | :input_unavailable
+          | :input_control_denied
+  @type detail :: Matcher.detail() | Plan.detail() | not_allowed()
 
   @type t :: %__MODULE__{
           status: status(),
@@ -184,7 +220,8 @@ defmodule FermixCore.ComputerTask.Outcome do
 
   @doc "The details each reason that has them may carry; every other carries `nil`."
   @spec details() :: %{reason() => [detail()]}
-  def details, do: Map.merge(Matcher.details(), Plan.details())
+  def details,
+    do: Matcher.details() |> Map.merge(Plan.details()) |> Map.put(:not_allowed, @not_allowed)
 
   @doc """
   The status `reason` is reported under before any goal is done. Once a goal
@@ -432,6 +469,8 @@ defmodule FermixCore.ComputerTask.Outcome do
   defp why(%{reason: :unprovable_path, detail: detail, about: about}, _goal),
     do: unprovable(detail, about)
 
+  defp why(%{reason: :not_allowed, detail: detail}, _goal), do: not_allowed(detail)
+
   defp why(%{reason: reason}, goal) when reason in @goal_reasons,
     do: goal_fault(reason, goal.label)
 
@@ -539,6 +578,30 @@ defmodule FermixCore.ComputerTask.Outcome do
     do: "A section has to be opened before I change what's inside it."
 
   defp unprovable(:no_section, _about), do: "Part of that is inside a section I can't see."
+
+  defp not_allowed(:look_only),
+    do: "Computer use is set to look only, so I can't change this window."
+
+  defp not_allowed(:approval_pending),
+    do: "Something is waiting for your approval, so I can't change this window yet."
+
+  defp not_allowed(:computer_use_off), do: "Computer use is off, so I can't change this window."
+  defp not_allowed(:other_computer), do: "I can only control a window on this computer."
+  defp not_allowed(:not_owner), do: "Only the owner can ask me to change this window."
+  defp not_allowed(:worker), do: "Only a request made on the call can change this window."
+  defp not_allowed(:unattended), do: "I can only change this window while you're on the call."
+
+  defp not_allowed(:handed_over),
+    do: "The call this came from has ended, so I can't change this window anymore."
+
+  defp not_allowed(:input_busy),
+    do: "Another conversation is using the mouse and keyboard, so I can't change this window now."
+
+  defp not_allowed(:input_unavailable),
+    do: "I couldn't tell who is using the mouse and keyboard, so I can't change this window now."
+
+  defp not_allowed(:input_control_denied),
+    do: "Fermix doesn't have permission to control this computer, so I can't change this window."
 
   defp goal_fault(:not_found, label), do: "I couldn't find #{label}."
   defp goal_fault(:disabled, label), do: "#{label} can't be changed right now."

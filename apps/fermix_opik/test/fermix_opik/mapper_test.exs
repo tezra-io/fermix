@@ -594,6 +594,66 @@ defmodule FermixOpik.MapperTest do
            }
   end
 
+  # Window control (M119 section 12, "Tracing without another job system"):
+  # one exec per `computer_task` invocation, marked engine-dispatched, with
+  # its status, reason, counts and durations. What the owner said, which
+  # controls were named and what the window answered are content and ride no
+  # span.
+  test "tool_span keeps the window-control counts and drops what was said and seen" do
+    metadata = %{
+      tool: "computer_task",
+      success: true,
+      cu_session: "cua_ab12",
+      dispatched_by: "engine",
+      ct_status: :partial,
+      ct_reason: :not_found,
+      ct_goals: 3,
+      ct_done: 1,
+      ct_reads: 4,
+      ct_writes: 1,
+      ct_refusals: 0,
+      ct_verifications: 1,
+      ct_stops: 0,
+      ct_read_ms: 31,
+      ct_write_ms: 12,
+      ct_any_input: true,
+      ct_last_dispatch: :not_sent,
+      instruction: "Open Layout and turn on Rulers",
+      label: "Rulers"
+    }
+
+    span =
+      Mapper.tool_span(metadata, %{duration_ms: 60},
+        trace_id: "t",
+        project_name: "fermix",
+        ended: @ended
+      )
+
+    assert span.metadata ==
+             Map.drop(metadata, [:tool, :success, :instruction, :label])
+  end
+
+  # A `computer_task` that crashed before it had an outcome still has its
+  # one exec, with no counts, and its span is flagged as errored.
+  test "tool_span flags a crashed window-control exec as errored" do
+    metadata = %{
+      tool: "computer_task",
+      success: false,
+      dispatched_by: "engine",
+      error_code: "crashed"
+    }
+
+    span =
+      Mapper.tool_span(metadata, %{duration_ms: 4},
+        trace_id: "t",
+        project_name: "fermix",
+        ended: @ended
+      )
+
+    assert span.error_info == %{exception_type: "crashed", message: "crashed"}
+    refute Map.has_key?(span.metadata, :ct_status)
+  end
+
   # Coexistence (V3 R0): what the courtesy arbiter did about a person at the
   # machine. A closed enum and nothing else — without it a trace cannot say
   # whether the agent proceeded, waited, or stepped aside, which is the whole

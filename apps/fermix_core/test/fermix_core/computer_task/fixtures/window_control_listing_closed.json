@@ -1,0 +1,84 @@
+{
+  "observation_kind": "semantic",
+  "scope": "window",
+  "elements": [
+    {
+      "element_ref": "e1",
+      "role": "disclosure",
+      "native_role": "AXDisclosureTriangle",
+      "label": "Layout",
+      "path": ["Window Control Fixture", "View"],
+      "enabled": true,
+      "verbs": ["press", "expand", "collapse", "focus"],
+      "expanded": false
+    },
+    {
+      "element_ref": "e2",
+      "role": "text",
+      "native_role": "AXStaticText",
+      "label": "Layout",
+      "path": ["Window Control Fixture", "View"],
+      "enabled": true,
+      "verbs": []
+    },
+    {
+      "element_ref": "e3",
+      "role": "checkbox",
+      "native_role": "AXCheckBox",
+      "label": "Sidebar",
+      "path": ["Window Control Fixture", "View"],
+      "enabled": true,
+      "verbs": ["press", "toggle", "focus"],
+      "checked": true
+    },
+    {
+      "element_ref": "e4",
+      "role": "checkbox",
+      "native_role": "AXCheckBox",
+      "label": "Snapping",
+      "path": ["Window Control Fixture", "View"],
+      "enabled": false,
+      "verbs": ["press", "toggle", "focus"],
+      "checked": false
+    },
+    {
+      "element_ref": "e5",
+      "role": "checkbox",
+      "native_role": "AXCheckBox",
+      "label": "Previews",
+      "path": ["Window Control Fixture", "Personal"],
+      "enabled": true,
+      "verbs": ["press", "toggle", "focus"],
+      "checked": false
+    },
+    {
+      "element_ref": "e6",
+      "role": "checkbox",
+      "native_role": "AXCheckBox",
+      "label": "Previews",
+      "path": ["Window Control Fixture", "Shared"],
+      "enabled": true,
+      "verbs": ["press", "toggle", "focus"],
+      "checked": false
+    },
+    {
+      "element_ref": "e7",
+      "role": "textfield",
+      "native_role": "AXTextField",
+      "label": "Passcode",
+      "path": ["Window Control Fixture", "Export"],
+      "enabled": true,
+      "verbs": ["set_value", "type", "focus"],
+      "secure": true
+    },
+    {
+      "element_ref": "e8",
+      "role": "button",
+      "native_role": "AXButton",
+      "label": "Publish",
+      "path": ["Window Control Fixture", "Export"],
+      "enabled": true,
+      "verbs": ["press", "focus"]
+    }
+  ]
+}

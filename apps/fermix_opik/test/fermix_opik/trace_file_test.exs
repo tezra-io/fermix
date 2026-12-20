@@ -954,6 +954,49 @@ defmodule FermixOpik.TraceFileTest do
     refute Map.has_key?(meta, :screen_text)
   end
 
+  # Window control (M119 section 12): a replayed `computer_task` row keeps its
+  # engine-dispatched mark, status, reason, counts and durations, and never
+  # the instruction or a label.
+  test "a computer_task exec keeps its window-control facts and drops its content" do
+    row = %{
+      "tool" => "computer_task",
+      "success" => false,
+      "duration_ms" => 60,
+      "session_id" => "voice_delegation_7",
+      "cu_session" => "cua_ab12",
+      "dispatched_by" => "engine",
+      "ct_status" => "partial",
+      "ct_reason" => "not_found",
+      "ct_goals" => 3,
+      "ct_done" => 1,
+      "ct_reads" => 4,
+      "ct_writes" => 1,
+      "ct_refusals" => 0,
+      "ct_verifications" => 1,
+      "ct_stops" => 0,
+      "ct_read_ms" => 31,
+      "ct_write_ms" => 12,
+      "ct_any_input" => true,
+      "ct_last_dispatch" => "not_sent",
+      "instruction" => "Open Layout and turn on Rulers",
+      "label" => "Rulers"
+    }
+
+    assert {[:fermix, :tool, :exec], %{duration_ms: 60}, meta} =
+             TraceFile.normalize("tool_exec", row)
+
+    assert meta.dispatched_by == "engine"
+    assert meta.ct_status == "partial"
+    assert meta.ct_reason == "not_found"
+    assert {meta.ct_goals, meta.ct_done, meta.ct_reads, meta.ct_writes} == {3, 1, 4, 1}
+    assert {meta.ct_refusals, meta.ct_verifications, meta.ct_stops} == {0, 1, 0}
+    assert {meta.ct_read_ms, meta.ct_write_ms} == {31, 12}
+    assert meta.ct_any_input == true
+    assert meta.ct_last_dispatch == "not_sent"
+    refute Map.has_key?(meta, :instruction)
+    refute Map.has_key?(meta, :label)
+  end
+
   # The atom/string seam, end to end: the live emitter sends `outcome: :performed`
   # and `Trace` writes it through Jason, so the row on disk holds a string and
   # replay hands the aggregation a string where live traffic handed it an atom.

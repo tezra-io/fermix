@@ -267,18 +267,21 @@ defmodule FermixCore.Capabilities.BuiltinSeeder do
   @doc """
   Every built-in tool module that can be seeded into the capability registry —
   the unconditional ones plus the conditionally-seeded bridge, computer-use,
-  harness, and meetings tools — and the phone call's in-call controls, which
-  are never seeded: its backend turn builds them through `Builtin` itself
-  (`Agents.PhoneCallTurn`). Exposed for the classification guard test that
-  asserts every built-in has an explicit `policy_class` (see
-  `FermixCore.Capabilities.Builtin`); membership here is about classification
-  coverage, not whether a tool is seeded on a given boot.
+  harness, and meetings tools — and two families that are never seeded: the
+  phone call's in-call controls, which its backend turn builds through
+  `Builtin` itself (`Agents.PhoneCallTurn`), and a voice call's window
+  control (`Tools.ComputerTask`), which the call builds the same way.
+  Exposed for the classification guard test that asserts every built-in has
+  an explicit `policy_class` (see `FermixCore.Capabilities.Builtin`);
+  membership here is about classification coverage, not whether a tool is
+  seeded on a given boot.
   """
   @spec builtin_tool_modules() :: [module()]
   def builtin_tool_modules,
     do:
       @builtin_tool_modules ++
         phone_call_modules() ++
+        [FermixCore.Tools.ComputerTask] ++
         @bridge_tool_modules ++
         @computer_use_tool_modules ++
         @harness_tool_modules ++ @meetings_tool_modules ++ @cue_tool_modules

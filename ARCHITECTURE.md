@@ -1697,6 +1697,17 @@ reason, a countable detail, and the policy's own labels for the sentence), and
 typed result and its spoken sentence. Nothing in it does I/O; the executor and
 the tool call into it.
 
+`ComputerTask.Executor` is the effectful half: it admits, offers, plans,
+resolves and acts goal by goal, and verifies against a final fresh view, every
+request through `ComputerUse.Primitive` (the one classify-stamp-execute path
+`Tools.ComputerUse` uses too) on the scope's own computer-use session, which
+`SessionManager.ensure_scope/3` opens, keyed by the scope and owned by the
+call's process. That session admits only the turn its owner names
+(`ComputerUse.Scope`), counts each task's 16 requests and 4 mutations apart
+from the conversation's budget, and checks the turn again on its dispatch
+path. `Tools.ComputerTask` is the one capability around it: operator-only,
+hidden, held by no registry.
+
 Architecture Invariant: a build compiled for anything but `:dev` or `:test`
 admits no window-control surface (`SurfacePolicy.admits_any?/0` is false), and
 the matcher refuses whole any instruction with a word or symbol it cannot place.

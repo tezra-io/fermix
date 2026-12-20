@@ -2115,7 +2115,10 @@ clean stop, or a sidecar exit with status 75. Every **fault** stop — a sidecar
 timeout and the poison reset it triggers, any other sidecar exit status, a failed
 probe, a lost check — closes with `session_error` and a bounded `reason`
 (previewed at the emitter, never a raw term). A session that died is therefore
-never reported as one that finished.
+never reported as one that finished. A window-control task's own budget
+running out at the helper is not a sidecar timeout: it fires
+`timeout:cu_task_budget`, the session asks for the barrier and lives, and no
+bookend is written for it.
 
 The run is **always a root, and `parent_session` rides as correlation metadata,
 never as a parent**. The session is keyed by conversation and reused across
@@ -2208,6 +2211,43 @@ application name, no control label, no typed text, no value a `set_value`
 carried, no image data — whatever the content-capture posture. Those are content:
 they ride the model's side of the wire and the capture gate, never always-on
 metadata.
+
+### What a `computer_task` exec row may carry
+
+Window control on a voice call (M119) is one capability, `computer_task`,
+which Fermix carries out itself on the call's scope: `ComputerTask.Executor`
+reads the window, sends each change and checks it, with no model call. Its
+scope has a computer-use session of its own, a `cua_…` run like any other
+(the lifecycle above, `agent: "computer_task"`, a Stop recorded as its
+`session_pause`). One invocation is exactly **one** `[:fermix, :tool, :exec]`
+under the name `computer_task`, emitted by `Tools.ComputerTask.execute/2`
+through `Tools.Telemetry.exec/5` under the turn that invoked it, refusals
+and crashes included. The executor's own requests to the helper are not exec rows and
+not model calls: they are the counts below. No `[:fermix, :provider, :call]`
+is on its path.
+
+The row carries no `:input` or `:output` preview, whatever the capture
+posture: the instruction is the owner's words and the result sentence names
+the window's controls. Every field below is a closed word, a boolean, a
+count or an opaque id, and every one is named in both allowlists
+(`Mapper.tool_span/3` and `TraceFile.normalize("tool_exec", …)`). The words
+are atoms on the live path and strings after replay, as `outcome` is above.
+
+| Field | Values | Present when | Means |
+|---|---|---|---|
+| `dispatched_by` | `engine` | every invocation | the engine carried it out, not a model's tool loop |
+| `error_code` | `crashed` | the task raised or exited before it had an outcome; the call then raises on | no outcome was reached, so no `ct_*` field is present |
+| `ct_status` | `verified \| needs_owner \| partial \| blocked \| stopped \| failed` | every invocation that reached an outcome | the outcome's status (`ComputerTask.Outcome`) |
+| `ct_reason` | an `Outcome.reasons/0` code, or `nil` when verified | every invocation that reached an outcome | why it is not verified |
+| `ct_goals` / `ct_done` | non-negative integers | every invocation that reached an outcome | goals in the plan (0 before there was one), and goals carried out |
+| `ct_reads` / `ct_writes` | non-negative integers | every invocation that reached an outcome | requests the executor handed to the scope's session, by kind |
+| `ct_refusals` | non-negative integer | every invocation that reached an outcome | of those, how many the session or the helper refused |
+| `ct_verifications` | non-negative integer | every invocation that reached an outcome | goals a positive read-back confirmed |
+| `ct_stops` | non-negative integer | every invocation that reached an outcome | requests a Stop, a new revision, the scope's end or its owner's ended |
+| `ct_read_ms` / `ct_write_ms` | non-negative integers | every invocation that reached an outcome | time spent reading and writing, on one monotonic clock |
+| `ct_any_input` | boolean | every invocation that reached an outcome | whether any input may have gone out |
+| `ct_last_dispatch` | `not_sent \| sent \| partial \| unknown` | every invocation that reached an outcome | what the helper said of the last input that matters (`Outcome`) |
+| `cu_session` | `cua_…` string | the request reached the scope's session while it was registered | which session drove it |
 
 ## Computer invocations
 

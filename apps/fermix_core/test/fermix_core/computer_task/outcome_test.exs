@@ -170,6 +170,21 @@ defmodule FermixCore.ComputerTask.OutcomeTest do
       assert refused(:no_surface) == "I can't control this app's window yet. " <> @nothing
     end
 
+    test "blocked, before anything is read: what this request may not do here" do
+      assert refused(:not_allowed, :look_only) ==
+               "Computer use is set to look only, so I can't change this window. " <> @nothing
+
+      assert refused(:not_allowed, :approval_pending) ==
+               "Something is waiting for your approval, so I can't change this window yet. " <>
+                 @nothing
+
+      assert refused(:not_allowed, :computer_use_off) ==
+               "Computer use is off, so I can't change this window. " <> @nothing
+
+      assert refused(:not_allowed, :other_computer) ==
+               "I can only control a window on this computer. " <> @nothing
+    end
+
     test "blocked, from resolving: a disabled control" do
       outcome =
         Outcome.new!(
@@ -346,7 +361,8 @@ defmodule FermixCore.ComputerTask.OutcomeTest do
           :duplicate_goal,
           :contradictory_goals,
           :incompatible_state,
-          :no_surface
+          :no_surface,
+          :not_allowed
         ],
         failed: [:incomplete_view]
       }

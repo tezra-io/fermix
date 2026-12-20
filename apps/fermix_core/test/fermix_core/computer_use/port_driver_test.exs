@@ -37,6 +37,53 @@ defmodule FermixCore.ComputerUse.PortDriverTest do
     assert :ok = PortDriver.stop(state)
   end
 
+  # A window-control task passes what is left of its deadline down with each
+  # request (M119 section 05, "Limits for the first trial"): the driver waits
+  # no longer than that for the helper, and the key never reaches the wire.
+  # A wait the task's budget ended is the task's limit, named as its own,
+  # never the helper's timeout, which is what a wedge is.
+  test "a request's budget bounds the wait for the helper, never past the driver's own" do
+    {:ok, state} = PortDriver.start(binary_path: @fake)
+
+    assert {:ok, %{"ok" => true}} =
+             PortDriver.execute(state, %{
+               "action" => "screenshot",
+               PortDriver.budget_key() => 5_000
+             })
+
+    assert {:error, {:timeout, :cu_task_budget, 150}} =
+             PortDriver.execute(state, %{"action" => "hang", PortDriver.budget_key() => 150})
+
+    assert :ok = PortDriver.stop(state)
+  end
+
+  # The driver's own wait ended first: the helper did not answer within its
+  # own timeout, whatever the task had left.
+  test "a budget at or past the driver's own wait still ends as the helper's timeout" do
+    {:ok, state} = PortDriver.start(binary_path: @fake, timeout: 500)
+
+    assert {:error, {:timeout, :cu_sidecar_action, 500}} =
+             PortDriver.execute(state, %{"action" => "hang", PortDriver.budget_key() => 5_000})
+
+    PortDriver.stop(state)
+  end
+
+  # The helper may still answer a request whose budget ran out. That frame
+  # names the lapsed request, which has ended, so it is dropped and never
+  # taken as the answer to the request after it (`Compux.Transport`).
+  test "a lapsed request's late reply never answers the next request" do
+    {:ok, state} = PortDriver.start(binary_path: @fake)
+
+    assert {:error, {:timeout, :cu_task_budget, 150}} =
+             PortDriver.execute(state, %{"action" => "late", PortDriver.budget_key() => 150})
+
+    assert {:ok, reply} = PortDriver.execute(state, %{"action" => "screenshot"})
+    refute Map.has_key?(reply, "late")
+    assert reply["observation_id"] == "boot-fake-1"
+
+    assert :ok = PortDriver.stop(state)
+  end
+
   # A control answers from the ACKNOWLEDGEMENT, and the generation it carries is
   # the sidecar's — walked, so a consumer that assumed a constant is caught.
   test "a control is answered from the sidecar's acknowledgement" do

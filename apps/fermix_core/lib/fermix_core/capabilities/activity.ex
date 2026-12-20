@@ -77,6 +77,7 @@ defmodule FermixCore.Capabilities.Activity do
     "send_to_channel" => "Sending you a message in another app",
     "generate_image" => "Making an image",
     "computer_use" => "Using the computer",
+    "computer_task" => "Changing the window",
     "codex_run" => "Asking Codex",
     "claude_code_run" => "Asking Claude Code",
     "codex_cloud_run" => "Asking Codex in the cloud",

@@ -14,7 +14,7 @@ defmodule FermixCore.ComputerUse.ActionWorker do
   **The pipeline did not move.** `Session.run_pipeline/2` is the same linear code
   it always was; it is called here with the driver keys merged into the state
   snapshot the Session sent, and it returns the same `{:reply, …}` / `{:stop, …}`
-  tuple the Session applies. Keeping it there keeps one reader's path through an
+  / `{:lapsed, …}` tuple the Session applies. Keeping it there keeps one reader's path through an
   action, and keeps this module to the one thing it is for: owning the driver.
 
   **Ownership.** `driver_mod.start/1` runs in `init/1`, so this process is the
@@ -107,6 +107,19 @@ defmodule FermixCore.ComputerUse.ActionWorker do
   end
 
   @doc """
+  Answer once this worker has handled every message it held before the call:
+  a badge event that arrived while an action was under way has then been
+  forwarded to the session, ahead of this answer. `{:error, reason}` when the
+  worker is gone or does not answer in time.
+  """
+  @spec sync(GenServer.server()) :: :ok | {:error, term()}
+  def sync(worker) do
+    GenServer.call(worker, :sync)
+  catch
+    :exit, {reason, {GenServer, :call, _args}} -> {:error, reason}
+  end
+
+  @doc """
   Stop the worker, which stops the driver. Bounded: if the worker is inside a
   driver call it is left to finish and stop itself — it already holds this exit
   signal, and its own `terminate/2` is what reaps the sidecar, so killing it here
@@ -156,6 +169,8 @@ defmodule FermixCore.ComputerUse.ActionWorker do
 
   def handle_call(:capabilities, _from, state),
     do: {:reply, Capabilities.hello(state.driver_mod, state.driver_state), state}
+
+  def handle_call(:sync, _from, state), do: {:reply, :ok, state}
 
   @impl true
   def handle_cast({:execute, request, exec_state}, state) do
@@ -266,4 +281,7 @@ defmodule FermixCore.ComputerUse.ActionWorker do
 
   defp drop_driver({:stop, reason, reply, exec_state}),
     do: {:stop, reason, reply, Map.drop(exec_state, [:driver_mod, :driver_state])}
+
+  defp drop_driver({:lapsed, reply, turn, exec_state}),
+    do: {:lapsed, reply, turn, Map.drop(exec_state, [:driver_mod, :driver_state])}
 end

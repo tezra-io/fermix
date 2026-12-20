@@ -161,6 +161,11 @@ defmodule FermixCore.Capabilities.Builtin do
     # seeded when `ComputerUse.ready?()` (BuiltinSeeder), so an unready/disabled
     # daemon never advertises it.
     "computer_use" => %{policy_class: :gui_control, hidden_from_agent?: false, owner_only?: false},
+    # Window control on a voice call (M119 section 12): the same blast class,
+    # carried out by Fermix itself on the call's scope. No registry holds it
+    # and no agent is offered it: the call that opened the scope builds it
+    # from this entry (`Tools.ComputerTask`), the owner's alone.
+    "computer_task" => %{policy_class: :gui_control, hidden_from_agent?: true, owner_only?: true},
     # Coding harness (design §7.1). The run tools are `:exec` — dispatchable inside
     # an operator's `:exec` ceiling — but the execute-time `Harness.Authorization`
     # gate (attended operator or allowlisted cron) is the real barrier, not the

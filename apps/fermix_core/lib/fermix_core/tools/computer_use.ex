@@ -27,8 +27,8 @@ defmodule FermixCore.Tools.ComputerUse do
   alias FermixCore.ComputerUse.ComputerDriver
   alias FermixCore.ComputerUse.Config
   alias FermixCore.ComputerUse.Controls
+  alias FermixCore.ComputerUse.Primitive
   alias FermixCore.ComputerUse.Reach
-  alias FermixCore.ComputerUse.Session
   alias FermixCore.ComputerUse.SessionManager
   alias FermixCore.Temporal.Access
   alias FermixCore.Tools.Telemetry, as: ToolTelemetry
@@ -1374,7 +1374,7 @@ defmodule FermixCore.Tools.ComputerUse do
   # On a computer (`Computers.Choice` chose one, M97 §6.4) the session drives
   # that computer's screen through `ComputerDriver`, with the config its reading
   # gives (`Reach.config/1`); each request carries this turn there as here
-  # (`perform/4`).
+  # (`ComputerUse.Primitive`).
   defp dispatch(params, context, computer, reading) do
     case resolve_session(context, computer) do
       {:ok, session} -> with_cu_session(run(session, params, context, reading), session)
@@ -1511,12 +1511,17 @@ defmodule FermixCore.Tools.ComputerUse do
       "left, and ask before going any further."
   end
 
+  # Classification, the turn and execution are one primitive both tools send
+  # requests through (`ComputerUse.Primitive`): every request carries this
+  # turn, on this machine as on a computer, so the session holds a Stop
+  # against the turn that asked (`OperatorStop`) and a computer checks that
+  # turn rather than the one that started the session (`ComputerDriver`).
   defp run(session, params, context, reading) do
-    case Session.classify(session, params) do
-      {:ok, :auto, request} ->
-        perform(session, request, context, reading)
+    case Primitive.run(session, params, context) do
+      {:executed, request, execution} ->
+        perform_result(execution, request, reading)
 
-      {:error, reason} ->
+      {:refused, reason} ->
         {{:ok, Tool.error(gate_message(reason, reading))}, refusal_telemetry(reason)}
     end
   end
@@ -1741,15 +1746,6 @@ defmodule FermixCore.Tools.ComputerUse do
 
   defp format_points([{x, y}]), do: "(#{x},#{y})"
   defp format_points([{fx, fy}, {tx, ty}]), do: "(#{fx},#{fy})→(#{tx},#{ty})"
-
-  # Every request carries this turn, on this machine as on a computer: the
-  # session holds a Stop against the turn that asked (`OperatorStop`), and a
-  # computer checks that turn rather than the one that started the session
-  # (`ComputerDriver`).
-  defp perform(session, request, context, reading) do
-    request = ComputerDriver.with_turn(request, context)
-    perform_result(Session.execute(session, request), request, reading)
-  end
 
   # `offered` is the helper's latest reading: the refusals whose next step is an
   # argument or an action name only what it offers.

@@ -15,6 +15,13 @@ defmodule FermixCore.ComputerUse.SessionManager do
   being handed fresh sidecars (`WATCH_HARDENING.md` §3). The driver defaults to
   `PortDriver` (the real sidecar) in production; tests inject a stub driver, so
   the manager is fully exercised without the binary.
+
+  `ensure_scope/3` is the one other door: a window-control scope's own
+  session (M119 section 06), keyed by the scope, never by a conversation,
+  behind the same prechecks (decision 8's hand-over check first) and a few of
+  its own, bound to the chosen window before it is handed back.
+  `name_turn/2`, `stop_scope/1` and `end_scope/1` are the scope owner's
+  fence, Stop and hang-up.
   """
 
   require Logger
@@ -22,10 +29,13 @@ defmodule FermixCore.ComputerUse.SessionManager do
   alias FermixCore.Acp.Identity
   alias FermixCore.Computers.Computer
   alias FermixCore.Computers.Origin
+  alias FermixCore.Computers.Remote
+  alias FermixCore.ComputerTask.SurfacePolicy
   alias FermixCore.ComputerUse
   alias FermixCore.ComputerUse.CaptureHealth
   alias FermixCore.ComputerUse.Config
   alias FermixCore.ComputerUse.OperatorStop
+  alias FermixCore.ComputerUse.Primitive
   alias FermixCore.ComputerUse.Session
   alias FermixCore.ComputerUse.Supervisor, as: CuSupervisor
   alias FermixCore.Temporal.Access
@@ -56,6 +66,94 @@ defmodule FermixCore.ComputerUse.SessionManager do
         [{pid, value}] -> same_screen(pid, value, {key, config, context, opts})
         [] -> start_session(key, config, context, opts)
       end
+    end
+  end
+
+  @typedoc "A scope's session, bound: what its owner keeps as the scope's handle."
+  @type scope_session :: %{session: pid(), scope: term(), generation: pos_integer()}
+
+  @doc """
+  Start the window-control scope `opts[:scope]`'s own session, owned by
+  `opts[:owner]` (it ends when that process does), and bind the window
+  `opts[:window_id]` from a fresh `windows` listing under `context`'s turn,
+  which is then the turn named on it. Refused, before any driver starts, with
+  Computer Use off (`:not_enabled`), in a build that admits no reviewed
+  surface (`:no_surface`), for a turn with no id (`:no_turn`), for the
+  conditions `ensure/3` refuses first (an unattended turn, a call handed
+  over, a shared channel, the turn's Stop hold), for a linked computer's
+  screen (`:other_computer`: window control is this machine's only) and while
+  the scope already has a session (`:scope_open`). A window the listing does
+  not show is `:window_not_listed`; a binding that fails returns its reason,
+  and a session that ends under a bind step `{:helper_fault, exit_reason}`.
+  Either way the session is ended before the error is returned. The bind's
+  two requests (`windows`, `select_target`) count against the opening turn's
+  request budget (`Scope.max_requests/0`). `:driver` is a test's.
+  """
+  @spec ensure_scope(Config.t(), map(), keyword()) :: {:ok, scope_session()} | {:error, term()}
+  def ensure_scope(%Config{} = config, context, opts) when is_map(context) and is_list(opts) do
+    scope = Keyword.fetch!(opts, :scope)
+    owner = Keyword.fetch!(opts, :owner)
+    window_id = Keyword.fetch!(opts, :window_id)
+    true = is_pid(owner) and is_integer(window_id)
+    key = scope_key(scope)
+    turn = Map.get(context, :session_id)
+
+    with :ok <- scope_allowed(config, turn),
+         :ok <- precheck_owner_at_screen(context),
+         :ok <- precheck_shared_channel(context),
+         :ok <- precheck_this_machine(context),
+         :ok <- OperatorStop.check(key, turn),
+         {:ok, pid} <- start_scope(key, config, context, owner, opts) do
+      bind_scope(pid, scope, window_id, context)
+    end
+  end
+
+  @doc "The running session of window-control scope `scope`, if any."
+  @spec scope_session(term()) :: {:ok, pid()} | :error
+  def scope_session(scope) do
+    with true <- registry_running?(),
+         [{pid, _value}] <- Registry.lookup(CuSupervisor.registry(), scope_key(scope)) do
+      {:ok, pid}
+    else
+      _ -> :error
+    end
+  end
+
+  @doc """
+  Name `turn` on scope `scope`'s session, before the owner dispatches work
+  under it (`Session.name_turn/2`): a replaced revision is revoked this way,
+  first. `:no_session` when the scope has none.
+  """
+  @spec name_turn(term(), String.t()) :: :ok | :no_session
+  def name_turn(scope, turn) when is_binary(turn) do
+    case scope_session(scope) do
+      {:ok, pid} -> scope_call(fn -> Session.name_turn(pid, turn) end)
+      :error -> :no_session
+    end
+  end
+
+  @doc """
+  The scope owner's Stop (`Session.stop/1`): the helper's barrier at once,
+  the named turn held, the session ended. The barrier's verdict, or
+  `:no_session`. A session that does not answer is ended (`:unconfirmed`).
+  """
+  @spec stop_scope(term()) :: verdict()
+  def stop_scope(scope) do
+    case scope_session(scope) do
+      {:ok, pid} -> control(pid, &Session.stop/1)
+      :error -> :no_session
+    end
+  end
+
+  @doc """
+  End scope `scope`'s session, which releases the helper: the scope's end,
+  a hang-up, or its owner leaving. Idempotent.
+  """
+  @spec end_scope(term()) :: :ok
+  def end_scope(scope) do
+    case scope_session(scope) do
+      {:ok, pid} -> end_scope_session(pid)
+      :error -> :ok
     end
   end
 
@@ -281,6 +379,108 @@ defmodule FermixCore.ComputerUse.SessionManager do
   end
 
   defp default_driver, do: ComputerUse.driver_spec()
+
+  # A scope's session is keyed apart from every conversation's.
+  defp scope_key(scope), do: {:computer_task, scope}
+
+  defp scope_allowed(%Config{enabled?: false}, _turn), do: {:error, :not_enabled}
+
+  defp scope_allowed(%Config{}, turn) do
+    cond do
+      not SurfacePolicy.admits_any?() -> {:error, :no_surface}
+      not (is_binary(turn) and turn != "") -> {:error, :no_turn}
+      true -> :ok
+    end
+  end
+
+  # Window control is this machine's own screen only, until a linked computer
+  # is qualified for it (design step 4).
+  defp precheck_this_machine(context) do
+    if Remote.computer(context), do: {:error, :other_computer}, else: :ok
+  end
+
+  defp start_scope(key, config, context, owner, opts) do
+    with :ok <- capture_health(nil),
+         {:ok, driver} <- resolve_driver(opts) do
+      session_opts =
+        session_opts(key, config, context, origin(context), driver)
+        |> Keyword.put(:agent, "computer_task")
+        |> Keyword.put(:scope, %{key: key, owner: owner})
+
+      case DynamicSupervisor.start_child(
+             CuSupervisor.session_supervisor(),
+             {Session, session_opts}
+           ) do
+        {:ok, pid} -> {:ok, pid}
+        {:error, {:already_started, _pid}} -> {:error, :scope_open}
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  # The turn that opened the scope is the first named on it; the window is
+  # chosen by id from a listing read now, never a stale one. Its two requests
+  # count against that turn's budget.
+  defp bind_scope(pid, scope, window_id, context) do
+    with :ok <- bind_call(fn -> Session.name_turn(pid, Map.fetch!(context, :session_id)) end),
+         {:ok, windows} <- bind_step(pid, %{"action" => "windows"}, context),
+         :ok <- listed(windows, window_id),
+         {:ok, _bound} <-
+           bind_step(pid, %{"action" => "select_target", "window_id" => window_id}, context),
+         {:ok, %{target: %{kind: :window, generation: generation}}} <-
+           bind_call(fn -> Session.scope_status(pid) end) do
+      {:ok, %{session: pid, scope: scope, generation: generation}}
+    else
+      failure ->
+        :ok = end_scope_session(pid)
+        {:error, bind_failure(failure)}
+    end
+  end
+
+  # A scope's session that ended on its own first is already what was asked.
+  defp end_scope_session(pid) do
+    case DynamicSupervisor.terminate_child(CuSupervisor.session_supervisor(), pid) do
+      :ok -> :ok
+      {:error, :not_found} -> :ok
+    end
+  end
+
+  defp bind_step(pid, params, context) do
+    case bind_call(fn -> Primitive.run(pid, params, context) end) do
+      {:executed, _request, {:ok, %{reply: reply}}} -> {:ok, reply}
+      {:executed, _request, {:error, reason}} -> {:error, reason}
+      {:refused, reason} -> {:error, reason}
+      {:error, {:helper_fault, _reason}} = fault -> fault
+    end
+  end
+
+  # The session ended under a bind step, whatever the exit: the helper's
+  # fault, as the session answers a caller its worker left, and the bind ends
+  # the half-started session.
+  defp bind_call(call) do
+    call.()
+  catch
+    :exit, {reason, {GenServer, :call, _args}} -> {:error, {:helper_fault, reason}}
+  end
+
+  defp listed(%{"windows" => windows}, window_id) when is_list(windows) do
+    if Enum.any?(windows, &match?(%{"window_id" => ^window_id}, &1)),
+      do: :ok,
+      else: {:error, :window_not_listed}
+  end
+
+  defp listed(_reply, _window_id), do: {:error, :window_not_listed}
+
+  defp bind_failure({:error, reason}), do: reason
+  defp bind_failure({:ok, _status_without_a_window}), do: :target_not_bound
+
+  # A scope's session that ended between the lookup and the call has nothing
+  # left to name.
+  defp scope_call(call) do
+    call.()
+  catch
+    :exit, {reason, _call} when reason in [:noproc, :normal, :shutdown] -> :no_session
+  end
 
   # This machine's capture breaker says nothing of a computer's helper.
   defp capture_health(nil), do: CaptureHealth.status()

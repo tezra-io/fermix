@@ -18,6 +18,16 @@ defmodule FermixCore.ComputerUse.PortDriver do
   which the session has already read and which is no action's field, so it is
   left off the wire: the helper would refuse it as `unknown_field`.
 
+  A request may carry what is left of its caller's deadline (`budget_key/0`,
+  a window-control task's, M119 section 05): the wait for the helper is then
+  the shorter of that and the configured one, and the key, too, is left off
+  the wire. compux turns the wait into the request's own `deadline_ms`. A
+  wait the budget ended is the caller's limit, not the helper's, so it is
+  named `:cu_task_budget` and never read as a wedge; a wait the driver's own
+  timeout ended stays `:cu_sidecar_action`. The helper may still answer the
+  lapsed request: that frame names a request that has ended, and the
+  transport drops it by its id, so it never answers the next request.
+
   `control/2` passes straight through: the transport admits a control whatever is
   in flight, which is what lets `Session` confirm a Pause while its `ActionWorker`
   is blocked inside an action.
@@ -51,18 +61,35 @@ defmodule FermixCore.ComputerUse.PortDriver do
     end
   end
 
+  @budget_key "fermix_budget_ms"
+
+  @doc "The request key a caller's remaining time rides under (the moduledoc)."
+  @spec budget_key() :: String.t()
+  def budget_key, do: @budget_key
+
   @impl true
   def execute(state, request) when is_map(request) do
+    {budget, request} = Map.pop(request, @budget_key)
     request = Map.delete(request, ComputerDriver.turn_key())
 
-    case Compux.PortDriver.execute(state, request) do
-      {:error, {:timeout, ms}} ->
-        Timeouts.expired(:cu_sidecar_action, ms, %{session_id: state.session_id})
+    {name, bounded} = within(state, budget)
 
-      other ->
-        other
+    case Compux.PortDriver.execute(bounded, request) do
+      {:error, {:timeout, ms}} -> Timeouts.expired(name, ms, %{session_id: state.session_id})
+      other -> other
     end
   end
+
+  # Which wait ends first names the timeout: the caller's budget, or the
+  # driver's own.
+  defp within(state, nil), do: {:cu_sidecar_action, state}
+
+  defp within(%{timeout: timeout} = state, budget)
+       when is_integer(budget) and budget > 0 and budget < timeout,
+       do: {:cu_task_budget, %{state | timeout: budget}}
+
+  defp within(state, budget) when is_integer(budget) and budget > 0,
+    do: {:cu_sidecar_action, state}
 
   @impl true
   def control(state, action) when action in [:pause, :resume, :release],

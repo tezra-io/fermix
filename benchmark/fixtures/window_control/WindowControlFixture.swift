@@ -286,11 +286,14 @@ final class FixtureWindow: NSObject, NSApplicationDelegate {
         window.title = Label.window
         window.contentView = root
         window.center()
-        window.makeKeyAndOrderFront(nil)
         self.window = window
 
+        // On screen, but never activated and never made key: launching the
+        // fixture leaves the application in front, and the window that takes
+        // the keyboard, where they were. A machine in use keeps its focus, and
+        // a request that needs the window in front has to say so itself.
         NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
+        window.orderFront(nil)
 
         sampler = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             self?.sample()

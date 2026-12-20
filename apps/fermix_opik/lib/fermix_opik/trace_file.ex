@@ -145,6 +145,23 @@ defmodule FermixOpik.TraceFile do
        # that ran. Never the request the model sent.
        :status,
        :task_id,
+       # Window control (M119 section 12): the engine-dispatched mark, the
+       # closed status and reason, and the counts and durations of one
+       # `computer_task` invocation. Never the instruction or a label.
+       :dispatched_by,
+       :ct_status,
+       :ct_reason,
+       :ct_goals,
+       :ct_done,
+       :ct_reads,
+       :ct_writes,
+       :ct_refusals,
+       :ct_verifications,
+       :ct_stops,
+       :ct_read_ms,
+       :ct_write_ms,
+       :ct_any_input,
+       :ct_last_dispatch,
        # A call the access gate or a cue mandate decided: the closed outcome
        # label, the parked intent, the typed pre-execution marker and the
        # mandate's record. Fixed strings and ids — never the call's arguments.
