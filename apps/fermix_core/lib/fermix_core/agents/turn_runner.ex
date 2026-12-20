@@ -168,9 +168,12 @@ defmodule FermixCore.Agents.TurnRunner do
   client session, so no client can watch or cancel it. A continuation that
   re-enters an owner's chat stays `:interactive`, because `/stop` still reaches it
   there. A Live voice delegation (M41 §5.1) is `:voice` — an attended surface whose
-  owner is speaking and can interrupt. Every other turn reaching `run/3` is a
-  foreground interaction — a human in a chat or `fermix ask` — and is
-  `:interactive`. Scheduled jobs bypass `run/3` and default to `:unattended`.
+  owner is speaking and can interrupt. One still running when its call in the chat
+  ends stays `:voice`, since the origin is fixed as the turn starts, and loses the
+  screen instead at the hand-over (`Realtime.HandedOverCalls`, M119 decision 8).
+  Every other turn reaching `run/3` is a foreground interaction — a human in a
+  chat or `fermix ask` — and is `:interactive`. Scheduled jobs bypass `run/3` and
+  default to `:unattended`.
 
   Derived here rather than read off the message, so the three readers in this
   module (the taint stamp, the frozen Computer History gate, and the loop

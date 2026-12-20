@@ -9,16 +9,22 @@ defmodule FermixCore.Tools.ComputerUseTest do
   alias FermixCore.ComputerUse.Config
   alias FermixCore.ComputerUse.HelperActions
   alias FermixCore.ComputerUse.Session
+  alias FermixCore.ComputerUse.SessionManager
   alias FermixCore.ComputerUse.Supervisor, as: CuSupervisor
   alias FermixCore.Prompt.RuntimeSections
+  alias FermixCore.Realtime.HandedOverCalls
   alias FermixCore.Sandbox.Config, as: SandboxConfig
   alias FermixCore.Tools.ComputerUse
   alias FermixCore.Tools.ToolHelp
   alias FermixTestSupport.ComputerUseObservations
+  alias FermixTestSupport.ScreenHelperDouble
 
   # The image a pointer action names. Addressing is checked before any driver
   # call, so every click in this file carries one.
   @obs ComputerUseObservations.id()
+
+  # The bound on an action the helper double answers once the test lets it.
+  @arrival_ms 10_000
 
   # What the tool advertises with the experimental bound-window flag off, which
   # is how it ships and how every test in this file runs.
@@ -1135,6 +1141,80 @@ defmodule FermixCore.Tools.ComputerUseTest do
       assert result.error =~ "your own chat"
       assert result.error =~ "voice"
       refute_received {:driver_execute, %{"action" => "screenshot"}}
+    end
+  end
+
+  # M119 decision 8: a voice task its call handed over as the call ended
+  # finishes into the chat without the desktop, and its turn reads why, so its
+  # reply can say so. The refusal is the call's one exec event, and nothing
+  # reaches the helper.
+  describe "a voice task its call handed over" do
+    setup do
+      start_supervised!(CuSupervisor)
+      calls = :"computer_use_handed_over_#{System.unique_integer([:positive])}"
+      start_supervised!({HandedOverCalls, name: calls})
+      turn = "voice_delegation_#{System.unique_integer([:positive])}"
+      capture_tool_exec(turn)
+
+      %{
+        turn: turn,
+        call: "live_call_#{System.unique_integer([:positive])}",
+        calls: calls,
+        key: {"companion", "main", :root},
+        config: Config.normalize(enabled: true)
+      }
+    end
+
+    defp voice_context(ctx) do
+      %{
+        agent_name: "main",
+        conversation_key: ctx.key,
+        computer_use_config: ctx.config,
+        computer_use_origin: :voice,
+        session_id: ctx.turn,
+        voice_call_id: ctx.call,
+        handed_over_calls: ctx.calls
+      }
+    end
+
+    test "reads why its action was not sent, and nothing reaches the helper", ctx do
+      {spec, _knobs} = ScreenHelperDouble.driver(self())
+      {:ok, _session} = SessionManager.ensure(ctx.config, voice_context(ctx), driver: spec)
+      :ok = HandedOverCalls.hold(ctx.call, ctx.calls)
+
+      assert {:ok, result} = ComputerUse.execute(%{"action" => "screenshot"}, voice_context(ctx))
+
+      assert result.success == false
+      assert result.error =~ "was not sent"
+      assert result.error =~ "call this task came from has ended"
+      assert result.error == FermixCore.Temporal.Access.handed_over_refusal()
+      refute_received {:screen_helper, "screenshot", _request}
+
+      assert_receive {:tool_exec, meta}
+      assert meta.outcome == :refused
+      refute_received {:tool_exec, _another}
+    end
+
+    # The hold lands while an action is already through the door: that action
+    # runs to its end, and the next is refused before anything is sent.
+    test "an action under way when the call hands it over finishes, the next is refused",
+         ctx do
+      {spec, knobs} = ScreenHelperDouble.driver(self(), hold: true)
+      {:ok, _session} = SessionManager.ensure(ctx.config, voice_context(ctx), driver: spec)
+
+      under_way =
+        Task.async(fn -> ComputerUse.execute(%{"action" => "screenshot"}, voice_context(ctx)) end)
+
+      assert_receive {:screen_helper, "screenshot", _request}
+      :ok = HandedOverCalls.hold(ctx.call, ctx.calls)
+      :ok = ScreenHelperDouble.release(knobs)
+
+      assert {:ok, %{success: true}} = Task.await(under_way, @arrival_ms)
+
+      assert {:ok, refused} = ComputerUse.execute(%{"action" => "screenshot"}, voice_context(ctx))
+      assert refused.success == false
+      assert refused.error =~ "call this task came from has ended"
+      refute_received {:screen_helper, "screenshot", _request}
     end
   end
 

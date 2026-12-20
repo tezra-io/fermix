@@ -57,6 +57,12 @@
 # verbatim. So it has no case here: the Detached, Live session, bridge, voice
 # adapter, Requests, CallRowSweep and Live end-to-end ExUnit suites prove it,
 # a reply arriving on either side of the hand-over landing in the chat once.
+# The same holds for the screen such a task loses at the hand-over (M119
+# decision 8): its later computer-use and browser-tab actions are refused
+# before anything is sent (`Realtime.HandedOverCalls`), and the model meets
+# only the refusal's sentence in a tool result, after a call no driver can end.
+# The HandedOverCalls, Temporal.Access, session manager, computer_use tool,
+# attached tab, skill, Detached and Live end-to-end ExUnit suites prove it.
 #
 # A channel the owner names (M56 §4.7): "send it to my chat" said on a call is
 # a task whose addendum tells it to send with `send_to_channel` and say where it

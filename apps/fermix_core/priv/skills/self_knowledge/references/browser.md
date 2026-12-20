@@ -344,8 +344,12 @@ tab, even when the owner is the one asking there: other people can post in a
 Buzz channel, so its turn is not proof the owner is present, and the refusal
 names where to ask instead (the Fermix app, their own chat, or voice). The
 managed profile still works from Buzz, and an editor client like Zed, with no
-Buzz relay, is unaffected. The grant is the owner's, not one conversation's: any attended owner
-conversation can use the handed-over tab.
+Buzz relay, is unaffected. A voice task is refused the same way once its call
+in the chat ended and handed it over to the chat: nobody is on the call to
+watch the tab, so from then on it is refused with `attached_tab_not_allowed`
+before anything reaches the tab, and the managed profile still works for it.
+The grant is the owner's, not one conversation's: any attended owner
+conversation can use the granted tab.
 
 The grant is released when the profile stops or when the idle sweep reclaims
 it; the extension detaches the debugger and clears the badge.

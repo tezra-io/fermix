@@ -1,13 +1,13 @@
 defmodule FermixChannels.Voice.Detached do
   @moduledoc """
-  The owner of the GPT-Live tasks that outlive their call (M56 §4.6).
+  The owner of the GPT-Live and Grok tasks that outlive their call (M56 §4.6).
 
   In a call in the chat a hand-off runs in the chat's own conversation, so a
   task still running when the call ends has somewhere to finish. The session
   does not cancel it: it hands it to this process, one under the voice
   supervisor that outlives every session, which owns the task's reply route
-  and its wall clock until the task ends, and then writes its result to the
-  chat.
+  and its wall clock until the task ends, and its call's hold off the screen
+  until the call's last task ends, and then writes its result to the chat.
 
   **Why the transfer is ordered.** A reply finds its delegation through the
   voice registry, whose unique keys are owned by the process that registered
@@ -42,6 +42,18 @@ defmodule FermixChannels.Voice.Detached do
   sooner is held, and written once the session is gone. As the task is
   adopted, one row says it is still running.
 
+  **The screen** (M119 decision 8): a task goes on after its call without
+  it, since nobody is on the call to watch the screen or stop it. Adopting a
+  call's first task holds the call (`Realtime.HandedOverCalls`), before the
+  adoption is answered, and the end of its last adopted task lets the call go,
+  unless this process stopped that task (cancelled or timed out), since a
+  skill's worker under its turn may outlive it a moment. Meanwhile every turn
+  of the call, a skill's worker under one included, is refused computer use
+  and the person's own browser tab before anything is sent, and reads why, so
+  its reply can say so. An action already under way
+  runs to its end. A call that cannot be held is the adoption's failure: the
+  call cancels the task. Nothing else about the task changes.
+
   **Provenance** (M56 §9): a reply drawn from Computer History is shown in the
   chat, which is local, and nothing is said, since there is no call; so the
   `history_tainted` word a turn sends changes nothing here, nor does what it
@@ -54,10 +66,13 @@ defmodule FermixChannels.Voice.Detached do
   turn is gone from the queue (its queue restarted) ends at its wall clock.
 
   Nothing here may crash on a failure of what it calls: a stop of a queue that
-  is gone, a row the timeline cannot write and a record that cannot be written
-  are logged, and the task still ends. A raise in this process's own code is a
-  defect, and its supervisor restarts it with no task; their routes go with
-  it, and the next boot ends them as restarted (`CallRecord.sweep_detached/3`).
+  is gone, a row the timeline cannot write, a record that cannot be written
+  and a call that cannot be let go are logged, and the task still ends. A
+  raise in this process's own code is a defect, and its supervisor restarts it
+  with no task; their routes go with it, and the next boot ends them as
+  restarted (`CallRecord.sweep_detached/3`). Their calls stay held, since
+  their turns still have no one on a call, until `HandedOverCalls`'s bound
+  drops them.
   """
 
   use GenServer
@@ -69,6 +84,7 @@ defmodule FermixChannels.Voice.Detached do
   alias FermixChannels.Voice.Bridge
   alias FermixCore.Realtime.CallRecord
   alias FermixCore.Realtime.CallRow
+  alias FermixCore.Realtime.HandedOverCalls
   alias FermixCore.Realtime.LiveTelemetry
   alias FermixCore.Realtime.LiveText
 
@@ -132,14 +148,19 @@ defmodule FermixChannels.Voice.Detached do
   # stop waits on the queue, whose callbacks are bounded (`Gateway.Queue`).
 
   @doc """
-  Take over `task`: register its route, start its wall clock, and write the
-  row that says it is still running. Answers the function the session
-  forwards its own events for the task with, or `{:error, :full}` past
-  `max_tasks/0`.
+  Take over `task`: register its route, hold its call off the screen, start
+  its wall clock, and write the row that says it is still running. Answers
+  the function the session forwards its own events for the task with,
+  `{:error, :full}` past `max_tasks/0`, or `{:error, {:call_not_held, reason}}`
+  when its call cannot be held.
   """
   @spec adopt(GenServer.server(), task()) :: {:ok, (term() -> :ok)} | {:error, term()}
-  def adopt(server, %{call_uuid: call_uuid, task_id: task_id, session: session} = task)
-      when is_binary(call_uuid) and is_binary(task_id) and is_pid(session) do
+  def adopt(
+        server,
+        %{call_id: call_id, call_uuid: call_uuid, task_id: task_id, session: session} = task
+      )
+      when is_binary(call_id) and call_id != "" and is_binary(call_uuid) and
+             is_binary(task_id) and is_pid(session) do
     GenServer.call(server, {:adopt, task}, :infinity)
   end
 
@@ -160,6 +181,7 @@ defmodule FermixChannels.Voice.Detached do
      %{
        registry: Keyword.get(opts, :registry, Voice.registry()),
        wall_clock_ms: Keyword.get(opts, :wall_clock_ms, @wall_clock_ms),
+       handed_over_calls: Keyword.get(opts, :handed_over_calls, HandedOverCalls),
        tasks: %{},
        sessions: %{}
      }}
@@ -175,8 +197,7 @@ defmodule FermixChannels.Voice.Detached do
 
     case Registry.register(state.registry, route(task.call_uuid, task.task_id), entry) do
       {:ok, _owner} ->
-        state = state |> watch(task.session) |> track(key, task)
-        {:reply, {:ok, forward(self(), key)}, state, {:continue, {:running_row, key}}}
+        hold_call(state, key, task)
 
       {:error, {:already_registered, _owner}} ->
         {:reply, {:error, :already_detached}, state}
@@ -239,6 +260,25 @@ defmodule FermixChannels.Voice.Detached do
   end
 
   ## Adopting
+
+  # The task's call loses the screen before its adoption is answered
+  # (moduledoc), so no turn of it reaches the screen after the hand-over. A
+  # call already held for an earlier task is held again, which changes
+  # nothing. A call that cannot be held leaves the task the call's, which
+  # cancels it: a handed-over task never keeps the screen.
+  defp hold_call(state, key, task) do
+    hold = fn -> HandedOverCalls.hold(task.call_id, state.handed_over_calls) end
+
+    case guarded(task, "call hold", hold) do
+      :ok ->
+        state = state |> watch(task.session) |> track(key, task)
+        {:reply, {:ok, forward(self(), key)}, state, {:continue, {:running_row, key}}}
+
+      {:error, reason} ->
+        :ok = Registry.unregister(state.registry, route(task.call_uuid, task.task_id))
+        {:reply, {:error, {:call_not_held, reason}}, state}
+    end
+  end
 
   # The callbacks the adapter dispatches to on this route, the session's own
   # shape: each only forwards to this process.
@@ -341,6 +381,7 @@ defmodule FermixChannels.Voice.Detached do
     {task, tasks} = Map.pop!(state.tasks, key)
     Process.cancel_timer(task.timer)
     :ok = Registry.unregister(state.registry, route(task.call_uuid, task.task_id))
+    release_call(task, tasks, state.handed_over_calls)
 
     {call, text} = CallRow.task_done(task.call_uuid, task.task_id, task.revision, task.outcome)
     shown = write_row(task, call, text)
@@ -348,6 +389,28 @@ defmodule FermixChannels.Voice.Detached do
     emit_stop(task, call["state"], shown)
 
     %{state | tasks: tasks}
+  end
+
+  # A task stopped here (cancelled, or past its wall clock) keeps its call
+  # held: its turn ends now, but a skill's worker under it ends only at its
+  # parent's `:DOWN`, a moment later, and must not find the screen meanwhile.
+  # Such a call stays held until `HandedOverCalls`'s bound drops it; no call id
+  # comes twice.
+  defp release_call(%{outcome: outcome}, _tasks, _handed_over_calls)
+       when outcome in [:cancelled, :timed_out],
+       do: :ok
+
+  # Otherwise the call is let go once none of its tasks is left here (`tasks`,
+  # without this one). One that cannot be let go is logged by `guarded/3` and
+  # stays until that bound drops it, holding a call whose turns have all ended.
+  defp release_call(task, tasks, handed_over_calls) do
+    if Enum.any?(tasks, fn {_key, other} -> other.call_id == task.call_id end) do
+      :ok
+    else
+      release = fn -> HandedOverCalls.release(task.call_id, handed_over_calls) end
+      _released = guarded(task, "call release", release)
+      :ok
+    end
   end
 
   defp write_row(task, call, text) do

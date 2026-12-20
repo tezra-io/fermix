@@ -137,10 +137,15 @@ defmodule FermixCore.Browser do
   # A granted tab is the person's own browser, signed in as them, so it is used
   # only on a turn they are present for. `Temporal.Access` already answers
   # "attended, top-level, the owner's" for every other surface with that rule;
-  # the sentence is this feature's because the next move is. A turn from a shared
-  # Buzz channel is attended by every other measure, but other people can post
-  # there, so it is not proof the owner is present (owner decision, MOB-1): the
-  # same predicate and order as `ComputerUse.SessionManager`'s precheck.
+  # the sentence is this feature's because the next move is. The tab is their
+  # screen too, so it asks the screen's one test next (`owner_at_screen/1`,
+  # which computer use asks). Its surface is an attended one by then, so a turn
+  # that fails it is a voice task whose call ended and handed it over to the
+  # chat, with nobody at the screen (M119 decision 8), and it gets the screen's
+  # own sentence. A turn from a shared Buzz channel is attended by every other
+  # measure, but other people can post there, so it is not proof the owner is
+  # present (owner decision, MOB-1): the same tests in the same order as
+  # `ComputerUse.SessionManager`'s precheck.
   defp allowed_turn(%{mode: :attached_tab}, context) do
     cond do
       not Access.attended_operator_turn?(context) ->
@@ -151,6 +156,9 @@ defmodule FermixCore.Browser do
              "scheduled, background, delegated and coding-continuation runs use the managed " <>
              "browser profile instead."
          )}
+
+      match?({:error, :handed_over}, Access.owner_at_screen(context)) ->
+        {:error, Error.new("attached_tab_not_allowed", Access.handed_over_refusal())}
 
       Identity.multi_principal?(Map.get(context, :session_env)) ->
         {:error,

@@ -15,6 +15,8 @@ defmodule FermixCore.Browser.AttachedTabTest do
   alias FermixCore.Browser.Error
   alias FermixCore.Browser.ProfileManager
   alias FermixCore.Browser.ProfileServer
+  alias FermixCore.Realtime.HandedOverCalls
+  alias FermixCore.Temporal.Access
   alias FermixTestSupport.SafeRm
 
   # The extension, as far as the daemon can tell: it answers `cdp` frames for
@@ -690,5 +692,64 @@ defmodule FermixCore.Browser.AttachedTabTest do
   test "a Buzz channel keeps the managed profile" do
     assert {{:ok, json}, nil} = Browser.execute(%{"action" => "status"}, @buzz)
     assert %{"running" => false} = Jason.decode!(json)
+  end
+
+  # ── not after the call a task came from has ended (M119 decision 8) ────────
+
+  # A call in the chat that ends hands its running tasks to the chat, where
+  # they finish with nobody on the call: the person's own tab is the screen
+  # they are not at, so it is refused to every turn of that call by the one
+  # test the screen's doors ask. (A skill's worker never reached it: it is a
+  # delegated run.)
+  defp call_turn(calls, call),
+    do:
+      Map.merge(@attended, %{
+        computer_use_origin: :voice,
+        voice_call_id: call,
+        handed_over_calls: calls
+      })
+
+  defp handed_over_calls! do
+    calls = :"attached_tab_handed_over_#{System.unique_integer([:positive])}"
+    start_supervised!({HandedOverCalls, name: calls})
+    :ok = HandedOverCalls.hold("live_call_ended", calls)
+    calls
+  end
+
+  test "a task whose call handed it over is refused the person's own tab before the bridge is asked" do
+    daemon_grant!("https://example.com/dash")
+    calls = handed_over_calls!()
+
+    assert {{:error, %Error{code: "attached_tab_not_allowed", message: message}}, nil} =
+             Browser.execute(
+               %{"action" => "snapshot", "profile" => "selected_tab"},
+               call_turn(calls, "live_call_ended")
+             )
+
+    assert message == Access.handed_over_refusal()
+
+    assert collected_cdp() == []
+    assert {:ok, _grant} = Grants.claim(Grants, "owner-present")
+  end
+
+  test "a task whose call handed it over keeps the managed profile" do
+    calls = handed_over_calls!()
+
+    assert {{:ok, json}, nil} =
+             Browser.execute(%{"action" => "status"}, call_turn(calls, "live_call_ended"))
+
+    assert %{"running" => false} = Jason.decode!(json)
+  end
+
+  test "a task still on its call reaches the person's own tab as before" do
+    calls = handed_over_calls!()
+
+    assert {{:ok, json}, nil} =
+             Browser.execute(
+               %{"action" => "status", "profile" => "selected_tab"},
+               call_turn(calls, "live_call_on")
+             )
+
+    assert %{"profile" => "selected_tab", "running" => false} = Jason.decode!(json)
   end
 end

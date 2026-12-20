@@ -23,7 +23,15 @@ defmodule FermixCore.Temporal.Access do
 
   Missing trust or origin fails closed: absence is never read as authority, and
   a malformed depth is never read as zero.
+
+  Beside it, `owner_at_screen/1` is the one test both doors to the screen ask
+  (computer use and the person's own browser tab): whether the owner is at the
+  screen for the turn, which a call that ended and handed its tasks over to the
+  chat takes away (M119 decision 8). It changes no other gate.
   """
+
+  alias FermixCore.ComputerUse.Safety
+  alias FermixCore.Realtime.HandedOverCalls
 
   @attended_origins [:interactive, :voice]
 
@@ -77,6 +85,52 @@ defmodule FermixCore.Temporal.Access do
       not Map.has_key?(context, :computer_use_origin) and
       not worker?(context) and
       top_level?(context, :harness_continuation_depth)
+  end
+
+  @doc """
+  Whether the owner is at the screen for the turn in `context`: the one test
+  both doors to the screen ask, `ComputerUse.SessionManager.ensure/3` for
+  computer use and `Browser` for the person's own tab. Its surface is one its
+  owner watches (`ComputerUse.Safety.host_start_allowed?/1`: a chat or a
+  call), and the call it came from, if any, has not ended and handed its tasks
+  over to the chat (`Realtime.HandedOverCalls`, by the turn's `voice_call_id`,
+  which a skill's worker inherits). Otherwise `{:error, :unattended}` or
+  `{:error, :handed_over}`.
+
+  It asks nothing of who the turn is or how deep it runs: each door keeps its
+  own rule for that, and `attended_operator_turn?/1` is unchanged by a
+  hand-over. `:handed_over_calls` in `context` names another holder, a test's
+  seam.
+  """
+  @spec owner_at_screen(map()) :: :ok | {:error, :unattended | :handed_over}
+  def owner_at_screen(context) when is_map(context) do
+    origin = Map.get(context, :computer_use_origin, :unattended)
+    holder = Map.get(context, :handed_over_calls, HandedOverCalls)
+
+    cond do
+      not Safety.host_start_allowed?(origin) ->
+        {:error, :unattended}
+
+      HandedOverCalls.handed_over?(Map.get(context, :voice_call_id), holder) ->
+        {:error, :handed_over}
+
+      true ->
+        :ok
+    end
+  end
+
+  @doc """
+  What a door to the screen answers a turn whose call handed it over
+  (`owner_at_screen/1`), whichever door it asked.
+  """
+  @spec handed_over_refusal() :: String.t()
+  def handed_over_refusal do
+    "This action was not sent: the voice call this task came from has ended, and a task " <>
+      "that goes on after its call no longer uses the screen, neither computer use nor the " <>
+      "person's own browser tab. Do not retry, and do not try to reach the screen another " <>
+      "way, through the shell, AppleScript or the browser tab. Finish what you can without " <>
+      "it (the managed browser still works), and say in your reply what is left to do on " <>
+      "the screen."
   end
 
   @doc """

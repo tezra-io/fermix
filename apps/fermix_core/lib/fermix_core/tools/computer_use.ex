@@ -30,6 +30,7 @@ defmodule FermixCore.Tools.ComputerUse do
   alias FermixCore.ComputerUse.Reach
   alias FermixCore.ComputerUse.Session
   alias FermixCore.ComputerUse.SessionManager
+  alias FermixCore.Temporal.Access
   alias FermixCore.Tools.Telemetry, as: ToolTelemetry
 
   @modifiers ~w(cmd ctrl alt shift)
@@ -1460,6 +1461,12 @@ defmodule FermixCore.Tools.ComputerUse do
   defp unavailable_message(:operator_stopped) do
     "this action was not sent: " <> operator_stopped_lead()
   end
+
+  # The voice call this task came from ended and handed it to the chat
+  # (`Temporal.Access.owner_at_screen/1`): nobody is on the call to watch the
+  # screen or stop it, so the rest of the task goes on without it. The words
+  # are the screen's, whichever door the turn asked.
+  defp unavailable_message(:handed_over), do: Access.handed_over_refusal()
 
   defp unavailable_message({:computer, sentence}) when is_binary(sentence), do: sentence
 

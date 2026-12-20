@@ -1,6 +1,7 @@
 defmodule FermixCore.Temporal.AccessTest do
   use ExUnit.Case, async: true
 
+  alias FermixCore.Realtime.HandedOverCalls
   alias FermixCore.Temporal.Access
 
   # MILESTONE_30 §12.1: the ONE shared predicate behind both the advertise?/1
@@ -127,6 +128,71 @@ defmodule FermixCore.Temporal.AccessTest do
       assert Access.worker?(%{subagent_depth: nil})
       assert Access.worker?(%{skill_depth: nil})
       refute Access.attended_operator_turn?(attended(%{skill_depth: nil}))
+    end
+  end
+
+  # M119 decision 8: the one test both doors to the screen ask. A call that
+  # ended and handed its tasks to the chat takes the screen from every turn
+  # of it, a skill's worker under one included, and from nothing else.
+  describe "owner_at_screen/1" do
+    setup do
+      calls = :"access_handed_over_calls_#{System.unique_integer([:positive])}"
+      start_supervised!({HandedOverCalls, name: calls})
+      :ok = HandedOverCalls.hold("live_call_ended", calls)
+      %{calls: calls}
+    end
+
+    defp on_call(call, calls, overrides \\ %{}) do
+      attended(%{computer_use_origin: :voice, voice_call_id: call, handed_over_calls: calls})
+      |> Map.merge(overrides)
+    end
+
+    test "a chat, a live call and their workers have it", %{calls: calls} do
+      for context <- [
+            attended(%{handed_over_calls: calls}),
+            attended(%{handed_over_calls: calls, harness_continuation_depth: 1}),
+            on_call("live_call_on", calls),
+            on_call("live_call_on", calls, %{skill_depth: 1, session_id: "worker-1"})
+          ] do
+        assert Access.owner_at_screen(context) == :ok, inspect(context)
+      end
+    end
+
+    test "every turn of a call that handed its tasks over, workers included, has not",
+         %{calls: calls} do
+      for context <- [
+            on_call("live_call_ended", calls),
+            on_call("live_call_ended", calls, %{skill_depth: 1, session_id: "worker-1"})
+          ] do
+        assert Access.owner_at_screen(context) == {:error, :handed_over}, inspect(context)
+      end
+    end
+
+    test "a surface nobody watches has not, whatever its call", %{calls: calls} do
+      for origin <- [:unattended, nil] do
+        context = on_call("live_call_on", calls, %{computer_use_origin: origin})
+        assert Access.owner_at_screen(context) == {:error, :unattended}
+      end
+
+      assert Access.owner_at_screen(%{handed_over_calls: calls}) == {:error, :unattended}
+    end
+
+    # Who the turn is and how deep it runs are each door's own rule: a hand-over
+    # changes no other attended gate.
+    test "a hand-over leaves the attended owner turn as it was", %{calls: calls} do
+      assert Access.attended_operator_turn?(on_call("live_call_ended", calls))
+    end
+  end
+
+  describe "handed_over_refusal/0" do
+    test "says nothing was sent, why, and that no other way to the screen is open" do
+      message = Access.handed_over_refusal()
+
+      assert message =~ "was not sent"
+      assert message =~ "call this task came from has ended"
+      assert message =~ "browser tab"
+      assert message =~ "shell"
+      assert message =~ "AppleScript"
     end
   end
 

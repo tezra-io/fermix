@@ -16,8 +16,11 @@ defmodule FermixChannels.Voice.LiveEndToEndTest do
   when the call ends.
 
   Hermetic: no network (a fake Live client), no provider (a fake turn runner),
-  no keychain, no real FERMIX_HOME. The only global it touches is the
-  `:voice_bridge` app env, established and restored here.
+  no keychain, no real FERMIX_HOME, and no real screen (the desktop cases
+  drive a helper double through this machine's computer-use tree, started
+  per test). The only global it touches is the `:voice_bridge` app env,
+  established and restored here; a hand-over also holds its call in the
+  daemon's own record of handed-over calls, which its task's end clears.
   """
 
   use ExUnit.Case, async: false
@@ -35,6 +38,9 @@ defmodule FermixChannels.Voice.LiveEndToEndTest do
   alias FermixCore.Agents.TurnRunner
   alias FermixCore.Agents.VoiceCall
   alias FermixCore.Companion.Timeline
+  alias FermixCore.ComputerUse.Config, as: CuConfig
+  alias FermixCore.ComputerUse.Session, as: CuSession
+  alias FermixCore.ComputerUse.Supervisor, as: CuSupervisor
   alias FermixCore.Delivery.FrozenOrigin
   alias FermixCore.Harness.Continuation
   alias FermixCore.Memory.ConversationStore
@@ -42,15 +48,23 @@ defmodule FermixChannels.Voice.LiveEndToEndTest do
   alias FermixCore.Realtime.CallLease
   alias FermixCore.Realtime.CallRegistry
   alias FermixCore.Realtime.Config
+  alias FermixCore.Realtime.HandedOverCalls
   alias FermixCore.Realtime.LiveSessionServer
   alias FermixCore.Realtime.LocalVoiceSocket
   alias FermixCore.Realtime.SessionControl
   alias FermixCore.Realtime.SessionGuard
   alias FermixCore.Realtime.SessionSupervisor
+  alias FermixCore.Tools.ComputerUse
+  alias FermixTestSupport.ScreenHelperDouble
 
   @moduletag :capture_log
 
   @answer "Your calendar is clear today."
+  # What a handed-over task's turn answers once it read that the desktop is no
+  # longer its own.
+  @no_desktop_answer "The call ended before I could finish on the screen, so the form is not filled in."
+  # The desktop cases' bound on an arrival: a turn's step, a call's end.
+  @arrival_ms 10_000
   @closed_seconds 12.0
   @spoken "what is on my calendar today"
   # This module's own call registry: the daemon's is under the realtime
@@ -218,8 +232,12 @@ defmodule FermixChannels.Voice.LiveEndToEndTest do
 
   # Hands the whole ingested message back to the test — the one place the core
   # seams are observable on a REAL delegation — then blocks until told how the
-  # turn ends, so a cancel has something to stop.
+  # turn ends, so a cancel has something to stop. Meanwhile the test may have
+  # the turn take a step in its own process, as a real turn runs a tool call,
+  # and is told what it answered.
   defmodule FakeRunner do
+    @max_steps 8
+
     def run(msg, turn_state, deliver), do: run(msg, turn_state, deliver, nil, nil)
 
     def run(msg, turn_state, deliver, stream_callback),
@@ -227,9 +245,19 @@ defmodule FermixChannels.Voice.LiveEndToEndTest do
 
     def run(msg, turn_state, _deliver, _stream_callback, _activity_callback) do
       send(turn_state.test_pid, {:turn_started, msg, self()})
+      await_end(turn_state.test_pid, @max_steps)
+    end
 
+    defp await_end(_test_pid, 0), do: {:ok, "too many steps", 0}
+
+    defp await_end(test_pid, steps_left) do
       receive do
-        {:proceed, answer} -> {:ok, answer, 0}
+        {:proceed, answer} ->
+          {:ok, answer, 0}
+
+        {:step, step} ->
+          send(test_pid, {:step_done, self(), step.()})
+          await_end(test_pid, steps_left - 1)
       after
         15_000 -> {:ok, "timed out", 0}
       end
@@ -759,6 +787,107 @@ defmodule FermixChannels.Voice.LiveEndToEndTest do
     end
   end
 
+  # M119 decision 8: a task handed over as a call in the chat ends finishes into
+  # the chat exactly as above, but without the desktop, since nobody is on the
+  # call to watch the screen or stop it; its turn reads why each later desktop
+  # action was not sent, so its reply can say so. The screen is a helper double
+  # that tells the test every request it was sent: no real input is ever sent.
+  describe "a desktop task when its call ends" do
+    setup :start_timeline
+
+    test "keeps the desktop on the call, loses it at the hand-over, and finishes into the chat" do
+      Process.flag(:trap_exit, true)
+      start_desktop(Companion.chat_conversation_key())
+      session = start_session(live_config(), record_repo: @timeline_repo, gist: gist("Parking."))
+      %{call_uuid: call_uuid, turn_pid: turn_pid, msg: msg} = task_running(session)
+      turn = desktop_context(msg)
+      capture_tool_exec(turn.session_id)
+
+      # On the call the task drives the screen, as it always has.
+      assert %{success: true} = step(turn_pid, fn -> screenshot(turn) end)
+      assert_receive {:screen_helper, "screenshot", _request}
+      assert_receive {:tool_exec, %{outcome: :read}}
+
+      :ok = SessionControl.call_stop(session)
+
+      assert_receive {:realtime,
+                      %{type: "task", delegation_id: "dg_1", status: "running", detached: true}}
+
+      assert_receive {:EXIT, ^session, {:shutdown, :call_stop}}, @arrival_ms
+      call_row("task_running")
+      assert HandedOverCalls.handed_over?(turn.voice_call_id)
+
+      # Handed over, it reads why its next action was not sent, and nothing
+      # reaches the screen: the refusal is the call's one exec event.
+      refused = step(turn_pid, fn -> screenshot(turn) end)
+      assert refused.success == false
+      assert refused.error =~ "call this task came from has ended"
+      refute_received {:screen_helper, "screenshot", _request}
+      assert_receive {:tool_exec, %{outcome: :refused}}
+      refute_received {:tool_exec, _another}
+
+      # So is a skill's worker under it: its own session, its parent's call.
+      worker = Map.merge(turn, %{skill_depth: 1, session_id: "skill-worker-1"})
+      assert %{success: false, error: error} = step(turn_pid, fn -> screenshot(worker) end)
+      assert error =~ "call this task came from has ended"
+      refute_received {:screen_helper, "screenshot", _request}
+
+      # Its reply lands in the chat as any handed-over task's does, and its end
+      # lets its call go, since it was the call's last task.
+      send(turn_pid, {:proceed, @no_desktop_answer})
+      done = call_row("task_done")
+      assert done["text"] == @no_desktop_answer
+      refute HandedOverCalls.handed_over?(turn.voice_call_id)
+      assert eventually(fn -> record_task(call_uuid) == {"completed", @no_desktop_answer} end)
+      assert done_rows(call_uuid) == 1
+    end
+
+    test "a typed turn in the chat after it keeps the desktop", ctx do
+      Process.flag(:trap_exit, true)
+      start_desktop(Companion.chat_conversation_key())
+      session = start_session(live_config(), record_repo: @timeline_repo, gist: gist("Parking."))
+      %{call_uuid: call_uuid, turn_pid: turn_pid, msg: msg} = task_running(session)
+      :ok = SessionControl.call_stop(session)
+      assert_receive {:EXIT, ^session, {:shutdown, :call_stop}}, @arrival_ms
+
+      # The owner types while the task runs: the turn waits in the chat's lane.
+      :ok = Queue.enqueue(ctx.queue, typed_turn("typed-1"))
+      assert %{success: false} = step(turn_pid, fn -> screenshot(desktop_context(msg)) end)
+      send(turn_pid, {:proceed, @no_desktop_answer})
+      call_row("task_done")
+
+      assert_receive {:turn_started, %{id: "typed-1"} = typed, typed_pid}, @arrival_ms
+      assert %{success: true} = step(typed_pid, fn -> screenshot(desktop_context(typed)) end)
+      assert_receive {:screen_helper, "screenshot", _request}
+      send(typed_pid, {:proceed, "Noted."})
+      assert eventually(fn -> record_task(call_uuid) == {"completed", @no_desktop_answer} end)
+    end
+
+    # A private call's tasks are never handed over: the call's end cancels
+    # them, as it always has, so none goes on to reach the screen.
+    test "a private call's desktop task ends with the call and is never handed over" do
+      Process.flag(:trap_exit, true)
+      session = start_session(live_config(conversation: "private"))
+      :ok = SessionControl.call_start(session)
+      open_provider_session(session)
+      assert_receive {:realtime, %{type: "call_ready", call_uuid: call_uuid}}
+      start_desktop({"voice", call_uuid, :root})
+
+      speak(session, @spoken, 1_000, 4_000)
+      delegate(session, "dg_1", 4_200)
+      assert_receive {:turn_started, msg, turn_pid}, @arrival_ms
+      assert %{success: true} = step(turn_pid, fn -> screenshot(desktop_context(msg)) end)
+      assert_receive {:screen_helper, "screenshot", _request}
+      turn = Process.monitor(turn_pid)
+
+      :ok = SessionControl.call_stop(session)
+      assert_receive {:EXIT, ^session, {:shutdown, :call_stop}}, @arrival_ms
+
+      refute_received {:realtime, %{type: "task", detached: true}}
+      assert_receive {:DOWN, ^turn, :process, ^turn_pid, _cancelled}, @arrival_ms
+    end
+  end
+
   # M56 §4.7: a coding run a call in the chat launches is a chat-origin run of
   # the chat, since the hand-off that launched it ran in the chat's own
   # conversation. Long after the call it ends: its outcome re-enters the chat
@@ -950,9 +1079,80 @@ defmodule FermixChannels.Voice.LiveEndToEndTest do
 
     speak(session, @spoken, 1_000, 4_000)
     delegate(session, "dg_1", 4_200)
-    assert_receive {:turn_started, _msg, turn_pid}, 5_000
+    assert_receive {:turn_started, msg, turn_pid}, 5_000
     assert_receive {:realtime, %{type: "task", delegation_id: "dg_1", status: "running"}}
-    %{call_uuid: call_uuid, turn_pid: turn_pid}
+    %{call_uuid: call_uuid, turn_pid: turn_pid, msg: msg}
+  end
+
+  # This machine's computer-use tree, and the session of `conversation_key` on
+  # a helper double that tells the test every request it was sent.
+  defp start_desktop(conversation_key) do
+    start_supervised!(CuSupervisor)
+    {driver, _knobs} = ScreenHelperDouble.driver(self())
+
+    start_supervised!(
+      {CuSession,
+       [
+         name: {:via, Registry, {CuSupervisor.registry(), conversation_key}},
+         config: CuConfig.normalize(enabled: true),
+         driver: driver,
+         origin: :voice,
+         session_id: "cua_voice_e2e_#{System.unique_integer([:positive])}"
+       ]}
+    )
+  end
+
+  # What a real turn's loop context carries to `computer_use`, derived from its
+  # message as `TurnRunner` derives it: its conversation and its origin through
+  # its public resolvers; its turn session and its call through copies of its
+  # private `session_id/1` and `voice_call_id/1`, which nothing public returns.
+  # The home has no other computer, so the screen is this machine's.
+  defp desktop_context(msg) do
+    voice_call = VoiceCall.from_message(msg)
+
+    %{
+      agent_name: "main",
+      conversation_key: ConversationKey.from(msg),
+      computer_use_origin: TurnRunner.computer_use_origin(msg),
+      computer_use_config: CuConfig.normalize(enabled: true),
+      computers: [],
+      session_id: turn_runner_session_id(voice_call),
+      voice_call_id: turn_runner_voice_call_id(voice_call)
+    }
+  end
+
+  defp turn_runner_session_id({:ok, %{turn_session_id: turn_session_id}}), do: turn_session_id
+  defp turn_runner_session_id(:none), do: "main-#{System.unique_integer([:positive])}"
+
+  defp turn_runner_voice_call_id({:ok, %{call_id: call_id}}), do: call_id
+  defp turn_runner_voice_call_id(:none), do: nil
+
+  defp screenshot(context), do: ComputerUse.execute(%{"action" => "screenshot"}, context)
+
+  # One step the turn takes in its own process, and what it answered.
+  defp step(turn_pid, step) do
+    send(turn_pid, {:step, step})
+    assert_receive {:step_done, ^turn_pid, {:ok, result}}, @arrival_ms
+    result
+  end
+
+  # The `computer_use` exec events of this one turn: the handler is global,
+  # so it is pinned to the turn's own session.
+  defp capture_tool_exec(turn_session) do
+    test_pid = self()
+    handler = "voice-e2e-tool-exec-#{System.unique_integer([:positive])}"
+
+    :telemetry.attach(
+      handler,
+      [:fermix, :tool, :exec],
+      fn _event, _measurements, metadata, _config ->
+        if metadata[:tool] == "computer_use" and metadata[:session_id] == turn_session,
+          do: send(test_pid, {:tool_exec, metadata})
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
   end
 
   defp gist(text), do: [routes: [{@gist_route, [adapter: GistAdapter, gist: text]}]]

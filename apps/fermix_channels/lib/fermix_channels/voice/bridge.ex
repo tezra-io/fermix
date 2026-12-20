@@ -260,7 +260,8 @@ defmodule FermixChannels.Voice.Bridge do
   session's own route is released, so its turn is no longer the call's and
   `close_call/1` leaves it running. Answers the owner's forward for the
   task's events that reached the session meanwhile, or the owner's refusal
-  (`{:error, :full}` past its bound), in which case nothing was moved. A
+  (`{:error, :full}` past its bound, `{:error, {:call_not_held, reason}}` when
+  the call cannot be held off the screen), in which case nothing was moved. A
   private call's tasks are never detached.
   """
   @impl true

@@ -1648,8 +1648,11 @@ the supervisor and its screen seat (`ComputerUse.Seat`). `SidecarInstaller`
 fetches a sha256-pinned binary into `FERMIX_HOME/plugins/compux/`, and `Safety`
 refuses state-changing actions under strict access and host sessions outside an
 attended chat or voice turn. `SessionManager.ensure/3`, the one door a session
-opens through, also refuses a turn from a shared Buzz channel
-(`Acp.Identity.multi_principal?/1`) before the Stop hold and the registry lookup.
+opens through, asks `Temporal.Access.owner_at_screen/1` first (an attended
+origin, and a call not handed over to the chat, `Realtime.HandedOverCalls`),
+the test the browser's `selected_tab` door also asks, then refuses a turn from
+a shared Buzz channel (`Acp.Identity.multi_principal?/1`), before the Stop hold
+and the registry lookup.
 
 `ComputerHistory` is an opt-in recorder on each machine that has one (macOS's
 Accessibility observer, Linux's accessibility bus, through the same sidecar).
@@ -2751,7 +2754,12 @@ Current channels:
   releases the call's), and the adapter resolves a reply by the session's
   route first and the owner's second. The owner writes the task's running and
   done rows through the same call-row write, pushes the phone, records the
-  end, bounds each task by a wall clock and holds at most eight; a companion
+  end, bounds each task by a wall clock and holds at most eight, and holds
+  each task's call off the screen (`Realtime.HandedOverCalls`, beside it under
+  the voice supervisor) until the call's last task ends, or for good when it
+  stopped that task, whose skill workers end a moment later, since nobody is
+  on the call to watch it: no turn of that call, a skill's worker included,
+  reaches computer use or the person's own browser tab; a companion
   `cancel` with `task_ref` stops one through it (`Companion.Requests`), and
   the boot pass ends the ones a restart orphaned.
 - `CLI` is the channel behind `fermix ask` and `fermix chat`.

@@ -7,10 +7,16 @@ defmodule FermixCore.Capabilities.SkillTest do
   alias FermixCore.Capabilities.Capability
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
   alias FermixCore.Capabilities.Skill
+  alias FermixCore.ComputerUse.Config, as: CuConfig
+  alias FermixCore.ComputerUse.Session, as: CuSession
+  alias FermixCore.ComputerUse.Supervisor, as: CuSupervisor
   alias FermixCore.Jobs.Registry, as: JobsRegistry
   alias FermixCore.Memory.Repo, as: MemoryRepo
+  alias FermixCore.Realtime.HandedOverCalls
+  alias FermixCore.Tools.ComputerUse
   alias FermixCore.Tools.ScheduleJob
   alias FermixCore.Tools.UpdateJob
+  alias FermixTestSupport.ScreenHelperDouble
 
   defmodule MockProvider do
     @behaviour FermixCore.Providers.Provider
@@ -669,6 +675,129 @@ defmodule FermixCore.Capabilities.SkillTest do
           do: content
 
     assert Enum.any?(tool_replies, &(&1 =~ "below the operator trust this job was set up at"))
+  end
+
+  # M119 decision 8: a skill's worker runs under a session id of its own but
+  # on its parent's call, so when that call ends and hands the task over to the
+  # chat, the worker loses the screen with it. The worker runs the real
+  # `computer_use` tool through the real door; only its advertisement, which
+  # needs a helper this machine may not have, is left out, and the screen is a
+  # helper double that tells the test every request it was sent.
+  describe "a skill worker of a voice task" do
+    setup %{agent_supervisor: agent_supervisor, task_supervisor: task_supervisor} = ctx do
+      registry = :"skill_worker_screen_#{System.unique_integer([:positive])}"
+      start_supervised!({CapabilityRegistry, name: registry})
+      :ok = CapabilityRegistry.register(registry, computer_use())
+
+      calls = :"skill_worker_handed_over_#{System.unique_integer([:positive])}"
+      start_supervised!({HandedOverCalls, name: calls})
+      key = {"companion", "main", :root}
+      start_screen(key)
+
+      context = %{
+        agent_name: "main",
+        session_id: "voice_delegation_#{System.unique_integer([:positive])}",
+        provider: MockProvider,
+        agent_supervisor: agent_supervisor,
+        task_supervisor: task_supervisor,
+        journal_base_dir: ctx.journal_dir,
+        skill_depth: 0,
+        capability_registry: registry,
+        source_trust: :operator,
+        conversation_key: key,
+        computer_use_origin: :voice,
+        computer_use_config: CuConfig.normalize(enabled: true),
+        computers: [],
+        voice_call_id: "live_call_#{System.unique_integer([:positive])}",
+        handed_over_calls: calls,
+        outside_sources: MapSet.new()
+      }
+
+      definition =
+        build_definition("screen", "Screen skill body.", %{"allowed_tools" => ["computer_use"]})
+
+      %{context: context, definition: definition, calls: calls}
+    end
+
+    test "is refused the screen once its call handed the task over", ctx do
+      :ok = HandedOverCalls.hold(ctx.context.voice_call_id, ctx.calls)
+
+      MockProvider.set_responses([
+        screenshot_call(),
+        mock_response("Could not reach the screen.")
+      ])
+
+      assert {:ok, %{success: true}} =
+               Skill.invoke(%{"task" => "Look."}, ctx.context, ctx.definition)
+
+      assert [reply] = tool_replies()
+      assert reply =~ "call this task came from has ended"
+      refute_received {:screen_helper, "screenshot", _request}
+    end
+
+    test "reaches the screen while its call is on", ctx do
+      MockProvider.set_responses([screenshot_call(), mock_response("Looked.")])
+
+      assert {:ok, %{success: true}} =
+               Skill.invoke(%{"task" => "Look."}, ctx.context, ctx.definition)
+
+      assert_receive {:screen_helper, "screenshot", _request}
+      assert [reply] = tool_replies()
+      refute reply =~ "call this task came from has ended"
+    end
+  end
+
+  # The real tool's capability, without the advertisement a helper decides.
+  defp computer_use do
+    Capability.new(%{
+      name: "computer_use",
+      description: "Drives the screen.",
+      parameters: %{"type" => "object"},
+      kind: :builtin,
+      executor: {ComputerUse, :execute, []},
+      policy_class: :gui_control
+    })
+  end
+
+  # This machine's computer-use tree, with the conversation's session on a
+  # helper double, so the door finds it rather than starting a helper.
+  defp start_screen(key) do
+    start_supervised!(CuSupervisor)
+    {driver, _knobs} = ScreenHelperDouble.driver(self())
+
+    start_supervised!(
+      {CuSession,
+       [
+         name: {:via, Registry, {CuSupervisor.registry(), key}},
+         config: CuConfig.normalize(enabled: true),
+         driver: driver,
+         origin: :voice,
+         session_id: "cua_skill_worker_#{System.unique_integer([:positive])}"
+       ]}
+    )
+  end
+
+  defp screenshot_call do
+    {:ok,
+     %{
+       content: "",
+       tool_calls: [
+         %{
+           id: "fc_1",
+           call_id: "call_1",
+           name: "computer_use",
+           arguments: Jason.encode!(%{"action" => "screenshot"})
+         }
+       ],
+       usage: %{prompt_tokens: 10, completion_tokens: 0, total_tokens: 10},
+       model: "mock-model"
+     }}
+  end
+
+  defp tool_replies do
+    for messages <- MockProvider.captured_messages(),
+        %{role: "tool", content: content} <- messages,
+        do: content
   end
 
   def stand_in_never_runs(_args, _context), do: raise("a stand-in tool must never run")
