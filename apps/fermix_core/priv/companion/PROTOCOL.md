@@ -1845,6 +1845,8 @@ task `revision`, `project_id`, `project_label` and `project_revision`,
 `selected_model`, `effective_model`, `active_turn_id`, `active_agent`,
 `needs_input`, `last_result`, `unread_count`, `children` and latest
 `review_id`. The home attaches the current project label and unread count.
+A session Fermix starts is titled from the first line of its first prompt
+until the agent's own title or the owner's rename replaces it.
 A row no longer carries `source`, the agent's own word for where a session
 came from; a helper's row from `coding_children` keeps it. `holder` is one
 of `managed`, `external`, `idle` and `unknown`. `external` means another

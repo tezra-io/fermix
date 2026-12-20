@@ -2465,7 +2465,9 @@ defmodule FermixCore.Coding.ExecutionTest do
       refute "steer" in row["allowed_actions"]
       assert row["effective_model"] == detail(app, id)["effective_model"]
       refute inspect(row) =~ "make test"
-      refute inspect(row) =~ "one confidential"
+      # The prompt names the session until the agent does, and nothing else.
+      assert row["title"] == "one confidential instruction"
+      refute inspect(Map.delete(row, "title")) =~ "one confidential"
     end
 
     view = detail(ctx.desktop, id)
@@ -2608,6 +2610,38 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert receipt["task_id"] == detail["task_id"]
     assert {:ok, %{"task_id" => task}} = Service.call(s, start)
     assert task == receipt["task_id"]
+  end
+
+  test "a session Fermix starts is titled from its prompt until the agent or the owner names it",
+       ctx do
+    s = ctx.phone
+    {_start, receipt} = launch(s)
+    id = receipt["task_id"]
+    assert %{"title" => "one confidential instruction"} = detail(s, id)
+    stop = %{"task_id" => id, "turn_id" => receipt["turn_id"]}
+    stop = request(s, "cancel", Map.put(stop, "expected_rev", detail(s, id)["revision"]))
+    assert {:ok, _} = Service.call(s, stop)
+    assert_receive {:coding_activity, _, ^id, :interrupted}, 15_000
+    {:ok, sources} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(sources, &(&1.vendor == "codex"))
+    {:ok, folder} = Folders.folder(ctx.project, source, ctx.opts)
+
+    discovered = fn title ->
+      fields = %{native_id: "session-A", agent: "codex", source: "cli", holder: "idle"}
+      row = Map.merge(folder, Map.merge(fields, %{title: title, updated_at: 31}))
+      page = {:catalog, {:page, source, [row], nil, :complete}}
+      MachineStore.operation(page, server: ctx.store)
+    end
+
+    # Until the agent names the session, the prompt's title stays.
+    assert {:ok, 0} = discovered.(nil)
+    assert %{"title" => "one confidential instruction"} = detail(s, id)
+    assert {:ok, 1} = discovered.("Harvest totals")
+    assert %{"title" => "Harvest totals"} = view = detail(s, id)
+    rename = %{"task_id" => id, "expected_rev" => view["revision"], "title" => "Mine"}
+    assert {:ok, _} = Service.call(s, request(s, "update", rename))
+    assert {:ok, 0} = discovered.("Later name")
+    assert %{"title" => "Mine"} = detail(s, id)
   end
 
   test "a changed project blocks first Send and removal never creates an orphan", ctx do
