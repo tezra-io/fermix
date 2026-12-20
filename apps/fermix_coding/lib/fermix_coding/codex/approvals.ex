@@ -16,7 +16,7 @@ defmodule FermixCoding.Codex.Approvals do
          false <- Enum.any?(s.pending, fn {_, h} -> h.id == id end),
          {:ok, kind, info, fields} <- describe(method, params, s),
          true <- info.choices != [] do
-      info = Map.put(info, :item_id, step(params["itemId"]))
+      info = Map.put(info, :item_id, gated(s, params))
       {card, handle} = Driver.question(kind, info, %{id: id}, fields)
       {:ok, put_in(s.pending[handle.ref], handle), [{:event, card}]}
     else
@@ -33,10 +33,17 @@ defmodule FermixCoding.Codex.Approvals do
 
   defp asker?(_s, _params), do: false
 
-  # The item a request names carries Codex's ID for it, when one of 1 to
-  # 120 bytes (`FermixCoding.Items`): a helper's is its own thread's item.
-  defp step(id) when is_binary(id) and byte_size(id) in 1..120, do: id
-  defp step(_id), do: nil
+  # The step a request gates. On this turn's thread it is the item the
+  # request names, which carries Codex's ID for it when one of 1 to 120
+  # bytes (`FermixCoding.Items`). A helper's steps never come on the live
+  # view, so a helper's request names the helper's step, the item that
+  # started it.
+  defp gated(%{thread: thread}, %{"threadId" => thread, "itemId" => id})
+       when is_binary(id) and byte_size(id) in 1..120,
+       do: id
+
+  defp gated(%{thread: thread}, %{"threadId" => thread}), do: nil
+  defp gated(s, %{"threadId" => helper}), do: get_in(s.helpers, [helper, :item_id])
 
   defp describe(@command, %{"command" => cmd} = p, _s)
        when is_binary(cmd) and byte_size(cmd) > 0 do

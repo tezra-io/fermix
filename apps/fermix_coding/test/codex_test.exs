@@ -628,10 +628,16 @@ defmodule FermixCoding.CodexTest do
     end
 
     assert {:error, :unsupported_decision} = Codex.native(s, ask.("child-1"))
-    assert {:ok, s, [_]} = Codex.native(s, message("item/started", %{"item" => started}))
+
+    assert {:ok, s, [{:event, %{"kind" => "subagent", "item_id" => helper}}]} =
+             Codex.native(s, message("item/started", %{"item" => started}))
+
     assert {:error, :unsupported_decision} = Codex.native(s, ask.("child-2"))
     assert {:ok, s, [{:event, card}]} = Codex.native(s, ask.("child-1"))
     assert card["detail"] =~ "touch out.txt"
+    # A helper's own steps never come on the live view: its request names
+    # the helper's step, the item that started it.
+    assert card["item_id"] == helper
     allow = Enum.find(card["choices"], &(&1["kind"] == "allow_once"))
     reply = %{"type" => "answer", "ref" => card["ref"], "choice" => allow["id"], "answers" => %{}}
 
@@ -661,6 +667,7 @@ defmodule FermixCoding.CodexTest do
 
     assert {:ok, s, [{:event, card}]} = Codex.native(s, edit)
     assert card["detail"] =~ "out.txt"
+    assert card["item_id"] == helper
     assert Enum.any?(card["choices"], &(&1["kind"] == "allow_once"))
     assert {:ok, s, [_]} = Codex.native(s, %{"method" => "item/completed", "params" => step})
     assert s.patches == %{}

@@ -685,6 +685,65 @@ defmodule FermixCoding.ClaudeTest do
     assert Map.fetch(unnamed, "item_id") == {:ok, nil}
   end
 
+  # A helper's own steps never come on the live view, so a request made
+  # inside a helper names the helper's step: the main agent's call that
+  # started it, through any helper that helper started in turn.
+  test "a helper's request names the helper's step, and one it cannot trace names none" do
+    {s, id} = running()
+    task = %{"description" => "Count the rows", "subagent_type" => "count"}
+    {s, helper} = step(s, id, "toolu_01Agent", "Agent", task)
+    assert helper["kind"] == "subagent"
+
+    inside = fn s, parent, block ->
+      frame = %{
+        "type" => "assistant",
+        "session_id" => id,
+        "parent_tool_use_id" => parent,
+        "message" => %{"content" => [block]}
+      }
+
+      assert {:ok, s, []} = Claude.native(s, frame)
+      s
+    end
+
+    use = fn use_id, name ->
+      %{"type" => "tool_use", "id" => use_id, "name" => name, "input" => %{}}
+    end
+
+    s = inside.(s, "toolu_01Agent", use.("toolu_01Inner", "Bash"))
+    s = inside.(s, "toolu_01Agent", use.("toolu_01Nested", "Agent"))
+    s = inside.(s, "toolu_01Nested", use.("toolu_01Deep", "Bash"))
+    s = inside.(s, "toolu_01Gone", use.("toolu_01Lost", "Bash"))
+
+    asked = fn use_id ->
+      call = %{
+        "subtype" => "can_use_tool",
+        "tool_name" => "Bash",
+        "tool_use_id" => use_id,
+        "input" => %{"command" => "wc -l rows.csv"}
+      }
+
+      request = %{
+        "type" => "control_request",
+        "request_id" => "req-" <> use_id,
+        "request" => call
+      }
+
+      assert {:ok, _, [{:event, card}]} = Claude.native(s, request)
+      Map.fetch!(card, "item_id")
+    end
+
+    assert asked.("toolu_01Inner") == "toolu_01Agent"
+    assert asked.("toolu_01Deep") == "toolu_01Agent"
+    assert asked.("toolu_01Lost") == nil
+
+    # The helper's call ends with its result, and is no longer the helper's.
+    ran = %{"type" => "tool_result", "tool_use_id" => "toolu_01Inner", "content" => "40"}
+    own = %{"type" => "user", "session_id" => id, "parent_tool_use_id" => "toolu_01Agent"}
+    assert {:ok, s, []} = Claude.native(s, Map.put(own, "message", %{"content" => [ran]}))
+    refute Map.has_key?(s.helper_calls, "toolu_01Inner")
+  end
+
   test "a call says what it did in the agent's words" do
     {s, id} = running()
     bash = %{"command" => "python3 -m unittest -q", "description" => "Run the tests"}
@@ -1511,7 +1570,8 @@ defmodule FermixCoding.ClaudeTest do
           Map.merge(own, %{"type" => "assistant", "message" => %{"content" => [said]}}),
           Map.merge(own, %{"type" => "user", "message" => %{"content" => [result]}})
         ] do
-      assert {:ok, ^s, []} = Claude.native(s, frame)
+      assert {:ok, next, []} = Claude.native(s, frame)
+      assert Map.delete(next, :helper_calls) == Map.delete(s, :helper_calls)
     end
   end
 end

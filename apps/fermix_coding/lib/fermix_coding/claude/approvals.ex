@@ -19,7 +19,7 @@ defmodule FermixCoding.Claude.Approvals do
     with false <- Enum.any?(s.pending, fn {_, h} -> h.id == id or h.use_id == use_id end),
          {:ok, kind, info, fields} <- describe(tool, input, call) do
       handle = %{id: id, use_id: use_id, input: input, tool: tool}
-      info = Map.put(info, :item_id, step(use_id))
+      info = Map.put(info, :item_id, gated(s, use_id))
       {card, pending} = Driver.question(kind, info, handle, fields)
       {:ok, put_in(s.pending[pending.ref], pending), [{:event, card}]}
     else
@@ -29,10 +29,20 @@ defmodule FermixCoding.Claude.Approvals do
 
   def receive_request(_, _), do: {:error, :unsupported_decision}
 
-  # The call's item carries its call's ID, when one of 1 to 128 bytes
-  # (`FermixCoding.Items`): a helper's call is its own history's item.
-  defp step(use_id) when byte_size(use_id) in 1..128, do: use_id
-  defp step(_use_id), do: nil
+  # The step a request gates. The main agent's call is its own step, whose
+  # item carries the call's ID when one of 1 to 128 bytes
+  # (`FermixCoding.Items`). A helper's steps never come on the live view, so
+  # a call a helper made names the helper's step: the main agent's call
+  # that started it, traced up through the helpers it started in turn, at
+  # most eight. A helper the live view does not follow names none.
+  defp gated(s, use_id), do: traced(s, use_id, 0)
+
+  defp traced(s, id, depth) when is_map_key(s.helper_calls, id) and depth < 8,
+    do: traced(s, s.helper_calls[id], depth + 1)
+
+  defp traced(_s, id, 0) when byte_size(id) in 1..128, do: id
+  defp traced(s, id, depth) when depth > 0 and is_map_key(s.agents, id), do: id
+  defp traced(_s, _id, _depth), do: nil
 
   defp describe("AskUserQuestion", %{"questions" => questions}, _)
        when is_list(questions) and length(questions) in 1..12 do

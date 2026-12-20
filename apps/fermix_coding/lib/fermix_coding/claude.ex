@@ -63,6 +63,7 @@ defmodule FermixCoding.Claude do
       helpers: %{},
       tasks: %{},
       agents: %{},
+      helper_calls: %{},
       held: 0,
       usage: nil,
       failure: nil,
@@ -254,8 +255,18 @@ defmodule FermixCoding.Claude do
       when is_binary(use) and is_list(items) and length(items) <= 256 do
     ids = for %{"type" => "tool_result", "tool_use_id" => id} <- items, do: id
     {next, closed} = Enum.reduce(ids, {s, []}, &helper_step/2)
-    {:ok, next, closed}
+    {:ok, %{next | helper_calls: Map.drop(next.helper_calls, ids)}, closed}
   end
+
+  # Each call a helper makes is kept under the call it runs under until its
+  # result, so a request it makes names the helper's step (`Approvals`).
+  def native(s, %{
+        "type" => "assistant",
+        "parent_tool_use_id" => use,
+        "message" => %{"content" => items}
+      })
+      when is_binary(use) and is_list(items) and length(items) <= 256,
+      do: {:ok, %{s | helper_calls: under(s.helper_calls, items, use)}, []}
 
   def native(s, %{"parent_tool_use_id" => use}) when is_binary(use), do: {:ok, s, []}
 
@@ -499,6 +510,7 @@ defmodule FermixCoding.Claude do
         helpers: %{},
         tasks: %{},
         agents: %{},
+        helper_calls: %{},
         held: 0,
         usage: nil,
         failure: nil
@@ -558,6 +570,18 @@ defmodule FermixCoding.Claude do
       %{kind: "subagent", item_id: id} = item, acc
       when not is_map_key(item, :status) and map_size(acc.agents) < 64 ->
         put_in(acc.agents[id], true)
+
+      _, acc ->
+        acc
+    end)
+  end
+
+  # Past 256 calls a helper made with no result yet, its next call is not
+  # kept, and a request for it names that call, which no step shows.
+  defp under(calls, items, parent) do
+    Enum.reduce(items, calls, fn
+      %{"type" => "tool_use", "id" => id}, acc when is_binary(id) and map_size(acc) < 256 ->
+        Map.put(acc, id, parent)
 
       _, acc ->
         acc
