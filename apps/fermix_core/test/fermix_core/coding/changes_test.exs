@@ -392,6 +392,54 @@ defmodule FermixCore.Coding.ChangesTest do
     assert Changes.still_deleted(ctx.s, ctx.task, "cfg/a.md") == :current
   end
 
+  # Only a new file the read may still hash can be a rename; one past that
+  # budget is listed as it is.
+  test "a new file past the bytes a read may hash is listed, and is no rename", ctx do
+    write(ctx.repo, %{"a.md" => "One.\n", "b.md" => "Bee.\n"})
+    commit(ctx.repo)
+    File.rename!(Path.join(ctx.repo, "a.md"), Path.join(ctx.repo, "moved.md"))
+    write(ctx.repo, %{"big.md" => String.duplicate("Pears.\n", 4)})
+    s = capped(ctx, %{bytes: 12})
+
+    assert {:ok, %{files: files}} = Changes.page(s, ctx.task, %{})
+
+    assert Enum.map(files, &{&1.name, &1.change, &1.from}) == [
+             {"big.md", "untracked", nil},
+             {"moved.md", "renamed", "a.md"}
+           ]
+  end
+
+  # A committed file the computer may not read could be changed or not, so
+  # the list is that fault; the row keeps the rest of the folder's state. A
+  # new one is new whatever it holds: it is listed, uncounted, and no rename.
+  test "a file the computer may not read: committed, the list's fault; new, listed", ctx do
+    write(ctx.repo, %{"a.md" => "One.\n", "b.md" => "Bee.\n"})
+    commit(ctx.repo)
+    SafeRm.rm!(Path.join(ctx.repo, "b.md"))
+    locked = Path.join(ctx.repo, "locked.md")
+    write(ctx.repo, %{"locked.md" => "Bee.\n"})
+    File.chmod!(locked, 0o000)
+    on_exit(fn -> File.chmod(locked, 0o644) end)
+
+    assert {:ok, %{files: files}} = Changes.page(ctx.s, ctx.task, %{})
+
+    assert Enum.map(files, &{&1.name, &1.change, &1.added}) == [
+             {"b.md", "deleted", 0},
+             {"locked.md", "untracked", nil}
+           ]
+
+    assert_received {:kept, %{changed: 2}}
+    File.chmod!(locked, 0o644)
+    git(ctx.repo, ~w(add -A))
+    git(ctx.repo, ~w(-c user.name=Fixture -c user.email=fixture@example.test commit -q -m two))
+    short = ctx.repo |> git_out(~w(rev-parse --short HEAD)) |> String.trim()
+    File.chmod!(locked, 0o000)
+
+    assert Changes.page(ctx.s, ctx.task, %{}) == {:error, :folder_unreadable}
+    assert_received {:kept, kept}
+    assert kept == state("main", short, nil, nil)
+  end
+
   # The control proves the checkout's own Git would run them.
   test "the checkout's filters, diff drivers, hooks and fsmonitor never run", ctx do
     orchard(ctx.repo)

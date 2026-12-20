@@ -151,6 +151,7 @@ defmodule FermixCore.Coding.Executor.ChangeReader do
   end
 
   defp done(%{read: read} = state, {listed, hashes}) do
+    :ok = unanswered(read.waiters, listed)
     for from <- read.waiters, do: GenServer.reply(from, answer(listed, state.counts))
     %{state | read: nil, hashes: hashes, counts: kept_counts(state.counts, listed)}
   end
@@ -162,6 +163,12 @@ defmodule FermixCore.Coding.Executor.ChangeReader do
   end
 
   defp after_read(%{next: waiters} = state), do: begin(state, waiters)
+
+  # A read no page waits for still names its fault.
+  defp unanswered([], {:error, reason}),
+    do: Logger.warning("Code could not list a session folder's changes: #{inspect(reason)}")
+
+  defp unanswered(_waiters, _listed), do: :ok
 
   defp answer({:ok, list}, counts), do: {:ok, list, counts}
   defp answer({:error, reason}, _counts), do: {:error, reason}

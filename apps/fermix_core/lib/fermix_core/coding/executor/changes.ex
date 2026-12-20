@@ -188,9 +188,10 @@ defmodule FermixCore.Coding.Executor.Changes do
     end
   end
 
+  # A list that failed, such as on a file the computer may not read, leaves
+  # the count unknown; the rest of the state is read on its own.
   defp changed({:ok, list}), do: {:ok, length(list)}
-  defp changed({:error, why}) when why in [:no_commit, :directory_too_large], do: {:ok, nil}
-  defp changed({:error, why}), do: {:error, why}
+  defp changed({:error, _why}), do: {:ok, nil}
 
   # `symbolic-ref` names the branch HEAD is on, born or not; a detached HEAD
   # is its exit 1.
@@ -539,23 +540,33 @@ defmodule FermixCore.Coding.Executor.Changes do
 
   defp hash_new(pass, found) do
     Enum.reduce_while(found, {:ok, [], pass}, fn entry, {:ok, acc, pass} ->
-      case hashed(pass, entry.name, entry.path, entry.stat) do
-        {:ok, oid, pass} when is_binary(oid) and entry.stat.size > 0 ->
-          {:cont, {:ok, [{entry, oid} | acc], pass}}
-
-        {:ok, _empty_or_moving, pass} ->
-          {:cont, {:ok, [{entry, nil} | acc], pass}}
-
-        {:gone, pass} ->
-          {:cont, {:ok, acc, pass}}
-
-        {:error, reason, pass} ->
-          {:halt, {:error, reason, pass}}
+      case candidate(pass, entry) do
+        {:ok, oid, pass} -> {:cont, {:ok, [{entry, oid} | acc], pass}}
+        {:gone, pass} -> {:cont, {:ok, acc, pass}}
+        {:error, reason, pass} -> {:halt, {:error, reason, pass}}
       end
     end)
     |> case do
       {:ok, acc, pass} -> {:ok, Enum.reverse(acc), pass}
       {:error, reason, pass} -> {:error, reason, pass}
+    end
+  end
+
+  # A new file is new whatever it holds, so one the read may no longer hash
+  # (past its bytes) or may not read is listed, as no rename (nil).
+  defp candidate(pass, entry) do
+    case hashed(pass, entry.name, entry.path, entry.stat) do
+      {:ok, oid, pass} when is_binary(oid) and entry.stat.size > 0 ->
+        {:ok, oid, pass}
+
+      {:ok, _empty_or_moving, pass} ->
+        {:ok, nil, pass}
+
+      {:error, why, pass} when why in [:directory_too_large, :folder_unreadable] ->
+        {:ok, nil, pass}
+
+      other ->
+        other
     end
   end
 
@@ -745,15 +756,19 @@ defmodule FermixCore.Coding.Executor.Changes do
     end
   end
 
-  # A binary file, one past 4 MiB or one written since it was listed has
-  # no counts; any other fault is the page's.
+  # A binary file, one past 4 MiB, one written since it was listed or one
+  # the computer may not read has no counts; any other fault is the page's.
   defp lines(t, entry, opts) do
     case compared_lines(t, entry, opts) do
       {:ok, counts, used} -> {:ok, counts, used}
-      {:error, reason} when reason in [:file_too_large, :file_changed] -> {:ok, nil, 0}
-      {:error, reason} -> {:error, reason}
+      {:error, reason} -> uncounted(Folders.read_fault(reason))
     end
   end
+
+  defp uncounted(why) when why in [:file_too_large, :file_changed, :folder_unreadable],
+    do: {:ok, nil, 0}
+
+  defp uncounted(why), do: {:error, why}
 
   defp compared_lines(t, %{change: "deleted"} = e, opts) do
     with {:ok, old} <- Checkout.blob(t.root, e.oid, opts),
