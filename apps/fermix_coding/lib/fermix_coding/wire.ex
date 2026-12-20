@@ -13,10 +13,12 @@ defmodule FermixCoding.Wire do
          )
 
   # What ends a turn as the worker reports it: the provider's own failure,
-  # or a provider frame or engine control the worker cannot take.
+  # or a provider frame or engine control the worker cannot take, a refused
+  # frame on the word for the check it failed (`FermixCoding.Driver.refused/2`).
   @failures ~w(signed_out authentication_required external_writer forbidden rate_limited
                quota context_full sandbox_unavailable model_unavailable provider_busy
-               incompatible permission_denied unsupported_decision input_failed native_error)
+               incompatible binding_mismatch review_not_isolated unexpected_turn
+               permission_denied unsupported_decision input_failed native_error)
 
   # The word `reason/1` gives a turn or a run the worker ended without the
   # provider's own outcome, from the worker's exit.

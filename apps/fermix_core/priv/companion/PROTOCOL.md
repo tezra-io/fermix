@@ -2232,8 +2232,13 @@ can differ. Only the provider's observed model establishes confirmation.
 
 An explicit `coding_check` reports the installed version and, when
 known, a workspace or masked account label. Fermix sets no version
-limit: any installed release is offered, and one whose replies Fermix
-cannot read fails its turn as `incompatible`. If the CLI switched accounts,
+limit: any installed release is offered, and a reply Fermix cannot take
+fails its turn on the word for what went wrong: `incompatible` when the
+CLI does not confirm the model or permissions asked, `binding_mismatch`
+when it opens another session or folder, `review_not_isolated` when it
+cannot show a review's read-only scope, and `unexpected_turn` when it does
+anything else Fermix does not expect, such as a turn of its own. If the
+CLI switched accounts,
 `account_changed` with a proposed `account_id` and `account_revision`
 pauses discovery. Confirm the new account and billing method before
 `coding_rebind` with that account and revision. A different sign-in, a
@@ -2313,6 +2318,7 @@ also raises a sign-in notice.
 | `sandbox_unavailable` | The provider reported a sandbox error. Check its setup on the execution computer. |  |
 | `permission_denied` | The requested operation is outside this session’s permissions. |  |
 | `incompatible` | The CLI did not confirm the chosen model or settings. Refresh the session options. |  |
+| `unexpected_turn` | The CLI did something Fermix did not expect, so the turn was stopped. Check the native session before continuing. |  |
 | `external_writer` | This session is active elsewhere. Follow it here and answer where it started. |  |
 | `unsupported_decision` | This request needs attention in the provider’s own interface. |  |
 | `input_failed` | The coding agent could not receive the prompt. Check the session before retrying. |  |

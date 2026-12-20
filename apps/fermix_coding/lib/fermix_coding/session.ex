@@ -275,8 +275,8 @@ defmodule FermixCoding.Session do
   # Only a frame or control the driver cannot take reaches here, and it
   # ends the turn. A control the provider no longer takes is an event. A
   # refused frame names the check it failed, for the engine's log.
-  defp forward(s, {:error, {:incompatible, detail}}),
-    do: output(s, Jason.encode!(Wire.failure(:incompatible, nil, detail)) <> "\n")
+  defp forward(s, {:error, {code, detail}}) when is_atom(code) and is_binary(detail),
+    do: output(s, Jason.encode!(Wire.failure(code, nil, detail)) <> "\n")
 
   defp forward(s, {:error, reason}),
     do: output(s, Jason.encode!(Wire.failure(reason)) <> "\n")

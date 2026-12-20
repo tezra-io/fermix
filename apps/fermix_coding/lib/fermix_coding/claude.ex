@@ -156,10 +156,10 @@ defmodule FermixCoding.Claude do
   # own is not Fermix's, and the engine unloads it.
   def native(%{stage: :idle}, %{"type" => type})
       when type in ~w(assistant user result stream_event),
-      do: Driver.incompatible("#{type} in stage idle")
+      do: Driver.refused(:unexpected_turn, "#{type} in stage idle")
 
   def native(s, %{"session_id" => id}) when is_binary(id) and id != s.id,
-    do: Driver.incompatible("session id differs")
+    do: Driver.refused(:binding_mismatch, "session id differs")
 
   def native(%{stage: :opening, open: key} = s, %{
         "type" => "control_response",
@@ -173,7 +173,7 @@ defmodule FermixCoding.Claude do
       do: bind(s, info)
 
   def native(%{stage: :opening}, %{"type" => "control_response"}),
-    do: Driver.incompatible("control response other than initialize's success")
+    do: Driver.refused(:unexpected_turn, "control response other than initialize's success")
 
   def native(
         %{stage: :sent} = s,
@@ -185,8 +185,8 @@ defmodule FermixCoding.Claude do
         event = %{"type" => "started", "native_turn" => s.turn, "model" => m["model"]}
         {:ok, %{s | stage: :running}, [{:event, event}]}
 
-      detail ->
-        Driver.incompatible(detail)
+      {code, detail} ->
+        Driver.refused(code, detail)
     end
   end
 
@@ -199,7 +199,7 @@ defmodule FermixCoding.Claude do
       when id == s.id and dir == s.dir do
     case unfit(s, m) do
       nil -> {:ok, %{s | stage: :running}, []}
-      detail -> Driver.incompatible(detail)
+      {code, detail} -> Driver.refused(code, detail)
     end
   end
 
@@ -214,7 +214,7 @@ defmodule FermixCoding.Claude do
       when stage in [:opening, :bound] and id == s.id and dir == s.dir do
     case unfit(s, m) do
       nil -> {:ok, %{s | own_turn: :running}, []}
-      detail -> Driver.incompatible(detail)
+      {code, detail} -> Driver.refused(code, detail)
     end
   end
 
@@ -223,12 +223,15 @@ defmodule FermixCoding.Claude do
         %{"type" => "system", "subtype" => "init", "cwd" => dir}
       )
       when stage in [:opening, :bound] and not is_nil(own) and dir == s.dir,
-      do: Driver.incompatible("a second turn of Claude's own in stage #{stage}")
+      do: Driver.refused(:unexpected_turn, "a second turn of Claude's own in stage #{stage}")
 
-  def native(%{stage: stage} = s, %{"type" => "system", "subtype" => "init"} = m) do
-    place = if m["cwd"] == s.dir, do: "", else: " for another folder"
-    Driver.incompatible("init#{place} in stage #{stage}")
-  end
+  # An init for another folder is another session's; one out of turn is not
+  # a turn Fermix expects.
+  def native(%{stage: stage, dir: dir}, %{"type" => "system", "subtype" => "init", "cwd" => dir}),
+    do: Driver.refused(:unexpected_turn, "init in stage #{stage}")
+
+  def native(%{stage: stage}, %{"type" => "system", "subtype" => "init"}),
+    do: Driver.refused(:binding_mismatch, "init for another folder in stage #{stage}")
 
   def native(%{stage: stage} = s, %{"type" => "control_request"} = request)
       when stage in [:running, :held] do
@@ -264,7 +267,7 @@ defmodule FermixCoding.Claude do
 
   def native(%{stage: stage, own_turn: :ended}, %{"type" => type})
       when stage in [:opening, :bound] and type in ~w(assistant user result),
-      do: Driver.incompatible("#{type} after Claude's own turn in stage #{stage}")
+      do: Driver.refused(:unexpected_turn, "#{type} after Claude's own turn in stage #{stage}")
 
   def native(
         s,
@@ -381,10 +384,10 @@ defmodule FermixCoding.Claude do
 
     cond do
       not is_binary(info["claude_code_version"]) ->
-        Driver.incompatible("initialize response names no version")
+        Driver.refused(:unexpected_turn, "initialize response names no version")
 
       is_nil(mode) or not (is_nil(s.mode) or mode == s.mode) ->
-        Driver.incompatible(modes(s.mode, reported))
+        Driver.refused(:incompatible, modes(s.mode, reported))
 
       true ->
         policy = %{"mode" => mode, "bash_sandbox" => info["sandbox_enabled"]}
@@ -398,10 +401,10 @@ defmodule FermixCoding.Claude do
   defp unfit(s, m) do
     cond do
       not (is_nil(s.mode) or mode(m["permissionMode"]) == s.mode) ->
-        modes(s.mode, m["permissionMode"])
+        {:incompatible, modes(s.mode, m["permissionMode"])}
 
       not (is_nil(s.model) or s.model == m["model"]) ->
-        "model #{s.model} asked, #{Driver.named(m["model"])} reported"
+        {:incompatible, "model #{s.model} asked, #{Driver.named(m["model"])} reported"}
 
       true ->
         nil
@@ -411,7 +414,7 @@ defmodule FermixCoding.Claude do
   # A review's turn offers no tool and no MCP server.
   defp unreviewed(%{review: false}, _m), do: nil
   defp unreviewed(_s, %{"tools" => [], "mcp_servers" => []}), do: nil
-  defp unreviewed(_s, _m), do: "tools offered in a review"
+  defp unreviewed(_s, _m), do: {:review_not_isolated, "tools offered in a review"}
 
   # Both modes in Fermix's words, a mode it has no word for as reported.
   defp modes(asked, reported),
@@ -459,7 +462,10 @@ defmodule FermixCoding.Claude do
 
     cond do
       is_integer(queued) and queued > 0 ->
-        Driver.incompatible("a second turn of Claude's own queued in stage #{s.stage}")
+        Driver.refused(
+          :unexpected_turn,
+          "a second turn of Claude's own queued in stage #{s.stage}"
+        )
 
       s.stopped ->
         finish(s, "interrupted", m["usage"])

@@ -67,22 +67,22 @@ defmodule FermixCoding.ClaudeTest do
 
     nameless = update_in(init, ~w(response response), &Map.delete(&1, "claude_code_version"))
 
-    assert {:error, {:incompatible, "initialize response names no version"}} =
+    assert {:error, {:unexpected_turn, "initialize response names no version"}} =
              Claude.native(s, nameless)
   end
 
-  test "a refusal names the check that failed and what arrived in which stage" do
+  test "a refusal ends the turn on the word for its check and names the check" do
     {s, id, init} = opened("manual", %{"expected_model" => "model-a"})
 
-    assert {:error, {:incompatible, "session id differs"}} =
+    assert {:error, {:binding_mismatch, "session id differs"}} =
              Claude.native(s, %{claude_text(id) | "session_id" => Driver.uuid()})
 
-    assert {:error, {:incompatible, "init for another folder in stage opening"}} =
+    assert {:error, {:binding_mismatch, "init for another folder in stage opening"}} =
              Claude.native(s, %{follow_up(id) | "cwd" => "/elsewhere"})
 
     refused = put_in(init, ~w(response subtype), "error")
 
-    assert {:error, {:incompatible, "control response other than initialize's success"}} =
+    assert {:error, {:unexpected_turn, "control response other than initialize's success"}} =
              Claude.native(s, refused)
 
     assert {:ok, s, _} = Claude.native(s, init)
@@ -106,7 +106,7 @@ defmodule FermixCoding.ClaudeTest do
     assert {:ok, sent, _} = Claude.control(s, %{"type" => "send", "text" => "Go"})
     offered = Map.merge(follow_up(id), %{"tools" => ["Bash"], "mcp_servers" => []})
 
-    assert {:error, {:incompatible, "tools offered in a review"}} =
+    assert {:error, {:review_not_isolated, "tools offered in a review"}} =
              Claude.native(sent, offered)
   end
 
@@ -1129,7 +1129,7 @@ defmodule FermixCoding.ClaudeTest do
     assert {:ok, %{stage: :done}, [{:event, %{"output" => 9}}, {:event, _}]} =
              Claude.native(held, queued)
 
-    assert {:error, {:incompatible, "init in stage running"}} = Claude.native(s, follow_up(id))
+    assert {:error, {:unexpected_turn, "init in stage running"}} = Claude.native(s, follow_up(id))
   end
 
   test "a turn that leaves nothing running keeps its session for the next send" do
@@ -1170,7 +1170,7 @@ defmodule FermixCoding.ClaudeTest do
           {answered(id, 1), "result in stage idle"},
           {claude_text(id), "assistant in stage idle"}
         ] do
-      assert {:error, {:incompatible, ^detail}} = Claude.native(idle, frame)
+      assert {:error, {:unexpected_turn, ^detail}} = Claude.native(idle, frame)
     end
 
     assert {:error, :unsupported_decision} =
@@ -1253,12 +1253,12 @@ defmodule FermixCoding.ClaudeTest do
     {:ok, s, _} = Claude.native(s, init)
     {:ok, s, []} = Claude.native(s, follow_up(id))
 
-    assert {:error, {:incompatible, "a second turn of Claude's own in stage bound"}} =
+    assert {:error, {:unexpected_turn, "a second turn of Claude's own in stage bound"}} =
              Claude.native(s, follow_up(id))
 
     queued = answered(id, 3, %{"queued_turn_count" => 1})
 
-    assert {:error, {:incompatible, "a second turn of Claude's own queued in stage bound"}} =
+    assert {:error, {:unexpected_turn, "a second turn of Claude's own queued in stage bound"}} =
              Claude.native(s, queued)
 
     {:ok, s, []} = Claude.native(s, answered(id, 3))
@@ -1268,7 +1268,7 @@ defmodule FermixCoding.ClaudeTest do
           {claude_text(id), "assistant after Claude's own turn in stage bound"},
           {answered(id, 1), "result after Claude's own turn in stage bound"}
         ] do
-      assert {:error, {:incompatible, ^detail}} = Claude.native(s, frame)
+      assert {:error, {:unexpected_turn, ^detail}} = Claude.native(s, frame)
     end
 
     {s, id, _} = opened("plan")

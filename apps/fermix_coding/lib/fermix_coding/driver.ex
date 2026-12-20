@@ -12,10 +12,19 @@ defmodule FermixCoding.Driver do
   """
   @type action :: {:write, map()} | {:event, map()} | {:after, pos_integer(), map()}
   @typedoc """
-  Why a turn ends on the driver's word: a failure word, or `incompatible`
-  with which check failed and what arrived in which stage (`incompatible/1`).
+  The words a refused provider frame ends a turn on (`refused/2`): the CLI
+  did not confirm the model or permissions asked (`incompatible`), opened
+  another session than the one asked for (`binding_mismatch`), could not
+  show a review's read-only scope (`review_not_isolated`), or did what no
+  turn here expects (`unexpected_turn`).
   """
-  @type error :: atom() | {:incompatible, String.t()}
+  @type refusal :: :incompatible | :binding_mismatch | :review_not_isolated | :unexpected_turn
+  @refusals [:incompatible, :binding_mismatch, :review_not_isolated, :unexpected_turn]
+  @typedoc """
+  Why a turn ends on the driver's word: a failure word, or a refusal with
+  which check failed and what arrived in which stage (`refused/2`).
+  """
+  @type error :: atom() | {refusal(), String.t()}
   @typedoc """
   A new state and its actions, or an error that ends the turn: a provider
   frame the driver cannot read, or a control it cannot take. A control the
@@ -51,13 +60,15 @@ defmodule FermixCoding.Driver do
     do: {:ok, %{state | stage: :done}, [{:event, Wire.failure(code, words)}]}
 
   @doc """
-  A provider frame the driver cannot take, naming which check failed and
-  what arrived in which stage, in Fermix's own short words and never the
-  frame's message. It reaches only the engine's log (`Wire.failure/3`).
+  A provider frame the driver cannot take, ending the turn on the refusal
+  whose sentence is true for the check it failed, and naming that check
+  and what arrived in which stage, in Fermix's own short words and never
+  the frame's message. The detail reaches only the engine's log
+  (`Wire.failure/3`).
   """
-  @spec incompatible(String.t()) :: {:error, {:incompatible, String.t()}}
-  def incompatible(detail) when is_binary(detail) and detail != "",
-    do: {:error, {:incompatible, detail}}
+  @spec refused(refusal(), String.t()) :: {:error, {refusal(), String.t()}}
+  def refused(code, detail) when code in @refusals and is_binary(detail) and detail != "",
+    do: {:error, {code, detail}}
 
   @doc "A value the provider reported, as a refusal names it: at most 64 characters, or `none`."
   @spec named(term()) :: String.t()

@@ -191,7 +191,7 @@ defmodule FermixCoding.SessionTest do
 
     assert refusal == %{
              "type" => "error",
-             "code" => "incompatible",
+             "code" => "binding_mismatch",
              "detail" => "init for another folder in stage opening"
            }
 

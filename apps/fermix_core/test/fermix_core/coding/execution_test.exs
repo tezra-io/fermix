@@ -791,6 +791,68 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert write.(at + 6) == "open_elsewhere"
   end
 
+  # A start whose scripted Codex answers the opening with `opened`, then, once
+  # it has the prompt, says `then`. Whatever it reads after that is kept.
+  defp refused_start(ctx, opened, then) do
+    script =
+      ~S"""
+      set -eu
+      IFS= read -r setup
+      echo '{"id":1,"result":{"userAgent":"fermix/0.177.4"}}'
+      IFS= read -r initialized
+      IFS= read -r start
+      printf 'OPENED\n' "$PWD"
+      if IFS= read -r turn; then printf '%s\n' "$turn" >> sent; fi
+      THEN
+      if IFS= read -r input; then printf '%s\n' "$input" >> after; fi
+      """
+      |> String.replace("OPENED", opened)
+      |> String.replace("THEN", then)
+
+    prepare = fn task, _, _ ->
+      {:ok, %{program: "/bin/sh", driver: "codex", argv: ["-c", script], cwd: task.cwd, env: %{}}}
+    end
+
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, prepare)}
+    {start, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    assert {:ok, %{"task_id" => id}} = Service.call(s, start)
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+    ended(ctx, s, id)
+    {s, id}
+  end
+
+  defp failed_turn(s, id) do
+    assert {:ok, %{"turns" => [turn]}} =
+             Service.call(s, request(s, "details", %{"task_id" => id}))
+
+    Map.take(turn, ["failure", "failure_message"])
+  end
+
+  @opened ~S({"id":2,"result":{"thread":{"id":"native-r"},"cwd":"%s","approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly"},"model":"gpt","modelProvider":"openai"}})
+
+  test "a thread Codex opens in another folder ends the turn as a different session", ctx do
+    elsewhere = String.replace(@opened, ~S("cwd":"%s"), ~S("cwd":"%s/elsewhere"))
+    {s, id} = refused_start(ctx, elsewhere, "")
+    assert %{"failure" => "binding_mismatch", "failure_message" => sentence} = failed_turn(s, id)
+
+    assert sentence ==
+             "The CLI opened a different session. Check the original session before resuming."
+
+    refute File.exists?(Path.join(ctx.project, "sent"))
+  end
+
+  test "a turn Codex starts beside the one Fermix asked for ends the turn as unexpected", ctx do
+    beside =
+      ~S(printf '%s\n' '{"id":3,"result":{"turn":{"id":"first"}}}' '{"method":"turn/started","params":{"threadId":"native-r","turn":{"id":"second"}}}')
+
+    {s, id} = refused_start(ctx, @opened, beside)
+    assert %{"failure" => "unexpected_turn", "failure_message" => sentence} = failed_turn(s, id)
+    assert sentence == Protocol.failure_message("unexpected_turn")
+    assert sentence =~ "did something Fermix did not expect"
+    assert [%{"method" => "turn/start"}] = read_requests(ctx.project, "sent")
+  end
+
   test "a provider policy refusal fails exactly once without opening an account incident", ctx do
     prepare = fn task, req, opts ->
       {:ok, %{argv: ["-c", script]} = plan} = renewing_driver(task, req, opts)

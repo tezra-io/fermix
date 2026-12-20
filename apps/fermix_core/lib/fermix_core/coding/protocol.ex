@@ -261,6 +261,8 @@ defmodule FermixCore.Coding.Protocol do
     "permission_denied" => "The requested operation is outside this session’s permissions.",
     "incompatible" =>
       "The CLI did not confirm the chosen model or settings. Refresh the session options.",
+    "unexpected_turn" =>
+      "The CLI did something Fermix did not expect, so the turn was stopped. Check the native session before continuing.",
     "native_error" =>
       "The coding agent reported an error. Check its history on the execution computer.",
     "signed_out" => "Sign in to the coding CLI on the selected computer, then check again.",

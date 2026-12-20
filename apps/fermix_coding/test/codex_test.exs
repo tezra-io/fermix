@@ -111,7 +111,7 @@ defmodule FermixCoding.CodexTest do
              Codex.native(s, %{"id" => 2, "result" => forked})
 
     for other <- [@opened, put_in(@opened, ["thread", "forkedFromId"], "thread-X")] do
-      assert {:error, {:incompatible, "fork source differs"}} =
+      assert {:error, {:binding_mismatch, "fork source differs"}} =
                Codex.native(s, %{"id" => 2, "result" => other})
     end
 
@@ -136,7 +136,7 @@ defmodule FermixCoding.CodexTest do
     end
 
     for agent <- ["other/0.178.0", "codex-cli/0.179.0"] do
-      assert {:error, {:incompatible, "user agent names another client"}} =
+      assert {:error, {:unexpected_turn, "user agent names another client"}} =
                Codex.native(state, %{"id" => 1, "result" => %{"userAgent" => agent}})
     end
   end
@@ -144,15 +144,18 @@ defmodule FermixCoding.CodexTest do
   test "a thread Codex opens unlike the one asked for names what differs" do
     {s, _} = init("thread-A")
 
-    for {result, detail} <- [
-          {put_in(@opened, ["thread", "id"], "thread-B"), "thread id differs"},
-          {%{@opened | "cwd" => "/elsewhere"}, "folder differs"},
-          {put_in(@opened, ["thread", "status", "type"], "active"), "thread status active"},
-          {%{@opened | "model" => "other"}, "model chosen asked, other reported"},
-          {Map.delete(@opened, "model"), "model chosen asked, none reported"},
-          {%{@opened | "approvalPolicy" => "never"}, "permissions differ"}
+    for {result, word, detail} <- [
+          {put_in(@opened, ["thread", "id"], "thread-B"), :binding_mismatch, "thread id differs"},
+          {%{@opened | "cwd" => "/elsewhere"}, :binding_mismatch, "folder differs"},
+          {put_in(@opened, ["thread", "status", "type"], "active"), :unexpected_turn,
+           "thread status active"},
+          {put_in(@opened, ["thread", "status", "type"], "systemError"), :unexpected_turn,
+           "thread status systemError"},
+          {%{@opened | "model" => "other"}, :incompatible, "model chosen asked, other reported"},
+          {Map.delete(@opened, "model"), :incompatible, "model chosen asked, none reported"},
+          {%{@opened | "approvalPolicy" => "never"}, :incompatible, "permissions differ"}
         ] do
-      assert {:error, {:incompatible, ^detail}} =
+      assert {:error, {^word, ^detail}} =
                Codex.native(s, %{"id" => 2, "result" => result})
     end
 
@@ -363,13 +366,15 @@ defmodule FermixCoding.CodexTest do
     assert {:ok, _, [{:event, %{"type" => "bound"}}]} =
              Codex.native(s, %{"id" => 2, "result" => ready})
 
-    for {bad, detail} <- [
-          {%{"instructionSources" => ["untrusted"]}, "review thread not isolated"},
-          {%{"thread" => %{"id" => "stored", "ephemeral" => false}},
+    for {bad, word, detail} <- [
+          {%{"instructionSources" => ["untrusted"]}, :review_not_isolated,
            "review thread not isolated"},
-          {%{"sandbox" => %{"type" => "readOnly", "networkAccess" => true}}, "permissions differ"}
+          {%{"thread" => %{"id" => "stored", "ephemeral" => false}}, :review_not_isolated,
+           "review thread not isolated"},
+          {%{"sandbox" => %{"type" => "readOnly", "networkAccess" => true}}, :incompatible,
+           "permissions differ"}
         ] do
-      assert {:error, {:incompatible, ^detail}} =
+      assert {:error, {^word, ^detail}} =
                Codex.native(s, %{"id" => 2, "result" => Map.merge(ready, bad)})
     end
   end
@@ -863,8 +868,18 @@ defmodule FermixCoding.CodexTest do
       "params" => %{"threadId" => "thread-A", "turn" => %{"id" => "x"}}
     }
 
-    assert {:error, :unexpected_turn} = Codex.native(idle, turn)
+    assert {:error, {:unexpected_turn, "turn started in stage idle"}} = Codex.native(idle, turn)
     assert {:ok, ^idle, []} = Codex.native(idle, message("thread/tokenUsage/updated", %{}))
+  end
+
+  test "a turn Codex starts beside the running one ends the turn as unexpected" do
+    other = message("turn/started", %{"turn" => %{"id" => "turn-2"}})
+
+    assert {:error, {:unexpected_turn, "turn started in stage running"}} =
+             Codex.native(ready(), other)
+
+    assert {:ok, _, []} =
+             Codex.native(ready(), message("turn/started", %{"turn" => %{"id" => "turn-1"}}))
   end
 
   test "native turn ids constrain steering, interruption, file decisions and completion" do

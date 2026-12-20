@@ -217,7 +217,10 @@ defmodule FermixCoding.Codex do
   # A retained thread waits for its next send. A request or a turn it
   # starts on its own is not Fermix's, and the engine unloads it.
   def native(%{stage: :idle}, %{"id" => _, "method" => _}), do: {:error, :unsupported_decision}
-  def native(%{stage: :idle}, %{"method" => "turn/started"}), do: {:error, :unexpected_turn}
+
+  def native(%{stage: :idle}, %{"method" => "turn/started"}),
+    do: Driver.refused(:unexpected_turn, "turn started in stage idle")
+
   def native(%{stage: :idle} = s, %{"method" => _}), do: {:ok, s, []}
 
   def native(s, %{"id" => _, "method" => _} = req) do
@@ -227,10 +230,11 @@ defmodule FermixCoding.Codex do
   def native(%{stage: :init} = s, %{"id" => 1, "result" => %{"userAgent" => agent}})
       when is_binary(agent) do
     # Any release is taken: the CLI is the user's own install, updated on its
-    # own. A frame this driver cannot read fails the turn as `incompatible`.
+    # own. A frame this driver cannot take ends the turn on the word for the
+    # check it failed (`Driver.refused/2`).
     if String.starts_with?(agent, "fermix/"),
       do: {:ok, %{s | stage: :opening}, [{:write, %{"method" => "initialized"}}, open(s)]},
-      else: Driver.incompatible("user agent names another client")
+      else: Driver.refused(:unexpected_turn, "user agent names another client")
   end
 
   def native(%{stage: :opening} = s, %{
@@ -250,8 +254,8 @@ defmodule FermixCoding.Codex do
 
       {:ok, %{s | stage: :bound, thread: id, ran: result["model"]}, [{:event, bound}]}
     else
-      {:error, :permission_mismatch} -> Driver.incompatible("permissions differ")
-      {:error, {:incompatible, _detail}} = refused -> refused
+      {:error, :permission_mismatch} -> Driver.refused(:incompatible, "permissions differ")
+      {:error, {_code, _detail}} = refused -> refused
     end
   end
 
@@ -354,10 +358,10 @@ defmodule FermixCoding.Codex do
   defp same_thread(s, id, thread) do
     cond do
       not (is_nil(s.requested) or id == s.requested) ->
-        Driver.incompatible("thread id differs")
+        Driver.refused(:binding_mismatch, "thread id differs")
 
       not (is_nil(s.fork_of) or thread["forkedFromId"] == s.fork_of) ->
-        Driver.incompatible("fork source differs")
+        Driver.refused(:binding_mismatch, "fork source differs")
 
       true ->
         :ok
@@ -371,20 +375,31 @@ defmodule FermixCoding.Codex do
     isolated? = thread["ephemeral"] == true and result["instructionSources"] in [nil, []]
 
     cond do
-      s.review and not isolated? -> Driver.incompatible("review thread not isolated")
-      result["cwd"] != s.cwd -> Driver.incompatible("folder differs")
-      status in ["active", "systemError"] -> Driver.incompatible("thread status #{status}")
-      true -> :ok
+      s.review and not isolated? ->
+        Driver.refused(:review_not_isolated, "review thread not isolated")
+
+      result["cwd"] != s.cwd ->
+        Driver.refused(:binding_mismatch, "folder differs")
+
+      status in ["active", "systemError"] ->
+        Driver.refused(:unexpected_turn, "thread status #{status}")
+
+      true ->
+        :ok
     end
   end
 
   defp same_model(s, result) do
     cond do
       not compatible?(s.model, result["model"]) ->
-        Driver.incompatible("model #{s.model} asked, #{Driver.named(result["model"])} reported")
+        Driver.refused(
+          :incompatible,
+          "model #{s.model} asked, #{Driver.named(result["model"])} reported"
+        )
 
       not compatible?(s.provider, result["modelProvider"]) ->
-        Driver.incompatible(
+        Driver.refused(
+          :incompatible,
           "model provider #{s.provider} asked, #{Driver.named(result["modelProvider"])} reported"
         )
 
@@ -428,7 +443,9 @@ defmodule FermixCoding.Codex do
   end
 
   defp started(%{turn: id} = s, id), do: {:ok, s, []}
-  defp started(_, _), do: {:error, :unexpected_turn}
+
+  defp started(%{stage: stage}, _id),
+    do: Driver.refused(:unexpected_turn, "turn started in stage #{stage}")
 
   defp notification(s, "turn/started", %{"turn" => %{"id" => id}}) when is_binary(id),
     do: started(s, id)
