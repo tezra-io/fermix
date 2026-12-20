@@ -23,5 +23,6 @@
 {"type":"coding_result","coding_v":1,"request_id":"r21","result":{"status":"stopping"}}
 {"type":"coding_result","coding_v":1,"request_id":"r22","result":{"notice_id":"notice_01","presented":true,"revision":4}}
 {"type":"coding_result","coding_v":1,"request_id":"r23","result":{"notice_id":"notice_01","read_revision":4}}
+{"type":"coding_result","coding_v":1,"request_id":"r24","result":{"choice_id":"choice_01","confirmation_id":"Y29uZmlybWF0aW9uIGZvciB0aGUgZml4dHVyZSAwMSE","decision_id":"decision_01","digest":"digest_01","rule":{"destination":"This project's local settings, for you only and not shared through git","impact":"Allow matching calls for you in future sessions in this project.","match":"Bash(mix test)","revoke":"Remove the matching rule in Claude Code permissions at the same scope."}}}
 {"type":"coding_notice","coding_v":1,"executor_id":"studio_02","notice_id":"notice_01","revision":1}
 {"type":"coding_inbox_changed","coding_v":1,"executor_id":"studio_02","notice_cursor":2}

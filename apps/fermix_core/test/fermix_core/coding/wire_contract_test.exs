@@ -40,7 +40,8 @@ defmodule FermixCore.Coding.WireContractTest do
     "r20" => "coding_turn_result",
     "r21" => "coding_cancel_result",
     "r22" => "coding_presented_result",
-    "r23" => "coding_read_result"
+    "r23" => "coding_read_result",
+    "r24" => "coding_rule_preview_result"
   }
   @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
   @companion @priv |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
@@ -126,7 +127,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 27
+    assert length(replies) == 28
 
     for frame <- replies do
       case frame do
@@ -727,9 +728,10 @@ defmodule FermixCore.Coding.WireRepliesTest do
   # The handles and clock readings the engine mints for each run. A golden
   # names them with fictitious values, so each is compared by where it
   # recurs, never by its value.
-  @minted ~w(action_window blob_id decision_id digest executor_id expires_at field_id file_id
-             folder_id id next_cursor notice_id permission_ids policy_revision project_id
-             selected_permission_id source_turn_id task_id thread_id turn_id)
+  @minted ~w(action_window blob_id choice_id confirmation_id decision_id digest executor_id
+             expires_at field_id file_id folder_id id next_cursor notice_id permission_ids
+             policy_revision project_id selected_permission_id source_turn_id task_id thread_id
+             turn_id)
 
   defmodule Transcriber do
     @moduledoc "A dictation backend the home finds configured."
@@ -1048,6 +1050,50 @@ defmodule FermixCore.Coding.WireRepliesTest do
     seen = %{"notice_id" => notice, "expected_rev" => shown}
     held(call(ctx.s, "presented", seen), "coding_presented_result", "r22")
     held(call(ctx.s, "read", seen), "coding_read_result", "r23")
+  end
+
+  # A rule preview carries the words the driver gives the rule it offers:
+  # here Claude Code's offer to always allow a command in this project.
+  test "a rule preview holds to its schema and its golden", ctx do
+    {folder, _, _} = granted(ctx.s)
+
+    offer = %{
+      "type" => "addRules",
+      "behavior" => "allow",
+      "destination" => "localSettings",
+      "rules" => [%{"toolName" => "Bash", "ruleContent" => "mix test"}]
+    }
+
+    asked = %{
+      "subtype" => "can_use_tool",
+      "tool_name" => "Bash",
+      "tool_use_id" => "call-1",
+      "input" => %{"command" => "mix test"},
+      "permission_suggestions" => [offer]
+    }
+
+    frame = %{"type" => "control_request", "request_id" => "ask-1", "request" => asked}
+    steps = [:handshake, :started, {:frame, frame}, {:read, "answers"}]
+    s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, CodingDriver.provider("claude", steps))}
+    sent = request(s, "turn", %{turn(folder) | "agent" => "claude"})
+    assert %{"task_id" => id, "turn_id" => turn} = send!(s, sent)
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    %{"pending" => [card], "revision" => rev} = call(s, "open", %{"task_id" => id})
+    choice = Enum.find(card["choices"], &(&1["kind"] == "save_rule"))
+
+    preview = %{
+      "task_id" => id,
+      "turn_id" => turn,
+      "expected_rev" => rev,
+      "decision_id" => card["decision_id"],
+      "choice_id" => choice["id"],
+      "digest" => card["digest"]
+    }
+
+    shown = held(call(s, "rule_preview", preview), "coding_rule_preview_result", "r24")
+    refute errors(Map.put(shown, "update", offer), "coding_rule_preview_result") == []
+    scoped = put_in(shown, ["rule", "scope"], "localSettings")
+    refute errors(scoped, "coding_rule_preview_result") == []
   end
 
   # A waiting card rides the open and live replies whole until the cards

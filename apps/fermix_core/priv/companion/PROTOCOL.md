@@ -1859,8 +1859,8 @@ transcript. The same file has a golden, each the engine's own reply with
 its handles renamed, for the `coding_hello`, `coding_notice` and
 `coding_inbox_changed` frames and for the status, children, options, files,
 preview, blob, findings, projects, folders, inbox, continue, grant, Send
-(`coding_turn`), Stop (`coding_cancel`), presented and read replies and the
-decision card, each held to a closed schema of its own
+(`coding_turn`), Stop (`coding_cancel`), presented, read and rule preview
+replies and the decision card, each held to a closed schema of its own
 (`coding_status_result` and so on, `coding_decision_card` for the card).
 Every history item, a `gap` included, carries an `item_id`. A
 live item (`coding_live_item`, in a `coding_live` or `coding_open` answer)
@@ -2133,8 +2133,9 @@ receipt without starting another turn.
 
 A choice marked `requires_confirmation` is persistent. Fetch
 `coding_rule_preview` with the same computer, binding, action window,
-task, turn, revision, decision, choice and digest. Display the returned
-`rule.match`. `rule.destination` (where the rule is saved), `impact` and
+task, turn, revision, decision, choice and digest. Its reply
+(`coding_rule_preview_result`) carries the `rule`, a `confirmation_id`
+and the decision, choice and digest it is for. Display `rule.match`. `rule.destination` (where the rule is saved), `impact` and
 `revoke` are plain words to show as given; none names a computer, so show
 which computer beside them. Require an explicit second confirmation. Only then send `coding_answer` with
 `confirmation_id` and a fresh request ID. This proof works only on that

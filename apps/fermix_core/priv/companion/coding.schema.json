@@ -5059,6 +5059,64 @@
         }
       }
     },
+    "coding_rule_preview_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rule",
+        "confirmation_id",
+        "decision_id",
+        "choice_id",
+        "digest"
+      ],
+      "properties": {
+        "rule": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "match",
+            "destination",
+            "impact",
+            "revoke"
+          ],
+          "properties": {
+            "match": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "destination": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "impact": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "revoke": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            }
+          }
+        },
+        "confirmation_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{43}$"
+        },
+        "decision_id": {
+          "$ref": "#/$defs/id"
+        },
+        "choice_id": {
+          "$ref": "#/$defs/id"
+        },
+        "digest": {
+          "$ref": "#/$defs/id"
+        }
+      }
+    },
     "through_seq": {
       "type": "integer",
       "minimum": 0,
