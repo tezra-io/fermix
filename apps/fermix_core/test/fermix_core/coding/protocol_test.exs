@@ -318,8 +318,8 @@ defmodule FermixCore.Coding.ProtocolTest do
 
     native = %{"request_id" => "req", "request" => call}
 
-    assert {:ok, _, [{:event, card}]} =
-             Approvals.receive_request(%{pending: %{}}, native)
+    session = %{pending: %{}, dir: "/orchard", home: nil, helper_calls: %{}, agents: %{}}
+    assert {:ok, _, [{:event, card}]} = Approvals.receive_request(session, native)
 
     run = %{thread_id: "thread", turn_id: shown["turn_id"], task_id: shown["task_id"]}
     assert {:ok, %{view: view}} = Decision.issue(card, run, "worker")

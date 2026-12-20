@@ -51,6 +51,7 @@ defmodule FermixCoding.Claude do
   def new(%{"cwd" => dir, "session_id" => id} = spec) when is_binary(id) and is_binary(dir) do
     %{
       dir: dir,
+      home: home(spec),
       id: id,
       stage: :cold,
       open: nil,
@@ -71,6 +72,11 @@ defmodule FermixCoding.Claude do
       prompt: nil
     }
   end
+
+  # The owner's home, as the CLI's environment names it, which a card
+  # writes as `~`: nil when the spec names none absolute.
+  defp home(%{"env" => %{"HOME" => "/" <> _ = home}}), do: home
+  defp home(_spec), do: nil
 
   @impl true
   def control(%{stage: :cold} = s, %{"type" => "open", "native_id" => id})

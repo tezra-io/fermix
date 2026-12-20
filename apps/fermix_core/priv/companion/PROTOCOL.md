@@ -2108,7 +2108,9 @@ fetch `coding_decision` using its ID before offering a response. A card's
 `item_id` is the `item_id` of the step it gates, live and in history, or
 null when that step is unknown; a request from inside a helper names the
 helper's step, since a helper's own steps never come on `coding_live`.
-Show that step as waiting, not running, while the card is open. Use only the
+Show that step as waiting, not running, while the card is open. A card
+names a path inside the session's folder from it (the folder itself as
+`.`) and any other path in full, the owner's home as `~`. Use only the
 displayed actions and field options. `coding_answer` must identify the
 exact turn, task revision, decision, digest, and selected choice. A taken
 answer replies `accepted: true` (`coding_answer_result`). Question

@@ -17,7 +17,7 @@ defmodule FermixCoding.Claude.Approvals do
       when is_binary(id) and is_binary(tool) and
              is_binary(use_id) and is_map(input) and map_size(s.pending) < 8 do
     with false <- Enum.any?(s.pending, fn {_, h} -> h.id == id or h.use_id == use_id end),
-         {:ok, kind, info, fields} <- describe(tool, input, call) do
+         {:ok, kind, info, fields} <- describe(tool, input, call, %{dir: s.dir, home: s.home}) do
       handle = %{id: id, use_id: use_id, input: input, tool: tool}
       info = Map.put(info, :item_id, gated(s, use_id))
       {card, pending} = Driver.question(kind, info, handle, fields)
@@ -44,7 +44,7 @@ defmodule FermixCoding.Claude.Approvals do
   defp traced(s, id, depth) when depth > 0 and is_map_key(s.agents, id), do: id
   defp traced(_s, _id, _depth), do: nil
 
-  defp describe("AskUserQuestion", %{"questions" => questions}, _)
+  defp describe("AskUserQuestion", %{"questions" => questions}, _, _)
        when is_list(questions) and length(questions) in 1..12 do
     fields =
       for %{"question" => q, "options" => options} = raw <- questions,
@@ -69,23 +69,24 @@ defmodule FermixCoding.Claude.Approvals do
       else: {:error, :invalid_question}
   end
 
-  defp describe("AskUserQuestion", _, _), do: {:error, :invalid_question}
+  defp describe("AskUserQuestion", _, _, _), do: {:error, :invalid_question}
 
   # Approving a plan only lets Claude leave plan mode: a card of its own
   # kind, whose detail is the plan's markdown. An input with any other key,
   # such as prompts it asks to be allowed, keeps the raw form.
-  defp describe("ExitPlanMode", %{"plan" => plan} = input, call) when is_binary(plan) do
+  defp describe("ExitPlanMode", %{"plan" => plan} = input, call, place)
+       when is_binary(plan) do
     if only?(input, ~w(plan planFilePath)) and String.trim(plan) != "" do
       choices = [{"allow_once", "Approve plan", :allow} | @deny]
       {:ok, "plan", %{title: "Review the plan", detail: plan, choices: choices}, []}
     else
-      permission("ExitPlanMode", input, call)
+      permission("ExitPlanMode", input, call, place)
     end
   end
 
-  defp describe(tool, input, call), do: permission(tool, input, call)
+  defp describe(tool, input, call, place), do: permission(tool, input, call, place)
 
-  defp permission(tool, input, call) do
+  defp permission(tool, input, call, place) do
     updates = rules(tool, call["permission_suggestions"])
     options = [{"allow_once", "Allow once", :allow}] ++ updates ++ @deny
 
@@ -95,7 +96,7 @@ defmodule FermixCoding.Claude.Approvals do
         else: options
 
     {title, detail} =
-      case readable(tool, input) do
+      case readable(tool, input, place) do
         {:ok, title, detail} -> {title, detail}
         :error -> {tool, raw(tool, input, call, updates)}
       end
@@ -116,24 +117,24 @@ defmodule FermixCoding.Claude.Approvals do
 
   # A readable card shows the whole action. An input with a key its form
   # does not show, such as a sandbox switch, keeps the raw form instead.
-  defp readable("Bash", %{"command" => command} = input) when is_binary(command) do
+  defp readable("Bash", %{"command" => command} = input, _place) when is_binary(command) do
     if only?(input, ~w(command description)),
       do: {:ok, command_title(input["description"]), command},
       else: :error
   end
 
-  defp readable("Write", %{"file_path" => path, "content" => text} = input)
+  defp readable("Write", %{"file_path" => path, "content" => text} = input, place)
        when is_binary(path) and is_binary(text) and map_size(input) == 2,
-       do: {:ok, "Write " <> Path.basename(path), path <> "\n\n" <> text}
+       do: {:ok, "Write " <> Path.basename(path), shown(path, place) <> "\n\n" <> text}
 
-  defp readable("Edit", %{"file_path" => path} = input) when is_binary(path) do
+  defp readable("Edit", %{"file_path" => path} = input, place) when is_binary(path) do
     case change(Map.delete(input, "file_path")) do
-      {:ok, lines} -> {:ok, "Edit " <> Path.basename(path), path <> "\n" <> lines}
+      {:ok, lines} -> {:ok, "Edit " <> Path.basename(path), shown(path, place) <> "\n" <> lines}
       :error -> :error
     end
   end
 
-  defp readable("MultiEdit", %{"file_path" => path, "edits" => edits} = input)
+  defp readable("MultiEdit", %{"file_path" => path, "edits" => edits} = input, place)
        when is_binary(path) and is_list(edits) and length(edits) in 1..64 and
               map_size(input) == 2 do
     changes = Enum.map(edits, &change/1)
@@ -141,15 +142,16 @@ defmodule FermixCoding.Claude.Approvals do
     if Enum.all?(changes, &match?({:ok, _}, &1)),
       do:
         {:ok, "Edit " <> Path.basename(path),
-         path <> "\n" <> Enum.map_join(changes, "\n\n", &elem(&1, 1))},
+         shown(path, place) <> "\n" <> Enum.map_join(changes, "\n\n", &elem(&1, 1))},
       else: :error
   end
 
-  defp readable("NotebookEdit", %{"notebook_path" => path, "new_source" => text} = input)
+  defp readable("NotebookEdit", %{"notebook_path" => path, "new_source" => text} = input, place)
        when is_binary(path) and is_binary(text) and map_size(input) == 2,
-       do: {:ok, "Edit " <> Path.basename(path), path <> "\n" <> prefixed("+ ", text)}
+       do:
+         {:ok, "Edit " <> Path.basename(path), shown(path, place) <> "\n" <> prefixed("+ ", text)}
 
-  defp readable("Skill", %{"skill" => name} = input)
+  defp readable("Skill", %{"skill" => name} = input, _place)
        when is_binary(name) and byte_size(name) in 1..120 do
     args = Map.get(input, "args", "")
 
@@ -158,7 +160,7 @@ defmodule FermixCoding.Claude.Approvals do
       else: :error
   end
 
-  defp readable("WebFetch", %{"url" => url, "prompt" => prompt} = input)
+  defp readable("WebFetch", %{"url" => url, "prompt" => prompt} = input, _place)
        when is_binary(url) and is_binary(prompt) and map_size(input) == 2 do
     case URI.parse(url) do
       %URI{host: host} when is_binary(host) and host != "" ->
@@ -169,15 +171,19 @@ defmodule FermixCoding.Claude.Approvals do
     end
   end
 
-  defp readable("WebSearch", %{"query" => query} = input)
+  defp readable("WebSearch", %{"query" => query} = input, _place)
        when is_binary(query) and map_size(input) == 1,
        do: {:ok, "Search the web", query}
 
-  defp readable("Read", %{"file_path" => path} = input)
+  defp readable("Read", %{"file_path" => path} = input, place)
        when is_binary(path) and map_size(input) == 1,
-       do: {:ok, "Read " <> Path.basename(path), path}
+       do: {:ok, "Read " <> Path.basename(path), shown(path, place)}
 
-  defp readable(_, _), do: :error
+  defp readable(_, _, _), do: :error
+
+  # A card names a path from the session's folder, or in full outside it
+  # (`Driver.shown_path/3`); what goes back to Claude keeps the path it gave.
+  defp shown(path, %{dir: dir, home: home}), do: Driver.shown_path(path, dir, home)
 
   defp command_title(text) when is_binary(text) and byte_size(text) in 1..120, do: text
   defp command_title(_), do: "Run a command"

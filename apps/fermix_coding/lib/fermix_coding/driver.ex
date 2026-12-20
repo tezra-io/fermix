@@ -106,6 +106,38 @@ defmodule FermixCoding.Driver do
     item(kind, fields)
   end
 
+  @doc """
+  A path as a card shows it. One inside the session's folder `dir` is
+  written from it, the folder itself as `.`; any other stays absolute, one
+  under the owner's `home` written from `~`. Paths compare as text with
+  `.` and `..` resolved and no trailing slash: the folder is the physical
+  one the engine resolved, so the file system is never asked. A path
+  already written from `~` is shown as written. Only a card shows this:
+  what goes back to the CLI keeps the path it gave.
+  """
+  @spec shown_path(String.t(), String.t(), String.t() | nil) :: String.t()
+  def shown_path("~" <> _ = path, "/" <> _, _home), do: path
+
+  def shown_path(path, "/" <> _ = dir, home)
+      when is_binary(path) and (is_nil(home) or (is_binary(home) and home != "")) do
+    full = Path.expand(path, dir)
+    folder = Path.expand(dir)
+    root = if is_binary(home), do: Path.expand(home, "/")
+
+    cond do
+      full == folder -> "."
+      within?(full, folder) -> String.replace_prefix(full, below(folder), "")
+      is_nil(root) -> full
+      full == root -> "~"
+      within?(full, root) -> "~/" <> String.replace_prefix(full, below(root), "")
+      true -> full
+    end
+  end
+
+  defp within?(path, folder), do: String.starts_with?(path, below(folder))
+  defp below("/"), do: "/"
+  defp below(folder), do: folder <> "/"
+
   @spec text(term(), pos_integer()) :: String.t()
   def text(value, limit) when is_integer(limit) and limit > 0 do
     if is_binary(value), do: String.slice(value, 0, limit), else: ""

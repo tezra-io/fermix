@@ -864,7 +864,7 @@ defmodule FermixCoding.ClaudeTest do
     assert {shown["kind"], shown["title"]} == {"edit", "Edit tip.py"}
 
     assert shown["detail"] ==
-             "/project/src/tip.py\n- def tip(x):\n-     return x\n+ def tip(x):\n+     return x * 0.2"
+             "src/tip.py\n- def tip(x):\n-     return x\n+ def tip(x):\n+     return x * 0.2"
 
     every = card(s, "Edit", Map.put(edit, "replace_all", true))
     assert String.ends_with?(every["detail"], "\n+     return x * 0.2\nReplace every match")
@@ -879,20 +879,25 @@ defmodule FermixCoding.ClaudeTest do
 
     shown = card(s, "MultiEdit", multi)
     assert shown["title"] == "Edit a.txt"
-    assert shown["detail"] == "/project/a.txt\n- one\n+ 1\n\n- two\n+ 2\nReplace every match"
+    assert shown["detail"] == "a.txt\n- one\n+ 1\n\n- two\n+ 2\nReplace every match"
   end
 
   test "a write card shows the path and the whole content, and an odd shape stays raw" do
     {s, _} = running()
     write = card(s, "Write", %{"file_path" => "/project/notes.md", "content" => "# Notes\nHi\n"})
 
-    assert {write["title"], write["detail"]} ==
-             {"Write notes.md", "/project/notes.md\n\n# Notes\nHi\n"}
+    assert {write["title"], write["detail"]} == {"Write notes.md", "notes.md\n\n# Notes\nHi\n"}
 
     notebook =
       card(s, "NotebookEdit", %{"notebook_path" => "/p/a.ipynb", "new_source" => "x = 1"})
 
     assert {notebook["title"], notebook["detail"]} == {"Edit a.ipynb", "/p/a.ipynb\n+ x = 1"}
+
+    # A path outside the folder stays whole, the owner's home written as ~.
+    homed = %{s | home: "/Users/reader"}
+    settings = %{"file_path" => "/Users/reader/.claude/settings.json", "content" => "{}"}
+    outside = card(homed, "Write", settings)
+    assert outside["detail"] == "~/.claude/settings.json\n\n{}"
 
     odd = %{"file_path" => "/project/notes.md", "content" => 42}
     raw = card(s, "Write", odd)
@@ -935,6 +940,8 @@ defmodule FermixCoding.ClaudeTest do
 
     read = card(s, "Read", %{"file_path" => "/elsewhere/notes/plan.txt"})
     assert {read["title"], read["detail"]} == {"Read plan.txt", "/elsewhere/notes/plan.txt"}
+    inside = card(s, "Read", %{"file_path" => "/project/.claude/settings.local.json"})
+    assert inside["detail"] == ".claude/settings.local.json"
 
     for {tool, odd} <- [
           {"WebFetch", %{"url" => "not a link", "prompt" => "Read it"}},
