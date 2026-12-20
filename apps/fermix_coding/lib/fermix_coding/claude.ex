@@ -69,7 +69,9 @@ defmodule FermixCoding.Claude do
       usage: nil,
       failure: nil,
       own_turn: nil,
-      prompt: nil
+      prompt: nil,
+      name: nil,
+      naming: nil
     }
   end
 
@@ -78,11 +80,14 @@ defmodule FermixCoding.Claude do
   defp home(%{"env" => %{"HOME" => "/" <> _ = home}}), do: home
   defp home(_spec), do: nil
 
+  # A new session's name, if the engine gives one, goes in with its first
+  # message (`named/2`).
   @impl true
-  def control(%{stage: :cold} = s, %{"type" => "open", "native_id" => id})
+  def control(%{stage: :cold} = s, %{"type" => "open", "native_id" => id} = open)
       when is_nil(id) or id == s.id do
     key = Driver.token()
-    {:ok, %{s | stage: :opening, open: key}, [request(key, "initialize")]}
+    name = open["title"]
+    {:ok, %{s | stage: :opening, open: key, name: name}, [request(key, "initialize")]}
   end
 
   # A retained session takes the next send as a turn of its own. While a
@@ -149,15 +154,44 @@ defmodule FermixCoding.Claude do
   defp next_turn(s), do: s
 
   defp sent(%{own_turn: :running} = s, user), do: {:ok, %{s | prompt: user}, []}
-  defp sent(s, user), do: {:ok, %{s | stage: :sent}, [{:write, user}]}
+  defp sent(s, user), do: named(%{s | stage: :sent}, [{:write, user}])
 
-  defp request(key, subtype),
+  # A new session's name follows its first message, as a session Claude Code
+  # holds no message of yet has nothing to keep a name with, and the turn
+  # never waits for its answer (`native/2`).
+  defp named(%{name: nil} = s, writes), do: {:ok, s, writes}
+
+  defp named(s, writes) do
+    key = Driver.token()
+    rename = request(key, "rename_session", %{"title" => s.name})
+    {:ok, %{s | name: nil, naming: key}, writes ++ [rename]}
+  end
+
+  defp request(key, subtype, fields \\ %{}),
     do:
       {:write,
-       %{"type" => "control_request", "request_id" => key, "request" => %{"subtype" => subtype}}}
+       %{
+         "type" => "control_request",
+         "request_id" => key,
+         "request" => Map.put(fields, "subtype", subtype)
+       }}
 
   @impl true
   def native(%{stage: :done} = s, _frame), do: {:ok, s, []}
+
+  # The answer to a new session's name, whenever it comes: the engine hears
+  # of a refusal, and the turn runs on either way.
+  def native(%{naming: key} = s, %{
+        "type" => "control_response",
+        "response" => %{"request_id" => key} = answer
+      })
+      when is_binary(key) do
+    answered = %{s | naming: nil}
+
+    if answer["subtype"] == "success",
+      do: {:ok, answered, []},
+      else: Driver.rejected(answered, "rename")
+  end
 
   # A retained session waits for its next send. A turn it starts on its
   # own is not Fermix's, and the engine unloads it.
@@ -493,11 +527,15 @@ defmodule FermixCoding.Claude do
   end
 
   defp prompt_in(%{prompt: nil} = s), do: {:ok, s, []}
-  defp prompt_in(s), do: {:ok, %{s | stage: :sent, prompt: nil}, [{:write, s.prompt}]}
+  defp prompt_in(s), do: named(%{s | stage: :sent, prompt: nil}, [{:write, s.prompt}])
 
-  # Nothing of the turn runs on: no task, question or stop. The session can
-  # take the next send as it is, so the result says it may stay loaded.
-  defp quiet?(s), do: s.tasks == %{} and s.pending == %{} and not s.stopped and not s.review
+  # Nothing of the turn runs on: no task, question, stop or unanswered name.
+  # The session can take the next send as it is, so the result says it may
+  # stay loaded.
+  defp quiet?(s),
+    do:
+      s.tasks == %{} and s.pending == %{} and not s.stopped and not s.review and
+        is_nil(s.naming)
 
   defp rest(s, usage) do
     done = {:event, %{"type" => "result", "outcome" => "completed", "idle" => true}}

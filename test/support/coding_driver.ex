@@ -1,6 +1,7 @@
 defmodule FermixTestSupport.CodingDriver do
   @moduledoc "Disposable execution computer with a real worker and a deterministic native event stream."
   import ExUnit.Callbacks, only: [start_supervised!: 1]
+  alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.WorkerManager
 
   @spec options() :: keyword()
@@ -75,6 +76,9 @@ defmodule FermixTestSupport.CodingDriver do
   whose `@@FILL@@` is that many bytes of filler, read the driver's next
   line into a file of the checkout, write a file of the checkout as the
   vendor's CLI would, or answer a handshake as the vendor's CLI does.
+  `{:started, answer}` starts the native turn as `:started` does, and
+  answers the name a new session sends beside its first message with
+  `answer`: `:accepted` (what `:started` does), `:refused` or never.
   """
   @type step ::
           {:frame, map()}
@@ -85,6 +89,7 @@ defmodule FermixTestSupport.CodingDriver do
           | {:exit, 0..255}
           | :handshake
           | :started
+          | {:started, :accepted | :refused | :unanswered}
 
   @doc "The native session a scripted Claude Code turn opens."
   @spec claude_session() :: String.t()
@@ -99,14 +104,17 @@ defmodule FermixTestSupport.CodingDriver do
   driver of `vendor`, as Claude Code's stream-json or Codex's app-server
   would write them. `:handshake` answers the driver's opening requests and
   `:started` reads the prompt into `sent` and starts the native turn, so a
-  test scripts only what the turn does. `{:stderr, text}` writes a line to
+  test scripts only what the turn does. A new session also sends its name
+  (`Live.cli_title/1`), which `:started` reads into `renamed` and accepts
+  once the native turn has started. `{:stderr, text}` writes a line to
   the CLI's stderr and `{:exit, code}` ends the CLI with that status.
   """
   @spec provider(String.t(), [step()], map()) :: (map(), map(), keyword() -> {:ok, map()})
   def provider(vendor, steps, extra \\ %{})
       when vendor in ["claude", "codex"] and is_list(steps) and is_map(extra) do
-    fn task, _request, _opts ->
-      lines = Enum.map(steps, &step(vendor, &1, task.cwd))
+    fn task, request, _opts ->
+      named? = is_binary(Live.cli_title(Map.put(task, :action, request["intent"])))
+      lines = Enum.map(steps, &line(vendor, &1, task.cwd, named?))
       script = Enum.join(["set -eu" | lines], "\n")
       base = %{program: "/bin/sh", argv: ["-c", script], env: %{}, cwd: task.cwd}
       {:ok, base |> Map.merge(native(vendor)) |> Map.merge(extra)}
@@ -115,6 +123,10 @@ defmodule FermixTestSupport.CodingDriver do
 
   defp native("claude"), do: %{driver: "claude", resume_claim: true, session_id: @session}
   defp native("codex"), do: %{driver: "codex", steer: true}
+
+  defp line(vendor, :started, cwd, named?), do: started(vendor, :accepted, cwd, named?)
+  defp line(vendor, {:started, answer}, cwd, named?), do: started(vendor, answer, cwd, named?)
+  defp line(vendor, step, cwd, _named?), do: step(vendor, step, cwd)
 
   defp step(_vendor, {:frame, frame}, _cwd), do: print(frame)
 
@@ -144,19 +156,6 @@ defmodule FermixTestSupport.CodingDriver do
     """
   end
 
-  defp step("claude", :started, cwd) do
-    init = %{
-      "type" => "system",
-      "subtype" => "init",
-      "session_id" => @session,
-      "cwd" => cwd,
-      "permissionMode" => "default",
-      "model" => "fixture-model"
-    }
-
-    step("claude", {:read, "sent"}, cwd) <> "\n" <> print(init)
-  end
-
   defp step("codex", :handshake, cwd) do
     thread = %{
       "id" => 2,
@@ -183,10 +182,54 @@ defmodule FermixTestSupport.CodingDriver do
     )
   end
 
-  defp step("codex", :started, cwd) do
-    step("codex", {:read, "sent"}, cwd) <>
-      "\n" <> print(%{"id" => 3, "result" => %{"turn" => %{"id" => "turn-A"}}})
+  # The prompt, then for a new session its name, then the native turn's
+  # start, then the answer to the name, if any, while the turn runs.
+  defp started(vendor, answer, cwd, named?) when answer in [:accepted, :refused, :unanswered] do
+    prompt = step(vendor, {:read, "sent"}, cwd)
+
+    if named?,
+      do: Enum.join([prompt, name(), opened(vendor, cwd), answer(vendor, answer)], "\n"),
+      else: prompt <> "\n" <> opened(vendor, cwd)
   end
+
+  # The name's request ID, which its answer echoes.
+  defp name do
+    ~S"""
+    IFS= read -r name; printf '%s\n' "$name" >> renamed
+    key=$(printf '%s' "$name" | sed -E 's/.*"request_id":"([^"]+)".*/\1/; s/^\{"id":([0-9]+),.*/\1/')
+    """
+  end
+
+  defp opened("claude", cwd) do
+    print(%{
+      "type" => "system",
+      "subtype" => "init",
+      "session_id" => @session,
+      "cwd" => cwd,
+      "permissionMode" => "default",
+      "model" => "fixture-model"
+    })
+  end
+
+  defp opened("codex", _cwd),
+    do: print(%{"id" => 3, "result" => %{"turn" => %{"id" => "turn-A"}}})
+
+  defp answer(_vendor, :unanswered), do: ":"
+
+  defp answer("claude", :accepted),
+    do: ~S"""
+    printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s"}}\n' "$key"
+    """
+
+  defp answer("claude", :refused),
+    do: ~S"""
+    printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"invented refusal"}}\n' "$key"
+    """
+
+  defp answer("codex", :accepted), do: ~S(printf '{"id":%s,"result":{}}\n' "$key")
+
+  defp answer("codex", :refused),
+    do: ~S(printf '{"id":%s,"error":{"code":-32600,"message":"invented refusal"}}\n' "$key")
 
   defp print(frame), do: "printf '%s\\n' " <> shell(Jason.encode!(frame))
   defp shell(text), do: "'" <> String.replace(text, "'", ~S('\'')) <> "'"

@@ -166,8 +166,9 @@ defmodule FermixCore.Coding.NativeTurnTest do
     %{s: s, project: project, db: db}
   end
 
-  # Starts a turn for `agent` whose CLI is `steps`; returns its receipt.
-  defp start(ctx, agent, steps) do
+  # Starts a turn for `agent` whose CLI is `steps` with the prompt `text`;
+  # returns its receipt.
+  defp start(ctx, agent, steps, text \\ "Check the totals") do
     s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, CodingDriver.provider(agent, steps))}
 
     assert {:ok, %{"folders" => [%{"folder_id" => folder, "revision" => rev}]}} =
@@ -177,7 +178,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert {:ok, _} = Service.call(s, grant)
 
     turn = %{
-      "text" => "Check the totals",
+      "text" => text,
       "intent" => "start",
       "agent" => agent,
       "account_id" => "userA",
@@ -579,7 +580,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
       "params" => %{"threadId" => "thread-A", "turnId" => "turn-A", "command" => "make"}
     }
 
-    refused = %{"id" => 4, "error" => %{"code" => -32_600, "message" => "no active turn"}}
+    refused = %{"id" => 5, "error" => %{"code" => -32_600, "message" => "no active turn"}}
     done = %{"turn" => %{"id" => "turn-A", "status" => "completed"}}
 
     steps = [
@@ -601,7 +602,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert {:error, :steering_unavailable} = steer(ctx, receipt, "Also check the log")
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
     assert %{"last_result" => "completed", "failure" => nil} = detail(ctx, id)
-    assert [%{"id" => 4, "method" => "turn/steer"}] = lines(ctx, "steers")
+    assert [%{"id" => 5, "method" => "turn/steer"}] = lines(ctx, "steers")
   end
 
   defp live_items(ctx, id) do
@@ -653,7 +654,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
   end
 
   test "a steer is shown as the owner's words only once Codex takes it", ctx do
-    taken = %{"id" => 4, "result" => %{"turnId" => "turn-A"}}
+    taken = %{"id" => 5, "result" => %{"turnId" => "turn-A"}}
     assert {receipt, {:ok, %{"accepted" => true}}} = steered(ctx, taken)
     assert [%{"text" => "Also check the log"} = said] = live_items(ctx, receipt["task_id"])
     # Codex names the message only later, on an item of its own, so the
@@ -665,7 +666,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
   end
 
   test "a steer Codex refuses while its turn runs is refused and never shown", ctx do
-    refused = %{"id" => 4, "error" => %{"code" => -32_600, "message" => "turn mismatch"}}
+    refused = %{"id" => 5, "error" => %{"code" => -32_600, "message" => "turn mismatch"}}
     assert {receipt, {:error, :steering_unavailable}} = steered(ctx, refused)
     assert [] = live_items(ctx, receipt["task_id"])
     stop(ctx, receipt)
@@ -691,7 +692,8 @@ defmodule FermixCore.Coding.NativeTurnTest do
     Service.call(s, request(s, "turn", Map.put_new(fields, "text", "Check the totals")))
   end
 
-  # Codex opening native thread `thread` in `cwd` and starting its turn.
+  # Codex opening native thread `thread` in `cwd`, starting its turn and
+  # taking the name the new thread sends beside it.
   defp opening(thread, cwd) do
     opened = %{
       "thread" => %{"id" => thread},
@@ -710,7 +712,9 @@ defmodule FermixCore.Coding.NativeTurnTest do
       {:read, "sessions"},
       {:frame, %{"id" => 2, "result" => opened}},
       {:read, "sent"},
-      {:frame, %{"id" => 3, "result" => %{"turn" => %{"id" => "turn-A"}}}}
+      {:read, "renamed"},
+      {:frame, %{"id" => 3, "result" => %{"turn" => %{"id" => "turn-A"}}}},
+      {:frame, %{"id" => 4, "result" => %{}}}
     ]
   end
 
@@ -754,8 +758,8 @@ defmodule FermixCore.Coding.NativeTurnTest do
   defp resident, do: [:handshake, :started, {:frame, done("turn-A")}, {:read, "next"}]
 
   # A retained session on the checkout; returns its task and live owner.
-  defp retained(ctx, steps) do
-    id = start(ctx, "codex", steps)["task_id"]
+  defp retained(ctx, steps, agent \\ "codex") do
+    id = start(ctx, agent, steps)["task_id"]
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
     {pid, _} = owner(ctx, id)
     assert %{rest: {:idle, _}} = :sys.get_state(pid)
@@ -769,7 +773,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
       :started,
       {:frame, done("turn-A")},
       {:read, "next"},
-      {:frame, %{"id" => 4, "result" => %{"turn" => %{"id" => "turn-B"}}}},
+      {:frame, %{"id" => 5, "result" => %{"turn" => %{"id" => "turn-B"}}}},
       {:frame, done("turn-B")},
       {:read, "end"}
     ]
@@ -796,8 +800,90 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert %{stream: %{pgid: ^pgid}, rest: {:idle, _}} = :sys.get_state(pid)
     assert {^pid, {:idle, _}} = owner(ctx, id)
     assert [_one_launch] = lines(ctx, "sessions")
-    assert [%{"id" => 4, "method" => "turn/start"} = sent] = lines(ctx, "next")
+    assert [%{"id" => 5, "method" => "turn/start"} = sent] = lines(ctx, "next")
     assert Jason.encode!(sent) =~ "And the tax"
+  end
+
+  test "a new Claude session takes its prompt's title as its name, answered while its turn runs",
+       ctx do
+    steps = [:handshake, :started, {:frame, claude_result()}, {:read, "next"}]
+    {id, _pid} = retained(ctx, steps, "claude")
+    assert [%{"type" => "user"}] = lines(ctx, "sent")
+
+    assert [
+             %{
+               "type" => "control_request",
+               "request" => %{"subtype" => "rename_session", "title" => "Check the totals"}
+             }
+           ] = lines(ctx, "renamed")
+
+    assert %{"title" => "Check the totals"} = detail(ctx, id)
+  end
+
+  test "a new Claude session's turn never waits for its name to be answered", ctx do
+    steps = [:handshake, {:started, :unanswered}, {:frame, claude_result()}, {:read, "rest"}]
+    id = start(ctx, "claude", steps)["task_id"]
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert %{"last_result" => "completed", "failure" => nil} = detail(ctx, id)
+    assert [%{"request" => %{"subtype" => "rename_session"}}] = lines(ctx, "renamed")
+  end
+
+  test "a new Codex thread takes its prompt's title as its name beside its first turn", ctx do
+    {_id, _pid} = retained(ctx, resident())
+    params = %{"threadId" => "thread-A", "name" => "Check the totals"}
+
+    assert [%{"id" => 4, "method" => "thread/name/set", "params" => ^params}] =
+             lines(ctx, "renamed")
+  end
+
+  for agent <- ["claude", "codex"] do
+    test "a name #{agent} refuses is logged once, and the turn runs on to its end", ctx do
+      agent = unquote(agent)
+      ended = if agent == "claude", do: claude_result(), else: done("turn-A")
+      steps = [:handshake, {:started, :refused}, {:frame, ended}, {:read, "rest"}]
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          receipt = start(ctx, agent, steps)
+          id = receipt["task_id"]
+          assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+          send(self(), {:turn, receipt["turn_id"]})
+        end)
+
+      assert_received {:turn, turn}
+      assert [line] = log |> String.split("\n") |> Enum.filter(&(&1 =~ turn and &1 =~ "name"))
+      assert line =~ "[warning]" and line =~ agent and line =~ "rename_refused"
+      refute line =~ "invented refusal"
+    end
+  end
+
+  test "a prompt with nothing to show names no session, and leaves the next request ID free",
+       ctx do
+    steps = [
+      :handshake,
+      :started,
+      {:frame, done("turn-A")},
+      {:read, "next"},
+      {:frame, %{"id" => 4, "result" => %{"turn" => %{"id" => "turn-B"}}}},
+      {:frame, done("turn-B")},
+      {:read, "end"}
+    ]
+
+    id = start(ctx, "codex", steps, "\u200B")["task_id"]
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert %{"title" => "New session"} = detail(ctx, id)
+
+    fields = %{
+      "intent" => "continue",
+      "task_id" => id,
+      "text" => "And the tax",
+      "expected_rev" => detail(ctx, id)["revision"]
+    }
+
+    assert {:ok, _} = turn(ctx, "codex", steps, fields)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert [%{"id" => 4, "method" => "turn/start"}] = lines(ctx, "next")
+    refute File.exists?(Path.join(ctx.project, "renamed"))
   end
 
   test "a Send with choices the kept session was not loaded with unloads it and loads afresh",

@@ -109,6 +109,7 @@ defmodule FermixCoding.Codex do
       provider: spec["model_provider"],
       requested: nil,
       fork_of: nil,
+      name: nil,
       thread: nil,
       turn: nil,
       stage: :cold,
@@ -128,15 +129,19 @@ defmodule FermixCoding.Codex do
   defp home(_spec), do: nil
 
   @impl true
-  # A fork names the thread it copies and opens no thread of its own.
-  def control(%{stage: :cold} = s, %{"type" => "open", "native_id" => nil, "fork_of" => source})
+  # A fork names the thread it copies and opens no thread of its own. A new
+  # thread's name, if the engine gives one, goes with its first turn.
+  def control(
+        %{stage: :cold} = s,
+        %{"type" => "open", "native_id" => nil, "fork_of" => source} = open
+      )
       when is_binary(source),
-      do: initialize(s, nil, source)
+      do: initialize(%{s | name: open["title"]}, nil, source)
 
   def control(%{stage: :cold} = s, %{"type" => "open", "native_id" => id} = open)
       when (is_nil(id) or is_binary(id)) and
              (not is_map_key(open, "fork_of") or :erlang.map_get("fork_of", open) == nil),
-      do: initialize(s, id, nil)
+      do: initialize(%{s | name: open["title"]}, id, nil)
 
   # The first turn starts with the request ID the opening leaves free; a
   # retained thread's next turn takes the next free ID.
@@ -152,7 +157,7 @@ defmodule FermixCoding.Codex do
 
       {id, counter} = if stage == :idle, do: {s.counter, s.counter + 1}, else: {3, s.counter}
       next = %{s | stage: :sent, starting: id, counter: counter, patches: %{}, commands: %{}}
-      {:ok, next, [rpc(id, "turn/start", args)]}
+      named(next, [rpc(id, "turn/start", args)])
     end
   end
 
@@ -180,6 +185,17 @@ defmodule FermixCoding.Codex do
   defp sent(s, control, method, params) do
     next = %{s | counter: s.counter + 1, controls: Map.put(s.controls, s.counter, control)}
     {:ok, next, [rpc(s.counter, method, params)]}
+  end
+
+  # A new thread's name follows its first turn's start, as Codex keeps a new
+  # thread only from its first message on. It is a control of its own: the
+  # turn never waits for its answer.
+  defp named(%{name: nil} = s, writes), do: {:ok, s, writes}
+
+  defp named(s, writes) do
+    params = %{"threadId" => s.thread, "name" => s.name}
+    {:ok, next, rename} = sent(%{s | name: nil}, "rename", "thread/name/set", params)
+    {:ok, next, writes ++ rename}
   end
 
   defp initialize(s, id, source) do

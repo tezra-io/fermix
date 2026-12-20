@@ -1,6 +1,7 @@
 defmodule FermixCore.Coding.PromptTitleTest do
   use ExUnit.Case, async: true
   alias FermixCore.Coding.Executor.Execution
+  alias FermixCore.Coding.Executor.Live
 
   test "a title is the prompt's first line with anything to show, its whitespace collapsed" do
     assert Execution.prompt_title("Fix the totals") == "Fix the totals"
@@ -52,5 +53,22 @@ defmodule FermixCore.Coding.PromptTitleTest do
 
     assert Execution.prompt_title("Übersetze die Überschrift ins Japanische: 見出し") ==
              "Übersetze die Überschrift ins Japanische: 見出し"
+  end
+
+  test "a session the CLI opens new takes its title as the CLI's name, never a stand-in" do
+    new = %{native_id: nil, action: "start", title: "Check the totals", agent: "codex"}
+    assert Live.cli_title(new) == "Check the totals"
+    assert Live.cli_title(%{new | action: "build"}) == "Check the totals"
+    assert Live.cli_title(%{new | action: "fork", agent: "claude"}) == "Check the totals"
+
+    for stand_in <- [
+          %{new | title: "New session"},
+          %{new | title: "Codex session"},
+          %{new | title: "Claude Code session", agent: "claude"},
+          %{new | native_id: "thread-A", action: "continue"},
+          %{new | action: "review_once"}
+        ] do
+      assert Live.cli_title(stand_in) == nil, inspect(stand_in)
+    end
   end
 end

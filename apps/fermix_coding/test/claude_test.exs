@@ -3,7 +3,7 @@ defmodule FermixCoding.ClaudeTest do
   alias FermixCoding.Claude
   alias FermixCoding.Driver
 
-  defp opened(mode, spec \\ %{}) do
+  defp opened(mode, spec \\ %{}, open \\ %{}) do
     id = Driver.uuid()
 
     s =
@@ -14,7 +14,8 @@ defmodule FermixCoding.ClaudeTest do
         )
       )
 
-    assert {:ok, s, [{:write, init}]} = Claude.control(s, %{"type" => "open", "native_id" => nil})
+    open = Map.merge(%{"type" => "open", "native_id" => nil}, open)
+    assert {:ok, s, [{:write, init}]} = Claude.control(s, open)
     assert init["request"]["subtype"] == "initialize"
 
     response = %{
@@ -1397,6 +1398,74 @@ defmodule FermixCoding.ClaudeTest do
 
     assert {:ok, %{usage: nil, held: 0}, [{:event, %{"native_turn" => ^turn}}]} =
              Claude.native(next, follow_up(id))
+  end
+
+  # A new session opened with the name `title`, its first message sent.
+  defp named(title) do
+    {s, id, init} = opened("manual", %{}, %{"title" => title})
+    assert {:ok, s, [{:event, %{"type" => "bound"}}]} = Claude.native(s, init)
+
+    assert {:ok, s, [{:write, %{"type" => "user"}}, {:write, rename}]} =
+             Claude.control(s, %{"type" => "send", "text" => "Check the totals"})
+
+    assert %{
+             "type" => "control_request",
+             "request_id" => key,
+             "request" => %{"subtype" => "rename_session", "title" => ^title}
+           } = rename
+
+    {s, id, key}
+  end
+
+  defp renamed(key, "success"),
+    do: %{
+      "type" => "control_response",
+      "response" => %{"subtype" => "success", "request_id" => key}
+    }
+
+  defp renamed(key, "error"),
+    do: %{
+      "type" => "control_response",
+      "response" => %{"subtype" => "error", "request_id" => key, "error" => "invented refusal"}
+    }
+
+  test "a new session's name follows its first message, and the turn never waits for it" do
+    {s, id, key} = named("Check the totals")
+    assert {:ok, s, [{:event, %{"type" => "started"}}]} = Claude.native(s, follow_up(id))
+    assert {:ok, s, []} = Claude.native(s, renamed(key, "success"))
+
+    assert {:ok, %{stage: :idle} = idle, [_, {:event, %{"idle" => true}}]} =
+             Claude.native(s, answered(id, 30))
+
+    # The name goes once: the next message goes alone.
+    assert {:ok, _, [{:write, %{"type" => "user"}}]} =
+             Claude.control(idle, %{"type" => "send", "text" => "Again"})
+  end
+
+  test "a name Claude Code refuses is the engine's to hear, and the turn runs on" do
+    {s, id, key} = named("Check the totals")
+    assert {:ok, s, [{:event, %{"type" => "started"}}]} = Claude.native(s, follow_up(id))
+
+    assert {:ok, s,
+            [
+              {:event,
+               %{"type" => "rejected", "control" => "rename", "reason" => "rename_refused"}}
+            ]} =
+             Claude.native(s, renamed(key, "error"))
+
+    assert {:ok, %{stage: :idle}, [_, {:event, %{"idle" => true}}]} =
+             Claude.native(s, answered(id, 30))
+  end
+
+  test "a turn whose name is still unanswered completes, and leaves the session unloaded" do
+    {s, id, key} = named("Check the totals")
+    assert {:ok, s, [{:event, %{"type" => "started"}}]} = Claude.native(s, follow_up(id))
+
+    assert {:ok, %{stage: :done} = done, [_, {:event, %{"outcome" => "completed"} = result}]} =
+             Claude.native(s, answered(id, 30))
+
+    refute Map.has_key?(result, "idle")
+    assert {:ok, ^done, []} = Claude.native(done, renamed(key, "success"))
   end
 
   test "a background task, a stop or a queued report leaves the session unloaded" do

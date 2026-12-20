@@ -22,6 +22,7 @@ defmodule FermixCore.Coding.Executor.Execution do
   @unload_ms 30_000
   # The most characters a title taken from a prompt shows, "…" included.
   @title_length 80
+  @untitled "New session"
   # A line has something to show when it holds a character that is not
   # whitespace, a control or a format character.
   @shown ~r/[^\s\p{Cc}\p{Cf}]/u
@@ -138,10 +139,14 @@ defmodule FermixCore.Coding.Executor.Execution do
   @spec prompt_title(String.t()) :: String.t()
   def prompt_title(text) when is_binary(text) do
     case text |> String.split(~r/\R/u) |> Enum.find(&Regex.match?(@shown, &1)) do
-      nil -> "New session"
+      nil -> @untitled
       line -> line |> String.replace(~r/[\s\p{Cc}]+/u, " ") |> String.trim() |> shortened()
     end
   end
+
+  @doc "The title of a session whose prompt had nothing to show, which stands in for a name."
+  @spec untitled() :: String.t()
+  def untitled, do: @untitled
 
   defp shortened(line) do
     if String.length(line) <= @title_length do

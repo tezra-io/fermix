@@ -847,6 +847,61 @@ defmodule FermixCoding.CodexTest do
     assert {:ok, %{stage: :idle}, [_]} = completed(next, "turn-2")
   end
 
+  # A new thread opened with the name `title`, its first turn started.
+  defp named(open) do
+    s = Codex.new(@specimen)
+    assert {:ok, s, [_init]} = Codex.control(s, Map.put(open, "type", "open"))
+
+    assert {:ok, s, [_, _]} =
+             Codex.native(s, %{"id" => 1, "result" => %{"userAgent" => "fermix/0.177.4"}})
+
+    assert {:ok, s, [_bound]} = Codex.native(s, %{"id" => 2, "result" => @opened})
+    assert {:ok, s, writes} = Codex.control(s, %{"type" => "send", "text" => "brief"})
+    assert [{:write, %{"id" => 3, "method" => "turn/start"}} | rest] = writes
+
+    assert {:ok, s, [{:event, %{"type" => "started"}}]} =
+             Codex.native(s, %{"id" => 3, "result" => %{"turn" => %{"id" => "turn-1"}}})
+
+    {s, Enum.map(rest, fn {:write, call} -> call end)}
+  end
+
+  test "a new thread's name goes beside its first turn, which never waits for the answer" do
+    {s, [rename]} = named(%{"native_id" => nil, "title" => "Check the totals"})
+    params = %{"threadId" => "thread-A", "name" => "Check the totals"}
+    assert %{"id" => 4, "method" => "thread/name/set", "params" => ^params} = rename
+
+    # Unanswered, the turn still completes, and the thread is not kept.
+    assert {:ok, %{stage: :done}, [{:event, result}]} = completed(s)
+    refute Map.has_key?(result, "idle")
+
+    assert {:ok, named, []} = Codex.native(s, %{"id" => 4, "result" => %{}})
+    assert {:ok, %{stage: :idle}, [{:event, %{"idle" => true}}]} = completed(named)
+
+    refused = %{"id" => 4, "error" => %{"code" => -32_600, "message" => "invented refusal"}}
+
+    assert {:ok, refused,
+            [
+              {:event,
+               %{"type" => "rejected", "control" => "rename", "reason" => "rename_refused"}}
+            ]} =
+             Codex.native(s, refused)
+
+    assert {:ok, _, [{:write, %{"id" => 5, "method" => "turn/steer"}}]} =
+             Codex.control(refused, %{"type" => "steer", "text" => "also"})
+
+    assert {:ok, %{stage: :idle}, _} = completed(refused)
+  end
+
+  test "a thread opened with no name, or a resumed one, sends its first turn alone" do
+    for open <- [
+          %{"native_id" => nil},
+          %{"native_id" => nil, "title" => nil},
+          %{"native_id" => "thread-A"}
+        ] do
+      assert {_, []} = named(open)
+    end
+  end
+
   test "a command that may still run, a helper or a stop leaves the thread unloaded" do
     s = ready()
     command = %{"id" => "c1", "type" => "commandExecution", "command" => "make serve"}

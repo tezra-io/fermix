@@ -572,8 +572,13 @@ defmodule FermixCore.Coding.Store.Inventory do
   defp title(%{title: name}, _) when is_binary(name) and name != "",
     do: String.slice(name, 0, 160)
 
-  defp title(_, "codex"), do: "Codex session"
-  defp title(_, "claude"), do: "Claude Code session"
+  defp title(_, vendor), do: untitled(vendor)
+
+  @doc "The title of a listed session its CLI named none, which stands in for a name."
+  @spec untitled(String.t()) :: String.t()
+  def untitled("codex"), do: "Codex session"
+  def untitled("claude"), do: "Claude Code session"
+
   defp bool(true), do: 1
   defp bool(_), do: 0
 end

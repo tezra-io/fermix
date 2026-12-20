@@ -750,6 +750,9 @@ defmodule FermixCore.Coding.ExecutionTest do
     if [ "$1" = --version ]; then echo 'codex-cli 0.177.4'; exit 0; fi
     [ "$1" = app-server ]
     printf 'started\n' >> "$HOME/app-servers"
+    completed() {
+      printf '{"method":"turn/completed","params":{"threadId":"codex-thread","turn":{"id":"turn-%s","status":"completed"}}}\n' "$1"
+    }
     while IFS= read -r line; do
       id=$(printf '%s\n' "$line" | sed -n 's/^.*"id":\([0-9][0-9]*\).*$/\1/p')
       case "$line" in
@@ -769,15 +772,18 @@ defmodule FermixCore.Coding.ExecutionTest do
         *'"method":"thread/read"'*)
           printf '{"id":%s,"result":{"thread":{"id":"codex-thread","status":{"type":"notLoaded"}}}}\n' "$id" ;;
         *'"method":"thread/start"'*|*'"method":"thread/resume"'*)
+          case "$line" in *'"method":"thread/start"'*) fresh=1 ;; *) fresh= ;; esac
           printf '%s' "$PWD" > "$HOME/thread-cwd"
           printf '{"id":%s,"result":{"thread":{"id":"codex-thread"},"cwd":"%s","approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly"},"model":"gpt","modelProvider":"openai"}}\n' "$id" "$PWD" ;;
         *'"method":"thread/name/set"'*)
           printf '%s\n' "$line" >> "$HOME/names"
-          printf '{"id":%s,"result":{}}\n' "$id" ;;
+          printf '{"id":%s,"result":{}}\n' "$id"
+          if [ -n "${held:-}" ]; then completed "$held"; held=; fi ;;
         *'"method":"turn/start"'*)
           printf '%s\n' "$line" >> "$PWD/sent"
           printf '{"id":%s,"result":{"turn":{"id":"turn-%s"}}}\n' "$id" "$id"
-          printf '{"method":"turn/completed","params":{"threadId":"codex-thread","turn":{"id":"turn-%s","status":"completed"}}}\n' "$id" ;;
+          # A new thread's first turn outlasts the answer to its name, as a model's turn does.
+          if [ -n "${fresh:-}" ]; then held=$id; fresh=; else completed "$id"; fi ;;
         *) printf '%s\n' "$line" >> "$HOME/unexpected" ;;
       esac
     done
@@ -849,6 +855,10 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert [{pid, _}] = Registry.lookup(ctx.opts[:active], {s.home, s.executor_id, s.owner, id})
     # The owner publishes the outcome before it takes its idle value: sync on it first.
     assert %{rest: {:idle, _}} = :sys.get_state(pid)
+
+    assert [%{"threadId" => "codex-thread", "name" => "one confidential instruction"}] =
+             names(ctx)
+
     before = app_servers(ctx)
 
     kept = send!(s, request(s, "options", Map.put(fields, "task_id", id)))
@@ -1028,7 +1038,8 @@ defmodule FermixCore.Coding.ExecutionTest do
   end
 
   # Codex opens the first session with thread/start and a fork with
-  # thread/fork, then runs one turn that completes.
+  # thread/fork, takes the name each new session sends beside its first
+  # turn, then runs that turn, which completes.
   defp forking_driver(task, _, _) do
     script = ~S"""
     set -eu
@@ -1044,7 +1055,10 @@ defmodule FermixCore.Coding.ExecutionTest do
     printf '{"id":2,"result":{"thread":{"id":"%s","forkedFromId":"first-native"},"cwd":"%s","approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly"},"model":"gpt","modelProvider":"openai"}}\n' "$thread" "$PWD"
     IFS= read -r turn
     printf '%s\n' "$turn" >> sent
+    IFS= read -r name
+    printf '%s\n' "$name" >> names
     printf '{"id":3,"result":{"turn":{"id":"turn-%s"}}}\n' "$thread"
+    echo '{"id":4,"result":{}}'
     printf '{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"turn-%s","status":"completed"}}}\n' "$thread" "$thread"
     """
 
@@ -1098,6 +1112,14 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     assert folder == source["folder_id"]
     assert %{"purpose" => "fork", "source_task" => ^id} = forked
+
+    assert [
+             %{"method" => "thread/name/set", "params" => first},
+             %{"method" => "thread/name/set", "params" => copy}
+           ] = read_requests(ctx.project, "names")
+
+    assert first == %{"threadId" => "first-native", "name" => "one confidential instruction"}
+    assert copy == %{"threadId" => "forked-native", "name" => title}
   end
 
   test "a fork of a build names the build as its source, never the build's spec", ctx do
@@ -1108,7 +1130,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
     ended(ctx, s, id)
     source = detail(s, id)
-    assert %{"purpose" => "build", "spec_id" => spec} = source
+    assert %{"purpose" => "build", "spec_id" => spec, "title" => "Build · proposal.md"} = source
     assert is_binary(spec)
 
     fields = %{
@@ -1122,6 +1144,16 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert_receive {:coding_activity, _, ^fork, :completed}, 15_000
     ended(ctx, s, fork)
     assert %{"purpose" => "fork", "source_task" => ^id, "spec_id" => nil} = detail(s, fork)
+
+    named =
+      for %{"params" => %{"name" => name, "threadId" => thread}} <-
+            read_requests(ctx.project, "names"),
+          do: {thread, name}
+
+    assert named == [
+             {"first-native", "Build · proposal.md"},
+             {"forked-native", "Build · proposal.md"}
+           ]
   end
 
   test "the agent's own writes just after a Fermix turn ends are not another app's", ctx do

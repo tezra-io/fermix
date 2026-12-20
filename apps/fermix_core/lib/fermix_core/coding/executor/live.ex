@@ -17,12 +17,14 @@ defmodule FermixCore.Coding.Executor.Live do
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.Decision
+  alias FermixCore.Coding.Executor.Execution
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Review
   alias FermixCore.Coding.Executor.ReviewPolicy
   alias FermixCore.Coding.Executor.Spec
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.Inventory
   alias FermixCore.Coding.Store.Segments
   alias FermixCore.Coding.Telemetry
   alias FermixCore.Harness.MachineStore
@@ -76,6 +78,20 @@ defmodule FermixCore.Coding.Executor.Live do
   @spec active?(map(), String.t()) :: boolean()
   def active?(s, id) when is_binary(id),
     do: match?([{_, nil}], Registry.lookup(registry(s), key(s, id)))
+
+  @doc """
+  The name claim `c`'s CLI takes for a session it opens new: the title its
+  prompt, its specification or the session it forks from gave it. Nil for a
+  session the CLI already holds, and for a title that only stands in for a
+  name (`Execution.untitled/0`, `Inventory.untitled/1`).
+  """
+  @spec cli_title(map()) :: String.t() | nil
+  def cli_title(%{native_id: nil, action: action, title: title, agent: agent})
+      when action in ~w(start build fork) and is_binary(title) do
+    if title in [Execution.untitled(), Inventory.untitled(agent)], do: nil, else: title
+  end
+
+  def cli_title(c) when is_map(c), do: nil
 
   @doc "What a session kept loaded for task `t` was loaded with, if it is this thread's."
   @spec loaded(map(), map()) :: map() | nil
@@ -350,13 +366,15 @@ defmodule FermixCore.Coding.Executor.Live do
 
   defp launching(s, _message), do: {:noreply, s}
 
+  # A session the CLI opens new also takes its name there (`cli_title/1`).
   defp open(s) do
     open = %{
       type: "open",
       native_id: s.c.native_id,
       fork_of: s.c[:fork_of],
       model: s.c.model,
-      mode: s.c.mode
+      mode: s.c.mode,
+      title: cli_title(s.c)
     }
 
     case input(s, open) do
@@ -569,10 +587,19 @@ defmodule FermixCore.Coding.Executor.Live do
 
   # The provider no longer takes a control this turn sent: an answer that
   # raced its request's withdrawal, a steer or a Stop's interrupt that
-  # reached a native turn just ending. The turn runs on. A refused steer is
-  # refused to its caller; the others' outcome is already visible.
+  # reached a native turn just ending, or the name a new session sent. The
+  # turn runs on. A refused steer is refused to its caller; the others'
+  # outcome is already visible, but for the name, which only the log shows.
   defp event(s, %{"type" => "rejected"} = ev) do
     case Wire.rejected(ev) do
+      {:ok, "rename", reason} ->
+        Logger.warning(
+          "Coding turn #{s.r.turn_id}: #{s.c.agent} did not take the new session's name " <>
+            "at rename (#{reason}), so it lists the session under a name of its own"
+        )
+
+        {:ok, s}
+
       {:ok, control, reason} ->
         Logger.info("Coding turn #{s.r.turn_id}: the agent did not take a #{control} (#{reason})")
         if control == "steer", do: refused_steer(s), else: {:ok, s}
