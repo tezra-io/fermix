@@ -3,7 +3,8 @@ defmodule FermixCore.Coding.Executor.Checkout do
   Read Git object bytes and compare the approved working file directly.
   Never run a checkout's diff driver, filter, hook or shell fragment.
   `head/2` and `version/4` find Git with `opts[:find_executable]` (default
-  `System.find_executable/1`), which tests inject to stay hermetic.
+  `System.find_executable/1`), which tests inject to stay hermetic, and
+  `lines/4` finds `diff` the same way.
   """
   require Logger
   alias FermixCore.Coding.Executor.Files
@@ -12,6 +13,8 @@ defmodule FermixCore.Coding.Executor.Checkout do
 
   @limit 4_194_304
   @run_ms 10_000
+  # How long a caller waits for a comparison past its diff's own limit.
+  @grace_ms 2_000
   @git ~w(--no-pager --no-optional-locks --literal-pathspecs --no-replace-objects
           -c core.fsmonitor=false -c core.hooksPath=/dev/null)
   # A partial clone's promisor remote is a URL the checkout names, such as
@@ -99,7 +102,7 @@ defmodule FermixCore.Coding.Executor.Checkout do
   def lines(old, new, rel, opts)
       when is_binary(old) and is_binary(new) and is_binary(rel) and is_list(opts) do
     with {:ok, limit} <- time_left(opts[:deadline]),
-         {:ok, patch} <- compare(old, new, rel, limit),
+         {:ok, patch} <- compare(old, new, rel, limit, opts),
          do: {:ok, counted(patch)}
   end
 
@@ -336,13 +339,32 @@ defmodule FermixCore.Coding.Executor.Checkout do
     ]
   end
 
-  defp compare(old, new, rel, limit \\ @run_ms)
-  defp compare(data, data, _rel, _limit), do: {:ok, ""}
+  defp compare(old, new, rel, limit \\ @run_ms, opts \\ [])
+  defp compare(data, data, _rel, _limit, _opts), do: {:ok, ""}
 
-  defp compare(old, new, rel, limit) do
+  # A comparison's private files are a task's own, which removes them on
+  # every path: a caller that ends meanwhile, killed or past its wait,
+  # leaves the task to finish its bounded diff and clean up.
+  defp compare(old, new, rel, limit, opts) do
+    sup = Keyword.get(opts, :task_supervisor, FermixCore.TaskSupervisor)
+    task = Task.Supervisor.async_nolink(sup, fn -> compared(old, new, rel, limit, opts) end)
+
+    case Task.yield(task, limit + @grace_ms) || Task.ignore(task) do
+      {:ok, result} -> result
+      {:exit, reason} -> not_compared(reason)
+      nil -> {:error, :executor_timeout}
+    end
+  end
+
+  defp not_compared(reason) do
+    Logger.error("Code's comparison of a file ended without an answer: #{inspect(reason)}")
+    {:error, :diff_unavailable}
+  end
+
+  defp compared(old, new, rel, limit, opts) do
     dir = Path.join(System.tmp_dir!(), "fermix-diff-" <> Protocol.id())
 
-    with {:ok, exe} <- executable("diff", :diff_unavailable, []), :ok <- File.mkdir(dir) do
+    with {:ok, exe} <- executable("diff", :diff_unavailable, opts), :ok <- File.mkdir(dir) do
       try do
         with :ok <- File.chmod(dir, 0o700),
              :ok <- File.write(Path.join(dir, "before"), old, [:exclusive]),

@@ -99,6 +99,37 @@ defmodule FermixCore.Coding.CheckoutTest do
              {:error, :git_unavailable}
   end
 
+  # A page's line counts compare each file in private files of their own.
+  # A held `diff` records the folder it runs in and waits at a gate the test
+  # opens: opening it waits for `diff` to read it, so the files are written.
+  test "a caller killed while its lines are compared leaves no comparison files behind", ctx do
+    marks = folder(ctx, "marks")
+    gate = Path.join(marks, "gate")
+    {_out, 0} = System.cmd("mkfifo", [gate])
+    held = Path.join(ctx.root, "held-diff")
+
+    script =
+      "/bin/pwd > \"#{marks}/dir\"\n/bin/cat \"#{gate}\" > /dev/null\nexec /usr/bin/diff \"$@\"\n"
+
+    File.write!(held, "#!/bin/sh\n" <> script)
+    File.chmod!(held, 0o755)
+    sup = start_supervised!(Task.Supervisor)
+    opts = [find_executable: fn "diff" -> held end, task_supervisor: sup]
+
+    caller = spawn(fn -> Checkout.lines("One.\n", "Two.\n", "a.md", opts) end)
+    {:ok, opened} = File.open(gate, [:write, :raw])
+    comparing = for task <- Task.Supervisor.children(sup), do: {task, Process.monitor(task)}
+    Process.exit(caller, :kill)
+    :ok = File.close(opened)
+
+    for {task, watch} <- comparing,
+        do: assert_receive({:DOWN, ^watch, :process, ^task, _}, 10_000)
+
+    dir = String.trim(File.read!(Path.join(marks, "dir")))
+    assert Path.basename(dir) =~ ~r/\Afermix-diff-/
+    refute File.exists?(dir)
+  end
+
   defp folder(ctx, name) do
     dir = Path.join(ctx.root, name)
     File.mkdir_p!(dir)
