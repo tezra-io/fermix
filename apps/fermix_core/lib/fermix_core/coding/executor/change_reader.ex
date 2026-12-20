@@ -11,9 +11,9 @@ defmodule FermixCore.Coding.Executor.ChangeReader do
   read. A refresh is answered at once; a list waits for its read, at most
   for the one running and its own.
 
-  Between reads it keeps each file's blob ID by its stamp and a modified
-  file's line counts by its two blob IDs, at most `Changes`' file limit of
-  each, until ten minutes pass without a request. Every read keeps the
+  Between reads it keeps each file's blob ID by its stamp and each listed
+  file's line counts by what they compare, at most `Changes`' file limit
+  of each, until ten minutes pass without a request. Every read keeps the
   folder's Git state in the store and tells the owner's apps when it moved.
   """
   use GenServer, restart: :temporary

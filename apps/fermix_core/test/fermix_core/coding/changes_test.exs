@@ -132,16 +132,21 @@ defmodule FermixCore.Coding.ChangesTest do
     write(ctx.repo, %{"README.md" => "Orchard.\n"})
     commit(ctx.repo)
     write(ctx.repo, Map.new(1..60, &{"crates/crate#{&1}.md", "Crate #{&1}.\n"}))
+    later = System.os_time(:second) + 10
+    settled = with_opts(ctx, now_s: fn -> later end)
 
     assert {:ok, %{files: first, total: total, next_cursor: cursor}} =
-             Changes.page(ctx.s, ctx.task, %{})
+             Changes.page(settled, ctx.task, %{})
 
     assert length(first) == 50 and is_binary(cursor)
     assert total == %{files: 60, added: 60, removed: 0}
     assert hd(first).name == "crates/crate1.md" and List.last(first).name == "crates/crate50.md"
 
+    # The first page counted the whole list; the next counts nothing again.
+    uncounted = with_opts(ctx, now_s: fn -> later end, change_caps: %{counted_bytes: 0})
+
     assert {:ok, %{files: rest, total: ^total, next_cursor: nil}} =
-             Changes.page(ctx.s, ctx.task, %{"cursor" => cursor})
+             Changes.page(uncounted, ctx.task, %{"cursor" => cursor})
 
     assert Enum.map(rest, & &1.name) == Enum.map(51..60, &"crates/crate#{&1}.md")
     assert Enum.all?(rest, &(&1.added == 1 and &1.removed == 0))

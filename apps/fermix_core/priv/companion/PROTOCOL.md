@@ -2729,7 +2729,8 @@ as it was before; each read ends within ten seconds and a page within 25,
 and one that cannot answers `executor_timeout`. A page counts lines only
 within its ten seconds; the counts the computer read stay with the list
 until it changes, so a later page or a page read again does not count them
-again. Each `file_id` opens in `coding_preview`. A deleted file's diff
+again (a new file written in the last two seconds aside). Each `file_id`
+opens in `coding_preview`. A deleted file's diff
 removes every line of the committed file the list named, even once HEAD
 moved on; it has no `file` view (`invalid_reference`), and its chunks end
 as `file_changed` once a file is back at its name; a rename's diff

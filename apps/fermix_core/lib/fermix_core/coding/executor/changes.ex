@@ -724,68 +724,73 @@ defmodule FermixCore.Coding.Executor.Changes do
   end
 
   # Lines added and removed, file by file, until `counted_bytes` have been
-  # compared or the deadline passed; a file past either has none. A
-  # modified or deleted file's counts are kept by its blob IDs (`kept`), so
-  # later pages take them as they are; the new ones are `fresh`.
+  # compared or the deadline passed; a file past either has none. Counts
+  # are kept by what they compare (`count_key/2`), so later pages take them
+  # as they are (`kept`); the new ones are `fresh`.
   defp counts(t, entries, kept, opts) do
     start = {:ok, %{}, %{}, caps(opts).counted_bytes}
+    settled = now_s(opts) - @racy_s
 
     result =
       Enum.reduce_while(entries, start, fn entry, {:ok, acc, fresh, left} ->
-        case count(t, entry, kept, left, opts) do
-          {:kept, n} ->
-            {:cont, {:ok, Map.put(acc, entry.name, n), fresh, left}}
-
-          {:read, n, used} ->
-            {:cont, {:ok, Map.put(acc, entry.name, n), keyed(fresh, entry, n), left - used}}
-
-          :stop ->
-            {:halt, {:ok, acc, fresh, left}}
-
-          {:error, reason} ->
-            {:halt, {:error, reason}}
-        end
+        key = count_key(entry, settled)
+        tally(count(t, entry, cached(kept, key), left, opts), entry.name, key, {acc, fresh, left})
       end)
 
     with {:ok, acc, fresh, _left} <- result, do: {:ok, acc, fresh}
   end
 
-  defp count(t, entry, kept, left, opts) do
-    key = count_key(entry)
+  defp cached(_kept, nil), do: :error
+  defp cached(kept, key), do: Map.fetch(kept, key)
 
+  defp count(t, entry, kept, left, opts) do
     cond do
-      key != nil and Map.has_key?(kept, key) -> {:kept, Map.fetch!(kept, key)}
+      match?({:ok, _}, kept) -> {:known, elem(kept, 1)}
       left <= 0 or in_time(opts[:deadline]) != :ok -> :stop
       true -> read_lines(t, entry, opts)
     end
   end
 
+  defp tally({:known, n}, name, _key, {acc, fresh, left}),
+    do: {:cont, {:ok, Map.put(acc, name, n), fresh, left}}
+
+  defp tally({:read, n, used}, name, key, {acc, fresh, left}),
+    do: {:cont, {:ok, Map.put(acc, name, n), keyed(fresh, key, n), left - used}}
+
+  defp tally(:stop, _name, _key, {acc, fresh, left}), do: {:halt, {:ok, acc, fresh, left}}
+  defp tally({:error, reason}, _name, _key, _state), do: {:halt, {:error, reason}}
+
   # Counting stops at the page's deadline: the files left have no counts.
+  # A file written since it was listed has none, and none are kept for it.
   defp read_lines(t, entry, opts) do
     case lines(t, entry, opts) do
       {:ok, n, used} -> {:read, n, used}
+      {:error, :file_changed} -> {:known, nil}
       {:error, :executor_timeout} -> :stop
       {:error, reason} -> {:error, reason}
     end
   end
 
-  # Counts are kept by what they compare: a modified file's two blob IDs,
-  # a deleted file's one.
-  defp count_key(%{change: "modified", work: work} = e) when is_binary(work),
-    do: {e.name, e.oid, work}
+  # Counts are kept by what they compare: a modified or renamed file's two
+  # blob IDs, a deleted file's one, and a new file's stamp once its times
+  # are past the racy window (Git's rule), as its blob ID is kept.
+  defp count_key(%{change: change, work: work} = e, _settled)
+       when change in ~w(modified renamed) and is_binary(work),
+       do: {e.name, e.oid, work}
 
-  defp count_key(%{change: "deleted"} = e), do: {e.name, e.oid, nil}
-  defp count_key(_entry), do: nil
+  defp count_key(%{change: "deleted"} = e, _settled), do: {e.name, e.oid, nil}
 
-  defp keyed(fresh, entry, n) do
-    case count_key(entry) do
-      nil -> fresh
-      key -> Map.put(fresh, key, n)
-    end
-  end
+  defp count_key(%{change: change, stat: stat} = e, settled)
+       when change in ~w(added untracked) and stat.mtime < settled and stat.ctime < settled,
+       do: {e.name, nil, Files.stamp(stat)}
 
-  # A binary file, one past 4 MiB, one written since it was listed or one
-  # the computer may not read has no counts; any other fault is the page's.
+  defp count_key(_entry, _settled), do: nil
+
+  defp keyed(fresh, nil, _n), do: fresh
+  defp keyed(fresh, key, n), do: Map.put(fresh, key, n)
+
+  # A binary file, one past 4 MiB or one the computer may not read has no
+  # counts; any other fault is the page's.
   defp lines(t, entry, opts) do
     case compared_lines(t, entry, opts) do
       {:ok, counts, used} -> {:ok, counts, used}
@@ -793,9 +798,7 @@ defmodule FermixCore.Coding.Executor.Changes do
     end
   end
 
-  defp uncounted(why) when why in [:file_too_large, :file_changed, :folder_unreadable],
-    do: {:ok, nil, 0}
-
+  defp uncounted(why) when why in [:file_too_large, :folder_unreadable], do: {:ok, nil, 0}
   defp uncounted(why), do: {:error, why}
 
   defp compared_lines(t, %{change: "deleted"} = e, opts) do
