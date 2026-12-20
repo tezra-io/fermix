@@ -186,7 +186,7 @@ defmodule FermixCore.Harness.VendorConfigTest do
       write!(root, ".mcp.json", ~s({"mcpServers":{}}))
       refute VendorConfig.rule_saved?(before, project!(root), saved)
 
-      File.rm!(Path.join(root, ".mcp.json"))
+      SafeRm.rm!(Path.join(root, ".mcp.json"))
       File.rename!(Path.join(root, ".claude/settings.local.json"), Path.join(root, ".claude/x"))
       write!(root, ".claude/settings.json", exact)
       refute VendorConfig.rule_saved?(before, project!(root), saved)
