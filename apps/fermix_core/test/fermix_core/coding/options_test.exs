@@ -106,7 +106,9 @@ defmodule FermixCore.Coding.OptionsTest do
     assert_received :probed
 
     {:ok, host} = agent(t, [])
+    {:ok, files} = VendorConfig.project(t.root, t.cwd)
     loaded = %{thread_id: "thread-1", agent: "codex", account_id: "acct", host: host}
+    loaded = Map.put(loaded, :fingerprint, Protocol.digest(files))
     key = {s.home, s.executor_id, s.owner, "task-1"}
     {:ok, _} = Registry.register(active, key, {:idle, loaded})
     assert {:error, :stale_options} = Options.prepare(t, stale, s)
@@ -115,6 +117,13 @@ defmodule FermixCore.Coding.OptionsTest do
     # Another thread of the same task is not what was loaded.
     other = %{t | thread_id: "thread-2"}
     assert {:error, :stale_options} = Options.prepare(other, stale, s)
+    assert_received :probed
+
+    # Project settings changed since it loaded: the next Send loads afresh.
+    {_, _} =
+      Registry.update_value(active, key, fn _ -> {:idle, %{loaded | fingerprint: "old"}} end)
+
+    assert {:error, :stale_options} = Options.prepare(t, stale, s)
     assert_received :probed
   end
 

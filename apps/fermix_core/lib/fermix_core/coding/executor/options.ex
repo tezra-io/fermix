@@ -254,7 +254,7 @@ defmodule FermixCore.Coding.Executor.Options do
     with :ok <- ConfigReview.before_launch(s, t),
          {:ok, files} <- VendorConfig.project(t.root, t.cwd),
          {:ok, login, opts} <- account(s, t),
-         {:ok, host} <- agent_facts(s, t, login, opts),
+         {:ok, host} <- agent_facts(s, t, {login, Protocol.digest(files)}, opts),
          {:ok, _} <- catalog(s, {:model_labels, t.agent, ModelLabels.entries(host.models)}),
          {:ok, {pref, rev}} <- catalog(s, {:preference, s, t.agent, t.account_id}) do
       {:ok, build(s, t, host, pref, rev, files)}
@@ -262,10 +262,13 @@ defmodule FermixCore.Coding.Executor.Options do
   end
 
   # A session Fermix keeps loaded runs its next turn in the process these
-  # facts describe, so no settings probe starts another one.
-  defp agent_facts(s, t, login, opts) do
+  # facts describe, so no settings probe starts another one, but only while
+  # the project's settings are the ones it loaded with: a Send on any other
+  # unloads it and loads afresh (`Execution`), so the facts that key the
+  # options are the ones that load reads.
+  defp agent_facts(s, t, {login, fingerprint}, opts) do
     case Live.loaded(s, t) do
-      %{host: %{} = host} ->
+      %{host: %{} = host, fingerprint: ^fingerprint} ->
         {:ok, host}
 
       _ ->

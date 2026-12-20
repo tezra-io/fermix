@@ -20,7 +20,12 @@ defmodule FermixCore.Coding.ExecutionTest do
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.TelemetryCapture
+  alias FermixTestSupport.WireSchema
   import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
+
+  @schema Path.expand("../../../priv/companion/coding.schema.json", __DIR__)
+          |> File.read!()
+          |> Jason.decode!()
 
   setup do
     root = SafeRm.make_tmp_dir!("coding-live")
@@ -572,6 +577,116 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     assert [%{"message" => %{"content" => [%{"text" => "Private follow-up"}]}}] =
              read_requests(ctx.project, "sent")
+  end
+
+  # A Claude session Fermix did not start, listed in `owners`' words, whose
+  # CLI is `script` and whose options and launch take the real path: Claude
+  # Code's settings, as `get_settings` answers, carry what the project's
+  # local settings file says. Returns the client and the session's row.
+  defp claude_listed(ctx, owners, script) do
+    s = ctx.phone
+    {_, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    {:ok, rows} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(rows, &(&1.vendor == "claude"))
+    {:ok, folder} = Folders.folder(ctx.project, source, ctx.opts)
+    record = Map.merge(folder, %{native_id: "thread-a", agent: "claude", source: "cli"})
+    record = Map.merge(record, %{holder: "idle", updated_at: 1})
+    page = {:catalog, {:page, source, [record], nil, :complete}}
+    assert {:ok, 1} = MachineStore.operation(page, server: ctx.store)
+    host = ctx.opts[:home]
+    cli = Path.join(host, "claude")
+    File.write!(Path.join(host, "owners"), owners)
+    File.write!(cli, script)
+    File.chmod!(cli, 0o700)
+    settings = Path.join(ctx.project, ".claude/settings.local.json")
+    File.mkdir_p!(Path.dirname(settings))
+    File.write!(settings, ~s({"model":"first"}))
+
+    facts = fn _task, _opts ->
+      {:ok,
+       %{
+         version: "2.1.348",
+         binary: cli,
+         config: %{
+           "mode" => "manual",
+           "bash_sandbox" => nil,
+           "settings" => Jason.decode!(File.read!(settings))
+         },
+         auto: false,
+         default_model: "actual",
+         models: [
+           %{model: "alias", resolved: "actual", label: "Model A", efforts: [], default: true}
+         ]
+       }}
+    end
+
+    vendor = [home: host, user: "fixture", path: "/bin:/usr/bin", claude_config_dir: host]
+    opts = Keyword.merge(Keyword.delete(ctx.opts, :prepare), vendor_opts: vendor)
+    s = %{s | opts: Keyword.put(opts, :inspect_agent, facts)}
+    assert %{"rows" => [row]} = send!(s, request(s, "list"))
+    {s, row}
+  end
+
+  # The session's options, then a Send with the policy they carry.
+  defp claude_options(s, row) do
+    fields = Map.take(row, ~w(task_id agent folder_id)) |> Map.put("account_id", "userA")
+    send!(s, request(s, "options", fields))
+  end
+
+  defp claude_send(s, row, view, text) do
+    Service.call(
+      s,
+      request(s, "turn", %{
+        "intent" => "continue",
+        "task_id" => row["task_id"],
+        "expected_rev" => detail(s, row["task_id"])["revision"],
+        "text" => text,
+        "policy_revision" => view["policy_revision"],
+        "permission_id" => hd(view["permissions"])["id"]
+      })
+    )
+  end
+
+  # The CLI stays loaded after its result, as Claude Code does, until
+  # Fermix unloads it.
+  defp kept_claude_script do
+    claude_script() <>
+      ~S"""
+      IFS= read -r next || exit 0
+      """
+  end
+
+  test "after the project's settings change outside the agent, one options read lets the next Send through",
+       ctx do
+    {s, row} = claude_listed(ctx, "sole", kept_claude_script())
+    id = row["task_id"]
+    first = claude_options(s, row)
+    assert {:ok, _} = claude_send(s, row, first, "First follow-up")
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert [{pid, _}] = Registry.lookup(ctx.opts[:active], {s.home, s.executor_id, s.owner, id})
+    # The owner publishes the outcome before it takes its idle value: sync on it first.
+    assert %{rest: {:idle, _}} = :sys.get_state(pid)
+
+    File.write!(Path.join(ctx.project, ".claude/settings.local.json"), ~s({"model":"second"}))
+    assert {:error, :stale_options} = claude_send(s, row, first, "Refused follow-up")
+
+    second = claude_options(s, row)
+    assert {:ok, _} = claude_send(s, row, second, "Second follow-up")
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+
+    assert ["First follow-up", "Second follow-up"] =
+             for(%{"message" => %{"content" => [%{"text" => t}]}} <- sent(ctx), do: t)
+  end
+
+  defp sent(ctx), do: read_requests(ctx.project, "sent")
+
+  # Every reply these tests read holds to the schema of its request's result.
+  defp send!(s, %{"type" => "coding_" <> op} = request) do
+    assert {:ok, reply} = Service.call(s, request)
+    name = "coding_#{op}_result"
+    assert WireSchema.errors(reply, WireSchema.ref(name), @schema) == [], name
+    reply
   end
 
   # Claude Code reports a helper the stop of the last turn took with it, in
