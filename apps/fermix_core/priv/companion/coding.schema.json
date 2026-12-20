@@ -512,7 +512,11 @@
         "activity",
         "allowed_actions",
         "restricted",
+        "model",
         "model_label",
+        "selected_model",
+        "selected_model_label",
+        "effective_model",
         "effective_model_label"
       ],
       "properties": {
@@ -655,6 +659,18 @@
           ]
         },
         "selected_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "selected_model_label": {
           "anyOf": [
             {
               "type": "string"
@@ -2323,7 +2339,9 @@
         "agent",
         "status",
         "ended_at",
+        "requested_model",
         "requested_model_label",
+        "observed_model",
         "observed_model_label"
       ],
       "properties": {
@@ -2559,8 +2577,13 @@
         "agent",
         "activity",
         "allowed_actions",
+        "model",
         "model_label",
+        "selected_model",
+        "selected_model_label",
+        "effective_model",
         "effective_model_label",
+        "observed_model",
         "observed_model_label"
       ],
       "properties": {
@@ -2748,6 +2771,18 @@
           ]
         },
         "selected_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "selected_model_label": {
           "anyOf": [
             {
               "type": "string"
@@ -4325,6 +4360,319 @@
         },
         "stale": {
           "type": "boolean"
+        }
+      }
+    },
+    "coding_review_options_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "binding",
+        "policy_revision",
+        "version",
+        "permissions",
+        "models",
+        "next_cursor"
+      ],
+      "properties": {
+        "binding": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "executor_id",
+            "binding_revision",
+            "agent",
+            "account_id",
+            "folder_id",
+            "folder_revision",
+            "task_id",
+            "revision"
+          ],
+          "properties": {
+            "executor_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "binding_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "agent": {
+              "enum": [
+                "claude",
+                "codex"
+              ]
+            },
+            "account_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "folder_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "folder_revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "task_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "policy_revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "permissions": {
+          "$ref": "#/$defs/coding_policy_values"
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "label",
+              "default",
+              "efforts"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1
+              },
+              "default": {
+                "type": "boolean"
+              },
+              "efforts": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "name"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "name": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "next_cursor": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "coding_review_preview_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "preview_id",
+        "preview_digest",
+        "task_id",
+        "base",
+        "files",
+        "instruction",
+        "model",
+        "model_label",
+        "agent",
+        "context",
+        "excluded"
+      ],
+      "properties": {
+        "preview_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "preview_digest": {
+          "type": "string",
+          "minLength": 1
+        },
+        "task_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "base": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+        },
+        "files": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "untracked",
+              "staged",
+              "unstaged",
+              "base_digest",
+              "index_digest",
+              "sha256",
+              "bytes"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "untracked": {
+                "type": "boolean"
+              },
+              "staged": {
+                "type": "boolean"
+              },
+              "unstaged": {
+                "type": "boolean"
+              },
+              "base_digest": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "index_digest": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "bytes": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        "instruction": {
+          "$ref": "#/$defs/text"
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model_label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "agent": {
+          "enum": [
+            "claude",
+            "codex"
+          ]
+        },
+        "context": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "constraints",
+            "test_excerpt",
+            "spec"
+          ],
+          "properties": {
+            "constraints": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/constraints"
+                },
+                {
+                  "enum": [
+                    null
+                  ]
+                }
+              ]
+            },
+            "test_excerpt": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/test_excerpt"
+                },
+                {
+                  "enum": [
+                    null
+                  ]
+                }
+              ]
+            },
+            "spec": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "text",
+                    "revision",
+                    "digest"
+                  ],
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    },
+                    "revision": {
+                      "$ref": "#/$defs/rev"
+                    },
+                    "digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    }
+                  }
+                },
+                {
+                  "enum": [
+                    null
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "excluded": {
+          "const": "All other files, conversations, native tools and hooks"
         }
       }
     },

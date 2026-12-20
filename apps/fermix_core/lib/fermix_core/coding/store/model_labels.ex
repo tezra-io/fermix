@@ -4,7 +4,8 @@ defmodule FermixCore.Coding.Store.ModelLabels do
   listed it, kept per agent so a page names a session's models in the same
   words after a restart and for sessions Fermix did not start.
   `Coding.Executor.Options` records a list's names whenever it holds one;
-  every projection that shows a model id reads its name beside it (`sql/2`).
+  every projection that shows a model id reads its name beside it (`sql/2`,
+  or `read/3` for one id outside a page).
   """
   alias FermixCore.StoreSql, as: DB
 
@@ -75,6 +76,15 @@ defmodule FermixCore.Coding.Store.ModelLabels do
            :ok <- DB.execute(conn, @trim, [agent, @kept]),
            do: {:ok, map_size(labels)}
     end)
+  end
+
+  @doc "The name `model` goes by for `agent`, as `sql/2` reads it."
+  @spec read(term(), String.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
+  def read(conn, agent, model) when agent in @agents and is_binary(model) do
+    case DB.query_all(conn, "SELECT " <> sql("?1", "?2"), [agent, model]) do
+      {:ok, [[label]]} -> {:ok, label}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   @doc """

@@ -1859,8 +1859,9 @@ transcript. The same file has a golden, each the engine's own reply with
 its handles renamed, for the `coding_hello`, `coding_notice` and
 `coding_inbox_changed` frames and for the status, children, options, files,
 preview, blob, findings, projects, folders, inbox, continue, grant, Send
-(`coding_turn`), Stop (`coding_cancel`), presented, read and rule preview
-replies and the decision card, each held to a closed schema of its own
+(`coding_turn`), Stop (`coding_cancel`), presented, read, rule preview,
+review options and review preview replies and the decision card, each
+held to a closed schema of its own
 (`coding_status_result` and so on, `coding_decision_card` for the card).
 Every history item, a `gap` included, carries an `item_id`. A
 live item (`coding_live_item`, in a `coding_live` or `coding_open` answer)
@@ -2232,10 +2233,11 @@ A review returns a fixed read-only policy. On a task, `model_state` is
 `pending`, `confirmed` or `unknown`. A selected alias and a resolved model
 can differ. Only the provider's observed model establishes confirmation.
 Each model id an app may show comes with `<field>_label` beside it
-(`model_label`, `effective_model_label`, `observed_model_label`,
-`requested_model_label`): the vendor's own name for that model as the
-computer's CLI last listed it, or the id itself when it never listed it,
-and null with a null id. Draw the label and keep the id for matching.
+(`model_label`, `selected_model_label`, `effective_model_label`,
+`observed_model_label`, `requested_model_label`): the vendor's own name
+for that model as the computer's CLI last listed it, or the id itself
+when it never listed it, and null with a null id. Draw the label and keep
+the id for matching.
 
 An explicit `coding_check` reports the installed version and, when
 known, a workspace or masked account label. Fermix sets no version

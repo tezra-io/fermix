@@ -33,11 +33,12 @@ defmodule FermixCore.Coding.Store.Pages do
     EXISTS (SELECT 1 FROM coding_config_reviews g WHERE g.state='pending' AND
       (g.directory=t.worktree_root OR substr(g.directory,1,length(t.worktree_root)+1)=t.worktree_root||'/')),
     #{@written},#{ModelLabels.sql("h.vendor", "h.model")},
-    #{ModelLabels.sql("h.vendor", "COALESCE(vp.observed_model,h.model)")}
+    #{ModelLabels.sql("h.vendor", "COALESCE(vp.observed_model,h.model)")},
+    #{ModelLabels.sql("h.vendor", "vp.requested_model")}
   """
   @attribute_keys ~w(folder_revision observed_at selected_model effective_model model_state last_result review_id
     active_turn_id active_agent resumable children configuration_pending written model_label
-    effective_model_label)a
+    effective_model_label selected_model_label)a
 
   @tables """
   FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread

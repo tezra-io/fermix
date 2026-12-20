@@ -26,6 +26,7 @@ defmodule FermixCore.Coding.Executor.Review do
   def call(s, t, %{"type" => "coding_review_preview"} = req) do
     with true <- t.revision == req["expected_rev"],
          {:ok, data} <- capture(s, t, req),
+         {:ok, label} <- catalog(s, {:model_label, req["agent"], data.program.model}),
          {:ok, id} <-
            ticket(s, Map.put(req, "evidence_digest", data.snapshot.fingerprint), data.digest) do
       view = %{
@@ -36,6 +37,7 @@ defmodule FermixCore.Coding.Executor.Review do
         files: data.snapshot.files,
         instruction: req["text"],
         model: data.program.model,
+        model_label: label,
         agent: req["agent"],
         context: data.snapshot.context,
         excluded: "All other files, conversations, native tools and hooks"

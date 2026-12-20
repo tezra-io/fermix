@@ -122,13 +122,16 @@ defmodule FermixCore.Coding.ModelLabelsTest do
     store = store!(ctx, :after)
     assert {:ok, %{rows: [listed]}} = catalog(store, {:list, s, %{}})
     assert listed.model_label == "Opus 5.5"
+    assert {listed.selected_model, listed.selected_model_label} == {"sonnet", "Sonnet 5"}
     assert listed.effective_model == "claude-sonnet-5"
     assert listed.effective_model_label == "claude-sonnet-5"
 
     assert {:ok, opened} = catalog(store, {:open, s, listed.task_id})
+    fields = ~w(model_label selected_model_label effective_model_label observed_model_label)a
 
-    assert Map.take(opened, ~w(model_label effective_model_label observed_model_label)a) == %{
+    assert Map.take(opened, fields) == %{
              model_label: "Opus 5.5",
+             selected_model_label: "Sonnet 5",
              effective_model_label: "claude-sonnet-5",
              observed_model_label: "claude-sonnet-5"
            }
@@ -140,15 +143,13 @@ defmodule FermixCore.Coding.ModelLabelsTest do
     # A model nobody named has no label.
     {:ok, db} = Sqlite3.open(ctx.path)
 
-    :ok =
-      Sqlite3.execute(
-        db,
-        "UPDATE coding_threads SET model=NULL; UPDATE coding_turns SET observed_model=NULL"
-      )
+    :ok = Sqlite3.execute(db, "UPDATE coding_threads SET model=NULL")
+    :ok = Sqlite3.execute(db, "UPDATE coding_turns SET observed_model=NULL,requested_model=NULL")
 
     :ok = Sqlite3.close(db)
     assert {:ok, %{rows: [blank]}} = catalog(store, {:list, s, %{}})
-    assert {blank.model_label, blank.effective_model_label} == {nil, nil}
+    labels = ~w(model_label selected_model_label effective_model_label)a
+    assert Map.take(blank, labels) == Map.new(labels, &{&1, nil})
   end
 
   test "an agent keeps the words for its 1,000 most recently listed models", ctx do

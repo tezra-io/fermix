@@ -41,7 +41,9 @@ defmodule FermixCore.Coding.WireContractTest do
     "r21" => "coding_cancel_result",
     "r22" => "coding_presented_result",
     "r23" => "coding_read_result",
-    "r24" => "coding_rule_preview_result"
+    "r24" => "coding_rule_preview_result",
+    "r25" => "coding_review_options_result",
+    "r26" => "coding_review_preview_result"
   }
   @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
   @companion @priv |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
@@ -127,7 +129,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 28
+    assert length(replies) == 30
 
     for frame <- replies do
       case frame do
@@ -289,6 +291,25 @@ defmodule FermixCore.Coding.WireContractTest do
 
     refute errors(Map.merge(warning, %{"failure" => "busy", "seq" => 1}), "coding_live_item") ==
              []
+  end
+
+  # The engine sends every model id of a row, an open and a turn, null when
+  # unknown, so a label never stands without the id it names.
+  test "each model id an app may show comes with its label, and each label with its id" do
+    %{"result" => %{"rows" => [row | _]}} = reply("r1")
+    %{"result" => opened} = reply("r2")
+    %{"result" => %{"turns" => [turn | _]}} = reply("r6")
+
+    shown = [
+      {row, "coding_row", ~w(model selected_model effective_model)},
+      {opened, "coding_open_result", ~w(model selected_model effective_model observed_model)},
+      {turn, "coding_details_turn", ~w(requested_model observed_model)}
+    ]
+
+    for {value, name, ids} <- shown, id <- ids, field <- [id, id <> "_label"] do
+      assert errors(value, name) == [], name
+      refute errors(Map.delete(value, field), name) == [], "#{name} without #{field}"
+    end
   end
 
   test "the items a live view keeps hold to the live item schema, and a retired kind does not" do
@@ -730,8 +751,8 @@ defmodule FermixCore.Coding.WireRepliesTest do
   # recurs, never by its value.
   @minted ~w(action_window blob_id choice_id confirmation_id decision_id digest executor_id
              expires_at field_id file_id folder_id id next_cursor notice_id permission_ids
-             policy_revision project_id selected_permission_id source_turn_id task_id thread_id
-             turn_id)
+             policy_revision preview_digest preview_id project_id selected_permission_id
+             source_turn_id task_id thread_id turn_id)
 
   defmodule Transcriber do
     @moduledoc "A dictation backend the home finds configured."
@@ -940,6 +961,27 @@ defmodule FermixCore.Coding.WireRepliesTest do
     {sent, receipt}
   end
 
+  # A turn that asked once and finished once the owner allowed it.
+  defp settled(ctx) do
+    {_sent, %{"task_id" => id, "turn_id" => turn}} = waiting(ctx)
+    open = call(ctx.s, "open", %{"task_id" => id})
+    [card] = open["pending"]
+    choice = Enum.find(card["choices"], &(&1["kind"] == "allow_once"))
+
+    answer = %{
+      "task_id" => id,
+      "turn_id" => turn,
+      "expected_rev" => open["revision"],
+      "decision_id" => card["decision_id"],
+      "choice_id" => choice["id"],
+      "digest" => card["digest"]
+    }
+
+    assert %{"accepted" => true} = call(ctx.s, "answer", answer)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    {id, turn}
+  end
+
   defp call(s, op, attrs), do: send!(s, request(s, op, attrs))
 
   # Every reply a test here reads holds to the schema of its request's
@@ -964,14 +1006,14 @@ defmodule FermixCore.Coding.WireRepliesTest do
 
   defp fill(bytes), do: String.duplicate("x", bytes)
 
-  # The scripted CLI, binding its session to `model`.
+  # The scripted CLI, its turn asking for `model` and its session bound to it.
   defp reporting(model) do
     fn task, request, opts ->
       {:ok, %{argv: ["-c", script]} = launch} = CodingDriver.prepare(task, request, opts)
       bound = ~s({"type":"bound","native_id":"session-A")
       named = String.replace(script, bound, bound <> ~s(,"model":"#{model}"))
       assert named != script
-      {:ok, %{launch | argv: ["-c", named]}}
+      {:ok, Map.merge(launch, %{argv: ["-c", named], model: model})}
     end
   end
 
@@ -1134,9 +1176,9 @@ defmodule FermixCore.Coding.WireRepliesTest do
     assert %{"task_id" => id} = send!(s, request(s, "turn", turn(folder)))
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
     open = call(s, "open", %{"task_id" => id})
-    fields = ~w(model effective_model observed_model)
-    assert Enum.map(fields, &open[&1]) == List.duplicate("orchard-large", 3)
-    assert Enum.map(fields, &open[&1 <> "_label"]) == List.duplicate("Orchard Large", 3)
+    fields = ~w(model selected_model effective_model observed_model)
+    assert Enum.map(fields, &open[&1]) == List.duplicate("orchard-large", 4)
+    assert Enum.map(fields, &open[&1 <> "_label"]) == List.duplicate("Orchard Large", 4)
   end
 
   test "a card past 10,000 bytes rides the open and live replies as its header", ctx do
@@ -1202,6 +1244,37 @@ defmodule FermixCore.Coding.WireRepliesTest do
     execute(ctx.db, "UPDATE coding_turns SET status='interrupted' WHERE turn_id='review-turn'")
     assert %{"status" => "stopped"} = stopped = call(ctx.s, "findings", asked)
     assert errors(stopped, "coding_findings_result") == []
+  end
+
+  # The computer's Codex reviews a settled turn, its profile an empty
+  # folder of this test's own, outside the folders Code lists.
+  test "a review's options and its preview hold to their schemas and goldens", ctx do
+    profile = SafeRm.make_tmp_dir!("coding-wire-review-profile")
+    on_exit(fn -> SafeRm.rm_rf!(profile) end)
+    vendor = [home: profile, codex_home: profile, claude_config_dir: profile]
+    s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :vendor_opts, vendor)}
+    {id, turn} = settled(%{ctx | s: s})
+    lib = Enum.find(call(s, "files", %{"task_id" => id})["files"], &(&1["name"] == "lib"))
+    listed = call(s, "files", %{"task_id" => id, "directory_id" => lib["file_id"]})
+    file = Enum.find(listed["files"], &(&1["name"] == "harvest.ex"))
+    asked = %{"task_id" => id, "agent" => "codex", "account_id" => "userA"}
+    options = held(call(s, "review_options", asked), "coding_review_options_result", "r25")
+    [%{"id" => model}] = options["models"]
+
+    preview = %{
+      "task_id" => id,
+      "expected_rev" => call(s, "open", %{"task_id" => id})["revision"],
+      "source_turn_id" => turn,
+      "reviewer_id" => "userA",
+      "agent" => "codex",
+      "model_id" => model,
+      "policy_revision" => options["policy_revision"],
+      "text" => "Check the retry.",
+      "files" => [file["file_id"]]
+    }
+
+    shown = held(call(s, "review_preview", preview), "coding_review_preview_result", "r26")
+    assert {shown["model"], shown["model_label"]} == {"orchard-large", "Orchard Large"}
   end
 
   # A helper the agent started and a finished review, as the store keeps

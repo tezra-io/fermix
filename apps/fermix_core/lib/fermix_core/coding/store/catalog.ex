@@ -79,6 +79,9 @@ defmodule FermixCore.Coding.Store.Catalog do
           {:ok, term()} | {:error, term()}
   def execute(conn, {:review, op}), do: ReviewStore.execute(conn, op)
 
+  def execute(conn, {:model_label, agent, model}) when is_binary(agent) and is_binary(model),
+    do: ModelLabels.read(conn, agent, model)
+
   def execute(conn, {:spec, op}), do: Spec.execute(conn, op)
 
   def execute(conn, :seal_key) do

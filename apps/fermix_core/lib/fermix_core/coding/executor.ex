@@ -170,6 +170,7 @@ defmodule FermixCore.Coding.Executor do
           :folder_name,
           :project_id,
           :selected_model,
+          :selected_model_label,
           :model_state,
           :effective_model,
           :effective_model_label,
