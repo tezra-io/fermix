@@ -2099,7 +2099,8 @@ header instead (`coding_decision_header`): `decision_id`, `turn_id`,
 `task_id`, `kind` and `must_open: true`, and nothing else. For a header,
 fetch `coding_decision` using its ID before offering a response. Use only the
 displayed actions and field options. `coding_answer` must identify the
-exact turn, task revision, decision, digest, and selected choice. Question
+exact turn, task revision, decision, digest, and selected choice. A taken
+answer replies `accepted: true` (`coding_answer_result`). Question
 answers are a list of `field_id` and `value` pairs. Never reconstruct a
 choice from history. A stale or already answered question requires a new
 view. A plan Claude asks to start is a `tool` card titled "Review the

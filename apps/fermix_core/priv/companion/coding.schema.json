@@ -5047,6 +5047,18 @@
         }
       }
     },
+    "coding_answer_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "accepted"
+      ],
+      "properties": {
+        "accepted": {
+          "const": true
+        }
+      }
+    },
     "through_seq": {
       "type": "integer",
       "minimum": 0,

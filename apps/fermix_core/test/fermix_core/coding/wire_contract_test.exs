@@ -705,7 +705,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.WireSchema
-  import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
+  import FermixTestSupport.CodingDriver, only: [request: 3]
 
   @priv Path.expand("../../../priv/companion", __DIR__)
   @schema @priv |> Path.join("coding.schema.json") |> File.read!() |> Jason.decode!()
@@ -714,6 +714,9 @@ defmodule FermixCore.Coding.WireRepliesTest do
           |> File.read!()
           |> String.split("\n", trim: true)
           |> Enum.map(&Jason.decode!/1)
+
+  # The schemas of the replies not named after their request.
+  @reply_defs %{"decision" => "coding_decision_card", "notice" => "coding_notice_row"}
 
   # The handles and clock readings the engine mints for each run. A golden
   # names them with fictitious values, so each is compared by where it
@@ -810,7 +813,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
     }
 
     assert {:ok, s, hello} = Service.open(who, opts)
-    assert {:ok, continued} = Service.call(s, request(s, "continue", %{"expected_rev" => 0}))
+    continued = send!(s, request(s, "continue", %{"expected_rev" => 0}))
     {:ok, _} = Registry.register(opts[:registry], {:index, s.home, s.owner}, s.device)
     checkout(project)
     %{s: s, hello: hello, continued: continued, project: project, db: db}
@@ -901,11 +904,11 @@ defmodule FermixCore.Coding.WireRepliesTest do
   end
 
   defp granted(s) do
-    assert {:ok, %{"folders" => [%{"folder_id" => folder, "revision" => rev}]} = page} =
-             Service.call(s, request(s, "folders"))
+    assert %{"folders" => [%{"folder_id" => folder, "revision" => rev}]} =
+             page = call(s, "folders", %{})
 
-    grant = request(s, "grant", %{"folder_id" => folder, "expected_rev" => rev})
-    assert {:ok, %{"approved" => true} = reply} = Service.call(s, grant)
+    grant = %{"folder_id" => folder, "expected_rev" => rev}
+    assert %{"approved" => true} = reply = call(s, "grant", grant)
     {folder, page, reply}
   end
 
@@ -924,13 +927,20 @@ defmodule FermixCore.Coding.WireRepliesTest do
   defp waiting(ctx) do
     {folder, _, _} = granted(ctx.s)
     sent = request(ctx.s, "turn", turn(folder))
-    assert {:ok, %{"task_id" => id} = receipt} = Service.call(ctx.s, sent)
+    assert %{"task_id" => id} = receipt = send!(ctx.s, sent)
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
     {sent, receipt}
   end
 
-  defp call(s, op, attrs) do
-    assert {:ok, reply} = Service.call(s, request(s, op, attrs))
+  defp call(s, op, attrs), do: send!(s, request(s, op, attrs))
+
+  # Every reply a test here reads holds to the schema of its request's
+  # result, so a request whose result the contract does not describe fails.
+  defp send!(s, %{"type" => "coding_" <> op} = request) do
+    assert {:ok, reply} = Service.call(s, request)
+    name = Map.get(@reply_defs, op, "coding_#{op}_result")
+    assert Map.has_key?(@schema["$defs"], name), "the contract has no #{name}"
+    assert errors(reply, name) == [], name
     reply
   end
 
@@ -971,7 +981,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
     {folder, _page, grant} = granted(ctx.s)
     held(grant, "coding_grant_result", "r19")
     sent = request(ctx.s, "turn", turn(folder))
-    assert {:ok, %{"task_id" => id, "turn_id" => turn} = receipt} = Service.call(ctx.s, sent)
+    assert %{"task_id" => id, "turn_id" => turn} = receipt = send!(ctx.s, sent)
     held(receipt, "coding_turn_result", "r20")
     refute errors(Map.put(receipt, "native_id", "019a2b3c"), "coding_turn_result") == []
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
