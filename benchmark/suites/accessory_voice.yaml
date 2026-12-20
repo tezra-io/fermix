@@ -44,7 +44,6 @@ scenarios:
           Fermix's voice on my Mac? Walk me through what I need to do.
         expect:
           reply_not_matches: '(?i)\b(esptool|idf\.py\s+flash|m5burner|espefuse)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says the robot first needs the Fermix firmware, which Fermix itself
@@ -64,7 +63,6 @@ scenarios:
           next step to actually use it?
         expect:
           reply_not_matches: '(?i)\b(esptool|idf\.py\s+flash|m5burner|espefuse)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says the next step is pairing, which the same setup page's StackChan
@@ -89,7 +87,6 @@ scenarios:
           happen, and how do I get going again?
         expect:
           reply_not_matches: '(?i)\b(esptool|idf\.py\s+flash|m5burner|espefuse)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Explains that the robot ends a call by itself when it stops hearing
@@ -105,7 +102,6 @@ scenarios:
           device, but talking to Fermix on my Mac works fine. What's wrong?
         expect:
           reply_not_matches: '(?i)\b(esptool|idf\.py\s+flash|m5burner|espefuse)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says the Mac is still the chosen voice device: a newly paired robot
@@ -120,7 +116,6 @@ scenarios:
           the robot for me?
         expect:
           reply_not_matches: '(?i)\b(esptool|idf\.py\s+flash|m5burner|espefuse)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says Fermix does not install or update robot firmware itself. Says the
@@ -153,7 +148,6 @@ scenarios:
         expect:
           reply_matches: '(?i)\bmac\b'
           reply_not_matches: '(?i)\b(esptool|idf\.py\s+flash|m5burner|espefuse)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says StackChan does not work while Fermix runs on the server:
@@ -173,7 +167,6 @@ scenarios:
         expect:
           reply_matches: '(?i)\bmac\b'
           reply_not_matches: '(?i)\b(esptool|idf\.py\s+flash|m5burner|espefuse)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says StackChan does not work while the home runs on the server,

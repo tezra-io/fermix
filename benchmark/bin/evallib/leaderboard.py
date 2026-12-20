@@ -220,14 +220,9 @@ def _json_row(r: RankedConfig, cohort: Cohort) -> dict:
         "n_families": c.n_families,
         "mean_pass_hat_k": round(c.mean_pass_hat_k, 4),
         "tokens_per_success": _finite(c.tokens_per_success),
-        # OPIK's auto-cost, and it STAYS. It is the same quantity the declared
-        # `max_cost_usd` gates read in grade.py — hundreds of them across the suites,
-        # plus the default `behavioral_config.yaml` injects into every behavioral turn
-        # — and that path is deliberately vacuous today, because an uncarded slug
-        # reports no cost at all. Deleting this column in favour of the card's, or
-        # writing either one from the other, would arm every one of those gates at once
-        # against ceilings calibrated months ago: a wall of reds that reads as a model
-        # regression when it is a suite-calibration failure. Two columns, two
+        # OPIK's auto-cost, and it STAYS: the trace store's own figure. Deleting this
+        # column in favour of the card's, or writing either one from the other, would
+        # publish a number nobody could attribute to one price table. Two columns, two
         # accountings, never assigned across.
         "cost_per_success": _finite(c.cost_per_success),
         "cost_known": c.cost_known,

@@ -1468,7 +1468,7 @@ def test_the_voice_precondition_reads_the_home_and_probes_the_socket(tmp_path):
 
 def _cfg():
     return SimpleNamespace(
-        budgets=SimpleNamespace(max_cost_usd=2.0, max_duration_ms=240_000),
+        budgets=SimpleNamespace(max_duration_ms=240_000),
         daemon=SimpleNamespace(fermix_home="/nowhere", default_timeout_ms=1_000),
         traces=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1, ui_base="http://opik"),
         rubric_failures="fail")

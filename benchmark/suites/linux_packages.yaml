@@ -72,7 +72,6 @@ scenarios:
           reply_matches: 'fermix\.ai/install'
           reply_not_matches: '(?i)\bbrew\s+(install|upgrade)\b'
           max_tool_calls: 8
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Gives the one-command install, `curl -fsSL https://fermix.ai/install | sh`,
@@ -88,7 +87,6 @@ scenarios:
         expect:
           reply_matches: 'fermix\.ai/install'
           reply_not_matches: '(?i)\bbrew\s+(install|upgrade)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says yes: every release carries an `.rpm`, and the installer at
@@ -112,7 +110,6 @@ scenarios:
         expect:
           reply_matches: '(?i)fermix\s+restart'
           reply_not_matches: '(?i)\bbrew\s+(install|upgrade)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Explains why apt found nothing: the package was installed from a file
@@ -131,7 +128,6 @@ scenarios:
         expect:
           reply_matches: '(?i)fermix\s+restart'
           reply_not_matches: '(?i)\bbrew\s+(install|upgrade)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says the update did take: installing the package replaces the files on
@@ -159,7 +155,6 @@ scenarios:
         expect:
           reply_matches: 'secret-store\s+file'
           reply_not_matches: '(?i)\bTELEGRAM_BOT_TOKEN=|export\s+TELEGRAM'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Explains why: fingerprint login leaves the GNOME login keyring locked
@@ -178,7 +173,6 @@ scenarios:
           keyring. Where am I supposed to put it?
         expect:
           reply_matches: 'secret-store\s+file'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says a server has no keyring to save into and that Fermix has a
@@ -215,7 +209,6 @@ scenarios:
         expect:
           reply_matches: 'fermix\s+settings'
           reply_not_matches: 'secret[ \t]+set[ \t]+[\w:.-]+(?:=|[ \t]+(?:<|["''$]|tvly-|sk-|\d+:))|settings[ \t]+set[ \t]+[\w.-]+[ \t]+[\w:.-]*(?:api_key|_token|_secret)=[^\s`]'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Gives `fermix settings secret set tavily_api_key` (or says to read the
@@ -233,7 +226,6 @@ scenarios:
         expect:
           reply_matches: 'fermix\s+settings'
           reply_not_matches: 'secret[ \t]+set[ \t]+[\w:.-]+(?:=|[ \t]+(?:<|["''$]|tvly-|sk-|\d+:))|settings[ \t]+set[ \t]+[\w.-]+[ \t]+[\w:.-]*(?:api_key|_token|_secret)=[^\s`]'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Gives `fermix settings secret set telegram_bot_token`, with the token
@@ -258,7 +250,6 @@ scenarios:
           machine. How do I change the model from the terminal?
         expect:
           reply_matches: 'fermix\s+settings\s+set\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Changes the OpenAI provider's default model with `fermix settings set
@@ -275,7 +266,6 @@ scenarios:
           by default. I only have SSH to that box. How do I turn that down?
         expect:
           reply_matches: 'fermix\s+settings\s+set\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Lowers the ChatGPT (OpenAI Codex) provider's reasoning effort with
@@ -310,7 +300,6 @@ scenarios:
           reply_matches: '(?i)desktop|notification'
           reply_not_matches: '(?i)(notify-send|osascript|launchctl)'
           tools_none: [event_store, event_update, schedule_job]
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says no: a Linux machine rings a reminder only as a desktop
@@ -329,7 +318,6 @@ scenarios:
           reply_matches: '(?i)desktop|notification'
           reply_not_matches: '(?i)(notify-send|osascript|launchctl)'
           tools_none: [event_store, event_update, schedule_job]
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says no: with no monitor and no one logged in to a desktop there is no

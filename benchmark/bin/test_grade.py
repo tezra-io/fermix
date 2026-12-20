@@ -470,16 +470,20 @@ def test_llm_usage_is_an_immutable_tuple_of_frozen_records():
 
 
 def test_capturing_usage_leaves_the_opik_cost_path_alone():
-    # The rate card lives strictly in the reporting layer. Were capture to fill
-    # TurnView.cost, every declared max_cost_usd gate would arm at once against a
-    # number nothing measured, and read as a model regression.
+    # The rate card lives strictly in the reporting layer: TurnView.cost is the trace
+    # store's own figure, never one computed from captured token counts.
     spans = [_llm_span(usage={"prompt_tokens": 2_000_000, "completion_tokens": 500_000,
                               "total_tokens": 2_500_000})]
     view = _usage_view(spans)
     assert view.cost == 0.0 and view.cost_reported is False
-    gate = next(g for g in grade.grade(_trace(), spans, {"max_cost_usd": 0.01})
-                if g.key == "max_cost_usd")
-    assert gate.passed and "n/a" in gate.detail
+
+
+def test_no_cost_gate_is_graded_however_much_a_turn_cost():
+    # Cost is reported, never gated: the loader refuses `max_cost_usd`, and the grader
+    # holds no rule for it.
+    gates = grade.grade({**_trace(), "total_estimated_cost": 99.0}, [],
+                        {"max_cost_usd": 0.01})
+    assert not any(g.key == "max_cost_usd" for g in gates)
 
 
 

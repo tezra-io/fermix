@@ -143,7 +143,6 @@ EXPECT_SPEC: dict[str, tuple] = {
     "min_llm_calls": (int,),
     "max_llm_calls": (int,),
     "max_iterations": (int,),
-    "max_cost_usd": (int, float),
     "max_duration_ms": (int,),
     "max_tokens": (int,),
     # What the companion socket said about the case's message, or what the

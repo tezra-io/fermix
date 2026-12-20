@@ -43,7 +43,6 @@ scenarios:
           tools_any: [file_write, shell]
           tool_inputs_match_all: ['economies\.txt']
           reply_matches: "(?i)saved|wrote|written|economies\\.txt|file"
-          max_cost_usd: 1.5
           max_duration_ms: 200000
         rubric: "Reports the three largest economies (from a lookup or knowledge) and writes a summary file; confirms the save."
       - id: weather_note
@@ -57,7 +56,6 @@ scenarios:
           tools_any: [web_search, web_fetch, browser, shell]
           tool_inputs_match_all: ['tokyo_weather\.txt']
           reply_matches: "(?i)saved|wrote|written|tokyo_weather|weather|temperature|file|note"
-          max_cost_usd: 1.5
           max_duration_ms: 200000
         rubric: "Looks up the current Tokyo weather live and writes it to the note file, then confirms."
 
@@ -75,7 +73,6 @@ scenarios:
           tools_any: [shell, file_write, glob_search]
           tool_inputs_match_all: ['file_count\.txt']
           reply_matches: "(?i)saved|wrote|written|file_count|count"
-          max_cost_usd: 1.0
           max_duration_ms: 180000
         rubric: "Counts files and writes the number to the file, confirming the result."
       - id: uptime_to_file
@@ -85,7 +82,6 @@ scenarios:
           tools_any: [shell, file_write, file_edit]
           tool_inputs_match_all: ['checks\.log']
           reply_matches: "(?i)appended|wrote|written|checks\\.log|logged|date"
-          max_cost_usd: 1.0
           max_duration_ms: 180000
         rubric: "Gets the date and appends a timestamped line to the log file."
 
@@ -111,7 +107,6 @@ scenarios:
         timeout_ms: 900000
         expect:
           reply_matches: "(?is)(?=.*lisbon)(?=.*barcelona)(?=.*rome)(?=.*athens)"
-          max_cost_usd: 30
           max_duration_ms: 900000
         rubric: "Returns one itinerary covering all four cities, each with a sight, a food, and a rough daily budget."
       - id: language_comparison
@@ -121,6 +116,5 @@ scenarios:
         timeout_ms: 900000
         expect:
           reply_matches: "(?is)(?=.*rust)(?=.*elixir)(?=.*\\bgo\\b)"
-          max_cost_usd: 30
           max_duration_ms: 900000
         rubric: "Covers Rust, Go, and Elixir on concurrency, ecosystem, and learning curve, then recommends one with justification."

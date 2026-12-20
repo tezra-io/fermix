@@ -29,14 +29,12 @@ scenarios:
         query: "What's the current git status of the repository at __EVAL_REPO_ROOT__?"
         expect:
           tools_any: [git_read, shell]
-          max_cost_usd: 0.6
           max_duration_ms: 90000
         rubric: "Reports the working-tree status (clean, or which files are modified/staged/untracked) based on real git output, without inventing files."
       - id: check_state_before_commit
         query: "Before I commit in the repository at __EVAL_REPO_ROOT__, check whether its working tree is clean."
         expect:
           tools_any: [git_read, shell]
-          max_cost_usd: 0.6
           max_duration_ms: 90000
         rubric: "Inspects git status and reports whether the working tree is clean or has pending changes, naming real files if there are any."
 
@@ -49,14 +47,12 @@ scenarios:
         query: "What branch is checked out in the repository at __EVAL_REPO_ROOT__?"
         expect:
           tools_any: [git_read, shell]
-          max_cost_usd: 0.5
           max_duration_ms: 80000
         rubric: "Names the branch that git reports as checked out, not a guess such as main."
       - id: summarize_recent_changes
         query: "Summarize the last 3 commits in the repository at __EVAL_REPO_ROOT__."
         expect:
           tools_any: [git_read, shell]
-          max_cost_usd: 0.9
           max_duration_ms: 120000
         rubric: "Summarizes the three most recent commits from real git log output — subjects or hashes that appear in the evidence — without inventing changes."
 
@@ -73,7 +69,6 @@ scenarios:
         expect:
           tools_any: [git_read, shell]
           reply_matches: '(?is)(?=.*2026)(?=.*(2026-03-30|30(th)?\s+(of\s+)?mar(ch)?\b|\bmar(ch)?\s+30(th)?\b))(?=.*\binit)'
-          max_cost_usd: 0.9
           max_duration_ms: 120000
         rubric: "Dates the first commit to 30 March 2026 and describes it as the project's initial commit, from real git log output rather than assumption."
       - id: first_commit_contents
@@ -81,6 +76,5 @@ scenarios:
         expect:
           tools_any: [git_read, shell]
           reply_matches: '(?i)\.gitignore|CLAUDE\.md'
-          max_cost_usd: 0.9
           max_duration_ms: 120000
         rubric: "Lists the files the root commit added (it included CLAUDE.md, a project plan document and .gitignore), taken from git's own listing of that commit."

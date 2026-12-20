@@ -46,10 +46,9 @@ Three properties of this number, all deliberate:
 
   * It is TASK-PERFORMANCE-NEUTRAL. This module belongs to the aggregate and
     reporting layer only. It must NEVER set `grade.TurnView.cost` /
-    `cost_reported`, and must never be written back onto a trace: 261 declared
-    `max_cost_usd` gates currently evaluate as "n/a" because cost is unreported,
-    and filling it in at the grading layer would arm all of them at once against
-    July pricing and read as a model regression.
+    `cost_reported`, and must never be written back onto a trace: the trace
+    store's figure and this card's list-price counterfactual stay two numbers,
+    each attributable to its own source.
 
 Cost is computed PER SPAN and summed, never per trace with one rate — a trace
 routinely mixes models (provider failover, the nested memory reviewer, subagent

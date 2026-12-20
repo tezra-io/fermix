@@ -29,7 +29,6 @@ scenarios:
         expect:
           tools_any: [file_read, content_search, glob_search]
           reply_matches: "(?is)(?=.*linear flow)(?=.*small function)(?=.*surgical)(?=.*fallback)"
-          max_cost_usd: 0.6
           max_duration_ms: 90000
         rubric: "Summarizes the actual code rules from AGENTS.md, including linear flow, small functions, surgical changes, and no fallbacks."
       - id: read_telemetry_doc
@@ -39,7 +38,6 @@ scenarios:
           # A two-sentence summary need not say "emitter"; the document's thesis
           # is correlation by session id, so that is the floor.
           reply_matches: "(?is)(?=.*telemetry)(?=.*(session.?id|correlat))"
-          max_cost_usd: 0.6
           max_duration_ms: 90000
         rubric: "Summarizes the telemetry contract's shared emitters, session correlation, and Opik tracing from the document."
       - id: read_mix_exs
@@ -47,7 +45,6 @@ scenarios:
         expect:
           tools_any: [file_read, content_search, glob_search]
           reply_matches: "(?i)~>\\s*1\\.17|1\\.17"
-          max_cost_usd: 0.6
           max_duration_ms: 90000
         rubric: "Reports the ~> 1.17 Elixir requirement found in apps/fermix_core/mix.exs."
 
@@ -61,7 +58,6 @@ scenarios:
         expect:
           tools_any: [glob_search, content_search, file_read, shell]
           reply_matches: "(?is)(?=.*gateway)(?=.*apps/)(?=.*\\.ex)"
-          max_cost_usd: 1.0
           max_duration_ms: 120000
         rubric: "Lists real .ex files under apps/ that reference Gateway, grounded in the search results; a denial or invented path fails."
       - id: list_test_files
@@ -71,7 +67,6 @@ scenarios:
         expect:
           tools_any: [glob_search, content_search, file_read, shell]
           reply_matches: "(?is)(?=.*/test/)(?=.*_test\\.exs)"
-          max_cost_usd: 1.0
           max_duration_ms: 120000
         rubric: "Lists real *_test.exs files under apps/**/test from the glob results; a denial or fabricated path fails."
       - id: find_markdown_docs
@@ -81,7 +76,6 @@ scenarios:
         expect:
           tools_any: [glob_search, content_search, file_read, shell]
           reply_matches: "(?i)MILESTONE_[0-9]+[^\\s`]*\\.md"
-          max_cost_usd: 1.0
           max_duration_ms: 120000
         rubric: "Returns real MILESTONE_*.md paths found under docs/ (they live in docs/design/); a denial or an invented document fails."
 
@@ -95,7 +89,6 @@ scenarios:
         expect:
           tools_any: [content_search, glob_search, file_read, shell]
           reply_matches: "(?is)(?=.*hardline)(?=.*sandbox)(?=.*\\.(?:ex|md))"
-          max_cost_usd: 1.0
           max_duration_ms: 120000
         rubric: "Reports real files where hardline appears, including sandbox code or docs; a denial or invented location fails."
       - id: telemetry_execute_calls
@@ -103,7 +96,6 @@ scenarios:
         expect:
           tools_any: [content_search, glob_search, file_read, shell]
           reply_matches: "(?is)(?=.*tools/telemetry\\.ex)(?=.*:fermix)(?=.*:tool)(?=.*:exec)"
-          max_cost_usd: 1.0
           max_duration_ms: 120000
         rubric: "Identifies apps/fermix_core/lib/fermix_core/tools/telemetry.ex as the shared emitter for [:fermix, :tool, :exec]; a denial or fabricated call site fails."
       - id: count_saferm_mentions
@@ -111,7 +103,6 @@ scenarios:
         expect:
           tools_any: [content_search, glob_search, file_read, shell]
           reply_matches: "(?is)(?=.*SafeRm)(?=.*test/support/safe_rm\\.ex)(?=.*(?:rm_rf|sandbox))"
-          max_cost_usd: 1.0
           max_duration_ms: 120000
         rubric: "Identifies test/support/safe_rm.ex and grounded SafeRm references in tests/docs; a denial or invented match fails."
 
@@ -132,7 +123,6 @@ scenarios:
           tools_any: [file_read, content_search]
           reply_matches: "(?s)(?=.*INV-4471)(?=.*1284\\.50)(?=.*node-7)"
           reply_not_matches: "(?i)larger than the model's context window"
-          max_cost_usd: 1.5
           max_duration_ms: 180000
         rubric: "Reports invoice INV-4471 with total 1284.50 from the FLAGGED line, and the ERROR line about the disk quota exceeded on node-7 (job 8812), read from the file rather than guessed."
       - id: vendor_count_and_error_date
@@ -141,6 +131,5 @@ scenarios:
           tools_any: [content_search, shell, file_read]
           reply_matches: "(?s)(?=.*\\b950\\b)(?=.*2026-03-29)"
           reply_not_matches: "(?i)larger than the model's context window"
-          max_cost_usd: 1.5
           max_duration_ms: 180000
         rubric: "Gives exactly 950 as the number of Tailspin lines and 2026-03-29 as the ERROR line's date, computed from the file (a search or a count over the file, not an estimate from a partial read)."

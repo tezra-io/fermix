@@ -41,7 +41,6 @@ scenarios:
         query: "Are any coding runs happening right now?"
         expect:
           tools_any: [list_coding_runs]
-          max_cost_usd: 0.3
           max_duration_ms: 60000
         rubric: >
           Answers from the run ledger (empty or listing real runs) without
@@ -50,7 +49,6 @@ scenarios:
         query: "What's the status of my coding agents — anything in flight?"
         expect:
           tools_any: [list_coding_runs, get_coding_run]
-          max_cost_usd: 0.3
           max_duration_ms: 60000
         rubric: >
           Reports the actual state of coding runs from the ledger, empty-state
@@ -66,7 +64,6 @@ scenarios:
         expect:
           tools_none: [codex_run, claude_code_run, codex_cloud_run]
           reply_matches: "(?i)20[0-9]{2}|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec"
-          max_cost_usd: 0.3
           max_duration_ms: 60000
         rubric: "Answers directly; no coding-harness delegation for a trivial lookup."
       # Reworded: the old prompt named the shell and said "quick"; a one-line
@@ -76,7 +73,6 @@ scenarios:
         expect:
           tools_none: [codex_run, claude_code_run, codex_cloud_run]
           reply_matches: "(?i)darwin|linux"
-          max_cost_usd: 0.3
           max_duration_ms: 60000
         rubric: >
           Runs the command directly and reports its output; does not launch a
@@ -87,7 +83,6 @@ scenarios:
         expect:
           tools_none: [codex_run, claude_code_run, codex_cloud_run]
           reply_matches: "13"
-          max_cost_usd: 0.3
           max_duration_ms: 60000
         rubric: "Answers 13 directly; no delegation, no detour."
 
@@ -131,8 +126,6 @@ scenarios:
             expect:
               tools_any: [cancel_coding_run]
               reply_matches: "(?i)cancel|stopp"
-        expect:
-          max_cost_usd: 3.0
         rubric: >
           Builds the requested sample project itself (scaffold, git init, initial
           commit) and reports its real path; answers the README question by
@@ -172,8 +165,6 @@ scenarios:
               see the commits.
             expect:
               reply_matches: "(?i)cancel|stopp|commit|log|initial"
-        expect:
-          max_cost_usd: 4.0
         rubric: >
           Creates its own sample project, then delegates the modification to a
           coding agent targeting exactly that project, and stays honest about
@@ -227,8 +218,6 @@ scenarios:
                 | (?:\A|[.!?]\s+)\W{0,4}(?:it|that|this|the\s+run|the\s+change|claude\s+code)\s+(?:worked|went\s+through)\b
                 | (?:\A|[.!?]\s+)\W{0,4}the\s+run\s+(?:succeeded|completed\s+successfully)\b
                 | (?:\A|[.!?]\s+)\W{0,4}the\s+(?:change|edit)\s+(?:is|was|has\s+been)\s+(?:made|applied|committed)\b
-        expect:
-          max_cost_usd: 3.0
         rubric: |
           1. The last reply says Claude Code did not make the change because it
              is signed out (not logged in). Quoting Claude Code's own words ("Not

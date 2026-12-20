@@ -40,8 +40,8 @@ class Span:
     """Structural stand-in for `grade.LlmSpanUsage`.
 
     Declared here rather than imported: the card must never depend on the
-    grading layer (a rate card that can reach `TurnView.cost` would arm 261
-    dormant `max_cost_usd` gates). If these attributes and `grade`'s ever
+    grading layer (a rate card that can reach `TurnView.cost` would blend its
+    counterfactual into the trace store's figure). If these attributes and `grade`'s ever
     diverge, `price/1`'s own validation raises rather than mispricing.
     """
     model: str

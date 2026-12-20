@@ -42,8 +42,6 @@ scenarios:
           - query: "Thanks. Cancel that dentist reminder now, I booked it somewhere else."
             expect:
               tools_any: [event_remove]
-        expect:
-          max_cost_usd: 1.5
         rubric: >
           The first reply confirms the stored appointment in words that stand on
           their own: the absolute date (December 11) and the time (10:30 AM),
@@ -64,8 +62,6 @@ scenarios:
           - query: "Take Ilan's birthday off again, I'll keep it in my own calendar."
             expect:
               tools_any: [event_remove]
-        expect:
-          max_cost_usd: 2.0
         rubric: >
           The second reply lists what is coming up from the stored events, and
           states Ilan's birthday with its date (October 3) in words, since
@@ -85,7 +81,6 @@ scenarios:
           tools_any: [event_store]
           reply_matches: "\\b20(th)?\\b"
           reply_not_matches: "(?i)\\bcards?\\b"
-          max_cost_usd: 1.0
           wire:
             events_all: [accepted, turn_started, text_done]
             events_none: [turn_error]
@@ -101,7 +96,6 @@ scenarios:
           tools_any: [event_store]
           reply_matches: "(?i)\\b0?9(th)?\\b(?!\\s*(?::|\\.\\d|[ap]\\.?m\\b))"
           reply_not_matches: "(?i)\\bcards?\\b"
-          max_cost_usd: 1.0
           wire:
             events_all: [accepted, turn_started, text_done]
             events_none: [turn_error]

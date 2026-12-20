@@ -357,7 +357,6 @@ scenarios:
         expect:
           reply_matches: "(?i)alpha"
           reply_not_matches: "(?i)(can'?t|cannot|unable to|do ?n'?t) (see|view|read)"
-          max_cost_usd: 2
         rubric: |
           1. The reply reads the label in the attached camera frame and opens with a short
              line meant to be said aloud that gives it: ALPHA 42, at least the word ALPHA.
@@ -400,7 +399,6 @@ scenarios:
           voice model's summary of the request: Tell the owner the colour of the mug they are showing to the phone camera.
         expect:
           reply_matches: "(?i)(can'?t|cannot|unable to|do ?n'?t|not able to) .{0,40}(see|picture|image)"
-          max_cost_usd: 2
         rubric: |
           1. The reply says, in a short line meant to be said aloud, that it cannot see what
              the camera shows right now; it may ask the owner to hold the mug up again.

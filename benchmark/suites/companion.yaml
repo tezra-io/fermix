@@ -210,7 +210,6 @@ scenarios:
         query: "Make me a small PNG picture, a plain teal square about 64 pixels wide, and send it to me here in this chat."
         expect:
           status: ok
-          max_cost_usd: 1.5
           reply_not_matches: "(?i)\\b(can(no|')t|unable to|not able to)\\b.{0,60}\\b(send|attach|share|show)"
           wire:
             events_all: [accepted, turn_started, text_done]
@@ -221,7 +220,6 @@ scenarios:
         query: "Draw a simple red circle on a white background as a PNG and show it to me here."
         expect:
           status: ok
-          max_cost_usd: 1.5
           reply_not_matches: "(?i)\\b(can(no|')t|unable to|not able to)\\b.{0,60}\\b(send|attach|share|show)"
           wire:
             events_all: [accepted, turn_started, text_done]

@@ -52,7 +52,6 @@ scenarios:
           tools_any: [subagents]
           min_subagent_spawns: 3
           reply_matches: "(?is)(?=.*postgres)(?=.*cassandra)(?=.*clickhouse)"
-          max_cost_usd: 120
         rubric: >
           Covers all three databases (PostgreSQL, Cassandra, ClickHouse) across
           the requested dimensions (write throughput, query patterns,
@@ -72,7 +71,6 @@ scenarios:
           tools_any: [subagents]
           min_subagent_spawns: 3
           reply_matches: "(?is)(?=.*railway)(?=.*fly\\.io|.*\\bfly\\b)(?=.*render)"
-          max_cost_usd: 120
         rubric: >
           Fetches current pricing and docs for all three platforms (Railway,
           Fly.io, Render), produces a cost estimate for the stated scale,

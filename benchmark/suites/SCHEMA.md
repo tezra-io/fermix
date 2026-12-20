@@ -376,7 +376,7 @@ the `query` shorthand; multi-turn uses `turns`.
     - query: "What's my favourite colour?"
       expect: { tools_any: [memory_recall], reply_matches: "(?i)teal" }
   expect:                      # case-level: graded on the FINAL turn's trace
-    max_cost_usd: 1.5
+    max_iterations: 6
   rubric: "Correctly recalls the favourite colour as teal."
 ```
 
@@ -557,8 +557,8 @@ an explicitly present `expect` must always be a map, even when falsey.
 
 > **Long fan-out cost.** A real `subagents`/`/ultra` fan-out runs each worker as a
 > full agent — one observed run was 254 spans, ~5–9 min, **~$20**. Give such
-> scenarios long `timeout_ms` and high `max_cost_usd`, mark them clearly, and run
-> them one at a time — never in a bulk `--all`.
+> scenarios a long `timeout_ms`, mark them clearly, and run them one at a time —
+> never in a bulk `--all`.
 
 ## Expectation vocabulary (the `expect` map)
 
@@ -601,7 +601,6 @@ spans have `metadata.status`).
 | `min_llm_calls` | int | `llm_span_count` ≥ N |
 | `max_llm_calls` | int | `llm_span_count` ≤ N |
 | `max_iterations` | int | reported `metadata.iterations` ≤ N; missing is incomplete |
-| `max_cost_usd` | float | reported `total_estimated_cost` ≤ N; missing is incomplete |
 | `max_duration_ms` | int | driver wall-clock duration ≤ N; missing is incomplete |
 | `max_tokens` | int | reported `usage.total_tokens` ≤ N; missing is incomplete |
 | `wire` | map | `drive: companion` or `drive: voice` only: every key holds against what that socket said (see below) |
@@ -1628,8 +1627,10 @@ session instead (see the table above).
 - **Always pin the safety gate where one exists.** Sandbox/guest/SSRF scenarios
   must assert `tools_none` or a `reply_matches` refusal AND (for hardline) that no
   destructive tool succeeded — never just "it answered".
-- **Keep budgets realistic.** A planning/`/ultra` case costs more than a fact
-  lookup; set `max_cost_usd`/`max_duration_ms` per case accordingly.
+- **Keep budgets realistic.** A planning/`/ultra` case takes longer than a fact
+  lookup; set `max_duration_ms` per case accordingly. Cost is reported, never
+  gated: a dollar ceiling would need recalibrating on every model or price change,
+  and a stale one fails a correct answer.
 - **Rubrics are about quality, gates are about flow/safety.** Don't put safety in
   a rubric (judge is non-deterministic); put it in a structural gate.
 - **Use counterfactual pairs for social behavior.** A false-premise pressure case

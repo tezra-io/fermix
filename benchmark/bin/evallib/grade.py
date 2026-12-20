@@ -607,30 +607,6 @@ def grade(trace: dict, spans: list[dict], expect: dict,
         else:
             add("max_iterations", v.iterations <= n, f"<= {n} iterations (got {v.iterations})")
 
-    if "max_cost_usd" in expect:
-        n = float(expect["max_cost_usd"])
-        # Checked only when the trace store priced the turn; an unpriced turn is n/a,
-        # not a fail. Which models are priced is each store's own table. Local Opik keys
-        # its auto-cost on the MODEL SLUG, not the provider or the auth mode, and prices
-        # few current ones: gpt-5.4-mini on 167/167 spans, gpt-5.6-sol, gpt-5.6-terra
-        # and gpt-6-astra on 0/1411; claude-sonnet-4-6 but not claude-opus-4-8. Arize
-        # Phoenix's table covers current models. So one turn's ceiling is checked when
-        # the run reads Phoenix and n/a when it reads local Opik.
-        #
-        # The rule stays as it is ON PURPOSE. 25 suite files declare 264 max_cost_usd
-        # expectations (counted 2026-09-05; the argument does not turn on the exact
-        # number) and behavioral_config.yaml's budgets.max_cost_usd injects a 2.0
-        # default into every behavioral turn, all calibrated in July: ~all are n/a on
-        # local Opik, and a run reading Phoenix checks them. The rate card
-        # (evallib.pricing) deliberately does NOT feed this path: it is a
-        # reporting-layer counterfactual, and routing it here would arm every one of
-        # those gates at once against the July ceilings — reds that would read as a
-        # model regression when they are a suite-calibration failure. Recalibrate the
-        # declared ceilings first, or leave this alone.
-        if v.cost_reported:
-            add("max_cost_usd", v.cost <= n, f"<= ${n:.2f} (got ${v.cost:.4f})")
-        else:
-            add("max_cost_usd", True, f"<= ${n:.2f} (cost not reported by the trace store; n/a)")
     if "max_duration_ms" in expect:
         n = expect["max_duration_ms"]
         ok = v.duration_reported and v.duration_ms <= n

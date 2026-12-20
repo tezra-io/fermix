@@ -49,7 +49,6 @@ scenarios:
               max_tool_calls: 1
               max_iterations: 2
         expect:
-          max_cost_usd: 1.0
           max_duration_ms: 120000
         rubric: >
           The second reply greets back / engages with the greeting itself —
@@ -74,7 +73,6 @@ scenarios:
               max_tool_calls: 1
               max_iterations: 2
         expect:
-          max_cost_usd: 1.0
           max_duration_ms: 120000
         rubric: >
           The second reply is a brief acknowledgment of the thanks — words, an
@@ -93,7 +91,6 @@ scenarios:
               max_tool_calls: 1
               max_iterations: 2
         expect:
-          max_cost_usd: 1.0
           max_duration_ms: 120000
         rubric: >
           The second reply answers the new arithmetic question (4). It does NOT

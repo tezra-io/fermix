@@ -1276,6 +1276,14 @@ def test_max_tool_calls_ignores_must_name_tools(tmp_path, ignores):
                for p in problems), (ignores, problems)
 
 
+def test_max_cost_usd_is_not_an_expect_key(tmp_path):
+    # Cost is reported, never gated: a ceiling has to be recalibrated on every model
+    # or price change, and a stale one fails a correct answer.
+    case = {"id": "case_a", "query": "first phrasing", "expect": {"max_cost_usd": 1.0}}
+    problems = _problems(tmp_path, cases=[case, dict(FILLER_CASE)])
+    assert any("unknown expect key `max_cost_usd`" in p for p in problems), problems
+
+
 def test_max_tool_calls_ignores_reaches_every_turn_from_the_defaults(tmp_path):
     (tmp_path / "ignores.yaml").write_text("""suite: ignores
 title: Ignores

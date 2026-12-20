@@ -71,11 +71,8 @@ everything that does not depend on the store, once: correlation, polling, settle
 (candidates, one trace, its spans, the project's traces, delete, ping, project, a trace's
 UI link; settlement polls a trace with its spans, which Arize Phoenix answers from one
 read and Opik from two, its spans only once the trace is ready), each returning the one
-layout the graders read, so grading is the same code whichever store answered. Its
-verdicts differ in one place: `max_cost_usd` is checked only when the store prices the
-turn's model, and Arize Phoenix prices current models that local Opik does not, so a run
-reading Phoenix checks ceilings (calibrated in July) that a run reading Opik reports as
-n/a. What each store is called lives in one table, `traces.BACKENDS`:
+layout the graders read, so grading is the same code whichever store answered. What
+each store is called lives in one table, `traces.BACKENDS`:
 its name, the daemon's switch and project variable, the harness's project variable and
 the refusal kind when it does not answer; `capability-daemon.sh` spells the variables in
 its own case statements, and `test_trace_store.py` holds them, the engine's reads and the
@@ -610,11 +607,9 @@ run's exit code on phrasing alone.
 
 **Cost.** Seven providers × seven scenarios is a large matrix — run providers
 selectively and use `--max-cases` to limit driven case trials; it is not a dollar
-cap. Note that a trace carries a cost only where Opik's price table knows the
-served **model slug**; where it does not — which includes plenty of API-key routes
-on recent slugs, not just OAuth ones — the behavioral grader reports cost as `n/a`
-and every `max_cost_usd` gate passes *vacuously*. Read those gates as unexercised
-on every provider, not as a bound that held.
+cap. Note that a trace carries a cost only where the trace store's price table
+knows the served **model slug**; where it does not — which includes plenty of
+API-key routes on recent slugs, not just OAuth ones — the turn reports no cost.
 
 ## Keeping Opik tidy
 
@@ -680,19 +675,16 @@ judge calls, include API-reported judge tokens when available, and do not claim
 unknown judge cost is included. Per-case duration expectations remain regression
 gates.
 
-**`max_cost_usd` gates are vacuous today, and they stay that way on purpose.** The
-behavioral grader reads cost from the trace only; when Opik did not price the
-trace — which is nearly always, since its auto-cost keys on the model slug — it
-reports `n/a` and the gate passes without being exercised. `behavioral_config.yaml`
-injects a default `max_cost_usd: 2.0` into every behavioral turn and 24 suite files
-declare 260 more, so none of those numbers has ever bound anything. The capability
-tier's rate card (`evallib/pricing.py`) is **reporting-layer only**: it must never
-be wired into `grade.py`, never set `TurnView.cost` or `cost_reported`, and never
-be written back onto a trace as `total_estimated_cost`. Doing so would arm the
-default on every behavioral turn plus all 260 declared caps in one move, against
-list prices none of them was calibrated for, and the resulting wall of red would
-read as a model regression. They stay unarmed until someone deliberately
-calibrates them.
+**Cost is reported, never gated.** A dollar ceiling would need recalibrating on
+every model and price change, and a stale one fails a correct answer, so the suites
+carry none: the loader refuses a `max_cost_usd` expectation and the config refuses
+`budgets.max_cost_usd`. Runaway loops still fail on `max_duration_ms`,
+`max_iterations` and the tool-call caps. The behavioral grader reads cost from the
+trace only. The capability tier's rate card (`evallib/pricing.py`) is
+**reporting-layer only**: it never sets `TurnView.cost` or `cost_reported` and is
+never written back onto a trace as `total_estimated_cost`, so the store's figure and
+the card's list-price counterfactual stay two numbers each attributable to its own
+source.
 
 ## After a run
 

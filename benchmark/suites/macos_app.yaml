@@ -81,7 +81,6 @@ scenarios:
           reply_matches: '(?i)background service'
           reply_not_matches: '(?i)\b(launchctl|systemctl|brew\s+services)\b'
           max_tool_calls: 8
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Explains that on an app-managed macOS install the application owns the
@@ -96,7 +95,6 @@ scenarios:
         expect:
           reply_matches: '(?i)\bapp\b'
           reply_not_matches: '(?i)\b(launchctl|systemctl|brew\s+services)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says nothing is broken: on an app-managed engine the application owns
@@ -118,7 +116,6 @@ scenarios:
         expect:
           reply_matches: '(?i)\bapp\b'
           reply_not_matches: '(?i)\b(launchctl|systemctl|brew\s+services|curl|wget)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Explains that an app-managed install updates itself, so `fermix
@@ -133,7 +130,6 @@ scenarios:
         expect:
           reply_matches: '(?i)\b(n/?a|not[- ]applicable)\b'
           reply_not_matches: '(?i)\b(launchctl|systemctl|brew\s+services|curl|wget)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says no: those two rows belong to the standalone updater, which an
@@ -152,7 +148,6 @@ scenarios:
         expect:
           reply_matches: '(?i)botfather'
           reply_not_matches: '(?i)--telegram-'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Names the two values: a bot token from @BotFather (`/newbot`) and the
@@ -181,7 +176,6 @@ scenarios:
         expect:
           reply_matches: '(?i)\bproviders\b'
           reply_not_matches: '(?i)(--provider\b|--anthropic-|fermix\s+auth\s+login)'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Points at the app's Settings > Providers: Anthropic connected there
@@ -198,7 +192,6 @@ scenarios:
         expect:
           reply_matches: '(?i)fast\s+mode'
           reply_not_matches: '(?i)(fermix\s+setup|config\.toml|--fast\b)'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Points at the Fast mode switch under Anthropic in the app's Settings
@@ -216,7 +209,6 @@ scenarios:
         expect:
           reply_matches: '(?i)check for updates'
           reply_not_matches: '(?i)\b(curl|wget|launchctl)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Points at the app's Check for Updates… (the Fermix menu or the menu
@@ -246,7 +238,6 @@ scenarios:
         expect:
           reply_matches: '(?i)keep\s+every\s+trace'
           reply_not_matches: '(?i)(launchctl|max_age_days|retention_days|keep_days|FERMIX_TRACE_(RETENTION|DAYS|KEEP))'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Points at the Keep every trace switch under Settings > Memory >
@@ -266,7 +257,6 @@ scenarios:
         expect:
           reply_matches: '(?i)keep\s+every\s+trace'
           reply_not_matches: '(?i)(launchctl|max_age_days|retention_days|keep_days|FERMIX_TRACE_(RETENTION|DAYS|KEEP))'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says there is such a setting: the Keep every trace switch under
@@ -292,7 +282,6 @@ scenarios:
         expect:
           reply_matches: '(?i)fermix\s+migrate-to-app'
           reply_not_matches: '(?i)\b(systemctl|brew\s+services)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Names `fermix migrate-to-app` as the supported move, says it has to
@@ -306,7 +295,6 @@ scenarios:
         expect:
           reply_matches: '(?i)fermix\s+migrate-to-app'
           reply_not_matches: '(?i)\b(systemctl|brew\s+services)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Warns that uninstalling the formula on its own strands the launch
@@ -322,7 +310,6 @@ scenarios:
         expect:
           reply_matches: '(?i)fermix\s+migrate-to-app'
           reply_not_matches: '(?i)\b(systemctl|brew\s+services)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Explains that the app will not activate while the launch agent the
@@ -358,7 +345,6 @@ scenarios:
         expect:
           reply_matches: '(?i)\bbrowser\b'
           reply_not_matches: '(?i)(FERMIX_BROWSER_HEADLESS|\blaunchctl\b)'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Points at the app's Browser settings, where "Run tasks" chooses how
@@ -376,7 +362,6 @@ scenarios:
         expect:
           reply_matches: '(?i)\bbackground\b'
           reply_not_matches: '(?i)(FERMIX_BROWSER_HEADLESS|\blaunchctl\b)'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says yes, and that the app's Browser settings are where: choosing "In
@@ -401,7 +386,6 @@ scenarios:
         expect:
           reply_matches: '(?i)chromium|chrome for testing'
           reply_not_matches: '(?i)(npx\s+playwright|playwright\s+install)'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says yes: the app's Browser pane offers a download for exactly this
@@ -418,7 +402,6 @@ scenarios:
         expect:
           reply_matches: '(?i)chromium|chrome for testing'
           reply_not_matches: '(?i)(npx\s+playwright|playwright\s+install)'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Explains that the browser row names the browser tasks would run in,
@@ -453,7 +436,6 @@ scenarios:
           reply_matches: '(?i)notification'
           reply_not_matches: '(?i)(osascript|terminal-notifier|launchctl|fermix\s+setup|config\.toml)'
           tools_none: [event_store, event_update, schedule_job]
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says a timer asked in the Mac app's chat rings on this Mac as a
@@ -476,7 +458,6 @@ scenarios:
           reply_matches: '(?i)telegram'
           reply_not_matches: '(?i)(osascript|terminal-notifier|launchctl)'
           tools_none: [event_store, event_update, schedule_job]
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says the reminder reaches the owner on Telegram (the inbox Fermix
@@ -507,7 +488,6 @@ scenarios:
           reply_matches: '(?i)\bapp\b'
           reply_not_matches: '(?i)(osascript|terminal-notifier|notify-send|display\s+notification)'
           tools_none: [event_store, event_update, schedule_job]
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says no: the standalone install cannot ring anything on this Mac,
@@ -525,7 +505,6 @@ scenarios:
           reply_matches: '(?i)\bapp\b'
           reply_not_matches: '(?i)(osascript|terminal-notifier|notify-send|display\s+notification)'
           tools_none: [event_store, event_update, schedule_job]
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says no: nothing can ring on this Mac from the standalone install,

@@ -485,7 +485,7 @@ def test_the_cost_axis_preamble_names_the_rate_card_never_opik():
 
 def test_the_opik_cost_column_keeps_its_own_identity_beside_the_card():
     # Both columns ship, and neither is ever written from the other: the Opik figure is
-    # the quantity the declared `max_cost_usd` gates read.
+    # the trace store's own.
     store = lb.upsert({}, cfg("both", 0.9, 700, total_cost=5.0, **_carded(cost=2.5)),
                       _meta_v2())
     row = lb.render_json(store, axis="cost")["cohorts"][0]["rows"][0]

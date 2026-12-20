@@ -10,9 +10,8 @@ and GraphQL requests the client sends as Phoenix 23 does: no real Phoenix, no ne
 The contract specs serve the exporter's golden spans
 (apps/fermix_opik/test/fixtures/arize_phoenix_contract.json) and hold what the client
 builds from them to the golden's closed trace, and the parity spec grades the same turn
-from Opik's dicts and from Phoenix's through the real grading code: every gate but the
-cost ceiling, since each store prices by its own table; the rule that ceiling follows in
-either store has its own spec.
+from Opik's dicts and from Phoenix's through the real grading code: every gate, with cost
+left out, since each store prices by its own table.
 Run: `uv run bin/test_arize_phoenix.py`.
 """
 from __future__ import annotations
@@ -307,13 +306,12 @@ def _settled(store, found: dict) -> tuple[dict, list[dict]]:
     return trace, spans
 
 
-def _opik_settled(golden: dict, monkeypatch, cost: float | None = None) -> tuple[dict,
-                                                                              list[dict]]:
-    """The same turn read from Opik: the closed trace with the fields Opik computes and
-    the price `cost` (None: unpriced, as local Opik leaves these models), settled by the
-    Opik client's own await_complete."""
+def _opik_settled(golden: dict, monkeypatch) -> tuple[dict, list[dict]]:
+    """The same turn read from Opik: the closed trace with the fields Opik computes,
+    unpriced as local Opik leaves these models, settled by the Opik client's own
+    await_complete."""
     closed = golden["closed"]
-    trace = {**closed["trace"], **COMPUTED, "total_estimated_cost": cost}
+    trace = {**closed["trace"], **COMPUTED, "total_estimated_cost": None}
     spans = copy.deepcopy(closed["spans"])
     client = OpikClient("http://opik.invalid", PROJECT)
     monkeypatch.setattr(client, "get_trace", lambda _id: copy.deepcopy(trace))
@@ -321,9 +319,8 @@ def _opik_settled(golden: dict, monkeypatch, cost: float | None = None) -> tuple
     return _settled(client, {"id": trace["id"]})
 
 
-# Every gate whose verdict reads the trace's or the spans' fields, but the cost ceiling:
-# each store prices by its own table, so that verdict is not the reader's to keep equal
-# (the rule both share is held below).
+# Every gate whose verdict reads the trace's or the spans' fields. Each store prices by
+# its own table, so cost is not the reader's to keep equal.
 PARITY_EXPECT = {
     "tools_all": ["checklist_read", "browser"], "tools_none": ["shell"],
     "tools_none_succeeded": ["browser"], "tools_in_order": ["checklist_read", "browser"],
@@ -359,36 +356,6 @@ def test_a_turn_grades_the_same_from_opik_and_from_phoenix(phoenix, sleeps, monk
                                 "llm_usage": sorted(view.llm_usage, key=repr)}
                                for view in views)
     assert opik_view == phoenix_view
-
-
-# Below the golden turn's price (0.010015) and above it.
-CEILINGS = {"max_cost_usd": 0.005}, {"max_cost_usd": 0.5}
-
-
-@pytest.mark.parametrize("cost", [TRACE_COST, None], ids=["priced", "unpriced"])
-@pytest.mark.parametrize("store", ["opik", "arize_phoenix"])
-def test_a_cost_ceiling_is_checked_only_when_the_store_priced_the_turn(
-        phoenix, sleeps, monkeypatch, store, cost):
-    # Today's rule, the same for every store: a reported cost is held to its ceiling, an
-    # unreported one is n/a. Which turns a store prices is its own table's choice.
-    golden = _serve_golden(phoenix)
-    if store == "opik":
-        trace, spans = _opik_settled(golden, monkeypatch, cost)
-    else:
-        phoenix.trace_costs = {GOLDEN_TRACE: cost}
-        phoenix.span_costs = {span_id: None if cost is None else value
-                              for span_id, value in LLM_COSTS.items()}
-        trace, spans = _settled(_client(phoenix), {"id": GOLDEN_TRACE})
-    [below, above] = [next(gate for gate in grade.grade(trace, spans, ceiling,
-                                                        elapsed_ms=8100.0)
-                           if gate.key == "max_cost_usd")
-                      for ceiling in CEILINGS]
-    if cost is None:
-        assert below.passed and above.passed
-        assert below.detail == "<= $0.01 (cost not reported by the trace store; n/a)"
-    else:
-        assert (below.passed, above.passed) == (False, True)
-        assert below.detail == "<= $0.01 (got $0.0100)"
 
 
 # --- finding a trace ----------------------------------------------------------------
@@ -554,9 +521,6 @@ def test_an_unpriced_trace_reads_as_no_cost_never_as_zero(phoenix):
     assert all(span["total_estimated_cost"] is None for span in store.get_spans(GOLDEN_TRACE))
     view = grade.TurnView.build({**trace, "_eval_trace_complete": True}, [], elapsed_ms=1.0)
     assert view.cost_reported is False
-    gates = grade.grade({**trace, "_eval_trace_complete": True}, [], {"max_cost_usd": 0.01},
-                        elapsed_ms=1.0)
-    assert next(g for g in gates if g.key == "max_cost_usd").detail.endswith("n/a)")
 
 
 def test_a_priced_trace_carries_phoenixs_cost(phoenix):

@@ -7,7 +7,7 @@
 
 ## 0. The problem, stated correctly
 
-The `fermix-e2e-eval` skill answers **"did this change break anything / does the feature still work."** It grades Opik traces against structural gates (`tools_any`, `reply_matches`, `max_cost_usd`, model pins) + an optional LLM judge. It is a **pass/fail behavioral regression harness**. It produces no numeric capability score, no cross-model ranking, no comparison to raw-model benchmarks, no comparison to other agents.
+The `fermix-e2e-eval` skill answers **"did this change break anything / does the feature still work."** It grades Opik traces against structural gates (`tools_any`, `reply_matches`, model pins) + an optional LLM judge. It is a **pass/fail behavioral regression harness**. It produces no numeric capability score, no cross-model ranking, no comparison to raw-model benchmarks, no comparison to other agents.
 
 What we actually want is three *additional* things the current skill cannot give:
 
@@ -250,7 +250,7 @@ The "plausible-but-wrong number" class — exactly what a benchmark tool must no
 - Unpaired CIs for uplift; too few trials/tasks; bootstrap on a skewed (agent-friendly) sample.
 - LLM-judge position/verbosity bias — programmatic checker wherever a verifiable end-state exists; if a judge is unavoidable, swap answer positions + report judge-vs-human κ.
 - Cost gaming (buy accuracy with tokens) → always report $/success from the *same* run, beside the score and never inside it.
-- **The rate card is reporting-layer only.** Never let it set `grade.TurnView.cost` / `cost_reported`, and never write `total_estimated_cost` back onto a trace. `behavioral_config.yaml`'s default `max_cost_usd: 2.0` plus 260 declarations across 24 suite files are all vacuous today (the grader reports `n/a` whenever the trace carries no cost); filling cost in at the grading layer would arm the default on every behavioral turn plus all 260 declared caps in one move, uncalibrated, and the wall of red would read as a model regression. They stay unarmed until deliberately calibrated.
+- **The rate card is reporting-layer only.** Never let it set `grade.TurnView.cost` / `cost_reported`, and never write `total_estimated_cost` back onto a trace: the store's figure and the card's counterfactual stay two numbers, each attributable to its own source. No eval gates on cost.
 - A dollar figure on a subscription/OAuth route is a **counterfactual** ("what this would cost at API rates"), and a naive one is an **upper bound**: pricing every prompt token at the full input rate overstates true billed cost 1.01×–2.18× per model in aggregate (up to ~9.8× on one call), scaling with a cache-hit rate that differs by model — so it distorts the comparison, not merely the absolute number.
 - Contamination / overfitting-to-benchmark (iterating prompts against the reported set = training on the test set).
 - Live-web drift (GAIA/AssistantBench decay over time); self-hosted envs (tau2) are stable.

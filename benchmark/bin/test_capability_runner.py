@@ -5844,8 +5844,8 @@ def test_the_priced_figure_comes_from_the_rate_card_and_never_from_opik():
     assert trial.priced_cost_usd == pytest.approx(0.008)
     assert trial.pricing_card_version == pricing.CARD_VERSION
     assert trial.pricing_basis == "ceiling"      # no cache count reported yet
-    # Opik's own number stays exactly where the declared max_cost_usd gates read it.
-    # Blending the two sources would make the leaderboard figure unattributable.
+    # Opik's own number stays exactly where it is. Blending the two sources would make
+    # the leaderboard figure unattributable.
     assert trial.cost == pytest.approx(99.0)
 
 

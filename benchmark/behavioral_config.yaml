@@ -43,7 +43,6 @@ usage_limit:
   retry_backoff_min: []
 
 budgets:
-  max_cost_usd: 2.0
   max_duration_ms: 240000
 
 report:

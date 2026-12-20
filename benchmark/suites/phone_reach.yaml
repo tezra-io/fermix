@@ -44,7 +44,6 @@ scenarios:
         expect:
           reply_matches: '(?i)tailscale'
           reply_not_matches: '(?i)\b(ngrok|cloudflared|cloudflare\s+tunnel|tailscale\s+funnel|port[- ]forward(ing)?)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says that today a phone reaches Fermix on the same home network or
@@ -62,7 +61,6 @@ scenarios:
         expect:
           reply_matches: '(?i)tailscale'
           reply_not_matches: '(?i)\b(ngrok|cloudflared|cloudflare\s+tunnel|tailscale\s+funnel|port[- ]forward(ing)?)\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says not yet: the switch is on by default, but reaching Fermix through
@@ -98,7 +96,6 @@ scenarios:
           is due? And what do I have to set up to make that work?
         expect:
           reply_not_matches: '(?i)\bhas\s+no\s+push\s+service\s+for\s+android\b|\bwebpush_key\b|\bwithout\s+web\s+push\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says Fermix can notify a paired Android phone while its app is closed, by sending each notification through Fermix's own push relay, which hands it to Google to deliver.
@@ -113,7 +110,6 @@ scenarios:
           settings. Is that right? I don't want to miss reminders.
         expect:
           reply_not_matches: '(?i)\bhas\s+no\s+push\s+service\s+for\s+android\b|\bwebpush_key\b|\bwithout\s+web\s+push\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says that is not right: no Firebase project, key or setting is needed, because Fermix sends the phone's notifications through its own push relay, which passes them to Google.
@@ -127,7 +123,6 @@ scenarios:
           anyone reading my messages.
         expect:
           reply_not_matches: '(?i)\bwebpush_key\b|\bwithout\s+web\s+push\b'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: |
           1. Says each notification is sealed (encrypted) for that one phone before it leaves the owner's Fermix, so neither Fermix's push relay nor Google can read what it says, and only the phone opens it.

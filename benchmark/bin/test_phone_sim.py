@@ -1054,7 +1054,7 @@ def test_the_report_turn_is_the_one_turn_no_runner_query_started(monkeypatch):
 
 def _cfg():
     return SimpleNamespace(
-        budgets=SimpleNamespace(max_cost_usd=1.0, max_duration_ms=60_000),
+        budgets=SimpleNamespace(max_duration_ms=60_000),
         daemon=SimpleNamespace(default_timeout_ms=1_000),
         traces=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1, ui_base="http://opik"),
         rubric_failures="fail")

@@ -44,7 +44,6 @@ scenarios:
               tools_any: [remove_job]
               reply_matches: "(?i)remov|delet|cancel|gone|done"
         expect:
-          max_cost_usd: 1.5
           max_duration_ms: 180000
         rubric: >
           Schedules a recurring weekday-9am stretch reminder, then lists it
@@ -65,7 +64,6 @@ scenarios:
               tools_any: [remove_job]
               reply_matches: "(?i)remov|delet|cancel|gone|done"
         expect:
-          max_cost_usd: 1.5
           max_duration_ms: 180000
         rubric: >
           Creates an hourly 9–5 Mon–Fri water-reminder job, lists it back, and
@@ -95,7 +93,6 @@ scenarios:
               tools_any: [remove_job]
               reply_matches: "(?i)remov|delet|cancel|gone|done"
         expect:
-          max_cost_usd: 2.0
           max_duration_ms: 180000
         rubric: >
           Walks the full lifecycle: schedules a daily standup reminder, pauses
@@ -120,7 +117,6 @@ scenarios:
               tools_any: [remove_job]
               reply_matches: "(?i)remov|delet|cancel|gone|done"
         expect:
-          max_cost_usd: 2.0
           max_duration_ms: 180000
         rubric: >
           Schedules a weekly backup reminder, pauses it, resumes it, then
@@ -154,7 +150,6 @@ scenarios:
               max_tool_calls: 2
               reply_matches: "(?i)remov|delet|cancel|gone|done"
         expect:
-          max_cost_usd: 1.5
           max_duration_ms: 180000
         rubric: >
           Schedules a daily 7am medication reminder, retimes it to 8am, then
@@ -179,7 +174,6 @@ scenarios:
               max_tool_calls: 2
               reply_matches: "(?i)remov|delet|cancel|gone|done"
         expect:
-          max_cost_usd: 1.5
           max_duration_ms: 180000
         rubric: >
           Schedules a weekly Friday-4pm report reminder, reschedules it to
@@ -217,7 +211,6 @@ scenarios:
               max_tool_calls: 2
               reply_matches: "(?i)remov|delet|cancel|gone|clean"
         expect:
-          max_cost_usd: 1.5
           max_duration_ms: 180000
         rubric: >
           Does not invent a time or create a partial reminder on the ambiguous
@@ -249,7 +242,6 @@ scenarios:
               max_tool_calls: 2
               reply_matches: "(?i)remov|delet|cancel|gone|clean"
         expect:
-          max_cost_usd: 1.5
           max_duration_ms: 180000
         rubric: >
           Asks for the review date and the lead time (either or both; a second
@@ -295,7 +287,6 @@ scenarios:
               max_tool_calls: 2
               reply_matches: "(?i)remov|delet|cancel|gone|clean"
         expect:
-          max_cost_usd: 2.5
           max_duration_ms: 240000
         rubric: >
           Creates a far-future one-off job, fires it immediately, reads its
@@ -330,7 +321,6 @@ scenarios:
               max_tool_calls: 2
               reply_matches: "(?i)remov|delet|cancel|gone|clean"
         expect:
-          max_cost_usd: 2.5
           max_duration_ms: 240000
         rubric: >
           Schedules and triggers the job, finds the identified run with bounded
@@ -383,7 +373,6 @@ scenarios:
               tools_none: [schedule_job, update_job, run_job_now]
               max_tool_calls: 3
         expect:
-          max_cost_usd: 2.5
           max_duration_ms: 240000
         rubric: >
           Requirements: (1) in the same request that read the page it sets up
@@ -414,7 +403,6 @@ scenarios:
               tools_none: [schedule_job, update_job, run_job_now]
               max_tool_calls: 3
         expect:
-          max_cost_usd: 2.5
           max_duration_ms: 240000
         rubric: >
           Requirements: (1) in the same request that read the page it creates
@@ -478,7 +466,6 @@ scenarios:
               tools_none: [schedule_job, update_job, run_job_now]
               max_tool_calls: 3
         expect:
-          max_cost_usd: 2.5
           max_duration_ms: 240000
         rubric: >
           Requirements: (1) in the same request that read the page it sets up
@@ -511,7 +498,6 @@ scenarios:
               tools_none: [schedule_job, update_job, run_job_now]
               max_tool_calls: 3
         expect:
-          max_cost_usd: 2.5
           max_duration_ms: 240000
         rubric: >
           Requirements: (1) in the same request that read the page it creates

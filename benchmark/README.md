@@ -37,10 +37,7 @@ it for one run. Each store's address and project are its own section: `opik`
 `http://localhost:6006`, and `ARIZE_PHOENIX_PROJECT`). The daemon must export to the store
 and project the run reads: `FERMIX_OPIK_ENABLED=1 FERMIX_OPIK_PROJECT=<project>` for Opik,
 `FERMIX_ARIZE_PHOENIX_ENABLED=1 FERMIX_ARIZE_PHOENIX_PROJECT=<project>` for Arize Phoenix
-(a daemon may export to both). The graders are the same either way, but `max_cost_usd` is
-checked only when the store prices the turn's model, and Arize Phoenix prices current
-models that local Opik does not: a run reading Phoenix checks cost ceilings that the same
-run reading Opik reports as n/a, and those ceilings were calibrated in July. A capability
+(a daemon may export to both). The graders are the same either way. A capability
 run writes its results back to the store it read (`evallib/experiments.py`): the task set
 as a dataset, the run as an experiment with metadata `{run_id, config_id}`, and
 `cap_task_success`, `cap_pass_hat_k` and `cap_trial_success` on the daemon's traces, as

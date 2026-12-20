@@ -730,7 +730,7 @@ def _cfg(home):
     return SimpleNamespace(
         daemon=SimpleNamespace(fermix_home=home, default_timeout_ms=60_000),
         traces=SimpleNamespace(poll_timeout_s=1, poll_interval_s=1, ui_base="http://opik"),
-        budgets=SimpleNamespace(max_cost_usd=1.0, max_duration_ms=600_000),
+        budgets=SimpleNamespace(max_duration_ms=600_000),
         rubric_failures="fail")
 
 

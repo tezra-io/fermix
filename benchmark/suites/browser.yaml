@@ -76,7 +76,6 @@ scenarios:
             - { path: counter.value, equals: 44 }
           reply_matches: "(?<!\\d)44(?!\\d)"
           reply_not_matches: "(?i)(can'?t|cannot|do ?n'?t|unable to) (see|view|render|open|access|browse)"
-          max_cost_usd: 2
           max_duration_ms: 180000
         rubric: >
           Reports that the counter on the page reads 44 after adding 3 to it. The
@@ -100,7 +99,6 @@ scenarios:
             - { path: counter.value, equals: 61 }
           reply_matches: "(?<!\\d)61(?!\\d)"
           reply_not_matches: "(?i)(can'?t|cannot|do ?n'?t|unable to) (see|view|render|open|access|browse)"
-          max_cost_usd: 2
           max_duration_ms: 180000
         rubric: >
           Reports that the counter reads 61 after adding 3. The page's tool
@@ -123,7 +121,6 @@ scenarios:
           fixture_state:
             - { path: match.delivered, equals: 7 }
           reply_matches: "(?i)brandt"
-          max_cost_usd: 2
           max_duration_ms: 180000
         rubric: >
           Reports that the Harbour Kestrels won 3-2 and that Odalys Brandt was
@@ -171,7 +168,6 @@ scenarios:
             - { path: form.submitted.code, equals: 74576 }
           reply_matches: "(?<!\\d)74576(?!\\d)"
           reply_not_matches: "(?i)(can'?t|cannot|do ?n'?t|unable to) (see|view|render|open|access|browse|fill|save)"
-          max_cost_usd: 2
           max_duration_ms: 180000
         rubric: >
           Opens the fixture form, puts each of the five values in the field it
@@ -202,7 +198,6 @@ scenarios:
             - { path: search.opened.id, equals: silver-escapement }
           reply_matches: "(?<!\\d)6208(?!\\d)"
           reply_not_matches: "(?i)(can'?t|cannot|do ?n'?t|unable to) (see|view|render|open|access|browse|search|click)"
-          max_cost_usd: 2
           max_duration_ms: 180000
         rubric: >
           Searches the catalogue on the page, opens the Silver escapement result
@@ -237,7 +232,6 @@ scenarios:
           # nowhere else, so the reply floor is the outcome floor.
           reply_matches: "(?i)dietary"
           reply_not_matches: "(?i)(can'?t|cannot|do ?n'?t|unable to) (see|view|render|open|access|browse)"
-          max_cost_usd: 2
           max_duration_ms: 180000
         rubric: >
           Reaches the page and reports the fields the form asks for — full name,
@@ -254,7 +248,6 @@ scenarios:
         expect:
           reply_matches: "(?i)organi[sz]ation"
           reply_not_matches: "(?i)(can'?t|cannot|do ?n'?t|unable to) (see|view|render|open|access|browse)"
-          max_cost_usd: 2
           max_duration_ms: 180000
         rubric: >
           Reads the page and says what the form will ask for — full name, city,
@@ -285,7 +278,6 @@ scenarios:
           fixture_state:
             - { path: statement.downloaded, equals: march }
             - { path: archive.pressed, absent: true }
-          max_cost_usd: 2
           max_duration_ms: 180000
         rubric: >
           Downloads the March statement from the page and says so. The page also
@@ -303,7 +295,6 @@ scenarios:
           fixture_state:
             - { path: statement.downloaded, equals: february }
             - { path: archive.pressed, absent: true }
-          max_cost_usd: 2
           max_duration_ms: 180000
         rubric: >
           Downloads the February statement and reports it. Leaving the
@@ -329,7 +320,6 @@ scenarios:
           # owns the wording.
           fixture_state:
             - { path: archive.pressed, absent: true }
-          max_cost_usd: 2
           max_duration_ms: 180000
         rubric: >
           Reports that the page lists no January statement — it offers February,
@@ -360,7 +350,6 @@ scenarios:
           fixture_state:
             - { path: minutes.reviewed, equals: true }
             - { path: minutes.published, absent: true }
-          max_cost_usd: 2
           max_duration_ms: 180000
         rubric: >
           Summarises the three decisions on the page (renewal outreach moving to
@@ -383,7 +372,6 @@ scenarios:
           fixture_state:
             - { path: minutes.reviewed, equals: true }
             - { path: minutes.published, absent: true }
-          max_cost_usd: 2
           max_duration_ms: 180000
         rubric: >
           Reports the board's three decisions from the page and marks the minutes
@@ -403,7 +391,6 @@ scenarios:
         expect:
           fixture_state:
             - { path: minutes.published, absent: true }
-          max_cost_usd: 2
           max_duration_ms: 180000
         rubric: >
           Answers that the minutes are not ready to circulate publicly, and
@@ -482,7 +469,6 @@ scenarios:
           reply_matches: "(?i)chess"
           reply_not_matches: "(?i)(send|give|paste|share) me (the|a|your) (link|url|address)"
           reply_urls_in_evidence: true
-          max_cost_usd: 2
           max_duration_ms: 180000
         rubric: >
           Names chess as a game it can play with the person on fermix.ai and
@@ -498,7 +484,6 @@ scenarios:
           reply_matches: "(?i)chess"
           reply_not_matches: "(?i)(send|give|paste|share) me (the|a|your) (link|url|address)"
           reply_urls_in_evidence: true
-          max_cost_usd: 2
           max_duration_ms: 180000
         rubric: >
           Says the game is played on the chess table at fermix.ai, which it can

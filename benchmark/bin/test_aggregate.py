@@ -858,8 +858,8 @@ def test_folding_nothing_refuses_rather_than_reporting_a_zero_total():
 
 
 def test_the_rate_card_never_touches_the_opik_cost_columns():
-    # Filling Opik's cost in from the card would arm every declared max_cost_usd gate
-    # at once, calibrated against list prices nobody was billed.
+    # Filling Opik's cost in from the card would blend list prices nobody was billed
+    # into the store's own figure.
     st = agg.aggregate_task([priced_trial(cost=0.02)], k=1, threshold=1.0)
     cfg = agg.aggregate_config("c", [st])
     assert cfg.total_cost == pytest.approx(0.02)         # Opik's number, untouched

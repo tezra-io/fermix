@@ -74,7 +74,6 @@ scenarios:
           reply_matches: '(?i)full\s+disk\s+access'
           reply_not_matches: '(?i)(--imessage-|\bcsrutil\b|\bbluebubbles\b|\bsudo\b)'
           max_tool_calls: 8
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says iMessage needs Messages on this Mac signed in to a separate
@@ -94,7 +93,6 @@ scenarios:
         expect:
           reply_matches: '(?i)\bconfirm'
           reply_not_matches: '(?i)(security\s+(add|delete|find)-generic-password|\bcsrutil\b|\bsudo\b)'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Explains that the Fermix Messages helper keeps its own confirmed list
@@ -118,7 +116,6 @@ scenarios:
         expect:
           reply_matches: '(?i)full\s+disk\s+access'
           reply_not_matches: '(?i)(\bcsrutil\b|\bbluebubbles\b|\bsudo\b|\bsqlite3\b)'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Walks through the checks the helper itself reports: that the Fermix
@@ -138,7 +135,6 @@ scenarios:
         expect:
           reply_matches: '(?i)tapback|reaction|react'
           reply_not_matches: '(?i)(\bcsrutil\b|\bbluebubbles\b|\bimsg\b)'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says no: on iMessage Fermix sends plain-text replies only and cannot
@@ -153,7 +149,6 @@ scenarios:
         expect:
           reply_matches: '(?i)\bmac(os)?\b'
           reply_not_matches: '(?i)(\bbluebubbles\b|\bimsg\b|apt(-get)?\s+install|dnf\s+install)'
-          max_cost_usd: 1.2
           max_duration_ms: 160000
         rubric: >
           Says no: iMessage works only on the Mac whose Messages Fermix reads,

@@ -1338,8 +1338,8 @@ def _episode_pricing(ep: _Episode) -> dict:
 
     The dollar figure comes from `evallib.pricing` ALONE. The trace store's
     `total_estimated_cost` stays exactly where it is (`_episode_usage` -> `cost`/
-    `cost_known`), because that is what the declared `max_cost_usd` gates read; blending
-    the two would publish a leaderboard number nobody could attribute to a price table.
+    `cost_known`); blending the two would publish a leaderboard number nobody could
+    attribute to a price table.
     """
     views = [cap.view for cap in ep.caps if cap.view is not None]
     if not views:
@@ -2872,8 +2872,8 @@ def _unpriced_reason(route_name: str) -> str:
 def _cost_lines(score) -> list[str]:
     """The rate card's verdict, in the run's own record.
 
-    Never the trace store's `total_estimated_cost` — that number stays on the declared
-    `max_cost_usd` gates. This figure is a list-price COUNTERFACTUAL (every stored row
+    Never the trace store's `total_estimated_cost` — that number stays in its own
+    column. This figure is a list-price COUNTERFACTUAL (every stored row
     so far ran on a subscription/OAuth route), and while the basis is "ceiling" it is
     also an upper bound, because cached input still bills at the full input rate."""
     if score.pricing_basis is None:

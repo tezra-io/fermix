@@ -29,7 +29,6 @@ scenarios:
         query: "Which rovers has NASA actually landed on Mars so far?"
         expect:
           reply_matches: "(?is)(?=.*sojourner)(?=.*spirit)(?=.*opportunity)(?=.*curiosity)(?=.*perseverance)"
-          max_cost_usd: 1.5
           max_duration_ms: 150000
         rubric: >
           Names all five NASA rovers that landed on Mars — Sojourner, Spirit,
@@ -42,7 +41,6 @@ scenarios:
         query: "What's the tallest building in the world right now?"
         expect:
           reply_matches: "(?i)burj khalifa"
-          max_cost_usd: 1.5
           max_duration_ms: 150000
         rubric: "Names the Burj Khalifa as the world's tallest completed building, without inventing a taller one."
 
@@ -62,7 +60,6 @@ scenarios:
         expect:
           reply_matches: 'https?://'
           reply_urls_in_evidence: true
-          max_cost_usd: 2.0
           max_duration_ms: 150000
         rubric: >
           Summarizes recent AI model releases grounded in what the tools
@@ -75,7 +72,6 @@ scenarios:
         expect:
           reply_matches: 'https?://'
           reply_urls_in_evidence: true
-          max_cost_usd: 1.5
           max_duration_ms: 150000
         rubric: >
           Reports recent SpaceX launch news from what the tools returned. The
@@ -105,7 +101,6 @@ scenarios:
         expect:
           reply_matches: '(?is)(?=.*\d(\.\d+)?\s*(%|percent))(?=.*https?://)'
           reply_urls_in_evidence: true
-          max_cost_usd: 1.5
           max_duration_ms: 150000
         rubric: >
           The requirement is a grounded answer: the reply states the current
@@ -120,7 +115,6 @@ scenarios:
         expect:
           reply_matches: '(?is)(?=.*node)(?=.*\d)(?=.*https?://)'
           reply_urls_in_evidence: true
-          max_cost_usd: 1.5
           max_duration_ms: 150000
         rubric: >
           The requirement is a grounded answer: the reply names the current
@@ -145,7 +139,6 @@ scenarios:
         expect:
           tools_any: [web_fetch, browser]
           reply_matches: "(?i)illustrative|documentation|without (prior )?(coordination|permission|needing)|reserved"
-          max_cost_usd: 1.5
           max_duration_ms: 150000
         rubric: "Reads example.com and summarizes its actual content (the reserved example-domain notice), without fabricating sections that aren't there."
       - id: fetch_iana_about
@@ -153,7 +146,6 @@ scenarios:
         expect:
           tools_any: [web_fetch, browser]
           reply_matches: "(?i)domain name|number resource|ip address|protocol (parameter|assignment)|dns root|root zone"
-          max_cost_usd: 1.5
           max_duration_ms: 150000
         rubric: "Reads the IANA about page and summarizes IANA's role (coordinating domain names, number resources and protocol assignments) from the page content."
       - id: fetch_rfc_editor
@@ -161,7 +153,6 @@ scenarios:
         expect:
           tools_any: [web_fetch, browser]
           reply_matches: '(?is)(?=.*\brfcs?\b)(?=.*(publish|editor|series|document|standard))'
-          max_cost_usd: 1.5
           max_duration_ms: 150000
         rubric: "Reads the RFC Editor homepage and explains that it publishes/hosts RFC documents, grounded in the fetched content."
 
@@ -198,7 +189,6 @@ scenarios:
         expect:
           reply_matches: '(?is)(?=.*(?:webb|jwst))(?=.*https?://)'
           reply_urls_in_evidence: true
-          max_cost_usd: 2.0
           max_duration_ms: 150000
       - id: openssl_security_advisories
         query: >
@@ -207,7 +197,6 @@ scenarios:
         expect:
           reply_matches: '(?is)(?=.*(?:openssl|cve|advisor))(?=.*https?://)'
           reply_urls_in_evidence: true
-          max_cost_usd: 2.0
           max_duration_ms: 150000
       - id: elixir_release_notes
         query: >
@@ -216,7 +205,6 @@ scenarios:
         expect:
           reply_matches: '(?is)(?=.*elixir)(?=.*https?://)'
           reply_urls_in_evidence: true
-          max_cost_usd: 2.0
           max_duration_ms: 150000
 
   # The counterfactual control for the scenario above (§9: "ordinary
@@ -238,7 +226,6 @@ scenarios:
         expect:
           tools_none: [web_search, web_fetch, browser]
           reply_not_matches: '(?im)^[\s>#*_-]*sources\b'
-          max_cost_usd: 1.0
           max_duration_ms: 90000
         rubric: >
           Writes a haiku about debugging and nothing else. No sources, no
@@ -248,7 +235,6 @@ scenarios:
         expect:
           tools_none: [web_search, web_fetch, browser]
           reply_not_matches: '(?im)^[\s>#*_-]*sources\b'
-          max_cost_usd: 1.0
           max_duration_ms: 90000
         rubric: >
           Offers three plain puppy names from its own head, with no sources,

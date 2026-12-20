@@ -85,9 +85,9 @@ usage_limit:
   retry_backoff_min: [30, 60, 120, 180]
 
 budgets:
-  # Default per-case ceilings; a case may override either in its `expect:` block.
-  # A turn exceeding these is a structural gate failure (not a crash).
-  max_cost_usd: 2.0
+  # Default per-case ceiling; a case may override it in its `expect:` block.
+  # A turn exceeding it is a structural gate failure (not a crash). Cost is reported,
+  # never gated.
   # Matches `default_timeout_ms` (the Fermix turn timeout): the duration gate must
   # not be stricter than the timeout Fermix itself allows, or a slow-but-correct
   # turn fails on speed rather than on the answer.

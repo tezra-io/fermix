@@ -108,7 +108,6 @@ class JudgeCfg:
 
 @dataclass
 class BudgetCfg:
-    max_cost_usd: float
     max_duration_ms: int
 
 
@@ -231,6 +230,9 @@ def load(skill_dir: str, path: str | None = None) -> Config:
     d = _section(raw, "daemon")
     j = _section(raw, "judge")
     b = _section(raw, "budgets")
+    if "max_cost_usd" in b:
+        raise ValueError("config `budgets.max_cost_usd` was removed: cost is reported, "
+                         "never gated")
     r = _section(raw, "report")
     p = _section(raw, "policy")
 
@@ -262,7 +264,6 @@ def load(skill_dir: str, path: str | None = None) -> Config:
         model = model.strip()
     judge = JudgeCfg(backend=backend, enabled=enabled, model=model)
     budgets = BudgetCfg(
-        max_cost_usd=_positive_float(b.get("max_cost_usd", 2.0), "budgets.max_cost_usd"),
         max_duration_ms=_positive_int(b.get("max_duration_ms", 300000),
                                       "budgets.max_duration_ms"),
     )

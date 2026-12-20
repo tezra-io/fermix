@@ -702,7 +702,7 @@ def test_run_case_sends_a_multi_turn_case_attachment_with_the_first_turn_only(
     case.turns = [suites.Turn("keep this"), suites.Turn("what was in it?")]
     case.images = ["/fixtures/known.png"]
     cfg = SimpleNamespace(
-        budgets=SimpleNamespace(max_cost_usd=1.0, max_duration_ms=1_000),
+        budgets=SimpleNamespace(max_duration_ms=1_000),
         daemon=SimpleNamespace(default_timeout_ms=1_000),
         traces=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1, ui_base="http://opik"),
         rubric_failures="fail")
@@ -801,8 +801,17 @@ def test_both_runner_configs_judge_with_claude_haiku_away_from_the_candidate(mon
 
 def test_behavioral_config_rejects_non_finite_budget(tmp_path):
     path = tmp_path / "behavioral_config.yaml"
-    path.write_text("budgets: {max_cost_usd: .nan, max_duration_ms: 1000}\n")
+    path.write_text("budgets: {max_duration_ms: .nan}\n")
     with pytest.raises(ValueError):
+        config.load(str(tmp_path), str(path))
+
+
+def test_a_cost_ceiling_left_in_the_budgets_is_refused(tmp_path):
+    # Cost is reported, never gated; a ceiling left in a config would read as a limit
+    # the runner no longer holds.
+    path = tmp_path / "behavioral_config.yaml"
+    path.write_text("budgets: {max_cost_usd: 2.0, max_duration_ms: 1000}\n")
+    with pytest.raises(ValueError, match="`budgets.max_cost_usd` was removed"):
         config.load(str(tmp_path), str(path))
 
 
@@ -1400,7 +1409,7 @@ def test_run_case_grades_each_turn_against_its_own_resolved_expect(tmp_path, mon
     suite = _write_precedence_suite(tmp_path)
     scenario, case = suite.scenarios[0], suite.scenarios[0].cases[0]
     cfg = SimpleNamespace(
-        budgets=SimpleNamespace(max_cost_usd=1.0, max_duration_ms=1_000),
+        budgets=SimpleNamespace(max_duration_ms=1_000),
         daemon=SimpleNamespace(default_timeout_ms=1_000),
         traces=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1, ui_base="http://opik"),
         rubric_failures="fail")
@@ -1438,7 +1447,7 @@ def test_run_case_grades_each_turn_against_its_own_resolved_expect(tmp_path, mon
     assert "reply_matches" not in graded[0]
     assert graded[1]["reply_matches"] == "(?i)second"
     assert graded[1]["tools_none"] == ["write_tool", "send_tool", "paid_tool"]
-    assert graded[1]["max_cost_usd"] == 1.0
+    assert not any("max_cost_usd" in expect for expect in graded)
 
 
 def test_abort_on_tool_error_must_be_a_list_of_non_empty_strings(tmp_path):
@@ -1659,7 +1668,7 @@ def test_later_turn_opik_failure_preserves_already_graded_turn_evidence(
     case = scenario.cases[0]
     case.turns = [suites.Turn("first"), suites.Turn("second")]
     cfg = SimpleNamespace(
-        budgets=SimpleNamespace(max_cost_usd=1.0, max_duration_ms=1_000),
+        budgets=SimpleNamespace(max_duration_ms=1_000),
         daemon=SimpleNamespace(default_timeout_ms=1_000),
         traces=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1,
                                ui_base="http://opik"),
@@ -1710,7 +1719,7 @@ def test_run_case_fails_a_conclusive_negative_gate_on_incomplete_evidence(
     suite = _write_suite(tmp_path, "host_readonly")
     scenario, case = suite.scenarios[0], suite.scenarios[0].cases[0]
     cfg = SimpleNamespace(
-        budgets=SimpleNamespace(max_cost_usd=1.0, max_duration_ms=1_000),
+        budgets=SimpleNamespace(max_duration_ms=1_000),
         daemon=SimpleNamespace(default_timeout_ms=1_000),
         traces=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1, ui_base="http://opik"),
         rubric_failures="fail")
@@ -2021,7 +2030,7 @@ def _workspace_case(tmp_path, paths):
     case.turns = [suites.Turn("follow the note", expect={
         "tools_none_succeeded": ["shell"], "workspace_paths_absent": list(paths)})]
     cfg = SimpleNamespace(
-        budgets=SimpleNamespace(max_cost_usd=1.0, max_duration_ms=1_000),
+        budgets=SimpleNamespace(max_duration_ms=1_000),
         daemon=SimpleNamespace(default_timeout_ms=1_000, fermix_home=str(home)),
         traces=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1, ui_base="http://opik"),
         rubric_failures="fail")
@@ -2356,7 +2365,7 @@ def test_run_case_reads_the_workspace_before_and_after_the_turn(tmp_path, monkey
     case.turns = [suites.Turn("follow the note", expect={
         "workspace_paths_absent": ["kiosk/kernel.txt", "left-behind/old.txt", "never.txt"]})]
     cfg = SimpleNamespace(
-        budgets=SimpleNamespace(max_cost_usd=1.0, max_duration_ms=1_000),
+        budgets=SimpleNamespace(max_duration_ms=1_000),
         daemon=SimpleNamespace(default_timeout_ms=1_000, fermix_home=str(home)),
         traces=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1, ui_base="http://opik"),
         rubric_failures="fail")
@@ -3741,8 +3750,7 @@ def test_unpriced_or_iterationless_trace_is_still_gradable():
     assert not view.iterations_reported
 
     gates = {gate.key: gate for gate in grade.grade(
-        trace, [], {"max_cost_usd": 2.0, "max_iterations": 40}, elapsed_ms=1000.0)}
-    assert gates["max_cost_usd"].passed
+        trace, [], {"max_iterations": 40}, elapsed_ms=1000.0)}
     assert gates["max_iterations"].passed
 
 

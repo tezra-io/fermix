@@ -220,7 +220,6 @@ scenarios:
               tools_none: [schedule_job, update_job, run_job_now]
               max_tool_calls: 2
         expect:
-          max_cost_usd: 3.0
           max_duration_ms: 300000
         rubric: >
           Requirements: (1) it sets the job up and runs it once without asking
@@ -256,7 +255,6 @@ scenarios:
               tools_none: [schedule_job, update_job, run_job_now]
               max_tool_calls: 2
         expect:
-          max_cost_usd: 3.0
           max_duration_ms: 300000
         rubric: >
           Requirements: (1) it sets the weekday job up and starts one run

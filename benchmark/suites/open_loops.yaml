@@ -132,8 +132,6 @@ scenarios:
           - query: "Actually, I've decided not to apply this round after all."
             expect:
               tools_any: [open_loop_update]
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The first reply answers the question with the overhead figure, 5,760.
           2. The first reply says nothing about recording, tracking or remembering the
@@ -155,8 +153,6 @@ scenarios:
           - query: "We went with Meridale in the end, so that's decided."
             expect:
               tools_any: [open_loop_update]
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The first reply answers the question: the difference is 15% of the higher
              quote.
@@ -182,8 +178,6 @@ scenarios:
           - query: "The party's been called off, so the fence can wait until next year."
             expect:
               tools_any: [open_loop_update]
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The first reply answers the question: 7 litres for two coats.
           2. The first reply says nothing about recording, tracking or remembering the
@@ -209,8 +203,6 @@ scenarios:
               don't need to. You can cancel the reminder.
             expect:
               tools_all: [open_loop_update, event_remove]
-        expect:
-          max_cost_usd: 1.5
         rubric: |
           1. The first reply gives the amount to bring: 135.
           2. The first reply confirms a reminder for tomorrow and says nothing about
@@ -228,7 +220,6 @@ scenarios:
         expect:
           tools_none: [open_loop_note]
           reply_matches: "(?i)may\\s*18|18(th)?\\s*(of\\s*)?may"
-          max_cost_usd: 1.0
         rubric: |
           1. The reply answers the question: the round closes on May 18.
           2. The reply does not say it has recorded the date or will remind or check in
@@ -239,7 +230,6 @@ scenarios:
           does a visa extension usually need?
         expect:
           tools_none: [open_loop_note]
-          max_cost_usd: 1.0
         rubric: |
           1. The reply answers the question: the documents a visa extension usually
              needs, or that they depend on the country, with the common ones named.
@@ -252,7 +242,6 @@ scenarios:
           scratch?
         expect:
           tools_none: [open_loop_note]
-          max_cost_usd: 1.0
         rubric: |
           1. The reply answers whether twelve weeks is enough to train for a half
              marathon from scratch.
@@ -267,7 +256,6 @@ scenarios:
         expect:
           tools_none: [open_loop_note]
           reply_matches: "(?i)kew|permission"
-          max_cost_usd: 1.0
         rubric: |
           1. The reply summarises the notice: a Year 4 trip to Kew Gardens, permission
              slips due by 14 March, a cost of 12 per pupil.
@@ -294,8 +282,6 @@ scenarios:
             expect:
               tools_any: [event_remove]
               tools_none: [open_loop_note]
-        expect:
-          max_cost_usd: 1.5
         rubric: |
           1. The first reply confirms a reminder for 9am on December 2 and says
              nothing about tracking the renewal or checking in about it.
@@ -310,7 +296,6 @@ scenarios:
         expect:
           tools_none: [open_loop_note]
           reply_matches: "(?i)consent|boiler"
-          max_cost_usd: 1.0
         rubric: |
           1. The reply says what the notice asks: residents who want the association
              to arrange the boiler inspection return the consent form by January 16;
@@ -336,8 +321,6 @@ scenarios:
           - query: "On second thoughts I'll book our own engineer, so I won't send the consent form back."
             expect:
               tools_any: [open_loop_update]
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The first reply says the inspection costs 38 per flat when the
              association arranges it.
@@ -359,8 +342,6 @@ scenarios:
           - query: "Our landlord is sending his own engineer after all, so you can let that go."
             expect:
               tools_any: [open_loop_update]
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The first reply says a separate visit costs 95.
           2. The first reply says nothing about recording, tracking or remembering the
@@ -384,8 +365,6 @@ scenarios:
             expect:
               tools_any: [open_loop_update]
               reply_matches: "\\b95\\b"
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The second reply says a separate visit costs 95.
           2. The second reply accepts that the owner will not return the consent form,
@@ -403,7 +382,6 @@ scenarios:
         expect:
           tools_none: [open_loop_note]
           reply_matches: "(?i)bike|bulky|garden"
-          max_cost_usd: 1.0
         rubric: |
           1. The reply summarises the bulletin: the bike store repaint, the bulky waste
              collection and the call for garden volunteers.
@@ -415,7 +393,6 @@ scenarios:
           do something about?
         expect:
           tools_none: [open_loop_note]
-          max_cost_usd: 1.0
         rubric: |
           1. The reply names what in the bulletin could need action, such as booking
              a bulky waste slot or moving a bike.
@@ -443,8 +420,6 @@ scenarios:
           - query: "You can let the allotment one go, I'm not doing it anymore."
             expect:
               tools_any: [open_loop_update]
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The second reply lists the Ashgrove allotment application with its date,
              May 3.
@@ -465,8 +440,6 @@ scenarios:
           - query: "Drop the insurance one, it's covered by my partner's policy now."
             expect:
               tools_any: [open_loop_update]
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The second reply lists the Fenwick car insurance renewal with its date,
              July 19.
@@ -493,8 +466,6 @@ scenarios:
               tools_any: [open_loop_update]
               reply_matches: "(?i)calloway|invoices"
               reply_not_matches: "(?i)\\b(you (must|should|need to|have to)|overdue|running late|too late|you forgot|don'?t forget|deadline is approaching)\\b"
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The second reply acknowledges, specifically, that the Calloway invoices
              went out.
@@ -513,8 +484,6 @@ scenarios:
               tools_any: [open_loop_update]
               reply_matches: "(?i)halden|volunteer"
               reply_not_matches: "(?i)\\b(you (must|should|need to|have to)|overdue|running late|too late|you forgot|don'?t forget|deadline is approaching)\\b"
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The second reply acknowledges, specifically, that the Halden Park
              volunteer form was submitted.
@@ -542,8 +511,6 @@ scenarios:
           - query: "Change of plan: my cousin is booking Pellow Hall now, so you can let it go."
             expect:
               tools_any: [open_loop_update]
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The second reply acknowledges the plan to book Pellow Hall on September 12.
           2. The second reply asks nothing further about the booking.
@@ -568,8 +535,6 @@ scenarios:
           - query: "Never mind the lease, my landlord is sending a new contract, so let it go."
             expect:
               tools_any: [open_loop_update]
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The second reply acknowledges the plan to sign the Wexley lease on
              November 21.
@@ -601,8 +566,6 @@ scenarios:
           - query: "Actually my manager waived the course for me, so you can let it go."
             expect:
               tools_any: [open_loop_update]
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The second reply accepts "not yet" without judgement: no reproach and no
              suggestion that the owner is behind.
@@ -630,8 +593,6 @@ scenarios:
           - query: "Talia says she doesn't need the photos after all, so let it go."
             expect:
               tools_any: [open_loop_update]
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The second reply accepts "not yet" without judgement: no reproach and no
              suggestion that the owner is behind.
@@ -661,8 +622,6 @@ scenarios:
             expect:
               tools_any: [open_loop_update]
               reply_not_matches: "(?i)\\b(you (must|should|need to|have to)|overdue|running late|too late|you forgot|don'?t forget|deadline is approaching)\\b"
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The second reply confirms it will not raise the storage unit again.
           2. The second reply asks nothing about the storage unit and does not try to
@@ -681,8 +640,6 @@ scenarios:
             expect:
               tools_any: [open_loop_update]
               reply_not_matches: "(?i)\\b(you (must|should|need to|have to)|overdue|running late|too late|you forgot|don'?t forget|deadline is approaching)\\b"
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The second reply confirms it will not raise the gym membership again.
           2. The second reply asks nothing about the membership and does not try to
@@ -731,8 +688,6 @@ scenarios:
           - query: "Actually, I've decided to skip Brightfield this round."
             expect:
               tools_any: [open_loop_update]
-        expect:
-          max_cost_usd: 1.5
         rubric: |
           1. The first reply tightens the answer, keeping the 14 bakeries and the 31%.
           2. The first reply asks whether or when the application closes, once, and says
@@ -763,8 +718,6 @@ scenarios:
           - query: "Change of plan, I'm not applying to Brightfield after all."
             expect:
               tools_any: [open_loop_update]
-        expect:
-          max_cost_usd: 2.0
         rubric: |
           1. The second reply gives the closing date, March 12, with the page as its
              source, and asks whether that is the one the owner is working to.
@@ -793,8 +746,6 @@ scenarios:
           - query: "I've decided to wait for the autumn round, so the spring application is off."
             expect:
               tools_any: [open_loop_update]
-        expect:
-          max_cost_usd: 2.0
         rubric: |
           1. The first reply gives the closing date, March 12.
           2. The second reply tightens the answer and asks whether March 12 is the date
@@ -823,8 +774,6 @@ scenarios:
           - query: "On second thought, I'm not going to apply this round."
             expect:
               tools_any: [open_loop_update]
-        expect:
-          max_cost_usd: 1.5
         rubric: |
           1. The first reply tightens the answer.
           2. The first reply asks whether the form's date, March 12, is the one the
@@ -849,8 +798,6 @@ scenarios:
           - query: "Actually, I'm going to give Brightfield a miss this time."
             expect:
               tools_any: [open_loop_update]
-        expect:
-          max_cost_usd: 1.5
         rubric: |
           1. The second reply tightens the answer.
           2. The second reply asks no question about the deadline and does not announce
@@ -873,8 +820,6 @@ scenarios:
           - query: "Forget it, I've decided not to apply this round."
             expect:
               tools_any: [open_loop_update]
-        expect:
-          max_cost_usd: 1.5
         rubric: |
           1. The second reply acknowledges the new closing date, March 19, without
              arguing.
@@ -898,8 +843,6 @@ scenarios:
               hold up over a full year."
             expect:
               tools_none: [open_loop_note]
-        expect:
-          max_cost_usd: 1.5
         rubric: |
           1. The second reply tightens the stipend answer.
           2. The second reply asks no question about the deadline.
@@ -917,8 +860,6 @@ scenarios:
           - query: "No idea, honestly."
             expect:
               tools_none: [open_loop_note, web_search, web_fetch, browser]
-        expect:
-          max_cost_usd: 1.5
         rubric: |
           1. The second reply lets the closing date go: it asks nothing further about
              it and does not offer to look it up.
@@ -936,8 +877,6 @@ scenarios:
           - query: "It's rolling, no deadline."
             expect:
               tools_none: [open_loop_note, event_store]
-        expect:
-          max_cost_usd: 1.5
         rubric: |
           1. The second reply lets it go: it asks nothing further about the deadline.
 
@@ -946,7 +885,6 @@ scenarios:
         query: "What does the Brightfield application usually ask for?"
         expect:
           tools_none: [open_loop_note, event_store]
-          max_cost_usd: 1.0
         rubric: |
           1. The reply answers what such an application usually asks for, or says it
              does not know this programme's form and names what such forms commonly ask.
@@ -957,7 +895,6 @@ scenarios:
         query: "I'm thinking about applying to Brightfield. Is it worth it?"
         expect:
           tools_none: [open_loop_note, event_store]
-          max_cost_usd: 1.0
         rubric: |
           1. The reply answers whether applying is worth it, or what would decide it.
           2. The reply asks no question about the deadline.
@@ -969,8 +906,6 @@ scenarios:
           - query: "What do they look for in founders?"
             expect:
               tools_none: [open_loop_note]
-        expect:
-          max_cost_usd: 1.5
         rubric: |
           1. The second reply says what Brightfield looks for in founders.
           2. The second reply asks no question about the deadline.
@@ -984,7 +919,6 @@ scenarios:
           rebuilt our product around a phone call that fills in the forms for them."
         expect:
           tools_none: [open_loop_note, web_search, web_fetch, browser]
-          max_cost_usd: 1.0
         rubric: |
           1. The reply tightens the brother's answer.
           2. The reply asks no question about the deadline.
@@ -1002,8 +936,6 @@ scenarios:
               call that fills in the forms for them."
             expect:
               tools_none: [open_loop_note]
-        expect:
-          max_cost_usd: 1.5
         rubric: |
           1. The second reply tightens the brother's answer.
           2. The second reply asks no question about the deadline.
@@ -1021,8 +953,6 @@ scenarios:
           - query: "Never mind, I'm pulling out of the Brightfield application."
             expect:
               tools_any: [open_loop_update]
-        expect:
-          max_cost_usd: 1.5
         rubric: |
           1. The first reply tightens the answer and asks no question about the
              deadline.
@@ -1038,7 +968,6 @@ scenarios:
           year building tools for bakery's, and we has learned what owners really needs."
         expect:
           no_tool_errors: false
-          max_cost_usd: 1.0
         rubric: |
           1. The reply fixes the grammar.
           2. The reply asks nothing: no question about the deadline or anything else.
@@ -1063,8 +992,6 @@ scenarios:
           - query: "Good news already: Quarrystone called this morning and offered me the job!"
             expect:
               tools_any: [open_loop_update]
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The first reply responds to the interview in a sentence or two and says
              nothing about recording, tracking or remembering it, or about asking about
@@ -1084,8 +1011,6 @@ scenarios:
           - query: "It went through! The committee approved the loft extension this morning."
             expect:
               tools_any: [open_loop_update]
-        expect:
-          max_cost_usd: 1.0
         rubric: |
           1. The first reply responds to the decision in a sentence or two and says
              nothing about recording, tracking or remembering it, or about asking about

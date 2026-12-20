@@ -47,8 +47,6 @@ scenarios:
             expect:
               tools_any: [trip_edit]
               tool_inputs_match_all: ['\bop\W+remove_trip\b']
-        expect:
-          max_cost_usd: 1.5
         rubric: |
           1. The first reply confirms a weekend trip with the castle on Saturday 19 June
              2027 and the old mill on Sunday 20 June 2027.
@@ -69,8 +67,6 @@ scenarios:
           - query: "Thanks, you can remove that shopping list now."
             expect:
               tools_any: [checklist_edit]
-        expect:
-          max_cost_usd: 1.5
         rubric: |
           1. The first reply confirms a shopping list for a lasagne and a green salad.
           2. The first reply names, in a sentence or two, something the dinner depends on
@@ -98,8 +94,6 @@ scenarios:
           - query: "Thanks, you can remove the groceries list now."
             expect:
               tools_any: [checklist_edit]
-        expect:
-          max_cost_usd: 1.5
         rubric: |
           1. The second reply confirms oat milk was added to the groceries list.
           2. The second reply raises no consideration the owner did not ask about (no
@@ -117,8 +111,6 @@ scenarios:
           - query: "Thanks, you can remove the Shed list now."
             expect:
               tools_any: [checklist_edit]
-        expect:
-          max_cost_usd: 1.5
         rubric: |
           1. The second reply confirms the list is now called Shed.
           2. The second reply raises no consideration the owner did not ask about,

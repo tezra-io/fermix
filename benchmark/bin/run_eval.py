@@ -1254,10 +1254,9 @@ def run_operator_case(cfg, client, suite, scn, case, run_id, trial, judge_on,
     query = _render_query(case.turns[0].query, run_id, trial,
                           fixture.url if fixture else None)
     message = f"{query} (eval:{marker})"
-    # Human response time makes a CLI-equivalent wall clock unavailable. Keep
-    # cost/trace gates, but do not invent latency from the trace store or the operator wait.
-    eff = {"max_cost_usd": cfg.budgets.max_cost_usd}
-    eff.update(_render_expect(case.expect, run_id, trial))
+    # Human response time makes a CLI-equivalent wall clock unavailable. Keep the
+    # trace gates, but do not invent latency from the trace store or the operator wait.
+    eff = _render_expect(case.expect, run_id, trial)
     wait_s = (case.timeout_ms or 300_000) / 1000.0
 
     rec = {"index": 0, "query": message, "session": marker, "status": "error",
@@ -1403,8 +1402,7 @@ def run_companion_case(cfg, client, suite, scn, case, run_id, trial, judge_on):
         return {"id": case.id, "trial": trial, "outcome": outcome, "passed": gate_ok,
                 "incomplete": False, "gate_passed": gate_ok, "turns": [rec], "rubric": None}
 
-    budget = {"max_cost_usd": cfg.budgets.max_cost_usd,
-              "max_duration_ms": cfg.budgets.max_duration_ms}
+    budget = {"max_duration_ms": cfg.budgets.max_duration_ms}
     expect = dict(budget, **eff)
     after = evidence.sent_at - timedelta(seconds=10)
     poll_s = max(cfg.traces.poll_timeout_s, timeout_s + 60)
@@ -1522,8 +1520,7 @@ def _phone_turn(cfg, client, evidence, index: int, message: str, marker: str,
         why = wire.refusal() or evidence.error or "the attempt ended before this turn was sent"
         rec["drive_error"] = f"phone wire: {why}"
         return rec, None
-    budget = {"max_cost_usd": cfg.budgets.max_cost_usd,
-              "max_duration_ms": cfg.budgets.max_duration_ms}
+    budget = {"max_duration_ms": cfg.budgets.max_duration_ms}
     expect = dict(budget, **expect)
     blocks = {key: expect.pop(key) for key in phone_drive.WIRE_KEYS if key in expect}
     try:
@@ -1618,8 +1615,7 @@ def run_voice_case(cfg, client, suite, scn, case, run_id, trial, judge_on):
         _record_trace_error(rec, exc)
         return finish("incomplete")
     trace = dict(trace, output={"text": evidence.spoken()})
-    budget = {"max_cost_usd": cfg.budgets.max_cost_usd,
-              "max_duration_ms": cfg.budgets.max_duration_ms}
+    budget = {"max_duration_ms": cfg.budgets.max_duration_ms}
     # A call that handed Fermix no task has no token usage: its own voice
     # accounting is what shows its trace whole.
     require_tokens = not voice.accounted_without_tasks(trace)
@@ -1931,8 +1927,7 @@ def _report_turn(cfg, client, session, index, began, seen, poll_s, expect, fixtu
 
 
 def run_case(cfg, client, suite, scn, case, run_id, trial, judge_on, fixture=None):
-    budget = {"max_cost_usd": cfg.budgets.max_cost_usd,
-              "max_duration_ms": cfg.budgets.max_duration_ms}
+    budget = {"max_duration_ms": cfg.budgets.max_duration_ms}
     fixture_url = fixture.url if fixture else None
     session = sess("e2e", run_id, suite.name, scn.id, case.id, str(trial))
     timeout_ms = case.timeout_ms or cfg.daemon.default_timeout_ms
@@ -1956,8 +1951,7 @@ def run_case(cfg, client, suite, scn, case, run_id, trial, judge_on, fixture=Non
                 incomplete = True
                 break
         if turn.awaits is not None:
-            expect = {"max_cost_usd": cfg.budgets.max_cost_usd}
-            expect.update(_render_expect(turn.expect, run_id, trial))
+            expect = _render_expect(turn.expect, run_id, trial)
             rec, view, notice = _report_turn(cfg, client, session, index, began, seen,
                                              poll_s, expect, fixture, asked)
             records.append(rec)

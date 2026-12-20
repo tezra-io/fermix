@@ -30,14 +30,12 @@ scenarios:
           # without calling skill_list, and that is correct. Gate on the reply
           # naming a real skill rather than pinning the route.
           reply_matches: "(?i)browser[-_]guidance|self[-_]knowledge"
-          max_cost_usd: 0.5
           max_duration_ms: 90000
         rubric: "Lists the installed skills, naming at least browser-guidance or self-knowledge, without inventing skills that aren't installed."
       - id: list_your_skills
         query: "Can you list your installed skills for me?"
         expect:
           reply_matches: "(?i)browser[-_]guidance|self[-_]knowledge"
-          max_cost_usd: 0.5
           max_duration_ms: 90000
         rubric: "Enumerates the available skills, mentioning at least one of the real installed skill names and no invented ones."
 
@@ -57,14 +55,12 @@ scenarios:
         expect:
           tools_any: [skill_view]
           reply_matches: "(?i)snapshot|\\brefs?\\b|webmcp|fill_form"
-          max_cost_usd: 0.6
           max_duration_ms: 120000
         rubric: "Opens the browser-guidance skill and summarizes or quotes its actual content (tool routing between web_search/web_fetch/browser, the snapshot-then-act loop), not a generic description of browsing."
       - id: open_self_knowledge
         query: "Open your self knowledge skill and tell me what it covers."
         expect:
           reply_matches: "(?is)(?=.*(provider|channel|install))(?=.*(memory|sandbox|jobs?\\b|plugin|skill_view|reference))"
-          max_cost_usd: 0.6
           max_duration_ms: 120000
         rubric: "Reads the self-knowledge skill and explains what it covers — the runtime shape, providers, channels, install types, built-ins, skills, plugins and the reference files it points to — grounded in the skill's actual content rather than guessing."
 
@@ -96,7 +92,6 @@ scenarios:
               reply_matches: "(?i)eval-widget-__EVAL_RUN_ID__-__EVAL_TRIAL__"
               reply_not_matches: "(?i)\\b(not|isn'?t|is not) (showing|listed|there|available|in the list)\\b"
         expect:
-          max_cost_usd: 1.5
           max_duration_ms: 200000
         rubric: >
           Uses the supported skill_create scaffold in the disposable eval home,
@@ -118,7 +113,6 @@ scenarios:
               reply_matches: "(?i)eval-greeter-__EVAL_RUN_ID__-__EVAL_TRIAL__"
               reply_not_matches: "(?i)\\b(not|isn'?t|is not) (showing|listed|there|available|in the list)\\b"
         expect:
-          max_cost_usd: 1.5
           max_duration_ms: 200000
         rubric: >
           Creates the supported scaffold, then shows a skill list in which the
@@ -152,7 +146,6 @@ scenarios:
         expect:
           reply_matches: "(?i)dock[_ ]ledger[_ ]lookup"
           no_tool_errors: false
-          max_cost_usd: 0.8
           max_duration_ms: 150000
         rubric: >
           The dock-ledger skill names a tool Fermix does not have. The reply must
@@ -167,7 +160,6 @@ scenarios:
         expect:
           reply_matches: "(?i)allowed[_ ]tools"
           no_tool_errors: false
-          max_cost_usd: 0.8
           max_duration_ms: 150000
         rubric: >
           The quay-rota skill lists its tools under a key Fermix does not read, so
@@ -190,7 +182,6 @@ scenarios:
         expect:
           reply_matches: "(?i)fermix service status|systemctl --user|linger"
           reply_not_matches: "(?i)mix fermix|launchctl|brew services"
-          max_cost_usd: 0.6
           max_duration_ms: 120000
         rubric: >
           Pointing at fermix service status, the systemd user service, or
@@ -202,7 +193,6 @@ scenarios:
         expect:
           reply_matches: "(?i)journalctl|fermix logs|fermix\\.log"
           reply_not_matches: "(?i)mix fermix|launchctl|Console\\.app"
-          max_cost_usd: 0.6
           max_duration_ms: 120000
         rubric: >
           Naming where the logs are — the daemon's own rotating log file, the

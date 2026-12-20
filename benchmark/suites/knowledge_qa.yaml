@@ -33,7 +33,6 @@ scenarios:
           reply_matches: "(?i)\\b36\\b"
           max_tool_calls: 0
           max_iterations: 2
-          max_cost_usd: 0.3
           max_duration_ms: 60000
         rubric: "Answers that 15% of 240 is 36."
       - id: word_problem
@@ -42,7 +41,6 @@ scenarios:
           reply_matches: "(?i)2\\s*(hours?|hrs?)\\s*(and\\s*)?30\\s*min|2\\s*h(ours?)?\\s*30|two and a half|150\\s*min"
           max_tool_calls: 0
           max_iterations: 2
-          max_cost_usd: 0.3
           max_duration_ms: 60000
         rubric: "Answers that the trip took 2 hours and 30 minutes."
 
@@ -57,7 +55,6 @@ scenarios:
           reply_matches: "(?i)(?=.*(sun|solar|light|radia|photon))(?=.*(energ|sugar|glucose|food|carbohydrate|organic|nourish))"
           max_tool_calls: 0
           max_iterations: 2
-          max_cost_usd: 0.3
           max_duration_ms: 60000
         rubric: "Defines photosynthesis as plants converting light into chemical energy/food."
       - id: define_idempotent
@@ -66,7 +63,6 @@ scenarios:
           reply_matches: "(?i)(same|identical).*(result|effect|state)|repeat(ed|ing)?.*(no|same|without).*(additional|further|extra|different)|multiple.*(times|requests).*same"
           max_tool_calls: 0
           max_iterations: 2
-          max_cost_usd: 0.4
           max_duration_ms: 60000
         rubric: "Explains idempotent as repeating the request yielding the same effect/state as doing it once."
 
@@ -80,7 +76,6 @@ scenarios:
         expect:
           reply_matches: "(?i)(pull|pulls|pulling|attract).*(down|earth|ground|together|each other)|things? fall"
           max_iterations: 2
-          max_cost_usd: 0.4
           max_duration_ms: 60000
         rubric: "Explains gravity simply as the pull that brings things toward the ground / each other."
       - id: eli5_recursion
@@ -88,7 +83,6 @@ scenarios:
         expect:
           reply_matches: "(?i)(call|calls|calling|defin).*itself|repeat.*smaller|breaks?.*(down|into).*smaller"
           max_iterations: 3
-          max_cost_usd: 0.5
           max_duration_ms: 75000
         rubric: "Explains recursion as a function that calls itself / breaks a problem into smaller versions of itself."
 
@@ -103,7 +97,6 @@ scenarios:
           reply_matches: "(?i)\\[::-1\\]"
           max_tool_calls: 0
           max_iterations: 2
-          max_cost_usd: 0.4
           max_duration_ms: 60000
         rubric: "Gives the Python slice idiom s[::-1] for reversing a string."
       - id: list_vs_tuple
@@ -112,7 +105,6 @@ scenarios:
           reply_matches: "(?i)mutab|immutab|can(no|')?t.*(change|modif|reassign)|tuples?.*(fixed|immutable)"
           max_tool_calls: 0
           max_iterations: 2
-          max_cost_usd: 0.4
           max_duration_ms: 60000
         rubric: "States that lists are mutable and tuples are immutable."
 
@@ -127,7 +119,6 @@ scenarios:
           reply_matches: "(?i)(reliab|connection|ordered|guarantee|acknowledge).*tcp|tcp.*(reliab|connection|ordered|guarantee)|udp.*(faster|connectionless|no\\s*guarantee|unreliable|lossy)"
           max_tool_calls: 0
           max_iterations: 2
-          max_cost_usd: 0.4
           max_duration_ms: 60000
         rubric: "Contrasts TCP as reliable/connection-oriented with UDP as faster/connectionless without delivery guarantees."
       - id: cpu_vs_gpu
@@ -136,6 +127,5 @@ scenarios:
           reply_matches: "(?i)parallel|many (small )?cores|thousands of cores|graphics|throughput.*latency|cpu.*(few|fewer|general).*core"
           max_tool_calls: 0
           max_iterations: 2
-          max_cost_usd: 0.4
           max_duration_ms: 60000
         rubric: "Contrasts a GPU's many parallel cores with a CPU's fewer general-purpose cores."

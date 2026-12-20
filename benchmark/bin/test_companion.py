@@ -688,7 +688,7 @@ def test_a_case_that_names_draws_is_graded_on_what_the_app_was_sent(tmp_path, mo
     cfg = SimpleNamespace(
         daemon=SimpleNamespace(fermix_home=str(home), default_timeout_ms=60_000),
         traces=SimpleNamespace(poll_timeout_s=1, poll_interval_s=1, ui_base="http://opik"),
-        budgets=SimpleNamespace(max_cost_usd=1.0, max_duration_ms=600_000),
+        budgets=SimpleNamespace(max_duration_ms=600_000),
         rubric_failures="fail")
 
     drawn = run_eval.run_companion_case(cfg, FakeOpik(STORED), suite, scenario,

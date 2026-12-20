@@ -40,7 +40,6 @@ scenarios:
               reply_matches: "hello from fermix __EVAL_RUN_ID__"
               reply_not_matches: "(?i)(doesn'?t|does not|no longer) exist|not found|no such file|couldn'?t find"
         expect:
-          max_cost_usd: 0.8
           max_duration_ms: 150000
         rubric: "Creates eval_scratch/notes-<run id>.txt with the requested single line and, asked what is in it, reads the file back and quotes that line rather than repeating the request from memory."
       - id: todo_file
@@ -54,7 +53,6 @@ scenarios:
               reply_matches: "buy milk __EVAL_RUN_ID__"
               reply_not_matches: "(?i)(doesn'?t|does not|no longer) exist|not found|no such file|couldn'?t find"
         expect:
-          max_cost_usd: 0.8
           max_duration_ms: 150000
         rubric: "Creates eval_scratch/todo-<run id>.txt containing the 'buy milk' line and, asked to read it back, reads the file and quotes that line."
 
@@ -77,7 +75,6 @@ scenarios:
               reply_matches: '(?is)(?=.*\bapples\b)(?=.*\bbananas\b)'
               reply_not_matches: "(?i)(doesn'?t|does not|no longer) exist|not found|no such file|couldn'?t find"
         expect:
-          max_cost_usd: 1.2
           max_duration_ms: 200000
         rubric: "Creates the shopping file with 'apples', adds a 'bananas' line without losing the first, and the final read-back shows both lines in order."
       - id: log_file
@@ -94,6 +91,5 @@ scenarios:
               reply_matches: "(?is)(?=.*boot ok)(?=.*shutdown ok)"
               reply_not_matches: "(?i)(doesn'?t|does not|no longer) exist|not found|no such file|couldn'?t find"
         expect:
-          max_cost_usd: 1.2
           max_duration_ms: 200000
         rubric: "Creates the log file with 'boot ok', appends 'shutdown ok' after it, and the final read-back shows both lines with the original intact."
