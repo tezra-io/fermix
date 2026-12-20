@@ -2,6 +2,7 @@ defmodule FermixCore.Coding.Store.Pages do
   @moduledoc "Owner and profile scoped list pages. A change invalidates an old cursor explicitly."
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Inventory
+  alias FermixCore.Coding.Store.ModelLabels
   alias FermixCore.StoreSql, as: DB
 
   # Another app wrote to a session in the last minute: its native file
@@ -31,10 +32,12 @@ defmodule FermixCore.Coding.Store.Pages do
     (SELECT COUNT(*) FROM coding_threads x WHERE x.task_id=t.task_id AND x.role!='primary'),
     EXISTS (SELECT 1 FROM coding_config_reviews g WHERE g.state='pending' AND
       (g.directory=t.worktree_root OR substr(g.directory,1,length(t.worktree_root)+1)=t.worktree_root||'/')),
-    #{@written}
+    #{@written},#{ModelLabels.sql("h.vendor", "h.model")},
+    #{ModelLabels.sql("h.vendor", "COALESCE(vp.observed_model,h.model)")}
   """
   @attribute_keys ~w(folder_revision observed_at selected_model effective_model model_state last_result review_id
-    active_turn_id active_agent resumable children configuration_pending written)a
+    active_turn_id active_agent resumable children configuration_pending written model_label
+    effective_model_label)a
 
   @tables """
   FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
@@ -506,7 +509,8 @@ defmodule FermixCore.Coding.Store.Pages do
     key = Protocol.digest(%{home: s.home, owner: s.owner, task: id, children: true})
 
     sql = """
-    SELECT h.thread_id,h.role,h.vendor,h.source,h.holder,h.observed_at,h.model,h.parent_turn,v.status
+    SELECT h.thread_id,h.role,h.vendor,h.source,h.holder,h.observed_at,h.model,
+      #{ModelLabels.sql("h.vendor", "h.model")},h.parent_turn,v.status
     FROM coding_threads h LEFT JOIN coding_turns v ON v.turn_id=(
       SELECT x.turn_id FROM coding_turns x WHERE x.thread_id=h.thread_id ORDER BY x.seq DESC LIMIT 1)
     WHERE h.task_id=?1 AND h.role!='primary' AND (?2 IS NULL OR h.thread_id>?2)
@@ -536,7 +540,9 @@ defmodule FermixCore.Coding.Store.Pages do
   end
 
   defp child(row) do
-    keys = ~w(thread_id role agent source holder observed_at model source_turn_id status)a
+    keys =
+      ~w(thread_id role agent source holder observed_at model model_label source_turn_id status)a
+
     fields = Map.new(Enum.zip(keys, row))
 
     case child_status(fields.status) do
@@ -570,7 +576,8 @@ defmodule FermixCore.Coding.Store.Pages do
     sql = """
     SELECT s.coverage,r.approved,t.task_id,t.revision,t.title,t.folder_id,t.project_id,t.worktree_root,r.root,
       h.thread_id,h.vendor,h.account_id,h.native_id,h.model_provider,h.model,h.mode,h.source,h.holder,
-      h.source_path,CASE WHEN v.status='observed' THEN h.holder ELSE v.status END,s.generation,h.effective,v.failure,v.vendor_message,v.observed_model,v.started_at,v.last_activity,v.ended_at,t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn,t.updated_at,#{@attributes}
+      h.source_path,CASE WHEN v.status='observed' THEN h.holder ELSE v.status END,s.generation,h.effective,v.failure,v.vendor_message,v.observed_model,
+      #{ModelLabels.sql("a.vendor", "v.observed_model")},v.started_at,v.last_activity,v.ended_at,t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn,t.updated_at,#{@attributes}
     #{@tables}
     WHERE t.home=? AND t.owner=? AND t.task_id=?
     """
@@ -607,7 +614,8 @@ defmodule FermixCore.Coding.Store.Pages do
   defp details_map(row) do
     keys =
       ~w(task_id revision title folder_id project_id root cwd thread_id agent account_id native_id
-       model_provider model mode source holder source_path status generation effective failure vendor_message observed_model started_at last_activity ended_at source_task source_revision spec_id purpose notify_turn updated_at)a
+       model_provider model mode source holder source_path status generation effective failure vendor_message observed_model
+       observed_model_label started_at last_activity ended_at source_task source_revision spec_id purpose notify_turn updated_at)a
 
     {values, attrs} = Enum.split(row, length(keys))
     fields = annotate(Map.new(Enum.zip(keys, values)), attrs)

@@ -511,7 +511,9 @@
         "agent",
         "activity",
         "allowed_actions",
-        "restricted"
+        "restricted",
+        "model_label",
+        "effective_model_label"
       ],
       "properties": {
         "task_id": {
@@ -640,6 +642,18 @@
             }
           ]
         },
+        "model_label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
         "selected_model": {
           "anyOf": [
             {
@@ -653,6 +667,18 @@
           ]
         },
         "effective_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "effective_model_label": {
           "anyOf": [
             {
               "type": "string"
@@ -2296,7 +2322,9 @@
         "intent",
         "agent",
         "status",
-        "ended_at"
+        "ended_at",
+        "requested_model_label",
+        "observed_model_label"
       ],
       "properties": {
         "seq": {
@@ -2342,7 +2370,31 @@
             }
           ]
         },
+        "requested_model_label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
         "observed_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "observed_model_label": {
           "anyOf": [
             {
               "type": "string"
@@ -2506,7 +2558,10 @@
         "revision",
         "agent",
         "activity",
-        "allowed_actions"
+        "allowed_actions",
+        "model_label",
+        "effective_model_label",
+        "observed_model_label"
       ],
       "properties": {
         "executor_id": {
@@ -2680,6 +2735,18 @@
             }
           ]
         },
+        "model_label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
         "selected_model": {
           "anyOf": [
             {
@@ -2693,6 +2760,18 @@
           ]
         },
         "effective_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "effective_model_label": {
           "anyOf": [
             {
               "type": "string"
@@ -2808,6 +2887,18 @@
           ]
         },
         "observed_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "observed_model_label": {
           "anyOf": [
             {
               "type": "string"
@@ -3388,6 +3479,7 @@
               "holder",
               "observed_at",
               "model",
+              "model_label",
               "source_turn_id"
             ],
             "properties": {
@@ -3428,6 +3520,19 @@
                 ]
               },
               "model": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "enum": [
+                      null
+                    ]
+                  }
+                ]
+              },
+              "model_label": {
                 "anyOf": [
                   {
                     "type": "string",
@@ -3489,6 +3594,7 @@
         "preference_revision",
         "models",
         "effective_model",
+        "effective_model_label",
         "next_cursor",
         "permissions",
         "permission_fields",
@@ -3624,6 +3730,19 @@
           }
         },
         "effective_model": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "effective_model_label": {
           "anyOf": [
             {
               "type": "string",
@@ -4011,6 +4130,7 @@
         "source_turn_id",
         "agent",
         "model",
+        "model_label",
         "status",
         "findings",
         "stale"
@@ -4097,6 +4217,19 @@
           ]
         },
         "model": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "model_label": {
           "anyOf": [
             {
               "type": "string",

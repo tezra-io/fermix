@@ -31,7 +31,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   # process group was started in, a column with no default that an engine
   # without it never reads. 19 makes the floor table itself. 20 adds the
   # provider's own words for a turn's failure, a column with no default that
-  # an engine without it never reads: floor 0.
+  # an engine without it never reads: floor 0. 21 adds the vendor's own
+  # names for its models, a table an engine without it never reads: floor 0.
   @migrations [
     {2, 2, &Schema.device/0},
     {3, 0, &Schema.catalog/0},
@@ -51,7 +52,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     {17, 0, &Schema.coverage_reason/0},
     {18, 0, &Schema.boot_identity/0},
     {19, 0, &StoreFloor.schema/0},
-    {20, 0, &Schema.vendor_message/0}
+    {20, 0, &Schema.vendor_message/0},
+    {21, 0, &Schema.model_labels/0}
   ]
   @schema_version elem(List.last(@migrations), 0)
   @floors Map.new([{1, 0} | Enum.map(@migrations, fn {v, floor, _ddl} -> {v, floor} end)])

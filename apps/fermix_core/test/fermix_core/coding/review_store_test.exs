@@ -14,9 +14,11 @@ defmodule FermixCore.Coding.ReviewStoreTest do
     {:ok, conn} = Exqlite.Sqlite3.open(":memory:")
     on_exit(fn -> :ok = Exqlite.Sqlite3.close(conn) end)
 
-    # The review's own table, and the two columns of each parent it reads.
+    # The review's own table, the two columns of each parent it reads, and
+    # the names of the models it shows.
     for sql <- [
           Schema.reviews(),
+          Schema.model_labels(),
           "CREATE TABLE coding_threads (thread_id TEXT, task_id TEXT, role TEXT, vendor TEXT, model TEXT)",
           "CREATE TABLE coding_turns (thread_id TEXT, status TEXT)",
           "INSERT INTO coding_threads VALUES ('r1','t1','review','claude','opus')",

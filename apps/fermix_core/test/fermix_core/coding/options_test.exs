@@ -440,6 +440,117 @@ defmodule FermixCore.Coding.OptionsTest do
     assert {:error, :stale_options} = Options.prepare(ctx.task, send, ctx.scope)
   end
 
+  # The menu reads the words Fermix's own model settings use; an effort's
+  # id and what the CLI is sent stay the vendor's own effort.
+  test "efforts read as Fermix's words while their ids and the CLI keep the vendor's", ctx do
+    raw = ~w(none minimal low medium high xhigh ultra)
+    codex = %{model: "alpha", label: "Model A", efforts: raw, default: true}
+    s = adjusted(ctx.scope, %{models: [codex]})
+    assert {:ok, %{models: [model]} = view} = Options.describe(s, ctx.req)
+
+    assert Enum.map(model.efforts, & &1.name) ==
+             ["None", "Minimal", "Low", "Medium", "High", "Extra high", "Ultra"]
+
+    for {effort, name} <- Enum.zip(model.efforts, raw),
+        do: assert(effort.id == Protocol.digest(%{id: model.id, effort: name}))
+
+    access =
+      Enum.find(
+        view.permissions,
+        &(&1.values["sandbox"] == "workspace-write" and &1.values["reviewer"] == "user")
+      )
+
+    for {effort, name} <- Enum.zip(model.efforts, raw) do
+      send =
+        Map.merge(ctx.req, %{
+          "policy_revision" => view.policy_revision,
+          "permission_id" => access.id,
+          "model_id" => model.id,
+          "effort_id" => effort.id
+        })
+
+      assert {:ok, %{effort: ^name}, _host} = Options.prepare(ctx.task, send, s)
+    end
+
+    claude = %{
+      model: "opus",
+      resolved: "claude-opus-5-5",
+      label: "Opus 5.5",
+      efforts: ~w(low medium high xhigh max),
+      default: false,
+      auto: true
+    }
+
+    s = adjusted(ctx.scope, %{models: [claude]})
+    assert {:ok, %{models: [model]}} = Options.describe(s, %{ctx.req | "agent" => "claude"})
+
+    assert Enum.map(model.efforts, & &1.name) == [
+             "Low",
+             "Medium",
+             "High",
+             "Extra high",
+             "Maximum"
+           ]
+  end
+
+  # A continuation's model is the id the session reports; the reply names it
+  # as the CLI's list does, and the list Options read names it in the store
+  # for every page after.
+  test "a continuation's model reads in the vendor's words from the list the CLI gives", ctx do
+    claude = [
+      %{model: "default", resolved: "actual", label: "Default", efforts: [], default: true},
+      %{model: "alias", resolved: "actual", label: "Model A", efforts: ["medium"], default: false}
+    ]
+
+    scopes = %{"codex" => ctx.scope, "claude" => adjusted(ctx.scope, %{models: claude})}
+
+    named =
+      for {vendor, model} <- [
+            {"codex", "alpha"},
+            {"codex", "omega"},
+            {"codex", nil},
+            {"claude", "actual"}
+          ] do
+        {row, before} = continuation(ctx, vendor, model)
+        req = Map.merge(ctx.req, %{"agent" => vendor, "task_id" => row.task_id})
+        assert {:ok, view} = Options.describe(scopes[vendor], req)
+        assert view.effective_model == model
+        {_, after_options} = continuation(ctx, vendor, model)
+        {view.effective_model_label, before, after_options}
+      end
+
+    assert named == [
+             {"Model A", "alpha", "Model A"},
+             {"omega", "omega", "omega"},
+             {nil, nil, nil},
+             {"Model A", "actual", "Model A"}
+           ]
+  end
+
+  # One session of `vendor` whose model is `model`, and the label its list
+  # row reads now.
+  defp continuation(ctx, vendor, model) do
+    catalog = fn op -> MachineStore.operation({:catalog, op}, server: ctx.scope.store) end
+    source = Map.merge(ctx.scope, %{vendor: vendor, account_id: "acct", generation: "profile"})
+
+    row =
+      Map.merge(ctx.task, %{
+        agent: vendor,
+        native_id: "#{vendor}-#{model || "unnamed"}",
+        title: "Session on #{vendor} #{model || "unnamed"}",
+        model: model,
+        source: "cli",
+        holder: "idle",
+        updated_at: 10
+      })
+
+    assert {:ok, _} = catalog.({:activate, source})
+    assert {:ok, _} = catalog.({:page, source, [row], nil, :indexing})
+    assert {:ok, %{rows: rows}} = catalog.({:list, source, %{}})
+    listed = Enum.find(rows, &(&1.title == row.title))
+    {listed, listed.model_label}
+  end
+
   test "a launch whose account check fails says why in an operation word", ctx do
     schema = Application.app_dir(:fermix_core, "priv/companion/coding.schema.json")
 

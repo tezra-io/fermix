@@ -2204,6 +2204,8 @@ Fetch fresh options before the next explicit Send.
 Read `coding_options` with the displayed folder, vendor and account,
 adding the task ID for a continuation. Return the exact `policy_revision`
 on a native Send. Use only the offered model, effort and permission IDs.
+An effort's `name` is the word to show, such as `Extra high`; its `id` is
+what to send.
 A stale option or a different account requires a fresh preview. Saving
 `coding_permission` updates only that agent's future default on that host.
 An existing session keeps its effective policy. A question that permits
@@ -2229,6 +2231,11 @@ the default for new drafts.
 A review returns a fixed read-only policy. On a task, `model_state` is
 `pending`, `confirmed` or `unknown`. A selected alias and a resolved model
 can differ. Only the provider's observed model establishes confirmation.
+Each model id an app may show comes with `<field>_label` beside it
+(`model_label`, `effective_model_label`, `observed_model_label`,
+`requested_model_label`): the vendor's own name for that model as the
+computer's CLI last listed it, or the id itself when it never listed it,
+and null with a null id. Draw the label and keep the id for matching.
 
 An explicit `coding_check` reports the installed version and, when
 known, a workspace or masked account label. Fermix sets no version

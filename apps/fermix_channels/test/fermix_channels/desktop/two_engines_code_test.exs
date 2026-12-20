@@ -441,6 +441,49 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
              Service.call(scope, Map.put(read, "executor_id", "ex_other"))
   end
 
+  # A linked computer's rows reach the VM as that computer projects them,
+  # so they name their models in the words its own CLI last listed.
+  test "a linked computer's row names its model in the words that computer's CLI listed", ctx do
+    {scope, read, source} = paired(ctx)
+    project = Path.join(ctx.root, "orchard")
+    File.mkdir_p!(Path.join(project, ".git"))
+    {:ok, folder} = Folders.folder(project, source, ctx.opts)
+
+    row =
+      Map.merge(folder, %{
+        native_id: "thread1",
+        agent: "claude",
+        title: "Check totals",
+        model: "claude-opus-5-5",
+        updated_at: 3,
+        source: "cli",
+        holder: "idle"
+      })
+
+    store = [server: ctx.target]
+
+    assert {:ok, 1} =
+             MachineStore.operation({:catalog, {:page, source, [row], nil, :complete}}, store)
+
+    assert {:ok, %{"rows" => [unnamed]}} = Service.call(scope, read)
+    assert unnamed["model_label"] == "claude-opus-5-5"
+    labels = %{"claude-opus-5-5" => "Opus 5.5"}
+    assert {:ok, 1} = MachineStore.operation({:catalog, {:model_labels, "claude", labels}}, store)
+    assert {:ok, %{"rows" => [named]}} = Service.call(scope, read)
+    assert {named["model_label"], named["effective_model_label"]} == {"Opus 5.5", "Opus 5.5"}
+
+    # The VM keeps no words of its own for a linked computer's models.
+    assert {:ok, local} = Repo.coding(:store, server: scope.repo)
+
+    assert {:ok, 1} =
+             MachineStore.operation(
+               {:catalog, {:model_labels, "claude", %{"claude-opus-5-5" => "Elsewhere"}}},
+               server: local
+             )
+
+    assert {:ok, %{"rows" => [^named]}} = Service.call(scope, read)
+  end
+
   test "a reconnected computer without current offers cannot receive an invocation", ctx do
     {scope, read, _} = paired(ctx)
     peer = TwoEngines.computer(ctx.e)

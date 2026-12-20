@@ -184,6 +184,20 @@ defmodule FermixCore.Coding.Store.Schema do
   @spec vendor_message() :: String.t()
   def vendor_message, do: "ALTER TABLE coding_turns ADD COLUMN vendor_message TEXT;"
 
+  @doc """
+  The vendor's own name for each model id an agent's CLI listed on this
+  computer, and when it last listed it (`Coding.Store.ModelLabels`).
+  """
+  @spec model_labels() :: String.t()
+  def model_labels do
+    """
+    CREATE TABLE coding_model_labels (
+      agent TEXT NOT NULL, model TEXT NOT NULL, label TEXT NOT NULL, seen_at INTEGER NOT NULL,
+      PRIMARY KEY(agent, model)
+    ) WITHOUT ROWID;
+    """
+  end
+
   @spec login_status() :: String.t()
   def login_status do
     """

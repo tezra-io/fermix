@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Store.Catalog do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Inventory
   alias FermixCore.Coding.Store.LoginStatus
+  alias FermixCore.Coding.Store.ModelLabels
   alias FermixCore.Coding.Store.NativeOutcomes
   alias FermixCore.Coding.Store.Pages
   alias FermixCore.Coding.Store.ReviewStore
@@ -24,7 +25,8 @@ defmodule FermixCore.Coding.Store.Catalog do
   (`Harness.MachineStore`'s `:clock`). A list, a change page, a session's
   details or helpers, an observation of the provider's rows and an outcome
   watch read whether another app wrote to a session in the last minute
-  against `now`; every other operation reads no clock (`execute/2`).
+  against `now`, and a CLI's model names are recorded as listed at `now`;
+  every other operation reads no clock (`execute/2`).
   """
   @spec execute(term(), tuple() | atom(), integer()) :: {:ok, term()} | {:error, term()}
   def execute(conn, {:list, s, query}, now) when is_map(query) and is_integer(now),
@@ -67,6 +69,9 @@ defmodule FermixCore.Coding.Store.Catalog do
 
   def execute(conn, {:outcomes, op}, now) when is_integer(now),
     do: NativeOutcomes.execute(conn, op, now)
+
+  def execute(conn, {:model_labels, agent, labels}, now) when is_integer(now),
+    do: ModelLabels.save(conn, agent, labels, now)
 
   def execute(conn, op, now) when is_integer(now), do: execute(conn, op)
 
@@ -338,7 +343,9 @@ defmodule FermixCore.Coding.Store.Catalog do
 
   def execute(conn, {:details, task, after_seq, limit}) when is_map(task) and limit in 1..50 do
     sql = """
-    SELECT v.seq,v.turn_id,v.intent,h.role,h.vendor,v.status,v.requested_model,v.observed_model,
+    SELECT v.seq,v.turn_id,v.intent,h.role,h.vendor,v.status,v.requested_model,
+      #{ModelLabels.sql("h.vendor", "v.requested_model")},v.observed_model,
+      #{ModelLabels.sql("h.vendor", "v.observed_model")},
       v.started_at,v.ended_at,v.failure,v.vendor_message,v.usage, v.parent_turn,
       CASE WHEN h.role='review' THEN h.thread_id END,
       CASE WHEN v.intent='external' THEN v.actor ELSE 'code' END,v.cursor_start,
@@ -357,7 +364,9 @@ defmodule FermixCore.Coding.Store.Catalog do
               vendor,
               status,
               asked,
+              asked_label,
               model,
+              model_label,
               began,
               ended,
               failure,
@@ -378,7 +387,9 @@ defmodule FermixCore.Coding.Store.Catalog do
             agent: vendor,
             status: Protocol.outcome(status),
             requested_model: asked,
+            requested_model_label: asked_label,
             observed_model: model,
+            observed_model_label: model_label,
             started_at: began,
             ended_at: ended,
             failure: failure,

@@ -12,8 +12,22 @@ defmodule FermixCore.Coding.Executor.Options do
   alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Executor.ReviewPolicy
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.ModelLabels
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig
+
+  # An effort reads as the word Fermix's own model settings use for it
+  # (`Management.Settings.Providers`); one Fermix has no word for reads as
+  # the vendor's, its first letter a capital. The CLI is sent the vendor's.
+  @effort_words %{
+    "none" => "None",
+    "minimal" => "Minimal",
+    "low" => "Low",
+    "medium" => "Medium",
+    "high" => "High",
+    "xhigh" => "Extra high",
+    "max" => "Maximum"
+  }
 
   @spec describe(map(), map()) :: {:ok, map()} | {:error, term()}
   def describe(s, req) when is_map(s) and is_map(req) do
@@ -174,8 +188,8 @@ defmodule FermixCore.Coding.Executor.Options do
   defp effort(_, nil), do: {:ok, nil}
 
   defp effort(options, id) do
-    case Enum.find(options, &(&1.id == id)) do
-      %{name: value} -> {:ok, value}
+    case List.keyfind(options, id, 0) do
+      {^id, value} -> {:ok, value}
       nil -> {:error, :invalid_effort}
     end
   end
@@ -233,11 +247,15 @@ defmodule FermixCore.Coding.Executor.Options do
   defp refusal(:missing), do: :cli_unavailable
   defp refusal(state), do: state
 
+  # The model list read here, for every options page, Send and review,
+  # records its names (`Store.ModelLabels`) before anything reads them, so
+  # every page after names those models in the CLI's own words.
   defp look(s, t) do
     with :ok <- ConfigReview.before_launch(s, t),
          {:ok, files} <- VendorConfig.project(t.root, t.cwd),
          {:ok, login, opts} <- account(s, t),
          {:ok, host} <- agent_facts(s, t, login, opts),
+         {:ok, _} <- catalog(s, {:model_labels, t.agent, ModelLabels.entries(host.models)}),
          {:ok, {pref, rev}} <- catalog(s, {:preference, s, t.agent, t.account_id}) do
       {:ok, build(s, t, host, pref, rev, files)}
     end
@@ -290,7 +308,11 @@ defmodule FermixCore.Coding.Executor.Options do
               Permissions.eligible?(host, choice.values, row.model),
               do: choice.id
 
-        entry |> Map.delete(:model) |> Map.merge(%{id: id, permission_ids: permissions})
+        efforts = for {handle, name} <- entry.efforts, do: %{id: handle, name: effort_word(name)}
+
+        entry
+        |> Map.delete(:model)
+        |> Map.merge(%{id: id, efforts: efforts, permission_ids: permissions})
       end
 
     binding =
@@ -304,7 +326,8 @@ defmodule FermixCore.Coding.Executor.Options do
         version: host.version,
         preference_revision: rev,
         models: ordered,
-        effective_model: t[:model]
+        effective_model: t[:model],
+        effective_model_label: ModelLabels.label(ModelLabels.entries(host.models), t[:model])
       })
 
     %{view: view, host: host, models: models, preserve: t[:model]}
@@ -321,13 +344,18 @@ defmodule FermixCore.Coding.Executor.Options do
   defp selected(_, pref) when map_size(pref) == 0, do: {"host", %{}}
   defp selected(_, pref), do: {"preference", pref}
 
+  # Each effort as its handle and the vendor's own effort, the one the CLI is sent.
   defp model(key, row) do
     id = Protocol.digest(%{revision: key, model: row.model})
-
-    efforts =
-      for name <- row.efforts, do: %{id: Protocol.digest(%{id: id, effort: name}), name: name}
-
+    efforts = for name <- row.efforts, do: {Protocol.digest(%{id: id, effort: name}), name}
     {id, %{model: row.model, label: row.label, efforts: efforts, default: row.default}}
+  end
+
+  defp effort_word(effort) do
+    Map.get_lazy(@effort_words, effort, fn ->
+      {first, rest} = String.split_at(effort, 1)
+      String.upcase(first) <> rest
+    end)
   end
 
   defp catalog(s, op), do: MachineStore.operation({:catalog, op}, server: s.store)

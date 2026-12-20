@@ -116,6 +116,12 @@
       "alert_task": "TEXT",
       "alert_turn": "TEXT"
     },
+    "coding_model_labels": {
+      "agent": "TEXT NOT NULL PRIMARY KEY 1",
+      "model": "TEXT NOT NULL PRIMARY KEY 2",
+      "label": "TEXT NOT NULL",
+      "seen_at": "INTEGER NOT NULL"
+    },
     "coding_offsets": {
       "home": "TEXT PRIMARY KEY 1",
       "last_seq": "INTEGER NOT NULL DEFAULT 0",
@@ -386,6 +392,11 @@
     },
     "coding_login_status": {
       "sql": "CREATE TABLE coding_login_status (\n  home TEXT NOT NULL, owner TEXT NOT NULL, vendor TEXT NOT NULL, account_id TEXT NOT NULL,\n  revision INTEGER NOT NULL, expires_at INTEGER, alert_task TEXT, alert_turn TEXT,\n  PRIMARY KEY(home,owner,vendor)\n)",
+      "indexes": {},
+      "triggers": {}
+    },
+    "coding_model_labels": {
+      "sql": "CREATE TABLE coding_model_labels (\n  agent TEXT NOT NULL, model TEXT NOT NULL, label TEXT NOT NULL, seen_at INTEGER NOT NULL,\n  PRIMARY KEY(agent, model)\n) WITHOUT ROWID",
       "indexes": {},
       "triggers": {}
     },

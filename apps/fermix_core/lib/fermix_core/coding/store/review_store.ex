@@ -1,6 +1,7 @@
 defmodule FermixCore.Coding.Store.ReviewStore do
   @moduledoc "A review is an attributed child of an existing task. It never becomes the primary thread."
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.ModelLabels
   alias FermixCore.StoreSql, as: DB
 
   @findings 32
@@ -25,12 +26,13 @@ defmodule FermixCore.Coding.Store.ReviewStore do
 
   def execute(conn, {:read, task, id}) when is_map(task) and is_binary(id) do
     sql = """
-    SELECT r.source_turn,r.base,r.manifest,r.fingerprint,r.findings,h.vendor,h.model,v.status
+    SELECT r.source_turn,r.base,r.manifest,r.fingerprint,r.findings,h.vendor,h.model,
+      #{ModelLabels.sql("h.vendor", "h.model")},v.status
     FROM coding_reviews r JOIN coding_threads h ON h.thread_id=r.review_id
     JOIN coding_turns v ON v.thread_id=r.review_id WHERE h.task_id=? AND h.thread_id=? AND h.role='review'
     """
 
-    with {:ok, [[parent, base, files, digest, body, vendor, model, status]]} <-
+    with {:ok, [[parent, base, files, digest, body, vendor, model, label, status]]} <-
            DB.query_all(conn, sql, [task.task_id, id]),
          {:ok, manifest} when is_list(manifest) <- Jason.decode(files),
          {:ok, findings} when is_list(findings) <- Jason.decode(body || "[]") do
@@ -44,6 +46,7 @@ defmodule FermixCore.Coding.Store.ReviewStore do
          source_turn_id: parent,
          agent: vendor,
          model: model,
+         model_label: label,
          status: status,
          findings: Enum.map(findings, &stored/1)
        }}

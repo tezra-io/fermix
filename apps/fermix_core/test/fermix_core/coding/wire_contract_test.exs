@@ -964,6 +964,17 @@ defmodule FermixCore.Coding.WireRepliesTest do
 
   defp fill(bytes), do: String.duplicate("x", bytes)
 
+  # The scripted CLI, binding its session to `model`.
+  defp reporting(model) do
+    fn task, request, opts ->
+      {:ok, %{argv: ["-c", script]} = launch} = CodingDriver.prepare(task, request, opts)
+      bound = ~s({"type":"bound","native_id":"session-A")
+      named = String.replace(script, bound, bound <> ~s(,"model":"#{model}"))
+      assert named != script
+      {:ok, %{launch | argv: ["-c", named]}}
+    end
+  end
+
   # The two replies that carry a session's waiting cards.
   defp carriers(s, id) do
     [
@@ -1110,6 +1121,22 @@ defmodule FermixCore.Coding.WireRepliesTest do
       refute errors(%{reply | "pending" => [Map.put(card, "must_open", true)]}, name) == []
       refute errors(%{reply | "pending" => [Map.delete(card, "digest")]}, name) == []
     end
+  end
+
+  # The app read the options, whose list names `orchard-large`, before its
+  # Send, and the CLI bound the session to that model: the open reply names
+  # it in the list's words, and keeps the id.
+  test "an open reply names the session's models in the words the CLI listed", ctx do
+    s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, reporting("orchard-large"))}
+    {folder, _, _} = granted(s)
+    draft = %{"agent" => "codex", "account_id" => "userA", "folder_id" => folder}
+    assert %{"models" => [%{"label" => "Orchard Large"}]} = call(s, "options", draft)
+    assert %{"task_id" => id} = send!(s, request(s, "turn", turn(folder)))
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    open = call(s, "open", %{"task_id" => id})
+    fields = ~w(model effective_model observed_model)
+    assert Enum.map(fields, &open[&1]) == List.duplicate("orchard-large", 3)
+    assert Enum.map(fields, &open[&1 <> "_label"]) == List.duplicate("Orchard Large", 3)
   end
 
   test "a card past 10,000 bytes rides the open and live replies as its header", ctx do
