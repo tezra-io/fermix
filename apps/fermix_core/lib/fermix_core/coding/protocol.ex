@@ -296,6 +296,8 @@ defmodule FermixCore.Coding.Protocol do
       "The CLI could not verify this saved session. Check its account, folder and active terminal.",
     "external_writer" =>
       "This session is active elsewhere. Follow it here and answer where it started.",
+    "no_live_external_turn" =>
+      "There is no turn running in the other app to follow. Refresh the session to see where it stands.",
     "code_capacity_full" =>
       "All coding slots on this computer are in use. Wait for a turn to finish.",
     "restart_pending" => "A restart is pending. Finish current work or cancel the restart.",

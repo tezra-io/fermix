@@ -2792,8 +2792,11 @@ An exhausted push leaves the owner’s unread notice intact.
 `coding_open` includes `notify_when_finished`. On an externally owned
 session send `coding_notify` with the task ID, current task revision and
 that boolean. Bind the watch to one verifiable, in-progress native turn.
-`no_live_external_turn` means this provider has no supported live turn
-to follow. Disarming affects only the alert. No Code slot, permission
+`allowed_actions` offers `notify` only while another app works in the
+session (`open_elsewhere` with `restriction` `external_writer`).
+`no_live_external_turn` means there is no turn running in the other app
+to follow: that app holds the session at its prompt, or this provider has
+no supported live turn there. Disarming affects only the alert. No Code slot, permission
 response, takeover or Stop is involved. A verified outcome appears as
 one `external` item in `coding_details` for the same task.
 

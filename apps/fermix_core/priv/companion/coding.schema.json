@@ -233,6 +233,7 @@
         "native_error",
         "no_coding_agent",
         "no_commit",
+        "no_live_external_turn",
         "not_authorized",
         "not_cloud",
         "not_found",

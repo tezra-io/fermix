@@ -7,6 +7,7 @@ defmodule FermixCore.Coding.Executor.NativeOutcomes do
   `Harness.MachineStore`.
   """
   alias FermixCore.Coding.Executor.NativeEvidence
+  alias FermixCore.Coding.Store.Pages
   alias FermixCore.Harness.MachineStore
 
   @spec notify(map(), map(), map()) :: {:ok, map()} | {:error, term()}
@@ -25,8 +26,11 @@ defmodule FermixCore.Coding.Executor.NativeOutcomes do
 
   defp selected(_, false, _), do: {:ok, nil}
 
+  # Only another app working in the session runs a turn to follow: one that
+  # holds it at its prompt runs none, whatever its transcript's last turn
+  # looks like (`Store.Pages.elsewhere?/1`).
   defp selected(t, true, opts) do
-    with true <- t.holder in ["external", "unknown"],
+    with true <- t.holder == "unknown" or Pages.elsewhere?(t),
          true <- t.source in ["cli", "vscode", "ide", "appServer", "exec"],
          {:ok, %{outcome: :running, native_turn: id}} <- NativeEvidence.read(t, nil, opts) do
       {:ok, id}

@@ -428,6 +428,9 @@ defmodule FermixCore.Coding.ProtocolTest do
     elsewhere = Protocol.error("req", {:workspace_busy_elsewhere, "/home/someone/private"})
     assert elsewhere == Protocol.error("req", {:linked, "workspace_busy_elsewhere"})
     assert elsewhere.message =~ "another app" and not (elsewhere.message =~ "private")
+    # Following another app's turn has a sentence of its own, never operation_failed.
+    unfollowed = Protocol.error("req", :no_live_external_turn)
+    assert unfollowed.code == "no_live_external_turn" and unfollowed.message =~ "other app"
     assert %{code: "operation_failed"} = Protocol.error("req", {:linked, "private output"})
     assert %{code: "stale_revision", revision: 3} = Protocol.error("req", {:stale_revision, 3})
   end

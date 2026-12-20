@@ -730,6 +730,58 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
   end
 
+  # A finish notification follows a turn another app runs, so it is offered
+  # and taken only while that app works in the session, whatever the
+  # transcript's last turn looks like.
+  test "a Claude session another app holds at its prompt has no live turn to follow", ctx do
+    s = ctx.phone
+    {_, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    {:ok, rows} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(rows, &(&1.vendor == "claude"))
+    {:ok, folder} = Folders.folder(ctx.project, source, ctx.opts)
+    profile = Path.join(ctx.opts[:os_home], "claude-profile")
+    native = "70000000-0000-4000-8000-0000000000c3"
+    path = Path.join([profile, "projects", "work", native <> ".jsonl"])
+    File.mkdir_p!(Path.dirname(path))
+    asked = %{type: "user", sessionId: native, uuid: "u1", cwd: folder.cwd}
+
+    File.write!(path, [
+      Jason.encode!(Map.put(asked, :message, %{content: "Fix the rounding"})),
+      "\n"
+    ])
+
+    fields = %{native_id: native, agent: "claude", source: "cli", holder: "external"}
+
+    record =
+      Map.merge(folder, Map.merge(fields, %{quiet: true, updated_at: 1, source_path: path}))
+
+    page = {:catalog, {:page, source, [record], nil, :complete}}
+    assert {:ok, 1} = MachineStore.operation(page, server: ctx.store)
+    s = %{s | opts: Keyword.put(s.opts, :vendor_opts, claude_config_dir: profile)}
+    assert %{"rows" => [%{"task_id" => id} = row]} = send!(s, request(s, "list"))
+    refute "notify" in row["allowed_actions"]
+
+    notify =
+      &request(s, "notify", %{
+        "task_id" => id,
+        "expected_rev" => &1,
+        "notify_when_finished" => true
+      })
+
+    assert {:error, :no_live_external_turn} = Service.call(s, notify.(row["revision"]))
+
+    # The same transcript, the other app working in it.
+    busy = {:catalog, {:delta, source, [%{record | quiet: false, updated_at: 2}]}}
+    assert {:ok, 1} = MachineStore.operation(busy, server: ctx.store)
+
+    assert %{"revision" => rev, "allowed_actions" => actions} =
+             send!(s, request(s, "open", %{"task_id" => id}))
+
+    assert "notify" in actions
+    assert {:ok, %{"armed" => true}} = Service.call(s, notify.(rev))
+  end
+
   # Every reply these tests read holds to the schema of its request's result.
   defp send!(s, %{"type" => "coding_" <> op} = request) do
     assert {:ok, reply} = Service.call(s, request)
