@@ -284,12 +284,15 @@ defmodule FermixCore.Coding.ChangesTest do
   # Each read keeps the Git state once (`{:kept, _}`); the hashing hook
   # holds a read until the test lets it go.
   test "a refresh is answered at once, and refreshes during a read make one more", ctx do
+    # Each read's clock stays within the file's racy window, so every read
+    # hashes it again.
+    written = System.os_time(:second)
     write(ctx.repo, %{"a.md" => "One.\n"})
     commit(ctx.repo)
     write(ctx.repo, %{"a.md" => "Two.\n"})
     test = self()
     hold = fn _path -> send(test, {:hashing, self()}) && receive(do: (:go -> :ok)) end
-    s = with_opts(ctx, hashing: hold)
+    s = with_opts(ctx, hashing: hold, now_s: fn -> written end)
 
     assert Changes.refresh(s, ctx.task) == :ok
     assert_receive {:hashing, first}
@@ -338,6 +341,9 @@ defmodule FermixCore.Coding.ChangesTest do
   # A file's blob ID is kept by its stamp once its times are older than
   # the read's racy window, so the next read hashes only what changed.
   test "a read hashes a settled file once, and again once its stamp moves", ctx do
+    # Each read's clock is the test's: `written` is no later than any file's
+    # times, `later` past the racy window for all of them.
+    written = System.os_time(:second)
     write(ctx.repo, %{"a.md" => "One.\n", "b.md" => "Bee.\n"})
     commit(ctx.repo)
     write(ctx.repo, %{"a.md" => "Two.\n"})
@@ -346,7 +352,7 @@ defmodule FermixCore.Coding.ChangesTest do
     later = System.os_time(:second) + 10
 
     # Written within the racy window: hashed by every read.
-    s = with_opts(ctx, hashing: seen)
+    s = with_opts(ctx, hashing: seen, now_s: fn -> written end)
     assert {:ok, %{files: [%{name: "a.md"}]}} = Changes.page(s, ctx.task, %{})
     assert {:ok, %{files: [%{name: "a.md"}]}} = Changes.page(s, ctx.task, %{})
     assert hashed() == ~w(a.md a.md b.md b.md)
