@@ -43,7 +43,8 @@ defmodule FermixCore.Coding.WireContractTest do
     "r23" => "coding_read_result",
     "r24" => "coding_rule_preview_result",
     "r25" => "coding_review_options_result",
-    "r26" => "coding_review_preview_result"
+    "r26" => "coding_review_preview_result",
+    "r27" => "coding_changed_files_result"
   }
   @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
   @companion @priv |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
@@ -129,7 +130,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 30
+    assert length(replies) == 31
 
     for frame <- replies do
       case frame do
@@ -1258,6 +1259,30 @@ defmodule FermixCore.Coding.WireRepliesTest do
     fetch = %{"task_id" => id, "blob_id" => preview["blob_id"], "sha256" => preview["sha256"]}
     chunk = held(call(ctx.s, "blob", Map.put(fetch, "offset", 0)), "coding_blob_result", "r12")
     refute errors(Map.put(chunk, "path", "lib/harvest.ex"), "coding_blob_result") == []
+  end
+
+  # A deleted file, a staged one, an edit, an exact rename and two untracked
+  # files, one of them binary, as the session's folder holds them.
+  test "a session's changed files hold to their schema and golden", ctx do
+    {_sent, %{"task_id" => id}} = waiting(ctx)
+    lib = Path.join(ctx.project, "lib")
+    File.write!(Path.join(lib, "baskets.md"), "Wicker baskets.\n")
+    git(ctx.project, ~w(add lib/baskets.md))
+    git(ctx.project, ~w(commit -q -m baskets))
+    SafeRm.rm!(Path.join(lib, "baskets.md"))
+    File.write!(Path.join(lib, "crates.ex"), "defmodule Crates do\nend\n")
+    git(ctx.project, ~w(add lib/crates.ex))
+    File.rename!(Path.join(lib, "rules.md"), Path.join(lib, "notes/rules.md"))
+    File.write!(Path.join(lib, "notes/ladders.md"), "Two ladders.\nOne crate.\n")
+    File.write!(Path.join(lib, "notes/label.png"), <<137, "PNG", 13, 10>>)
+    # The scripted CLI counts its starts in a file of the folder; Git ignores it.
+    File.write!(Path.join(ctx.project, ".gitignore"), "starts\n")
+
+    listed = call(ctx.s, "changed_files", %{"task_id" => id})
+    held(listed, "coding_changed_files_result", "r27")
+    deleted = Enum.find(listed["files"], &(&1["change"] == "deleted"))
+    refute errors(Map.put(deleted, "path", "lib/baskets.md"), "coding_changed_file") == []
+    refute errors(%{deleted | "change" => "copied"}, "coding_changed_file") == []
   end
 
   test "a session's children and a review's findings hold to their schemas and goldens", ctx do

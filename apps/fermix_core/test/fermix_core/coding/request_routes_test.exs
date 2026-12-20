@@ -65,6 +65,7 @@ defmodule FermixCore.Coding.RequestRoutesTest do
     "coding_brief_options" => {:home, []},
     "coding_brief_select" => {:home, []},
     "coding_cancel" => {:executor, [:home]},
+    "coding_changed_files" => {:executor, []},
     "coding_changes" => {:executor, [:enrich]},
     "coding_check" => {:executor, []},
     "coding_children" => {:executor, []},

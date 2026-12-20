@@ -4154,6 +4154,148 @@
         }
       }
     },
+    "coding_changed_file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "file_id",
+        "name",
+        "change",
+        "from",
+        "added",
+        "removed"
+      ],
+      "properties": {
+        "file_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,2048}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "change": {
+          "enum": [
+            "added",
+            "modified",
+            "deleted",
+            "renamed",
+            "untracked"
+          ]
+        },
+        "from": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "added": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "removed": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "coding_changed_files_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "files",
+        "total",
+        "next_cursor"
+      ],
+      "properties": {
+        "files": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/$defs/coding_changed_file"
+          }
+        },
+        "total": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "files",
+            "added",
+            "removed"
+          ],
+          "properties": {
+            "files": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "added": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "enum": [
+                    null
+                  ]
+                }
+              ]
+            },
+            "removed": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "enum": [
+                    null
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "next_cursor": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        }
+      }
+    },
     "coding_preview_result": {
       "type": "object",
       "additionalProperties": false,
@@ -7865,6 +8007,41 @@
         },
         "limit": {
           "$ref": "#/$defs/limit"
+        }
+      },
+      "required": [
+        "type",
+        "coding_v",
+        "request_id",
+        "executor_id",
+        "binding_revision",
+        "task_id"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "coding_changed_files"
+        },
+        "coding_v": {
+          "const": 1
+        },
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "executor_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "task_id": {
+          "$ref": "#/$defs/id"
+        },
+        "cursor": {
+          "$ref": "#/$defs/cursor"
         }
       },
       "required": [

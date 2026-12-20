@@ -1882,7 +1882,7 @@ the history reply is the page the engine gives for a Claude Code
 transcript. The same file has a golden, each the engine's own reply with
 its handles renamed, for the `coding_hello`, `coding_notice` and
 `coding_inbox_changed` frames and for the status, children, options, files,
-preview, blob, findings, projects, folders, inbox, continue, grant, Send
+changed files, preview, blob, findings, projects, folders, inbox, continue, grant, Send
 (`coding_turn`), Stop (`coding_cancel`), presented, read, rule preview,
 review options and review preview replies and the decision card, each
 held to a closed schema of its own
@@ -2686,6 +2686,31 @@ its contents. `coding_preview` opens the named file, its unified diff
 against HEAD, or a history row’s `output_id` with `view = "output"`.
 The opaque reference is valid only for this device, task, computer,
 account and current grant. No absolute path is accepted.
+
+`coding_changed_files` lists the session folder's changed files against
+HEAD, compared as `changed` compares a file: the raw working bytes against
+the committed blob, with none of the checkout's filters, diff drivers or
+hooks run. Each entry carries `file_id`, `name` from the session's folder
+(never absolute), `change` (`added` for a file staged but not committed,
+`modified`, `deleted`, `renamed` or `untracked`), `from` (a rename's old
+name, else null) and its `added` and `removed` lines, null for a binary
+file, one past 4 MiB, or one past the read's counting limit. A rename is
+exact: a deleted file whose bytes are back, unchanged, under another name;
+a file renamed and edited lists as deleted and as added or untracked. The
+list leaves out what `coding_files` never lists (dot names, secrets,
+excluded folders such as `node_modules`, links) and the files Git ignores,
+which `coding_files` still marks `changed`. `total` has the list's `files`
+and, once the computer counted every file in the read (at most 100 files
+and 32 MiB compared), their `added` and `removed`, null otherwise; a
+binary file adds none. A page holds at most 50 files, fewer when long
+names fill its line: follow `next_cursor`, and on `stale_page` start again
+from the first page. A folder outside Git or with no commit answers
+`no_commit`; one with more than 10,000 files to compare or 256 MiB to read
+answers `directory_too_large`. Each `file_id` opens in `coding_preview`. A
+deleted file's diff removes every committed line, it has no `file` view
+(`invalid_reference`), and its chunks end as `file_changed` once a file is
+back at its name; a rename's diff compares the committed bytes it was
+renamed from.
 
 Validate the returned MIME, size and SHA-256. Pull `coding_blob` starting
 at offset zero, with its blob ID and digest, one chunk at a time. Use

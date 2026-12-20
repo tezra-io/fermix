@@ -216,22 +216,37 @@ defmodule FermixCore.Coding.Executor.Files do
   end
 
   defp protected?(path, opts) do
-    roots =
-      Keyword.get_lazy(opts, :protected, fn -> PathPolicy.protected_paths(Config.current()) end)
-
-    private = Keyword.get_lazy(opts, :home, &ConfigStore.fermix_home/0)
-    PathPolicy.protected?(path, [private | roots])
+    opts = resolved(opts)
+    PathPolicy.protected?(path, [opts[:home] | opts[:protected]])
   end
 
-  defp visible?(name) do
+  @doc """
+  `opts` with the protected roots and Fermix's home `locate/3` checks every
+  path against, read once for a pass that locates many files.
+  """
+  @spec resolved(keyword()) :: keyword()
+  def resolved(opts) when is_list(opts) do
+    opts
+    |> Keyword.put_new_lazy(:protected, fn -> PathPolicy.protected_paths(Config.current()) end)
+    |> Keyword.put_new_lazy(:home, &ConfigStore.fermix_home/0)
+  end
+
+  @doc "Whether Code shows a file or folder of this name: no dot name, secret or excluded folder."
+  @spec visible?(String.t()) :: boolean()
+  def visible?(name) when is_binary(name) do
     String.valid?(name) and byte_size(name) in 1..255 and not String.starts_with?(name, ".") and
       not Regex.match?(~r/[\x00-\x1F\x7F]/, name) and String.downcase(name) not in @exclude and
       String.downcase(Path.extname(name)) not in @sensitive
   end
 
-  defp read(_path, %{size: size}) when size > @limit, do: {:error, :file_too_large}
+  @doc """
+  The bytes of the file `locate/3` found at `path` as `stat`: `file_changed`
+  once it is no longer that file, `file_too_large` past 4 MiB.
+  """
+  @spec read(String.t(), File.Stat.t()) :: {:ok, binary()} | {:error, term()}
+  def read(_path, %{size: size}) when size > @limit, do: {:error, :file_too_large}
 
-  defp read(path, stat) do
+  def read(path, stat) when is_binary(path) do
     with {:ok, fd} <- :file.open(path, [:binary, :raw, :read]) do
       try do
         with {:ok, actual} <- :file.read_file_info(fd, time: :posix),
@@ -261,7 +276,9 @@ defmodule FermixCore.Coding.Executor.Files do
   defp bytes(_, 0), do: {:ok, ""}
   defp bytes(fd, n), do: :file.pread(fd, 0, n)
 
-  defp stamp(stat), do: [stat.major_device, stat.inode, stat.size, stat.mtime, stat.ctime]
+  @doc "What a handle keeps of a file to know it again: device, inode, size and both times."
+  @spec stamp(File.Stat.t()) :: [integer()]
+  def stamp(stat), do: [stat.major_device, stat.inode, stat.size, stat.mtime, stat.ctime]
 
   @spec sha256(binary()) :: String.t()
   def sha256(data) when is_binary(data),

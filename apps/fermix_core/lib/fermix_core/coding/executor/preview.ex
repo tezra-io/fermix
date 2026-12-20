@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.Executor.Preview do
   an explicit close, device revocation, or expiry.
   """
   use GenServer, restart: :temporary
+  alias FermixCore.Coding.Executor.Changes
   alias FermixCore.Coding.Executor.Checkout
   alias FermixCore.Coding.Executor.Files
   alias FermixCore.Coding.Executor.History
@@ -33,7 +34,24 @@ defmodule FermixCore.Coding.Executor.Preview do
   defp content(s, t, id, "file"), do: Files.get(s, t, id)
 
   defp content(s, t, id, "diff") do
-    with {:ok, file} <- Files.get(s, t, id), do: Checkout.diff(t, file)
+    with {:ok, ctx} <- Reference.context(s, t),
+         {:ok, ref} <- Reference.open(ctx, id),
+         do: diff(s, t, id, ref)
+  end
+
+  # A change list's deleted file has no working file: its diff removes
+  # every committed line while nothing is back in its place. A renamed
+  # file compares with the committed blob it was.
+  defp diff(s, t, _id, %{"deleted" => rel}) when is_binary(rel) do
+    case Changes.still_deleted(s, t, rel) do
+      :current -> Checkout.removal(t, rel)
+      :changed -> {:error, :file_changed}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp diff(s, t, id, ref) do
+    with {:ok, file} <- Files.get(s, t, id), do: Checkout.diff(t, file, ref["blob"])
   end
 
   defp start(s, t, aad, file) do
@@ -111,6 +129,10 @@ defmodule FermixCore.Coding.Executor.Preview do
 
   defp current(%{file: %{native_id: id}}, task, _),
     do: if(id == task.native_id, do: :current, else: :changed)
+
+  defp current(%{file: %{deleted: rel}} = s, task, scope) do
+    with :current <- base(s.file.base, task), do: Changes.still_deleted(scope, task, rel)
+  end
 
   defp current(s, t, scope) do
     with :current <- base(s.file[:base], t), do: content(s, t, scope)

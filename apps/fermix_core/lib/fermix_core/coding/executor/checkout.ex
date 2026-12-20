@@ -23,10 +23,17 @@ defmodule FermixCore.Coding.Executor.Checkout do
   ]
   @oid ~r/\A(?:[a-f0-9]{40}|[a-f0-9]{64})\z/
 
-  @spec diff(map(), map()) :: {:ok, map()} | {:error, term()}
-  def diff(t, %{mime: "text/plain"} = file) when is_map(t) do
+  @doc """
+  The unified diff of a working text `file` against HEAD: against its own
+  path's committed bytes, or against the committed blob `from` names for a
+  file renamed from it (`Executor.Changes`).
+  """
+  @spec diff(map(), map(), String.t() | nil) :: {:ok, map()} | {:error, term()}
+  def diff(t, file, from \\ nil)
+
+  def diff(t, %{mime: "text/plain"} = file, from) when is_map(t) do
     with {:ok, base} <- head(t.root),
-         {:ok, old} <- version(t, file.relative, base),
+         {:ok, old} <- before(t, file.relative, base, from),
          {:ok, "text/plain"} <- Files.mime(old, file.relative),
          {:ok, patch} <- compare(old, file.bytes, file.relative) do
       data = %{
@@ -45,7 +52,67 @@ defmodule FermixCore.Coding.Executor.Checkout do
     end
   end
 
-  def diff(_, _), do: {:error, :unsupported_format}
+  def diff(_, _, _), do: {:error, :unsupported_format}
+
+  defp before(t, rel, base, nil), do: version(t, rel, base)
+  defp before(t, _rel, _base, from), do: blob(t.root, from)
+
+  @doc """
+  The diff of a committed file the working folder no longer has: every
+  committed line removed. Its bytes are HEAD's at `rel`, none once HEAD
+  lacks it too.
+  """
+  @spec removal(map(), String.t()) :: {:ok, map()} | {:error, term()}
+  def removal(t, rel) when is_map(t) and is_binary(rel) do
+    with {:ok, base} <- head(t.root),
+         {:ok, old} <- version(t, rel, base),
+         {:ok, "text/plain"} <- Files.mime(old, rel),
+         {:ok, patch} <- compare(old, "", rel) do
+      {:ok,
+       %{
+         deleted: rel,
+         base: base,
+         mime: "text/x-diff",
+         sha256: Files.sha256(patch),
+         bytes: patch,
+         size: byte_size(patch)
+       }}
+    else
+      {:ok, _} -> {:error, :unsupported_format}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
+  How many lines `diff/3` adds and removes from `old` to `new`, both text:
+  the `+` and `-` lines of their unified diff below its two header lines.
+  """
+  @spec lines(binary(), binary(), String.t()) ::
+          {:ok, {non_neg_integer(), non_neg_integer()}} | {:error, term()}
+  def lines(old, new, rel) when is_binary(old) and is_binary(new) and is_binary(rel) do
+    with {:ok, patch} <- compare(old, new, rel), do: {:ok, counted(patch)}
+  end
+
+  defp counted(""), do: {0, 0}
+
+  defp counted(patch) do
+    patch
+    |> String.split("\n")
+    |> Enum.drop(2)
+    |> Enum.reduce({0, 0}, fn
+      "+" <> _, {added, removed} -> {added + 1, removed}
+      "-" <> _, {added, removed} -> {added, removed + 1}
+      _context, counts -> counts
+    end)
+  end
+
+  @doc "The bytes of the committed blob `oid`, at most 4 MiB (`file_too_large`)."
+  @spec blob(String.t(), String.t(), keyword()) :: {:ok, binary()} | {:error, term()}
+  def blob(root, oid, opts \\ []) when is_binary(root) and is_binary(oid) and is_list(opts) do
+    if Regex.match?(@oid, oid),
+      do: git(root, ["cat-file", "blob", oid], opts),
+      else: {:error, :invalid_reference}
+  end
 
   @doc "Report the base, index and working state for the exact selected file."
   @spec evidence(map(), map(), String.t()) :: {:ok, map()} | {:error, term()}
@@ -191,16 +258,24 @@ defmodule FermixCore.Coding.Executor.Checkout do
     end
   end
 
-  # Git ran and refused: a repository it cannot read, or an object or
-  # revision the repository lacks.
-  defp git(root, args, opts \\ []) do
+  @doc """
+  Run Git's plumbing `args` in the checkout at `root`, with none of its
+  configuration that runs a program: no pager, hook, fsmonitor, replace
+  object, system or global configuration, and its standard error dropped.
+  Git that ran and refused (a repository it cannot read, or an object or
+  revision the repository lacks) is `invalid_git_directory`.
+  """
+  @spec git(String.t(), [String.t()], keyword()) :: {:ok, binary()} | {:error, term()}
+  def git(root, args, opts \\ []) when is_binary(root) and is_list(args) and is_list(opts) do
     case run_git(root, args, opts) do
       {:error, {:exit, _code}} -> {:error, :invalid_git_directory}
       result -> result
     end
   end
 
-  defp run_git(root, args, opts) do
+  @doc "As `git/3`, with the exit status of Git that ran and refused as `{:exit, status}`."
+  @spec run_git(String.t(), [String.t()], keyword()) :: {:ok, binary()} | {:error, term()}
+  def run_git(root, args, opts) when is_binary(root) and is_list(args) and is_list(opts) do
     with {:ok, binary} <- executable("git", :git_unavailable, opts) do
       case CommandRunner.run(binary, @git ++ args, options(root)) do
         {:ok, %{exit: 0, truncated?: false, stdout: data}} -> {:ok, data}
@@ -225,8 +300,17 @@ defmodule FermixCore.Coding.Executor.Checkout do
     end
   end
 
-  defp options(root),
-    do: [cwd: root, env: @env, env_mode: :replace, timeout_ms: 10_000, max_output_bytes: @limit]
+  # Standard error is dropped, so a warning never reads as output.
+  defp options(root) do
+    [
+      cwd: root,
+      env: @env,
+      env_mode: :replace,
+      stderr: :discard,
+      timeout_ms: 10_000,
+      max_output_bytes: @limit
+    ]
+  end
 
   defp compare(data, data, _rel), do: {:ok, ""}
 

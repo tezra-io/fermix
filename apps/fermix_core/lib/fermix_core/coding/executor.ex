@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Capacity
   alias FermixCore.Coding.Executor.Challenge
+  alias FermixCore.Coding.Executor.Changes
   alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Execution
   alias FermixCore.Coding.Executor.Files
@@ -229,6 +230,10 @@ defmodule FermixCore.Coding.Executor do
 
   def call(scope, %{"type" => "coding_files", "task_id" => id} = req) do
     with {:ok, t} <- task(scope, id), do: Files.page(scope, t, req)
+  end
+
+  def call(scope, %{"type" => "coding_changed_files", "task_id" => id} = req) do
+    with {:ok, t} <- task(scope, id), do: Changes.page(scope, t, req)
   end
 
   def call(scope, %{"type" => "coding_preview", "task_id" => id} = req) do
