@@ -2231,6 +2231,12 @@ adding the task ID for a continuation. Return the exact `policy_revision`
 on a native Send. Use only the offered model, effort and permission IDs.
 An effort's `name` is the word to show, such as `Extra high`; its `id` is
 what to send.
+A session Fermix keeps loaded after its turn answers from the settings it
+runs its next turn with. When the computer cannot read the agent's
+settings, the read answers `unverified_cli` for a fault of the CLI's own,
+such as an exit, a refusal or no answer, and the worker's own word, such
+as `worker_unavailable`, only for the coding worker; the computer's log
+names the step and the reason.
 A stale option or a different account requires a fresh preview. Saving
 `coding_permission` updates only that agent's future default on that host.
 An existing session keeps its effective policy. A question that permits

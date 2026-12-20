@@ -32,7 +32,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
              mode: "account",
              max_output_bytes: 8_388_608
          },
-         {:ok, stream} <- WorkerManager.start(inspect, worker) do
+         {:ok, stream} <- opened(WorkerManager.start(inspect, worker)) do
       mon = Process.monitor(stream.host)
 
       try do
@@ -42,6 +42,10 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
       end
     end
   end
+
+  # A probe that could not start names its step for the log (`Provider`).
+  defp opened({:error, reason}), do: {:error, {"open", reason}}
+  defp opened(started), do: started
 
   defp exclusive(%{native_id: nil}, _, _), do: :ok
 

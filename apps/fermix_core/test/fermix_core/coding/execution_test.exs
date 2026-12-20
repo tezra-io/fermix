@@ -2,6 +2,7 @@ defmodule FermixCore.Coding.ExecutionTest do
   use ExUnit.Case, async: true
   alias FermixCore.Coding.Executor.Files
   alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.Shown
@@ -728,6 +729,125 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:ok, [_]} = MachineStore.operation(quiet, server: ctx.store)
     assert %{"task_id" => id} = send!(s, %{start | "request_id" => "after-quiet"})
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+  end
+
+  # A Codex CLI on the real path: the account check, the settings probe and
+  # a turn, each over its own app-server, which stays up after its turn as
+  # Codex's does until Fermix unloads it. Each start is counted in
+  # `app-servers`.
+  defp codex_cli do
+    ~S"""
+    #!/bin/sh
+    set -eu
+    if [ "$1" = --version ]; then echo 'codex-cli 0.177.4'; exit 0; fi
+    [ "$1" = app-server ]
+    printf 'started\n' >> "$HOME/app-servers"
+    while IFS= read -r line; do
+      id=$(printf '%s\n' "$line" | sed -n 's/^.*"id":\([0-9][0-9]*\).*$/\1/p')
+      case "$line" in
+        *'"method":"initialized"'*) ;;
+        *'"method":"initialize"'*)
+          printf '{"id":%s,"result":{"userAgent":"fermix/0.177.4"}}\n' "$id" ;;
+        *'"method":"account/read"'*)
+          printf '{"id":%s,"result":{"account":{"type":"apiKey"}}}\n' "$id" ;;
+        *'"method":"config/read"'*)
+          printf '{"id":%s,"result":{"config":{"model":"gpt","approval_policy":"on-request","sandbox_mode":"read-only","approvals_reviewer":"user"}}}\n' "$id" ;;
+        *'"method":"configRequirements/read"'*)
+          printf '{"id":%s,"result":{"requirements":null}}\n' "$id" ;;
+        *'"method":"model/list"'*)
+          printf '{"id":%s,"result":{"data":[{"model":"gpt","displayName":"GPT","supportedReasoningEfforts":[],"isDefault":true}],"nextCursor":null}}\n' "$id" ;;
+        *'"method":"thread/list"'*)
+          printf '{"id":%s,"result":{"data":[{"id":"codex-thread","cwd":"%s","modelProvider":"openai"}]}}\n' "$id" "$(cat "$HOME/thread-cwd")" ;;
+        *'"method":"thread/read"'*)
+          printf '{"id":%s,"result":{"thread":{"id":"codex-thread","status":{"type":"notLoaded"}}}}\n' "$id" ;;
+        *'"method":"thread/start"'*|*'"method":"thread/resume"'*)
+          printf '%s' "$PWD" > "$HOME/thread-cwd"
+          printf '{"id":%s,"result":{"thread":{"id":"codex-thread"},"cwd":"%s","approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly"},"model":"gpt","modelProvider":"openai"}}\n' "$id" "$PWD" ;;
+        *'"method":"turn/start"'*)
+          printf '%s\n' "$line" >> "$PWD/sent"
+          printf '{"id":%s,"result":{"turn":{"id":"turn-%s"}}}\n' "$id" "$id"
+          printf '{"method":"turn/completed","params":{"threadId":"codex-thread","turn":{"id":"turn-%s","status":"completed"}}}\n' "$id" ;;
+        *) printf '%s\n' "$line" >> "$HOME/unexpected" ;;
+      esac
+    done
+    """
+  end
+
+  # The client with that CLI installed, every check and probe run for real;
+  # the check reads the CLI's own account and names it as the fixture's.
+  defp codex_client(ctx) do
+    host = ctx.opts[:home]
+    cli = Path.join(host, "codex")
+    File.write!(cli, codex_cli())
+    File.chmod!(cli, 0o700)
+
+    vendor = [
+      worker: ctx.opts[:worker],
+      home: host,
+      user: "fixture",
+      path: "/bin:/usr/bin",
+      codex_home: Path.join(host, "codex-state"),
+      find_executable: fn name ->
+        file = Path.join(host, name)
+        if File.exists?(file), do: file
+      end
+    ]
+
+    check = fn agent, opts ->
+      case Host.check(agent, Keyword.delete(opts, :expected_account)) do
+        %{ready: true} = ready -> %{ready | account_id: "userA"}
+        other -> other
+      end
+    end
+
+    opts =
+      ctx.opts |> Keyword.delete(:prepare) |> Keyword.merge(vendor_opts: vendor, check: check)
+
+    %{ctx.phone | opts: opts}
+  end
+
+  defp app_servers(ctx), do: ctx.opts[:home] |> Path.join("app-servers") |> File.read!()
+
+  test "a Codex session kept loaded after its turn answers options and a check from the facts it runs with",
+       ctx do
+    s = codex_client(ctx)
+    {start, grant} = draft(s)
+    send!(s, grant)
+    fields = Map.take(start, ~w(agent account_id folder_id))
+    view = send!(s, request(s, "options", fields))
+
+    choice = %{
+      "policy_revision" => view["policy_revision"],
+      "permission_id" => hd(view["permissions"])["id"]
+    }
+
+    assert %{"task_id" => id} = send!(s, Map.merge(start, choice))
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert [{pid, _}] = Registry.lookup(ctx.opts[:active], {s.home, s.executor_id, s.owner, id})
+    # The owner publishes the outcome before it takes its idle value: sync on it first.
+    assert %{rest: {:idle, _}} = :sys.get_state(pid)
+    before = app_servers(ctx)
+
+    kept = send!(s, request(s, "options", Map.put(fields, "task_id", id)))
+    assert {:ok, %{"ready" => true}} = Service.call(s, request(s, "check", %{"agent" => "codex"}))
+    # Each read checked the account once, and no settings probe ran beside the kept session.
+    assert app_servers(ctx) == before <> "started\nstarted\n"
+
+    follow = %{
+      "intent" => "continue",
+      "task_id" => id,
+      "expected_rev" => detail(s, id)["revision"],
+      "text" => "Next step",
+      "policy_revision" => kept["policy_revision"],
+      "permission_id" => hd(kept["permissions"])["id"]
+    }
+
+    assert %{"task_id" => ^id} = send!(s, request(s, "turn", follow))
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert length(read_requests(ctx.project, "sent")) == 2
+    # The Send checked the account once more and ran in the kept process.
+    assert app_servers(ctx) == before <> String.duplicate("started\n", 3)
+    refute File.exists?(Path.join(ctx.opts[:home], "unexpected"))
   end
 
   # A finish notification follows a turn another app runs, so it is offered

@@ -157,15 +157,20 @@ defmodule FermixCore.Coding.Executor.Host do
     unavailable(vendor, state)
   end
 
-  # Every reason that is not the CLI's is the worker's or the engine's own: it
-  # could not be booted or prepared, is suspended or gone, was lost, missed its
-  # own bound or mismatched. A reason no clause names reads that way, and the
-  # log names it.
-  defp state_after(reason) when reason in @cli_faults, do: :unverified
-  defp state_after({:timeout, _limit}), do: :unverified
-  defp state_after({:output_limit, _close}), do: :unverified
-  defp state_after({:cleanup_unconfirmed, :process_group}), do: :unverified
-  defp state_after(_worker_or_engine), do: :worker_unavailable
+  defp state_after(reason), do: if(cli_fault?(reason), do: :unverified, else: :worker_unavailable)
+
+  @doc """
+  Whether a check or a settings probe failed by the CLI's own doing. Every
+  other reason is the worker's or the engine's own: it could not be booted or
+  prepared, is suspended or gone, was lost, missed its own bound or
+  mismatched. A reason no clause names reads that way, and the log names it.
+  """
+  @spec cli_fault?(term()) :: boolean()
+  def cli_fault?(reason) when reason in @cli_faults, do: true
+  def cli_fault?({:timeout, _limit}), do: true
+  def cli_fault?({:output_limit, _close}), do: true
+  def cli_fault?({:cleanup_unconfirmed, :process_group}), do: true
+  def cli_fault?(_worker_or_engine), do: false
 
   defp claude(%{"loggedIn" => false}, _, _), do: unavailable("claude", :signed_out)
 

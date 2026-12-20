@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.CheckLogTest do
 
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
@@ -134,5 +135,56 @@ defmodule FermixCore.Coding.CheckLogTest do
       end)
 
     assert log =~ ~r/could not confirm the claude account \(:unverified\)/
+  end
+
+  # The settings probe behind every options read and Send says the same: the
+  # agent, the step, the reason and the time, once, and a fault of the CLI's
+  # reads as the CLI's, never as the worker's.
+  defp facts(ctx), do: %{agent: "codex", cli_version: "0.177.4", native_id: nil, cwd: ctx.home}
+
+  test "a settings probe whose app-server exits before it answers is named at its open", ctx do
+    codex(ctx, "IFS= read -r _initialize\nexit 3\n")
+
+    log =
+      capture_log(fn ->
+        assert {:error, :unverified_cli} = Provider.inspect_agent(facts(ctx), ctx.opts)
+      end)
+
+    assert log =~
+             ~r/facts for codex failed at open: :cli_exited after \d+ ms, so it reads unverified_cli/
+  end
+
+  test "a settings read the app-server refuses is named at its step", ctx do
+    codex(ctx, ~S"""
+    IFS= read -r _initialize
+    echo '{"id":1,"result":{"userAgent":"codex-cli/0.177.4"}}'
+    IFS= read -r _initialized
+    IFS= read -r _config
+    echo '{"id":2,"error":{"code":-32600,"message":"private detail"}}'
+    while IFS= read -r _line; do :; done
+    """)
+
+    log =
+      capture_log(fn ->
+        assert {:error, :unverified_cli} = Provider.inspect_agent(facts(ctx), ctx.opts)
+      end)
+
+    assert log =~ ~r/facts for codex failed at config read: :rpc_rejected after \d+ ms/
+    refute log =~ "private detail"
+  end
+
+  test "a settings probe on a worker that is gone keeps the worker's word, and says so", ctx do
+    codex(ctx, "exit 0\n")
+    gone = start_supervised!({WorkerManager, name: nil}, id: :gone)
+    :ok = stop_supervised(:gone)
+    opts = Keyword.put(ctx.opts, :worker, gone)
+
+    log =
+      capture_log(fn ->
+        assert {:error, :worker_unavailable} = Provider.inspect_agent(facts(ctx), opts)
+      end)
+
+    assert log =~
+             ~r/facts for codex failed at open: :worker_unavailable after \d+ ms, so it reads worker_unavailable/
   end
 end
