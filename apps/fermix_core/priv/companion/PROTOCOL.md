@@ -2064,8 +2064,9 @@ separately from the filter's `next_cursor` and the inbox cursor. An
 observed list receives `coding_rows` with `executor_id`, `from_cursor`,
 `change_cursor`, `revision`, `rows`, `removed`, `coverage` and `more`.
 Apply a frame only at its starting cursor. Merge by executor and task
-ID and revision, reapplying local filters. A removal contains the task
-ID and a later revision. A metadata change can update more than one
+ID and revision, reapplying local filters: a row at the revision already
+held replaces it too, since a change to `git` or a model label alone
+keeps the revision. A removal contains the task ID and a later revision. A metadata change can update more than one
 view of a task. No command output travels on this stream.
 
 Use `coding_changes` with the last applied change cursor on reconnect,
