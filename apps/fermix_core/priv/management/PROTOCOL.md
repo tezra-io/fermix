@@ -3020,8 +3020,9 @@ On an explicit Check again, `coding_agents.check` accepts `coding_v: 1`
 with the selected `executor_id` and requested vendors. A stale target is
 unavailable. The extra `coding` result contains the checked account handles,
 a workspace or masked account label where known, installed CLI version,
-billing type, supported recovery method, evidence timestamp and the
-execution computer's measured memory and limit. A failed memory read
+billing type, supported recovery method (null where none applies, as for a
+CLI Fermix could not verify or a worker that is unavailable), evidence
+timestamp and the execution computer's measured memory and limit. A failed memory read
 yields `code_capacity_unavailable`. Fermix sets no version limit on an
 installed CLI and no longer sends `unsupported_cli`. A login file is only evidence of a
 saved profile. Only successful native checks clear corresponding sign-out

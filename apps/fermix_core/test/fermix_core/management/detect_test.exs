@@ -254,6 +254,42 @@ defmodule FermixCore.Management.DetectTest do
              Router.route(put_in(request, [:params, "coding_v"], 2), operation_opts: options)
   end
 
+  test "an agent the worker could not check reads as checked, with no recovery, and holds to the schema" do
+    probe = fn vendor, _opts ->
+      %{vendor: vendor, state: :worker_unavailable, ready: false, recovery: nil, checked_at: 123}
+    end
+
+    options = [
+      probes: probes(),
+      sign_in: [
+        path:
+          Path.join(System.tmp_dir!(), "fermix-absent-#{System.unique_integer([:positive])}.db")
+      ],
+      coding: [check: probe, total_memory_bytes: 8_589_934_592, executor_id: "studio"]
+    ]
+
+    request = %{
+      request_id: "check",
+      protocol_version: 2,
+      method: "coding_agents.check",
+      params: %{"vendors" => ["codex"], "coding_v" => 1, "executor_id" => "studio"}
+    }
+
+    assert {:ok, %{"coding" => status}} = Router.route(request, operation_opts: options)
+    wire = status |> Jason.encode!() |> Jason.decode!()
+
+    assert [%{"state" => "worker_unavailable", "ready" => false, "recovery" => nil}] =
+             wire["agents"]
+
+    schema =
+      Application.app_dir(:fermix_core, "priv/management/protocol.schema.json")
+      |> File.read!()
+      |> Jason.decode!()
+
+    account = FermixTestSupport.WireSchema.ref("codingAccount")
+    assert FermixTestSupport.WireSchema.errors(hd(wire["agents"]), account, schema) == []
+  end
+
   describe "check_agents/2" do
     setup do
       home = FermixTestSupport.SafeRm.make_tmp_dir!("detect-check-agents")

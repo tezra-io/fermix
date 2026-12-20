@@ -152,6 +152,8 @@ defmodule FermixCore.Management.Detect do
     Map.new(fields, fn {key, value} -> {Atom.to_string(key), public_value(value)} end)
   end
 
+  defp public_value(nil), do: nil
+
   defp public_value(value) when is_atom(value) and not is_boolean(value),
     do: Atom.to_string(value)
 

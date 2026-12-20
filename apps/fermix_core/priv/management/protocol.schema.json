@@ -2818,8 +2818,8 @@
       "properties": {
         "vendor": { "enum": ["claude","codex"] },
         "ready": { "type": "boolean" },
-        "state": { "enum": ["ready","unverified","missing","login_found","missing_login","signed_out","expiring","expired","quota","offline","account_changed","forbidden","not_permitted","unsupported_cli"] },
-        "recovery": { "enum": ["device_code","host"] },
+        "state": { "enum": ["ready","unverified","missing","login_found","missing_login","signed_out","expiring","expired","quota","offline","account_changed","forbidden","not_permitted","unsupported_cli","worker_unavailable"] },
+        "recovery": { "enum": ["device_code","host",null] },
         "billing": { "enum": ["api","subscription"] },
         "account_id": { "type": "string","maxLength": 128 },
         "account_label": { "type": "string","maxLength": 80 },
