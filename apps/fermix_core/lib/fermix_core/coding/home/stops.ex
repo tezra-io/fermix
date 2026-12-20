@@ -26,7 +26,9 @@ defmodule FermixCore.Coding.Home.Stops do
       generation: s.generation,
       epoch: s.epoch,
       request: req,
-      # In the wire shape, the one the computer's own answer to Stop has.
+      # In the wire shape. A computer answers a Stop with `status` alone;
+      # only this receipt, kept by the home, also names the task, the turn
+      # and the computer.
       receipt: %{
         "status" => "stop_pending",
         "task_id" => req["task_id"],

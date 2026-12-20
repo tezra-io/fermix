@@ -50,6 +50,7 @@ defmodule FermixCore.Coding.WireContractTest do
                  coding_inbox_changed)
   @reply_defs %{
     "coding_decision" => "coding_decision_card",
+    "coding_destination" => "coding_grant_result",
     "coding_notice" => "coding_notice_row"
   }
 
@@ -715,8 +716,13 @@ defmodule FermixCore.Coding.WireRepliesTest do
           |> String.split("\n", trim: true)
           |> Enum.map(&Jason.decode!/1)
 
-  # The schemas of the replies not named after their request.
-  @reply_defs %{"decision" => "coding_decision_card", "notice" => "coding_notice_row"}
+  # The schemas of the replies not named after their request. A folder's
+  # destination is the reply its grant gave.
+  @reply_defs %{
+    "decision" => "coding_decision_card",
+    "destination" => "coding_grant_result",
+    "notice" => "coding_notice_row"
+  }
 
   # The handles and clock readings the engine mints for each run. A golden
   # names them with fictitious values, so each is compared by where it
@@ -974,12 +980,15 @@ defmodule FermixCore.Coding.WireRepliesTest do
   end
 
   # The replies every app decodes on the way to a running turn and its Stop.
-  test "a Continue, a folder grant, a Send and its Stop hold to their schemas and goldens",
+  test "a Continue, a folder grant and its destination, a Send and its Stop hold to their schemas and goldens",
        ctx do
     held(ctx.continued, "coding_continue_result", "r18")
     refute errors(Map.put(ctx.continued, "profile", "/Users/a"), "coding_continue_result") == []
     {folder, _page, grant} = granted(ctx.s)
     held(grant, "coding_grant_result", "r19")
+
+    # The destination of an approved folder is what its grant answered.
+    assert call(ctx.s, "destination", %{"folder_id" => folder}) == grant
     sent = request(ctx.s, "turn", turn(folder))
     assert %{"task_id" => id, "turn_id" => turn} = receipt = send!(ctx.s, sent)
     held(receipt, "coding_turn_result", "r20")
