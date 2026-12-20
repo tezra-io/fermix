@@ -1181,6 +1181,138 @@ defmodule FermixCoding.ClaudeTest do
              })
   end
 
+  # A reopened session can start a turn of its own before the owner's
+  # message reaches it: Claude Code reporting a helper the stop that ended
+  # the last turn took with it.
+  defp own_turn(s, id) do
+    assert {:ok, s, []} = Claude.native(s, follow_up(id))
+    {s, read} = step(s, id, "r1", "Read", %{"file_path" => "/project/notes.md"})
+    assert %{"kind" => "tool", "item_id" => "r1", "status" => "running"} = read
+    {s, done} = result(s, id, "r1", false)
+    assert %{"kind" => "tool_result", "item_id" => "r1", "status" => "completed"} = done
+
+    assert {:ok, s, [{:event, %{"kind" => "reply", "text" => "unasked"}}]} =
+             Claude.native(s, claude_text(id))
+
+    s
+  end
+
+  test "a turn Claude starts on its own before it answers the opening is the owner's turn's" do
+    {s, id, init} = opened("manual")
+    s = own_turn(s, id)
+    assert {:ok, s, []} = Claude.native(s, answered(id, 3))
+    assert {:ok, s, [{:event, %{"type" => "bound", "native_id" => ^id}}]} = Claude.native(s, init)
+
+    assert {:ok, s, [{:write, %{"type" => "user", "uuid" => turn}}]} =
+             Claude.control(s, %{"type" => "send", "text" => "Go"})
+
+    assert {:ok, s, [{:event, %{"type" => "started", "native_turn" => ^turn}}]} =
+             Claude.native(s, follow_up(id))
+
+    assert {:ok, %{stage: :idle},
+            [
+              {:event, %{"kind" => "usage", "input" => 20, "output" => 7}},
+              {:event, %{"type" => "result", "outcome" => "completed", "idle" => true}}
+            ]} = Claude.native(s, answered(id, 4))
+  end
+
+  test "the owner's message waits for the result of a turn Claude started on its own" do
+    for order <- [:init_first, :answered_first] do
+      {s, id, init} = opened("manual")
+
+      s =
+        case order do
+          :init_first ->
+            assert {:ok, s, []} = Claude.native(s, follow_up(id))
+            assert {:ok, s, [{:event, %{"type" => "bound"}}]} = Claude.native(s, init)
+            s
+
+          :answered_first ->
+            assert {:ok, s, [{:event, %{"type" => "bound"}}]} = Claude.native(s, init)
+            assert {:ok, s, []} = Claude.native(s, follow_up(id))
+            s
+        end
+
+      assert {:ok, s, []} = Claude.control(s, %{"type" => "send", "text" => "Go"})
+
+      assert {:ok, s, [{:event, %{"kind" => "reply"}}]} = Claude.native(s, claude_text(id))
+
+      assert {:ok, %{stage: :sent} = s,
+              [{:write, %{"type" => "user", "message" => %{"content" => [%{"text" => "Go"}]}}}]} =
+               Claude.native(s, answered(id, 3))
+
+      assert {:ok, s, [{:event, %{"type" => "started"}}]} = Claude.native(s, follow_up(id))
+
+      assert {:ok, %{stage: :idle}, [{:event, %{"output" => 7}}, {:event, %{"idle" => true}}]} =
+               Claude.native(s, answered(id, 4))
+    end
+  end
+
+  test "one turn of Claude's own before the owner's message, and only one" do
+    {s, id, init} = opened("manual")
+    {:ok, s, _} = Claude.native(s, init)
+    {:ok, s, []} = Claude.native(s, follow_up(id))
+
+    assert {:error, {:incompatible, "a second turn of Claude's own in stage bound"}} =
+             Claude.native(s, follow_up(id))
+
+    queued = answered(id, 3, %{"queued_turn_count" => 1})
+
+    assert {:error, {:incompatible, "a second turn of Claude's own queued in stage bound"}} =
+             Claude.native(s, queued)
+
+    {:ok, s, []} = Claude.native(s, answered(id, 3))
+
+    for {frame, detail} <- [
+          {follow_up(id), "a second turn of Claude's own in stage bound"},
+          {claude_text(id), "assistant after Claude's own turn in stage bound"},
+          {answered(id, 1), "result after Claude's own turn in stage bound"}
+        ] do
+      assert {:error, {:incompatible, ^detail}} = Claude.native(s, frame)
+    end
+
+    {s, id, _} = opened("plan")
+
+    assert {:error, {:incompatible, "permission mode plan asked, manual reported"}} =
+             Claude.native(s, follow_up(id))
+  end
+
+  test "a turn of Claude's own that opens with its reply rather than its init is still its own" do
+    {s, id, init} = opened("manual")
+    assert {:ok, s, [{:event, %{"kind" => "reply"}}]} = Claude.native(s, claude_text(id))
+    assert {:ok, s, [{:event, %{"type" => "bound"}}]} = Claude.native(s, init)
+    assert {:ok, s, []} = Claude.control(s, %{"type" => "send", "text" => "Go"})
+
+    assert {:ok, %{stage: :sent}, [{:write, %{"type" => "user"}}]} =
+             Claude.native(s, answered(id, 3))
+
+    {s, id, init} = opened("manual")
+    assert {:ok, s, []} = Claude.native(s, answered(id, 3))
+    assert {:ok, s, [{:event, %{"type" => "bound"}}]} = Claude.native(s, init)
+
+    assert {:ok, %{stage: :sent}, [{:write, _}]} =
+             Claude.control(s, %{"type" => "send", "text" => "Go"})
+  end
+
+  test "a turn of Claude's own that fails or is stopped ends the owner's turn" do
+    {s, id, init} = opened("manual")
+    {:ok, s, _} = Claude.native(s, init)
+    {:ok, s, []} = Claude.native(s, follow_up(id))
+    {:ok, s, []} = Claude.control(s, %{"type" => "send", "text" => "Go"})
+    failed = answered(id, 3, %{"subtype" => "error_during_execution", "is_error" => true})
+
+    assert {:ok, %{stage: :done}, [{:event, %{"type" => "error", "code" => "native_error"}}]} =
+             Claude.native(s, failed)
+
+    assert {:ok, stopping, [{:write, %{"request" => %{"subtype" => "interrupt"}}}]} =
+             Claude.control(s, %{"type" => "interrupt"})
+
+    for frame <- [failed, answered(id, 3)] do
+      assert {:ok, %{stage: :done}, [_, {:event, %{"outcome" => "interrupted"}}]} =
+               Claude.native(stopping, frame)
+    end
+  end
+
   defp claude_text(id),
     do: %{
       "type" => "assistant",

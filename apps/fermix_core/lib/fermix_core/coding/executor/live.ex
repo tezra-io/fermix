@@ -620,7 +620,10 @@ defmodule FermixCore.Coding.Executor.Live do
             %{s | started: true, seen: ev["model"], turn_ref: Segments.reference(s.r.task_id, id)}}
   end
 
-  defp event(%{bound: true} = s, %{"type" => "item", "kind" => "usage", "scope" => scope} = ev)
+  # An item can come before the session is bound: Claude Code may start a
+  # turn of its own as a session reopens, before the owner's message reaches
+  # it, and that turn shows as this one's (`FermixCoding.Claude`).
+  defp event(s, %{"type" => "item", "kind" => "usage", "scope" => scope} = ev)
        when scope in ["thread", "turn"] do
     counts =
       for key <- ~w(input output cached reasoning total),
@@ -634,7 +637,7 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   defp event(
-         %{bound: true, c: %{action: "review_once"}} = s,
+         %{c: %{action: "review_once"}} = s,
          %{"type" => "item", "kind" => "reply", "phase" => "final", "text" => text} = ev
        )
        when is_binary(text) do
@@ -644,9 +647,9 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   # The owner's own words enter the live view only through an accepted Steer.
-  defp event(%{bound: true} = s, %{"type" => "item", "kind" => "user"}), do: {:ok, s}
+  defp event(s, %{"type" => "item", "kind" => "user"}), do: {:ok, s}
 
-  defp event(%{bound: true} = s, %{"type" => "item"} = ev), do: item(s, ev)
+  defp event(s, %{"type" => "item"} = ev), do: item(s, ev)
 
   defp event(%{c: %{action: "review_once"}} = s, %{"type" => "decision"}),
     do: {:end_turn, s, "failed", "review_not_isolated"}

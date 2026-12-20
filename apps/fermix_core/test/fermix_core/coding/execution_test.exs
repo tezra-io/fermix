@@ -454,7 +454,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     {:ok, %{program: "/bin/sh", driver: "codex", argv: ["-c", script], cwd: task.cwd, env: %{}}}
   end
 
-  defp claude_resume(ctx, owners, extra_opts \\ [], fields \\ %{}) do
+  defp claude_resume(ctx, owners, extra_opts \\ [], fields \\ %{}, script \\ claude_script()) do
     s = ctx.phone
     {_, grant} = draft(s)
     assert {:ok, _} = Service.call(s, grant)
@@ -480,7 +480,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     host = ctx.opts[:home]
     cli = Path.join(host, "claude")
     File.write!(Path.join(host, "owners"), owners)
-    File.write!(cli, claude_script())
+    File.write!(cli, script)
     File.chmod!(cli, 0o700)
 
     prepare = fn launch, _, _ ->
@@ -519,7 +519,9 @@ defmodule FermixCore.Coding.ExecutionTest do
     {next, id}
   end
 
-  defp claude_script do
+  # `reported` is what the CLI says before it answers `initialize`, and
+  # `turn` what it says once it has read the prompt.
+  defp claude_script(reported \\ "", turn \\ "") do
     ~S"""
     #!/bin/sh
     set -eu
@@ -535,11 +537,15 @@ defmodule FermixCore.Coding.ExecutionTest do
     printf '%s\n' "$$" > "$HOME/child"
     IFS= read -r control
     req=$(printf '%s' "$control" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
+    REPORTED
     printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"current_permission_mode":"default","claude_code_version":"2.1.348"}}}\n' "$req"
     IFS= read -r prompt
     printf '%s\n' "$prompt" >> sent
+    TURN
     echo '{"type":"result","subtype":"success","session_id":"thread-a","is_error":false}'
     """
+    |> String.replace("REPORTED", reported)
+    |> String.replace("TURN", turn)
   end
 
   test "Claude rechecks after initialization and sends no text when a terminal joined the same thread",
@@ -563,6 +569,31 @@ defmodule FermixCore.Coding.ExecutionTest do
   test "the confirmed Claude process can receive the new instruction exactly once", ctx do
     {_, id} = claude_resume(ctx, "sole")
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+
+    assert [%{"message" => %{"content" => [%{"text" => "Private follow-up"}]}}] =
+             read_requests(ctx.project, "sent")
+  end
+
+  # Claude Code reports a helper the stop of the last turn took with it, in
+  # a turn of its own, as soon as the session reopens.
+  test "a turn Claude starts on its own as a session reopens shows, and the prompt follows it",
+       ctx do
+    init =
+      ~S(printf '{"type":"system","subtype":"init","session_id":"thread-a","cwd":"%s","permissionMode":"default","model":"m"}\n' "$PWD")
+
+    reported =
+      Enum.join(
+        [
+          init,
+          ~S(echo '{"type":"assistant","session_id":"thread-a","message":{"content":[{"type":"text","text":"unasked"}]}}'),
+          ~S(echo '{"type":"result","subtype":"success","session_id":"thread-a","is_error":false}')
+        ],
+        "\n"
+      )
+
+    {s, id} = claude_resume(ctx, "sole", [], %{}, claude_script(reported, init))
+    assert_receive {:coding_activity, _, ^id, status} when status in [:failed, :completed], 15_000
+    assert status == :completed, inspect(detail(s, id)["failure"])
 
     assert [%{"message" => %{"content" => [%{"text" => "Private follow-up"}]}}] =
              read_requests(ctx.project, "sent")

@@ -1930,8 +1930,10 @@ writing: Codex shows no other app's hold, so it never reads as
 A Claude turn that hands work to a helper in the background stays
 `running` until Claude has answered the helper's report, which it does in
 a turn of its own that Fermix counts as part of the same one; a stop ends it
-without waiting. A helper's own steps are not the agent's: they never come
-on `coding_live`, and the report Claude Code writes to the agent in the
+without waiting. Claude may also report on a helper when a session reopens,
+before the owner's message reaches it: that report shows in the owner's turn,
+and the message goes in once Claude has answered it. A helper's own steps
+are not the agent's: they never come on `coding_live`, and the report Claude Code writes to the agent in the
 owner's voice is not a `user` item in `coding_history`. A helper's own
 question or approval, from either agent, comes as the turn's, and the
 turn waits on it as on the agent's.

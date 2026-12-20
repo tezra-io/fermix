@@ -65,7 +65,9 @@ defmodule FermixCoding.Claude do
       agents: %{},
       held: 0,
       usage: nil,
-      failure: nil
+      failure: nil,
+      own_turn: nil,
+      prompt: nil
     }
   end
 
@@ -76,22 +78,24 @@ defmodule FermixCoding.Claude do
     {:ok, %{s | stage: :opening, open: key}, [request(key, "initialize")]}
   end
 
-  # A retained session takes the next send as a turn of its own.
-  def control(%{stage: stage} = s, %{"type" => "send", "text" => text} = cmd)
+  # A retained session takes the next send as a turn of its own. While a
+  # turn Claude started on its own as the session opened runs, the owner's
+  # message waits for its result (`own_ended/2`).
+  def control(%{stage: stage, prompt: nil} = s, %{"type" => "send", "text" => text} = cmd)
       when stage in [:bound, :idle] and is_binary(text) do
     with {:ok, images} <- images(Map.get(cmd, "images", [])) do
       content = images ++ [%{"type" => "text", "text" => text}]
-      turn = if stage == :idle, do: Driver.uuid(), else: s.turn
+      next = next_turn(s)
 
       user = %{
         "type" => "user",
-        "uuid" => turn,
+        "uuid" => next.turn,
         "message" => %{"role" => "user", "content" => content},
         "parent_tool_use_id" => nil,
         "origin" => %{"kind" => "human"}
       }
 
-      {:ok, %{fresh(s) | stage: :sent, turn: turn}, [{:write, user}]}
+      sent(next, user)
     end
   end
 
@@ -130,6 +134,15 @@ defmodule FermixCoding.Claude do
       "type" => "image",
       "source" => %{"type" => "base64", "media_type" => type, "data" => data}
     }
+
+  # What a turn Claude started on its own as the session opened set going,
+  # a helper for instance, is the owner's turn's to wait on.
+  defp next_turn(%{stage: :idle} = s), do: %{fresh(s) | turn: Driver.uuid()}
+  defp next_turn(%{own_turn: nil} = s), do: fresh(s)
+  defp next_turn(s), do: s
+
+  defp sent(%{own_turn: :running} = s, user), do: {:ok, %{s | prompt: user}, []}
+  defp sent(s, user), do: {:ok, %{s | stage: :sent}, [{:write, user}]}
 
   defp request(key, subtype),
     do:
@@ -190,6 +203,28 @@ defmodule FermixCoding.Claude do
     end
   end
 
+  # A reopened session can start a turn of its own before the owner's
+  # message reaches it: Claude Code reporting what it had queued, such as
+  # a helper the stop of the last turn took with it. That turn, one at
+  # most, is this Fermix turn's, and the owner's message waits for it.
+  def native(
+        %{stage: stage, own_turn: nil} = s,
+        %{"type" => "system", "subtype" => "init", "session_id" => id, "cwd" => dir} = m
+      )
+      when stage in [:opening, :bound] and id == s.id and dir == s.dir do
+    case unfit(s, m) do
+      nil -> {:ok, %{s | own_turn: :running}, []}
+      detail -> Driver.incompatible(detail)
+    end
+  end
+
+  def native(
+        %{stage: stage, own_turn: own} = s,
+        %{"type" => "system", "subtype" => "init", "cwd" => dir}
+      )
+      when stage in [:opening, :bound] and not is_nil(own) and dir == s.dir,
+      do: Driver.incompatible("a second turn of Claude's own in stage #{stage}")
+
   def native(%{stage: stage} = s, %{"type" => "system", "subtype" => "init"} = m) do
     place = if m["cwd"] == s.dir, do: "", else: " for another folder"
     Driver.incompatible("init#{place} in stage #{stage}")
@@ -220,6 +255,16 @@ defmodule FermixCoding.Claude do
   end
 
   def native(s, %{"parent_tool_use_id" => use}) when is_binary(use), do: {:ok, s, []}
+
+  # Before the owner's message Claude's own words are a turn of its own,
+  # which its init opens, or its first message or result when no init came.
+  def native(%{stage: stage, own_turn: nil} = s, %{"type" => type} = m)
+      when stage in [:opening, :bound] and type in ~w(assistant user result),
+      do: native(%{s | own_turn: :running}, m)
+
+  def native(%{stage: stage, own_turn: :ended}, %{"type" => type})
+      when stage in [:opening, :bound] and type in ~w(assistant user result),
+      do: Driver.incompatible("#{type} after Claude's own turn in stage #{stage}")
 
   def native(
         s,
@@ -393,6 +438,8 @@ defmodule FermixCoding.Claude do
   # has answered, then answers the report in a turn of its own. The Fermix
   # turn waits for that answer while a helper runs or a report is queued,
   # for at most @follow_ups such turns, unless the owner asked to stop.
+  defp settle(%{own_turn: :running} = s, m), do: own_ended(s, m)
+
   defp settle(s, m) do
     waiting = map_size(s.helpers) > 0 or (m["queued_turn_count"] || 0) > 0
 
@@ -402,6 +449,28 @@ defmodule FermixCoding.Claude do
       true -> rest(s, m["usage"])
     end
   end
+
+  # A turn Claude started on its own as the session opened has ended: the
+  # owner's message, if it waits, goes in now as the Fermix turn's own. A
+  # stop asked meanwhile ends the turn, and so does another turn of Claude's
+  # own queued before the owner's message.
+  defp own_ended(s, m) do
+    queued = m["queued_turn_count"]
+
+    cond do
+      is_integer(queued) and queued > 0 ->
+        Driver.incompatible("a second turn of Claude's own queued in stage #{s.stage}")
+
+      s.stopped ->
+        finish(s, "interrupted", m["usage"])
+
+      true ->
+        prompt_in(%{s | own_turn: :ended, failure: nil, usage: added(s.usage, m["usage"])})
+    end
+  end
+
+  defp prompt_in(%{prompt: nil} = s), do: {:ok, s, []}
+  defp prompt_in(s), do: {:ok, %{s | stage: :sent, prompt: nil}, [{:write, s.prompt}]}
 
   # Nothing of the turn runs on: no task, question or stop. The session can
   # take the next send as it is, so the result says it may stay loaded.
