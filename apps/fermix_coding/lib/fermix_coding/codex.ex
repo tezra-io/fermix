@@ -101,6 +101,7 @@ defmodule FermixCoding.Codex do
   def new(%{"cwd" => dir} = spec) when is_binary(dir) do
     %{
       cwd: dir,
+      home: home(spec),
       policy: spec["permissions"] || %{},
       model: spec["model"],
       ran: nil,
@@ -121,6 +122,10 @@ defmodule FermixCoding.Codex do
       review: spec["review"] == true
     }
   end
+
+  # The owner's home, from the CLI's environment, which a card writes as `~`.
+  defp home(%{"env" => %{"HOME" => "/" <> _ = home}}), do: home
+  defp home(_spec), do: nil
 
   @impl true
   # A fork names the thread it copies and opens no thread of its own.

@@ -19,8 +19,8 @@ defmodule FermixCoding.CodexTest do
     "sandbox" => %{"type" => "workspaceWrite", "networkAccess" => false, "writableRoots" => []}
   }
 
-  defp init(id \\ nil) do
-    s = Codex.new(@specimen)
+  defp init(id \\ nil, spec \\ @specimen) do
+    s = Codex.new(spec)
 
     assert {:ok, s, [{:write, %{"id" => 1, "method" => "initialize"} = init}]} =
              Codex.control(s, %{"type" => "open", "native_id" => id})
@@ -33,8 +33,8 @@ defmodule FermixCoding.CodexTest do
     {s, open}
   end
 
-  defp ready do
-    {s, request} = init()
+  defp ready(spec \\ @specimen) do
+    {s, request} = init(nil, spec)
     assert request["method"] == "thread/start"
     assert request["params"]["sandbox"] == "workspace-write"
 
@@ -890,6 +890,135 @@ defmodule FermixCoding.CodexTest do
 
     assert {:ok, _, []} =
              Codex.native(ready(), message("turn/started", %{"turn" => %{"id" => "turn-1"}}))
+  end
+
+  test "a command, a file change, a permission and a tool's request read as words" do
+    s = ready(Map.put(@specimen, "env", %{"HOME" => "/home/ada"}))
+
+    card = fn s, method, params ->
+      request = message(method, params) |> Map.put("id", 40)
+      assert {:ok, _, [{:event, card}]} = Codex.native(s, request)
+      {card["title"], card["detail"]}
+    end
+
+    command = %{
+      "itemId" => "run",
+      "command" => "mix test --failed",
+      "cwd" => "/checkout/apps/web",
+      "reason" => "Run the failing tests again",
+      "availableDecisions" => ["accept", "decline"]
+    }
+
+    assert card.(s, "item/commandExecution/requestApproval", command) ==
+             {"Run a command",
+              "mix test --failed\n\nIn apps/web\nReason: Run the failing tests again"}
+
+    away = %{command | "cwd" => "/home/ada/scratch"} |> Map.delete("reason")
+
+    assert card.(s, "item/commandExecution/requestApproval", away) ==
+             {"Run a command", "mix test --failed\n\nIn ~/scratch"}
+
+    changes = [
+      %{
+        "path" => "/checkout/lib/a.ex",
+        "kind" => %{"type" => "update", "move_path" => nil},
+        "diff" => "@@ -1 +1 @@\n-old\n+new"
+      },
+      %{"path" => "/checkout/lib/b.ex", "kind" => %{"type" => "add"}, "diff" => "hello\n"},
+      %{"path" => "/checkout/old.txt", "kind" => %{"type" => "delete"}, "diff" => ""}
+    ]
+
+    patch = fn s, id, changes ->
+      item = %{"id" => id, "type" => "fileChange", "changes" => changes}
+      assert {:ok, s, _} = Codex.native(s, message("item/started", %{"item" => item}))
+      s
+    end
+
+    s = patch.(s, "many", changes) |> patch.("one", [hd(changes)])
+    asked = %{"itemId" => "many", "grantRoot" => "/checkout/lib", "reason" => "Add the module"}
+
+    assert card.(s, "item/fileChange/requestApproval", asked) ==
+             {"Change 3 files",
+              "Asks to allow writes under lib for the rest of the session.\n\n" <>
+                "Edit lib/a.ex\n@@ -1 +1 @@\n-old\n+new\n\n" <>
+                "Create lib/b.ex\nhello\n\nDelete old.txt\n\nReason: Add the module"}
+
+    assert card.(s, "item/fileChange/requestApproval", %{"itemId" => "one"}) ==
+             {"Edit a.ex", "Edit lib/a.ex\n@@ -1 +1 @@\n-old\n+new"}
+
+    access = %{
+      "itemId" => "grant",
+      "cwd" => "/checkout",
+      "reason" => "Fetch the fixtures",
+      "permissions" => %{
+        "network" => %{"enabled" => true},
+        "fileSystem" => %{"read" => ["/home/ada/data"], "write" => ["/checkout/tmp"]}
+      }
+    }
+
+    assert card.(s, "item/permissions/requestApproval", access) ==
+             {"Allow more access",
+              "Use the network\nRead ~/data\nWrite tmp\n\nIn .\nReason: Fetch the fixtures"}
+
+    form = %{
+      "serverName" => "tracker",
+      "message" => "Which project should the issue go to?",
+      "mode" => "form",
+      "requestedSchema" => %{
+        "type" => "object",
+        "properties" => %{
+          "project" => %{"type" => "string", "title" => "Project", "description" => "Its key"},
+          "level" => %{"type" => "string", "enum" => ["low", "high"]},
+          "urgent" => %{"type" => "boolean"}
+        },
+        "required" => ["project"]
+      }
+    }
+
+    assert card.(s, "mcpServer/elicitation/request", form) ==
+             {"tracker needs input",
+              "Which project should the issue go to?\n\nAsks for:\n" <>
+                "level (one of low, high)\nProject (string, required): Its key\nurgent (boolean)"}
+
+    link = %{
+      "serverName" => "tracker",
+      "message" => "Sign in to the tracker.",
+      "mode" => "url",
+      "url" => "https://tracker.example/sign-in"
+    }
+
+    assert card.(s, "mcpServer/elicitation/request", link) ==
+             {"tracker needs input",
+              "Sign in to the tracker.\n\nLink: https://tracker.example/sign-in"}
+
+    # A shape the card has no words for keeps the raw form.
+    moved = put_in(hd(changes), ["kind", "move_path"], "/checkout/lib/c.ex")
+    s = patch.(s, "moved", [moved]) |> patch.("renamed", [%{moved | "kind" => %{"type" => "x"}}])
+    network = Map.put(command, "networkApprovalContext", %{"host" => "fixture.example"})
+    macos = put_in(access, ["permissions", "macos"], %{"accessibility" => true})
+    formatted = put_in(form, ["requestedSchema", "properties", "urgent", "format"], "date")
+
+    for {method, params} <- [
+          {"item/commandExecution/requestApproval", network},
+          {"item/commandExecution/requestApproval", Map.put(command, "cwd", 7)},
+          {"item/fileChange/requestApproval", %{"itemId" => "moved"}},
+          {"item/fileChange/requestApproval", %{"itemId" => "renamed"}},
+          {"item/fileChange/requestApproval", %{"itemId" => "unknown"}},
+          {"item/permissions/requestApproval", macos},
+          {"mcpServer/elicitation/request", formatted},
+          {"mcpServer/elicitation/request", Map.delete(form, "serverName")}
+        ] do
+      {title, detail} = card.(s, method, params)
+
+      assert title in [
+               "Run command",
+               "Change files",
+               "Additional permissions",
+               "Tool needs input"
+             ]
+
+      assert {:ok, %{}} = Jason.decode(detail)
+    end
   end
 
   test "native turn ids constrain steering, interruption, file decisions and completion" do

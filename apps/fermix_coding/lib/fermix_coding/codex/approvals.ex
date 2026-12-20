@@ -7,6 +7,7 @@ defmodule FermixCoding.Codex.Approvals do
   @permissions "item/permissions/requestApproval"
   @ask "item/tool/requestUserInput"
   @elicitation "mcpServer/elicitation/request"
+  @command_keys ~w(command cwd reason networkApprovalContext additionalPermissions proposedNetworkPolicyAmendments proposedExecpolicyAmendment availableDecisions)
 
   @spec receive_request(map(), map()) :: Driver.reply()
   def receive_request(s, %{"id" => id, "method" => method, "params" => params})
@@ -45,18 +46,11 @@ defmodule FermixCoding.Codex.Approvals do
   defp gated(%{thread: thread}, %{"threadId" => thread}), do: nil
   defp gated(s, %{"threadId" => helper}), do: get_in(s.helpers, [helper, :item_id])
 
-  defp describe(@command, %{"command" => cmd} = p, _s)
+  defp describe(@command, %{"command" => cmd} = p, s)
        when is_binary(cmd) and byte_size(cmd) > 0 do
-    detail =
-      Map.take(
-        p,
-        ~w(command cwd reason networkApprovalContext additionalPermissions proposedNetworkPolicyAmendments proposedExecpolicyAmendment availableDecisions)
-      )
-
-    choices = command_choices(p["availableDecisions"])
-
-    {:ok, "command",
-     %{title: "Run command", detail: Jason.encode!(detail, pretty: true), choices: choices}, []}
+    raw = Map.take(p, @command_keys)
+    info = shown(readable(@command, p, s), "Run command", raw)
+    {:ok, "command", Map.put(info, :choices, command_choices(p["availableDecisions"])), []}
   end
 
   defp describe(@file_request, %{"itemId" => id} = p, s) do
@@ -68,19 +62,12 @@ defmodule FermixCoding.Codex.Approvals do
         else: ["decline", "cancel"]
 
     values = if p["grantRoot"] && "accept" in list, do: ["acceptForSession" | list], else: list
-    detail = %{"changes" => patch, "grantRoot" => p["grantRoot"], "reason" => p["reason"]}
-
-    {:ok, "edit",
-     %{
-       title: "Change files",
-       detail: Jason.encode!(detail, pretty: true),
-       choices: command_choices(values)
-     }, []}
+    raw = %{"changes" => patch, "grantRoot" => p["grantRoot"], "reason" => p["reason"]}
+    info = shown(readable(@file_request, p, s), "Change files", raw)
+    {:ok, "edit", Map.put(info, :choices, command_choices(values)), []}
   end
 
-  defp describe(@permissions, %{"permissions" => profile} = p, _) when is_map(profile) do
-    detail = Map.take(p, ~w(permissions reason cwd))
-
+  defp describe(@permissions, %{"permissions" => profile} = p, s) when is_map(profile) do
     actions = [
       {"allow_once", "Allow for this turn", %{"scope" => "turn", "permissions" => profile}},
       {"allow_session", "Allow for this session",
@@ -88,12 +75,9 @@ defmodule FermixCoding.Codex.Approvals do
       {"deny", "Deny", %{"permissions" => %{}}}
     ]
 
-    {:ok, "permission",
-     %{
-       title: "Additional permissions",
-       detail: Jason.encode!(detail, pretty: true),
-       choices: actions
-     }, []}
+    raw = Map.take(p, ~w(permissions reason cwd))
+    info = shown(readable(@permissions, p, s), "Additional permissions", raw)
+    {:ok, "permission", Map.put(info, :choices, actions), []}
   end
 
   defp describe(@ask, %{"questions" => questions}, _)
@@ -116,20 +100,211 @@ defmodule FermixCoding.Codex.Approvals do
       else: {:error, :unsupported_decision}
   end
 
-  defp describe(@elicitation, %{"message" => msg} = p, _) when is_binary(msg) do
-    detail = Map.take(p, ~w(serverName message mode requestedSchema url))
-
+  defp describe(@elicitation, %{"message" => msg} = p, s) when is_binary(msg) do
     options = [
       {"deny", "Decline", %{"action" => "decline"}},
       {"cancel", "Cancel", %{"action" => "cancel"}}
     ]
 
-    {:ok, "elicitation",
-     %{title: "Tool needs input", detail: Jason.encode!(detail, pretty: true), choices: options},
-     []}
+    raw = Map.take(p, ~w(serverName message mode requestedSchema url))
+    info = shown(readable(@elicitation, p, s), "Tool needs input", raw)
+    {:ok, "elicitation", Map.put(info, :choices, options), []}
   end
 
   defp describe(_, _, _), do: {:error, :unsupported_decision}
+
+  defp shown({:ok, title, detail}, _title, _raw), do: %{title: title, detail: detail}
+  defp shown(:error, title, raw), do: %{title: title, detail: Jason.encode!(raw, pretty: true)}
+
+  # A readable card shows the whole request in words. A request with a part
+  # its form does not show keeps the raw form instead. Paths are written as
+  # `Driver.shown_path/3` writes them; what goes back to Codex is unchanged.
+  defp readable(@command, %{"command" => cmd} = p, s) do
+    with nil <- p["networkApprovalContext"],
+         nil <- p["additionalPermissions"],
+         {:ok, place} <- place(p["cwd"], s),
+         {:ok, why} <- reason(p["reason"]) do
+      {:ok, "Run a command", detail([cmd], place ++ why)}
+    else
+      _ -> :error
+    end
+  end
+
+  defp readable(@file_request, %{"itemId" => id} = p, s) do
+    with [_ | _] = changes <- Map.get(s.patches, id),
+         {:ok, blocks} <- changes(changes, s),
+         {:ok, root} <- root(p["grantRoot"], s),
+         {:ok, why} <- reason(p["reason"]) do
+      title =
+        if length(blocks) == 1, do: elem(hd(blocks), 0), else: "Change #{length(blocks)} files"
+
+      {:ok, title, detail(root ++ Enum.map(blocks, &elem(&1, 1)), why)}
+    else
+      _ -> :error
+    end
+  end
+
+  defp readable(@permissions, %{"permissions" => profile} = p, s) do
+    with true <- only?(profile, ~w(network fileSystem)),
+         {:ok, network} <- network(profile["network"]),
+         {:ok, files} <- file_system(profile["fileSystem"], s),
+         [_ | _] = asks <- network ++ files,
+         {:ok, place} <- place(p["cwd"], s),
+         {:ok, why} <- reason(p["reason"]) do
+      {:ok, "Allow more access", detail([Enum.join(asks, "\n")], place ++ why)}
+    else
+      _ -> :error
+    end
+  end
+
+  defp readable(@elicitation, %{"serverName" => server, "message" => msg} = p, _s)
+       when is_binary(server) and byte_size(server) in 1..120 do
+    with false <- String.contains?(server, "\n"),
+         {:ok, asked} <- asked(p["mode"], p) do
+      {:ok, server <> " needs input", detail([msg | asked], [])}
+    else
+      _ -> :error
+    end
+  end
+
+  defp readable(_method, _params, _s), do: :error
+
+  defp detail(parts, []), do: Enum.join(parts, "\n\n")
+  defp detail(parts, notes), do: Enum.join(parts ++ [Enum.join(notes, "\n")], "\n\n")
+
+  defp path(path, s), do: Driver.shown_path(path, s.cwd, s.home)
+
+  defp place(nil, _s), do: {:ok, []}
+  defp place(cwd, s) when is_binary(cwd) and cwd != "", do: {:ok, ["In " <> path(cwd, s)]}
+  defp place(_cwd, _s), do: :error
+
+  defp reason(nil), do: {:ok, []}
+  defp reason(""), do: {:ok, []}
+  defp reason(text) when is_binary(text), do: {:ok, ["Reason: " <> text]}
+  defp reason(_text), do: :error
+
+  defp root(nil, _s), do: {:ok, []}
+
+  defp root(dir, s) when is_binary(dir) and dir != "",
+    do: {:ok, ["Asks to allow writes under #{path(dir, s)} for the rest of the session."]}
+
+  defp root(_dir, _s), do: :error
+
+  # Each change as its verb and path over its diff, with the title it
+  # gives a card that holds it alone. A move has no words yet.
+  defp changes(changes, s) do
+    blocks = Enum.map(changes, &change(&1, s))
+    if Enum.all?(blocks, &is_tuple/1), do: {:ok, blocks}, else: :error
+  end
+
+  defp change(%{"path" => path, "kind" => kind, "diff" => diff} = change, s)
+       when map_size(change) == 3 and is_binary(path) and path != "" and is_binary(diff) do
+    case verb(kind) do
+      {:ok, verb} ->
+        lines =
+          Enum.reject([verb <> " " <> path(path, s), String.trim_trailing(diff)], &(&1 == ""))
+
+        {verb <> " " <> Path.basename(path), Enum.join(lines, "\n")}
+
+      :error ->
+        :error
+    end
+  end
+
+  defp change(_change, _s), do: :error
+
+  defp verb(%{"type" => "add"} = kind) when map_size(kind) == 1, do: {:ok, "Create"}
+  defp verb(%{"type" => "delete"} = kind) when map_size(kind) == 1, do: {:ok, "Delete"}
+
+  defp verb(%{"type" => "update"} = kind) do
+    if only?(kind, ~w(type move_path movePath)) and is_nil(kind["move_path"] || kind["movePath"]),
+      do: {:ok, "Edit"},
+      else: :error
+  end
+
+  defp verb(_kind), do: :error
+
+  defp network(nil), do: {:ok, []}
+  defp network(%{"enabled" => true} = net) when map_size(net) == 1, do: {:ok, ["Use the network"]}
+  defp network(_net), do: :error
+
+  defp file_system(nil, _s), do: {:ok, []}
+
+  defp file_system(files, s) when is_map(files) do
+    with true <- only?(files, ~w(read write)),
+         {:ok, read} <- paths(files["read"], "Read ", s),
+         {:ok, write} <- paths(files["write"], "Write ", s) do
+      {:ok, read ++ write}
+    else
+      _ -> :error
+    end
+  end
+
+  defp file_system(_files, _s), do: :error
+
+  defp paths(nil, _label, _s), do: {:ok, []}
+
+  defp paths(list, label, s) when is_list(list) and length(list) <= 32 do
+    if Enum.all?(list, &match?("/" <> _, &1)),
+      do: {:ok, Enum.map(list, &(label <> path(&1, s)))},
+      else: :error
+  end
+
+  defp paths(_list, _label, _s), do: :error
+
+  # What a tool's request asks for: a link to open, or a form's fields.
+  defp asked("url", %{"url" => url} = p) when is_binary(url) and url != "" do
+    if is_nil(p["requestedSchema"]), do: {:ok, ["Link: " <> url]}, else: :error
+  end
+
+  defp asked(mode, %{"requestedSchema" => schema} = p) when mode in [nil, "form"] do
+    if is_nil(p["url"]), do: form(schema), else: :error
+  end
+
+  defp asked(_mode, _p), do: :error
+
+  defp form(%{"type" => "object", "properties" => props} = schema)
+       when is_map(props) and map_size(props) <= 32 do
+    required = Map.get(schema, "required", [])
+    lines = Enum.map(props, fn {name, prop} -> form_field(name, prop, required) end)
+
+    cond do
+      not only?(schema, ~w(type properties required)) or not is_list(required) -> :error
+      not Enum.all?(lines, &is_binary/1) -> :error
+      lines == [] -> {:ok, []}
+      true -> {:ok, [Enum.join(["Asks for:" | lines], "\n")]}
+    end
+  end
+
+  defp form(_schema), do: :error
+
+  defp form_field(name, %{"type" => type} = prop, required) when is_binary(type) do
+    title = Map.get(prop, "title", name)
+    about = prop["description"]
+
+    with true <- only?(prop, ~w(type title description enum)),
+         true <- is_binary(title) and (is_nil(about) or is_binary(about)),
+         {:ok, kind} <- field_kind(type, prop["enum"]) do
+      tags = Enum.join([kind | if(name in required, do: ["required"], else: [])], ", ")
+      "#{title} (#{tags})" <> if(about, do: ": " <> about, else: "")
+    else
+      _ -> :error
+    end
+  end
+
+  defp form_field(_name, _prop, _required), do: :error
+
+  defp field_kind(type, nil), do: {:ok, type}
+
+  defp field_kind("string", [_ | _] = values) do
+    if Enum.all?(values, &is_binary/1),
+      do: {:ok, "one of " <> Enum.join(values, ", ")},
+      else: :error
+  end
+
+  defp field_kind(_type, _values), do: :error
+
+  defp only?(map, keys), do: Enum.all?(Map.keys(map), &(&1 in keys))
 
   defp field(id, text, q) do
     options =
