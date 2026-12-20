@@ -81,7 +81,8 @@ defmodule FermixCore.Coding.Store.ModelLabels do
   Record `labels` as `agent`'s CLI listed them at `now`, in one
   transaction, and keep its #{@kept} most recently listed: of those last
   listed at one moment, the first in id order stay. A session naming a
-  model whose name is new or changed gets a new revision, so its row changes.
+  model whose name is new or changed gets a new revision, so its row
+  changes; answers how many sessions did.
   """
   @spec save(term(), String.t(), %{String.t() => String.t()}, integer()) ::
           {:ok, non_neg_integer()} | {:error, term()}
@@ -93,15 +94,15 @@ defmodule FermixCore.Coding.Store.ModelLabels do
            {:ok, renamed} <- DB.query_all(conn, @renamed, [agent, json]),
            :ok <- DB.execute(conn, @upsert, [agent, json, now]),
            :ok <- DB.execute(conn, @trim, [agent, @kept]),
-           :ok <- touch(conn, agent, List.flatten(renamed)),
-           do: {:ok, map_size(labels)}
+           do: touch(conn, agent, List.flatten(renamed))
     end)
   end
 
-  defp touch(_conn, _agent, []), do: :ok
+  defp touch(_conn, _agent, []), do: {:ok, 0}
 
   defp touch(conn, agent, models) do
-    with {:ok, json} <- Jason.encode(models), do: DB.execute(conn, @touch, [agent, json])
+    with {:ok, json} <- Jason.encode(models),
+         do: DB.execute_changes(conn, @touch, [agent, json])
   end
 
   @doc "The name `model` goes by for `agent`, as `sql/2` reads it."

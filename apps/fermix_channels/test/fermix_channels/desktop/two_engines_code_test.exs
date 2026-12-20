@@ -472,10 +472,11 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     assert {:ok, %{"rows" => [named]}} = Service.call(scope, read)
     assert {named["model_label"], named["effective_model_label"]} == {"Opus 5.5", "Opus 5.5"}
 
-    # The VM keeps no words of its own for a linked computer's models.
+    # The VM keeps no words of its own for a linked computer's models, and
+    # no session of its own names this one, so no row of its own changes.
     assert {:ok, local} = Repo.coding(:store, server: scope.repo)
 
-    assert {:ok, 1} =
+    assert {:ok, 0} =
              MachineStore.operation(
                {:catalog, {:model_labels, "claude", %{"claude-opus-5-5" => "Elsewhere"}}},
                server: local

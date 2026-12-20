@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.Executor.Options do
   approved folder and configuration revision. A preference is a local
   setting. A draft override never writes provider or Fermix configuration.
   """
+  alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Host
@@ -251,17 +252,22 @@ defmodule FermixCore.Coding.Executor.Options do
 
   # The model list read here, for every options page, Send and review,
   # records its names (`Store.ModelLabels`) before anything reads them, so
-  # every page after names those models in the CLI's own words.
+  # every page after names those models in the CLI's own words. Sessions
+  # whose rows that changed are read again by the apps showing the list.
   defp look(s, t) do
     with :ok <- ConfigReview.before_launch(s, t),
          {:ok, files} <- VendorConfig.project(t.root, t.cwd),
          {:ok, login, opts} <- account(s, t),
          {:ok, host} <- agent_facts(s, t, {login, Protocol.digest(files)}, opts),
-         {:ok, _} <- catalog(s, {:model_labels, t.agent, ModelLabels.entries(host.models)}),
+         {:ok, named} <- catalog(s, {:model_labels, t.agent, ModelLabels.entries(host.models)}),
+         :ok <- renamed(s, named),
          {:ok, {pref, rev}} <- catalog(s, {:preference, s, t.agent, t.account_id}) do
       {:ok, build(s, t, host, pref, rev, files)}
     end
   end
+
+  defp renamed(_s, 0), do: :ok
+  defp renamed(s, _sessions), do: Activity.announce(s, {:coding_index, s.executor_id})
 
   # A session Fermix keeps loaded runs its next turn in the process these
   # facts describe, so no settings probe starts another one, but only while

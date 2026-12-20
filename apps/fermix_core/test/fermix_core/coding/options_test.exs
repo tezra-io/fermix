@@ -88,6 +88,44 @@ defmodule FermixCore.Coding.OptionsTest do
      }}
   end
 
+  test "an options read that first names a session's model tells the session list to read again",
+       ctx do
+    registry = :"options_index_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    s = %{ctx.scope | opts: Keyword.put(ctx.scope.opts, :registry, registry)}
+    {:ok, _} = Registry.register(registry, {:index, s.home, s.owner}, :desktop)
+    source = Map.merge(s, %{account_id: "acct", vendor: "codex", generation: "g1"})
+
+    row = %{
+      native_id: "native-1",
+      title: "Sort the plums",
+      cwd: ctx.task.cwd,
+      root: ctx.task.root,
+      agent: "codex",
+      source: "cli",
+      model: "alpha",
+      holder: "idle",
+      updated_at: 10,
+      project_id: ctx.task.project_id,
+      folder_id: ctx.task.folder_id,
+      archived: false
+    }
+
+    assert {:ok, :active} =
+             MachineStore.operation({:catalog, {:activate, source}}, server: s.store)
+
+    page = {:catalog, {:page, source, [row], nil, :complete}}
+    assert {:ok, 1} = MachineStore.operation(page, server: s.store)
+    executor = s.executor_id
+
+    assert {:ok, _view} = Options.describe(s, ctx.req)
+    assert_received {:coding_index, ^executor}
+
+    # The same names again change no row, so nothing reads the list again.
+    assert {:ok, _view} = Options.describe(s, ctx.req)
+    refute_received {:coding_index, _}
+  end
+
   test "a session Fermix keeps loaded is described by the facts it was loaded with, not a new probe",
        ctx do
     active = ctx.scope.opts[:active]

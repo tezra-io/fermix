@@ -103,9 +103,10 @@ defmodule FermixCore.Coding.ModelLabelsTest do
     assert unnamed.model_label == "claude-opus-5-5"
 
     labels = %{"claude-opus-5-5" => "Opus 5.5", "sonnet" => "Sonnet 5"}
-    assert {:ok, 2} = catalog(store, {:model_labels, "claude", labels})
+    # The answer counts the sessions whose rows changed: one names the model.
+    assert {:ok, 1} = catalog(store, {:model_labels, "claude", labels})
     # Another agent's words never name this one's models.
-    assert {:ok, 1} = catalog(store, {:model_labels, "codex", %{"claude-sonnet-5" => "Wrong"}})
+    assert {:ok, 0} = catalog(store, {:model_labels, "codex", %{"claude-sonnet-5" => "Wrong"}})
     :ok = stop_supervised(:before)
 
     {:ok, db} = Sqlite3.open(ctx.path)
@@ -180,15 +181,20 @@ defmodule FermixCore.Coding.ModelLabelsTest do
     first = revision(store, s)
 
     # A name for a model no session uses, or another agent's name, changes nothing.
-    assert {:ok, 1} = catalog(store, {:model_labels, "claude", %{"sonnet" => "Sonnet 5"}})
-    assert {:ok, 1} = catalog(store, {:model_labels, "codex", %{"claude-opus-5-5" => "Wrong"}})
+    assert {:ok, 0} = catalog(store, {:model_labels, "claude", %{"sonnet" => "Sonnet 5"}})
+    assert {:ok, 0} = catalog(store, {:model_labels, "codex", %{"claude-opus-5-5" => "Wrong"}})
     assert revision(store, s) == first
 
     # The first list that names the session's model changes its row; the same
     # names again change nothing; a new name changes it again.
-    assert {:ok, 1} = catalog(store, {:model_labels, "claude", %{"claude-opus-5-5" => "Opus 5.5"}})
+    assert {:ok, 1} =
+             catalog(store, {:model_labels, "claude", %{"claude-opus-5-5" => "Opus 5.5"}})
+
     assert revision(store, s) == first + 1
-    assert {:ok, 1} = catalog(store, {:model_labels, "claude", %{"claude-opus-5-5" => "Opus 5.5"}})
+
+    assert {:ok, 0} =
+             catalog(store, {:model_labels, "claude", %{"claude-opus-5-5" => "Opus 5.5"}})
+
     assert revision(store, s) == first + 1
     renamed = %{"claude-opus-5-5" => "Opus 5.5 (1M)"}
     assert {:ok, 1} = catalog(store, {:model_labels, "claude", renamed})
@@ -223,13 +229,13 @@ defmodule FermixCore.Coding.ModelLabelsTest do
   test "an agent keeps the words for its 1,000 most recently listed models", ctx do
     store = store!(ctx, :capped)
     first = Map.new(1..1_000, &{"model-#{pad(&1)}", "Model #{&1}"})
-    assert {:ok, 1_000} = catalog(store, {:model_labels, "codex", first})
-    assert {:ok, 1} = catalog(store, {:model_labels, "claude", %{"opus" => "Opus 5.5"}})
+    assert {:ok, 0} = catalog(store, {:model_labels, "codex", first})
+    assert {:ok, 0} = catalog(store, {:model_labels, "claude", %{"opus" => "Opus 5.5"}})
 
     Agent.update(ctx.moment, &(&1 + 60))
     again = Map.new([1, 2], &{"model-#{pad(&1)}", "Model #{&1} again"})
     fresh = Map.new(1_001..1_003, &{"model-#{pad(&1)}", "Model #{&1}"})
-    assert {:ok, 5} = catalog(store, {:model_labels, "codex", Map.merge(again, fresh)})
+    assert {:ok, 0} = catalog(store, {:model_labels, "codex", Map.merge(again, fresh)})
 
     kept = labels(ctx.path, "codex")
     assert map_size(kept) == 1_000
