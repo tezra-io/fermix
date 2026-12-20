@@ -198,6 +198,15 @@ defmodule FermixCore.Coding.Store.Schema do
     """
   end
 
+  @doc """
+  Whether the other app that holds a session (`holder` external) sits at its
+  prompt, working in none of it: 1 for a Claude session Claude Code's live
+  list reports idle, 0 for any other hold.
+  """
+  @spec quiet_hold() :: String.t()
+  def quiet_hold,
+    do: "ALTER TABLE coding_threads ADD COLUMN quiet INTEGER NOT NULL DEFAULT 0;"
+
   @spec login_status() :: String.t()
   def login_status do
     """

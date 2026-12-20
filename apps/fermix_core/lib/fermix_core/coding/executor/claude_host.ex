@@ -48,21 +48,27 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   defp exclusive(%{native_id: id} = t, exe, opts) when is_binary(id) do
     with {:ok, _} <- Transcript.resolve(t, opts),
          {:ok, entries} <- agents(exe, opts) do
-      if Enum.any?(entries, &active?(&1, id)), do: {:error, :external_writer}, else: :ok
+      if Enum.any?(entries, &working?(&1, id)), do: {:error, :external_writer}, else: :ok
     else
       {:error, _} -> {:error, :resume_unconfirmed}
     end
   end
 
-  @doc "Claude can initialize twice on one ID. Verify the sole process again immediately before sending."
+  @doc """
+  Claude can initialize twice on one ID. Verify again immediately before
+  sending that Fermix's process holds the session and no other works in it:
+  another app holding it at its prompt does not refuse the turn.
+  """
   @spec claim(String.t(), String.t(), pos_integer(), keyword()) :: :ok | {:error, atom()}
   def claim(exe, id, pid, opts)
       when is_binary(exe) and is_binary(id) and is_integer(pid) and pid > 1 and is_list(opts) do
     with {:ok, entries} <- agents(exe, opts) do
-      case Enum.filter(entries, &active?(&1, id)) do
-        [%{"pid" => ^pid}] -> :ok
-        [] -> {:error, :resume_unconfirmed}
-        _ -> {:error, :external_writer}
+      held = Enum.filter(entries, &active?(&1, id))
+
+      cond do
+        Enum.any?(held, &(&1["pid"] != pid and working?(&1, id))) -> {:error, :external_writer}
+        Enum.any?(held, &(&1["pid"] == pid)) -> :ok
+        true -> {:error, :resume_unconfirmed}
       end
     end
   end
@@ -77,16 +83,33 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
 
   def active?(_, _), do: false
 
-  @doc "The sessions a live Claude Code process holds on this computer."
-  @spec held(String.t(), keyword()) :: {:ok, [String.t()]} | {:error, :agent_list_unavailable}
+  # The one place busy and quiet are decided. A process holds a session
+  # quietly only while its interactive entry reads `idle`, at its prompt; a
+  # background session that has not finished, and any other word, one this
+  # engine does not know included, is working in it.
+  defp working?(entry, id),
+    do: active?(entry, id) and not (entry["status"] == "idle" and is_nil(entry["state"]))
+
+  @doc "The sessions a live Claude Code process holds on this computer, and how."
+  @spec held(String.t(), keyword()) ::
+          {:ok, %{String.t() => :working | :quiet}} | {:error, :agent_list_unavailable}
   def held(exe, opts) when is_binary(exe) and is_list(opts) do
     with {:ok, entries} <- agents(exe, opts), do: {:ok, live(entries)}
   end
 
-  @doc "The sessions a list `agents/2` read says a live process holds."
-  @spec live([map()]) :: [String.t()]
-  def live(entries) when is_list(entries),
-    do: for(%{"sessionId" => id} = e <- entries, active?(e, id), uniq: true, do: id)
+  @doc """
+  The sessions a list `agents/2` read says a live process holds: `:working`
+  when any process works in one, `:quiet` when every process holding it sits
+  at its prompt.
+  """
+  @spec live([map()]) :: %{String.t() => :working | :quiet}
+  def live(entries) when is_list(entries) do
+    for %{"sessionId" => id} = e <- entries, active?(e, id), reduce: %{} do
+      acc -> if acc[id] == :working, do: acc, else: Map.put(acc, id, hold(e, id))
+    end
+  end
+
+  defp hold(entry, id), do: if(working?(entry, id), do: :working, else: :quiet)
 
   @spec agents(String.t(), keyword()) :: {:ok, [map()]} | {:error, :agent_list_unavailable}
   def agents(exe, opts) when is_binary(exe) and is_list(opts) do

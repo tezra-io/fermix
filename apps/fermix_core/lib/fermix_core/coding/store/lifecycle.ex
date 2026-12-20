@@ -270,7 +270,7 @@ defmodule FermixCore.Coding.Store.Lifecycle do
   @spec hold(term(), map(), :released | :idle | :fenced) :: :ok | {:error, term()}
   def hold(conn, r, ending) when is_map(r) and ending in [:released, :idle, :fenced] do
     sql = """
-    UPDATE coding_threads SET holder=?1 WHERE thread_id=?2
+    UPDATE coding_threads SET holder=?1,quiet=0 WHERE thread_id=?2
       AND (holder='managed' OR ?1='external' OR (?1='unknown' AND holder<>'external'))
     """
 

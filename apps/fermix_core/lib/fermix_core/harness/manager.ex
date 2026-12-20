@@ -148,7 +148,8 @@ defmodule FermixCore.Harness.Manager do
 
   @doc """
   Admits and starts a local run, returning its id. Refusals: `:max_active`
-  (capacity), `{:workspace_locked, root}` (contention), `:cli_unavailable`
+  (capacity), `{:workspace_locked, root}` (contention),
+  `{:workspace_busy_elsewhere, root}` (another app's agent working there), `:cli_unavailable`
   (missing binary), `{:artifact_quota, detail}`, `{:vendor_config_changed,
   %{run_id, changes}}` (an earlier run's unresolved change to auto-executing
   vendor config in one of this run's roots, `Harness.VendorConfig`), or a

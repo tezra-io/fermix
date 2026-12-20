@@ -290,6 +290,8 @@ defmodule FermixCore.Coding.Protocol do
     "stale_config" => "These startup settings changed again. Review the current changes.",
     "workspace_locked" =>
       "Another operation may be writing to this checkout. Check its status first.",
+    "workspace_busy_elsewhere" =>
+      "A coding agent is working in this folder in another app. Try again when it finishes.",
     "resume_unconfirmed" =>
       "The CLI could not verify this saved session. Check its account, folder and active terminal.",
     "external_writer" =>
@@ -532,6 +534,7 @@ defmodule FermixCore.Coding.Protocol do
     do: Map.put(error(id, :stale_revision), :revision, n)
 
   def error(id, {:workspace_locked, _}), do: error(id, :workspace_locked)
+  def error(id, {:workspace_busy_elsewhere, _}), do: error(id, :workspace_busy_elsewhere)
   def error(id, {:store_unavailable, :timeout}), do: error(id, :outcome_unknown)
   def error(id, {:store_unavailable, _}), do: error(id, :store_unavailable)
 

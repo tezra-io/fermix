@@ -34,11 +34,11 @@ defmodule FermixCore.Coding.Store.Pages do
       (g.directory=t.worktree_root OR substr(g.directory,1,length(t.worktree_root)+1)=t.worktree_root||'/')),
     #{@written},#{ModelLabels.sql("h.vendor", "h.model")},
     #{ModelLabels.sql("h.vendor", "COALESCE(vp.observed_model,h.model)")},
-    #{ModelLabels.sql("h.vendor", "vp.requested_model")}
+    #{ModelLabels.sql("h.vendor", "vp.requested_model")},h.quiet
   """
   @attribute_keys ~w(folder_revision observed_at selected_model effective_model model_state last_result review_id
     active_turn_id active_agent resumable children configuration_pending written model_label
-    effective_model_label selected_model_label)a
+    effective_model_label selected_model_label quiet)a
 
   @tables """
   FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
@@ -207,7 +207,7 @@ defmodule FermixCore.Coding.Store.Pages do
     WHERE t.home=?2 AND t.owner=?3 AND s.coverage!='checking' AND (?4 IS NULL OR t.project_id=?4) AND t.archived=?5
       AND (?6 IS NULL OR instr(lower(t.title),lower(?6))>0)
       AND (?7 IS NULL OR (?7='ungrouped' AND t.project_id IS NULL) OR (?7='pinned' AND t.pinned=1) OR (?7='attention' AND v.status='needs_input') OR
-        (?7='active' AND (h.holder='external' OR v.status IN ('reserved','dispatching','running','needs_input','stopping'))))
+        (?7='active' AND ((h.holder='external' AND h.quiet=0) OR v.status IN ('reserved','dispatching','running','needs_input','stopping'))))
       AND (?9 IS NULL OR (#{@attention},-t.pinned,-t.updated_at,t.task_id)>(?9,?10,?11,?12))
     ORDER BY #{@attention},t.pinned DESC,t.updated_at DESC,t.task_id
     LIMIT ?8
@@ -344,9 +344,10 @@ defmodule FermixCore.Coding.Store.Pages do
     )
     |> place(folder, cwd)
     # The store's own word decides the actions and the state above; the
-    # apps read `activity` and `last_result`, never it. The vendor's own
-    # word for where a session came from stays on its helpers' rows.
-    |> Map.drop([:status, :source])
+    # apps read `activity` and `last_result`, never it, and read a quiet
+    # hold from `activity` and `allowed_actions`. The vendor's own word for
+    # where a session came from stays on its helpers' rows.
+    |> Map.drop([:status, :source, :quiet])
   end
 
   # Every row names its working folder, which can be below the project
@@ -393,7 +394,14 @@ defmodule FermixCore.Coding.Store.Pages do
   defp annotate(fields, attrs) do
     {resumable, data} = Map.pop(Map.new(Enum.zip(@attribute_keys, attrs)), :resumable)
     {written, data} = Map.pop(data, :written)
-    merged = Map.merge(fields, %{data | configuration_pending: data.configuration_pending == 1})
+
+    data = %{
+      data
+      | configuration_pending: data.configuration_pending == 1,
+        quiet: data.quiet == 1
+    }
+
+    merged = Map.merge(fields, data)
     {reason, actions} = actions(merged, resumable)
 
     Map.merge(merged, %{
@@ -415,17 +423,28 @@ defmodule FermixCore.Coding.Store.Pages do
 
   @doc """
   The one state a session is in. A turn Fermix runs comes first, then
-  another app's hold or its write in the last minute, then idle, so no two
-  apply. An outcome is a result, never a state.
+  another app working in it or its write in the last minute, then idle, so
+  no two apply. An outcome is a result, never a state.
   """
   @spec activity(map()) :: String.t()
   def activity(%{active_turn_id: id, status: status})
       when is_binary(id) and is_map_key(@turn_activity, status),
       do: Map.fetch!(@turn_activity, status)
 
-  def activity(%{holder: "external"}), do: "open_elsewhere"
-  def activity(%{written: true}), do: "open_elsewhere"
-  def activity(row) when is_map(row), do: "idle"
+  def activity(row) when is_map(row) do
+    if elsewhere?(row) or row[:written] == true, do: "open_elsewhere", else: "idle"
+  end
+
+  @doc """
+  Whether another app works in the session now: it holds it and does not
+  sit at its prompt. A session another app holds quietly takes a turn from
+  Fermix (`Executor.ClaudeHost.live/1` decides which).
+  """
+  @spec elsewhere?(map()) :: boolean()
+  def elsewhere?(%{holder: "external", quiet: false}), do: true
+
+  def elsewhere?(%{holder: holder, quiet: quiet}) when is_binary(holder) and is_boolean(quiet),
+    do: false
 
   @doc "When the earliest minute of another app's writes now open ends, nil when none is open."
   @spec writes(term(), integer()) :: {:ok, integer() | nil} | {:error, term()}
@@ -484,11 +503,13 @@ defmodule FermixCore.Coding.Store.Pages do
     do: {"vendor_config_changed", ~w(open history configuration)}
 
   # Codex reports no hold by another app, only a refused resume, so a
-  # Codex session it marked can still try a turn. Claude's list is exact.
-  defp actions(%{holder: "external", agent: "codex"}, _),
+  # Codex session it marked can still try a turn. Claude's list is exact,
+  # and a Claude session another app holds at its prompt takes a turn.
+  defp actions(%{holder: "external", quiet: false, agent: "codex"}, _),
     do: {"external_writer", ~w(open history notify turn fork)}
 
-  defp actions(%{holder: "external"}, _), do: {"external_writer", ~w(open history notify fork)}
+  defp actions(%{holder: "external", quiet: false}, _),
+    do: {"external_writer", ~w(open history notify fork)}
 
   defp actions(%{status: "unknown", last_result: "unknown"}, _),
     do: {"outcome_unknown", ~w(open history)}

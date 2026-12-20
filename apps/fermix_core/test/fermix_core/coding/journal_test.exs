@@ -335,9 +335,16 @@ defmodule FermixCore.Coding.JournalTest do
     assert {:ok, %{turns: [%{intent: "start"}]}} =
              machine(ctx, {:catalog, {:details, task, 0, 10}})
 
-    terminal = [%{"sessionId" => @session, "pid" => 9, "status" => "idle"}]
-    assert {:ok, held} = scan.(terminal)
-    assert {:ok, 1} = machine(ctx, {:catalog, {:page, source, [held], nil, :complete}})
+    # A terminal at its prompt holds the session and works in none of it;
+    # once it works there, the session waits for it.
+    terminal = &[%{"sessionId" => @session, "pid" => 9, "status" => &1}]
+    assert {:ok, quiet} = scan.(terminal.("idle"))
+    assert {:ok, 1} = machine(ctx, {:catalog, {:page, source, [quiet], nil, :complete}})
+    assert {:ok, %{holder: "external"}} = state = open.()
+    assert can_continue?(state)
+
+    assert {:ok, busy} = scan.(terminal.("busy"))
+    assert {:ok, 1} = machine(ctx, {:catalog, {:page, source, [busy], nil, :complete}})
     assert {:ok, %{holder: "external"}} = state = open.()
     refute can_continue?(state)
   end

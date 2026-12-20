@@ -424,6 +424,10 @@ defmodule FermixCore.Coding.ProtocolTest do
     assert local == linked
     assert local.code == "workspace_locked" and local.message =~ "checkout"
     refute inspect(local) =~ "private"
+    # Another app working in the checkout says so, in a word of its own.
+    elsewhere = Protocol.error("req", {:workspace_busy_elsewhere, "/home/someone/private"})
+    assert elsewhere == Protocol.error("req", {:linked, "workspace_busy_elsewhere"})
+    assert elsewhere.message =~ "another app" and not (elsewhere.message =~ "private")
     assert %{code: "operation_failed"} = Protocol.error("req", {:linked, "private output"})
     assert %{code: "stale_revision", revision: 3} = Protocol.error("req", {:stale_revision, 3})
   end

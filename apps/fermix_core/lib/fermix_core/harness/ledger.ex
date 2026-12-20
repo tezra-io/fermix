@@ -41,13 +41,15 @@ defmodule FermixCore.Harness.Ledger do
   Reads `Config.max_active/0` and passes it to the machine’s `BEGIN IMMEDIATE`
   admission. Returns `{:error, :max_active}` at capacity or
   `{:error, {:workspace_locked, root}}` when an active run already holds a lock
-  root.
+  root, or `{:error, {:workspace_busy_elsewhere, root}}` when a coding agent in
+  another app is working in one.
   """
   @spec admit(map(), keyword()) ::
           {:ok, map()}
           | {:error,
              :max_active
              | {:workspace_locked, String.t()}
+             | {:workspace_busy_elsewhere, String.t()}
              | {:invalid_admit_status, term()}
              | term()}
   def admit(attrs, opts \\ []) when is_map(attrs) and is_list(opts) do

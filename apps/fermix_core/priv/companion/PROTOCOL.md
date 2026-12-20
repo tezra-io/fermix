@@ -1847,8 +1847,11 @@ task `revision`, `project_id`, `project_label` and `project_revision`,
 `review_id`. The home attaches the current project label and unread count.
 A row no longer carries `source`, the agent's own word for where a session
 came from; a helper's row from `coding_children` keeps it. `holder` is one
-of `managed`, `external`, `idle` and `unknown`; read the hold from
-`activity` and `restriction`, which carry it as well. `coding.schema.json`
+of `managed`, `external`, `idle` and `unknown`. `external` means another
+app holds the session, whether it works there or sits at its prompt: read
+which from `activity` and `restriction`, and render controls from
+`allowed_actions`, never from `holder` alone. An app that keys its composer
+on `holder` keys it on `turn` in `allowed_actions` first. `coding.schema.json`
 holds the shape of a row (`coding_row`), an item (`coding_item`, its
 `kind` one of `coding_item_kind`, each kind with fields of its own and no
 others), coverage and the list, rows, open, history, live and details
@@ -1901,7 +1904,7 @@ early at the byte limit. Follow `next_cursor` until null.
 
 `activity` is the session's one state. While Fermix runs a turn it is
 `running`, `stopping` or `needs_answer`; otherwise it is `open_elsewhere`
-while another app holds the session or wrote to it in the last minute,
+while another app works in the session or wrote to it in the last minute,
 else `idle`. A write counts when the session's native file grew more than
 five seconds after Fermix's own last turn there ended, since the agent
 writes a few rows after its own result, and the row changes again when
@@ -1910,7 +1913,8 @@ the row shows changes (its activity, hold, model, title or turns), and
 otherwise at most once a minute, so `updated_at` can trail its last write
 by up to a minute until that minute ends and the row takes the time of the
 last write. A session another app keeps idle at its prompt writes
-nothing, so it reads `idle` unless a hold below marks it. An outcome
+nothing and works in nothing, so it reads `idle`, with `holder` `external`
+for a Claude session that app holds (below). An outcome
 is never an activity: `last_result` reports it. A turn's outcome, in
 `last_result`, a `coding_details` entry's `status`, the `status` of a
 `coding_status` or `coding_cancel` answer and a result notice's `kind`, is
@@ -1924,7 +1928,20 @@ A Claude session's hold
 follows Claude Code's live list, which the computer reads when the session
 opens and every five seconds while it stays open, that is until
 `coding_close` or ten minutes after its last `coding_open`, `coding_live` or
-`coding_history`; a change arrives as a row change. A Codex session is
+`coding_history`; a change arrives as a row change. A Claude session
+another app holds is `open_elsewhere`, with `restriction` `external_writer`,
+`notify` offered and no `turn`, only while that app works in it: Claude
+Code's live list reports its process busy, or a background session that
+has not finished. One another app holds at its prompt reads `idle` with
+`holder` `external`, offers `turn` and `fork`, and carries no
+`external_writer`. Claude Code resumes a session a terminal holds, but the
+terminal keeps its own conversation: Fermix's turn is a branch the
+terminal does not show, and typing in both at once interleaves the
+transcript. Should that app start working before the turn is sent, the
+turn fails `external_writer`. A session another app works in also holds
+its checkout: a turn on any other session there, or a run, is refused
+`workspace_busy_elsewhere` until that app stops working, while
+`workspace_locked` names Fermix's own turn or run writing there. A Codex session is
 `open_elsewhere` only after Codex refused a resume because another app was
 writing: Codex shows no other app's hold, so it never reads as
 `verification_required` for one. It still offers `turn` as a try, and an accepted try clears it.

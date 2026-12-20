@@ -325,6 +325,7 @@
         "vendor_config_changed",
         "worker_lost",
         "worker_unavailable",
+        "workspace_busy_elsewhere",
         "workspace_locked",
         "writers_changed",
         "wrong_digest",

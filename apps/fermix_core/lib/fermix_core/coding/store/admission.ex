@@ -271,37 +271,45 @@ defmodule FermixCore.Coding.Store.Admission do
   actually exited. A launch names its own thread, whose hold is no lock.
   """
   @spec quiescent(term(), String.t(), String.t() | nil) ::
-          :ok | {:error, :workspace_locked | term()}
+          :ok | {:error, :workspace_locked | :workspace_busy_elsewhere | term()}
   def quiescent(conn, root, thread) when is_binary(root) do
     case unlocked(conn, [root], thread) do
-      {:error, {:workspace_locked, _}} -> {:error, :workspace_locked}
-      result -> result
+      {:error, {word, _}} when word in [:workspace_locked, :workspace_busy_elsewhere] ->
+        {:error, word}
+
+      result ->
+        result
     end
   end
 
   defp unlocked(_conn, [], _thread), do: :ok
 
-  # A Codex session another app may hold can still try its own turn:
-  # Codex refuses the resume if that app is writing. Every other session
-  # in the checkout waits.
+  # Fermix's own writers lock their checkout (`workspace_locked`), and so
+  # does another app working in a session (`workspace_busy_elsewhere`),
+  # each with its own word. A Codex session another app may hold can still
+  # try its own turn: Codex refuses the resume if that app is writing. A
+  # Claude session another app holds at its prompt locks nothing.
   defp unlocked(conn, roots, thread) do
     sql = """
-    SELECT root FROM coding_writes
-    UNION SELECT t.worktree_root FROM coding_threads h JOIN coding_tasks t ON t.task_id=h.task_id
+    SELECT 'fermix',root FROM coding_writes
+    UNION SELECT 'elsewhere',t.worktree_root FROM coding_threads h JOIN coding_tasks t ON t.task_id=h.task_id
       JOIN coding_sources s ON s.home=t.home AND s.owner=t.owner AND s.vendor=h.vendor AND s.account_id=h.account_id
-      WHERE h.holder='external' AND h.thread_id IS NOT ?
+      WHERE h.holder='external' AND h.quiet=0 AND h.thread_id IS NOT ?
     """
 
     with {:ok, rows} <- DB.query_all(conn, sql, [thread]) do
-      case Enum.find(roots, &conflict?(&1, rows)) do
-        nil -> :ok
-        root -> {:error, {:workspace_locked, root}}
+      {ours, others} = Enum.split_with(rows, fn [kind, _] -> kind == "fermix" end)
+
+      case {Enum.find(roots, &conflict?(&1, ours)), Enum.find(roots, &conflict?(&1, others))} do
+        {nil, nil} -> :ok
+        {nil, root} -> {:error, {:workspace_busy_elsewhere, root}}
+        {root, _} -> {:error, {:workspace_locked, root}}
       end
     end
   end
 
   defp conflict?(root, rows) do
-    Enum.any?(rows, fn [held] ->
+    Enum.any?(rows, fn [_kind, held] ->
       held == "/" or root == "/" or String.starts_with?(root <> "/", held <> "/") or
         String.starts_with?(held <> "/", root <> "/")
     end)

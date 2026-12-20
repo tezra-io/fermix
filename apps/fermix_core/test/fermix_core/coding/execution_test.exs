@@ -535,6 +535,7 @@ defmodule FermixCore.Coding.ExecutionTest do
       case "$(cat "$HOME/owners")" in
         sole) printf '[{"sessionId":"thread-a","status":"idle","pid":%s}]\n' "$pid";;
         other) printf '[{"sessionId":"thread-a","status":"idle","pid":%s},{"sessionId":"thread-a","status":"busy","pid":99}]\n' "$pid";;
+        quiet) printf '[{"sessionId":"thread-a","status":"idle","pid":%s},{"sessionId":"thread-a","status":"idle","pid":99}]\n' "$pid";;
         none) printf '[]\n';;
       esac
       exit 0
@@ -583,7 +584,7 @@ defmodule FermixCore.Coding.ExecutionTest do
   # CLI is `script` and whose options and launch take the real path: Claude
   # Code's settings, as `get_settings` answers, carry what the project's
   # local settings file says. Returns the client and the session's row.
-  defp claude_listed(ctx, owners, script) do
+  defp claude_listed(ctx, owners, script, hold \\ %{holder: "idle"}) do
     s = ctx.phone
     {_, grant} = draft(s)
     assert {:ok, _} = Service.call(s, grant)
@@ -591,7 +592,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     source = Enum.find(rows, &(&1.vendor == "claude"))
     {:ok, folder} = Folders.folder(ctx.project, source, ctx.opts)
     record = Map.merge(folder, %{native_id: "thread-a", agent: "claude", source: "cli"})
-    record = Map.merge(record, %{holder: "idle", updated_at: 1})
+    record = Map.merge(record, Map.put(hold, :updated_at, 1))
     page = {:catalog, {:page, source, [record], nil, :complete}}
     assert {:ok, 1} = MachineStore.operation(page, server: ctx.store)
     host = ctx.opts[:home]
@@ -680,6 +681,54 @@ defmodule FermixCore.Coding.ExecutionTest do
   end
 
   defp sent(ctx), do: read_requests(ctx.project, "sent")
+
+  # The quiet hold: a terminal at its prompt holds the session and works in
+  # none of it, so Fermix's turn goes in beside it.
+  test "a Claude session a terminal holds at its prompt takes a turn, sent once", ctx do
+    hold = %{holder: "external", quiet: true}
+    {s, row} = claude_listed(ctx, "quiet", claude_script(), hold)
+    id = row["task_id"]
+    assert %{"holder" => "external", "activity" => "idle"} = row
+    assert row["restriction"] == nil
+    assert ~w(turn fork) -- row["allowed_actions"] == []
+    refute "notify" in row["allowed_actions"]
+    assert {:ok, _} = claude_send(s, row, claude_options(s, row), "Beside the terminal")
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert [%{"message" => %{"content" => [%{"text" => "Beside the terminal"}]}}] = sent(ctx)
+  end
+
+  test "a Claude session a terminal works in offers notify and refuses a turn", ctx do
+    hold = %{holder: "external", quiet: false}
+    {s, row} = claude_listed(ctx, "other", claude_script(), hold)
+    assert %{"activity" => "open_elsewhere", "restriction" => "external_writer"} = row
+    assert row["allowed_actions"] == ~w(open history notify fork)
+    view = claude_options(s, row)
+    assert {:error, :external_writer} = claude_send(s, row, view, "Never sent")
+    refute File.exists?(Path.join(ctx.project, "sent"))
+  end
+
+  test "a Claude session another app works in locks its checkout for another session, and says so",
+       ctx do
+    s = ctx.phone
+    {start, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    {:ok, rows} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(rows, &(&1.vendor == "claude"))
+    {:ok, folder} = Folders.folder(ctx.project, source, ctx.opts)
+    fields = %{native_id: "outside", agent: "claude", source: "cli", holder: "external"}
+    record = Map.merge(folder, Map.merge(fields, %{quiet: false, updated_at: 1}))
+    page = {:catalog, {:page, source, [record], nil, :complete}}
+    assert {:ok, 1} = MachineStore.operation(page, server: ctx.store)
+    assert {:error, :workspace_busy_elsewhere} = Service.call(s, start)
+    assert Protocol.error("r", :workspace_busy_elsewhere).message =~ "another app"
+
+    # Back at its prompt, it locks nothing.
+    later = System.os_time(:second) + 60
+    quiet = {:catalog, {:holders, source, %{"outside" => :quiet}, later}}
+    assert {:ok, [_]} = MachineStore.operation(quiet, server: ctx.store)
+    assert %{"task_id" => id} = send!(s, %{start | "request_id" => "after-quiet"})
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+  end
 
   # Every reply these tests read holds to the schema of its request's result.
   defp send!(s, %{"type" => "coding_" <> op} = request) do
@@ -1834,7 +1883,7 @@ defmodule FermixCore.Coding.ExecutionTest do
       roots: [ctx.project]
     }
 
-    assert {:error, {:workspace_locked, _}} =
+    assert {:error, {:workspace_busy_elsewhere, _}} =
              MachineStore.operation({:reserve, once}, server: ctx.store)
   end
 
@@ -1860,7 +1909,7 @@ defmodule FermixCore.Coding.ExecutionTest do
          task_supervisor: start_supervised!(Task.Supervisor),
          list: fn ->
            send(test, {:listed, self()})
-           {:ok, []}
+           {:ok, %{}}
          end,
          every_ms: 600_000}
       )

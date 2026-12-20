@@ -232,7 +232,7 @@ defmodule FermixCore.Coding.Store.Catalog do
     DB.in_transaction(conn, fn -> Pages.lapse(conn, since, now) end)
   end
 
-  def execute(conn, {:holders, s, live, read_at}) when is_list(live) and is_integer(read_at) do
+  def execute(conn, {:holders, s, live, read_at}) when is_map(live) and is_integer(read_at) do
     DB.in_transaction(conn, fn -> Inventory.holders(conn, s, live, read_at) end)
   end
 

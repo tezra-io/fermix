@@ -137,35 +137,37 @@ defmodule FermixCore.Coding.SourcesTest do
              MachineStore.operation({:catalog, {:open, ctx.source, task.task_id}}, server: store)
   end
 
-  test "busy and idle Claude processes still own the open session until the CLI releases it",
-       ctx do
+  # The quiet hold: a process at its prompt holds the session and works in
+  # none of it, so the session takes a turn from Fermix.
+  test "a live Claude process holds its open session, and only a busy one works in it", ctx do
     File.write!(ctx.transcript, user(ctx))
+    entry = &[%{"sessionId" => @id, "pid" => 321, "status" => &1}]
 
-    for status <- ~w(busy idle running waiting active unknown) do
-      active = [%{"sessionId" => @id, "pid" => 321, "status" => status}]
+    assert {:ok, %{holder: "external", quiet: true}} =
+             Sources.claude_entry(ctx.transcript, ctx.source, entry.("idle"), ctx.opts)
 
-      assert {:ok, %{holder: "external"}} =
-               Sources.claude_entry(ctx.transcript, ctx.source, active, ctx.opts)
+    # Any other word, one Fermix does not know included, reads as working.
+    for status <- ~w(busy running waiting active unknown) do
+      assert {:ok, %{holder: "external", quiet: false}} =
+               Sources.claude_entry(ctx.transcript, ctx.source, entry.(status), ctx.opts)
     end
 
-    finished = [%{"sessionId" => @id, "status" => "stopped"}]
+    assert {:ok, %{holder: "idle", quiet: false}} =
+             Sources.claude_entry(ctx.transcript, ctx.source, entry.("stopped"), ctx.opts)
 
-    assert {:ok, %{holder: "idle"}} =
-             Sources.claude_entry(ctx.transcript, ctx.source, finished, ctx.opts)
-
-    assert {:ok, %{holder: nil}} =
+    assert {:ok, %{holder: nil, quiet: nil}} =
              Sources.claude_entry(ctx.transcript, ctx.source, :passive, ctx.opts)
   end
 
-  test "a background Claude session holds the session until it finishes", ctx do
+  test "a background Claude session holds the session and works in it until it finishes", ctx do
     File.write!(ctx.transcript, user(ctx))
-    entry = &[%{"sessionId" => @id, "kind" => "background", "state" => &1}]
+    entry = &[%{"sessionId" => @id, "kind" => "background", "status" => "idle", "state" => &1}]
 
-    assert {:ok, %{holder: "external"}} =
+    assert {:ok, %{holder: "external", quiet: false}} =
              Sources.claude_entry(ctx.transcript, ctx.source, entry.("blocked"), ctx.opts)
 
     for state <- ~w(completed failed stopped) do
-      assert {:ok, %{holder: "idle"}} =
+      assert {:ok, %{holder: "idle", quiet: false}} =
                Sources.claude_entry(ctx.transcript, ctx.source, entry.(state), ctx.opts)
     end
   end

@@ -242,10 +242,10 @@ defmodule FermixCore.Coding.Store.Inventory do
   defp insert_thread(conn, s, row, task, thread, role) do
     sql = """
     INSERT INTO coding_threads(thread_id,task_id,vendor,account_id,native_id,role,model_provider,model,
-      source,observed_at,holder,source_path,fingerprint)
+      source,observed_at,holder,quiet,source_path,fingerprint)
     VALUES(?,?,?,?,?,?,?,?,CASE WHEN EXISTS (
       SELECT 1 FROM coding_runs WHERE vendor=? AND native_id=?
-    ) THEN 'one_shot' ELSE ? END,?,?,?,?)
+    ) THEN 'one_shot' ELSE ? END,?,?,?,?,?)
     """
 
     DB.execute(conn, sql, [
@@ -262,6 +262,7 @@ defmodule FermixCore.Coding.Store.Inventory do
       row.source,
       row.updated_at,
       row[:holder] || "unknown",
+      bool(row[:quiet]),
       row[:source_path],
       Protocol.digest(row)
     ])
@@ -358,18 +359,23 @@ defmodule FermixCore.Coding.Store.Inventory do
     ])
   end
 
+  # A read that names who holds the session moves the hold and whether the
+  # other app works in it together; one that cannot tell keeps both.
   defp update_thread(conn, row, thread) do
+    kept = "holder='managed' OR (holder='external' AND ?2 IS NULL) OR EXISTS (#{@held})"
+
     sql = """
-    UPDATE coding_threads SET observed_at=?,holder=CASE
-      WHEN holder='managed' OR (holder='external' AND ?2 IS NULL) THEN holder
-      WHEN EXISTS (#{@held}) THEN holder ELSE COALESCE(?2,'unknown') END,
-      source_path=COALESCE(?,source_path),fingerprint=?,model=COALESCE(?,model)
-      WHERE thread_id=?
+    UPDATE coding_threads SET observed_at=?1,
+      holder=CASE WHEN #{kept} THEN holder ELSE COALESCE(?2,'unknown') END,
+      quiet=CASE WHEN #{kept} THEN quiet ELSE ?3 END,
+      source_path=COALESCE(?4,source_path),fingerprint=?5,model=COALESCE(?6,model)
+      WHERE thread_id=?7
     """
 
     DB.execute(conn, sql, [
       row.updated_at,
       row[:holder],
+      bool(row[:quiet]),
       row[:source_path],
       Protocol.digest(row),
       row[:model],
@@ -382,7 +388,7 @@ defmodule FermixCore.Coding.Store.Inventory do
   # that changes none of these keeps the thread current and no revision.
   defp shown(conn, task, thread, now) do
     sql = """
-    SELECT h.holder,h.model,#{Pages.written()},
+    SELECT h.holder,h.quiet,h.model,#{Pages.written()},
       (SELECT MAX(seq) FROM coding_turns WHERE task_id=t.task_id),
       (SELECT native_turn IS NOT NULL FROM coding_turns WHERE task_id=t.task_id ORDER BY seq DESC LIMIT 1)
     FROM coding_tasks t JOIN coding_threads h ON h.thread_id=?3 WHERE t.task_id=?2
@@ -462,20 +468,24 @@ defmodule FermixCore.Coding.Store.Inventory do
 
   @doc """
   Claude Code's live list decides who holds each Claude session Fermix is
-  not running: a listed one is open in another app, any other is free,
-  including one another app wrote to since the last read. A session with a
-  turn in flight, or one that ended since the list was read, keeps its hold
-  until the next read. Returns the tasks it moved.
+  not running: a listed one is open in another app, quietly when every
+  process holding it sits at its prompt (`ClaudeHost.live/1`), and any
+  other is free, including one another app wrote to since the last read. A
+  session with a turn in flight, or one that ended since the list was read,
+  keeps its hold until the next read. Returns the tasks it moved.
   """
-  @spec holders(term(), map(), [String.t()], integer()) :: {:ok, [String.t()]} | {:error, term()}
-  def holders(conn, s, live, read_at) when is_map(s) and is_list(live) and is_integer(read_at) do
+  @spec holders(term(), map(), %{String.t() => :working | :quiet}, integer()) ::
+          {:ok, [String.t()]} | {:error, term()}
+  def holders(conn, s, live, read_at) when is_map(s) and is_map(live) and is_integer(read_at) do
     held =
       "CASE WHEN native_id IN (SELECT value FROM json_each(?3)) THEN 'external' ELSE 'idle' END"
 
+    quiet = "(native_id IN (SELECT value FROM json_each(?5)))"
+
     sql = """
-    UPDATE coding_threads SET holder=#{held}
+    UPDATE coding_threads SET holder=#{held},quiet=#{quiet}
     WHERE vendor='claude' AND role='primary' AND native_id IS NOT NULL
-      AND holder IN ('idle','external','unknown') AND holder!=#{held}
+      AND holder IN ('idle','external','unknown') AND (holder!=#{held} OR quiet!=#{quiet})
       AND task_id IN (SELECT task_id FROM coding_tasks WHERE home=?1 AND owner=?2)
       AND NOT EXISTS (SELECT 1 FROM coding_turns v WHERE v.task_id=coding_threads.task_id
         AND (v.ended_at IS NULL OR v.ended_at>=?4))
@@ -486,7 +496,10 @@ defmodule FermixCore.Coding.Store.Inventory do
     bump =
       "UPDATE coding_tasks SET revision=revision+1 WHERE task_id IN (SELECT value FROM json_each(?))"
 
-    with {:ok, rows} <- DB.query_all(conn, sql, [s.home, s.owner, Jason.encode!(live), read_at]),
+    quiet_ids = for {id, :quiet} <- live, do: id
+    params = [s.home, s.owner, Jason.encode!(Map.keys(live)), read_at, Jason.encode!(quiet_ids)]
+
+    with {:ok, rows} <- DB.query_all(conn, sql, params),
          ids = Enum.map(rows, &hd/1),
          :ok <- DB.execute(conn, bump, [Jason.encode!(ids)]) do
       {:ok, ids}

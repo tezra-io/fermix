@@ -46,7 +46,7 @@ defmodule FermixCore.Coding.ShownTest do
     registry = :"code_shown_#{System.unique_integer([:positive])}"
     start_supervised!({Registry, keys: :duplicate, name: registry})
     {:ok, _} = Registry.register(registry, {:index, s.home, s.owner}, :desktop)
-    live = start_supervised!({Agent, fn -> [] end})
+    live = start_supervised!({Agent, fn -> %{} end})
     clock = :atomics.new(1, [])
     test = self()
 
@@ -99,7 +99,7 @@ defmodule FermixCore.Coding.ShownTest do
     assert_received {:coding_index, ^executor}
     assert hold(ctx) == {"idle", "idle"}
 
-    Agent.update(ctx.live, fn _ -> ["native_1"] end)
+    Agent.update(ctx.live, fn _ -> %{"native_1" => :working} end)
     tick(ctx)
     read(ctx)
     assert_received {:coding_index, ^executor}
@@ -108,6 +108,13 @@ defmodule FermixCore.Coding.ShownTest do
     tick(ctx)
     read(ctx)
     refute_received {:coding_index, _}
+
+    # The other app's process goes back to its prompt: still held, not working.
+    Agent.update(ctx.live, fn _ -> %{"native_1" => :quiet} end)
+    tick(ctx)
+    read(ctx)
+    assert_received {:coding_index, ^executor}
+    assert hold(ctx) == {"external", "idle"}
   end
 
   test "another app's write to an open session is settled by the next read, never left unverified",
@@ -142,7 +149,7 @@ defmodule FermixCore.Coding.ShownTest do
     read(ctx)
     :ok = Shown.close(ctx.shown, ctx.source, ctx.id)
 
-    Agent.update(ctx.live, fn _ -> ["native_1"] end)
+    Agent.update(ctx.live, fn _ -> %{"native_1" => :working} end)
     tick(ctx)
     read(ctx)
     assert hold(ctx) == {"external", "open_elsewhere"}

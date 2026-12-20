@@ -13,6 +13,7 @@ defmodule FermixCore.Coding.Executor.Execution do
   alias FermixCore.Coding.Executor.Review
   alias FermixCore.Coding.Executor.Spec
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.Pages
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig
 
@@ -90,7 +91,7 @@ defmodule FermixCore.Coding.Executor.Execution do
   defp target(s, %{"intent" => "continue", "task_id" => id} = req) do
     with {:ok, task} <- catalog(s, {:open, s, id}) do
       cond do
-        task.holder == "external" and task.agent != "codex" -> {:error, :external_writer}
+        Pages.elsewhere?(task) and task.agent != "codex" -> {:error, :external_writer}
         task.holder == "managed" -> {:error, :turn_active}
         is_nil(task.native_id) -> {:error, :missing_native_session}
         true -> Review.selection_for_send(s, task, req)

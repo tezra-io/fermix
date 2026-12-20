@@ -33,6 +33,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   # provider's own words for a turn's failure, a column with no default that
   # an engine without it never reads: floor 0. 21 adds the vendor's own
   # names for its models, a table an engine without it never reads: floor 0.
+  # 22 marks another app's hold quiet, a column whose default reads as the
+  # working hold an engine without it assumes for every hold: floor 0.
   @migrations [
     {2, 2, &Schema.device/0},
     {3, 0, &Schema.catalog/0},
@@ -53,7 +55,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     {18, 0, &Schema.boot_identity/0},
     {19, 0, &StoreFloor.schema/0},
     {20, 0, &Schema.vendor_message/0},
-    {21, 0, &Schema.model_labels/0}
+    {21, 0, &Schema.model_labels/0},
+    {22, 0, &Schema.quiet_hold/0}
   ]
   @schema_version elem(List.last(@migrations), 0)
   @floors Map.new([{1, 0} | Enum.map(@migrations, fn {v, floor, _ddl} -> {v, floor} end)])

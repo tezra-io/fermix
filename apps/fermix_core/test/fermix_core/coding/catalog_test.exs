@@ -177,8 +177,10 @@ defmodule FermixCore.Coding.CatalogTest do
       assert Pages.activity(Map.put(turn, :status, status)) == word
     end
 
-    ended = %{active_turn_id: nil, status: "completed"}
+    ended = %{active_turn_id: nil, status: "completed", quiet: false}
     assert Pages.activity(Map.put(ended, :holder, "external")) == "open_elsewhere"
+    # Held at the other app's prompt, where nothing works in it.
+    assert Pages.activity(%{ended | quiet: true} |> Map.put(:holder, "external")) == "idle"
 
     for holder <- ~w(idle unknown managed) do
       assert Pages.activity(Map.put(ended, :holder, holder)) == "idle"
@@ -298,21 +300,97 @@ defmodule FermixCore.Coding.CatalogTest do
     assert state.() == %{1 => open, 2 => free, 3 => doubt, 5 => open}
 
     later = System.os_time(:second) + 60
-    assert {:ok, moved} = catalog(ctx, {:holders, s, ~w(native_2 native_3 native_5), later})
+    working = &Map.new(&1, fn id -> {id, :working} end)
+    live = working.(~w(native_2 native_3 native_5))
+    assert {:ok, moved} = catalog(ctx, {:holders, s, live, later})
     assert length(moved) == 3
     assert state.() == %{1 => free, 2 => open, 3 => open, 5 => open}
     assert {:ok, %{rows: changed}} = catalog(ctx, {:changes, s, cursor, 50})
     assert changed |> Enum.map(& &1.updated_at) |> Enum.sort() == [1, 2, 3]
-    assert {:ok, []} = catalog(ctx, {:holders, s, ~w(native_2 native_3 native_5), later})
-    assert {:ok, [_]} = catalog(ctx, {:holders, s, ["native_2"], later})
+    assert {:ok, []} = catalog(ctx, {:holders, s, live, later})
+    assert {:ok, [_]} = catalog(ctx, {:holders, s, working.(["native_2"]), later})
     assert %{3 => ^free} = state.()
 
     seen = Map.merge(claude.(2, nil), %{native_turn: "outside-turn", updated_at: 4})
     assert {:ok, _} = catalog(ctx, {:delta, s, [seen]})
     now = System.os_time(:second)
-    assert {:ok, []} = catalog(ctx, {:holders, s, [], now - 60})
-    assert {:ok, [_]} = catalog(ctx, {:holders, s, [], now + 60})
+    assert {:ok, []} = catalog(ctx, {:holders, s, %{}, now - 60})
+    assert {:ok, [_]} = catalog(ctx, {:holders, s, %{}, now + 60})
     assert %{4 => ^free} = state.()
+  end
+
+  # The quiet hold: another app's process holds the session at its prompt
+  # and works in none of it, so the session takes a turn from Fermix.
+  test "a Claude session another app holds but works in none of takes a turn and a fork, never a notify",
+       ctx do
+    s = %{ctx.source | vendor: "claude"}
+    row = %{entry(1, ctx) | agent: "claude", holder: "external"} |> Map.put(:quiet, true)
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    assert {:ok, 1} = catalog(ctx, {:page, s, [row], nil, :complete})
+    assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
+    assert [%{task_id: task} = quiet] = list(ctx, s)
+    assert %{holder: "external", activity: "idle", restriction: nil} = quiet
+    assert quiet.allowed_actions == ~w(open history options turn fork update forget)
+    refute Map.has_key?(quiet, :quiet)
+    assert {:ok, %{activity: "idle", allowed_actions: actions}} = catalog(ctx, {:open, s, task})
+    assert actions == quiet.allowed_actions
+    assert {:ok, %{change_cursor: cursor}} = catalog(ctx, {:list, s, %{}})
+
+    # The other app starts working there, as a read of its file or its list says.
+    assert {:ok, 1} = catalog(ctx, {:delta, s, [%{row | quiet: false, updated_at: 2}]})
+    assert [%{activity: "open_elsewhere", restriction: "external_writer"} = busy] = list(ctx, s)
+    assert busy.allowed_actions == ~w(open history notify fork)
+
+    assert {:ok, %{rows: [%{activity: "open_elsewhere"}]}} =
+             catalog(ctx, {:changes, s, cursor, 50})
+
+    later = System.os_time(:second) + 60
+    assert {:ok, []} = catalog(ctx, {:holders, s, %{"native_1" => :working}, later})
+    assert {:ok, [^task]} = catalog(ctx, {:holders, s, %{"native_1" => :quiet}, later})
+    assert [%{holder: "external", activity: "idle", restriction: nil}] = list(ctx, s)
+  end
+
+  test "only another app working in a checkout locks it for Fermix's turns, and the refusal says so",
+       ctx do
+    s = %{ctx.source | vendor: "claude"}
+    {:ok, [dir]} = Workspace.physical_roots([ctx.folder])
+    claude = &%{entry(&1, ctx) | agent: "claude", holder: "idle", cwd: dir, root: dir}
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    assert {:ok, 2} = catalog(ctx, {:page, s, [claude.(1), claude.(2)], nil, :complete})
+    assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
+    mine = Enum.find(list(ctx, s), &(&1.updated_at == 2)).task_id
+    assert {:ok, %{thread_id: thread, revision: rev}} = catalog(ctx, {:open, s, mine})
+
+    claim = %{
+      holder: thread,
+      source: :code,
+      roots: [dir],
+      cwd: dir,
+      generation: "lease",
+      actor: "phone",
+      home: "home1",
+      owner: "owner",
+      request_id: "request",
+      digest: "digest",
+      action: "continue",
+      expected_rev: rev,
+      folder_revision: 2,
+      vendor_config: %{},
+      profile: s.generation,
+      task_id: mine,
+      turn_id: "turn",
+      agent: "claude",
+      account_id: s.account_id,
+      folder_id: "folder",
+      limit: 1
+    }
+
+    begin = &MachineStore.operation({:turn, {:begin, &1}}, server: ctx.store)
+    later = System.os_time(:second) + 60
+    assert {:ok, [_]} = catalog(ctx, {:holders, s, %{"native_1" => :working}, later})
+    assert {:error, {:workspace_busy_elsewhere, ^dir}} = begin.(claim)
+    assert {:ok, [_]} = catalog(ctx, {:holders, s, %{"native_1" => :quiet}, later})
+    assert {:ok, {:new, _}} = begin.(claim)
   end
 
   test "a session Fermix keeps loaded stays Fermix's, whatever the live list or a read says",
@@ -358,12 +436,12 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, _} = machine.({:turn, {:settle, r, "completed", :idle}})
 
     later = System.os_time(:second) + 60
-    assert {:ok, []} = catalog(ctx, {:holders, s, ["native_2"], later})
+    assert {:ok, []} = catalog(ctx, {:holders, s, %{"native_2" => :working}, later})
     assert {:ok, _} = catalog(ctx, {:delta, s, [%{row | holder: "external", updated_at: 3}]})
     assert [%{holder: "idle", activity: "idle"}] = list(ctx, s)
 
     assert {:ok, :released} = machine.({:reaped, thread, "lease", "worker", 4242})
-    assert {:ok, [^task]} = catalog(ctx, {:holders, s, ["native_2"], later})
+    assert {:ok, [^task]} = catalog(ctx, {:holders, s, %{"native_2" => :working}, later})
   end
 
   # A Fermix turn whose agent gave its result while its process could not
@@ -391,14 +469,14 @@ defmodule FermixCore.Coding.CatalogTest do
     assert held.() == {"unknown", false}
     # Well after the turn ended, by the computer's own clock.
     later = System.os_time(:second) + 3600
-    assert {:ok, []} = catalog(ctx, {:holders, s, [], later})
+    assert {:ok, []} = catalog(ctx, {:holders, s, %{}, later})
     assert {:ok, _} = catalog(ctx, {:delta, s, [%{row | updated_at: 3}]})
     own = Map.merge(row, %{native_turn: "fermix-turn", updated_at: 4})
     assert {:ok, _} = catalog(ctx, {:delta, s, [own]})
     assert held.() == {"unknown", false}
 
     assert {:ok, :released} = machine.({:reaped, thread, r.generation, "worker", 4242})
-    assert {:ok, [^task]} = catalog(ctx, {:holders, s, [], later})
+    assert {:ok, [^task]} = catalog(ctx, {:holders, s, %{}, later})
     assert held.() == {"idle", true}
   end
 

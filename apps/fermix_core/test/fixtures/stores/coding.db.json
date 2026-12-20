@@ -283,7 +283,8 @@
       "fingerprint": "TEXT",
       "effective": "TEXT",
       "notify_turn": "TEXT",
-      "checked_stamp": "TEXT"
+      "checked_stamp": "TEXT",
+      "quiet": "INTEGER NOT NULL DEFAULT 0"
     },
     "coding_turns": {
       "turn_id": "TEXT PRIMARY KEY 1",
@@ -494,7 +495,7 @@
       }
     },
     "coding_threads": {
-      "sql": "CREATE TABLE coding_threads (\n  thread_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES coding_tasks ON DELETE CASCADE,\n  vendor TEXT NOT NULL, account_id TEXT NOT NULL, native_id TEXT,\n  role TEXT NOT NULL CHECK(role IN ('primary','review','helper')),\n  model_provider TEXT, model TEXT, mode TEXT, source TEXT NOT NULL,\n  parent_turn TEXT, cursor TEXT, observed_at INTEGER, holder TEXT NOT NULL DEFAULT 'unknown', source_path TEXT, fingerprint TEXT, effective TEXT, notify_turn TEXT, checked_stamp TEXT, UNIQUE(vendor,account_id,native_id)\n)",
+      "sql": "CREATE TABLE coding_threads (\n  thread_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES coding_tasks ON DELETE CASCADE,\n  vendor TEXT NOT NULL, account_id TEXT NOT NULL, native_id TEXT,\n  role TEXT NOT NULL CHECK(role IN ('primary','review','helper')),\n  model_provider TEXT, model TEXT, mode TEXT, source TEXT NOT NULL,\n  parent_turn TEXT, cursor TEXT, observed_at INTEGER, holder TEXT NOT NULL DEFAULT 'unknown', source_path TEXT, fingerprint TEXT, effective TEXT, notify_turn TEXT, checked_stamp TEXT, quiet INTEGER NOT NULL DEFAULT 0, UNIQUE(vendor,account_id,native_id)\n)",
       "indexes": {
         "coding_child_task": "CREATE INDEX coding_child_task ON coding_threads(task_id,role)",
         "coding_primary": "CREATE UNIQUE INDEX coding_primary ON coding_threads(task_id) WHERE role='primary'",

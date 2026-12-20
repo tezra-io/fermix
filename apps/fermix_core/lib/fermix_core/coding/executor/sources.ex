@@ -339,23 +339,25 @@ defmodule FermixCore.Coding.Executor.Sources do
   def claude_entry(path, source, active, opts)
       when is_binary(path) and is_map(source) and (is_list(active) or active == :passive) do
     with {:ok, header} <- Transcript.header(path) do
-      attrs = %{
-        holder: claude_holder(active, header.native_id),
-        agent: "claude",
-        archived: false
-      }
-
+      {holder, quiet} = claude_holder(active, header.native_id)
+      attrs = %{holder: holder, quiet: quiet, agent: "claude", archived: false}
       {:ok, header |> Map.merge(location(header.cwd, source, opts)) |> Map.merge(attrs)}
     end
   end
 
-  defp claude_holder(:passive, _id), do: nil
+  defp claude_holder(:passive, _id), do: {nil, nil}
 
   # Claude Code lists every live process on this computer, so a session it
-  # does not list is held by none and can be resumed. The resume itself
-  # still confirms the sole process before sending (ClaudeHost.claim/4).
-  defp claude_holder(active, id),
-    do: if(Enum.any?(active, &ClaudeHost.active?(&1, id)), do: "external", else: "idle")
+  # does not list is held by none and can be resumed, and one a process
+  # holds at its prompt takes a turn too. The resume itself still confirms
+  # that no other process works in it before sending (ClaudeHost.claim/4).
+  defp claude_holder(active, id) do
+    case Map.get(ClaudeHost.live(active), id) do
+      nil -> {"idle", false}
+      :working -> {"external", false}
+      :quiet -> {"external", true}
+    end
+  end
 
   defp location(cwd, source, opts) do
     case Folders.folder(cwd, source, opts) do

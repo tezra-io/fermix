@@ -25,4 +25,30 @@ defmodule FermixCore.Coding.ClaudeHostTest do
     assert ["--session-id", ^id | rest] = argv
     refute "--resume" in rest
   end
+
+  test "Claude Code's live list says which sessions a process holds, and which one it works in" do
+    entries = [
+      %{"sessionId" => "at-prompt", "pid" => 11, "status" => "idle"},
+      %{"sessionId" => "answering", "pid" => 12, "status" => "busy"},
+      %{"sessionId" => "both", "pid" => 13, "status" => "idle"},
+      %{"sessionId" => "both", "pid" => 14, "status" => "busy"},
+      %{"sessionId" => "new-word", "pid" => 15, "status" => "thinking"},
+      %{
+        "sessionId" => "background",
+        "kind" => "background",
+        "status" => "idle",
+        "state" => "running"
+      },
+      %{"sessionId" => "ended", "kind" => "background", "state" => "completed"},
+      %{"sessionId" => "closed", "pid" => 16, "status" => "stopped"}
+    ]
+
+    assert ClaudeHost.live(entries) == %{
+             "at-prompt" => :quiet,
+             "answering" => :working,
+             "both" => :working,
+             "new-word" => :working,
+             "background" => :working
+           }
+  end
 end
