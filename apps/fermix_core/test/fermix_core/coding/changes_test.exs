@@ -301,6 +301,61 @@ defmodule FermixCore.Coding.ChangesTest do
     assert File.ls(marks) == {:ok, []}
   end
 
+  # A partial clone fetches a missing object from its promisor remote, here
+  # one whose URL runs a command; Git before 2.45 ignores GIT_NO_LAZY_FETCH,
+  # so only the transports Code allows (none) keep it from running. The
+  # control proves the checkout's own Git would run it.
+  test "a partial clone's promisor remote never runs, for a missing blob or tree", ctx do
+    write(ctx.repo, %{"lib/deep/plan.md" => "Plant pears.\n", "lib/rules.md" => "Pick.\n"})
+    commit(ctx.repo)
+    marks = Path.join(ctx.base, "marks")
+    File.mkdir_p!(marks)
+
+    for {key, value} <- [
+          {"core.repositoryformatversion", "1"},
+          {"extensions.partialclone", "origin"},
+          {"remote.origin.url", "ext::sh -c touch% #{marks}/fetched"},
+          {"remote.origin.promisor", "true"},
+          {"protocol.ext.allow", "always"}
+        ],
+        do: git(ctx.repo, ["config", key, value])
+
+    write(ctx.repo, %{"lib/rules.md" => "Pick ripe fruit.\n"})
+    blob = ctx.repo |> git_out(~w(rev-parse HEAD:lib/rules.md)) |> String.trim()
+    tree = ctx.repo |> git_out(~w(rev-parse HEAD:lib/deep)) |> String.trim()
+    drop!(ctx.repo, blob)
+    attempt(ctx.repo, ["cat-file", "blob", blob])
+    assert File.ls(marks) == {:ok, ["fetched"]}
+    SafeRm.rm!(Path.join(marks, "fetched"))
+
+    assert {:error, _} = Changes.page(ctx.s, ctx.task, %{})
+    assert {:ok, _} = Changes.state(ctx.task, ctx.s.opts)
+    drop!(ctx.repo, tree)
+    assert {:error, _} = Changes.page(ctx.s, ctx.task, %{})
+    assert File.ls(marks) == {:ok, []}
+    attempt(ctx.repo, ~w(ls-tree -r HEAD))
+    assert File.ls(marks) == {:ok, ["fetched"]}
+  end
+
+  defp drop!(repo, oid),
+    do:
+      SafeRm.rm!(
+        Path.join([repo, ".git/objects", binary_part(oid, 0, 2), binary_part(oid, 2, 38)])
+      )
+
+  # The checkout's own Git, whatever it answers.
+  defp attempt(dir, args) do
+    opts = [
+      cwd: dir,
+      env_mode: :replace,
+      env: [{"HOME", dir}, {"GIT_CONFIG_NOSYSTEM", "1"}, {"PATH", "/usr/bin:/bin"}],
+      stderr: :discard,
+      timeout_ms: 10_000
+    ]
+
+    assert {:ok, %{}} = CommandRunner.run(System.find_executable("git"), ["-C", dir | args], opts)
+  end
+
   # The checkout the first test describes: at `lib/` a staged new file, a
   # modified text file and binary file, a deleted file, an exact rename and
   # an untracked file; besides them an ignored file, an excluded folder, a

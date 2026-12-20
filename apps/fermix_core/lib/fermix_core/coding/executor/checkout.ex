@@ -13,7 +13,13 @@ defmodule FermixCore.Coding.Executor.Checkout do
   @limit 4_194_304
   @git ~w(--no-pager --no-optional-locks --literal-pathspecs --no-replace-objects
           -c core.fsmonitor=false -c core.hooksPath=/dev/null)
+  # A partial clone's promisor remote is a URL the checkout names, such as
+  # `ext::` which runs a command. Git from 2.45 fetches nothing lazily; any
+  # Git allows only the transports GIT_ALLOW_PROTOCOL lists, whatever the
+  # checkout's `protocol.*.allow`. It lists one no Git has, since a port
+  # drops a variable whose value is empty.
   @env [
+    {"GIT_ALLOW_PROTOCOL", "none"},
     {"GIT_CONFIG_NOSYSTEM", "1"},
     {"GIT_CONFIG_GLOBAL", "/dev/null"},
     {"GIT_TERMINAL_PROMPT", "0"},
