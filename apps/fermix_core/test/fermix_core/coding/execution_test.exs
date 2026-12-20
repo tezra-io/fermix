@@ -461,6 +461,13 @@ defmodule FermixCore.Coding.ExecutionTest do
     {:ok, %{program: "/bin/sh", driver: "codex", argv: ["-c", script], cwd: task.cwd, env: %{}}}
   end
 
+  # `renewing_driver/3`, its script first writing every argument the CLI
+  # was started with after the script.
+  defp arguments_driver(task, request, opts) do
+    {:ok, %{argv: ["-c", script]} = launch} = renewing_driver(task, request, opts)
+    {:ok, %{launch | argv: ["-c", ~S(printf '%s\n' "$@" > launched) <> "\n" <> script]}}
+  end
+
   defp claude_resume(ctx, owners, extra_opts \\ [], fields \\ %{}, script \\ claude_script()) do
     s = ctx.phone
     {_, grant} = draft(s)
@@ -1334,7 +1341,7 @@ defmodule FermixCore.Coding.ExecutionTest do
        ctx do
     held = %{"shot_01" => {"shot.png", picture(40, 30)}, "notes_02" => {"notes.txt", "remember"}}
     {dir, files} = attaching(ctx, held)
-    s = %{ctx.phone | opts: Keyword.merge(ctx.opts, files ++ [prepare: &renewing_driver/3])}
+    s = %{ctx.phone | opts: Keyword.merge(ctx.opts, files ++ [prepare: &arguments_driver/3])}
     {start, grant} = draft(s)
     assert {:ok, _} = Service.call(s, grant)
     req = Map.put(start, "attach_ids", ["shot_01", "notes_02"])
@@ -1355,6 +1362,9 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     assert text ==
              "one confidential instruction\n\nAttached files:\n- notes.txt: #{turn}/notes.txt"
+
+    # Codex reads the copy in its sandbox, as any file: its launch is as it was.
+    assert launched(ctx) == []
 
     ended(ctx, s, id)
     assert File.ls!(dir) == []
@@ -1393,6 +1403,67 @@ defmodule FermixCore.Coding.ExecutionTest do
     ended(ctx, s, id)
     assert File.ls!(dir) == []
   end
+
+  # Claude Code reads a file outside the session's folders only on a rule
+  # or after asking: the turn launches with one rule for each file its
+  # message names, by that file's own path, and none for a picture, which
+  # it is sent whole.
+  test "Claude reads the files its message names without asking, and nothing more", ctx do
+    held = %{"shot_01" => {"shot.png", picture(64, 48)}, "notes_02" => {"notes.txt", "remember"}}
+    {dir, files} = attaching(ctx, held)
+    script = claude_script(~S(printf '%s\n' "$@" > launched))
+    named = %{"attach_ids" => ["shot_01", "notes_02"]}
+    {s, id} = claude_resume(ctx, "sole", files, named, script)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+
+    assert [%{"message" => %{"content" => [%{"type" => "image"}, %{"text" => text}]}}] =
+             read_requests(ctx.project, "sent")
+
+    assert "Private follow-up\n\nAttached files:\n- notes.txt: " <> notes = text
+    assert Path.dirname(Path.dirname(notes)) == dir and Path.basename(notes) == "notes.txt"
+
+    assert launched(ctx) == ["--resume", "thread-a", "--allowedTools", "Read(/" <> notes <> ")"]
+
+    ended(ctx, s, id)
+    assert File.ls!(dir) == []
+  end
+
+  # A kept session's CLI was started without the rule a new file needs.
+  test "a Send with a file Claude must read unloads its kept session and loads it with the rule",
+       ctx do
+    {dir, files} = attaching(ctx, %{"notes_02" => {"notes.txt", "remember"}})
+    script = claude_script(~S(printf '%s\n' "$@" > launched)) <> "IFS= read -r next\n"
+    {s, id} = claude_resume(ctx, "sole", files, %{}, script)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert [{pid, _}] = Registry.lookup(ctx.opts[:active], {s.home, s.executor_id, s.owner, id})
+    assert %{rest: {:idle, _}} = :sys.get_state(pid)
+    assert launched(ctx) == ["--resume", "thread-a"]
+    ref = Process.monitor(pid)
+
+    follow_up =
+      request(s, "turn", %{
+        "intent" => "continue",
+        "task_id" => id,
+        "text" => "And these notes",
+        "expected_rev" => detail(s, id)["revision"],
+        "attach_ids" => ["notes_02"]
+      })
+
+    assert {:ok, %{"task_id" => ^id}} = Service.call(s, follow_up)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+
+    assert [_, %{"message" => %{"content" => [%{"text" => text}]}}] =
+             read_requests(ctx.project, "sent")
+
+    assert "And these notes\n\nAttached files:\n- notes.txt: " <> notes = text
+    assert Path.dirname(Path.dirname(notes)) == dir
+    assert launched(ctx) == ["--resume", "thread-a", "--allowedTools", "Read(/" <> notes <> ")"]
+  end
+
+  # Every argument the scripted CLI's latest launch was started with.
+  defp launched(ctx),
+    do: ctx.project |> Path.join("launched") |> File.read!() |> String.split("\n", trim: true)
 
   test "a file the turn cannot take starts nothing, keeps no copy and says which and why", ctx do
     held = %{

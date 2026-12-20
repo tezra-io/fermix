@@ -444,6 +444,11 @@ defmodule FermixCore.Coding.Executor.Attachments do
     if images == [], do: record, else: Map.put(record, :images, images)
   end
 
+  @doc "The copies a turn's agent reads by their paths: every one not sent as a picture."
+  @spec named(taken() | nil) :: [String.t()]
+  def named(nil), do: []
+  def named(%{files: files}) when is_list(files), do: for(%{image: nil, path: p} <- files, do: p)
+
   @doc """
   The folder the home's media store copies a message's files into, under
   this computer's Fermix home (`opts[:home]`): the media store's

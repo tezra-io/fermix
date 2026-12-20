@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.Executor.Execution do
   """
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Capacity
+  alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Live
@@ -47,6 +48,7 @@ defmodule FermixCore.Coding.Executor.Execution do
          {:ok, attached} <- Attachments.take(s, req, task.agent) do
       extra = %{attached: attached, host: host, displace: round == 1}
       claim = Map.merge(claim(s, req, task, program, limit), extra)
+      program = readable(program, claim)
       retry(s, req, round, reserve(s, req, claim, program, Live.loaded(s, task)))
     else
       false -> {:error, :not_authorized}
@@ -232,12 +234,28 @@ defmodule FermixCore.Coding.Executor.Execution do
       else: launch(s, req, c, program)
   end
 
+  # A Claude turn reads each file its message names by that file's own
+  # path, without asking: Claude Code asks before it reads outside the
+  # session's folders. Codex reads the copy in its sandbox as any file.
+  defp rules(%{agent: "claude", attached: attached}),
+    do: ClaudeHost.readable(Attachments.named(attached))
+
+  defp rules(_c), do: []
+
+  defp readable(program, c) do
+    case rules(c) do
+      [] -> program
+      flags -> Map.update!(program, :argv, &(&1 ++ flags))
+    end
+  end
+
   # A follow-up runs in a kept session only with what that session was
-  # loaded with; any other choice loads the session afresh.
+  # loaded with; any other choice, or a file its CLI must be let read,
+  # loads the session afresh.
   defp reusable?(_c, nil), do: false
 
   defp reusable?(c, loaded) do
-    c.action == "continue" and c.permissions == loaded.permissions and
+    c.action == "continue" and rules(c) == [] and c.permissions == loaded.permissions and
       c.effort in [nil, loaded.effort] and (is_nil(c.model) or c.model in loaded.models) and
       c.fingerprint == loaded.fingerprint
   end

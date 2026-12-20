@@ -246,4 +246,15 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
 
   defp flag(_, nil), do: []
   defp flag(name, value) when is_binary(value) and value != "", do: [name, value]
+
+  @doc """
+  The flags that let a turn read exactly the files at `paths` without
+  asking: one Claude Code allow rule for each, naming its absolute path as
+  Claude Code writes one (`//` and the path), never a folder or a pattern.
+  """
+  @spec readable([String.t()]) :: [String.t()]
+  def readable([]), do: []
+
+  def readable(paths) when is_list(paths),
+    do: ["--allowedTools" | Enum.map(paths, fn "/" <> _ = path -> "Read(/" <> path <> ")" end)]
 end
