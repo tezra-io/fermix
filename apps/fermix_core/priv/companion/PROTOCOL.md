@@ -2422,7 +2422,20 @@ project. The home checks the destination and the executor checks the
 folder grant. The receipt preserves the project ID at creation.
 `coding_update` can change title, pin, archive or grouping on an idle
 task. Set `ungrouped` to true to clear its explicit assignment. Use
-the same task ID for filtered lists and All.
+the same task ID for filtered lists and All. A `title` reaches the CLI's
+own session first, so Claude Code's `/resume` list and Codex's thread
+list show the same name, and the task's title changes only once the CLI
+has taken it; an update without a `title` starts no CLI. A refused rename
+changes nothing in the update, its pin, archive or grouping included:
+`rename_refused` means the CLI answered the name with an error,
+`external_writer` that another app works in the Claude Code session (one
+holding it at its prompt does not refuse), `turn_active` that a turn runs
+or starts there, `stale_revision` that the task changed, and
+`cli_unavailable`, `unverified_cli`, `resume_unconfirmed` or
+`worker_unavailable` that the CLI could not be asked. While a Claude Code
+session's rename runs, a Send to it is refused `turn_active`. A session
+whose CLI has not yet named a session of its own is renamed in Code
+alone.
 
 ### Stream positions and usage
 

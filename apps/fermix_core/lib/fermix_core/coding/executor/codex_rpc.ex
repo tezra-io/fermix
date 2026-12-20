@@ -9,7 +9,7 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
   alias FermixCore.Coding.Executor.WorkerManager
 
   @client %{name: "fermix", title: "Fermix", version: "1"}
-  @methods ~w(account/read account/login/start account/login/cancel thread/list thread/read thread/turns/list model/list config/read configRequirements/read)
+  @methods ~w(account/read account/login/start account/login/cancel thread/list thread/read thread/turns/list thread/name/set model/list config/read configRequirements/read)
   # How long each reply may take, initialize's included.
   @reply_ms 10_000
   # The close: its cancel reaches the worker within WorkerManager's 5 s call bound.

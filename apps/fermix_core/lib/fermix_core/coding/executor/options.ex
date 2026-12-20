@@ -145,7 +145,9 @@ defmodule FermixCore.Coding.Executor.Options do
     end
   end
 
-  defp vendor_opts(s) do
+  @doc "The options a vendor CLI of scope `s` runs with: its vendor settings and the scope's worker."
+  @spec vendor_opts(map()) :: keyword()
+  def vendor_opts(%{opts: opts} = s) when is_list(opts) do
     vendor = Keyword.get(s.opts, :vendor_opts, [])
     Keyword.merge(vendor, Keyword.take(s.opts, [:worker]))
   end

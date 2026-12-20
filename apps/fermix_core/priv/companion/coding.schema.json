@@ -260,6 +260,7 @@
         "quota",
         "rate_limited",
         "reader_stalled",
+        "rename_refused",
         "request_conflict",
         "request_failed",
         "restart_pending",

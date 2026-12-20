@@ -771,6 +771,9 @@ defmodule FermixCore.Coding.ExecutionTest do
         *'"method":"thread/start"'*|*'"method":"thread/resume"'*)
           printf '%s' "$PWD" > "$HOME/thread-cwd"
           printf '{"id":%s,"result":{"thread":{"id":"codex-thread"},"cwd":"%s","approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly"},"model":"gpt","modelProvider":"openai"}}\n' "$id" "$PWD" ;;
+        *'"method":"thread/name/set"'*)
+          printf '%s\n' "$line" >> "$HOME/names"
+          printf '{"id":%s,"result":{}}\n' "$id" ;;
         *'"method":"turn/start"'*)
           printf '%s\n' "$line" >> "$PWD/sent"
           printf '{"id":%s,"result":{"turn":{"id":"turn-%s"}}}\n' "$id" "$id"
@@ -781,15 +784,14 @@ defmodule FermixCore.Coding.ExecutionTest do
     """
   end
 
-  # The client with that CLI installed, every check and probe run for real;
-  # the check reads the CLI's own account and names it as the fixture's.
-  defp codex_client(ctx) do
+  # That CLI, installed as the only Codex a client finds.
+  defp codex_vendor(ctx) do
     host = ctx.opts[:home]
     cli = Path.join(host, "codex")
     File.write!(cli, codex_cli())
     File.chmod!(cli, 0o700)
 
-    vendor = [
+    [
       worker: ctx.opts[:worker],
       home: host,
       user: "fixture",
@@ -800,6 +802,19 @@ defmodule FermixCore.Coding.ExecutionTest do
         if File.exists?(file), do: file
       end
     ]
+  end
+
+  # Client `s` with that CLI installed, so a rename reaches the session's
+  # own Codex thread (`Rename`), which records it in `names`.
+  defp naming(s, ctx), do: %{s | opts: Keyword.put(s.opts, :vendor_opts, codex_vendor(ctx))}
+
+  defp names(ctx),
+    do: read_requests(ctx.opts[:home], "names") |> Enum.map(& &1["params"])
+
+  # The client with that CLI installed, every check and probe run for real;
+  # the check reads the CLI's own account and names it as the fixture's.
+  defp codex_client(ctx) do
+    vendor = codex_vendor(ctx)
 
     check = fn agent, opts ->
       case Host.check(agent, Keyword.delete(opts, :expected_account)) do
@@ -1935,7 +1950,7 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     assert_receive {:coding_activity, _, ^task, :interrupted}, 15_000
     name = %{"task_id" => task, "expected_rev" => revision.(), "title" => "Checkout fix"}
-    assert {:ok, _} = Service.call(ctx.phone, request(ctx.phone, "update", name))
+    assert {:ok, _} = Service.call(naming(ctx.phone, ctx), request(ctx.phone, "update", name))
     d = ctx.desktop
 
     assert {:ok, %{"notices" => [notice]}} = Service.call(d, request(d, "inbox"))
@@ -2543,7 +2558,8 @@ defmodule FermixCore.Coding.ExecutionTest do
         "archived" => true
       })
 
-    assert {:ok, %{"task_id" => ^id}} = Service.call(ctx.desktop, update)
+    assert {:ok, %{"task_id" => ^id}} = Service.call(naming(ctx.desktop, ctx), update)
+    assert [%{"threadId" => "session-A", "name" => "Manual label"}] = names(ctx)
     replay = request(ctx.phone, "status", %{"original_request_id" => turn["request_id"]})
     assert {:ok, %{"task_id" => ^id, "project_id" => ^project}} = Service.call(ctx.phone, replay)
     assert {:ok, %{"rows" => []}} = Service.call(ctx.desktop, filtered)
@@ -2585,7 +2601,7 @@ defmodule FermixCore.Coding.ExecutionTest do
         "title" => "Mine"
       })
 
-    assert {:ok, _} = Service.call(s, edit)
+    assert {:ok, _} = Service.call(naming(s, ctx), edit)
     {:ok, all} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
     source = Enum.find(all, &(&1.vendor == "codex"))
     {:ok, folder} = Folders.folder(ctx.project, source, ctx.opts)
@@ -2639,7 +2655,8 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:ok, 1} = discovered.("Harvest totals")
     assert %{"title" => "Harvest totals"} = view = detail(s, id)
     rename = %{"task_id" => id, "expected_rev" => view["revision"], "title" => "Mine"}
-    assert {:ok, _} = Service.call(s, request(s, "update", rename))
+    assert {:ok, _} = Service.call(naming(s, ctx), request(s, "update", rename))
+    assert [%{"threadId" => "session-A", "name" => "Mine"}] = names(ctx)
     assert {:ok, 0} = discovered.("Later name")
     assert %{"title" => "Mine"} = detail(s, id)
   end

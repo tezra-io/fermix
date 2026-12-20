@@ -69,7 +69,9 @@ defmodule FermixCore.Coding.Executor.Execution do
   defp retry(_s, _req, _round, {:unload, _pid, refusal}), do: {:error, refusal}
   defp retry(_s, _req, _round, result), do: result
 
-  defp unloaded?(pid) do
+  @doc "Whether a kept session's owner `pid` ended within the wait a Send gives it."
+  @spec unloaded?(pid()) :: boolean()
+  def unloaded?(pid) when is_pid(pid) do
     ref = Process.monitor(pid)
 
     receive do

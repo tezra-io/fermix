@@ -17,6 +17,7 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Executor.Preview
   alias FermixCore.Coding.Executor.Reference
+  alias FermixCore.Coding.Executor.Rename
   alias FermixCore.Coding.Executor.Review
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.Spec
@@ -109,8 +110,13 @@ defmodule FermixCore.Coding.Executor do
   def call(scope, %{"type" => "coding_destination", "folder_id" => id}),
     do: destination(scope, id)
 
+  # A name reaches the CLI's own session before it is the owner's (`Rename`).
   def call(scope, %{"type" => "coding_update", "task_id" => id} = req) do
-    with {:ok, _} <- task(scope, id), do: catalog(scope, {:update, scope, req})
+    with {:ok, task} <- task(scope, id) do
+      if Map.has_key?(req, "title"),
+        do: Rename.call(scope, task, req),
+        else: catalog(scope, {:update, scope, req})
+    end
   end
 
   def call(scope, %{"type" => "coding_folders"} = request), do: Folders.page(scope, request)

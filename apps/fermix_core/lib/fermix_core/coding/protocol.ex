@@ -452,6 +452,8 @@ defmodule FermixCore.Coding.Protocol do
     "no_coding_agent" =>
       "No coding CLI is installed on that computer. Install one and check again.",
     "request_failed" => "The coding CLI did not answer this request. Check it on that computer.",
+    "rename_refused" =>
+      "The coding CLI did not accept this name, so the session keeps its name. Check the session on that computer.",
     "login_pending" =>
       "A sign-in is already waiting on that computer. Finish or cancel it first.",
     "login_failed" => "The sign-in did not finish. Start it again.",

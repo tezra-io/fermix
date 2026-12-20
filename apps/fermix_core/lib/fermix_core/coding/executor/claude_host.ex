@@ -1,7 +1,8 @@
 defmodule FermixCore.Coding.Executor.ClaudeHost do
   @moduledoc """
   Ask Claude Code which account model choices and native mode apply on
-  the executor. The sessionless capability probe sends no user message.
+  the executor, and name a session in Claude Code itself. Neither the
+  sessionless capability probe nor a rename sends a user message.
   """
   alias FermixCoding.Claude
   alias FermixCoding.Driver
@@ -20,6 +21,9 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   # wait, then the close, whose cancel reaches the worker within
   # WorkerManager's 5 s call bound.
   @probe_ms 2 * @reply_ms + 5_000
+  # A rename's whole session: initialize and rename_session at their reply
+  # wait, then the close.
+  @rename_ms 2 * @reply_ms + 5_000
 
   @spec probe(map(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def probe(task, exe, opts) when is_map(task) and is_binary(exe) and is_list(opts) do
@@ -53,6 +57,50 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   # A probe that could not start names its step for the log (`Provider`).
   defp opened({:error, reason}), do: {:error, {"open", reason}}
   defp opened(started), do: started
+
+  @doc """
+  Name Claude Code's own session `title`, as its `/rename` does, so its
+  `/resume` list shows the name: a CLI resumes the session, takes
+  initialize, then rename_session, and is closed before it hears anything
+  else. Claude Code writes the name into the session's transcript. A
+  session another app works in is refused before the CLI starts; one that
+  app holds quietly at its prompt is not. A failed step comes back named
+  for the caller's log.
+  """
+  @spec rename(map(), String.t(), String.t(), keyword()) :: :ok | {:error, term()}
+  def rename(%{native_id: id, cwd: cwd} = task, exe, title, opts)
+      when is_binary(id) and is_binary(cwd) and is_binary(exe) and is_binary(title) and
+             is_list(opts) do
+    worker = Keyword.get(opts, :worker, WorkerManager)
+
+    with :ok <- exclusive(task, exe, opts),
+         {:ok, spec} <- Native.setup("claude", exe, @argv ++ ["--resume", id], opts),
+         session = %{
+           spec
+           | cwd: cwd,
+             mode: "account",
+             max_output_bytes: 8_388_608,
+             timeout_ms: @rename_ms
+         },
+         {:ok, stream} <- opened(WorkerManager.start(session, worker)) do
+      mon = Process.monitor(stream.host)
+
+      try do
+        named(%{stream: stream, monitor: mon, rest: ""}, title)
+      after
+        Native.close(stream, mon)
+      end
+    end
+  end
+
+  defp named(conn, title) do
+    with {:ok, _, next} <- step("initialize", request(conn, "initialize")),
+         {:ok, _, _} <- step("rename", request(next, "rename_session", %{title: title})),
+         do: :ok
+  end
+
+  defp step(_name, {:ok, _, _} = answered), do: answered
+  defp step(name, {:error, reason}), do: {:error, {name, reason}}
 
   defp exclusive(%{native_id: nil}, _, _), do: :ok
 
@@ -178,9 +226,11 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
     }
   end
 
-  defp request(conn, method) do
+  # A success answers with its `response`, or with none when the request
+  # has nothing to return (rename_session).
+  defp request(conn, method, fields \\ %{}) do
     id = Protocol.id()
-    msg = %{type: "control_request", request_id: id, request: %{subtype: method}}
+    msg = %{type: "control_request", request_id: id, request: Map.put(fields, :subtype, method)}
 
     with :ok <- WorkerManager.input(conn.stream, Jason.encode!(msg) <> "\n") do
       Probe.next(
@@ -188,9 +238,9 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
         fn
           %{
             "type" => "control_response",
-            "response" => %{"request_id" => ^id, "subtype" => "success", "response" => response}
+            "response" => %{"request_id" => ^id, "subtype" => "success"} = answer
           } ->
-            {:done, response}
+            {:done, answer["response"]}
 
           %{"type" => "control_response", "response" => %{"request_id" => ^id}} ->
             {:error, :request_failed}

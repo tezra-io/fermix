@@ -7,6 +7,7 @@ defmodule FermixCore.Coding.SessionLimitTest do
   alias FermixCore.Coding.Executor.History
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Provider
+  alias FermixCore.Coding.Executor.Rename
   alias FermixCore.Coding.Executor.Sources
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixTestSupport.SafeRm
@@ -25,9 +26,11 @@ defmodule FermixCore.Coding.SessionLimitTest do
     for {agent, line} <- [{"codex", "codex-cli 0.177.4"}, {"claude", "2.1.346 (Claude Code)"}] do
       file = Path.join(home, agent)
 
+      # Claude Code lists no other process; every session exits at once.
       File.write!(
         file,
-        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '#{line}'; exit 0; fi\nexit 3\n"
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '#{line}'; exit 0; fi\n" <>
+          "if [ \"$1\" = agents ]; then echo '[]'; exit 0; fi\nexit 3\n"
       )
 
       File.chmod!(file, 0o700)
@@ -107,6 +110,29 @@ defmodule FermixCore.Coding.SessionLimitTest do
     task = %{agent: "claude", cli_version: "2.1.346", native_id: nil, cwd: ctx.home}
     assert {:error, :unverified_cli} = Provider.inspect_agent(task, ctx.opts)
     assert_covers(launched("claude"), 25_000, 2)
+  end
+
+  # initialize, then rename_session, in the session Claude Code resumes.
+  test "a Claude rename covers both its requests", ctx do
+    cwd = ctx.home
+    path = Path.join([ctx.home, "claude-state", "projects", "home", @id <> ".jsonl"])
+    File.mkdir_p!(Path.dirname(path))
+
+    File.write!(
+      path,
+      Jason.encode!(%{type: "user", sessionId: @id, uuid: "u1", cwd: cwd}) <> "\n"
+    )
+
+    task = %{agent: "claude", native_id: @id, cwd: cwd, source_path: path}
+    assert {:error, :unverified_cli} = Rename.cli(task, "Pear count", ctx.opts)
+    assert_covers(launched("claude"), 25_000, 2)
+  end
+
+  # initialize, then thread/name/set.
+  test "a Codex rename covers its one call", ctx do
+    task = %{agent: "codex", native_id: "session", cwd: ctx.home}
+    assert {:error, :unverified_cli} = Rename.cli(task, "Pear count", ctx.opts)
+    assert_covers(launched("codex"), 25_000, 2)
   end
 
   # initialize, then up to five thread/list pages (Discovery). The open fails
