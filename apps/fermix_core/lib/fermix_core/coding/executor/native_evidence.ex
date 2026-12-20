@@ -180,14 +180,34 @@ defmodule FermixCore.Coding.Executor.NativeEvidence do
   end
 
   defp descends?(_tree, _entry, _turn, 0), do: false
-  defp descends?(_tree, %{"parentUuid" => id}, id, _left), do: true
 
-  defp descends?(tree, %{"parentUuid" => parent}, turn, left) when is_binary(parent) do
-    row = tree[parent]
-    not Transcript.prompt?(row) and descends?(tree, row, turn, left - 1)
+  defp descends?(tree, entry, turn, left) do
+    case parent(entry) do
+      ^turn ->
+        true
+
+      id when is_binary(id) ->
+        row = tree[id]
+        not Transcript.prompt?(row) and descends?(tree, row, turn, left - 1)
+
+      _ ->
+        false
+    end
   end
 
-  defp descends?(_, _, _, _), do: false
+  # A compaction starts the chain again; its boundary names the record the
+  # chain continues from, so a turn that ran through one still reaches its
+  # prompt.
+  defp parent(%{
+         "type" => "system",
+         "subtype" => "compact_boundary",
+         "parentUuid" => nil,
+         "logicalParentUuid" => id
+       }),
+       do: id
+
+  defp parent(%{"parentUuid" => id}), do: id
+  defp parent(_), do: nil
 
   defp valid_id?(id), do: is_binary(id) and byte_size(id) in 1..256
 

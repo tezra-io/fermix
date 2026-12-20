@@ -716,6 +716,45 @@ defmodule FermixCore.Coding.HistoryTest do
     end
   end
 
+  test "a compaction's summary is not the owner's: the compaction shows once and the turn goes on",
+       ctx do
+    summary =
+      "This session is being continued from a previous conversation that ran out of context."
+
+    rows = [
+      %{type: "user", uuid: "user-1", message: %{content: "Question"}},
+      %{type: "assistant", uuid: "reply-1", message: %{content: "Working"}},
+      %{type: "system", subtype: "compact_boundary", uuid: "boundary-1"},
+      %{
+        type: "user",
+        uuid: "summary-1",
+        isCompactSummary: true,
+        isVisibleInTranscriptOnly: true,
+        message: %{content: summary}
+      },
+      %{type: "assistant", uuid: "reply-2", message: %{content: "Answer"}}
+    ]
+
+    line = &(Jason.encode!(Map.merge(&1, %{sessionId: @id, cwd: ctx.root})) <> "\n")
+    File.write!(ctx.task.source_path, Enum.map_join(rows, "", line))
+
+    for client <- [:phone, :desktop] do
+      assert {:ok, %{items: [asked, working, %{kind: "compaction"}, answer]}} =
+               History.page(ctx.task, client, %{}, ctx.opts)
+
+      assert %{kind: "user", text: "Question"} = asked
+      assert asked.turn_ref == working.turn_ref and working.turn_ref == answer.turn_ref
+    end
+
+    assert {:ok, %{native_turn: "user-1"}} = Transcript.header(ctx.task.source_path)
+
+    refute Transcript.prompt?(%{
+             "type" => "user",
+             "isCompactSummary" => true,
+             "message" => %{"content" => summary}
+           })
+  end
+
   test "a prompt that shows its pictures before its words opens its own turn", ctx do
     picture = %{type: "image", source: %{type: "base64", media_type: "image/png", data: "AAAA"}}
     words = %{type: "text", text: "This one"}

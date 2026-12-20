@@ -568,6 +568,22 @@ defmodule FermixCoding.ClaudeTest do
     {s, final}
   end
 
+  test "a compaction shows once, and the summary it carries forward is never the owner's" do
+    {s, id} = running()
+    boundary = %{"type" => "system", "subtype" => "compact_boundary", "session_id" => id}
+    assert {:ok, s, [{:event, %{"kind" => "compaction"}}]} = Claude.native(s, boundary)
+    text = "This session is being continued from a previous conversation."
+
+    summary = %{
+      "type" => "user",
+      "session_id" => id,
+      "isCompactSummary" => true,
+      "message" => %{"role" => "user", "content" => [%{"type" => "text", "text" => text}]}
+    }
+
+    assert {:ok, _, []} = Claude.native(s, summary)
+  end
+
   test "a Bash step names its command when it starts, and its result names the call" do
     {s, id} = running()
     input = %{"command" => "python3 -m unittest -v test_tip", "description" => "Run the tests"}

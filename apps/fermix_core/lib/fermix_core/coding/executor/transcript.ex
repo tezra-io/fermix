@@ -118,6 +118,7 @@ defmodule FermixCore.Coding.Executor.Transcript do
   @spec prompt?(term()) :: boolean()
   def prompt?(%{"isMeta" => true}), do: false
   def prompt?(%{"isSidechain" => true}), do: false
+  def prompt?(%{"isCompactSummary" => true}), do: false
   def prompt?(%{"origin" => %{"kind" => "task-notification"}}), do: false
 
   def prompt?(%{"type" => "user", "message" => %{"content" => text}}) when is_binary(text),

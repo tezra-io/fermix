@@ -2489,7 +2489,9 @@ command's first line, or the files it touched). A file is named relative
 to the session's folder, or by its name alone when it lies outside, so no
 folder above the session's is named for it. The phone receives no
 `summary`. A compaction of the agent's context is a `compaction` item,
-live and in history, from either agent, and is not a call.
+live and in history, from either agent, and is not a call. It stands for
+the summary the agent carries forward, which Claude Code writes in the
+owner's voice: that summary is never a `user` item and never opens a turn.
 
 The agent's own checklist for a turn (Claude Code's todo list, Codex's
 turn plan) is a `checklist` item with `steps`, each `{text, state}` with

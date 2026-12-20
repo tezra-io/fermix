@@ -214,11 +214,14 @@ defmodule FermixCoding.Items do
        ),
        do: if(row["isSidechain"] == true, do: [], else: answered(id, result, answer, row))
 
+  # Claude Code writes the summary a compaction carries forward in the
+  # owner's voice; the compaction item stands for it, so it is never shown.
   defp claude_items(%{"type" => role, "message" => %{"content" => body}} = row, place)
        when role in ["user", "assistant"] do
-    if row["isMeta"] == true or row["isSidechain"] == true or synthetic?(row),
-      do: [],
-      else: content(body, role, Map.put(place, :at, time(row["timestamp"])))
+    if row["isMeta"] == true or row["isSidechain"] == true or row["isCompactSummary"] == true or
+         synthetic?(row),
+       do: [],
+       else: content(body, role, Map.put(place, :at, time(row["timestamp"])))
   end
 
   defp claude_items(%{"type" => "system", "subtype" => "compact_boundary"}, _),

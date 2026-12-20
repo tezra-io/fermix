@@ -103,6 +103,64 @@ defmodule FermixCore.Coding.NativeEvidenceTest do
     end
   end
 
+  test "a Claude turn that ran through a compaction descends from its prompt, never the summary",
+       c do
+    t = %{c.task | agent: "claude", source_path: Path.join(c.root, c.task.native_id <> ".jsonl")}
+    row = &Map.merge(%{sessionId: t.native_id, cwd: c.root, isSidechain: false}, &1)
+    user = row.(%{type: "user", uuid: "u1", message: %{content: "a private prompt"}})
+
+    step =
+      row.(%{
+        type: "assistant",
+        uuid: "a1",
+        parentUuid: "u1",
+        message: %{stop_reason: "tool_use"}
+      })
+
+    boundary =
+      row.(%{
+        type: "system",
+        subtype: "compact_boundary",
+        uuid: "b1",
+        parentUuid: nil,
+        logicalParentUuid: "a1"
+      })
+
+    kept = row.(%{type: "attachment", uuid: "k1", parentUuid: "b1"})
+
+    summary =
+      row.(%{
+        type: "user",
+        uuid: "s1",
+        parentUuid: "k1",
+        isCompactSummary: true,
+        isVisibleInTranscriptOnly: true,
+        message: %{content: "This session is being continued from a previous conversation."}
+      })
+
+    answer =
+      row.(%{
+        type: "assistant",
+        uuid: "a2",
+        parentUuid: "s1",
+        message: %{stop_reason: "end_turn"}
+      })
+
+    marker = %{type: "last-prompt", sessionId: t.native_id, leafUuid: "a2"}
+    save(t, [user, step, boundary, kept, summary, answer, marker])
+
+    assert {:ok, %{native_turn: "u1", outcome: "completed"}} =
+             NativeEvidence.read(t, nil, dir: c.root)
+
+    assert {:ok, %{outcome: "completed"}} = NativeEvidence.read(t, "u1", dir: c.root)
+    assert {:error, :unverified_turn} = NativeEvidence.read(t, "s1", dir: c.root)
+
+    for broken <- [Map.delete(boundary, :logicalParentUuid), %{boundary | logicalParentUuid: "x"}] do
+      save(t, [user, step, broken, kept, summary, answer, marker])
+      assert {:ok, %{outcome: :running}} = NativeEvidence.read(t, "u1", dir: c.root)
+    end
+  end
+
   test "partial or outside records cannot verify a turn", c do
     save(c.task, [
       %{type: "event_msg", payload: %{type: "task_complete", turn_id: "t1", completed_at: 1}}
