@@ -8,6 +8,12 @@ defmodule FermixCore.Coding.Executor.Discovery do
 
   alias FermixCore.Harness.MachineStore
 
+  @pages 5
+
+  @doc "How many source pages one job reads at most."
+  @spec pages() :: pos_integer()
+  def pages, do: @pages
+
   @spec batch(map(), GenServer.server(), function(), function(), String.t() | nil) ::
           {:ok, map()} | {:error, term()}
   def batch(source, store, fetch, current \\ fn -> true end, incomplete \\ nil)
@@ -22,7 +28,7 @@ defmodule FermixCore.Coding.Executor.Discovery do
         incomplete: incomplete
       }
 
-      scan(job, cursor, [], 0, 5)
+      scan(job, cursor, [], 0, @pages)
     end
   end
 

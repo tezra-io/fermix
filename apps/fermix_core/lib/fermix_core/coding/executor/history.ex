@@ -322,8 +322,10 @@ defmodule FermixCore.Coding.Executor.History do
 
   defp read(%{agent: "codex", native_id: id} = task, client, {cursor, mark}, opts, nil)
        when is_binary(id) do
+    session = Keyword.put(opts, :timeout_ms, CodexRPC.session_ms(codex_exchanges(task)))
+
     with {:ok, exe} <- Vendors.binary("codex", opts),
-         {:ok, conn} <- CodexRPC.open(exe, opts) do
+         {:ok, conn} <- CodexRPC.open(exe, session) do
       try do
         with {:ok, page} <- read_codex(conn, task, client, cursor, mark), do: {:ok, page, nil}
       after
@@ -552,6 +554,11 @@ defmodule FermixCore.Coding.Executor.History do
     with {:ok, thread, next} <- codex_thread(conn, task),
          do: codex_pages(next, task, client, {thread, cursor}, mark, 0)
   end
+
+  # A read's calls after initialize: the thread's own read, or its helper's
+  # lookup a page at a time, then every page it seeks.
+  defp codex_exchanges(%{helper: use}) when is_binary(use), do: @helper_pages + @codex_seek
+  defp codex_exchanges(_task), do: 1 + @codex_seek
 
   defp codex_pages(_conn, _task, _client, _at, _mark, @codex_seek), do: {:error, :stale_page}
 

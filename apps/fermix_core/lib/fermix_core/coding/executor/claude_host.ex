@@ -14,6 +14,12 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
 
   @argv ~w(-p --verbose --input-format stream-json --output-format stream-json --include-partial-messages
            --permission-prompt-tool stdio --permission-prompts host)
+  # How long each control request's reply may take.
+  @reply_ms 10_000
+  # The probe's whole session: initialize and get_settings at their reply
+  # wait, then the close, whose cancel reaches the worker within
+  # WorkerManager's 5 s call bound.
+  @probe_ms 2 * @reply_ms + 5_000
 
   @spec probe(map(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def probe(task, exe, opts) when is_map(task) and is_binary(exe) and is_list(opts) do
@@ -30,7 +36,8 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
            spec
            | cwd: Keyword.get(opts, :probe_dir, task.cwd),
              mode: "account",
-             max_output_bytes: 8_388_608
+             max_output_bytes: 8_388_608,
+             timeout_ms: @probe_ms
          },
          {:ok, stream} <- opened(WorkerManager.start(inspect, worker)) do
       mon = Process.monitor(stream.host)
@@ -194,7 +201,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
           _ ->
             :skip
         end,
-        10_000
+        @reply_ms
       )
     end
   end

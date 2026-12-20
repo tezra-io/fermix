@@ -20,7 +20,7 @@ defmodule FermixCore.Coding.Executor.Sources do
 
   @spec scan(map(), GenServer.server(), keyword()) :: {:ok, map()} | {:error, term()}
   def scan(%{vendor: "codex"} = source, store, opts) when is_list(opts) do
-    with {:ok, conn} <- codex_app(opts) do
+    with {:ok, conn} <- codex_app(opts, Discovery.pages()) do
       try do
         Discovery.batch(
           source,
@@ -72,9 +72,10 @@ defmodule FermixCore.Coding.Executor.Sources do
          do: {:ok, %{result | changed: result.changed + length(moved)}}
   end
 
-  defp codex_app(opts) do
+  # `exchanges` is how many calls the session makes after its initialize.
+  defp codex_app(opts, exchanges) do
     with {:ok, exe} <- cli("codex", opts) do
-      case CodexRPC.open(exe, opts) do
+      case CodexRPC.open(exe, Keyword.put(opts, :timeout_ms, CodexRPC.session_ms(exchanges))) do
         {:ok, conn} ->
           {:ok, conn}
 
@@ -142,8 +143,9 @@ defmodule FermixCore.Coding.Executor.Sources do
 
   defp fetch_changes(groups, _, _) when map_size(groups) == 0, do: {:ok, []}
 
+  # One thread/list per archive state the files are in: at most two.
   defp fetch_changes(groups, s, opts) do
-    with {:ok, conn} <- codex_app(opts) do
+    with {:ok, conn} <- codex_app(opts, map_size(groups)) do
       try do
         with {:ok, rows, _} <-
                Enum.reduce_while(groups, {:ok, [], conn}, &changed_page(s, opts, &1, &2)),

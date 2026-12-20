@@ -21,8 +21,6 @@ defmodule FermixCore.Coding.Executor.Host do
   @cli_faults ~w(unverified_cli unreadable_answer cli_exited rpc_timeout rpc_rejected
                  unexpected_request invalid_vendor_frame rpc_limit output_limit
                  cli_unavailable input_stalled port_closed)a
-  # The Codex check's session: initialize and account/read, 10 s each (CodexRPC), then the close.
-  @codex_check_ms 25_000
 
   @doc "A passive hint only. Credential contents never enter the observer or its database."
   @spec mark(map()) :: tuple()
@@ -123,7 +121,8 @@ defmodule FermixCore.Coding.Executor.Host do
 
   defp verify("codex", program, opts, started) do
     Native.with_manager(opts, fn worker ->
-      session = Keyword.merge(opts, worker: worker, timeout_ms: @codex_check_ms)
+      # Its one call after initialize: account/read.
+      session = Keyword.merge(opts, worker: worker, timeout_ms: CodexRPC.session_ms(1))
 
       case CodexRPC.open(program, session) do
         {:ok, conn} -> read_account(conn, opts, started)

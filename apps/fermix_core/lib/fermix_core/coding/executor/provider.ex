@@ -13,6 +13,11 @@ defmodule FermixCore.Coding.Executor.Provider do
   alias FermixCore.Coding.Executor.Sources
   alias FermixCore.Harness.Vendors
 
+  @model_pages 5
+  # The Codex probe's calls after initialize: two config reads, every model
+  # page, then the session check's thread/list and thread/read.
+  @codex_exchanges 2 + @model_pages + 2
+
   @spec inspect_agent(map(), keyword()) :: {:ok, map()} | {:error, term()}
   def inspect_agent(%{agent: agent, cli_version: version} = task, opts)
       when agent in ~w(codex claude) and is_binary(version) and is_list(opts) do
@@ -66,7 +71,9 @@ defmodule FermixCore.Coding.Executor.Provider do
   defp probe(%{agent: "claude"} = task, exe, opts), do: ClaudeHost.probe(task, exe, opts)
 
   defp probe(%{agent: "codex"} = task, exe, opts) do
-    case CodexRPC.open(exe, opts) do
+    session = Keyword.put(opts, :timeout_ms, CodexRPC.session_ms(@codex_exchanges))
+
+    case CodexRPC.open(exe, session) do
       {:ok, conn} ->
         try do
           codex_info(conn, %{task | cwd: Keyword.get(opts, :probe_dir, task.cwd)})
@@ -88,7 +95,7 @@ defmodule FermixCore.Coding.Executor.Provider do
          {:ok, %{"requirements" => requirements}, conn}
          when is_nil(requirements) or is_map(requirements) <-
            step("requirements read", CodexRPC.call(conn, 3, "configRequirements/read", %{})),
-         {:ok, models, conn} <- models(conn, nil, 5, []),
+         {:ok, models, conn} <- models(conn, nil, @model_pages, []),
          :ok <- session(conn, task) do
       values =
         Map.take(

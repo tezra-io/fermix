@@ -10,11 +10,26 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
 
   @client %{name: "fermix", title: "Fermix", version: "1"}
   @methods ~w(account/read account/login/start account/login/cancel thread/list thread/read thread/turns/list model/list config/read configRequirements/read)
+  # How long each reply may take, initialize's included.
+  @reply_ms 10_000
+  # The close: its cancel reaches the worker within WorkerManager's 5 s call bound.
+  @close_ms 5_000
   @type conn :: %{stream: WorkerManager.stream(), rest: binary(), monitor: reference()}
 
+  @doc """
+  The whole-session limit of a session that makes `exchanges` calls after
+  its initialize: every reply at its own wait, then the close. A shorter one
+  would end the session before its own reply waits do.
+  """
+  @spec session_ms(pos_integer()) :: pos_integer()
+  def session_ms(exchanges) when is_integer(exchanges) and exchanges > 0,
+    do: (exchanges + 1) * @reply_ms + @close_ms
+
+  @doc "Every opener states its session's limit as `timeout_ms` (`session_ms/1`)."
   @spec open(String.t(), keyword()) :: {:ok, conn()} | {:error, term()}
   def open(exe, opts) when is_binary(exe) and is_list(opts) do
     worker = Keyword.get(opts, :worker, WorkerManager)
+    limit = Keyword.fetch!(opts, :timeout_ms)
 
     with {:ok, spec} <-
            Native.setup(
@@ -24,7 +39,10 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
              opts
            ),
          {:ok, stream} <-
-           WorkerManager.start(%{spec | mode: "account", max_output_bytes: 16_777_216}, worker) do
+           WorkerManager.start(
+             %{spec | mode: "account", max_output_bytes: 16_777_216, timeout_ms: limit},
+             worker
+           ) do
       init(%{stream: stream, rest: "", monitor: Process.monitor(stream.host)})
     end
   end
@@ -71,7 +89,7 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
         %{"id" => _, "method" => _} -> {:error, :unexpected_request}
         _ -> :skip
       end,
-      10_000
+      @reply_ms
     )
   end
 
