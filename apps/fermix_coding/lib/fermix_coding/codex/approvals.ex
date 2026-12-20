@@ -162,7 +162,7 @@ defmodule FermixCoding.Codex.Approvals do
          String.trim(hd(prefix)) not in ["", "*"] do
       rule = %{
         "match" => Jason.encode!(prefix),
-        "destination" => "codex_rules",
+        "destination" => "Your Codex profile's command rules, for every project",
         "impact" =>
           "Allow this command and future commands with this prefix in the Codex profile.",
         "revoke" =>
@@ -188,7 +188,7 @@ defmodule FermixCoding.Codex.Approvals do
     if Regex.match?(~r/\A[a-zA-Z0-9.\-:\[\]]+\z/, host) do
       rule = %{
         "match" => action <> " " <> host,
-        "destination" => "codex_network",
+        "destination" => "Your Codex profile's network rules, for every project",
         "impact" =>
           "Apply this network rule to future requests for this host in the Codex profile.",
         "revoke" =>

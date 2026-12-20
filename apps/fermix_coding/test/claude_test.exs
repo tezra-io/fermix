@@ -144,7 +144,11 @@ defmodule FermixCoding.ClaudeTest do
     assert [%{"rule" => details} = saved] =
              Enum.filter(card["choices"], &(&1["kind"] == "save_rule"))
 
-    assert details["match"] == "Bash(make test)" and details["destination"] == "localSettings"
+    assert details["match"] == "Bash(make test)"
+
+    assert details["destination"] ==
+             "This project's local settings, for you only and not shared through git"
+
     # The engine reads what Claude Code will write from the update it relays.
     assert saved["update"] == rule
     assert details["impact"] =~ "this project" and details["revoke"] =~ "permissions"
@@ -808,7 +812,7 @@ defmodule FermixCoding.ClaudeTest do
   test "a saved rule says in plain words where it applies" do
     {s, _} = running()
 
-    labels =
+    shown =
       for dst <- ~w(localSettings projectSettings userSettings session) do
         rule = %{
           "type" => "addRules",
@@ -817,15 +821,22 @@ defmodule FermixCoding.ClaudeTest do
           "rules" => [%{"toolName" => "Bash", "ruleContent" => "make test"}]
         }
 
-        shown = card(s, "Bash", %{"command" => "make test"}, [rule])
-        Enum.at(shown["choices"], 1)["label"]
+        Enum.at(card(s, "Bash", %{"command" => "make test"}, [rule])["choices"], 1)
       end
 
-    assert labels == [
+    assert Enum.map(shown, & &1["label"]) == [
              "Always allow make test in this project",
              "Always allow make test in this project for everyone",
              "Always allow make test in all your projects",
              "Allow make test for this session"
+           ]
+
+    # The app shows where a saved rule goes as given, naming the computer itself.
+    assert Enum.map(shown, & &1["rule"]["destination"]) == [
+             "This project's local settings, for you only and not shared through git",
+             "This project's shared settings, which reach everyone who works in it",
+             "Your Claude Code settings, for every project",
+             nil
            ]
   end
 

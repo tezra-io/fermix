@@ -186,24 +186,29 @@ defmodule FermixCoding.Claude.Approvals do
   defp suggestion(_, rule, "session", update),
     do: {"allow_session", "Allow #{rule} for this session", update}
 
+  # Where a rule is saved is said in plain words, as its impact is: an app
+  # shows them as given and names the computer itself.
   defp suggestion(tool, rule, dst, update) do
-    {where, impact} =
+    {where, saved_in, impact} =
       case dst do
         "localSettings" ->
-          {"in this project", "Allow matching calls for you in future sessions in this project."}
+          {"in this project",
+           "This project's local settings, for you only and not shared through git",
+           "Allow matching calls for you in future sessions in this project."}
 
         "projectSettings" ->
           {"in this project for everyone",
+           "This project's shared settings, which reach everyone who works in it",
            "Allow matching calls in this project. Shared project settings can affect other contributors."}
 
         "userSettings" ->
-          {"in all your projects",
+          {"in all your projects", "Your Claude Code settings, for every project",
            "Allow matching calls in future sessions across this user's projects."}
       end
 
     details = %{
       "match" => "#{tool}(#{rule})",
-      "destination" => dst,
+      "destination" => saved_in,
       "impact" => impact,
       "revoke" => "Remove the matching rule in Claude Code permissions at the same scope."
     }

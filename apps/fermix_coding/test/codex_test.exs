@@ -373,7 +373,7 @@ defmodule FermixCoding.CodexTest do
     assert {:ok, _, [{:event, %{"choices" => [rule, cancel]}}]} = Codex.native(s, req)
     assert rule["kind"] == "save_rule" and cancel["kind"] == "cancel"
     assert rule["rule"]["match"] == "deny fixture.example"
-    assert rule["rule"]["destination"] == "codex_network"
+    assert rule["rule"]["destination"] == "Your Codex profile's network rules, for every project"
   end
 
   test "commands offer only native choices and relay an exact policy amendment without minting a denial" do
@@ -398,7 +398,7 @@ defmodule FermixCoding.CodexTest do
 
     assert %{
              "match" => ~s(["make","test"]),
-             "destination" => "codex_rules",
+             "destination" => "Your Codex profile's command rules, for every project",
              "impact" => impact,
              "revoke" => how
            } =

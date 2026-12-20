@@ -2134,8 +2134,9 @@ receipt without starting another turn.
 A choice marked `requires_confirmation` is persistent. Fetch
 `coding_rule_preview` with the same computer, binding, action window,
 task, turn, revision, decision, choice and digest. Display the returned
-`rule.match`, `destination`, `impact` and `revoke`. Require an explicit
-second confirmation. Only then send `coding_answer` with
+`rule.match`. `rule.destination` (where the rule is saved), `impact` and
+`revoke` are plain words to show as given; none names a computer, so show
+which computer beside them. Require an explicit second confirmation. Only then send `coding_answer` with
 `confirmation_id` and a fresh request ID. This proof works only on that
 device, in that window for that exact action. Never submit a new rule,
 store the proof or interpret it as a session-wide grant. Dismissal sends
