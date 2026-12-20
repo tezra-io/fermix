@@ -310,6 +310,13 @@ defmodule FermixCoding.Codex do
       do: {:ok, patches(s, item, "item/started"), []}
 
   def native(s, %{
+        "method" => "item/fileChange/patchUpdated",
+        "params" => %{"threadId" => thread, "itemId" => id, "changes" => changes}
+      })
+      when is_map_key(s.helpers, thread),
+      do: {:ok, patched(s, id, changes), []}
+
+  def native(s, %{
         "method" => "item/completed",
         "params" => %{"threadId" => thread, "item" => %{"type" => type} = item}
       })
@@ -524,6 +531,9 @@ defmodule FermixCoding.Codex do
   defp notification(s, "modelProvider/authRecoveryCompleted", _),
     do: {:ok, s, [Driver.item("progress", %{"phase" => "auth_recovery_completed"})]}
 
+  defp notification(s, "item/fileChange/patchUpdated", %{"itemId" => id, "changes" => changes}),
+    do: {:ok, patched(s, id, changes), []}
+
   defp notification(s, _, _), do: {:ok, s, []}
 
   # The type is Fermix's, from Codex's structured `codexErrorInfo` only; the
@@ -604,13 +614,24 @@ defmodule FermixCoding.Codex do
 
   defp delta(s, _, _), do: {:ok, s, []}
 
-  defp patches(s, %{"id" => id, "type" => "fileChange", "changes" => changes}, "item/started")
-       when is_list(changes) and map_size(s.patches) < 12 do
-    if byte_size(Jason.encode!(changes)) <= 32_000, do: put_in(s.patches[id], changes), else: s
-  end
+  defp patches(s, %{"id" => id, "type" => "fileChange", "changes" => changes}, "item/started"),
+    do: patched(s, id, changes)
 
   defp patches(s, %{"id" => id}, "item/completed"), do: %{s | patches: Map.delete(s.patches, id)}
   defp patches(s, _, _), do: s
+
+  # A file change's patch, kept for its approval card: as the item starts,
+  # and whole again each time Codex updates it. One past the card's bound
+  # is dropped, never kept stale.
+  defp patched(s, id, changes) when is_binary(id) and is_list(changes) do
+    cond do
+      byte_size(Jason.encode!(changes)) > 32_000 -> %{s | patches: Map.delete(s.patches, id)}
+      is_map_key(s.patches, id) or map_size(s.patches) < 12 -> put_in(s.patches[id], changes)
+      true -> s
+    end
+  end
+
+  defp patched(s, _id, _changes), do: s
 
   # A command runs until its item ends with an exit code. One that ends
   # with a terminal process and no exit code may still run in the

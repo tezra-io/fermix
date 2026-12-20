@@ -1042,6 +1042,65 @@ defmodule FermixCoding.CodexTest do
     raw?(ask.(s, %{plain | "itemId" => "camel"}), "Change files")
   end
 
+  test "a file change card shows the patch as Codex last updated it, on this thread or a helper's" do
+    {s, card} = carded()
+    ask = &card.(&1, "item/fileChange/requestApproval", %{"itemId" => &2})
+    change = fn path, diff -> %{"path" => path, "kind" => %{"type" => "add"}, "diff" => diff} end
+    first = change.("/checkout/a.ex", "one")
+    second = change.("/checkout/b.ex", "two")
+
+    s =
+      s
+      |> patched("patch", [first])
+      |> patched("patch", [first, second], "item/fileChange/patchUpdated")
+
+    assert ask.(s, "patch") == {"Change 2 files", "Create a.ex\none\n\nCreate b.ex\ntwo"}
+
+    # A patch past the card's bound is never shown stale: Codex listed
+    # nothing the card can show, and the card offers no Allow.
+    huge = [change.("/checkout/c.ex", String.duplicate("x", 33_000))]
+    s = patched(s, "patch", huge, "item/fileChange/patchUpdated")
+
+    assert ask.(s, "patch") ==
+             {"Change files", "Codex did not list the files it wants to change."}
+
+    stale = message("item/fileChange/requestApproval", %{"itemId" => "patch", "startedAtMs" => 1})
+
+    assert {:ok, _, [{:event, %{"choices" => choices}}]} =
+             Codex.native(s, Map.put(stale, "id", 42))
+
+    assert Enum.map(choices, & &1["kind"]) == ~w(deny cancel)
+
+    helper = %{
+      "type" => "subAgentActivity",
+      "id" => "call_started",
+      "kind" => "started",
+      "agentThreadId" => "child-1",
+      "agentPath" => "/root/count",
+      "startedAtMs" => 1_797_568_449_066
+    }
+
+    assert {:ok, s, _} = Codex.native(s, message("item/started", %{"item" => helper}))
+    on_helper = &%{"threadId" => "child-1", "turnId" => "child-turn", &1 => &2}
+    item = %{"id" => "f1", "type" => "fileChange", "changes" => [first]}
+
+    assert {:ok, s, []} =
+             Codex.native(s, %{"method" => "item/started", "params" => on_helper.("item", item)})
+
+    updated = Map.put(on_helper.("itemId", "f1"), "changes", [second])
+
+    assert {:ok, s, []} =
+             Codex.native(s, %{"method" => "item/fileChange/patchUpdated", "params" => updated})
+
+    request = %{
+      "id" => 41,
+      "method" => "item/fileChange/requestApproval",
+      "params" => Map.put(on_helper.("itemId", "f1"), "startedAtMs", 1_797_568_449_066)
+    }
+
+    assert {:ok, _, [{:event, %{"title" => "Create b.ex"}}]} = Codex.native(s, request)
+  end
+
   test "a permission card reads each path, glob and special place it asks for" do
     {s, card} = carded()
     ask = &card.(s, "item/permissions/requestApproval", &1)
