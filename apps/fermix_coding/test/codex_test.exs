@@ -111,7 +111,8 @@ defmodule FermixCoding.CodexTest do
              Codex.native(s, %{"id" => 2, "result" => forked})
 
     for other <- [@opened, put_in(@opened, ["thread", "forkedFromId"], "thread-X")] do
-      assert {:error, :incompatible} = Codex.native(s, %{"id" => 2, "result" => other})
+      assert {:error, {:incompatible, "fork source differs"}} =
+               Codex.native(s, %{"id" => 2, "result" => other})
     end
 
     assert {:error, :invalid_control} =
@@ -135,9 +136,33 @@ defmodule FermixCoding.CodexTest do
     end
 
     for agent <- ["other/0.178.0", "codex-cli/0.179.0"] do
-      assert {:error, :incompatible} =
+      assert {:error, {:incompatible, "user agent names another client"}} =
                Codex.native(state, %{"id" => 1, "result" => %{"userAgent" => agent}})
     end
+  end
+
+  test "a thread Codex opens unlike the one asked for names what differs" do
+    {s, _} = init("thread-A")
+
+    for {result, detail} <- [
+          {put_in(@opened, ["thread", "id"], "thread-B"), "thread id differs"},
+          {%{@opened | "cwd" => "/elsewhere"}, "folder differs"},
+          {put_in(@opened, ["thread", "status", "type"], "active"), "thread status active"},
+          {%{@opened | "model" => "other"}, "model chosen asked, other reported"},
+          {Map.delete(@opened, "model"), "model chosen asked, none reported"},
+          {%{@opened | "approvalPolicy" => "never"}, "permissions differ"}
+        ] do
+      assert {:error, {:incompatible, ^detail}} =
+               Codex.native(s, %{"id" => 2, "result" => result})
+    end
+
+    start = Codex.new(Map.put(@specimen, "model_provider", "openai"))
+    {:ok, s, _} = Codex.control(start, %{"type" => "open", "native_id" => nil})
+    agent = %{"userAgent" => "fermix/0.177.4"}
+    {:ok, s, _} = Codex.native(s, %{"id" => 1, "result" => agent})
+
+    assert {:error, {:incompatible, "model provider openai asked, azure reported"}} =
+             Codex.native(s, %{"id" => 2, "result" => %{@opened | "modelProvider" => "azure"}})
   end
 
   test "only a terminal Codex error classifies a login, a policy block or a usage failure" do
@@ -338,12 +363,13 @@ defmodule FermixCoding.CodexTest do
     assert {:ok, _, [{:event, %{"type" => "bound"}}]} =
              Codex.native(s, %{"id" => 2, "result" => ready})
 
-    for bad <- [
-          %{"instructionSources" => ["untrusted"]},
-          %{"thread" => %{"id" => "stored", "ephemeral" => false}},
-          %{"sandbox" => %{"type" => "readOnly", "networkAccess" => true}}
+    for {bad, detail} <- [
+          {%{"instructionSources" => ["untrusted"]}, "review thread not isolated"},
+          {%{"thread" => %{"id" => "stored", "ephemeral" => false}},
+           "review thread not isolated"},
+          {%{"sandbox" => %{"type" => "readOnly", "networkAccess" => true}}, "permissions differ"}
         ] do
-      assert {:error, :incompatible} =
+      assert {:error, {:incompatible, ^detail}} =
                Codex.native(s, %{"id" => 2, "result" => Map.merge(ready, bad)})
     end
   end

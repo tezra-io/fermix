@@ -26,6 +26,9 @@ defmodule FermixCoding.Wire do
   # The vendor's own words for a failure travel as one line of at most this
   # many bytes: the type is Fermix's, the words are the vendor's.
   @vendor_bytes 500
+  # Which check a driver failed travels as one line of at most this many
+  # bytes, in Fermix's own words, for the engine's log alone.
+  @detail_bytes 200
   @dropped ~r/\p{Cf}/u
   @breaks ~r/[\s\p{Cc}\x{2028}\x{2029}]+/u
 
@@ -67,19 +70,22 @@ defmodule FermixCoding.Wire do
 
   @doc """
   The event that ends a turn for `code`, with the provider's own `words`
-  for it when it gave any (`vendor_message/1`). A code the worker does not
-  name is `native_error`.
+  for it when it gave any (`vendor_message/1`), and the driver's `detail`
+  when it refused a frame: which check failed and what arrived in which
+  stage, never the provider's words (`failure_detail/1`). A code the worker
+  does not name is `native_error`.
   """
-  @spec failure(atom(), term()) :: map()
-  def failure(code, words \\ nil) when is_atom(code) do
+  @spec failure(atom(), term(), term()) :: map()
+  def failure(code, words \\ nil, detail \\ nil) when is_atom(code) do
     name = Atom.to_string(code)
-    event = %{"type" => "error", "code" => if(name in @failures, do: name, else: "native_error")}
 
-    case vendor_message(words) do
-      nil -> event
-      line -> Map.put(event, "vendor_message", line)
-    end
+    %{"type" => "error", "code" => if(name in @failures, do: name, else: "native_error")}
+    |> put_line("vendor_message", vendor_message(words))
+    |> put_line("detail", line(detail, @detail_bytes))
   end
+
+  defp put_line(event, _key, nil), do: event
+  defp put_line(event, key, line), do: Map.put(event, key, line)
 
   @doc "The code of an event that ends a turn, as the engine reads it."
   @spec failure_code(map()) :: {:ok, String.t()} | :error
@@ -92,32 +98,43 @@ defmodule FermixCoding.Wire do
   def failure_words(_event), do: nil
 
   @doc """
+  Which check the worker's driver failed, on an event that ends a turn, as
+  the engine reads it, or nil. Only the engine's log takes it: it is never
+  an app's or the store's.
+  """
+  @spec failure_detail(map()) :: String.t() | nil
+  def failure_detail(%{"type" => "error"} = event), do: line(event["detail"], @detail_bytes)
+  def failure_detail(_event), do: nil
+
+  @doc """
   A provider's own words for a failure as one line: format characters
   dropped, each run of whitespace or control characters one space, at most
   #{@vendor_bytes} bytes cut on a character boundary. Nil for no words.
   """
   @spec vendor_message(term()) :: String.t() | nil
-  def vendor_message(text) when is_binary(text) do
-    line = if String.valid?(text), do: one_line(text), else: ""
+  def vendor_message(text), do: line(text, @vendor_bytes)
+
+  defp line(text, bytes) when is_binary(text) do
+    line = if String.valid?(text), do: one_line(text, bytes), else: ""
     if line == "", do: nil, else: line
   end
 
-  def vendor_message(_text), do: nil
+  defp line(_text, _bytes), do: nil
 
-  defp one_line(text) do
+  defp one_line(text, bytes) do
     text
     |> String.replace(@dropped, "")
     |> String.replace(@breaks, " ")
     |> String.trim()
-    |> cut()
+    |> cut(bytes)
   end
 
-  defp cut(text) when byte_size(text) <= @vendor_bytes, do: text
+  defp cut(text, bytes) when byte_size(text) <= bytes, do: text
 
   # A cut inside a character drops that character's first bytes, at most three.
-  defp cut(text) do
+  defp cut(text, bytes) do
     Enum.find_value(0..3, fn drop ->
-      head = binary_part(text, 0, @vendor_bytes - drop)
+      head = binary_part(text, 0, bytes - drop)
       if String.valid?(head), do: String.trim_trailing(head)
     end)
   end

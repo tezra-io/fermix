@@ -12,11 +12,16 @@ defmodule FermixCoding.Driver do
   """
   @type action :: {:write, map()} | {:event, map()} | {:after, pos_integer(), map()}
   @typedoc """
+  Why a turn ends on the driver's word: a failure word, or `incompatible`
+  with which check failed and what arrived in which stage (`incompatible/1`).
+  """
+  @type error :: atom() | {:incompatible, String.t()}
+  @typedoc """
   A new state and its actions, or an error that ends the turn: a provider
   frame the driver cannot read, or a control it cannot take. A control the
   provider merely no longer takes is not an error (`rejected/2`).
   """
-  @type reply :: {:ok, map(), [action()]} | {:error, atom()}
+  @type reply :: {:ok, map(), [action()]} | {:error, error()}
   @callback new(map()) :: map()
   @callback native(map(), map()) :: reply()
   @callback control(map(), map()) :: reply()
@@ -44,6 +49,20 @@ defmodule FermixCoding.Driver do
   @spec failed(map(), atom(), term()) :: reply()
   def failed(state, code, words \\ nil) when is_map(state) and is_atom(code),
     do: {:ok, %{state | stage: :done}, [{:event, Wire.failure(code, words)}]}
+
+  @doc """
+  A provider frame the driver cannot take, naming which check failed and
+  what arrived in which stage, in Fermix's own short words and never the
+  frame's message. It reaches only the engine's log (`Wire.failure/3`).
+  """
+  @spec incompatible(String.t()) :: {:error, {:incompatible, String.t()}}
+  def incompatible(detail) when is_binary(detail) and detail != "",
+    do: {:error, {:incompatible, detail}}
+
+  @doc "A value the provider reported, as a refusal names it: at most 64 characters, or `none`."
+  @spec named(term()) :: String.t()
+  def named(value) when is_binary(value) and value != "", do: String.slice(value, 0, 64)
+  def named(_value), do: "none"
 
   @doc """
   A control the provider no longer takes, such as an answer racing the

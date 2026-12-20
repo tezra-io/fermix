@@ -695,9 +695,11 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   # The failure word is Fermix's; the words beside it are the provider's own.
+  # Which check a driver failed goes to this computer's log alone.
   defp event(s, %{"type" => "error"} = ev) do
     case Wire.failure_code(ev) do
       {:ok, code} ->
+        :ok = logged(s, code, Wire.failure_detail(ev))
         {:end_turn, %{s | said: Wire.failure_words(ev), reported: true}, "failed", code}
 
       :error ->
@@ -706,6 +708,11 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   defp event(_, _), do: {:error, :unexpected_event}
+
+  defp logged(_s, _code, nil), do: :ok
+
+  defp logged(s, code, detail),
+    do: Logger.warning("Coding turn #{s.r.turn_id} failed #{code}: #{detail}")
 
   defp refused_steer(%{steering: {from, _}} = s) do
     GenServer.reply(from, {:error, :steering_unavailable})

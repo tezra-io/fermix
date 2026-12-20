@@ -28,7 +28,7 @@ defmodule FermixCoding.Stream do
 
   def new(spec) when is_map(spec) and not is_map_key(spec, "driver"), do: nil
 
-  @spec control(t(), binary()) :: {:ok, t(), [Driver.action()]} | {:error, atom()}
+  @spec control(t(), binary()) :: {:ok, t(), [Driver.action()]} | {:error, Driver.error()}
   def control(%{codec: codec} = s, data) when is_binary(data) and byte_size(data) <= @frame do
     with {:ok, cmd} <- message(data),
          {:ok, cmd} <- pictures(codec, cmd),
@@ -38,7 +38,7 @@ defmodule FermixCoding.Stream do
   end
 
   @doc "Hands a control the driver scheduled with `{:after, ms, control}` back to it."
-  @spec expired(t(), map()) :: {:ok, t(), [Driver.action()]} | {:error, atom()}
+  @spec expired(t(), map()) :: {:ok, t(), [Driver.action()]} | {:error, Driver.error()}
   def expired(%{codec: codec} = s, control) when is_map(control) do
     with {:ok, next, actions} <- codec.control(s.state, control),
          do: {:ok, %{s | state: next}, actions}
@@ -82,7 +82,7 @@ defmodule FermixCoding.Stream do
 
   defp picture(_, _limit), do: {:error, :invalid_control}
 
-  @spec output(t(), binary()) :: {:ok, t(), [Driver.action()]} | {:error, atom()}
+  @spec output(t(), binary()) :: {:ok, t(), [Driver.action()]} | {:error, Driver.error()}
   def output(%{skipping: true} = s, data) when is_binary(data) do
     case :binary.split(data, "\n") do
       [_inside] ->

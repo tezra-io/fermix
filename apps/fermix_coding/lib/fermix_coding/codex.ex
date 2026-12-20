@@ -230,7 +230,7 @@ defmodule FermixCoding.Codex do
     # own. A frame this driver cannot read fails the turn as `incompatible`.
     if String.starts_with?(agent, "fermix/"),
       do: {:ok, %{s | stage: :opening}, [{:write, %{"method" => "initialized"}}, open(s)]},
-      else: {:error, :incompatible}
+      else: Driver.incompatible("user agent names another client")
   end
 
   def native(%{stage: :opening} = s, %{
@@ -238,17 +238,7 @@ defmodule FermixCoding.Codex do
         "result" => %{"thread" => %{"id" => id} = thread} = result
       })
       when is_binary(id) and byte_size(id) > 0 do
-    with true <- is_nil(s.requested) or id == s.requested,
-         true <- is_nil(s.fork_of) or thread["forkedFromId"] == s.fork_of,
-         true <-
-           not s.review or
-             (thread["ephemeral"] == true and result["instructionSources"] in [nil, []]),
-         true <-
-           result["cwd"] == s.cwd and
-             get_in(thread, ["status", "type"]) not in ["active", "systemError"],
-         true <-
-           compatible?(s.model, result["model"]) and
-             compatible?(s.provider, result["modelProvider"]),
+    with :ok <- opened(s, id, thread, result),
          {:ok, policy} <- verify(s, result) do
       bound = %{
         "type" => "bound",
@@ -260,7 +250,8 @@ defmodule FermixCoding.Codex do
 
       {:ok, %{s | stage: :bound, thread: id, ran: result["model"]}, [{:event, bound}]}
     else
-      _ -> {:error, :incompatible}
+      {:error, :permission_mismatch} -> Driver.incompatible("permissions differ")
+      {:error, {:incompatible, _detail}} = refused -> refused
     end
   end
 
@@ -350,6 +341,55 @@ defmodule FermixCoding.Codex do
 
       true ->
         rpc(2, "thread/start", params)
+    end
+  end
+
+  # The thread Codex opened is the one asked for, or which part is not.
+  defp opened(s, id, thread, result) do
+    with :ok <- same_thread(s, id, thread),
+         :ok <- same_place(s, thread, result),
+         do: same_model(s, result)
+  end
+
+  defp same_thread(s, id, thread) do
+    cond do
+      not (is_nil(s.requested) or id == s.requested) ->
+        Driver.incompatible("thread id differs")
+
+      not (is_nil(s.fork_of) or thread["forkedFromId"] == s.fork_of) ->
+        Driver.incompatible("fork source differs")
+
+      true ->
+        :ok
+    end
+  end
+
+  # A review's thread keeps nothing and reads no instructions; every thread
+  # opens in the folder asked for, neither running nor broken.
+  defp same_place(s, thread, result) do
+    status = get_in(thread, ["status", "type"])
+    isolated? = thread["ephemeral"] == true and result["instructionSources"] in [nil, []]
+
+    cond do
+      s.review and not isolated? -> Driver.incompatible("review thread not isolated")
+      result["cwd"] != s.cwd -> Driver.incompatible("folder differs")
+      status in ["active", "systemError"] -> Driver.incompatible("thread status #{status}")
+      true -> :ok
+    end
+  end
+
+  defp same_model(s, result) do
+    cond do
+      not compatible?(s.model, result["model"]) ->
+        Driver.incompatible("model #{s.model} asked, #{Driver.named(result["model"])} reported")
+
+      not compatible?(s.provider, result["modelProvider"]) ->
+        Driver.incompatible(
+          "model provider #{s.provider} asked, #{Driver.named(result["modelProvider"])} reported"
+        )
+
+      true ->
+        :ok
     end
   end
 

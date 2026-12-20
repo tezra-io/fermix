@@ -143,10 +143,10 @@ defmodule FermixCoding.Claude do
   # own is not Fermix's, and the engine unloads it.
   def native(%{stage: :idle}, %{"type" => type})
       when type in ~w(assistant user result stream_event),
-      do: {:error, :incompatible}
+      do: Driver.incompatible("#{type} in stage idle")
 
   def native(s, %{"session_id" => id}) when is_binary(id) and id != s.id,
-    do: {:error, :incompatible}
+    do: Driver.incompatible("session id differs")
 
   def native(%{stage: :opening, open: key} = s, %{
         "type" => "control_response",
@@ -156,32 +156,24 @@ defmodule FermixCoding.Claude do
           "response" => info
         }
       })
-      when is_map(info) do
-    mode = mode(info["current_permission_mode"])
+      when is_map(info),
+      do: bind(s, info)
 
-    if is_binary(mode) and (is_nil(s.mode) or mode == s.mode) and
-         is_binary(info["claude_code_version"]) do
-      policy = %{"mode" => mode, "bash_sandbox" => info["sandbox_enabled"]}
-      event = %{"type" => "bound", "native_id" => s.id, "effective" => policy}
-      {:ok, %{s | stage: :bound, mode: mode}, [{:event, event}]}
-    else
-      {:error, :incompatible}
-    end
-  end
-
-  def native(%{stage: :opening}, %{"type" => "control_response"}), do: {:error, :incompatible}
+  def native(%{stage: :opening}, %{"type" => "control_response"}),
+    do: Driver.incompatible("control response other than initialize's success")
 
   def native(
         %{stage: :sent} = s,
         %{"type" => "system", "subtype" => "init", "session_id" => id, "cwd" => dir} = m
       )
       when id == s.id and dir == s.dir do
-    if mode(m["permissionMode"]) == s.mode and (is_nil(s.model) or s.model == m["model"]) and
-         (not s.review or (m["tools"] == [] and m["mcp_servers"] == [])) do
-      event = %{"type" => "started", "native_turn" => s.turn, "model" => m["model"]}
-      {:ok, %{s | stage: :running}, [{:event, event}]}
-    else
-      {:error, :incompatible}
+    case unfit(s, m) || unreviewed(s, m) do
+      nil ->
+        event = %{"type" => "started", "native_turn" => s.turn, "model" => m["model"]}
+        {:ok, %{s | stage: :running}, [{:event, event}]}
+
+      detail ->
+        Driver.incompatible(detail)
     end
   end
 
@@ -192,12 +184,16 @@ defmodule FermixCoding.Claude do
         %{"type" => "system", "subtype" => "init", "session_id" => id, "cwd" => dir} = m
       )
       when id == s.id and dir == s.dir do
-    if mode(m["permissionMode"]) == s.mode and (is_nil(s.model) or s.model == m["model"]),
-      do: {:ok, %{s | stage: :running}, []},
-      else: {:error, :incompatible}
+    case unfit(s, m) do
+      nil -> {:ok, %{s | stage: :running}, []}
+      detail -> Driver.incompatible(detail)
+    end
   end
 
-  def native(_, %{"type" => "system", "subtype" => "init"}), do: {:error, :incompatible}
+  def native(%{stage: stage} = s, %{"type" => "system", "subtype" => "init"} = m) do
+    place = if m["cwd"] == s.dir, do: "", else: " for another folder"
+    Driver.incompatible("init#{place} in stage #{stage}")
+  end
 
   def native(%{stage: stage} = s, %{"type" => "control_request"} = request)
       when stage in [:running, :held] do
@@ -331,6 +327,51 @@ defmodule FermixCoding.Claude do
 
   def native(s, %{"type" => _}), do: {:ok, s, []}
   def native(_, _), do: {:error, :invalid_native_frame}
+
+  # Claude Code's answer to `initialize`: its release, and the permission
+  # mode it runs in, which is the one Fermix asked for when it asked one.
+  defp bind(s, info) do
+    reported = info["current_permission_mode"]
+    mode = mode(reported)
+
+    cond do
+      not is_binary(info["claude_code_version"]) ->
+        Driver.incompatible("initialize response names no version")
+
+      is_nil(mode) or not (is_nil(s.mode) or mode == s.mode) ->
+        Driver.incompatible(modes(s.mode, reported))
+
+      true ->
+        policy = %{"mode" => mode, "bash_sandbox" => info["sandbox_enabled"]}
+        event = %{"type" => "bound", "native_id" => s.id, "effective" => policy}
+        {:ok, %{s | stage: :bound, mode: mode}, [{:event, event}]}
+    end
+  end
+
+  # What a turn's init reports that Fermix did not ask for: its permission
+  # mode or its model, or nil when it reports both as asked.
+  defp unfit(s, m) do
+    cond do
+      not (is_nil(s.mode) or mode(m["permissionMode"]) == s.mode) ->
+        modes(s.mode, m["permissionMode"])
+
+      not (is_nil(s.model) or s.model == m["model"]) ->
+        "model #{s.model} asked, #{Driver.named(m["model"])} reported"
+
+      true ->
+        nil
+    end
+  end
+
+  # A review's turn offers no tool and no MCP server.
+  defp unreviewed(%{review: false}, _m), do: nil
+  defp unreviewed(_s, %{"tools" => [], "mcp_servers" => []}), do: nil
+  defp unreviewed(_s, _m), do: "tools offered in a review"
+
+  # Both modes in Fermix's words, a mode it has no word for as reported.
+  defp modes(asked, reported),
+    do:
+      "permission mode #{asked || "any"} asked, #{mode(reported) || Driver.named(reported)} reported"
 
   # A result with no HTTP status: a success, a stop asked for, the API error
   # the main agent's message tagged, or a failure Claude Code did not type,

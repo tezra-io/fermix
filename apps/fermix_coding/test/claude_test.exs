@@ -3,9 +3,17 @@ defmodule FermixCoding.ClaudeTest do
   alias FermixCoding.Claude
   alias FermixCoding.Driver
 
-  defp opened(mode) do
+  defp opened(mode, spec \\ %{}) do
     id = Driver.uuid()
-    s = Claude.new(%{"session_id" => id, "permissions" => %{"mode" => mode}, "cwd" => "/project"})
+
+    s =
+      Claude.new(
+        Map.merge(
+          %{"session_id" => id, "permissions" => %{"mode" => mode}, "cwd" => "/project"},
+          spec
+        )
+      )
+
     assert {:ok, s, [{:write, init}]} = Claude.control(s, %{"type" => "open", "native_id" => nil})
     assert init["request"]["subtype"] == "initialize"
 
@@ -58,7 +66,48 @@ defmodule FermixCoding.ClaudeTest do
              Claude.native(s, newer)
 
     nameless = update_in(init, ~w(response response), &Map.delete(&1, "claude_code_version"))
-    assert {:error, :incompatible} = Claude.native(s, nameless)
+
+    assert {:error, {:incompatible, "initialize response names no version"}} =
+             Claude.native(s, nameless)
+  end
+
+  test "a refusal names the check that failed and what arrived in which stage" do
+    {s, id, init} = opened("manual", %{"expected_model" => "model-a"})
+
+    assert {:error, {:incompatible, "session id differs"}} =
+             Claude.native(s, %{claude_text(id) | "session_id" => Driver.uuid()})
+
+    assert {:error, {:incompatible, "init for another folder in stage opening"}} =
+             Claude.native(s, %{follow_up(id) | "cwd" => "/elsewhere"})
+
+    refused = put_in(init, ~w(response subtype), "error")
+
+    assert {:error, {:incompatible, "control response other than initialize's success"}} =
+             Claude.native(s, refused)
+
+    assert {:ok, s, _} = Claude.native(s, init)
+    assert {:ok, sent, _} = Claude.control(s, %{"type" => "send", "text" => "Go"})
+    ours = %{follow_up(id) | "model" => "model-a"}
+
+    assert {:error, {:incompatible, "permission mode manual asked, acceptEdits reported"}} =
+             Claude.native(sent, %{ours | "permissionMode" => "acceptEdits"})
+
+    assert {:error, {:incompatible, "model model-a asked, model-b reported"}} =
+             Claude.native(sent, %{ours | "model" => "model-b"})
+
+    assert {:error, {:incompatible, "model model-a asked, none reported"}} =
+             Claude.native(sent, Map.delete(ours, "model"))
+
+    assert {:ok, %{stage: :running}, [{:event, %{"type" => "started"}}]} =
+             Claude.native(sent, ours)
+
+    {s, id, init} = opened("manual", %{"review" => true})
+    assert {:ok, s, _} = Claude.native(s, init)
+    assert {:ok, sent, _} = Claude.control(s, %{"type" => "send", "text" => "Go"})
+    offered = Map.merge(follow_up(id), %{"tools" => ["Bash"], "mcp_servers" => []})
+
+    assert {:error, {:incompatible, "tools offered in a review"}} =
+             Claude.native(sent, offered)
   end
 
   test "pictures go to Claude as Base64 blocks before the text, and only as read pictures" do
@@ -549,7 +598,7 @@ defmodule FermixCoding.ClaudeTest do
   test "plan and accept edits are not interchangeable, and interruption uses the control stream" do
     {s, _, init} = opened("plan")
 
-    assert {:error, :incompatible} =
+    assert {:error, {:incompatible, "permission mode plan asked, acceptEdits reported"}} =
              Claude.native(
                s,
                put_in(init, ~w(response response current_permission_mode), "acceptEdits")
@@ -1080,7 +1129,7 @@ defmodule FermixCoding.ClaudeTest do
     assert {:ok, %{stage: :done}, [{:event, %{"output" => 9}}, {:event, _}]} =
              Claude.native(held, queued)
 
-    assert {:error, :incompatible} = Claude.native(s, follow_up(id))
+    assert {:error, {:incompatible, "init in stage running"}} = Claude.native(s, follow_up(id))
   end
 
   test "a turn that leaves nothing running keeps its session for the next send" do
@@ -1116,8 +1165,12 @@ defmodule FermixCoding.ClaudeTest do
     {s, id} = running()
     assert {:ok, idle, [_, {:event, _}]} = Claude.native(s, answered(id, 30))
 
-    for frame <- [follow_up(id), answered(id, 1), claude_text(id)] do
-      assert {:error, :incompatible} = Claude.native(idle, frame)
+    for {frame, detail} <- [
+          {follow_up(id), "init in stage idle"},
+          {answered(id, 1), "result in stage idle"},
+          {claude_text(id), "assistant in stage idle"}
+        ] do
+      assert {:error, {:incompatible, ^detail}} = Claude.native(idle, frame)
     end
 
     assert {:error, :unsupported_decision} =

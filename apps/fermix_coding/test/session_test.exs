@@ -177,6 +177,45 @@ defmodule FermixCoding.SessionTest do
   end
 
   @tag :tmp_dir
+  test "a frame the driver refuses ends the turn naming the check, apart from the vendor's words",
+       %{tmp_dir: dir} do
+    script = ~S"""
+    IFS= read -r init
+    printf '{"type":"system","subtype":"init","session_id":"SESSION","cwd":"/elsewhere","permissionMode":"default","model":"m"}\n'
+    IFS= read -r never
+    """
+
+    {pid, _id} = scripted(dir, script)
+    control(pid, %{"type" => "open", "native_id" => nil})
+    refusal = event(pid)
+
+    assert refusal == %{
+             "type" => "error",
+             "code" => "incompatible",
+             "detail" => "init for another folder in stage opening"
+           }
+
+    assert FermixCoding.Wire.failure_detail(refusal) == refusal["detail"]
+    assert FermixCoding.Wire.failure_words(refusal) == nil
+    GenServer.stop(pid)
+  end
+
+  test "a refusal's detail travels as one bounded line, and only on an event that ends a turn" do
+    event =
+      FermixCoding.Wire.failure(
+        :incompatible,
+        nil,
+        "init in\nstage " <> String.duplicate("o", 400)
+      )
+
+    assert event["detail"] =~ ~r/\Ainit in stage o+\z/
+    assert byte_size(event["detail"]) <= 200
+    refute Map.has_key?(event, "vendor_message")
+    refute Map.has_key?(FermixCoding.Wire.failure(:incompatible), "detail")
+    assert FermixCoding.Wire.failure_detail(%{"type" => "result", "detail" => "x"}) == nil
+  end
+
+  @tag :tmp_dir
   test "an answer to a request Claude withdrew is refused, and the turn runs on to its result",
        %{tmp_dir: dir} do
     script = ~S"""
