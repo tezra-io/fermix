@@ -1845,28 +1845,31 @@ task `revision`, `project_id`, `project_label` and `project_revision`,
 `selected_model`, `effective_model`, `active_turn_id`, `active_agent`,
 `needs_input`, `last_result`, `unread_count`, `children` and latest
 `review_id`. The home attaches the current project label and unread count.
-List and open rows, and the rows of `coding_rows`, carry `git`, the session
-folder's Git state as the computer that runs the session last read it:
-`branch` (null when HEAD is detached), `commit` (HEAD's short id, null
+List and open rows, and the rows of `coding_rows`, carry `git`, the
+session folder's Git state as the computer that runs the session last read
+it: `branch` (null when HEAD is detached), `commit` (HEAD's short id, null
 before the first commit), `changed` (the number of files
 `coding_changed_files` lists, null when it lists none: before the first
 commit, past its limits or on its fault) and `worktree` (a linked
 worktree's folder name, as `worktree_name` gives it, null in the main
-one). `git` is null for a folder
-outside Git and until the computer first reads it. The computer reads it
-once a turn Fermix runs has ended and that end is announced, when
-`coding_open` asks and on each `coding_changed_files` read, and only in
-a folder the owner approved; work another app does there shows at the
-next of those. Neither a list nor an open waits for Git: both show the
-value the computer kept, and the read an open asks for arrives later as a
-row change. A computer reads one session's folder once at a
-time, and every request made while a read runs shares the next one. A
-changed value is a new task revision, so it reaches `coding_rows` and
-`coding_changes`, and options read before it are stale.
-While Fermix runs a turn in a session, neither its Git state nor a model's
-new name (`model_label` and the other labels) changes its row, so the
-revision a Stop, an answer or a steer carries stays the one the app read;
-both catch up at the turn's end. Show it as `fix/x · 2 changed`.
+one). `git` is null for a folder outside Git and until the computer first
+reads it. The computer reads it once a turn Fermix runs has ended and that
+end is announced, when `coding_open` asks and on each
+`coding_changed_files` read, and only in a folder the owner approved; work
+another app does there shows at the next of those. Neither a list nor an
+open waits for Git: both show the value the computer kept, and the read an
+open asks for arrives later as a row change. A computer reads one
+session's folder once at a time, also while Fermix runs a turn there, and
+every request made while a read runs shares the next one. A changed value
+reaches `coding_rows` and `coding_changes` as a row change. Show it as
+`fix/x · 2 changed`.
+A row change keeps the session's `revision` when only what the row shows
+changed: its `git` or a model's label (`model_label` and the others).
+Adopt its fields as any row change's. The revision is what an action
+carries and the computer checks (a Send, a Stop, an answer, a steer or a
+review), and only what such an action depends on moves it, so a revision
+read before a display change still holds, and pages read after it answer
+the same one.
 A session Fermix starts is titled from the first line of its first prompt
 until the agent's own title or the owner's rename replaces it. That title,
 like the one a build or a fork starts with, is also the CLI's own name for
@@ -2302,9 +2305,9 @@ Each model id an app may show comes with `<field>_label` beside it
 `observed_model_label`, `requested_model_label`): the vendor's own name
 for that model as the computer's CLI last listed it, or the id itself
 when it never listed it, and null with a null id. Draw the label and keep
-the id for matching. A session's row changes when the CLI first names one
-of its models or changes that name, so a page read before the CLI listed
-its models catches up.
+the id for matching. A session's row changes, at its revision, when the
+CLI first names one of its models or changes that name, so a page read
+before the CLI listed its models catches up.
 
 An explicit `coding_check` reports the installed version and, when
 known, a workspace or masked account label. Fermix sets no version

@@ -248,8 +248,7 @@ defmodule FermixCore.Coding.Executor.Changes do
         :ok = Activity.announce(s, {:coding_index, s.executor_id})
         :changed
 
-      # A state read while Fermix runs a turn there waits for the turn's end.
-      {:ok, unmoved} when unmoved in [:same, :held] ->
+      {:ok, :same} ->
         :same
 
       {:error, reason} ->

@@ -883,6 +883,51 @@ defmodule FermixCore.Coding.ExecutionTest do
     refute File.exists?(Path.join(ctx.opts[:home], "unexpected"))
   end
 
+  # The folder's Git state is shown, never acted on: a read that lands after
+  # the app opened the session changes its row and keeps its revision, so
+  # its pages and a follow-up carry the revision the open answered.
+  test "a Git state read after an open keeps the revision the open answered", ctx do
+    s = codex_client(ctx)
+    git(ctx.project, ~w(init -q))
+    File.write!(Path.join(ctx.project, "crates.md"), "Four crates.\n")
+    git(ctx.project, ~w(add -- crates.md))
+    who = ~w(-c user.name=Fixture -c user.email=test@example.invalid)
+    git(ctx.project, who ++ ~w(commit -qm initial))
+    {start, grant} = draft(s)
+    send!(s, grant)
+    fields = Map.take(start, ~w(agent account_id folder_id))
+    view = send!(s, request(s, "options", fields))
+
+    choice =
+      Map.take(view, ~w(policy_revision))
+      |> Map.put("permission_id", hd(view["permissions"])["id"])
+
+    assert %{"task_id" => id} = send!(s, Map.merge(start, choice))
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+
+    opened = detail(s, id)
+    File.write!(Path.join(ctx.project, "ladders.md"), "Two ladders.\n")
+    # A list waits for a read that starts after it, which keeps the state.
+    assert %{"total" => %{"files" => listed}} =
+             send!(s, request(s, "changed_files", %{"task_id" => id}))
+
+    assert %{"revision" => revision, "git" => %{"changed" => ^listed}} = detail(s, id)
+    assert revision == opened["revision"]
+    kept = send!(s, request(s, "options", Map.put(fields, "task_id", id)))
+
+    follow = %{
+      "intent" => "continue",
+      "task_id" => id,
+      "expected_rev" => opened["revision"],
+      "text" => "Next step",
+      "policy_revision" => kept["policy_revision"],
+      "permission_id" => hd(kept["permissions"])["id"]
+    }
+
+    assert %{"task_id" => ^id} = send!(s, request(s, "turn", follow))
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+  end
+
   # A finish notification follows a turn another app runs, so it is offered
   # and taken only while that app works in the session, whatever the
   # transcript's last turn looks like.

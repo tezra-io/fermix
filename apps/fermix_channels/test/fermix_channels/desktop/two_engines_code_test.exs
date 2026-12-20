@@ -485,6 +485,46 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     assert {:ok, %{"rows" => [^named]}} = Service.call(scope, read)
   end
 
+  # A Git state is shown, never acted on: the linked computer records it as
+  # a row change at the session's revision, and the home's list takes it
+  # from that computer's change cursor like any other.
+  test "a linked computer's Git state reaches the home's list at the session's revision", ctx do
+    {scope, read, source} = paired(ctx)
+    project = Path.join(ctx.root, "orchard")
+    File.mkdir_p!(Path.join(project, ".git"))
+    {:ok, folder} = Folders.folder(project, source, ctx.opts)
+
+    row =
+      Map.merge(folder, %{
+        native_id: "thread1",
+        agent: "codex",
+        title: "Check totals",
+        model: "orchard-large",
+        updated_at: 3,
+        source: "cli",
+        holder: "idle"
+      })
+
+    store = [server: ctx.target]
+
+    assert {:ok, 1} =
+             MachineStore.operation({:catalog, {:page, source, [row], nil, :complete}}, store)
+
+    assert {:ok, %{"rows" => [listed], "change_cursor" => cursor, "revision" => before}} =
+             Service.call(scope, read)
+
+    git = %{branch: "main", commit: "4e0deb1", changed: 2, worktree: nil}
+    op = {:catalog, {:git, source, listed["task_id"], git}}
+    assert {:ok, :changed} = MachineStore.operation(op, store)
+
+    changes = Map.merge(read, %{"type" => "coding_changes", "cursor" => cursor})
+    assert {:ok, %{"rows" => [changed], "revision" => moved}} = Service.call(scope, changes)
+    assert changed["revision"] == listed["revision"] and moved > before
+
+    assert changed["git"] ==
+             %{"branch" => "main", "commit" => "4e0deb1", "changed" => 2, "worktree" => nil}
+  end
+
   test "a reconnected computer without current offers cannot receive an invocation", ctx do
     {scope, read, _} = paired(ctx)
     peer = TwoEngines.computer(ctx.e)

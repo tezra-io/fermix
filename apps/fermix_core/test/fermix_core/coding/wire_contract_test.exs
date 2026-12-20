@@ -1290,13 +1290,16 @@ defmodule FermixCore.Coding.WireRepliesTest do
   # Stop, an answer and a steer hold to the revision the app last read, so
   # nothing read while the turn runs moves it; the turn's end keeps the
   # folder's Git state.
-  test "a running turn's revision holds while Git is read, and its end keeps the state", ctx do
+  # Git state is shown, never acted on, so a read while Fermix runs a turn
+  # changes the row and keeps the revision an answer carries.
+  test "a Git state read while a turn runs keeps its revision, and the turn's end reads it again",
+       ctx do
     {_sent, %{"task_id" => id, "turn_id" => turn}} = waiting(ctx)
     opened = call(ctx.s, "open", %{"task_id" => id})
     File.write!(Path.join(ctx.project, "lib/notes/crates.md"), "Four crates.\n")
     %{"total" => %{"files" => files}} = call(ctx.s, "changed_files", %{"task_id" => id})
-    assert opened["git"] == nil
-    assert Map.take(row(ctx.s, id), ~w(git revision)) == Map.take(opened, ~w(git revision))
+    assert %{"git" => %{"changed" => ^files} = during, "revision" => rev} = row(ctx.s, id)
+    assert rev == opened["revision"]
     [card] = opened["pending"]
     choice = Enum.find(card["choices"], &(&1["kind"] == "allow_once"))
 
@@ -1311,7 +1314,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
 
     assert %{"accepted" => true} = call(ctx.s, "answer", answer)
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
-    kept = listed(ctx.s, id, nil, 20)
+    kept = listed(ctx.s, id, during, 20)
     %{"total" => %{"files" => now}} = call(ctx.s, "changed_files", %{"task_id" => id})
     assert now > files
     assert %{"branch" => branch, "commit" => short, "changed" => ^now} = kept

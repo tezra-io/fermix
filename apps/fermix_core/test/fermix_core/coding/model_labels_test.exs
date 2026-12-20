@@ -178,27 +178,28 @@ defmodule FermixCore.Coding.ModelLabelsTest do
     assert {:ok, :active} = catalog(store, {:activate, s})
     assert {:ok, 1} = catalog(store, {:page, s, [row], nil, :complete})
     assert {:ok, :approved} = catalog(store, {:grant, s, "folder", 1})
-    first = revision(store, s)
+    {first, cursor} = revision(store, s)
 
     # A name for a model no session uses, or another agent's name, changes nothing.
     assert {:ok, 0} = catalog(store, {:model_labels, "claude", %{"sonnet" => "Sonnet 5"}})
     assert {:ok, 0} = catalog(store, {:model_labels, "codex", %{"claude-opus-5-5" => "Wrong"}})
-    assert revision(store, s) == first
+    assert {[], cursor} = changed(store, s, cursor)
 
-    # The first list that names the session's model changes its row; the same
-    # names again change nothing; a new name changes it again.
+    # The first list that names the session's model changes its row, at its
+    # revision; the same names again change nothing; a new name changes it
+    # again.
     assert {:ok, 1} =
              catalog(store, {:model_labels, "claude", %{"claude-opus-5-5" => "Opus 5.5"}})
 
-    assert revision(store, s) == first + 1
+    assert {[%{revision: ^first, model_label: "Opus 5.5"}], cursor} = changed(store, s, cursor)
 
     assert {:ok, 0} =
              catalog(store, {:model_labels, "claude", %{"claude-opus-5-5" => "Opus 5.5"}})
 
-    assert revision(store, s) == first + 1
+    assert {[], cursor} = changed(store, s, cursor)
     renamed = %{"claude-opus-5-5" => "Opus 5.5 (1M)"}
     assert {:ok, 1} = catalog(store, {:model_labels, "claude", renamed})
-    assert revision(store, s) == first + 2
+    assert {[%{revision: ^first, model_label: "Opus 5.5 (1M)"}], _} = changed(store, s, cursor)
     :ok = stop_supervised(:first)
 
     # A turn's requested and observed models count as the session's own.
@@ -214,17 +215,17 @@ defmodule FermixCore.Coding.ModelLabelsTest do
 
     :ok = Sqlite3.close(db)
     store = store!(ctx, :turns)
-    turned = revision(store, s)
+    {turned, cursor} = revision(store, s)
     assert {:ok, 1} = catalog(store, {:model_labels, "claude", %{"haiku" => "Haiku 5"}})
-    assert revision(store, s) == turned + 1
+    assert {[%{revision: ^turned}], cursor} = changed(store, s, cursor)
     assert {:ok, 1} = catalog(store, {:model_labels, "claude", %{"claude-haiku-5" => "Haiku 5"}})
-    assert revision(store, s) == turned + 2
+    assert {[%{revision: ^turned}], _} = changed(store, s, cursor)
   end
 
-  # Stop, an answer and a steer hold to the revision the app last read, so
-  # a new name leaves the revision of a session Fermix runs a turn in; the
-  # row reads the new name, and the turn's end is its row change.
-  test "a new name leaves the revision of a session with a Fermix turn running", ctx do
+  # Stop, an answer and a steer carry the revision the app last read, which
+  # a name never moves, so the row reads a new name while Fermix runs a turn.
+  test "a new name changes the row of a session with a Fermix turn running, at its revision",
+       ctx do
     store = store!(ctx, :named)
     s = ctx.source
     {:ok, executor} = MachineStore.operation(:executor_id, server: store)
@@ -260,24 +261,25 @@ defmodule FermixCore.Coding.ModelLabelsTest do
 
     :ok = Sqlite3.close(db)
     store = store!(ctx, :running)
-    running = revision(store, s)
+    {running, cursor} = revision(store, s)
     labels = %{"claude-opus-5-5" => "Opus 5.5", "sonnet" => "Sonnet 5"}
-    assert {:ok, 0} = catalog(store, {:model_labels, "claude", labels})
-    assert {:ok, %{rows: [listed]}} = catalog(store, {:list, s, %{}})
+    assert {:ok, 1} = catalog(store, {:model_labels, "claude", labels})
+    assert {[listed], _} = changed(store, s, cursor)
     assert {listed.revision, listed.model_label} == {running, "Opus 5.5"}
-    :ok = stop_supervised(:running)
-
-    {:ok, db} = Sqlite3.open(ctx.path)
-    :ok = Sqlite3.execute(db, "UPDATE coding_turns SET ended_at=12 WHERE turn_id='turn-3'")
-    :ok = Sqlite3.close(db)
-    store = store!(ctx, :ended)
-    assert {:ok, 1} = catalog(store, {:model_labels, "claude", %{"sonnet" => "Sonnet 5 (1M)"}})
-    assert revision(store, s) == running + 1
   end
 
+  # The one session's revision, and the list's change cursor.
   defp revision(store, s) do
-    assert {:ok, %{rows: [%{revision: revision}]}} = catalog(store, {:list, s, %{}})
-    revision
+    assert {:ok, %{rows: [%{revision: revision}], change_cursor: cursor}} =
+             catalog(store, {:list, s, %{}})
+
+    {revision, cursor}
+  end
+
+  # The rows changed since `cursor`, and the cursor after them.
+  defp changed(store, s, cursor) do
+    assert {:ok, %{rows: rows, change_cursor: next}} = catalog(store, {:changes, s, cursor, 50})
+    {rows, next}
   end
 
   test "an agent keeps the words for its 1,000 most recently listed models", ctx do

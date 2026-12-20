@@ -3,21 +3,17 @@ defmodule FermixCore.Coding.Store.GitState do
   The Git state of each session's folder as the computer that runs it last
   read it (`Coding.Executor.Changes`): its branch, short commit, count of
   changed files and linked worktree. Every row and open reads the kept value
-  (`read/1`); only the executor reads Git. A value that differs from
-  the kept one gives the session a new revision, so its row changes; its
-  place in the list (`updated_at`) stays. While Fermix runs a turn in the
-  session nothing is kept: Stop, an answer and a steer hold to the revision
-  the app last read, and the turn's end reads the state again.
+  (`read/1`); only the executor reads Git. A value that differs from the
+  kept one is a row change (the `coding_tasks` update trigger records it)
+  that keeps the session's revision, since only what an action depends on
+  moves it, and keeps its place in the list (`updated_at`), even while
+  Fermix runs a turn there.
   """
   require Logger
   alias FermixCore.StoreSql, as: DB
 
-  @current """
-  SELECT git,EXISTS(SELECT 1 FROM coding_turns v WHERE v.task_id=?1 AND v.ended_at IS NULL
-    AND v.intent!='external')
-  FROM coding_tasks WHERE task_id=?1 AND home=?2 AND owner=?3
-  """
-  @save "UPDATE coding_tasks SET git=?4,revision=revision+1 WHERE task_id=?1 AND home=?2 AND owner=?3"
+  @current "SELECT git FROM coding_tasks WHERE task_id=?1 AND home=?2 AND owner=?3"
+  @save "UPDATE coding_tasks SET git=?4 WHERE task_id=?1 AND home=?2 AND owner=?3"
 
   @type t :: %{
           branch: String.t() | nil,
@@ -28,25 +24,22 @@ defmodule FermixCore.Coding.Store.GitState do
 
   @doc """
   Keep `git` (nil for a folder outside Git) as the state of the owner's task
-  `id`: `:changed` when it differs from the kept one, `:same` when not,
-  `:held` while Fermix runs a turn there, which keeps nothing.
+  `id`: `:changed` when it differs from the kept one, `:same` when not.
   """
-  @spec save(term(), map(), String.t(), t() | nil) ::
-          {:ok, :changed | :same | :held} | {:error, term()}
+  @spec save(term(), map(), String.t(), t() | nil) :: {:ok, :changed | :same} | {:error, term()}
   def save(conn, %{home: home, owner: owner}, id, git) when is_binary(id) do
     params = [id, home, owner]
 
     with {:ok, json} <- encode(git),
-         {:ok, [[kept, running]]} <- DB.query_all(conn, @current, params) do
-      keep(conn, params, {kept, running}, json)
+         {:ok, [[kept]]} <- DB.query_all(conn, @current, params) do
+      keep(conn, params, kept, json)
     else
       {:ok, []} -> {:error, :not_found}
       {:error, reason} -> {:error, reason}
     end
   end
 
-  defp keep(_conn, _params, {_kept, 1}, _json), do: {:ok, :held}
-  defp keep(_conn, _params, {same, 0}, same), do: {:ok, :same}
+  defp keep(_conn, _params, same, same), do: {:ok, :same}
 
   defp keep(conn, params, _kept, json),
     do: with(:ok <- DB.execute(conn, @save, params ++ [json]), do: {:ok, :changed})
