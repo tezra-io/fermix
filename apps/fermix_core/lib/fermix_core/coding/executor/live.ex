@@ -15,6 +15,7 @@ defmodule FermixCore.Coding.Executor.Live do
   alias FermixCore.Coding.BriefEvidence
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Attachments
+  alias FermixCore.Coding.Executor.Changes
   alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.Decision
   alias FermixCore.Coding.Executor.Execution
@@ -1049,6 +1050,7 @@ defmodule FermixCore.Coding.Executor.Live do
     case operation(s, {:settle, record, outcome, release}) do
       {:ok, _} ->
         :ok = Telemetry.finish(s.c.trace, outcome, reason)
+        _git = read_git(s)
         Activity.publish(s.scope, s.r, Map.fetch!(@outcomes, outcome))
 
       {:error, error} ->
@@ -1056,6 +1058,19 @@ defmodule FermixCore.Coding.Executor.Live do
     end
 
     s
+  end
+
+  # The session's row shows its folder's Git state as the turn left it,
+  # read before the turn's end is announced, so an app that hears it reads
+  # that row. Each Git call has its 10-second limit and the list its caps
+  # (`Changes`). A review's scratch copy is not the session's folder.
+  defp read_git(s) do
+    if keeps?(s) do
+      task = s.c |> Map.take([:folder_id, :root, :cwd]) |> Map.put(:task_id, s.r.task_id)
+      Changes.refresh(s.scope, task)
+    else
+      :same
+    end
   end
 
   # Only a session a Fermix turn loaded for the owner's own work is kept: a

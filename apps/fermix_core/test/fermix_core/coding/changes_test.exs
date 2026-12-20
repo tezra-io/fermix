@@ -29,9 +29,25 @@ defmodule FermixCore.Coding.ChangesTest do
     start_supervised!({Registry, keys: :duplicate, name: clients})
     sessions = start_supervised!({DynamicSupervisor, strategy: :one_for_one})
 
+    # The store keeps each Git state it is given, and answers that it
+    # changed the row while `moved` is 1.
+    test = self()
+    moved = :atomics.new(1, [])
+    :atomics.put(moved, 1, 1)
+
     answer = fn
-      :seal_key -> {:ok, "seal"}
-      {:folder, _, "f1"} -> {:ok, %{approved: true, revision: 1, cwd: repo}}
+      :seal_key ->
+        {:ok, "seal"}
+
+      {:folder, _, "f1"} ->
+        {:ok, %{approved: true, revision: 1, cwd: repo}}
+
+      {:folder, _, "f2"} ->
+        {:ok, %{approved: false, revision: 1, cwd: repo}}
+
+      {:git, %{owner: "owner"}, "t1", git} ->
+        send(test, {:kept, git})
+        {:ok, if(:atomics.get(moved, 1) == 1, do: :changed, else: :same)}
     end
 
     s = %{
@@ -63,7 +79,8 @@ defmodule FermixCore.Coding.ChangesTest do
       generation: "g"
     }
 
-    %{base: base, repo: repo, s: s, task: task}
+    {:ok, _} = Registry.register(clients, {:index, "home", "owner"}, "phone")
+    %{base: base, repo: repo, s: s, task: task, moved: moved}
   end
 
   test "each change against HEAD under the session's folder, named from it, in Finder's order",
@@ -203,6 +220,51 @@ defmodule FermixCore.Coding.ChangesTest do
     assert Preview.fetch(ctx.s, ctx.task, fetch) == {:error, :file_changed}
   end
 
+  test "a folder's Git state: branch, short commit, changed files and linked worktree", ctx do
+    opts = ctx.s.opts
+    assert Changes.state(ctx.task, opts) == {:ok, nil}
+    git(ctx.repo, ~w(init -q -b main))
+    write(ctx.repo, %{"a.md" => "One.\n"})
+    assert Changes.state(ctx.task, opts) == {:ok, state("main", nil, nil, nil)}
+
+    commit(ctx.repo)
+    write(ctx.repo, %{"a.md" => "Two.\n", "b.md" => "Three.\n"})
+    short = ctx.repo |> git_out(~w(rev-parse --short HEAD)) |> String.trim()
+    assert Changes.state(ctx.task, opts) == {:ok, state("main", short, 2, nil)}
+    git(ctx.repo, ~w(checkout -q -b fix/pear-weights))
+    assert Changes.state(ctx.task, opts) == {:ok, state("fix/pear-weights", short, 2, nil)}
+    git(ctx.repo, ~w(checkout -q --detach))
+    assert Changes.state(ctx.task, opts) == {:ok, state(nil, short, 2, nil)}
+
+    few = Keyword.put(opts, :change_caps, %{files: 1})
+    assert Changes.state(ctx.task, few) == {:ok, state(nil, short, nil, nil)}
+
+    linked = Path.join(ctx.base, "wt-pears")
+    git(ctx.repo, ["worktree", "add", "-q", "-b", "pears", linked])
+    task = %{ctx.task | root: linked, cwd: linked}
+    assert Changes.state(task, opts) == {:ok, state("pears", short, 0, "wt-pears")}
+  end
+
+  test "a page and a refresh keep the state they read, and only a change moves the row", ctx do
+    write(ctx.repo, %{"a.md" => "One.\n"})
+    commit(ctx.repo)
+    write(ctx.repo, %{"b.md" => "Two.\n"})
+    short = ctx.repo |> git_out(~w(rev-parse --short HEAD)) |> String.trim()
+    assert {:ok, _page} = Changes.page(ctx.s, ctx.task, %{})
+    assert_received {:kept, kept}
+    assert kept == state("main", short, 1, nil)
+    assert_received {:coding_index, "lab"}
+
+    :atomics.put(ctx.moved, 1, 0)
+    assert Changes.refresh(ctx.s, ctx.task) == :same
+    assert_received {:kept, ^kept}
+    refute_received {:coding_index, _}
+
+    # Nothing is read in a folder the owner has not approved.
+    assert Changes.refresh(ctx.s, %{ctx.task | folder_id: "f2"}) == :same
+    refute_received {:kept, _}
+  end
+
   # The control proves the checkout's own Git would run them.
   test "the checkout's filters, diff drivers, hooks and fsmonitor never run", ctx do
     orchard(ctx.repo)
@@ -234,6 +296,8 @@ defmodule FermixCore.Coding.ChangesTest do
 
     assert {:ok, %{files: [_ | _] = files}} = Changes.page(ctx.s, ctx.task, %{})
     for %{file_id: id, added: n} <- files, n != nil, do: diff(ctx, id)
+    assert {:ok, %{changed: 7}} = Changes.state(ctx.task, ctx.s.opts)
+    assert Changes.refresh(ctx.s, ctx.task) == :changed
     assert File.ls(marks) == {:ok, []}
   end
 
@@ -293,6 +357,24 @@ defmodule FermixCore.Coding.ChangesTest do
     fetch = %{"blob_id" => blob, "sha256" => sha, "offset" => 0}
     assert {:ok, %{data: data, done: true}} = Preview.fetch(ctx.s, ctx.task, fetch)
     Base.decode64!(data)
+  end
+
+  defp state(branch, commit, changed, worktree),
+    do: %{branch: branch, commit: commit, changed: changed, worktree: worktree}
+
+  defp git_out(dir, args) do
+    opts = [
+      cwd: dir,
+      env_mode: :replace,
+      env: [{"HOME", dir}, {"GIT_CONFIG_NOSYSTEM", "1"}, {"PATH", "/usr/bin:/bin"}],
+      stderr: :discard,
+      timeout_ms: 10_000
+    ]
+
+    assert {:ok, %{exit: 0, stdout: out}} =
+             CommandRunner.run(System.find_executable("git"), ["-C", dir | args], opts)
+
+    out
   end
 
   defp git(dir, args) do

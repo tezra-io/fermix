@@ -1285,6 +1285,51 @@ defmodule FermixCore.Coding.WireRepliesTest do
     refute errors(%{deleted | "change" => "copied"}, "coding_changed_file") == []
   end
 
+  # An open reads the session folder's Git state into its row and the turn's
+  # end reads it again; the list shows the kept state and runs no Git.
+  test "an open and a turn's end keep the folder's Git state on the session's row", ctx do
+    {_sent, %{"task_id" => id, "turn_id" => turn}} = waiting(ctx)
+    opened = call(ctx.s, "open", %{"task_id" => id})
+    %{"total" => %{"files" => files}} = call(ctx.s, "changed_files", %{"task_id" => id})
+    assert %{"branch" => branch, "commit" => short, "changed" => ^files} = opened["git"]
+    assert is_binary(branch) and is_binary(short) and opened["git"]["worktree"] == nil
+    assert row(ctx.s, id)["git"] == opened["git"]
+
+    File.write!(Path.join(ctx.project, "lib/notes/crates.md"), "Four crates.\n")
+    [card] = opened["pending"]
+    choice = Enum.find(card["choices"], &(&1["kind"] == "allow_once"))
+
+    answer = %{
+      "task_id" => id,
+      "turn_id" => turn,
+      "expected_rev" => opened["revision"],
+      "decision_id" => card["decision_id"],
+      "choice_id" => choice["id"],
+      "digest" => card["digest"]
+    }
+
+    assert %{"accepted" => true} = call(ctx.s, "answer", answer)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    moved = listed(ctx.s, id, opened["git"], 20)
+    %{"total" => %{"files" => now}} = call(ctx.s, "changed_files", %{"task_id" => id})
+    assert now > files and moved == %{opened["git"] | "changed" => now}
+  end
+
+  defp row(s, id), do: Enum.find(call(s, "list", %{})["rows"], &(&1["task_id"] == id))
+
+  # The row's Git state once it is no longer `old`, read again after each
+  # change the owner's apps are told of, at most `n` of them.
+  defp listed(s, id, old, n) do
+    case row(s, id)["git"] do
+      ^old when n > 0 ->
+        assert_receive {:coding_index, _}, 10_000
+        listed(s, id, old, n - 1)
+
+      other ->
+        other
+    end
+  end
+
   test "a session's children and a review's findings hold to their schemas and goldens", ctx do
     {_sent, %{"task_id" => id, "turn_id" => turn}} = waiting(ctx)
     scope = Map.put(ctx.s, :authorized?, fn -> true end)

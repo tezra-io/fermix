@@ -1852,9 +1852,13 @@ before the first commit), `changed` (the number of files
 `coding_changed_files` lists, null before the first commit or past its
 limits) and `worktree` (the linked worktree's name, null in the main one).
 `git` is null for a folder outside Git and until the computer first reads
-it. A list never runs Git: it shows the value the computer kept. A changed
-value is a new task revision, so it reaches `coding_rows` and
-`coding_changes`. Show it as `fix/x · 2 changed`.
+it. The computer reads it at the end of a turn Fermix runs, before that
+end is announced, on `coding_open` and on each `coding_changed_files` read,
+and only in a folder the owner approved; work another app does there shows
+at the next of those. A list never runs Git: it shows the value the
+computer kept. A changed value is a new task revision, so it reaches
+`coding_rows` and `coding_changes`, and options read before it are stale.
+Show it as `fix/x · 2 changed`.
 A session Fermix starts is titled from the first line of its first prompt
 until the agent's own title or the owner's rename replaces it. That title,
 like the one a build or a fork starts with, is also the CLI's own name for

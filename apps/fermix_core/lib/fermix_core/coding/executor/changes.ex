@@ -1,8 +1,9 @@
 defmodule FermixCore.Coding.Executor.Changes do
   @moduledoc """
-  A session folder's changed files against HEAD (`coding_changed_files`),
-  read on the computer that runs the session as `Checkout.changed/2`
-  compares a file: its raw working bytes against the committed blob.
+  A session folder's changed files against HEAD (`coding_changed_files`)
+  and its Git state (a row's `git`), read on the computer that runs the
+  session as `Checkout.changed/2` compares a file: its raw working bytes
+  against the committed blob.
 
   Only Git's plumbing runs, through `Checkout.git/3`: `ls-tree` for the
   committed blobs, `ls-files` for the index and for the untracked files
@@ -12,11 +13,18 @@ defmodule FermixCore.Coding.Executor.Changes do
   file `Files` would show is listed: no dot name, secret, excluded folder,
   link or file outside the session's folder. A rename is a deleted file
   whose exact bytes are back under another name.
+
+  The Git state is read at a turn's end, on `coding_open` and on every page
+  of the list, and kept in the store (`{:git, ...}`), whose rows only read
+  it; a changed one tells the owner's apps their list changed.
   """
+  require Logger
+  alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Checkout
   alias FermixCore.Coding.Executor.Files
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Reference
+  alias FermixCore.Harness.MachineStore
   alias FermixCore.RawFile
 
   # Past `files` listed or `bytes` hashed a list is `directory_too_large`. A
@@ -49,7 +57,9 @@ defmodule FermixCore.Coding.Executor.Changes do
     opts = Files.resolved(s.opts)
 
     with {:ok, ctx} <- Reference.context(s, task),
-         {:ok, list} <- list(task, opts),
+         listed = list(task, opts),
+         _kept = keep(s, task, known(task, listed, opts)),
+         {:ok, list} <- listed,
          digest = fingerprint(list),
          {:ok, index} <- offset(ctx, digest, req["cursor"]),
          {:ok, counts} <- counts(task, counted(list, index, opts), opts) do
@@ -84,6 +94,129 @@ defmodule FermixCore.Coding.Executor.Changes do
          {:ok, entries} <- renamed(old, found, {algo, left}) do
       {:ok, ordered(entries)}
     end
+  end
+
+  @doc """
+  The task folder's Git state as a row shows it: its `branch` (nil when
+  HEAD is detached), HEAD's short `commit` (nil before the first), how many
+  files `list/2` names as `changed` (nil before the first commit or past
+  its limits) and the linked `worktree`'s name (nil in the main one); nil
+  for a folder outside Git.
+  """
+  @spec state(map(), keyword()) :: {:ok, map() | nil} | {:error, term()}
+  def state(t, opts) when is_map(t) and is_list(opts) do
+    opts = Files.resolved(opts)
+    known(t, list(t, opts), opts)
+  end
+
+  @doc """
+  Read the task folder's Git state and keep it: `:changed` when the row
+  changed with it, `:same` when it did not or the owner has not approved
+  the folder (nothing is read there), `:unread` when a fault kept the
+  computer from reading or keeping it, which the log names.
+  """
+  @spec refresh(map(), map()) :: :changed | :same | :unread
+  def refresh(s, task) when is_map(s) and is_map(task) do
+    case catalog(s, {:folder, s, task.folder_id}) do
+      {:ok, %{approved: true}} -> keep(s, task, state(task, s.opts))
+      {:ok, _not_approved} -> :same
+      {:error, reason} -> unread(reason)
+    end
+  end
+
+  defp known(t, listed, opts) do
+    with :git <- repository(t.root),
+         {:ok, changed} <- changed(listed),
+         {:ok, branch} <- branch(t.root, opts),
+         {:ok, commit} <- commit(t.root, opts),
+         {:ok, worktree} <- worktree(t.root, opts) do
+      {:ok, %{branch: branch, commit: commit, changed: changed, worktree: worktree}}
+    else
+      :outside -> {:ok, nil}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp repository(root) do
+    case RawFile.lstat(Path.join(root, ".git")) do
+      {:ok, _} -> :git
+      {:error, :enoent} -> :outside
+      {:error, reason} -> {:error, Folders.read_fault(reason)}
+    end
+  end
+
+  defp changed({:ok, list}), do: {:ok, length(list)}
+  defp changed({:error, why}) when why in [:no_commit, :directory_too_large], do: {:ok, nil}
+  defp changed({:error, why}), do: {:error, why}
+
+  # `symbolic-ref` names the branch HEAD is on, born or not; a detached HEAD
+  # is its exit 1.
+  defp branch(root, opts) do
+    case Checkout.run_git(root, ~w(symbolic-ref --quiet --short HEAD), opts) do
+      {:ok, out} -> {:ok, shown(String.trim_trailing(out, "\n"))}
+      {:error, {:exit, 1}} -> {:ok, nil}
+      {:error, {:exit, _}} -> {:error, :invalid_git_directory}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp commit(root, opts) do
+    with {:ok, oid} <- Checkout.head(root, opts),
+         {:ok, out} <- Checkout.git(root, ["rev-parse", "--short", oid], opts),
+         short = String.trim(out),
+         true <- Regex.match?(~r/\A[0-9a-f]{4,64}\z/, short) do
+      {:ok, short}
+    else
+      {:error, :no_commit} -> {:ok, nil}
+      {:error, reason} -> {:error, reason}
+      false -> {:error, :invalid_git_directory}
+    end
+  end
+
+  # A linked worktree's Git directory is `worktrees/<name>` in the shared one.
+  defp worktree(root, opts) do
+    with {:ok, out} <- Checkout.git(root, ~w(rev-parse --git-dir --git-common-dir), opts) do
+      case Enum.map(String.split(out, "\n", trim: true), &Path.expand(&1, root)) do
+        [dir, common] when dir != common ->
+          {:ok,
+           if(Path.dirname(dir) == Path.join(common, "worktrees"), do: shown(Path.basename(dir)))}
+
+        [_dir, _common] ->
+          {:ok, nil}
+
+        _other ->
+          {:error, :invalid_git_directory}
+      end
+    end
+  end
+
+  # A name a row can carry: text, no control character, at most 255 bytes.
+  defp shown(name) do
+    name = String.replace_invalid(name)
+    if byte_size(name) in 1..255 and not Regex.match?(~r/[\x00-\x1F\x7F]/, name), do: name
+  end
+
+  defp keep(s, task, {:ok, git}) do
+    case catalog(s, {:git, s, task.task_id, git}) do
+      {:ok, :changed} ->
+        :ok = Activity.announce(s, {:coding_index, s.executor_id})
+        :changed
+
+      {:ok, :same} ->
+        :same
+
+      {:error, reason} ->
+        unread(reason)
+    end
+  end
+
+  defp keep(_s, _task, {:error, reason}), do: unread(reason)
+
+  defp catalog(s, op), do: MachineStore.operation({:catalog, op}, server: s.store)
+
+  defp unread(reason) do
+    Logger.warning("Code could not read or keep a session folder's Git state: #{inspect(reason)}")
+    :unread
   end
 
   @doc """
