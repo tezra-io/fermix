@@ -192,6 +192,9 @@ defmodule FermixCore.ComputerTask.MatcherTest do
       assert match("okay open the Layout section") == goals([{1, :expanded}])
       assert match("um, hey, show Sidebar please, thanks") == goals([{5, :on}])
       assert match("turn off Sidebar, thank you") == goals([{5, :off}])
+      assert match("Alright, turn on Grid.") == goals([{2, :on}])
+      assert match("OK, hide Sidebar, thanks.") == goals([{5, :off}])
+      assert match("Turn on Grid, that would be great.") == stop(:unsupported, :leftover_word)
     end
 
     test "check is not a state word" do
@@ -278,6 +281,34 @@ defmodule FermixCore.ComputerTask.MatcherTest do
     end
   end
 
+  describe "a change that depends on something else" do
+    test "a condition word outside every name stops the plan, before a word left over" do
+      for instruction <- [
+            "Turn on Grid if Guides is off.",
+            "Turn off Grid when Snapping is on.",
+            "Show Sidebar unless Grid is on.",
+            "Keep Grid on until I say so.",
+            "Hide Guides while Rulers is off.",
+            "Once Layout is open, turn on Grid.",
+            "If Grid is on, turn it off."
+          ] do
+        assert match(instruction) == stop(:unsupported, :condition), instruction
+      end
+    end
+
+    test "condition words alone, around names and states the matcher reads, still stop" do
+      assert match("Turn on Grid when Guides on.") == stop(:unsupported, :condition)
+      assert match("Turn on Grid once.") == stop(:unsupported, :condition)
+    end
+
+    test "a condition word inside a label is part of its name" do
+      remind = [choice(8, "Remind me once", :toggle) | window()]
+
+      assert match("Turn on Remind me once.", remind) == goals([{8, :on}])
+      assert Matcher.stop_before_planning("Turn on Remind me once.", remind, []) == nil
+    end
+  end
+
   describe "no guessing" do
     test "a pronoun, or the other one" do
       assert match("turn it on") == stop(:ambiguous, :pronoun)
@@ -330,6 +361,7 @@ defmodule FermixCore.ComputerTask.MatcherTest do
       assert match("Okay, can you turn on Grid?") == goals([{2, :on}])
       assert match("Hey, could you open Layout?") == goals([{1, :expanded}])
       assert match("Um, okay, would you turn on Grid?") == goals([{2, :on}])
+      assert match("Alright, could you show Sidebar?") == goals([{5, :on}])
 
       assert match("Grid on, can you?") == stop(:ambiguous, :question)
       assert match("Turn on Grid, will you") == stop(:unsupported, :leftover_word)
@@ -337,7 +369,8 @@ defmodule FermixCore.ComputerTask.MatcherTest do
 
     test "a polite opener changes nothing else: cut-off speech and leftover words still stop" do
       assert match("Can you turn on Grid and?") == stop(:ambiguous, :truncated)
-      assert match("Can you tell me if Grid is on?") == stop(:unsupported, :leftover_word)
+      assert match("Can you tell me whether Grid is on?") == stop(:unsupported, :leftover_word)
+      assert match("Can you tell me if Grid is on?") == stop(:unsupported, :condition)
     end
 
     test "speech cut off after a joining word" do
@@ -412,7 +445,7 @@ defmodule FermixCore.ComputerTask.MatcherTest do
                )
 
       assert Enum.sort(Matcher.details().unsupported) ==
-               Enum.sort(~w(invalid_text leftover_word not_shown wrong_operation)a)
+               Enum.sort(~w(invalid_text condition leftover_word not_shown wrong_operation)a)
     end
 
     test "the vocabulary holds every word the matcher gives a meaning of its own" do
@@ -420,7 +453,8 @@ defmodule FermixCore.ComputerTask.MatcherTest do
 
       for word <-
             Operation.state_words() ++
-              ~w(and then the turn please um checkbox it other not dont in under will we) do
+              ~w(and then the turn please um alright okay ok thanks thank checkbox it other not dont
+                 in under will we if when unless until while once) do
         assert word in vocabulary, word
       end
 
@@ -442,6 +476,174 @@ defmodule FermixCore.ComputerTask.MatcherTest do
                  {:mark, "?"},
                  {:symbol, "≠"}
                ]
+    end
+
+    test "the byte limit, and what each token is when no name holds it" do
+      assert Matcher.max_bytes() == 512
+
+      assert Enum.map(Matcher.tokens("Grid, and then dont hide it? ≠ please zq"), &Matcher.kind/1) ==
+               [
+                 :leftover,
+                 :boundary,
+                 :boundary,
+                 :boundary,
+                 :negation,
+                 :state,
+                 :reference,
+                 :question,
+                 :leftover,
+                 :joining,
+                 :leftover
+               ]
+
+      for word <- ~w(if when unless until while once) do
+        assert Matcher.kind(word) == :condition, word
+      end
+    end
+  end
+
+  # The rules the planner model's checks read words by, so the two readers
+  # never disagree on what was said.
+  describe "the rules other readers share" do
+    test "stop_before_planning/3: a question, a condition, a negation, then a reference, as match/3 stops for them" do
+      for instruction <- ["Is Grid on?", "Is Grid on and is Guides off?", "Why not turn on Grid?"] do
+        assert Matcher.stop_before_planning(instruction, window(), []) ==
+                 stop(:ambiguous, :question),
+               instruction
+      end
+
+      for instruction <- [
+            "Turn on Grid if Guides is off.",
+            "Turn on Grid when Guides on.",
+            "Don't turn on Grid unless Guides is off.",
+            "Once it is open, show Guides."
+          ] do
+        assert Matcher.stop_before_planning(instruction, window(), []) ==
+                 stop(:unsupported, :condition),
+               instruction
+
+        assert match(instruction) == stop(:unsupported, :condition), instruction
+      end
+
+      for instruction <- ["Don't turn on Grid.", "Do not show Guides.", "Never hide Sidebar."] do
+        assert Matcher.stop_before_planning(instruction, window(), []) ==
+                 stop(:ambiguous, :negation),
+               instruction
+
+        assert match(instruction) == stop(:ambiguous, :negation), instruction
+      end
+
+      for instruction <- ["Turn it on.", "Turn on both.", "Show Grid and the other one."] do
+        assert Matcher.stop_before_planning(instruction, window(), []) ==
+                 stop(:ambiguous, :pronoun),
+               instruction
+
+        assert match(instruction) == stop(:ambiguous, :pronoun), instruction
+      end
+
+      assert Matcher.stop_before_planning("Turn on everything other than Grid.", window(), []) ==
+               stop(:ambiguous, :pronoun)
+
+      assert match("Is Grid on?") == stop(:ambiguous, :question)
+    end
+
+    test "stop_before_planning/3: a command, a polite opener and words inside a name pass" do
+      dnd = [choice(8, "Do not disturb", :toggle) | window()]
+      other = [choice(8, "Other apps", :toggle) | window()]
+
+      assert Matcher.stop_before_planning("Turn on Grid.", window(), []) == nil
+      assert Matcher.stop_before_planning("Could you turn on Grid?", window(), []) == nil
+      assert Matcher.stop_before_planning("Turn on Do not disturb.", dnd, []) == nil
+      assert Matcher.stop_before_planning("Turn on Other apps.", other, []) == nil
+      assert match("Turn on Do not disturb.", dnd) == goals([{8, :on}])
+    end
+
+    test "names/3: a label inside a longer one counts for the longer one only" do
+      choices = [choice(8, "Grid lines", :toggle) | window()]
+      tokens = Matcher.tokens("Turn on Grid lines and Grid.")
+
+      names =
+        tokens
+        |> Matcher.names(choices, [])
+        |> Enum.sort_by(& &1.from)
+        |> Enum.map(&{&1.from, &1.to, Enum.map(&1.choices, fn choice -> choice.id end)})
+
+      assert names == [{2, 4, [8]}, {5, 6, [2]}]
+    end
+
+    test "names/3: a shared label carries every control it may mean, offered or not" do
+      unseen = [unseen("Sidebar", [@window, "Panels"])]
+      [name] = Matcher.names(Matcher.tokens("Hide Sidebar."), window(), unseen)
+
+      assert {name.from, name.to} == {1, 2}
+      assert Enum.map(name.choices, & &1.id) == [5]
+      assert name.unseen == unseen
+    end
+
+    test "rest/2: the words no name holds, a polite opener that begins the request dropped" do
+      rest = fn instruction ->
+        tokens = Matcher.tokens(instruction)
+        Matcher.rest(tokens, Matcher.names(tokens, window(), []))
+      end
+
+      assert rest.("Can we, um, turn on Grid?") == [
+               {{:mark, ","}, 2},
+               {"um", 3},
+               {{:mark, ","}, 4},
+               {"turn", 5},
+               {"on", 6},
+               {{:mark, "."}, 8}
+             ]
+
+      assert rest.("Grid on, can we?") == [
+               {"on", 1},
+               {{:mark, ","}, 2},
+               {"can", 3},
+               {"we", 4},
+               {{:mark, "?"}, 5}
+             ]
+    end
+
+    test "qualified_spans/3: a section right before the name, or after it with in, under, inside, within" do
+      tokens = Matcher.tokens("Turn on Shared Previews and Previews in the Personal.")
+
+      assert Matcher.qualified_spans(tokens, %{from: 3, to: 4}, ["shared"]) == [{2, 4}]
+      assert Matcher.qualified_spans(tokens, %{from: 5, to: 6}, ["personal"]) == [{5, 9}]
+      assert Matcher.qualified_spans(tokens, %{from: 5, to: 6}, ["shared"]) == []
+      assert Matcher.qualified_spans(tokens, %{from: 3, to: 4}, []) == []
+    end
+
+    test "bound_name/4: a verb binds to the next name, a bare on or off to the nearest" do
+      bound = fn instruction, at, previous ->
+        tokens = Matcher.tokens(instruction)
+        names = Matcher.names(tokens, window(), [])
+
+        case Matcher.bound_name(names, at, Enum.at(tokens, at), previous) do
+          %{choices: [choice]} -> choice.label
+          other -> other
+        end
+      end
+
+      assert bound.("Turn on Grid", 1, "turn") == "Grid"
+      assert bound.("Show Guides and Grid", 0, nil) == "Guides"
+      assert bound.("Grid and Guides off", 3, nil) == "Guides"
+      assert bound.("Grid on Guides", 1, nil) == :tie
+      assert bound.("Expand it", 0, nil) == :none
+    end
+
+    test "sections_first/2: a section's goal before the first goal inside it, every other in place" do
+      ids = fn ids ->
+        ids
+        |> Enum.map(&%{id: &1, state: :on})
+        |> Matcher.sections_first(window())
+        |> Enum.map(& &1.id)
+      end
+
+      assert ids.([2, 1]) == [1, 2]
+      assert ids.([5, 3, 1]) == [5, 1, 3]
+      assert ids.([2, 1, 1]) == [1, 2, 1]
+      assert ids.([2, 2, 1]) == [1, 2, 2]
+      assert ids.([99, 2, 1]) == [99, 1, 2]
     end
   end
 

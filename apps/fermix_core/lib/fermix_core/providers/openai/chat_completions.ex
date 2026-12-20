@@ -191,12 +191,18 @@ defmodule FermixCore.Providers.OpenAI.ChatCompletions do
     correlation = Keyword.take(opts, [:agent, :session_id, :parent_session])
     {req_options, _opts} = Keyword.pop(opts, :req_options, [])
 
+    # An explicit `temperature: nil` sends no sampling setting at all, so the
+    # model's own default stands; leaving the opt out keeps the default above.
+    # `max_output_tokens` caps the answer, as `max_tokens`, the field every
+    # provider this adapter serves reads; without it nothing is capped.
     body =
-      %{model: model, messages: format_messages(messages), temperature: temperature}
+      %{model: model, messages: format_messages(messages)}
+      |> maybe_put(:temperature, temperature)
       |> Map.merge(provider_body(provider))
       |> Map.merge(conversation_body(provider, Keyword.get(opts, :conversation_ref)))
       |> maybe_put_tools(to_provider_tools(capabilities))
       |> maybe_put(:response_format, response_format)
+      |> maybe_put(:max_tokens, Keyword.get(opts, :max_output_tokens))
       |> maybe_put_reasoning_effort(provider, reasoning_effort)
       |> maybe_put_pdf_engine(provider, messages)
 
@@ -223,9 +229,9 @@ defmodule FermixCore.Providers.OpenAI.ChatCompletions do
         receive_timeout: TimeoutPolicy.receive_timeout_for(:llm_buffered),
         headers: auth_headers(api_key) ++ provider_headers(ctx.provider)
       )
-      |> Req.merge(req_options)
+      |> HttpClient.merge(req_options)
       |> HttpClient.request("#{ctx.provider} ChatCompletions")
-      |> handle_response(ctx.provider, ctx.model, ctx.prior_messages, ctx.capabilities)
+      |> handle_response(ctx)
 
     duration_ms = System.monotonic_time(:millisecond) - start
 
@@ -256,51 +262,42 @@ defmodule FermixCore.Providers.OpenAI.ChatCompletions do
     end
   end
 
-  defp handle_response(
-         {:ok, %Req.Response{status: 200, body: body}},
-         provider,
-         model,
-         prior_messages,
-         capabilities
-       ) do
+  # A vendor's body reaches the log only for an agent whose content is not
+  # withheld (`ProviderTelemetry.log_body/3`). An answer without `usage` is
+  # one this adapter cannot read, as much as one without choices.
+  defp handle_response({:ok, %Req.Response{status: 200, body: body}}, ctx) do
     case body do
-      %{"choices" => [_ | _]} ->
-        build_turn(body, model, prior_messages, capabilities)
+      %{"choices" => [_ | _], "usage" => _usage} ->
+        build_turn(body, ctx.model, ctx.prior_messages, ctx.capabilities)
 
       _ ->
-        Logger.error("Unexpected #{provider} Chat Completions response: #{inspect(body)}")
+        shown = ProviderTelemetry.log_body(body, ctx.correlation[:agent], :unexpected_response)
+        Logger.error("Unexpected #{ctx.provider} Chat Completions response: 200 - #{shown}")
         {:error, "Unexpected response format"}
     end
   end
 
-  defp handle_response(
-         {:ok, %Req.Response{status: status, body: body}},
-         provider,
-         _model,
-         _prior,
-         _caps
-       ) do
-    if context_length_error?(provider, body) do
+  defp handle_response({:ok, %Req.Response{status: status, body: body}}, ctx) do
+    if context_length_error?(ctx.provider, body) do
       {:error, :context_length_exceeded}
     else
-      Logger.error("#{provider} Chat Completions error: #{status} - #{inspect(body)}")
-      {:error, ProviderError.api(provider, :chat_completions, status, body)}
+      {:provider_error, %{kind: kind}} =
+        error = ProviderError.api(ctx.provider, :chat_completions, status, body)
+
+      shown = ProviderTelemetry.log_body(body, ctx.correlation[:agent], kind)
+      Logger.error("#{ctx.provider} Chat Completions error: #{status} - #{shown}")
+      {:error, error}
     end
   end
 
-  defp handle_response(
-         {:error, %Req.TransportError{reason: reason}},
-         provider,
-         _model,
-         _prior,
-         _caps
-       ) do
-    Logger.error("#{provider} Chat Completions transport error: #{inspect(reason)}")
-    {:error, ProviderError.transport(provider, :chat_completions, reason)}
+  defp handle_response({:error, %Req.TransportError{reason: reason}}, ctx) do
+    Logger.error("#{ctx.provider} Chat Completions transport error: #{inspect(reason)}")
+    {:error, ProviderError.transport(ctx.provider, :chat_completions, reason)}
   end
 
-  defp handle_response({:error, reason}, provider, _model, _prior, _caps) do
-    Logger.error("#{provider} Chat Completions request failed: #{inspect(reason)}")
+  defp handle_response({:error, reason}, ctx) do
+    shown = ProviderTelemetry.log_body(reason, ctx.correlation[:agent], :request_failed)
+    Logger.error("#{ctx.provider} Chat Completions request failed: #{shown}")
     {:error, reason}
   end
 
@@ -331,7 +328,7 @@ defmodule FermixCore.Providers.OpenAI.ChatCompletions do
   defp gateway_attempt_errors(_body), do: []
 
   defp build_turn(
-         %{"choices" => [choice | _], "usage" => usage},
+         %{"choices" => [choice | _], "usage" => usage} = body,
          model,
          prior_messages,
          capabilities
@@ -340,6 +337,10 @@ defmodule FermixCore.Providers.OpenAI.ChatCompletions do
     raw_tool_calls = message["tool_calls"] || []
     normalized = Enum.map(raw_tool_calls, &normalize_tool_call/1)
     assistant_message = build_assistant_message(message, raw_tool_calls)
+
+    # A refusal keeps the vendor's own words (`Adapter.provider_turn`).
+    refusal =
+      if is_binary(message["refusal"]) and message["refusal"] != "", do: message["refusal"]
 
     {:ok,
      %{
@@ -351,8 +352,9 @@ defmodule FermixCore.Providers.OpenAI.ChatCompletions do
          capabilities: capabilities
        },
        usage: usage_map(usage),
-       model: choice["model"] || model
-     }}
+       model: body["model"] || choice["model"] || model
+     }
+     |> maybe_put(:refusal, refusal)}
   end
 
   # `prompt_tokens_details.cached_tokens` is the cache-READ subset of

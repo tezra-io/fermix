@@ -160,6 +160,12 @@ defmodule FermixCore.ComputerTask.OutcomeTest do
                  @nothing
     end
 
+    test "blocked, from the matcher: a change that depends on something else" do
+      assert refused(:unsupported, :condition) ==
+               "I can only make changes you say outright, not ones that depend on something else. " <>
+                 "Say each change on its own. " <> @nothing
+    end
+
     test "blocked, before anything: no reviewed policy for this app" do
       assert refused(:no_surface) == "I can't control this app's window yet. " <> @nothing
     end

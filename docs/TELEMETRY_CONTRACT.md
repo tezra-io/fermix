@@ -1981,8 +1981,11 @@ store, on a server most of all. `Providers.Telemetry.emit_call/3` therefore
 drops `:input`, `:output` and `:tool_calls` for every agent in
 `Providers.Telemetry.content_withheld/0` (this one), whatever
 `capture_content` says, and sets `content_withheld: true` instead; the call
-keeps its provider, model, tokens, status and timing. The rule keys on the
-agent the adapter puts in the call's metadata, so it holds for every adapter;
+keeps its provider, model, tokens, status and timing. A failed call's `error`
+text names only its `error_kind` (`"<kind> (body withheld)"`,
+`Providers.Telemetry.log_body/3`), since a vendor's error can echo the
+request. The rule keys on the agent the adapter puts in the call's metadata,
+so it holds for every adapter;
 `providers/telemetry_test.exs` and the two-engines history test pin it. The
 daily roll-up (`agent: "computer_history_rollup"`) reads notes, never raw
 activity, and keeps the content switch.
@@ -2000,6 +2003,50 @@ history off from chat, its turn named `computer_history_delivery:<unix_ms>`; tha
 emits nothing on the home and rides on the computer only as its `inv_` run's
 `parent_session` correlation, so it is not a run kind and the exporter needs no
 clause for it.
+
+## Window planner (one provider call inside a delegation)
+
+M119's planner model (`ComputerTask.Planner.plan/5`) makes **one** provider
+call for a window-control request, when an owner has chosen a planner model:
+no tools, no history, no retry. It is **not a run kind**: it mints no session
+id and emits no lifecycle bookends. Its one `[:fermix, :provider, :call]`
+event is the entry's adapter's, through the standard provider emitter, with
+`agent: "window_planner"` (`Planner.agent/0`) and the `session_id` and
+`parent_session` the caller passes, the voice delegation's
+(`voice_delegation_<n>`, parented to the call), so the span nests under that
+delegation and the exporter needs no change. `plan/5` raises without a
+session id. An entry of the model list (`ComputerTask.PlannerModels`) is one
+provider and one model, so the event's `provider` and `model` name the entry;
+it carries the tokens and duration the adapter measured, and `stop_reason`
+where the adapter reports one (Anthropic's `refusal`).
+
+**Its content is never captured.** The call's input is the owner's instruction
+and a window's control names, and its output is a plan over them, so
+`window_planner` is in `Providers.Telemetry.content_withheld/0`: no `input`,
+`output` or `tool_calls`, whatever `capture_content` says, and
+`content_withheld: true` instead; a failed call's `error` text names only its
+kind.
+
+**Failures.** A provider error is the adapter's `status: :error` event, as for
+any call; for a withheld agent the adapter's log line names the status and the
+error kind, never the vendor's body, which can echo the request, and the
+event's `error` text the kind alone. The call runs
+in a task under one 5-second wall bound, connect included; a call still open
+then is killed, or one whose adapter exits or raises before it answers, and the
+adapter emits nothing, so the planner emits that call's one `status: :error` event
+itself through the same emitter, with the entry's provider and model, empty
+`tokens` and `error_kind: :timeout` or `:provider`; of a raise only the
+exception's module is logged. (A call killed in the instant after the adapter
+emitted, before its reply arrived, can leave two events; the benchmark screen
+counts that trial as one failed trial.) A failure the planner finds in an answer the adapter accepted (a
+malformed answer, a refusal, a tool call, an answer that spent the whole
+output budget) is logged as a warning naming the entry and the code alone, and
+comes back to the caller as `{:stop, :planner_failed, code, []}` for the
+task's outcome to carry. No instruction, label, choice id or plan reaches a
+trace or a log. The benchmark screen
+(`benchmark/bin/run_planner_screen.py`) calls the same function in a bare
+`mix run --no-start`, where no trace handler is attached and the screen starts
+the task supervisor the bound runs under.
 
 ## Management socket runs (Doctor sessions and management jobs)
 

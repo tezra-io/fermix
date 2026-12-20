@@ -76,12 +76,18 @@ defmodule FermixCore.Providers.Adapter do
           required(:total_tokens) => non_neg_integer()
         }
 
+  @typedoc """
+  One answer, normalized. `refusal` is present only when the model refused,
+  and holds the vendor's own words for it; the Anthropic Messages, OpenAI
+  Responses and Chat Completions adapters set it.
+  """
   @type provider_turn :: %{
           required(:content) => String.t(),
           required(:tool_calls) => [normalized_tool_call()],
           required(:provider_state) => term(),
           required(:usage) => usage(),
-          required(:model) => String.t()
+          required(:model) => String.t(),
+          optional(:refusal) => String.t()
         }
 
   @type route_key :: %{

@@ -20,8 +20,9 @@ defmodule FermixCore.Cues.Filter.Llm do
   default effort. Every call also asks for no thinking (`thinking: :off`, read
   by the Anthropic adapter), since adaptive thinking counts against the cap.
 
-  The output is capped at 150 tokens where the adapter takes a cap (the
-  Anthropic adapter's `max_tokens`; the OpenAI adapters read no cap today). A
+  The output is capped at 150 tokens where the adapter reads the cap this call
+  passes (the Anthropic adapter's `max_tokens`); the OpenAI adapters read
+  `max_output_tokens`, which this call does not pass, so there it is uncapped. A
   JSON object is asked for only from the adapters that take a format: OpenAI
   Responses and the ChatGPT plan route (`text_format`), and Chat Completions on
   OpenAI itself (`response_format`). The 60 s deadline is the dispatcher's

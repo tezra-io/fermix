@@ -573,6 +573,11 @@ defmodule FermixCore.Providers.OpenAI.ResponsesTest do
       assert decoded["text"]["format"]["schema"]["required"] == ["candidates"]
     end
 
+    test "max_output_tokens caps the answer; without it nothing is capped" do
+      assert capture_body(max_output_tokens: 768)["max_output_tokens"] == 768
+      refute Map.has_key?(capture_body([]), "max_output_tokens")
+    end
+
     test "raises ArgumentError for an invalid effort level" do
       assert_raise ArgumentError, ~r/invalid reasoning_effort: :weird/, fn ->
         Responses.chat([%{role: "user", content: "x"}], [],
@@ -582,6 +587,45 @@ defmodule FermixCore.Providers.OpenAI.ResponsesTest do
           base_url: "https://api.openai.com/v1"
         )
       end
+    end
+  end
+
+  describe "chat/3 — a refusal" do
+    defp chat_answering(body) do
+      stub = :"responses_refusal_#{System.unique_integer([:positive])}"
+      Req.Test.stub(stub, fn conn -> Req.Test.json(conn, body) end)
+
+      {:ok, turn} =
+        Responses.chat([%{role: "user", content: "Hi"}], [],
+          api_key: "sk-test",
+          model: "gpt-6.1-terra",
+          base_url: "https://api.openai.com/v1",
+          req_options: [plug: {Req.Test, stub}]
+        )
+
+      turn
+    end
+
+    test "a refusal part keeps the vendor's own words on the turn" do
+      turn =
+        chat_answering(%{
+          "model" => "gpt-6.1-terra",
+          "output" => [
+            %{
+              "type" => "message",
+              "id" => "msg_r",
+              "content" => [%{"type" => "refusal", "refusal" => "I can't assist with that."}]
+            }
+          ],
+          "usage" => %{"input_tokens" => 30, "output_tokens" => 7}
+        })
+
+      assert turn.refusal == "I can't assist with that."
+      assert turn.content == ""
+    end
+
+    test "an answer carries no refusal" do
+      refute Map.has_key?(chat_answering(text_response_body()), :refusal)
     end
   end
 

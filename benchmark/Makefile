@@ -8,13 +8,13 @@ AIM_DISPLAY_ATTEST := $(if $(filter 1 true yes,$(CONFIRM_AIM_LIVE_DISPLAY)),--co
 AIM_HANDS_ATTEST := $(if $(filter 1 true yes,$(CONFIRM_AIM_HANDS_OFF)),--confirm-hands-off,)
 AIM_ATTEST := $(AIM_DISPLAY_ATTEST) $(AIM_HANDS_ATTEST)
 
-.PHONY: audit-plan audit-inventory audit-replay help tests opik-live arize-phoenix-live check dry regression behavioral-isolated capability capability-auto capability-judged capability-readonly capability-private capability-screen capability-screen-dry estimate rank baseline uplift arms gaia lmeval aim aim-calibrate
+.PHONY: audit-plan audit-inventory audit-replay help tests opik-live arize-phoenix-live check dry regression behavioral-isolated capability capability-auto capability-judged capability-readonly capability-private capability-screen capability-screen-dry capability-planner-screen capability-planner-screen-dry estimate rank baseline uplift arms gaia lmeval aim aim-calibrate
 
 help:
-	@echo "targets: audit-plan audit-inventory audit-replay tests opik-live arize-phoenix-live check dry regression behavioral-isolated capability capability-auto capability-judged capability-readonly capability-private capability-screen capability-screen-dry estimate rank baseline uplift arms gaia lmeval aim aim-calibrate"
+	@echo "targets: audit-plan audit-inventory audit-replay tests opik-live arize-phoenix-live check dry regression behavioral-isolated capability capability-auto capability-judged capability-readonly capability-private capability-screen capability-screen-dry capability-planner-screen capability-planner-screen-dry estimate rank baseline uplift arms gaia lmeval aim aim-calibrate"
 
 tests:        ## developer tests for harness code; does not run behavioral/capability E2E
-	@for t in scoring pricing aggregate leaderboard leaderboard_html run_record halden_ops untrusted_content private_suites release_gate experiments developer_set uplift baseline lmeval gaia capability_runner checker grade suites companion app_drive phone_drive judge eval_safety seed_home home_reset opik_client trace_store arize_phoenix arize_phoenix_experiments tier tier_exit_code eval_box eval_nightly aim fixture_server phone_sim grok_sim sip_sim browser_host_fixture arms voice cue_drive judgment screen_eval desktop cu_baseline audit audit_episode audit_runtime audit_world audit_proxy audit_isolation; do \
+	@for t in scoring pricing aggregate leaderboard leaderboard_html run_record halden_ops untrusted_content private_suites release_gate experiments developer_set uplift baseline lmeval gaia capability_runner checker grade suites companion app_drive phone_drive judge eval_safety seed_home home_reset opik_client trace_store arize_phoenix arize_phoenix_experiments tier tier_exit_code eval_box eval_nightly aim fixture_server phone_sim grok_sim sip_sim browser_host_fixture arms voice cue_drive judgment screen_eval planner_screen desktop cu_baseline audit audit_episode audit_runtime audit_world audit_proxy audit_isolation; do \
 	  echo "== $$t =="; $(UV) bin/test_$$t.py || exit 1; done
 
 opik-live:    ## WRITES to the live Opik config.yaml names, then removes it; only when asked, never in tests
@@ -82,6 +82,23 @@ capability-screen:      ## the Cues screen eval on each decision model with a ke
 
 capability-screen-dry:  ## validate the screen set, render every request through the engine, plan; no spend
 	$(UV) bin/run_screen_eval.py --dry-run
+
+# The planner screen (bin/run_planner_screen.py, M119 step 6): every entry of the planner
+# model list whose provider key is in this shell's environment (ANTHROPIC_API_KEY,
+# OPENAI_API_KEY, OPENROUTER_API_KEY, AI_GATEWAY_API_KEY, MISTRAL_API_KEY; none from the
+# keychain) against the frozen case manifest, through the product's own planner call, with
+# the matcher as the control arm. risk: host_readonly (invented windows, a temporary home,
+# no daemon); not part of capability-auto. COST: one request per command, repeat and entry
+# (55 x 20 per entry with a key: a command refused before any request asks none); the run
+# is refused when its worst case is over the runner's predeclared ceiling, and the dry run
+# prints both. Through make every failure
+# exits 2; run the script itself for its own codes. PLANNER_FLAGS=--entry mistral_5_flash
+# asks one entry only.
+capability-planner-screen:      ## the planner screen on each planner model with a key in the env (COST: see above)
+	$(UV) bin/run_planner_screen.py $(PLANNER_FLAGS)
+
+capability-planner-screen-dry:  ## self-check the scorer, validate the manifest, render every request, plan; no spend
+	$(UV) bin/run_planner_screen.py --dry-run
 
 estimate:     ## print the capability turn-count/cost plan (no spend)
 	$(UV) bin/run_capability.py --trials 5 --estimate

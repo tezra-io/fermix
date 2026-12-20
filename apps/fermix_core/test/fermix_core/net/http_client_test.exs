@@ -93,6 +93,58 @@ defmodule FermixCore.Net.HttpClientTest do
     refute_received {:attempt, 3}
   end
 
+  describe "merge/2" do
+    defp merged(test_id, options) do
+      HttpClient.merge(
+        Req.new(url: "https://example.test", method: :post, json: %{}),
+        [plug: {Req.Test, test_id}, retry: false] ++ options
+      )
+    end
+
+    test "stale_retry: false sends the request once, on a closed or a refused connection" do
+      for reason <- [:closed, :econnrefused] do
+        test_id = :"http_client_once_#{reason}_#{System.unique_integer([:positive])}"
+        counter_stub(test_id, fn conn, _attempt -> Req.Test.transport_error(conn, reason) end)
+
+        assert {:error, %Req.TransportError{reason: ^reason}} =
+                 HttpClient.request(merged(test_id, stale_retry: false), "test")
+
+        assert_received {:attempt, 1}
+        refute_received {:attempt, 2}
+      end
+    end
+
+    test "without stale_retry the resend stays on, as for a request merged by Req.merge/2" do
+      for options <- [[], [stale_retry: true]] do
+        test_id = :"http_client_merged_#{System.unique_integer([:positive])}"
+
+        counter_stub(test_id, fn conn, attempt ->
+          if attempt == 1,
+            do: Req.Test.transport_error(conn, :closed),
+            else: Plug.Conn.send_resp(conn, 200, "recovered")
+        end)
+
+        capture_log(fn ->
+          assert {:ok, %Req.Response{status: 200, body: "recovered"}} =
+                   HttpClient.request(merged(test_id, options), "test")
+        end)
+
+        assert_received {:attempt, 1}
+        assert_received {:attempt, 2}
+      end
+    end
+
+    test "every other option is Req's own, and stale_retry takes only a boolean" do
+      assert merged(:unused, receive_timeout: 1_234).options.receive_timeout == 1_234
+
+      assert_raise ArgumentError, ~r/stale_retry must be a boolean/, fn ->
+        merged(:unused, stale_retry: "no")
+      end
+
+      assert_raise ArgumentError, fn -> merged(:unused, not_a_req_option: true) end
+    end
+  end
+
   test ":timeout does NOT retry — single attempt, error surfaces" do
     test_id = :"http_client_timeout_#{System.unique_integer([:positive])}"
 

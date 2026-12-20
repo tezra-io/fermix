@@ -520,6 +520,52 @@ defmodule FermixCore.Providers.Anthropic.MessagesTest do
       assert {:ok, _turn} = Messages.chat([%{role: "user", content: "."}], [], chat_opts())
     end
 
+    test "sends output_config.format beside the effort when output_format is set" do
+      format = %{type: "json_schema", schema: %{type: "object", additionalProperties: false}}
+
+      Req.Test.stub(__MODULE__, fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+
+        assert Jason.decode!(body)["output_config"] == %{
+                 "effort" => "high",
+                 "format" => %{
+                   "type" => "json_schema",
+                   "schema" => %{"type" => "object", "additionalProperties" => false}
+                 }
+               }
+
+        Req.Test.json(conn, text_response_body())
+      end)
+
+      assert {:ok, _turn} =
+               Messages.chat(
+                 [%{role: "user", content: "."}],
+                 [],
+                 chat_opts(reasoning_effort: :high, output_format: format)
+               )
+    end
+
+    test "sends output_config.format alone, with no effort, when only output_format is set" do
+      format = %{type: "json_schema", schema: %{type: "object"}}
+
+      Req.Test.stub(__MODULE__, fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+
+        assert Jason.decode!(body)["output_config"] == %{
+                 "format" => %{"type" => "json_schema", "schema" => %{"type" => "object"}}
+               }
+
+        Req.Test.json(conn, text_response_body())
+      end)
+
+      assert {:ok, _turn} =
+               Messages.chat(
+                 [%{role: "user", content: "."}],
+                 [],
+                 chat_opts(output_format: format)
+               )
+    end
+
     test "sends adaptive thinking for models that support it" do
       Req.Test.stub(__MODULE__, fn conn ->
         {:ok, body, conn} = Plug.Conn.read_body(conn)
@@ -1159,6 +1205,58 @@ defmodule FermixCore.Providers.Anthropic.MessagesTest do
 
       assert signatures(messages) ==
                [[], ["sig-1"], [], ["sig-2"], [], [], [], [], [], ["sig-5"], []]
+    end
+  end
+
+  # A refusal keeps the vendor's own words on the turn, so a caller that stops on
+  # one can say why without reading this adapter's provider_state.
+  describe "chat/3 — a refusal" do
+    defp refusal_turn(extra) do
+      body =
+        Map.merge(
+          %{
+            "id" => "msg_09",
+            "model" => "claude-haiku-5-5",
+            "stop_reason" => "refusal",
+            "content" => [],
+            "usage" => %{"input_tokens" => 40, "output_tokens" => 2}
+          },
+          extra
+        )
+
+      Req.Test.stub(__MODULE__, fn conn -> Req.Test.json(conn, body) end)
+      {:ok, turn} = Messages.chat([%{role: "user", content: "."}], [], chat_opts())
+      turn
+    end
+
+    test "carries the classifier's explanation as the turn's refusal" do
+      turn =
+        refusal_turn(%{
+          "stop_details" => %{
+            "type" => "refusal",
+            "category" => "cyber",
+            "explanation" => "This request was declined by a safety classifier."
+          }
+        })
+
+      assert turn.refusal == "This request was declined by a safety classifier."
+      assert turn.provider_state.stop_reason == "refusal"
+    end
+
+    test "carries what the model wrote when no explanation came" do
+      turn = refusal_turn(%{"content" => [%{"type" => "text", "text" => "I won't do that."}]})
+      assert turn.refusal == "I won't do that."
+    end
+
+    test "carries the category, then the stop reason itself, when nothing else was said" do
+      assert refusal_turn(%{"stop_details" => %{"category" => "bio"}}).refusal == "bio"
+      assert refusal_turn(%{}).refusal == "refusal"
+    end
+
+    test "a turn that ended any other way carries no refusal" do
+      Req.Test.stub(__MODULE__, fn conn -> Req.Test.json(conn, text_response_body()) end)
+      {:ok, turn} = Messages.chat([%{role: "user", content: "."}], [], chat_opts())
+      refute Map.has_key?(turn, :refusal)
     end
   end
 

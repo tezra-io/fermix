@@ -322,7 +322,10 @@ defmodule FermixCore.Providers.Anthropic.Messages do
       |> maybe_put(:tools, tools |> wire_tools(mode) |> cache_final_tool())
       |> maybe_put(:temperature, resolve_temperature(model, opts))
       |> maybe_put(:thinking, thinking_config(model, opts))
-      |> maybe_put(:output_config, output_config(Keyword.get(opts, :reasoning_effort)))
+      |> maybe_put(
+        :output_config,
+        output_config(Keyword.get(opts, :reasoning_effort), Keyword.get(opts, :output_format))
+      )
       |> maybe_put(:speed, wire_speed(Keyword.get(opts, :speed)))
 
     turn_state = %{
@@ -554,24 +557,34 @@ defmodule FermixCore.Providers.Anthropic.Messages do
     end
   end
 
+  # `output_config` holds the effort and, for a caller that binds the answer to
+  # a JSON schema, its `format` (the `output_format` opt, `%{type:
+  # "json_schema", schema: schema}`, sent as given). Neither => no field.
+  defp output_config(effort, format) do
+    case effort |> effort_config() |> maybe_put(:format, format) do
+      config when map_size(config) == 0 -> nil
+      config -> config
+    end
+  end
+
   # Maps the canonical effort level to Anthropic's `output_config.effort` wire
   # value (low/medium/high/xhigh/max — no `:none`, the floor is `:low`). nil =>
   # omit the field and let Anthropic apply its own default (high). Per-model
   # support (e.g. xhigh is Opus-only) is enforced by the API's 400, not
   # here (ReasoningEffort moduledoc).
-  defp output_config(nil), do: nil
+  defp effort_config(nil), do: %{}
 
-  defp output_config(effort) do
+  defp effort_config(effort) do
     case ReasoningEffort.parse(effort) do
-      {:ok, level} -> output_config_for_level(level)
+      {:ok, level} -> effort_config_for_level(level)
       :error -> raise ArgumentError, "invalid reasoning_effort: #{inspect(effort)}"
     end
   end
 
-  defp output_config_for_level(level) do
+  defp effort_config_for_level(level) do
     case ReasoningEffort.to_provider(level, :anthropic) do
       :omit ->
-        nil
+        %{}
 
       {:ok, value} ->
         %{effort: value}
@@ -633,7 +646,7 @@ defmodule FermixCore.Providers.Anthropic.Messages do
         receive_timeout: TimeoutPolicy.receive_timeout_for(:llm_buffered),
         headers: request_headers(credential)
       )
-      |> Req.merge(req_options)
+      |> HttpClient.merge(req_options)
       |> HttpClient.request("Anthropic Messages")
 
     {handle_response(raw, turn_state), request_id(raw)}
@@ -688,12 +701,18 @@ defmodule FermixCore.Providers.Anthropic.Messages do
     build_turn(body, turn_state)
   end
 
-  defp handle_response({:ok, %Req.Response{status: status, body: body}}, _turn_state) do
+  # A vendor's body reaches the log only for an agent whose content is not
+  # withheld (`ProviderTelemetry.log_body/3`).
+  defp handle_response({:ok, %Req.Response{status: status, body: body}}, turn_state) do
     if context_length_error?(status, body) do
       {:error, :context_length_exceeded}
     else
-      Logger.error("Anthropic Messages API error: #{status} - #{inspect(body)}")
-      {:error, ProviderError.api(:anthropic, :messages, status, body)}
+      {:provider_error, %{kind: kind}} =
+        error = ProviderError.api(:anthropic, :messages, status, body)
+
+      shown = ProviderTelemetry.log_body(body, turn_state.agent, kind)
+      Logger.error("Anthropic Messages API error: #{status} - #{shown}")
+      {:error, error}
     end
   end
 
@@ -702,8 +721,9 @@ defmodule FermixCore.Providers.Anthropic.Messages do
     {:error, ProviderError.transport(:anthropic, :messages, reason)}
   end
 
-  defp handle_response({:error, reason}, _turn_state) do
-    Logger.error("Anthropic Messages request failed: #{inspect(reason)}")
+  defp handle_response({:error, reason}, turn_state) do
+    shown = ProviderTelemetry.log_body(reason, turn_state.agent, :request_failed)
+    Logger.error("Anthropic Messages request failed: #{shown}")
     {:error, reason}
   end
 
@@ -717,9 +737,11 @@ defmodule FermixCore.Providers.Anthropic.Messages do
       |> Enum.flat_map(&normalize_tool_use/1)
       |> restore_tool_names(turn_state)
 
+    content = extract_text(blocks)
+
     {:ok,
      %{
-       content: extract_text(blocks),
+       content: content,
        tool_calls: tool_calls,
        provider_state: %{
          system: turn_state.system,
@@ -733,8 +755,28 @@ defmodule FermixCore.Providers.Anthropic.Messages do
        usage: parse_usage(body),
        reported_speed: get_in(body, ["usage", "speed"]),
        model: Map.get(body, "model") || turn_state.model
-     }}
+     }
+     |> maybe_put(:refusal, refusal_words(body, content))}
   end
+
+  # A refusal keeps the vendor's own words (`Adapter.provider_turn`): the
+  # classifier's explanation, else what the model wrote, else the category,
+  # else the stop reason itself.
+  defp refusal_words(%{"stop_reason" => "refusal"} = body, content) do
+    details =
+      case Map.get(body, "stop_details") do
+        %{} = details -> details
+        _none -> %{}
+      end
+
+    Enum.find(
+      [details["explanation"], content, details["category"]],
+      "refusal",
+      &nonempty_string/1
+    )
+  end
+
+  defp refusal_words(_body, _content), do: nil
 
   # OAuth tool_use blocks come back with wire (mcp_-prefixed) names; map
   # them back to Fermix capability names so the loop can execute them.

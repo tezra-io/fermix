@@ -855,6 +855,99 @@ defmodule FermixCore.Providers.OpenAI.ChatCompletionsTest do
   # IN_LOOP_CONTEXT_OVERFLOW.md §3.3: OpenRouter, Ollama, Venice and Hugging
   # Face routes ride this adapter, so it has to name an overflow the way the
   # Responses surfaces do for the loop's recovery to fire on every route.
+  describe "chat/3 — an output cap, no sampling setting and a refusal" do
+    defp captured_chat(opts, response \\ nil) do
+      parent = self()
+
+      Req.Test.stub(__MODULE__, fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        send(parent, {:captured_body, Jason.decode!(body)})
+        Req.Test.json(conn, response || text_response_body())
+      end)
+
+      {:ok, turn} =
+        ChatCompletions.chat(
+          [%{role: "user", content: "Hi"}],
+          [],
+          Keyword.merge(
+            [
+              api_key: "sk-test",
+              provider: :openrouter,
+              model: "qwen/qwen4-35b-a3b",
+              base_url: "https://openrouter.ai/api/v1",
+              req_options: [plug: {Req.Test, __MODULE__}]
+            ],
+            opts
+          )
+        )
+
+      assert_receive {:captured_body, body}
+      {body, turn}
+    end
+
+    test "max_output_tokens caps the answer as max_tokens; without it nothing is capped" do
+      {capped, _turn} = captured_chat(max_output_tokens: 768)
+      assert capped["max_tokens"] == 768
+
+      {plain, _turn} = captured_chat([])
+      refute Map.has_key?(plain, "max_tokens")
+    end
+
+    test "temperature: nil sends no temperature; without the opt the default stays" do
+      {none, _turn} = captured_chat(temperature: nil)
+      refute Map.has_key?(none, "temperature")
+
+      {default, _turn} = captured_chat([])
+      assert default["temperature"] == 0.7
+    end
+
+    test "a refusal keeps the vendor's own words on the turn" do
+      refused = %{
+        "model" => "qwen/qwen4-35b-a3b",
+        "choices" => [
+          %{
+            "message" => %{
+              "role" => "assistant",
+              "content" => nil,
+              "refusal" => "I can't help with that request."
+            }
+          }
+        ],
+        "usage" => %{"prompt_tokens" => 30, "completion_tokens" => 6, "total_tokens" => 36}
+      }
+
+      {_body, turn} = captured_chat([], refused)
+      assert turn.refusal == "I can't help with that request."
+      assert turn.content == ""
+
+      {_body, answered} = captured_chat([])
+      refute Map.has_key?(answered, :refusal)
+    end
+  end
+
+  describe "chat/3 — an answer with no usage" do
+    test "is the unexpected-response error, logged with its body, and nothing raises" do
+      body = Map.delete(text_response_body(), "usage")
+      Req.Test.stub(__MODULE__, &Req.Test.json(&1, body))
+
+      {result, log} =
+        ExUnit.CaptureLog.with_log(fn ->
+          ChatCompletions.chat([%{role: "user", content: "Hi"}], [],
+            api_key: "sk-test",
+            provider: :openrouter,
+            model: "qwen/qwen4-35b-a3b",
+            base_url: "https://openrouter.ai/api/v1",
+            agent: "main",
+            req_options: [plug: {Req.Test, __MODULE__}]
+          )
+        end)
+
+      assert result == {:error, "Unexpected response format"}
+      assert log =~ "Unexpected openrouter Chat Completions response: 200 -"
+      assert log =~ "Hi there"
+    end
+  end
+
   describe "chat/3 — context overflow" do
     defp overflow_chat(respond) do
       Req.Test.stub(__MODULE__, respond)

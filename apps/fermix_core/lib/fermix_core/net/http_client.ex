@@ -40,6 +40,10 @@ defmodule FermixCore.Net.HttpClient do
   A request that must never be sent twice (a phone call's creation) uses
   `request_once/3` instead: the same pool and route, no retry of any kind, and
   a result that says whether the request provably never left or might have.
+  A request built where its options arrive as one keyword list (a provider
+  adapter's `req_options`) is sent once by `request/3` too when those options
+  were merged with `merge/2` and say `stale_retry: false`: one call, one
+  request, and the same result shape as any other.
 
   Finch does NOT return an error tuple when a connection-pool checkout exceeds
   its queue timeout: it `reraise`s a `RuntimeError` ("Finch was unable to
@@ -70,14 +74,39 @@ defmodule FermixCore.Net.HttpClient do
   # to excess queuing for connections").
   @connection_unavailable_marker "unable to provide a connection"
 
+  # This client's own options, kept on the request by `merge/2`.
+  @client_options [:stale_retry]
+  @private_key :fermix_http_client
+
+  @doc """
+  Merges `options` into `req` as `Req.merge/2` does, keeping this client's own
+  apart on the request: `stale_retry: false` turns off the stale-socket
+  resend `request/3` makes, for a request that must be sent once. Without it
+  the resend stays on, as it is for every request built with `Req.merge/2`.
+  """
+  @spec merge(Req.Request.t(), keyword()) :: Req.Request.t()
+  def merge(%Req.Request{} = req, options) when is_list(options) do
+    {client, options} = Keyword.split(options, @client_options)
+
+    unless Enum.all?(client, fn {:stale_retry, value} -> is_boolean(value) end) do
+      raise ArgumentError, "stale_retry must be a boolean, got: #{inspect(client)}"
+    end
+
+    req |> Req.merge(options) |> Req.Request.put_private(@private_key, Map.new(client))
+  end
+
   @spec request(Req.Request.t(), String.t(), Egress.t()) ::
           {:ok, Req.Response.t()} | {:error, Exception.t()}
   def request(%Req.Request{} = req, label, %Egress{} = egress \\ Egress.active())
       when is_binary(label) do
+    stale_retry? =
+      req |> Req.Request.get_private(@private_key, %{}) |> Map.get(:stale_retry, true)
+
     req = Egress.attach(req, :pooled, egress)
 
     case run(req, label) do
-      {:error, %Req.TransportError{reason: reason}} when reason in @retry_reasons ->
+      {:error, %Req.TransportError{reason: reason}}
+      when stale_retry? and reason in @retry_reasons ->
         Logger.warning("#{label} transport #{reason} — retrying once with a fresh connection")
         run(req, label)
 

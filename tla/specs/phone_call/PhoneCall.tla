@@ -573,7 +573,7 @@ WDispatch(c) ==
 \* profile names (build_state/1, call.ex:1458-1487: OpenAILive.Transport for
 \* telnyx_credential_v1) -> OpenAILive.create_session/2 ->
 \* Net.HttpClient.request_once/3 (transport.ex:46-49, openai_live.ex:162-173,
-\* http_client.ex:111-118: retry: false). A task step.
+\* http_client.ex:138-145: retry: false). A task step.
 CreateLeaves(c) ==
     /\ cr[c] = "local" /\ w[c] = "creating"
     /\ cr' = [cr EXCEPT ![c] = "transit"]
@@ -599,7 +599,7 @@ CarrierTakesCreate(c, ok) ==
     /\ UNCHANGED <<hangVars, hangHist>>
 
 \* The task answers {:error, {:not_sent, _}}: the request provably never left,
-\* a refused connection or the pool checkout's bound (http_client.ex:99-102;
+\* a refused connection or the pool checkout's bound (http_client.ex:126-129;
 \* openai_live.ex:39-44) -> created/2 reports failed (call.ex:440-441).
 \* A task step.
 WCreateNotSent(c) ==

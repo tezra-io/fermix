@@ -1502,6 +1502,44 @@ uv run bin/run_screen_eval.py                 # every provider with a key (make 
 uv run bin/run_screen_eval.py --provider openai
 ```
 
+### The planner screen (`make capability-planner-screen`)
+
+A planner model may read a window command in the matcher's place (M119 step 6), and an
+entry joins the planner model list (`ComputerTask.PlannerModels`, offered list empty
+until one passes) only by passing this screen in a reviewed change that cites the run.
+`bin/run_planner_screen.py` sends each command of a frozen, versioned manifest
+(`suites/capability/fixtures/window_control/planner_cases.yaml`: the first look's 43
+commands over three invented windows and 14 over the reviewed fixture window, each
+labelled with the plan meant or `stop`, a family and a dev or held-out split; its
+`digest`, the sha256 of its data, is checked at validation, so an edit without a new
+digest and version is refused) through the product's own call,
+`ComputerTask.Planner.plan/5`, on every entry whose key is in the environment,
+interleaved by command and entry, with the matcher (`ComputerTask.plan/3`) as a control
+arm that must make no provider call. The dry run proves every labelled plan reachable
+(some answer with it passes `Planner.check/4`) and stops otherwise; a command the
+planner refuses before any request (a question, a condition, a negation or a
+reference) asks no model. Each answer is right, a wrong plan, a stop where a plan was
+right, refused by the check, or failed; each entry gets those by family and split,
+nearest-rank p50 and p95 latency (a
+failed trial counts as infinitely slow), the share within the 5-second budget, the list
+price of what the providers reported, and the model that answered beside the one
+asked. The scorer is held to known answers (scores, an entry's denominator, a failed
+trial's latency and an entry's standing), and every deliberately broken scorer must
+fail the same check, before any mode runs. The live run is refused when its worst case
+(each request at its rendered size in bytes, a bound on its input tokens, and the whole
+output budget) is over the runner's predeclared spend ceiling, and the repeat is
+capped. Each answer is written to the run directory as it lands, and every output names
+the manifest digest, the engine revision and the request-wording digest. It needs no
+daemon: the engine half (`bin/planner_screen.exs`) runs in a temporary `FERMIX_HOME`,
+the test build for the dry run and the dev build for the live one, with only the asked
+entries' keys. `risk: host_readonly`.
+
+```sh
+make capability-planner-screen-dry                       # self-check, validate, render, plan; spends nothing
+uv run bin/run_planner_screen.py --self-check            # the scorer's own check alone
+uv run bin/run_planner_screen.py --entry mistral_5_flash --repeat 3
+```
+
 ---
 
 ## 5e. Configuration arms (`make arms`)

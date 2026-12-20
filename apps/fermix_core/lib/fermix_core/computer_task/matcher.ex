@@ -37,6 +37,13 @@ defmodule FermixCore.ComputerTask.Matcher do
     "section", …). Anything else stops the plan as `:unsupported` before any
     write, which refuses "enable Grid and send the file to Jo" whole. A word
     the recognizer got wrong fits nothing, so it stops the plan the same way.
+  - **Only changes said outright.** A condition word ("if", "when", "unless",
+    "until", "while", "once") stops the plan as `:unsupported`
+    (`:condition`): "Turn on Grid if Guides is off" makes one change depend
+    on another control, which nothing here checks, and read as two changes
+    it would write the control the owner only named. "Once" may also mean
+    one time ("Turn on Grid once"); either way it is not a change said
+    outright.
   - **No guessing.** A question mark, speech that ends on a joining word, a
     negation (contracted or not), a pronoun or other reference ("it", "the
     other one", "both"), a name more than one control answers, two names run
@@ -51,11 +58,11 @@ defmodule FermixCore.ComputerTask.Matcher do
     like a full stop. Anywhere else ("Grid on, can you?") the question mark
     still stops the plan, and the opener's words are read as any others.
 
-  The order of precedence: a question, then cut-off speech, then anything
-  left over (when part of a request cannot be done, asking which control was
-  meant helps nobody), then a control not shown, a negation, a pronoun, a
-  shared name, overlapping names, a state the control's operation lacks, and
-  last the questions of binding. Goals come in the order their controls were
+  The order of precedence: a question, then cut-off speech, then a condition,
+  then anything left over (when part of a request cannot be done, asking
+  which control was meant helps nobody), then a control not shown, a
+  negation, a pronoun, a shared name, overlapping names, a state the
+  control's operation lacks, and last the questions of binding. Goals come in the order their controls were
   named, except that a goal on a section goes before the goals inside it.
 
   **A stop** is `{:stop, reason, detail, about}`. `reason` is from a closed
@@ -85,12 +92,14 @@ defmodule FermixCore.ComputerTask.Matcher do
   @separators ~w(and then but)
   # Words that carry neither a control nor a state.
   @joining ~w(also too the do turn switch set to can could would you just back again now)
-  @fillers ~w(um uh erm okay ok hey thanks thank please)
+  @fillers ~w(um uh erm okay ok alright hey thanks thank please)
   @role_nouns ~w(checkbox checkboxes box boxes option options setting settings section sections row rows)
   @negations ~w(not no never dont doesnt didnt cant cannot couldnt wont wouldnt shouldnt isnt arent
                 wasnt werent hasnt havent hadnt mustnt neednt aint neither nor without except)
   @references ~w(it its them they their that this those these one ones other others another both
                  all every everything each either rest same former latter)
+  # Words that make a change depend on something else: "Turn on Grid if Guides is off".
+  @conditions ~w(if when unless until while once)
   # Words that put a section after a name: "Previews in Shared".
   @qualifiers ~w(in under inside within)
   # What a polite request opens with, after any fillers ("please" is one):
@@ -108,7 +117,8 @@ defmodule FermixCore.ComputerTask.Matcher do
                 @separators ++
                   @joining_words ++
                   @negations ++
-                  @references ++ @qualifiers ++ List.flatten(@openers) ++ @state_words
+                  @references ++
+                  @conditions ++ @qualifiers ++ List.flatten(@openers) ++ @state_words
               )
 
   @stop_reasons [
@@ -134,7 +144,7 @@ defmodule FermixCore.ComputerTask.Matcher do
       :no_state,
       :repeated_control
     ],
-    unsupported: [:invalid_text, :leftover_word, :not_shown, :wrong_operation]
+    unsupported: [:invalid_text, :condition, :leftover_word, :not_shown, :wrong_operation]
   }
 
   @type stop_reason ::
@@ -158,6 +168,7 @@ defmodule FermixCore.ComputerTask.Matcher do
           | :no_state
           | :repeated_control
           | :invalid_text
+          | :condition
           | :leftover_word
           | :not_shown
           | :wrong_operation
@@ -174,6 +185,33 @@ defmodule FermixCore.ComputerTask.Matcher do
 
   @type token :: String.t() | {:mark, String.t()} | {:symbol, String.t()}
 
+  @typedoc """
+  A name said in an instruction (`names/3`): the tokens it covers, `from`
+  inclusive and `to` exclusive, and every offered and unseen control it may
+  mean.
+  """
+  @type name :: %{
+          from: non_neg_integer(),
+          to: pos_integer(),
+          choices: [Choice.t()],
+          unseen: [unseen()]
+        }
+
+  @typedoc "What a token is to the matcher when no name holds it (`kind/1`)."
+  @type kind ::
+          :question
+          | :boundary
+          | :leftover
+          | :joining
+          | :negation
+          | :reference
+          | :condition
+          | :state
+
+  @doc "The longest instruction read, in bytes; a longer one stops as `:too_long`."
+  @spec max_bytes() :: pos_integer()
+  def max_bytes, do: @max_bytes
+
   @doc "Every reason the matcher may stop for."
   @spec stop_reasons() :: [stop_reason()]
   def stop_reasons, do: @stop_reasons
@@ -184,8 +222,8 @@ defmodule FermixCore.ComputerTask.Matcher do
 
   @doc """
   Every word the matcher gives a meaning of its own (state words, clause
-  ends, joining words, fillers, role nouns, negations, references and
-  section qualifiers). A reviewed label made only of these could never be
+  ends, joining words, fillers, role nouns, negations, references, condition
+  words and section qualifiers). A reviewed label made only of these could never be
   told from an instruction (`ComputerTask.SurfacePolicy.validate/1`).
   """
   @spec vocabulary() :: [String.t()]
@@ -231,9 +269,34 @@ defmodule FermixCore.ComputerTask.Matcher do
   defp token([other, ""]) when other in @marks, do: {:mark, other}
   defp token([other, ""]), do: {:symbol, other}
 
+  @doc """
+  The stop no reader may plan past, whoever reads the words: a question
+  (a question mark outside every name, unless a polite opener begins the
+  request), then a condition ("if", "when", …), then a negation, then a
+  pronoun or other reference ("it", "the other one", "everything"), each
+  outside every name, by the rules `match/3` reads them by and in its order;
+  `nil` when there is none. The planner model is never asked to read any of
+  them.
+  """
+  @spec stop_before_planning(String.t(), [Choice.t()], [unseen()]) :: stop() | nil
+  def stop_before_planning(instruction, choices, unseen)
+      when is_binary(instruction) and is_list(choices) and is_list(unseen) do
+    tokens = tokens(instruction)
+    rest = rest(tokens, names(tokens, choices, unseen))
+    kinds = MapSet.new(rest, fn {token, _at} -> kind(token) end)
+
+    cond do
+      :question in kinds -> stop(:ambiguous, :question)
+      :condition in kinds -> stop(:unsupported, :condition)
+      :negation in kinds -> stop(:ambiguous, :negation)
+      :reference in kinds -> stop(:ambiguous, :pronoun)
+      true -> nil
+    end
+  end
+
   defp read(tokens, choices, unseen) do
     names = names(tokens, choices, unseen)
-    rest = tokens |> unnamed(names) |> polite()
+    rest = rest(tokens, names)
 
     case refusal(tokens, names, rest) do
       nil -> names |> clauses(rest) |> read_clauses(choices)
@@ -249,6 +312,7 @@ defmodule FermixCore.ComputerTask.Matcher do
     cond do
       :question in kinds -> stop(:ambiguous, :question)
       dangling?(tokens, rest) -> stop(:ambiguous, :truncated)
+      :condition in kinds -> stop(:unsupported, :condition)
       :leftover in kinds -> stop(:unsupported, :leftover_word)
       true -> unclear(kinds, names)
     end
@@ -279,19 +343,36 @@ defmodule FermixCore.ComputerTask.Matcher do
     last != nil and last in rest and elem(last, 0) in @dangling
   end
 
-  defp kind({:mark, "?"}), do: :question
-  defp kind({:mark, _mark}), do: :boundary
-  defp kind({:symbol, _symbol}), do: :leftover
-  defp kind(word) when word in @separators, do: :boundary
-  defp kind(word) when word in @joining_words, do: :joining
-  defp kind(word) when word in @negations, do: :negation
-  defp kind(word) when word in @references, do: :reference
-  defp kind(word) when word in @state_words, do: :state
-  defp kind(_word), do: :leftover
+  @doc """
+  What `token` is to the matcher when no name holds it: a question mark, a
+  clause end (`:boundary`: any other mark, "and", "then", "but"), a joining
+  word, a negation, a reference, a condition word, a state word, or anything
+  else (`:leftover`). The planner model's check reads clauses and negations by it.
+  """
+  @spec kind(token()) :: kind()
+  def kind({:mark, "?"}), do: :question
+  def kind({:mark, _mark}), do: :boundary
+  def kind({:symbol, _symbol}), do: :leftover
+  def kind(word) when word in @separators, do: :boundary
+  def kind(word) when word in @joining_words, do: :joining
+  def kind(word) when word in @negations, do: :negation
+  def kind(word) when word in @references, do: :reference
+  def kind(word) when word in @conditions, do: :condition
+  def kind(word) when word in @state_words, do: :state
+  def kind(word) when is_binary(word), do: :leftover
 
   # --- names --------------------------------------------------------------------
 
-  defp names(tokens, choices, unseen) do
+  @doc """
+  The names said in `tokens` (an instruction's, `tokens/1`), by the rules
+  `match/3` reads them by: each offered or unseen label said, consecutive and
+  exact; a name more than one control answers narrowed by a section said next
+  to it, whose words become part of the name; and a label inside a longer
+  one counted for the longer one only. In no particular order.
+  """
+  @spec names([token()], [Choice.t()], [unseen()]) :: [name()]
+  def names(tokens, choices, unseen)
+      when is_list(tokens) and is_list(choices) and is_list(unseen) do
     (Enum.map(choices, &{:choice, &1}) ++ Enum.map(unseen, &{:unseen, &1}))
     |> Enum.group_by(fn {_kind, control} -> tokens(control.label) end)
     |> Enum.reject(fn {label, _members} -> label == [] end)
@@ -332,19 +413,32 @@ defmodule FermixCore.ComputerTask.Matcher do
 
   defp qualified(name, _tokens), do: name
 
-  defp qualifier_spans(_name, [], _tokens, _member), do: []
+  defp qualifier_spans(name, section, tokens, member),
+    do: for({from, to} <- qualified_spans(tokens, name, section), do: {member, from, to})
 
-  defp qualifier_spans(%{from: from, to: to}, section, tokens, member) do
+  @doc """
+  Where a section (its tokens) is said next to the name at `name`, by the
+  rule that tells two controls of one name apart: right before the name
+  ("Shared Previews"), or after it with "in", "under", "inside" or "within"
+  and an optional "the" ("Previews in the Shared"). Each is the span the name
+  and the section cover together; `[]` when the section is said at neither.
+  """
+  @spec qualified_spans([token()], %{from: non_neg_integer(), to: pos_integer()}, [token()]) ::
+          [{non_neg_integer(), pos_integer()}]
+  def qualified_spans(_tokens, _name, []), do: []
+
+  def qualified_spans(tokens, %{from: from, to: to}, section)
+      when is_list(tokens) and is_list(section) do
     size = length(section)
 
     before =
       if from >= size and Enum.slice(tokens, from - size, size) == section,
-        do: [{member, from - size, to}],
+        do: [{from - size, to}],
         else: []
 
     case after_qualifier(to, section, tokens) do
       nil -> before
-      at -> before ++ [{member, from, at}]
+      at -> before ++ [{from, at}]
     end
   end
 
@@ -393,6 +487,16 @@ defmodule FermixCore.ComputerTask.Matcher do
     |> Enum.chunk_every(2, 1, :discard)
     |> Enum.any?(fn [first, second] -> second.from < first.to end)
   end
+
+  @doc """
+  The tokens of `tokens` (an instruction's, `tokens/1`) that no name among
+  `names` (`names/3`) holds, each with its position, as `match/3` reads them:
+  a polite opener that begins the request is dropped, since it carries
+  nothing, and each question mark after it reads as a full stop.
+  """
+  @spec rest([token()], [name()]) :: [{token(), non_neg_integer()}]
+  def rest(tokens, names) when is_list(tokens) and is_list(names),
+    do: tokens |> unnamed(names) |> polite()
 
   defp unnamed(tokens, names) do
     named = MapSet.new(for name <- names, at <- name.from..(name.to - 1)//1, do: at)
@@ -443,6 +547,21 @@ defmodule FermixCore.ComputerTask.Matcher do
 
   defp binding(word, previous) when word in @particles and previous not in @phrasal, do: :nearest
   defp binding(_word, _previous), do: :forward
+
+  @doc """
+  The name the state word `word`, at position `at`, binds to among `names`,
+  the names of its clause, by the rule `match/3` binds by: a verb, or "on" or
+  "off" right after `previous` "turn", "switch" or "set", binds to the next
+  name; a bare "on" or "off" to the nearest, counted in words, and halfway
+  between two is `:tie`. `:none` when no name is there. `previous` is the
+  token before the word when no name holds it, else `nil`.
+  """
+  @spec bound_name([name()], non_neg_integer(), String.t(), token() | nil) ::
+          name() | :none | :tie
+  def bound_name(names, at, word, previous)
+      when is_list(names) and is_integer(at) and is_binary(word) do
+    names |> Enum.sort_by(& &1.from) |> target(at, binding(word, previous))
+  end
 
   defp read_clauses(clauses, choices) do
     bound = Enum.map(clauses, &bind/1)
@@ -526,18 +645,33 @@ defmodule FermixCore.ComputerTask.Matcher do
       goals == [] -> stop(:nothing_to_do)
       repeated != [] -> stop(:ambiguous, :repeated_control, subjects(repeated))
       length(goals) > Plan.max_goals() -> stop(:too_many_goals)
-      true -> {:ok, %Plan{goals: sections_first(goals, by_id)}}
+      true -> {:ok, %Plan{goals: sections_first(goals, choices)}}
     end
   end
 
-  # A section's goal moves to just before the first goal inside it.
-  defp sections_first(goals, by_id) do
-    planned = Map.new(goals, &{&1.id, &1})
+  @doc """
+  `goals` in the order the matcher plans them: a section's goal moves to just
+  before the first goal inside it, and every other keeps its place. A goal
+  whose id is not offered keeps its place, and so does a goal said twice, for
+  the validator to refuse.
+  """
+  @spec sections_first([goal], [Choice.t()]) :: [goal]
+        when goal: %{required(:id) => Choice.id(), optional(atom()) => term()}
+  def sections_first(goals, choices) when is_list(goals) and is_list(choices) do
+    by_id = Choice.by_id(choices)
+    indexed = Enum.with_index(goals)
+    first = indexed |> Enum.reverse() |> Map.new(fn {goal, _at} = item -> {goal.id, item} end)
 
-    goals
-    |> Enum.flat_map(fn goal -> List.wrap(planned[by_id[goal.id].parent]) ++ [goal] end)
+    indexed
+    |> Enum.flat_map(fn {goal, _at} = item ->
+      List.wrap(first[parent(by_id[goal.id])]) ++ [item]
+    end)
     |> Enum.uniq()
+    |> Enum.map(&elem(&1, 0))
   end
+
+  defp parent(%Choice{parent: parent}), do: parent
+  defp parent(nil), do: nil
 
   defp name_subjects(names), do: names |> Enum.flat_map(& &1.choices) |> Enum.uniq() |> subjects()
 

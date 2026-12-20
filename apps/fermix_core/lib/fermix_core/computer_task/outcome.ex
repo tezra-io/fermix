@@ -498,6 +498,11 @@ defmodule FermixCore.ComputerTask.Outcome do
     do:
       "I can only turn named checkboxes on or off and open or close named sections in this window."
 
+  defp unsupported(:condition, _about),
+    do:
+      "I can only make changes you say outright, not ones that depend on something else. " <>
+        "Say each change on its own."
+
   defp unsupported(:invalid_text, _about), do: "I couldn't read that request."
   defp unsupported(:not_shown, []), do: "I can't see that control in the window right now."
 
