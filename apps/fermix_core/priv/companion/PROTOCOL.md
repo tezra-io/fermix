@@ -2278,8 +2278,8 @@ its sentence, beside it. A stopped turn says who stopped it
 lost (`worker_lost`, `cleanup_unconfirmed`, `stop_unconfirmed`). A turn
 whose access the computer's coding database could not check fails
 `store_unavailable`, never `access_changed`. The computer checks access
-again as a turn starts, before it sends the prompt, and before each steer
-or answer: `access_changed` means the folder moved, went or became one
+again as a turn starts, before it sends the prompt, and before each steer,
+rule preview or answer: `access_changed` means the folder moved, went or became one
 Code never opens, its project startup settings changed, or its grant was
 withdrawn or changed. A persistent rule the owner confirmed in that turn,
 saved by the agent exactly as previewed, is not a settings change, there
@@ -2315,7 +2315,7 @@ also raises a sign-in notice.
 | `native_error` | The coding agent reported an error. Check its history on the execution computer. |  |
 | `owner_stop` | You stopped this turn. Check for partial changes before continuing. |  |
 | `access_revoked` | Code access was withdrawn. Check permissions on the execution computer. |  |
-| `access_changed` | The project or its access changed before the prompt could be sent. |  |
+| `access_changed` | The project, its settings or its access changed, so Fermix did not send this. |  |
 | `folder_unreadable` | That computer could not read this folder when it last looked. Refresh to check again. |  |
 | `stale_spec` | The approved specification changed. Review the current file before building. |  |
 | `binding_mismatch` | The CLI opened a different session. Check the original session before resuming. |  |

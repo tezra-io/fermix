@@ -204,7 +204,8 @@ defmodule FermixCore.Coding.Protocol do
       "The provider could not serve the request. Check the last result before retrying.",
     "owner_stop" => "You stopped this turn. Check for partial changes before continuing.",
     "access_revoked" => "Code access was withdrawn. Check permissions on the execution computer.",
-    "access_changed" => "The project or its access changed before the prompt could be sent.",
+    "access_changed" =>
+      "The project, its settings or its access changed, so Fermix did not send this.",
     "stale_spec" =>
       "The approved specification changed. Review the current file before building.",
     "binding_mismatch" =>
