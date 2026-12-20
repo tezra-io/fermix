@@ -43,24 +43,23 @@ defmodule FermixCore.Coding.Home.Dictation do
     end
   end
 
-  @spec call(map(), map()) :: {:ok, map()} | {:error, atom()}
+  @spec call(map(), map()) :: {:ok, map()} | {:error, term()}
   def call(s, %{"type" => "coding_dictation_begin"} = req) do
     opts = Keyword.get(s.opts, :transcription, [])
 
     with {:ok, provider, mod} <- backend(opts),
-         true <- access?(s, req),
+         :ok <- access(s, req),
          {:ok, pid, id} <- start(s, req, provider, Keyword.put(opts, :backend, mod)) do
       {:ok, %{upload_id: id, revision: 1, offset: 0, active: is_pid(pid)}}
-    else
-      false -> {:error, :not_authorized}
-      {:error, reason} -> {:error, reason}
     end
   end
 
+  # An upload this device cannot reach has ended as far as it can tell:
+  # the answer is about that recording, never the device's Code access.
   def call(s, %{"upload_id" => id} = req) when is_map(s) and is_binary(id) do
     case Registry.lookup(active(s), {:dictation, id}) do
       [{pid, _}] -> GenServer.call(pid, {:input, scope_key(s), req}, @life_ms)
-      [] -> {:error, :not_authorized}
+      [] -> {:error, :upload_closed}
     end
   catch
     :exit, {_, {GenServer, :call, _}} -> {:error, :upload_closed}
@@ -140,7 +139,7 @@ defmodule FermixCore.Coding.Home.Dictation do
 
   @impl true
   def handle_call({:input, other, _}, _, s) when other != s.binding,
-    do: {:reply, {:error, :not_authorized}, s}
+    do: {:reply, {:error, :upload_closed}, s}
 
   def handle_call({:input, _, %{"type" => "coding_dictation_cancel"}}, _, s) do
     next = cancel(s, :cancelled)
@@ -177,18 +176,23 @@ defmodule FermixCore.Coding.Home.Dictation do
   defp transcribe(s) do
     Process.flag(:sensitive, true)
 
-    with {:ok, data} <- File.read(s.path),
-         :ok <- Clip.validate(data, s.request["mime"], s.request["sha256"]),
-         true <- access?(s.s, s.request),
-         {:ok, name, _} when name == s.provider <-
-           backend(Keyword.get(s.s.opts, :transcription, [])) do
+    with :ok <- ready(s), :ok <- access(s.s, s.request) do
       opts =
         Keyword.merge(s.opts, agent: "code_dictation", session_id: "dictation_" <> Protocol.id())
 
       result = Transcription.transcribe(s.path, opts)
-      if access?(s.s, s.request), do: text(result, s.request), else: {:error, :not_authorized}
+      with :ok <- access(s.s, s.request), do: text(result, s.request)
+    end
+  end
+
+  # The clip arrived whole and the provider that took it still serves.
+  defp ready(s) do
+    with {:ok, data} <- File.read(s.path),
+         :ok <- Clip.validate(data, s.request["mime"], s.request["sha256"]),
+         {:ok, name, _} when name == s.provider <-
+           backend(Keyword.get(s.s.opts, :transcription, [])) do
+      :ok
     else
-      false -> {:error, :not_authorized}
       {:error, :invalid_audio} -> {:error, :invalid_audio}
       _ -> {:error, :transcription_unavailable}
     end
@@ -202,7 +206,9 @@ defmodule FermixCore.Coding.Home.Dictation do
 
   defp text(_, _), do: {:error, :transcription_failed}
 
-  defp access?(s, %{"task_id" => id} = req) do
+  # Only a device whose Code access is gone reads not_authorized; a task
+  # the open refuses keeps the open's own word, and a moved one is stale.
+  defp access(s, %{"task_id" => id} = req) do
     check = %{
       "type" => "coding_open",
       "request_id" => Protocol.id(),
@@ -212,13 +218,20 @@ defmodule FermixCore.Coding.Home.Dictation do
       "binding_revision" => s.binding_revision
     }
 
-    s.authorized?.() and valid_task?(Route.call(s, check), req["expected_rev"])
+    with :ok <- authorized(s), do: task(Route.call(s, check), req["expected_rev"])
   end
 
-  defp access?(s, _), do: s.authorized?.()
+  defp access(s, _), do: authorized(s)
 
-  defp valid_task?({:ok, view}, rev), do: view["revision"] == rev
-  defp valid_task?(_, _), do: false
+  defp authorized(s), do: if(s.authorized?.(), do: :ok, else: {:error, :not_authorized})
+
+  defp task({:ok, %{"revision" => rev}}, rev), do: :ok
+
+  defp task({:ok, %{"revision" => now}}, _) when is_integer(now),
+    do: {:error, {:stale_revision, now}}
+
+  defp task({:ok, _}, _), do: {:error, :stale_revision}
+  defp task({:error, reason}, _), do: {:error, reason}
 
   @impl true
   def handle_info({ref, value}, %{job: %{ref: ref}} = s) do

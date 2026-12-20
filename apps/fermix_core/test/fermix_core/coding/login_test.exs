@@ -59,7 +59,7 @@ defmodule FermixCore.Coding.LoginTest do
     assert %{url: @url, code: "ABCD-1234"} = challenge
     refute inspect(challenge) =~ "private_vendor_id"
     assert {:error, :login_pending} = Login.begin("codex", "other", ctx.opts)
-    assert {:error, :not_authorized} = Login.cancel(id, "other", ctx.opts)
+    assert {:error, :not_found} = Login.cancel(id, "other", ctx.opts)
     assert :ok = Login.cancel(id, "phone", ctx.opts)
     assert_receive {:coding_login, ^id, {:error, :cancelled}}, 15_000
     assert File.read!(Path.join(ctx.home, "cancelled")) == "ok\n"
@@ -98,17 +98,19 @@ defmodule FermixCore.Coding.LoginTest do
              Task.await(Task.async(fn -> Executor.call(s, start) end), 15_000)
 
     read = %{"type" => "coding_login_status", "login_id" => id, "action_window" => "window1"}
-    assert {:error, :not_authorized} = Executor.call(%{s | actor: "other"}, read)
-    assert {:error, :not_authorized} = Executor.call(s, %{read | "action_window" => "other"})
+    # Another device's or window's sign-in is not found from here: the
+    # refusal is about that one handle, never this device's Code access.
+    assert {:error, :not_found} = Executor.call(%{s | actor: "other"}, read)
+    assert {:error, :not_found} = Executor.call(s, %{read | "action_window" => "other"})
 
     assert {:ok, %{state: :challenge, url: @url, code: "ABCD-1234"} = challenge} =
              Executor.call(s, read)
 
     refute inspect(challenge) =~ "private_vendor_id"
     cancel = %{read | "type" => "coding_login_cancel"}
-    assert {:error, :not_authorized} = Executor.call(%{s | device: "other"}, cancel)
+    assert {:error, :not_found} = Executor.call(%{s | device: "other"}, cancel)
     assert {:ok, %{cancelled: true}} = Executor.call(s, cancel)
-    assert {:error, :not_authorized} = Executor.call(s, read)
+    assert {:error, :not_found} = Executor.call(s, read)
     assert {:error, :host_sign_in_required} = Executor.call(s, %{start | "agent" => "claude"})
 
     assert {:error, :host_sign_in_required} =

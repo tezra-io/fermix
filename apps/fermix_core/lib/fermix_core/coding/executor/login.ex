@@ -70,7 +70,7 @@ defmodule FermixCore.Coding.Executor.Login do
       ),
       do: {:reply, :ok, %{state | pending: stop(p)}}
 
-  def handle_call({:cancel, _, _}, _from, state), do: {:reply, {:error, :not_authorized}, state}
+  def handle_call({:cancel, _, _}, _from, state), do: {:reply, {:error, :not_found}, state}
 
   @impl true
   def handle_info({:challenge, id, ref, data}, %{pending: %{id: id} = p} = state) do

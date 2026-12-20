@@ -2037,6 +2037,10 @@ last row cursor and the notice cursor. A `detached` reply means Close
 arrived while a detail request was in flight. It carries no content.
 For `coding_error`, use `code` to choose recovery and `message` to
 explain it. A `stale_revision` also returns the current `revision`.
+`not_authorized` means only that this device's Code access is gone. A
+session, sign-in or recording the device cannot reach answers a code of
+its own: `not_found`, `account_changed` for a session kept under a CLI
+account the computer no longer uses, or `upload_closed`.
 `stale_preview`, `stale_spec` and `invalid_finding` mean the selection
 changed. A store, git or file fault keeps its own code, such as
 `store_unavailable` or `invalid_git_directory`; `no_commit` means only

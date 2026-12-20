@@ -579,7 +579,22 @@ defmodule FermixCore.Coding.Store.Pages do
       {:ok, [["checking" | _]]} -> {:error, :account_checking}
       {:ok, [["missing" | _]]} -> {:error, :cli_unavailable}
       {:ok, [[_, approved | row]]} -> opened(details_map(row), approved)
-      {:ok, []} -> {:error, :not_authorized}
+      {:ok, []} -> unlisted(conn, scope, id)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # A task the lookup does not find is this one task's matter, never the
+  # device's access: kept under an account no longer bound, or not there.
+  defp unlisted(conn, scope, id) do
+    sql = """
+    SELECT 1 FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
+    WHERE t.home=? AND t.owner=? AND t.task_id=?
+    """
+
+    case DB.query_all(conn, sql, [scope.home, scope.owner, id]) do
+      {:ok, [_]} -> {:error, :account_changed}
+      {:ok, []} -> {:error, :not_found}
       {:error, reason} -> {:error, reason}
     end
   end

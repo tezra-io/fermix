@@ -124,6 +124,25 @@ defmodule FermixCore.Coding.DictationTest do
     assert {:error, :invalid_audio} = Clip.validate(wav(), "audio/wav", String.duplicate("0", 64))
   end
 
+  test "a recording for a session the computer cannot open keeps that session's own word", ctx do
+    bytes = wav()
+
+    attrs = %{
+      "draft_id" => "unsent",
+      "draft_revision" => 4,
+      "expected_rev" => 1,
+      "task_id" => String.duplicate("0", 32),
+      "mime" => "audio/wav",
+      "size" => byte_size(bytes),
+      "sha256" => Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+    }
+
+    # A session that is not there is that session's matter: this device
+    # keeps its Code access, so the refusal is never not_authorized.
+    req = CodingDriver.request(ctx.phone, "dictation_begin", attrs)
+    assert {:error, :not_found} = Service.call(ctx.phone, req)
+  end
+
   test "an expired upload deletes its private file and cannot be completed", ctx do
     {id, finish} = upload(ctx.phone, wav())
     [{pid, _}] = Registry.lookup(ctx.opts[:active], {:dictation, id})
@@ -133,7 +152,7 @@ defmodule FermixCore.Coding.DictationTest do
     send(pid, :expire)
     assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 10_000
     refute File.exists?(file)
-    assert {:error, :not_authorized} = Service.call(ctx.phone, finish)
+    assert {:error, :upload_closed} = Service.call(ctx.phone, finish)
     refute_received {:audio, _, _, _}
   end
 
@@ -150,7 +169,7 @@ defmodule FermixCore.Coding.DictationTest do
     s = ctx.phone
     {id, finish} = upload(s, wav())
 
-    assert {:error, :not_authorized} =
+    assert {:error, :upload_closed} =
              Service.call(ctx.other, command(ctx.other, "finish", id, %{"expected_rev" => 1}))
 
     task = Task.async(fn -> Service.call(s, finish) end)

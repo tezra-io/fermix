@@ -652,8 +652,11 @@ defmodule FermixCore.Coding.CatalogTest do
              catalog(ctx, {:list, s, %{project_id: "checkout"}})
 
     assert id == a.task_id
+    # A task is not this device's to read once its account is no longer bound,
+    # and one that never existed is not found: neither is the device's access.
+    assert {:error, :not_found} = catalog(ctx, {:open, s, String.duplicate("0", 32)})
     assert {:ok, :revoked} = catalog(ctx, {:revoke, s})
-    assert {:error, :not_authorized} = catalog(ctx, {:open, s, a.task_id})
+    assert {:error, :account_changed} = catalog(ctx, {:open, s, a.task_id})
     assert {:error, :not_authorized} = catalog(ctx, {:page, s, page, nil, :complete})
     assert {:ok, %{rows: []}} = catalog(ctx, {:list, s, %{}})
   end

@@ -19,12 +19,14 @@ defmodule FermixCore.Coding.Executor.Challenge do
 
   def call(scope, %{"type" => type, "login_id" => id} = req)
       when type in ~w(coding_login_status coding_login_cancel) do
+    # A sign-in this window cannot use is not found from here: the answer
+    # is about that one handle, never this device's Code access.
     case Registry.lookup(active(scope), {:login, id}) do
       [{pid, _}] -> GenServer.call(pid, {type, binding(scope, req)})
-      [] -> {:error, :not_authorized}
+      [] -> {:error, :not_found}
     end
   catch
-    :exit, {_, {GenServer, :call, _}} -> {:error, :not_authorized}
+    :exit, {_, {GenServer, :call, _}} -> {:error, :not_found}
   end
 
   @spec surface(map(), keyword()) :: map()
@@ -105,7 +107,7 @@ defmodule FermixCore.Coding.Executor.Challenge do
     end
   end
 
-  def handle_call(_, _, s), do: {:reply, {:error, :not_authorized}, s}
+  def handle_call(_, _, s), do: {:reply, {:error, :not_found}, s}
 
   @impl true
   def handle_info({:coding_login, id, {:challenge, data}}, %{native: id} = s) do

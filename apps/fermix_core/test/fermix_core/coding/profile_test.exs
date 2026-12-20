@@ -55,7 +55,7 @@ defmodule FermixCore.Coding.ProfileTest do
     assert_receive {:reported, {:error, :account_changed}}
     assert Index.status(i) == %{}
     assert {:ok, %{rows: []}} = call(c.store, {:list, c.s, %{}})
-    assert {:error, :not_authorized} = call(c.store, {:open, c.s, c.entry.task_id})
+    assert {:error, :account_changed} = call(c.store, {:open, c.s, c.entry.task_id})
     refute_received :watching
     refute_received :scanned
   end
