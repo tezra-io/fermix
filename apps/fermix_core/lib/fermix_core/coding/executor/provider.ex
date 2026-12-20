@@ -23,10 +23,10 @@ defmodule FermixCore.Coding.Executor.Provider do
 
   @doc """
   The installed release, for display. Fermix sets no version limit: the CLI is
-  the user's own install and updates on its own.
+  the user's own install and updates on its own. A failed probe keeps its own
+  reason; a line without a release is `:unverified_cli`.
   """
-  @spec release(String.t(), String.t(), keyword()) ::
-          {:ok, String.t()} | {:error, :unverified_cli | :worker_unavailable}
+  @spec release(String.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
   def release(agent, exe, opts)
       when agent in ~w(codex claude) and is_binary(exe) and is_list(opts) do
     with {:ok, line} <- Vendors.probe_version(agent, exe, opts),
@@ -34,8 +34,7 @@ defmodule FermixCore.Coding.Executor.Provider do
          [version] <- Regex.run(~r/\b\d{1,5}\.\d{1,5}\.\d{1,5}\b/, line) do
       {:ok, version}
     else
-      {:error, :unverified_cli} -> {:error, :unverified_cli}
-      {:error, _reason} -> {:error, :worker_unavailable}
+      {:error, reason} -> {:error, reason}
       _ -> {:error, :unverified_cli}
     end
   end

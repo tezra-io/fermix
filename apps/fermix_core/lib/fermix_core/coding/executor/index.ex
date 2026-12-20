@@ -288,6 +288,10 @@ defmodule FermixCore.Coding.Executor.Index do
         check_profile(state, s)
 
       {:error, why} ->
+        Logger.warning(
+          "Code could not pause #{s.vendor} sessions to check the account: #{inspect(why)}"
+        )
+
         state.report.(s, {:error, why})
         state
     end
@@ -338,9 +342,17 @@ defmodule FermixCore.Coding.Executor.Index do
   defp checked(state, s, {:error, reason}), do: reject(state, s, reason)
   defp checked(state, s, _), do: reject(state, s, :unverified)
 
+  # A report of a failed check reaches no log, so the observer names it here.
   defp reject(state, s, reason) do
+    suspended = suspend_profile(state, s, reason)
+
+    Logger.warning(
+      "Code could not confirm the #{s.vendor} account (#{inspect(reason)}); " <>
+        "suspending its sessions answered #{inspect(suspended)}"
+    )
+
     result =
-      case suspend_profile(state, s, reason) do
+      case suspended do
         {:ok, _} -> {:error, reason}
         {:error, why} -> {:error, why}
       end

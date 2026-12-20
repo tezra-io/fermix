@@ -5,6 +5,8 @@ defmodule FermixCore.Coding.Executor.Host do
   query through the worker. No token, raw response or credential path leaves
   this boundary. A different account requires an explicit new binding.
   """
+  require Logger
+
   alias FermixCore.Coding.Executor.CodexRPC
   alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.Provider
@@ -13,6 +15,14 @@ defmodule FermixCore.Coding.Executor.Host do
   alias FermixCore.Harness.Vendors
 
   @agents ~w(codex claude)
+  # What the CLI did during a check: it gave no release, an unreadable answer
+  # or too much output, exited, refused or left a request unanswered, stopped
+  # reading, or could not be started where it was found.
+  @cli_faults ~w(unverified_cli unreadable_answer cli_exited rpc_timeout rpc_rejected
+                 unexpected_request invalid_vendor_frame rpc_limit output_limit
+                 cli_unavailable input_stalled port_closed)a
+  # The Codex check's session: initialize and account/read, 10 s each (CodexRPC), then the close.
+  @codex_check_ms 25_000
 
   @doc "A passive hint only. Credential contents never enter the observer or its database."
   @spec mark(map()) :: tuple()
@@ -84,48 +94,78 @@ defmodule FermixCore.Coding.Executor.Host do
   end
 
   defp checked(v, program, opts) do
+    started = System.monotonic_time(:millisecond)
+
     case Provider.release(v, program, opts) do
-      {:ok, version} ->
-        Map.put(verify(v, program, opts), :version, version)
-
-      {:error, :unverified_cli} ->
-        unavailable(v, :unverified)
-
-      {:error, :worker_unavailable} ->
-        unavailable(v, :worker_unavailable)
+      {:ok, version} -> Map.put(verify(v, program, opts, started), :version, version)
+      {:error, reason} -> failed(v, "version", reason, started)
     end
   end
 
-  defp verify("claude", program, opts) do
+  defp verify("claude", program, opts, started) do
     with {:ok, spec} <- Native.setup("claude", program, ["auth", "status", "--json"], opts),
          {:ok, %{exit: exit, stdout: data, truncated?: false}} when exit in [0, 1] <-
            Native.run(spec, opts),
          {:ok, %{} = info} <- Jason.decode(data) do
       claude(info, exit, opts)
     else
-      {:error, %Jason.DecodeError{}} -> unavailable("claude", :unverified)
-      {:error, _reason} -> unavailable("claude", :worker_unavailable)
-      _ -> unavailable("claude", :unverified)
+      # A decode error holds the CLI's output, which never reaches the log.
+      {:error, %Jason.DecodeError{}} ->
+        failed("claude", "auth status", :unreadable_answer, started)
+
+      {:error, reason} ->
+        failed("claude", "auth status", reason, started)
+
+      _ ->
+        failed("claude", "auth status", :unreadable_answer, started)
     end
   end
 
-  defp verify("codex", program, opts) do
+  defp verify("codex", program, opts, started) do
     Native.with_manager(opts, fn worker ->
-      case CodexRPC.open(program, Keyword.put(opts, :worker, worker)) do
-        {:ok, conn} -> read_account(conn, opts)
-        {:error, _} -> unavailable("codex", :worker_unavailable)
+      session = Keyword.merge(opts, worker: worker, timeout_ms: @codex_check_ms)
+
+      case CodexRPC.open(program, session) do
+        {:ok, conn} -> read_account(conn, opts, started)
+        {:error, reason} -> failed("codex", "open", reason, started)
       end
     end)
   end
 
-  defp read_account(conn, opts) do
+  # As at open, a failed exchange decides the check before its close does.
+  defp read_account(conn, opts, started) do
     result = CodexRPC.call(conn, 2, "account/read", %{refreshToken: false})
 
     case {result, CodexRPC.close(conn)} do
       {{:ok, _, _}, :ok} -> codex(result, opts)
-      _ -> unavailable("codex", :worker_unavailable)
+      {{:error, reason}, _closed} -> failed("codex", "account read", reason, started)
+      {_read, {:error, reason}} -> failed("codex", "close", reason, started)
     end
   end
+
+  # One line per failed check, at the step that failed. Reasons are Fermix's
+  # own terms: no account data, token or CLI output is ever among them.
+  defp failed(vendor, step, reason, started) do
+    state = state_after(reason)
+    ms = System.monotonic_time(:millisecond) - started
+
+    Logger.warning(
+      "Coding agent check for #{vendor} failed at #{step}: #{inspect(reason)} " <>
+        "after #{ms} ms, so it reads #{state}"
+    )
+
+    unavailable(vendor, state)
+  end
+
+  # Every reason that is not the CLI's is the worker's or the engine's own: it
+  # could not be booted or prepared, is suspended or gone, was lost, missed its
+  # own bound or mismatched. A reason no clause names reads that way, and the
+  # log names it.
+  defp state_after(reason) when reason in @cli_faults, do: :unverified
+  defp state_after({:timeout, _limit}), do: :unverified
+  defp state_after({:output_limit, _close}), do: :unverified
+  defp state_after({:cleanup_unconfirmed, :process_group}), do: :unverified
+  defp state_after(_worker_or_engine), do: :worker_unavailable
 
   defp claude(%{"loggedIn" => false}, _, _), do: unavailable("claude", :signed_out)
 

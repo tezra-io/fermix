@@ -4,6 +4,8 @@ defmodule FermixCore.Coding.Executor.WorkerBoot do
   minimal application paths as the packaged coding.boot. No shell, PATH
   lookup, release CLI, personal config provider or distribution handshake.
   """
+  require Logger
+
   alias FermixCoding.Wire
   alias FermixCore.BuildInfo
 
@@ -18,10 +20,10 @@ defmodule FermixCore.Coding.Executor.WorkerBoot do
          {:ok, boot} <- arguments(root) do
       spawn_erts(root, to_string(dir), boot)
     else
-      _ -> {:error, :worker_unavailable}
+      failure -> unavailable(failure)
     end
   rescue
-    e in [ArgumentError, ErlangError] -> {:error, unavailable(e)}
+    e in [ArgumentError, ErlangError] -> unavailable(e)
   end
 
   @spec verify(map(), String.t() | nil) :: :ok | {:error, :worker_mismatch}
@@ -115,9 +117,13 @@ defmodule FermixCore.Coding.Executor.WorkerBoot do
              "-mode",
              "embedded"
            ]},
-        else: {:error, :worker_unavailable}
+        else: {:error, :missing_coding_boot}
     end
   end
 
-  defp unavailable(_reason), do: :worker_unavailable
+  # Its caller reads only that the worker is unavailable: the log says why.
+  defp unavailable(failure) do
+    Logger.warning("Coding worker could not start: #{inspect(failure)}")
+    {:error, :worker_unavailable}
+  end
 end

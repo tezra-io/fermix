@@ -2,6 +2,7 @@ defmodule FermixCore.Coding.HostTest do
   use ExUnit.Case, async: true
 
   alias FermixCore.Coding.Executor.Host
+  alias FermixCore.Coding.Executor.Probe
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixTestSupport.SafeRm
 
@@ -248,5 +249,70 @@ exit 1
 
     assert %{state: :not_permitted, ready: false} =
              Host.check("codex", [deployment: :managed] ++ ctx.opts)
+  end
+
+  test "a CLI whose version outlives its time limit reads unverified, not a worker failure",
+       ctx do
+    for agent <- ~w(codex claude) do
+      file = Path.join(ctx.home, agent)
+      File.write!(file, "#!/bin/sh\nif [ \"$1\" = --version ]; then exec sleep 30; fi\nexit 1\n")
+      File.chmod!(file, 0o700)
+
+      assert %{state: :unverified, ready: false, recovery: nil} =
+               Host.check(agent, [version_timeout_ms: 200] ++ ctx.opts)
+    end
+  end
+
+  # The second app-server exits before Fermix writes to it or after: either
+  # way the CLI ended, and the worker that reported it is sound.
+  test "an app-server that exits before it answers initialize reads unverified", ctx do
+    for script <- ["IFS= read -r _initialize\nexit 3\n", "exit 0\n"] do
+      stub(ctx, "codex", script)
+
+      assert %{state: :unverified, ready: false, recovery: nil} =
+               Host.check("codex", ctx.opts)
+    end
+  end
+
+  # It is stopped at its reply limit, 10 s.
+  test "an app-server that never answers reads unverified", ctx do
+    stub(ctx, "codex", "while IFS= read -r _line; do :; done\n")
+    assert %{state: :unverified, ready: false, recovery: nil} = Host.check("codex", ctx.opts)
+  end
+
+  test "a worker lost during the app-server exchange still reads worker_unavailable", ctx do
+    stub(ctx, "codex", "while IFS= read -r _line; do :; done\n")
+    manager = ctx.opts[:worker]
+
+    check =
+      Task.async(fn ->
+        receive do
+          :go -> Host.check("codex", ctx.opts)
+        end
+      end)
+
+    # The manager is a sensitive process, so the check's own sends are traced.
+    session = :trace.session_create(:host_check_worker_lost, self(), [])
+    on_exit(fn -> :trace.session_destroy(session) end)
+    1 = :trace.process(session, check.pid, true, [:send])
+    send(check.pid, :go)
+
+    # A check's first write is its initialize request, after the worker booted twice.
+    assert_receive {:trace, _, :send, {:"$gen_call", _, {:input, _, _}}, ^manager}, 30_000
+    %{port: port} = :sys.get_state(manager)
+    send(manager, {port, {:data, "invalid envelope"}})
+
+    assert %{state: :worker_unavailable, ready: false, recovery: nil} =
+             Task.await(check, 30_000)
+  end
+
+  test "an operation that ended under a write is read from the exit it delivered" do
+    ref = make_ref()
+    conn = %{stream: %{ref: ref}}
+    send(self(), {:command_host_exit, ref, {:ok, %{exit: 2, truncated?: false}}})
+    assert {:error, :cli_exited} = Probe.ended(conn)
+    send(self(), {:command_host_exit, ref, {:error, :worker_lost}})
+    assert {:error, :worker_lost} = Probe.ended(conn)
+    assert {:error, :stale_operation} = Probe.ended(conn)
   end
 end

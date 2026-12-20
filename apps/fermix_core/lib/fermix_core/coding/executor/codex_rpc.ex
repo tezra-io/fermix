@@ -54,7 +54,12 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
   end
 
   defp send_line(conn, msg) do
-    with {:ok, line} <- Jason.encode(msg), do: WorkerManager.input(conn.stream, line <> "\n")
+    with {:ok, line} <- Jason.encode(msg) do
+      case WorkerManager.input(conn.stream, line <> "\n") do
+        {:error, :stale_operation} -> Probe.ended(conn)
+        written -> written
+      end
+    end
   end
 
   defp response(conn, id) do

@@ -34,8 +34,8 @@ defmodule FermixCore.Coding.Executor.Probe do
       {:command_host_data, ^ref, _} ->
         {:error, :rpc_limit}
 
-      {:command_host_exit, ^ref, _} ->
-        {:error, :cli_exited}
+      {:command_host_exit, ^ref, result} ->
+        {:error, exited(result)}
 
       {:DOWN, ^mon, :process, _, _} ->
         {:error, :worker_lost}
@@ -43,6 +43,24 @@ defmodule FermixCore.Coding.Executor.Probe do
       timeout -> {:error, :rpc_timeout}
     end
   end
+
+  @doc """
+  Why an operation that ended before a write reached it did: the manager
+  delivers its exit before it refuses the write as stale.
+  """
+  @spec ended(conn()) :: {:error, term()}
+  def ended(%{stream: %{ref: ref}}) do
+    receive do
+      {:command_host_exit, ^ref, result} -> {:error, exited(result)}
+    after
+      0 -> {:error, :stale_operation}
+    end
+  end
+
+  # A worker the manager lost, or one that missed its own bound, is not the
+  # CLI's end: every other exit is.
+  defp exited({:error, reason}) when reason in [:worker_lost, :transport_timeout], do: reason
+  defp exited(_result), do: :cli_exited
 
   defp consume(conn, line, pick, deadline, left) do
     with {:ok, %{} = msg} <- Jason.decode(line) do
