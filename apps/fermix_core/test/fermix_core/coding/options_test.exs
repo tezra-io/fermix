@@ -439,4 +439,23 @@ defmodule FermixCore.Coding.OptionsTest do
 
     assert {:error, :stale_options} = Options.prepare(ctx.task, send, ctx.scope)
   end
+
+  test "a launch whose account check fails says why in an operation word", ctx do
+    schema = Application.app_dir(:fermix_core, "priv/companion/coding.schema.json")
+
+    words =
+      schema |> File.read!() |> Jason.decode!() |> get_in(["$defs", "coding_error_code", "enum"])
+
+    for {state, word} <- [
+          unverified: :launch_failed,
+          missing: :cli_unavailable,
+          worker_unavailable: :worker_unavailable,
+          signed_out: :signed_out
+        ] do
+      check = fn v, _ -> %{vendor: v, ready: false, state: state} end
+      scope = %{ctx.scope | opts: Keyword.put(ctx.scope.opts, :check, check)}
+      assert {:error, ^word} = Options.account(scope, ctx.task)
+      assert Atom.to_string(word) in words
+    end
+  end
 end

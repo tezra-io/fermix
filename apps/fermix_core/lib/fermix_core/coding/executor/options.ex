@@ -220,11 +220,18 @@ defmodule FermixCore.Coding.Executor.Options do
 
     case check.(agent, opts) do
       %{ready: true, account_id: ^id} = login -> {:ok, login, opts}
-      %{ready: false, state: reason} -> {:error, reason}
+      %{ready: false, state: state} -> {:error, refusal(state)}
       {:error, reason} -> {:error, reason}
       _ -> {:error, :account_changed}
     end
   end
+
+  # A check state with no operation word of its own reads as what it means
+  # for a launch: a CLI that failed its check could not start, and one that
+  # is gone is unavailable.
+  defp refusal(:unverified), do: :launch_failed
+  defp refusal(:missing), do: :cli_unavailable
+  defp refusal(state), do: state
 
   defp look(s, t) do
     with :ok <- ConfigReview.before_launch(s, t),
