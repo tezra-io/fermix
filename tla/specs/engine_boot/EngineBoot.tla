@@ -75,8 +75,9 @@
 (*    is checked by its process group. A group it cannot check, or one   *)
 (*    whose boot it cannot compare because the current boot cannot be    *)
 (*    read, stays fenced and holds back no other; a boot that could not  *)
-(*    be read is read again on each pass until it can. It cannot signal  *)
-(*    a group, dispatch an agent or infer completion.                    *)
+(*    be read is read again on each pass until it can, in a process the  *)
+(*    store monitors, so no call to the store waits on the read. It      *)
+(*    cannot signal a group, dispatch an agent or infer completion.      *)
 (*  - Code index restoration observes previously authorized native       *)
 (*    metadata. It never claims a turn or resumes a provider command.      *)
 (*  - Coding.Executor.Shown starts with no open session and settles       *)
@@ -119,9 +120,9 @@
 
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/supervisor.ex @ f285311fdd3c
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/restart_guard.ex @ 5b2b93ad02df
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex#init,handle_continue @ b02680c66656
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex#init,handle_continue @ c10e544cfdc4
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/turn.ex#recover,recover_row @ 636d6a91ea24
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex#pass,reconcile,recover @ 2884bf9e313b
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex#pass,reconcile,recover @ 08184e689e13
 \* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_supervision_tree,start_holding_home_lock,take_home_lock,acquire_home_lock,start_holding,release_home_lock,start_tree,stop,supervision_children,every_boot_children,plugin_reinstall,daemon_children,maybe_daemon_socket,daemon_boot? @ 518198c51a75
 \* SOURCE: apps/fermix_core/lib/fermix_core/plugins/dist/installer.ex#init,boot_sweep @ 17212733a74a
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/application.ex#start,boot_plan,children,code_dispatch,call_row_sweep @ 442695dd7fa7
