@@ -2273,7 +2273,9 @@ Each model id an app may show comes with `<field>_label` beside it
 `observed_model_label`, `requested_model_label`): the vendor's own name
 for that model as the computer's CLI last listed it, or the id itself
 when it never listed it, and null with a null id. Draw the label and keep
-the id for matching.
+the id for matching. A session's row changes when the CLI first names one
+of its models or changes that name, so a page read before the CLI listed
+its models catches up.
 
 An explicit `coding_check` reports the installed version and, when
 known, a workspace or masked account label. Fermix sets no version

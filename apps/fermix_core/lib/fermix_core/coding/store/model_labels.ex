@@ -5,7 +5,9 @@ defmodule FermixCore.Coding.Store.ModelLabels do
   words after a restart and for sessions Fermix did not start.
   `Coding.Executor.Options` records a list's names whenever it holds one;
   every projection that shows a model id reads its name beside it (`sql/2`,
-  or `read/3` for one id outside a page).
+  or `read/3` for one id outside a page). A name recorded for the first
+  time, or changed, changes the row of every session of that agent whose
+  thread or turn names that model, so a page read before the list catches up.
   """
   alias FermixCore.StoreSql, as: DB
 
@@ -17,6 +19,21 @@ defmodule FermixCore.Coding.Store.ModelLabels do
   INSERT INTO coding_model_labels(agent,model,label,seen_at)
     SELECT ?1,key,value,?3 FROM json_each(?2) WHERE true
   ON CONFLICT(agent,model) DO UPDATE SET label=excluded.label,seen_at=excluded.seen_at
+  """
+  # The ids in a list whose name this agent has not recorded as it is now.
+  @renamed """
+  SELECT j.key FROM json_each(?2) j
+    LEFT JOIN coding_model_labels l ON l.agent=?1 AND l.model=j.key
+  WHERE l.label IS NOT j.value
+  """
+  @touch """
+  UPDATE coding_tasks SET revision=revision+1 WHERE task_id IN (
+    SELECT h.task_id FROM coding_threads h
+      WHERE h.vendor=?1 AND h.model IN (SELECT value FROM json_each(?2))
+    UNION
+    SELECT v.task_id FROM coding_turns v JOIN coding_threads h ON h.thread_id=v.thread_id
+      WHERE h.vendor=?1 AND (v.requested_model IN (SELECT value FROM json_each(?2))
+        OR v.observed_model IN (SELECT value FROM json_each(?2))))
   """
   @trim """
   DELETE FROM coding_model_labels WHERE agent=?1 AND model NOT IN (
@@ -63,7 +80,8 @@ defmodule FermixCore.Coding.Store.ModelLabels do
   @doc """
   Record `labels` as `agent`'s CLI listed them at `now`, in one
   transaction, and keep its #{@kept} most recently listed: of those last
-  listed at one moment, the first in id order stay.
+  listed at one moment, the first in id order stay. A session naming a
+  model whose name is new or changed gets a new revision, so its row changes.
   """
   @spec save(term(), String.t(), %{String.t() => String.t()}, integer()) ::
           {:ok, non_neg_integer()} | {:error, term()}
@@ -72,10 +90,18 @@ defmodule FermixCore.Coding.Store.ModelLabels do
              is_integer(now) do
     DB.in_transaction(conn, fn ->
       with {:ok, json} <- Jason.encode(labels),
+           {:ok, renamed} <- DB.query_all(conn, @renamed, [agent, json]),
            :ok <- DB.execute(conn, @upsert, [agent, json, now]),
            :ok <- DB.execute(conn, @trim, [agent, @kept]),
+           :ok <- touch(conn, agent, List.flatten(renamed)),
            do: {:ok, map_size(labels)}
     end)
+  end
+
+  defp touch(_conn, _agent, []), do: :ok
+
+  defp touch(conn, agent, models) do
+    with {:ok, json} <- Jason.encode(models), do: DB.execute(conn, @touch, [agent, json])
   end
 
   @doc "The name `model` goes by for `agent`, as `sql/2` reads it."

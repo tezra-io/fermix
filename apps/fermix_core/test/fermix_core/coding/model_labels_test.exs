@@ -152,6 +152,74 @@ defmodule FermixCore.Coding.ModelLabelsTest do
     assert Map.take(blank, labels) == Map.new(labels, &{&1, nil})
   end
 
+  test "a session's row changes when the CLI first names its model or renames it, and only then",
+       ctx do
+    store = store!(ctx, :first)
+    s = ctx.source
+    {:ok, executor} = MachineStore.operation(:executor_id, server: store)
+    s = Map.put(s, :executor_id, executor)
+
+    row = %{
+      native_id: "native-2",
+      title: "Weigh the pears",
+      cwd: ctx.folder,
+      root: ctx.folder,
+      agent: "claude",
+      source: "cli",
+      model: "claude-opus-5-5",
+      holder: "idle",
+      updated_at: 10,
+      project_id: "orchard",
+      folder_id: "folder",
+      archived: false
+    }
+
+    assert {:ok, :active} = catalog(store, {:activate, s})
+    assert {:ok, 1} = catalog(store, {:page, s, [row], nil, :complete})
+    assert {:ok, :approved} = catalog(store, {:grant, s, "folder", 1})
+    first = revision(store, s)
+
+    # A name for a model no session uses, or another agent's name, changes nothing.
+    assert {:ok, 1} = catalog(store, {:model_labels, "claude", %{"sonnet" => "Sonnet 5"}})
+    assert {:ok, 1} = catalog(store, {:model_labels, "codex", %{"claude-opus-5-5" => "Wrong"}})
+    assert revision(store, s) == first
+
+    # The first list that names the session's model changes its row; the same
+    # names again change nothing; a new name changes it again.
+    assert {:ok, 1} = catalog(store, {:model_labels, "claude", %{"claude-opus-5-5" => "Opus 5.5"}})
+    assert revision(store, s) == first + 1
+    assert {:ok, 1} = catalog(store, {:model_labels, "claude", %{"claude-opus-5-5" => "Opus 5.5"}})
+    assert revision(store, s) == first + 1
+    renamed = %{"claude-opus-5-5" => "Opus 5.5 (1M)"}
+    assert {:ok, 1} = catalog(store, {:model_labels, "claude", renamed})
+    assert revision(store, s) == first + 2
+    :ok = stop_supervised(:first)
+
+    # A turn's requested and observed models count as the session's own.
+    {:ok, db} = Sqlite3.open(ctx.path)
+
+    :ok =
+      Sqlite3.execute(db, """
+      INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,requested_model,
+        observed_model,status,started_at,ended_at)
+      SELECT 'turn-2',task_id,1,thread_id,'code','start','haiku','claude-haiku-5','completed',11,12
+      FROM coding_threads WHERE native_id='native-2'
+      """)
+
+    :ok = Sqlite3.close(db)
+    store = store!(ctx, :turns)
+    turned = revision(store, s)
+    assert {:ok, 1} = catalog(store, {:model_labels, "claude", %{"haiku" => "Haiku 5"}})
+    assert revision(store, s) == turned + 1
+    assert {:ok, 1} = catalog(store, {:model_labels, "claude", %{"claude-haiku-5" => "Haiku 5"}})
+    assert revision(store, s) == turned + 2
+  end
+
+  defp revision(store, s) do
+    assert {:ok, %{rows: [%{revision: revision}]}} = catalog(store, {:list, s, %{}})
+    revision
+  end
+
   test "an agent keeps the words for its 1,000 most recently listed models", ctx do
     store = store!(ctx, :capped)
     first = Map.new(1..1_000, &{"model-#{pad(&1)}", "Model #{&1}"})
