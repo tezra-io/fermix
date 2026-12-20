@@ -139,6 +139,34 @@ defmodule FermixCoding.Claude.Approvals do
        when is_binary(path) and is_binary(text) and map_size(input) == 2,
        do: {:ok, "Edit " <> Path.basename(path), path <> "\n" <> prefixed("+ ", text)}
 
+  defp readable("Skill", %{"skill" => name} = input)
+       when is_binary(name) and byte_size(name) in 1..120 do
+    args = Map.get(input, "args", "")
+
+    if is_binary(args) and only?(input, ~w(skill args)),
+      do: {:ok, "Use the #{name} skill", if(args == "", do: "No arguments.", else: args)},
+      else: :error
+  end
+
+  defp readable("WebFetch", %{"url" => url, "prompt" => prompt} = input)
+       when is_binary(url) and is_binary(prompt) and map_size(input) == 2 do
+    case URI.parse(url) do
+      %URI{host: host} when is_binary(host) and host != "" ->
+        {:ok, "Fetch " <> host, url <> "\n\n" <> prompt}
+
+      _ ->
+        :error
+    end
+  end
+
+  defp readable("WebSearch", %{"query" => query} = input)
+       when is_binary(query) and map_size(input) == 1,
+       do: {:ok, "Search the web", query}
+
+  defp readable("Read", %{"file_path" => path} = input)
+       when is_binary(path) and map_size(input) == 1,
+       do: {:ok, "Read " <> Path.basename(path), path}
+
   defp readable(_, _), do: :error
 
   defp command_title(text) when is_binary(text) and byte_size(text) in 1..120, do: text

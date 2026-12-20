@@ -837,6 +837,53 @@ defmodule FermixCoding.ClaudeTest do
     assert %{"tool" => "Write", "input" => ^odd} = Jason.decode!(raw["detail"])
   end
 
+  test "a skill card names the skill and shows its arguments as words, never raw JSON" do
+    {s, _} = running()
+    asked = %{"skill" => "update-config", "args" => "allow npm commands in this project"}
+    shown = card(s, "Skill", asked)
+
+    assert {shown["kind"], shown["title"], shown["detail"]} ==
+             {"tool", "Use the update-config skill", "allow npm commands in this project"}
+
+    bare = card(s, "Skill", %{"skill" => "pdf"})
+    assert {bare["title"], bare["detail"]} == {"Use the pdf skill", "No arguments."}
+
+    for odd <- [
+          Map.put(asked, "model", "orchard-large"),
+          %{"skill" => String.duplicate("s", 121)},
+          %{"skill" => "pdf", "args" => 7}
+        ] do
+      raw = card(s, "Skill", odd)
+      assert raw["title"] == "Skill"
+      assert Jason.decode!(raw["detail"])["input"] == odd
+    end
+  end
+
+  test "a web fetch, a web search and a read show as words, and an odd shape stays raw" do
+    {s, _} = running()
+    url = "https://docs.fixture.example/harvest?page=2"
+    fetch = card(s, "WebFetch", %{"url" => url, "prompt" => "Summarize the retry rules"})
+
+    assert {fetch["title"], fetch["detail"]} ==
+             {"Fetch docs.fixture.example", url <> "\n\nSummarize the retry rules"}
+
+    search = card(s, "WebSearch", %{"query" => "orchard retry bounds"})
+    assert {search["title"], search["detail"]} == {"Search the web", "orchard retry bounds"}
+
+    read = card(s, "Read", %{"file_path" => "/elsewhere/notes/plan.txt"})
+    assert {read["title"], read["detail"]} == {"Read plan.txt", "/elsewhere/notes/plan.txt"}
+
+    for {tool, odd} <- [
+          {"WebFetch", %{"url" => "not a link", "prompt" => "Read it"}},
+          {"WebSearch", %{"query" => "orchard", "allowed_domains" => ["fixture.example"]}},
+          {"Read", %{"file_path" => "/elsewhere/plan.txt", "offset" => 40}}
+        ] do
+      raw = card(s, tool, odd)
+      assert raw["title"] == tool
+      assert Jason.decode!(raw["detail"])["input"] == odd
+    end
+  end
+
   test "a turn stopped on request ends interrupted, and only a stop makes an error result one" do
     {s, id} = running()
 
