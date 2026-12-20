@@ -6,16 +6,27 @@ defmodule FermixCore.Coding.Executor.Rename do
   it. A CLI that refuses the name or cannot be asked leaves the title as it
   was, and the update fails with the reason.
 
+  The revision and any turn are checked once, before the CLI is asked. Once
+  the CLI holds the name, the title is the owner's whatever moved the
+  session meanwhile (another device's pin, the watcher reading the CLI's
+  own write of the name), so Code never shows a name the CLI does not. That
+  write is Fermix's, as a turn's own tail is: it shows no other app at work
+  and moves no session's time (`Store.Pages.written/0`).
+
   A rename runs no turn and sends no user message. In a Claude Code session
-  it holds the task's owner while its CLI runs, so no turn starts beside
-  it: a session Fermix keeps loaded unloads first, and a Send meanwhile is
-  refused as it is beside a running turn. Codex names a thread from an
-  app-server of its own beside any other, so a Codex rename holds nothing.
+  it is a launch in the folder, refused as a Send is while the folder's
+  startup files await review, and it holds the task's owner while its CLI
+  runs, so no turn starts beside it: a session Fermix keeps loaded unloads
+  first, and a Send meanwhile is refused `turn_active`. Codex names a
+  thread from an app-server of its own outside the folder, beside any
+  other, so a Codex rename holds nothing and loads no startup file: a Send
+  beside it runs, and the name the CLI took is written all the same.
   """
   require Logger
 
   alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.CodexRPC
+  alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Execution
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Live
@@ -23,6 +34,19 @@ defmodule FermixCore.Coding.Executor.Rename do
   alias FermixCore.Coding.Store.Pages
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.Vendors
+
+  # How long a kept session gets to unload before its rename: one at rest
+  # unloads at once, and a Send's own wait (`Execution`) would not fit.
+  @unload_ms 5_000
+  # A linked computer stops a request at its deadline (`Computers.Invocation`,
+  # 30 s unless the home names one). A rename's covers its run: the unload,
+  # Claude Code's agents list (10 s, and 2 s to drain), the CLI's session
+  # (`ClaudeHost.rename/4`, 25 s), its close (10 s) and the store.
+  @deadline_ms 60_000
+
+  @doc "The deadline a home gives a rename on a linked computer."
+  @spec deadline_ms() :: pos_integer()
+  def deadline_ms, do: @deadline_ms
 
   @spec call(map(), map(), map()) :: {:ok, map()} | {:error, term()}
   def call(scope, task, %{"title" => title} = req)
@@ -38,28 +62,44 @@ defmodule FermixCore.Coding.Executor.Rename do
     end
   end
 
-  # The same rule as a Send's (`Execution`): only a Claude Code session
-  # another app works in refuses; Codex lists none that another app holds.
+  # The same rules as a Send's (`Execution`): only a Claude Code session
+  # another app works in refuses, Codex lists none that another app holds,
+  # and Claude Code loads the folder's startup files as it starts.
   defp named(scope, %{agent: "claude"} = task, req) do
-    if Pages.elsewhere?(task),
-      do: {:error, :external_writer},
-      else: held(scope, task, fn -> renamed(scope, task, req) end)
+    with :ok <- here(task),
+         :ok <- ConfigReview.before_launch(scope, task),
+         do: held(scope, task, fn -> renamed(scope, task, req) end)
   end
 
   defp named(scope, %{agent: "codex"} = task, req), do: renamed(scope, task, req)
   defp named(_scope, _task, _req), do: {:error, :unsupported_operation}
 
+  defp here(task), do: if(Pages.elsewhere?(task), do: {:error, :external_writer}, else: :ok)
+
+  # While the CLI runs, and for its tail after, the session's own writes
+  # are Fermix's (`{:renaming, ...}`); a name it took is written as the
+  # owner's whatever moved meanwhile.
   defp renamed(scope, task, req) do
-    with :ok <- cli(task, req["title"], Options.vendor_opts(scope)), do: stored(scope, req)
+    with :ok <- marked(scope, task, div(@deadline_ms, 1_000)),
+         do: taken(scope, task, req, cli(task, req["title"], Options.vendor_opts(scope)))
   end
 
-  defp stored(scope, req),
-    do: MachineStore.operation({:catalog, {:update, scope, req}}, server: scope.store)
+  defp taken(scope, _task, req, :ok), do: catalog(scope, {:renamed, scope, req})
+
+  defp taken(scope, task, _req, {:error, reason}),
+    do: with(:ok <- marked(scope, task, 0), do: {:error, reason})
+
+  defp marked(scope, task, seconds),
+    do: catalog(scope, {:renaming, scope, task.task_id, seconds})
+
+  defp stored(scope, req), do: catalog(scope, {:update, scope, req})
+
+  defp catalog(scope, op), do: MachineStore.operation({:catalog, op}, server: scope.store)
 
   # The task's owner is where every turn of the task starts: while this
   # rename holds one that runs nothing, a Send finds it taken and is refused
   # `turn_active`. A session kept loaded is asked to unload, and the rename
-  # waits for it as a Send does, once.
+  # waits for it once, at most @unload_ms.
   defp held(scope, task, rename, round \\ 1) do
     sessions = Keyword.get(scope.opts, :sessions, FermixCore.Coding.Sessions)
 
@@ -91,7 +131,7 @@ defmodule FermixCore.Coding.Executor.Rename do
 
   defp unloaded?(owner) do
     send(owner, :release)
-    Execution.unloaded?(owner)
+    Execution.unloaded?(owner, @unload_ms)
   end
 
   @doc """

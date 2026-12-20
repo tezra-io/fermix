@@ -7,6 +7,7 @@ defmodule FermixCore.Computers.Capabilities.Coding do
   alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Executor.BriefLink
   alias FermixCore.Coding.Executor.Link
+  alias FermixCore.Coding.Executor.Rename
   alias FermixCore.Coding.Executor.Sync
   alias FermixCore.Coding.Protocol
 
@@ -40,6 +41,16 @@ defmodule FermixCore.Computers.Capabilities.Coding do
   def target(_op, _args), do: "Code"
   @impl true
   def recorded?(op, _args), do: effect?(op)
+
+  # A linked computer stops a request at its deadline. A rename runs the
+  # coding CLI there, so its deadline covers that run (`Executor.Rename`);
+  # every other op keeps the one a request gets unless named
+  # (`Computers.Invocation`).
+  @impl true
+  def deadline_ms("change", %{"request" => %{"type" => "coding_update", "title" => _}}),
+    do: Rename.deadline_ms()
+
+  def deadline_ms(op, _args) when is_map_key(@labels, op), do: 30_000
 
   @spec operation(String.t()) :: String.t()
   def operation("coding_turn"), do: "start"

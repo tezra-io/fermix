@@ -820,12 +820,28 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert %{"title" => "Check the totals"} = detail(ctx, id)
   end
 
-  test "a new Claude session's turn never waits for its name to be answered", ctx do
-    steps = [:handshake, {:started, :unanswered}, {:frame, claude_result()}, {:read, "rest"}]
-    id = start(ctx, "claude", steps)["task_id"]
-    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
-    assert %{"last_result" => "completed", "failure" => nil} = detail(ctx, id)
-    assert [%{"request" => %{"subtype" => "rename_session"}}] = lines(ctx, "renamed")
+  for agent <- ["claude", "codex"] do
+    test "a new #{agent} session's turn never waits for its name, and an unanswered one is said once",
+         ctx do
+      agent = unquote(agent)
+      ended = if agent == "claude", do: claude_result(), else: done("turn-A")
+      steps = [:handshake, {:started, :unanswered}, {:frame, ended}, {:read, "rest"}]
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          receipt = start(ctx, agent, steps)
+          id = receipt["task_id"]
+          assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+          send(self(), {:turn, id, receipt["turn_id"]})
+        end)
+
+      assert_received {:turn, id, turn}
+      assert %{"last_result" => "completed", "failure" => nil} = detail(ctx, id)
+      assert [_name] = lines(ctx, "renamed")
+      # The session is not kept loaded, and the log says why.
+      assert [line] = log |> String.split("\n") |> Enum.filter(&(&1 =~ turn and &1 =~ "name"))
+      assert line =~ "[warning]" and line =~ agent and line =~ "not answered"
+    end
   end
 
   test "a new Codex thread takes its prompt's title as its name beside its first turn", ctx do

@@ -6,14 +6,15 @@ defmodule FermixCore.Coding.Store.Pages do
   alias FermixCore.StoreSql, as: DB
 
   # Another app wrote to a session in the last minute: its native file
-  # grew more than a few seconds after Fermix's own last turn there ended,
-  # since the agent itself writes a few rows after its result. `?1` is the
-  # time it is read at, the first parameter of every query that holds it.
+  # grew more than a few seconds after Fermix's own last write there ended,
+  # a turn or a rename at its CLI (`renamed_at`), since the agent itself
+  # writes a few rows after its result. `?1` is the time it is read at, the
+  # first parameter of every query that holds it.
   @written_s 60
   @own_tail_s 5
   @written """
-    h.observed_at>?1-#{@written_s} AND h.observed_at>COALESCE((SELECT MAX(x.ended_at) FROM coding_turns x
-      WHERE x.task_id=t.task_id AND x.intent!='external'),0)+#{@own_tail_s}
+    h.observed_at>?1-#{@written_s} AND h.observed_at>MAX(COALESCE((SELECT MAX(x.ended_at) FROM coding_turns x
+      WHERE x.task_id=t.task_id AND x.intent!='external'),0),COALESCE(t.renamed_at,0))+#{@own_tail_s}
   """
 
   # The last turn may be a review. Never present its model as the one
@@ -463,6 +464,10 @@ defmodule FermixCore.Coding.Store.Pages do
   """
   @spec written() :: String.t()
   def written, do: @written
+
+  @doc "How long after Fermix's own write to a session the agent's rows are still Fermix's, in seconds."
+  @spec own_tail_s() :: pos_integer()
+  def own_tail_s, do: @own_tail_s
 
   @doc """
   End the minutes that closed after `since` and by `now` with a row change

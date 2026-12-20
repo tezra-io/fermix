@@ -73,6 +73,27 @@ defmodule FermixCore.Coding.Store.Catalog do
   def execute(conn, {:model_labels, agent, labels}, now) when is_integer(now),
     do: ModelLabels.save(conn, agent, labels, now)
 
+  # A rename its CLI took (`Executor.Rename`), whatever moved the session
+  # meanwhile: its revision and turns were checked before the CLI was asked,
+  # and the CLI holds the name now.
+  def execute(conn, {:renamed, s, %{"title" => title} = req}, now)
+      when is_binary(title) and is_integer(now),
+      do: update(conn, s, req, now)
+
+  # For the next `seconds`, a write to the session is its CLI taking a name
+  # Fermix gave it, not another app's (`Pages.written/0`): a rename's
+  # deadline while its CLI runs, none once the CLI is done.
+  def execute(conn, {:renaming, s, id, seconds}, now)
+      when is_binary(id) and is_integer(seconds) and seconds >= 0 and is_integer(now) do
+    sql = "UPDATE coding_tasks SET renamed_at=? WHERE home=? AND owner=? AND task_id=?"
+
+    case DB.execute_changes(conn, sql, [now + seconds, s.home, s.owner, id]) do
+      {:ok, 1} -> :ok
+      {:ok, 0} -> {:error, :not_found}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   def execute(conn, op, now) when is_integer(now), do: execute(conn, op)
 
   @spec execute(term(), tuple() | :sources | :seal_key | :index_revision) ::
@@ -414,14 +435,23 @@ defmodule FermixCore.Coding.Store.Catalog do
   # archive or a project is the owner's: the revision tells clients. A name
   # makes the title the owner's (`named`); an archive or a project is
   # filing (`membership` manual), which leaves the title to the agent.
-  def execute(conn, {:update, s, req}) when is_map(req) do
+  def execute(conn, {:update, s, req}) when is_map(req), do: update(conn, s, req, nil)
+
+  def execute(conn, {:titles, s, ids}) when is_list(ids) and length(ids) <= 100,
+    do: Pages.titles(conn, s, ids)
+
+  def execute(_conn, {:titles, _s, ids}) when is_list(ids), do: {:error, :invalid_field}
+  def execute(_conn, _op), do: {:error, :invalid_catalog_operation}
+
+  defp update(conn, s, req, renamed) do
     sql = """
     UPDATE coding_tasks SET title=COALESCE(?1,title),named=CASE WHEN ?1 IS NOT NULL THEN 1 ELSE named END,
       pinned=COALESCE(?2,pinned),archived=COALESCE(?3,archived),
       membership=CASE WHEN ?4=1 OR ?3 IS NOT NULL THEN 'manual' ELSE membership END,
-      project_id=CASE WHEN ?4=1 THEN ?5 ELSE project_id END, revision=revision+1
-      WHERE home=?6 AND owner=?7 AND task_id=?8 AND revision=?9
-      AND NOT EXISTS(SELECT 1 FROM coding_turns WHERE task_id=?8 AND ended_at IS NULL)
+      project_id=CASE WHEN ?4=1 THEN ?5 ELSE project_id END,renamed_at=COALESCE(?10,renamed_at),
+      revision=revision+1
+      WHERE home=?6 AND owner=?7 AND task_id=?8 AND (?10 IS NOT NULL OR revision=?9
+      AND NOT EXISTS(SELECT 1 FROM coding_turns WHERE task_id=?8 AND ended_at IS NULL))
       RETURNING task_id,project_id,revision
     """
 
@@ -436,19 +466,14 @@ defmodule FermixCore.Coding.Store.Catalog do
       s.home,
       s.owner,
       req["task_id"],
-      req["expected_rev"]
+      req["expected_rev"],
+      renamed
     ]
 
     if Enum.take(args, 3) == [nil, nil, nil] and update == 0,
       do: {:error, :empty_update},
       else: update_task(conn, sql, args)
   end
-
-  def execute(conn, {:titles, s, ids}) when is_list(ids) and length(ids) <= 100,
-    do: Pages.titles(conn, s, ids)
-
-  def execute(_conn, {:titles, _s, ids}) when is_list(ids), do: {:error, :invalid_field}
-  def execute(_conn, _op), do: {:error, :invalid_catalog_operation}
 
   # Each stored word goes through the contract's one rule once a page: a
   # word it no longer has reads `operation_failed`, logged once however

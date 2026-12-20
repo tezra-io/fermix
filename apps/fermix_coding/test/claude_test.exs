@@ -1434,8 +1434,10 @@ defmodule FermixCoding.ClaudeTest do
     assert {:ok, s, [{:event, %{"type" => "started"}}]} = Claude.native(s, follow_up(id))
     assert {:ok, s, []} = Claude.native(s, renamed(key, "success"))
 
-    assert {:ok, %{stage: :idle} = idle, [_, {:event, %{"idle" => true}}]} =
+    assert {:ok, %{stage: :idle} = idle, [_, {:event, %{"idle" => true} = result}]} =
              Claude.native(s, answered(id, 30))
+
+    refute Map.has_key?(result, "name")
 
     # The name goes once: the next message goes alone.
     assert {:ok, _, [{:write, %{"type" => "user"}}]} =
@@ -1465,6 +1467,8 @@ defmodule FermixCoding.ClaudeTest do
              Claude.native(s, answered(id, 30))
 
     refute Map.has_key?(result, "idle")
+    # The result says why, for the engine's log.
+    assert result["name"] == "unanswered"
     assert {:ok, ^done, []} = Claude.native(done, renamed(key, "success"))
   end
 

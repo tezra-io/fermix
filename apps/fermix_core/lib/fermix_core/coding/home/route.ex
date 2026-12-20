@@ -145,9 +145,14 @@ defmodule FermixCore.Coding.Home.Route do
       "request" => req
     }
 
-    opts = Keyword.put(Keyword.get(s.opts, :call_opts, []), :epoch, s.epoch)
-    call = Keyword.get(s.opts, :invoke, &Computers.call/6)
     op = Coding.operation(req["type"])
+
+    opts =
+      s.opts
+      |> Keyword.get(:call_opts, [])
+      |> Keyword.merge(epoch: s.epoch, deadline_ms: Coding.deadline_ms(op, args))
+
+    call = Keyword.get(s.opts, :invoke, &Computers.call/6)
     outcome = call.(peer, Coding, op, args, %__MODULE__{actor: s.actor}, opts)
     result(outcome, peer.device_id, op)
   end

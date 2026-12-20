@@ -128,6 +128,20 @@ defmodule FermixCore.Coding.SessionLimitTest do
     assert_covers(launched("claude"), 25_000, 2)
   end
 
+  # A linked computer stops a request at the deadline its home gives it, so
+  # a rename's (`Rename.deadline_ms/0`) covers each wait inside it: a kept
+  # session's unload (5 s), Claude Code's agents list (10 s, and 2 s to
+  # drain), the CLI's whole session, then its close (10 s).
+  test "a rename's deadline on a linked computer covers every wait of its run", ctx do
+    path = Path.join([ctx.home, "claude-state", "projects", "home", @id <> ".jsonl"])
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, Jason.encode!(%{type: "user", sessionId: @id, cwd: ctx.home}) <> "\n")
+    task = %{agent: "claude", native_id: @id, cwd: ctx.home, source_path: path}
+    assert {:error, :unverified_cli} = Rename.cli(task, "Pear count", ctx.opts)
+    session = launched("claude").timeout_ms
+    assert Rename.deadline_ms() > 5_000 + 12_000 + session + 10_000
+  end
+
   # initialize, then thread/name/set.
   test "a Codex rename covers its one call", ctx do
     task = %{agent: "codex", native_id: "session", cwd: ctx.home}

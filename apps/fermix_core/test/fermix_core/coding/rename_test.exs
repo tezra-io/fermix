@@ -12,7 +12,9 @@ defmodule FermixCore.Coding.RenameTest do
   import ExUnit.CaptureLog
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Executor.Repair
   alias FermixCore.Coding.Home.Service
+  alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodingDriver
@@ -115,13 +117,14 @@ defmodule FermixCore.Coding.RenameTest do
 
     grant = request(s, "grant", %{"folder_id" => folder, "expected_rev" => rev})
     assert {:ok, _} = Service.call(s, grant)
-    %{s: s, project: project, host: host, store: store, folder: folder}
+    %{s: s, project: project, host: host, store: store, folder: folder, ledger: ledger}
   end
 
   # Claude Code as Fermix drives it: `agents` lists the session as `owners`
   # says another process holds it; any other start records its arguments
   # and each frame it reads, answers initialize, then answers rename_session
-  # as `answer` says, its own title change first when it takes the name.
+  # as `answer` says. Taking the name, it appends the name to the session's
+  # transcript and reports its title change, as Claude Code does.
   defp claude_cli do
     ~S"""
     #!/bin/sh
@@ -145,6 +148,8 @@ defmodule FermixCore.Coding.RenameTest do
     case "$(cat "$HOME/answer")" in
       refuse) printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"REFUSAL"}}\n' "$req";;
       *)
+        title=$(printf '%s' "$rename" | sed -E 's/.*"title":"([^"]+)".*/\1/')
+        printf '{"type":"custom-title","customTitle":"%s","sessionId":"SESSION"}\n' "$title" >> "$HOME/.claude/projects/work/SESSION.jsonl"
         printf '{"type":"system","subtype":"session_title_changed","session_id":"SESSION"}\n'
         printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s"}}\n' "$req";;
     esac
@@ -411,6 +416,8 @@ defmodule FermixCore.Coding.RenameTest do
     rev = stored(ctx, id).revision
     send_now = %{"intent" => "continue", "task_id" => id, "expected_rev" => rev, "text" => "Go"}
     assert {:error, :turn_active} = Service.call(s, request(s, "turn", send_now))
+    # The word's sentence holds for a rename as for a turn.
+    assert Protocol.error("r", :turn_active).message =~ "rename"
 
     send(gate, :go)
     assert {:ok, %{"task_id" => ^id}} = Task.await(naming, 15_000)
@@ -488,4 +495,144 @@ defmodule FermixCore.Coding.RenameTest do
     assert %{rest: {:idle, _}} = :sys.get_state(kept)
     assert %{title: "Melon count"} = stored(ctx, id)
   end
+
+  # Claude Code's own source on this computer, its transcripts in the
+  # scripted CLI's home.
+  defp claude_source(ctx) do
+    {:ok, rows} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(rows, &(&1.vendor == "claude"))
+    Map.put(source, :dir, Path.join([ctx.host, ".claude", "projects"]))
+  end
+
+  defp transcript_path(ctx),
+    do: Path.join([ctx.host, ".claude", "projects", "work", @session <> ".jsonl"])
+
+  # What the watcher does when the session's transcript changes.
+  defp watched(ctx) do
+    paths = MapSet.new([transcript_path(ctx)])
+    assert {:ok, _} = Repair.run(claude_source(ctx), ctx.store, ctx.s.opts, paths, nil)
+  end
+
+  # The session as the list shows it.
+  defp shown(ctx, id) do
+    assert {:ok, %{"rows" => rows}} = Service.call(ctx.s, request(ctx.s, "list"))
+    row = Enum.find(rows, &(&1["task_id"] == id))
+    Map.take(row, ~w(title activity pinned revision updated_at))
+  end
+
+  # A row Claude Code appends when it takes a name, as the scripted CLI does.
+  defp title_row(name),
+    do: Jason.encode!(%{type: "custom-title", customTitle: name, sessionId: @session}) <> "\n"
+
+  # A session whose transcript was last written an hour ago, as the watcher
+  # read it then.
+  defp settled(ctx) do
+    id = listed(ctx, "claude", @session)
+    File.touch!(transcript_path(ctx), System.os_time(:second) - 3600)
+    watched(ctx)
+    id
+  end
+
+  # A startup-file check in `state` on the folder of task `id`, as a turn
+  # that changed its startup files leaves it.
+  defp review(ctx, id, state) do
+    {:ok, conn} = Exqlite.Sqlite3.open(MachineStore.path(ctx.ledger))
+
+    try do
+      :ok = Exqlite.Sqlite3.execute(conn, "PRAGMA busy_timeout=10000")
+
+      sql = """
+      INSERT INTO coding_config_reviews(source,operation,directory,baseline,state)
+      VALUES('code','turn-0',?1,'{}',?2)
+      """
+
+      {:ok, statement} = Exqlite.Sqlite3.prepare(conn, sql)
+      :ok = Exqlite.Sqlite3.bind(statement, [stored(ctx, id).root, state])
+      :done = Exqlite.Sqlite3.step(conn, statement)
+      :ok = Exqlite.Sqlite3.release(conn, statement)
+    after
+      :ok = Exqlite.Sqlite3.close(conn)
+    end
+  end
+
+  test "a Claude rename waits, as a Send does, for startup files under review", ctx do
+    id = listed(ctx, "claude", @session)
+    review(ctx, id, "pending")
+
+    send_now = %{
+      "intent" => "continue",
+      "task_id" => id,
+      "expected_rev" => stored(ctx, id).revision
+    }
+
+    assert {:error, :vendor_config_changed} =
+             Service.call(ctx.s, request(ctx.s, "turn", Map.put(send_now, "text", "Go")))
+
+    assert {:error, :vendor_config_changed} = rename(ctx, id, "Fig count")
+    refute started?(ctx, "launches")
+    assert %{title: "Totals"} = stored(ctx, id)
+
+    # Codex names a thread from an app-server outside the folder, which
+    # loads none of its startup files.
+    codex = listed(ctx, "codex", @thread)
+    assert {:ok, _} = rename(ctx, codex, "Fig count")
+    assert %{title: "Fig count"} = stored(ctx, codex)
+  end
+
+  test "a Claude rename refuses a checkout whose startup files a turn is watching", ctx do
+    id = listed(ctx, "claude", @session)
+    review(ctx, id, "watching")
+    assert {:error, :workspace_locked} = rename(ctx, id, "Fig count")
+    refute started?(ctx, "launches")
+  end
+
+  test "a name the CLI took is the owner's, whatever changed the session while it ran", ctx do
+    id = settled(ctx)
+    before = shown(ctx, id)
+    {gate, s} = gated(ctx, &CodingDriver.prepare/3)
+    naming = Task.async(fn -> update(s, ctx, id, %{"title" => "Lime count"}) end)
+    assert_receive {:launched, ^gate, "account"}, 10_000
+
+    # Claude Code's live list, read while the CLI runs, names the rename's
+    # own process: it moves no hold.
+    live = {:holders, %{home: s.home, owner: s.owner}, %{@session => :quiet}, now()}
+    assert {:ok, []} = MachineStore.operation({:catalog, live}, server: ctx.store)
+    # Another device pins the session, and the watcher reads the name the
+    # CLI is writing: both move the revision.
+    assert {:ok, _} = update(ctx.s, ctx, id, %{"pinned" => true})
+    File.write!(transcript_path(ctx), title_row("Lime count"), [:append])
+    watched(ctx)
+
+    send(gate, :go)
+    assert {:ok, %{"task_id" => ^id, "revision" => rev}} = Task.await(naming, 15_000)
+    assert %{title: "Lime count", revision: ^rev} = stored(ctx, id)
+    # Fermix's own write is not another app's: the session keeps its time.
+    assert %{"activity" => "idle", "pinned" => true, "updated_at" => at} = shown(ctx, id)
+    assert at == before["updated_at"]
+
+    # The name is the owner's: the agent's next title does not replace it.
+    File.write!(transcript_path(ctx), title_row("Agent count"), [:append])
+    watched(ctx)
+    assert %{title: "Lime count"} = stored(ctx, id)
+  end
+
+  test "the CLI's own write of the name reads as Fermix's, never another app's", ctx do
+    id = settled(ctx)
+    before = shown(ctx, id)
+    assert {:ok, %{"revision" => rev}} = rename(ctx, id, "Apple count")
+    assert File.read!(transcript_path(ctx)) =~ "Apple count"
+
+    watched(ctx)
+    after_watch = shown(ctx, id)
+
+    assert after_watch == %{
+             "title" => "Apple count",
+             "activity" => "idle",
+             "pinned" => false,
+             "revision" => rev,
+             "updated_at" => before["updated_at"]
+           }
+  end
+
+  defp now, do: System.os_time(:second)
 end

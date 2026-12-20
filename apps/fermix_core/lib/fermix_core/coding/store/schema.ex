@@ -214,6 +214,15 @@ defmodule FermixCore.Coding.Store.Schema do
   end
 
   @doc """
+  When Fermix last named a session in its CLI (`Executor.Rename`), in
+  seconds; while a rename runs, when its deadline ends. The CLI's own write
+  of the name before then is Fermix's, as a turn's own tail is. NULL for a
+  session never renamed there.
+  """
+  @spec rename_marks() :: String.t()
+  def rename_marks, do: "ALTER TABLE coding_tasks ADD COLUMN renamed_at INTEGER;"
+
+  @doc """
   Whether the other app that holds a session (`holder` external) sits at its
   prompt, working in none of it: 1 for a Claude session Claude Code's live
   list reports idle, 0 for any other hold.

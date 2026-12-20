@@ -2431,17 +2431,29 @@ task. Set `ungrouped` to true to clear its explicit assignment. Use
 the same task ID for filtered lists and All. A `title` reaches the CLI's
 own session first, so Claude Code's `/resume` list and Codex's thread
 list show the same name, and the task's title changes only once the CLI
-has taken it; an update without a `title` starts no CLI. A refused rename
-changes nothing in the update, its pin, archive or grouping included:
-`rename_refused` means the CLI answered the name with an error,
-`external_writer` that another app works in the Claude Code session (one
-holding it at its prompt does not refuse), `turn_active` that a turn runs
-or starts there, `stale_revision` that the task changed, and
-`cli_unavailable`, `unverified_cli`, `resume_unconfirmed` or
+has taken it; an update without a `title` starts no CLI. The revision and
+any turn are checked before the CLI is asked: once the CLI has the name,
+the update is written with it whatever changed the task meanwhile, and
+the CLI's own write of the name shows no other app at work and moves no
+`updated_at`. A refused rename changes nothing in the update, its pin,
+archive or grouping included. `stale_revision` means the task changed,
+and `stale_or_active`, for a task whose CLI holds no session yet, that it
+changed or a turn began; `turn_active` that a turn or another rename runs
+or starts there; `not_found` or a folder's word (`folder_unavailable`,
+`folder_unreadable`, `folder_changed`, `protected_root`,
+`invalid_folder`, `folder_too_deep`, `invalid_git_directory`) that the
+task or its folder cannot be used; and `driver_unavailable` that the
+rename could not hold the session. For a Claude Code session, which the
+CLI resumes in its folder, `external_writer` means another app works in
+it (one holding it at its prompt does not refuse), and
+`vendor_config_changed`, `workspace_locked` or `workspace_busy_elsewhere`
+refuse it as they refuse a Send. `rename_refused` means the CLI answered the name with an error,
+and `cli_unavailable`, `unverified_cli`, `resume_unconfirmed` or
 `worker_unavailable` that the CLI could not be asked. While a Claude Code
-session's rename runs, a Send to it is refused `turn_active`. A session
-whose CLI has not yet named a session of its own is renamed in Code
-alone.
+session's rename runs, a Send to it is refused `turn_active`; a Codex
+rename names the thread outside its folder and refuses nothing beside it.
+A session whose CLI has not yet named a session of its own is renamed in
+Code alone. A rename on a linked computer can take up to 60 seconds.
 
 ### Stream positions and usage
 

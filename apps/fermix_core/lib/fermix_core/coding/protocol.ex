@@ -369,7 +369,8 @@ defmodule FermixCore.Coding.Protocol do
       "This session changed or has a turn running. Refresh it before trying again.",
     "empty_update" => "This update changes nothing. Choose a new value and send it again.",
     "not_found" => "This item no longer exists on that computer. Refresh the session.",
-    "turn_active" => "A turn is running in this session. Wait for it to finish or stop it first.",
+    "turn_active" =>
+      "A turn or a rename is running in this session. Wait for it to finish, or stop the turn first.",
     "task_not_running" =>
       "No turn is running in this session. Refresh it to see where it stands.",
     "already_terminal" => "This turn already ended. Refresh the session to see its result.",

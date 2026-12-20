@@ -870,12 +870,15 @@ defmodule FermixCoding.CodexTest do
     params = %{"threadId" => "thread-A", "name" => "Check the totals"}
     assert %{"id" => 4, "method" => "thread/name/set", "params" => ^params} = rename
 
-    # Unanswered, the turn still completes, and the thread is not kept.
+    # Unanswered, the turn still completes, and the thread is not kept: the
+    # result says why, for the engine's log.
     assert {:ok, %{stage: :done}, [{:event, result}]} = completed(s)
     refute Map.has_key?(result, "idle")
+    assert result["name"] == "unanswered"
 
     assert {:ok, named, []} = Codex.native(s, %{"id" => 4, "result" => %{}})
-    assert {:ok, %{stage: :idle}, [{:event, %{"idle" => true}}]} = completed(named)
+    assert {:ok, %{stage: :idle}, [{:event, %{"idle" => true} = rested}]} = completed(named)
+    refute Map.has_key?(rested, "name")
 
     refused = %{"id" => 4, "error" => %{"code" => -32_600, "message" => "invented refusal"}}
 

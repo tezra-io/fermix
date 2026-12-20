@@ -497,7 +497,7 @@ defmodule FermixCoding.Codex do
     cond do
       outcome == "failed" -> failure(s, turn["error"])
       outcome == "completed" and quiet?(s) -> rest(s, result)
-      true -> {:ok, %{s | stage: :done}, [{:event, result}]}
+      true -> {:ok, %{s | stage: :done}, [{:event, unnamed(s, result)}]}
     end
   end
 
@@ -676,6 +676,14 @@ defmodule FermixCoding.Codex do
 
   defp rest(s, result),
     do: {:ok, %{s | stage: :idle}, [{:event, Map.put(result, "idle", true)}]}
+
+  # A turn that ends before Codex answered the thread's name says so, for
+  # the engine's log: the thread is not kept loaded for it.
+  defp unnamed(s, result) do
+    if "rename" in Map.values(s.controls),
+      do: Map.put(result, "name", "unanswered"),
+      else: result
+  end
 
   # Each item shows as history gives it, through the one projection, so the
   # live item is the item history gives. A reasoning item says only that the

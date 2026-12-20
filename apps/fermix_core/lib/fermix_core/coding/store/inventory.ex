@@ -404,12 +404,16 @@ defmodule FermixCore.Coding.Store.Inventory do
   # The row moves when what it shows does, its title or archive included,
   # or once its time is a minute behind: a session that keeps growing moves
   # the list at most once a minute, and the end of its minute (`lapse`)
-  # brings the time to its last write.
+  # brings the time to its last write. The CLI's own write of a name Fermix
+  # gave it (`renamed_at`) moves no time: a rename is the owner's.
   defp update_task(conn, row, task, "primary", moved) do
+    renamed = "(renamed_at IS NOT NULL AND ?2<=renamed_at+#{Pages.own_tail_s()})"
+
     sql = """
     UPDATE coding_tasks SET title=#{@title},revision=revision+1,
-      updated_at=MAX(updated_at,?2),archived=#{@archived}
-    WHERE task_id=?4 AND (?5 OR ?2>=updated_at+#{@heartbeat_s}
+      updated_at=CASE WHEN #{renamed} THEN updated_at ELSE MAX(updated_at,?2) END,
+      archived=#{@archived}
+    WHERE task_id=?4 AND (?5 OR (?2>=updated_at+#{@heartbeat_s} AND NOT #{renamed})
       OR title IS NOT #{@title} OR archived IS NOT #{@archived})
     """
 
@@ -471,8 +475,9 @@ defmodule FermixCore.Coding.Store.Inventory do
   not running: a listed one is open in another app, quietly when every
   process holding it sits at its prompt (`ClaudeHost.live/1`), and any
   other is free, including one another app wrote to since the last read. A
-  session with a turn in flight, or one that ended since the list was read,
-  keeps its hold until the next read. Returns the tasks it moved.
+  session with a turn or a rename at its CLI in flight, or one that ended
+  since the list was read, keeps its hold until the next read: the list
+  names Fermix's own process. Returns the tasks it moved.
   """
   @spec holders(term(), map(), %{String.t() => :working | :quiet}, integer()) ::
           {:ok, [String.t()]} | {:error, term()}
@@ -486,7 +491,8 @@ defmodule FermixCore.Coding.Store.Inventory do
     UPDATE coding_threads SET holder=#{held},quiet=#{quiet}
     WHERE vendor='claude' AND role='primary' AND native_id IS NOT NULL
       AND holder IN ('idle','external','unknown') AND (holder!=#{held} OR quiet!=#{quiet})
-      AND task_id IN (SELECT task_id FROM coding_tasks WHERE home=?1 AND owner=?2)
+      AND task_id IN (SELECT task_id FROM coding_tasks WHERE home=?1 AND owner=?2
+        AND (renamed_at IS NULL OR renamed_at<?4))
       AND NOT EXISTS (SELECT 1 FROM coding_turns v WHERE v.task_id=coding_threads.task_id
         AND (v.ended_at IS NULL OR v.ended_at>=?4))
       AND NOT EXISTS (#{@held})

@@ -609,6 +609,18 @@ defmodule FermixCore.Coding.Executor.Live do
     end
   end
 
+  # The turn ended before its CLI answered the name a new session sent
+  # (`cli_title/1`), so the session is not kept loaded: said once, in
+  # Fermix's words.
+  defp event(s, %{"type" => "result", "name" => "unanswered"} = ev) do
+    Logger.warning(
+      "Coding turn #{s.r.turn_id}: #{s.c.agent} had not answered the new session's name " <>
+        "when the turn ended, so the session is not kept loaded"
+    )
+
+    event(s, Map.delete(ev, "name"))
+  end
+
   defp event(%{stopping: true} = s, %{"type" => "result", "outcome" => status})
        when status in ~w(completed interrupted failed),
        do:

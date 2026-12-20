@@ -3,6 +3,7 @@ defmodule FermixCore.Coding.ProtocolTest do
 
   alias FermixCoding.Claude.Approvals
   alias FermixCore.Coding.Executor.Decision
+  alias FermixCore.Coding.Executor.Rename
   alias FermixCore.Coding.Home.Route
   alias FermixCore.Coding.Protocol
   alias FermixCore.Computers.Capabilities.Coding
@@ -162,6 +163,46 @@ defmodule FermixCore.Coding.ProtocolTest do
     assert :ok = Coding.validate("read", args)
     assert {:error, _} = Coding.validate("read", Map.delete(args, "stream"))
     assert {:error, _} = Coding.validate("read", %{args | "stream" => ""})
+  end
+
+  # A linked computer stops a request at its deadline. A rename runs the
+  # coding CLI there (`Executor.Rename`), so its deadline covers that run;
+  # any other change keeps the default (`Computers.Invocation`).
+  test "a rename on a linked computer is given the deadline its CLI's run needs" do
+    test = self()
+
+    call = fn _, _, op, _, _, opts ->
+      send(test, {:sent, op, opts[:deadline_ms]})
+      {:ok, %Outcome{status: :ok, computer: "computer", result: %{"result" => %{}}}}
+    end
+
+    scope = %{
+      peer: %{device_id: "computer"},
+      actor: "owner",
+      stream: "connection",
+      client: :phone,
+      epoch: 1,
+      home: "home",
+      device: "phone",
+      opts: [invoke: call]
+    }
+
+    update = %{
+      "type" => "coding_update",
+      "coding_v" => 1,
+      "request_id" => "r",
+      "executor_id" => "lab",
+      "binding_revision" => 1,
+      "task_id" => "t1",
+      "expected_rev" => 3
+    }
+
+    assert {:ok, %{}} = Route.call(scope, Map.put(update, "title", "Plum count"))
+    assert_received {:sent, "change", deadline}
+    assert deadline == Rename.deadline_ms() and deadline > 30_000
+
+    assert {:ok, %{}} = Route.call(scope, Map.put(update, "pinned", true))
+    assert_received {:sent, "change", 30_000}
   end
 
   test "an unavailable executor has actionable copy distinct from an offline computer" do

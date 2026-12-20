@@ -37,7 +37,10 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   # working hold an engine without it assumes for every hold: floor 0. 23
   # marks a title as the owner's, a column with a default an engine without
   # it never reads, which reads the title from the owner's filing as
-  # before: floor 0.
+  # before: floor 0. 24 marks when Fermix last named a session in its CLI, a
+  # column with no default that an engine without it never reads, which
+  # reads the CLI's own write of the name as another app's as before:
+  # floor 0.
   @migrations [
     {2, 2, &Schema.device/0},
     {3, 0, &Schema.catalog/0},
@@ -60,7 +63,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     {20, 0, &Schema.vendor_message/0},
     {21, 0, &Schema.model_labels/0},
     {22, 0, &Schema.quiet_hold/0},
-    {23, 0, &Schema.owner_titles/0}
+    {23, 0, &Schema.owner_titles/0},
+    {24, 0, &Schema.rename_marks/0}
   ]
   @schema_version elem(List.last(@migrations), 0)
   @floors Map.new([{1, 0} | Enum.map(@migrations, fn {v, floor, _ddl} -> {v, floor} end)])

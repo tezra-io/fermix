@@ -567,9 +567,14 @@ defmodule FermixCoding.Claude do
   end
 
   defp finish(s, outcome, usage) do
-    done = {:event, %{"type" => "result", "outcome" => outcome}}
+    done = {:event, unnamed(s, %{"type" => "result", "outcome" => outcome})}
     {:ok, %{s | stage: :done}, counts(added(s.usage, usage)) ++ [done]}
   end
+
+  # A turn that ends before Claude Code answered the session's name says
+  # so, for the engine's log: the session is not kept loaded for it.
+  defp unnamed(%{naming: nil}, result), do: result
+  defp unnamed(_s, result), do: Map.put(result, "name", "unanswered")
 
   # Each result counts its own turn's tokens.
   defp added(nil, usage), do: usage
