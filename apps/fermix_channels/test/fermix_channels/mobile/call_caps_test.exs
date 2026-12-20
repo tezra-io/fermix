@@ -26,7 +26,7 @@ defmodule FermixChannels.Mobile.CallCapsTest do
     assert Call.caps(live, true, {:phone, @phone}) == %{
              "available" => true,
              "min_version" => 2,
-             "max_version" => 6,
+             "max_version" => 7,
              "camera" => true
            }
   end
@@ -98,7 +98,7 @@ defmodule FermixChannels.Mobile.CallCapsTest do
     assert Call.caps(live, true, computer) == %{
              "available" => true,
              "min_version" => 2,
-             "max_version" => 6,
+             "max_version" => 7,
              "camera" => false
            }
 

@@ -38,6 +38,7 @@ defmodule FermixCore.Setup.ConfigStore do
   alias FermixCore.Providers.Descriptor
   alias FermixCore.Providers.ReasoningEffort
   alias FermixCore.Realtime.Config, as: RealtimeConfig
+  alias FermixCore.Realtime.SessionSupervisor, as: RealtimeSessions
   alias FermixCore.Sandbox.Config, as: SandboxConfig
   alias FermixCore.Sandbox.EnvHealth
   alias FermixCore.Setup.EngineOwner
@@ -865,6 +866,9 @@ defmodule FermixCore.Setup.ConfigStore do
     apply_snapshots_config(Keyword.get(persisted.fermix_core, :snapshots, []))
     apply_computer_config(Keyword.get(persisted.fermix_core, :computer, []))
     apply_sandbox_config(Map.get(persisted, :sandbox, SandboxConfig.default()))
+    # Computer Use is its own section and the sandbox's mode (its `access`),
+    # both applied by now: the calls in progress read it again.
+    :ok = RealtimeSessions.computer_use_changed()
 
     apply_channel_config(:telegram, Keyword.get(persisted.fermix_channels, :telegram, []))
     apply_channel_config(:whatsapp, Keyword.get(persisted.fermix_channels, :whatsapp, []))

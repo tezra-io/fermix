@@ -20,7 +20,7 @@ defmodule FermixCore.Realtime.Endpoint do
   The voice policy that differs by endpoint lives here and nowhere else, so a
   new kind is one more clause per function: the Realtime voice's screen feed
   is offered to the desktop alone, a camera to the phone and the desktop, a
-  screen's stills to the desktop alone, the safety identifier an
+  screen's stills and window control to the desktop alone, the safety identifier an
   OpenAI Realtime call sends is derived from the endpoint (the task engines
   send none), and a phone takes a call only on a task engine, while a
   computer's call runs on whatever engine the server's voice setting names
@@ -121,6 +121,18 @@ defmodule FermixCore.Realtime.Endpoint do
   def wire_frames?({:phone, _device_id}), do: false
   def wire_frames?({:accessory, _accessory_id}), do: false
   def wire_frames?({:computer, _device_id}), do: false
+
+  @doc """
+  Whether a call for this endpoint may be offered control of one of its
+  computer's windows (M119 decision 12): the Mac's own call to the engine
+  that runs on it. A phone and an accessory are away from that screen, and a
+  linked computer's call runs on its server, whose screen is no one's.
+  """
+  @spec window_control?(t()) :: boolean()
+  def window_control?(:desktop), do: true
+  def window_control?({:phone, _device_id}), do: false
+  def window_control?({:accessory, _accessory_id}), do: false
+  def window_control?({:computer, _device_id}), do: false
 
   @doc """
   Whether a call for this endpoint may run on `engine`, refused before any

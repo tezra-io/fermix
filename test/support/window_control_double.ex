@@ -9,7 +9,10 @@ defmodule FermixTestSupport.WindowControlDouble do
   request changed without any real input ever being sent.
 
   The world is an Agent the test starts (`world/1`) and passes to the driver
-  (`driver/2`). Its controls start as the fixture's do: Layout closed (its
+  (`driver/2`). Its `windows` listing shows the fixture's window first, under
+  the helper's own key (`id`), then the world's `:windows` rows as given, and
+  its `probe` says Screen Recording is granted while the world's
+  `:screen_capture` is true. Its controls start as the fixture's do: Layout closed (its
   three checkboxes absent from the tree until it opens), Grid on, Guides and
   Rulers off, Sidebar on, Snapping off and disabled, both Previews off, a
   secure Passcode field and a Publish button.
@@ -154,26 +157,30 @@ defmodule FermixTestSupport.WindowControlDouble do
      }}
   end
 
-  defp respond(_world, %{"action" => "probe"}), do: {:ok, %{"input_control" => true}}
+  defp respond(world, %{"action" => "probe"}) do
+    screen_capture = Agent.get(world, & &1.screen_capture)
+    {:ok, %{"input_control" => true, "screen_capture" => screen_capture}}
+  end
 
   defp respond(_world, %{"action" => "idle_ms"}),
     do: {:ok, %{"idle_ms" => 600_000, "front_is_target" => false}}
 
   defp respond(world, %{"action" => "windows"}) do
-    app = Agent.get(world, & &1.app)
+    {app, others} = Agent.get(world, &{&1.app, &1.windows})
+
+    fixture = %{
+      "id" => @window_id,
+      "app" => app,
+      "title" => @title,
+      "focused" => true,
+      "region" => %{"x" => 200, "y" => 120, "w" => 420, "h" => 520}
+    }
 
     {:ok,
      %{
        "observation_id" => "w-1",
        "observation_kind" => "semantic",
-       "windows" => [
-         %{
-           "window_id" => @window_id,
-           "app" => app,
-           "title" => @title,
-           "region" => %{"x" => 200, "y" => 120, "w" => 420, "h" => 520}
-         }
-       ]
+       "windows" => [fixture | others]
      }}
   end
 
@@ -250,6 +257,8 @@ defmodule FermixTestSupport.WindowControlDouble do
       log: [],
       script: nil,
       control_script: nil,
+      windows: [],
+      screen_capture: true,
       paused: false,
       truncated: nil,
       surfaces: []

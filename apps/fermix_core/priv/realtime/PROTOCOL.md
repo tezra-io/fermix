@@ -36,9 +36,9 @@ Current values (see the schema's `x-protocol-version` / `x-supported-version-ran
 
 | Field | Value |
 |---|---|
-| `protocol_version` (pet declares) | `3`; a phone with a camera, `4`; a client that takes `call_ended`, `5`; a Mac that shares its camera and screen, `6` |
+| `protocol_version` (pet declares) | `3`; a phone with a camera, `4`; a client that takes `call_ended`, `5`; a Mac that shares its camera and screen, `6`; a Mac with the window picker, `7` |
 | daemon `min_version` | `1` |
-| daemon `max_version` | `6` |
+| daemon `max_version` | `7` |
 
 Unknown fields are ignored by older peers, so an additive optional field does
 not need a version bump.
@@ -60,7 +60,7 @@ The refusal is
 
 ```json
 {"type":"error","reason":"unsupported_protocol_version","kind":"update_required",
- "direction":"client_too_old","client_version":1,"min_version":2,"max_version":6,
+ "direction":"client_too_old","client_version":1,"min_version":2,"max_version":7,
  "required_for":"openai_live"}
 ```
 
@@ -96,7 +96,7 @@ OpenAI call carries `playback_id`, and `playback_progress` is refused there with
 
 ```json
 {"type":"error","reason":"unsupported_protocol_version","kind":"update_required",
- "direction":"client_too_old","client_version":2,"min_version":3,"max_version":6,
+ "direction":"client_too_old","client_version":2,"min_version":3,"max_version":7,
  "required_for":"xai_realtime"}
 ```
 
@@ -236,6 +236,110 @@ pet  -> daemon:  frame { source: "camera", jpeg, width, height } …
 pet  -> daemon:  camera { on: false }
 ```
 
+### Version 7 — window control
+
+Version 7 lets the owner pick, during a call from the Mac, the one window
+Fermix may work in (M119). `client_hello` gains an optional `window_control`
+flag, `true` from a client that has the window picker; `call_ready` gains
+`window_control`; and `window_list` and `window_control` go **both ways**: the
+client's object asks, and the daemon's object of the same `type` answers. No
+engine requires version 7, and no frame an older client is sent changes: a v1
+to v6 client is served exactly as before and is never offered window control.
+
+**The offer.** `call_ready` carries `window_control: true` when the call
+offers window control, and nothing otherwise. The daemon decides it once, as
+`call_ready` goes out: a task-engine call (`openai_live`, `xai_realtime`)
+from the Mac that runs the daemon, whose `client_hello` at version 7 or
+later said `window_control: true`; Computer Use on and not limited to
+looking; a build that lets Fermix control some app; and a helper that can
+bind a window with its badge on screen, on macOS. **A client shows its
+window picker only when `call_ready` carries `window_control: true`.** A
+bridged call, a phone's and an accessory's are never offered it.
+
+**The list.**
+
+```json
+{"type":"window_list"}
+{"type":"window_list","windows":[{"id":"3-1","app":"WindowControlFixture","title":"Order 4417"},{"id":"3-2","app":"WindowControlFixture","title":"Order 4418"}]}
+{"type":"window_list","reason":"screen_recording_missing"}
+```
+
+The client's `window_list` has no fields. The daemon reads the open windows
+afresh for each one and answers with exactly one `window_list`: `windows`,
+the windows of the apps Fermix may control in this build, front to back,
+Fermix's own left out, at most 40, from one display; or a `reason` no list
+could be read. An empty `windows` is a list with nothing in it. Each window's
+`id` is a string of at most 32 bytes, good for that list alone: a later list
+gives every window a new one, and no id from another call picks a window in
+this one. `bundle_id`, optional, is the app's bundle
+identifier when the helper reports one; today's reports none. Titles can name
+private documents: the daemon writes them to no log, trace, record or
+telemetry, and a client keeps them in memory while it shows the list.
+
+**Control.**
+
+```json
+{"type":"window_control","on":true,"window_id":"3-2"}
+{"type":"window_control","on":true,"target":{"app":"WindowControlFixture","title":"Order 4418"}}
+{"type":"window_control","on":false}
+{"type":"window_control","on":false,"reason":"ended"}
+```
+
+The client's `window_control` with `on: true` and a `window_id` from the
+newest list starts control of that window, or swaps to it from the one
+controlled; with `on: false` it ends control. The daemon's `window_control`
+is always the whole truth: `on: true` with the `target` as the helper bound
+it, or `on: false` with a `reason`. It answers every ask with exactly one,
+and sends one unasked whenever control ends by itself. An ask refused while
+control stays on its target is answered `on: true` with that `target` and the
+`reason` (`busy`, `window_gone`); a swap that fails once the first window is
+let go is answered `on: false` with its reason. The daemon answers asks one at
+a time, in order. A list or a pick not done within 5 s of being taken up is
+given up and answered `helper_unavailable`; an ask sent while another is being
+answered first waits its turn (four may wait; one more is answered
+`helper_unavailable` at once). Ending control, asked or by itself, has no
+deadline: the window is let go before its answer and before the next ask is
+taken up.
+
+**The reasons**, one closed set shared by both answers:
+
+| `reason` | When |
+|---|---|
+| `ended` | the owner asked control to end |
+| `window_gone` | the window picked is no longer open, or its id is not in the newest list |
+| `app_not_approved` | the window's app is not one Fermix may control |
+| `busy` | a task is running or waiting; control is not picked meanwhile |
+| `window_closed` | the controlled window closed, or its app quit, under a task |
+| `stopped` | the owner pressed Stop on the helper's badge |
+| `computer_use_off` | Computer Use was turned off, or to look only: control ends, and the call offers it no more |
+| `helper_unavailable` | the helper is not running, cannot bind the window, did not answer in time, or its session ended |
+| `screen_recording_missing` | the helper needs Screen Recording to read window titles |
+
+A client treats a reason it does not know as `ended` (on `window_list`, as
+`helper_unavailable`). None of these is an `error`, and the call goes on after
+each. The call's own end ends control first and sends nothing more.
+
+A `window_list` or `window_control` from any endpoint but the Mac whose
+`client_hello` at version 7 or later said `window_control: true` is refused
+with `error` `reason: "unsupported_by_endpoint"`, under `openai_realtime` with
+`unsupported_by_engine`, and a malformed `window_control` with
+`invalid_window_control`; the connection closes after each. An ask on a call
+that does not offer window control is answered with a reason, and the call
+goes on.
+
+```
+pet  -> daemon:  client_hello { protocol_version: 7, camera: true, screen: true, window_control: true }
+daemon -> pet:   server_hello { min_version, max_version }
+pet  -> daemon:  call_start
+daemon -> pet:   call_ready { …, window_control: true }               (the picker appears)
+pet  -> daemon:  window_list
+daemon -> pet:   window_list { windows: [ { id, app, title }, … ] }
+pet  -> daemon:  window_control { on: true, window_id }
+daemon -> pet:   window_control { on: true, target: { app, title } }
+                 … the owner presses Stop on the helper's badge …
+daemon -> pet:   window_control { on: false, reason: "stopped" }
+```
+
 ## Handshake state machine
 
 The connection opens with a **mandatory, one-shot handshake**. No other event is
@@ -303,7 +407,7 @@ and `CompanionState.swift` (pet) together.
 
 | `type` | Fields | Notes |
 |---|---|---|
-| `client_hello` | `protocol_version` (int > 0, required), `camera` (bool, optional, default `false`), `screen` (bool, optional, default `false`) | First frame. Opens the handshake. `camera` (**v4**; the Mac's, **v6**) says the endpoint has a camera it can share in a call, and `screen` (**v6**) a screen. |
+| `client_hello` | `protocol_version` (int > 0, required), `camera` (bool, optional, default `false`), `screen` (bool, optional, default `false`), `window_control` (bool, optional, default `false`) | First frame. Opens the handshake. `camera` (**v4**; the Mac's, **v6**) says the endpoint has a camera it can share in a call, `screen` (**v6**) a screen, and `window_control` (**v7**) that the client has the window picker. |
 | `call_start` | — | Begins a voice call; starts the realtime session. Requires a completed handshake. |
 | `audio_chunk` | `audio` (base64 PCM16, required) | Mic audio. Decoded size is capped by `[fermix_core.realtime] max_chunk_bytes`. |
 | `interrupt` | `audio_end_ms` (int ≥ 0, optional) | Barge-in; `audio_end_ms` is how much of the assistant's audio actually played. |
@@ -314,6 +418,8 @@ and `CompanionState.swift` (pet) together.
 | `camera` | `on` (bool, required) | **v4** (the Mac's, **v6**), a task-engine call from an endpoint whose hello said `camera: true`. Turns the call's camera on or off, and a shared screen off (see *Version 4* and *Version 6*). Refused with `error: unsupported_by_endpoint` or `unsupported_by_engine`, and the connection closes; for `on: true` while the call's `camera_share` reading is off, refused alone with `error: camera_off`, and the call goes on. |
 | `screen` | `on` (bool, required) | **v6**, a task-engine call from the Mac, whose hello said `screen: true`. Turns the call's screen share on or off, and the camera off (see *Version 6*). Refused with `error: unsupported_by_endpoint` or `unsupported_by_engine`, and the connection closes; for `on: true` while the call's `screen_share` reading is off, refused alone with `error: screen_off`, and the call goes on. |
 | `frame` | `source` (`camera` \| `screen`, required), `jpeg` (base64 JPEG, 1 B–60 KiB decoded, required), `width` and `height` (int 1–4,096, required), `captured_ms` (int ≥ 0, optional) | **v6**, the Mac only. One still of the source that is on, at most one a second (see *Version 6*). A still of a source that is off, or past the call's bounds, is dropped unanswered. Refused with `error: invalid_frame` or `frame_too_large`, or from any other endpoint `unsupported_by_endpoint`, and the connection closes. |
+| `window_list` | — | **v7**, the Mac only, on a call whose `call_ready` said `window_control: true`. Asks for the windows the owner may pick from; answered with one `window_list` (see *Version 7*). From any other endpoint refused with `error: unsupported_by_endpoint`, under `openai_realtime` with `unsupported_by_engine`, and the connection closes. |
+| `window_control` | `on` (bool, required), `window_id` (non-empty string ≤ 32 bytes, required with `on: true`) | **v7**, as `window_list`. `on: true` controls the window `window_id` names in the newest list, or swaps to it; `on: false` ends control. Answered with one `window_control` (see *Version 7*). Refused as `window_list` is, and a malformed one with `error: invalid_window_control`, and the connection closes. |
 
 ## Client audio
 
@@ -349,9 +455,11 @@ words heard during a reply, or for 2 s after it, as the operator's turn.
 | `assistant_text_done` | `text` | Realtime only. The reply's whole text, once its words are done. It follows the reply's deltas and is never itself a delta. |
 | `tool_event` | `status`, `name`, `reason?` | Realtime only. One tool call's lifecycle, as the voice model calls Fermix's tools itself, several at once. `status` is one of three: `running` when the call starts, then `completed` or `error` when it settles; `name` is the tool's name; `reason` comes only with `error`. No field identifies the call, so a client counts the calls running. A provider reconnect (`state: "reconnecting"`) abandons every call still running: no further `tool_event` names any of them. |
 | `usage` | token/cost fields | Per-turn usage. The task engines add `call_uuid`, `status: "live"`, `voice_seconds`, `voice_cost_cents` (3 decimals), `backend_turns`, `backend_cost: "unknown"` and `accounting` (`complete` \| `incomplete` \| `running`). Grok adds `voice_text_items`, the text items the call sent the voice provider, each billed as a text event; SpaceXAI reports no settled usage, so a Grok call's final `accounting` is always `incomplete`. Unknown is not zero: a backend on a subscription allowance reports `unknown`, never `0`. |
-| `error` | `reason`, plus context fields | A failure; the daemon closes the connection after most errors. `reason: "call_in_progress"` refuses a `call_start` while another call is up, on any engine and from any endpoint, and optional `held_by` names the endpoint holding it (see *One call at a time*). `reason: "voice_device_elsewhere"` refuses this socket's `call_start` while the owner's voice device is a paired accessory, with `voice_device` and the daemon's `sentence`, and `reason: "voice_device_unreadable"` while the choice cannot be read, with `sentence` (see *One call at a time*). On a Grok call, `unknown_playback`, `playback_regressed` and `playback_beyond_sent` refuse a `playback_progress`, and `playback_stalled`, `playback_overflow` and `call_ids_exhausted` end one (see *Playback feedback*). For a `camera` or a `screen`, `unsupported_by_endpoint` and `unsupported_by_engine` end the call, and `camera_off` or `screen_off` refuses that object alone and the call goes on: the two `error`s that do not end a call (see *Version 4* and *Version 6*). For a `frame`, `invalid_frame`, `frame_too_large` and `unsupported_by_endpoint` end the call (see *Version 6*). Optional `kind` (`update_required` \| `provider_refused` \| `cost_limit` \| `session_expired` \| `close_timeout` \| `bridge_unavailable` \| `max_session_duration` \| `provider_disconnected`) is the typed failure, and optional `detail` carries the vendor's own bounded sentence. |
+| `error` | `reason`, plus context fields | A failure; the daemon closes the connection after most errors. `reason: "call_in_progress"` refuses a `call_start` while another call is up, on any engine and from any endpoint, and optional `held_by` names the endpoint holding it (see *One call at a time*). `reason: "voice_device_elsewhere"` refuses this socket's `call_start` while the owner's voice device is a paired accessory, with `voice_device` and the daemon's `sentence`, and `reason: "voice_device_unreadable"` while the choice cannot be read, with `sentence` (see *One call at a time*). On a Grok call, `unknown_playback`, `playback_regressed` and `playback_beyond_sent` refuse a `playback_progress`, and `playback_stalled`, `playback_overflow` and `call_ids_exhausted` end one (see *Playback feedback*). For a `camera` or a `screen`, `unsupported_by_endpoint` and `unsupported_by_engine` end the call, and `camera_off` or `screen_off` refuses that object alone and the call goes on: the two `error`s that do not end a call (see *Version 4* and *Version 6*). For a `frame`, `invalid_frame`, `frame_too_large` and `unsupported_by_endpoint` end the call (see *Version 6*). For a `window_list` or `window_control`, `unsupported_by_endpoint`, `unsupported_by_engine` and `invalid_window_control` end the call; window control's own refusals ride its answers as a `reason`, never as an `error` (see *Version 7*). Optional `kind` (`update_required` \| `provider_refused` \| `cost_limit` \| `session_expired` \| `close_timeout` \| `bridge_unavailable` \| `max_session_duration` \| `provider_disconnected`) is the typed failure, and optional `detail` carries the vendor's own bounded sentence. |
 | `playback_stop` | — | The assistant's audio playback has stopped. |
-| `call_ready` | `engine`, `call_id`, `call_uuid?`, `conversation?`, `tasks_outlive_call?`, `provider_session_id?`, `expires_at?`, `captions`, `seen_by?` | **v2.** The provider session is established. Under `openai_live` the call carries audio from the `listening` before it (see *Live call sequence*). `call_uuid` is the call's durable identity and the key of its record, the same on every `task` and `usage` of the call; `call_id` stays the trace session id and restarts with the daemon. `conversation` (`chat` \| `private`, task engines only) says where the call's tasks run: `chat`, the chat's own conversation, where a task reads what was typed and the chat later reads what was asked aloud; `private`, a conversation of the call's own, kept apart from the chat. `tasks_outlive_call` (task engines only) is `true` for a call in the chat: a task still running when the call ends is not cancelled but finishes into the chat (see *A task that outlives its call*); `false` for a private call, whose tasks end with it. `expires_at` is unix seconds and is absent when the provider did not say; `captions` is true when `caption` frames will follow. `seen_by` (**v6**, task engines only) says who sees what the call shows: `agent`, the Fermix agent reading the newest still at a hand-off, the voice seeing nothing; `voice`, on a `gpt-live-1.2` call on a daemon that carries its WebRTC helper, the voice seeing the stills as well; it is there only on a call that can show something, and a client shows its camera and screen controls only then (see *Version 6*). |
+| `call_ready` | `engine`, `call_id`, `call_uuid?`, `conversation?`, `tasks_outlive_call?`, `provider_session_id?`, `expires_at?`, `captions`, `seen_by?`, `window_control?` | **v2.** The provider session is established. Under `openai_live` the call carries audio from the `listening` before it (see *Live call sequence*). `call_uuid` is the call's durable identity and the key of its record, the same on every `task` and `usage` of the call; `call_id` stays the trace session id and restarts with the daemon. `conversation` (`chat` \| `private`, task engines only) says where the call's tasks run: `chat`, the chat's own conversation, where a task reads what was typed and the chat later reads what was asked aloud; `private`, a conversation of the call's own, kept apart from the chat. `tasks_outlive_call` (task engines only) is `true` for a call in the chat: a task still running when the call ends is not cancelled but finishes into the chat (see *A task that outlives its call*); `false` for a private call, whose tasks end with it. `expires_at` is unix seconds and is absent when the provider did not say; `captions` is true when `caption` frames will follow. `seen_by` (**v6**, task engines only) says who sees what the call shows: `agent`, the Fermix agent reading the newest still at a hand-off, the voice seeing nothing; `voice`, on a `gpt-live-1.2` call on a daemon that carries its WebRTC helper, the voice seeing the stills as well; it is there only on a call that can show something, and a client shows its camera and screen controls only then (see *Version 6*). `window_control` (**v7**, task engines only) is `true` when the call offers window control, and absent otherwise: a client shows its window picker only then (see *Version 7*). |
+| `window_list` | `windows` (array of `{ id, app, title, bundle_id? }`, at most 40) or `reason` | **v7.** The answer to one `window_list` ask: the windows the owner may pick from, each `id` good for this list alone, or the reason no list could be read (see *Version 7*). Never sent unasked. |
+| `window_control` | `on`, `target?` (`{ app, title }`), `reason?` | **v7.** The whole truth about window control in the call: `on: true` with its `target`, plus a `reason` when an ask was refused while control stayed on; or `on: false` with its `reason`. Sent after every `window_control` ask and whenever control ends by itself (see *Version 7*). |
 | `caption` | `speaker` (`user` \| `assistant`), `delta`, `start_ms`, `end_ms` | **v2.** One verbatim transcript fragment. Concatenate `delta` bytes as received — never trim them or insert spaces — and allow user and assistant captions to overlap in time. A missing fragment is not proof of silence. |
 | `call_ended` | `reason` | **v5.** The daemon ended the call itself, normally, after `state: "idle"` and before the call's last `task` and `usage` (see *Version 5*). `reason` is `goodbye` today: the owner said goodbye and the voice's goodbye has played. A client treats any `reason` as its own hang-up: no error, and the connection stays open for a fresh `call_start`. Sent only to a client at version 5 or later. |
 | `task` | `call_uuid?`, `delegation_id`, `revision`, `status`, `summary?`, `server_seq?`, `detached?` | **v2.** Lifecycle of one backend delegation: `pending` \| `running` \| `completed` \| `failed` \| `cancelled`. `revision` fences a re-asked task so a late frame from an earlier revision can be dropped. `summary` is bounded to 240 characters. Backend progress belongs here, outside the spoken captions. `server_seq` (a task-engine call in the chat) is the chat timeline row the result was shown at: a result too long to say, or that cannot be said (a link, code, a table), is written to the chat whole while the voice says a short line, so a client can say the result is in the chat. Absent when nothing was shown. `detached` (a task-engine call in the chat) is `true` on the one `running` frame the daemon sends as the call ends for a task that will finish into the chat; no later `task` frame names it, since the call is over. Absent on every other frame. |
@@ -589,7 +697,7 @@ call. An app speaks to it exactly as above, but for these:
 
   ```json
   {"type":"error","reason":"unsupported_protocol_version","kind":"update_required",
-   "direction":"client_too_old","client_version":2,"min_version":3,"max_version":6,
+   "direction":"client_too_old","client_version":2,"min_version":3,"max_version":7,
    "sentence":"Update the Fermix app on this computer to call your server from it."}
   ```
 
@@ -605,6 +713,10 @@ call. An app speaks to it exactly as above, but for these:
   `call_ready` carries no `seen_by`, so the app shows no camera or screen
   controls. A `camera` or a `screen` is refused `unsupported_by_endpoint`,
   which ends the call, and a `frame` is dropped.
+- **No window control.** A bridged call is never offered it: its
+  `call_ready` carries no `window_control`, and a `window_list` or a
+  `window_control` is refused `unsupported_by_endpoint`, which ends the
+  call.
 - **A link too slow, or silent.** Audio that waited 300 ms is dropped on
   either side. A link that keeps the server's audio waiting 5 s, or that
   carries nothing from this computer for 1.5 s while the server holds audio

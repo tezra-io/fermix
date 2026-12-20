@@ -11,6 +11,10 @@ defmodule FermixCore.Setup.ConfigStoreTest do
   alias FermixCore.OpenLoops.Config, as: OpenLoopsConfig
   alias FermixCore.Plugins.Retired
   alias FermixCore.Providers.Descriptor
+  alias FermixCore.Realtime.GrokSessionServer
+  alias FermixCore.Realtime.LiveSessionServer
+  alias FermixCore.Realtime.SessionServer
+  alias FermixCore.Realtime.SessionSupervisor
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.MachineFile
   alias FermixCore.Trace.RetentionConfig, as: TraceRetentionConfig
@@ -3542,6 +3546,55 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     refute Keyword.has_key?(realtime, :activation)
     refute Keyword.has_key?(realtime, :turn_detection)
     assert Keyword.get(realtime, :max_session_minutes) == 7
+  end
+
+  defmodule FakeCall do
+    @moduledoc false
+    # A voice session under the session supervisor, which says what it is told.
+    use GenServer, restart: :temporary
+
+    def start_link(test), do: GenServer.start_link(__MODULE__, test)
+
+    @impl true
+    def init(test), do: {:ok, test}
+
+    @impl true
+    def handle_cast(message, test) do
+      send(test, {:told, self(), message})
+      {:noreply, test}
+    end
+  end
+
+  # M119: a call's window control reads Computer Use again when a change is
+  # applied, pushed to it, never polled. Every task-engine call is told, after
+  # the sandbox's mode (Computer Use's `access`) is applied too; a Realtime
+  # session has no window control and is not.
+  test "apply_snapshot tells every task-engine call that Computer Use may have changed" do
+    start_supervised!(SessionSupervisor)
+
+    [live, grok, realtime] =
+      for module <- [LiveSessionServer, GrokSessionServer, SessionServer] do
+        {:ok, pid} =
+          DynamicSupervisor.start_child(SessionSupervisor, %{
+            id: module,
+            start: {FakeCall, :start_link, [self()]},
+            restart: :temporary,
+            modules: [module]
+          })
+
+        pid
+      end
+
+    ConfigStore.apply_snapshot(%{
+      fermix_core: [computer_use: [enabled: false]],
+      fermix_channels: [],
+      fermix_web: []
+    })
+
+    assert_receive {:told, ^live, :computer_use_changed}
+    assert_receive {:told, ^grok, :computer_use_changed}
+    _state = :sys.get_state(realtime)
+    refute_received {:told, ^realtime, _message}
   end
 
   test "save/load round-trips computer_use config" do

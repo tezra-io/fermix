@@ -4,6 +4,9 @@ defmodule FermixCore.Realtime.LiveSessionServerTest do
   alias FermixCore.Capabilities.AccessGate.Pending, as: AccessPending
   alias FermixCore.Capabilities.Capability
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
+  alias FermixCore.ComputerUse.Config, as: CuConfig
+  alias FermixCore.ComputerUse.SessionManager
+  alias FermixCore.ComputerUse.Supervisor, as: CuSupervisor
   alias FermixCore.Memory.Repo
   alias FermixCore.Prompt.CurrentDate
   alias FermixCore.Prompt.Defaults
@@ -22,6 +25,8 @@ defmodule FermixCore.Realtime.LiveSessionServerTest do
   alias FermixCore.Realtime.OpenAILiveRtc
   alias FermixCore.Realtime.SessionControl
   alias FermixCore.Realtime.SessionServer
+  alias FermixCore.Realtime.SessionSupervisor
+  alias FermixTestSupport.WindowControlDouble
 
   @moduletag :capture_log
 
@@ -2034,6 +2039,128 @@ defmodule FermixCore.Realtime.LiveSessionServerTest do
         printed = inspect(status, limit: :infinity, printable_limit: :infinity)
         refute printed =~ ~r/255, 216, 255|mic-secret-audio|sk-test/
       end
+    end
+  end
+
+  # M119, Realtime v7: the Mac's own call may offer window control. The
+  # helper is the window-control double; nothing reaches a real one.
+  describe "window control" do
+    setup %{clock: clock} do
+      world = start_supervised!(WindowControlDouble.child_spec(self()))
+      start_supervised!(CuSupervisor)
+
+      computer_use =
+        start_supervised!({Agent, fn -> CuConfig.normalize(enabled: true) end},
+          id: :computer_use
+        )
+
+      # A list's and a bind's deadlines never fire on their own: a slow
+      # runner must not answer an ask `helper_unavailable`.
+      deps = [
+        computer_use: fn -> Agent.get(computer_use, & &1) end,
+        binding: fn -> %{targets?: true, indicator: :present} end,
+        macos?: true,
+        driver: WindowControlDouble.driver(world),
+        list_deadline_ms: 3_600_000,
+        bind_deadline_ms: 3_600_000
+      ]
+
+      %{
+        world: world,
+        computer_use: computer_use,
+        opts: [clock: clock, window_control: true, window_control_deps: deps]
+      }
+    end
+
+    test "call_ready offers it to the call that asked, and only to it", ctx do
+      session = start_session(ctx.opts)
+      :ok = SessionControl.call_start(session)
+      start_provider_session(session)
+      assert_receive {:realtime, %{type: "call_ready", window_control: true}}
+      end_call(session)
+
+      session = start_session(Keyword.delete(ctx.opts, :window_control))
+      :ok = SessionControl.call_start(session)
+      start_provider_session(session)
+      assert_receive {:realtime, %{type: "call_ready"} = ready}
+      refute Map.has_key?(ready, :window_control)
+    end
+
+    test "the owner lists and picks, and the call's end lets the window go first", ctx do
+      session = start_session(ctx.opts)
+      :ok = SessionControl.call_start(session)
+      start_provider_session(session)
+
+      :ok = SessionControl.window_control(session, :list)
+      assert_receive {:realtime, %{type: "window_list", windows: [%{id: id}]}}, 10_000
+      :ok = SessionControl.window_control(session, {:on, id})
+
+      assert_receive {:realtime, %{type: "window_control", on: true, target: target}}, 10_000
+      assert target == %{app: "WindowControlFixture", title: "Window Control Fixture"}
+
+      uuid = sync(session).call_uuid
+      assert {:ok, scope_session} = SessionManager.scope_session(uuid)
+      ref = Process.monitor(scope_session)
+
+      printed = inspect(:sys.get_status(session), limit: :infinity, printable_limit: :infinity)
+      refute printed =~ "Window Control Fixture"
+
+      end_call(session)
+      assert_receive {:DOWN, ^ref, :process, ^scope_session, _reason}
+      assert :error = SessionManager.scope_session(uuid)
+      refute_received {:realtime, %{type: "window_control"}}
+    end
+
+    # Computer Use turned off mid-call reaches the call by push, never by a
+    # poll: applying the change tells every task-engine call under the
+    # session supervisor, and only those, and control ends `computer_use_off`.
+    test "Computer Use turned off is pushed to the call, which ends control", ctx do
+      unique = System.unique_integer([:positive])
+
+      sessions =
+        start_supervised!({SessionSupervisor, name: :"window_control_sessions_#{unique}"})
+
+      # A Realtime session has no window control and is never told; this
+      # stand-in would crash on the push.
+      {:ok, realtime} =
+        DynamicSupervisor.start_child(sessions, %{
+          id: :realtime,
+          start: {Agent, :start_link, [fn -> :untold end]},
+          restart: :temporary,
+          modules: [SessionServer]
+        })
+
+      opts = Keyword.put(ctx.opts, :engine_module, LiveSessionServer)
+      {:ok, session} = SessionSupervisor.start_session(sessions, session_opts(opts))
+      :ok = SessionControl.call_start(session)
+      start_provider_session(session)
+      assert_receive {:realtime, %{type: "call_ready", window_control: true}}
+
+      :ok = SessionControl.window_control(session, :list)
+      assert_receive {:realtime, %{type: "window_list", windows: [%{id: id}]}}, 10_000
+      :ok = SessionControl.window_control(session, {:on, id})
+      assert_receive {:realtime, %{type: "window_control", on: true}}, 10_000
+      assert {:ok, scope_session} = SessionManager.scope_session(sync(session).call_uuid)
+      ref = Process.monitor(scope_session)
+
+      # Turned off and not yet pushed: the call has read nothing.
+      Agent.update(ctx.computer_use, &%{&1 | enabled?: false})
+      assert sync(session).window_control.offer == :offered
+      refute_received {:realtime, %{type: "window_control"}}
+
+      assert :ok = SessionSupervisor.computer_use_changed(sessions)
+
+      assert_receive {:realtime,
+                      %{type: "window_control", on: false, reason: "computer_use_off"}},
+                     10_000
+
+      assert_receive {:DOWN, ^ref, :process, ^scope_session, _reason}
+      assert sync(session).window_control.offer == {:withdrawn, :computer_use_off}
+      assert Agent.get(realtime, & &1) == :untold
+
+      call = Process.monitor(session)
+      :ok = SessionControl.call_stop(session)
+      assert_receive {:DOWN, ^call, :process, ^session, _reason}
     end
   end
 

@@ -30,7 +30,11 @@ defmodule FermixCore.Realtime.Protocol do
   adds the Mac's camera and screen (M117): `client_hello`'s optional `screen`
   flag, the `screen` object that turns it on and off as `camera` does, `frame`,
   one JPEG still on this wire (its bounds the phone's `call_frame` has), and
-  `call_ready`'s `seen_by`. An older companion is
+  `call_ready`'s `seen_by`. Version 7 adds window control in a call (M119):
+  `client_hello`'s optional `window_control` flag, which says the app has the
+  window picker, `call_ready`'s `window_control`, and `window_list` and
+  `window_control` both ways (`CallClient` decides who may send them, the
+  call's `WindowControl` answers them). An older companion is
   still served for the engines it can render; a call whose engine needs a newer
   version refuses it at `call_start` with `update_required` (the rule lives in
   `CallClient`, the one place that knows both the peer's version and the
@@ -40,14 +44,14 @@ defmodule FermixCore.Realtime.Protocol do
   alias FermixCore.Realtime.Config
 
   # Bumped in lockstep with any wire-shape change.
-  @protocol_version 6
+  @protocol_version 7
   # A literal, not derived from the version: a v1 companion still runs the
   # Realtime engine, and the N/N-1 window this once was would have dropped it
   # silently at v3. Raising the floor is a release decision of its own.
   @min_supported_version 1
 
-  @client_events ~w(client_hello call_start audio_chunk interrupt mute call_stop task_cancel playback_progress camera screen frame)
-  @server_events ~w(server_hello state audio_delta transcript_delta assistant_text_delta assistant_text_done tool_event usage error playback_stop call_ready caption task call_ended)
+  @client_events ~w(client_hello call_start audio_chunk interrupt mute call_stop task_cancel playback_progress camera screen frame window_list window_control)
+  @server_events ~w(server_hello state audio_delta transcript_delta assistant_text_delta assistant_text_done tool_event usage error playback_stop call_ready caption task call_ended window_list window_control)
 
   # One call per home (`CallLease`): a `call_start` while another call is up or
   # still settling, on any engine and from any endpoint, is refused with this
@@ -67,6 +71,10 @@ defmodule FermixCore.Realtime.Protocol do
   @jpeg_magic <<0xFF, 0xD8, 0xFF>>
   @frame_sources %{"camera" => :camera, "screen" => :screen}
 
+  # The bound on a `window_control`'s `window_id` (v7). The daemon mints the
+  # id for one list and the app echoes it back.
+  @window_id_max_bytes 32
+
   # The longest line the wire reads: a `frame` whose JPEG is at its bound. Its
   # base64 is 4 bytes for every 3, and an encoder may escape each `/` in it as
   # `\/` (Apple's JSONEncoder does by default), which at worst doubles it; 1 KiB
@@ -83,6 +91,10 @@ defmodule FermixCore.Realtime.Protocol do
   @doc "The most bytes a `frame`'s JPEG may decode to (v6): the phone's `call_frame` bound."
   @spec frame_max_jpeg_bytes() :: pos_integer()
   def frame_max_jpeg_bytes, do: @frame_max_jpeg_bytes
+
+  @doc "The most bytes a `window_control`'s `window_id` may hold (v7): the daemon mints it."
+  @spec window_id_max_bytes() :: pos_integer()
+  def window_id_max_bytes, do: @window_id_max_bytes
 
   @doc """
   The most bytes one line may hold before its newline: a longer one is
@@ -205,10 +217,27 @@ defmodule FermixCore.Realtime.Protocol do
   defp payload_for("client_hello", decoded, _config) do
     with {:ok, version} <- fetch_protocol_version(decoded),
          {:ok, camera?} <- fetch_hello_flag(decoded, "camera", :invalid_camera),
-         {:ok, screen?} <- fetch_hello_flag(decoded, "screen", :invalid_screen) do
-      {:ok, %{"protocol_version" => version, "camera" => camera?, "screen" => screen?}}
+         {:ok, screen?} <- fetch_hello_flag(decoded, "screen", :invalid_screen),
+         {:ok, picker?} <- fetch_hello_flag(decoded, "window_control", :invalid_window_control) do
+      {:ok,
+       %{
+         "protocol_version" => version,
+         "camera" => camera?,
+         "screen" => screen?,
+         "window_control" => picker?
+       }}
     end
   end
+
+  defp payload_for("window_list", _decoded, _config), do: {:ok, %{}}
+
+  defp payload_for("window_control", %{"on" => true, "window_id" => id}, _config)
+       when is_binary(id) and id != "" and byte_size(id) <= @window_id_max_bytes,
+       do: {:ok, %{"on" => true, "window_id" => id}}
+
+  defp payload_for("window_control", %{"on" => false}, _config), do: {:ok, %{"on" => false}}
+
+  defp payload_for("window_control", _decoded, _config), do: {:error, :invalid_window_control}
 
   defp payload_for("camera", %{"on" => on?}, _config) when is_boolean(on?),
     do: {:ok, %{"on" => on?}}
@@ -270,8 +299,9 @@ defmodule FermixCore.Realtime.Protocol do
     end
   end
 
-  # Whether the endpoint has a camera (v4) or a screen (v6) it can share. A
-  # hello that says nothing of one, every older peer's, has none.
+  # Whether the endpoint has a camera (v4) or a screen (v6) it can share, or
+  # the app has the window picker (v7). A hello that says nothing of one,
+  # every older peer's, has none.
   defp fetch_hello_flag(decoded, field, invalid) do
     case Map.get(decoded, field, false) do
       flag? when is_boolean(flag?) -> {:ok, flag?}

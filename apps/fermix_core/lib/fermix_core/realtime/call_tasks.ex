@@ -323,6 +323,10 @@ defmodule FermixCore.Realtime.CallTasks do
   def fetch(%__MODULE__{} = tasks, id) when is_binary(id),
     do: LiveDelegation.fetch(tasks.delegations, id)
 
+  @doc "Whether a task is running or waiting: window control is not picked meanwhile."
+  @spec busy?(t()) :: boolean()
+  def busy?(%__MODULE__{} = tasks), do: LiveDelegation.in_flight(tasks.delegations) != []
+
   ## What the call shows
 
   @doc "How long the newest still stands for what its source shows."

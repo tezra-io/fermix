@@ -342,6 +342,22 @@ defmodule FermixCore.Realtime.SupervisorTest do
              SessionSupervisor.reload_sessions(session_name)
   end
 
+  # The push runs in the middle of applying a saved config
+  # (`Setup.ConfigStore`): a supervisor that goes down as it is asked took its
+  # calls with it, so there is no call to tell, and the save goes on.
+  test "computer_use_changed answers :ok when the supervisor it asks is gone" do
+    session_name = :"rt_cu_gone_#{System.unique_integer([:positive])}"
+    supervisor = start_supervised!({SessionSupervisor, name: session_name})
+    :ok = stop_supervised!(SessionSupervisor)
+    refute Process.alive?(supervisor)
+
+    {result, log} =
+      ExUnit.CaptureLog.with_log(fn -> SessionSupervisor.computer_use_changed(supervisor) end)
+
+    assert result == :ok
+    assert log =~ "no call to tell about Computer Use"
+  end
+
   defp index_of(ids, id), do: Enum.find_index(ids, &(&1 == id))
 
   # A supervisor's children in start order.

@@ -26,7 +26,10 @@ defmodule FermixCore.Realtime.CallClient do
       on the task engines, from an endpoint that can carry its stills whose
       hello said it has the source, and on only while the owner's
       `camera_share` or `screen_share` is (the refusals that leave the call
-      up);
+      up); and window control (`window_list` and `window_control`, Realtime
+      v7, M119) only on the task engines and only from the Mac's own call
+      whose hello said it has the picker, the session told at its start
+      whether the call asked for it (`window_control`);
     * the call's stills, whichever transport carried them (a phone's
       `call_frame`, the Mac's `frame`): one source shown at a time, a still
       taken only while its source is on and within `CallFrames`' bounds, and
@@ -106,6 +109,9 @@ defmodule FermixCore.Realtime.CallClient do
   # when the owner says goodbye (M96): an older peer would show it as a
   # failure, so its session never ends a call that way.
   @goodbye_min_protocol_version 5
+  # The wire version that added `window_list`, `window_control` and the
+  # hello's `window_control` flag (M119).
+  @window_control_min_protocol_version 7
   # How many queued frames are written ahead of the call's own last word (a
   # refusal, a session-down error, a hang-up's `idle`) before the drain gives
   # up and that word is written. A session queues a handful.
@@ -134,6 +140,8 @@ defmodule FermixCore.Realtime.CallClient do
     # `screen/2`), and the bounds on its stills (`frame/4`).
     camera?: false,
     screen?: false,
+    # Whether the peer's `client_hello` said it has the window picker (v7).
+    window_control?: false,
     sharing: nil,
     frames: CallFrames.new(),
     # The call's monotonic clock in milliseconds: when a wire `frame` came.
@@ -161,6 +169,7 @@ defmodule FermixCore.Realtime.CallClient do
           deadline_ms: timeout(),
           camera?: boolean(),
           screen?: boolean(),
+          window_control?: boolean(),
           sharing: source() | nil,
           frames: CallFrames.t(),
           clock: (-> integer()),
@@ -195,6 +204,7 @@ defmodule FermixCore.Realtime.CallClient do
       |> Keyword.update(:deadline_ms, :infinity, &deadline!/1)
       |> Keyword.update(:camera?, false, fn camera? when is_boolean(camera?) -> camera? end)
       |> Keyword.update(:screen?, false, fn screen? when is_boolean(screen?) -> screen? end)
+      |> Keyword.update(:window_control?, false, fn asked? when is_boolean(asked?) -> asked? end)
       |> Keyword.update!(:clock, fn clock when is_function(clock, 0) -> clock end)
       |> Keyword.update!(:voice_device, fn read when is_function(read, 0) -> read end)
       |> Keyword.update!(:accessories_enabled?, fn read when is_function(read, 0) -> read end)
@@ -312,6 +322,17 @@ defmodule FermixCore.Realtime.CallClient do
   def event(%__MODULE__{} = client, %{type: "frame", payload: payload}),
     do: wire_frame(client, payload)
 
+  def event(%__MODULE__{} = client, %{type: "window_list"}), do: window_control(client, :list)
+
+  def event(%__MODULE__{} = client, %{
+        type: "window_control",
+        payload: %{"on" => true, "window_id" => window_id}
+      }),
+      do: window_control(client, {:on, window_id})
+
+  def event(%__MODULE__{} = client, %{type: "window_control", payload: %{"on" => false}}),
+    do: window_control(client, :off)
+
   def event(%__MODULE__{} = client, %{type: "call_stop"}), do: call_stop(client)
 
   @doc """
@@ -364,6 +385,25 @@ defmodule FermixCore.Realtime.CallClient do
           &client.session_module.playback_progress(&1, playback_id, played_ms, drained?)
         ),
       else: stop_with(:unsupported_by_engine, client)
+  end
+
+  @doc """
+  One window control ask (Realtime v7, M119): `:list`, `{:on, window_id}` or
+  `:off`, which the session answers with its own frame. Taken only from the
+  Mac's own call whose hello at v7 said it has the picker, on a task engine:
+  anything else is the peer's bug, refused in that order with
+  `unsupported_by_endpoint` or `unsupported_by_engine`, and the connection
+  ends. Whether the call offers control is the session's to say
+  (`call_ready`'s `window_control`), and an ask it does not take is answered
+  in the session's own frame, the call going on.
+  """
+  @spec window_control(t(), :list | {:on, String.t()} | :off) :: result()
+  def window_control(%__MODULE__{} = client, ask) do
+    cond do
+      not window_control_endpoint?(client) -> stop_with(:unsupported_by_endpoint, client)
+      not Config.hands_off_tasks?(client.config) -> stop_with(:unsupported_by_engine, client)
+      true -> command(client, &client.session_module.window_control(&1, ask))
+    end
   end
 
   @doc """
@@ -549,6 +589,16 @@ defmodule FermixCore.Realtime.CallClient do
         do: source
   end
 
+  defp window_control_endpoint?(client) do
+    Endpoint.window_control?(client.endpoint) and client.window_control? and
+      client.protocol_version >= @window_control_min_protocol_version
+  end
+
+  # Whether the session is asked to offer window control: the rest of the
+  # offer is the session's to decide at `call_ready` (`WindowControl`).
+  defp window_control_asked?(client),
+    do: window_control_endpoint?(client) and Config.hands_off_tasks?(client.config)
+
   defp share_allowed?(config, :camera), do: config.camera_share?
   defp share_allowed?(config, :screen), do: config.screen_share?
 
@@ -621,6 +671,7 @@ defmodule FermixCore.Realtime.CallClient do
       |> Keyword.put(:endpoint, client.endpoint)
       |> Keyword.put(:ends_on_goodbye, client.protocol_version >= @goodbye_min_protocol_version)
       |> Keyword.put(:shows, shows(client))
+      |> Keyword.put(:window_control, window_control_asked?(client))
       |> Keyword.put(:session_supervisor, client.session_supervisor)
       |> Keyword.put_new(:task_supervisor, client.task_supervisor)
 

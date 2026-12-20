@@ -1,4 +1,4 @@
-{"type":"server_hello","min_version":1,"max_version":6}
+{"type":"server_hello","min_version":1,"max_version":7}
 {"type":"state","state":"listening"}
 {"type":"audio_delta","audio":"AAAA"}
 {"type":"audio_delta","playback_id":"p17","audio":"AAAA"}
@@ -29,8 +29,16 @@
 {"type":"error","reason":"camera_off"}
 {"type":"error","reason":"screen_off"}
 {"type":"error","reason":"frame_too_large"}
-{"type":"error","reason":"unsupported_protocol_version","direction":"client_too_new","client_version":99,"min_version":1,"max_version":6}
-{"type":"error","reason":"unsupported_protocol_version","kind":"update_required","direction":"client_too_old","client_version":1,"min_version":2,"max_version":6,"required_for":"openai_live"}
-{"type":"error","reason":"unsupported_protocol_version","kind":"update_required","direction":"client_too_old","client_version":2,"min_version":3,"max_version":6,"required_for":"xai_realtime"}
+{"type":"error","reason":"unsupported_protocol_version","direction":"client_too_new","client_version":99,"min_version":1,"max_version":7}
+{"type":"error","reason":"unsupported_protocol_version","kind":"update_required","direction":"client_too_old","client_version":1,"min_version":2,"max_version":7,"required_for":"openai_live"}
+{"type":"error","reason":"unsupported_protocol_version","kind":"update_required","direction":"client_too_old","client_version":2,"min_version":3,"max_version":7,"required_for":"xai_realtime"}
 {"type":"playback_stop"}
 {"type":"call_ended","reason":"goodbye"}
+{"type":"window_list","windows":[{"id":"3-1","app":"WindowControlFixture","title":"Order 4417"},{"id":"3-2","app":"WindowControlFixture","title":"Order 4418"}]}
+{"type":"window_list","windows":[]}
+{"type":"window_list","reason":"screen_recording_missing"}
+{"type":"window_control","on":true,"target":{"app":"WindowControlFixture","title":"Order 4418"}}
+{"type":"window_control","on":true,"target":{"app":"WindowControlFixture","title":"Order 4418"},"reason":"busy"}
+{"type":"window_control","on":false,"reason":"ended"}
+{"type":"window_control","on":false,"reason":"stopped"}
+{"type":"call_ready","engine":"openai_live","call_id":"voice_live:19","call_uuid":"6a1f3c9e-2b7d-4e8a-9c5b-1d2e3f4a5b6c","conversation":"chat","tasks_outlive_call":true,"captions":true,"seen_by":"agent","window_control":true}

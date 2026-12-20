@@ -10,8 +10,8 @@ defmodule FermixCore.Tools.ComputerTask do
   it for classification coverage only, as it does a phone call's in-call
   controls. The voice call that opened the scope builds its capability and
   runs it through `Capability.execute/3`, and offers it only while
-  `offered?/1` holds: Computer Use on, in a build that admits a reviewed
-  surface. The scope's handle rides the context as `:computer_task_scope`,
+  `offered?/2` holds: Computer Use on and not looking only, in a build that
+  admits a reviewed surface. The scope's handle rides the context as `:computer_task_scope`,
   never a model argument.
 
   **One exec event per invocation**, marked engine-dispatched, with the
@@ -99,13 +99,28 @@ defmodule FermixCore.Tools.ComputerTask do
   def capability, do: Builtin.from_tool_module(__MODULE__)
 
   @doc """
-  Whether a call may offer it: Computer Use on, in a build whose surface
-  policy admits any window (`SurfacePolicy.admits_any?/0`; `policy` is a
-  test's probe).
+  Whether a call may offer it: Computer Use on and not looking only (its
+  `access` is not `:strict`, which refuses every change), in a build whose
+  surface policy admits any window (`SurfacePolicy.admits_any?/0`; `policy`
+  is a test's probe).
   """
   @spec offered?(Config.t(), module()) :: boolean()
   def offered?(%Config{} = config, policy \\ SurfacePolicy) when is_atom(policy),
-    do: config.enabled? and policy.admits_any?()
+    do: unoffered(config, policy) == nil
+
+  @doc """
+  Why a call may not offer it, or `nil` when it may: `:computer_use_off` when
+  Computer Use is off or looks only, `:no_surface` when the build's surface
+  policy admits no window. The one resolver behind `offered?/2`.
+  """
+  @spec unoffered(Config.t(), module()) :: nil | :computer_use_off | :no_surface
+  def unoffered(%Config{} = config, policy \\ SurfacePolicy) when is_atom(policy) do
+    cond do
+      not config.enabled? or config.access == :strict -> :computer_use_off
+      not policy.admits_any?() -> :no_surface
+      true -> nil
+    end
+  end
 
   @impl true
   @spec execute(map(), Tool.context()) :: {:ok, Tool.tool_result()}

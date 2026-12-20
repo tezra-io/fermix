@@ -3,8 +3,8 @@
   "$id": "https://fermix.sh/realtime/protocol.schema.json",
   "title": "Fermix Realtime voice socket protocol",
   "description": "Newline-delimited JSON wire contract between the Fermix daemon and the FermixPet companion. Source of truth: FermixCore.Realtime.Protocol. See PROTOCOL.md.",
-  "x-protocol-version": 6,
-  "x-supported-version-range": { "min": 1, "max": 6 },
+  "x-protocol-version": 7,
+  "x-supported-version-range": { "min": 1, "max": 7 },
   "$defs": {
     "clientEvent": {
       "type": "object",
@@ -22,7 +22,9 @@
             "playback_progress",
             "camera",
             "screen",
-            "frame"
+            "frame",
+            "window_list",
+            "window_control"
           ]
         }
       },
@@ -58,6 +60,14 @@
         {
           "if": { "required": ["type"], "properties": { "type": { "const": "frame" } } },
           "then": { "$ref": "#/$defs/frame" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "window_list" } } },
+          "then": { "$ref": "#/$defs/window_list_ask" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "window_control" } } },
+          "then": { "$ref": "#/$defs/window_control_ask" }
         }
       ]
     },
@@ -80,7 +90,9 @@
             "call_ready",
             "caption",
             "task",
-            "call_ended"
+            "call_ended",
+            "window_list",
+            "window_control"
           ]
         }
       },
@@ -116,6 +128,14 @@
         {
           "if": { "required": ["type"], "properties": { "type": { "const": "call_ended" } } },
           "then": { "$ref": "#/$defs/call_ended" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "window_list" } } },
+          "then": { "$ref": "#/$defs/window_list_answer" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "window_control" } } },
+          "then": { "$ref": "#/$defs/window_control_answer" }
         }
       ]
     },
@@ -132,6 +152,10 @@
         "screen": {
           "type": "boolean",
           "description": "v6, optional: whether this endpoint has a screen it can share in a call (the Mac). Absent means false, which is every older client's hello."
+        },
+        "window_control": {
+          "type": "boolean",
+          "description": "v7, optional: whether this client has the window picker, so its call may be offered window control (the Mac at version 7 or later). Absent means false, which is every older client's hello: such a client is never offered it."
         }
       }
     },
@@ -223,6 +247,33 @@
         }
       }
     },
+    "window_list_ask": {
+      "type": "object",
+      "description": "v7, the Mac only, during a call whose call_ready said window_control: true: asks for the windows the owner may pick one to control from. No fields. The daemon reads them afresh and answers with exactly one window_list; asks are answered one at a time, in order, and a list not read within 5 s of being taken up is answered window_list(helper_unavailable). From any other endpoint, or a Mac whose client_hello at version 7 or later did not say window_control: true, refused with error(unsupported_by_endpoint), under openai_realtime with error(unsupported_by_engine), and the connection closes after either. On a call that does not offer window control it is answered with a window_list reason, and the call goes on.",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "window_list" }
+      }
+    },
+    "window_control_ask": {
+      "type": "object",
+      "description": "v7, the Mac only, as window_list is: on: true with a window_id from the newest window_list starts control of that window, or swaps to it from the window controlled; on: false ends control. Each is answered with exactly one window_control, the whole truth. Refused as window_list is; a window_control otherwise malformed is refused with error(invalid_window_control), and the connection closes.",
+      "required": ["type", "on"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "window_control" },
+        "on": { "type": "boolean", "description": "true to control window_id, false to end control." },
+        "window_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Required with on: true: the id a window had in the newest window_list, echoed as received; at most 32 bytes. An id from an older list, or one the daemon never sent, is answered with reason window_gone."
+        }
+      },
+      "if": { "properties": { "on": { "const": true } } },
+      "then": { "required": ["type", "on", "window_id"] }
+    },
     "server_hello": {
       "type": "object",
       "required": ["type", "min_version", "max_version"],
@@ -243,6 +294,66 @@
           "description": "Why the call ended. Today goodbye: the owner said goodbye. The vocabulary is open: a client treats any reason as a normal end."
         }
       }
+    },
+    "window_list_answer": {
+      "type": "object",
+      "description": "v7, the answer to one window_list: windows, or the reason no list could be read. An empty windows is a list with nothing in it, not a failure. The daemon sends it to no other ask and never unasked.",
+      "required": ["type"],
+      "additionalProperties": false,
+      "oneOf": [{ "required": ["windows"] }, { "required": ["reason"] }],
+      "properties": {
+        "type": { "const": "window_list" },
+        "windows": {
+          "type": "array",
+          "maxItems": 40,
+          "description": "The open windows of the apps Fermix may control in this build, front to back, Fermix's own left out, at most 40. One display is read.",
+          "items": {
+            "type": "object",
+            "required": ["id", "app", "title"],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32,
+                "description": "This window's id in this list alone; a window_control echoes it. A later list gives every window a new id."
+              },
+              "app": { "type": "string", "description": "The window's app, as the helper names it." },
+              "title": { "type": "string", "description": "The window's title, empty when it has none. Titles can name private documents: a client keeps them in memory while it shows the list and writes them nowhere." },
+              "bundle_id": { "type": "string", "description": "Optional: the app's bundle identifier, when the helper reports one. Today's helper reports none." }
+            }
+          }
+        },
+        "reason": {
+          "enum": ["ended", "window_gone", "app_not_approved", "busy", "window_closed", "stopped", "computer_use_off", "helper_unavailable", "screen_recording_missing"],
+          "description": "Why no list could be read: screen_recording_missing, the helper cannot read window titles without Screen Recording; helper_unavailable, the helper is not running, did not answer in time or cannot bind a window with its badge on screen; computer_use_off, Computer Use was turned off, or to look only, during the call; app_not_approved, this build lets Fermix control no app. The set is closed, but a client treats a reason it does not know as helper_unavailable."
+        }
+      }
+    },
+    "window_control_answer": {
+      "type": "object",
+      "description": "v7, the whole truth about window control in this call: on with its target, or off with the reason. Sent once after every window_control ask, and unasked whenever control ends by itself (stopped, window_closed, computer_use_off, helper_unavailable). With on: true a reason says why an ask was refused while control stayed on that target (busy, window_gone). The call's own end ends control first and sends nothing.",
+      "required": ["type", "on"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "window_control" },
+        "on": { "type": "boolean" },
+        "target": {
+          "type": "object",
+          "required": ["app", "title"],
+          "description": "The window controlled, as the helper bound it.",
+          "properties": {
+            "app": { "type": "string" },
+            "title": { "type": "string" }
+          }
+        },
+        "reason": {
+          "enum": ["ended", "window_gone", "app_not_approved", "busy", "window_closed", "stopped", "computer_use_off", "helper_unavailable", "screen_recording_missing"],
+          "description": "Why control ended or an ask was refused: ended, the owner asked; window_gone, the window picked is no longer open (or the id is not in the newest list); app_not_approved, its app is not one Fermix may control; busy, a task is running or waiting; window_closed, the controlled window closed or its app quit; stopped, the owner pressed Stop on the helper's badge; computer_use_off, Computer Use was turned off, or to look only; helper_unavailable, the helper could not bind the window, did not answer in time, or its session ended; screen_recording_missing, the helper needs Screen Recording. A client treats a reason it does not know as ended."
+        }
+      },
+      "if": { "properties": { "on": { "const": true } } },
+      "then": { "required": ["type", "on", "target"] },
+      "else": { "required": ["type", "on", "reason"], "not": { "required": ["target"] } }
     },
     "audio_delta": {
       "type": "object",
@@ -292,6 +403,10 @@
         "seen_by": {
           "enum": ["agent", "voice"],
           "description": "v6, task engines (openai_live, xai_realtime) only: who sees what the call shows. agent: the voice sees nothing, and the Fermix agent reads the newest still when the voice hands it a task; voice: on an openai_live gpt-live-1.2 call on a daemon that carries its WebRTC helper, the voice sees the stills itself as well, and the agent still reads the newest at a hand-off. Present only on a call that can show something (a source the endpoint's hello offered, its setting on): a client shows its camera and screen controls only when it is present."
+        },
+        "window_control": {
+          "const": true,
+          "description": "v7, task engines (openai_live, xai_realtime) only: the call offers window control, so a client shows its window picker. Present only on the Mac's own call whose client_hello at version 7 or later said window_control: true, with Computer Use on and not looking only, a build that lets Fermix control some app, and a helper that can bind a window with its badge on screen, on macOS. Decided once for the call; absent otherwise."
         }
       }
     },
@@ -365,7 +480,7 @@
         "type": { "const": "error" },
         "reason": {
           "type": "string",
-          "description": "The failure's code. call_in_progress refuses a call_start while another call is up or still settling, on any engine and from any endpoint; the connection closes after it. voice_device_elsewhere refuses this socket's call_start while the owner's voice device is a paired accessory, before any session, with voice_device and sentence, and voice_device_unreadable while that choice cannot be read, with sentence; the connection closes after either. On an xai_realtime call, unknown_playback, playback_regressed and playback_beyond_sent refuse a playback_progress (an id never sent, an offset that went backwards, an offset beyond the audio sent) and close the connection; playback_stalled ends a call whose sent audio went unacknowledged for 2 seconds, playback_overflow one whose reply outgrew the audio the daemon holds, and call_ids_exhausted one that raised more function calls than it can remember. A camera or screen from an endpoint whose client_hello did not say it has one, at the version it needs, is refused with unsupported_by_endpoint, as is a frame from any endpoint but the Mac at version 6 or later, and the connection closes after it; a camera with on: true while the call's camera_share reading is off is refused with camera_off, and a screen with on: true while its screen_share reading is off with screen_off, and the call goes on after either: the two reasons that do not end the call. A frame whose JPEG decodes to more than 60 KiB is refused with frame_too_large, and one otherwise malformed with invalid_frame; the connection closes after either."
+          "description": "The failure's code. call_in_progress refuses a call_start while another call is up or still settling, on any engine and from any endpoint; the connection closes after it. voice_device_elsewhere refuses this socket's call_start while the owner's voice device is a paired accessory, before any session, with voice_device and sentence, and voice_device_unreadable while that choice cannot be read, with sentence; the connection closes after either. On an xai_realtime call, unknown_playback, playback_regressed and playback_beyond_sent refuse a playback_progress (an id never sent, an offset that went backwards, an offset beyond the audio sent) and close the connection; playback_stalled ends a call whose sent audio went unacknowledged for 2 seconds, playback_overflow one whose reply outgrew the audio the daemon holds, and call_ids_exhausted one that raised more function calls than it can remember. A camera or screen from an endpoint whose client_hello did not say it has one, at the version it needs, is refused with unsupported_by_endpoint, as is a frame from any endpoint but the Mac at version 6 or later, and the connection closes after it; a camera with on: true while the call's camera_share reading is off is refused with camera_off, and a screen with on: true while its screen_share reading is off with screen_off, and the call goes on after either: the two reasons that do not end the call. A frame whose JPEG decodes to more than 60 KiB is refused with frame_too_large, and one otherwise malformed with invalid_frame; the connection closes after either. A window_list or window_control from any endpoint but the Mac whose client_hello at version 7 or later said window_control: true is refused with unsupported_by_endpoint, under openai_realtime with unsupported_by_engine, and a malformed window_control with invalid_window_control; the connection closes after each. Window control's own refusals are never an error: they ride window_list and window_control as a reason."
         },
         "kind": {
           "enum": [

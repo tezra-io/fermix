@@ -556,7 +556,8 @@ defmodule FermixCore.Realtime.LocalVoiceSocket do
   end
 
   # Every call on this socket is the Mac app's: the `desktop` endpoint, at the
-  # version the handshake negotiated, showing what its hello said it has.
+  # version the handshake negotiated, showing what its hello said it has, and
+  # picking a window to control if its hello said it has the picker.
   defp new_client(state, hello) do
     conn = state.conn
 
@@ -567,7 +568,8 @@ defmodule FermixCore.Realtime.LocalVoiceSocket do
       config: state.config,
       emit: fn event -> send_event(conn, event) end,
       camera?: Map.fetch!(hello, "camera"),
-      screen?: Map.fetch!(hello, "screen")
+      screen?: Map.fetch!(hello, "screen"),
+      window_control?: Map.fetch!(hello, "window_control")
     )
     |> CallClient.new()
   end

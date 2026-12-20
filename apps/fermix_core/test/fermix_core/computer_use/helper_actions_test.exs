@@ -78,6 +78,43 @@ defmodule FermixCore.ComputerUse.HelperActionsTest do
     {:ok, Capabilities.from_identity(identity)}
   end
 
+  # M119: a call offers window control only where the helper says it can
+  # bind a window and show its indicator (`Background.available?/1`).
+  describe "the window binding a helper reports" do
+    test "is unknown, so no binding, before any helper has answered and with no holder" do
+      assert HelperActions.window_binding(:no_helper_actions_here) ==
+               %{targets?: false, indicator: :unknown}
+
+      holder = start_holder([])
+      assert HelperActions.window_binding(holder) == %{targets?: false, indicator: :unknown}
+      refute Background.available?(HelperActions.window_binding(holder))
+    end
+
+    test "is what the latest session's helper said, and a reading without it changes nothing" do
+      holder = start_holder([])
+
+      :ok =
+        HelperActions.record(
+          Map.merge(reading(Protocol.actions()), %{targets?: true, indicator: :present}),
+          holder
+        )
+
+      assert HelperActions.window_binding(holder) == %{targets?: true, indicator: :present}
+      assert Background.available?(HelperActions.window_binding(holder))
+
+      :ok = HelperActions.record(reading(Protocol.actions()), holder)
+      assert HelperActions.window_binding(holder) == %{targets?: true, indicator: :present}
+
+      :ok =
+        HelperActions.record(
+          Map.merge(reading(Protocol.actions()), %{targets?: true, indicator: :missing}),
+          holder
+        )
+
+      refute Background.available?(HelperActions.window_binding(holder))
+    end
+  end
+
   describe "before any helper has answered" do
     test "only the pixel actions are offered" do
       start_holder([])
@@ -238,6 +275,22 @@ defmodule FermixCore.ComputerUse.HelperActionsTest do
 
       assert HelperActions.offered() == HelperActions.encodable(@pixel ++ ~w(elements))
     end
+
+    test "records whether this helper binds a window with its indicator on screen" do
+      start_holder([])
+
+      start_session(
+        Map.put(hello(Protocol.actions()), "capabilities", %{
+          "targets" => true,
+          "indicator" => "present"
+        })
+      )
+
+      assert HelperActions.window_binding() == %{targets?: true, indicator: :present}
+
+      start_session(hello(Protocol.actions()))
+      assert HelperActions.window_binding() == %{targets?: false, indicator: :unknown}
+    end
   end
 
   describe "the boot read" do
@@ -383,6 +436,25 @@ defmodule FermixCore.ComputerUse.HelperActionsTest do
       assert_receive {:DOWN, ^ref, :process, ^task, _reason}
 
       assert HelperActions.offered(holder) == Protocol.actions()
+    end
+
+    test "says whether this helper can bind a window with its indicator on screen",
+         %{tasks: tasks} do
+      identity = %{
+        "actions" => Protocol.actions(),
+        "capabilities" => %{"targets" => true, "indicator" => "present"}
+      }
+
+      holder =
+        start_holder(
+          read_at_boot?: true,
+          task_supervisor: tasks,
+          read: boot_read(self(), {:ok, Capabilities.from_identity(identity)})
+        )
+
+      await_boot_read()
+
+      assert HelperActions.window_binding(holder) == %{targets?: true, indicator: :present}
     end
 
     test "is not started when the switch says not to", %{tasks: tasks} do

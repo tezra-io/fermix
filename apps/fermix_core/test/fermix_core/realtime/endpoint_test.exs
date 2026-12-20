@@ -111,6 +111,15 @@ defmodule FermixCore.Realtime.EndpointTest do
       refute Endpoint.wire_frames?({:computer, @computer})
     end
 
+    # M119 decision 12: the Mac's own call to its own engine; a linked
+    # computer's call runs on its server.
+    test "window control is offered to the Mac's own call alone" do
+      assert Endpoint.window_control?(:desktop)
+      refute Endpoint.window_control?({:phone, @phone})
+      refute Endpoint.window_control?({:accessory, "desk-robot"})
+      refute Endpoint.window_control?({:computer, @computer})
+    end
+
     # The Realtime engine runs no chat and leaves no gist, and its screen_share
     # tool would watch a Mac nobody at the phone can see (M87 D2).
     test "a phone takes a call only on a task engine" do

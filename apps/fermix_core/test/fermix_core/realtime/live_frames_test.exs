@@ -152,6 +152,61 @@ defmodule FermixCore.Realtime.LiveFramesTest do
       end
     end
 
+    # M119 (Realtime v7): the offer is said only when it is made, so an older
+    # client's frame stays as it was.
+    test "says window control only when the call offers it" do
+      offered =
+        LiveFrames.call_ready(
+          "xai_realtime",
+          "voice_grok:1",
+          @call_uuid,
+          "chat",
+          nil,
+          nil,
+          nil,
+          true
+        )
+
+      assert offered.window_control == true
+
+      for frame <- [
+            LiveFrames.call_ready(
+              "xai_realtime",
+              "voice_grok:1",
+              @call_uuid,
+              "chat",
+              nil,
+              nil,
+              nil
+            ),
+            LiveFrames.call_ready(
+              "xai_realtime",
+              "voice_grok:1",
+              @call_uuid,
+              "chat",
+              nil,
+              nil,
+              nil,
+              nil
+            )
+          ] do
+        refute Map.has_key?(frame, :window_control)
+      end
+
+      assert_raise FunctionClauseError, fn ->
+        LiveFrames.call_ready(
+          "xai_realtime",
+          "voice_grok:1",
+          @call_uuid,
+          "chat",
+          nil,
+          nil,
+          nil,
+          false
+        )
+      end
+    end
+
     test "carries them once the provider reported them" do
       frame =
         LiveFrames.call_ready(

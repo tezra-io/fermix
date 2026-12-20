@@ -13,8 +13,10 @@ defmodule FermixCore.Realtime.SessionControl do
   Every engine handles the call verbs (`call_start` through `reload_runtime`).
   The task engines, Live and Grok, which hand every task to the Fermix agent,
   also handle `cancel_task`, the verbs of what a call shows (`sharing`,
-  `frame`) and the chat's verbs (`chat_typed`, `chat_answered`,
-  `call_context`); only Grok handles `playback_progress`. A caller that could
+  `frame`), window control (`window_control`, `computer_use_changed`; the
+  session supervisor tells only these, `task_engine?/1`) and the chat's verbs
+  (`chat_typed`, `chat_answered`, `call_context`); only Grok handles
+  `playback_progress`. A caller that could
   reach the wrong engine is refused before it sends: a connection by engine
   (`CallClient`), the chat through `CallRegistry`, which only a task-engine
   call claims.
@@ -31,6 +33,7 @@ defmodule FermixCore.Realtime.SessionControl do
   alias FermixCore.Realtime.Config
   alias FermixCore.Realtime.SessionServer
   alias FermixCore.Realtime.VoiceBridge
+  alias FermixCore.Realtime.WindowControl
 
   # `call_start` blocks on the provider handshake, so it sits above the engines'
   # own internal deadlines: an upstream stall must surface as the engine's typed
@@ -138,9 +141,43 @@ defmodule FermixCore.Realtime.SessionControl do
       do: GenServer.cast(server, {:frame, frame})
 
   @doc """
+  One of the client's window control asks (Realtime v7, M119), task engines
+  only and the Mac's own call only (`CallClient` refuses it elsewhere before
+  any session call): `:list` the windows, `{:on, window_id}` to control one
+  by its id in the newest list, `:off` to end it. The session answers each
+  with its own frame (`Realtime.WindowControl`), now or once the helper
+  answers; this returns once the ask is taken.
+  """
+  @spec window_control(GenServer.server(), :list | {:on, String.t()} | :off) :: :ok
+  def window_control(server, ask) when is_session(server) and ask in [:list, :off],
+    do: GenServer.call(server, {:window_control, ask})
+
+  def window_control(server, {:on, window_id} = ask)
+      when is_session(server) and is_binary(window_id) and window_id != "",
+      do: GenServer.call(server, {:window_control, ask})
+
+  @doc """
+  Computer Use's settings may have changed (applying a config sends this to
+  every task-engine call, `SessionSupervisor.computer_use_changed/1`): the
+  call's window control reads them again, and turned off, or to look only,
+  it withdraws the offer and ends control `computer_use_off`. Sent, never
+  awaited.
+  """
+  @spec computer_use_changed(GenServer.server()) :: :ok
+  def computer_use_changed(server) when is_session(server),
+    do: GenServer.cast(server, :computer_use_changed)
+
+  @doc "Whether `module` is a task engine's session, the ones with window control."
+  @spec task_engine?(module()) :: boolean()
+  def task_engine?(module) when is_atom(module),
+    do: module in [FermixCore.Realtime.LiveSessionServer, FermixCore.Realtime.GrokSessionServer]
+
+  @doc """
   A message this module cast to a session, as the session's crash report may
   print it (its `format_status/1`): a still's and the microphone's bytes as
-  their size. Any other message is returned as it is.
+  their size, and a window list's or bind's result as no more than its word
+  (`WindowControl.printable_message/1`). Any other message is returned as it
+  is.
   """
   @spec printable_message(term()) :: term()
   def printable_message({:"$gen_cast", {:frame, %{data: data} = frame}}) when is_binary(data),
@@ -148,6 +185,9 @@ defmodule FermixCore.Realtime.SessionControl do
 
   def printable_message({:"$gen_cast", {:audio_chunk, audio}}) when is_binary(audio),
     do: {:"$gen_cast", {:audio_chunk, {:bytes, byte_size(audio)}}}
+
+  def printable_message({:window_control, _event} = message),
+    do: WindowControl.printable_message(message)
 
   def printable_message(message), do: message
 

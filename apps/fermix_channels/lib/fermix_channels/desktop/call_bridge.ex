@@ -26,7 +26,10 @@ defmodule FermixChannels.Desktop.CallBridge do
   of raw PCM16, at most 100 ms each. A bridged call shows nothing (D21): the
   server refuses `camera` and `screen` from a computer, so no source is ever
   on, and a `frame` is dropped here as the server would drop it (it would
-  not fit a `call_line` either). Down, each `call_line` is written to the app as the
+  not fit a `call_line` either). Nor does it control a window (M119): the
+  server offers window control only to its own Mac's call, so `window_list`
+  and `window_control` are refused here, `unsupported_by_endpoint`, and the
+  connection closes. Down, each `call_line` is written to the app as the
   line it is, but the server's `server_hello`, which belongs to the call
   and not to the connection, and each `call_audio` becomes `audio_delta`
   with its `playback_id`, which the server gives every engine's audio: the
@@ -129,6 +132,12 @@ defmodule FermixChannels.Desktop.CallBridge do
 
   # The moduledoc's *The mapping*: no source is ever on in a bridged call.
   def event(%__MODULE__{} = bridge, %{type: "frame"}), do: {:cont, bridge}
+
+  # Nor does it control a window: the server offers window control only to
+  # its own Mac's call, so an app that asks here is refused as the local
+  # socket refuses an ask it was never offered.
+  def event(%__MODULE__{} = bridge, %{type: type}) when type in ["window_list", "window_control"],
+    do: refuse(bridge, %{type: "error", reason: "unsupported_by_endpoint"})
 
   def event(%__MODULE__{call: nil} = bridge, %{type: _control}),
     do: refuse(bridge, %{type: "error", reason: "not_connected"})

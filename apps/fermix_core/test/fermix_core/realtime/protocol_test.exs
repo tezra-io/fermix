@@ -87,8 +87,8 @@ defmodule FermixCore.Realtime.ProtocolTest do
   end
 
   test "exposes the version and event catalog as the source of truth" do
-    assert Protocol.protocol_version() == 6
-    assert Protocol.supported_version_range() == {1, 6}
+    assert Protocol.protocol_version() == 7
+    assert Protocol.supported_version_range() == {1, 7}
     assert "client_hello" in Protocol.client_events()
     assert "server_hello" in Protocol.server_events()
   end
@@ -115,9 +115,71 @@ defmodule FermixCore.Realtime.ProtocolTest do
 
   # The floor stays at 1 while the ceiling rises: a v1 companion still runs the
   # Realtime engine, and an N/N-1 window would have dropped it at v3.
-  test "negotiate serves every version from 1 to 6" do
-    for version <- 1..6, do: assert(:ok = Protocol.negotiate(version))
-    assert {:error, :client_too_new} = Protocol.negotiate(7)
+  test "negotiate serves every version from 1 to 7" do
+    for version <- 1..7, do: assert(:ok = Protocol.negotiate(version))
+    assert {:error, :client_too_new} = Protocol.negotiate(8)
+  end
+
+  # v7, window control in a call (M119): a hello that says the app has the
+  # window picker, and `window_list` and `window_control` both ways.
+  test "v7 adds window_list and window_control both ways without dropping an earlier event" do
+    for type <- ~w(window_list window_control) do
+      assert type in Protocol.client_events()
+      assert type in Protocol.server_events()
+    end
+
+    for type <- ~w(client_hello call_start audio_chunk interrupt mute call_stop task_cancel
+                   playback_progress camera screen frame) do
+      assert type in Protocol.client_events()
+    end
+  end
+
+  test "a client_hello says whether its app has the window picker, none when it is silent" do
+    config = Config.normalize([])
+    hello = &Protocol.decode_client_event(&1, config)
+
+    assert {:ok, %{payload: %{"protocol_version" => 7, "window_control" => true}}} =
+             hello.(~s({"type":"client_hello","protocol_version":7,"window_control":true}))
+
+    assert {:ok, %{payload: %{"protocol_version" => 7, "window_control" => false}}} =
+             hello.(~s({"type":"client_hello","protocol_version":7}))
+
+    assert {:ok, %{payload: %{"protocol_version" => 6, "window_control" => false}}} =
+             hello.(~s({"type":"client_hello","protocol_version":6,"screen":true}))
+
+    assert {:error, :invalid_window_control} =
+             hello.(~s({"type":"client_hello","protocol_version":7,"window_control":"yes"}))
+  end
+
+  test "decodes a window_list ask, which has no fields" do
+    assert {:ok, %{type: "window_list", payload: %{}}} =
+             Protocol.decode_client_event(~s({"type":"window_list"}), Config.normalize([]))
+  end
+
+  test "decodes window_control on with the list's id, and off with nothing else" do
+    config = Config.normalize([])
+    decode = &Protocol.decode_client_event(&1, config)
+
+    assert {:ok, %{type: "window_control", payload: %{"on" => true, "window_id" => "3-2"}}} =
+             decode.(~s({"type":"window_control","on":true,"window_id":"3-2"}))
+
+    assert {:ok, %{type: "window_control", payload: payload}} =
+             decode.(~s({"type":"window_control","on":false}))
+
+    assert payload == %{"on" => false}
+
+    too_long = String.duplicate("w", Protocol.window_id_max_bytes() + 1)
+
+    for line <- [
+          ~s({"type":"window_control"}),
+          ~s({"type":"window_control","on":"true","window_id":"3-2"}),
+          ~s({"type":"window_control","on":true}),
+          ~s({"type":"window_control","on":true,"window_id":""}),
+          ~s({"type":"window_control","on":true,"window_id":7}),
+          ~s({"type":"window_control","on":true,"window_id":"#{too_long}"})
+        ] do
+      assert {:error, :invalid_window_control} = decode.(line), line
+    end
   end
 
   # v6, the Mac's camera and screen (M117): a hello that says whether the

@@ -47,6 +47,7 @@ defmodule FermixCore.Tools.ComputerTaskTest do
           scope: @scope,
           owner: owner,
           window_id: Double.window_id(),
+          parent_session: "voice_live:61",
           driver: Double.driver(world)
         )
 
@@ -202,6 +203,15 @@ defmodule FermixCore.Tools.ComputerTaskTest do
       refute ComputerTask.offered?(Config.normalize(enabled: false))
     end
 
+    # Look only (`access: :strict`, from the sandbox's strict mode) refuses
+    # every change, so a scope opened there could do nothing (M119).
+    test "is not offered while Computer Use may only look" do
+      for access <- [:standard, :open],
+          do: assert(ComputerTask.offered?(%{Config.normalize(enabled: true) | access: access}))
+
+      refute ComputerTask.offered?(%{Config.normalize(enabled: true) | access: :strict})
+    end
+
     # The policy compiled as a release compiles it admits no surface, so the
     # offer is withdrawn there with Computer Use on (S1a's surface build test
     # holds the policy itself; this holds the offer that reads it).
@@ -210,6 +220,17 @@ defmodule FermixCore.Tools.ComputerTaskTest do
 
       refute probe.admits_any?()
       refute ComputerTask.offered?(Config.normalize(enabled: true), probe)
+      assert ComputerTask.unoffered(Config.normalize(enabled: true), probe) == :no_surface
+    end
+
+    # One resolver: the call's window control names its withheld reason from
+    # this, so it can never disagree with whether the tool is offered.
+    test "says why it is not offered, and nothing when it is" do
+      assert ComputerTask.unoffered(Config.normalize(enabled: true)) == nil
+      assert ComputerTask.unoffered(Config.normalize(enabled: false)) == :computer_use_off
+
+      assert ComputerTask.unoffered(%{Config.normalize(enabled: true) | access: :strict}) ==
+               :computer_use_off
     end
   end
 

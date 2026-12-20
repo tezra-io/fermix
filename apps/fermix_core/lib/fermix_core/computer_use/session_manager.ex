@@ -87,14 +87,17 @@ defmodule FermixCore.ComputerUse.SessionManager do
   and a session that ends under a bind step `{:helper_fault, exit_reason}`.
   Either way the session is ended before the error is returned. The bind's
   two requests (`windows`, `select_target`) count against the opening turn's
-  request budget (`Scope.max_requests/0`). `:driver` is a test's.
+  request budget (`Scope.max_requests/0`). `opts[:parent_session]`, required,
+  is the run that opened the scope (a call's own id), which the session's
+  lifecycle rows name as their parent; `:driver` is a test's.
   """
   @spec ensure_scope(Config.t(), map(), keyword()) :: {:ok, scope_session()} | {:error, term()}
   def ensure_scope(%Config{} = config, context, opts) when is_map(context) and is_list(opts) do
     scope = Keyword.fetch!(opts, :scope)
     owner = Keyword.fetch!(opts, :owner)
     window_id = Keyword.fetch!(opts, :window_id)
-    true = is_pid(owner) and is_integer(window_id)
+    parent_session = Keyword.fetch!(opts, :parent_session)
+    true = is_pid(owner) and is_integer(window_id) and is_binary(parent_session)
     key = scope_key(scope)
     turn = Map.get(context, :session_id)
 
@@ -405,6 +408,7 @@ defmodule FermixCore.ComputerUse.SessionManager do
       session_opts =
         session_opts(key, config, context, origin(context), driver)
         |> Keyword.put(:agent, "computer_task")
+        |> Keyword.put(:parent_session, Keyword.fetch!(opts, :parent_session))
         |> Keyword.put(:scope, %{key: key, owner: owner})
 
       case DynamicSupervisor.start_child(
@@ -463,8 +467,10 @@ defmodule FermixCore.ComputerUse.SessionManager do
     :exit, {reason, {GenServer, :call, _args}} -> {:error, {:helper_fault, reason}}
   end
 
+  # A listing names each window by `id` (compux `windows`); `select_target`
+  # takes it back as `window_id`.
   defp listed(%{"windows" => windows}, window_id) when is_list(windows) do
-    if Enum.any?(windows, &match?(%{"window_id" => ^window_id}, &1)),
+    if Enum.any?(windows, &match?(%{"id" => ^window_id}, &1)),
       do: :ok,
       else: {:error, :window_not_listed}
   end
@@ -474,12 +480,13 @@ defmodule FermixCore.ComputerUse.SessionManager do
   defp bind_failure({:error, reason}), do: reason
   defp bind_failure({:ok, _status_without_a_window}), do: :target_not_bound
 
-  # A scope's session that ended between the lookup and the call has nothing
-  # left to name.
+  # A scope's session that ended between the lookup and the call, however it
+  # ended, or that did not answer, has nothing left to name: the executor's
+  # `session_call` reads every exit the same way.
   defp scope_call(call) do
     call.()
   catch
-    :exit, {reason, _call} when reason in [:noproc, :normal, :shutdown] -> :no_session
+    :exit, {_reason, {GenServer, :call, _args}} -> :no_session
   end
 
   # This machine's capture breaker says nothing of a computer's helper.

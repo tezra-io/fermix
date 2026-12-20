@@ -41,6 +41,7 @@ defmodule FermixCore.Realtime.CallClientTest do
     def cancel_task(pid, id), do: GenServer.call(pid, {:forwarded, {:cancel_task, id}})
     def mute(pid, enabled?), do: GenServer.call(pid, {:forwarded, {:mute, enabled?}})
     def sharing(pid, source), do: GenServer.call(pid, {:forwarded, {:sharing, source}})
+    def window_control(pid, ask), do: GenServer.call(pid, {:forwarded, {:window_control, ask}})
     def frame(pid, frame), do: GenServer.cast(pid, {:forwarded, {:frame, frame}})
 
     def playback_progress(pid, id, played_ms, drained?),
@@ -623,6 +624,72 @@ defmodule FermixCore.Realtime.CallClientTest do
     end
   end
 
+  # M119, Realtime v7: window control is the Mac's own call's alone, from a
+  # hello at 7 that said it has the picker, on a task engine; whether the call
+  # offers it is the session's to say at `call_ready`.
+  describe "window control" do
+    @picker [window_control?: true, protocol_version: 7]
+
+    test "the session is told whether the call asked for it", ctx do
+      realtime = Config.normalize(enabled: true)
+
+      for {config, opts, asked?} <- [
+            {live_config(), @picker, true},
+            {grok_config(), @picker, true},
+            {live_config(), [window_control?: false, protocol_version: 7], false},
+            {live_config(), [window_control?: true, protocol_version: 6], false},
+            {live_config(), [endpoint: @phone] ++ @picker, false},
+            {live_config(), [endpoint: @robot] ++ @picker, false},
+            {live_config(), [endpoint: {:computer, "studio"}] ++ @picker, false},
+            {realtime, @picker, false}
+          ] do
+        client = new_client(ctx, [config: config] ++ opts)
+        assert {:cont, client} = CallClient.call_start(client)
+        assert_receive {:session_started, _session, session_opts}
+        assert Keyword.fetch!(session_opts, :window_control) == asked?, inspect(opts)
+        assert {:cont, _client} = CallClient.call_stop(client)
+      end
+    end
+
+    test "the Mac's asks reach the session, the call going on", ctx do
+      client = started_client(ctx, live_config(), @picker)
+
+      asks = [
+        {%{type: "window_list", payload: %{}}, :list},
+        {%{type: "window_control", payload: %{"on" => true, "window_id" => "2-1"}}, {:on, "2-1"}},
+        {%{type: "window_control", payload: %{"on" => false}}, :off}
+      ]
+
+      for {event, ask} <- asks do
+        assert {:cont, _client} = CallClient.event(client, event)
+        assert_receive {:forwarded, {:window_control, ^ask}}
+      end
+
+      refute_received {:emitted, _frame}
+    end
+
+    test "is refused from an endpoint, or a hello, that does not have the picker", ctx do
+      for opts <- [
+            [window_control?: false, protocol_version: 7],
+            [window_control?: true, protocol_version: 6],
+            [endpoint: @phone] ++ @picker,
+            [endpoint: @robot] ++ @picker,
+            [endpoint: {:computer, "studio"}] ++ @picker
+          ] do
+        client = started_client(ctx, live_config(), opts)
+
+        assert {:stop, client} = CallClient.window_control(client, :list)
+        assert_receive {:emitted, %{type: "error", reason: "unsupported_by_endpoint"}}
+        %CallClient{session: nil} = CallClient.teardown(client)
+      end
+
+      client = new_client(ctx, [config: Config.normalize(enabled: true)] ++ @picker)
+      assert {:stop, _client} = CallClient.window_control(client, {:on, "1-1"})
+      assert_receive {:emitted, %{type: "error", reason: "unsupported_by_engine"}}
+      refute_received {:forwarded, {:window_control, _ask}}
+    end
+  end
+
   # M91 E3: the owner's voice device is this Mac or a paired accessory, and
   # the engine holds it: while an accessory is chosen, this Mac's own call is
   # refused before any session, with its reason, the device and the daemon's
@@ -870,6 +937,7 @@ defmodule FermixCore.Realtime.CallClientTest do
       deadline_ms: Keyword.get(opts, :deadline_ms, :infinity),
       camera?: Keyword.get(opts, :camera?, false),
       screen?: Keyword.get(opts, :screen?, false),
+      window_control?: Keyword.get(opts, :window_control?, false),
       clock: fn -> Process.get(:call_client_clock, 0) end,
       voice_device: Keyword.get(opts, :voice_device, fn -> {:ok, :desktop} end),
       accessories_enabled?: Keyword.get(opts, :accessories_enabled?, fn -> true end)
@@ -924,6 +992,8 @@ defmodule FermixCore.Realtime.CallClientTest do
 
   defp live_config,
     do: Config.normalize(enabled: true, engine: "openai_live", model: "gpt-live-1")
+
+  defp grok_config, do: Config.normalize(enabled: true, engine: "xai_realtime")
 
   # The start stands still once its session exists, until the test lets it
   # hand the session over; bounded, so it never outlives its test for long.

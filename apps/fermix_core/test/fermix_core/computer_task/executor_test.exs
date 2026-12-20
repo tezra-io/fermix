@@ -60,6 +60,7 @@ defmodule FermixCore.ComputerTask.ExecutorTest do
         scope: @scope,
         owner: owner,
         window_id: Double.window_id(),
+        parent_session: "voice_live:61",
         driver: Double.driver(world)
       )
 
@@ -1027,6 +1028,7 @@ defmodule FermixCore.ComputerTask.ExecutorTest do
         scope: @scope,
         owner: start_owner(),
         window_id: Double.window_id(),
+        parent_session: "voice_live:61",
         driver: Double.driver(ctx.world)
       )
 

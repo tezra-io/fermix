@@ -10,11 +10,13 @@ defmodule FermixCore.Realtime.ProtocolContractTest do
 
   use ExUnit.Case, async: true
 
+  alias FermixCore.ComputerUse.WindowPicker
   alias FermixCore.Realtime.CallClient
   alias FermixCore.Realtime.Config
   alias FermixCore.Realtime.Endpoint
   alias FermixCore.Realtime.LiveFrames
   alias FermixCore.Realtime.Protocol
+  alias FermixCore.Realtime.WindowControl
 
   @schema_path Application.app_dir(:fermix_core, "priv/realtime/protocol.schema.json")
   @client_fixtures Application.app_dir(:fermix_core, "priv/realtime/fixtures/client_events.jsonl")
@@ -24,6 +26,12 @@ defmodule FermixCore.Realtime.ProtocolContractTest do
   # ends on a bound of its own.
   @playback_reasons ~w(unknown_playback playback_regressed playback_beyond_sent playback_stalled
                        playback_overflow call_ids_exhausted)
+  # The first golden call_ready, as it was before version 7: a client's
+  # fixtures read this row, so it never changes.
+  @first_call_ready ~s({"type":"call_ready","engine":"openai_live","call_id":"voice_live:17",) <>
+                      ~s("call_uuid":"3f2b8c1e-5a4d-4e6f-9b8a-7c6d5e4f3a2b","conversation":"chat",) <>
+                      ~s("tasks_outlive_call":true,"provider_session_id":"sess_live_01H9",) <>
+                      ~s("expires_at":1788000000,"captions":true,"seen_by":"agent"})
 
   setup_all do
     %{schema: @schema_path |> File.read!() |> Jason.decode!()}
@@ -273,7 +281,8 @@ defmodule FermixCore.Realtime.ProtocolContractTest do
           (frame["type"] == "usage" and frame["status"] == "live")
       end)
 
-    assert length(live_frames) == 7
+    # Seven before version 7, and the call_ready that offers window control.
+    assert length(live_frames) == 8
 
     for frame <- live_frames do
       assert frame["call_uuid"] =~ @uuid_v4, "golden #{frame["type"]} has no call_uuid"
@@ -459,6 +468,144 @@ defmodule FermixCore.Realtime.ProtocolContractTest do
     assert protocol_md =~ delimited(Protocol.max_line_bytes())
   end
 
+  # v7, window control (M119): an optional picker flag on the hello, an
+  # optional offer on call_ready, and window_list and window_control both
+  # ways, under the bounds and the one closed set of reasons the daemon uses;
+  # each golden answer is the frame the daemon builds.
+  test "the v7 defs publish window control as the daemon reads and builds it",
+       %{schema: schema} do
+    defs = schema["$defs"]
+    reasons = Enum.map(WindowControl.reasons(), &Atom.to_string/1)
+    id_bound = Protocol.window_id_max_bytes()
+
+    assert %{"type" => "boolean"} = defs["client_hello"]["properties"]["window_control"]
+    refute "window_control" in defs["client_hello"]["required"]
+    assert %{"const" => true} = defs["call_ready"]["properties"]["window_control"]
+    refute "window_control" in defs["call_ready"]["required"]
+
+    assert defs["window_list_ask"]["required"] == ["type"]
+    assert defs["window_control_ask"]["required"] == ["type", "on"]
+    assert defs["window_control_ask"]["then"]["required"] == ["type", "on", "window_id"]
+
+    assert %{"type" => "string", "maxLength" => ^id_bound} =
+             defs["window_control_ask"]["properties"]["window_id"]
+
+    windows = defs["window_list_answer"]["properties"]["windows"]
+    assert windows["maxItems"] == WindowPicker.max_windows()
+    assert windows["items"]["required"] == ["id", "app", "title"]
+    assert %{"maxLength" => ^id_bound} = windows["items"]["properties"]["id"]
+
+    for answer <- ~w(window_list_answer window_control_answer) do
+      assert defs[answer]["properties"]["reason"]["enum"] == reasons,
+             "#{answer} does not publish the daemon's reasons"
+    end
+
+    # A list or a bind answers with the helper's reason as it is: each one
+    # is a reason the wire publishes.
+    assert WindowPicker.reasons() -- WindowControl.reasons() == []
+
+    description = defs["error"]["properties"]["reason"]["description"]
+    assert description =~ "invalid_window_control"
+
+    protocol_md = File.read!(Path.join(Path.dirname(@schema_path), "PROTOCOL.md"))
+
+    for reason <- reasons,
+        do: assert(protocol_md =~ "`#{reason}`", "PROTOCOL.md does not explain #{reason}")
+
+    golden = @server_fixtures |> fixture_lines() |> Enum.map(&Jason.decode!/1)
+    target = %{app: "WindowControlFixture", title: "Order 4418"}
+
+    built = [
+      WindowControl.list_frame([
+        %{id: "3-1", app: "WindowControlFixture", title: "Order 4417"},
+        %{id: "3-2", app: "WindowControlFixture", title: "Order 4418"}
+      ]),
+      WindowControl.list_frame([]),
+      WindowControl.list_frame(:screen_recording_missing),
+      WindowControl.control_frame(target, nil),
+      WindowControl.control_frame(target, :busy),
+      WindowControl.control_frame(nil, :ended),
+      WindowControl.control_frame(nil, :stopped)
+    ]
+
+    for frame <- built do
+      wire = frame |> Jason.encode!() |> Jason.decode!()
+      assert wire in golden, "no golden row for #{inspect(wire)}"
+    end
+
+    assert Enum.any?(golden, &(&1["type"] == "call_ready" and &1["window_control"] == true)),
+           "no golden call_ready offering window control"
+
+    # The offer has a row of its own: the first call_ready is byte for byte
+    # the one before version 7.
+    assert @server_fixtures |> fixture_lines() |> Enum.find(&(&1 =~ ~s("type":"call_ready"))) ==
+             @first_call_ready
+
+    clients = @client_fixtures |> fixture_lines() |> Enum.map(&Jason.decode!/1)
+
+    for frame <- [
+          %{"type" => "window_list"},
+          %{"type" => "window_control", "on" => true, "window_id" => "3-2"},
+          %{"type" => "window_control", "on" => false}
+        ],
+        do: assert(frame in clients, "no golden #{inspect(frame)}")
+
+    assert Enum.any?(
+             clients,
+             &(&1["type"] == "client_hello" and &1["protocol_version"] == 7 and
+                 &1["window_control"] == true)
+           ),
+           "no golden v7 hello with the picker"
+  end
+
+  # Every golden row, the version 7 ones among them, is valid against the
+  # schema the apps vendor, as its own side's event and as the root's one
+  # event; and a malformed row is not, so the check is seen to bite.
+  test "every golden row is valid against the schema", %{schema: schema} do
+    for {path, side} <- [{@client_fixtures, "clientEvent"}, {@server_fixtures, "serverEvent"}],
+        line <- fixture_lines(path) do
+      row = Jason.decode!(line)
+      assert schema_errors(row, %{"$ref" => "#/$defs/#{side}"}, schema) == [], line
+      assert schema_errors(row, schema, schema) == [], line
+    end
+
+    server = %{"$ref" => "#/$defs/serverEvent"}
+    window = %{"id" => "5e0b9c1d-3-1", "app" => "WindowControlFixture", "title" => "Order 4417"}
+
+    for row <- [
+          %{
+            "type" => "window_list",
+            "windows" => [%{window | "id" => String.duplicate("7", 33)}]
+          },
+          %{"type" => "window_list", "windows" => List.duplicate(window, 41)},
+          %{"type" => "window_list", "windows" => [Map.delete(window, "title")]},
+          %{"type" => "window_list", "reason" => "cancelled"},
+          %{"type" => "window_list", "windows" => [], "reason" => "busy"},
+          %{"type" => "window_control", "on" => true},
+          %{"type" => "window_control", "on" => false},
+          %{"type" => "window_control", "on" => false, "reason" => "ended", "target" => window},
+          %{"type" => "window_control", "on" => true, "window_id" => "5e0b9c1d-3-1"},
+          %{
+            "type" => "call_ready",
+            "engine" => "openai_live",
+            "call_id" => "voice_live:4",
+            "captions" => true,
+            "window_control" => false
+          },
+          %{
+            "type" => "call_ready",
+            "engine" => "openai_live",
+            "call_id" => "voice_live:4",
+            "captions" => true,
+            "call_uuid" => "not-a-uuid"
+          }
+        ] do
+      refute schema_errors(row, server, schema) == [], "valid: #{inspect(row)}"
+    end
+
+    refute schema_errors(%{"type" => "window_control", "on" => true}, schema, schema) == []
+  end
+
   test "the playback refusals are published error reasons with golden rows", %{schema: schema} do
     description = schema["$defs"]["error"]["properties"]["reason"]["description"]
 
@@ -583,6 +730,122 @@ defmodule FermixCore.Realtime.ProtocolContractTest do
     |> String.replace(~r/(\d{3})(?=\d)/, "\\1,")
     |> String.reverse()
   end
+
+  # A JSON Schema (draft 2020-12) check of the keywords this schema uses, as
+  # no validator is a dependency: each error is a tuple naming the keyword. A
+  # keyword or a format it cannot read fails the test, so a schema change it
+  # would pass over unread is never taken for valid.
+  @annotations ~w($schema $id $defs title description contentEncoding then else
+                  x-protocol-version x-supported-version-range)
+  # Each of these applies to one JSON type and passes any other.
+  @typed_keywords ~w(required properties additionalProperties items maxItems minLength
+                     maxLength minimum maximum format)
+  @uuid ~r/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+  defp schema_errors(_value, true, _root), do: []
+  defp schema_errors(_value, false, _root), do: [:false_schema]
+
+  defp schema_errors(value, schema, root) when is_map(schema),
+    do:
+      Enum.flat_map(schema, fn {keyword, arg} ->
+        keyword_errors(keyword, arg, value, schema, root)
+      end)
+
+  defp schema_valid?(value, schema, root), do: schema_errors(value, schema, root) == []
+
+  defp keyword_errors(keyword, _arg, _value, _schema, _root) when keyword in @annotations, do: []
+
+  defp keyword_errors("$ref", "#/$defs/" <> name, value, _schema, root),
+    do: schema_errors(value, Map.fetch!(root["$defs"], name), root)
+
+  defp keyword_errors("type", types, value, _schema, _root),
+    do: if(Enum.any?(List.wrap(types), &json_type?(&1, value)), do: [], else: [{:type, types}])
+
+  defp keyword_errors("const", const, value, _schema, _root),
+    do: if(value === const, do: [], else: [{:const, const}])
+
+  defp keyword_errors("enum", enum, value, _schema, _root),
+    do: if(value in enum, do: [], else: [{:enum, value}])
+
+  defp keyword_errors("allOf", schemas, value, _schema, root),
+    do: Enum.flat_map(schemas, &schema_errors(value, &1, root))
+
+  defp keyword_errors("oneOf", schemas, value, _schema, root) do
+    case Enum.count(schemas, &schema_valid?(value, &1, root)) do
+      1 -> []
+      matched -> [{:one_of, matched}]
+    end
+  end
+
+  defp keyword_errors("not", not_schema, value, _schema, root),
+    do: if(schema_valid?(value, not_schema, root), do: [:not], else: [])
+
+  defp keyword_errors("if", if_schema, value, schema, root) do
+    branch = if schema_valid?(value, if_schema, root), do: "then", else: "else"
+    schema_errors(value, Map.get(schema, branch, true), root)
+  end
+
+  defp keyword_errors(keyword, arg, value, schema, root) when keyword in @typed_keywords,
+    do: typed_errors(keyword, arg, value, schema, root)
+
+  defp keyword_errors(keyword, _arg, _value, _schema, _root),
+    do: flunk("the schema check cannot read #{keyword}")
+
+  defp typed_errors("required", keys, value, _schema, _root) when is_map(value),
+    do: for(key <- keys, not Map.has_key?(value, key), do: {:required, key})
+
+  defp typed_errors("properties", properties, value, _schema, root) when is_map(value),
+    do:
+      Enum.flat_map(Map.take(value, Map.keys(properties)), fn {key, v} ->
+        schema_errors(v, properties[key], root)
+      end)
+
+  defp typed_errors("additionalProperties", extra, value, schema, root) when is_map(value) do
+    value
+    |> Map.drop(Map.keys(Map.get(schema, "properties", %{})))
+    |> Enum.flat_map(fn {key, v} -> extra_errors(extra, key, v, root) end)
+  end
+
+  defp typed_errors("items", items, value, _schema, root) when is_list(value),
+    do: Enum.flat_map(value, &schema_errors(&1, items, root))
+
+  defp typed_errors("maxItems", max, value, _schema, _root) when is_list(value),
+    do: bound_errors(length(value) <= max, :maxItems)
+
+  defp typed_errors("minLength", min, value, _schema, _root) when is_binary(value),
+    do: bound_errors(length(String.codepoints(value)) >= min, :minLength)
+
+  defp typed_errors("maxLength", max, value, _schema, _root) when is_binary(value),
+    do: bound_errors(length(String.codepoints(value)) <= max, :maxLength)
+
+  defp typed_errors("minimum", min, value, _schema, _root) when is_number(value),
+    do: bound_errors(value >= min, :minimum)
+
+  defp typed_errors("maximum", max, value, _schema, _root) when is_number(value),
+    do: bound_errors(value <= max, :maximum)
+
+  defp typed_errors("format", "uuid", value, _schema, _root) when is_binary(value),
+    do: bound_errors(value =~ @uuid, :format)
+
+  defp typed_errors("format", format, value, _schema, _root) when is_binary(value),
+    do: flunk("the schema check cannot read format #{format}")
+
+  # A value of another type than the keyword's passes it.
+  defp typed_errors(_keyword, _arg, _value, _schema, _root), do: []
+
+  defp extra_errors(false, key, _value, _root), do: [{:additional, key}]
+  defp extra_errors(schema, _key, value, root), do: schema_errors(value, schema, root)
+
+  defp bound_errors(true, _keyword), do: []
+  defp bound_errors(false, keyword), do: [keyword]
+
+  defp json_type?("object", value), do: is_map(value)
+  defp json_type?("array", value), do: is_list(value)
+  defp json_type?("string", value), do: is_binary(value)
+  defp json_type?("integer", value), do: is_integer(value)
+  defp json_type?("number", value), do: is_number(value)
+  defp json_type?("boolean", value), do: is_boolean(value)
+  defp json_type?("null", value), do: is_nil(value)
 
   defp fixture_lines(path) do
     path

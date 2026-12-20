@@ -1,6 +1,9 @@
 defmodule FermixCore.Realtime.GrokSessionServerTest do
   use ExUnit.Case, async: false
 
+  alias FermixCore.ComputerUse.Config, as: CuConfig
+  alias FermixCore.ComputerUse.SessionManager
+  alias FermixCore.ComputerUse.Supervisor, as: CuSupervisor
   alias FermixCore.Realtime.CallLease
   alias FermixCore.Realtime.CallRegistry
   alias FermixCore.Realtime.Config
@@ -9,6 +12,7 @@ defmodule FermixCore.Realtime.GrokSessionServerTest do
   alias FermixCore.Realtime.SessionControl
   alias FermixCore.Realtime.XAIRealtimeClient
   alias FermixTestSupport.TelemetryCapture
+  alias FermixTestSupport.WindowControlDouble
 
   @moduletag :capture_log
 
@@ -1087,6 +1091,96 @@ defmodule FermixCore.Realtime.GrokSessionServerTest do
       sync(session)
 
       assert Enum.filter(FakeXAI.events(), &(&1.type == "conversation.item.create")) == []
+    end
+  end
+
+  # M119, Realtime v7: the Mac's own call may offer window control, through
+  # the one implementation a Live call uses. The helper is the
+  # window-control double; nothing reaches a real one.
+  describe "window control" do
+    setup do
+      world = start_supervised!(WindowControlDouble.child_spec(self()))
+      start_supervised!(CuSupervisor)
+
+      computer_use =
+        start_supervised!({Agent, fn -> CuConfig.normalize(enabled: true) end},
+          id: :computer_use
+        )
+
+      # A list's and a bind's deadlines never fire on their own: a slow
+      # runner must not answer an ask `helper_unavailable`.
+      deps = [
+        computer_use: fn -> Agent.get(computer_use, & &1) end,
+        binding: fn -> %{targets?: true, indicator: :present} end,
+        macos?: true,
+        driver: WindowControlDouble.driver(world),
+        list_deadline_ms: 3_600_000,
+        bind_deadline_ms: 3_600_000
+      ]
+
+      %{computer_use: computer_use, opts: [window_control: true, window_control_deps: deps]}
+    end
+
+    test "call_ready offers it, and the call's end lets the window go first", %{
+      clock: clock,
+      opts: opts
+    } do
+      Process.flag(:trap_exit, true)
+      session = start_session([clock: clock] ++ opts)
+      ready(session)
+      assert_received {:realtime, %{type: "call_ready", window_control: true}}
+
+      :ok = SessionControl.window_control(session, :list)
+      assert_receive {:realtime, %{type: "window_list", windows: [%{id: id}]}}, 10_000
+      :ok = SessionControl.window_control(session, {:on, id})
+      assert_receive {:realtime, %{type: "window_control", on: true}}, 10_000
+
+      uuid = sync(session).call_uuid
+      assert {:ok, scope_session} = SessionManager.scope_session(uuid)
+      ref = Process.monitor(scope_session)
+
+      printed = inspect(:sys.get_status(session), limit: :infinity, printable_limit: :infinity)
+      refute printed =~ "Window Control Fixture"
+
+      :ok = SessionControl.call_stop(session)
+      assert_receive {:DOWN, ^ref, :process, ^scope_session, _reason}
+      assert :error = SessionManager.scope_session(uuid)
+      refute_received {:realtime, %{type: "window_control"}}
+    end
+
+    # Computer Use's change is pushed to the call (`SessionControl.
+    # computer_use_changed/1`, which applying it sends every task-engine
+    # call); turned off, it ends control `computer_use_off`.
+    test "Computer Use turned off, pushed to the call, ends control", ctx do
+      Process.flag(:trap_exit, true)
+      session = start_session([clock: ctx.clock] ++ ctx.opts)
+      ready(session)
+      assert_received {:realtime, %{type: "call_ready", window_control: true}}
+
+      :ok = SessionControl.window_control(session, :list)
+      assert_receive {:realtime, %{type: "window_list", windows: [%{id: id}]}}, 10_000
+      :ok = SessionControl.window_control(session, {:on, id})
+      assert_receive {:realtime, %{type: "window_control", on: true}}, 10_000
+      assert {:ok, scope_session} = SessionManager.scope_session(sync(session).call_uuid)
+      ref = Process.monitor(scope_session)
+
+      Agent.update(ctx.computer_use, &%{&1 | enabled?: false})
+      assert sync(session).window_control.offer == :offered
+      :ok = SessionControl.computer_use_changed(session)
+
+      assert_receive {:realtime,
+                      %{type: "window_control", on: false, reason: "computer_use_off"}},
+                     10_000
+
+      assert_receive {:DOWN, ^ref, :process, ^scope_session, _reason}
+      :ok = SessionControl.call_stop(session)
+    end
+
+    test "a call that did not ask gets call_ready as before", %{clock: clock} do
+      session = start_session(clock: clock)
+      ready(session)
+      assert_received {:realtime, %{type: "call_ready"} = ready}
+      refute Map.has_key?(ready, :window_control)
     end
   end
 

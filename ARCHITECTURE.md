@@ -2091,6 +2091,27 @@ gist in a task the session never waits on and writes the call's one chat row
 through the bridge, rendered from the record by `CallRow`. An owner's turn is
 told the last gists (`RecentCalls`).
 
+A task-engine call from the Mac may offer window control (Realtime v7,
+M119). `WindowControl` is the one state machine both task-engine servers
+hold: the offer is decided once at `call_ready` (the Mac's own call, a hello
+that says it has the picker, Computer Use on and not look-only, a helper that
+reports window targets and its badge, macOS, `SurfacePolicy.admits_any?/0`)
+and read again only when a Computer Use change is applied:
+`ConfigStore.apply_snapshot/2` pushes it to every task-engine call
+(`Realtime.SessionSupervisor.computer_use_changed/1`), and nothing polls.
+Each list and each bind runs in a monitored task under
+`FermixCore.TaskSupervisor`, bounded by a deadline the server delivers to
+itself, so the server never waits on the helper; every bind lets the scope
+go first, so a session a given-up bind left behind is ended by the next
+pick. `ComputerUse.WindowPicker` reads the helper's `windows` afresh,
+keeps the apps the policy admits less Fermix's own, and binds through
+`SessionManager.ensure_scope/3` with the call's process as owner, the
+call's UUID as the scope and the call's id as the session's parent. Ids are minted per list and mapped back to the
+helper's only inside the call's process; titles stay in memory
+(`WindowControl.printable/1` redacts them). The server watches the scope
+session and ends control with one closed reason; its settle ends control
+first, and silently.
+
 `Companion.Protocol` owns the chat vocabulary, served to the Mac app on
 `FERMIX_HOME/companion.sock` (newline-delimited JSON with the Realtime socket's
 handshake, exported in `priv/companion/`) by `FermixChannels.Companion`; the

@@ -951,7 +951,7 @@ defmodule FermixChannels.Mobile.CallTest do
 
       send(call, line_frame(relay, %{type: "client_hello", protocol_version: 3}, nil, 0))
       assert_receive {:from_call, :control, %{"t" => "call_line", "bytes" => hello}}
-      assert %{"type" => "server_hello", "max_version" => 6} = Jason.decode!(hello)
+      assert %{"type" => "server_hello", "max_version" => 7} = Jason.decode!(hello)
 
       send(call, line_frame(relay, %{type: "mute", enabled: true}, 2, 0))
       assert_receive {:voice, ^voice, {:mute, true}}
@@ -1369,7 +1369,7 @@ defmodule FermixChannels.Mobile.CallTest do
     client = open_new!(driver, client, seq)
     client = send_line(driver, client, %{type: "client_hello", protocol_version: 3}, seq + 1, nil)
     {[{%{"t" => "call_line"}, hello}], client} = Driver.client_receive(driver, client)
-    assert %{"type" => "server_hello", "max_version" => 6} = Jason.decode!(hello)
+    assert %{"type" => "server_hello", "max_version" => 7} = Jason.decode!(hello)
 
     client = send_line(driver, client, %{type: "call_start"}, seq + 2, 1)
     assert_receive {:voice_started, voice, opts}

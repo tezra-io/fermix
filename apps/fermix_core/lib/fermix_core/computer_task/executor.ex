@@ -735,11 +735,13 @@ defmodule FermixCore.ComputerTask.Executor do
     :exit, {reason, {GenServer, :call, _args}} -> {:exited, reason}
   end
 
-  # Why a session ended, as the task reports it. A Stop and its owner's end
-  # stop it `:normal`, the scope's end `:shutdown`, and one already gone
+  # Why a session ended, as the task reports it. Its owner's Stop and its
+  # owner's end stop it `:normal`, the badge's Stop `{:shutdown,
+  # :operator_stopped}`, the scope's end `:shutdown`, and one already gone
   # before it was watched says no more: each is a revocation. Every other
   # reason is its helper's fault, a reset included.
   defp ended_by(why) when why in [:normal, :shutdown, :noproc], do: :stopped
+  defp ended_by({:shutdown, :operator_stopped}), do: :stopped
   defp ended_by(_fault), do: :helper_failed
 
   # --- the outcome ------------------------------------------------------------------

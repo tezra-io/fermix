@@ -12,6 +12,8 @@ defmodule FermixCore.Realtime.SessionSupervisor do
 
   alias FermixCore.Realtime.SessionControl
 
+  require Logger
+
   @spec start_link(keyword()) :: Supervisor.on_start()
   def start_link(opts \\ []) do
     DynamicSupervisor.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -41,6 +43,37 @@ defmodule FermixCore.Realtime.SessionSupervisor do
   rescue
     _error -> 0
   end
+
+  @doc """
+  Computer Use's settings may have changed (`Setup.ConfigStore` applied
+  them): every task-engine call is told (`SessionControl.computer_use_changed/1`),
+  so its window control reads them again. A Realtime session has no window
+  control and is not told. With no supervisor running there is no call to
+  tell, and a supervisor that goes down as it is asked took its calls with
+  it: that is logged and answered `:ok`, so the save that pushed goes on.
+  """
+  @spec computer_use_changed(GenServer.server()) :: :ok
+  def computer_use_changed(server \\ __MODULE__) do
+    case GenServer.whereis(server) do
+      nil -> :ok
+      pid -> pid |> DynamicSupervisor.which_children() |> Enum.each(&tell_computer_use/1)
+    end
+  catch
+    :exit, reason ->
+      Logger.warning(
+        "realtime: no call to tell about Computer Use, the session supervisor exited: " <>
+          inspect(reason)
+      )
+  end
+
+  defp tell_computer_use({_id, pid, :worker, modules}) when is_pid(pid) and is_list(modules) do
+    if Enum.any?(modules, &SessionControl.task_engine?/1),
+      do: SessionControl.computer_use_changed(pid),
+      else: :ok
+  end
+
+  # A child starting or restarting has no process to tell yet.
+  defp tell_computer_use(_child), do: :ok
 
   @spec reload_sessions(GenServer.server()) ::
           {:ok, %{active: non_neg_integer(), reloaded: non_neg_integer(), failed: [term()]}}

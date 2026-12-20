@@ -252,6 +252,25 @@ defmodule FermixChannels.Desktop.CallBridgeTest do
       assert_received {:app_event, %{type: "error", reason: "not_connected"}}
     end
 
+    # M119: the server offers window control only to its own Mac's call, so a
+    # bridged app that asks is refused as the local socket refuses an ask it
+    # was never offered, and nothing goes up.
+    test "window_list and window_control are unsupported_by_endpoint, and close", ctx do
+      for ask <- [
+            event("window_list"),
+            event("window_control", %{"on" => true, "window_id" => "3-2"}),
+            event("window_control", %{"on" => false})
+          ] do
+        assert {:stop, _bridge} = CallBridge.event(open!(ctx.relay, 3), ask)
+        assert_received {:app_event, %{type: "error", reason: "unsupported_by_endpoint"}}
+
+        assert {:stop, _bridge} = CallBridge.event(call_up!(ctx.relay), ask)
+        assert_received {:app_event, %{type: "error", reason: "unsupported_by_endpoint"}}
+        _ = :sys.get_state(ctx.relay)
+        refute_received {:up, _type, _fields, _bytes}
+      end
+    end
+
     test "a call the server no longer holds is said, and closes the connection", ctx do
       bridge = call_up!(ctx.relay)
       assert {:stop, _bridge} = down(bridge, "call_close", <<>>, %{"reason" => "unknown_call"})

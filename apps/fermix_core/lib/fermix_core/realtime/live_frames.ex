@@ -83,7 +83,10 @@ defmodule FermixCore.Realtime.LiveFrames do
   WebRTC connection, whose voice sees the stills itself and whose agent still
   reads the newest at a hand-off (M117 Stage 3). It is absent (`nil`) on a
   call that can show nothing, so a client shows its camera and screen
-  controls only when it is there.
+  controls only when it is there. `window_control` is `true` when the call
+  offers window control (Realtime v7, M119, `Realtime.WindowControl`), and
+  absent (`nil`) otherwise, so a client shows its picker only when it is
+  there and an older client's frame stays as it was.
   """
   @spec call_ready(
           String.t(),
@@ -92,7 +95,8 @@ defmodule FermixCore.Realtime.LiveFrames do
           String.t(),
           String.t() | nil,
           integer() | nil,
-          String.t() | nil
+          String.t() | nil,
+          true | nil
         ) :: map()
   def call_ready(
         engine,
@@ -101,10 +105,12 @@ defmodule FermixCore.Realtime.LiveFrames do
         conversation,
         provider_session_id,
         expires_at,
-        seen_by
+        seen_by,
+        window_control \\ nil
       )
       when is_binary(engine) and is_binary(call_id) and is_binary(call_uuid) and
-             conversation in @conversations and seen_by in [nil, "agent", "voice"] do
+             conversation in @conversations and seen_by in [nil, "agent", "voice"] and
+             window_control in [nil, true] do
     compact(%{
       type: "call_ready",
       engine: engine,
@@ -115,7 +121,8 @@ defmodule FermixCore.Realtime.LiveFrames do
       provider_session_id: provider_session_id,
       expires_at: expires_at,
       captions: true,
-      seen_by: seen_by
+      seen_by: seen_by,
+      window_control: window_control
     })
   end
 

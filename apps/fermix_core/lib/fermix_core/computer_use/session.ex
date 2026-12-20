@@ -528,7 +528,11 @@ defmodule FermixCore.ComputerUse.Session do
   # remembering a `nil`, and a driver double that predates the handshake lands
   # here too — a double proves nothing about what the shipped helper can do.
   defp record_capabilities({:ok, capabilities}, nil) do
-    :ok = HelperActions.record(Map.take(capabilities, [:actions, :input_methods]))
+    :ok =
+      HelperActions.record(
+        Map.take(capabilities, [:actions, :input_methods, :targets?, :indicator])
+      )
+
     capabilities
   end
 
@@ -548,6 +552,17 @@ defmodule FermixCore.ComputerUse.Session do
   defp start_worker(driver_mod, driver_opts) do
     ActionWorker.start_link(driver: {driver_mod, driver_opts}, session: self())
   end
+
+  # What a scope's session keeps of the window it bound (`target.selected`,
+  # with the window's title) never prints, in a crash report or
+  # `:sys.get_status/1`.
+  @impl true
+  def format_status(status), do: Map.replace_lazy(status, :state, &printable_state/1)
+
+  defp printable_state(%{target: %{selected: _selected} = target} = state),
+    do: %{state | target: %{target | selected: :redacted}}
+
+  defp printable_state(state), do: state
 
   @impl true
   def handle_call({:classify, params}, _from, state) do
@@ -699,7 +714,7 @@ defmodule FermixCore.ComputerUse.Session do
   def handle_info({:operator_control, :stop}, state) do
     state = hold_stop(state, :indicator)
     announce_operator_stop(state)
-    {:stop, :normal, state}
+    {:stop, indicator_stop_reason(state), state}
   end
 
   # The scope's owner ended (M119 section 06): a session that has ended sends
@@ -800,6 +815,13 @@ defmodule FermixCore.ComputerUse.Session do
     state
   end
 
+  # A scope's session stopped on its badge ends saying so, so its owner,
+  # which watches it, can tell the person's Stop from a session that ended
+  # any other way (M119: the call ends window control `stopped`). A
+  # conversation's session ends `:normal`, as it always has.
+  defp indicator_stop_reason(%{scope: %Scope{}}), do: {:shutdown, :operator_stopped}
+  defp indicator_stop_reason(_state), do: :normal
+
   defp stop_verdict({:ok, ack}), do: paused_verdict(ack)
   defp stop_verdict(:no_control), do: :paused
   defp stop_verdict({:error, _reason}), do: :unconfirmed
@@ -898,7 +920,8 @@ defmodule FermixCore.ComputerUse.Session do
   # outcome is logged rather than waited for — this is a courtesy to the person,
   # already delivered to the model by the refusal above.
   # A scope has no conversation to tell: its owner hears the stop from the
-  # reply it was waiting on.
+  # reply it was waiting on, or, idle, from how this session ended
+  # (`indicator_stop_reason/1`).
   defp announce_operator_stop(%{scope: %Scope{}}), do: :ok
 
   defp announce_operator_stop(state) do
@@ -2699,7 +2722,8 @@ defmodule FermixCore.ComputerUse.Session do
   # to keep the supervisor quiet, so classifying on that shape made a poison reset,
   # a dead helper and a pre-dispatch abort all leave a row saying the session
   # finished normally — which defeats the one thing the lifecycle family exists for.
-  # Only a clean end (`:normal`, and the supervisor's own `:shutdown` on teardown)
+  # Only a clean end (`:normal`, the supervisor's own `:shutdown` on teardown, and
+  # a scope's session stopped on its badge, `{:shutdown, :operator_stopped}`)
   # and compux's EX_TEMPFAIL self-reap (75, which already flushed its typed reply and
   # is a designed respawn) are completions; everything else is an error with its
   # reason, bounded by the emitter.
@@ -2709,6 +2733,7 @@ defmodule FermixCore.ComputerUse.Session do
     case reason do
       :normal -> Telemetry.session_complete(meta(state), measurements)
       :shutdown -> Telemetry.session_complete(meta(state), measurements)
+      {:shutdown, :operator_stopped} -> Telemetry.session_complete(meta(state), measurements)
       {:shutdown, {:sidecar_exited, 75}} -> Telemetry.session_complete(meta(state), measurements)
       other -> Telemetry.session_error(meta(state), other)
     end

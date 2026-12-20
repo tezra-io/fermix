@@ -22,10 +22,14 @@ defmodule FermixCore.ComputerUse.ScopeSessionTest do
   alias FermixCore.ComputerUse.SessionManager
   alias FermixCore.ComputerUse.Supervisor, as: CuSupervisor
   alias FermixCore.Realtime.HandedOverCalls
+  alias FermixTestSupport.TelemetryCapture
   alias FermixTestSupport.WindowControlDouble, as: Double
 
   @scope "scope-7f3a"
   @turn "voice_delegation_101"
+  # The run that opened the scope (a call's own id), which its lifecycle rows
+  # name as their parent session.
+  @opener "voice_live:63"
 
   # How long a test waits for a task or a process it is owed an answer by.
   @await_ms 10_000
@@ -52,6 +56,7 @@ defmodule FermixCore.ComputerUse.ScopeSessionTest do
           scope: @scope,
           owner: ctx.owner,
           window_id: Double.window_id(),
+          parent_session: @opener,
           driver: Double.driver(ctx.world)
         ],
         opts
@@ -100,6 +105,27 @@ defmodule FermixCore.ComputerUse.ScopeSessionTest do
 
       # The conversation's own session is another key, and none was opened.
       assert :error = SessionManager.lookup(%{conversation_key: {"cli", "c1", :root}})
+    end
+
+    # The opener names the run the session belongs to; a turn is one request
+    # within it, renamed with each.
+    test "names the opener's run as its parent session, and needs one", ctx do
+      TelemetryCapture.attach([[:fermix, :computer_use, :session_start]], parent_session: @opener)
+      assert {:ok, _scope} = open(ctx)
+
+      assert_receive {:telemetry, [:fermix, :computer_use, :session_start], _measurements,
+                      %{session_id: "cua_" <> _rest}}
+
+      :ok = SessionManager.end_scope(@scope)
+
+      assert_raise KeyError, fn ->
+        SessionManager.ensure_scope(ctx.config, turn(),
+          scope: @scope,
+          owner: ctx.owner,
+          window_id: Double.window_id(),
+          driver: Double.driver(ctx.world)
+        )
+      end
     end
 
     # Decision 6: the toggle is neither read nor changed. Off here, and the
@@ -415,6 +441,20 @@ defmodule FermixCore.ComputerUse.ScopeSessionTest do
                Task.await(task, @await_ms)
 
       assert Double.state(ctx.world, :sidebar) == true
+    end
+
+    # The badge's Stop ends a scope's session saying so, so the owner watching
+    # it (a call's window control) can tell the person's Stop from any other
+    # end; the turn it last admitted is held, as on every surface.
+    test "on the badge ends the session :operator_stopped and holds the turn", ctx do
+      assert {:ok, %{session: session}} = open(ctx)
+      _reply = listing(session)
+      monitor = Process.monitor(session)
+
+      send(session, {:operator_control, :stop})
+
+      assert_receive {:DOWN, ^monitor, :process, ^session, {:shutdown, :operator_stopped}}
+      assert {:error, :operator_stopped} = OperatorStop.check({:computer_task, @scope}, @turn)
     end
 
     test "with no scope running answers that there is none" do

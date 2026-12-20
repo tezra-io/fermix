@@ -16,6 +16,7 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
   alias FermixCore.PhoneCalls.OpenAILive.Sideband, as: PhoneCallSideband
   alias FermixCore.PhoneCalls.Readiness, as: PhoneCallReadiness
   alias FermixCore.Plugins.Registry, as: PluginRegistry
+  alias FermixCore.Realtime.WindowControl
   alias FermixCore.Realtime.XAIRealtimeClient
   alias FermixCore.Temporal.Registry, as: TemporalRegistry
   alias FermixCore.Trace
@@ -902,6 +903,28 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
     for stale <- ["this engine cannot watch the screen", "under Grok it is off"] do
       refute reference =~ stale, "the voice reference still says #{stale}"
     end
+  end
+
+  # M119: a call from the Mac offers window control, so "can you work in that
+  # window?" is answered with the picker, where it is offered and what ends
+  # it, every reason the app can show being one the reference explains.
+  test "documents window control in a call from the Mac" do
+    voice = File.read!(reference_path("voice"))
+    computer_use = File.read!(reference_path("computer_use"))
+    [_before, section] = String.split(computer_use, "## Window control in a voice call", parts: 2)
+
+    for reason <- WindowControl.reasons() do
+      assert voice =~ "`#{reason}`", "the voice reference does not explain #{reason}"
+    end
+
+    for required <- ["**Window control from the Mac**", "**End window control**", "at most 40"] do
+      assert voice =~ required, "the voice reference does not say #{required}"
+    end
+
+    assert voice =~ "no window control"
+    assert section =~ ~s(file: "voice"), "the computer_use section does not point at voice"
+    assert section =~ "not `strict`"
+    assert File.read!(self_knowledge_path()) =~ "window control"
   end
 
   # After the first provider, the primary moves only by an explicit action; a
