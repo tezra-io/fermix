@@ -11,6 +11,7 @@ defmodule FermixCore.Coding.Executor.Checkout do
   alias FermixCore.CommandRunner
 
   @limit 4_194_304
+  @run_ms 10_000
   @git ~w(--no-pager --no-optional-locks --literal-pathspecs --no-replace-objects
           -c core.fsmonitor=false -c core.hooksPath=/dev/null)
   # A partial clone's promisor remote is a URL the checkout names, such as
@@ -279,17 +280,31 @@ defmodule FermixCore.Coding.Executor.Checkout do
     end
   end
 
-  @doc "As `git/3`, with the exit status of Git that ran and refused as `{:exit, status}`."
+  @doc """
+  As `git/3`, with the exit status of Git that ran and refused as
+  `{:exit, status}`. Git runs for at most #{div(@run_ms, 1_000)} seconds, and no
+  later than `opts[:deadline]` (monotonic milliseconds) when one is given;
+  past either it is `executor_timeout`.
+  """
   @spec run_git(String.t(), [String.t()], keyword()) :: {:ok, binary()} | {:error, term()}
   def run_git(root, args, opts) when is_binary(root) and is_list(args) and is_list(opts) do
-    with {:ok, binary} <- executable("git", :git_unavailable, opts) do
-      case CommandRunner.run(binary, @git ++ args, options(root)) do
+    with {:ok, binary} <- executable("git", :git_unavailable, opts),
+         {:ok, limit} <- time_left(opts[:deadline]) do
+      case CommandRunner.run(binary, @git ++ args, options(root, limit)) do
         {:ok, %{exit: 0, truncated?: false, stdout: data}} -> {:ok, data}
         {:ok, %{truncated?: true}} -> {:error, :file_too_large}
         {:ok, %{exit: code}} -> {:error, {:exit, code}}
+        {:error, {:timeout, _ms}} -> {:error, :executor_timeout}
         {:error, reason} -> not_run(reason)
       end
     end
+  end
+
+  defp time_left(nil), do: {:ok, @run_ms}
+
+  defp time_left(deadline) when is_integer(deadline) do
+    left = deadline - System.monotonic_time(:millisecond)
+    if left > 0, do: {:ok, min(left, @run_ms)}, else: {:error, :executor_timeout}
   end
 
   defp not_run(reason) do
@@ -307,13 +322,13 @@ defmodule FermixCore.Coding.Executor.Checkout do
   end
 
   # Standard error is dropped, so a warning never reads as output.
-  defp options(root) do
+  defp options(root, limit) do
     [
       cwd: root,
       env: @env,
       env_mode: :replace,
       stderr: :discard,
-      timeout_ms: 10_000,
+      timeout_ms: limit,
       max_output_bytes: @limit
     ]
   end
@@ -341,7 +356,7 @@ defmodule FermixCore.Coding.Executor.Checkout do
   defp compare_files(exe, dir, rel) do
     args = ["-u", "-L", "a/" <> rel, "-L", "b/" <> rel, "before", "after"]
 
-    case CommandRunner.run(exe, args, options(dir)) do
+    case CommandRunner.run(exe, args, options(dir, @run_ms)) do
       {:ok, %{exit: n, stdout: bytes, truncated?: false}} when n in [0, 1] -> {:ok, bytes}
       {:ok, %{truncated?: true}} -> {:error, :file_too_large}
       _ -> {:error, :diff_unavailable}

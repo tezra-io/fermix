@@ -2094,8 +2094,8 @@ changed. A store, git or file fault keeps its own code, such as
 `store_unavailable` or `invalid_git_directory`; `no_commit` means only
 that the checkout has no commit to compare with (a repository with none,
 or a folder outside Git). A computer without Git answers
-`git_unavailable`, and `diff_unavailable` means only that the comparison
-itself failed. A folder the computer may not read, such as behind a
+`git_unavailable`, a Git call past its ten seconds `executor_timeout`, and
+`diff_unavailable` means only that the comparison itself failed. A folder the computer may not read, such as behind a
 permission error, answers `folder_unreadable` wherever Code reads it:
 browsing or choosing it, listing it, or opening a file inside it. A later
 request finds it once the folder may be read. A file the computer may not

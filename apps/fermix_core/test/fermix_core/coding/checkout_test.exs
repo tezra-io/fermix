@@ -36,6 +36,23 @@ defmodule FermixCore.Coding.CheckoutTest do
     assert Checkout.head(Path.join(ctx.root, "gone")) == {:error, :invalid_git_directory}
   end
 
+  # A Git call ends at its limit or at the deadline its caller gives, which
+  # is the computer not answering in time, never Git missing from it.
+  test "Git past its time limit is a timeout, and a deadline already past runs nothing", ctx do
+    repo = folder(ctx, "repo")
+    marks = folder(ctx, "marks")
+    slow = Path.join(ctx.root, "slow-git")
+    File.write!(slow, "#!/bin/sh\ntouch \"#{marks}/ran\"\nexec sleep 60\n")
+    File.chmod!(slow, 0o755)
+    opts = [find_executable: fn "git" -> slow end]
+    now = System.monotonic_time(:millisecond)
+
+    assert Checkout.head(repo, [{:deadline, now} | opts]) == {:error, :executor_timeout}
+    assert File.ls(marks) == {:ok, []}
+    soon = [{:deadline, System.monotonic_time(:millisecond) + 300} | opts]
+    assert Checkout.head(repo, soon) == {:error, :executor_timeout}
+  end
+
   test "a file's evidence names a Git fault as Git's; only a file it cannot review is unavailable",
        ctx do
     repo = folder(ctx, "repo")
