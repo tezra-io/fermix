@@ -892,31 +892,108 @@ defmodule FermixCoding.CodexTest do
              Codex.native(ready(), message("turn/started", %{"turn" => %{"id" => "turn-1"}}))
   end
 
-  test "a command, a file change, a permission and a tool's request read as words" do
+  # Request shapes follow the Codex app-server's v2 schema: the params a
+  # request carries, and the file-change item its patch comes from.
+  defp carded do
     s = ready(Map.put(@specimen, "env", %{"HOME" => "/home/ada"}))
 
     card = fn s, method, params ->
+      params = Map.merge(%{"itemId" => "step", "startedAtMs" => 1_797_568_449_066}, params)
       request = message(method, params) |> Map.put("id", 40)
       assert {:ok, _, [{:event, card}]} = Codex.native(s, request)
       {card["title"], card["detail"]}
     end
 
+    {s, card}
+  end
+
+  defp raw?({title, detail}, title_raw) do
+    assert title == title_raw
+    assert {:ok, %{}} = Jason.decode(detail)
+  end
+
+  defp patched(s, id, changes, method \\ "item/started") do
+    params =
+      if method == "item/started",
+        do: %{"item" => %{"id" => id, "type" => "fileChange", "changes" => changes}},
+        else: %{"itemId" => id, "changes" => changes}
+
+    assert {:ok, s, _} = Codex.native(s, message(method, params))
+    s
+  end
+
+  test "a command card states wider access first, then the command, its folder and reason" do
+    {s, card} = carded()
+    run = &card.(s, "item/commandExecution/requestApproval", &1)
+
     command = %{
-      "itemId" => "run",
+      "kind" => "command",
+      "approvalId" => nil,
+      "environmentId" => nil,
       "command" => "mix test --failed",
       "cwd" => "/checkout/apps/web",
       "reason" => "Run the failing tests again",
-      "availableDecisions" => ["accept", "decline"]
+      "commandActions" => [%{"type" => "unknown", "command" => "mix test --failed"}],
+      "proposedExecpolicyAmendment" => ["mix", "test"],
+      "proposedNetworkPolicyAmendments" => nil
     }
 
-    assert card.(s, "item/commandExecution/requestApproval", command) ==
+    assert run.(command) ==
              {"Run a command",
               "mix test --failed\n\nIn apps/web\nReason: Run the failing tests again"}
 
-    away = %{command | "cwd" => "/home/ada/scratch"} |> Map.delete("reason")
+    # The session's own folder goes without saying.
+    here = %{command | "cwd" => "/checkout", "reason" => nil}
+    assert run.(here) == {"Run a command", "mix test --failed"}
 
-    assert card.(s, "item/commandExecution/requestApproval", away) ==
-             {"Run a command", "mix test --failed\n\nIn ~/scratch"}
+    away = %{command | "cwd" => "/home/ada/scratch", "environmentId" => "remote-1"}
+
+    assert run.(away) ==
+             {"Run a command",
+              "mix test --failed\n\nIn ~/scratch\nEnvironment: remote-1\n" <>
+                "Reason: Run the failing tests again"}
+
+    wider =
+      Map.merge(here, %{
+        "command" => "mix deps.get",
+        "networkApprovalContext" => %{"host" => "hex.pm", "protocol" => "https"},
+        "additionalPermissions" => %{
+          "network" => %{"enabled" => true},
+          "fileSystem" => %{"read" => nil, "write" => ["/checkout/deps"]}
+        }
+      })
+
+    assert run.(wider) ==
+             {"Run a command",
+              "Asks to reach hex.pm over HTTPS.\nAsks for more access:\n" <>
+                "Use the network\nWrite deps\n\nmix deps.get"}
+
+    titled = fn actions -> elem(run.(%{here | "commandActions" => actions}), 0) end
+    read = %{"type" => "read", "command" => "cat a.ex", "name" => "a.ex", "path" => "lib/a.ex"}
+    assert titled.([read]) == "Read a.ex"
+
+    assert titled.([%{"type" => "listFiles", "command" => "ls lib", "path" => "lib"}]) ==
+             "List files in lib"
+
+    search = %{"type" => "search", "command" => "rg TODO", "query" => "TODO", "path" => nil}
+    assert titled.([search]) == "Search for TODO"
+    assert titled.([read, search]) == "Run a command"
+
+    for odd <- [
+          %{command | "kind" => "writeStdin"},
+          %{command | "cwd" => 7},
+          Map.put(command, "networkApprovalContext", %{"host" => "hex.pm", "protocol" => "ftp"}),
+          Map.put(command, "additionalPermissions", %{"macos" => %{"accessibility" => true}})
+        ] do
+      raw?(run.(odd), "Run command")
+    end
+
+    assert elem(run.(%{command | "kind" => "writeStdin"}), 1) =~ "writeStdin"
+  end
+
+  test "a file change card lists the files of the item it gates, and says when Codex listed none" do
+    {s, card} = carded()
+    ask = &card.(&1, "item/fileChange/requestApproval", &2)
 
     changes = [
       %{
@@ -928,96 +1005,183 @@ defmodule FermixCoding.CodexTest do
       %{"path" => "/checkout/old.txt", "kind" => %{"type" => "delete"}, "diff" => ""}
     ]
 
-    patch = fn s, id, changes ->
-      item = %{"id" => id, "type" => "fileChange", "changes" => changes}
-      assert {:ok, s, _} = Codex.native(s, message("item/started", %{"item" => item}))
-      s
-    end
+    moved = %{
+      "path" => "/checkout/lib/a.ex",
+      "kind" => %{"type" => "update", "move_path" => "/checkout/lib/c.ex"},
+      "diff" => "@@ -1 +1 @@\n-old\n+new"
+    }
 
-    s = patch.(s, "many", changes) |> patch.("one", [hd(changes)])
+    s =
+      s |> patched("many", changes) |> patched("one", [hd(changes)]) |> patched("moved", [moved])
+
     asked = %{"itemId" => "many", "grantRoot" => "/checkout/lib", "reason" => "Add the module"}
 
-    assert card.(s, "item/fileChange/requestApproval", asked) ==
+    assert ask.(s, asked) ==
              {"Change 3 files",
               "Asks to allow writes under lib for the rest of the session.\n\n" <>
                 "Edit lib/a.ex\n@@ -1 +1 @@\n-old\n+new\n\n" <>
                 "Create lib/b.ex\nhello\n\nDelete old.txt\n\nReason: Add the module"}
 
-    assert card.(s, "item/fileChange/requestApproval", %{"itemId" => "one"}) ==
-             {"Edit a.ex", "Edit lib/a.ex\n@@ -1 +1 @@\n-old\n+new"}
+    plain = %{"itemId" => "one", "grantRoot" => nil, "reason" => nil}
+    assert ask.(s, plain) == {"Edit a.ex", "Edit lib/a.ex\n@@ -1 +1 @@\n-old\n+new"}
+
+    assert ask.(s, %{plain | "itemId" => "moved"}) ==
+             {"Move a.ex", "Move lib/a.ex to lib/c.ex\n@@ -1 +1 @@\n-old\n+new"}
+
+    assert ask.(s, %{asked | "itemId" => "unlisted"}) ==
+             {"Change files",
+              "Asks to allow writes under lib for the rest of the session.\n\n" <>
+                "Codex did not list the files it wants to change.\n\nReason: Add the module"}
+
+    s =
+      s
+      |> patched("renamed", [%{moved | "kind" => %{"type" => "rename"}}])
+      |> patched("camel", [%{moved | "kind" => %{"type" => "update", "movePath" => nil}}])
+
+    raw?(ask.(s, %{plain | "itemId" => "renamed"}), "Change files")
+    raw?(ask.(s, %{plain | "itemId" => "camel"}), "Change files")
+  end
+
+  test "a permission card reads each path, glob and special place it asks for" do
+    {s, card} = carded()
+    ask = &card.(s, "item/permissions/requestApproval", &1)
+    entry = fn access, path -> %{"access" => access, "path" => path} end
 
     access = %{
-      "itemId" => "grant",
+      "environmentId" => nil,
       "cwd" => "/checkout",
       "reason" => "Fetch the fixtures",
       "permissions" => %{
         "network" => %{"enabled" => true},
-        "fileSystem" => %{"read" => ["/home/ada/data"], "write" => ["/checkout/tmp"]}
+        "fileSystem" => %{
+          "read" => ["/home/ada/data"],
+          "write" => nil,
+          "globScanMaxDepth" => 3,
+          "entries" => [
+            entry.("write", %{"type" => "path", "path" => "/checkout/tmp"}),
+            entry.("read", %{"type" => "glob_pattern", "pattern" => "**/*.md"}),
+            entry.("deny", %{"type" => "path", "path" => "/checkout/.env"}),
+            entry.("read", %{"type" => "special", "value" => %{"kind" => "tmpdir"}}),
+            entry.("write", %{
+              "type" => "special",
+              "value" => %{"kind" => "project_roots", "subpath" => "docs"}
+            })
+          ]
+        }
       }
     }
 
-    assert card.(s, "item/permissions/requestApproval", access) ==
+    assert ask.(access) ==
              {"Allow more access",
-              "Use the network\nRead ~/data\nWrite tmp\n\nIn .\nReason: Fetch the fixtures"}
+              "Use the network\nRead ~/data\nWrite tmp\nRead files matching **/*.md\n" <>
+                "Deny .env\nRead the temporary folder\nWrite docs in the project folders\n\n" <>
+                "Reason: Fetch the fixtures"}
+
+    # A newer Codex that sends only entries still reads as words.
+    entries = %{
+      "read" => nil,
+      "write" => nil,
+      "entries" => [entry.("read", %{"type" => "special", "value" => %{"kind" => "root"}})]
+    }
+
+    only = %{access | "permissions" => %{"network" => nil, "fileSystem" => entries}}
+
+    assert ask.(%{only | "cwd" => "/checkout/web", "environmentId" => "remote-1"}) ==
+             {"Allow more access",
+              "Read the whole file system\n\nIn web\nEnvironment: remote-1\n" <>
+                "Reason: Fetch the fixtures"}
+
+    unknown = %{"type" => "special", "value" => %{"kind" => "unknown", "path" => ":home"}}
+
+    for profile <- [
+          %{"fileSystem" => %{entries | "entries" => [entry.("read", unknown)]}},
+          %{"fileSystem" => %{entries | "entries" => [entry.("execute", unknown)]}},
+          %{"network" => %{"enabled" => true}, "macos" => %{"accessibility" => true}},
+          %{"network" => nil, "fileSystem" => nil}
+        ] do
+      raw?(ask.(%{access | "permissions" => profile}), "Additional permissions")
+    end
+  end
+
+  test "a tool's request reads its message and each field of its form, or its link" do
+    {s, card} = carded()
+    ask = &card.(s, "mcpServer/elicitation/request", &1)
+    option = fn value, title -> %{"const" => value, "title" => title} end
 
     form = %{
       "serverName" => "tracker",
+      "environmentId" => nil,
+      "_meta" => nil,
       "message" => "Which project should the issue go to?",
       "mode" => "form",
       "requestedSchema" => %{
+        "$schema" => "https://json-schema.org/draft/2020-12/schema",
         "type" => "object",
         "properties" => %{
-          "project" => %{"type" => "string", "title" => "Project", "description" => "Its key"},
-          "level" => %{"type" => "string", "enum" => ["low", "high"]},
-          "urgent" => %{"type" => "boolean"}
+          "project" => %{
+            "type" => "string",
+            "title" => "Project",
+            "description" => "Its key",
+            "maxLength" => 40,
+            "default" => "ORCH"
+          },
+          "due" => %{"type" => "string", "format" => "date"},
+          "level" => %{
+            "type" => "string",
+            "oneOf" => [option.("low", "Low"), option.("high", "High")],
+            "default" => "low"
+          },
+          "size" => %{
+            "type" => "string",
+            "enum" => ["s", "m"],
+            "enumNames" => ["Small", "Medium"]
+          },
+          "count" => %{"type" => "integer", "minimum" => 1, "maximum" => 5},
+          "urgent" => %{"type" => "boolean", "default" => false},
+          "tags" => %{
+            "type" => "array",
+            "items" => %{"anyOf" => [option.("ui", "Interface"), option.("db", "Database")]},
+            "maxItems" => 2
+          },
+          "labels" => %{"type" => "array", "items" => %{"type" => "string", "enum" => ["a", "b"]}}
         },
         "required" => ["project"]
       }
     }
 
-    assert card.(s, "mcpServer/elicitation/request", form) ==
+    assert ask.(form) ==
              {"tracker needs input",
               "Which project should the issue go to?\n\nAsks for:\n" <>
-                "level (one of low, high)\nProject (string, required): Its key\nurgent (boolean)"}
+                "count (whole number, between 1 and 5)\ndue (a date)\n" <>
+                "labels (any of a, b)\nlevel (one of Low, High, default: low)\n" <>
+                "Project (text, required, at most 40 characters, default: ORCH): Its key\n" <>
+                "size (one of Small, Medium)\ntags (any of Interface, Database, at most 2 choices)\n" <>
+                "urgent (yes or no, default: no)"}
 
     link = %{
       "serverName" => "tracker",
+      "environmentId" => nil,
+      "_meta" => nil,
       "message" => "Sign in to the tracker.",
       "mode" => "url",
-      "url" => "https://tracker.example/sign-in"
+      "url" => "https://tracker.example/sign-in",
+      "elicitationId" => "e-1"
     }
 
-    assert card.(s, "mcpServer/elicitation/request", link) ==
+    assert ask.(link) ==
              {"tracker needs input",
               "Sign in to the tracker.\n\nLink: https://tracker.example/sign-in"}
 
-    # A shape the card has no words for keeps the raw form.
-    moved = put_in(hd(changes), ["kind", "move_path"], "/checkout/lib/c.ex")
-    s = patch.(s, "moved", [moved]) |> patch.("renamed", [%{moved | "kind" => %{"type" => "x"}}])
-    network = Map.put(command, "networkApprovalContext", %{"host" => "fixture.example"})
-    macos = put_in(access, ["permissions", "macos"], %{"accessibility" => true})
-    formatted = put_in(form, ["requestedSchema", "properties", "urgent", "format"], "date")
+    field = fn name, prop -> put_in(form, ["requestedSchema", "properties", name], prop) end
 
-    for {method, params} <- [
-          {"item/commandExecution/requestApproval", network},
-          {"item/commandExecution/requestApproval", Map.put(command, "cwd", 7)},
-          {"item/fileChange/requestApproval", %{"itemId" => "moved"}},
-          {"item/fileChange/requestApproval", %{"itemId" => "renamed"}},
-          {"item/fileChange/requestApproval", %{"itemId" => "unknown"}},
-          {"item/permissions/requestApproval", macos},
-          {"mcpServer/elicitation/request", formatted},
-          {"mcpServer/elicitation/request", Map.delete(form, "serverName")}
+    for odd <- [
+          %{form | "mode" => "openai/form"},
+          field.("due", %{"type" => "string", "format" => "phone"}),
+          field.("due", %{"type" => "string", "pattern" => "[0-9]+"}),
+          field.("size", %{"type" => "string", "enum" => ["s", "m"], "enumNames" => ["Small"]}),
+          Map.delete(form, "serverName")
         ] do
-      {title, detail} = card.(s, method, params)
-
-      assert title in [
-               "Run command",
-               "Change files",
-               "Additional permissions",
-               "Tool needs input"
-             ]
-
-      assert {:ok, %{}} = Jason.decode(detail)
+      raw?(ask.(odd), "Tool needs input")
     end
   end
 
