@@ -338,6 +338,48 @@ defmodule FermixCore.Coding.ChangesTest do
     assert_receive {:DOWN, ^watch, :process, ^read, :killed}
   end
 
+  # A page's wait is one window, measured by the clock the test moves: a
+  # reader that ends mid-wait is started again within what is left of it.
+  test "a page waits for its reader once, also when the reader ends mid-wait", ctx do
+    write(ctx.repo, %{"a.md" => "One.\n"})
+    commit(ctx.repo)
+    write(ctx.repo, %{"a.md" => "Two.\n"})
+    test = self()
+    hold = fn _path -> send(test, {:hashing, self()}) && receive(do: (:go -> :ok)) end
+    now = :atomics.new(1, signed: true)
+    s = with_opts(ctx, hashing: hold, change_now_ms: fn -> :atomics.get(now, 1) end)
+
+    page = Task.async(fn -> Changes.page(s, ctx.task, %{}) end)
+    assert_receive {:hashing, _first}
+
+    [{reader, _}] =
+      Registry.lookup(ctx.s.opts[:active], {:change_reader, "home", "lab", "owner", "t1"})
+
+    watch = Process.monitor(reader)
+    :atomics.put(now, 1, 25_000 - 1)
+    Process.exit(reader, :kill)
+    assert_receive {:DOWN, ^watch, :process, ^reader, :killed}
+    assert Task.await(page, 10_000) == {:error, :executor_timeout}
+  end
+
+  # A message the reader does not know is logged, and the reader goes on.
+  @tag :capture_log
+  test "a stray message leaves the reader serving pages", ctx do
+    write(ctx.repo, %{"a.md" => "One.\n"})
+    commit(ctx.repo)
+    write(ctx.repo, %{"a.md" => "Two.\n"})
+    assert {:ok, %{files: [_]}} = Changes.page(ctx.s, ctx.task, %{})
+
+    [{reader, _}] =
+      Registry.lookup(ctx.s.opts[:active], {:change_reader, "home", "lab", "owner", "t1"})
+
+    send(reader, {:pears, 4})
+    assert {:ok, %{files: [_]}} = Changes.page(ctx.s, ctx.task, %{})
+
+    assert [{^reader, _}] =
+             Registry.lookup(ctx.s.opts[:active], {:change_reader, "home", "lab", "owner", "t1"})
+  end
+
   # A file's blob ID is kept by its stamp once its times are older than
   # the read's racy window, so the next read hashes only what changed.
   test "a read hashes a settled file once, and again once its stamp moves", ctx do

@@ -9,7 +9,8 @@ defmodule FermixCore.Coding.Executor.ChangeReader do
   the next, which starts once it ends, so no read answers for a folder as
   it was before the request, and any number of requests meanwhile make one
   read. A refresh is answered at once; a list waits for its read, at most
-  for the one running and its own.
+  for the one running and its own, and a request whose reader ends while
+  it waits asks a new one within what is left of the same wait.
 
   Between reads it keeps each file's blob ID by its stamp and each listed
   file's line counts by what they compare, at most `Changes`' file limit
@@ -55,22 +56,40 @@ defmodule FermixCore.Coding.Executor.ChangeReader do
   @spec start_link({map(), map()}) :: GenServer.on_start()
   def start_link({s, task}), do: GenServer.start_link(__MODULE__, {s, task}, name: via(s, task))
 
-  defp request(s, task, message, timeout), do: attempt(s, task, message, timeout, @tries)
+  defp request(s, task, message, wait),
+    do: attempt(s, task, message, now_ms(s.opts) + wait, @tries)
 
-  defp attempt(_s, _task, _message, _timeout, 0), do: {:error, :executor_busy}
+  defp attempt(_s, _task, _message, _ends, 0), do: {:error, :executor_busy}
 
-  defp attempt(s, task, message, timeout, tries) do
-    with {:ok, pid} <- reader(s, task),
-         do: GenServer.call(pid, {message, scope(s), fields(task)}, timeout)
+  defp attempt(s, task, message, ends, tries) do
+    with {:ok, left} <- left(s.opts, ends),
+         {:ok, pid} <- reader(s, task),
+         do: GenServer.call(pid, {message, scope(s), fields(task)}, left)
   catch
     :exit, {:timeout, {GenServer, :call, _}} -> {:error, :executor_timeout}
-    :exit, {_gone, {GenServer, :call, _}} -> attempt(s, task, message, timeout, tries - 1)
+    :exit, {_gone, {GenServer, :call, _}} -> attempt(s, task, message, ends, tries - 1)
   end
 
+  defp left(opts, ends) do
+    case ends - now_ms(opts) do
+      left when left > 0 -> {:ok, left}
+      _spent -> {:error, :executor_timeout}
+    end
+  end
+
+  defp now_ms(opts) do
+    case Keyword.get(opts, :change_now_ms) do
+      nil -> System.monotonic_time(:millisecond)
+      now when is_function(now, 0) -> now.()
+    end
+  end
+
+  # A reader that has ended is never found, though the registry may still
+  # list it a moment, so a request it took asks a new one.
   defp reader(s, task) do
-    case Registry.lookup(active(s), key(s, task)) do
-      [{pid, _}] -> {:ok, pid}
-      [] -> start(s, task)
+    case GenServer.whereis(via(s, task)) do
+      pid when is_pid(pid) -> {:ok, pid}
+      nil -> start(s, task)
     end
   end
 
@@ -133,6 +152,11 @@ defmodule FermixCore.Coding.Executor.ChangeReader do
   end
 
   def handle_info({:idle, _stale}, state), do: {:noreply, state}
+
+  def handle_info(other, state) do
+    Logger.warning("Code's change reader got a message it does not know: #{inspect(other)}")
+    {:noreply, state}
+  end
 
   # A request waits for a read that starts after it: the running one began
   # before, so it joins the next.
