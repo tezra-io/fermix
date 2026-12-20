@@ -53,7 +53,10 @@ defmodule FermixCoding.CallsTest do
            }
 
     assert Calls.claude("TodoWrite", %{"todos" => []}, @dir) == %{"category" => "plan"}
-    assert Calls.claude("ExitPlanMode", %{"plan" => "secret"}, @dir) == %{"category" => "other"}
+
+    assert Calls.claude("ExitPlanMode", %{"plan" => "secret"}, @dir) ==
+             %{"category" => "plan", "summary" => "Proposed a plan"}
+
     assert Calls.claude("Bash", "not a map", @dir) == %{"category" => "run"}
   end
 

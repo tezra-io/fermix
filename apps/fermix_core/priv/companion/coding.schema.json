@@ -4993,7 +4993,8 @@
         "question",
         "tool",
         "network",
-        "elicitation"
+        "elicitation",
+        "plan"
       ]
     },
     "coding_decision_card": {

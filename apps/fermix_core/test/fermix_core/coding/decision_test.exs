@@ -100,6 +100,20 @@ defmodule FermixCore.Coding.DecisionTest do
              Decision.issue(%{action | "choices" => [allow]}, @r, "worker")
   end
 
+  test "a plan to review is a card of its own kind, its detail the plan as written" do
+    plan = %{
+      @question
+      | "kind" => "plan",
+        "title" => "Review the plan",
+        "detail" => "## Plan\n\n1. Retry three times.\n",
+        "fields" => [],
+        "choices" => [%{"id" => "vendor-yes", "kind" => "allow_once", "label" => "Approve plan"}]
+    }
+
+    assert {:ok, %{view: %{kind: "plan", detail: "## Plan\n\n1. Retry three times.\n"}}} =
+             Decision.issue(plan, @r, "worker")
+  end
+
   test "a save choice without a complete description is never accepted" do
     unsafe = %{"id" => "save", "kind" => "save_rule", "label" => "Save"}
 

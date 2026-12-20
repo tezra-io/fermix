@@ -38,6 +38,8 @@ defmodule FermixCoding.Calls do
   defp claude_call("WebFetch", input, _), do: {"web", host(input["url"])}
   defp claude_call("WebSearch", input, _), do: {"web", input["query"]}
   defp claude_call("TodoWrite", _, _), do: {"plan", nil}
+  # The plan itself is the card the owner reviews; the step only says so.
+  defp claude_call("ExitPlanMode", _, _), do: {"plan", "Proposed a plan"}
 
   defp claude_call(name, input, _) when name in ~w(Task Agent),
     do: {"subagent", limit(input["description"]) || input["subagent_type"]}

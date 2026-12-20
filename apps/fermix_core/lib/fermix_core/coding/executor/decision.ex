@@ -6,7 +6,7 @@ defmodule FermixCore.Coding.Executor.Decision do
   alias FermixCore.Coding.Protocol
 
   @choices ~w(allow_once allow_session save_rule deny cancel submit)
-  @kinds ~w(command edit permission question tool network elicitation)
+  @kinds ~w(command edit permission question tool network elicitation plan)
   @budget 196_608
 
   @spec issue(map(), map(), String.t()) :: {:ok, map()} | {:error, atom()}

@@ -2110,9 +2110,10 @@ exact turn, task revision, decision, digest, and selected choice. A taken
 answer replies `accepted: true` (`coding_answer_result`). Question
 answers are a list of `field_id` and `value` pairs. Never reconstruct a
 choice from history. A stale or already answered question requires a new
-view. A plan Claude asks to start is a `tool` card titled "Review the
-plan" whose `detail` is the plan's own markdown, offering only Approve plan
-(`allow_once`), Deny and Deny and stop. See `fixtures/coding_plan.jsonl`.
+view. A plan Claude asks to start is a `plan` card titled "Review the
+plan" whose `detail` is the plan's own markdown, which an app may render
+as markdown, offering only Approve plan (`allow_once`), Deny and Deny and
+stop. See `fixtures/coding_plan.jsonl`.
 
 `coding_cancel` requests Stop for exactly one turn at its displayed
 revision. Keep the request ID. When a linked computer is offline or its
@@ -2529,7 +2530,9 @@ tail keeping each turn's own, and in
 at the place of the first. A Claude checklist follows the todo call,
 whose `category` is `plan`, in history and live. Codex keeps no copy of
 its checklist, so it appears only on `coding_live`. Both apps receive
-it. `plan` stays Codex's written plan, with `text`.
+it. `plan` stays Codex's written plan, with `text`. The call by which
+Claude asks to start its plan (`ExitPlanMode`) also has `category` `plan`,
+and on the desktop the `summary` "Proposed a plan".
 
 A helper agent the agent starts (a Claude Code `Agent` call, a Codex
 subagent) is a `subagent` item, live and in history, from either agent.

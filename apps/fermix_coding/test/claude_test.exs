@@ -667,8 +667,11 @@ defmodule FermixCoding.ClaudeTest do
     assert %{"category" => "run", "summary" => "Run the tests"} = started
     {s, read} = step(s, id, "r1", "Read", %{"file_path" => "/project/src/tip.py"})
     assert %{"category" => "read", "summary" => "src/tip.py"} = read
-    {_, mcp} = step(s, id, "m1", "mcp__github__list_pulls", %{"state" => "open"})
+    {s, mcp} = step(s, id, "m1", "mcp__github__list_pulls", %{"state" => "open"})
     assert %{"category" => "mcp", "server" => "github", "summary" => "list_pulls"} = mcp
+    {_, plan} = step(s, id, "p1", "ExitPlanMode", %{"plan" => "## Plan\n\n1. Retry"})
+    assert %{"kind" => "tool", "category" => "plan", "summary" => "Proposed a plan"} = plan
+    refute plan["summary"] =~ "Retry"
   end
 
   test "the agent's todo list arrives as the turn's one checklist, after its call" do
@@ -1064,7 +1067,7 @@ defmodule FermixCoding.ClaudeTest do
 
       request = %{"type" => "control_request", "request_id" => "req", "request" => call}
       assert {:ok, _, [{:event, card}]} = Claude.native(s, request)
-      assert %{"kind" => "tool", "title" => "Review the plan", "detail" => ^plan} = card
+      assert %{"kind" => "plan", "title" => "Review the plan", "detail" => ^plan} = card
 
       assert Enum.map(card["choices"], &{&1["kind"], &1["label"]}) ==
                [{"allow_once", "Approve plan"}, {"deny", "Deny"}, {"cancel", "Deny and stop"}]
