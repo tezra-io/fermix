@@ -5009,7 +5009,8 @@
         "detail",
         "digest",
         "choices",
-        "fields"
+        "fields",
+        "item_id"
       ],
       "properties": {
         "decision_id": {
@@ -5026,6 +5027,20 @@
         },
         "kind": {
           "$ref": "#/$defs/coding_decision_kind"
+        },
+        "item_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
         },
         "title": {
           "type": "string",

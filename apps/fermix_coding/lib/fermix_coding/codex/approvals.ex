@@ -16,6 +16,7 @@ defmodule FermixCoding.Codex.Approvals do
          false <- Enum.any?(s.pending, fn {_, h} -> h.id == id end),
          {:ok, kind, info, fields} <- describe(method, params, s),
          true <- info.choices != [] do
+      info = Map.put(info, :item_id, step(params["itemId"]))
       {card, handle} = Driver.question(kind, info, %{id: id}, fields)
       {:ok, put_in(s.pending[handle.ref], handle), [{:event, card}]}
     else
@@ -31,6 +32,11 @@ defmodule FermixCoding.Codex.Approvals do
     do: (thread == s.thread and turn == s.turn) or is_map_key(s.helpers, thread)
 
   defp asker?(_s, _params), do: false
+
+  # The item a request names carries Codex's ID for it, when one of 1 to
+  # 120 bytes (`FermixCoding.Items`): a helper's is its own thread's item.
+  defp step(id) when is_binary(id) and byte_size(id) in 1..120, do: id
+  defp step(_id), do: nil
 
   defp describe(@command, %{"command" => cmd} = p, _s)
        when is_binary(cmd) and byte_size(cmd) > 0 do

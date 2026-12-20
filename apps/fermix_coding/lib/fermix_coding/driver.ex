@@ -111,9 +111,16 @@ defmodule FermixCoding.Driver do
     if is_binary(value), do: String.slice(value, 0, limit), else: ""
   end
 
+  @doc """
+  A card for a live request, and the handle its answer is read by. `info`
+  names the item of the step the request gates (`item_id`), the ID the
+  step's item carries in the live view and history, or nil when it names
+  none.
+  """
   @spec question(String.t(), map(), map(), list()) :: {map(), map()}
-  def question(kind, info, actions, fields)
-      when is_binary(kind) and is_map(actions) and is_list(fields) do
+  def question(kind, %{item_id: item} = info, actions, fields)
+      when is_binary(kind) and (is_nil(item) or is_binary(item)) and is_map(actions) and
+             is_list(fields) do
     ref = token()
 
     {options, replies} =
@@ -123,6 +130,7 @@ defmodule FermixCoding.Driver do
       "type" => "decision",
       "kind" => kind,
       "ref" => ref,
+      "item_id" => item,
       "choices" => options,
       "detail" => info.detail,
       "title" => info.title,

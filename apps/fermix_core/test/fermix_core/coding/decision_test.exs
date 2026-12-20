@@ -114,6 +114,24 @@ defmodule FermixCore.Coding.DecisionTest do
              Decision.issue(plan, @r, "worker")
   end
 
+  test "a card names the step it gates by the item ID the agent gave, or null" do
+    assert {:ok, %{view: %{item_id: nil}}} = Decision.issue(@question, @r, "worker")
+
+    named = Map.put(@question, "item_id", "toolu_01Orchard")
+    assert {:ok, %{view: %{item_id: "toolu_01Orchard"}}} = Decision.issue(named, @r, "worker")
+
+    deny = %{"id" => "vendor-no", "kind" => "deny", "label" => "Decline"}
+    blocked = %{named | "detail" => String.duplicate("x", 40_000), "choices" => [deny]}
+
+    assert {:ok, %{view: %{blocked_reason: "action_too_large", item_id: "toolu_01Orchard"}}} =
+             Decision.issue(blocked, @r, "worker")
+
+    for bad <- ["", String.duplicate("u", 129), 7] do
+      assert {:error, :unsupported_decision} =
+               Decision.issue(Map.put(@question, "item_id", bad), @r, "worker")
+    end
+  end
+
   test "a save choice without a complete description is never accepted" do
     unsafe = %{"id" => "save", "kind" => "save_rule", "label" => "Save"}
 

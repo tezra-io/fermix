@@ -425,6 +425,7 @@ defmodule FermixCoding.CodexTest do
 
     assert {:ok, s, [{:event, card}]} = Codex.native(s, msg)
     assert card["detail"] =~ "make test"
+    assert card["item_id"] == "i"
     assert Enum.map(card["choices"], & &1["kind"]) == ~w(allow_once save_rule cancel)
 
     assert %{
@@ -464,6 +465,8 @@ defmodule FermixCoding.CodexTest do
 
     assert {:ok, s, [{:event, card}]} = Codex.native(s, req)
     assert [%{"id" => "q"}] = card["fields"]
+    # A request that names no item gates no step an app shows.
+    assert Map.fetch(card, "item_id") == {:ok, nil}
 
     args = %{
       "type" => "answer",
@@ -899,13 +902,16 @@ defmodule FermixCoding.CodexTest do
       "changes" => [%{"path" => "a.ex", "diff" => "+hello"}]
     }
 
-    assert {:ok, s, _} = Codex.native(s, message("item/started", %{"item" => diff}))
+    assert {:ok, s, [{:event, step}]} =
+             Codex.native(s, message("item/started", %{"item" => diff}))
 
     file =
       message("item/fileChange/requestApproval", %{"itemId" => "patch"}) |> Map.put("id", "file")
 
     assert {:ok, _, [{:event, card}]} = Codex.native(s, file)
     assert card["detail"] =~ "+hello"
+    # The card names the step it gates by the ID the step's item carries.
+    assert card["item_id"] == step["item_id"] and card["item_id"] == "patch"
     refute Enum.any?(card["choices"], &(&1["kind"] == "save_rule"))
     assert {:error, _} = Codex.native(s, put_in(file, ["params", "turnId"], "old"))
     assert {:error, _} = Codex.native(s, %{"id" => 3, "method" => "unknown", "params" => %{}})

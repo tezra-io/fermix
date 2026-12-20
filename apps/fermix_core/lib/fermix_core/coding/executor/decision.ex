@@ -25,6 +25,7 @@ defmodule FermixCore.Coding.Executor.Decision do
              is_list(choices) and length(choices) in 1..16 and is_binary(worker) do
     with true <- byte_size(Jason.encode!(event)) <= @budget,
          true <- Enum.all?(choices, &choice?/1),
+         {:ok, item} <- item(Map.get(event, "item_id")),
          {:ok, fields} <- fields(Map.get(event, "fields", [])) do
       id = Protocol.id()
 
@@ -47,6 +48,7 @@ defmodule FermixCore.Coding.Executor.Decision do
         turn_id: r.turn_id,
         task_id: r.task_id,
         kind: kind,
+        item_id: item,
         title: title,
         detail: detail,
         digest: digest,
@@ -98,6 +100,12 @@ defmodule FermixCore.Coding.Executor.Decision do
       {:ok, %{card | view: view, choices: safe, fields: []}}
     end
   end
+
+  # The live or history item of the step the request gates, when the agent
+  # names one, so an app shows that step waiting while the card is open.
+  defp item(nil), do: {:ok, nil}
+  defp item(id) when is_binary(id) and byte_size(id) in 1..128, do: {:ok, id}
+  defp item(_id), do: {:error, :invalid_item}
 
   defp choice?(%{"id" => id, "label" => text, "kind" => kind} = choice)
        when is_binary(id) and is_binary(text) and

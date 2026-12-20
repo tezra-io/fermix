@@ -312,7 +312,7 @@ defmodule FermixCore.Coding.ProtocolTest do
     call = %{
       "subtype" => "can_use_tool",
       "tool_name" => "ExitPlanMode",
-      "tool_use_id" => "use-plan",
+      "tool_use_id" => shown["item_id"],
       "input" => %{"plan" => shown["detail"]}
     }
 

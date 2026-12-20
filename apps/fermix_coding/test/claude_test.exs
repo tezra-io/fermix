@@ -660,6 +660,31 @@ defmodule FermixCoding.ClaudeTest do
            }
   end
 
+  # The step shows as running from its start; its card names it by the ID
+  # the step's item carries, so an app shows that step waiting instead.
+  test "a permission card names the step it gates by the step's item ID" do
+    {s, id} = running()
+    {s, started} = step(s, id, "toolu_01Orchard", "Bash", %{"command" => "make test"})
+
+    call = %{
+      "subtype" => "can_use_tool",
+      "tool_name" => "Bash",
+      "tool_use_id" => "toolu_01Orchard",
+      "input" => %{"command" => "make test"}
+    }
+
+    request = %{"type" => "control_request", "request_id" => "req", "request" => call}
+    assert {:ok, _, [{:event, card}]} = Claude.native(s, request)
+    assert card["item_id"] == started["item_id"]
+    assert card["item_id"] == "toolu_01Orchard"
+
+    # A call ID no item could carry names no step.
+    long = %{call | "tool_use_id" => String.duplicate("u", 129)}
+    request = %{request | "request" => long, "request_id" => "req-2"}
+    assert {:ok, _, [{:event, unnamed}]} = Claude.native(s, request)
+    assert Map.fetch(unnamed, "item_id") == {:ok, nil}
+  end
+
   test "a call says what it did in the agent's words" do
     {s, id} = running()
     bash = %{"command" => "python3 -m unittest -q", "description" => "Run the tests"}
@@ -1068,6 +1093,7 @@ defmodule FermixCoding.ClaudeTest do
       request = %{"type" => "control_request", "request_id" => "req", "request" => call}
       assert {:ok, _, [{:event, card}]} = Claude.native(s, request)
       assert %{"kind" => "plan", "title" => "Review the plan", "detail" => ^plan} = card
+      assert card["item_id"] == "use-plan"
 
       assert Enum.map(card["choices"], &{&1["kind"], &1["label"]}) ==
                [{"allow_once", "Approve plan"}, {"deny", "Deny"}, {"cancel", "Deny and stop"}]

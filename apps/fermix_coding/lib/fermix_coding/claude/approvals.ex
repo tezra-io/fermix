@@ -19,6 +19,7 @@ defmodule FermixCoding.Claude.Approvals do
     with false <- Enum.any?(s.pending, fn {_, h} -> h.id == id or h.use_id == use_id end),
          {:ok, kind, info, fields} <- describe(tool, input, call) do
       handle = %{id: id, use_id: use_id, input: input, tool: tool}
+      info = Map.put(info, :item_id, step(use_id))
       {card, pending} = Driver.question(kind, info, handle, fields)
       {:ok, put_in(s.pending[pending.ref], pending), [{:event, card}]}
     else
@@ -27,6 +28,11 @@ defmodule FermixCoding.Claude.Approvals do
   end
 
   def receive_request(_, _), do: {:error, :unsupported_decision}
+
+  # The call's item carries its call's ID, when one of 1 to 128 bytes
+  # (`FermixCoding.Items`): a helper's call is its own history's item.
+  defp step(use_id) when byte_size(use_id) in 1..128, do: use_id
+  defp step(_use_id), do: nil
 
   defp describe("AskUserQuestion", %{"questions" => questions}, _)
        when is_list(questions) and length(questions) in 1..12 do
