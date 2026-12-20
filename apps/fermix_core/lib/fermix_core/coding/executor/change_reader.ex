@@ -27,6 +27,9 @@ defmodule FermixCore.Coding.Executor.ChangeReader do
   @idle_ms 600_000
   # A reader leaving after its idle time can take one request with it.
   @tries 2
+  # What a folder is, not a fault: outside Git or with no commit, past the
+  # list's limits, or not approved.
+  @expected [:no_commit, :directory_too_large, :access_required]
 
   @doc "Ask for a read of the task's folder, which keeps its Git state; answered at once."
   @spec refresh(map(), map()) :: :ok | {:error, term()}
@@ -189,7 +192,7 @@ defmodule FermixCore.Coding.Executor.ChangeReader do
   defp after_read(%{next: waiters} = state), do: begin(state, waiters)
 
   # A read no page waits for still names its fault.
-  defp unanswered([], {:error, reason}),
+  defp unanswered([], {:error, reason}) when reason not in @expected,
     do: Logger.warning("Code could not list a session folder's changes: #{inspect(reason)}")
 
   defp unanswered(_waiters, _listed), do: :ok
