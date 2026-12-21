@@ -607,7 +607,14 @@ defmodule FermixCore.Coding.ExecutionTest do
          auto: false,
          default_model: "actual",
          models: [
-           %{model: "alias", resolved: "actual", label: "Model A", efforts: [], default: true}
+           %{
+             model: "alias",
+             resolved: "actual",
+             label: "Model A",
+             efforts: [],
+             default: true,
+             overflow: false
+           }
          ]
        }}
     end
@@ -3180,12 +3187,14 @@ defmodule FermixCore.Coding.ExecutionTest do
          auto: false,
          binary: "/bin/false",
          config: %{},
+         default_model: nil,
          models: [
            %{
              model: "review-model",
              resolved: "review-model",
              label: "Review",
              default: true,
+             overflow: false,
              efforts: []
            }
          ]

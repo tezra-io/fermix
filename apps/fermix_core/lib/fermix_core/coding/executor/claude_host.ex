@@ -189,11 +189,6 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
          {:ok, %{"applied" => applied} = settings, _} when is_map(applied) <-
            request(next, "get_settings"),
          mode when is_binary(mode) <- Claude.mode(init["current_permission_mode"]) do
-      models =
-        for %{"value" => name, "displayName" => label} = m <- rows,
-            is_binary(name) and is_binary(label),
-            do: model(m)
-
       auto = Enum.any?(rows, &(&1["supportsAutoMode"] == true))
 
       config = %{
@@ -204,10 +199,23 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
         "settings" => settings["effective"]
       }
 
-      {:ok, %{models: models, config: config, default_model: applied["model"], auto: auto}}
+      {:ok, %{models: models(rows), config: config, default_model: applied["model"], auto: auto}}
     else
       _ -> {:error, :unverified_cli}
     end
+  end
+
+  @doc """
+  The models Claude Code's `initialize` lists, as Fermix offers them. A row
+  is `overflow`, drawn under More models, exactly when the CLI's own row
+  says `overflow: true`, as its own menu does for pinned older models; a
+  null, absent or any other value keeps it on top.
+  """
+  @spec models([map()]) :: [map()]
+  def models(rows) when is_list(rows) do
+    for %{"value" => name, "displayName" => label} = m <- rows,
+        is_binary(name) and is_binary(label),
+        do: model(m)
   end
 
   defp model(m) do
@@ -222,7 +230,8 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
       resolved: m["resolvedModel"],
       label: m["displayName"],
       efforts: efforts,
-      default: m["value"] == "default"
+      default: m["value"] == "default",
+      overflow: m["overflow"] == true
     }
   end
 

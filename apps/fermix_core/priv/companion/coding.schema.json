@@ -3794,6 +3794,7 @@
               "id",
               "label",
               "default",
+              "overflow",
               "efforts",
               "permission_ids"
             ],
@@ -3807,6 +3808,9 @@
                 "minLength": 1
               },
               "default": {
+                "type": "boolean"
+              },
+              "overflow": {
                 "type": "boolean"
               },
               "efforts": {
@@ -4667,6 +4671,7 @@
               "id",
               "label",
               "default",
+              "overflow",
               "efforts"
             ],
             "properties": {
@@ -4679,6 +4684,9 @@
                 "minLength": 1
               },
               "default": {
+                "type": "boolean"
+              },
+              "overflow": {
                 "type": "boolean"
               },
               "efforts": {

@@ -17,6 +17,9 @@ defmodule FermixCore.Coding.Executor.Provider do
   # The Codex probe's calls after initialize: two config reads, every model
   # page, then the session check's thread/list and thread/read.
   @codex_exchanges 2 + @model_pages + 2
+  # A version: one `-`-separated segment of a Codex model id that is digits
+  # and dots, such as `6`, `6.2` or `5.6.1` (`codex_overflow/1`).
+  @version_segment ~r/\A[0-9]+(?:\.[0-9]+)*\z/
 
   @spec inspect_agent(map(), keyword()) :: {:ok, map()} | {:error, term()}
   def inspect_agent(%{agent: agent, cli_version: version} = task, opts)
@@ -110,7 +113,12 @@ defmodule FermixCore.Coding.Executor.Provider do
         )
 
       {:ok,
-       %{models: models, default_model: config["model"], config: values, requirements: policy}}
+       %{
+         models: codex_overflow(models),
+         default_model: config["model"],
+         config: values,
+         requirements: policy
+       }}
     else
       {:error, reason} -> {:error, reason}
       _ -> {:error, {"settings answer", :unreadable_answer}}
@@ -157,6 +165,67 @@ defmodule FermixCore.Coding.Executor.Provider do
       efforts: efforts,
       default: model["isDefault"] == true
     }
+  end
+
+  @doc """
+  Codex's model rows, each marked `overflow`, drawn under More models,
+  unless it is the newest version of its line, wherever Codex lists it. A
+  row's line is its id with its one version segment taken out, so
+  `gpt-6.3-astra` and `gpt-6.2-astra` share the line `gpt--astra` and the
+  second is overflow. Versions compare as numbers, part by part, so `6.10`
+  is above `6.9`; of equal ones the first listed stays on top. An id with
+  no version segment, more than one, or nothing but a version has no line,
+  and is never overflow.
+  """
+  @spec codex_overflow([map()]) :: [map()]
+  def codex_overflow(rows) when is_list(rows) do
+    lined =
+      Enum.with_index(rows, fn %{model: id} = row, at when is_binary(id) ->
+        {row, at, line(id)}
+      end)
+
+    newest = Enum.reduce(lined, %{}, &newest/2)
+    for {row, at, found} <- lined, do: Map.put(row, :overflow, older?(found, at, newest))
+  end
+
+  # Each line's newest row: its highest version, the first listed of equal ones.
+  defp newest({_row, _at, nil}, lines), do: lines
+
+  defp newest({_row, at, {line, version}}, lines) do
+    case lines do
+      %{^line => {best, _at}} when best >= version -> lines
+      _ -> Map.put(lines, line, {version, at})
+    end
+  end
+
+  defp older?(nil, _at, _lines), do: false
+  defp older?({line, _version}, at, lines), do: elem(Map.fetch!(lines, line), 1) != at
+
+  # An id's line and version, nil unless it has exactly one version segment
+  # and a name beside it.
+  defp line(id) do
+    segments = String.split(id, "-")
+    name = Enum.map_join(segments, "-", &if(version_segment?(&1), do: "", else: &1))
+
+    with [version] <- Enum.filter(segments, &version_segment?/1),
+         true <- String.trim(name, "-") != "" do
+      {name, number(version)}
+    else
+      _ -> nil
+    end
+  end
+
+  defp version_segment?(segment), do: Regex.match?(@version_segment, segment)
+
+  # A version's parts as numbers, trailing zeros dropped so `6.0` equals
+  # `6`: two such lists compare part by part.
+  defp number(version) do
+    version
+    |> String.split(".")
+    |> Enum.map(&String.to_integer/1)
+    |> Enum.reverse()
+    |> Enum.drop_while(&(&1 == 0))
+    |> Enum.reverse()
   end
 
   defp session(_, %{native_id: nil}), do: :ok

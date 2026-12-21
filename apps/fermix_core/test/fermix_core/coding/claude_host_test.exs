@@ -3,6 +3,7 @@ defmodule FermixCore.Coding.ClaudeHostTest do
   alias FermixCore.Coding.Executor.ClaudeHost
 
   @host %{binary: "/bin/sh", models: []}
+  @models Path.expand("../../fixtures/harness/claude_2_1_353_initialize_models.json", __DIR__)
   @selected %{model: "chosen", effort: nil, permissions: %{"mode" => "manual"}}
 
   defp plan(task) do
@@ -24,6 +25,57 @@ defmodule FermixCore.Coding.ClaudeHostTest do
     {argv, id} = plan(%{native_id: nil, cwd: "/work"})
     assert ["--session-id", ^id | rest] = argv
     refute "--resume" in rest
+  end
+
+  # Claude Code's own menu puts its pinned older models under More models:
+  # its initialize rows say so in `overflow`, true there and null or absent
+  # on the rest. Only a true goes under More models.
+  test "a model row goes under More models exactly when Claude Code's own row says overflow" do
+    row = fn value, label, extra ->
+      Map.merge(%{"value" => value, "displayName" => label, "resolvedModel" => value}, extra)
+    end
+
+    rows = [
+      row.("default", "Default (recommended)", %{"overflow" => nil}),
+      row.("meadow", "Meadow", %{}),
+      row.("meadow-4-9", "Meadow 4.9", %{"overflow" => true}),
+      row.("meadow-4-8", "Meadow 4.8", %{"overflow" => false}),
+      row.("meadow-4-7", "Meadow 4.7", %{"overflow" => "true"})
+    ]
+
+    assert Enum.map(ClaudeHost.models(rows), &{&1.model, &1.overflow}) == [
+             {"default", false},
+             {"meadow", false},
+             {"meadow-4-9", true},
+             {"meadow-4-8", false},
+             {"meadow-4-7", false}
+           ]
+  end
+
+  # The `models` Claude Code 2.1.353's initialize answered in a clean
+  # environment: five aliases with no `overflow`, then nine pinned ids with
+  # `overflow: true`, each its own resolved id. The five-row list in
+  # claude_2_1_353_interactive_refused.jsonl came from a throwaway VM whose
+  # sign-in the API refused (the fixtures' README), and has only the aliases,
+  # with no `overflow`.
+  test "Claude Code 2.1.353's own list puts exactly its nine pinned models under More models" do
+    models = @models |> File.read!() |> Jason.decode!() |> ClaudeHost.models()
+    {under, top} = Enum.split_with(models, & &1.overflow)
+    assert Enum.map(top, & &1.model) == ~w(default opus fable sonnet haiku)
+
+    assert Enum.map(under, & &1.label) == [
+             "Fable 5.1",
+             "Haiku 4.5",
+             "Sonnet 5",
+             "Opus 5",
+             "Fable 5",
+             "Opus 4.8",
+             "Opus 4.7",
+             "Opus 4.6",
+             "Sonnet 4.6"
+           ]
+
+    assert Enum.all?(under, &(&1.model == &1.resolved))
   end
 
   test "Claude Code's live list says which sessions a process holds, and which one it works in" do

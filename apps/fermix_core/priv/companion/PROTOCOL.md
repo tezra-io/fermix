@@ -1895,7 +1895,8 @@ reply for each in `fixtures/coding_replies.jsonl`;
 the history reply is the page the engine gives for a Claude Code
 transcript. The same file has a golden, each the engine's own reply with
 its handles renamed, for the `coding_hello`, `coding_notice` and
-`coding_inbox_changed` frames and for the status, children, options, files,
+`coding_inbox_changed` frames and for the status, children, options (one
+for each agent), files,
 changed files, preview, blob, findings, projects, folders, inbox, continue, grant, Send
 (`coding_turn`), Stop (`coding_cancel`), presented, read, rule preview,
 review options and review preview replies and the decision card, each
@@ -2273,6 +2274,14 @@ task ID for a continuation. Return the exact `policy_revision`
 on a native Send. Use only the offered model, effort and permission IDs.
 An effort's `name` is the word to show, such as `Extra high`; its `id` is
 what to send.
+Every model row, in `coding_options` and in `coding_review_options`,
+carries `overflow`. A row whose `overflow` is true goes under a "More
+models" submenu and every other row stays on top, in the order given; an
+app reads every page before it decides, and leaves the submenu out when no
+row has it. The default row, the model the CLI's own settings run and a
+session's model (`coding_options` only: a review has none) are never
+`overflow`. Claude Code's `overflow` is the CLI's own; for Codex, the
+newest version of each model line stays on top.
 A session Fermix keeps loaded after its turn answers from the settings it
 runs its next turn with, while its CLI stays signed in to the account it
 loaded under; after a switch the next Send loads it afresh. When the computer cannot read the agent's

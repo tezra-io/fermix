@@ -17,6 +17,7 @@ terminal-outcome matrix against real vendor output.
 | `claude_2_1_353_not_logged_in.jsonl` | `claude -p --output-format stream-json --verbose` (no sign-in at all) | 1 |
 | `claude_2_1_353_login_expired.jsonl` | `claude -p --output-format stream-json --verbose` (an expired sign-in it could not refresh) | 1 |
 | `claude_2_1_353_interactive_refused.jsonl` | Code's interactive `claude` (`ClaudeHost`'s arguments, stream-json in and out), an unexpired sign-in the API refused | 1 |
+| `claude_2_1_353_initialize_models.json` | the `models` array, as captured, of the `initialize` answer of Code's interactive `claude` in a clean environment: five aliases, then nine pinned ids with `overflow: true` | not recorded |
 | `claude_2_1_353_transcript_login_expired.jsonl` | the row Code's interactive `claude` saved in its session transcript for an expired sign-in it could not refresh (one line) | 1 |
 
 ## Recorded from

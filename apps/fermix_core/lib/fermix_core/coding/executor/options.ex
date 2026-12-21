@@ -327,23 +327,7 @@ defmodule FermixCore.Coding.Executor.Options do
     {source, selected} = selected(t, pref)
     settings = Permissions.describe(t, host, key, source, selected)
     models = Map.new(host.models, &model(key, &1))
-
-    ordered =
-      for row <- host.models do
-        {id, entry} = model(key, row)
-
-        permissions =
-          for choice <- settings.permissions,
-              Permissions.eligible?(host, choice.values, row.model),
-              do: choice.id
-
-        efforts = for {handle, name} <- entry.efforts, do: %{id: handle, name: effort_word(name)}
-
-        entry
-        |> Map.delete(:model)
-        |> Map.merge(%{id: id, efforts: efforts, permission_ids: permissions})
-      end
-
+    ordered = offered(t, host, key, settings)
     binding = Map.take(t, [:folder_id, :folder_revision, :agent, :task_id, :revision])
 
     view =
@@ -360,6 +344,35 @@ defmodule FermixCore.Coding.Executor.Options do
 
     %{view: view, host: host, models: models, preserve: t[:model]}
   end
+
+  # Each row as the menu draws it, with the permissions it allows. A row
+  # goes under More models (`overflow`) only when its vendor puts it there
+  # (`ClaudeHost.models/1`, `Provider.codex_overflow/1`) and it is none of
+  # the rows a Send runs on: the default row, the model the CLI's own
+  # settings run when none is picked, and the model the session runs.
+  # Those two may name a row by its own id or, for Claude Code, by the id
+  # it resolves to.
+  defp offered(t, host, key, settings) do
+    current = Enum.reject([t[:model], host.default_model], &is_nil/1)
+
+    for row <- host.models do
+      {id, entry} = model(key, row)
+
+      permissions =
+        for choice <- settings.permissions,
+            Permissions.eligible?(host, choice.values, row.model),
+            do: choice.id
+
+      efforts = for {handle, name} <- entry.efforts, do: %{id: handle, name: effort_word(name)}
+      overflow = row.overflow and not row.default and not runs?(row, current)
+
+      entry
+      |> Map.delete(:model)
+      |> Map.merge(%{id: id, efforts: efforts, permission_ids: permissions, overflow: overflow})
+    end
+  end
+
+  defp runs?(row, current), do: row.model in current or row[:resolved] in current
 
   defp selected(%{native_id: nil, fork_of: native} = t, pref) when is_binary(native),
     do: selected(%{t | native_id: native}, pref)

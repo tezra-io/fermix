@@ -44,7 +44,8 @@ defmodule FermixCore.Coding.WireContractTest do
     "r24" => "coding_rule_preview_result",
     "r25" => "coding_review_options_result",
     "r26" => "coding_review_preview_result",
-    "r27" => "coding_changed_files_result"
+    "r27" => "coding_changed_files_result",
+    "r28" => "coding_options_result"
   }
   @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
   @companion @priv |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
@@ -130,7 +131,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 31
+    assert length(replies) == 32
 
     for frame <- replies do
       case frame do
@@ -718,7 +719,9 @@ defmodule FermixCore.Coding.WireRepliesTest do
   use ExUnit.Case, async: true
 
   alias FermixCore.Coding.Executor
+  alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Executor.ReviewSnapshot
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
@@ -760,21 +763,47 @@ defmodule FermixCore.Coding.WireRepliesTest do
     def configured?(_opts), do: :ok
   end
 
+  # Each CLI's models as it lists them, each marked by Fermix's own rule for
+  # its vendor: Claude Code puts its pinned older model under More models,
+  # and Codex's older Orchard Small, a line it lists a newer version of.
+  defp agent(%{agent: "claude"}, _opts) do
+    row = fn value, label, overflow ->
+      %{
+        "value" => value,
+        "displayName" => label,
+        "resolvedModel" => if(value == "default", do: "meadow-5-2", else: value),
+        "supportedEffortLevels" => ~w(medium high),
+        "overflow" => overflow
+      }
+    end
+
+    rows = [row.("default", "Default (recommended)", nil), row.("meadow-4-9", "Meadow 4.9", true)]
+
+    {:ok,
+     %{
+       version: "2.1.353",
+       binary: "/bin/cat",
+       config: %{"mode" => "manual", "bash_sandbox" => nil},
+       auto: false,
+       default_model: nil,
+       models: ClaudeHost.models(rows)
+     }}
+  end
+
   defp agent(_task, _opts) do
+    rows = [
+      %{model: "orchard-large", label: "Orchard Large", efforts: ~w(medium high), default: true},
+      %{model: "orchard-2-small", label: "Orchard 2 Small", efforts: ~w(medium), default: false},
+      %{model: "orchard-1-small", label: "Orchard 1 Small", efforts: ~w(medium), default: false}
+    ]
+
     {:ok,
      %{
        version: "0.177.4",
        binary: "/bin/cat",
        config: %{},
        default_model: "orchard-large",
-       models: [
-         %{
-           model: "orchard-large",
-           label: "Orchard Large",
-           efforts: ~w(medium high),
-           default: true
-         }
-       ]
+       models: Provider.codex_overflow(rows)
      }}
   end
 
@@ -1066,6 +1095,15 @@ defmodule FermixCore.Coding.WireRepliesTest do
     draft = %{"agent" => "codex", "folder_id" => folder}
     options = held(call(ctx.s, "options", draft), "coding_options_result", "r9")
     refute errors(Map.put(options, "argv", ["codex"]), "coding_options_result") == []
+    assert Enum.map(options["models"], & &1["overflow"]) == [false, false, true]
+    unmarked = update_in(options, ["models", Access.at(0)], &Map.delete(&1, "overflow"))
+    refute errors(unmarked, "coding_options_result") == []
+    claude = %{draft | "agent" => "claude"}
+    claude = held(call(ctx.s, "options", claude), "coding_options_result", "r28")
+
+    assert Enum.map(claude["models"], &{&1["label"], &1["overflow"]}) ==
+             [{"Default (recommended)", false}, {"Meadow 4.9", true}]
+
     projects = held(call(ctx.s, "projects", %{}), "coding_projects_result", "r14")
 
     refute errors(Map.put(projects, "projects", [%{"name" => "x"}]), "coding_projects_result") ==
@@ -1212,7 +1250,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
     s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, reporting("orchard-large"))}
     {folder, _, _} = granted(s)
     draft = %{"agent" => "codex", "folder_id" => folder}
-    assert %{"models" => [%{"label" => "Orchard Large"}]} = call(s, "options", draft)
+    assert %{"models" => [%{"label" => "Orchard Large"} | _]} = call(s, "options", draft)
     assert %{"task_id" => id} = send!(s, request(s, "turn", turn(folder)))
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
     open = call(s, "open", %{"task_id" => id})
@@ -1374,7 +1412,10 @@ defmodule FermixCore.Coding.WireRepliesTest do
     file = Enum.find(listed["files"], &(&1["name"] == "harvest.ex"))
     asked = %{"task_id" => id, "agent" => "codex"}
     options = held(call(s, "review_options", asked), "coding_review_options_result", "r25")
-    [%{"id" => model}] = options["models"]
+    [%{"id" => model, "default" => true} | _] = options["models"]
+    assert Enum.map(options["models"], & &1["overflow"]) == [false, false, true]
+    unmarked = update_in(options, ["models", Access.at(2)], &Map.delete(&1, "overflow"))
+    refute errors(unmarked, "coding_review_options_result") == []
 
     preview = %{
       "task_id" => id,

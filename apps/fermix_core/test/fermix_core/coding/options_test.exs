@@ -1,5 +1,6 @@
 defmodule FermixCore.Coding.OptionsTest do
   use ExUnit.Case, async: true
+  alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Protocol
@@ -70,7 +71,8 @@ defmodule FermixCore.Coding.OptionsTest do
            resolved: "actual",
            label: "Model A",
            efforts: ["medium"],
-           default: true
+           default: true,
+           overflow: false
          }
        ]
      }}
@@ -83,7 +85,15 @@ defmodule FermixCore.Coding.OptionsTest do
        binary: "/bin/cat",
        config: %{},
        default_model: "alpha",
-       models: [%{model: "alpha", label: "Model A", efforts: ["medium", "high"], default: true}]
+       models: [
+         %{
+           model: "alpha",
+           label: "Model A",
+           efforts: ["medium", "high"],
+           default: true,
+           overflow: false
+         }
+       ]
      }}
   end
 
@@ -342,6 +352,7 @@ defmodule FermixCore.Coding.OptionsTest do
             model: "model-#{n}",
             label: String.duplicate("🌐", 120),
             default: n == 1,
+            overflow: false,
             efforts: ~w(low medium high xhigh)
           }
 
@@ -548,7 +559,7 @@ defmodule FermixCore.Coding.OptionsTest do
   # id and what the CLI is sent stay the vendor's own effort.
   test "efforts read as Fermix's words while their ids and the CLI keep the vendor's", ctx do
     raw = ~w(none minimal low medium high xhigh ultra)
-    codex = %{model: "alpha", label: "Model A", efforts: raw, default: true}
+    codex = %{model: "alpha", label: "Model A", efforts: raw, default: true, overflow: false}
     s = adjusted(ctx.scope, %{models: [codex]})
     assert {:ok, %{models: [model]} = view} = Options.describe(s, ctx.req)
 
@@ -582,6 +593,7 @@ defmodule FermixCore.Coding.OptionsTest do
       label: "Opus 5.5",
       efforts: ~w(low medium high xhigh max),
       default: false,
+      overflow: false,
       auto: true
     }
 
@@ -602,8 +614,22 @@ defmodule FermixCore.Coding.OptionsTest do
   # for every page after.
   test "a continuation's model reads in the vendor's words from the list the CLI gives", ctx do
     claude = [
-      %{model: "default", resolved: "actual", label: "Default", efforts: [], default: true},
-      %{model: "alias", resolved: "actual", label: "Model A", efforts: ["medium"], default: false}
+      %{
+        model: "default",
+        resolved: "actual",
+        label: "Default",
+        efforts: [],
+        default: true,
+        overflow: false
+      },
+      %{
+        model: "alias",
+        resolved: "actual",
+        label: "Model A",
+        efforts: ["medium"],
+        default: false,
+        overflow: false
+      }
     ]
 
     scopes = %{"codex" => ctx.scope, "claude" => adjusted(ctx.scope, %{models: claude})}
@@ -629,6 +655,98 @@ defmodule FermixCore.Coding.OptionsTest do
              {nil, nil, nil},
              {"Model A", "actual", "Model A"}
            ]
+  end
+
+  # Which models go under More models is the vendor's call, except for the
+  # ones a draft or a session runs on: the default row, the model the CLI's
+  # own settings run when none is picked, and the model the session runs.
+  test "the default row, the CLI's own model and the session's model stay on top", ctx do
+    row = fn model, default, overflow ->
+      %{model: model, label: model, efforts: [], default: default, overflow: overflow}
+    end
+
+    rows = [
+      row.("alpha", true, true),
+      row.("beta", false, true),
+      row.("gamma", false, true),
+      row.("delta", false, false),
+      row.("omega", false, true)
+    ]
+
+    s = adjusted(ctx.scope, %{default_model: "gamma", models: rows})
+    under_more = fn view -> for m <- view.models, m.overflow, do: m.label end
+
+    assert {:ok, draft} = Options.describe(s, ctx.req)
+    assert under_more.(draft) == ["beta", "omega"]
+
+    {session, _} = continuation(ctx, "codex", "omega")
+    assert {:ok, continued} = Options.describe(s, Map.put(ctx.req, "task_id", session.task_id))
+    assert continued.effective_model == "omega"
+    assert under_more.(continued) == ["beta"]
+  end
+
+  # Claude Code may name the model a session runs, and the one its own
+  # settings run, by the id a row resolves to rather than by the row's own
+  # alias or id: such a row stays on top too.
+  test "a Claude row stays on top when the model it resolves to is the one that runs", ctx do
+    row = fn model, resolved, overflow ->
+      %{
+        model: model,
+        resolved: resolved,
+        label: model,
+        efforts: [],
+        default: model == "default",
+        overflow: overflow
+      }
+    end
+
+    rows = [
+      row.("default", "meadow-5-2", false),
+      row.("meadow-pinned", "meadow-4-9", true),
+      row.("meadow-older", "meadow-4-8", true)
+    ]
+
+    claude = %{ctx.req | "agent" => "claude"}
+    under_more = fn view -> for m <- view.models, m.overflow, do: m.label end
+    s = adjusted(ctx.scope, %{models: rows})
+    assert {:ok, draft} = Options.describe(s, claude)
+    assert under_more.(draft) == ["meadow-pinned", "meadow-older"]
+
+    configured = adjusted(ctx.scope, %{default_model: "meadow-4-9", models: rows})
+    assert {:ok, view} = Options.describe(configured, claude)
+    assert under_more.(view) == ["meadow-older"]
+
+    {session, _} = continuation(ctx, "claude", "meadow-4-9")
+    assert {:ok, continued} = Options.describe(s, Map.put(claude, "task_id", session.task_id))
+    assert under_more.(continued) == ["meadow-older"]
+  end
+
+  # Claude Code 2.1.353's own list: a session on the model the `default` and
+  # `opus` aliases resolve to keeps both on top, and a session on a pinned
+  # older model keeps that row on top though the CLI puts it under More
+  # models.
+  test "Claude Code's own list keeps the model a session runs on top", ctx do
+    capture = Path.expand("../../fixtures/harness/claude_2_1_353_initialize_models.json", __DIR__)
+    rows = capture |> File.read!() |> Jason.decode!() |> ClaudeHost.models()
+    s = adjusted(ctx.scope, %{default_model: nil, models: rows})
+    claude = %{ctx.req | "agent" => "claude"}
+    pinned = for %{overflow: true, label: label} <- rows, do: label
+
+    labels = fn view, overflow -> for m <- view.models, m.overflow == overflow, do: m.label end
+
+    on = fn model ->
+      {session, _} = continuation(ctx, "claude", model)
+      assert {:ok, view} = Options.describe(s, Map.put(claude, "task_id", session.task_id))
+      assert view.effective_model == model
+      view
+    end
+
+    current = on.("claude-opus-5-5")
+    assert ["Default (recommended)", "Opus 5.5"] -- labels.(current, false) == []
+    assert labels.(current, true) == pinned
+    older = on.("claude-opus-4-8")
+    assert "Opus 4.8" in labels.(older, false)
+    assert labels.(older, true) == pinned -- ["Opus 4.8"]
   end
 
   # One session of `vendor` whose model is `model`, and the label its list
