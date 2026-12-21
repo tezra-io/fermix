@@ -114,7 +114,11 @@ listing reads, and the owner's rename of a session at its CLI), each one
 exchange bounded by its own limit that runs no turn and records no process
 group (`worker_manager.ex` `record_group/3`), so none holds a slot. A Claude
 Code rename holds the task's owner while it runs (`rename.ex`), so no turn of
-that task starts beside it, and a session kept loaded unloads first.
+that task starts beside it, and a session kept loaded unloads first. A title
+Claude Code still makes for a new session as its turn ends holds up no Send: the
+session rests as with nothing running (`claude.ex` `quiet?/1`), the title's
+answer wakes nothing (`live.ex` `kept/2`), and any unload ends it with the
+process.
 
 **Findings:** a fenced row held no slot (`admission.ex` `count/2` skipped
 `state='fenced'`), so a group that outlived its worker ran outside the limit;

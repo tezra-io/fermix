@@ -37,19 +37,23 @@
 (*    its own limit that runs no turn and records no process group         *)
 (*    (record_group/3), so none holds a slot; a Claude Code rename holds   *)
 (*    the task's owner while it runs, so no turn of that task starts       *)
-(*    beside it, and a session kept loaded unloads first.                  *)
+(*    beside it, and a session kept loaded unloads first;                  *)
+(*  - a title Claude Code still makes for a new session as its turn ends:  *)
+(*    it holds up no Send, so the session rests as with nothing running    *)
+(*    (claude.ex quiet?/1), its answer wakes nothing (live.ex kept/2), and *)
+(*    any unload ends it with the process.                                 *)
 (*                                                                         *)
 (* One step = one indivisible thing in the code: one store transaction,   *)
 (* one GenServer callback, or one effect at the platform.                  *)
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ 7736de8be2a9
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 87eb37fd8b71
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 9f87ef3189a2
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ d2efd7107b10
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 832971d04983
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ b6bff5c1968e
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 702699861419
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ a42bc03f6804
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ a8da1240cb95
-\* SOURCE: apps/fermix_coding/lib/fermix_coding/claude.ex @ dff64866c2a9
+\* SOURCE: apps/fermix_coding/lib/fermix_coding/claude.ex @ 9db8e9c5215e
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
