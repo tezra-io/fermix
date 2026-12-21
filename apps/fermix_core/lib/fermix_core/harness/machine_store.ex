@@ -690,14 +690,17 @@ defmodule FermixCore.Harness.MachineStore do
 
   # Before anything is written, journal mode included, as `memory.db` is: a
   # store a newer engine left is refused by its floor (`StoreFloor`) as it is.
+  # Migrations run with foreign keys off and check them before they commit
+  # (`Sql.migrate/1`); every operation after runs with them on.
   defp ready(conn, file) do
     with :ok <- Sql.readable(conn),
          :ok <-
            Sqlite3.execute(
              conn,
-             "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;"
+             "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=OFF;"
            ),
-         :ok <- migrate(conn) do
+         :ok <- migrate(conn),
+         :ok <- Sqlite3.execute(conn, "PRAGMA foreign_keys=ON;") do
       File.chmod(file, 0o600)
     end
   end

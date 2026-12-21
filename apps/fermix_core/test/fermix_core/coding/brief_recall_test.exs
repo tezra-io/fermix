@@ -154,7 +154,7 @@ defmodule FermixCore.Coding.BriefRecallTest do
     ctx = BriefRecall.prepare(c.msg, c.ctx, c.opts)
     text = lookup(ctx)
     assert text =~ "Delay the rollout." and text =~ "Agent"
-    refute text =~ c.source.account_id
+    refute text =~ c.account
     capability = Builtin.from_tool_module(CodingBrief)
     assert capability.policy_class == :read_only
     assert capability.metadata.private_result?

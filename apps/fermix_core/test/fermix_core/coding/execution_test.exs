@@ -337,7 +337,6 @@ defmodule FermixCore.Coding.ExecutionTest do
       "text" => "one confidential instruction",
       "intent" => "start",
       "agent" => "codex",
-      "account_id" => "userA",
       "folder_id" => folder,
       "expected_rev" => 0
     }
@@ -359,7 +358,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     view
   end
 
-  test "opening a draft launches nothing and an invalid target, account or stale grant never writes",
+  test "opening a draft launches nothing and an invalid target or stale grant never writes",
        ctx do
     s = ctx.phone
     {draft, grant} = draft(s)
@@ -370,9 +369,6 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:ok, %{"approved" => true}} = Service.call(s, grant)
     assert {:error, :request_conflict} = Service.call(s, Map.put(grant, "folder_id", "other"))
 
-    assert {:error, :account_changed} =
-             Service.call(s, %{draft | "account_id" => "other", "request_id" => "alien"})
-
     assert {:error, :expired_action} =
              Service.call(s, %{draft | "action_window" => "old", "request_id" => "expired"})
 
@@ -380,7 +376,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     refute File.exists?(Path.join(ctx.project, "starts"))
   end
 
-  test "the launch check uses the selected worker and rejects account drift before preparing a driver",
+  test "a Send after the CLI signs in to another account launches under it, checked on the selected worker",
        ctx do
     {req, grant} = draft(ctx.phone)
     assert {:ok, _} = Service.call(ctx.phone, grant)
@@ -388,41 +384,26 @@ defmodule FermixCore.Coding.ExecutionTest do
     parent = self()
 
     check = fn "codex", opts ->
-      send(parent, {:verified, opts[:worker], opts[:expected_account]})
-      %{ready: true, account_id: "changed"}
+      send(parent, {:verified, opts[:worker]})
+      %{vendor: "codex", ready: true, state: :ready, account_id: "changed"}
     end
 
-    s = %{
-      ctx.phone
-      | opts:
-          Keyword.merge(ctx.opts,
-            check: check,
-            prepare: fn _, _, _ -> flunk("driver prepared under another account") end
-          )
-    }
-
-    assert {:error, :account_changed} = Service.call(s, req)
-    assert_received {:verified, ^expected, "userA"}
-    assert %{status: :stopped} = WorkerManager.status(expected)
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :check, check)}
+    assert {:ok, %{"task_id" => task}} = Service.call(s, req)
+    assert_received {:verified, ^expected}
+    assert_receive {:coding_activity, _, ^task, :needs_input}, 15_000
   end
 
-  test "one cannot switch profiles under a currently running provider", ctx do
+  test "another CLI login while a turn runs leaves the turn to its owner", ctx do
     {_, receipt} = launch(ctx.phone)
     other = fn v, _ -> %{vendor: v, ready: true, state: :ready, account_id: "B"} end
     desktop = %{ctx.desktop | opts: Keyword.put(ctx.opts, :check, other)}
 
-    assert {:ok, %{"state" => "account_changed", "account_revision" => rev}} =
+    assert {:ok, %{"ready" => true, "state" => "ready"}} =
              Service.call(desktop, request(desktop, "check", %{"agent" => "codex"}))
 
-    bind =
-      request(desktop, "rebind", %{"agent" => "codex", "account_id" => "B", "expected_rev" => rev})
-
-    assert {:error, :turn_active} = Service.call(desktop, bind)
-    # The original owner can verify the account, answer or stop the same turn.
-    assert {:ok, %{"ready" => true}} =
-             Service.call(ctx.phone, request(ctx.phone, "check", %{"agent" => "codex"}))
-
     view = detail(ctx.phone, receipt["task_id"])
+    assert view["active_turn_id"] == receipt["turn_id"]
 
     stop =
       request(ctx.phone, "cancel", %{
@@ -640,7 +621,7 @@ defmodule FermixCore.Coding.ExecutionTest do
 
   # The session's options, then a Send with the policy they carry.
   defp claude_options(s, row) do
-    fields = Map.take(row, ~w(task_id agent folder_id)) |> Map.put("account_id", "userA")
+    fields = Map.take(row, ~w(task_id agent folder_id))
     send!(s, request(s, "options", fields))
   end
 
@@ -817,20 +798,14 @@ defmodule FermixCore.Coding.ExecutionTest do
   defp names(ctx),
     do: read_requests(ctx.opts[:home], "names") |> Enum.map(& &1["params"])
 
-  # The client with that CLI installed, every check and probe run for real;
-  # the check reads the CLI's own account and names it as the fixture's.
+  # The client with that CLI installed, every check and probe run for real.
   defp codex_client(ctx) do
     vendor = codex_vendor(ctx)
 
-    check = fn agent, opts ->
-      case Host.check(agent, Keyword.delete(opts, :expected_account)) do
-        %{ready: true} = ready -> %{ready | account_id: "userA"}
-        other -> other
-      end
-    end
-
     opts =
-      ctx.opts |> Keyword.delete(:prepare) |> Keyword.merge(vendor_opts: vendor, check: check)
+      ctx.opts
+      |> Keyword.delete(:prepare)
+      |> Keyword.merge(vendor_opts: vendor, check: &Host.check/2)
 
     %{ctx.phone | opts: opts}
   end
@@ -842,7 +817,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     s = codex_client(ctx)
     {start, grant} = draft(s)
     send!(s, grant)
-    fields = Map.take(start, ~w(agent account_id folder_id))
+    fields = Map.take(start, ~w(agent folder_id))
     view = send!(s, request(s, "options", fields))
 
     choice = %{
@@ -895,7 +870,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     git(ctx.project, who ++ ~w(commit -qm initial))
     {start, grant} = draft(s)
     send!(s, grant)
-    fields = Map.take(start, ~w(agent account_id folder_id))
+    fields = Map.take(start, ~w(agent folder_id))
     view = send!(s, request(s, "options", fields))
 
     choice =
@@ -1334,13 +1309,9 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:ok, %{"notices" => rows}} = Service.call(s, request(s, "inbox"))
     assert Enum.sort(Enum.map(rows, & &1["kind"])) == ["failed", "login"]
 
-    wrong = fn v, _ -> %{vendor: v, account_id: "other", ready: true, state: :ready} end
     check = request(s, "check", %{"agent" => "codex"})
-
-    assert {:ok, %{"state" => "account_changed"}} =
-             Service.call(%{s | opts: Keyword.put(s.opts, :check, wrong)}, check)
-
-    assert {:ok, %{"ready" => true, "account_id" => "userA"}} = Service.call(s, check)
+    assert {:ok, %{"ready" => true} = agent} = Service.call(s, check)
+    refute Map.has_key?(agent, "account_id")
     assert {:ok, %{"notices" => [%{"kind" => "failed"}]}} = Service.call(s, request(s, "inbox"))
     assert {:ok, ^original} = Service.call(s, draft)
     sent = Path.join(ctx.project, "sent")
@@ -1598,7 +1569,6 @@ defmodule FermixCore.Coding.ExecutionTest do
         "intent" => "review_once",
         "task_id" => "task_01",
         "text" => "Review it",
-        "reviewer_id" => "claude",
         "source_turn_id" => "turn_01",
         "preview_id" => "preview_01",
         "preview_digest" => "digest_01",
@@ -1809,7 +1779,7 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     options =
       first
-      |> Map.take(~w(agent account_id folder_id))
+      |> Map.take(~w(agent folder_id))
       |> then(&request(ctx.phone, "options", &1))
 
     assert {:error, :config_unverifiable} = Service.call(ctx.phone, options)
@@ -1855,7 +1825,6 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     op =
       request(ctx.phone, "options", %{
-        "account_id" => "userA",
         "agent" => "claude",
         "folder_id" => first["folder_id"]
       })
@@ -2139,7 +2108,6 @@ defmodule FermixCore.Coding.ExecutionTest do
       "text" => "one confidential instruction",
       "intent" => "start",
       "agent" => "codex",
-      "account_id" => "userA",
       "folder_id" => app,
       "expected_rev" => 0
     }
@@ -3009,7 +2977,6 @@ defmodule FermixCore.Coding.ExecutionTest do
       "spec_digest" => digest,
       "source_revision" => rev,
       "agent" => "claude",
-      "account_id" => "userA",
       "text" => "Implement this."
     }
 
@@ -3172,8 +3139,7 @@ defmodule FermixCore.Coding.ExecutionTest do
         "expected_rev" => preview["expected_rev"],
         "source_turn_id" => r["turn_id"],
         "preview_id" => view["preview_id"],
-        "preview_digest" => view["preview_digest"],
-        "reviewer_id" => "userA"
+        "preview_digest" => view["preview_digest"]
       })
 
     {scope, confirm, code}
@@ -3257,7 +3223,7 @@ defmodule FermixCore.Coding.ExecutionTest do
         request(
           s,
           "review_options",
-          Map.merge(task, %{"agent" => vendor, "account_id" => "userA"})
+          Map.put(task, "agent", vendor)
         )
       )
 
@@ -3265,7 +3231,6 @@ defmodule FermixCore.Coding.ExecutionTest do
       "task_id" => r["task_id"],
       "expected_rev" => revision,
       "source_turn_id" => r["turn_id"],
-      "reviewer_id" => "userA",
       "agent" => vendor,
       "model_id" => hd(opts["models"])["id"],
       "policy_revision" => opts["policy_revision"],

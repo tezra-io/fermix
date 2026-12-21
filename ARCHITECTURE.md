@@ -1637,8 +1637,10 @@ shrink.
 A Code session whose turn completed with nothing running and no card
 stays loaded for ten minutes (`Executor.Live`): its reservation turns
 `idle`, keeps its slot and gives up its write roots, and a follow-up Send
-with the same choices runs in the same CLI process once the workspace,
-access and account are checked again. At the limit the begin's
+with the same choices runs in the same CLI process once the workspace
+and access are checked again and the CLI is still signed in to the account
+it loaded under; after a switch the Send loads the session afresh. At the
+limit the begin's
 transaction rolls back and, in the same store call,
 `Admission.displacing/2` marks the longest-idle session `releasing`, still
 counted; `MachineStore` sends `{:unload, generation}` to the owner it
@@ -1725,7 +1727,16 @@ accepts Continue. `Coding.Home.Route` sends a linked request over the existing
 computer connection. `Coding.Home.Requests` preserves an uncertain result until
 the original executor can answer a status query. On the execution computer
 `Coding.Executor.Index` tracks CLI history and `Coding.Executor.Live` owns the interactive
-turn. Disconnecting a subscriber leaves that turn running. Private project
+turn. Disconnecting a subscriber leaves that turn running. Code follows
+whatever account the CLI is signed in to: sessions, sources and saved
+permissions carry no account, so a switch never pauses Code or hides a
+session, and only the sign-in alert (`Coding.Store.LoginStatus`) names the
+current account. A sign-out keeps the source and its sessions listed and
+watched and refuses only a turn; only `not_permitted` removes a source. A
+sign-in change re-checks the CLI without pausing anything, and every
+check, options read, Send and review records what it found
+(`{:login, ...}`), so a switch in Claude Code's macOS keychain moves the
+alert too. Private project
 summaries recheck their recipients on each provider attempt. The capability's
 `private_result?` flag excludes that content from telemetry and compaction.
 

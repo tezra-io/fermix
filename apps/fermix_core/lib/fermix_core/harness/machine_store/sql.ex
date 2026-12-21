@@ -41,7 +41,10 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   # column with no default that an engine without it never reads, which
   # reads the CLI's own write of the name as another app's as before:
   # floor 0. 25 keeps each session's Git state, a column with no default
-  # that an engine without it never reads: floor 0.
+  # that an engine without it never reads: floor 0. 26 keys sessions,
+  # sources, preferences and discovery without the CLI's account, merging
+  # the rows a session had under two accounts; an engine without it asks
+  # for the account column it dropped: floor 26.
   @migrations [
     {2, 2, &Schema.device/0},
     {3, 0, &Schema.catalog/0},
@@ -66,7 +69,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     {22, 0, &Schema.quiet_hold/0},
     {23, 0, &Schema.owner_titles/0},
     {24, 0, &Schema.rename_marks/0},
-    {25, 0, &Schema.git_state/0}
+    {25, 0, &Schema.git_state/0},
+    {26, 26, &Schema.any_account/0}
   ]
   @schema_version elem(List.last(@migrations), 0)
   @floors Map.new([{1, 0} | Enum.map(@migrations, fn {v, floor, _ddl} -> {v, floor} end)])
@@ -119,12 +123,26 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   defp advance(conn, versions) do
     pending = Enum.reject(@migrations, fn {v, _floor, _ddl} -> [v] in versions end)
 
-    Enum.reduce_while(pending, :ok, fn {v, _floor, ddl}, :ok ->
-      case install(conn, v, ddl.()) do
-        :ok -> {:cont, :ok}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
+    result =
+      Enum.reduce_while(pending, :ok, fn {v, _floor, ddl}, :ok ->
+        case install(conn, v, ddl.()) do
+          :ok -> {:cont, :ok}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+      end)
+
+    if result == :ok and pending != [], do: references(conn), else: result
+  end
+
+  # Migrations run with foreign keys off, so a table others reference can be
+  # rebuilt (26) without cascading deletes; before they commit, every
+  # reference must still hold.
+  defp references(conn) do
+    case query_all(conn, "PRAGMA foreign_key_check", []) do
+      {:ok, []} -> :ok
+      {:ok, [first | _]} -> {:error, {:foreign_key_check, first}}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   defp install(conn, version, schema) do

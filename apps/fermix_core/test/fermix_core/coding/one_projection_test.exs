@@ -56,7 +56,6 @@ defmodule FermixCore.Coding.OneProjectionTest do
 
     task = %{
       task_id: "t",
-      account_id: "me",
       native_id: @id,
       agent: "claude",
       source_path: file,
@@ -138,7 +137,7 @@ defmodule FermixCore.Coding.OneProjectionTest do
     }
 
     opts = codex_history(ctx.root, %{"id" => "turn-1", "items" => [owner | done]})
-    task = %{task_id: "t", account_id: "me", native_id: "session", agent: "codex", cwd: nil}
+    task = %{task_id: "t", native_id: "session", agent: "codex", cwd: nil}
 
     for client <- [:desktop, :phone] do
       assert {:ok, %{items: items}} = History.page(task, client, %{}, opts)

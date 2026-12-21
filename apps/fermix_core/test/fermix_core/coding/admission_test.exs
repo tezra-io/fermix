@@ -79,7 +79,6 @@ defmodule FermixCore.Coding.AdmissionTest do
       task_id: "task_" <> id,
       turn_id: "turn_" <> id,
       agent: "codex",
-      account_id: "a",
       project_id: "project",
       folder_id: "folder_" <> id,
       title: "A small task"

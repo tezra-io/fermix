@@ -21,7 +21,7 @@ defmodule FermixCore.Coding.Store.Turn do
   def execute(conn, {:begin, %{source: :code, roots: [root | _], action: action} = claim})
       when action in ~w(start build continue fork review_once) and is_binary(root) do
     fields = ~w(home owner actor request_id generation holder digest task_id turn_id
-                folder_id cwd profile agent account_id)a
+                folder_id cwd profile agent)a
 
     with true <- Enum.all?(fields, &is_binary(claim[&1])),
          true <- is_integer(claim[:expected_rev]) and is_integer(claim[:folder_revision]),
@@ -200,12 +200,12 @@ defmodule FermixCore.Coding.Store.Turn do
 
   defp check_task(conn, %{roots: [root | _]} = c) do
     sql = """
-    SELECT t.revision,t.primary_thread,h.vendor,h.account_id,t.worktree_root,t.folder_id
+    SELECT t.revision,t.primary_thread,h.vendor,t.worktree_root,t.folder_id
     FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
     WHERE t.home=? AND t.owner=? AND t.task_id=?
     """
 
-    binding = [c.expected_rev, c.holder, c.agent, c.account_id, root, c.folder_id]
+    binding = [c.expected_rev, c.holder, c.agent, root, c.folder_id]
 
     case DB.query_all(conn, sql, [c.home, c.owner, c.task_id]) do
       {:ok, [[rev | _]]} when rev != c.expected_rev ->
@@ -274,15 +274,14 @@ defmodule FermixCore.Coding.Store.Turn do
 
   defp add_thread(conn, c, role) do
     sql = """
-    INSERT INTO coding_threads(thread_id,task_id,vendor,account_id,role,model,mode,source,parent_turn)
-    VALUES(?,?,?,?,?,?,?,'code',?)
+    INSERT INTO coding_threads(thread_id,task_id,vendor,role,model,mode,source,parent_turn)
+    VALUES(?,?,?,?,?,?,'code',?)
     """
 
     DB.execute(conn, sql, [
       c.holder,
       c.task_id,
       c.agent,
-      c.account_id,
       role,
       nil,
       nil,

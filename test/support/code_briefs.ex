@@ -10,6 +10,9 @@ defmodule FermixTestSupport.CodeBriefs do
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
 
+  # The account the fake CLI is signed in to, which no brief may name.
+  @account "cli_account_7f3c"
+
   @doc "One granted repository per name; the first name is the project `c.project` names."
   @spec start!([String.t()]) :: map()
   def start!(names \\ ["Checkout"]) when is_list(names) and names != [] do
@@ -38,7 +41,10 @@ defmodule FermixTestSupport.CodeBriefs do
         id: make_ref()
       )
 
-    check = fn vendor, _ -> %{vendor: vendor, account_id: "cli", ready: true, state: :ready} end
+    check = fn vendor, _ ->
+      %{vendor: vendor, account_id: @account, ready: true, state: :ready}
+    end
+
     test = self()
 
     key = %{
@@ -108,6 +114,7 @@ defmodule FermixTestSupport.CodeBriefs do
       projects: projects,
       store: store,
       source: source,
+      account: @account,
       key: key,
       now: now
     }

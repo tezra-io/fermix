@@ -124,8 +124,7 @@
         "access_inherited",
         "access_required",
         "access_revoked",
-        "account_changed",
-        "account_checking",
+        "agent_not_set_up",
         "already_consumed",
         "already_resolved",
         "already_terminal",
@@ -3729,7 +3728,6 @@
             "executor_id",
             "binding_revision",
             "agent",
-            "account_id",
             "folder_id",
             "folder_revision"
           ],
@@ -3747,10 +3745,6 @@
                 "claude",
                 "codex"
               ]
-            },
-            "account_id": {
-              "type": "string",
-              "minLength": 1
             },
             "folder_id": {
               "type": "string",
@@ -4606,7 +4600,6 @@
             "executor_id",
             "binding_revision",
             "agent",
-            "account_id",
             "folder_id",
             "folder_revision",
             "task_id",
@@ -4626,10 +4619,6 @@
                 "claude",
                 "codex"
               ]
-            },
-            "account_id": {
-              "type": "string",
-              "minLength": 1
             },
             "folder_id": {
               "type": "string",
@@ -5612,7 +5601,6 @@
       "enum": [
         "ready",
         "expiring",
-        "account_changed",
         "expired",
         "forbidden",
         "missing",
@@ -5668,10 +5656,6 @@
             "api"
           ]
         },
-        "account_id": {
-          "type": "string",
-          "minLength": 1
-        },
         "account_label": {
           "type": "string",
           "minLength": 1
@@ -5683,10 +5667,6 @@
         "version": {
           "type": "string",
           "minLength": 1
-        },
-        "account_revision": {
-          "type": "integer",
-          "minimum": 0
         }
       }
     },
@@ -6077,9 +6057,6 @@
         "agent": {
           "$ref": "#/$defs/agent"
         },
-        "account_id": {
-          "$ref": "#/$defs/id"
-        },
         "folder_id": {
           "$ref": "#/$defs/id"
         },
@@ -6118,7 +6095,6 @@
         "action_window",
         "intent",
         "agent",
-        "account_id",
         "folder_id",
         "text"
       ]
@@ -6153,9 +6129,6 @@
         },
         "agent": {
           "$ref": "#/$defs/agent"
-        },
-        "account_id": {
-          "$ref": "#/$defs/id"
         },
         "folder_id": {
           "$ref": "#/$defs/id"
@@ -6204,7 +6177,6 @@
         "action_window",
         "intent",
         "agent",
-        "account_id",
         "folder_id",
         "text",
         "project_id",
@@ -6380,9 +6352,6 @@
         "text": {
           "$ref": "#/$defs/text"
         },
-        "reviewer_id": {
-          "$ref": "#/$defs/id"
-        },
         "source_turn_id": {
           "$ref": "#/$defs/id"
         },
@@ -6404,7 +6373,6 @@
         "intent",
         "task_id",
         "text",
-        "reviewer_id",
         "source_turn_id",
         "preview_id",
         "preview_digest"
@@ -7213,9 +7181,6 @@
         "agent": {
           "$ref": "#/$defs/agent"
         },
-        "account_id": {
-          "$ref": "#/$defs/id"
-        },
         "folder_id": {
           "$ref": "#/$defs/id"
         },
@@ -7233,7 +7198,6 @@
         "executor_id",
         "binding_revision",
         "agent",
-        "account_id",
         "folder_id"
       ]
     },
@@ -7265,9 +7229,6 @@
         "agent": {
           "$ref": "#/$defs/agent"
         },
-        "account_id": {
-          "$ref": "#/$defs/id"
-        },
         "folder_id": {
           "$ref": "#/$defs/id"
         },
@@ -7287,7 +7248,6 @@
         "expected_rev",
         "action_window",
         "agent",
-        "account_id",
         "folder_id",
         "policy_revision",
         "permission_id"
@@ -7320,9 +7280,6 @@
         },
         "agent": {
           "$ref": "#/$defs/agent"
-        },
-        "account_id": {
-          "$ref": "#/$defs/id"
         }
       },
       "required": [
@@ -8338,9 +8295,6 @@
         "agent": {
           "$ref": "#/$defs/agent"
         },
-        "account_id": {
-          "$ref": "#/$defs/id"
-        },
         "cursor": {
           "$ref": "#/$defs/cursor"
         }
@@ -8352,8 +8306,7 @@
         "executor_id",
         "binding_revision",
         "task_id",
-        "agent",
-        "account_id"
+        "agent"
       ]
     },
     {
@@ -8385,9 +8338,6 @@
           "$ref": "#/$defs/id"
         },
         "source_turn_id": {
-          "$ref": "#/$defs/id"
-        },
-        "reviewer_id": {
           "$ref": "#/$defs/id"
         },
         "agent": {
@@ -8425,7 +8375,6 @@
         "action_window",
         "task_id",
         "source_turn_id",
-        "reviewer_id",
         "agent",
         "model_id",
         "policy_revision",
@@ -9024,50 +8973,6 @@
         "executor_id",
         "binding_revision",
         "cursor"
-      ]
-    },
-    {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "type": {
-          "const": "coding_rebind"
-        },
-        "coding_v": {
-          "const": 1
-        },
-        "request_id": {
-          "$ref": "#/$defs/id"
-        },
-        "executor_id": {
-          "$ref": "#/$defs/id"
-        },
-        "binding_revision": {
-          "$ref": "#/$defs/rev"
-        },
-        "expected_rev": {
-          "$ref": "#/$defs/rev"
-        },
-        "action_window": {
-          "$ref": "#/$defs/id"
-        },
-        "agent": {
-          "$ref": "#/$defs/agent"
-        },
-        "account_id": {
-          "$ref": "#/$defs/id"
-        }
-      },
-      "required": [
-        "type",
-        "coding_v",
-        "request_id",
-        "executor_id",
-        "binding_revision",
-        "expected_rev",
-        "action_window",
-        "agent",
-        "account_id"
       ]
     },
     {

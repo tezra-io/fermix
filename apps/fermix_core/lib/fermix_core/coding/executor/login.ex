@@ -165,9 +165,11 @@ defmodule FermixCore.Coding.Executor.Login do
     end
   end
 
+  # Code follows whatever account the CLI is signed in to, so the finished
+  # sign-in names it only by its label, as a check does.
   defp verify(conn, opts) do
     case Host.codex(CodexRPC.call(conn, 4, "account/read", %{refreshToken: false}), opts) do
-      %{ready: true} = verified -> {:ok, verified}
+      %{ready: true} = verified -> {:ok, Map.delete(verified, :account_id)}
       %{state: error} -> {:error, error}
     end
   end

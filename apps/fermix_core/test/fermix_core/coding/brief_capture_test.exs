@@ -126,7 +126,6 @@ defmodule FermixCore.Coding.BriefCaptureTest do
       "text" => text,
       "intent" => "start",
       "agent" => "codex",
-      "account_id" => "userA",
       "folder_id" => ctx.folder,
       "expected_rev" => 0
     })

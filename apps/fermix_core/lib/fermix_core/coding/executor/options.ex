@@ -1,8 +1,9 @@
 defmodule FermixCore.Coding.Executor.Options do
   @moduledoc """
-  Owner-visible native choices. Each choice belongs to one host, account,
-  approved folder and configuration revision. A preference is a local
-  setting. A draft override never writes provider or Fermix configuration.
+  Owner-visible native choices. Each choice belongs to one host, approved
+  folder and configuration revision, under whatever account the CLI is
+  signed in to. A preference is a local setting. A draft override never
+  writes provider or Fermix configuration.
   """
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.ConfigReview
@@ -78,7 +79,6 @@ defmodule FermixCore.Coding.Executor.Options do
       target =
         Map.merge(task, %{
           agent: req["agent"],
-          account_id: req["account_id"] || req["reviewer_id"],
           folder_revision: folder.revision,
           native_id: nil,
           model_provider: nil,
@@ -122,12 +122,16 @@ defmodule FermixCore.Coding.Executor.Options do
          {:ok, info} <- look(s, t),
          :ok <- fresh(info.view, req),
          {:ok, p} <- permission(info.view, req["permission_id"]) do
-      catalog(s, {:save_preference, s, t.agent, t.account_id, req["expected_rev"], p})
+      catalog(s, {:save_preference, s, t.agent, req["expected_rev"], p})
     end
   end
 
-  @doc "The launch plan of a Send, and the host facts it was built from."
-  @spec prepare(map(), map(), map()) :: {:ok, map(), map()} | {:error, term()}
+  @doc """
+  The launch plan of a Send, the host facts it was built from and the
+  account the CLI was signed in to when they were read.
+  """
+  @spec prepare(map(), map(), map()) ::
+          {:ok, map(), map(), String.t() | nil} | {:error, term()}
   def prepare(t, req, s) when is_map(t) and is_map(req) and is_map(s) do
     with {:ok, info} <- look(s, t),
          :ok <- fresh(info.view, req),
@@ -142,7 +146,7 @@ defmodule FermixCore.Coding.Executor.Options do
       }
 
       with {:ok, plan} <- Provider.plan(t, info.host, selected, vendor_opts(s)),
-           do: {:ok, plan, info.host}
+           do: {:ok, plan, info.host, info.login}
     end
   end
 
@@ -199,9 +203,7 @@ defmodule FermixCore.Coding.Executor.Options do
 
   defp target(s, %{"task_id" => id} = req) do
     with {:ok, task} <- catalog(s, {:open, s, id}),
-         true <-
-           task.agent == req["agent"] and task.account_id == req["account_id"] and
-             task.folder_id == req["folder_id"],
+         true <- task.agent == req["agent"] and task.folder_id == req["folder_id"],
          true <- task.holder != "managed",
          :ok <- Folders.recheck(task, s, s.opts),
          {:ok, folder} <- catalog(s, {:folder, s, task.folder_id}) do
@@ -212,13 +214,12 @@ defmodule FermixCore.Coding.Executor.Options do
     end
   end
 
-  defp target(s, %{"folder_id" => id, "agent" => v, "account_id" => account}) do
+  defp target(s, %{"folder_id" => id, "agent" => v}) do
     with {:ok, %{approved: true} = folder} <- catalog(s, {:folder, s, id}),
          {:ok, %{folder_id: ^id} = task} <- Folders.folder(folder.cwd, s, s.opts) do
       {:ok,
        Map.merge(task, %{
          agent: v,
-         account_id: account,
          native_id: nil,
          folder_revision: folder.revision
        })}
@@ -228,20 +229,36 @@ defmodule FermixCore.Coding.Executor.Options do
     end
   end
 
-  @doc "Verify the current CLI login on the same worker and profile used to prepare the launch."
+  @doc """
+  Check the CLI's login on the same worker and profile used to prepare the
+  launch: whatever account it is signed in to runs it. What the check found
+  is recorded as the Index records its own (`{:login, ...}`), so a switch no
+  sign-in file shows, such as Claude Code's in the macOS keychain, still
+  moves the sign-in alert to the account signed in now.
+  """
   @spec account(map(), map()) :: {:ok, map(), keyword()} | {:error, term()}
-  def account(%{opts: options} = s, %{account_id: id, agent: agent})
-      when is_binary(agent) and is_binary(id) and is_list(options) do
+  def account(%{opts: options} = s, %{agent: agent}) when is_binary(agent) and is_list(options) do
     check = Keyword.get(options, :check, &Host.check/2)
-    opts = Keyword.put(vendor_opts(s), :expected_account, id)
+    opts = vendor_opts(s)
+    found = check.(agent, opts)
 
-    case check.(agent, opts) do
-      %{ready: true, account_id: ^id} = login -> {:ok, login, opts}
-      %{ready: false, state: state} -> {:error, refusal(state)}
-      {:error, reason} -> {:error, reason}
-      _ -> {:error, :account_changed}
+    with :ok <- record_login(s, agent, found) do
+      case found do
+        %{ready: true} = login -> {:ok, login, opts}
+        %{ready: false, state: state} -> {:error, refusal(state)}
+        {:error, reason} -> {:error, reason}
+      end
     end
   end
+
+  defp record_login(s, agent, %{} = found) do
+    case catalog(s, {:login, %{home: s.home, owner: s.owner, vendor: agent}, found}) do
+      {:ok, _} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp record_login(_s, _agent, {:error, _}), do: :ok
 
   # A check state with no operation word of its own reads as what it means
   # for a launch: a CLI that failed its check could not start, and one that
@@ -261,8 +278,8 @@ defmodule FermixCore.Coding.Executor.Options do
          {:ok, host} <- agent_facts(s, t, {login, Protocol.digest(files)}, opts),
          {:ok, named} <- catalog(s, {:model_labels, t.agent, ModelLabels.entries(host.models)}),
          :ok <- renamed(s, named),
-         {:ok, {pref, rev}} <- catalog(s, {:preference, s, t.agent, t.account_id}) do
-      {:ok, build(s, t, host, pref, rev, files)}
+         {:ok, {pref, rev}} <- catalog(s, {:preference, s, t.agent}) do
+      {:ok, Map.put(build(s, t, host, pref, rev, files), :login, login[:account_id])}
     end
   end
 
@@ -271,12 +288,14 @@ defmodule FermixCore.Coding.Executor.Options do
 
   # A session Fermix keeps loaded runs its next turn in the process these
   # facts describe, so no settings probe starts another one, but only while
-  # the project's settings are the ones it loaded with: a Send on any other
-  # unloads it and loads afresh (`Execution`), so the facts that key the
-  # options are the ones that load reads.
+  # the project's settings and the CLI's account are the ones it loaded
+  # with: a Send on any other unloads it and loads afresh (`Execution`), so
+  # the facts that key the options are the ones that load reads.
   defp agent_facts(s, t, {login, fingerprint}, opts) do
+    account = login[:account_id]
+
     case Live.loaded(s, t) do
-      %{host: %{} = host, fingerprint: ^fingerprint} ->
+      %{host: %{} = host, fingerprint: ^fingerprint, login: ^account} ->
         {:ok, host}
 
       _ ->
@@ -290,7 +309,6 @@ defmodule FermixCore.Coding.Executor.Options do
       Protocol.digest(%{
         executor: s.executor_id,
         link: s.binding_revision,
-        account: t.account_id,
         folder: t.folder_id,
         revision: t.folder_revision,
         agent: t.agent,
@@ -326,8 +344,7 @@ defmodule FermixCore.Coding.Executor.Options do
         |> Map.merge(%{id: id, efforts: efforts, permission_ids: permissions})
       end
 
-    binding =
-      Map.take(t, [:account_id, :folder_id, :folder_revision, :agent, :task_id, :revision])
+    binding = Map.take(t, [:folder_id, :folder_revision, :agent, :task_id, :revision])
 
     view =
       Map.merge(settings, %{

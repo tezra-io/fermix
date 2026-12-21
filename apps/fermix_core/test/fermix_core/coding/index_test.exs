@@ -22,7 +22,6 @@ defmodule FermixCore.Coding.IndexTest do
       vendor: "claude",
       home: "h",
       owner: "owner",
-      account_id: "work",
       generation: "binding",
       executor_id: id,
       dir: dir
@@ -76,6 +75,10 @@ defmodule FermixCore.Coding.IndexTest do
     }
   end
 
+  # A source as activation takes it: with the account the CLI is signed in
+  # to, which the store keeps for sign-in alerts and the index does not.
+  defp signed_in(s), do: Map.put(s, :account_id, "work")
+
   @id "10101010-2345-4789-b010-111111111111"
   defp file(ctx), do: Path.join([ctx.source.dir, "project", @id <> ".jsonl"])
 
@@ -108,7 +111,7 @@ defmodule FermixCore.Coding.IndexTest do
   test "a Codex rollout being written is looked at once it goes quiet, at most every 15 s",
        ctx do
     s = %{ctx.source | vendor: "codex"}
-    assert :ok = Index.activate(s, ctx.index)
+    assert :ok = Index.activate(signed_in(s), ctx.index)
     assert_receive {:reported, ^s, {:ok, _}}
     rollout = Path.join(ctx.source.dir, "rollout.jsonl")
     Index.hint(ctx.index, s, rollout)
@@ -133,7 +136,7 @@ defmodule FermixCore.Coding.IndexTest do
     s = ctx.source
     assert Index.status(ctx.index) == %{}
     refute_received {:observing, _}
-    assert :ok = Index.activate(s, ctx.index)
+    assert :ok = Index.activate(signed_in(s), ctx.index)
     assert_receive {:observing, ^s}
     assert_receive {:scan, ^s}
     assert_receive {:reported, ^s, {:ok, %{changed: 0}}}
@@ -174,16 +177,18 @@ defmodule FermixCore.Coding.IndexTest do
     index = start_supervised!(Supervisor.child_spec(child, id: :signed_out))
     profile = {s.home, s.owner, s.vendor}
     {:ok, _} = Registry.register(registry, :retained, profile)
-    assert :ok = Index.activate(s, index)
+    assert :ok = Index.activate(signed_in(s), index)
     assert_receive {:reported, ^s, {:ok, _}}
     refute_received :release
-    assert :ok = Index.suspend(profile, :signed_out, index)
+    assert :ok = Index.not_ready(profile, :signed_out, index)
     assert_receive :release
+    # The sessions stay, watched for the next sign-in.
+    assert %{^profile => _} = Index.status(index)
   end
 
   test "a session another app wrote to changes its row again when that minute ends", ctx do
     s = ctx.source
-    assert :ok = Index.activate(s, ctx.index)
+    assert :ok = Index.activate(signed_in(s), ctx.index)
     assert_receive {:reported, ^s, {:ok, %{changed: 0}}}
     assert %{lapse: nil} = :sys.get_state(ctx.index)
     File.write!(file(ctx), initial(ctx))
@@ -203,7 +208,7 @@ defmodule FermixCore.Coding.IndexTest do
 
   test "a minute's end the store could not take stays for the next end to cover", ctx do
     s = ctx.source
-    assert :ok = Index.activate(s, ctx.index)
+    assert :ok = Index.activate(signed_in(s), ctx.index)
     assert_receive {:reported, ^s, {:ok, %{changed: 0}}}
     File.write!(file(ctx), initial(ctx))
     Index.hint(ctx.index, s, file(ctx))
@@ -229,7 +234,7 @@ defmodule FermixCore.Coding.IndexTest do
     File.write!(file(ctx), initial(ctx))
     invalid = String.replace(file(ctx), @id, "99999999-2323-4123-b234-123456789abc")
     File.write!(invalid, "not json\n")
-    assert :ok = Index.activate(ctx.source, ctx.index)
+    assert :ok = Index.activate(signed_in(ctx.source), ctx.index)
     assert_receive {:reported, _, {:ok, %{changed: 1, coverage: :complete}}}, 10_000
     assert [_] = list(ctx)
     assert [%{agent: "claude", state: "complete"}] = coverage(ctx)
@@ -238,7 +243,7 @@ defmodule FermixCore.Coding.IndexTest do
   @tag failing: 1
   test "a failed scan is retried on a schedule, and the list says why until one succeeds", ctx do
     s = ctx.source
-    assert :ok = Index.activate(s, ctx.index)
+    assert :ok = Index.activate(signed_in(s), ctx.index)
     assert_receive {:reported, ^s, {:error, :rpc_rejected}}
     assert {token, timer} = retry(ctx)
     assert [%{agent: "claude", state: "incomplete", reason: "list_failed"}] = coverage(ctx)
@@ -254,7 +259,7 @@ defmodule FermixCore.Coding.IndexTest do
   @tag failing: 10
   test "a scan that keeps failing is retried three times, then waits for a refresh", ctx do
     s = ctx.source
-    assert :ok = Index.activate(s, ctx.index)
+    assert :ok = Index.activate(signed_in(s), ctx.index)
     assert_receive {:reported, ^s, {:error, :rpc_rejected}}
 
     for bound <- [30_000, 120_000, 600_000] do
@@ -303,7 +308,7 @@ defmodule FermixCore.Coding.IndexTest do
        ctx do
     s = ctx.source
     index = watching(ctx, [:port, :port])
-    assert :ok = Index.activate(s, index)
+    assert :ok = Index.activate(signed_in(s), index)
     assert_receive {:watched, ^s, {:ok, [port]}}
     assert_receive {:reported, ^s, {:ok, %{coverage: :complete}}}, 10_000
 
@@ -330,7 +335,7 @@ defmodule FermixCore.Coding.IndexTest do
     s = ctx.source
     failed = {:error, :listener_unavailable}
     index = watching(ctx, [:port, failed, failed, failed])
-    assert :ok = Index.activate(s, index)
+    assert :ok = Index.activate(signed_in(s), index)
     assert_receive {:watched, ^s, {:ok, [port]}}
     assert_receive {:reported, ^s, {:ok, %{coverage: :complete}}}, 10_000
 
@@ -352,7 +357,7 @@ defmodule FermixCore.Coding.IndexTest do
     assert [%{state: "incomplete", reason: "watch_stopped"}] = coverage(ctx)
 
     # A refresh watches again from the start.
-    assert :ok = Index.activate(s, index)
+    assert :ok = Index.activate(signed_in(s), index)
     assert_receive {:watched, ^s, {:ok, [_]}}, 10_000
     assert %{watching: w, rewatch: nil, rewatches: 0} = watched(index)
     assert w in [:native, :starting]

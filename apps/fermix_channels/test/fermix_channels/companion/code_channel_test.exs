@@ -323,7 +323,6 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       "text" => text,
       "intent" => "start",
       "agent" => "codex",
-      "account_id" => "work",
       "folder_id" => folder["folder_id"],
       "expected_rev" => 0
     }
@@ -458,7 +457,6 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       "text" => "Match this screenshot.",
       "intent" => "start",
       "agent" => "codex",
-      "account_id" => "work",
       "folder_id" => folder["folder_id"],
       "expected_rev" => 0,
       "attach_ids" => ["shot_01"]
@@ -473,7 +471,6 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       "intent" => "review_once",
       "task_id" => "task_01",
       "text" => "Review it.",
-      "reviewer_id" => "claude",
       "source_turn_id" => "turn_01",
       "preview_id" => "preview_01",
       "preview_digest" => "digest_01",

@@ -1,7 +1,8 @@
 {
   "store": "coding.db",
   "floors": [
-    2
+    2,
+    26
   ],
   "tables": {
     "coding_agent_marks": {
@@ -75,16 +76,14 @@
       "home": "TEXT NOT NULL PRIMARY KEY 1",
       "owner": "TEXT NOT NULL PRIMARY KEY 2",
       "vendor": "TEXT NOT NULL PRIMARY KEY 3",
-      "account_id": "TEXT NOT NULL PRIMARY KEY 4",
-      "file_path": "TEXT NOT NULL PRIMARY KEY 5",
+      "file_path": "TEXT NOT NULL PRIMARY KEY 4",
       "stamp": "TEXT NOT NULL"
     },
     "coding_helpers": {
       "home": "TEXT NOT NULL PRIMARY KEY 1",
       "owner": "TEXT NOT NULL PRIMARY KEY 2",
       "vendor": "TEXT NOT NULL PRIMARY KEY 3",
-      "account_id": "TEXT NOT NULL PRIMARY KEY 4",
-      "native_id": "TEXT NOT NULL PRIMARY KEY 5",
+      "native_id": "TEXT NOT NULL PRIMARY KEY 4",
       "parent_id": "TEXT NOT NULL",
       "source": "TEXT NOT NULL",
       "observed_at": "INTEGER NOT NULL"
@@ -111,7 +110,6 @@
       "owner": "TEXT NOT NULL PRIMARY KEY 2",
       "vendor": "TEXT NOT NULL PRIMARY KEY 3",
       "account_id": "TEXT NOT NULL",
-      "revision": "INTEGER NOT NULL",
       "expires_at": "INTEGER",
       "alert_task": "TEXT",
       "alert_turn": "TEXT"
@@ -131,7 +129,6 @@
       "home": "TEXT NOT NULL PRIMARY KEY 1",
       "owner": "TEXT NOT NULL PRIMARY KEY 2",
       "vendor": "TEXT NOT NULL PRIMARY KEY 3",
-      "account_id": "TEXT NOT NULL PRIMARY KEY 4",
       "preference": "TEXT NOT NULL",
       "revision": "INTEGER NOT NULL"
     },
@@ -215,7 +212,6 @@
       "home": "TEXT NOT NULL PRIMARY KEY 1",
       "owner": "TEXT NOT NULL PRIMARY KEY 2",
       "vendor": "TEXT NOT NULL PRIMARY KEY 3",
-      "account_id": "TEXT NOT NULL PRIMARY KEY 4",
       "generation": "TEXT NOT NULL",
       "cursor": "TEXT",
       "observed_at": "INTEGER",
@@ -240,8 +236,7 @@
       "home": "TEXT NOT NULL PRIMARY KEY 1",
       "owner": "TEXT NOT NULL PRIMARY KEY 2",
       "vendor": "TEXT NOT NULL PRIMARY KEY 3",
-      "account_id": "TEXT NOT NULL PRIMARY KEY 4",
-      "native_id": "TEXT NOT NULL PRIMARY KEY 5"
+      "native_id": "TEXT NOT NULL PRIMARY KEY 4"
     },
     "coding_tasks": {
       "task_id": "TEXT PRIMARY KEY 1",
@@ -271,7 +266,6 @@
       "thread_id": "TEXT PRIMARY KEY 1",
       "task_id": "TEXT NOT NULL",
       "vendor": "TEXT NOT NULL",
-      "account_id": "TEXT NOT NULL",
       "native_id": "TEXT",
       "role": "TEXT NOT NULL",
       "model_provider": "TEXT",
@@ -370,12 +364,12 @@
       "triggers": {}
     },
     "coding_file_marks": {
-      "sql": "CREATE TABLE coding_file_marks (\n  home TEXT NOT NULL,owner TEXT NOT NULL,vendor TEXT NOT NULL,account_id TEXT NOT NULL,\n  file_path TEXT NOT NULL, stamp TEXT NOT NULL,\n  PRIMARY KEY(home,owner,vendor,account_id,file_path)\n)",
+      "sql": "CREATE TABLE coding_file_marks (\n  home TEXT NOT NULL,owner TEXT NOT NULL,vendor TEXT NOT NULL,\n  file_path TEXT NOT NULL, stamp TEXT NOT NULL,\n  PRIMARY KEY(home,owner,vendor,file_path)\n)",
       "indexes": {},
       "triggers": {}
     },
     "coding_helpers": {
-      "sql": "CREATE TABLE coding_helpers (\n  home TEXT NOT NULL,owner TEXT NOT NULL,vendor TEXT NOT NULL,account_id TEXT NOT NULL,\n  native_id TEXT NOT NULL,parent_id TEXT NOT NULL,source TEXT NOT NULL,observed_at INTEGER NOT NULL,\n  PRIMARY KEY(home,owner,vendor,account_id,native_id)\n)",
+      "sql": "CREATE TABLE \"coding_helpers\" (\n  home TEXT NOT NULL,owner TEXT NOT NULL,vendor TEXT NOT NULL,native_id TEXT NOT NULL,\n  parent_id TEXT NOT NULL,source TEXT NOT NULL,observed_at INTEGER NOT NULL,\n  PRIMARY KEY(home,owner,vendor,native_id)\n)",
       "indexes": {},
       "triggers": {}
     },
@@ -395,7 +389,7 @@
       "triggers": {}
     },
     "coding_login_status": {
-      "sql": "CREATE TABLE coding_login_status (\n  home TEXT NOT NULL, owner TEXT NOT NULL, vendor TEXT NOT NULL, account_id TEXT NOT NULL,\n  revision INTEGER NOT NULL, expires_at INTEGER, alert_task TEXT, alert_turn TEXT,\n  PRIMARY KEY(home,owner,vendor)\n)",
+      "sql": "CREATE TABLE coding_login_status (\n  home TEXT NOT NULL, owner TEXT NOT NULL, vendor TEXT NOT NULL, account_id TEXT NOT NULL,\n  expires_at INTEGER, alert_task TEXT, alert_turn TEXT,\n  PRIMARY KEY(home,owner,vendor)\n)",
       "indexes": {},
       "triggers": {}
     },
@@ -410,7 +404,7 @@
       "triggers": {}
     },
     "coding_permissions": {
-      "sql": "CREATE TABLE coding_permissions (\n  home TEXT NOT NULL,owner TEXT NOT NULL,vendor TEXT NOT NULL,account_id TEXT NOT NULL,\n  preference TEXT NOT NULL,revision INTEGER NOT NULL,\n  PRIMARY KEY(home,owner,vendor,account_id)\n)",
+      "sql": "CREATE TABLE \"coding_permissions\" (\n  home TEXT NOT NULL,owner TEXT NOT NULL,vendor TEXT NOT NULL,\n  preference TEXT NOT NULL,revision INTEGER NOT NULL,\n  PRIMARY KEY(home,owner,vendor)\n)",
       "indexes": {},
       "triggers": {}
     },
@@ -463,13 +457,13 @@
       "triggers": {}
     },
     "coding_sources": {
-      "sql": "CREATE TABLE coding_sources (\n  home TEXT NOT NULL, owner TEXT NOT NULL, vendor TEXT NOT NULL, account_id TEXT NOT NULL,\n  generation TEXT NOT NULL, cursor TEXT, observed_at INTEGER, coverage TEXT NOT NULL, reason TEXT,\n  PRIMARY KEY(home,owner,vendor,account_id)\n)",
+      "sql": "CREATE TABLE \"coding_sources\" (\n  home TEXT NOT NULL, owner TEXT NOT NULL, vendor TEXT NOT NULL,\n  generation TEXT NOT NULL, cursor TEXT, observed_at INTEGER, coverage TEXT NOT NULL, reason TEXT,\n  PRIMARY KEY(home,owner,vendor)\n)",
       "indexes": {},
       "triggers": {
-        "coding_brief_account": "CREATE TRIGGER coding_brief_account AFTER DELETE ON coding_sources BEGIN\n  DELETE FROM coding_brief_jobs WHERE home=old.home AND owner=old.owner AND task_id IN\n    (SELECT task_id FROM coding_threads WHERE vendor=old.vendor AND account_id=old.account_id);\nEND",
+        "coding_brief_source": "CREATE TRIGGER coding_brief_source AFTER DELETE ON coding_sources BEGIN\n  DELETE FROM coding_brief_jobs WHERE home=old.home AND owner=old.owner AND task_id IN\n    (SELECT task_id FROM coding_threads WHERE vendor=old.vendor);\nEND",
         "coding_deactivate": "CREATE TRIGGER coding_deactivate AFTER DELETE ON coding_sources\n  BEGIN UPDATE coding_index SET revision=revision+1; END",
-        "coding_drop_profile_watch": "CREATE TRIGGER coding_drop_profile_watch AFTER DELETE ON coding_sources BEGIN\n  UPDATE coding_threads SET notify_turn=NULL WHERE vendor=old.vendor AND account_id=old.account_id\n    AND task_id IN (SELECT task_id FROM coding_tasks WHERE home=old.home AND owner=old.owner);\nEND",
-        "coding_source_restored": "CREATE TRIGGER coding_source_restored AFTER UPDATE OF coverage ON coding_sources\n  WHEN old.coverage IN ('checking','missing') AND new.coverage NOT IN ('checking','missing')\n  BEGIN UPDATE coding_index SET revision=revision+1; END"
+        "coding_drop_profile_watch": "CREATE TRIGGER coding_drop_profile_watch AFTER DELETE ON coding_sources BEGIN\n  UPDATE coding_threads SET notify_turn=NULL WHERE vendor=old.vendor\n    AND task_id IN (SELECT task_id FROM coding_tasks WHERE home=old.home AND owner=old.owner);\nEND",
+        "coding_source_restored": "CREATE TRIGGER coding_source_restored AFTER UPDATE OF coverage ON coding_sources\n  WHEN old.coverage='missing' AND new.coverage!='missing'\n  BEGIN UPDATE coding_index SET revision=revision+1; END"
       }
     },
     "coding_specs": {
@@ -480,7 +474,7 @@
       "triggers": {}
     },
     "coding_suppressed": {
-      "sql": "CREATE TABLE coding_suppressed (\n  home TEXT NOT NULL, owner TEXT NOT NULL, vendor TEXT NOT NULL,\n  account_id TEXT NOT NULL, native_id TEXT NOT NULL,\n  PRIMARY KEY(home,owner,vendor,account_id,native_id)\n)",
+      "sql": "CREATE TABLE \"coding_suppressed\" (\n  home TEXT NOT NULL, owner TEXT NOT NULL, vendor TEXT NOT NULL, native_id TEXT NOT NULL,\n  PRIMARY KEY(home,owner,vendor,native_id)\n)",
       "indexes": {},
       "triggers": {}
     },
@@ -498,7 +492,7 @@
       }
     },
     "coding_threads": {
-      "sql": "CREATE TABLE coding_threads (\n  thread_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES coding_tasks ON DELETE CASCADE,\n  vendor TEXT NOT NULL, account_id TEXT NOT NULL, native_id TEXT,\n  role TEXT NOT NULL CHECK(role IN ('primary','review','helper')),\n  model_provider TEXT, model TEXT, mode TEXT, source TEXT NOT NULL,\n  parent_turn TEXT, cursor TEXT, observed_at INTEGER, holder TEXT NOT NULL DEFAULT 'unknown', source_path TEXT, fingerprint TEXT, effective TEXT, notify_turn TEXT, checked_stamp TEXT, quiet INTEGER NOT NULL DEFAULT 0, UNIQUE(vendor,account_id,native_id)\n)",
+      "sql": "CREATE TABLE \"coding_threads\" (\n  thread_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES coding_tasks ON DELETE CASCADE,\n  vendor TEXT NOT NULL, native_id TEXT,\n  role TEXT NOT NULL CHECK(role IN ('primary','review','helper')),\n  model_provider TEXT, model TEXT, mode TEXT, source TEXT NOT NULL,\n  parent_turn TEXT, cursor TEXT, observed_at INTEGER, holder TEXT NOT NULL DEFAULT 'unknown',\n  source_path TEXT, fingerprint TEXT, effective TEXT, notify_turn TEXT, checked_stamp TEXT,\n  quiet INTEGER NOT NULL DEFAULT 0, UNIQUE(vendor,native_id)\n)",
       "indexes": {
         "coding_child_task": "CREATE INDEX coding_child_task ON coding_threads(task_id,role)",
         "coding_primary": "CREATE UNIQUE INDEX coding_primary ON coding_threads(task_id) WHERE role='primary'",

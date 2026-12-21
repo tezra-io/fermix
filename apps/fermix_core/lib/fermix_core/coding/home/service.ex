@@ -44,7 +44,7 @@ defmodule FermixCore.Coding.Home.Service do
   # every contract type to one route and each list to its stated types.
   @index_changes Protocol.subset!(~w(coding_update coding_notify coding_forget))
   @refreshes Protocol.subset!(
-               ~w(coding_grant coding_ungrant coding_acknowledge coding_rebind coding_project_attach
+               ~w(coding_grant coding_ungrant coding_acknowledge coding_project_attach
                   coding_project_detach coding_project_rename coding_project_remove)
              )
   @enriched Protocol.subset!(~w(coding_list coding_changes coding_open))

@@ -238,22 +238,28 @@ defmodule FermixCore.StoreSchemaTest do
     # breaking itself.
     test "a breaking change is excused only by a floor the copy lacks", ctx do
       :ok = Sqlite3.execute(ctx.conn, "DROP TABLE coding_agent_marks")
-      [held] = ctx.copy["floors"]
-      gone = "floor #{held} is no longer declared (a store's floors are only added)"
+      held = ctx.copy["floors"]
 
-      assert {:raise_floor, [^gone, "coding_agent_marks.file_stat is gone" | _]} =
-               verdict(ctx.copy, schema(ctx.conn), [])
+      gone =
+        for f <- held, do: "floor #{f} is no longer declared (a store's floors are only added)"
 
-      assert {:raise_floor, [^gone | _]} = verdict(ctx.copy, schema(ctx.conn), [21])
-      assert verdict(ctx.copy, schema(ctx.conn), [held, 21]) == :write_copy
+      assert {:raise_floor, reasons} = verdict(ctx.copy, schema(ctx.conn), [])
+
+      assert Enum.take(reasons, length(held) + 1) ==
+               gone ++ ["coding_agent_marks.file_stat is gone"]
+
+      assert {:raise_floor, reasons} = verdict(ctx.copy, schema(ctx.conn), [21])
+      assert Enum.take(reasons, length(held)) == gone
+      assert verdict(ctx.copy, schema(ctx.conn), held ++ [21]) == :write_copy
     end
 
     test "a floor the copy holds that the code no longer declares asks for it back", ctx do
-      [held] = ctx.copy["floors"]
+      held = ctx.copy["floors"]
 
-      assert verdict(ctx.copy, schema(ctx.conn), []) ==
-               {:raise_floor,
-                ["floor #{held} is no longer declared (a store's floors are only added)"]}
+      gone =
+        for f <- held, do: "floor #{f} is no longer declared (a store's floors are only added)"
+
+      assert verdict(ctx.copy, schema(ctx.conn), []) == {:raise_floor, gone}
     end
 
     test "a column retyped asks for the floor" do

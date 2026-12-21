@@ -1,9 +1,10 @@
 defmodule FermixCore.Coding.Store.LoginStatus do
   @moduledoc """
-  One accepted native account per owner and provider on this executor.
-  The grant survives a temporary sign-out. A different account requires a
-  fresh explicit choice. The clock can compare a known issuer deadline,
-  never infer one or run a credential probe.
+  The account each owner's provider CLI is signed in to on this executor,
+  for its sign-in alerts. Code follows whatever account the CLI is signed
+  in to: a different one replaces the row and clears the old account's
+  alert. The clock can compare a known issuer deadline, never infer one or
+  run a credential probe.
   """
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Journal
@@ -16,55 +17,28 @@ defmodule FermixCore.Coding.Store.LoginStatus do
   @spec accept(term(), map()) :: :ok | {:error, term()}
   def accept(conn, %{account_id: id} = s) when is_binary(id) do
     with {:ok, row} <- current(conn, s),
-         {:ok, revision} <- consent(conn, s, row, s[:rebind]),
-         :ok <- record(conn, s, row, revision) do
+         :ok <- record(conn, s, row) do
       alert_if_due(conn, s, s[:expires_at], s[:checked_at])
-    end
-  end
-
-  defp consent(_, _, nil, nil), do: {:ok, 1}
-  defp consent(_, _, nil, _), do: {:error, :account_changed}
-
-  defp consent(_, s, %{account_id: id, revision: rev}, nil) when id == s.account_id,
-    do: {:ok, rev}
-
-  defp consent(_, _, row, nil), do: {:error, {:account_changed, row.revision}}
-
-  defp consent(_, _, row, rev) when rev != row.revision,
-    do: {:error, {:stale_revision, row.revision}}
-
-  defp consent(_, s, row, _) when s.account_id == row.account_id, do: {:error, :account_changed}
-
-  defp consent(conn, s, row, rev) do
-    sql = """
-    SELECT 1 FROM coding_turns t JOIN coding_threads h USING(thread_id)
-    WHERE t.ended_at IS NULL AND h.vendor=? AND h.account_id=? LIMIT 1
-    """
-
-    case DB.query_all(conn, sql, [s.vendor, row.account_id]) do
-      {:ok, []} -> {:ok, rev + 1}
-      {:ok, [_]} -> {:error, :turn_active}
-      {:error, why} -> {:error, why}
     end
   end
 
   defp current(conn, s) do
     sql =
-      "SELECT account_id,revision,expires_at,alert_task,alert_turn FROM coding_login_status WHERE #{@key}"
+      "SELECT account_id,expires_at,alert_task,alert_turn FROM coding_login_status WHERE #{@key}"
 
     case DB.query_all(conn, sql, key(s)) do
       {:ok, []} ->
         {:ok, nil}
 
-      {:ok, [[id, rev, deadline, task, turn]]} ->
-        {:ok, %{account_id: id, revision: rev, expires_at: deadline, task: task, turn: turn}}
+      {:ok, [[id, deadline, task, turn]]} ->
+        {:ok, %{account_id: id, expires_at: deadline, task: task, turn: turn}}
 
       {:error, reason} ->
         {:error, reason}
     end
   end
 
-  defp record(conn, s, row, rev) do
+  defp record(conn, s, row) do
     keep =
       row && row.account_id == s.account_id && row.turn && row.expires_at == s[:expires_at] &&
         due?(s[:expires_at], s[:checked_at])
@@ -72,19 +46,19 @@ defmodule FermixCore.Coding.Store.LoginStatus do
     if keep do
       :ok
     else
-      replace(conn, s, row, rev)
+      replace(conn, s, row)
     end
   end
 
-  defp replace(conn, s, row, rev) do
+  defp replace(conn, s, row) do
     sql = """
-    INSERT INTO coding_login_status(home,owner,vendor,account_id,revision,expires_at) VALUES(?,?,?,?,?,?)
+    INSERT INTO coding_login_status(home,owner,vendor,account_id,expires_at) VALUES(?,?,?,?,?)
     ON CONFLICT(home,owner,vendor) DO UPDATE SET account_id=excluded.account_id,
-      revision=excluded.revision,expires_at=excluded.expires_at,alert_task=NULL,alert_turn=NULL
+      expires_at=excluded.expires_at,alert_task=NULL,alert_turn=NULL
     """
 
     with :ok <- clear(conn, s, row),
-         do: DB.execute(conn, sql, key(s) ++ [s.account_id, rev, s[:expires_at]])
+         do: DB.execute(conn, sql, key(s) ++ [s.account_id, s[:expires_at]])
   end
 
   defp clear(conn, s, %{task: task, turn: turn}) when is_binary(turn),
@@ -100,7 +74,7 @@ defmodule FermixCore.Coding.Store.LoginStatus do
 
   @spec due(term(), map(), integer()) :: {:ok, :changed | :quiet} | {:error, term()}
   def due(conn, s, now) when is_map(s) and is_integer(now) do
-    with {:ok, %{turn: nil, account_id: id} = row} when id == s.account_id <- current(conn, s),
+    with {:ok, %{turn: nil} = row} <- current(conn, s),
          true <- due?(row.expires_at, now) do
       DB.in_transaction(conn, fn -> notify_due(conn, s) end)
     else
@@ -120,10 +94,10 @@ defmodule FermixCore.Coding.Store.LoginStatus do
   def issue(conn, s, task, turn) when is_map(s) and is_binary(task) and is_binary(turn) do
     sql = """
     UPDATE coding_login_status SET alert_task=?,alert_turn=?
-    WHERE #{@key} AND account_id=? AND alert_turn IS NULL
+    WHERE #{@key} AND alert_turn IS NULL
     """
 
-    case DB.execute_changes(conn, sql, [task, turn] ++ key(s) ++ [s.account_id]) do
+    case DB.execute_changes(conn, sql, [task, turn] ++ key(s)) do
       {:ok, 1} -> append(conn, s, task, turn, "login")
       {:ok, 0} -> :ok
       {:error, reason} -> {:error, reason}

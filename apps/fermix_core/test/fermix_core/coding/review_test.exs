@@ -44,7 +44,6 @@ defmodule FermixCore.Coding.ReviewTest do
       cwd: dir,
       folder_id: "f1",
       project_id: "p1",
-      account_id: "a",
       generation: "g"
     }
   end
@@ -53,7 +52,6 @@ defmodule FermixCore.Coding.ReviewTest do
     %{
       "task_id" => "t1",
       "expected_rev" => 3,
-      "reviewer_id" => "claude",
       "source_turn_id" => "turn1",
       "files" => ["file"],
       "text" => "Check the retry.",

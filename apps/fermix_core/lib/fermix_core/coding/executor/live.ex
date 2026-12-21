@@ -98,8 +98,8 @@ defmodule FermixCore.Coding.Executor.Live do
   @spec loaded(map(), map()) :: map() | nil
   def loaded(s, %{task_id: id} = t) when is_binary(id) do
     case Registry.lookup(registry(s), key(s, id)) do
-      [{pid, {:idle, %{thread_id: thread, agent: agent, account_id: account} = loaded}}]
-      when thread == t.thread_id and agent == t.agent and account == t.account_id ->
+      [{pid, {:idle, %{thread_id: thread, agent: agent} = loaded}}]
+      when thread == t.thread_id and agent == t.agent ->
         Map.put(loaded, :pid, pid)
 
       _ ->
@@ -1118,12 +1118,12 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   # What the next Send must match to run in this process: the same thread,
-  # account, permissions, effort, model and project configuration.
+  # CLI account, permissions, effort, model and project configuration.
   defp loaded_with(s) do
     %{
       thread_id: s.r.thread_id,
       agent: s.c.agent,
-      account_id: s.c.account_id,
+      login: s.c[:login],
       generation: s.r.generation,
       host: s.c[:host],
       permissions: s.c[:permissions],

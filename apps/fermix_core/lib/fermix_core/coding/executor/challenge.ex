@@ -60,10 +60,7 @@ defmodule FermixCore.Coding.Executor.Challenge do
     name = {:via, Registry, {active(scope), {:login, id}}}
     sup = Keyword.get(scope.opts, :sessions, FermixCore.Coding.Sessions)
 
-    opts =
-      Keyword.get(scope.opts, :vendor_opts, [])
-      |> Keyword.put(:expected_account, req["account_id"])
-
+    opts = Keyword.get(scope.opts, :vendor_opts, [])
     registry = Keyword.get(scope.opts, :registry, FermixCore.Coding.Registry)
     args = {name, id, scope.device, binding(scope, req), opts, registry}
 

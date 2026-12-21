@@ -15,7 +15,7 @@ defmodule FermixCore.Coding.Store.BriefStore do
   FROM coding_tasks t JOIN coding_threads h ON t.primary_thread=h.thread_id
   JOIN coding_brief_grants g ON g.home=t.home AND g.owner=t.owner AND g.project_id=t.project_id
   JOIN coding_project_roots f ON f.home=t.home AND f.owner=t.owner AND f.folder_id=t.folder_id
-  JOIN coding_sources a ON a.home=t.home AND a.owner=t.owner AND a.account_id=h.account_id AND a.vendor=h.vendor
+  JOIN coding_sources a ON a.home=t.home AND a.owner=t.owner AND a.vendor=h.vendor
   WHERE g.enabled=1 AND f.approved=1 AND t.task_id=?
   """
   @read """

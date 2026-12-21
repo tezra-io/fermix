@@ -3,7 +3,9 @@ defmodule FermixCore.Coding.Executor.Host do
   Evidence from the executing account's unmodified CLI. Passive checks never
   start a program. An explicit owner check may make a bounded native status
   query through the worker. No token, raw response or credential path leaves
-  this boundary. A different account requires an explicit new binding.
+  this boundary. Code follows whatever account the CLI is signed in to; the
+  account's opaque handle names which one, for sign-in alerts and for a kept
+  session loaded under another.
   """
   require Logger
 
@@ -251,20 +253,14 @@ defmodule FermixCore.Coding.Executor.Host do
         workspace: org
       })
 
-    case Keyword.get(opts, :expected_account) do
-      expected when expected in [nil, id] ->
-        %{
-          vendor: vendor,
-          state: :ready,
-          ready: true,
-          billing: billing,
-          account_id: id,
-          recovery: recovery(vendor)
-        }
-
-      _different ->
-        unavailable(vendor, :account_changed)
-    end
+    %{
+      vendor: vendor,
+      state: :ready,
+      ready: true,
+      billing: billing,
+      account_id: id,
+      recovery: recovery(vendor)
+    }
   end
 
   defp label(%{ready: true} = info, name, email) do

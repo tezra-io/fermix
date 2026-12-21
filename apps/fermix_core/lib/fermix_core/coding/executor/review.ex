@@ -112,7 +112,6 @@ defmodule FermixCore.Coding.Executor.Review do
           home: s.home,
           computer: s.executor_id,
           grant: s.binding_revision,
-          account: req["reviewer_id"],
           model: plan.model,
           policy: info.policy.digest,
           prompt: req["text"],
@@ -147,7 +146,6 @@ defmodule FermixCore.Coding.Executor.Review do
          thread_id: Protocol.id(),
          native_id: nil,
          agent: original["agent"],
-         account_id: req["reviewer_id"],
          source_turn_id: req["source_turn_id"],
          model: data.program.model,
          model_provider: nil,
@@ -160,7 +158,7 @@ defmodule FermixCore.Coding.Executor.Review do
   end
 
   defp same?(a, b) do
-    Enum.all?(~w(reviewer_id task_id source_turn_id expected_rev text), &(a[&1] == b[&1]))
+    Enum.all?(~w(task_id source_turn_id expected_rev text), &(a[&1] == b[&1]))
   end
 
   @spec selection_for_send(map(), map(), map()) :: {:ok, map()} | {:error, atom()}

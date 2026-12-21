@@ -35,7 +35,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       assert MachineStore.status(server: store) == :open
       assert File.stat!(ctx.path).mode |> Bitwise.band(0o777) == 0o600
       assert File.stat!(Path.dirname(ctx.path)).mode |> Bitwise.band(0o777) == 0o700
-      assert versions(ctx.path) == Enum.to_list(1..25)
+      assert versions(ctx.path) == Enum.to_list(1..26)
     end
 
     test "opening it again runs the migrations again and changes nothing", ctx do
@@ -46,7 +46,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       again = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
 
       assert MachineStore.status(server: again) == :open
-      assert versions(ctx.path) == Enum.to_list(1..25)
+      assert versions(ctx.path) == Enum.to_list(1..26)
       assert {:ok, %{"codex" => %{run_id: "hr_0a1b2c3d4e5f"}}} = MachineStore.marks(server: again)
     end
 
@@ -106,7 +106,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       assert {:ok, conn} = MachineStore.open(ctx.path)
 
       try do
-        assert StoreFloor.read(conn) == {:ok, [2]}
+        assert StoreFloor.read(conn) == {:ok, [2, 26]}
 
         assert StoreFloor.check(conn, "coding.db", [1, 19]) ==
                  {:error, {:store_too_new, "coding.db", 2}}
@@ -118,14 +118,15 @@ defmodule FermixCore.Harness.MachineStoreTest do
     # The words of a turn's failure (migration 20) keep the floor: an engine
     # from before them knows 1-19, reads the store, and starts and ends its
     # turns with the statements it shipped, which name their columns, so the
-    # words stay NULL beside the failure it wrote.
+    # words stay NULL beside the failure it wrote. (Migration 26 later sets a
+    # floor of its own, which such an engine refuses.)
     test "the words of a turn's failure keep the floor an engine from before them reads past",
          ctx do
       assert {:ok, conn} = MachineStore.open(ctx.path)
 
       try do
-        assert StoreFloor.read(conn) == {:ok, [2]}
-        assert StoreFloor.check(conn, "coding.db", Enum.to_list(1..19)) == :ok
+        assert StoreFloor.read(conn) == {:ok, [2, 26]}
+        assert StoreFloor.check(conn, "coding.db", Enum.to_list(1..19) ++ [26]) == :ok
         assert :ok = Sqlite3.execute(conn, "PRAGMA foreign_keys=OFF")
 
         assert :ok =

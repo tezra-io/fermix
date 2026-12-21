@@ -16,7 +16,7 @@ defmodule FermixCore.Coding.Store.Catalog do
   alias FermixCore.Coding.Store.Spec
   alias FermixCore.StoreSql, as: DB
 
-  @source "home=? AND owner=? AND vendor=? AND account_id=?"
+  @source "home=? AND owner=? AND vendor=?"
   @generation @source <> " AND generation=?"
   # The most transcripts one complete scan looks for.
   @transcripts 4096
@@ -137,33 +137,28 @@ defmodule FermixCore.Coding.Store.Catalog do
 
   def execute(conn, {:activate, s}) when is_map(s) do
     sql = """
-    INSERT INTO coding_sources(home,owner,vendor,account_id,generation,coverage)
-    VALUES(?,?,?,?,?,'indexing')
-    ON CONFLICT(home,owner,vendor,account_id) DO UPDATE SET
+    INSERT INTO coding_sources(home,owner,vendor,generation,coverage)
+    VALUES(?,?,?,?,'indexing')
+    ON CONFLICT(home,owner,vendor) DO UPDATE SET
       generation=excluded.generation,coverage='indexing',reason=NULL,
       cursor=CASE WHEN generation=excluded.generation THEN cursor END
-    WHERE generation!=excluded.generation OR coverage IN ('checking','missing')
+    WHERE generation!=excluded.generation OR coverage='missing'
     """
 
     DB.in_transaction(conn, fn ->
       with :ok <- LoginStatus.accept(conn, s),
-           :ok <-
-             DB.execute(
-               conn,
-               "DELETE FROM coding_sources WHERE home=? AND owner=? AND vendor=? AND account_id!=?",
-               key(s)
-             ),
            :ok <- DB.execute(conn, sql, binding_key(s)),
            :ok <- DB.execute(conn, "UPDATE coding_executor SET adopted=1", []),
            do: {:ok, :active}
     end)
   end
 
-  def execute(conn, {:pause, s, state}) when state in [:checking, :missing] do
-    sql = "UPDATE coding_sources SET coverage=?,reason=NULL WHERE #{@generation}"
+  # A CLI that is gone: its sessions read as unavailable until it is back.
+  def execute(conn, {:pause, s, :missing}) do
+    sql = "UPDATE coding_sources SET coverage='missing',reason=NULL WHERE #{@generation}"
 
     DB.in_transaction(conn, fn ->
-      with {:ok, 1} <- DB.execute_changes(conn, sql, [Atom.to_string(state) | binding_key(s)]),
+      with {:ok, 1} <- DB.execute_changes(conn, sql, binding_key(s)),
            :ok <- DB.execute(conn, "UPDATE coding_index SET revision=revision+1", []) do
         {:ok, :paused}
       else
@@ -174,17 +169,33 @@ defmodule FermixCore.Coding.Store.Catalog do
   end
 
   def execute(conn, {:revoke, s}) when is_map(s) do
+    with :ok <-
+           DB.execute(conn, "DELETE FROM coding_sources WHERE #{@generation}", binding_key(s)),
+         do: {:ok, :revoked}
+  end
+
+  # What a check of the CLI's sign-in found, as the Index and every options
+  # read, Send and review read it: the account it is signed in to now, or a
+  # sign-out's alert. Nothing else of the source changes.
+  def execute(conn, {:login, s, %{ready: true, account_id: id} = info}) when is_binary(id) do
+    signed_in = Map.merge(s, Map.take(info, [:account_id, :expires_at, :checked_at]))
+
     DB.in_transaction(conn, fn ->
-      with :ok <- LoginStatus.problem(conn, s, s[:suspended]),
-           :ok <-
-             DB.execute(conn, "DELETE FROM coding_sources WHERE #{@generation}", binding_key(s)),
-           do: {:ok, :revoked}
+      with :ok <- LoginStatus.accept(conn, signed_in), do: {:ok, :recorded}
     end)
   end
 
+  def execute(conn, {:login, s, %{state: reason}}) when reason in [:signed_out, :expired] do
+    DB.in_transaction(conn, fn ->
+      with :ok <- LoginStatus.problem(conn, s, reason), do: {:ok, :recorded}
+    end)
+  end
+
+  def execute(_conn, {:login, s, info}) when is_map(s) and is_map(info), do: {:ok, :unchanged}
+
   def execute(conn, {:progress, s}) when is_map(s) do
     sql =
-      "SELECT cursor,coverage,observed_at FROM coding_sources WHERE #{@generation} AND coverage NOT IN ('missing','checking')"
+      "SELECT cursor,coverage,observed_at FROM coding_sources WHERE #{@generation} AND coverage!='missing'"
 
     case DB.query_all(conn, sql, binding_key(s)) do
       {:ok, [[cursor, status, at]]} ->
@@ -226,9 +237,9 @@ defmodule FermixCore.Coding.Store.Catalog do
     sql = """
     SELECT m.file_path,m.stamp,t.folder_id,t.worktree_root FROM coding_file_marks m
     LEFT JOIN coding_threads h ON h.source_path=m.file_path AND h.vendor=m.vendor
-      AND h.account_id=m.account_id AND h.role='primary'
+      AND h.role='primary'
     LEFT JOIN coding_tasks t ON t.task_id=h.task_id AND t.home=m.home AND t.owner=m.owner
-    WHERE m.home=? AND m.owner=? AND m.vendor=? AND m.account_id=? AND m.file_path IN (#{placeholders})
+    WHERE m.home=? AND m.owner=? AND m.vendor=? AND m.file_path IN (#{placeholders})
     """
 
     with {:ok, rows} <- DB.query_all(conn, sql, key(s) ++ paths) do
@@ -240,13 +251,13 @@ defmodule FermixCore.Coding.Store.Catalog do
 
   def execute(conn, :sources) do
     sql =
-      "SELECT home,owner,vendor,account_id,generation,executor_id FROM coding_sources CROSS JOIN coding_executor"
+      "SELECT home,owner,vendor,generation,executor_id FROM coding_sources CROSS JOIN coding_executor"
 
     with {:ok, rows} <- DB.query_all(conn, sql, []) do
       {:ok,
        for(
-         [h, o, v, a, g, id] <- rows,
-         do: %{home: h, owner: o, vendor: v, account_id: a, generation: g, executor_id: id}
+         [h, o, v, g, id] <- rows,
+         do: %{home: h, owner: o, vendor: v, generation: g, executor_id: id}
        )}
     end
   end
@@ -271,24 +282,23 @@ defmodule FermixCore.Coding.Store.Catalog do
     sql = """
     SELECT t.task_id,t.revision,h.source_path FROM coding_tasks t
     JOIN coding_threads h ON h.thread_id=t.primary_thread
-    WHERE t.home=? AND t.owner=? AND h.vendor=? AND h.account_id=? AND t.membership='discovered'
+    WHERE t.home=? AND t.owner=? AND h.vendor=? AND t.membership='discovered'
       AND h.source_path IS NOT NULL
       AND NOT EXISTS(SELECT 1 FROM coding_turns WHERE task_id=t.task_id AND intent!='external')
     ORDER BY h.observed_at LIMIT #{@transcripts}
     """
 
-    DB.query_all(conn, sql, [s.home, s.owner, s.vendor, s.account_id])
+    DB.query_all(conn, sql, key(s))
   end
 
   def execute(conn, {:vanished, s, gone}) when is_list(gone) and length(gone) <= @transcripts do
     DB.in_transaction(conn, fn -> Inventory.vanish(conn, s, gone) end)
   end
 
-  def execute(conn, {:preference, s, v, account})
-      when is_binary(account) and v in ["codex", "claude"] do
+  def execute(conn, {:preference, s, v}) when v in ["codex", "claude"] do
     sql = "SELECT preference,revision FROM coding_permissions WHERE #{@source}"
 
-    case DB.query_all(conn, sql, [s.home, s.owner, v, account]) do
+    case DB.query_all(conn, sql, [s.home, s.owner, v]) do
       {:ok, []} ->
         {:ok, {%{}, 0}}
 
@@ -300,18 +310,18 @@ defmodule FermixCore.Coding.Store.Catalog do
     end
   end
 
-  def execute(conn, {:save_preference, s, v, account, rev, choice})
-      when is_map(choice) and is_integer(rev) do
+  def execute(conn, {:save_preference, s, v, rev, choice})
+      when v in ["codex", "claude"] and is_map(choice) and is_integer(rev) do
     sql = """
-    INSERT INTO coding_permissions(home,owner,vendor,account_id,preference,revision)
-    SELECT ?1,?2,?3,?4,?5,?6+1 WHERE ?6=0 OR EXISTS(
-      SELECT 1 FROM coding_permissions WHERE home=?1 AND owner=?2 AND vendor=?3 AND account_id=?4)
-    ON CONFLICT(home,owner,vendor,account_id) DO UPDATE SET preference=excluded.preference,
-      revision=excluded.revision WHERE revision=?6
+    INSERT INTO coding_permissions(home,owner,vendor,preference,revision)
+    SELECT ?1,?2,?3,?4,?5+1 WHERE ?5=0 OR EXISTS(
+      SELECT 1 FROM coding_permissions WHERE home=?1 AND owner=?2 AND vendor=?3)
+    ON CONFLICT(home,owner,vendor) DO UPDATE SET preference=excluded.preference,
+      revision=excluded.revision WHERE revision=?5
     """
 
     with {:ok, encoded} <- Jason.encode(choice) do
-      case DB.execute_changes(conn, sql, [s.home, s.owner, v, account, encoded, rev]) do
+      case DB.execute_changes(conn, sql, [s.home, s.owner, v, encoded, rev]) do
         {:ok, 1} -> {:ok, %{revision: rev + 1}}
         {:ok, _} -> {:error, :stale_options}
         {:error, reason} -> {:error, reason}
@@ -321,19 +331,15 @@ defmodule FermixCore.Coding.Store.Catalog do
     end
   end
 
-  def execute(conn, {:profile, s, agent, account}) when is_binary(agent) and is_binary(account) do
-    case DB.query_all(
-           conn,
-           "SELECT generation FROM coding_sources WHERE #{@source} AND coverage NOT IN ('checking','missing')",
-           [
-             s.home,
-             s.owner,
-             agent,
-             account
-           ]
-         ) do
-      {:ok, [[revision]]} -> {:ok, revision}
-      {:ok, []} -> {:error, :account_changed}
+  # The source a Send runs under: whatever account the CLI is signed in to.
+  # With none, Code is not set up for the agent here, as opening says too.
+  def execute(conn, {:profile, s, agent}) when agent in ["codex", "claude"] do
+    sql = "SELECT generation,coverage FROM coding_sources WHERE #{@source}"
+
+    case DB.query_all(conn, sql, [s.home, s.owner, agent]) do
+      {:ok, [[_, "missing"]]} -> {:error, :cli_unavailable}
+      {:ok, [[generation, _]]} -> {:ok, generation}
+      {:ok, []} -> {:error, :agent_not_set_up}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -592,7 +598,7 @@ defmodule FermixCore.Coding.Store.Catalog do
 
   defp update_source(conn, s, sets, args) do
     sql =
-      "UPDATE coding_sources SET #{sets} WHERE #{@generation} AND coverage NOT IN ('checking','missing')"
+      "UPDATE coding_sources SET #{sets} WHERE #{@generation} AND coverage!='missing'"
 
     case DB.execute_changes(conn, sql, args ++ binding_key(s)) do
       {:ok, 1} -> {:ok, :updated}
@@ -615,7 +621,7 @@ defmodule FermixCore.Coding.Store.Catalog do
   defp refused?(id, root) when is_binary(id) and is_binary(root), do: Inventory.refused?(id, root)
   defp refused?(_id, _root), do: false
 
-  defp key(s), do: [s.home, s.owner, s.vendor, s.account_id]
+  defp key(s), do: [s.home, s.owner, s.vendor]
   defp binding_key(s), do: key(s) ++ [s.generation]
   defp decode_cursor(nil), do: {:ok, nil}
   defp decode_cursor(json), do: Jason.decode(json)

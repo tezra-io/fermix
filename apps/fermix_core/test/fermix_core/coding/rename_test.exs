@@ -358,7 +358,6 @@ defmodule FermixCore.Coding.RenameTest do
       "text" => "Check the totals",
       "intent" => "start",
       "agent" => "codex",
-      "account_id" => "userA",
       "folder_id" => ctx.folder,
       "expected_rev" => 0
     }
@@ -442,7 +441,6 @@ defmodule FermixCore.Coding.RenameTest do
       "text" => "Check the totals",
       "intent" => "start",
       "agent" => "claude",
-      "account_id" => "userA",
       "folder_id" => ctx.folder,
       "expected_rev" => 0
     }
@@ -477,7 +475,6 @@ defmodule FermixCore.Coding.RenameTest do
       "text" => "Check the totals",
       "intent" => "start",
       "agent" => "codex",
-      "account_id" => "userA",
       "folder_id" => ctx.folder,
       "expected_rev" => 0
     }

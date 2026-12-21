@@ -49,10 +49,10 @@ defmodule FermixCore.Coding.Executor.Execution do
          {:ok, task} <- location(s, task),
          :ok <- ConfigReview.before_launch(s, task),
          {:ok, task} <- Spec.link(s, task, req),
-         {:ok, program, host} <- prepare(s, task, req),
+         {:ok, program, host, login} <- prepare(s, task, req),
          true <- s.authorized?.(),
          {:ok, attached} <- Attachments.take(s, req, task.agent) do
-      extra = %{attached: attached, host: host, displace: round == 1}
+      extra = %{attached: attached, host: host, login: login, displace: round == 1}
       claim = Map.merge(claim(s, req, task, program, limit), extra)
       program = readable(program, claim)
       retry(s, req, round, reserve(s, req, claim, program, Live.loaded(s, task)))
@@ -94,7 +94,6 @@ defmodule FermixCore.Coding.Executor.Execution do
        task_id: Protocol.id(),
        thread_id: Protocol.id(),
        agent: req["agent"],
-       account_id: req["account_id"],
        folder_id: req["folder_id"],
        project_id: req["project_id"],
        title: prompt_title(req["text"]),
@@ -186,7 +185,7 @@ defmodule FermixCore.Coding.Executor.Execution do
          true <- folder.approved,
          {:ok, %{folder_id: ^id} = confirmed} <- Folders.folder(folder.cwd, s, s.opts),
          :ok <- same_destination(task, confirmed, folder, s),
-         {:ok, profile} <- catalog(s, {:profile, s, task.agent, task.account_id}),
+         {:ok, profile} <- catalog(s, {:profile, s, task.agent}),
          {:ok, fingerprint} <- VendorConfig.project(confirmed.root, folder.cwd) do
       task =
         if is_nil(task.native_id) and is_nil(task.project_id),
@@ -232,21 +231,21 @@ defmodule FermixCore.Coding.Executor.Execution do
     end
   end
 
-  # The isolated reviewer already verified the account and its tool-free
+  # The isolated reviewer already checked the sign-in and its tool-free
   # profile. Running an ordinary probe here could start a user's MCP server.
   defp prepare(s, %{review: %{program: program}} = task, req) do
     case Keyword.fetch(s.opts, :prepare) do
-      {:ok, build} -> with {:ok, plan} <- build.(task, req, s.opts), do: {:ok, plan, nil}
-      :error -> {:ok, program, nil}
+      {:ok, build} -> with {:ok, plan} <- build.(task, req, s.opts), do: {:ok, plan, nil, nil}
+      :error -> {:ok, program, nil, nil}
     end
   end
 
   defp prepare(s, task, req) do
     case Keyword.fetch(s.opts, :prepare) do
       {:ok, build} ->
-        with {:ok, _, _} <- Options.account(s, task),
+        with {:ok, login, _} <- Options.account(s, task),
              {:ok, plan} <- build.(task, req, s.opts),
-             do: {:ok, plan, nil}
+             do: {:ok, plan, nil, login[:account_id]}
 
       :error ->
         Options.prepare(task, req, s)
@@ -297,14 +296,15 @@ defmodule FermixCore.Coding.Executor.Execution do
   end
 
   # A follow-up runs in a kept session only with what that session was
-  # loaded with; any other choice, or a file its CLI must be let read,
-  # loads the session afresh.
+  # loaded with, under the account the CLI was signed in to then; any other
+  # choice or account, or a file its CLI must be let read, loads the
+  # session afresh.
   defp reusable?(_c, nil), do: false
 
   defp reusable?(c, loaded) do
     c.action == "continue" and rules(c) == [] and c.permissions == loaded.permissions and
       c.effort in [nil, loaded.effort] and (is_nil(c.model) or c.model in loaded.models) and
-      c.fingerprint == loaded.fingerprint
+      c.fingerprint == loaded.fingerprint and c.login == loaded.login
   end
 
   defp reuse(s, req, c, program, pid) do

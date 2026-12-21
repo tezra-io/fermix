@@ -52,26 +52,6 @@ defmodule FermixCore.Coding.Executor do
          do: {:ok, agent}
   end
 
-  def call(scope, %{
-        "type" => "coding_rebind",
-        "agent" => v,
-        "account_id" => expected,
-        "expected_rev" => rev
-      }) do
-    check = Keyword.get(scope.opts, :check, &Host.check/2)
-    opts = Keyword.put(Keyword.get(scope.opts, :vendor_opts, []), :expected_account, expected)
-
-    with %{ready: true, account_id: ^expected} = info <- check.(v, opts),
-         true <- scope.authorized?.(),
-         :ok <- accept(scope, info, rev) do
-      {:ok, %{accepted: true, revision: rev + 1}}
-    else
-      false -> {:error, :not_authorized}
-      {:error, why} -> {:error, why}
-      _ -> {:error, :account_changed}
-    end
-  end
-
   def call(scope, %{"type" => "coding_refresh"}) do
     with {:ok, _} <- MachineStore.operation(:recheck_fences, server: scope.store),
          {:ok, agents} <- activate(scope, ~w(codex claude)),
@@ -376,40 +356,34 @@ defmodule FermixCore.Coding.Executor do
     end
   end
 
+  # Code follows whatever account the CLI is signed in to; which one stays
+  # on this computer, for its sign-in alerts (`Store.LoginStatus`).
   defp activate_profile(scope, %{ready: true, account_id: _} = info, all) do
-    case accept(scope, info, nil) do
-      :ok ->
-        {:cont, {:ok, [info | all]}}
-
-      {:error, {:account_changed, rev}} ->
-        changed = Map.merge(info, %{ready: false, state: :account_changed, account_revision: rev})
-        activate_profile(scope, changed, all)
-
-      {:error, why} ->
-        {:halt, {:error, why}}
+    case accept(scope, info) do
+      :ok -> {:cont, {:ok, [Map.delete(info, :account_id) | all]}}
+      {:error, why} -> {:halt, {:error, why}}
     end
   end
 
   defp activate_profile(scope, info, all) do
     key = {scope.home, scope.owner, info.vendor}
 
-    case Index.suspend(key, info.state, Keyword.get(scope.opts, :index, Index)) do
+    case Index.not_ready(key, info.state, Keyword.get(scope.opts, :index, Index)) do
       :ok -> {:cont, {:ok, [info | all]}}
       {:error, reason} -> {:halt, {:error, reason}}
     end
   end
 
-  defp accept(scope, info, rebind) do
+  defp accept(scope, info) do
     source = %{
       home: scope.home,
       owner: scope.owner,
       executor_id: scope.executor_id,
       vendor: info.vendor,
       account_id: info.account_id,
-      rebind: rebind,
       expires_at: info[:expires_at],
       checked_at: info[:checked_at],
-      generation: Protocol.digest(%{account: info.account_id, home: scope.home})
+      generation: Protocol.digest(%{home: scope.home})
     }
 
     Index.activate(source, Keyword.get(scope.opts, :index, Index))

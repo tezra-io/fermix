@@ -72,7 +72,6 @@ defmodule FermixCore.Coding.PreviewTest do
       cwd: dir,
       folder_id: "f1",
       project_id: "p1",
-      account_id: "a",
       generation: "g"
     }
 

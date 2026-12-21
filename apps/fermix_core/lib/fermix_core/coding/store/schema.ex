@@ -231,6 +231,259 @@ defmodule FermixCore.Coding.Store.Schema do
   @spec git_state() :: String.t()
   def git_state, do: "ALTER TABLE coding_tasks ADD COLUMN git TEXT;"
 
+  # The tasks a session found again under a second account made: each
+  # dropped task and the one its session keeps, the owner's (renamed, then
+  # filed or started in Fermix, then the most recently active). The kept
+  # row takes every turn in the order they ran, the dropped rows' threads,
+  # requests, questions and specs, and their filing where its own has none:
+  # a copy the owner filed (`membership` manual) gives it that filing whole
+  # (an ungrouped project too), since a discovered row's project is a guess
+  # and the CLI sets its archive at each refresh.
+  # A session holds one live turn and one slot, so any other turn ends as
+  # one whose end nobody saw and any other slot is released. An event the
+  # home has yet to read keeps naming its task: the home checks its id
+  # against its fields.
+  @merge_tasks """
+  CREATE TEMP TABLE coding_merge AS
+  WITH ranked AS (
+    SELECT t.task_id, t.home, t.owner, h.vendor, h.native_id,
+      ROW_NUMBER() OVER (PARTITION BY t.home, t.owner, h.vendor, h.native_id
+        ORDER BY t.named DESC, (t.membership != 'discovered' OR t.pinned = 1) DESC,
+          t.updated_at DESC, t.task_id) AS rank
+    FROM coding_tasks t JOIN coding_threads h ON h.thread_id = t.primary_thread
+    WHERE h.native_id IS NOT NULL
+  )
+  SELECT d.task_id AS dropped, k.task_id AS kept, d.rank AS rank FROM ranked d
+  JOIN ranked k ON k.home = d.home AND k.owner = d.owner AND k.vendor = d.vendor
+    AND k.native_id = d.native_id AND k.rank = 1
+  WHERE d.rank > 1;
+  CREATE TEMP TABLE coding_thread_merge AS
+  SELECT d.thread_id AS dropped, MIN(k.thread_id) AS kept FROM coding_merge m
+  JOIN coding_threads d ON d.task_id = m.dropped
+  JOIN coding_threads k ON k.task_id = m.kept AND k.vendor = d.vendor AND k.native_id = d.native_id
+  GROUP BY d.thread_id;
+  CREATE TEMP TABLE coding_live_merge AS
+  SELECT turn_id FROM (
+    SELECT u.turn_id, ROW_NUMBER() OVER (PARTITION BY COALESCE(m.kept, u.task_id)
+      ORDER BY COALESCE(m.rank, 1)) AS n
+    FROM coding_turns u LEFT JOIN coding_merge m ON m.dropped = u.task_id
+    WHERE u.ended_at IS NULL AND u.intent != 'external'
+      AND u.task_id IN (SELECT kept FROM coding_merge UNION SELECT dropped FROM coding_merge))
+  WHERE n > 1;
+  UPDATE coding_questions SET state = 'expired'
+  WHERE state IN ('pending','answering') AND turn_id IN (SELECT turn_id FROM coding_live_merge);
+  UPDATE coding_turns SET status = 'unknown', outcome = 'unknown', ended_at = unixepoch()
+  WHERE turn_id IN (SELECT turn_id FROM coding_live_merge);
+  UPDATE coding_requests SET phase = 'settled'
+  WHERE turn_id IN (SELECT turn_id FROM coding_live_merge);
+  CREATE TEMP TABLE coding_turn_merge AS
+  SELECT u.turn_id, COALESCE(m.kept, u.task_id) AS task_id,
+    ROW_NUMBER() OVER (PARTITION BY COALESCE(m.kept, u.task_id)
+      ORDER BY u.started_at, COALESCE(m.rank, 1), u.seq) AS seq,
+    COALESCE(c.kept, u.thread_id) AS thread_id
+  FROM coding_turns u
+  LEFT JOIN coding_merge m ON m.dropped = u.task_id
+  LEFT JOIN coding_thread_merge c ON c.dropped = u.thread_id
+  WHERE u.task_id IN (SELECT kept FROM coding_merge UNION SELECT dropped FROM coding_merge);
+  UPDATE coding_turns SET seq = -seq WHERE turn_id IN (SELECT turn_id FROM coding_turn_merge);
+  UPDATE coding_turns SET (task_id, seq, thread_id) =
+    (SELECT task_id, seq, thread_id FROM coding_turn_merge c WHERE c.turn_id = coding_turns.turn_id)
+  WHERE turn_id IN (SELECT turn_id FROM coding_turn_merge);
+  UPDATE coding_threads SET task_id = (SELECT kept FROM coding_merge WHERE dropped = task_id)
+  WHERE task_id IN (SELECT dropped FROM coding_merge)
+    AND thread_id NOT IN (SELECT dropped FROM coding_thread_merge);
+  UPDATE coding_requests SET task_id = (SELECT kept FROM coding_merge WHERE dropped = task_id)
+  WHERE task_id IN (SELECT dropped FROM coding_merge);
+  UPDATE coding_requests SET holder = (SELECT kept FROM coding_thread_merge WHERE dropped = holder)
+  WHERE holder IN (SELECT dropped FROM coding_thread_merge);
+  UPDATE coding_questions SET task_id = (SELECT kept FROM coding_merge WHERE dropped = task_id)
+  WHERE task_id IN (SELECT dropped FROM coding_merge);
+  UPDATE coding_specs SET source_task = (SELECT kept FROM coding_merge WHERE dropped = source_task)
+  WHERE source_task IN (SELECT dropped FROM coding_merge);
+  UPDATE coding_tasks SET source_task = (SELECT kept FROM coding_merge WHERE dropped = source_task)
+  WHERE source_task IN (SELECT dropped FROM coding_merge);
+  UPDATE coding_tasks SET parent_task = (SELECT kept FROM coding_merge WHERE dropped = parent_task)
+  WHERE parent_task IN (SELECT dropped FROM coding_merge);
+  UPDATE coding_login_status SET alert_task = (SELECT kept FROM coding_merge WHERE dropped = alert_task)
+  WHERE alert_task IN (SELECT dropped FROM coding_merge);
+  CREATE TEMP TABLE coding_slot_merge AS
+  SELECT dropped FROM (
+    SELECT c.dropped, c.kept, ROW_NUMBER() OVER (PARTITION BY c.kept ORDER BY m.rank, c.dropped) AS n
+    FROM coding_thread_merge c JOIN coding_reservations r ON r.holder = c.dropped
+    JOIN coding_threads d ON d.thread_id = c.dropped JOIN coding_merge m ON m.dropped = d.task_id)
+  WHERE n > 1 OR EXISTS(SELECT 1 FROM coding_reservations WHERE holder = kept);
+  DELETE FROM coding_writes WHERE holder IN (SELECT dropped FROM coding_slot_merge);
+  DELETE FROM coding_reservations WHERE holder IN (SELECT dropped FROM coding_slot_merge);
+  UPDATE coding_writes SET holder = (SELECT kept FROM coding_thread_merge WHERE dropped = holder)
+  WHERE holder IN (SELECT dropped FROM coding_thread_merge);
+  UPDATE coding_reservations SET holder = (SELECT kept FROM coding_thread_merge WHERE dropped = holder)
+  WHERE holder IN (SELECT dropped FROM coding_thread_merge);
+  DELETE FROM coding_reviews WHERE review_id IN (SELECT dropped FROM coding_thread_merge);
+  UPDATE coding_threads SET notify_turn = (SELECT d.notify_turn FROM coding_thread_merge c
+    JOIN coding_threads d ON d.thread_id = c.dropped JOIN coding_merge m ON m.dropped = d.task_id
+    WHERE c.kept = coding_threads.thread_id AND d.notify_turn IS NOT NULL ORDER BY m.rank LIMIT 1)
+  WHERE notify_turn IS NULL AND thread_id IN (SELECT kept FROM coding_thread_merge);
+  CREATE TEMP TABLE coding_filing_merge AS
+  SELECT m.kept, (SELECT d.task_id FROM coding_merge m2 JOIN coding_tasks d ON d.task_id = m2.dropped
+      WHERE m2.kept = m.kept AND d.membership = 'manual' ORDER BY m2.rank LIMIT 1) AS filed
+  FROM (SELECT DISTINCT kept FROM coding_merge) m JOIN coding_tasks k ON k.task_id = m.kept
+  WHERE k.membership != 'manual';
+  DELETE FROM coding_filing_merge WHERE filed IS NULL;
+  UPDATE coding_tasks SET (membership, project_id, archived) = (SELECT d.membership, d.project_id,
+      d.archived FROM coding_filing_merge f JOIN coding_tasks d ON d.task_id = f.filed
+    WHERE f.kept = coding_tasks.task_id)
+  WHERE task_id IN (SELECT kept FROM coding_filing_merge);
+  UPDATE coding_tasks SET
+    project_id = CASE WHEN membership = 'manual' THEN project_id ELSE COALESCE(project_id,
+      (SELECT d.project_id FROM coding_merge m JOIN coding_tasks d ON d.task_id = m.dropped
+       WHERE m.kept = coding_tasks.task_id AND d.project_id IS NOT NULL ORDER BY m.rank LIMIT 1)) END,
+    pinned = MAX(pinned, (SELECT MAX(d.pinned) FROM coding_merge m
+      JOIN coding_tasks d ON d.task_id = m.dropped WHERE m.kept = coding_tasks.task_id)),
+    archived = CASE WHEN membership = 'manual' THEN archived ELSE MIN(archived,
+      (SELECT MIN(d.archived) FROM coding_merge m
+       JOIN coding_tasks d ON d.task_id = m.dropped WHERE m.kept = coding_tasks.task_id)) END
+  WHERE task_id IN (SELECT kept FROM coding_merge);
+  CREATE TEMP TABLE coding_brief_merge AS
+  SELECT m.kept, (SELECT m2.dropped FROM coding_merge m2
+      JOIN coding_brief_jobs j ON j.task_id = m2.dropped AND j.project_id = k.project_id
+      WHERE m2.kept = m.kept ORDER BY m2.rank LIMIT 1) AS dropped
+  FROM (SELECT DISTINCT kept FROM coding_merge) m JOIN coding_tasks k ON k.task_id = m.kept
+  WHERE NOT EXISTS(SELECT 1 FROM coding_brief_jobs WHERE task_id = m.kept)
+    AND NOT EXISTS(SELECT 1 FROM coding_briefs WHERE task_id = m.kept);
+  DELETE FROM coding_brief_merge WHERE dropped IS NULL;
+  UPDATE coding_briefs SET task_id = (SELECT kept FROM coding_brief_merge WHERE dropped = task_id)
+  WHERE task_id IN (SELECT dropped FROM coding_brief_merge);
+  UPDATE coding_brief_jobs SET task_id = (SELECT kept FROM coding_brief_merge WHERE dropped = task_id)
+  WHERE task_id IN (SELECT dropped FROM coding_brief_merge);
+  DELETE FROM coding_brief_jobs WHERE task_id IN (SELECT dropped FROM coding_merge);
+  DELETE FROM coding_briefs WHERE task_id IN (SELECT dropped FROM coding_merge);
+  DELETE FROM coding_threads WHERE thread_id IN (SELECT dropped FROM coding_thread_merge);
+  UPDATE coding_tasks SET revision = revision + 1, updated_at = MAX(updated_at, COALESCE(
+    (SELECT MAX(d.updated_at) FROM coding_merge m JOIN coding_tasks d ON d.task_id = m.dropped
+     WHERE m.kept = coding_tasks.task_id), updated_at))
+  WHERE task_id IN (SELECT kept FROM coding_merge);
+  DELETE FROM coding_tasks WHERE task_id IN (SELECT dropped FROM coding_merge);
+  UPDATE coding_threads SET native_id = NULL, source_path = NULL, cursor = NULL,
+    fingerprint = NULL, checked_stamp = NULL, notify_turn = NULL
+  WHERE thread_id IN (SELECT thread_id FROM (
+    SELECT h.thread_id, ROW_NUMBER() OVER (PARTITION BY h.vendor, h.native_id
+      ORDER BY h.role = 'primary' DESC, t.updated_at DESC, h.thread_id) AS rank
+    FROM coding_threads h JOIN coding_tasks t USING(task_id) WHERE h.native_id IS NOT NULL)
+  WHERE rank > 1);
+  DROP TABLE temp.coding_brief_merge;
+  DROP TABLE temp.coding_filing_merge;
+  DROP TABLE temp.coding_slot_merge;
+  DROP TABLE temp.coding_live_merge;
+  DROP TABLE temp.coding_turn_merge;
+  DROP TABLE temp.coding_thread_merge;
+  DROP TABLE temp.coding_merge;
+  """
+
+  # Each table keyed by the account again without it, in SQLite's order for
+  # a rebuild: the new table, its rows, the old one dropped, the new one
+  # renamed. Of the rows one key now covers, a source and a preference keep
+  # the signed-in account's, a helper its last sighting; a session forgotten
+  # under one account and listed under the other stays listed; file marks
+  # are a cache, read again. No check holds a source back any more.
+  @rekey """
+  CREATE TABLE coding_sources_new (
+    home TEXT NOT NULL, owner TEXT NOT NULL, vendor TEXT NOT NULL,
+    generation TEXT NOT NULL, cursor TEXT, observed_at INTEGER, coverage TEXT NOT NULL, reason TEXT,
+    PRIMARY KEY(home,owner,vendor)
+  );
+  INSERT OR IGNORE INTO coding_sources_new
+    SELECT s.home,s.owner,s.vendor,s.generation,s.cursor,s.observed_at,
+      CASE s.coverage WHEN 'checking' THEN 'indexing' ELSE s.coverage END,s.reason
+    FROM coding_sources s LEFT JOIN coding_login_status l USING(home,owner,vendor)
+    ORDER BY s.account_id IS l.account_id DESC, s.observed_at DESC, s.account_id;
+  DROP TABLE coding_sources;
+  ALTER TABLE coding_sources_new RENAME TO coding_sources;
+  DROP TRIGGER coding_drop_watch;
+  CREATE TABLE coding_threads_new (
+    thread_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES coding_tasks ON DELETE CASCADE,
+    vendor TEXT NOT NULL, native_id TEXT,
+    role TEXT NOT NULL CHECK(role IN ('primary','review','helper')),
+    model_provider TEXT, model TEXT, mode TEXT, source TEXT NOT NULL,
+    parent_turn TEXT, cursor TEXT, observed_at INTEGER, holder TEXT NOT NULL DEFAULT 'unknown',
+    source_path TEXT, fingerprint TEXT, effective TEXT, notify_turn TEXT, checked_stamp TEXT,
+    quiet INTEGER NOT NULL DEFAULT 0, UNIQUE(vendor,native_id)
+  );
+  INSERT INTO coding_threads_new SELECT thread_id,task_id,vendor,native_id,role,model_provider,
+    model,mode,source,parent_turn,cursor,observed_at,holder,source_path,fingerprint,effective,
+    notify_turn,checked_stamp,quiet FROM coding_threads;
+  DROP TABLE coding_threads;
+  ALTER TABLE coding_threads_new RENAME TO coding_threads;
+  CREATE UNIQUE INDEX coding_primary ON coding_threads(task_id) WHERE role='primary';
+  CREATE INDEX coding_child_task ON coding_threads(task_id,role);
+  CREATE INDEX coding_watched_turns ON coding_threads(notify_turn) WHERE notify_turn IS NOT NULL;
+  CREATE TRIGGER coding_drop_watch AFTER UPDATE OF approved ON coding_project_roots
+  WHEN new.approved=0 BEGIN
+    UPDATE coding_threads SET notify_turn=NULL WHERE task_id IN
+      (SELECT task_id FROM coding_tasks WHERE home=old.home AND owner=old.owner AND folder_id=old.folder_id);
+  END;
+  CREATE TRIGGER coding_deactivate AFTER DELETE ON coding_sources
+    BEGIN UPDATE coding_index SET revision=revision+1; END;
+  CREATE TRIGGER coding_source_restored AFTER UPDATE OF coverage ON coding_sources
+    WHEN old.coverage='missing' AND new.coverage!='missing'
+    BEGIN UPDATE coding_index SET revision=revision+1; END;
+  CREATE TRIGGER coding_brief_source AFTER DELETE ON coding_sources BEGIN
+    DELETE FROM coding_brief_jobs WHERE home=old.home AND owner=old.owner AND task_id IN
+      (SELECT task_id FROM coding_threads WHERE vendor=old.vendor);
+  END;
+  CREATE TRIGGER coding_drop_profile_watch AFTER DELETE ON coding_sources BEGIN
+    UPDATE coding_threads SET notify_turn=NULL WHERE vendor=old.vendor
+      AND task_id IN (SELECT task_id FROM coding_tasks WHERE home=old.home AND owner=old.owner);
+  END;
+  CREATE TABLE coding_suppressed_new (
+    home TEXT NOT NULL, owner TEXT NOT NULL, vendor TEXT NOT NULL, native_id TEXT NOT NULL,
+    PRIMARY KEY(home,owner,vendor,native_id)
+  );
+  INSERT OR IGNORE INTO coding_suppressed_new SELECT home,owner,vendor,native_id FROM coding_suppressed s
+    WHERE NOT EXISTS(SELECT 1 FROM coding_threads h JOIN coding_tasks t ON t.task_id = h.task_id
+      WHERE t.home = s.home AND t.owner = s.owner AND h.vendor = s.vendor AND h.native_id = s.native_id);
+  DROP TABLE coding_suppressed;
+  ALTER TABLE coding_suppressed_new RENAME TO coding_suppressed;
+  CREATE TABLE coding_helpers_new (
+    home TEXT NOT NULL,owner TEXT NOT NULL,vendor TEXT NOT NULL,native_id TEXT NOT NULL,
+    parent_id TEXT NOT NULL,source TEXT NOT NULL,observed_at INTEGER NOT NULL,
+    PRIMARY KEY(home,owner,vendor,native_id)
+  );
+  INSERT OR IGNORE INTO coding_helpers_new
+    SELECT home,owner,vendor,native_id,parent_id,source,observed_at FROM coding_helpers
+    ORDER BY observed_at DESC, account_id;
+  DROP TABLE coding_helpers;
+  ALTER TABLE coding_helpers_new RENAME TO coding_helpers;
+  CREATE TABLE coding_permissions_new (
+    home TEXT NOT NULL,owner TEXT NOT NULL,vendor TEXT NOT NULL,
+    preference TEXT NOT NULL,revision INTEGER NOT NULL,
+    PRIMARY KEY(home,owner,vendor)
+  );
+  INSERT OR IGNORE INTO coding_permissions_new
+    SELECT p.home,p.owner,p.vendor,p.preference,p.revision
+    FROM coding_permissions p LEFT JOIN coding_login_status l USING(home,owner,vendor)
+    ORDER BY p.account_id IS l.account_id DESC, p.revision DESC, p.account_id;
+  DROP TABLE coding_permissions;
+  ALTER TABLE coding_permissions_new RENAME TO coding_permissions;
+  DROP TABLE coding_file_marks;
+  CREATE TABLE coding_file_marks (
+    home TEXT NOT NULL,owner TEXT NOT NULL,vendor TEXT NOT NULL,
+    file_path TEXT NOT NULL, stamp TEXT NOT NULL,
+    PRIMARY KEY(home,owner,vendor,file_path)
+  );
+  ALTER TABLE coding_login_status DROP COLUMN revision;
+  """
+
+  @doc """
+  Code follows whatever account the CLI is signed in to: sessions, sources,
+  preferences and what discovery keeps are keyed without it. The rows a
+  session found again under a second account made become one, keeping
+  every turn (`@merge_tasks`); a session another owner also holds stays
+  with the most recently active row, and the other lets it go. Runs with
+  foreign keys off, checked before it commits (`Harness.MachineStore`).
+  """
+  @spec any_account() :: String.t()
+  def any_account, do: @merge_tasks <> @rekey
+
   @doc """
   Whether the other app that holds a session (`holder` external) sits at its
   prompt, working in none of it: 1 for a Claude session Claude Code's live

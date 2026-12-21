@@ -47,13 +47,12 @@ defmodule FermixCore.Coding.OptionsTest do
     t =
       Map.merge(f, %{
         agent: "codex",
-        account_id: "acct",
         native_id: nil,
         fingerprint: Protocol.digest(VendorConfig.fingerprint([f.root], f.cwd)),
         folder_revision: 2
       })
 
-    req = %{"agent" => "codex", "account_id" => "acct", "folder_id" => f.folder_id}
+    req = %{"agent" => "codex", "folder_id" => f.folder_id}
     %{scope: s, task: t, req: req}
   end
 
@@ -145,7 +144,7 @@ defmodule FermixCore.Coding.OptionsTest do
 
     {:ok, host} = agent(t, [])
     {:ok, files} = VendorConfig.project(t.root, t.cwd)
-    loaded = %{thread_id: "thread-1", agent: "codex", account_id: "acct", host: host}
+    loaded = %{thread_id: "thread-1", agent: "codex", login: "acct", host: host}
     loaded = Map.put(loaded, :fingerprint, Protocol.digest(files))
     key = {s.home, s.executor_id, s.owner, "task-1"}
     {:ok, _} = Registry.register(active, key, {:idle, loaded})
@@ -155,6 +154,12 @@ defmodule FermixCore.Coding.OptionsTest do
     # Another thread of the same task is not what was loaded.
     other = %{t | thread_id: "thread-2"}
     assert {:error, :stale_options} = Options.prepare(other, stale, s)
+    assert_received :probed
+
+    # The CLI signed in to another account since it loaded: the next Send loads afresh.
+    other = fn v, _ -> %{vendor: v, ready: true, account_id: "other"} end
+    switched = %{s | opts: Keyword.put(s.opts, :check, other)}
+    assert {:error, :stale_options} = Options.prepare(t, stale, switched)
     assert_received :probed
 
     # Project settings changed since it loaded: the next Send loads afresh.
@@ -188,7 +193,7 @@ defmodule FermixCore.Coding.OptionsTest do
         "model_id" => hd(view.models).id
       })
 
-    assert {:ok, plan, _host} = Options.prepare(task, selected, ctx.scope)
+    assert {:ok, plan, _host, _login} = Options.prepare(task, selected, ctx.scope)
     assert plan.driver == "claude"
     assert "--session-id" in plan.argv
     assert "auto" in plan.argv and "stdio" in plan.argv
@@ -230,7 +235,10 @@ defmodule FermixCore.Coding.OptionsTest do
 
     current = adjusted(ctx.scope, %{config: config, requirements: policy})
     assert {:ok, v} = Options.describe(current, ctx.req)
-    assert v.binding.folder_id == ctx.req["folder_id"] and v.binding.account_id == "acct"
+
+    assert v.binding.folder_id == ctx.req["folder_id"] and
+             not Map.has_key?(v.binding, :account_id)
+
     assert v.host["sandbox"] == "read-only"
     assert v.effective == nil
     refute inspect(v) =~ "unpublished"
@@ -361,7 +369,7 @@ defmodule FermixCore.Coding.OptionsTest do
     send =
       Map.merge(first, %{"model_id" => List.last(keys), "policy_revision" => one.policy_revision})
 
-    assert {:ok, %{model: "model-120"}, _host} = Options.prepare(ctx.task, send, target)
+    assert {:ok, %{model: "model-120"}, _host, _login} = Options.prepare(ctx.task, send, target)
   end
 
   test "an unknown native session policy requires a deliberate choice", ctx do
@@ -383,7 +391,7 @@ defmodule FermixCore.Coding.OptionsTest do
     attrs = %{"policy_revision" => view.policy_revision}
     assert {:error, :permission_required} = Options.prepare(t, attrs, ctx.scope)
 
-    assert {:ok, plan, _host} =
+    assert {:ok, plan, _host, _login} =
              Options.prepare(
                t,
                Map.put(attrs, "permission_id", hd(view.permissions).id),
@@ -414,10 +422,10 @@ defmodule FermixCore.Coding.OptionsTest do
       "permission_id" => hd(view.permissions).id
     }
 
-    assert {:ok, %{driver: "codex"}, _host} = Options.prepare(fork, attrs, ctx.scope)
+    assert {:ok, %{driver: "codex"}, _host, _login} = Options.prepare(fork, attrs, ctx.scope)
   end
 
-  test "a saved permission is a local account preference and never a CLI configuration edit",
+  test "a saved permission is a local preference and never a CLI configuration edit",
        ctx do
     assert {:ok, view} = Options.describe(ctx.scope, ctx.req)
     assert view.preference_revision == 0 and view.source == "host"
@@ -446,6 +454,55 @@ defmodule FermixCore.Coding.OptionsTest do
     refute File.exists?(Path.join(ctx.task.cwd, ".codex"))
   end
 
+  test "after the CLI signs in to another account, options read and the saved permission holds",
+       ctx do
+    assert {:ok, view} = Options.describe(ctx.scope, ctx.req)
+    choice = Enum.find(view.permissions, &(&1.values["sandbox"] == "read-only"))
+
+    save =
+      Map.merge(ctx.req, %{
+        "expected_rev" => 0,
+        "permission_id" => choice.id,
+        "policy_revision" => view.policy_revision
+      })
+
+    assert {:ok, %{revision: 1}} = Options.save(ctx.scope, save)
+    other = fn v, _ -> %{vendor: v, ready: true, account_id: "other"} end
+    switched = %{ctx.scope | opts: Keyword.put(ctx.scope.opts, :check, other)}
+    assert {:ok, next} = Options.describe(switched, ctx.req)
+    assert next.source == "preference" and next.preference_revision == 1
+    assert next.selected["sandbox"] == "read-only"
+    refute Map.has_key?(next.binding, :account_id)
+  end
+
+  # Claude Code keeps its macOS login in the keychain, so a switch there
+  # changes no file the Index watches: the check every options read, Send
+  # and review already makes is what moves the sign-in alert.
+  test "the sign-in check an options read makes moves the alert to the account signed in now",
+       ctx do
+    s = Map.put(ctx.scope, :vendor, "codex")
+    login = fn info -> MachineStore.operation({:catalog, {:login, s, info}}, server: s.store) end
+
+    kinds = fn ->
+      {:ok, events} = MachineStore.operation({:journal, {:pending, "h"}}, server: s.store)
+      Enum.map(events, & &1.kind)
+    end
+
+    assert {:ok, :recorded} = login.(%{ready: true, account_id: "acct"})
+    assert {:ok, :recorded} = login.(%{ready: false, state: :signed_out})
+    assert kinds.() == ["login"]
+
+    other = fn v, _ -> %{vendor: v, ready: true, account_id: "other"} end
+    switched = %{s | opts: Keyword.put(s.opts, :check, other)}
+    assert {:ok, _view} = Options.describe(switched, ctx.req)
+    assert kinds.() == ["login", "login_cleared"]
+
+    out = fn v, _ -> %{vendor: v, ready: false, state: :signed_out} end
+    signed_out = %{s | opts: Keyword.put(s.opts, :check, out)}
+    assert {:error, :signed_out} = Options.describe(signed_out, ctx.req)
+    assert kinds.() == ["login", "login_cleared", "login"]
+  end
+
   test "an allowed one-time model, effort and native permission leave future drafts untouched",
        ctx do
     assert {:ok, v} = Options.describe(ctx.scope, ctx.req)
@@ -465,7 +522,7 @@ defmodule FermixCore.Coding.OptionsTest do
         "effort_id" => hd(model.efforts).id
       })
 
-    assert {:ok, spec, %{version: "0.177.4"}} = Options.prepare(ctx.task, send, ctx.scope)
+    assert {:ok, spec, %{version: "0.177.4"}, "acct"} = Options.prepare(ctx.task, send, ctx.scope)
     assert spec.argv == ~w(app-server --listen stdio://)
 
     assert spec.model == "alpha" and spec.effort == "medium" and
@@ -516,7 +573,7 @@ defmodule FermixCore.Coding.OptionsTest do
           "effort_id" => effort.id
         })
 
-      assert {:ok, %{effort: ^name}, _host} = Options.prepare(ctx.task, send, s)
+      assert {:ok, %{effort: ^name}, _host, _login} = Options.prepare(ctx.task, send, s)
     end
 
     claude = %{

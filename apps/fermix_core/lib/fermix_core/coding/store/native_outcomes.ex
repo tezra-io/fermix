@@ -11,13 +11,13 @@ defmodule FermixCore.Coding.Store.NativeOutcomes do
   alias FermixCore.StoreSql, as: DB
 
   @pending """
-  SELECT t.task_id,t.revision,t.home,t.owner,r.root,h.vendor,h.account_id,h.native_id,h.source_path,
+  SELECT t.task_id,t.revision,t.home,t.owner,r.root,h.vendor,h.native_id,h.source_path,
          h.thread_id,h.fingerprint,h.notify_turn,v.turn_id,v.native_turn
     FROM coding_threads h JOIN coding_tasks t ON t.task_id=h.task_id
     JOIN coding_project_roots r ON r.folder_id=t.folder_id AND r.owner=t.owner AND r.home=t.home
-    JOIN coding_sources s ON s.vendor=h.vendor AND s.account_id=h.account_id AND s.home=t.home AND s.owner=t.owner
+    JOIN coding_sources s ON s.vendor=h.vendor AND s.home=t.home AND s.owner=t.owner
     LEFT JOIN coding_turns v ON v.thread_id=h.thread_id AND v.status='unknown' AND v.native_turn IS NOT NULL
-    WHERE t.home=? AND t.owner=? AND h.vendor=? AND h.account_id=? AND s.generation=? AND r.approved=1 AND s.coverage NOT IN ('checking','missing')
+    WHERE t.home=? AND t.owner=? AND h.vendor=? AND s.generation=? AND r.approved=1 AND s.coverage!='missing'
       AND h.native_id IS NOT NULL AND h.source_path IS NOT NULL AND h.holder!='managed'
       AND (v.turn_id IS NOT NULL OR h.notify_turn IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM coding_reservations g WHERE g.holder=h.thread_id)
@@ -41,7 +41,7 @@ defmodule FermixCore.Coding.Store.NativeOutcomes do
     DB.in_transaction(conn, fn -> checked(conn, s, row, outcome) end)
   end
 
-  defp source(s), do: [s.home, s.owner, s.vendor, s.account_id, s.generation]
+  defp source(s), do: [s.home, s.owner, s.vendor, s.generation]
 
   defp notify(conn, s, task, turn, now) do
     sql = "UPDATE coding_threads SET notify_turn=?,checked_stamp=NULL WHERE thread_id=?"
@@ -60,7 +60,7 @@ defmodule FermixCore.Coding.Store.NativeOutcomes do
 
   defp decode(values) do
     keys =
-      ~w(task_id revision home owner cwd agent account_id native_id source_path thread_id fingerprint notify_turn turn_id native_turn)a
+      ~w(task_id revision home owner cwd agent native_id source_path thread_id fingerprint notify_turn turn_id native_turn)a
 
     Map.new(Enum.zip(keys, values))
   end

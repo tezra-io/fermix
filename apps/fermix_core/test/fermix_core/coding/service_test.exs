@@ -378,63 +378,45 @@ defmodule FermixCore.Coding.ServiceTest do
              Service.call(s, request(s, "coding_check", %{"agent" => "codex"}))
   end
 
-  test "a different CLI login cannot replace an accepted account without an explicit rebind",
+  test "Code follows another CLI login without asking, and the sign-in alert follows it too",
        ctx do
     {scope, hello} = open(ctx, ctx.identity)
     first(scope, hello)
-    assert_receive {:discovery, %{account_id: "account"}}
+    assert_receive {:discovery, source}
+    check = request(scope, "coding_check", %{"agent" => "codex"})
+    inbox = request(scope, "coding_inbox")
+    now = 1_900_000_000
 
-    user = fn login ->
-      check = fn v, _ -> %{vendor: v, ready: true, state: :ready, account_id: login} end
-      %{scope | opts: Keyword.put(scope.opts, :check, check)}
+    login = fn account, at ->
+      probe = fn v, _ ->
+        %{vendor: v, ready: true, state: :ready, account_id: account, expires_at: at}
+      end
+
+      %{scope | opts: Keyword.put(scope.opts, :check, probe)}
     end
 
-    changed = user.("new")
-    check = request(scope, "coding_check", %{"agent" => "codex"})
+    assert {:ok, _} = Service.call(login.("account", now + 86_400), check)
+    assert {:ok, :changed} = MachineStore.operation({:login_due, source, now}, server: ctx.store)
+    assert {:ok, %{"notices" => [%{"subject" => "login.codex"}]}} = Service.call(scope, inbox)
 
-    assert {:ok,
-            %{
-              "ready" => false,
-              "state" => "account_changed",
-              "account_id" => "new",
-              "account_revision" => rev
-            }} =
-             Service.call(changed, check)
+    # Another account in the CLI clears the old account's alert and is ready at once.
+    assert {:ok, %{"ready" => true, "state" => "ready"} = agent} =
+             Service.call(login.("new", now + 30 * 86_400), check)
 
-    assert {:ok, %{"rows" => []}} = Service.call(changed, request(changed, "coding_list"))
-    refute_received {:discovery, %{account_id: "new"}}
+    refute Map.has_key?(agent, "account_id")
+    assert {:ok, %{"notices" => []}} = Service.call(scope, inbox)
+    assert {:ok, :quiet} = MachineStore.operation({:login_due, source, now}, server: ctx.store)
 
-    confirm =
-      request(scope, "coding_rebind", %{
-        "agent" => "codex",
-        "account_id" => "new",
-        "expected_rev" => rev,
-        "action_window" => hello.action_window
-      })
-
-    assert {:error, :account_changed} =
-             Service.call(user.("changed_again"), Map.put(confirm, "request_id", "swapped"))
-
-    assert {:error, {:stale_revision, ^rev}} =
-             Service.call(
-               changed,
-               Map.merge(confirm, %{"request_id" => "wrong_revision", "expected_rev" => rev + 1})
-             )
-
-    refute_received {:discovery, %{account_id: "changed_again"}}
-    assert {:ok, %{"accepted" => true, "revision" => new}} = Service.call(changed, confirm)
-    assert new > rev
-    assert_receive {:discovery, %{account_id: "new"}}
-    assert {:ok, %{"accepted" => true, "revision" => ^new}} = Service.call(changed, confirm)
-
-    assert {:ok, %{"ready" => false, "state" => "account_changed", "account_revision" => ^new}} =
-             Service.call(scope, check)
+    # The 7-day warning watches the account the CLI is signed in to now.
+    assert {:ok, _} = Service.call(login.("new", now + 86_400), check)
+    assert {:ok, :changed} = MachineStore.operation({:login_due, source, now}, server: ctx.store)
+    assert {:ok, %{"notices" => [%{"subject" => "login.codex"}]}} = Service.call(scope, inbox)
   end
 
   test "a confirmed sign-out is withdrawn only on a verified check", ctx do
     {scope, hello} = open(ctx, ctx.identity)
     first(scope, hello)
-    assert_receive {:discovery, %{account_id: "account"}}
+    assert_receive {:discovery, %{vendor: "codex"}}
 
     assert {:ok, %{"state" => "signed_out"}} =
              Service.call(
@@ -460,7 +442,7 @@ defmodule FermixCore.Coding.ServiceTest do
   test "one known deadline creates one advisory and a verified recovery removes it", ctx do
     {scope, hello} = open(ctx, ctx.identity)
     first(scope, hello)
-    assert_receive {:discovery, %{account_id: "account"} = source}
+    assert_receive {:discovery, %{vendor: "codex"} = source}
     check = request(scope, "coding_check", %{"agent" => "codex"})
 
     with_expiry = fn at ->
@@ -491,7 +473,9 @@ defmodule FermixCore.Coding.ServiceTest do
     assert {:ok, %{"notices" => []}} = Service.call(scope, inbox)
   end
 
-  test "a failed sign-in check detaches the profile and blocks late discovery", ctx do
+  # A sign-out is often the moment between two accounts: the app's check
+  # reports it, and the sessions stay listed and watched.
+  test "a sign-out the app's check finds keeps the profile listed and watched", ctx do
     {scope, hello} = open(ctx, ctx.identity)
     first(scope, hello)
     assert_receive {:discovery, s}
@@ -508,9 +492,10 @@ defmodule FermixCore.Coding.ServiceTest do
                request(scope, "coding_check", %{"agent" => "codex"})
              )
 
-    assert Index.status(opts[:index]) == %{}
+    key = {s.home, s.owner, "codex"}
+    assert %{^key => _} = Index.status(opts[:index])
 
-    assert {:error, :not_authorized} =
+    assert {:ok, 0} =
              MachineStore.operation({:catalog, {:page, s, [], nil, :complete}}, server: ctx.store)
   end
 
@@ -588,8 +573,8 @@ defmodule FermixCore.Coding.ServiceTest do
     many = {:catalog, {:titles, s, Enum.map(1..101, &"task-#{&1}")}}
     assert {:error, :invalid_field} = MachineStore.operation(many, server: ctx.store)
 
-    paused = {:catalog, {:pause, s, :checking}}
-    assert {:ok, :paused} = MachineStore.operation(paused, server: ctx.store)
+    revoked = {:catalog, {:revoke, s}}
+    assert {:ok, :revoked} = MachineStore.operation(revoked, server: ctx.store)
     assert {:ok, %{"rows" => []}} = Service.call(scope, request(scope, "coding_list"))
     assert {:ok, %{}} == MachineStore.operation(titles, server: ctx.store)
   end

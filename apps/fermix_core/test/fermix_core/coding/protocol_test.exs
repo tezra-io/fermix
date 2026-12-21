@@ -19,7 +19,6 @@ defmodule FermixCore.Coding.ProtocolTest do
     "action_window" => "w8",
     "expected_rev" => 0,
     "agent" => "codex",
-    "account_id" => "a7",
     "folder_id" => "checkout",
     "project_id" => "t21",
     "text" => "Run the tests."
@@ -56,7 +55,7 @@ defmodule FermixCore.Coding.ProtocolTest do
       refute Coding.recorded?(op, %{})
     end
 
-    for write <- ~w(turn answer cancel dictation_chunk grant rebind project_create) do
+    for write <- ~w(turn answer cancel dictation_chunk grant project_create) do
       assert Coding.effect?(Coding.operation("coding_" <> write))
     end
   end
@@ -505,7 +504,7 @@ defmodule FermixCore.Coding.ProtocolTest do
     end
 
     for field <-
-          ~w(coding_v executor_id binding_revision agent account_id folder_id request_id action_window expected_rev text intent) do
+          ~w(coding_v executor_id binding_revision agent folder_id request_id action_window expected_rev text intent) do
       assert {:error, _} = Protocol.validate(Map.delete(@start, field))
     end
 
@@ -544,10 +543,9 @@ defmodule FermixCore.Coding.ProtocolTest do
 
     review =
       review
-      |> Map.drop(~w(agent account_id folder_id project_id))
+      |> Map.drop(~w(agent folder_id project_id))
       |> Map.merge(%{
         "task_id" => "task_01",
-        "reviewer_id" => "claude",
         "source_turn_id" => "turn_01",
         "preview_id" => "preview_01",
         "preview_digest" => "digest_01"
@@ -666,7 +664,7 @@ defmodule FermixCore.Coding.ProtocolTest do
   test "a continuation carries an exact task, no provider or folder choice" do
     turn =
       @start
-      |> Map.drop(~w(agent account_id folder_id project_id))
+      |> Map.drop(~w(agent folder_id project_id))
       |> Map.merge(%{"intent" => "continue", "task_id" => "t77", "expected_rev" => 4})
 
     assert :ok = Protocol.validate(turn)

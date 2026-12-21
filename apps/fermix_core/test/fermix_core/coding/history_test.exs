@@ -17,7 +17,6 @@ defmodule FermixCore.Coding.HistoryTest do
 
     task = %{
       task_id: "t",
-      account_id: "me",
       native_id: @id,
       agent: "claude",
       source_path: file,
@@ -506,7 +505,7 @@ defmodule FermixCore.Coding.HistoryTest do
       reference: %{key: :crypto.strong_rand_bytes(32), aad: "one-owner"}
     ]
 
-    task = %{task_id: "t", account_id: "me", native_id: "parent-thread", agent: "codex", cwd: nil}
+    task = %{task_id: "t", native_id: "parent-thread", agent: "codex", cwd: nil}
     helper = %{"subagent" => FermixCoding.Codex.helper_id("child-1")}
 
     assert {:ok, %{items: items, next_cursor: nil}} =
@@ -1135,7 +1134,7 @@ defmodule FermixCore.Coding.HistoryTest do
       reference: %{key: :crypto.strong_rand_bytes(32), aad: "one-owner"}
     ]
 
-    task = %{task_id: "t", account_id: "me", native_id: "session", agent: "codex", cwd: nil}
+    task = %{task_id: "t", native_id: "session", agent: "codex", cwd: nil}
 
     assert {:ok, %{items: [%{text: "Again"}, %{text: "Count"}], next_cursor: cursor}} =
              History.page(task, :phone, %{"limit" => 2}, opts)
@@ -1534,7 +1533,7 @@ defmodule FermixCore.Coding.HistoryTest do
     ]
 
     task =
-      first_turn(%{task_id: "t", account_id: "me", native_id: "thread-new", agent: "codex"}, nil)
+      first_turn(%{task_id: "t", native_id: "thread-new", agent: "codex"}, nil)
 
     assert {:ok, %{task_id: "t", items: [], next_cursor: nil}} =
              History.page(%{task | native_id: nil}, :desktop, %{}, opts)

@@ -1753,8 +1753,8 @@ This exchange starts no scan or provider. Open a separate Code stream
 on the same authenticated connection. See `coding.schema.json` and
 `fixtures/coding_requests.jsonl`. Each request names one advertised
 execution computer and binding revision. The connection supplies the owner,
-profile, origin and device identity. Apps send opaque folder and account
-handles. They cannot select an arbitrary path or vendor command.
+profile, origin and device identity. Apps send opaque folder handles.
+They cannot select an arbitrary path or vendor command.
 
 A new task uses revision zero. Continuing a task keeps its original
 provider. Retrying an identical request retrieves the recorded receipt.
@@ -1781,8 +1781,7 @@ the computer's `executor_id`, its `total_memory_bytes` and
 `code_capacity_error`, and each agent as the computer checked it:
 `vendor`, `state` (one of `coding_agent_state`), `ready`, `recovery` and
 `checked_at` in Unix seconds, with, when known, `version`, and once signed
-in `billing`, `account_id` and, when known, `account_label` and
-`expires_at`; an agent whose account changed adds `account_revision`.
+in `billing` and, when known, `account_label` and `expires_at`.
 `coding_list` returns up to 50 rows and an opaque cursor.
 Keep the filters while paging. A page's `next_cursor` names its last
 row's place in the list's order, not a revision, so paging goes on while
@@ -2096,8 +2095,12 @@ For `coding_error`, use `code` to choose recovery and `message` to
 explain it. A `stale_revision` also returns the current `revision`.
 `not_authorized` means only that this device's Code access is gone. A
 session, sign-in or recording the device cannot reach answers a code of
-its own: `not_found`, `account_changed` for a session kept under a CLI
-account the computer no longer uses, or `upload_closed`.
+its own: `not_found`, `agent_not_set_up` for a session whose coding CLI
+Code is not set up for on that computer (never checked there, or one that
+may not run there), which a Send to it answers too, or `upload_closed`. A
+session whose agent's CLI is signed out stays listed and readable; only
+what runs the CLI, such as a Send or an options read, answers
+`signed_out`.
 `stale_preview`, `stale_spec` and `invalid_finding` mean the selection
 changed. A store, git or file fault keeps its own code, such as
 `store_unavailable` or `invalid_git_directory`; `no_commit` means only
@@ -2265,25 +2268,25 @@ Fetch fresh options before the next explicit Send.
 
 ### Agent choices and login
 
-Read `coding_options` with the displayed folder, vendor and account,
-adding the task ID for a continuation. Return the exact `policy_revision`
+Read `coding_options` with the displayed folder and vendor, adding the
+task ID for a continuation. Return the exact `policy_revision`
 on a native Send. Use only the offered model, effort and permission IDs.
 An effort's `name` is the word to show, such as `Extra high`; its `id` is
 what to send.
 A session Fermix keeps loaded after its turn answers from the settings it
-runs its next turn with. When the computer cannot read the agent's
+runs its next turn with, while its CLI stays signed in to the account it
+loaded under; after a switch the next Send loads it afresh. When the computer cannot read the agent's
 settings, the read answers `unverified_cli` for a fault of the CLI's own,
 such as an exit, a refusal or no answer, and the worker's own word, such
 as `worker_unavailable`, only for the coding worker; the computer's log
 names the step and the reason.
-A stale option or a different account requires a fresh preview. Saving
+A stale option requires a fresh preview. Saving
 `coding_permission` updates only that agent's future default on that host.
 An existing session keeps its effective policy. A question that permits
 multiple selections accepts an array of unique option IDs.
 
 The `binding` in `coding_options` includes computer and binding revision,
-agent and account, folder and grant revision and, on resume, task and
-revision. Show a single Permissions control. Each `permission_fields`
+agent, folder and grant revision and, on resume, task and revision. Show a single Permissions control. Each `permission_fields`
 entry supplies `id`, `label`, `applicability`, `editable`, `reason`,
 `choices`, `reported` (host), `requested` and `effective` (verified
 session). Unknown values are null. Show the Bash sandbox and network
@@ -2317,18 +2320,21 @@ fails its turn on the word for what went wrong: `incompatible` when the
 CLI does not confirm the model or permissions asked, `binding_mismatch`
 when it opens another session or folder, `review_not_isolated` when it
 cannot show a review's read-only scope, and `unexpected_turn` when it does
-anything else Fermix does not expect, such as a turn of its own. If the
-CLI switched accounts,
-`account_changed` with a proposed `account_id` and `account_revision`
-pauses discovery. Confirm the new account and billing method before
-`coding_rebind` with that account and revision. A different sign-in, a
-stale confirmation or a live turn under the old profile prevents the
-switch. Re-read the agent afterward. Old sessions stay with their
-original login.
+anything else Fermix does not expect, such as a turn of its own. Code
+follows whatever account the CLI is signed in to; switching accounts
+never pauses Code or hides a session. A sign-out between two accounts
+keeps every session listed, readable and watched, and the next sign-in
+goes on with no app action. A sign-in check that cannot finish changes
+nothing and runs again at the next sign-in change or Check. Fermix never
+switches the CLI's account itself.
 
 The executor compares known issuer deadlines during ordinary metadata
 repair. It emits one attention item in the final seven days or on confirmed
-sign-out. Every warning is tied to one current incident. A verified
+sign-out, for the account the CLI is signed in to now; signing in to
+another account withdraws the old one's. Every check, options read, Send
+and review records what it found, so a switch no sign-in file shows, such
+as Claude Code's in the macOS keychain, moves the alert too. Every warning is tied to one
+current incident. A verified
 recovery withdraws that incident. A sign-in alert directs the owner to the
 provider on the named computer even if it has no associated task. A
 missing deadline conveys no assurance of uninterrupted service.
@@ -2346,7 +2352,7 @@ cloud credential `authentication_required`.
 Treat `signed_out` and `authentication_required` as account issues.
 `forbidden`, `rate_limited` and `quota` have separate recovery steps.
 A retry or native authentication recovery progress item does not mean
-the turn failed or the account changed. Show sign-in alerts only for
+the turn failed. Show sign-in alerts only for
 the current incident. Checking the account never resends a prompt or
 changes the outcome of an earlier turn.
 
@@ -2701,8 +2707,8 @@ a `file_id` answers `invalid_reference`. Each entry carries `directory`
 and `size`; a directory's `size` is the computer's own figure for it, not
 its contents. `coding_preview` opens the named file, its unified diff
 against HEAD, or a history row’s `output_id` with `view = "output"`.
-The opaque reference is valid only for this device, task, computer,
-account and current grant. No absolute path is accepted.
+The opaque reference is valid only for this device, task, computer and
+current grant. No absolute path is accepted.
 
 `coding_changed_files` lists the session folder's changed files against
 HEAD, compared as `changed` compares a file: the raw working bytes against
@@ -2779,7 +2785,7 @@ native thread. Disable review on profiles that fail this check. It does
 not reuse the primary thread's ID or permissions.
 
 `coding_review_preview` accepts a settled source turn, the reviewer’s
-account and model handles, an explicit instruction and up to eight text
+agent and model handle, an explicit instruction and up to eight text
 files. Read `coding_review_evidence` to display the exact snapshot. It
 contains the base revision, selected working text, staged and unstaged
 diffs, untracked indicators and the additional context, limited to 8 KiB.
@@ -2914,7 +2920,7 @@ one `external` item in `coding_details` for the same task.
 An interrupted engine cannot use a previously saved process ID to stop
 a process. Check group presence without signalling it. If the old group
 could still exist, the workspace remains reserved. Once it is gone the
-outcome can still be `unknown`. Only a matching current account, session,
+outcome can still be `unknown`. Only a matching current sign-in, session,
 checkout and positive native terminal record can correct that result.
 A correction advances the existing notice revision. A truncated log
 or ambiguous turn leaves the result uncertain. Continuing requires a

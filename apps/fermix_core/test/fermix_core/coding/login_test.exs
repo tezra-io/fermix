@@ -65,6 +65,25 @@ defmodule FermixCore.Coding.LoginTest do
     assert File.read!(Path.join(ctx.home, "cancelled")) == "ok\n"
   end
 
+  @signed_in """
+    echo '{"method":"account/login/completed","params":{"loginId":"private_vendor_id","success":true}}'
+    IFS= read -r account
+    case "$account" in *account/read*) ;; *) exit 8;; esac
+    echo '{"id":4,"result":{"account":{"type":"chatgpt","email":"pat@example.test","workspaceName":"Example"},"userId":"user-1"}}'
+    IFS= read -r unused
+  """
+
+  # Code follows whatever account the CLI is signed in to, so a finished
+  # sign-in names the account for people and never for a selection.
+  test "a finished device sign-in answers the account's label and no account id", ctx do
+    vendor(ctx, @url, @signed_in)
+    assert {:ok, id} = Login.begin("codex", "phone", ctx.opts)
+    assert_receive {:coding_login, ^id, {:challenge, _}}, 15_000
+    assert_receive {:coding_login, ^id, {:ok, info}}, 15_000
+    assert %{ready: true, state: :ready, account_label: "Example"} = info
+    refute Map.has_key?(info, :account_id)
+  end
+
   test "a companion can fetch and cancel only its own private device challenge across request processes",
        ctx do
     vendor(ctx, @url, @cancel)
@@ -122,19 +141,6 @@ defmodule FermixCore.Coding.LoginTest do
     assert {:ok, id} = Login.begin("codex", "phone", ctx.opts)
     assert_receive {:coding_login, ^id, {:error, :invalid_challenge}}, 15_000
     refute_received {:coding_login, ^id, {:challenge, _}}
-  end
-
-  test "completion on a different account never unblocks existing tasks", ctx do
-    vendor(ctx, @url, ~S"""
-    echo '{"method":"account/login/completed","params":{"loginId":"private_vendor_id","success":true}}'
-    IFS= read -r get
-    echo '{"id":4,"result":{"userId":"different","account":{"type":"chatgpt","planType":"plus","email":"test@example.test"}}}'
-    IFS= read -r next
-    """)
-
-    assert {:ok, id} = Login.begin("codex", "phone", [expected_account: "previous"] ++ ctx.opts)
-    assert_receive {:coding_login, ^id, {:challenge, _}}, 15_000
-    assert_receive {:coding_login, ^id, {:error, :account_changed}}, 15_000
   end
 
   test "host-only Claude and managed Codex never initiate a device login", ctx do

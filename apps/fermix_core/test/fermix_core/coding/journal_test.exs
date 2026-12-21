@@ -79,7 +79,6 @@ defmodule FermixCore.Coding.JournalTest do
       task_id: "task",
       turn_id: "turn",
       agent: "codex",
-      account_id: "account",
       project_id: "project",
       folder_id: "folder",
       title: "A small task"
@@ -125,7 +124,7 @@ defmodule FermixCore.Coding.JournalTest do
 
   test "a malformed preference leaves the writer and the selected default unchanged", ctx do
     save = fn choice ->
-      machine(ctx, {:catalog, {:save_preference, ctx.claim, "codex", "account", 0, choice}})
+      machine(ctx, {:catalog, {:save_preference, ctx.claim, "codex", 0, choice}})
     end
 
     assert {:error, :invalid_permission} = save.(%{"sandbox" => self()})

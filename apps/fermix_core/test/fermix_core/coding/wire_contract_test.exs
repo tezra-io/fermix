@@ -947,7 +947,6 @@ defmodule FermixCore.Coding.WireRepliesTest do
       "text" => "Check the harvest totals",
       "intent" => "start",
       "agent" => "codex",
-      "account_id" => "userA",
       "folder_id" => folder,
       "expected_rev" => 0
     }
@@ -1064,7 +1063,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
        ctx do
     {folder, page, _} = granted(ctx.s)
     held(page, "coding_folders_result", "r15")
-    draft = %{"agent" => "codex", "account_id" => "userA", "folder_id" => folder}
+    draft = %{"agent" => "codex", "folder_id" => folder}
     options = held(call(ctx.s, "options", draft), "coding_options_result", "r9")
     refute errors(Map.put(options, "argv", ["codex"]), "coding_options_result") == []
     projects = held(call(ctx.s, "projects", %{}), "coding_projects_result", "r14")
@@ -1212,7 +1211,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
   test "an open reply names the session's models in the words the CLI listed", ctx do
     s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, reporting("orchard-large"))}
     {folder, _, _} = granted(s)
-    draft = %{"agent" => "codex", "account_id" => "userA", "folder_id" => folder}
+    draft = %{"agent" => "codex", "folder_id" => folder}
     assert %{"models" => [%{"label" => "Orchard Large"}]} = call(s, "options", draft)
     assert %{"task_id" => id} = send!(s, request(s, "turn", turn(folder)))
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
@@ -1373,7 +1372,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
     lib = Enum.find(call(s, "files", %{"task_id" => id})["files"], &(&1["name"] == "lib"))
     listed = call(s, "files", %{"task_id" => id, "directory_id" => lib["file_id"]})
     file = Enum.find(listed["files"], &(&1["name"] == "harvest.ex"))
-    asked = %{"task_id" => id, "agent" => "codex", "account_id" => "userA"}
+    asked = %{"task_id" => id, "agent" => "codex"}
     options = held(call(s, "review_options", asked), "coding_review_options_result", "r25")
     [%{"id" => model}] = options["models"]
 
@@ -1381,7 +1380,6 @@ defmodule FermixCore.Coding.WireRepliesTest do
       "task_id" => id,
       "expected_rev" => call(s, "open", %{"task_id" => id})["revision"],
       "source_turn_id" => turn,
-      "reviewer_id" => "userA",
       "agent" => "codex",
       "model_id" => model,
       "policy_revision" => options["policy_revision"],
@@ -1397,10 +1395,10 @@ defmodule FermixCore.Coding.WireRepliesTest do
   # them, with the findings the store reads out of the reviewer's reply.
   defp reviewed(db, task, turn, snapshot) do
     execute(db, """
-    INSERT INTO coding_threads(thread_id,task_id,vendor,account_id,native_id,role,model,source,
+    INSERT INTO coding_threads(thread_id,task_id,vendor,native_id,role,model,source,
       parent_turn,observed_at,holder)
-    VALUES('helper-1','#{task}','codex','userA','helper-native','helper',NULL,'cli',NULL,1797400200,'idle'),
-      ('review-1','#{task}','claude','userA',NULL,'review','orchard-review','code','#{turn}',1797400100,'idle')
+    VALUES('helper-1','#{task}','codex','helper-native','helper',NULL,'cli',NULL,1797400200,'idle'),
+      ('review-1','#{task}','claude',NULL,'review','orchard-review','code','#{turn}',1797400100,'idle')
     """)
 
     execute(db, """

@@ -33,11 +33,11 @@ defmodule FermixCore.Coding.Store.Journal do
   end
 
   defp login(conn, e, %{failure: reason, thread_id: thread}) when reason in @account do
-    sql = "SELECT vendor,account_id FROM coding_threads WHERE thread_id=? AND task_id=?"
+    sql = "SELECT vendor FROM coding_threads WHERE thread_id=? AND task_id=?"
 
-    with {:ok, [[vendor, account]]} when vendor in ~w(codex claude) <-
+    with {:ok, [[vendor]]} when vendor in ~w(codex claude) <-
            DB.query_all(conn, sql, [thread, e.task_id]) do
-      source = %{home: e.home, owner: e.owner, vendor: vendor, account_id: account}
+      source = %{home: e.home, owner: e.owner, vendor: vendor}
       LoginStatus.issue(conn, source, e.task_id, e.turn_id)
     else
       {:ok, _} -> {:error, :invalid_thread}

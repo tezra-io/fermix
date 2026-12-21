@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.CatalogTest do
   alias FermixCore.Coding.Executor.Discovery
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Transcript
+  alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Inventory
   alias FermixCore.Coding.Store.Pages
   alias FermixCore.Harness.MachineStore
@@ -426,7 +427,6 @@ defmodule FermixCore.Coding.CatalogTest do
       task_id: mine,
       turn_id: "turn",
       agent: "claude",
-      account_id: s.account_id,
       folder_id: "folder",
       limit: 1
     }
@@ -472,7 +472,6 @@ defmodule FermixCore.Coding.CatalogTest do
       task_id: task,
       turn_id: "turn",
       agent: "claude",
-      account_id: s.account_id,
       folder_id: "folder",
       limit: 1
     }
@@ -547,7 +546,6 @@ defmodule FermixCore.Coding.CatalogTest do
       task_id: t.task,
       turn_id: "turn",
       agent: "claude",
-      account_id: s.account_id,
       folder_id: "folder",
       limit: 1
     }
@@ -754,7 +752,7 @@ defmodule FermixCore.Coding.CatalogTest do
 
   defp client(ctx, s), do: Enum.find(list(ctx, s), &(&1[:folder_name] == "Client work"))
 
-  test "new account is gated, duplicate discovery is a no-op, no title or root grants content",
+  test "a new source is gated, duplicate discovery is a no-op, no title or root grants content",
        ctx do
     s = ctx.source
     page = [entry(1, ctx), entry(2, ctx)]
@@ -776,11 +774,17 @@ defmodule FermixCore.Coding.CatalogTest do
              catalog(ctx, {:list, s, %{project_id: "checkout"}})
 
     assert id == a.task_id
-    # A task is not this device's to read once its account is no longer bound,
-    # and one that never existed is not found: neither is the device's access.
+    # A task whose agent Code is not set up for on this computer, as when
+    # it may not run here, answers opening and a Send alike, and one that
+    # never existed is not found: neither is the device's access.
     assert {:error, :not_found} = catalog(ctx, {:open, s, String.duplicate("0", 32)})
     assert {:ok, :revoked} = catalog(ctx, {:revoke, s})
-    assert {:error, :account_changed} = catalog(ctx, {:open, s, a.task_id})
+    assert {:error, :agent_not_set_up} = catalog(ctx, {:open, s, a.task_id})
+    assert {:error, :agent_not_set_up} = catalog(ctx, {:profile, s, s.vendor})
+
+    assert %{code: "agent_not_set_up", message: "Code is not set up for" <> _} =
+             Protocol.error("request", :agent_not_set_up)
+
     assert {:error, :not_authorized} = catalog(ctx, {:page, s, page, nil, :complete})
     assert {:ok, %{rows: []}} = catalog(ctx, {:list, s, %{}})
   end

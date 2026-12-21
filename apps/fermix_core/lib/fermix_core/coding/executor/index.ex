@@ -48,11 +48,15 @@ defmodule FermixCore.Coding.Executor.Index do
   def revoke(source, server \\ __MODULE__) when is_map(source),
     do: GenServer.call(server, {:revoke, source})
 
-  @spec suspend({String.t(), String.t(), String.t()}, atom(), GenServer.server()) ::
+  @doc """
+  What an app's check that found the CLI of `key` not ready, for `reason`,
+  changes (`unready/3`).
+  """
+  @spec not_ready({String.t(), String.t(), String.t()}, atom(), GenServer.server()) ::
           :ok | {:error, term()}
-  def suspend({h, o, vendor} = key, reason, server)
+  def not_ready({h, o, vendor} = key, reason, server)
       when is_binary(h) and is_binary(o) and vendor in ["codex", "claude"],
-      do: GenServer.call(server, {:suspend, key, reason})
+      do: GenServer.call(server, {:not_ready, key, reason})
 
   @spec status(GenServer.server()) :: map()
   def status(server \\ __MODULE__), do: GenServer.call(server, :status)
@@ -133,22 +137,31 @@ defmodule FermixCore.Coding.Executor.Index do
 
       {:ok, :active} ->
         :ok = Follow.reconcile(registry: state.registry)
-        {:reply, :ok, ensure_watch(state, Map.drop(source, [:expires_at, :checked_at, :rebind]))}
+
+        {:reply, :ok,
+         ensure_watch(state, Map.drop(source, [:account_id, :expires_at, :checked_at]))}
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
     end
   end
 
-  def handle_call({:suspend, k, reason}, _from, state) do
+  def handle_call({:not_ready, k, reason}, _from, state) do
     case state.sources[k] do
       nil ->
         {:reply, :ok, state}
 
       item ->
-        case suspend_profile(state, item.source, reason) do
-          {:ok, _} -> {:reply, :ok, removed(state, item.source)}
-          {:error, why} -> {:reply, {:error, why}, state}
+        case unready(state, item.source, reason) do
+          {:ok, taken} when taken in [:paused, :revoked] ->
+            {:reply, :ok, removed(state, item.source)}
+
+          {:ok, _kept} ->
+            :ok = signal(state, item.source)
+            {:reply, :ok, state}
+
+          {:error, why} ->
+            {:reply, {:error, why}, state}
         end
     end
   end
@@ -279,27 +292,13 @@ defmodule FermixCore.Coding.Executor.Index do
 
   defp source(s, opts), do: Watcher.source(s, opts)
 
-  # Pause the old generation before any file watch or scan. The CLI status
-  # call runs off the observer, which can still revoke it or serve a request.
+  # Check the CLI's sign-in before the next file watch or scan. Code follows
+  # whatever account it is signed in to, so nothing is paused meanwhile: the
+  # sessions stay listed and open. The CLI status call runs off the
+  # observer, which can still serve a request.
   defp verify(state, s) do
-    case catalog(state, {:pause, s, :checking}) do
-      {:ok, :paused} ->
-        :ok = signal(state, s)
-        check_profile(state, s)
-
-      {:error, why} ->
-        Logger.warning(
-          "Code could not pause #{s.vendor} sessions to check the account: #{inspect(why)}"
-        )
-
-        state.report.(s, {:error, why})
-        state
-    end
-  end
-
-  defp check_profile(state, s) do
     check = state.check
-    opts = Keyword.put(state.opts, :expected_account, s.account_id)
+    opts = state.opts
     task = Task.Supervisor.async_nolink(state.task_supervisor, fn -> check.(s.vendor, opts) end)
     k = key(s)
 
@@ -324,8 +323,10 @@ defmodule FermixCore.Coding.Executor.Index do
     put_in(state.sources[k], item)
   end
 
-  defp checked(state, s, %{ready: true, account_id: id} = info) when id == s.account_id do
-    verified = Map.merge(s, Map.take(info, [:expires_at, :checked_at]))
+  # Whatever account the CLI is signed in to now; the source goes on under
+  # it, and the sign-in alert follows it (`Store.LoginStatus`).
+  defp checked(state, s, %{ready: true, account_id: id} = info) when is_binary(id) do
+    verified = Map.merge(s, Map.take(info, [:account_id, :expires_at, :checked_at]))
 
     with true <- state.enabled?.(),
          {:ok, :active} <- catalog(state, {:activate, verified}) do
@@ -337,47 +338,64 @@ defmodule FermixCore.Coding.Executor.Index do
     end
   end
 
-  defp checked(state, s, %{ready: true}), do: reject(state, s, :account_changed)
   defp checked(state, s, %{state: reason}), do: reject(state, s, reason)
   defp checked(state, s, {:error, reason}), do: reject(state, s, reason)
   defp checked(state, s, _), do: reject(state, s, :unverified)
 
-  # A report of a failed check reaches no log, so the observer names it here.
+  # A report of a failed check reaches no log, so the observer names it
+  # here. A source the check leaves is watched again, so the next sign-in
+  # change is checked with no app asking.
   defp reject(state, s, reason) do
-    suspended = suspend_profile(state, s, reason)
+    result = unready(state, s, reason)
 
     Logger.warning(
-      "Code could not confirm the #{s.vendor} account (#{inspect(reason)}); " <>
-        "suspending its sessions answered #{inspect(suspended)}"
+      "Code could not confirm the #{s.vendor} sign-in (#{inspect(reason)}); " <>
+        "its sessions answered #{inspect(result)}"
     )
 
-    result =
-      case suspended do
-        {:ok, _} -> {:error, reason}
-        {:error, why} -> {:error, why}
-      end
-
     :ok = signal(state, s)
-    state.report.(s, result)
-    state
+
+    case result do
+      {:ok, taken} when taken in [:paused, :revoked] ->
+        state.report.(s, {:error, reason})
+        state
+
+      {:ok, _kept} ->
+        state.report.(s, {:error, reason})
+        observe(state, s)
+
+      {:error, why} ->
+        state.report.(s, {:error, why})
+        observe(state, s)
+    end
   end
 
-  defp suspend_profile(state, s, :missing), do: catalog(state, {:pause, s, :missing})
+  # What a CLI found not ready changes. Code follows whatever account the CLI
+  # is signed in to, so only a CLI that is gone or not permitted here takes
+  # its sessions away. A sign-out, often the moment between two accounts,
+  # keeps them listed and open and raises the sign-in alert; only a Send is
+  # refused, by its own check. A probe that failed proves nothing and
+  # changes nothing.
+  defp unready(state, s, :missing), do: catalog(state, {:pause, s, :missing})
 
-  # A failed probe proves nothing about account ownership. Keep the binding
-  # and any queued brief work inaccessible until identity can be verified.
-  defp suspend_profile(state, s, reason)
-       when reason not in [:account_changed, :signed_out, :expired, :not_permitted],
-       do: catalog(state, {:pause, s, :checking})
-
-  # A sign-out also unloads the sessions this profile keeps loaded.
-  defp suspend_profile(state, s, reason) do
-    with {:ok, :revoked} = result <- catalog(state, {:revoke, Map.put(s, :suspended, reason)}) do
+  defp unready(state, s, :not_permitted) do
+    with {:ok, :revoked} = result <- catalog(state, {:revoke, s}) do
       :ok = Live.release(state.registry, {s.home, s.owner, s.vendor})
       :ok = Follow.reconcile(registry: state.registry)
       result
     end
   end
+
+  # A sign-out also unloads the sessions this profile keeps loaded.
+  defp unready(state, s, reason) when reason in [:signed_out, :expired] do
+    with {:ok, :recorded} <- catalog(state, {:login, s, %{ready: false, state: reason}}) do
+      :ok = Live.release(state.registry, {s.home, s.owner, s.vendor})
+      :ok = Follow.reconcile(registry: state.registry)
+      {:ok, :signed_out}
+    end
+  end
+
+  defp unready(_state, _s, _reason), do: {:ok, :unchanged}
 
   defp ensure_watch(state, source) do
     k = key(source)

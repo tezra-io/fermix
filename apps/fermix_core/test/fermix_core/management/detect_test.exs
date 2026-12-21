@@ -228,7 +228,6 @@ defmodule FermixCore.Management.DetectTest do
              %{
                "vendor" => "codex",
                "ready" => true,
-               "account_id" => "acct_01",
                "version" => "0.177.4",
                "account_label" => "Example",
                "recovery" => "host",

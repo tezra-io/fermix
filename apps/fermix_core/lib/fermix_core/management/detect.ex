@@ -129,7 +129,7 @@ defmodule FermixCore.Management.Detect do
 
   defp coding_status(executor, agents, opts) do
     attrs =
-      ~w(vendor ready state recovery account_id checked_at billing expires_at version account_label)a
+      ~w(vendor ready state recovery checked_at billing expires_at version account_label)a
 
     public =
       Enum.map(agents, fn row ->

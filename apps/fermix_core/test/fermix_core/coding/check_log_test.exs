@@ -99,6 +99,8 @@ defmodule FermixCore.Coding.CheckLogTest do
     refute log =~ "owner@"
   end
 
+  # A probe that failed proves nothing about the sign-in, so the sessions
+  # stay as they are and stay watched for the next sign-in change.
   test "a known profile whose check fails at boot names the agent and what it read", ctx do
     store = CodingStore.start!()
     {:ok, executor} = MachineStore.operation(:executor_id, server: store)
@@ -126,15 +128,20 @@ defmodule FermixCore.Coding.CheckLogTest do
            source_opts: [claude_config_dir: ctx.home],
            profile_mark: fn _ -> :initial end,
            check: fn "claude", _ -> %{vendor: "claude", ready: false, state: :unverified} end,
-           watch: fn _ -> flunk("an unverified profile is never watched") end,
+           watch: fn _ ->
+             send(test, :watching)
+             {:ok, []}
+           end,
            report: fn _, result -> send(test, {:reported, result}) end,
-           scan: fn _, _, _ -> flunk("an unverified profile is never scanned") end}
+           scan: fn _, _, _ -> {:ok, %{changed: 0}} end}
         )
 
         assert_receive {:reported, {:error, :unverified}}
+        assert_receive :watching
       end)
 
-    assert log =~ ~r/could not confirm the claude account \(:unverified\)/
+    assert log =~ ~r/could not confirm the claude sign-in \(:unverified\)/
+    assert log =~ "its sessions answered {:ok, :unchanged}"
   end
 
   # The settings probe behind every options read and Send says the same: the

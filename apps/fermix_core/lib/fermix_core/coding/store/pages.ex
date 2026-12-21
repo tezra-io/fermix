@@ -44,7 +44,7 @@ defmodule FermixCore.Coding.Store.Pages do
 
   @tables """
   FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
-  JOIN coding_sources s ON s.home=t.home AND s.owner=t.owner AND s.vendor=h.vendor AND s.account_id=h.account_id
+  JOIN coding_sources s ON s.home=t.home AND s.owner=t.owner AND s.vendor=h.vendor
   LEFT JOIN coding_project_roots r ON r.home=t.home AND r.owner=t.owner AND r.folder_id=t.folder_id
   LEFT JOIN coding_turns v ON v.task_id=t.task_id AND v.seq=(
     SELECT MAX(seq) FROM coding_turns WHERE task_id=t.task_id)
@@ -170,7 +170,7 @@ defmodule FermixCore.Coding.Store.Pages do
 
     sql = """
     #{@select}
-    WHERE t.home=? AND t.owner=? AND s.coverage!='checking' AND t.task_id IN (SELECT value FROM json_each(?))
+    WHERE t.home=? AND t.owner=? AND t.task_id IN (SELECT value FROM json_each(?))
     """
 
     with {:ok, rows} <- DB.query_all(conn, sql, [now, s.home, s.owner, Jason.encode!(ids)]),
@@ -194,7 +194,7 @@ defmodule FermixCore.Coding.Store.Pages do
   def titles(conn, s, ids) when is_map(s) and is_list(ids) and length(ids) <= 100 do
     sql = """
     SELECT t.task_id,t.title #{@tables}
-    WHERE t.home=? AND t.owner=? AND s.coverage!='checking' AND t.title IS NOT NULL
+    WHERE t.home=? AND t.owner=? AND t.title IS NOT NULL
       AND t.task_id IN (SELECT value FROM json_each(?))
     """
 
@@ -206,7 +206,7 @@ defmodule FermixCore.Coding.Store.Pages do
   defp rows(conn, scope, query, after_place, limit, now) do
     sql = """
     #{String.replace_prefix(@select, "  SELECT ", "  SELECT #{@attention},")}
-    WHERE t.home=?2 AND t.owner=?3 AND s.coverage!='checking' AND (?4 IS NULL OR t.project_id=?4) AND t.archived=?5
+    WHERE t.home=?2 AND t.owner=?3 AND (?4 IS NULL OR t.project_id=?4) AND t.archived=?5
       AND (?6 IS NULL OR instr(lower(t.title),lower(?6))>0)
       AND (?7 IS NULL OR (?7='ungrouped' AND t.project_id IS NULL) OR (?7='pinned' AND t.pinned=1) OR (?7='attention' AND v.status='needs_input') OR
         (?7='active' AND ((h.holder='external' AND h.quiet=0) OR v.status IN ('reserved','dispatching','running','needs_input','stopping'))))
@@ -604,7 +604,7 @@ defmodule FermixCore.Coding.Store.Pages do
   def details(conn, scope, id, now) when is_map(scope) and is_binary(id) and is_integer(now) do
     sql = """
     SELECT s.coverage,r.approved,t.task_id,t.revision,t.title,t.folder_id,t.project_id,t.worktree_root,r.root,
-      h.thread_id,h.vendor,h.account_id,h.native_id,h.model_provider,h.model,h.mode,h.source,h.holder,
+      h.thread_id,h.vendor,h.native_id,h.model_provider,h.model,h.mode,h.source,h.holder,
       h.source_path,CASE WHEN v.status='observed' THEN h.holder ELSE v.status END,s.generation,h.effective,v.failure,v.vendor_message,v.observed_model,
       #{ModelLabels.sql("a.vendor", "v.observed_model")},v.started_at,v.last_activity,v.ended_at,t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn,t.updated_at,#{@attributes}
     #{@tables}
@@ -612,7 +612,6 @@ defmodule FermixCore.Coding.Store.Pages do
     """
 
     case DB.query_all(conn, sql, [now, scope.home, scope.owner, id]) do
-      {:ok, [["checking" | _]]} -> {:error, :account_checking}
       {:ok, [["missing" | _]]} -> {:error, :cli_unavailable}
       {:ok, [[_, approved | row]]} -> opened(details_map(row), approved)
       {:ok, []} -> unlisted(conn, scope, id)
@@ -621,7 +620,9 @@ defmodule FermixCore.Coding.Store.Pages do
   end
 
   # A task the lookup does not find is this one task's matter, never the
-  # device's access: kept under an account no longer bound, or not there.
+  # device's access: Code is not set up for its agent on this computer (a
+  # source never activated here, or taken away because the agent may not
+  # run here), as a Send answers too, or it is not there.
   defp unlisted(conn, scope, id) do
     sql = """
     SELECT 1 FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
@@ -629,7 +630,7 @@ defmodule FermixCore.Coding.Store.Pages do
     """
 
     case DB.query_all(conn, sql, [scope.home, scope.owner, id]) do
-      {:ok, [_]} -> {:error, :account_changed}
+      {:ok, [_]} -> {:error, :agent_not_set_up}
       {:ok, []} -> {:error, :not_found}
       {:error, reason} -> {:error, reason}
     end
@@ -642,7 +643,7 @@ defmodule FermixCore.Coding.Store.Pages do
 
   defp details_map(row) do
     keys =
-      ~w(task_id revision title folder_id project_id root cwd thread_id agent account_id native_id
+      ~w(task_id revision title folder_id project_id root cwd thread_id agent native_id
        model_provider model mode source holder source_path status generation effective failure vendor_message observed_model
        observed_model_label started_at last_activity ended_at source_task source_revision spec_id purpose notify_turn updated_at)a
 

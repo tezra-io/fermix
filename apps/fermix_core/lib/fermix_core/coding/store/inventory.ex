@@ -65,12 +65,12 @@ defmodule FermixCore.Coding.Store.Inventory do
   def mark(conn, s, %{source_path: path, stamp: stamp})
       when is_binary(path) and is_binary(stamp) do
     sql = """
-    INSERT INTO coding_file_marks(home,owner,vendor,account_id,file_path,stamp)
-    VALUES(?,?,?,?,?,?) ON CONFLICT(home,owner,vendor,account_id,file_path)
+    INSERT INTO coding_file_marks(home,owner,vendor,file_path,stamp)
+    VALUES(?,?,?,?,?) ON CONFLICT(home,owner,vendor,file_path)
     DO UPDATE SET stamp=excluded.stamp WHERE stamp!=excluded.stamp
     """
 
-    DB.execute(conn, sql, [s.home, s.owner, s.vendor, s.account_id, path, stamp])
+    DB.execute(conn, sql, [s.home, s.owner, s.vendor, path, stamp])
   end
 
   def mark(_conn, _s, _row), do: :ok
@@ -101,13 +101,13 @@ defmodule FermixCore.Coding.Store.Inventory do
   defp status(conn, s, id) do
     sql = """
     SELECT NULL,NULL,NULL,NULL FROM coding_suppressed
-      WHERE home=?1 AND owner=?2 AND vendor=?3 AND account_id=?4 AND native_id=?5
+      WHERE home=?1 AND owner=?2 AND vendor=?3 AND native_id=?4
     UNION ALL SELECT t.task_id,h.thread_id,h.fingerprint,h.role
       FROM coding_threads h JOIN coding_tasks t ON t.task_id=h.task_id
-      WHERE t.home=?1 AND t.owner=?2 AND h.vendor=?3 AND h.account_id=?4 AND h.native_id=?5 LIMIT 1
+      WHERE t.home=?1 AND t.owner=?2 AND h.vendor=?3 AND h.native_id=?4 LIMIT 1
     """
 
-    case DB.query_all(conn, sql, [s.home, s.owner, s.vendor, s.account_id, id]) do
+    case DB.query_all(conn, sql, [s.home, s.owner, s.vendor, id]) do
       {:ok, []} -> {:ok, :new}
       {:ok, [[nil | _]]} -> {:ok, :suppressed}
       {:ok, [[task, thread, stamp, role]]} -> {:ok, {:known, task, thread, stamp, role}}
@@ -121,11 +121,11 @@ defmodule FermixCore.Coding.Store.Inventory do
   defp withdraw(conn, s, id) do
     sql = """
     SELECT t.task_id,t.revision FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
-    WHERE t.home=? AND t.owner=? AND h.vendor=? AND h.account_id=? AND h.native_id=?
+    WHERE t.home=? AND t.owner=? AND h.vendor=? AND h.native_id=?
       AND NOT EXISTS(SELECT 1 FROM coding_turns WHERE task_id=t.task_id AND intent!='external')
     """
 
-    case DB.query_all(conn, sql, [s.home, s.owner, s.vendor, s.account_id, id]) do
+    case DB.query_all(conn, sql, [s.home, s.owner, s.vendor, id]) do
       {:ok, []} ->
         {:ok, 0}
 
@@ -241,9 +241,9 @@ defmodule FermixCore.Coding.Store.Inventory do
 
   defp insert_thread(conn, s, row, task, thread, role) do
     sql = """
-    INSERT INTO coding_threads(thread_id,task_id,vendor,account_id,native_id,role,model_provider,model,
+    INSERT INTO coding_threads(thread_id,task_id,vendor,native_id,role,model_provider,model,
       source,observed_at,holder,quiet,source_path,fingerprint)
-    VALUES(?,?,?,?,?,?,?,?,CASE WHEN EXISTS (
+    VALUES(?,?,?,?,?,?,?,CASE WHEN EXISTS (
       SELECT 1 FROM coding_runs WHERE vendor=? AND native_id=?
     ) THEN 'one_shot' ELSE ? END,?,?,?,?,?)
     """
@@ -252,7 +252,6 @@ defmodule FermixCore.Coding.Store.Inventory do
       thread,
       task,
       s.vendor,
-      s.account_id,
       row.native_id,
       role,
       row[:model_provider],
@@ -434,8 +433,8 @@ defmodule FermixCore.Coding.Store.Inventory do
 
   defp pending_helper(conn, s, row) do
     sql = """
-    INSERT OR IGNORE INTO coding_helpers(home,owner,vendor,account_id,native_id,parent_id,source,observed_at)
-      VALUES(?,?,?,?,?,?,?,?)
+    INSERT OR IGNORE INTO coding_helpers(home,owner,vendor,native_id,parent_id,source,observed_at)
+      VALUES(?,?,?,?,?,?,?)
     """
 
     with :ok <-
@@ -443,7 +442,6 @@ defmodule FermixCore.Coding.Store.Inventory do
              s.home,
              s.owner,
              s.vendor,
-             s.account_id,
              row.native_id,
              row.parent_id,
              row.source,
@@ -457,12 +455,12 @@ defmodule FermixCore.Coding.Store.Inventory do
   end
 
   defp attach_helpers(conn, s, parent, task) do
-    where = " WHERE home=? AND owner=? AND vendor=? AND account_id=? AND parent_id=?"
-    params = [s.home, s.owner, s.vendor, s.account_id, parent]
+    where = " WHERE home=? AND owner=? AND vendor=? AND parent_id=?"
+    params = [s.home, s.owner, s.vendor, parent]
 
     sql = """
-    INSERT INTO coding_threads(thread_id,task_id,vendor,account_id,native_id,role,source,observed_at)
-      SELECT lower(hex(randomblob(16))),?,vendor,account_id,native_id,'helper',source,observed_at
+    INSERT INTO coding_threads(thread_id,task_id,vendor,native_id,role,source,observed_at)
+      SELECT lower(hex(randomblob(16))),?,vendor,native_id,'helper',source,observed_at
       FROM coding_helpers
     """
 
@@ -516,8 +514,8 @@ defmodule FermixCore.Coding.Store.Inventory do
   @spec forget(term(), map(), String.t(), integer()) :: {:ok, :forgotten} | {:error, term()}
   def forget(conn, s, id, revision) when is_map(s) and is_binary(id) and is_integer(revision) do
     sql = """
-    INSERT OR IGNORE INTO coding_suppressed(home,owner,vendor,account_id,native_id)
-    SELECT t.home,t.owner,h.vendor,h.account_id,h.native_id FROM coding_tasks t
+    INSERT OR IGNORE INTO coding_suppressed(home,owner,vendor,native_id)
+    SELECT t.home,t.owner,h.vendor,h.native_id FROM coding_tasks t
     JOIN coding_threads h ON h.task_id=t.task_id
     WHERE t.home=? AND t.owner=? AND t.task_id=? AND t.revision=? AND h.native_id IS NOT NULL
     """

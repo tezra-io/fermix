@@ -75,7 +75,6 @@ defmodule FermixCore.Coding.ChangesTest do
       cwd: repo,
       folder_id: "f1",
       project_id: "p1",
-      account_id: "a",
       generation: "g"
     }
 

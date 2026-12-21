@@ -3018,8 +3018,9 @@ See `fixtures/coding_restart.jsonl` for the exchange.
 
 On an explicit Check again, `coding_agents.check` accepts `coding_v: 1`
 with the selected `executor_id` and requested vendors. A stale target is
-unavailable. The extra `coding` result contains the checked account handles,
-a workspace or masked account label where known, installed CLI version,
+unavailable. The extra `coding` result contains, for each checked CLI, a
+workspace or masked account label where known (never an account id: Code
+follows whatever account the CLI is signed in to), installed CLI version,
 billing type, supported recovery method (null where none applies, as for a
 CLI Fermix could not verify or a worker that is unavailable), evidence
 timestamp and the execution computer's measured memory and limit. A failed memory read

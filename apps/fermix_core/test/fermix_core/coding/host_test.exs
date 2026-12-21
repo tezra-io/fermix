@@ -149,9 +149,6 @@ exit 1
     refute inspect(info) =~ "secret123"
     refute inspect(info) =~ "private_dir"
 
-    assert %{state: :account_changed, ready: false} =
-             Host.check("claude", [expected_account: "other"] ++ ctx.opts)
-
     assert %{account_id: ^id} = Host.check("claude", ctx.opts)
   end
 

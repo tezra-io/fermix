@@ -181,7 +181,6 @@ defmodule FermixCore.Coding.NativeTurnTest do
       "text" => text,
       "intent" => "start",
       "agent" => agent,
-      "account_id" => "userA",
       "folder_id" => folder,
       "expected_rev" => 0
     }
@@ -725,7 +724,6 @@ defmodule FermixCore.Coding.NativeTurnTest do
     fields = %{
       "intent" => "start",
       "agent" => "codex",
-      "account_id" => "userA",
       "folder_id" => folder,
       "expected_rev" => 0
     }
@@ -913,6 +911,27 @@ defmodule FermixCore.Coding.NativeTurnTest do
       "intent" => "continue",
       "task_id" => id,
       "text" => "Again, carefully",
+      "expected_rev" => detail(ctx, id)["revision"]
+    }
+
+    assert {:ok, _} = Service.call(s, request(s, "turn", fields))
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert [_, _] = lines(ctx, "sessions")
+  end
+
+  test "a Send after the CLI signs in to another account unloads the kept session and loads afresh",
+       ctx do
+    {id, pid} = retained(ctx, resident())
+    ref = Process.monitor(pid)
+    other = fn v, _ -> %{vendor: v, account_id: "userB", ready: true, state: :ready} end
+    prepare = CodingDriver.provider("codex", resident())
+    s = %{ctx.s | opts: Keyword.merge(ctx.s.opts, check: other, prepare: prepare)}
+
+    fields = %{
+      "intent" => "continue",
+      "task_id" => id,
+      "text" => "Again, as the other account",
       "expected_rev" => detail(ctx, id)["revision"]
     }
 

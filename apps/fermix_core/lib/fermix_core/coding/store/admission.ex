@@ -293,7 +293,7 @@ defmodule FermixCore.Coding.Store.Admission do
     sql = """
     SELECT 'fermix',root FROM coding_writes
     UNION SELECT 'elsewhere',t.worktree_root FROM coding_threads h JOIN coding_tasks t ON t.task_id=h.task_id
-      JOIN coding_sources s ON s.home=t.home AND s.owner=t.owner AND s.vendor=h.vendor AND s.account_id=h.account_id
+      JOIN coding_sources s ON s.home=t.home AND s.owner=t.owner AND s.vendor=h.vendor
       WHERE h.holder='external' AND h.quiet=0 AND h.thread_id IS NOT ?
     """
 

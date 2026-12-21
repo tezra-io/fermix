@@ -38,39 +38,95 @@ defmodule FermixCore.Coding.ProfileTest do
     %{store: store, s: s, entry: entry, root: root}
   end
 
-  test "a failed sign-in probe pauses the existing source until the same account verifies", c do
-    index = restore(c, fn -> exit(:shutdown) end)
-    assert_receive {:checked, "work"}
+  # A probe that failed proves nothing about the sign-in: it changes no
+  # source and hides no session, and the next sign-in change checks again.
+  test "a failed sign-in probe leaves the source and its sessions as they are", c do
+    {stamp, mark} = settable(:initial)
+    {answer, check} = settable(:crash)
+    i = restore(c, fn -> answer(check) end, mark)
+    assert_receive :checked
     assert_receive {:reported, {:error, _}}
-    assert {:ok, [%{account_id: "work"}]} = call(c.store, :sources)
-    assert {:error, :account_checking} = call(c.store, {:open, c.s, c.entry.task_id})
-    refute_received :watching
-    assert :ok = Index.activate(c.s, index)
-    assert {:ok, %{title: "Owner session"}} = call(c.store, {:open, c.s, c.entry.task_id})
+    assert_receive :watching
+    assert %{{"home", "main", "claude"} => _} = Index.status(i)
+    id = c.entry.task_id
+    assert {:ok, %{rows: [%{task_id: ^id, restricted: false}]}} = call(c.store, {:list, c.s, %{}})
+    assert {:ok, %{title: "Owner session"}} = call(c.store, {:open, c.s, id})
+    assert {:ok, "a"} = call(c.store, {:profile, c.s, "claude"})
+
+    Agent.update(answer, fn _ -> %{ready: true, account_id: "work"} end)
+    Agent.update(stamp, fn _ -> :signed_in_again end)
+    Index.repair(i)
+    assert_receive :checked, 10_000
+    assert_receive {:reported, {:ok, _}}, 10_000
+    assert {:ok, %{title: "Owner session"}} = call(c.store, {:open, c.s, id})
   end
 
-  test "a replaced account cannot resume discovery or read the old owner's provider rows", c do
+  # Signing out of one account and into another is a moment with no account
+  # at all: the sessions, the summaries' work and the watch all stay, a Send
+  # meanwhile is the only thing refused, and the next sign-in is taken up
+  # with no app asking.
+  test "a sign-out between two accounts keeps every session listed and its summary work, unasked",
+       c do
+    project_row = %{
+      native_id: "native-p",
+      cwd: "/test",
+      root: "/test",
+      source: "cli",
+      updated_at: 250,
+      folder_id: "granted",
+      project_id: "checkout",
+      title: "Project session"
+    }
+
+    assert {:ok, :current} = brief(c, {:select, true, 200})
+    assert {:ok, 1} = call(c.store, {:page, c.s, [project_row], nil, :complete})
+    assert {:ok, [%{"task_id" => job}]} = brief(c, {:pending, 550})
+
+    {stamp, mark} = settable(:work)
+    {answer, check} = settable(%{ready: true, account_id: "work"})
+    i = restore(c, fn -> answer(check) end, mark)
+    assert_receive {:reported, {:ok, _}}
+    listed = listed(c)
+    assert length(listed) == 2
+
+    Agent.update(answer, fn _ -> %{ready: false, state: :signed_out} end)
+    Agent.update(stamp, fn _ -> :signed_out end)
+    Index.repair(i)
+    assert_receive {:reported, {:error, :signed_out}}, 10_000
+    assert listed(c) == listed
+    assert %{{"home", "main", "claude"} => _} = Index.status(i)
+    assert {:ok, "a"} = call(c.store, {:profile, c.s, "claude"})
+
+    Index.repair(i)
+    assert_receive {:reported, {:ok, _}}, 10_000
+    assert listed(c) == listed
+
+    Agent.update(answer, fn _ -> %{ready: true, account_id: "home"} end)
+    Agent.update(stamp, fn _ -> :home end)
+    Index.repair(i)
+    assert_receive {:reported, {:ok, _}}, 10_000
+    assert listed(c) == listed
+    assert {:ok, [%{"task_id" => ^job}]} = brief(c, {:pending, 550})
+  end
+
+  test "after the CLI signs in to another account, its sessions stay listed and open and discovery goes on",
+       c do
     i = restore(c, fn -> %{ready: true, account_id: "other"} end)
-    assert_receive {:checked, "work"}
-    assert_receive {:reported, {:error, :account_changed}}
-    assert Index.status(i) == %{}
-    assert {:ok, %{rows: []}} = call(c.store, {:list, c.s, %{}})
-    assert {:error, :account_changed} = call(c.store, {:open, c.s, c.entry.task_id})
-    refute_received :watching
-    refute_received :scanned
-  end
-
-  test "opening during identity verification never asks again for a granted directory", c do
-    assert {:ok, :paused} = call(c.store, {:pause, c.s, :checking})
-    assert {:error, :account_checking} = call(c.store, {:open, c.s, c.entry.task_id})
-    assert {:ok, :active} = call(c.store, {:activate, c.s})
-    assert {:ok, %{native_id: "native"}} = call(c.store, {:open, c.s, c.entry.task_id})
+    assert_receive :checked
+    assert_receive :watching
+    assert_receive :scanned
+    assert_receive {:reported, {:ok, _}}
+    assert %{{"home", "main", "claude"} => _} = Index.status(i)
+    id = c.entry.task_id
+    assert {:ok, %{rows: [%{task_id: ^id}]}} = call(c.store, {:list, c.s, %{}})
+    assert {:ok, %{title: "Owner session"}} = call(c.store, {:open, c.s, id})
+    assert {:ok, "a"} = call(c.store, {:profile, c.s, "claude"})
   end
 
   test "a missing CLI leaves a removable, unavailable entry and no reader, then a new validation restores it",
        c do
     i = restore(c, fn -> %{ready: false, state: :missing} end)
-    assert_receive {:checked, "work"}
+    assert_receive :checked
     assert_receive {:reported, {:error, :missing}}
     assert Index.status(i) == %{}
 
@@ -78,7 +134,7 @@ defmodule FermixCore.Coding.ProfileTest do
              call(c.store, {:list, c.s, %{}})
 
     assert {:error, :cli_unavailable} = call(c.store, {:open, c.s, entry.task_id})
-    assert {:error, :account_changed} = call(c.store, {:profile, c.s, "claude", "work"})
+    assert {:error, :cli_unavailable} = call(c.store, {:profile, c.s, "claude"})
     refute_received :watching
     assert :ok = Index.activate(c.s, i)
     assert_receive :watching
@@ -98,7 +154,7 @@ defmodule FermixCore.Coding.ProfileTest do
     end
 
     i = restore(c, check, state)
-    assert_receive {:checked, "work"}
+    assert_receive :checked
     assert_receive :watching
     assert_receive :scanned
     assert_receive {:reported, {:ok, _}}
@@ -106,15 +162,17 @@ defmodule FermixCore.Coding.ProfileTest do
     for _ <- 1..3 do
       Index.repair(i)
       assert_receive {:reported, {:ok, %{reads: 0}}}, 10_000
-      refute_received {:checked, _}
+      refute_received :checked
     end
 
     Agent.update(auth, fn _ -> :expired end)
     Index.repair(i)
-    assert_receive {:checked, "work"}, 10_000
+    assert_receive :checked, 10_000
     assert_receive {:reported, {:error, :signed_out}}
-    assert Index.status(i) == %{}
     refute_received :scanned
+    # A sign-out takes no session away: the watch goes on.
+    assert %{{"home", "main", "claude"} => _} = Index.status(i)
+    assert {:ok, %{title: "Owner session"}} = call(c.store, {:open, c.s, c.entry.task_id})
   end
 
   defp restore(c, answer, stamp \\ fn -> :initial end) do
@@ -128,8 +186,8 @@ defmodule FermixCore.Coding.ProfileTest do
        linked?: false,
        source_opts: [claude_config_dir: c.root],
        profile_mark: fn _ -> stamp.() end,
-       check: fn "claude", opts ->
-         send(test, {:checked, opts[:expected_account]})
+       check: fn "claude", _opts ->
+         send(test, :checked)
          answer.()
        end,
        watch: fn _ ->
@@ -143,6 +201,27 @@ defmodule FermixCore.Coding.ProfileTest do
        end}
     )
   end
+
+  # A value the test changes and the Index reads, with the function that reads it.
+  defp settable(value) do
+    agent = start_supervised!({Agent, fn -> value end}, id: make_ref())
+    {agent, fn -> Agent.get(agent, & &1) end}
+  end
+
+  defp answer(read) do
+    case read.() do
+      :crash -> exit(:shutdown)
+      answer -> answer
+    end
+  end
+
+  defp listed(c) do
+    assert {:ok, %{rows: rows}} = call(c.store, {:list, c.s, %{}})
+    Enum.map(rows, &{&1.task_id, &1.restricted})
+  end
+
+  defp brief(c, op),
+    do: MachineStore.operation({:brief, c.s, "checkout", 1, op}, server: c.store)
 
   defp call(store, op), do: MachineStore.operation({:catalog, op}, server: store)
 end

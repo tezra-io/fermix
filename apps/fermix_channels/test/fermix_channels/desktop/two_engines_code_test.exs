@@ -606,7 +606,6 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
       Map.merge(grant, %{
         "intent" => "start",
         "agent" => "claude",
-        "account_id" => "local_binding",
         "expected_rev" => 0,
         "request_id" => "send",
         "type" => "coding_turn",
@@ -697,7 +696,6 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
         "project_id" => id,
         "project_revision" => 1,
         "agent" => "claude",
-        "account_id" => "local_binding",
         "text" => "test"
       })
 

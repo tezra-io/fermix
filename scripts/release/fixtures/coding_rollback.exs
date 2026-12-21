@@ -417,7 +417,6 @@ defmodule Fermix.CodingRollback do
       task_id: "task",
       turn_id: "turn",
       agent: "codex",
-      account_id: "account",
       project_id: "project",
       folder_id: "folder",
       title: "Disposable"

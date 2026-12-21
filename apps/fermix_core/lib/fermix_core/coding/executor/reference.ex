@@ -12,7 +12,7 @@ defmodule FermixCore.Coding.Executor.Reference do
     with {:ok, key} <- catalog(s, :seal_key),
          {:ok, %{approved: true, revision: rev}} <- catalog(s, {:folder, s, task.folder_id}) do
       principal = Map.take(s, [:home, :owner, :actor, :executor_id, :binding_revision])
-      subject = Map.take(task, [:task_id, :account_id, :folder_id, :generation])
+      subject = Map.take(task, [:task_id, :folder_id, :generation])
       aad = Protocol.digest(%{scope: principal, subject: subject, grant: rev})
       {:ok, %{key: :crypto.hash(:sha256, ["fermix-code-file-v1", key]), aad: aad}}
     else

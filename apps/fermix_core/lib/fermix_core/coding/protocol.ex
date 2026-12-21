@@ -183,11 +183,9 @@ defmodule FermixCore.Coding.Protocol do
       "Access to this folder comes from a folder that contains it. Remove access there.",
     "folder_unavailable" =>
       "This session's folder is gone from that computer or is one Code never opens, such as the home folder.",
-    "account_checking" =>
-      "Fermix is verifying the CLI account. Refresh after the check finishes.",
-    "account_changed" =>
-      "The CLI login changed. Verify the account on this computer before continuing.",
     "cli_unavailable" => "Install the coding CLI on the selected computer and check again.",
+    "agent_not_set_up" =>
+      "Code is not set up for this session's coding CLI on that computer. Check the coding agents there.",
     "expired" => "Renew the CLI sign-in on the selected computer and check again.",
     "authentication_required" =>
       "Check the CLI account on the selected computer before resuming.",
