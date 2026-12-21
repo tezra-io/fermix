@@ -54,8 +54,9 @@ defmodule FermixCore.ComputerTask.Planner do
   vendor's own words for a refusal or a provider error, so the task can be
   refused with them; `nil` when nothing was sent. Those words
   (`attempt.words`) are vendor text, which can echo the owner's instruction
-  and the window's controls: they go to the owner in the task's reply and are
-  never persisted, logged or traced.
+  and the window's controls: they go to the owner in the task's reply, and
+  into no log line, no provider event and no exec row. They are part of that
+  reply, which is stored and content-gated like any reply.
 
   The call's one telemetry event is the adapter's (`Providers.Telemetry.emit_call/3`),
   under `agent/0` and the delegation's `session_id` and `parent_session`,

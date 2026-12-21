@@ -18,6 +18,15 @@ defmodule FermixCore.ComputerTask.Outcome do
   - `matches`: how many controls answered an unresolved goal's name.
   - `about`: for a stop before any input, the controls it concerns, as the
     policy names them (`ComputerTask.Choice.subject/1`).
+  - `words`: a planner model's refusal or its provider's error in the
+    vendor's own words, for `:planner_failed` with `:refused` or
+    `:provider_error` only, so the owner hears them; `nil` otherwise. They
+    can echo the owner's instruction, so they are in no count, no log line,
+    no provider event and no exec row. They are part of the reply, which is
+    stored and content-gated like any reply.
+  - `provider`: the provider a chosen planner entry runs on, for
+    `:planner_unavailable` with `:not_set_up` only, so the sentence names
+    which one to set up; `nil` otherwise.
   - `last_dispatch`: what the helper said of the last input (`:not_sent`,
     `:sent`, `:partial`, `:unknown`). While a goal is unresolved it is that
     goal's: `:not_sent` when the goal got no input, as in the design's
@@ -28,7 +37,11 @@ defmodule FermixCore.ComputerTask.Outcome do
   before any input, by the matcher, the validator, the offer or the policy
   (`refused/3`): those of `Matcher.stop_reasons/0`, `Plan.rejections/0` and
   `Choice.offer/2`, `:no_surface` (no reviewed policy for the window's
-  app), and `:not_allowed`, its detail saying which: found by the
+  app), the planner model's when one read the request (M119 S6b,
+  `ComputerTask.Planning`): `:planner_unavailable` (the chosen entry is no
+  longer offered, or its provider is not set up), `:planner_failed`,
+  `:model_stop`, `:unbacked_goal` and `:too_much_control_data`
+  (`Planner.stop_reasons/0`), and `:not_allowed`, its detail saying which: found by the
   executor's admission before anything is read (access set to look only, a
   call waiting for the owner's approval, Computer Use off, a window on
   another computer, a turn that is not the owner's, a delegated worker's, one
@@ -51,10 +64,14 @@ defmodule FermixCore.ComputerTask.Outcome do
   or the application's.
   """
 
+  alias FermixCore.ComputerTask.Backing
   alias FermixCore.ComputerTask.Choice
   alias FermixCore.ComputerTask.Matcher
   alias FermixCore.ComputerTask.Operation
   alias FermixCore.ComputerTask.Plan
+  alias FermixCore.ComputerTask.Planner
+  alias FermixCore.ComputerTask.PlannerModels
+  alias FermixCore.Providers.Descriptor
 
   @statuses [:verified, :needs_owner, :partial, :blocked, :stopped, :failed]
   @results [:changed, :already]
@@ -90,7 +107,12 @@ defmodule FermixCore.ComputerTask.Outcome do
     timeout: :failed,
     helper_failed: :failed,
     budget_exhausted: :failed,
-    not_held: :partial
+    not_held: :partial,
+    planner_unavailable: :blocked,
+    planner_failed: :failed,
+    model_stop: :needs_owner,
+    unbacked_goal: :needs_owner,
+    too_much_control_data: :blocked
   }
 
   @before_input [
@@ -108,7 +130,12 @@ defmodule FermixCore.ComputerTask.Outcome do
     :incompatible_state,
     :no_surface,
     :not_allowed,
-    :incomplete_view
+    :incomplete_view,
+    :planner_unavailable,
+    :planner_failed,
+    :model_stop,
+    :unbacked_goal,
+    :too_much_control_data
   ]
   @goal_reasons [
     :not_found,
@@ -142,6 +169,9 @@ defmodule FermixCore.ComputerTask.Outcome do
     :input_unavailable,
     :input_control_denied
   ]
+  @planner_unavailable [:dropped, :not_set_up]
+  # The planner failures whose vendor's own words the owner hears.
+  @worded [:refused, :provider_error]
   @reasons Map.keys(@status_of)
 
   @enforce_keys [:status, :last_dispatch, :any_input]
@@ -154,7 +184,9 @@ defmodule FermixCore.ComputerTask.Outcome do
     reason: nil,
     detail: nil,
     matches: nil,
-    about: []
+    about: [],
+    words: nil,
+    provider: nil
   ]
 
   @type status :: :verified | :needs_owner | :partial | :blocked | :stopped | :failed
@@ -180,6 +212,8 @@ defmodule FermixCore.ComputerTask.Outcome do
           | :helper_failed
           | :budget_exhausted
           | :not_held
+          | :planner_unavailable
+          | Planner.stop_reason()
   @type not_allowed ::
           :look_only
           | :approval_pending
@@ -192,7 +226,16 @@ defmodule FermixCore.ComputerTask.Outcome do
           | :input_busy
           | :input_unavailable
           | :input_control_denied
-  @type detail :: Matcher.detail() | Plan.detail() | not_allowed()
+  @type detail ::
+          Matcher.detail()
+          | Plan.detail()
+          | not_allowed()
+          | :dropped
+          | :not_set_up
+          | Planner.failure()
+          | :ambiguous
+          | :unsupported
+          | Backing.detail()
 
   @type t :: %__MODULE__{
           status: status(),
@@ -202,9 +245,14 @@ defmodule FermixCore.ComputerTask.Outcome do
           detail: detail() | nil,
           matches: pos_integer() | nil,
           about: [Choice.subject()],
+          words: String.t() | nil,
+          provider: PlannerModels.provider() | nil,
           last_dispatch: dispatch(),
           any_input: boolean()
         }
+
+  @typedoc "What a stop's sentence carries beside its codes (`refused/4`)."
+  @type said :: {:words, String.t() | nil} | {:provider, PlannerModels.provider() | nil}
 
   @doc "Every status, in the design's order."
   @spec statuses() :: [status()]
@@ -220,8 +268,13 @@ defmodule FermixCore.ComputerTask.Outcome do
 
   @doc "The details each reason that has them may carry; every other carries `nil`."
   @spec details() :: %{reason() => [detail()]}
-  def details,
-    do: Matcher.details() |> Map.merge(Plan.details()) |> Map.put(:not_allowed, @not_allowed)
+  def details do
+    Matcher.details()
+    |> Map.merge(Plan.details())
+    |> Map.merge(Planner.details())
+    |> Map.put(:not_allowed, @not_allowed)
+    |> Map.put(:planner_unavailable, @planner_unavailable)
+  end
 
   @doc """
   The status `reason` is reported under before any goal is done. Once a goal
@@ -253,14 +306,22 @@ defmodule FermixCore.ComputerTask.Outcome do
   @doc """
   The outcome of a request stopped before any input, for a reason found then,
   with its detail and the controls it is about (a stop's last two elements).
+  `said`: `:words`, a planner model's refusal or its provider's error in the
+  vendor's own words, and `:provider`, the provider a chosen planner entry
+  needs set up; any other key raises.
   """
-  @spec refused(reason(), detail() | nil, [Choice.subject()]) :: t()
-  def refused(reason, detail, about \\ []) when reason in @before_input do
+  @spec refused(reason(), detail() | nil, [Choice.subject()], [said()]) :: t()
+  def refused(reason, detail, about \\ [], said \\ [])
+      when reason in @before_input and is_list(said) do
+    said = Keyword.validate!(said, words: nil, provider: nil)
+
     new!(
       status: status_of(reason),
       reason: reason,
       detail: detail,
       about: about,
+      words: said[:words],
+      provider: said[:provider],
       last_dispatch: :not_sent,
       any_input: false
     )
@@ -305,6 +366,8 @@ defmodule FermixCore.ComputerTask.Outcome do
       {is_boolean(outcome.any_input), "any_input is not a boolean"},
       {in_order?(outcome.goals), "goals are not 1..n in order, each changed or already"},
       {about_fits?(outcome), "controls named for a stop that is not one before input"},
+      {words_fit?(outcome), "words that are not a planner vendor's refusal or error"},
+      {provider_fits?(outcome), "a provider named, or not, against a planner not set up"},
       {matches_fit?(outcome), "a match count without an ambiguous unresolved goal"}
     ]
   end
@@ -358,6 +421,17 @@ defmodule FermixCore.ComputerTask.Outcome do
     do: about == [] or (reason in @before_input and Enum.all?(about, &subject?/1))
 
   defp about_fits?(_outcome), do: false
+
+  defp words_fit?(%{words: nil}), do: true
+
+  defp words_fit?(%{words: words, reason: reason, detail: detail}),
+    do: is_binary(words) and reason == :planner_failed and detail in @worded
+
+  # A planner not set up names its provider, and nothing else names one.
+  defp provider_fits?(%{reason: :planner_unavailable, detail: :not_set_up, provider: provider}),
+    do: provider in PlannerModels.providers()
+
+  defp provider_fits?(%{provider: provider}), do: provider == nil
 
   defp subject?(%{label: label, section: section, operation: operation}),
     do:
@@ -470,6 +544,15 @@ defmodule FermixCore.ComputerTask.Outcome do
     do: unprovable(detail, about)
 
   defp why(%{reason: :not_allowed, detail: detail}, _goal), do: not_allowed(detail)
+
+  defp why(%{reason: :planner_unavailable, detail: detail, provider: provider}, _goal),
+    do: planner_unavailable(detail, provider)
+
+  defp why(%{reason: :planner_failed, detail: detail, words: words}, _goal),
+    do: planner_failed(detail, words)
+
+  defp why(%{reason: :model_stop, detail: detail}, _goal), do: model_stop(detail)
+  defp why(%{reason: :unbacked_goal, detail: detail}, _goal), do: unbacked(detail)
 
   defp why(%{reason: reason}, goal) when reason in @goal_reasons,
     do: goal_fault(reason, goal.label)
@@ -603,6 +686,65 @@ defmodule FermixCore.ComputerTask.Outcome do
   defp not_allowed(:input_control_denied),
     do: "Fermix doesn't have permission to control this computer, so I can't change this window."
 
+  defp planner_unavailable(:dropped, nil),
+    do:
+      "The planner model chosen in Computer use settings is no longer offered, so I didn't " <>
+        "try. Choose another one there."
+
+  defp planner_unavailable(:not_set_up, provider),
+    do:
+      "The planner model chosen in Computer use settings can't run, because " <>
+        "#{Descriptor.fetch!(provider).label} isn't set up."
+
+  defp planner_failed(:refused, words) when is_binary(words),
+    do: "The planner model wouldn't read that. It said: #{words}"
+
+  defp planner_failed(:refused, nil), do: "The planner model wouldn't read that."
+
+  defp planner_failed(:provider_error, words) when is_binary(words),
+    do: "The planner model's provider returned an error: #{words}"
+
+  defp planner_failed(:provider_error, nil),
+    do: "The planner model's provider returned an error."
+
+  defp planner_failed(:malformed_answer, nil), do: "The planner model's answer couldn't be used."
+
+  defp planner_failed(:tool_call, nil),
+    do: "The planner model answered with something other than a plan."
+
+  defp planner_failed(:timeout, nil), do: "The planner model took too long to answer."
+  defp planner_failed(:output_budget, nil), do: "The planner model's answer ran too long to use."
+  defp planner_failed(:crashed, nil), do: "Something went wrong asking the planner model."
+
+  defp model_stop(:ambiguous),
+    do: "The planner model couldn't tell what you meant. Say it another way."
+
+  defp model_stop(:unsupported),
+    do: "The planner model says that isn't a change I can make in this window."
+
+  defp unbacked(:control),
+    do: "The planner model's plan named a control you didn't say, so I didn't use it."
+
+  defp unbacked(:same_name),
+    do: "The planner model's plan used a name more than one control shares, so I didn't use it."
+
+  defp unbacked(:state),
+    do: "The planner model's plan made a change you didn't say, so I didn't use it."
+
+  defp unbacked(:binding),
+    do:
+      "The planner model's plan tied a change to a different control than you did, so I " <>
+        "didn't use it."
+
+  defp unbacked(:unplanned),
+    do: "The planner model's plan left out a control you named, so I didn't use it."
+
+  defp unbacked(:untied_state),
+    do: "The planner model's plan left out a change you said, so I didn't use it."
+
+  defp unbacked(:leftover_clause),
+    do: "The planner model's plan left out part of what you said, so I didn't use it."
+
   defp goal_fault(:not_found, label), do: "I couldn't find #{label}."
   defp goal_fault(:disabled, label), do: "#{label} can't be changed right now."
   defp goal_fault(:state_unknown, label), do: "I couldn't tell how #{label} is set."
@@ -637,6 +779,9 @@ defmodule FermixCore.ComputerTask.Outcome do
     do: "Something went wrong controlling the window, so I stopped."
 
   defp request_fault(:budget_exhausted), do: "I ran out of steps for this request, so I stopped."
+
+  defp request_fault(:too_much_control_data),
+    do: "This window has more controls than I can send the planner model."
 
   defp request_fault(reason)
        when reason in [

@@ -73,6 +73,7 @@ defmodule FermixCore.Setup.Wizard do
           | {:realtime_screen_share, boolean() | String.t()}
           | {:computer_use_enabled, boolean() | String.t()}
           | {:computer_use_background, boolean() | String.t()}
+          | {:computer_use_window_planner, String.t()}
           | {:computer_history_enabled, boolean() | String.t()}
           | {:computer_history_apps, [String.t()] | String.t()}
           | {:web_search_backend, atom() | String.t()}
@@ -2163,21 +2164,24 @@ defmodule FermixCore.Setup.Wizard do
     end
   end
 
-  # Computer use exposes two setup knobs: the on/off flag, and the experimental
-  # bound-window surface (M42 slice 5). The sidecar binary and OS permissions are
+  # Computer use exposes three setup knobs: the on/off flag, the experimental
+  # bound-window surface (M42 slice 5) and the window planner model (M119
+  # section 08, empty for None). The sidecar binary and OS permissions are
   # prerequisites the card surfaces separately; flipping `enabled` is what
   # `ComputerUse.ready?/0` (and thus tool registration) gates on. All other fields
   # keep their config defaults until an operator hand-edits config.toml.
   #
   # Each knob is applied on its own: a save that carries only one must not drop
-  # the other, and a save that carries neither must leave the section alone.
+  # the others, and a save that carries none must leave the section alone.
   defp put_computer_use_config(snapshot, answers) do
     enabled? = normalize_realtime_bool(Keyword.get(answers, :computer_use_enabled), :enabled)
 
     background? =
       normalize_realtime_bool(Keyword.get(answers, :computer_use_background), :background)
 
-    if is_nil(enabled?) and is_nil(background?) do
+    planner = Keyword.fetch(answers, :computer_use_window_planner)
+
+    if is_nil(enabled?) and is_nil(background?) and planner == :error do
       snapshot
     else
       fermix_core = Map.get(snapshot, :fermix_core, [])
@@ -2187,12 +2191,18 @@ defmodule FermixCore.Setup.Wizard do
         |> Keyword.get(:computer_use, [])
         |> put_unless_nil(:enabled, enabled?)
         |> put_unless_nil(:background, background?)
+        |> put_window_planner(planner)
         |> ComputerUseConfig.normalize()
         |> ComputerUseConfig.to_keyword()
 
       Map.put(snapshot, :fermix_core, Keyword.put(fermix_core, :computer_use, computer_use))
     end
   end
+
+  # Empty is None: `ComputerUseConfig.normalize/1` reads it as nil, and
+  # `to_keyword/1` then writes no key.
+  defp put_window_planner(section, :error), do: section
+  defp put_window_planner(section, {:ok, id}), do: Keyword.put(section, :window_planner, id)
 
   # Computer history (MILESTONE_32 §22.3) exposes two setup knobs: the on/off flag
   # and the app allowlist (bundle ids). The shared compux sidecar + the

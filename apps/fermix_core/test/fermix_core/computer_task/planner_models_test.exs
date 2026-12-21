@@ -138,4 +138,39 @@ defmodule FermixCore.ComputerTask.PlannerModelsTest do
       assert PlannerModels.route(:vercel_qwen_4_35b) == {:error, {:not_set_up, :vercel}}
     end
   end
+
+  # M119 S6b: the saved choice is a string ID. The settings row and a window
+  # task both read it through `chosen/3`, so the row can never offer what the
+  # task would refuse, nor refuse what it would run.
+  describe "the saved choice" do
+    test "names its candidate by ID, and an ID no candidate has names none" do
+      assert PlannerModels.entry("vercel_qwen_4_35b") == :vercel_qwen_4_35b
+      assert PlannerModels.entry("retired_entry_9") == nil
+    end
+
+    test "None is none, and asks nothing" do
+      assert PlannerModels.chosen(nil, [:mistral_5_flash], &untouched/1) == :none
+    end
+
+    test "an ID the offered list does not carry is dropped, and asks nothing" do
+      assert PlannerModels.chosen("mistral_5_flash", [], &untouched/1) ==
+               {:unavailable, :dropped}
+
+      assert PlannerModels.chosen("retired_entry_9", [:mistral_5_flash], &untouched/1) ==
+               {:unavailable, :dropped}
+    end
+
+    test "an offered entry is what its route says" do
+      ready = fn :mistral_5_flash -> {:ok, :a_route} end
+      not_set_up = fn :mistral_5_flash -> {:error, {:not_set_up, :mistral}} end
+
+      assert PlannerModels.chosen("mistral_5_flash", [:mistral_5_flash], ready) ==
+               {:ok, :a_route}
+
+      assert PlannerModels.chosen("mistral_5_flash", [:mistral_5_flash], not_set_up) ==
+               {:unavailable, {:not_set_up, :mistral}}
+    end
+  end
+
+  defp untouched(entry), do: flunk("no route may be read here, asked for #{inspect(entry)}")
 end

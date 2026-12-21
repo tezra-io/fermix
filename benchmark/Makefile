@@ -89,7 +89,8 @@ capability-screen-dry:  ## validate the screen set, render every request through
 # keychain) against the frozen case manifest, through the product's own planner call, with
 # the matcher as the control arm. risk: host_readonly (invented windows, a temporary home,
 # no daemon); not part of capability-auto. COST: one request per command, repeat and entry
-# (55 x 20 per entry with a key: a command refused before any request asks none); the run
+# (51 x 20 per entry with a key: a command the product withholds from the planner, or
+# refuses before any request, asks none); the run
 # is refused when its worst case is over the runner's predeclared ceiling, and the dry run
 # prints both. Through make every failure
 # exits 2; run the script itself for its own codes. PLANNER_FLAGS=--entry mistral_5_flash

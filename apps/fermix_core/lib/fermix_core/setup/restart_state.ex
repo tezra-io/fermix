@@ -91,12 +91,15 @@ defmodule FermixCore.Setup.RestartState do
   # cue tree starts at boot (its switch and the door's port), but its sources
   # are reconciled when the settings are applied, the screen is read at every
   # accept and filter call and its decision model at every filter call, and its
-  # mandates and their switch are read at every mandate call.
+  # mandates and their switch are read at every mandate call. The window
+  # planner model (`computer_use.window_planner`, M119 section 08) is read when
+  # a window task starts; the rest of computer use is read at boot.
   @live_parts [
     sandbox: [[:env]],
     channels: [[:mobile, :enabled], [:mobile, :iroh], [:accessories, :enabled]],
     routing: [[:filter_provider], [:filter_model], [:filter_reasoning_effort]],
-    cues: [[:screen], [:decision_provider], [:mandates_enabled], [:sources], [:mandates]]
+    cues: [[:screen], [:decision_provider], [:mandates_enabled], [:sources], [:mandates]],
+    computer_use: [[:window_planner]]
   ]
   @wrong_shape_sentence "The settings file could not be read: a value in it is not the shape Fermix expects."
   @external_change_section "settings_file"

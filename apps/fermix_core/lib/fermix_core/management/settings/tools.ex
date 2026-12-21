@@ -25,16 +25,26 @@ defmodule FermixCore.Management.Settings.Tools do
   (`ComputerHistory.Promise`), true on this machine: with or without a server.
   An Always On server publishes neither `computer_use` nor `computer_history`:
   nobody sits at it (M97 §19.2).
+
+  `computer_use` also carries the planner model a window task asks when the
+  matcher cannot read a command (M119 section 08): None first, the default,
+  then each entry the offered list carries whose provider is set up with a key
+  that loaded, and a saved entry that can no longer run stays its value,
+  disabled with the reason. The ready test is the one a window task applies
+  before its call (`PlannerModels.chosen/3`), so the row never offers what the
+  task would refuse. `planner_offered:` hands the offered list in for a test.
   """
 
   alias FermixCore.ComputerHistory
   alias FermixCore.ComputerHistory.Config, as: ComputerHistoryConfig
   alias FermixCore.ComputerHistory.Promise
+  alias FermixCore.ComputerTask.PlannerModels
   alias FermixCore.Harness.Vendors
   alias FermixCore.Home.AlwaysOn
   alias FermixCore.Management.Secrets
   alias FermixCore.Management.Settings.Row
   alias FermixCore.Management.Settings.Source
+  alias FermixCore.Providers.Descriptor
   alias FermixCore.Sandbox.Config, as: SandboxConfig
   alias FermixCore.Sandbox.ExternalEnv
   alias FermixCore.Tools.Media.Registry, as: MediaRegistry
@@ -111,6 +121,15 @@ defmodule FermixCore.Management.Settings.Tools do
   @env_unstorable_footer "Fermix cannot store a value under this name. " <>
                            "Commands get it from the environment Fermix was started with."
 
+  # The planner model row's words (M119 section 08), provisional until the
+  # owner words them: the disclosure shown before a choice is saved, None's
+  # hint, and why a saved entry cannot run (`planner_unavailable/1`).
+  @planner_disclosure "A tested model reads your spoken command for the selected window. " <>
+                        "It receives your current instruction and the window's control names. " <>
+                        "Screenshots stay on this computer. Your provider may charge per request."
+  @planner_none_hint "Fermix reads the command itself."
+  @planner_dropped_hint "Fermix no longer offers this model. Choose another one."
+
   # Nobody sits at an Always On server, so it publishes neither its screen's
   # nor its history's (M97 §19.2).
   @screen_sections ~w(computer_use computer_history)
@@ -143,7 +162,7 @@ defmodule FermixCore.Management.Settings.Tools do
   @spec rows(String.t(), Source.snapshot(), keyword()) :: [Row.t()]
   def rows(section, snapshot, opts \\ [])
 
-  def rows("computer_use", snapshot, _opts) do
+  def rows("computer_use", snapshot, opts) do
     block = Source.core(snapshot, :computer_use)
     restart = Row.restart?(:computer_use)
 
@@ -159,6 +178,11 @@ defmodule FermixCore.Management.Settings.Tools do
             "screen shows which one, with pause and stop.",
         value: Source.boolean(block, :background, false),
         restart: restart
+      ),
+      planner_row(
+        snapshot,
+        block,
+        Keyword.get_lazy(opts, :planner_offered, &PlannerModels.offered/0)
       )
     ]
   end
@@ -261,6 +285,50 @@ defmodule FermixCore.Management.Settings.Tools do
       )
     ] ++ Enum.map(env_row_names(config.env), &env_row(config.env, &1, env_restart))
   end
+
+  # None, then every offered entry that can run, then the saved entry when it
+  # cannot, so the value in force is always an option the row shows.
+  defp planner_row(snapshot, block, offered) when is_list(offered) do
+    saved = Source.string(block, :window_planner)
+    route = &PlannerModels.route(&1, Source.provider(snapshot, PlannerModels.provider(&1)))
+    ready = for entry <- offered, match?({:ok, _route}, route.(entry)), do: entry
+
+    Row.new("computer_use_window_planner", :choice, "Planner model",
+      footer: @planner_disclosure,
+      value: saved,
+      options:
+        [Row.option("", "None", hint: @planner_none_hint)] ++
+          Enum.map(ready, &Row.option(Atom.to_string(&1), PlannerModels.label(&1))) ++
+          unavailable_option(saved, offered, route),
+      restart: Row.restart?([:computer_use, :window_planner])
+    )
+  end
+
+  defp unavailable_option("", _offered, _route), do: []
+
+  defp unavailable_option(saved, offered, route) do
+    case PlannerModels.chosen(saved, offered, route) do
+      {:ok, _route} -> []
+      {:unavailable, why} -> [planner_unavailable(saved, why)]
+    end
+  end
+
+  defp planner_unavailable(saved, why) do
+    Row.option(saved, planner_label(PlannerModels.entry(saved), saved),
+      hint: planner_hint(why),
+      disabled: true
+    )
+  end
+
+  # An ID no candidate has any more is the file's own word, so it is shown as
+  # the literal it is.
+  defp planner_label(nil, saved), do: "`#{saved}`"
+  defp planner_label(entry, _saved), do: PlannerModels.label(entry)
+
+  defp planner_hint(:dropped), do: @planner_dropped_hint
+
+  defp planner_hint({:not_set_up, provider}),
+    do: "Set up #{Descriptor.fetch!(provider).label} first."
 
   # Allowed names in allow-list order, then names still stored but no longer
   # allowed, sorted: removing a name from the list keeps its stored value, and

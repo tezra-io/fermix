@@ -720,6 +720,27 @@ defmodule FermixCore.Management.ProtocolContractTest do
     end
   end
 
+  # M119 S6b: the computer use section carries the planner model row, which a
+  # build offers no model in until one passes the benchmark screen, so the
+  # golden is the daemon's own answer for a fresh machine exactly: both
+  # switches off, and the planner row's None alone, with its disclosure.
+  test "the golden computer use section is the one a fresh machine publishes" do
+    snapshot =
+      Map.update(ConfigStore.current_snapshot(), :fermix_core, [], fn core ->
+        core
+        |> Keyword.put(:computer_use, [])
+        |> Keyword.put(:providers, [])
+      end)
+
+    {:ok, published} = Settings.get("computer_use", snapshot: snapshot)
+    golden = named_fixture_result("settings_get_computer_use")
+
+    assert golden["rows"] == json(published["rows"])
+
+    assert Enum.map(golden["rows"], & &1["key"]) ==
+             ~w(computer_use_enabled computer_use_background computer_use_window_planner)
+  end
+
   # A provider whose models are discovered live (OpenAI Codex) ships no catalog,
   # so its section offers nothing and holds the empty value until one is chosen.
   defp assert_holds_offered_model(%{"options" => [], "value" => value}, id),

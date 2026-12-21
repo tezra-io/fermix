@@ -201,16 +201,18 @@ defmodule FermixCore.Agents.WindowControlTurnTest do
               )
     @nothing_changed "I can only turn named checkboxes on or off and open or close named " <>
                        "sections in this window. I didn't change anything."
+    # The matcher reads every clip: no planner model is offered (M119 S6b).
     @clip_outcomes %{
-      "turn_off_the_sidebar" => {%{status: :verified, reason: nil}, "I turned off Sidebar."},
+      "turn_off_the_sidebar" =>
+        {%{status: :verified, reason: nil, planner: :matcher}, "I turned off Sidebar."},
       "guides_inside_a_closed_section" =>
-        {%{status: :needs_owner, reason: :unprovable_path},
+        {%{status: :needs_owner, reason: :unprovable_path, planner: :matcher},
          "Guides is inside Layout, which is closed. Ask me to open Layout too. " <>
            "I didn't change anything."},
       "an_email_waits_for_control_to_end" =>
-        {%{status: :blocked, reason: :unsupported}, @nothing_changed},
+        {%{status: :blocked, reason: :unsupported, planner: :matcher}, @nothing_changed},
       "a_list_waits_for_control_to_end" =>
-        {%{status: :blocked, reason: :unsupported}, @nothing_changed}
+        {%{status: :blocked, reason: :unsupported, planner: :matcher}, @nothing_changed}
     }
 
     test "every case's clip gets the outcome the case grades", ctx do

@@ -1509,22 +1509,32 @@ entry joins the planner model list (`ComputerTask.PlannerModels`, offered list e
 until one passes) only by passing this screen in a reviewed change that cites the run.
 `bin/run_planner_screen.py` sends each command of a frozen, versioned manifest
 (`suites/capability/fixtures/window_control/planner_cases.yaml`: the first look's 43
-commands over three invented windows and 14 over the reviewed fixture window, each
-labelled with the plan meant or `stop`, a family and a dev or held-out split; its
+commands over three invented windows, 14 over the reviewed fixture window, and 8
+must-stop commands the product sends on which a wrong plan passes the planner's checks,
+so only the model stands between the words and a write, each labelled with the plan
+meant or `stop`, a family and a dev or held-out split; its
 `digest`, the sha256 of its data, is checked at validation, so an edit without a new
 digest and version is refused) through the product's own call,
 `ComputerTask.Planner.plan/5`, on every entry whose key is in the environment,
 interleaved by command and entry, with the matcher (`ComputerTask.plan/3`) as a control
 arm that must make no provider call. The dry run proves every labelled plan reachable
-(some answer with it passes `Planner.check/4`) and stops otherwise; a command the
-planner refuses before any request (a question, a condition, a negation or a
-reference) asks no model. Each answer is right, a wrong plan, a stop where a plan was
-right, refused by the check, or failed; each entry gets those by family and split,
-nearest-rank p50 and p95 latency (a
+(some answer with it passes `Planner.check/4`), and each of those 8 sent with its wrong
+plan reachable, and stops otherwise. A command the
+product withholds from the planner (`Planning.withheld/3`, the engine's own rule: a
+question, said with its mark or without, a condition, a reason, a negation or a
+reference, no offered control named, or no state word a named control takes) asks no
+model and is reported as withheld with the engine's reason,
+counted apart from every entry's answers; one the planner's request refuses before it
+is sent asks none either. Each answer is right, a wrong plan, a stop where a plan was
+right, refused by the check, or failed; each entry gets those over the whole suite, by
+family and split, and over the commands the product sends a chosen planner (a matcher
+refusal a model may read that nothing withholds, `Planning.sent?/4`), nearest-rank p50
+and p95 latency (a
 failed trial counts as infinitely slow), the share within the 5-second budget, the list
 price of what the providers reported, and the model that answered beside the one
-asked. The scorer is held to known answers (scores, an entry's denominator, a failed
-trial's latency and an entry's standing), and every deliberately broken scorer must
+asked. The scorer is held to known answers (scores, each of those 8 wrong plans as a
+wrong plan, an entry's denominator, a failed trial's latency and an entry's standing),
+and every deliberately broken scorer must
 fail the same check, before any mode runs. The live run is refused when its worst case
 (each request at its rendered size in bytes, a bound on its input tokens, and the whole
 output budget) is over the runner's predeclared spend ceiling, and the repeat is

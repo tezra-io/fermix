@@ -175,7 +175,8 @@ own whatever the owner's routes carry (`Providers.RoutingOverrides.apply_effort/
 clamped per provider and model), since someone waits on the line for its
 answer. So is a window task (`Agents.WindowControlTurn`), a trusted voice
 hand-off that carries a scope handle: it runs `Tools.ComputerTask` once
-through `Capability.execute/3` with no model call, tells its call the
+through `Capability.execute/3` with no turn-loop model call (only the
+planner model the owner chose may be asked, once, behind the matcher), tells its call the
 outcome's codes on the raw stream callback, answers with the checked
 sentence, and its commit stores the request and that sentence and nothing
 else (no review, no compaction, the carried context-token count left as it
@@ -1690,7 +1691,7 @@ reaches a model only when every hop in the provider chain is local or granted.
 ### `FermixCore.ComputerTask`
 
 `ComputerTask` is the pure half of window control (M119): a spoken command
-that changes one window the owner picked, read without a model call. Its
+that changes one window the owner picked, read by the matcher first. Its
 `SurfacePolicy` names, per app as the helper reports it, the view-only
 controls that may change, and `validate/1` refuses any label the matcher could
 misread or the helper would not report as written; `Choice.listing_request/0`
@@ -1700,8 +1701,23 @@ coordinate or pixel); `Matcher` reads the instruction into a `Plan` of one to
 four `{choice, state}` goals or a stop `{reason, detail, about}` (a closed
 reason, a countable detail, and the policy's own labels for the sentence), and
 `Plan.validate/2` holds every plan to the offered choices; `Outcome` is the
-typed result and its spoken sentence. Nothing in it does I/O; the executor and
-the tool call into it.
+typed result and its spoken sentence. Nothing in it does I/O but the planner
+model's one provider call; the executor and the tool call into it.
+
+The planner model sits behind the matcher (decision 14 A): `Planning` hands
+it a command only when the owner chose an entry in Computer use settings
+(`[fermix_core.computer_use] window_planner`, None by default), the matcher
+refused it for a reason a model may read (`Planning.plannable/0`), nothing
+withholds it (`Planning.withheld/3`: the matcher's stops for a question, a
+condition, a negation or a reference, a question said without its mark,
+the planner path's own wider negations, conditions and reasons, no offered
+control named, no state word a named control takes), and
+an admission check just before the call finds the entry still
+offered and its provider set up (`PlannerModels.chosen/3`, the same test
+the settings row offers by). `Planner` then makes that one call; its plan
+meets the same validator and `Backing`'s check that the owner's words back
+each goal. `PlannerModels` holds the candidates and the offered list, empty
+until an entry passes the benchmark screen.
 
 `ComputerTask.Executor` is the effectful half: it admits, offers, plans,
 resolves and acts goal by goal, and verifies against a final fresh view, every

@@ -2,7 +2,8 @@ defmodule FermixCore.ComputerTask.Executor do
   @moduledoc """
   Runs one window-control request on its scope's own session (M119 section
   05, "How one request runs"; section 06, Stop and the fence): the effectful
-  half around `ComputerTask`'s pure core. No model call of any kind.
+  half around `ComputerTask`'s pure core. A model is called only behind the
+  matcher (step 3), and at most once.
 
   1. **Admit.** Computer Use on, access not look only, the owner's own
      top-level turn (`source_trust` operator, not a delegated worker), nothing
@@ -16,8 +17,16 @@ defmodule FermixCore.ComputerTask.Executor do
      reviewed policy for the window's app (`SurfacePolicy.for_target/1` on
      what the helper said it bound).
   2. **Offer.** One `Choice.listing_request/0` read and `Choice.offer/2`.
-  3. **Plan.** `ComputerTask.plan/3`, and `Plan.validate/2` again here: a
-     plan is not proof that it was checked.
+  3. **Plan.** `ComputerTask.Planning.read/4`: the matcher reads first
+     (`ComputerTask.plan/3`), and the planner model chosen in the config's
+     `window_planner` is asked once only for what the matcher refused for a
+     reason a model may take, and only for a command a plan could come of,
+     after an admission check just before the call (decision 14 A); a
+     command the matcher reads, and every task with None, asks no model. Then
+     `Plan.validate/2` again here: a plan is not proof that it was checked.
+     The result names the planner (`:matcher` or the entry ID; `nil` when
+     the request ended before anything read it) and the call's latency, if
+     one was made.
   4. **Resolve and act, goal by goal.** A fresh `elements` find of the goal's
      control, one exact role, label and path on a complete reply; a goal
      already met is skipped; otherwise the one verb (`Operation.verb/2`) on
@@ -70,11 +79,11 @@ defmodule FermixCore.ComputerTask.Executor do
   require Logger
 
   alias FermixCore.Computers.Remote
-  alias FermixCore.ComputerTask
   alias FermixCore.ComputerTask.Choice
   alias FermixCore.ComputerTask.Operation
   alias FermixCore.ComputerTask.Outcome
   alias FermixCore.ComputerTask.Plan
+  alias FermixCore.ComputerTask.Planning
   alias FermixCore.ComputerTask.SurfacePolicy
   alias FermixCore.ComputerUse.Config
   alias FermixCore.ComputerUse.Primitive
@@ -118,7 +127,9 @@ defmodule FermixCore.ComputerTask.Executor do
           plan: Plan.t() | nil,
           choices: [Choice.t()],
           stats: stats(),
-          cu_session: String.t() | nil
+          cu_session: String.t() | nil,
+          planner: Planning.planner() | nil,
+          planner_ms: integer() | nil
         }
 
   @doc "The admission deadline, in milliseconds, when the parent's is later."
@@ -127,8 +138,10 @@ defmodule FermixCore.ComputerTask.Executor do
 
   @doc """
   Run `instruction` on the scope the context's `:computer_task_scope` names.
-  `opts`: `:config` (`Config.current/0` when absent) and `:now_ms`, a
-  monotonic clock in milliseconds (a test's own).
+  `opts`: `:config` (`Config.current/0` when absent), `:now_ms`, a
+  monotonic clock in milliseconds (a test's own), and `:planner`, the
+  planner's seams for a test (`Planning.read/4`'s `:offered`, `:route`,
+  `:clock` and `:yield_fn`).
   """
   @spec run(String.t(), map(), keyword()) :: result()
   def run(instruction, context, opts \\ [])
@@ -167,6 +180,9 @@ defmodule FermixCore.ComputerTask.Executor do
     %{
       context: context,
       config: Keyword.get_lazy(opts, :config, &Config.current/0),
+      planner_seams: Keyword.get(opts, :planner, []),
+      planner: nil,
+      planner_ms: nil,
       now: now,
       deadline: deadline(now.(), handle),
       handle: handle,
@@ -205,7 +221,9 @@ defmodule FermixCore.ComputerTask.Executor do
       plan: task.plan,
       choices: task.choices,
       stats: task.stats,
-      cu_session: task.cu_session
+      cu_session: task.cu_session,
+      planner: task.planner,
+      planner_ms: task.planner_ms
     }
   end
 
@@ -336,14 +354,38 @@ defmodule FermixCore.ComputerTask.Executor do
   end
 
   defp plan(task, instruction) do
-    with {:ok, plan} <- ComputerTask.plan(instruction, task.choices, task.policy),
+    read = Planning.read(instruction, task.choices, task.policy, planning_opts(task))
+    task = %{task | planner: read.planner, planner_ms: latency(read.attempt)}
+
+    with {:ok, plan} <- read.result,
          :ok <- Plan.validate(plan, task.choices) do
       {:ok, %{task | plan: plan}}
     else
-      {:stop, reason, detail, about} -> {:halt, task, Outcome.refused(reason, detail, about)}
-      {:error, reason, detail, about} -> {:halt, task, Outcome.refused(reason, detail, about)}
+      :no_time ->
+        stop_at(task, :timeout, nil)
+
+      {:stop, reason, detail, about} ->
+        {:halt, task,
+         Outcome.refused(reason, detail, about, words: read.words, provider: read.provider)}
+
+      {:error, reason, detail, about} ->
+        {:halt, task, Outcome.refused(reason, detail, about)}
     end
   end
+
+  # The task's own choice and time, and the delegation the call is traced
+  # under; the seams are a test's.
+  defp planning_opts(task) do
+    [
+      chosen: task.config.window_planner,
+      remaining_ms: remaining(task),
+      session_id: Map.get(task.context, :session_id),
+      parent_session: Map.get(task.context, :parent_session)
+    ] ++ Keyword.take(task.planner_seams, [:offered, :route, :clock, :yield_fn])
+  end
+
+  defp latency(nil), do: nil
+  defp latency(%{latency_ms: ms}), do: ms
 
   # --- resolve and act, goal by goal ---------------------------------------------
 

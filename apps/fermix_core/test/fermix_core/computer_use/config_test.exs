@@ -5,6 +5,7 @@ defmodule FermixCore.ComputerUse.ConfigTest do
   # `MCP.Supervisor` and `Harness.Run` (the leaked-app-env pitfall class).
   use ExUnit.Case, async: false
 
+  alias FermixCore.ComputerTask.PlannerModels
   alias FermixCore.ComputerUse.Config
   alias FermixCore.Sandbox.Config, as: SandboxConfig
 
@@ -91,7 +92,9 @@ defmodule FermixCore.ComputerUse.ConfigTest do
     end
 
     test "to_keyword writes exactly the keys this section honors" do
-      assert Keyword.keys(Config.to_keyword(Config.normalize([]))) == Config.config_keys()
+      chosen = Config.normalize(window_planner: "openrouter_haiku_5_5")
+
+      assert Keyword.keys(Config.to_keyword(chosen)) == Config.config_keys()
     end
 
     # Nothing refuses a key outside that list: a host's config.toml still carries
@@ -110,6 +113,52 @@ defmodule FermixCore.ComputerUse.ConfigTest do
       assert config.enabled? == true
       assert config.background? == true
       refute Keyword.has_key?(Config.to_keyword(config), :mode)
+    end
+  end
+
+  # M119 S6b: the planner model a window task asks when the matcher cannot
+  # read a command. Absent is None, the default; the ID is a planner list
+  # entry, kept as a string even when no release offers it any more, so a
+  # dropped choice survives load and boot and is shown unavailable.
+  describe "window_planner (the window-task planner model)" do
+    test "absent, nil or empty is None" do
+      assert Config.normalize([]).window_planner == nil
+      assert Config.normalize(window_planner: nil).window_planner == nil
+      assert Config.normalize(window_planner: "").window_planner == nil
+      assert Config.normalize(%{"window_planner" => ""}).window_planner == nil
+    end
+
+    test "an entry ID is kept as a string, offered or not" do
+      assert Config.normalize(window_planner: "vercel_terra_6_1").window_planner ==
+               "vercel_terra_6_1"
+
+      assert Config.normalize(%{"window_planner" => "retired_entry_9"}).window_planner ==
+               "retired_entry_9"
+    end
+
+    # The list and the setting agree on what an ID is: an entry whose ID the
+    # setting refused could be offered but never saved.
+    test "every planner list entry's ID is one the setting takes" do
+      for entry <- PlannerModels.candidates() do
+        id = Atom.to_string(entry)
+        assert Config.normalize(window_planner: id).window_planner == id
+      end
+    end
+
+    test "a value that cannot be an entry ID fails loud" do
+      for bad <- [:vercel_terra_6_1, 7, "Vercel Terra", "two\nlines", String.duplicate("a", 65)] do
+        assert_raise ArgumentError, ~r/computer_use.window_planner must be/, fn ->
+          Config.normalize(window_planner: bad)
+        end
+      end
+    end
+
+    test "None is written as no key at all, a choice as its ID" do
+      refute Keyword.has_key?(Config.to_keyword(Config.normalize([])), :window_planner)
+
+      kw = Config.to_keyword(Config.normalize(window_planner: "mistral_5_flash"))
+      assert kw[:window_planner] == "mistral_5_flash"
+      assert Config.to_keyword(Config.normalize(kw)) == kw
     end
   end
 

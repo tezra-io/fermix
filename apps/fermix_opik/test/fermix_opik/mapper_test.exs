@@ -618,6 +618,8 @@ defmodule FermixOpik.MapperTest do
       ct_write_ms: 12,
       ct_any_input: true,
       ct_last_dispatch: :not_sent,
+      ct_planner: "openrouter_qwen_4_35b",
+      ct_planner_ms: 840,
       instruction: "Open Layout and turn on Rulers",
       label: "Rulers"
     }

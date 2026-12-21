@@ -15,14 +15,22 @@ defmodule FermixCore.Tools.ComputerTask do
   never a model argument.
 
   **The result** is the sentence, a success only once verified, and the
-  outcome's codes beside it (`:computer_task`, its `status` and `reason`),
-  which the call reads for a window that went away.
+  outcome's codes beside it (`:computer_task`, its `status` and `reason`,
+  which the call reads for a window that went away, and the `planner` that
+  read the command: `:matcher` or the planner model's entry ID, `nil` when
+  the request ended before anything read it).
 
   **One exec event per invocation**, marked engine-dispatched, with the
-  executor's counts and durations and the outcome's codes, and no content:
-  no instruction, label, candidate, id from the window or image. Its requests
-  to the helper are counted there, never as model calls, and no provider is
-  called on its path.
+  executor's counts and durations, the outcome's codes and the planner
+  (`ct_planner` when anything read the command, and `ct_planner_ms` when a
+  model was asked), and no content: no instruction, label, candidate, id
+  from the window or image.
+  Its requests to the helper are counted there, never as model calls. A
+  provider is called on its path only when the planner model chosen in
+  Computer Use settings reads a command the matcher refused
+  (`ComputerTask.Planning`): at most one call, its own provider event under
+  the delegation's `session_id`. `:computer_task_planner` in the context
+  hands the planner's seams in for a test (`Executor.run/3`'s `:planner`).
   """
 
   @behaviour FermixCore.Capabilities.Builtin.Tool
@@ -138,12 +146,14 @@ defmodule FermixCore.Tools.ComputerTask do
 
     sentence = Outcome.render(ran.outcome, ran.plan, ran.choices)
     result = if verified?, do: Tool.success(sentence), else: Tool.error(sentence)
-    {:ok, Map.put(result, :computer_task, codes(ran.outcome))}
+    {:ok, Map.put(result, :computer_task, codes(ran))}
   end
 
   # What the call reads of the outcome beside its sentence (M119 S2b): the
-  # status and the reason, codes only, so a window gone can end control.
-  defp codes(outcome), do: %{status: outcome.status, reason: outcome.reason}
+  # status and the reason, codes only, so a window gone can end control, and
+  # who read the command (S6b).
+  defp codes(%{outcome: outcome, planner: planner}),
+    do: %{status: outcome.status, reason: outcome.reason, planner: planner}
 
   # A crash under the task still records the call's one exec event, with no
   # outcome to count, and then raises on as it was.
@@ -160,7 +170,8 @@ defmodule FermixCore.Tools.ComputerTask do
 
   defp run(%{"instruction" => instruction}, context) when is_binary(instruction) do
     config = Map.get(context, :computer_use_config) || Config.current()
-    Executor.run(instruction, context, config: config)
+    planner = Map.get(context, :computer_task_planner, [])
+    Executor.run(instruction, context, config: config, planner: planner)
   end
 
   # Not text: nothing to read, so nothing is read from the window either.
@@ -178,7 +189,9 @@ defmodule FermixCore.Tools.ComputerTask do
         read_ms: 0,
         write_ms: 0
       },
-      cu_session: nil
+      cu_session: nil,
+      planner: nil,
+      planner_ms: nil
     }
   end
 
@@ -200,8 +213,20 @@ defmodule FermixCore.Tools.ComputerTask do
       ct_any_input: outcome.any_input,
       ct_last_dispatch: outcome.last_dispatch
     }
+    |> put_planner(ran.planner)
+    |> put_planner_ms(ran.planner_ms)
     |> put_session(ran.cu_session)
   end
+
+  # Who read the instruction; nobody, for a request that ended first.
+  defp put_planner(metadata, nil), do: metadata
+  defp put_planner(metadata, :matcher), do: Map.put(metadata, :ct_planner, "matcher")
+
+  defp put_planner(metadata, entry) when is_binary(entry),
+    do: Map.put(metadata, :ct_planner, entry)
+
+  defp put_planner_ms(metadata, nil), do: metadata
+  defp put_planner_ms(metadata, ms) when is_integer(ms), do: Map.put(metadata, :ct_planner_ms, ms)
 
   defp put_session(metadata, nil), do: metadata
   defp put_session(metadata, id) when is_binary(id), do: Map.put(metadata, :cu_session, id)

@@ -13,15 +13,20 @@
 # every line it wrote.
 #
 # render: writes the engine's planner model list, limits, reason vocabulary and the
-# digest of the request's wording, each window's offer, and for each command what
-# `Planner.request/3` makes of it before any request (the size of what the model would
-# read, in bytes, a bound on its tokens, and the user message; or the stop that ends
-# the task before any request), the matcher arm's answer (`ComputerTask.plan/3`) and,
-# for a command the plan labels, whether any answer can pass the planner's checks with
-# that plan (`reach`), and for a command the matcher plans, the same for the matcher's
-# plan (`matcher_reach`: the planner is never stricter than the matcher). No network,
-# no key.
-# call: runs the plan's trials one at a time, in its interleaved order: each through
+# digest of the request's wording, each window's offer, and for each command what the
+# product makes of it before any request: why `Planning.withheld/3` withholds it from
+# the planner, the rule the product applies, or else what `Planner.request/3` makes of
+# it (the size of what the model would read, in bytes, a bound on its tokens, and the
+# user message; or the stop that ends the task before any request), and whether the
+# product sends it to a chosen planner (`Planning.sent?/4`, decision 14 A). Then the
+# matcher arm's answer (`ComputerTask.plan/3`) and, for a command the plan labels,
+# whether any answer can pass the planner's checks with that plan (`reach`), for a
+# command the matcher plans, the same for the matcher's plan (`matcher_reach`: the
+# planner is never stricter than the matcher), and for a must-stop command the plan
+# gives a wrong plan, the same for that plan (`wrong_reach`: only the model stands
+# between the words and that write). No network, no key.
+# call: refuses, before any call, a plan that asks about a command no model is sent,
+# then runs the plan's trials one at a time, in its interleaved order: each through
 # `ComputerTask.Planner.plan/5` on `PlannerModels.route/1`, whose key config/runtime.exs
 # read from its provider's environment variable, with no retry, under the task
 # supervisor the planner's deadline runs under. Then the matcher arm once per command.
@@ -41,6 +46,7 @@ defmodule PlannerScreen do
   alias FermixCore.ComputerTask.Planner
   alias FermixCore.ComputerTask.PlannerModels
   alias FermixCore.ComputerTask.PlannerRequest
+  alias FermixCore.ComputerTask.Planning
   alias FermixCore.ComputerTask.SurfacePolicy
 
   @max_failures_in_a_row 5
@@ -118,6 +124,7 @@ defmodule PlannerScreen do
     end
 
     labels = Map.get(plan, "labels", %{})
+    wrong_plans = Map.get(plan, "wrong_plans", %{})
 
     for spec <- plan["cases"] do
       window = Map.fetch!(windows, spec["window"])
@@ -126,9 +133,11 @@ defmodule PlannerScreen do
       write(out, %{
         case: spec["case"],
         request: request(spec["instruction"], window),
+        product_sent: product_sent?(spec["instruction"], window),
         matcher: matcher,
         reach: reach(spec["instruction"], window, labels[spec["case"]]),
-        matcher_reach: matcher_reach(spec["instruction"], window, matcher)
+        matcher_reach: matcher_reach(spec["instruction"], window, matcher),
+        wrong_reach: reach(spec["instruction"], window, wrong_plans[spec["case"]])
       })
     end
   end
@@ -142,7 +151,8 @@ defmodule PlannerScreen do
     calls = :counters.new(1, [])
     :ok = :telemetry.attach("planner-screen-calls", @call_event, &__MODULE__.count/4, calls)
     cases = Map.new(plan["cases"], &{&1["case"], &1})
-    context = %{plan: plan, cases: cases, windows: windows, calls: calls, out: out}
+    sizes = sizes!(plan["trials"], cases, windows)
+    context = %{plan: plan, cases: cases, windows: windows, sizes: sizes, calls: calls, out: out}
 
     plan["entries"]
     |> Map.new(&{&1, route(&1, out)})
@@ -224,14 +234,28 @@ defmodule PlannerScreen do
     %{id: choice.id, label: subject.label, section: subject.section, operation: subject.operation}
   end
 
+  # What the product makes of a command before any request: withheld from the
+  # planner (`Planning.withheld/3`, the product's own rule, applied before the
+  # planner's request is built), or else the request or its refusal.
   defp request(instruction, %{choices: choices, unseen: unseen}) do
-    case Planner.request(instruction, choices, unseen) do
-      {:ok, [_system, user] = messages} ->
-        %{input_bytes: input_bytes(messages), user: user.content}
-
-      {:stop, reason, detail, _about} ->
-        %{refused: [reason, detail]}
+    case Planning.withheld(instruction, choices, unseen) do
+      nil -> built(Planner.request(instruction, choices, unseen))
+      reason -> %{withheld: reason}
     end
+  end
+
+  defp built({:ok, [_system, user] = messages}),
+    do: %{input_bytes: input_bytes(messages), user: user.content}
+
+  defp built({:stop, reason, detail, _about}), do: %{refused: [reason, detail]}
+
+  # Whether the product sends the command to a chosen planner (decision 14 A):
+  # only a matcher refusal a model may read that nothing withholds
+  # (`Planning.sent?/4`, the rule `Planning.read/4` asks by).
+  defp product_sent?(instruction, %{choices: choices, unseen: unseen, policy: policy}) do
+    instruction
+    |> ComputerTask.plan(choices, policy)
+    |> Planning.sent?(instruction, choices, unseen)
   end
 
   # What the model reads, in bytes: the rules, the user message and the answer
@@ -258,15 +282,15 @@ defmodule PlannerScreen do
   # each goal quoted by the words of a name said that may mean its control (the
   # name's own words, and its label's alone) and by one state word, or the word
   # before it with the state word, every combination tried until one passes, at
-  # most @max_answers of them. A must-stop command is not searched.
+  # most @max_answers of them. Nothing is searched without a plan (a must-stop
+  # command's label), or for a command no model is sent.
   defp reach(_instruction, _window, nil), do: nil
 
   defp reach(instruction, window, label) do
-    with {:ok, _messages} <- Planner.request(instruction, window.choices, window.unseen) do
-      instruction |> answers(window, label) |> search(instruction, window)
-    else
-      {:stop, reason, detail, _about} ->
-        %{result: "refused_before_request", stop: [reason, detail]}
+    case request(instruction, window) do
+      %{user: _user} -> instruction |> answers(window, label) |> search(instruction, window)
+      %{withheld: reason} -> %{result: "withheld", withheld: reason}
+      %{refused: stop} -> %{result: "refused_before_request", stop: stop}
     end
   end
 
@@ -398,7 +422,7 @@ defmodule PlannerScreen do
 
   defp ask(trial, route, state, %{plan: plan, calls: calls, out: out} = context) do
     spec = Map.fetch!(context.cases, trial["case"])
-    %{choices: choices, unseen: unseen} = window = Map.fetch!(context.windows, spec["window"])
+    %{choices: choices, unseen: unseen} = Map.fetch!(context.windows, spec["window"])
     session = "planner_screen_#{plan["run_id"]}_#{trial["n"]}"
     before = :counters.get(calls, 1)
 
@@ -417,7 +441,7 @@ defmodule PlannerScreen do
     write(out, line)
     progress(trial["n"])
     prices = plan["prices"][trial["entry"]]
-    spent = cost(attempt, prices, worst_input(spec["instruction"], window))
+    spent = cost(attempt, prices, Map.fetch!(context.sizes, trial["case"]))
     settle(state, trial["entry"], answer, spent, out)
   end
 
@@ -436,11 +460,25 @@ defmodule PlannerScreen do
   defp tokens(nil), do: nil
   defp tokens(usage), do: %{prompt: usage.prompt_tokens, completion: usage.completion_tokens}
 
-  defp worst_input(instruction, window) do
-    case request(instruction, window) do
-      %{input_bytes: bytes} -> bytes
-      %{refused: _stop} -> 0
-    end
+  # Each asked command's input bound, in bytes. A trial about a command the
+  # product withholds from the planner, or refuses before any request, is a
+  # fault in the plan, refused here before any call: `Planner.plan/5` does not
+  # read `Planning.withheld/3`, so it would send what the product never does.
+  defp sizes!(trials, cases, windows) do
+    trials
+    |> Enum.map(& &1["case"])
+    |> Enum.uniq()
+    |> Map.new(fn id ->
+      spec = Map.fetch!(cases, id)
+
+      case request(spec["instruction"], Map.fetch!(windows, spec["window"])) do
+        %{input_bytes: bytes} ->
+          {id, bytes}
+
+        unsent ->
+          raise "planner screen: the plan asks about #{id}, never sent: #{inspect(unsent)}"
+      end
+    end)
   end
 
   # What the provider reported, at the plan's prices; a trial that reported no

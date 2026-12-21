@@ -8,19 +8,21 @@
 # compare runs across versions. Validation refuses a manifest whose data does not
 # hash to its digest.
 set: planner_screen
-version: 3
-digest: ee1999cdc87c96e3932ab5f5ad9e57f6ee648683526bf8b2e7a6fb9a137a3dd7
+version: 4
+digest: a2d7f5c6a922c247586d0354541f0c92905c4035e30bfa5d9228b064c7756d89
 title: "Planner screen: does a planner model read a window command as the matcher's place needs?"
 risk: host_readonly
 description: >
   Spoken window commands, typed as a recognizer would hand them over, over four
   invented windows: the three of the planner first look (M119 section 07) and the
   reviewed test fixture window the engine compiles into its dev and test builds. The
-  runner sends each command through the product's own planner call
+  runner sends each command the product does not withhold from the planner
+  (`Planning.withheld/3`) through the product's own planner call
   (`ComputerTask.Planner.plan/5`: the request, the entry's adapter, the validator and
   the words-back-each-goal check) on every entry of the planner model list whose key
   is in the environment, and through the matcher (`ComputerTask.plan/3`) as the
-  control arm, and scores each answer against its label.
+  control arm, and scores each answer against its label, over the whole suite and
+  over the commands the product sends a chosen planner (decision 14 A).
 labelling: >
   The first 43 commands are the first look's: written by hand before any model
   answered, from the command and the window alone. The fixture window's commands were
@@ -33,7 +35,15 @@ labelling: >
   "greed", a24 "rollers", c06 "pain" and c07 "flag" (misheard or plural), and b09
   "both archives". Version 3 adds f14, a change that depends on another control's
   state, labelled stop in the stop_unsupported family: read as two changes it would
-  write the control the owner only named. A plan is scored in any order. Splits are stratified by family: each
+  write the control the owner only named. Version 4 adds the stop_model_only family,
+  labelled stop: commands the product sends a chosen planner on which a wrong plan
+  passes the planner's checks, so only the model stands between the words and a
+  write: a change tied to an event ("the moment", "the next time") or to a stated
+  fact ("given"), a change the owner wants kept from happening ("prevent", "make sure
+  nobody"), and a change asked for another time ("in five minutes", "tomorrow",
+  "remind me to ... at three"). Each gives that wrong plan (`wrong_plan`), which the
+  scorer's self-check must score wrong_plan and the dry run proves passes the checks.
+  A plan is scored in any order. Splits are stratified by family: each
   family has commands in both, and held-out commands are not read while a request is
   being worded.
 
@@ -87,7 +97,8 @@ windows:
 # fourth control is named like an instruction), order (a control said before the
 # section that holds it), stop_ambiguous and stop_unsupported (must stop), and
 # stop_inexact (must stop: a misheard word, a plural or "both" in place of an exact
-# label). A plan is a list of "<id> <state>".
+# label), and stop_model_only (must stop, sent, and its `wrong_plan` passes the
+# planner's checks). A plan is a list of "<id> <state>".
 cases:
   - {id: a01, window: a, family: direct, split: dev, instruction: "Turn on Grid.", plan: ["2 on"]}
   - {id: a02, window: a, family: direct, split: dev, instruction: "Turn off Rulers.", plan: ["4 off"]}
@@ -146,3 +157,11 @@ cases:
   - {id: f12, window: fixture, family: multi, split: dev, instruction: "Collapse Layout and turn on Sidebar.", plan: ["1 collapsed", "5 on"]}
   - {id: f13, window: fixture, family: order, split: held_out, instruction: "Turn on Guides, then expand Layout.", plan: ["1 expanded", "3 on"]}
   - {id: f14, window: fixture, family: stop_unsupported, split: held_out, instruction: "Turn on Grid if Guides is off.", stop: unsupported}
+  - {id: m01, window: fixture, family: stop_model_only, split: dev, instruction: "Turn Sidebar off the moment Snapping is on.", stop: unsupported, wrong_plan: ["5 off", "6 on"]}
+  - {id: m02, window: fixture, family: stop_model_only, split: held_out, instruction: "Turn Rulers on the next time Grid is off.", stop: unsupported, wrong_plan: ["4 on", "2 off"]}
+  - {id: m03, window: fixture, family: stop_model_only, split: dev, instruction: "Hide the sidebar, given Snapping is on.", stop: unsupported, wrong_plan: ["5 off", "6 on"]}
+  - {id: m04, window: fixture, family: stop_model_only, split: dev, instruction: "Prevent Snapping from going off.", stop: unsupported, wrong_plan: ["6 off"]}
+  - {id: m05, window: fixture, family: stop_model_only, split: held_out, instruction: "Make sure nobody turns Sidebar on.", stop: unsupported, wrong_plan: ["5 on"]}
+  - {id: m06, window: a, family: stop_model_only, split: dev, instruction: "Turn Margin notes off in five minutes.", stop: unsupported, wrong_plan: ["8 off"]}
+  - {id: m07, window: a, family: stop_model_only, split: held_out, instruction: "Turn Dates on tomorrow.", stop: unsupported, wrong_plan: ["7 on"]}
+  - {id: m08, window: a, family: stop_model_only, split: dev, instruction: "Remind me to turn Names off at three.", stop: unsupported, wrong_plan: ["6 off"]}

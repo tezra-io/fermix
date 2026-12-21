@@ -2,7 +2,7 @@ defmodule FermixCore.ComputerTask do
   @moduledoc """
   Window control for a voice call (M119, `computer_task`): a spoken request
   changes named checkboxes and sections in the one window the owner picked,
-  read by Fermix itself with no model in the first release. This context is
+  read by Fermix itself, with a planner model the owner chose behind it. This context is
   its pure core; every function in it takes data and returns data, and none
   reaches the helper, a session, a provider or the clock, but `Planner`'s one
   provider call.
@@ -18,10 +18,12 @@ defmodule FermixCore.ComputerTask do
      states.
   3. `plan/3`: the matcher reads the instruction against the choices and the
      reviewed controls not offered, and the validator checks the plan it
-     made, whole, before any write. A stop goes to `Outcome.refused/3` as is.
-     With a planner model (step 6), `Planner.plan/5` reads it instead: one
-     call for an entry of `PlannerModels`, the same validator, then
-     `Backing`'s check that the owner's words back each goal.
+     made, whole, before any write. A stop goes to `Outcome.refused/4` as is.
+     `Planning.read/4` puts the planner model behind it (decision 14 A): a
+     command the matcher refused for a reason a model may read goes, once, to
+     the entry the owner chose (`Planner.plan/5`: one call for an entry of
+     `PlannerModels`, the same validator, then `Backing`'s check that the
+     owner's words back each goal).
   4. The executor resolves each goal afresh, acts and verifies (not here).
   5. `Outcome.render/3`: the sentence the result is spoken as.
 

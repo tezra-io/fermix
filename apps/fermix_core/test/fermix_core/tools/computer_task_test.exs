@@ -20,6 +20,7 @@ defmodule FermixCore.Tools.ComputerTaskTest do
   alias FermixCore.Capabilities.Capability
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
   alias FermixCore.Capabilities.UntrustedContent
+  alias FermixCore.ComputerTask.PlannerModels
   alias FermixCore.ComputerUse.Config
   alias FermixCore.ComputerUse.SessionManager
   alias FermixCore.ComputerUse.Supervisor, as: CuSupervisor
@@ -29,6 +30,8 @@ defmodule FermixCore.Tools.ComputerTaskTest do
   alias FermixTestSupport.WindowControlDouble, as: Double
 
   @scope "scope-91d4"
+  @planner_entry :openrouter_qwen_4_35b
+  @planner "openrouter_qwen_4_35b"
   @policy_source "apps/fermix_core/lib/fermix_core/computer_task/surface_policy.ex"
   @policy_definition "defmodule FermixCore.ComputerTask.SurfacePolicy do"
 
@@ -71,8 +74,9 @@ defmodule FermixCore.Tools.ComputerTaskTest do
                )
 
       assert output == "Layout is open. Grid was already on. I turned on Guides."
-      # The outcome's codes, which the call reads for a window gone (M119 S2b).
-      assert result.computer_task == %{status: :verified, reason: nil}
+      # The outcome's codes, which the call reads for a window gone (M119
+      # S2b), and who read the command (S6b).
+      assert result.computer_task == %{status: :verified, reason: nil, planner: :matcher}
       assert Double.state(ctx.world, :guides)
 
       assert_receive {:telemetry, [:fermix, :tool, :exec], %{duration_ms: ms}, meta}
@@ -94,13 +98,19 @@ defmodule FermixCore.Tools.ComputerTaskTest do
       assert is_integer(meta.ct_read_ms) and is_integer(meta.ct_write_ms)
       assert meta.ct_any_input == true
       assert meta.ct_last_dispatch == :sent
-      assert meta.cu_session =~ "cua_"
+      assert meta.ct_planner == "matcher"
+      refute Map.has_key?(meta, :ct_planner_ms)
 
       # No content: no instruction, label, candidate, id from the window, or
-      # image, whatever the capture posture.
+      # image, whatever the capture posture. The ids minted for the run are
+      # held to their exact value and shape and left out of the scan: a
+      # random id can hold any short needle.
       refute Map.has_key?(meta, :input)
       refute Map.has_key?(meta, :output)
-      rendered = inspect(meta)
+      {minted, row} = Map.split(meta, [:session_id, :cu_session])
+      assert minted.session_id == id
+      assert minted.cu_session =~ ~r/\Acua_[A-Za-z0-9_-]{12}\z/
+      rendered = inspect(row)
 
       for word <- ["Layout", "Grid", "Guides", "WindowControlFixture", "t-1", "e1"] do
         refute rendered =~ word, "the exec row carries #{inspect(word)}"
@@ -115,10 +125,12 @@ defmodule FermixCore.Tools.ComputerTaskTest do
                ComputerTask.execute(%{"instruction" => "turn on Sidebar"}, turn(id))
 
       assert is_binary(error)
-      assert result.computer_task == %{status: :stopped, reason: :stopped}
+      # Nothing read the instruction, so no planner is named.
+      assert result.computer_task == %{status: :stopped, reason: :stopped, planner: nil}
       assert_receive {:telemetry, [:fermix, :tool, :exec], _, %{tool: "computer_task"} = meta}
       assert meta.success == false
       assert meta.ct_status == :stopped
+      refute Map.has_key?(meta, :ct_planner)
       refute_received {:telemetry, [:fermix, :tool, :exec], _, _}
     end
 
@@ -146,6 +158,49 @@ defmodule FermixCore.Tools.ComputerTaskTest do
       end
     end
 
+    # M119 S6b: a command the matcher cannot read, with a planner model
+    # chosen, is read by that entry in one provider call, traced under the
+    # delegation, and the exec row names the entry by its ID.
+    test "a planner model's one call is the delegation's, and the exec row names it", ctx do
+      id = "voice_delegation_#{System.unique_integer([:positive])}"
+      TelemetryCapture.attach([[:fermix, :tool, :exec]], session_id: id)
+      TelemetryCapture.attach([[:fermix, :provider, :call]], session_id: id)
+      :ok = SessionManager.name_turn(@scope, id)
+
+      context =
+        turn(id, %{
+          parent_session: "voice_live:61",
+          computer_task_scope: %{scope: @scope, generation: ctx.generation},
+          computer_use_config: Config.normalize(enabled: true, window_planner: @planner),
+          computer_task_planner: [
+            offered: [@planner_entry],
+            route: planner_route(),
+            yield_fn: &arrival/2
+          ]
+        })
+
+      assert {:ok, %{success: true, output: "I turned off Sidebar."} = result} =
+               Capability.execute(
+                 ComputerTask.capability(),
+                 %{"instruction" => "Could you put Sidebar off for me."},
+                 context
+               )
+
+      assert result.computer_task == %{status: :verified, reason: nil, planner: @planner}
+      refute Double.state(ctx.world, :sidebar)
+
+      assert_receive {:telemetry, [:fermix, :provider, :call], _, call}
+      refute_received {:telemetry, [:fermix, :provider, :call], _, _}
+      assert call.agent == "window_planner"
+      assert call.parent_session == "voice_live:61"
+      assert call.model == "qwen/qwen4-35b-a3b"
+
+      assert_receive {:telemetry, [:fermix, :tool, :exec], _, meta}
+      assert meta.ct_planner == @planner
+      assert is_integer(meta.ct_planner_ms) and meta.ct_planner_ms >= 0
+      refute inspect(meta) =~ "Sidebar"
+    end
+
     # A crash under the task still records the call's one exec event, with
     # no outcome to count, and then goes on to the caller as it was.
     test "a crash under the task records its one exec event, then raises", _ctx do
@@ -169,10 +224,16 @@ defmodule FermixCore.Tools.ComputerTaskTest do
 
     test "an instruction that is not text is refused before anything is read", ctx do
       id = "voice_delegation_#{System.unique_integer([:positive])}"
+      TelemetryCapture.attach([[:fermix, :tool, :exec]], session_id: id)
       :ok = SessionManager.name_turn(@scope, id)
       context = turn(id, %{computer_task_scope: %{scope: @scope, generation: ctx.generation}})
 
-      assert {:ok, %{success: false}} = ComputerTask.execute(%{"instruction" => 42}, context)
+      assert {:ok, %{success: false} = result} =
+               ComputerTask.execute(%{"instruction" => 42}, context)
+
+      assert result.computer_task.planner == nil
+      assert_receive {:telemetry, [:fermix, :tool, :exec], _, meta}
+      refute Map.has_key?(meta, :ct_planner)
       refute_received {:double_request, "elements", _}
     end
   end
@@ -236,6 +297,46 @@ defmodule FermixCore.Tools.ComputerTaskTest do
                :computer_use_off
     end
   end
+
+  # The planner entry's real route, its HTTP layer stubbed to plan Sidebar off
+  # by the id the request offered it under.
+  defp planner_route do
+    Req.Test.stub(__MODULE__, fn conn ->
+      {:ok, raw, conn} = Plug.Conn.read_body(conn)
+      %{"messages" => messages} = Jason.decode!(raw)
+      user = Enum.find(messages, &(&1["role"] == "user"))["content"]
+      [_line, sidebar] = Regex.run(~r/^(\d+) \| (?:[^|\n]+ \/ )?Sidebar \|/m, user)
+
+      goal = %{
+        id: String.to_integer(sidebar),
+        state: "off",
+        control_words: "Sidebar",
+        state_words: "off"
+      }
+
+      Req.Test.json(conn, %{
+        "model" => "qwen/qwen4-35b-a3b",
+        "choices" => [
+          %{
+            "message" => %{
+              "role" => "assistant",
+              "content" => Jason.encode!(%{goals: [goal], stop: "none"})
+            }
+          }
+        ],
+        "usage" => %{"prompt_tokens" => 280, "completion_tokens" => 40, "total_tokens" => 320}
+      })
+    end)
+
+    fn @planner_entry ->
+      {:ok, route} = PlannerModels.route(@planner_entry, api_key: "sk-test")
+      {:ok, %{route | opts: Keyword.put(route.opts, :req_options, plug: {Req.Test, __MODULE__})}}
+    end
+  end
+
+  # The planner's own five seconds race a real clock, and a busy runner can
+  # lose that race.
+  defp arrival(task, _budget_ms), do: Task.yield(task, 10_000)
 
   defp turn(id, extra \\ %{}) do
     Map.merge(

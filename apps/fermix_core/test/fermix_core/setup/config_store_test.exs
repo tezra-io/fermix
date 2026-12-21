@@ -3644,6 +3644,67 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     assert Keyword.get(computer_use, :background) == true
   end
 
+  # M119 S6b: the planner model choice is a machine setting. Seeded with the
+  # normalized app-env shape setup writes, it must survive save, load and
+  # apply, None must stay absent, and a choice no release offers any more
+  # must load rather than stop the daemon at boot.
+  test "save/load/apply round-trips the window planner choice" do
+    tmp_home =
+      Path.join(System.tmp_dir!(), "fermix-config-store-#{System.unique_integer([:positive])}")
+
+    on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(tmp_home) end)
+    System.put_env("FERMIX_HOME", tmp_home)
+
+    seeded =
+      [enabled: true, window_planner: "vercel_qwen_4_35b"]
+      |> FermixCore.ComputerUse.Config.normalize()
+      |> FermixCore.ComputerUse.Config.to_keyword()
+
+    snapshot = %{
+      fermix_core: [providers: [openai: []], computer_use: seeded],
+      fermix_channels: [],
+      fermix_web: []
+    }
+
+    assert :ok = ConfigStore.save_snapshot(snapshot)
+    contents = File.read!(Path.join(tmp_home, "machine.toml"))
+    assert contents =~ ~s(window_planner = "vercel_qwen_4_35b")
+
+    assert {:ok, loaded} = ConfigStore.load_runtime_config()
+    computer_use = Keyword.get(loaded.fermix_core, :computer_use, [])
+    assert Keyword.get(computer_use, :window_planner) == "vercel_qwen_4_35b"
+
+    ConfigStore.apply_snapshot(loaded)
+    assert FermixCore.ComputerUse.Config.current().window_planner == "vercel_qwen_4_35b"
+  end
+
+  test "None is never written, and a dropped planner choice still loads" do
+    tmp_home =
+      Path.join(System.tmp_dir!(), "fermix-config-store-#{System.unique_integer([:positive])}")
+
+    on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(tmp_home) end)
+    System.put_env("FERMIX_HOME", tmp_home)
+
+    none = %{
+      fermix_core: [providers: [openai: []], computer_use: [enabled: true, window_planner: ""]],
+      fermix_channels: [],
+      fermix_web: []
+    }
+
+    assert :ok = ConfigStore.save_snapshot(none)
+    refute File.read!(Path.join(tmp_home, "machine.toml")) =~ "window_planner"
+
+    File.write!(Path.join(tmp_home, "machine.toml"), """
+    [fermix_core.computer_use]
+    enabled = true
+    window_planner = "retired_entry_9"
+    """)
+
+    assert {:ok, loaded} = ConfigStore.load_runtime_config()
+    computer_use = Keyword.get(loaded.fermix_core, :computer_use, [])
+    assert Keyword.get(computer_use, :window_planner) == "retired_entry_9"
+  end
+
   # Every key this section has ever persisted and since retired is still sitting
   # in the `config.toml` of every host that installed before it went — and
   # `brew upgrade` never rewrites that file. A parse boundary that refused them

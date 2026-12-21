@@ -154,6 +154,10 @@ defmodule FermixCore.ComputerTask.PlannerModels do
   @spec label(entry()) :: String.t()
   def label(entry) when entry in @entries, do: Keyword.fetch!(@candidates, entry).label
 
+  @doc "Every provider an entry runs on, each once."
+  @spec providers() :: [provider()]
+  def providers, do: @providers
+
   @doc "The provider `entry` runs on."
   @spec provider(entry()) :: provider()
   def provider(entry) when entry in @entries, do: Keyword.fetch!(@candidates, entry).provider
@@ -195,6 +199,37 @@ defmodule FermixCore.ComputerTask.PlannerModels do
       do: {:ok, build_route(entry, block)},
       else: {:error, {:not_set_up, provider(entry)}}
   end
+
+  @doc """
+  The candidate a saved choice names, or nil when no candidate has that ID
+  (one a release removed). Compared as strings, so a saved ID never becomes
+  an atom.
+  """
+  @spec entry(String.t()) :: entry() | nil
+  def entry(id) when is_binary(id), do: Enum.find(@entries, &(Atom.to_string(&1) == id))
+
+  @doc """
+  Where the saved choice `id` stands, the one test the settings row and a
+  window task both apply (section 08): `:none` for None; `{:unavailable,
+  :dropped}` when `offered` does not carry it, before any route is read;
+  otherwise what `route_fun` says of the entry, its route or why it cannot
+  run. Never another entry: Fermix does not switch entries by itself.
+  """
+  @spec chosen(String.t() | nil, [entry()], (entry() -> {:ok, term()} | {:error, term()})) ::
+          :none | {:ok, term()} | {:unavailable, :dropped | {:not_set_up, provider()}}
+  def chosen(nil, offered, route_fun) when is_list(offered) and is_function(route_fun, 1),
+    do: :none
+
+  def chosen(id, offered, route_fun)
+      when is_binary(id) and is_list(offered) and is_function(route_fun, 1) do
+    case Enum.find(offered, &(Atom.to_string(&1) == id)) do
+      nil -> {:unavailable, :dropped}
+      entry -> admit(route_fun.(entry))
+    end
+  end
+
+  defp admit({:ok, route}), do: {:ok, route}
+  defp admit({:error, {:not_set_up, provider}}), do: {:unavailable, {:not_set_up, provider}}
 
   defp env_block(provider) when provider in @providers do
     case Config.provider(provider) do

@@ -13,6 +13,7 @@ defmodule FermixCore.ComputerTask.OutcomeTest do
   alias FermixCore.ComputerTask.Operation
   alias FermixCore.ComputerTask.Outcome
   alias FermixCore.ComputerTask.Plan
+  alias FermixCore.Providers.Descriptor
 
   defp window do
     [
@@ -48,7 +49,12 @@ defmodule FermixCore.ComputerTask.OutcomeTest do
     do: %{label: label, section: section, operation: operation}
 
   defp refused(reason, detail \\ nil, about \\ []),
-    do: Outcome.render(Outcome.refused(reason, detail, about), nil, window())
+    do:
+      Outcome.render(Outcome.refused(reason, detail, about, said(reason, detail)), nil, window())
+
+  # A planner not set up always names the provider to set up.
+  defp said(:planner_unavailable, :not_set_up), do: [provider: :mistral]
+  defp said(_reason, _detail), do: []
 
   @worked [{1, :expanded}, {2, :on}, {3, :on}]
   @nothing "I didn't change anything."
@@ -350,7 +356,7 @@ defmodule FermixCore.ComputerTask.OutcomeTest do
   describe "refused/3: a stop before any input" do
     test "each reason found before input takes the status the design gives it" do
       expected = %{
-        needs_owner: [:ambiguous, :nothing_to_do, :unprovable_path],
+        needs_owner: [:ambiguous, :nothing_to_do, :unprovable_path, :model_stop, :unbacked_goal],
         blocked: [
           :unsupported,
           :too_long,
@@ -362,9 +368,11 @@ defmodule FermixCore.ComputerTask.OutcomeTest do
           :contradictory_goals,
           :incompatible_state,
           :no_surface,
-          :not_allowed
+          :not_allowed,
+          :planner_unavailable,
+          :too_much_control_data
         ],
-        failed: [:incomplete_view]
+        failed: [:incomplete_view, :planner_failed]
       }
 
       for {status, reasons} <- expected, reason <- reasons do
@@ -379,6 +387,70 @@ defmodule FermixCore.ComputerTask.OutcomeTest do
                  last_dispatch: :not_sent,
                  any_input: false
                } = Outcome.refused(reason, detail)
+      end
+    end
+
+    # M119 S6b: a planner model's refusal or its provider's error reaches the
+    # owner in the vendor's own words, and nothing else carries any.
+    test "a vendor's own words reach the sentence, and only a vendor's refusal or error has any" do
+      declined =
+        Outcome.refused(:planner_failed, :refused, [], words: "I can't help with that window.")
+
+      assert declined.words == "I can't help with that window."
+      assert Outcome.render(declined, nil, window()) =~ "I can't help with that window."
+
+      errored =
+        Outcome.refused(:planner_failed, :provider_error, [], words: "Quota exceeded for key.")
+
+      assert Outcome.render(errored, nil, window()) =~ "Quota exceeded for key."
+
+      assert_raise ArgumentError, fn ->
+        Outcome.refused(:planner_failed, :timeout, [], words: "late")
+      end
+
+      assert_raise ArgumentError, fn ->
+        Outcome.refused(:unsupported, :condition, [], words: "words")
+      end
+
+      assert Outcome.refused(:planner_failed, :refused).words == nil
+    end
+
+    test "a planner model that cannot run says why, in a sentence of its own" do
+      dropped = refused(:planner_unavailable, :dropped)
+
+      not_set_up =
+        :planner_unavailable
+        |> Outcome.refused(:not_set_up, [], provider: :openrouter)
+        |> Outcome.render(nil, window())
+
+      assert dropped =~ "planner model"
+      assert not_set_up =~ "planner model"
+      assert dropped != not_set_up
+      assert String.ends_with?(dropped, @nothing)
+    end
+
+    # The row's hint names the provider to set up; so does the task's sentence.
+    test "a provider not set up is named, and only that reason names one" do
+      for provider <- [:anthropic, :openai, :openrouter, :vercel, :mistral] do
+        label = Descriptor.fetch!(provider).label
+        outcome = Outcome.refused(:planner_unavailable, :not_set_up, [], provider: provider)
+
+        assert outcome.provider == provider
+        assert Outcome.render(outcome, nil, window()) =~ "because #{label} isn't set up"
+      end
+
+      assert_raise ArgumentError, fn -> Outcome.refused(:planner_unavailable, :not_set_up) end
+
+      assert_raise ArgumentError, fn ->
+        Outcome.refused(:planner_unavailable, :dropped, [], provider: :openrouter)
+      end
+
+      assert_raise ArgumentError, fn ->
+        Outcome.refused(:planner_unavailable, :not_set_up, [], provider: :ollama)
+      end
+
+      assert_raise ArgumentError, fn ->
+        Outcome.refused(:planner_failed, :refused, [], tone: 1)
       end
     end
 

@@ -216,6 +216,10 @@ defmodule FermixCore.ComputerTask.Matcher do
   @spec stop_reasons() :: [stop_reason()]
   def stop_reasons, do: @stop_reasons
 
+  @doc ~s(The words a request may hold that carry nothing: "okay", "please", ….)
+  @spec fillers() :: [String.t()]
+  def fillers, do: @fillers
+
   @doc "The details each stop reason that has them may carry; every other carries `nil`."
   @spec details() :: %{stop_reason() => [detail()]}
   def details, do: @details

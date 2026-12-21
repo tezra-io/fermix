@@ -1,7 +1,9 @@
 defmodule FermixCore.Agents.WindowControlTurn do
   @moduledoc """
   The turn a task runs as when a voice call raised it while controlling one
-  window (M119 S2b, design section 12, "Core"): one `computer_task`, no model.
+  window (M119 S2b, design section 12, "Core"): one `computer_task`, and no
+  model of its own. Inside the task the planner model the owner chose may be
+  asked once, for a command the matcher refused (`ComputerTask.Planning`).
 
   `from_message/1` answers it only for a trusted voice turn
   (`Agents.VoiceCall.from_message/1`: the voice channel at operator trust)
@@ -22,8 +24,9 @@ defmodule FermixCore.Agents.WindowControlTurn do
   The reply is the outcome's checked sentence (`ComputerTask.Outcome`), a
   success or not, and nothing else is said: no per-click narration. Before
   it, the turn tells its call the outcome's codes on the raw stream callback,
-  `{:computer_task, %{status, reason}}`, so a window that went away can end
-  control there.
+  `{:computer_task, %{status, reason, planner}}`, so a window that went away
+  can end control there; `planner` is who read the command (`:matcher` or
+  the planner model's entry ID, `nil` when nothing read it).
 
   Traced as the hand-off it replaces: the call's delegation session
   (`turn_session_id`) under the call's id as `parent_session`, so the one
@@ -37,7 +40,7 @@ defmodule FermixCore.Agents.WindowControlTurn do
   alias FermixCore.Tools.ComputerTask
 
   @typedoc "The `computer_task` codes a call reads beside the sentence."
-  @type codes :: %{status: atom(), reason: atom() | nil}
+  @type codes :: %{status: atom(), reason: atom() | nil, planner: :matcher | String.t() | nil}
 
   @doc """
   The trusted voice context of a window task, or `:none` for every other

@@ -2161,6 +2161,42 @@ defmodule FermixCore.Setup.WizardTest do
              false
   end
 
+  # M119 S6b: the planner model choice is saved on its own, leaves the switch
+  # it sits beside alone, and None (empty) removes the key.
+  test "save_answers persists the planner model choice, and None removes it" do
+    tmp_home =
+      Path.join(System.tmp_dir!(), "fermix-cu-planner-#{System.unique_integer([:positive])}")
+
+    on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(tmp_home) end)
+
+    System.put_env("FERMIX_HOME", tmp_home)
+    Application.put_env(:fermix_core, :providers, [])
+    Application.delete_env(:fermix_channels, :telegram)
+    start_memory_repo!()
+
+    {:ok, _report} =
+      Wizard.report().wizard
+      |> Wizard.save_answers(computer_use_enabled: "yes")
+
+    {:ok, _report} =
+      Wizard.report().wizard
+      |> Wizard.save_answers(computer_use_window_planner: "openrouter_haiku_5_5")
+
+    assert {:ok, persisted} = ConfigStore.load_runtime_config()
+    computer_use = Keyword.get(persisted.fermix_core, :computer_use, [])
+    assert Keyword.get(computer_use, :window_planner) == "openrouter_haiku_5_5"
+    assert Keyword.get(computer_use, :enabled) == true
+
+    {:ok, _report} =
+      Wizard.report().wizard
+      |> Wizard.save_answers(computer_use_window_planner: "")
+
+    assert {:ok, persisted} = ConfigStore.load_runtime_config()
+    computer_use = Keyword.get(persisted.fermix_core, :computer_use, [])
+    refute Keyword.has_key?(computer_use, :window_planner)
+    assert Keyword.get(computer_use, :enabled) == true
+  end
+
   test "save_answers persists the computer_history enable flag + app allowlist (§22.3)" do
     tmp_home =
       Path.join(System.tmp_dir!(), "fermix-ch-setup-#{System.unique_integer([:positive])}")

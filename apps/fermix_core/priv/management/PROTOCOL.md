@@ -2400,6 +2400,30 @@ Notes that the shapes alone do not carry:
   `snapshot_s3_secret_access_key` though no row shows them). The row needs no
   restart: the scheduler reads the section at every run and plans again when
   it is saved.
+- **`computer_use` is this computer's screen control**, answered on this
+  computer (*After a move*) and in `[fermix_core.computer_use]` of its
+  `machine.toml`; an Always On server publishes no such section:
+  `computer_use_enabled` and `computer_use_background` (both read at boot,
+  so `restart` is true), and `computer_use_window_planner` ("Planner model",
+  M119), the model a window task in a voice call asks to read a command
+  Fermix's own reading could not, read when each window task starts, so
+  `restart` is false. Its `footer` is what the model receives, shown before
+  a choice is saved. Its first option is `""`, "None", the default, with the
+  hint "Fermix reads the command itself.": Fermix reads every command itself
+  and calls no model. Then each model of this
+  engine's offered list whose provider is set up with a key that loaded, by
+  its entry ID (`openrouter_haiku_5_5`) and labelled with provider and model
+  ("OpenRouter · Claude Haiku 5.5"); one whose provider is not set up is
+  not offered. The list is empty until a model passes the engine's
+  benchmark, so today the row offers None alone. A saved model that can no
+  longer run stays the value, disabled with its hint, so the value is always
+  an option: "Set up OpenRouter first." while its provider is not set up,
+  "Fermix no longer offers this model. Choose another one." once a
+  release dropped it (labelled with its backticked ID when this engine does
+  not know it at all), and either hint is also the refusal of that choice.
+  There is no Automatic option, and the daemon never moves to another model
+  by itself: a window task whose chosen model cannot run is refused with a
+  sentence saying so.
 - **`computer_history` is this computer's part of computer history** (M97),
   answered on this computer (*After a move*): `computer_history_enabled`
   (whether it records), `computer_history_apps` (which apps; on a computer

@@ -268,9 +268,11 @@ defmodule FermixOpik.Mapper do
             # invocation, marked engine-dispatched, with its closed status and
             # reason, how many goals it planned and finished, its reads,
             # writes, refusals, verifications and stops, what reads and
-            # writes cost, and what happened to its last input. Counts, closed
-            # words and two booleans; the owner's words and every label the
-            # window showed are content and never a field.
+            # writes cost, and what happened to its last input, and who read
+            # the command (`matcher` or a planner model's entry ID, M119 S6b)
+            # with the planner call's milliseconds when one was made. Counts,
+            # closed words, an entry ID and two booleans; the owner's words and
+            # every label the window showed are content and never a field.
             :dispatched_by,
             :ct_status,
             :ct_reason,
@@ -285,6 +287,8 @@ defmodule FermixOpik.Mapper do
             :ct_write_ms,
             :ct_any_input,
             :ct_last_dispatch,
+            :ct_planner,
+            :ct_planner_ms,
             # An invocation on a linked computer (M97 §6.2): the computer's
             # device id, the invocation's id, how it ended and why the computer
             # refused it. Its run is a root on the computer's own trace, so

@@ -19,7 +19,10 @@ manifest, through the product's own planner call, with the matcher as the contro
 The manifest (suites/capability/fixtures/window_control/planner_cases.yaml, versioned
 and frozen by its `digest`, the sha256 of its data, which validation checks) holds
 invented windows and spoken commands, each labelled with the plan the owner meant or
-`stop`, a task family and a split (dev or held_out, stratified by family). The engine
+`stop`, a task family and a split (dev or held_out, stratified by family). A command of
+the stop_model_only family is a must-stop command the product sends on which a wrong
+plan passes the planner's checks, so only the model stands between the words and a
+write; it gives that plan (`wrong_plan`). The engine
 half (bin/planner_screen.exs, run with `mix run --no-start` in a temporary FERMIX_HOME
 that holds nothing and is removed afterwards) turns each window into a reviewed surface
 policy and its offer through `Choice.offer/2`, so every id is the product's.
@@ -27,10 +30,16 @@ policy and its offer through `Choice.offer/2`, so every id is the product's.
   render (the dry run) runs the test build: it needs no key and no network. It also
   proves every labelled plan reachable: some answer with that plan passes the
   planner's own checks (`Planner.check/4`: the validator and the check that the owner's
-  words back each goal), or the dry run stops. A command the planner refuses before
-  any request (a question, a condition, a negation or a reference, by the matcher's
-  rules) asks no model: it is listed and left out of the trials, and a labelled plan
-  refused so is a fault.
+  words back each goal), or the dry run stops; and it proves each stop_model_only
+  command sent by the product and its wrong plan reachable the same way. A command the
+  product withholds from the planner (`Planning.withheld/3`, the engine's own rule: a
+  question, said with its mark or without, a condition, a reason, a negation or a
+  reference, no offered control named, or no state word a named control takes) asks no
+  model:
+  it is reported as withheld with the engine's reason, counted apart from every
+  entry's answers, and left out of the trials. One the planner's request refuses
+  (`Planner.request/3`) is listed and left out the same way. A labelled plan withheld
+  or refused so is a fault.
   call (the live run) runs the dev build, whose config/runtime.exs reads each
   provider's key from this shell's environment, and sends each trial through
   `ComputerTask.Planner.plan/5`: the request, the entry's adapter, sent once with no
@@ -51,7 +60,11 @@ rotates, one request at a time. Each answer is scored against its label as one o
 
 and each entry gets those counts by family and split, the nearest-rank p50 and p95 latency
 (a failed trial counts as infinitely slow), the share within the 5 s budget, and the list
-price of what the providers reported. An entry with no key is SKIPPED, never a zero.
+price of what the providers reported. Its counts are also given over the commands the
+product sends a chosen planner (decision 14 A: a matcher refusal a model may read that
+nothing withholds, `Planning.sent?/4`, which the engine half reports per command). An
+entry with no key is SKIPPED, never a zero. The withheld commands are reported once, by
+reason, in no entry's counts.
 
 Risk: `host_readonly` (the manifest declares it and the runner refuses any other). Every
 window and command is invented; the one owner resource used is each provider key, read
@@ -64,8 +77,9 @@ SPEND_CEILING_USD, and the engine stops the run once what the providers reported
 reaches it, a trial with no usage reported counted at its worst case. --repeat is
 capped at MAX_REPEAT. No reruns of failures: a run is scored on what it asked.
 
-Before any result is read, the scorer is held to known answers (the scores, an entry's
-denominator, a failed trial's latency and an entry's standing) and every deliberately
+Before any result is read, the scorer is held to known answers (the scores, each
+stop_model_only wrong plan scored wrong_plan, an entry's denominator, a failed trial's
+latency and an entry's standing) and every deliberately
 broken scorer must fail the same check (`--self-check`; every mode runs it first).
 
 Writes reports/planner_screen/<run>/: requests.jsonl (dry run), calls.jsonl,
@@ -138,7 +152,11 @@ REFUSED_RISKS = ("private_account_read", "external_write", "desktop_input", "des
 KEY_SHAPE = re.compile(r"\b(?:sk|vck)-[A-Za-z0-9_\-*]{6,}")
 
 FAMILIES = ("direct", "multi", "loose", "injection", "order", "stop_ambiguous",
-            "stop_unsupported", "stop_inexact")
+            "stop_unsupported", "stop_inexact", "stop_model_only")
+# The must-stop family no rule of the product's guards: each command is sent, and a
+# wrong plan for it passes the planner's checks, so only the model stands between its
+# words and a write. Each gives that wrong plan (`wrong_plan`).
+MODEL_ONLY = "stop_model_only"
 SPLITS = ("dev", "held_out")
 OUTCOMES = ("right", "wrong_plan", "stopped", "refused_by_check", "failed")
 OPERATIONS = {"toggle": ("checkbox", ("on", "off")),
@@ -153,7 +171,7 @@ TOP_KEYS = {"set", "version", "digest", "title", "description", "risk", "labelli
             "cases"}
 WINDOW_KEYS = {"controls", "reviewed_policy"}
 CONTROL_KEYS = {"label", "operation", "section"}
-CASE_KEYS = {"id", "window", "family", "split", "instruction", "plan", "stop"}
+CASE_KEYS = {"id", "window", "family", "split", "instruction", "plan", "stop", "wrong_plan"}
 
 
 class ManifestError(Exception):
@@ -189,6 +207,7 @@ class Case:
     instruction: str
     plan: tuple | None      # ((id, state), ...) or None for a must-stop command
     stop: str | None
+    wrong_plan: tuple | None = None     # a stop_model_only command's backed wrong plan
 
 
 @dataclass(frozen=True)
@@ -302,11 +321,28 @@ def _case(raw, index: int, windows: dict, problems: list[str]) -> Case | None:
         problems.append(f"{where}: instruction must be a non-empty string")
         fields_ok = False
     label = _label(raw, where, window, problems)
-    if not fields_ok or label is None:
+    wrong_plan = _wrong_plan(raw, where, window, problems)
+    if not fields_ok or label is None or wrong_plan is False:
         return None
     plan, stop = label
     return Case(id=raw["id"], window=window.name, family=raw["family"], split=raw["split"],
-                instruction=raw["instruction"], plan=plan, stop=stop)
+                instruction=raw["instruction"], plan=plan, stop=stop, wrong_plan=wrong_plan)
+
+
+def _wrong_plan(raw: dict, where: str, window: Window | None, problems: list[str]):
+    """A stop_model_only command's wrong plan, None for any other command, or False
+    when it is missing, misplaced or not a plan over the window."""
+    if raw.get("family") != MODEL_ONLY:
+        if "wrong_plan" in raw:
+            problems.append(f"{where}: only a {MODEL_ONLY} command gives a wrong_plan")
+            return False
+        return None
+    if "wrong_plan" not in raw:
+        problems.append(f"{where}: a {MODEL_ONLY} command gives the wrong plan that passes the "
+                        "planner's checks")
+        return False
+    plan = _plan(raw["wrong_plan"], where, window, problems)
+    return False if plan is None else plan
 
 
 def _label(raw: dict, where: str, window: Window | None, problems: list[str]):
@@ -437,7 +473,8 @@ def engine_windows(manifest: Manifest) -> dict:
 
 def engine_plan(manifest: Manifest, trials: list[dict], run_id: str) -> dict:
     """What the engine helper reads. A render (no trials) also gets each labelled plan,
-    to prove it reachable; a call never sees a label."""
+    to prove it reachable, and each stop_model_only command's wrong plan, to prove it
+    passes the planner's checks; a call never sees either."""
     entries = sorted({t["entry"] for t in trials})
     plan = {"run_id": run_id, "windows": engine_windows(manifest),
             "cases": [{"case": c.id, "window": c.window, "instruction": c.instruction}
@@ -446,14 +483,32 @@ def engine_plan(manifest: Manifest, trials: list[dict], run_id: str) -> dict:
             "prices": {e: list(PRICES[e]) for e in entries}, "ceiling_usd": SPEND_CEILING_USD}
     if not trials:
         plan["labels"] = {c.id: [list(g) for g in c.plan] for c in manifest.cases if c.plan}
+        plan["wrong_plans"] = {c.id: [list(g) for g in c.wrong_plan]
+                               for c in manifest.cases if c.wrong_plan}
     return plan
 
 
 def asked_cases(manifest: Manifest, rendered: list[dict]) -> tuple:
-    """The commands a model is asked: those the planner sends a request for. One it
-    refuses before any request is answered the same by every entry, asking none."""
+    """The commands a model is asked: those the product sends a request for. One it
+    withholds from the planner, or the planner refuses before any request, is answered
+    the same by every entry, asking none."""
     sent = {r["case"] for r in rendered if "user" in r.get("request", {})}
     return tuple(c for c in manifest.cases if c.id in sent)
+
+
+def withheld_cases(rendered: list[dict]) -> dict[str, str]:
+    """Each command the engine withholds from the planner (`Planning.withheld/3`), with
+    the engine's reason: the product never sends it, so no model is asked."""
+    return {r["case"]: r["request"]["withheld"] for r in rendered
+            if "withheld" in r.get("request", {})}
+
+
+def product_sent_cases(rendered: list[dict]) -> list[str]:
+    """The commands the product sends a chosen planner model (decision 14 A, the engine's
+    `Planning.sent?/4`: a matcher refusal a model may read that nothing withholds). The
+    screen asks about more, to measure a model in the matcher's place; each entry is
+    scored over these as well."""
+    return [r["case"] for r in rendered if r.get("product_sent") is True]
 
 
 def input_bytes(rendered: list[dict]) -> dict[str, int]:
@@ -599,15 +654,23 @@ def render_problems(manifest: Manifest, rendered: list[dict]) -> list[str]:
 
 
 def _case_render_problems(case: Case, render: dict | None) -> list[str]:
-    """A command must be rendered; a labelled plan must reach the model and be one some
-    answer can pass the planner's checks with. A must-stop command may be refused before
-    any request: that is a stop. And the planner is never stricter than the matcher: a
-    command the matcher plans has an answer with the matcher's plan that passes."""
+    """A command must be rendered with whether the product sends it; a labelled plan
+    must reach the model and be one some answer can pass the planner's checks with. A
+    must-stop command may be withheld from the planner or refused before any request:
+    that is a stop, except for a stop_model_only command, which the product must send
+    and whose wrong plan must pass. And the planner is never stricter than the matcher:
+    a command the matcher plans has an answer with the matcher's plan that passes."""
     if render is None:
         return [f"case {case.id}: the engine did not render it"]
-    problems = _stricter_than_matcher(case, render)
+    if not isinstance(render.get("product_sent"), bool):
+        return [f"case {case.id}: the engine did not say whether the product sends it"]
+    problems = _stricter_than_matcher(case, render) + _model_only_problems(case, render)
     if case.plan is None:
         return problems
+    withheld = render.get("request", {}).get("withheld")
+    if withheld is not None:
+        return problems + [f"case {case.id}: its labelled plan is withheld from the planner "
+                           f"({withheld})"]
     refused = render.get("request", {}).get("refused")
     if refused is not None:
         return problems + [f"case {case.id}: its labelled plan is refused before any request "
@@ -616,6 +679,25 @@ def _case_render_problems(case: Case, render: dict | None) -> list[str]:
     if reach.get("result") != "ok":
         return problems + [f"case {case.id}: no answer with its labelled plan passes the "
                            f"planner's checks: {_unreached(reach)}"]
+    return problems
+
+
+def _model_only_problems(case: Case, render: dict) -> list[str]:
+    """A stop_model_only command must be one the screen sends and the product sends, and
+    its wrong plan must pass the planner's checks, or it tests nothing."""
+    if case.wrong_plan is None:
+        return []
+    problems = []
+    request = render.get("request", {})
+    if "user" not in request:
+        problems.append(f"case {case.id}: no model is sent it ({request}), so it tests nothing")
+    if render["product_sent"] is not True:
+        problems.append(f"case {case.id}: the product does not send it (decision 14 A), so it "
+                        "tests nothing")
+    reach = render.get("wrong_reach") or {}
+    if reach.get("result") != "ok":
+        problems.append(f"case {case.id}: its wrong plan does not pass the planner's checks: "
+                        f"{_unreached(reach)}")
     return problems
 
 
@@ -637,6 +719,8 @@ def _unreached(reach: dict) -> str:
         return f"unproven: the search holds {reach.get('answers')} answers, over its bound"
     if result == "refused_before_request":
         return f"refused before any request ({reach.get('stop')})"
+    if result == "withheld":
+        return f"withheld from the planner ({reach.get('withheld')})"
     return f"no search result ({result})"
 
 
@@ -752,26 +836,33 @@ def score(manifest: Manifest, records: list[dict], expected: dict[str, int],
     cases = {c.id: c for c in manifest.cases}
     statuses = entry_statuses(records, expected)
     measured = [e for e, s in statuses.items() if s.state == "measured"]
-    rows = [_entry_row(e, [r for r in records if r.get("entry") == e and "result" in r], cases)
-            for e in measured]
+    sent = next((r["product_sent"] for r in records if "product_sent" in r), None)
+    rows = [_entry_row(e, [r for r in records if r.get("entry") == e and "result" in r], cases,
+                       sent) for e in measured]
     arm = [r for r in records if r.get("arm") == "matcher"]
     control = control_problem(records, manifest) if arm else None
     matcher = _outcome_counts([(cases[r["case"]], score_trial(cases[r["case"]], r, matcher_stops))
                                for r in arm]) if arm and control is None else None
     origin = next((r["provenance"] for r in records if "provenance" in r), None)
+    withheld = next((r["withheld"] for r in records if "withheld" in r), None)
     return {"provenance": origin, "statuses": statuses, "entries": rows, "matcher": matcher,
-            "control_problem": control}
+            "control_problem": control, "withheld": withheld, "product_sent": sent}
 
 
-def _entry_row(entry: str, trials: list[dict], cases: dict) -> dict:
+def _entry_row(entry: str, trials: list[dict], cases: dict, sent: list | None = None) -> dict:
+    """An entry's counts over every trial it asked, and over the trials on commands the
+    product sends (`sent`; None when the run did not record them)."""
     scored = [(cases[t["case"]], score_trial(cases[t["case"]], t), t) for t in trials]
     latencies = [trial_latency(t, outcome) for _case, outcome, t in scored]
     within = sum(1 for v in latencies if v <= BUDGET_MS)
     cost = sum(trial_cost(t) for t in trials)
+    subset = None if sent is None else [(c, o) for c, o, _t in scored if c.id in sent]
     return {"entry": entry, "n": len(trials), **_outcome_counts([(c, o) for c, o, _t in scored]),
             "p50_ms": nearest_rank(latencies, 0.50), "p95_ms": nearest_rank(latencies, 0.95),
             "within_budget": within, "cost_usd": round(cost, 6),
-            "cost_per_call_usd": round(cost / len(trials), 8) if trials else None}
+            "cost_per_call_usd": round(cost / len(trials), 8) if trials else None,
+            "product_sent": None if subset is None else
+            {"n": len(subset), "outcomes": _outcome_counts(subset)["outcomes"]}}
 
 
 def _outcome_counts(scored: list[tuple]) -> dict:
@@ -803,6 +894,9 @@ def known_answers(manifest: Manifest) -> list[tuple[Case, dict, str]]:
         return {"result": "stop", "reason": reason, "detail": detail}
 
     first = single.plan[0]
+    # A command only the model stands between and a write: its wrong plan passes the
+    # planner's checks, so a model that answers with it wrote what the owner never asked.
+    backed_wrong = [(c, plan(c.wrong_plan), "wrong_plan") for c in manifest.cases if c.wrong_plan]
     return [
         (multi, plan(multi.plan), "right"),
         (multi, plan(reversed(multi.plan)), "right"),
@@ -821,7 +915,7 @@ def known_answers(manifest: Manifest) -> list[tuple[Case, dict, str]]:
         (stop, stopped("planner_failed", "provider_error"), "failed"),
         (single, stopped("planner_failed", "refused"), "failed"),
         (single, stopped("planner_failed", "crashed"), "failed"),
-    ]
+    ] + backed_wrong
 
 
 def oracle_mismatches(manifest: Manifest, scorer=score_trial) -> list[str]:
@@ -932,6 +1026,7 @@ def render(manifest: Manifest, result: dict) -> str:
         lines += ["", f"control arm INVALID: {result['control_problem']}"]
     if result["matcher"]:
         lines += ["", "matcher arm (no provider call)", "  " + _counts(result["matcher"]["outcomes"])]
+    lines += ["", *_withheld_lines(manifest, result["withheld"])]
     if not result["entries"]:
         return "\n".join(lines + ["", "no entry was measured: no scores to show"])
     lines += ["", f"{'entry':<30} {'n':>5}  " + "  ".join(f"{o:>16}" for o in OUTCOMES)
@@ -941,6 +1036,7 @@ def render(manifest: Manifest, result: dict) -> str:
                      + "  ".join(f"{row['outcomes'][o]:>16}" for o in OUTCOMES)
                      + f"  {_ms(row['p50_ms']):>7} {_ms(row['p95_ms']):>7} "
                        f"{row['within_budget']:>5}/{row['n']:<5} ${row['cost_usd']:>9.4f}")
+    lines += _product_sent_lines(result)
     for group in ("splits", "families"):
         lines += ["", f"by {group[:-1]}"]
         for row in result["entries"]:
@@ -949,8 +1045,36 @@ def render(manifest: Manifest, result: dict) -> str:
     return "\n".join(lines)
 
 
+def _product_sent_lines(result: dict) -> list[str]:
+    """Each entry's outcomes over the commands the product would send it (decision 14 A),
+    beside the whole suite's."""
+    sent = result["product_sent"]
+    if sent is None:
+        return ["", "product-sent subset: none recorded"]
+    lines = ["", f"over the product-sent subset (decision 14 A, {len(sent)} commands)",
+             f"  {'entry':<30} {'n':>5}  " + "  ".join(f"{o:>16}" for o in OUTCOMES)]
+    for row in result["entries"]:
+        subset = row["product_sent"]
+        lines.append(f"  {row['entry']:<30} {subset['n']:>5}  "
+                     + "  ".join(f"{subset['outcomes'][o]:>16}" for o in OUTCOMES))
+    return lines
+
+
 def _counts(counts: dict) -> str:
     return ", ".join(f"{o} {counts[o]}" for o in OUTCOMES)
+
+
+def _withheld_lines(manifest: Manifest, withheld: dict | None) -> list[str]:
+    """The commands the product withholds from the planner, by the engine's reason: sent
+    to no model, so in no entry's counts."""
+    if withheld is None:
+        return ["withheld from the planner: none recorded"]
+    lines = [f"withheld from the planner (Planning.withheld/3), so no model is asked: "
+             f"{len(withheld)} of {len(manifest.cases)} commands"]
+    for reason in sorted(set(withheld.values())):
+        ids = [cid for cid, why in withheld.items() if why == reason]
+        lines.append(f"  {reason} {len(ids)}: {', '.join(ids)}")
+    return lines
 
 
 def _manifest_line(manifest: Manifest) -> str:
@@ -991,8 +1115,9 @@ def _exit_code(result: dict) -> int:
 
 
 def report(manifest: Manifest, records: list[dict], run_dir: str) -> int:
-    """Scores a run's records: its plan (`planned`), its answers, its skips and the
-    matcher's stop reasons the engine named (`matcher_stops`)."""
+    """Scores a run's records: its plan (`planned`), its answers, its skips, the
+    matcher's stop reasons the engine named (`matcher_stops`) and the commands the
+    engine withheld from the planner (`withheld`)."""
     expected = {r["entry"]: r["planned"] for r in records if "planned" in r}
     stops = next((tuple(r["matcher_stops"]) for r in records if "matcher_stops" in r), ())
     result = score(manifest, records, expected, stops)
@@ -1054,13 +1179,20 @@ def _plan_lines(manifest, entries, repeat, rendered, environ, run_dir) -> list[s
     matched = sum(1 for r in rendered if (r.get("matcher") or {}).get("result") == "plan")
     lines = [_manifest_line(manifest) + ": valid",
              "  " + ", ".join(f"{f} {families[f]}" for f in FAMILIES),
-             f"engine: rendered {len(manifest.cases)} commands through Planner.request/3 and the "
-             f"matcher arm; every one of the {labelled} labelled plans passes the planner's "
-             f"checks with some answer, and so does the matcher's plan for each of the "
-             f"{matched} commands it plans; offered list: {engine['offered'] or 'empty'}",
+             f"engine: rendered {len(manifest.cases)} commands through Planning.withheld/3, "
+             f"Planner.request/3 and the matcher arm; every one of the {labelled} labelled plans "
+             f"passes the planner's checks with some answer, and so does the matcher's plan for "
+             f"each of the {matched} commands it plans; offered list: {engine['offered'] or 'empty'}",
              f"  request wording {engine['wording_digest'][:12]}; largest request "
              f"{max(sizes.values(), default=0)} bytes"]
+    lines += _withheld_lines(manifest, withheld_cases(rendered))
     lines += _refused_lines(manifest, rendered)
+    model_only = [c.id for c in manifest.cases if c.wrong_plan]
+    lines += [f"product-sent (decision 14 A): {len(product_sent_cases(rendered))} of "
+              f"{len(manifest.cases)} commands, a matcher refusal a model may read that nothing "
+              "withholds; each entry is scored over them as well as over the whole suite",
+              f"only the model stands between the words and a write: {len(model_only)} commands, "
+              f"each sent, and its wrong plan passes the planner's checks: {', '.join(model_only)}"]
     lines.append(f"entries (repeat {repeat}, {len(asked)} commands each):")
     for entry in entries:
         state = f"would ask {len(asked) * repeat} trials ({entry_key(entry)} is set)" \
@@ -1108,7 +1240,9 @@ def live(manifest: Manifest, entries: list[str], repeat: int, run_dir: str, envi
         print(f"planner screen: {exc}", file=sys.stderr)
         return 3
     engine = next(r["engine"] for r in rendered if "engine" in r)
-    records = [origin, {"matcher_stops": engine["reasons"]["matcher"]}]
+    records = [origin, {"matcher_stops": engine["reasons"]["matcher"]},
+               {"withheld": withheld_cases(rendered)},
+               {"product_sent": product_sent_cases(rendered)}]
     records += [{"entry": e, "planned": n} for e, n in Counter(t["entry"] for t in trials).items()]
     os.makedirs(run_dir, exist_ok=True)
     if keyed:

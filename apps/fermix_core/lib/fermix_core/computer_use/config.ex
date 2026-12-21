@@ -26,6 +26,13 @@ defmodule FermixCore.ComputerUse.Config do
   never stores it. The standard/open confirm is a prompt principle (Tools.ComputerUse),
   not a gate; only `:strict` (refuse-all) and the attended-origin gate are hard floors.
   This module is pure config normalization with fail-loud validation.
+
+  `window_planner` is the planner model a window task asks when the matcher
+  cannot read a command (M119 section 08): an entry ID of
+  `FermixCore.ComputerTask.PlannerModels`, held as a string, or nil for None,
+  the default, which is written as no key at all. An ID no release offers any
+  more is kept, so it loads and boots and the settings row shows it
+  unavailable; whether it can run is decided per task, never here.
   """
 
   alias FermixCore.Sandbox.Config, as: SandboxConfig
@@ -42,7 +49,8 @@ defmodule FermixCore.ComputerUse.Config do
           max_retained_screenshots: pos_integer(),
           courtesy: courtesy(),
           courtesy_idle_ms: pos_integer(),
-          background?: boolean()
+          background?: boolean(),
+          window_planner: String.t() | nil
         }
 
   defstruct enabled?: false,
@@ -53,7 +61,8 @@ defmodule FermixCore.ComputerUse.Config do
             max_retained_screenshots: 3,
             courtesy: :yield,
             courtesy_idle_ms: 1_000,
-            background?: false
+            background?: false,
+            window_planner: nil
 
   # Live keys, in the order `to_keyword/1` writes them. Nothing refuses a key
   # outside this list: the section has persisted keys it no longer honors on
@@ -67,7 +76,8 @@ defmodule FermixCore.ComputerUse.Config do
     :max_retained_screenshots,
     :courtesy,
     :courtesy_idle_ms,
-    :background
+    :background,
+    :window_planner
   ]
 
   @doc "The keys this section honors; anything else in the file is ignored."
@@ -100,7 +110,8 @@ defmodule FermixCore.ComputerUse.Config do
       max_retained_screenshots: positive_int(config, :max_retained_screenshots, 3),
       courtesy: courtesy(config),
       courtesy_idle_ms: positive_int(config, :courtesy_idle_ms, 1_000),
-      background?: bool(config, :background, false)
+      background?: bool(config, :background, false),
+      window_planner: planner_id(lookup(config, :window_planner))
     }
 
     validate!(cu)
@@ -126,6 +137,8 @@ defmodule FermixCore.ComputerUse.Config do
   """
   @spec to_keyword(t()) :: keyword()
   def to_keyword(%__MODULE__{} = cu) do
+    planner = if cu.window_planner, do: [window_planner: cu.window_planner], else: []
+
     [
       enabled: cu.enabled?,
       display: cu.display,
@@ -136,7 +149,7 @@ defmodule FermixCore.ComputerUse.Config do
       courtesy: Atom.to_string(cu.courtesy),
       courtesy_idle_ms: cu.courtesy_idle_ms,
       background: cu.background?
-    ]
+    ] ++ planner
   end
 
   # No cross-field constraints today, so validation is per-field (above). Kept as a
@@ -183,6 +196,26 @@ defmodule FermixCore.ComputerUse.Config do
         raise ArgumentError,
               "computer_use.courtesy must be :off or :yield, got: #{inspect(value)}"
     end
+  end
+
+  # A planner list entry ID: lowercase words joined by underscores. Empty is
+  # None, as the settings row's None option sends it.
+  defp planner_id(nil), do: nil
+  defp planner_id(""), do: nil
+
+  defp planner_id(value) when is_binary(value) do
+    if Regex.match?(~r/\A[a-z0-9_]{1,64}\z/, value) do
+      value
+    else
+      raise_planner!(value)
+    end
+  end
+
+  defp planner_id(value), do: raise_planner!(value)
+
+  defp raise_planner!(value) do
+    raise ArgumentError,
+          "computer_use.window_planner must be a planner model ID, got: #{inspect(value)}"
   end
 
   defp positive_int(config, key, default) do

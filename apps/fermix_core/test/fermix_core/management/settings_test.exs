@@ -2746,6 +2746,106 @@ defmodule FermixCore.Management.SettingsTest do
     end
   end
 
+  # M119 S6b, section 08: the planner model a window task asks when the matcher
+  # cannot read a command. The offered list is handed in (`planner_offered:`);
+  # the build's own list stays empty until a model passes the benchmark screen.
+  describe "the planner model row" do
+    test "the build offers no model yet, so the live row is None alone" do
+      Application.put_env(:fermix_core, :computer_use, enabled: true)
+
+      row = row("computer_use", "computer_use_window_planner")
+
+      assert row["kind"] == "choice"
+      assert row["label"] == "Planner model"
+      assert row["value"] == ""
+      assert row["restart"] == false
+      assert [%{"value" => "", "label" => "None", "disabled" => false}] = row["options"]
+      assert is_binary(row["footer"]) and row["footer"] != ""
+    end
+
+    test "an offered entry is offered once its provider is set up, never before" do
+      row =
+        planner_row([], [openrouter: [api_key: "sk-or-test"]], [
+          :openrouter_qwen_4_35b,
+          :mistral_5_flash
+        ])
+
+      assert Enum.map(row["options"], &{&1["value"], &1["label"], &1["disabled"]}) == [
+               {"", "None", false},
+               {"openrouter_qwen_4_35b", "OpenRouter · Qwen 4 35B", false}
+             ]
+    end
+
+    test "a chosen entry whose provider is no longer set up stays, unavailable with why" do
+      row = planner_row([window_planner: "mistral_5_flash"], [], [:mistral_5_flash])
+
+      assert row["value"] == "mistral_5_flash"
+      assert [_none, chosen] = row["options"]
+      assert chosen["label"] == "Mistral · Mistral 5 Flash"
+      assert chosen["disabled"] == true
+      assert chosen["hint"] =~ "Mistral"
+    end
+
+    test "a chosen entry a release dropped stays, unavailable with why" do
+      ready = [vercel: [api_key: "vck-test"]]
+
+      for {id, label} <- [
+            {"vercel_qwen_4_35b", "Vercel · Qwen 4 35B"},
+            {"retired_entry_9", "`retired_entry_9`"}
+          ] do
+        row = planner_row([window_planner: id], ready, [])
+
+        assert row["value"] == id
+        assert [_none, chosen] = row["options"]
+        assert {chosen["value"], chosen["label"], chosen["disabled"]} == {id, label, true}
+        assert is_binary(chosen["hint"]) and chosen["hint"] != ""
+      end
+    end
+
+    test "a write takes None or an entry that can run, and refuses one that cannot", %{
+      home: home
+    } do
+      Application.put_env(:fermix_core, :computer_use, enabled: true)
+      offered = [planner_offered: [:mistral_5_flash]]
+      key = "computer_use_window_planner"
+
+      # Not set up: not offered, so not a value this row takes.
+      assert {:error, {:invalid_params, ^key, _sentence}} =
+               Settings.apply("computer_use", %{key => "mistral_5_flash"}, offered)
+
+      refute File.exists?(Path.join(home, "machine.toml"))
+
+      Application.put_env(:fermix_core, :providers, mistral: [api_key: "sk-test"])
+      assert {:ok, _result} = Settings.apply("computer_use", %{key => "mistral_5_flash"}, offered)
+      assert File.read!(Path.join(home, "machine.toml")) =~ ~s(window_planner = "mistral_5_flash")
+
+      assert Application.get_env(:fermix_core, :computer_use)[:window_planner] ==
+               "mistral_5_flash"
+
+      # Its provider gone, the saved entry stays the value and a write of it
+      # is refused with the reason the row shows.
+      Application.put_env(:fermix_core, :providers, [])
+
+      assert {:error, {:invalid_params, ^key, refused}} =
+               Settings.apply("computer_use", %{key => "mistral_5_flash"}, offered)
+
+      assert refused =~ "Mistral"
+
+      assert {:ok, _result} = Settings.apply("computer_use", %{key => ""}, offered)
+      refute File.read!(Path.join(home, "machine.toml")) =~ "window_planner"
+      assert Application.get_env(:fermix_core, :computer_use)[:enabled] == true
+    end
+  end
+
+  defp planner_row(block, providers, offered) do
+    snapshot = %{fermix_core: [computer_use: block, providers: providers]}
+
+    assert {:ok, %{"rows" => rows}} =
+             Settings.get("computer_use", snapshot: snapshot, planner_offered: offered)
+
+    Enum.find(rows, &(&1["key"] == "computer_use_window_planner")) || flunk("no planner row")
+  end
+
   # The golden envelopes are hand-written, and a responder round trip proves only
   # that a map survives being encoded. These drive the real writers and compare
   # key shapes, so renaming a field here fails the export rather than shipping a

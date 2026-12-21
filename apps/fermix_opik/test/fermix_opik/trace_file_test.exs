@@ -978,6 +978,8 @@ defmodule FermixOpik.TraceFileTest do
       "ct_write_ms" => 12,
       "ct_any_input" => true,
       "ct_last_dispatch" => "not_sent",
+      "ct_planner" => "openrouter_qwen_4_35b",
+      "ct_planner_ms" => 840,
       "instruction" => "Open Layout and turn on Rulers",
       "label" => "Rulers"
     }
@@ -993,6 +995,8 @@ defmodule FermixOpik.TraceFileTest do
     assert {meta.ct_read_ms, meta.ct_write_ms} == {31, 12}
     assert meta.ct_any_input == true
     assert meta.ct_last_dispatch == "not_sent"
+    # M119 S6b: who read the command, and what the planner model's call took.
+    assert {meta.ct_planner, meta.ct_planner_ms} == {"openrouter_qwen_4_35b", 840}
     refute Map.has_key?(meta, :instruction)
     refute Map.has_key?(meta, :label)
   end

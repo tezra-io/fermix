@@ -30,8 +30,13 @@ defmodule FermixCore.Capabilities.Builtin.Tool do
           # its effect: the facts `confirmed/1` reads, so nothing parses `output`.
           optional(:effect) => map(),
           # Set only by `Tools.ComputerTask`: its outcome's status and reason
-          # codes, which the voice call reads (M119).
-          optional(:computer_task) => %{status: atom(), reason: atom() | nil}
+          # codes, which the voice call reads (M119), and who read the command
+          # (nil when the request ended before anything read it).
+          optional(:computer_task) => %{
+            status: atom(),
+            reason: atom() | nil,
+            planner: :matcher | String.t() | nil
+          }
         }
 
   @type context :: %{

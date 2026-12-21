@@ -24,6 +24,7 @@ defmodule FermixCore.Management.CopyTest do
   alias FermixCore.Computers.Offers.ComputerUse, as: ComputerUseOffer
   alias FermixCore.Computers.Offers.Places, as: PlacesOffer
   alias FermixCore.Computers.Switches
+  alias FermixCore.ComputerTask.PlannerModels
   alias FermixCore.Cues.Config, as: CuesConfig
   alias FermixCore.Cues.Filter.Decision
   alias FermixCore.Cues.FollowUpReadiness
@@ -292,6 +293,37 @@ defmodule FermixCore.Management.CopyTest do
 
         for option <- row["options"] do
           assert_clean(option["label"], :name, [], "option label #{where}")
+        end
+      end
+    end
+
+    # The planner model row offers nothing in this build (M119 S6b), so its
+    # offered entries, and a saved one that cannot run, are walked with every
+    # candidate offered: ready, its provider not set up, dropped by a release,
+    # and an ID this engine does not know. A provider's name in a hint is
+    # interpolated, so it is declared.
+    test "every planner model row state obeys the rules" do
+      names = Enum.map(Descriptor.all(), & &1.label)
+
+      for saved <- ["", "mistral_5_flash", "vercel_qwen_4_35b", "retired_entry_9"],
+          offered <- [PlannerModels.candidates(), []] do
+        snapshot = %{
+          fermix_core: [
+            computer_use: [window_planner: saved],
+            providers: [openrouter: [api_key: "sk-or-test"], vercel: [api_key: "vck-test"]]
+          ]
+        }
+
+        {:ok, view} = Settings.get("computer_use", snapshot: snapshot, planner_offered: offered)
+        row = Enum.find(view["rows"], &(&1["key"] == "computer_use_window_planner"))
+        where = "computer_use.#{row["key"]} (#{saved})"
+
+        assert_clean(row["label"], :prose, [], "row label #{where}")
+        assert_clean(row["footer"], :prose, [], "row footer #{where}")
+
+        for option <- row["options"] do
+          assert_clean(option["label"], :name, [], "option label #{where}")
+          assert_clean(option["hint"], :prose, names, "option hint #{where}")
         end
       end
     end
