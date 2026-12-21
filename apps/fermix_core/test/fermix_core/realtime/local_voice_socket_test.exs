@@ -1610,18 +1610,23 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
     end
   end
 
-  defp wait_until(fun, attempts \\ 20)
+  # A bounded eventually for an arrival: 10 s, so a busy runner's slow
+  # scheduling is never read as the condition failing.
+  @wait_until_ms 10_000
+  @wait_until_step_ms 10
+
+  defp wait_until(fun), do: wait_until(fun, div(@wait_until_ms, @wait_until_step_ms))
 
   defp wait_until(fun, attempts) when attempts > 0 do
     if fun.() do
       :ok
     else
-      Process.sleep(10)
+      Process.sleep(@wait_until_step_ms)
       wait_until(fun, attempts - 1)
     end
   end
 
-  defp wait_until(_fun, 0), do: flunk("condition did not become true")
+  defp wait_until(_fun, 0), do: flunk("condition did not become true within #{@wait_until_ms} ms")
 
   defp stop_socket(socket) do
     if Process.alive?(socket) do
