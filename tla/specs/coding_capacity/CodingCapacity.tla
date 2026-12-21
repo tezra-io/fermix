@@ -42,10 +42,10 @@
 (* One step = one indivisible thing in the code: one store transaction,   *)
 (* one GenServer callback, or one effect at the platform.                  *)
 (***************************************************************************)
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ 8c5cb4e49ed7
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 9a0440c5743f
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ d04b57ece12b
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ babb097fcd17
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ 7736de8be2a9
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 87eb37fd8b71
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 9f87ef3189a2
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ b6bff5c1968e
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 702699861419
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ a42bc03f6804
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ a8da1240cb95
