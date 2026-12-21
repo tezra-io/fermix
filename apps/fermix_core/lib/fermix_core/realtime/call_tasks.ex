@@ -34,6 +34,18 @@ defmodule FermixCore.Realtime.CallTasks do
     * **The end.** A private call cancels its tasks; a call in the chat hands
       the running one over to finish into the chat (M56 §4.6). The call's
       record, its gist and its one chat row are settled once (M56 §4.2).
+    * **A window the call controls** (M119). While window control is on
+      (`window_control/4`), every task the voice hands over is a desktop
+      task for that window: it records the scope it was raised under, runs
+      on the owner's own words since control started and since the previous
+      task, carries no picture, and goes to the bridge with the scope's
+      handle (`computer_task_scope`), its turn named on the scope's session
+      first. A task's turn is closed there before its cancel or its
+      replacement. Control's end cancels every task raised under it, which
+      is never run as ordinary work, and the call's end cancels a window task
+      rather than handing it over. A task whose outcome said the window went
+      away ends control `window_closed` once it settles. The voice is told
+      once as control starts and once as it ends.
 
   The functions that move a task answer `{tasks, told}`: `told` is what the
   call must say, in order, as `t:told/0` — what its voice is told, then the
@@ -50,6 +62,8 @@ defmodule FermixCore.Realtime.CallTasks do
 
   alias FermixCore.Capabilities.AccessGate
   alias FermixCore.Capabilities.AccessGate.Pending, as: AccessPending
+  alias FermixCore.ComputerUse.Session
+  alias FermixCore.ComputerUse.SessionManager
   alias FermixCore.Realtime.CallGist
   alias FermixCore.Realtime.CallRecord
   alias FermixCore.Realtime.CallSpeech
@@ -60,6 +74,7 @@ defmodule FermixCore.Realtime.CallTasks do
   alias FermixCore.Realtime.LiveText
   alias FermixCore.Realtime.LiveTranscript
   alias FermixCore.Realtime.VoiceBridge
+  alias FermixCore.Realtime.WindowControl
 
   require Logger
 
@@ -134,6 +149,10 @@ defmodule FermixCore.Realtime.CallTasks do
       without a result; the sentence is bounded;
     * `{:busy, id}` — a third task was refused while two are in flight;
     * `:handed_over` — as the call ends, at least one task goes on into the chat;
+    * `{:window_control, :on | {:off, reason}}` — window control started, or
+      ended with `reason` (`WindowControl.reasons/0`), told once each;
+    * `:window_lost` — a window task's outcome said its window went away: the
+      engine ends control (`WindowControl.window_closed/2`);
     * `{:frame, frame}` — a `task` frame for the companion (`LiveFrames.task/7`),
       always after what the voice is told by the same step.
   """
@@ -147,6 +166,8 @@ defmodule FermixCore.Realtime.CallTasks do
           | {:failed, LiveDelegation.record(), String.t()}
           | {:busy, String.t()}
           | :handed_over
+          | {:window_control, :on | {:off, WindowControl.reason()}}
+          | :window_lost
           | {:frame, map()}
 
   @type t :: %__MODULE__{
@@ -177,7 +198,24 @@ defmodule FermixCore.Realtime.CallTasks do
           detached: %{String.t() => {pos_integer(), VoiceBridge.forward()}},
           outbox: [map()],
           sharing: VoiceBridge.source() | nil,
-          frame: held_frame() | nil
+          frame: held_frame() | nil,
+          window: window() | nil,
+          window_told?: boolean()
+        }
+
+  @typedoc """
+  The window the call controls (M119), as its tasks are bound to it: `ref`
+  names this binding and is the scope each task raised under it records;
+  `scope` and `session` are the scope's key and its session; `since_ms` is
+  where a task's words may start, the end of the newest speech as control
+  started; `lost?` is set once a task's outcome said the window went away.
+  """
+  @type window :: %{
+          ref: reference(),
+          scope: String.t(),
+          session: pid(),
+          since_ms: non_neg_integer(),
+          lost?: boolean()
         }
 
   @typedoc """
@@ -255,7 +293,11 @@ defmodule FermixCore.Realtime.CallTasks do
     # What the call shows (M87 Phase 2, M117): a camera, a screen or nothing,
     # and its newest still (`t:held_frame/0`). Never persisted.
     sharing: nil,
-    frame: nil
+    frame: nil,
+    # The window the call controls (M119), `t:window/0`, while it does, and
+    # whether the voice was told control is on, so it hears of the end once.
+    window: nil,
+    window_told?: false
   ]
 
   @doc """
@@ -460,7 +502,7 @@ defmodule FermixCore.Realtime.CallTasks do
           {:ok | :duplicate | :busy, t(), [told()]}
   def create(%__MODULE__{} = tasks, id, offset_ms, transcript, ask \\ [])
       when is_binary(id) and is_integer(offset_ms) and is_list(ask) do
-    case LiveDelegation.create(tasks.delegations, id, offset_ms, now(tasks)) do
+    case LiveDelegation.create(tasks.delegations, id, offset_ms, now(tasks), window_ref(tasks)) do
       {:ok, delegations} ->
         tasks = put_voice_request(%{tasks | delegations: delegations}, id, ask[:voice_request])
         {tasks, told} = tasks |> admit(id, transcript, ask[:await_words] == true) |> emit()
@@ -493,7 +535,7 @@ defmodule FermixCore.Realtime.CallTasks do
         tasks = settle_superseded(tasks, record)
 
         {:ok, delegations} =
-          LiveDelegation.revise(tasks.delegations, id, offset_ms, now(tasks))
+          LiveDelegation.revise(tasks.delegations, id, offset_ms, now(tasks), window_ref(tasks))
 
         tasks = put_voice_request(%{tasks | delegations: delegations}, id, ask[:voice_request])
         {tasks, told} = tasks |> admit(id, transcript, ask[:await_words] == true) |> emit()
@@ -584,14 +626,16 @@ defmodule FermixCore.Realtime.CallTasks do
   @doc """
   The call is ending: a private call cancels its tasks, and a call in the
   chat hands its running one over, and the waiting one behind it when its
-  words were heard (M56 §4.6).
+  words were heard (M56 §4.6). A window task is cancelled in either (M119):
+  the call ended the scope's session first, and a task that goes on after
+  its call no longer uses the screen.
   """
   @spec leave(t(), LiveTranscript.t()) :: {t(), [told()]}
   def leave(%__MODULE__{conversation: "private"} = tasks, _transcript) do
     tasks =
       tasks.delegations
       |> LiveDelegation.in_flight()
-      |> Enum.reduce(tasks, &cancel_delegation(&2, &1))
+      |> Enum.reduce(%{tasks | window: nil}, &cancel_delegation(&2, &1))
 
     emit({tasks, []})
   end
@@ -600,7 +644,7 @@ defmodule FermixCore.Realtime.CallTasks do
     tasks =
       tasks.delegations
       |> LiveDelegation.in_flight()
-      |> Enum.reduce(tasks, &hand_over(&1, &2, transcript))
+      |> Enum.reduce(%{tasks | window: nil}, &hand_over(&1, &2, transcript))
 
     emit({tasks, if(tasks.detached == %{}, do: [], else: [:handed_over])})
   end
@@ -638,6 +682,176 @@ defmodule FermixCore.Realtime.CallTasks do
   # late event is dropped, as it would have been on the call.
   defp forward_one({revision, forward}, revision, event), do: :ok = forward.(event)
   defp forward_one({_handed_over, _forward}, _stale_revision, _event), do: :ok
+
+  ## A window the call controls (M119)
+
+  @doc """
+  Window control moved: `scope` is what `WindowControl.scope/1` answers now,
+  and `frames` the `window_control` frames that move sent the client. A new
+  scope binds the call's tasks to its window. A scope that ended, or another
+  in its place, cancels every task raised under the old one without calling
+  into the old scope's session, whose end revokes their turns; none is ever
+  run as ordinary work. The voice is told once as control starts and once as
+  it ends, read from the frames.
+  """
+  @spec window_control(t(), WindowControl.scope() | nil, [map()], LiveTranscript.t()) ::
+          {t(), [told()]}
+  def window_control(%__MODULE__{} = tasks, scope, frames, transcript) when is_list(frames) do
+    {tasks, told} = rebind(tasks, scope, transcript)
+    {tasks, notes} = Enum.reduce(frames, {tasks, []}, &window_note/2)
+    emit({tasks, told ++ notes})
+  end
+
+  defp rebind(tasks, scope, transcript) do
+    if same_window?(tasks.window, scope) do
+      {tasks, []}
+    else
+      {tasks, told} = unbind_window(tasks, transcript)
+      {bind_window(tasks, scope, transcript), told}
+    end
+  end
+
+  defp same_window?(nil, nil), do: true
+  defp same_window?(%{session: session}, %{session: session}), do: true
+  defp same_window?(_window, _scope), do: false
+
+  defp unbind_window(%{window: nil} = tasks, _transcript), do: {tasks, []}
+
+  defp unbind_window(%{window: window} = tasks, transcript) do
+    {tasks, told} = cancel_window_tasks(%{tasks | window: nil}, window.ref)
+    {tasks, next} = start_next(tasks, transcript)
+    {tasks, told ++ next}
+  end
+
+  defp bind_window(tasks, nil, _transcript), do: tasks
+
+  defp bind_window(tasks, %{scope: scope, session: session}, transcript)
+       when is_binary(scope) and is_pid(session) do
+    window = %{
+      ref: make_ref(),
+      scope: scope,
+      session: session,
+      since_ms: LiveTranscript.latest_end_ms(transcript) || 0,
+      lost?: false
+    }
+
+    %{tasks | window: window}
+  end
+
+  # Every task raised under the binding `ref`, running or waiting.
+  defp cancel_window_tasks(tasks, ref) do
+    tasks.delegations
+    |> LiveDelegation.in_flight()
+    |> Enum.filter(&(&1.scope == ref))
+    |> Enum.reduce({tasks, []}, fn record, {tasks, told} ->
+      {cancel_delegation(tasks, record), told ++ [{:cancelled, record}]}
+    end)
+  end
+
+  # A window task's outcome said its window went away, and that task has
+  # settled: the rest raised under it are cancelled and control ends.
+  defp close_lost_window(%{window: %{lost?: true, ref: ref}} = tasks) do
+    {tasks, told} = cancel_window_tasks(%{tasks | window: nil}, ref)
+    {tasks, told ++ [:window_lost]}
+  end
+
+  defp close_lost_window(tasks), do: {tasks, []}
+
+  # Read from what the client was sent, so the voice hears of control as the
+  # owner sees it: on with no refusal, once, then off, once.
+  defp window_note(%{type: "window_control", on: true} = frame, {tasks, told})
+       when not is_map_key(frame, :reason) and not tasks.window_told?,
+       do: {%{tasks | window_told?: true}, told ++ [{:window_control, :on}]}
+
+  defp window_note(%{type: "window_control", on: false, reason: reason}, {tasks, told})
+       when tasks.window_told?,
+       do:
+         {%{tasks | window_told?: false}, told ++ [{:window_control, {:off, reason_of(reason)}}]}
+
+  defp window_note(_frame, acc), do: acc
+
+  defp reason_of(reason) do
+    case Enum.find(WindowControl.reasons(), &(Atom.to_string(&1) == reason)) do
+      nil -> raise ArgumentError, "unknown window control reason: #{inspect(reason)}"
+      known -> known
+    end
+  end
+
+  defp window_ref(%{window: nil}), do: nil
+  defp window_ref(%{window: %{ref: ref}}), do: ref
+
+  # A window task's instruction is the owner's own words alone (M119 §04):
+  # their latest turn up to the task's offset (a pause of theirs over the
+  # continuation gap that the voice began to speak in ends one),
+  # and of it only what they said since control started,
+  # since the previous task went out and within the window before this one,
+  # verbatim, never the voice model's summary or its speech.
+  defp window_words(tasks, record, transcript) do
+    since =
+      Enum.max([
+        tasks.exchange_since_ms || 0,
+        tasks.window.since_ms,
+        record.offset_ms - @context_window_ms,
+        0
+      ])
+
+    transcript |> LiveTranscript.owner_request(since, record.offset_ms) |> String.trim()
+  end
+
+  # The scope's handle a window task is submitted with, its turn named on
+  # the scope's session first (M119, "Race to close"); `nil` for an ordinary
+  # task. The generation is the session's binding, read as the turn is named.
+  defp window_handle(_tasks, %{scope: nil}, _turn), do: {:ok, nil}
+
+  defp window_handle(%{window: %{ref: ref} = window}, %{scope: ref}, turn) do
+    with :ok <- name_turn(window.scope, turn),
+         {:ok, generation} <- window_generation(window.session) do
+      {:ok, %{scope: window.scope, generation: generation}}
+    end
+  end
+
+  defp window_handle(_tasks, _record, _turn), do: {:error, :scope_ended}
+
+  defp name_turn(scope, turn) do
+    case SessionManager.name_turn(scope, turn) do
+      :ok -> :ok
+      :no_session -> {:error, :no_session}
+    end
+  end
+
+  defp window_generation(session) do
+    case Session.scope_status(session) do
+      {:ok, %{target: %{kind: :window, generation: generation}}} -> {:ok, generation}
+      {:ok, _status} -> {:error, :no_window}
+      {:error, :not_a_scope} = error -> error
+    end
+  catch
+    :exit, _reason -> {:error, :no_session}
+  end
+
+  # How a cancelled or replaced window task's turn is revoked (M119, "Race
+  # to close"), decided here alone. While control stays on the task's own
+  # window (a Cancel, a revision), its turn is closed on that scope's session
+  # before the cancel or the replacement reaches the queue, so nothing more
+  # under it is sent meanwhile. Once control has ended or moved, every path
+  # drops the call's binding before it cancels: the scope's session is then
+  # ending or gone, its end revokes the turn and fences every request after
+  # it, and the call never calls into it, so no cancel waits on a session's
+  # teardown.
+  defp revoke_window_turn(%{window: %{ref: ref, scope: scope}} = tasks, %{scope: ref, id: id}) do
+    with {:ok, turn} <- Map.fetch(tasks.turn_sessions, id),
+         closed when closed in [:ok, :no_session] <- SessionManager.close_turn(scope, turn) do
+      :ok
+    else
+      :error ->
+        :ok
+
+      refused ->
+        Logger.error("voice call: the turn of #{id} was not closed: #{inspect(refused)}")
+    end
+  end
+
+  defp revoke_window_turn(_tasks, _record), do: :ok
 
   ## Settling the call
 
@@ -713,7 +927,7 @@ defmodule FermixCore.Realtime.CallTasks do
   end
 
   defp submit_or_wait(tasks, record, transcript) do
-    if LiveTranscript.sufficient?(transcript, record.offset_ms, @context_window_ms) do
+    if sufficient?(tasks, record, transcript) do
       submit_delegation(tasks, record, transcript)
     else
       {arm_context_wait(tasks, record), []}
@@ -724,13 +938,25 @@ defmodule FermixCore.Realtime.CallTasks do
   # that explains it, so waiting once is right — waiting twice, or guessing, is
   # how a partial sentence becomes a consequential action.
   defp submit_or_clarify(tasks, record, transcript) do
-    if LiveTranscript.sufficient?(transcript, record.offset_ms, @context_window_ms) do
+    if sufficient?(tasks, record, transcript) do
       submit_delegation(tasks, record, transcript)
     else
       tasks = settle_delegation(tasks, record, :failed, "insufficient_context")
       then_next(tasks, [{:clarify, record}], transcript)
     end
   end
+
+  # An ordinary task needs owner speech in the window before it; a window
+  # task needs words of the owner's own it can run on.
+  defp sufficient?(_tasks, %{scope: nil} = record, transcript),
+    do: LiveTranscript.sufficient?(transcript, record.offset_ms, @context_window_ms)
+
+  defp sufficient?(tasks, record, transcript), do: window_words(tasks, record, transcript) != ""
+
+  # A window task is a change in the window, never an answer to a command
+  # parked for the owner's yes.
+  defp submit_delegation(tasks, %{scope: scope} = record, transcript) when is_reference(scope),
+    do: submit_to_bridge(tasks, record, transcript)
 
   defp submit_delegation(tasks, record, transcript) do
     case access_answer(tasks, record, transcript) do
@@ -760,9 +986,24 @@ defmodule FermixCore.Realtime.CallTasks do
   # and what the record keeps (M56 §4.1).
   defp submit(tasks, record, transcript) do
     turn_session_id = mint_turn_session_id()
+
+    case window_handle(tasks, record, turn_session_id) do
+      {:ok, handle} ->
+        submit(tasks, record, transcript, turn_session_id, handle)
+
+      {:error, reason} ->
+        Logger.warning(
+          "voice call: task #{record.id} has no window to run on: #{inspect(reason)}"
+        )
+
+        {:error, tasks}
+    end
+  end
+
+  defp submit(tasks, record, transcript, turn_session_id, handle) do
     text = request_text(tasks, record, transcript)
     tasks = drop_stale_frame(tasks)
-    request = delegation_request(tasks, record, turn_session_id, text)
+    request = delegation_request(tasks, record, {turn_session_id, handle}, text)
     tasks = %{tasks | turn_sessions: Map.put(tasks.turn_sessions, record.id, turn_session_id)}
 
     callbacks = delegation_callbacks(record.id, record.revision)
@@ -867,16 +1108,21 @@ defmodule FermixCore.Realtime.CallTasks do
     end
   end
 
-  defp delegation_request(tasks, record, turn_session_id, text) do
+  # A window task carries no still and no word of a missing one (M119).
+  defp delegation_request(tasks, record, {turn_session_id, handle}, text) do
+    {frame, sharing} =
+      if handle, do: {nil, nil}, else: {request_frame(tasks.frame), tasks.sharing}
+
     %{
       call_id: tasks.call_id,
       delegation_id: record.id,
       revision: record.revision,
       turn_session_id: turn_session_id,
       text: text,
-      frame: request_frame(tasks.frame),
-      sharing: tasks.sharing,
-      outside_sources: tasks.outside_sources
+      frame: frame,
+      sharing: sharing,
+      outside_sources: tasks.outside_sources,
+      computer_task_scope: handle
     }
   end
 
@@ -903,6 +1149,9 @@ defmodule FermixCore.Realtime.CallTasks do
   # the chat's history, where the overlapping window would store the same words
   # twice. A private call keeps the window it always had. What the voice model
   # said the task was follows the owner's words, labelled as its own.
+  defp request_text(tasks, %{scope: scope} = record, transcript) when is_reference(scope),
+    do: window_words(tasks, record, transcript)
+
   defp request_text(tasks, record, transcript) do
     words =
       case tasks.conversation do
@@ -974,6 +1223,7 @@ defmodule FermixCore.Realtime.CallTasks do
       activity: fn event -> forward.({:activity, event}) end,
       history_tainted: fn -> forward.(:history_tainted) end,
       outside_sources: fn sources -> forward.({:outside_sources, sources}) end,
+      computer_task: fn outcome -> forward.({:computer_task, outcome}) end,
       result: fn result -> forward.({:result, result}) end
     }
   end
@@ -1009,6 +1259,17 @@ defmodule FermixCore.Realtime.CallTasks do
   defp event({:outside_sources, %MapSet{} = sources}, _record, tasks, _transcript),
     do: {%{tasks | outside_sources: MapSet.union(tasks.outside_sources, sources)}, []}
 
+  # A window task's outcome codes, told by its turn before its reply: a
+  # window that went away ends control once the task has settled
+  # (`close_lost_window/1`); every other outcome is its reply's to say.
+  defp event({:computer_task, %{reason: :target_lost}}, %{scope: ref}, tasks, _transcript)
+       when is_reference(ref) and is_map(tasks.window) and tasks.window.ref == ref,
+       do: {%{tasks | window: %{tasks.window | lost?: true}}, []}
+
+  defp event({:computer_task, %{status: status}}, _record, tasks, _transcript)
+       when is_atom(status),
+       do: {tasks, []}
+
   defp event({:result, {:ok, text}}, record, tasks, transcript) when is_binary(text) do
     answer = answer(tasks, record, text)
     tasks = settle_delegation(tasks, record, :completed, answer.summary, answer.shown, transcript)
@@ -1037,12 +1298,15 @@ defmodule FermixCore.Realtime.CallTasks do
   end
 
   defp start_next(tasks, transcript) do
+    {tasks, lost} = close_lost_window(tasks)
+
     case LiveDelegation.next_to_start(tasks.delegations) do
       {:ok, record, delegations} ->
-        submit_or_wait(%{tasks | delegations: delegations}, record, transcript)
+        {tasks, told} = submit_or_wait(%{tasks | delegations: delegations}, record, transcript)
+        {tasks, lost ++ told}
 
       :none ->
-        {tasks, []}
+        {tasks, lost}
     end
   end
 
@@ -1163,6 +1427,8 @@ defmodule FermixCore.Realtime.CallTasks do
   defp cancel_on_bridge(_tasks, %{bridge_ref: nil}), do: :ok
 
   defp cancel_on_bridge(tasks, record) do
+    :ok = revoke_window_turn(tasks, record)
+
     case bridge_call(fn -> tasks.bridge.cancel(tasks.handle, record.bridge_ref) end) do
       :ok ->
         :ok
@@ -1257,9 +1523,13 @@ defmodule FermixCore.Realtime.CallTasks do
 
   ## A task that outlives its call (M56 §4.6)
 
-  # A confirmed access-sensitive command has no turn to hand over, and is
+  # A window task is cancelled (M119), its scope already ended by the call. A
+  # confirmed access-sensitive command has no turn to hand over, and is
   # cancelled as before; a task not yet submitted is started now when its
   # words were heard, and dropped otherwise.
+  defp hand_over(%{scope: scope} = record, tasks, _transcript) when is_reference(scope),
+    do: cancel_delegation(tasks, record)
+
   defp hand_over(%{status: :running, bridge_ref: nil} = record, tasks, _transcript),
     do: cancel_delegation(tasks, record)
 

@@ -173,7 +173,13 @@ of the owner's turn is composed: it derives its whole context itself, keeps
 no history, starts no memory review, and runs at a low reasoning effort of its
 own whatever the owner's routes carry (`Providers.RoutingOverrides.apply_effort/2`,
 clamped per provider and model), since someone waits on the line for its
-answer. `Agents.RequestIdentity` mints one
+answer. So is a window task (`Agents.WindowControlTurn`), a trusted voice
+hand-off that carries a scope handle: it runs `Tools.ComputerTask` once
+through `Capability.execute/3` with no model call, tells its call the
+outcome's codes on the raw stream callback, answers with the checked
+sentence, and its commit stores the request and that sentence and nothing
+else (no review, no compaction, the carried context-token count left as it
+was). `Agents.RequestIdentity` mints one
 owner request's identity once per turn (and once per function call on a
 Realtime session), which a tool whose effect outlives the turn records, so a
 repeated call inside that request finds what it already started; a call the
@@ -2111,6 +2117,18 @@ helper's only inside the call's process; titles stay in memory
 (`WindowControl.printable/1` redacts them). The server watches the scope
 session and ends control with one closed reason; its settle ends control
 first, and silently.
+While control is on, `CallTasks.window_control/4` binds the call's tasks to
+the scope: each task records the binding it was raised under
+(`LiveDelegation`), runs on the owner's own words since control started and
+since the previous task, carries no picture, names its turn on the scope's
+session and reads the generation there, and goes to the bridge with
+`computer_task_scope`, which `Voice.Bridge` puts in the trusted `voice_call`
+map. A task's turn is closed on the scope's session before its cancel or its
+replacement; control's end cancels every task raised under it, the call's end
+cancels rather than hands over a window task, and an outcome of
+`target_lost` ends control `window_closed` once its task has settled. The
+voice is told once as control starts and once as it ends (`LivePrompt`'s
+window-control notes, a quiet instruction on Live and a system item on Grok).
 
 `Companion.Protocol` owns the chat vocabulary, served to the Mac app on
 `FERMIX_HOME/companion.sock` (newline-delimited JSON with the Realtime socket's

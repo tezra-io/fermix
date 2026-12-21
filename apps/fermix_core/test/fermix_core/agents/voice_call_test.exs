@@ -111,6 +111,33 @@ defmodule FermixCore.Agents.VoiceCallTest do
       end
     end
 
+    # M119: a task raised while the call controls a window carries the
+    # scope's handle, which only the bridge builds and which makes the turn a
+    # desktop task; one that cleared the trust gate malformed is a defect.
+    test "carries a window task's scope handle, and refuses a malformed one" do
+      handle = %{scope: "3b9e7c1d-5a2f-4e8b-9c6d-7f0a1b2c3d4e", generation: 1}
+      msg = message(%{metadata: %{voice_call: voice_call(%{computer_task_scope: handle})}})
+      assert {:ok, %{computer_task_scope: ^handle}} = VoiceCall.from_message(msg)
+
+      assert {:ok, %{computer_task_scope: nil}} =
+               VoiceCall.from_message(
+                 message(%{metadata: %{voice_call: voice_call(%{computer_task_scope: nil})}})
+               )
+
+      for malformed <- [
+            %{scope: "", generation: 1},
+            %{scope: "s", generation: 0},
+            %{scope: "s"},
+            "s:1"
+          ] do
+        msg = message(%{metadata: %{voice_call: voice_call(%{computer_task_scope: malformed})}})
+
+        assert_raise ArgumentError, ~r/malformed voice_call/, fn ->
+          VoiceCall.from_message(msg)
+        end
+      end
+    end
+
     test "accepts a pid conversation store (the ephemeral call-owned store)" do
       store = self()
       msg = message(%{metadata: %{voice_call: voice_call(%{conversation_store: store})}})

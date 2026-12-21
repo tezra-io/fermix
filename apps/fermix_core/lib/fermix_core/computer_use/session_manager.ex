@@ -136,6 +136,20 @@ defmodule FermixCore.ComputerUse.SessionManager do
   end
 
   @doc """
+  Close `turn` on scope `scope`'s session when it is the turn named
+  (`Session.close_turn/2`): the owner revokes a task's turn there first,
+  before its cancel or its replacement, so nothing more under it is
+  admitted. `:no_session` when the scope has none.
+  """
+  @spec close_turn(term(), String.t()) :: :ok | :no_session
+  def close_turn(scope, turn) when is_binary(turn) do
+    case scope_session(scope) do
+      {:ok, pid} -> scope_call(fn -> Session.close_turn(pid, turn) end)
+      :error -> :no_session
+    end
+  end
+
+  @doc """
   The scope owner's Stop (`Session.stop/1`): the helper's barrier at once,
   the named turn held, the session ended. The barrier's verdict, or
   `:no_session`. A session that does not answer is ended (`:unconfirmed`).

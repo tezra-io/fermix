@@ -48,7 +48,9 @@ defmodule FermixCore.Realtime.GrokSessionServer do
   The Mac's own call may offer window control (M119, Realtime v7), as a Live
   call's does and through the same `WindowControl`: decided at `call_ready`,
   the owner's asks, its own messages and Computer Use's pushed changes handed
-  to it, its frames sent, and control ended first as the call settles.
+  to it, its frames sent, and control ended first as the call settles. Each
+  move of control reaches the call's tasks (`CallTasks.window_control/4`), and
+  the voice is told as control starts and ends, in one quiet system item each.
   """
 
   use GenServer
@@ -386,7 +388,7 @@ defmodule FermixCore.Realtime.GrokSessionServer do
     {window_control, frames} =
       WindowControl.ask(state.window_control, ask, CallTasks.busy?(state.tasks))
 
-    {:reply, :ok, notify_window(%{state | window_control: window_control}, frames)}
+    {:reply, :ok, window_moved(state, window_control, frames)}
   end
 
   def handle_call(:call_context, _from, state) do
@@ -413,7 +415,7 @@ defmodule FermixCore.Realtime.GrokSessionServer do
     {window_control, frames} =
       WindowControl.computer_use_changed(state.window_control, CallTasks.busy?(state.tasks))
 
-    {:noreply, notify_window(%{state | window_control: window_control}, frames)}
+    {:noreply, window_moved(state, window_control, frames)}
   end
 
   def handle_cast({:audio_chunk, audio}, state) do
@@ -1209,6 +1211,18 @@ defmodule FermixCore.Realtime.GrokSessionServer do
   # The call is ending: nothing more is said to Grok.
   defp say(:handed_over, state), do: state
 
+  # Window control started or ended (M119): one quiet system item, as the
+  # sharing rule is said.
+  defp say({:window_control, note}, state),
+    do: send_billable_item(state, "system", LivePrompt.window_control_note(note))
+
+  # A window task's outcome said its window went away: control ends.
+  defp say(:window_lost, state) do
+    busy? = CallTasks.busy?(state.tasks)
+    {window_control, frames} = WindowControl.window_closed(state.window_control, busy?)
+    window_moved(state, window_control, frames)
+  end
+
   defp say({:frame, frame}, state) do
     notify(state, frame)
     state
@@ -1652,7 +1666,19 @@ defmodule FermixCore.Realtime.GrokSessionServer do
     {window_control, frames} =
       WindowControl.message(state.window_control, message, CallTasks.busy?(state.tasks))
 
-    {:noreply, notify_window(%{state | window_control: window_control}, frames)}
+    {:noreply, window_moved(state, window_control, frames)}
+  end
+
+  # Window control moved (M119): the client hears it first, then the call's
+  # tasks follow it (`CallTasks.window_control/4`), the voice told as control
+  # starts and ends.
+  defp window_moved(state, window_control, frames) do
+    scope = WindowControl.scope(window_control)
+    {tasks, told} = CallTasks.window_control(state.tasks, scope, frames, state.transcript)
+
+    %{state | window_control: window_control, tasks: tasks}
+    |> notify_window(frames)
+    |> tell(told)
   end
 
   defp notify_window(state, frames) do

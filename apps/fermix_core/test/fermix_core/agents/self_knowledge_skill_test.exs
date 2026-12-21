@@ -927,6 +927,27 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
     assert File.read!(self_knowledge_path()) =~ "window control"
   end
 
+  # M119 S2b: while a call controls a window, a task it hands over is a
+  # change in that window, made with no model call, and anything else waits,
+  # so "why didn't you send the file while you had my window?" has an answer.
+  test "says what a task does while a call controls a window" do
+    voice = File.read!(reference_path("voice"))
+    computer_use = File.read!(reference_path("computer_use"))
+    [_before, picker] = String.split(voice, "**Window control from the Mac**", parts: 2)
+    [picker | _rest] = String.split(picker, "\n- ", parts: 2)
+    [_before, section] = String.split(computer_use, "## Window control in a voice call", parts: 2)
+
+    refute voice =~ "runs as any other task does, not confined to that window"
+
+    for required <- ["checkbox", "section", "no model call", "until window control ends"] do
+      assert picker =~ required, "the voice reference's window control does not say #{required}"
+    end
+
+    assert picker =~ "cancelled", "the voice reference does not say what ends a window task"
+    assert section =~ "no model call"
+    assert File.read!(self_knowledge_path()) =~ "only that window's"
+  end
+
   # After the first provider, the primary moves only by an explicit action; a
   # self-reference that says saving a provider promotes it sends an owner to
   # the wrong control.

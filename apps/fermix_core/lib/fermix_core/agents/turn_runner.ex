@@ -35,6 +35,7 @@ defmodule FermixCore.Agents.TurnRunner do
   alias FermixCore.Agents.RequestIdentity
   alias FermixCore.Agents.RuntimeContext
   alias FermixCore.Agents.VoiceCall
+  alias FermixCore.Agents.WindowControlTurn
   alias FermixCore.Attachments
   alias FermixCore.Attachments.Manifest
   alias FermixCore.Attachments.Workspace
@@ -121,8 +122,42 @@ defmodule FermixCore.Agents.TurnRunner do
         |> phone_call_ran(phone_call)
 
       :none ->
+        run_owner_turn(msg, turn_state, deliver, stream_callback, activity_callback)
+    end
+  end
+
+  # A task a voice call raised while it controls a window (M119 S2b) is chosen
+  # as early, after the trusted voice gate and before anything of the turn is
+  # read or composed: it runs `computer_task` once, with no model call.
+  defp run_owner_turn(msg, turn_state, deliver, stream_callback, activity_callback) do
+    case WindowControlTurn.from_message(msg) do
+      {:ok, voice_call} ->
+        run_window_control(msg, turn_state, voice_call, stream_callback)
+
+      :none ->
         run_message_loop(msg, turn_state, deliver, stream_callback, activity_callback)
     end
+  end
+
+  # The window task's request is stored as a hand-off's is, spoken and on its
+  # call (`persist_user_message/4`, which keeps the scope's handle out with
+  # the rest of the trusted map), before the task runs. The turn ends as a
+  # hand-off's does, under the delegation's session, having made no model
+  # call: it measured no context, which `commit/4` never records.
+  defp run_window_control(msg, state, voice_call, stream_callback) do
+    start = monotonic_ms()
+    conversation_key = ConversationKey.from(msg)
+    persist_user_message(conversation_key, msg, state, {:ok, voice_call})
+    context = WindowControlTurn.context(msg, voice_call, computer_use_origin(msg))
+    sentence = WindowControlTurn.run(msg.content, context, stream_callback)
+
+    :telemetry.execute(
+      [:fermix, :agent, :message],
+      %{iterations: 0, total_tokens: 0, duration_ms: monotonic_ms() - start},
+      context |> turn_message_metadata(msg, %{response: sentence}) |> Map.put(:silent, false)
+    )
+
+    {:ok, sentence, ran_of(context, %{context_tokens: 0})}
   end
 
   # A phone call's backend turn ran under the call's own session; its commit
@@ -233,8 +268,32 @@ defmodule FermixCore.Agents.TurnRunner do
     # (M94 §11): nothing of the call is written.
     case PhoneCallTurn.from_message(msg) do
       {:ok, _phone_call} -> :ok
+      :none -> commit_owner_turn(msg, turn_state, response, ran)
+    end
+  end
+
+  defp commit_owner_turn(msg, turn_state, response, ran) do
+    case WindowControlTurn.from_message(msg) do
+      {:ok, _voice_call} -> commit_window_control(msg, turn_state, response)
       :none -> commit_turn(msg, turn_state, response, ran)
     end
+  end
+
+  # A window task's commit (M119 S2b, decision 7) stores the spoken result as
+  # the turn's reply, beside the request `run/5` stored, where the call's
+  # hand-offs are stored: the chat's history for a call in the chat, the
+  # call's own store for a private one. It does nothing else: no taint stamp
+  # (the turn read no Computer History), no open-loop record, no memory
+  # review, no compaction, and the conversation's carried context-token count
+  # stays as it was, since a 0 from a turn with no model call would make the
+  # next ordinary turn skip its compaction check.
+  defp commit_window_control(msg, turn_state, response) do
+    ConversationStore.add_message(ConversationKey.from(msg), "assistant", response,
+      server: turn_state.conversation_store,
+      sender: "main",
+      agent_id: turn_state.memory_agent_id,
+      owner_id: turn_state.memory_owner_id
+    )
   end
 
   defp commit_turn(msg, turn_state, response, %{context_tokens: context_tokens} = ran) do

@@ -79,6 +79,14 @@ engine's provider api_key slot, filled at daemon boot from `XAI_API_KEY` or
 socket starts only in a daemon run with realtime on (`mix fermix.dev`, not
 `--no-realtime`) and that key present.
 
+`--window-control` (M119, needs `--voice`) is for the attended
+voice_window_control suite on a disposable desktop: machine.toml gets
+`[fermix_core.computer_use] enabled = true` and a `standard` sandbox instead of
+`strict`, since a call offers window control only while Computer Use is on and
+a strict sandbox derives look-only access. Window control has no setting of its
+own. Off by default, so every other home keeps Computer Use off and its sandbox
+strict; the suite's `window_control` requirement holds its cases out elsewhere.
+
 `--computers` (M97) makes the home an Always On server with three linked
 computers, all away, for the computers suite (suites/computers.yaml): a
 desktop row each in `mobile/devices.toml` (what `DeviceStore` reads) and a
@@ -581,6 +589,9 @@ def render_config(
     # exactly what a disposable home has none of, and the whole computer-use suite
     # is risk `desktop_input`, a class `make capability-auto` never loads. Its one
     # bound-window behavioural case is labelled attended and is run by hand.
+    # `--window-control` is the one seed that turns Computer Use on (in
+    # machine.toml, `render_machine`), for the attended voice window suite; the
+    # `background` gate stays off there too, since window control does not read it.
     # Skill curation stays OFF in eval homes (MILESTONE_26_SKILL_CURATION §11):
     # the +15d first cycle already makes scheduled firing impossible during an
     # eval window, but a disabled entry also keeps /skills inert if a candidate
@@ -753,13 +764,15 @@ def phone_calls_error(pid: str, voice_engine: str | None, phone_engine: str) -> 
 
 
 def render_machine(home: str, allowed_roots: tuple[str, ...] = (),
-                   cues: dict | None = None) -> str:
+                   cues: dict | None = None, window_control: bool = False) -> str:
     """The eval home's `machine.toml` (M97 §4): the settings that describe the
     computer the daemon runs on, which the engine reads from this file only and
     never from config.toml. The sandbox, the skill-credential fixture's
     environment source, computer history held off, the coding agents' approval
     and, with --cues, their sign-in folders (M98 D5), and, with cue mandates, the
-    dev plugin folder the stub plugin is installed from."""
+    dev plugin folder the stub plugin is installed from. With --window-control,
+    Computer Use on and a standard sandbox (M119): a call offers window control
+    only then, since a strict sandbox derives look-only access."""
     workspace = os.path.join(home, "workspace")
     lines = ["# Managed by benchmark/bin/seed_capability_home.py — regenerated on each run.",
              "# This computer's own settings (sandbox, computer history, dev plugins).", ""]
@@ -775,7 +788,8 @@ def render_machine(home: str, allowed_roots: tuple[str, ...] = (),
     # precondition tolerates it — only roots that escape the home are refused.
     roots = ", ".join(
         json.dumps(root) for root in (os.path.join(home, "skills"), *allowed_roots))
-    lines += ["[sandbox]", 'mode = "strict"',
+    mode = "standard" if window_control else "strict"
+    lines += ["[sandbox]", f'mode = "{mode}"',
               f'workspace_root = "{workspace}"', f"allowed_roots = [{roots}]", ""]
     # The skill-credential fixture (M45): allowed, and read through a `command`
     # source, so every shell command the eval daemon runs receives it and the
@@ -796,6 +810,8 @@ def render_machine(home: str, allowed_roots: tuple[str, ...] = (),
     # If a future capability task legitimately needs recall_activity, seed a
     # synthetic spool instead of enabling live capture.
     lines += ["[fermix_core.computer_history]", "enabled = false", ""]
+    if window_control:
+        lines += ["[fermix_core.computer_use]", "enabled = true", ""]
     lines += harness_lines(home, cues)
     if cues and cues["mandates"]:
         lines += ["[fermix_core.plugins]",
@@ -1529,6 +1545,10 @@ def parse_args() -> argparse.Namespace:
                         choices=VOICE_CONVERSATIONS,
                         help="with --voice: where a call's tasks run (default chat, the "
                              "product default; private keeps each call apart)")
+    parser.add_argument("--window-control", dest="window_control", action="store_true",
+                        help="with --voice: Computer Use on and a standard sandbox, so a call "
+                             "offers window control, for the attended voice_window_control "
+                             "suite on a disposable desktop; off by default")
     parser.add_argument("--cues", action="store_true",
                         help="turn cues on for the cue suites (door, sources, default filter "
                              "model; seed_cues.exs then makes the watchers); off by default")
@@ -1622,6 +1642,8 @@ def main() -> None:
         die("the owner has one inbox: --owner-inbox-cli or --owner-inbox-app, not both")
     if args.voice_conversation and not args.voice:
         die("--voice-conversation needs --voice")
+    if args.window_control and not args.voice:
+        die("--window-control needs --voice")
     if args.phone_engine and not args.phone_calls:
         die("--phone-engine needs --phone-calls")
     phone_engine = (args.phone_engine or DEFAULT_PHONE_ENGINE) if args.phone_calls else None
@@ -1702,7 +1724,7 @@ def main() -> None:
     with open(os.path.join(home, "config.toml"), "w", encoding="utf-8") as fh:
         fh.write(config)
     with open(os.path.join(home, MACHINE_FILE), "w", encoding="utf-8") as fh:
-        fh.write(render_machine(home, allowed_roots, cues))
+        fh.write(render_machine(home, allowed_roots, cues, window_control=args.window_control))
 
     if args.provider:
         env_name = _ENV_KEY_PROVIDERS.get(pid)

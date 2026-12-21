@@ -307,6 +307,39 @@ defmodule FermixCore.ComputerUse.ScopeSessionTest do
       assert Double.state(ctx.world, :sidebar) == true
     end
 
+    # Control's end lets the window go through `end_scope`, with no turn
+    # closed first (M119 design 06: an ended scope is revoked by ending its
+    # session): a write of the cancelled task still waiting for the person
+    # as the release begins is refused, and no input follows the release.
+    test "the scope's end moves the fence: a write waiting as its release begins is not sent",
+         ctx do
+      assert {:ok, %{session: session}} = open(ctx)
+      reply = listing(session)
+      Double.script(ctx.world, fn request, _n -> idle_hold(request) end)
+      Double.script_control(ctx.world, &release_hold/1)
+
+      task = Task.async(fn -> toggle(session, reply, "Sidebar", false) end)
+      assert_receive {:double_blocked, :idle, worker}
+      session_down = Process.monitor(session)
+      worker_down = Process.monitor(worker)
+
+      ender = Task.async(fn -> SessionManager.end_scope(@scope) end)
+      assert_receive {:double_blocked, :release, releaser}, @await_ms
+
+      # The person goes idle only once the release has begun.
+      send(worker, {:double_release, :idle, :default})
+      send(releaser, {:double_release, :release, :default})
+      assert_receive {:DOWN, ^worker_down, :process, ^worker, _reason}, @await_ms
+      assert_receive {:DOWN, ^session_down, :process, ^session, _reason}, @await_ms
+      assert :ok = Task.await(ender, @await_ms)
+      # The session's backstop answer to the caller it never answered.
+      assert {:executed, _request, {:error, {:helper_fault, :shutdown}}} =
+               Task.await(task, @await_ms)
+
+      refute_received {:double_request, "toggle", _}
+      assert Double.state(ctx.world, :sidebar) == true
+    end
+
     # One plan per revision: the task that ran under a turn closes it, and only
     # the next revision's turn admits work again.
     test "a closed turn admits nothing more, even named again; another turn's close changes nothing",
@@ -470,4 +503,7 @@ defmodule FermixCore.ComputerUse.ScopeSessionTest do
 
   defp barrier_hold(:pause), do: {:block, :barrier}
   defp barrier_hold(_control), do: :default
+
+  defp release_hold(:release), do: {:block, :release}
+  defp release_hold(_control), do: :default
 end

@@ -53,14 +53,18 @@ _TOP_KEYS = {
 # release ships (run_eval.py, `voice_sees_problem`): the one home whose call's
 # voice sees what it shows (M117 Stage 3). `voice_blind`: its opposite, any home
 # whose voice does not, so one home runs either the cases a voice that sees
-# answers itself or the cases it would hand off.
+# answers itself or the cases it would hand off. `window_control`: with
+# --window-control (Computer Use on and a sandbox that is not strict, in the
+# home's machine.toml, read by run_eval.py's `window_control_problem`): a call
+# on that home offers window control (M119).
 GMAIL_READY = "gmail_ready"
 NO_MAIL_PLUGIN = "no_mail_plugin"
 VOICE_SEES = "voice_sees"
 VOICE_BLIND = "voice_blind"
+WINDOW_CONTROL = "window_control"
 REQUIREMENTS = ("cues", "computers", "coding_signed_out", "phone_calls", "owner_inbox_cli",
                 "owner_inbox_app", phone_drive.REQUIREMENT, GMAIL_READY, NO_MAIL_PLUGIN,
-                VOICE_SEES, VOICE_BLIND)
+                VOICE_SEES, VOICE_BLIND, WINDOW_CONTROL)
 # A phone case's turn may instead be the call's own report (`await: call_report`:
 # no query, the out-of-turn turn Fermix starts when the call ends), or wait for
 # every call of the attempt to end before its query (`after: call_end`).

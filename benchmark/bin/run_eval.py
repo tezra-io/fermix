@@ -58,8 +58,8 @@ from evallib.phone_sim import PHONE_SCRIPTS_DIR
 from evallib import session_ids
 from evallib.session_ids import eval_marker, sess
 from evallib.suites import (ALWAYS_STICKY_GATES, GMAIL_READY, NO_MAIL_PLUGIN, RISK_LEVELS,
-                            STICKY_GATE_KEYS, VOICE_BLIND, VOICE_SEES, SuiteError, load_all,
-                            platform_of)
+                            STICKY_GATE_KEYS, VOICE_BLIND, VOICE_SEES, WINDOW_CONTROL,
+                            SuiteError, load_all, platform_of)
 
 _DEFAULT_PROFILES = {"host_readonly"}
 _ISOLATED_PROFILES = {"isolated_mutation", "external_write", "desktop_input", "destructive"}
@@ -425,6 +425,25 @@ def voice_blind_problem(home: str, helper: str = VOICE_HELPER,
     return None
 
 
+def window_control_problem(home: str) -> str | None:
+    """Why a call on `home` would offer no window control, or None (M119): it
+    needs Computer Use on and a sandbox that is not strict, which derives
+    look-only access. Both are the machine's own settings, in machine.toml."""
+    seed_it = ("seed it with --voice --window-control (seed_capability_home.py), on a "
+               "disposable desktop")
+    path = os.path.join(os.path.expanduser(home), "machine.toml")
+    try:
+        with open(path, "rb") as handle:
+            raw = tomllib.load(handle)
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        return f"the eval home's machine.toml could not be read ({exc}): {seed_it}"
+    if raw.get("sandbox", {}).get("mode", "standard") == "strict":
+        return f"the eval home's sandbox is strict, so Computer Use only looks: {seed_it}"
+    if raw.get("fermix_core", {}).get("computer_use", {}).get("enabled") is not True:
+        return f"Computer Use is off on the eval home: {seed_it}"
+    return None
+
+
 # The mail plugins `email_draft` can name a mailbox from (EmailDraft's @mail_plugins).
 MAIL_PLUGINS = ("gmail", "agentmail")
 
@@ -494,6 +513,8 @@ def requirement_problem(need: str, home: str, reset_home: bool = False,
         return voice_sees_problem(home)
     if need == VOICE_BLIND:
         return voice_blind_problem(home)
+    if need == WINDOW_CONTROL:
+        return window_control_problem(home)
     raise ValueError(f"unknown requirement {need!r}")
 
 
@@ -649,6 +670,14 @@ def selected_profiles(args) -> set[str]:
 
 def requires_strict_sandbox(profiles: set[str]) -> bool:
     return bool(profiles & _ISOLATED_PROFILES) and profiles != {"desktop_input"}
+
+
+def strict_sandbox_required(profiles: set[str], voice_run: bool) -> bool:
+    """Whether the eval daemon must run a strict sandbox. A voice call needs
+    one whatever its risk, except in a selection of `desktop_input` alone,
+    which may relax it as any such selection may: a call that controls a
+    window needs Computer Use, which a strict sandbox derives as look-only."""
+    return requires_strict_sandbox(profiles) or (voice_run and profiles != {"desktop_input"})
 
 
 def requires_isolated_home(profiles: set[str]) -> bool:
@@ -1616,9 +1645,10 @@ def run_voice_case(cfg, client, suite, scn, case, run_id, trial, judge_on):
         return finish("incomplete")
     trace = dict(trace, output={"text": evidence.spoken()})
     budget = {"max_duration_ms": cfg.budgets.max_duration_ms}
-    # A call that handed Fermix no task has no token usage: its own voice
-    # accounting is what shows its trace whole.
-    require_tokens = not voice.accounted_without_tasks(trace)
+    # A call that handed Fermix no task has no token usage, nor has one that
+    # controlled a window throughout (its tasks ran with no model call): its own
+    # voice accounting is what shows its trace whole.
+    require_tokens = not voice.accounted_by_voice(trace, windowed=plan.window_app is not None)
     gates = grade.grade(trace, spans, dict(budget, **eff), elapsed_ms=evidence.elapsed_ms,
                         require_tokens=require_tokens) + wire_gates
     view = grade.TurnView.build(trace, spans, elapsed_ms=evidence.elapsed_ms,
@@ -2998,7 +3028,7 @@ def _run_selected(cfg, args, chosen, profiles, judge_on: bool,
         case_jobs(chosen, args.repeat, args.max_cases, args.operator, voice_on), args)
     # A voice call runs only in a disposable eval home, whatever the case's risk.
     require_isolated = requires_isolated_home(profiles) or voice_run
-    require_strict = requires_strict_sandbox(profiles) or voice_run
+    require_strict = strict_sandbox_required(profiles, voice_run)
     if check(cfg, require_isolated=require_isolated, require_strict=require_strict) != 0:
         return 3
     if voice_run:

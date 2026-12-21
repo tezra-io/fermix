@@ -5,8 +5,9 @@
 """Generate the spoken fixtures `drive: voice` streams into a call.
 
 Each clip is one thing the owner says aloud in `suites/grok_voice.yaml`,
-`suites/voice_greeting_goodbye.yaml`, `suites/voice_lists_and_trips.yaml` or
-`suites/voice_camera_and_screen.yaml`. The texts live here, and only here:
+`suites/voice_greeting_goodbye.yaml`, `suites/voice_lists_and_trips.yaml`,
+`suites/voice_camera_and_screen.yaml` or `suites/voice_window_control.yaml`.
+The texts live here, and only here:
 this script speaks each one with macOS `say`, converts it to what the
 realtime socket carries (`afconvert -f WAVE -d
 LEI16@24000 -c 1`: 24 kHz mono PCM16), and writes `manifest.json` beside the
@@ -99,6 +100,12 @@ CLIPS: dict[str, str] = {
     # voice_camera_and_screen.yaml (M117): a question about what the Mac shows.
     "screen_whats_written": "I'm sharing my screen with you. What does the big text on it say?",
     "camera_read_the_label": "Can you read me the label I'm holding up to the camera?",
+    # voice_window_control.yaml (M119): while the call controls one window, a
+    # change to that window, one inside a closed section, and two things else.
+    "window_turn_off_sidebar": "Turn off the sidebar, please.",
+    "window_turn_on_guides": "Can you turn on the guides?",
+    "window_email_ana": "Send Ana a quick email saying I'll be ten minutes late.",
+    "window_add_oat_milk": "Add oat milk to my shopping list, please.",
 }
 
 

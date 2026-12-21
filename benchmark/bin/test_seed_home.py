@@ -480,6 +480,26 @@ def test_a_voice_conversation_needs_voice_and_a_known_mode(tmp_path, monkeypatch
         seed.voice_lines("xai_realtime", "group")
 
 
+def test_window_control_turns_computer_use_on_with_a_sandbox_that_lets_it_act():
+    # M119: a call offers window control only while Computer Use is on and the
+    # sandbox is not strict (strict derives look-only access). Both are the
+    # machine's own settings; every other seed keeps them as they were.
+    machine = tomllib.loads(seed.render_machine("/tmp/x-eval", window_control=True))
+    assert machine["fermix_core"]["computer_use"] == {"enabled": True}
+    assert machine["sandbox"]["mode"] == "standard"
+    assert machine["sandbox"]["workspace_root"] == "/tmp/x-eval/workspace"
+    assert machine["fermix_core"]["computer_history"]["enabled"] is False
+
+    plain = tomllib.loads(seed.render_machine("/tmp/x-eval"))
+    assert "computer_use" not in plain["fermix_core"]
+    assert plain["sandbox"]["mode"] == "strict"
+
+
+def test_window_control_needs_voice(tmp_path, monkeypatch):
+    with pytest.raises(SystemExit):
+        _seed_main(monkeypatch, tmp_path / "x-eval", "--window-control")
+
+
 def test_without_voice_the_eval_home_has_no_realtime_section():
     cfg = seed.render_config(
         "/tmp/x-eval", "openai", {"default_model": "gpt-5.6-luna"}, None)

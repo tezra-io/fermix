@@ -2,6 +2,7 @@ defmodule FermixCore.Realtime.GrokSessionServerTest do
   use ExUnit.Case, async: false
 
   alias FermixCore.ComputerUse.Config, as: CuConfig
+  alias FermixCore.ComputerUse.Session, as: CuSession
   alias FermixCore.ComputerUse.SessionManager
   alias FermixCore.ComputerUse.Supervisor, as: CuSupervisor
   alias FermixCore.Realtime.CallLease
@@ -1118,7 +1119,11 @@ defmodule FermixCore.Realtime.GrokSessionServerTest do
         bind_deadline_ms: 3_600_000
       ]
 
-      %{computer_use: computer_use, opts: [window_control: true, window_control_deps: deps]}
+      %{
+        world: world,
+        computer_use: computer_use,
+        opts: [window_control: true, window_control_deps: deps]
+      }
     end
 
     test "call_ready offers it, and the call's end lets the window go first", %{
@@ -1182,6 +1187,266 @@ defmodule FermixCore.Realtime.GrokSessionServerTest do
       assert_received {:realtime, %{type: "call_ready"} = ready}
       refute Map.has_key?(ready, :window_control)
     end
+
+    # M119 S2b: while control is on, a task Grok hands over is a desktop task
+    # for the window, on the owner's own words and never Grok's summary, and
+    # Grok is told once as control starts and once as it ends.
+    test "a task runs on the window, and Grok is told at the start and the end", %{
+      clock: clock,
+      opts: opts
+    } do
+      session = ready_session(clock, opts)
+      control = control_window(session)
+      assert window_notes() == [LivePrompt.window_control_note(:on)]
+
+      user_says(session, "u1", "turn off Sidebar", clock)
+      call(session, "r1", "call_1", %{action: "submit", request: "Hide the sidebar panel"})
+
+      assert_receive {:bridge_submit, %{delegation_id: id} = request}
+      assert request.text == "turn off Sidebar"
+      assert request.computer_task_scope == %{scope: control.uuid, generation: 1}
+      assert request.frame == nil
+      assert {:ok, %{turn: turn}} = CuSession.scope_status(control.scope_session)
+      assert turn == request.turn_session_id
+
+      :ok = FakeBridge.fire(id, 1, :computer_task, %{status: :verified, reason: nil})
+      :ok = FakeBridge.fire(id, 1, :result, {:ok, "I turned off Sidebar."})
+      sync(session)
+
+      assert [%{call_id: "call_1", output: output}] = outputs()
+
+      assert Jason.decode!(output) == %{
+               "status" => "completed",
+               "task_id" => id,
+               "result" => "I turned off Sidebar."
+             }
+
+      :ok = SessionControl.window_control(session, :off)
+      assert_receive {:realtime, %{type: "window_control", on: false, reason: "ended"}}, 10_000
+      sync(session)
+
+      assert window_notes() == [
+               LivePrompt.window_control_note(:on),
+               LivePrompt.window_control_note({:off, :ended})
+             ]
+    end
+
+    # M119 §06: control starts only with both task slots empty. A swap lets
+    # the first window go as its bind starts, so a task raised while the
+    # second is being bound is ordinary work, and the swap it outlasts ends
+    # control `busy`, the second window let go too.
+    test "a task raised during a swap's bind ends control", %{clock: clock, opts: opts} = ctx do
+      session = ready_session(clock, opts)
+      control = control_window(session)
+      first = Process.monitor(control.scope_session)
+      second = %{"id" => 77, "app" => "WindowControlFixture", "title" => "Order 4418"}
+      WindowControlDouble.update(ctx.world, &%{&1 | windows: [second]})
+
+      WindowControlDouble.script(ctx.world, fn
+        %{"action" => "select_target", "window_id" => 77}, _count -> {:block, :slow_swap}
+        _request, _count -> :default
+      end)
+
+      :ok = SessionControl.window_control(session, :list)
+      assert_receive {:realtime, %{type: "window_list", windows: [_first, %{id: id}]}}, 10_000
+      :ok = SessionControl.window_control(session, {:on, id})
+      assert_receive {:double_blocked, :slow_swap, binder}, 10_000
+      assert_receive {:DOWN, ^first, :process, _pid, _reason}
+      assert {:ok, swapped} = SessionManager.scope_session(control.uuid)
+      swapped_ref = Process.monitor(swapped)
+
+      user_says(session, "u1", "what is on my calendar", clock)
+      call(session, "r1", "call_1", %{action: "submit", request: "Read the calendar"})
+      assert_receive {:bridge_submit, ordinary}
+      assert Map.get(ordinary, :computer_task_scope) == nil
+
+      bound = %{
+        "target_id" => "t-2",
+        "window_id" => 77,
+        "app" => "WindowControlFixture",
+        "title" => "Order 4418",
+        "methods" => ["ax"],
+        "ax_binding" => "bound"
+      }
+
+      send(binder, {:double_release, :slow_swap, {:reply, {:ok, bound}}})
+      assert_receive {:realtime, %{type: "window_control", on: false, reason: "busy"}}, 10_000
+      assert_receive {:DOWN, ^swapped_ref, :process, ^swapped, _reason}, 10_000
+      sync(session)
+      refute_received {:realtime, %{type: "window_control", on: true}}
+      assert List.last(window_notes()) == LivePrompt.window_control_note({:off, :busy})
+    end
+
+    # M119 §04: a task's instruction, and its revision's, is the owner's
+    # latest words alone, never a question Grok already answered.
+    test "a task and its revision read only the owner's words after Grok's answer", %{
+      clock: clock,
+      opts: opts
+    } do
+      session = ready_session(clock, opts)
+      _control = control_window(session)
+
+      Agent.update(clock, fn _ms -> 5_000 end)
+      user_says(session, "u1", "what time is it", clock)
+      grok_says(session, clock, "r1", "It is ten past nine.", 6_200)
+      Agent.update(clock, fn _ms -> 9_000 end)
+      user_says(session, "u2", "turn off Sidebar", clock)
+      call(session, "r2", "call_1", %{action: "submit", request: "Hide the sidebar"})
+      assert_receive {:bridge_submit, %{delegation_id: id, revision: 1} = request}
+      assert request.text == "turn off Sidebar"
+
+      Agent.update(clock, fn _ms -> 10_500 end)
+      user_says(session, "u3", "is it raining", clock)
+      grok_says(session, clock, "r3", "No, it's dry.", 11_700)
+      Agent.update(clock, fn _ms -> 13_000 end)
+      user_says(session, "u4", "turn off Grid", clock)
+      call(session, "r4", "call_2", %{action: "submit", request: "Hide the grid", task_id: id})
+
+      assert_receive {:bridge_cancel, {:task, ^id, 1}}
+      assert_receive {:bridge_submit, %{delegation_id: ^id, revision: 2} = revised}
+      assert revised.text == "turn off Grid"
+    end
+
+    test "the badge's Stop during a task cancels it, and the end is told", %{
+      clock: clock,
+      opts: opts
+    } do
+      session = ready_session(clock, opts)
+      control = control_window(session)
+      user_says(session, "u1", "turn off Sidebar", clock)
+      call(session, "r1", "call_1", %{action: "submit", request: "Hide the sidebar"})
+      assert_receive {:bridge_submit, %{delegation_id: id}}
+
+      send(control.scope_session, {:operator_control, :stop})
+
+      assert_receive {:realtime, %{type: "window_control", on: false, reason: "stopped"}}, 10_000
+      sync(session)
+      assert_received {:bridge_cancel, {:task, ^id, 1}}
+      assert List.last(window_notes()) == LivePrompt.window_control_note({:off, :stopped})
+    end
+
+    # The push reaches the call's tasks at once: a running window task is
+    # cancelled while the window is still being let go.
+    test "Computer Use turned off during a window task cancels it before the release ends",
+         %{clock: clock, opts: opts} = ctx do
+      session = ready_session(clock, opts)
+      control = control_window(session)
+      user_says(session, "u1", "turn off Sidebar", clock)
+      call(session, "r1", "call_1", %{action: "submit", request: "Hide the sidebar"})
+      assert_receive {:bridge_submit, %{delegation_id: id}}
+      trace_received(control.scope_session)
+
+      WindowControlDouble.script_control(ctx.world, fn
+        :release -> {:block, :slow_release}
+        _other -> :default
+      end)
+
+      Agent.update(ctx.computer_use, &%{&1 | enabled?: false})
+      :ok = SessionControl.computer_use_changed(session)
+      assert_receive {:double_blocked, :slow_release, releaser}, 10_000
+      sync(session)
+      assert_received {:bridge_cancel, {:task, ^id, 1}}
+      refute_received {:realtime, %{type: "window_control"}}
+
+      send(releaser, {:double_release, :slow_release, :default})
+
+      assert_receive {:realtime,
+                      %{type: "window_control", on: false, reason: "computer_use_off"}},
+                     10_000
+
+      sync(session)
+
+      assert List.last(window_notes()) ==
+               LivePrompt.window_control_note({:off, :computer_use_off})
+
+      # The session it was ending was never called into: its end revoked the
+      # task's turn (M119 design 06).
+      refute close_turn_received?(control.scope_session)
+    end
+
+    test "hanging up during a window task cancels it and hands nothing over", %{
+      clock: clock,
+      opts: opts
+    } do
+      Process.flag(:trap_exit, true)
+      session = ready_session(clock, opts)
+      _control = control_window(session)
+      user_says(session, "u1", "turn off Sidebar", clock)
+      call(session, "r1", "call_1", %{action: "submit", request: "Hide the sidebar"})
+      assert_receive {:bridge_submit, %{delegation_id: id}}
+
+      :ok = SessionControl.call_stop(session)
+      assert_receive {:EXIT, ^session, {:shutdown, :call_stop}}
+
+      assert_received {:bridge_cancel, {:task, ^id, 1}}
+      refute_received {:bridge_detach, _task_ref, _task}
+    end
+
+    test "a window that went away under a task ends control after its sentence", %{
+      clock: clock,
+      opts: opts
+    } do
+      session = ready_session(clock, opts)
+      _control = control_window(session)
+      user_says(session, "u1", "turn off Sidebar", clock)
+      call(session, "r1", "call_1", %{action: "submit", request: "Hide the sidebar"})
+      assert_receive {:bridge_submit, %{delegation_id: id}}
+
+      # What the executor tells when the helper refuses the window as gone
+      # (`target_unavailable`; WindowControlTurnTest holds it).
+      lost = %{status: :stopped, reason: :target_lost}
+      :ok = FakeBridge.fire(id, 1, :computer_task, lost)
+      :ok = FakeBridge.fire(id, 1, :result, {:ok, "The window went away, so I stopped."})
+
+      assert_receive {:realtime, %{type: "window_control", on: false, reason: "window_closed"}},
+                     10_000
+
+      sync(session)
+      assert [%{output: output}] = outputs()
+      assert Jason.decode!(output)["result"] == "The window went away, so I stopped."
+      assert List.last(window_notes()) == LivePrompt.window_control_note({:off, :window_closed})
+    end
+  end
+
+  # Lists the double's window and picks it; the call's scope and its session.
+  defp control_window(session) do
+    :ok = SessionControl.window_control(session, :list)
+    assert_receive {:realtime, %{type: "window_list", windows: [%{id: window_id}]}}, 10_000
+    :ok = SessionControl.window_control(session, {:on, window_id})
+    assert_receive {:realtime, %{type: "window_control", on: true}}, 10_000
+    uuid = sync(session).call_uuid
+    {:ok, scope_session} = SessionManager.scope_session(uuid)
+    %{uuid: uuid, scope_session: scope_session}
+  end
+
+  # A trace session of this test's own on what `pid` receives: a call made
+  # into it shows, and no other tracer sees it. It ends with the test.
+  defp trace_received(pid) do
+    trace = :trace.session_create(:window_scope_calls, self(), [])
+    on_exit(fn -> :trace.session_destroy(trace) end)
+    1 = :trace.process(trace, pid, true, [:receive])
+  end
+
+  # Whether `pid` was ever sent a `close_turn` call, every trace message of
+  # it delivered first.
+  defp close_turn_received?(pid) do
+    ref = :erlang.trace_delivered(pid)
+    assert_receive {:trace_delivered, ^pid, ^ref}
+
+    receive do
+      {:trace, ^pid, :receive, {:"$gen_call", _from, {:close_turn, _turn}}} -> true
+    after
+      0 -> false
+    end
+  end
+
+  # What Grok was told of window control, in order: quiet system items.
+  defp window_notes do
+    for %{
+          type: "conversation.item.create",
+          item: %{type: "message", role: "system", content: [%{text: "Window control is " <> _}]}
+        } = event <- FakeXAI.events(),
+        do: hd(event.item.content).text
   end
 
   describe "the end of a call" do
@@ -1412,6 +1677,34 @@ defmodule FermixCore.Realtime.GrokSessionServerTest do
     })
 
     sync(session)
+  end
+
+  # Grok answers `text` aloud from `at_ms` (one 100 ms chunk) and the owner
+  # hears all of it, so its words reach the transcript a task reads.
+  defp grok_says(session, clock, response_id, text, at_ms) do
+    Agent.update(clock, fn _ms -> at_ms end)
+    item_id = "a_" <> response_id
+    deliver(%{"type" => "response.created", "response" => %{"id" => response_id}})
+    deliver(audio_delta(response_id, item_id))
+
+    deliver(%{
+      "type" => "response.output_audio_transcript.delta",
+      "response_id" => response_id,
+      "item_id" => item_id,
+      "delta" => text
+    })
+
+    deliver(%{
+      "type" => "response.output_audio_transcript.done",
+      "response_id" => response_id,
+      "item_id" => item_id
+    })
+
+    deliver(response_done(response_id))
+    sync(session)
+    assert_received {:realtime, %{type: "audio_delta", playback_id: playback_id}}
+    :ok = SessionControl.playback_progress(session, playback_id, 100, true)
+    assert_received {:realtime, %{type: "caption", speaker: "assistant", delta: ^text}}
   end
 
   defp call(session, response_id, call_id, args, name \\ "fermix_task") do

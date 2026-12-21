@@ -36,6 +36,7 @@ defmodule FermixChannels.Channels.VoiceTest do
       outside_sources: fn sources ->
         send(test_pid, {owner, {:outside_sources, sources}}) && :ok
       end,
+      computer_task: fn outcome -> send(test_pid, {owner, {:computer_task, outcome}}) && :ok end,
       result: fn outcome -> send(test_pid, {owner, {:result, outcome}}) && :ok end
     }
 
@@ -122,6 +123,24 @@ defmodule FermixChannels.Channels.VoiceTest do
 
     assert callback.({:outside_sources, read}) == :ok
     assert_receive {:session, {:outside_sources, ^read}}
+  end
+
+  # M119: a window task's outcome codes, told by its turn before its reply,
+  # go to the call, fenced as the reply is, so it learns a window went away.
+  test "the raw stream callback tells the session a window task's outcome" do
+    id = call_id()
+    :ok = register(id, "d-1", 1)
+    callback = Voice.build_raw_stream_callback(message(id, "d-1", 1))
+    outcome = %{status: :stopped, reason: :target_lost}
+
+    assert callback.({:computer_task, outcome}) == :ok
+    assert_received {:session, {:computer_task, ^outcome}}
+
+    superseded = call_id()
+    :ok = register(superseded, "d-1", 2)
+    stale = Voice.build_raw_stream_callback(message(superseded, "d-1", 1))
+    assert stale.({:computer_task, outcome}) == {:error, :superseded_revision}
+    refute_received {:session, {:computer_task, _outcome}}
   end
 
   # The chat's timeline, as the companion channel writes it: reports each row

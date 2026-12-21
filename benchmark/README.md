@@ -1700,6 +1700,20 @@ the fixtures' `text_alpha.png` and `text_bravo.png` (`sips -s format jpeg`).
 answer is only said: stop the daemon, reseed with `--voice --voice-conversation
 private`, restart it and run the suite again.
 
+`suites/voice_window_control.yaml` (M119: while the call controls one window, a
+task the voice hands over changes only that window, with no model call) is risk
+`desktop_input` throughout and attended only, on a disposable desktop (a VM or a
+throwaway macOS account nobody is using). Build and launch the fixture
+(`bin/build_window_control_fixture.sh <dir>`, then `<dir>/WindowControlFixture
+--state-file <dir>/wcf.json`, on a fresh state file before every case), reseed
+with `--voice --window-control` (Computer Use on and a standard sandbox, which a
+selection of `desktop_input` alone may keep), give the daemon's helper
+Accessibility and Screen Recording, and run one named case at a time with
+`--profile desktop_input --case <id> --confirm-private-data` beside the usual
+attestations. Without that seed every case is held out as NOT EVALUATED. The cases
+grade what the voice said and the wire; read `wcf.json` by hand for the fixture's
+own state.
+
 `--judge` needs the judge's credential as in §1 (`ANTHROPIC_API_KEY`, else an
 `ant auth login` profile, for the configured `anthropic` judge). Before a run, the
 runner checks the home is a disposable

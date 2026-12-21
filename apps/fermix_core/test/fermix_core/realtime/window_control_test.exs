@@ -345,6 +345,40 @@ defmodule FermixCore.Realtime.WindowControlTest do
       assert frame == %{type: "window_control", on: true, target: @fixture_target, reason: "busy"}
     end
 
+    # Control starts only with both task slots empty (M119 §06). No window is
+    # controlled while one is being bound, so a task the voice raises then
+    # runs as ordinary work: the bind it outlasts is refused as it is done.
+    test "a bind done while a task runs or waits is refused, its window let go", ctx do
+      wc = offered(ctx)
+      {wc, _frame} = list(wc)
+      {wc, []} = WindowControl.ask(wc, {:on, id(wc, 1, 1)}, false)
+      {wc, [frame]} = answer(wc, true)
+
+      assert frame == %{type: "window_control", on: false, reason: "busy"}
+      assert WindowControl.scope(wc) == nil
+
+      # The window just bound is let go, saying nothing more.
+      {wc, []} = answer(wc, true)
+      assert wc.op == nil and wc.control == nil
+      assert :error = SessionManager.scope_session(ctx.scope)
+    end
+
+    test "a swap done while a task runs or waits ends control, both windows let go", ctx do
+      second_window_binds(ctx.world)
+      {wc, first} = controlling(ctx)
+      first_ref = Process.monitor(first)
+
+      {wc, []} = WindowControl.ask(wc, {:on, id(wc, 1, 2)}, false)
+      {wc, [frame]} = answer(wc, true)
+
+      assert frame == %{type: "window_control", on: false, reason: "busy"}
+      assert_receive {:DOWN, ^first_ref, :process, ^first, _reason}
+
+      {wc, []} = answer(wc, true)
+      assert wc.op == nil and wc.control == nil
+      assert :error = SessionManager.scope_session(ctx.scope)
+    end
+
     test "a window gone before it is bound is refused, and leaves no scope", ctx do
       wc = offered(ctx)
       {wc, _frame} = list(wc)

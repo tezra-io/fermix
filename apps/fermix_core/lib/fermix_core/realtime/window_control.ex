@@ -27,7 +27,8 @@ defmodule FermixCore.Realtime.WindowControl do
   back to the helper's window ids only here.
   `on` binds the window through the scope's own session
   (`WindowPicker.bind/1`, S1b's `SessionManager.ensure_scope/3`), refused
-  `busy` while a task is running or waiting; a second `on` swaps, the old
+  `busy` while a task is running or waiting, as it is asked and again as its
+  bind is done (the window just bound then let go); a second `on` swaps, the old
   window let go first; `off` ends it. The helper's work runs in tasks, so the
   session process never waits on the helper and answers every call meanwhile;
   a list or a bind not done within its deadline is answered
@@ -144,6 +145,20 @@ defmodule FermixCore.Realtime.WindowControl do
   @doc "The sentence the voice says for `reason` (provisional, the owner's)."
   @spec sentence(reason()) :: String.t()
   def sentence(reason) when reason in @reasons, do: Keyword.fetch!(@sentences, reason)
+
+  @typedoc "The scope a window is controlled under: its key and its session."
+  @type scope :: %{scope: String.t(), session: pid()}
+
+  @doc """
+  The scope while control is on, for the call's tasks (`CallTasks`): the
+  scope's key and the session that holds the window. `nil` while control is
+  off, as soon as a window is let go and before its release is done.
+  """
+  @spec scope(t()) :: scope() | nil
+  def scope(%__MODULE__{control: nil}), do: nil
+
+  def scope(%__MODULE__{control: %{session: session}, scope: scope}),
+    do: %{scope: scope, session: session}
 
   @doc """
   The call's window control, before `call_ready`. `:endpoint`, `:scope` (the
@@ -279,7 +294,7 @@ defmodule FermixCore.Realtime.WindowControl do
         {:window_control, {:done, token, result}},
         busy?
       ) do
-    {wc, frames} = finish(clear_op(wc), wc.op, result)
+    {wc, frames} = finish(clear_op(wc), wc.op, result, busy?)
     drain(wc, busy?, frames)
   end
 
@@ -406,7 +421,7 @@ defmodule FermixCore.Realtime.WindowControl do
   defp offered(%{control: nil} = wc, :off, _busy?), do: {wc, [control_frame(nil, :ended)]}
   defp offered(wc, :off, _busy?), do: start(let_go(wc), :end, :off, %{ending: :ended})
 
-  defp offered(wc, {:on, _id} = ask, true), do: {wc, [refusal(wc, ask, :busy)]}
+  defp offered(wc, {:on, _id} = ask, true), do: busy(wc, ask, :asked)
 
   defp offered(wc, {:on, id} = ask, false) do
     case Map.fetch(wc.ids, id) do
@@ -424,6 +439,17 @@ defmodule FermixCore.Realtime.WindowControl do
     wc = %{let_go(wc) | picks: wc.picks + 1}
     start(wc, :bind, {:on, helper_id}, %{helper_id: helper_id})
   end
+
+  # Control starts only with both task slots empty (M119 §06), checked as a
+  # pick is asked for and again as its bind is done: no window is controlled
+  # while one is being bound, so a task the voice raised meanwhile ran as
+  # ordinary work. Refused as it is asked, the window controlled stays; as
+  # its bind is done, the window just bound is let go, as a swap's old one
+  # already was, and control is off.
+  defp busy(wc, ask, :asked), do: {wc, [refusal(wc, ask, :busy)]}
+
+  defp busy(wc, ask, :bound),
+    do: {%{wc | queue: [{:release, nil} | wc.queue]}, [refusal(wc, ask, :busy)]}
 
   defp refusal(_wc, :list, reason), do: list_frame(reason)
   defp refusal(%{control: nil}, _ask, reason), do: control_frame(nil, reason)
@@ -496,7 +522,7 @@ defmodule FermixCore.Realtime.WindowControl do
   defp deadline_in(ms, token),
     do: {Process.send_after(self(), {:window_control, {:deadline, token}}, ms), token}
 
-  defp finish(wc, %{kind: :list}, {:ok, windows}) do
+  defp finish(wc, %{kind: :list}, {:ok, windows}, _busy?) do
     lists = wc.lists + 1
     numbered = Enum.with_index(windows, 1)
     ids = Map.new(numbered, fn {window, n} -> {list_id(wc, lists, n), window.helper_id} end)
@@ -509,7 +535,8 @@ defmodule FermixCore.Realtime.WindowControl do
     {%{wc | lists: lists, ids: ids}, [list_frame(shown)]}
   end
 
-  defp finish(wc, %{kind: :list}, {:error, reason}), do: {%{wc | ids: %{}}, [list_frame(reason)]}
+  defp finish(wc, %{kind: :list}, {:error, reason}, _busy?),
+    do: {%{wc | ids: %{}}, [list_frame(reason)]}
 
   # Not handled: the badge's Stop landing after the bind's task answered and
   # before this monitor is set. The session is then already gone, so the
@@ -519,16 +546,23 @@ defmodule FermixCore.Realtime.WindowControl do
   defp finish(
          wc,
          %{kind: :bind, helper_id: helper_id},
-         {:ok, %{session: session, target: target}}
+         {:ok, %{session: session, target: target}},
+         false
        ) do
     monitor = Process.monitor(session, tag: :window_control)
     control = %{session: session, monitor: monitor, target: target, helper_id: helper_id}
     {%{wc | control: control}, [control_frame(target, nil)]}
   end
 
-  defp finish(wc, %{kind: :bind}, {:error, reason}), do: {wc, [control_frame(nil, reason)]}
-  defp finish(wc, %{kind: :end, ending: nil}, :ok), do: {wc, []}
-  defp finish(wc, %{kind: :end, ending: ending}, :ok), do: {wc, [control_frame(nil, ending)]}
+  defp finish(wc, %{kind: :bind, ask: ask}, {:ok, _bound}, true), do: busy(wc, ask, :bound)
+
+  defp finish(wc, %{kind: :bind}, {:error, reason}, _busy?),
+    do: {wc, [control_frame(nil, reason)]}
+
+  defp finish(wc, %{kind: :end, ending: nil}, :ok, _busy?), do: {wc, []}
+
+  defp finish(wc, %{kind: :end, ending: ending}, :ok, _busy?),
+    do: {wc, [control_frame(nil, ending)]}
 
   # The wire bounds an id (`Protocol.window_id_max_bytes/0`): eight hex
   # characters, the list's number and the window's leave it ample room.

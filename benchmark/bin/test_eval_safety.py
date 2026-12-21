@@ -930,6 +930,18 @@ def test_only_a_pure_desktop_profile_can_relax_strict_sandbox():
     assert not run_eval.requires_strict_sandbox({"host_readonly"})
 
 
+def test_a_voice_run_needs_a_strict_sandbox_unless_it_is_desktop_input_alone():
+    # A voice call needs a strict sandbox whatever its risk; a selection of
+    # desktop_input alone may relax it, as any such selection may, which a call
+    # that controls a window needs (strict derives look-only Computer Use).
+    assert run_eval.strict_sandbox_required({"host_readonly"}, voice_run=True)
+    assert run_eval.strict_sandbox_required({"isolated_mutation"}, voice_run=True)
+    assert run_eval.strict_sandbox_required({"desktop_input", "host_readonly"}, voice_run=True)
+    assert not run_eval.strict_sandbox_required({"desktop_input"}, voice_run=True)
+    assert not run_eval.strict_sandbox_required({"host_readonly"}, voice_run=False)
+    assert run_eval.strict_sandbox_required({"isolated_mutation"}, voice_run=False)
+
+
 @pytest.mark.parametrize(
     "profile", ["private_account_read", "desktop_input", "external_write", "destructive"])
 def test_profiles_that_can_expose_external_data_require_private_consent(profile):

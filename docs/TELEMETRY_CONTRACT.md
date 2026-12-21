@@ -2224,7 +2224,11 @@ under the name `computer_task`, emitted by `Tools.ComputerTask.execute/2`
 through `Tools.Telemetry.exec/5` under the turn that invoked it, refusals
 and crashes included. The executor's own requests to the helper are not exec rows and
 not model calls: they are the counts below. No `[:fermix, :provider, :call]`
-is on its path.
+is on its path. The turn ends as every hand-off does: one
+`[:fermix, :agent, :message]` on its `voice_delegation_<n>` session, which
+closes the delegation's root under the call, with `iterations` 0 and
+`total_tokens` 0 (no model was called), its own `duration_ms`, `silent`
+false, and its input and reply content-gated as every turn's.
 
 The row carries no `:input` or `:output` preview, whatever the capture
 posture: the instruction is the owner's words and the result sentence names

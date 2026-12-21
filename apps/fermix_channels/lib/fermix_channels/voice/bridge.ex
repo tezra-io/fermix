@@ -513,7 +513,10 @@ defmodule FermixChannels.Voice.Bridge do
           turn_session_id: request.turn_session_id,
           conversation_store: store,
           prompt_addendum: prompt_addendum(handle.conversation, request),
-          persist?: persist?
+          persist?: persist?,
+          # A task raised while the call controls a window (M119): the
+          # scope's handle, which makes the turn a desktop task for it.
+          computer_task_scope: Map.get(request, :computer_task_scope)
         }
       },
       # What the call's earlier hand-offs read: the voice model heard their

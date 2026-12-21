@@ -46,6 +46,7 @@ defmodule FermixCore.Realtime.LivePrompt do
   alias FermixCore.Prompt.RuntimeSections
   alias FermixCore.Prompt.VoicePresence
   alias FermixCore.Realtime.LiveText
+  alias FermixCore.Realtime.WindowControl
 
   require Logger
 
@@ -154,6 +155,17 @@ defmodule FermixCore.Realtime.LivePrompt do
                      "this change."
   @sharing_off_note "Treat earlier images as history. If asked what's visible now, say you " <>
                       "have no live view. Don't announce this change."
+
+  # M119: what a task-engine voice is told, as one quiet item, when window
+  # control starts and when it ends. Provisional, the owner's to word. No
+  # window's title or app: those stay in memory (`WindowControl`).
+  @window_control_on_note "Window control is on: the owner chose one window on their Mac. " <>
+                            "While it is on, a task you hand over can only change that " <>
+                            "window's controls, turning its checkboxes on or off and opening " <>
+                            "or closing its sections. Anything else has to wait until window " <>
+                            "control ends. Don't announce this change."
+  @window_control_off_note "Window control is off, and tasks you hand over run as before. " <>
+                             "If the owner asks why it ended: "
 
   # M96 §5.4: told only to a call that ends on the owner's goodbye.
   @goodbye_rule "When the owner says goodbye, say a short goodbye back and ask nothing more: " <>
@@ -355,6 +367,17 @@ defmodule FermixCore.Realtime.LivePrompt do
   @spec sharing_on_note(:camera | :screen) :: String.t()
   def sharing_on_note(source) when source in [:camera, :screen],
     do: "The owner is sharing their #{source} " <> @sharing_on_note
+
+  @doc """
+  What a task-engine voice is told, as one quiet item, as window control
+  starts (`:on`) and as it ends (`{:off, reason}`, the reason's sentence
+  `WindowControl.sentence/1`) (M119). Provisional: the owner's to word.
+  """
+  @spec window_control_note(:on | {:off, WindowControl.reason()}) :: String.t()
+  def window_control_note(:on), do: @window_control_on_note
+
+  def window_control_note({:off, reason}),
+    do: @window_control_off_note <> WindowControl.sentence(reason)
 
   @doc """
   What a voice that sees is told as its call stops showing `source`

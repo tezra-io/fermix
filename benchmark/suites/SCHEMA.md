@@ -173,6 +173,13 @@ shows, which is every home but that one. `voice_camera_and_screen.yaml`'s
 hand-off cases require it, because a voice that sees answers them without a
 hand-off, so one home runs either them or the cases that need `voice_sees`.
 
+`window_control` — a call on the home offers window control (M119): its
+`machine.toml` has `[fermix_core.computer_use] enabled = true` and a sandbox
+that is not strict, which derives look-only access (`seed_capability_home.py
+--voice --window-control` writes both). `run_eval.py` reads that file
+(`window_control_problem`); on any other home the case is **NOT EVALUATED**
+with the reason. `voice_window_control.yaml` requires it.
+
 A **case** may declare `requires:` too, from the same values, when its suite runs
 without that seed (`coding_harness.yaml`'s `claude_code_signed_out_run`): the
 case needs its suite's requirements and its own, and only that case is held out,
@@ -995,6 +1002,16 @@ The case's `voice:` map is the call:
   daemon holds the newest still 8 s, so a hand-off reads the still sent as its
   clip began: keep the question in one clip and short. A refused share (`camera_off`, `screen_off`) is an
   `error` frame, so `events_none: [error]` catches it.
+- `window` (optional) — the window the owner hands Fermix in the call (v7,
+  M119), a map of one key: `app`, the application whose first listed window is
+  picked (`WindowControlFixture`, the window-control fixture). The hello then
+  says protocol v7 with the window picker (`window_control: true`). Once
+  `call_ready` offers window control, the runner sends `window_list` once, then
+  `window_control {on: true, window_id}` for that app's first window, and holds
+  the first clip until control is on, at most 20 s after `call_ready`. A call
+  that offers none, an app with no window listed, or a refused pick is
+  `INCOMPLETE`. No window title is recorded. A case with it needs the home's
+  `window_control` requirement (*`requires`*) and is risk `desktop_input`.
 
 ```yaml
 - id: big_text_on_the_shared_screen
@@ -1010,7 +1027,8 @@ The case's `voice:` map is the call:
 The case's one turn is its clips' fixture texts, so reports and the judge see
 what was said. Everything the daemon sends is recorded in arrival order with
 its time since `call_start`: `state`, `call_ready`, `caption`, `task`, `usage`,
-`error`, `playback_stop`, `call_ended`, and `audio_delta` by size only; a frame type the
+`error`, `playback_stop`, `call_ended`, `window_list` and `window_control` (with
+no title), and `audio_delta` by size only; a frame type the
 runner does not know is kept by its type. What the runner showed (each source
 turned on, each still sent) is recorded beside them and reaches the judge's
 timeline as `owner_shared` and `owner_showed`. `expect.wire` is graded against that
@@ -1020,7 +1038,7 @@ record, one `wire.<key>` gate per key, and is required on every voice case:
 |---|---|---|
 | `engine` | str or [str] | `call_ready.engine` equals it, or is one of the list (`xai_realtime` for Grok, `openai_live` for GPT-Live; drawn from those and `openai_realtime`). A suite that covers both task engines lists both and runs once against a home seeded for each |
 | `seen_by` | str | `call_ready.seen_by` equals it: `agent` (the Fermix agent alone sees what the call shows) or `voice` (a GPT-Live 1.2 call on the WebRTC connection, whose voice sees it too) |
-| `events_all` | [str] | every listed frame type arrived; drawn from `state`, `call_ready`, `caption`, `audio_delta`, `playback_stop`, `task`, `usage`, `error`, `call_ended` |
+| `events_all` | [str] | every listed frame type arrived; drawn from `state`, `call_ready`, `caption`, `audio_delta`, `playback_stop`, `task`, `usage`, `error`, `call_ended`, `window_list`, `window_control` |
 | `events_none` | [str] | none of the listed frame types arrived |
 | `task_statuses_all` | [str] | every listed status is how some task revision ended; drawn from `pending`, `running`, `completed`, `failed`, `cancelled`, `superseded` |
 | `task_statuses_none` | [str] | no task revision ended in a listed status |
@@ -1066,7 +1084,9 @@ home whatever the case's risk (`--confirm-daemon-isolated
 --confirm-isolated-env`, a strict home-scoped sandbox, an eval Opik project),
 its config must have `[fermix_core.realtime] enabled = true`, and its daemon
 must answer on `realtime.sock`; all three are checked before anything is
-driven. `--dry-run` validates the fixtures and prints the plan, opening no call.
+driven. A selection of `desktop_input` alone may keep a sandbox that is not
+strict, as any such selection may: a call that controls a window needs it.
+`--dry-run` validates the fixtures and prints the plan, opening no call.
 
 ### `drive: owner_command` — the owner types a command, with no model
 

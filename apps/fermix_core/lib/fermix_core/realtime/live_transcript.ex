@@ -17,6 +17,8 @@ defmodule FermixCore.Realtime.LiveTranscript do
   buffer would grow for nothing.
   """
 
+  alias FermixCore.Realtime.CallGoodbye
+
   @max_fragments 128
 
   # A delegation is created a moment AFTER the speech that caused it, and the
@@ -122,6 +124,45 @@ defmodule FermixCore.Realtime.LiveTranscript do
   end
 
   @doc """
+  What the operator asked for in a task raised at `offset_ms` (M119, a window
+  task's instruction): their latest turn, verbatim and oldest first, and of
+  it only what ended after `since_ms`. Only speech begun by `offset_ms` is
+  read, and assistant speech is never part of it.
+
+  The operator's words on either side of a pause belong to separate turns
+  only when the pause is longer than the continuation gap
+  (`CallGoodbye.continuation_gap_ms/0`) and an assistant fragment began
+  inside it, so a reply already under way that speaks on through such a
+  pause ends a turn too. A pause runs from the end of their words so far to
+  the start of their next fragment, so overlapping fragments of theirs have
+  none, and a fragment of theirs with no end time (an `end_ms` before its
+  `start_ms`) ends where it began. Only when assistant speech began is read,
+  never when it ended. Assistant speech begun after their latest words, such
+  as an acknowledgement, ends nothing. A question, its answer and a request
+  all inside the gap are one turn.
+  """
+  @spec owner_request(t(), non_neg_integer(), non_neg_integer()) :: String.t()
+  def owner_request(%__MODULE__{} = transcript, since_ms, offset_ms)
+      when is_integer(since_ms) and since_ms >= 0 and is_integer(offset_ms) and offset_ms >= 0 do
+    {owner, assistant} =
+      transcript
+      |> fragments()
+      |> Enum.filter(&(&1.start_ms <= offset_ms))
+      |> Enum.split_with(&(&1.speaker == :user))
+
+    voice_starts = Enum.map(assistant, & &1.start_ms)
+
+    owner
+    |> Enum.map(&%{&1 | end_ms: max(&1.start_ms, &1.end_ms)})
+    |> Enum.sort_by(& &1.start_ms)
+    |> Enum.reduce({[], nil}, &latest_turn(&1, &2, voice_starts))
+    |> elem(0)
+    |> Enum.reverse()
+    |> Enum.filter(&(&1.end_ms > since_ms))
+    |> Enum.map_join(& &1.delta)
+  end
+
+  @doc """
   True when the operator's speech reaches the delegation: some user fragment
   ends inside the `window_ms` before `offset_ms` — the same window the request
   is built from, so a delegation that has context to read is one that can be
@@ -141,6 +182,22 @@ defmodule FermixCore.Realtime.LiveTranscript do
       nil -> false
       end_ms -> end_ms >= offset_ms - window_ms
     end
+  end
+
+  # The operator's turn so far, newest fragment first, and when their words so
+  # far ended. A fragment after a pause the assistant answered starts a new one.
+  defp latest_turn(fragment, {[], nil}, _voice_starts), do: {[fragment], fragment.end_ms}
+
+  defp latest_turn(fragment, {turn, said_until_ms}, voice_starts) do
+    turn = if answered_pause?(said_until_ms, fragment.start_ms, voice_starts), do: [], else: turn
+    {[fragment | turn], max(said_until_ms, fragment.end_ms)}
+  end
+
+  # A pause longer than the continuation gap that the assistant began to
+  # speak in.
+  defp answered_pause?(from_ms, until_ms, voice_starts) do
+    until_ms - from_ms > CallGoodbye.continuation_gap_ms() and
+      Enum.any?(voice_starts, &(&1 >= from_ms and &1 < until_ms))
   end
 
   defp labelled(fragments) do

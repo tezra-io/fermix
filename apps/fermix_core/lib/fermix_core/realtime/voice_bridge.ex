@@ -76,9 +76,14 @@ defmodule FermixCore.Realtime.VoiceBridge do
   could have written; the turn starts with it. `frame` is the picture the task
   reads, attached to its turn and never persisted; `sharing` with no `frame`
   is a camera or a screen share that is on with no current picture, which
-  the turn is told.
+  the turn is told. `computer_task_scope` is set on a task raised while the
+  call controls a window (M119): the scope's handle, which makes the turn a
+  desktop task for that window, its turn already named on the scope's
+  session, and then `text` is the owner's own words and the task carries no
+  picture; absent or `nil` on every other task.
   """
   @type request :: %{
+          optional(:computer_task_scope) => nil | computer_task_scope(),
           call_id: String.t(),
           delegation_id: String.t(),
           revision: pos_integer(),
@@ -88,6 +93,12 @@ defmodule FermixCore.Realtime.VoiceBridge do
           sharing: nil | source(),
           outside_sources: MapSet.t()
         }
+
+  @typedoc """
+  The handle of the window-control scope a task runs on (M119): the scope's
+  key and the generation of the window the owner chose.
+  """
+  @type computer_task_scope :: %{scope: String.t(), generation: pos_integer()}
 
   @typedoc "What a call can show: a camera (a phone's or the Mac's), or the Mac's screen."
   @type source :: :camera | :screen
@@ -101,13 +112,16 @@ defmodule FermixCore.Realtime.VoiceBridge do
   @typedoc """
   How the running turn reports back. Each is called from the bridge's process,
   so an implementation must not block in them: the session's closures only
-  forward the event to the session's own mailbox.
+  forward the event to the session's own mailbox. `computer_task` is a
+  window task's outcome codes, told before its reply (M119), which the call
+  reads for a window that went away.
   """
   @type callbacks :: %{
           progress: (String.t() -> :ok),
           activity: (term() -> :ok),
           history_tainted: (-> :ok),
           outside_sources: (MapSet.t() -> :ok),
+          computer_task: (%{status: atom(), reason: atom() | nil} -> :ok),
           result: ({:ok, String.t()} | {:cancelled} | {:error, String.t()} -> :ok)
         }
 

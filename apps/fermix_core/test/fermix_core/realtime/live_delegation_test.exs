@@ -142,4 +142,30 @@ defmodule FermixCore.Realtime.LiveDelegationTest do
     assert {:duplicate, _state} = LiveDelegation.create(state, "dg_1", 10, 10)
     assert {:error, :unknown_delegation} = LiveDelegation.detach(state, "dg_1")
   end
+
+  # M119: a task records the window-control scope it was raised under, so a
+  # task of a scope that has ended is cancelled rather than run as ordinary
+  # work. A revision is raised anew, under the scope that holds then.
+  describe "the scope a task was raised under" do
+    test "an ordinary task has none, and a window task keeps its own" do
+      {:ok, state} = LiveDelegation.create(LiveDelegation.new(), "dg_1", 1_000, 10)
+      assert LiveDelegation.active(state).scope == nil
+
+      scope = make_ref()
+      {:ok, state} = LiveDelegation.create(state, "dg_2", 2_000, 20, scope)
+      assert %{id: "dg_2", scope: ^scope} = LiveDelegation.pending(state)
+    end
+
+    test "a revision takes the scope it was asked again under" do
+      first = make_ref()
+      {:ok, state} = LiveDelegation.create(LiveDelegation.new(), "dg_1", 1_000, 10, first)
+
+      {:ok, state} = LiveDelegation.revise(state, "dg_1", 1_500, 15, nil)
+      assert %{revision: 2, scope: nil} = LiveDelegation.active(state)
+
+      second = make_ref()
+      {:ok, state} = LiveDelegation.revise(state, "dg_1", 1_600, 16, second)
+      assert %{revision: 3, scope: ^second} = LiveDelegation.active(state)
+    end
+  end
 end

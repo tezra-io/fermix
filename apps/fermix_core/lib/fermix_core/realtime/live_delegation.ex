@@ -18,6 +18,12 @@ defmodule FermixCore.Realtime.LiveDelegation do
   turn's telemetry, so an answer that arrives after a correction can be
   recognised as stale by whoever reads it.
 
+  `scope` is the window-control scope a task was raised under (M119), as
+  its caller names it, or `nil` for an ordinary task: a task of a scope that
+  has since ended is cancelled, never run as ordinary work, so the record
+  says which it was. A revision is raised anew, under the scope that holds
+  then.
+
   Pure: the caller owns the bridge, the wire and the clock.
   """
 
@@ -36,7 +42,8 @@ defmodule FermixCore.Realtime.LiveDelegation do
           revision: pos_integer(),
           status: status(),
           bridge_ref: term() | nil,
-          summary: String.t() | nil
+          summary: String.t() | nil,
+          scope: reference() | nil
         }
 
   @type t :: %__MODULE__{
@@ -46,6 +53,8 @@ defmodule FermixCore.Realtime.LiveDelegation do
         }
 
   defstruct active: nil, pending: nil, finished: []
+
+  defguardp is_scope(scope) when is_nil(scope) or is_reference(scope)
 
   @doc "Empty task state for a fresh call."
   @spec new() :: t()
@@ -57,18 +66,22 @@ defmodule FermixCore.Realtime.LiveDelegation do
   `{:ok, state}` means it took a slot — the caller checks `active/1` to see
   whether it may start now or waits as pending.
   """
-  @spec create(t(), String.t(), non_neg_integer(), integer()) ::
+  @spec create(t(), String.t(), non_neg_integer(), integer(), reference() | nil) ::
           {:ok, t()} | {:duplicate, t()} | {:rejected, :too_many_pending, t()}
-  def create(%__MODULE__{} = state, id, offset_ms, now_ms)
+  def create(%__MODULE__{} = state, id, offset_ms, now_ms, scope \\ nil)
       when is_binary(id) and id != "" and is_integer(offset_ms) and offset_ms >= 0 and
-             is_integer(now_ms) do
-    cond do
-      known?(state, id) -> {:duplicate, state}
-      is_nil(state.active) -> {:ok, %{state | active: record(id, offset_ms, now_ms, :created)}}
-      is_nil(state.pending) -> {:ok, %{state | pending: record(id, offset_ms, now_ms, :pending)}}
-      true -> {:rejected, :too_many_pending, state}
-    end
+             is_integer(now_ms) and is_scope(scope) do
+    if known?(state, id),
+      do: {:duplicate, state},
+      else: take_slot(state, &record(id, offset_ms, now_ms, &1, scope))
   end
+
+  defp take_slot(%{active: nil} = state, record), do: {:ok, %{state | active: record.(:created)}}
+
+  defp take_slot(%{pending: nil} = state, record),
+    do: {:ok, %{state | pending: record.(:pending)}}
+
+  defp take_slot(state, _record), do: {:rejected, :too_many_pending, state}
 
   @doc """
   Promote the pending delegation once the active slot is free.
@@ -92,10 +105,11 @@ defmodule FermixCore.Realtime.LiveDelegation do
   again. The caller cancels the earlier revision's bridge task first; its late
   answer is fenced by the revision it carries.
   """
-  @spec revise(t(), String.t(), non_neg_integer(), integer()) ::
+  @spec revise(t(), String.t(), non_neg_integer(), integer(), reference() | nil) ::
           {:ok, t()} | {:error, :unknown_delegation}
-  def revise(%__MODULE__{} = state, id, offset_ms, now_ms)
-      when is_binary(id) and is_integer(offset_ms) and offset_ms >= 0 and is_integer(now_ms) do
+  def revise(%__MODULE__{} = state, id, offset_ms, now_ms, scope)
+      when is_binary(id) and is_integer(offset_ms) and offset_ms >= 0 and is_integer(now_ms) and
+             is_scope(scope) do
     update(state, id, fn record ->
       %{
         record
@@ -104,7 +118,8 @@ defmodule FermixCore.Realtime.LiveDelegation do
           created_at_ms: now_ms,
           status: revised_status(record.status),
           bridge_ref: nil,
-          summary: nil
+          summary: nil,
+          scope: scope
       }
     end)
   end
@@ -205,7 +220,7 @@ defmodule FermixCore.Realtime.LiveDelegation do
     match?({:ok, _record}, fetch(state, id)) or Enum.any?(state.finished, &(&1.id == id))
   end
 
-  defp record(id, offset_ms, now_ms, status) do
+  defp record(id, offset_ms, now_ms, status, scope) do
     %{
       id: id,
       offset_ms: offset_ms,
@@ -213,7 +228,8 @@ defmodule FermixCore.Realtime.LiveDelegation do
       revision: 1,
       status: status,
       bridge_ref: nil,
-      summary: nil
+      summary: nil,
+      scope: scope
     }
   end
 end

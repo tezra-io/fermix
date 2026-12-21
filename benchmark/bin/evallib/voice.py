@@ -30,6 +30,12 @@ A case is one call (the `voice:` map of the case):
   the owner shows the thing while asking about it. The daemon holds the newest
   still 8 s and drops one identical to the last, so what a later hand-off reads
   is the still sent as the first clip began.
+- `window` — the window the owner hands Fermix in the call (v7, M119): `app`,
+  the app whose first listed window is picked. The hello then says the Mac has
+  the window picker; once the call is ready and offers window control, the
+  runner asks for the list, picks that app's window and holds the first clip
+  until control is on. A call that offers none, an app with no window listed,
+  or a refused pick is not gradable.
 
 The voice speaks first on a task engine (M96: it greets the owner after
 `call_ready`), so the owner waits for it, as a person on a call would: the
@@ -53,9 +59,9 @@ playback stops. A simulated sink proves the protocol logic, not physical
 latency: that belongs to the native app.
 
 What the daemon said is recorded frame by frame (`state`, `call_ready`,
-`caption`, `task`, `usage`, `error`, `playback_stop`, `call_ended`, and
-`audio_delta` by size only) and becomes the `wire.*` gates (`wire_gates`). The
-call's trace, whose root is the call (`voice_live:<n>`) and into which
+`caption`, `task`, `usage`, `error`, `playback_stop`, `call_ended`,
+`window_list` and `window_control` with no title, and `audio_delta` by size
+only) and becomes the `wire.*` gates (`wire_gates`). The call's trace, whose root is the call (`voice_live:<n>`) and into which
 every backend task turn (`voice_delegation_<n>`, `parent_session` = the call)
 nests, is found by `poll_call_trace` and graded by the ordinary gates.
 
@@ -85,6 +91,8 @@ from .grade import GateResult
 from .traces import parse_ts
 
 PROTOCOL_VERSION = 6
+# A case that controls a window speaks as a Mac with the window picker (v7, M119).
+WINDOW_PROTOCOL_VERSION = 7
 SOCKET_NAME = "realtime.sock"
 SAMPLE_RATE = 24_000
 BYTES_PER_MS = 48                       # PCM16, 24 kHz, mono
@@ -95,7 +103,7 @@ FIXTURE_SUBDIR = "voice"
 MANIFEST = "manifest.json"
 
 FRAME_TYPES = ("state", "call_ready", "caption", "audio_delta", "playback_stop", "task",
-               "usage", "error", "call_ended")
+               "usage", "error", "call_ended", "window_list", "window_control")
 # The engines a call can run on (`call_ready.engine`).
 ENGINES = ("openai_realtime", "openai_live", "xai_realtime")
 TASK_STATUSES = ("pending", "running", "completed", "failed", "cancelled")
@@ -104,9 +112,10 @@ TERMINAL_STATUSES = ("completed", "failed", "cancelled")
 # revision a newer revision of the same task replaced reads `superseded`.
 ENDED_STATUSES = (*TASK_STATUSES, "superseded")
 AFTER_CONDITIONS = ("task_running", "task_settled")
-SPEC_KEYS = {"clips", "quiet_ms", "show"}
+SPEC_KEYS = {"clips", "quiet_ms", "show", "window"}
 CLIP_KEYS = {"say", "gap_ms", "after"}
 SHOW_KEYS = {"source", "still"}
+WINDOW_KEYS = {"app"}
 # What the Mac can show (`frame.source`), and a frame's bounds: the daemon's
 # (`FermixCore.Realtime.Protocol`), whose contract test holds the schema to them.
 SOURCES = ("camera", "screen")
@@ -135,6 +144,7 @@ OPENING_WAIT_MS = 4_000                 # call_ready -> the voice begins its gre
 OPENING_QUIET_MS = 1_000                # the voice is done once quiet this long
 OPENING_MAX_MS = 20_000                 # call_ready -> the opening is over, whatever it does
 HELLO_WAIT_S = 5.0
+WINDOW_WAIT_S = 20.0                    # call_ready -> control on: one list and one bind
 READY_WAIT_S = 20.0                     # call_start -> call_ready (the daemon's own is 12 s)
 CLOSE_WAIT_S = 10.0                     # call_stop -> the final usage
 _TICK_S = 0.02                          # the speaker's clock granularity
@@ -206,6 +216,8 @@ def spec_problems(spec, where: str, fixtures_dir: str) -> list[str]:
         return problems + [f"{where}: `voice.clips` must be a list of 1..{MAX_CLIPS} clips"]
     if "show" in spec:
         problems.extend(show_problems(spec["show"], where, fixtures_dir))
+    if "window" in spec:
+        problems.extend(window_problems(spec["window"], where))
     manifest, error = load_manifest(fixtures_dir)
     if error:
         return problems + [f"{where}: {error}"]
@@ -248,6 +260,20 @@ def show_problems(show, where: str, fixtures_dir: str) -> list[str]:
         problems.append(f"{where}: `voice.show.source` must be one of {list(SOURCES)}")
     problem = still_problem(fixtures_dir, show.get("still"))
     return problems + ([f"{where}: {problem}"] if problem else [])
+
+
+def window_problems(window, where: str) -> list[str]:
+    """What is wrong with a case's `voice.window` map: the app whose window the
+    owner picks before the first clip."""
+    if not isinstance(window, dict):
+        return [f"{where}: `voice.window` must be a map"]
+    problems = [f"{where}: unknown `voice.window` key `{key}`" for key in window
+                if key not in WINDOW_KEYS]
+    app = window.get("app")
+    if not isinstance(app, str) or not app.strip():
+        problems.append(f"{where}: `voice.window.app` must name the app whose window the "
+                        "owner picks")
+    return problems
 
 
 def still_problem(fixtures_dir: str, name) -> str | None:
@@ -381,6 +407,7 @@ class Plan:
     clips: tuple[Clip, ...]
     quiet_ms: int = DEFAULT_QUIET_MS
     show: Show | None = None
+    window_app: str | None = None       # the app whose window the owner picks (v7)
 
 
 def plan_for(spec: dict, fixtures_dir: str) -> Plan:
@@ -396,7 +423,8 @@ def plan_for(spec: dict, fixtures_dir: str) -> Plan:
             pcm = handle.readframes(handle.getnframes())
         clips.append(Clip(clip["say"], pcm, clip.get("gap_ms", DEFAULT_GAP_MS),
                           clip.get("after")))
-    return Plan(tuple(clips), spec.get("quiet_ms", DEFAULT_QUIET_MS), _show_for(spec, fixtures_dir))
+    return Plan(tuple(clips), spec.get("quiet_ms", DEFAULT_QUIET_MS), _show_for(spec, fixtures_dir),
+                (spec.get("window") or {}).get("app"))
 
 
 def _show_for(spec: dict, fixtures_dir: str) -> Show | None:
@@ -508,7 +536,7 @@ class PlaybackSink:
 _KEPT_FIELDS = {
     "state": ("state",),
     "call_ready": ("engine", "call_id", "call_uuid", "conversation", "tasks_outlive_call",
-                   "provider_session_id", "captions", "seen_by"),
+                   "provider_session_id", "captions", "seen_by", "window_control"),
     "caption": ("speaker", "delta", "start_ms", "end_ms"),
     "task": ("delegation_id", "revision", "status", "summary", "server_seq", "detached"),
     "usage": ("status", "accounting", "voice_seconds", "voice_cost_cents", "voice_text_items",
@@ -516,6 +544,9 @@ _KEPT_FIELDS = {
     "error": ("reason", "kind", "detail", "required_for"),
     "playback_stop": (),
     "call_ended": ("reason",),
+    # A window list keeps no title: only why there is none.
+    "window_list": ("reason",),
+    "window_control": ("on", "reason"),
 }
 
 
@@ -846,6 +877,8 @@ class _Mic:
     def _maybe_start(self, now_ms: float, call: "_Call", speaker: PlaybackSink) -> None:
         if call.ready_at_ms is None:
             return
+        if call.window_app is not None and call.window_on_ms is None:
+            return                      # the first clip waits for the picked window
         clip = self._clips[self._index]
         if self._index == 0:
             # Recomputed on every chunk, never latched: a voice that begins
@@ -933,9 +966,16 @@ def _voice_heard(kept: dict) -> bool:
 class _Call:
     """What the daemon has said so far, as the call's choreography reads it."""
 
-    def __init__(self):
+    def __init__(self, window_app: str | None = None):
         self.frames: list[dict] = []
         self.ready_at_ms: float | None = None
+        # A case that controls a window: its app, the id picked from the list,
+        # whether the list was asked for, and when control came on.
+        self.window_app = window_app
+        self.window_id: str | None = None
+        self.window_offered = False
+        self.window_asked = False
+        self.window_on_ms: float | None = None
         self.listening = False
         self.running_at: list[float] = []
         self.ended_at: list[float] = []     # task frames with a terminal status
@@ -959,12 +999,15 @@ class _Call:
             self.state, self.state_ms = kept.get("state"), t_ms
         elif kind == "call_ready" and self.ready_at_ms is None:
             self.ready_at_ms = t_ms
+            self.window_offered = kept.get("window_control") is True
         elif kind == "task":
             self._task(kept, t_ms)
         elif kind == "usage" and self.idle and kept.get("accounting") not in (None, "running"):
             self.final_usage = True
         elif kind == "call_ended":
             self.ended = True
+        elif kind == "window_control" and kept.get("on") is True and self.window_on_ms is None:
+            self.window_on_ms = t_ms
         speech = kind != "audio_delta" or not kept.get("silent")
         if kind in ("audio_delta", "caption", "task", "playback_stop") and speech:
             self.last_activity_ms = t_ms
@@ -998,7 +1041,7 @@ def drive(fermix_home: str, plan: Plan, timeout_s: float) -> Evidence:
     started_at = datetime.now(timezone.utc)
     origin = time.monotonic()
     deadline = origin + timeout_s
-    call, mic = _Call(), _Mic(plan)
+    call, mic = _Call(plan.window_app), _Mic(plan)
     evidence = Evidence(False, None, started_at)
     try:
         conn = Connection(socket_path(fermix_home), timeout_s)
@@ -1008,7 +1051,7 @@ def drive(fermix_home: str, plan: Plan, timeout_s: float) -> Evidence:
     sink = PlaybackSink(0.0)
     started = False
     try:
-        _hello(conn, min(deadline, time.monotonic() + HELLO_WAIT_S))
+        _hello(conn, min(deadline, time.monotonic() + HELLO_WAIT_S), plan)
         conn.send({"type": "call_start"})
         started = True
         origin = time.monotonic()
@@ -1025,10 +1068,14 @@ def drive(fermix_home: str, plan: Plan, timeout_s: float) -> Evidence:
     return evidence
 
 
-def _hello(conn: Connection, deadline: float) -> None:
-    """The Mac app's hello: it has a camera and a screen it can share."""
-    conn.send({"type": "client_hello", "protocol_version": PROTOCOL_VERSION,
-               "camera": True, "screen": True})
+def _hello(conn: Connection, deadline: float, plan: Plan) -> None:
+    """The Mac app's hello: it has a camera and a screen it can share, and the
+    window picker when the case controls a window."""
+    hello = {"type": "client_hello", "protocol_version": PROTOCOL_VERSION,
+             "camera": True, "screen": True}
+    if plan.window_app is not None:
+        hello.update(protocol_version=WINDOW_PROTOCOL_VERSION, window_control=True)
+    conn.send(hello)
     reply = conn.recv(deadline)
     if reply is None or reply.get("type") != "server_hello":
         raise VoiceError(f"handshake refused: {reply!r}")
@@ -1055,6 +1102,7 @@ def _converse(conn: Connection, plan: Plan, call: _Call, mic: _Mic, sink: Playba
             raise VoiceError(f"no call_ready within {READY_WAIT_S:.0f}s of call_start")
         if plan.show and call.ready_at_ms is not None and not evidence.shown:
             _turn_on(conn, plan.show, _ms(origin), evidence)
+        _ask_for_window(conn, call, origin)
         for _ in range(_MAX_CATCH_UP):
             if now < next_chunk:
                 break
@@ -1066,6 +1114,38 @@ def _converse(conn: Connection, plan: Plan, call: _Call, mic: _Mic, sink: Playba
         frame = conn.recv(min(next_chunk, time.monotonic() + _TICK_S, deadline))
         if frame is not None:
             _take(conn, call, sink, frame, _ms(origin), evidence)
+
+
+def _ask_for_window(conn: Connection, call: "_Call", origin: float) -> None:
+    """Once the call is ready, a case that controls a window asks for the
+    list once; control must be on within WINDOW_WAIT_S of `call_ready`."""
+    if call.window_app is None or call.ready_at_ms is None or call.window_on_ms is not None:
+        return
+    if not call.window_offered:
+        raise VoiceError("the call offers no window control: Computer Use on and not look "
+                         "only, the helper's badge on screen and an approved app are needed")
+    if not call.window_asked:
+        conn.send({"type": "window_list"})
+        call.window_asked = True
+    if _ms(origin) - call.ready_at_ms > WINDOW_WAIT_S * 1000.0:
+        raise VoiceError(f"window control was not on within {WINDOW_WAIT_S:.0f}s of call_ready")
+
+
+def _pick_window(conn: Connection, call: "_Call", frame: dict) -> None:
+    """The owner picks the first listed window of the case's app, or the call
+    is not gradable: the home offers no window control, or the app is not up."""
+    kind = frame.get("type")
+    if kind == "window_list" and call.window_id is None:
+        windows = frame.get("windows") if isinstance(frame.get("windows"), list) else []
+        wanted = next((w for w in windows if isinstance(w, dict)
+                       and w.get("app") == call.window_app), None)
+        if wanted is None:
+            raise VoiceError(f"no {call.window_app} window to control "
+                             f"({frame.get('reason') or f'{len(windows)} listed'})")
+        call.window_id = wanted.get("id")
+        conn.send({"type": "window_control", "on": True, "window_id": call.window_id})
+    if kind == "window_control" and call.window_on_ms is None and frame.get("on") is not True:
+        raise VoiceError(f"window control was refused: {frame.get('reason')}")
 
 
 def _turn_on(conn: Connection, show: Show, now_ms: float, evidence: Evidence) -> None:
@@ -1104,6 +1184,8 @@ def _await_listening(conn: Connection, call: _Call, origin: float, deadline: flo
 
 def _take(conn: Connection, call: _Call, sink: PlaybackSink, frame: dict, now_ms: float,
           evidence: Evidence) -> None:
+    if call.window_app is not None:
+        _pick_window(conn, call, frame)
     kept = call.take(frame, now_ms)
     if kept["type"] == "audio_delta" and "playback_id" in kept:
         _send_reports(conn, sink.receive(kept["playback_id"], kept["bytes"], now_ms), evidence)
@@ -1236,9 +1318,23 @@ def accounted_without_tasks(trace: dict) -> bool:
     only from a task's turns, so a call that was a greeting and a goodbye has
     none, and this accounting is what shows its trace whole instead."""
     meta = trace.get("metadata") or {}
+    return meta.get("backend_turns") == 0 and _voice_accounted(meta)
+
+
+def accounted_by_voice(trace: dict, windowed: bool) -> bool:
+    """Whether the call's trace is whole with no token usage: it handed Fermix
+    no task (`accounted_without_tasks`), or it controlled a window from before
+    its first clip (`windowed`), so each task it handed over ran on that window
+    with no model call (M119). Either way the call's own voice accounting is
+    what shows its trace whole."""
+    if not windowed:
+        return accounted_without_tasks(trace)
+    return _voice_accounted(trace.get("metadata") or {})
+
+
+def _voice_accounted(meta: dict) -> bool:
     seconds, cost = meta.get("voice_seconds"), meta.get("voice_cost_millicents")
-    return (meta.get("backend_turns") == 0
-            and isinstance(seconds, (int, float)) and not isinstance(seconds, bool)
+    return (isinstance(seconds, (int, float)) and not isinstance(seconds, bool)
             and seconds > 0
             and isinstance(cost, int) and not isinstance(cost, bool) and cost >= 0)
 

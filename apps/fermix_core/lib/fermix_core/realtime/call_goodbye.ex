@@ -100,6 +100,15 @@ defmodule FermixCore.Realtime.CallGoodbye do
     do: %__MODULE__{tails: tails(assistant_name)}
 
   @doc """
+  How long a pause in the owner's words may be and still carry their turn on:
+  words that start within this long of the end of their words before them
+  belong to the same turn. A window task's instruction reads turns by it too
+  (`LiveTranscript.owner_request/3`).
+  """
+  @spec continuation_gap_ms() :: pos_integer()
+  def continuation_gap_ms, do: @continuation_gap_ms
+
+  @doc """
   Words of the owner's, spoken from `start_ms` to `end_ms` (an `end_ms` before
   `start_ms`, a transcript with no times of its own, counts as `start_ms`).
   Fragments of one turn are joined verbatim in the order they were spoken, as

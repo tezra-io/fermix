@@ -1207,6 +1207,10 @@ def test_the_shipped_numbered_rubrics_parse():
                       "label_held_up_to_the_mac_camera": 2,
                       "voice_reads_the_shared_screen": 2,
                       "voice_reads_the_label_on_the_camera": 2,
+                      # voice_window_control.yaml
+                      "turn_off_the_sidebar": 3, "guides_inside_a_closed_section": 2,
+                      "an_email_waits_for_control_to_end": 2,
+                      "a_list_waits_for_control_to_end": 2,
                       # voice_greeting_goodbye.yaml
                       "greeted_then_asked_if_heard": 4,
                       # phone_reach.yaml

@@ -125,6 +125,30 @@
       "file": "trip_remove_vell.wav",
       "sha256": "ae7b8b7a86095e48ab4487c8aa17e69bde7acd6e31e9fb1a7f7f28249e7bab70",
       "text": "Thanks. Now remove that Vell trip, please."
+    },
+    "window_add_oat_milk": {
+      "duration_ms": 2713,
+      "file": "window_add_oat_milk.wav",
+      "sha256": "baa6fd5baf2daac83a0cdbc1a6574614b0d0750fc2caffdcada2783866bead1d",
+      "text": "Add oat milk to my shopping list, please."
+    },
+    "window_email_ana": {
+      "duration_ms": 3230,
+      "file": "window_email_ana.wav",
+      "sha256": "2b75c807ff7a0269628483cccde8c684bc9313adc9839bcb179d7a6fdce3e070",
+      "text": "Send Ana a quick email saying I'll be ten minutes late."
+    },
+    "window_turn_off_sidebar": {
+      "duration_ms": 2055,
+      "file": "window_turn_off_sidebar.wav",
+      "sha256": "96ebdaa1cf2a63e07093859382c7e6cdbb7c6a250da43d1005162440be7be6be",
+      "text": "Turn off the sidebar, please."
+    },
+    "window_turn_on_guides": {
+      "duration_ms": 1532,
+      "file": "window_turn_on_guides.wav",
+      "sha256": "f636e9b44fee20dc84d27be3015d2ec2923b0175e41835bc286b852fc9336aa1",
+      "text": "Can you turn on the guides?"
     }
   },
   "format": {

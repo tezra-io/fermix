@@ -14,6 +14,10 @@ defmodule FermixCore.Tools.ComputerTask do
   admits a reviewed surface. The scope's handle rides the context as `:computer_task_scope`,
   never a model argument.
 
+  **The result** is the sentence, a success only once verified, and the
+  outcome's codes beside it (`:computer_task`, its `status` and `reason`),
+  which the call reads for a window that went away.
+
   **One exec event per invocation**, marked engine-dispatched, with the
   executor's counts and durations and the outcome's codes, and no content:
   no instruction, label, candidate, id from the window or image. Its requests
@@ -133,8 +137,13 @@ defmodule FermixCore.Tools.ComputerTask do
     ToolTelemetry.exec(@name, context, verified?, duration, metadata: metadata(ran))
 
     sentence = Outcome.render(ran.outcome, ran.plan, ran.choices)
-    {:ok, if(verified?, do: Tool.success(sentence), else: Tool.error(sentence))}
+    result = if verified?, do: Tool.success(sentence), else: Tool.error(sentence)
+    {:ok, Map.put(result, :computer_task, codes(ran.outcome))}
   end
+
+  # What the call reads of the outcome beside its sentence (M119 S2b): the
+  # status and the reason, codes only, so a window gone can end control.
+  defp codes(outcome), do: %{status: outcome.status, reason: outcome.reason}
 
   # A crash under the task still records the call's one exec event, with no
   # outcome to count, and then raises on as it was.

@@ -23,6 +23,12 @@ defmodule FermixCore.Agents.VoiceCall do
   is a defect in trusted code, so it raises rather than degrading to `:none`
   (which would silently run the turn against the global store).
 
+  `computer_task_scope`, optional, is set on a task raised while the call
+  controls a window (M119): the scope's handle, `%{scope, generation}`, which
+  makes the turn a desktop task for that window (`Agents.WindowControlTurn`)
+  rather than one of the agent's. It is believed only here, behind the same
+  gate.
+
   Consumers: `ConversationKey.from/1` (the conversation), `MainAgent.turn_state/2`
   (store override, memory-review skip), `TurnRunner` (session ids, origin,
   prompt addendum, the persisted request) and `FermixChannels.Gateway.Queue`
@@ -60,8 +66,11 @@ defmodule FermixCore.Agents.VoiceCall do
   `conversation_store` is the call-owned ephemeral store (a pid) or the global
   store (a module) when the hand-off runs in the chat or the call persists.
   `call_uuid` is the call's durable identity; `call_id` the trace session.
+  `computer_task_scope` is a window task's scope handle (M119), absent or
+  `nil` on every other hand-off.
   """
   @type t :: %{
+          optional(:computer_task_scope) => computer_task_scope() | nil,
           call_id: String.t(),
           call_uuid: String.t(),
           conversation: String.t(),
@@ -73,6 +82,9 @@ defmodule FermixCore.Agents.VoiceCall do
           prompt_addendum: String.t(),
           persist?: boolean()
         }
+
+  @typedoc "The scope a window task runs on: its key and the window's generation."
+  @type computer_task_scope :: %{scope: String.t(), generation: pos_integer()}
 
   @doc """
   Capability categories a voice call in `conversation` (`"chat"` or
@@ -129,7 +141,8 @@ defmodule FermixCore.Agents.VoiceCall do
          } = voice_call
        ) do
     identifiers?(voice_call) and revision?(revision) and conversation in ["chat", "private"] and
-      store?(conversation_store) and conversation_key?(conversation_key) and is_boolean(persist?)
+      store?(conversation_store) and conversation_key?(conversation_key) and
+      is_boolean(persist?) and scope_handle?(Map.get(voice_call, :computer_task_scope))
   end
 
   defp valid?(_incomplete), do: false
@@ -148,6 +161,13 @@ defmodule FermixCore.Agents.VoiceCall do
   defp identifiers?(_incomplete), do: false
 
   defp text?(value), do: is_binary(value) and value != ""
+
+  defp scope_handle?(nil), do: true
+
+  defp scope_handle?(%{scope: scope, generation: generation}),
+    do: text?(scope) and revision?(generation)
+
+  defp scope_handle?(_malformed), do: false
 
   defp revision?(value), do: is_integer(value) and value >= 1
 

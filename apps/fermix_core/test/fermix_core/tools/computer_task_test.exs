@@ -63,7 +63,7 @@ defmodule FermixCore.Tools.ComputerTaskTest do
       context =
         turn(id, %{computer_task_scope: %{scope: @scope, generation: ctx.generation}})
 
-      assert {:ok, %{success: true, output: output}} =
+      assert {:ok, %{success: true, output: output} = result} =
                Capability.execute(
                  ComputerTask.capability(),
                  %{"instruction" => "Open Layout, turn on Grid and show Guides."},
@@ -71,6 +71,8 @@ defmodule FermixCore.Tools.ComputerTaskTest do
                )
 
       assert output == "Layout is open. Grid was already on. I turned on Guides."
+      # The outcome's codes, which the call reads for a window gone (M119 S2b).
+      assert result.computer_task == %{status: :verified, reason: nil}
       assert Double.state(ctx.world, :guides)
 
       assert_receive {:telemetry, [:fermix, :tool, :exec], %{duration_ms: ms}, meta}
@@ -109,10 +111,11 @@ defmodule FermixCore.Tools.ComputerTaskTest do
       id = "voice_delegation_#{System.unique_integer([:positive])}"
       TelemetryCapture.attach([[:fermix, :tool, :exec]], session_id: id)
 
-      assert {:ok, %{success: false, error: error}} =
+      assert {:ok, %{success: false, error: error} = result} =
                ComputerTask.execute(%{"instruction" => "turn on Sidebar"}, turn(id))
 
       assert is_binary(error)
+      assert result.computer_task == %{status: :stopped, reason: :stopped}
       assert_receive {:telemetry, [:fermix, :tool, :exec], _, %{tool: "computer_task"} = meta}
       assert meta.success == false
       assert meta.ct_status == :stopped

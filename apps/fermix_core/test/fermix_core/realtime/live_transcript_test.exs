@@ -159,4 +159,202 @@ defmodule FermixCore.Realtime.LiveTranscriptTest do
       assert LiveTranscript.user_text_since(LiveTranscript.new(), 0) == ""
     end
   end
+
+  # What the owner asked for in a window task (M119 §04): their latest turn
+  # before the task was raised, never the voice's speech. A pause of theirs
+  # longer than a second that the voice began to speak in ends a turn
+  # (`CallGoodbye.continuation_gap_ms/0`); nothing else does.
+  describe "owner_request/3" do
+    test "is the owner's words after the voice last spoke, not the question it answered" do
+      transcript =
+        LiveTranscript.new()
+        |> LiveTranscript.append(:user, "what time is it", 5_000, 6_000)
+        |> LiveTranscript.append(:assistant, "It is ten past nine.", 6_200, 7_500)
+        |> LiveTranscript.append(:user, " turn off", 9_000, 9_400)
+        |> LiveTranscript.append(:user, " Sidebar", 9_400, 10_000)
+
+      assert LiveTranscript.owner_request(transcript, 0, 10_100) == " turn off Sidebar"
+    end
+
+    test "fragments that share a start keep the order they arrived in" do
+      transcript =
+        LiveTranscript.new()
+        |> LiveTranscript.append(:user, "turn off", 9_000, 9_400)
+        |> LiveTranscript.append(:user, " Sidebar", 9_000, 10_000)
+
+      assert LiveTranscript.owner_request(transcript, 0, 10_100) == "turn off Sidebar"
+    end
+
+    test "the voice's answer begun after the owner's words does not end them" do
+      transcript =
+        LiveTranscript.new()
+        |> LiveTranscript.append(:user, "turn off Sidebar", 9_000, 10_000)
+        |> LiveTranscript.append(:assistant, "Sure.", 10_100, 10_500)
+
+      assert LiveTranscript.owner_request(transcript, 0, 10_300) == "turn off Sidebar"
+    end
+
+    test "a reply begun before any of the owner's words, which they talked over, is no part of them" do
+      transcript =
+        LiveTranscript.new()
+        |> LiveTranscript.append(:assistant, "It is ten past nine, and the", 6_000, 9_800)
+        |> LiveTranscript.append(:user, "turn off", 9_000, 9_400)
+        |> LiveTranscript.append(:user, " Sidebar", 9_400, 10_000)
+
+      assert LiveTranscript.owner_request(transcript, 0, 10_100) == "turn off Sidebar"
+    end
+
+    # Live sends a reply as deltas, a fragment each, and may begin one in a
+    # pause mid-sentence. Only when speech began counts, and only in a pause
+    # longer than a second, so a delta in a word gap splits nothing.
+    test "a reply delta the owner talked over on both sides splits nothing" do
+      transcript =
+        LiveTranscript.new()
+        |> LiveTranscript.append(:assistant, "The ferry", 6_000, 7_000)
+        |> LiveTranscript.append(:assistant, " leaves at", 7_000, 8_000)
+        |> LiveTranscript.append(:assistant, " half", 8_000, 9_100)
+        |> LiveTranscript.append(:user, "don't", 9_000, 9_300)
+        |> LiveTranscript.append(:assistant, " past", 9_100, 9_500)
+        |> LiveTranscript.append(:user, " turn off Sidebar", 9_350, 10_200)
+
+      assert LiveTranscript.owner_request(transcript, 0, 10_300) == "don't turn off Sidebar"
+    end
+
+    test "a reply delta begun inside the owner's earlier words splits nothing" do
+      transcript =
+        LiveTranscript.new()
+        |> LiveTranscript.append(:user, "open Layout,", 9_000, 9_300)
+        |> LiveTranscript.append(:assistant, " Sure", 9_200, 9_320)
+        |> LiveTranscript.append(:user, " turn off Sidebar", 9_350, 10_200)
+
+      assert LiveTranscript.owner_request(transcript, 0, 10_300) ==
+               "open Layout, turn off Sidebar"
+    end
+
+    test "a reply delta begun in a word gap and ending inside the owner's words splits nothing" do
+      transcript =
+        LiveTranscript.new()
+        |> LiveTranscript.append(:user, "don't", 9_000, 9_300)
+        |> LiveTranscript.append(:assistant, " Sure", 9_320, 9_600)
+        |> LiveTranscript.append(:user, " turn off Sidebar", 9_350, 10_200)
+
+      assert LiveTranscript.owner_request(transcript, 0, 10_300) == "don't turn off Sidebar"
+    end
+
+    test "an answer wholly between two requests splits them though its last delta was talked over" do
+      transcript =
+        LiveTranscript.new()
+        |> LiveTranscript.append(:user, "when does the ferry leave", 5_000, 6_000)
+        |> LiveTranscript.append(:assistant, "It leaves", 6_200, 7_000)
+        |> LiveTranscript.append(:assistant, " at half past.", 7_000, 8_000)
+        |> LiveTranscript.append(:assistant, " The next one", 8_000, 9_200)
+        |> LiveTranscript.append(:user, "turn off", 9_000, 9_400)
+        |> LiveTranscript.append(:user, " Sidebar", 9_400, 10_000)
+        |> LiveTranscript.append(:assistant, "Sure.", 10_100, 10_400)
+
+      assert LiveTranscript.owner_request(transcript, 0, 10_300) == "turn off Sidebar"
+    end
+
+    test "a reply delta wholly inside a pause of under a second splits nothing" do
+      transcript =
+        talked_over_reply()
+        |> LiveTranscript.append(:user, "don't", 9_000, 9_300)
+        |> LiveTranscript.append(:assistant, " past", 9_320, 9_600)
+        |> LiveTranscript.append(:user, " turn off Sidebar", 9_700, 10_500)
+
+      assert LiveTranscript.owner_request(transcript, 0, 10_600) == "don't turn off Sidebar"
+    end
+
+    test "a reply delta inside a pause of under a second keeps a compound request whole" do
+      transcript =
+        talked_over_reply()
+        |> LiveTranscript.append(:user, "open Layout,", 9_000, 9_300)
+        |> LiveTranscript.append(:assistant, " past", 9_320, 9_600)
+        |> LiveTranscript.append(:user, " turn off Sidebar", 9_700, 10_500)
+
+      assert LiveTranscript.owner_request(transcript, 0, 10_600) ==
+               "open Layout, turn off Sidebar"
+    end
+
+    test "a reply begun in a pause of under a second mid-sentence splits nothing" do
+      transcript =
+        LiveTranscript.new()
+        |> LiveTranscript.append(:user, "don't", 9_000, 9_300)
+        |> LiveTranscript.append(:assistant, "Okay", 9_900, 10_100)
+        |> LiveTranscript.append(:user, " turn off Sidebar", 10_200, 11_000)
+
+      assert LiveTranscript.owner_request(transcript, 0, 11_100) == "don't turn off Sidebar"
+    end
+
+    test "words said just after an acknowledgement carry the request on" do
+      transcript =
+        LiveTranscript.new()
+        |> LiveTranscript.append(:user, "turn off Sidebar", 9_000, 10_000)
+        |> LiveTranscript.append(:assistant, "Sure.", 10_050, 10_200)
+        |> LiveTranscript.append(:user, " thanks", 10_250, 10_500)
+
+      assert LiveTranscript.owner_request(transcript, 0, 10_300) == "turn off Sidebar thanks"
+    end
+
+    # Grok stamps a reply cut by a barge-in with the length it generated, not
+    # what was heard, so it ends after the owner's next words began.
+    test "a reply begun in a pause longer than a second splits, however late it ends" do
+      transcript =
+        LiveTranscript.new()
+        |> LiveTranscript.append(:user, "When does the ferry leave?", 5_000, 6_000)
+        |> LiveTranscript.append(:assistant, "It leaves at half", 6_500, 9_800)
+        |> LiveTranscript.append(:user, "Turn off Sidebar.", 9_000, 10_200)
+
+      assert LiveTranscript.owner_request(transcript, 0, 10_300) == "Turn off Sidebar."
+    end
+
+    # The accepted cost: a question, its answer and a request all within a
+    # second are one turn, which the matcher refuses rather than guess at.
+    test "a question, its answer and a request within a second of each other are one turn" do
+      transcript =
+        LiveTranscript.new()
+        |> LiveTranscript.append(:user, "is it late", 9_000, 9_500)
+        |> LiveTranscript.append(:assistant, "No.", 9_600, 9_900)
+        |> LiveTranscript.append(:user, " turn off Sidebar", 10_300, 11_000)
+
+      assert LiveTranscript.owner_request(transcript, 0, 11_100) == "is it late turn off Sidebar"
+    end
+
+    # Live reads a fragment that carries no end time as ending at 0.
+    test "an owner fragment with no end time ends where it began" do
+      transcript =
+        LiveTranscript.new()
+        |> LiveTranscript.append(:assistant, " past", 8_600, 8_900)
+        |> LiveTranscript.append(:user, "don't", 9_000, 0)
+        |> LiveTranscript.append(:user, " turn off Sidebar", 9_400, 10_200)
+
+      assert LiveTranscript.owner_request(transcript, 0, 10_300) == "don't turn off Sidebar"
+    end
+
+    test "is only what ended after `since_ms` and began by the task's offset" do
+      transcript =
+        LiveTranscript.new()
+        |> LiveTranscript.append(:user, "turn on Grid", 1_000, 2_000)
+        |> LiveTranscript.append(:user, " and Rulers", 3_000, 4_000)
+        |> LiveTranscript.append(:user, " thanks", 4_300, 4_600)
+
+      assert LiveTranscript.owner_request(transcript, 2_000, 4_200) == " and Rulers"
+      assert LiveTranscript.owner_request(transcript, 4_000, 4_200) == ""
+    end
+
+    test "is empty when only the voice has spoken" do
+      transcript = LiveTranscript.append(LiveTranscript.new(), :assistant, "Hello.", 200, 900)
+
+      assert LiveTranscript.owner_request(transcript, 0, 8_000) == ""
+      assert LiveTranscript.owner_request(LiveTranscript.new(), 0, 8_000) == ""
+    end
+  end
+
+  # A reply the owner begins to talk over at 9 s: its last delta runs on
+  # past that.
+  defp talked_over_reply do
+    LiveTranscript.new()
+    |> LiveTranscript.append(:assistant, "The ferry leaves at", 6_000, 8_000)
+    |> LiveTranscript.append(:assistant, " half", 8_000, 9_100)
+  end
 end

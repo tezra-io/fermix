@@ -197,6 +197,33 @@ def test_a_malformed_show_map_is_named(tmp_path, show, still, fragment):
     assert any(fragment in p for p in problems), problems
 
 
+def test_a_case_that_controls_a_window_loads_and_plans_its_app(tmp_path):
+    _fixtures(tmp_path)
+    window = {"app": "WindowControlFixture"}
+    cases = [_case("a", voice={"clips": [{"say": "ask"}], "window": window}), _case("b")]
+
+    case = _load(tmp_path, cases)[0].scenarios[0].cases[0]
+
+    assert voice.plan_for(case.voice, str(tmp_path / "fixtures")).window_app == \
+        "WindowControlFixture"
+    assert voice.plan_for(_case("b")["voice"], str(tmp_path / "fixtures")).window_app is None
+
+
+@pytest.mark.parametrize("window, fragment", [
+    ("WindowControlFixture", "`voice.window` must be a map"),
+    ({}, "`voice.window.app` must name the app"),
+    ({"app": "  "}, "`voice.window.app` must name the app"),
+    ({"app": "WindowControlFixture", "title": "Order 4417"}, "unknown `voice.window` key `title`"),
+])
+def test_a_malformed_window_map_is_named(tmp_path, window, fragment):
+    _fixtures(tmp_path)
+    voice_map = {"clips": [{"say": "ask"}], "window": window}
+
+    problems = _problems(tmp_path, [_case("a", voice=voice_map), _case("b")])
+
+    assert any(fragment in p for p in problems), problems
+
+
 def test_a_still_that_is_not_a_jpeg_is_named(tmp_path):
     root = _fixtures(tmp_path)
     (root / "shown.jpg").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(32))
@@ -416,6 +443,33 @@ def test_the_camera_and_screen_suite_shows_each_source_on_either_task_engine():
         # The voice reads the still itself: no task carries it to the agent.
         assert wire["engine"] == "openai_live"
         assert wire["seen_by"] == "voice" and wire["max_tasks"] == 0
+
+
+def test_the_window_control_suite_controls_the_fixture_window_on_either_task_engine():
+    suite = _shipped("voice_window_control")
+    with open(suite.path, encoding="utf-8") as handle:
+        raw = yaml.safe_load(handle)
+    # A missing risk would skip silently: every scenario states it. Each one
+    # binds a real window on the eval host's display through the real helper.
+    assert all(scenario.get("risk") == "desktop_input" for scenario in raw["scenarios"])
+    assert suite.requires == ("window_control",)
+    cases = {case.id: case for scenario in suite.scenarios for case in scenario.cases}
+    assert set(cases) == {"turn_off_the_sidebar", "guides_inside_a_closed_section",
+                          "an_email_waits_for_control_to_end",
+                          "a_list_waits_for_control_to_end"}
+    for case in cases.values():
+        assert case.drive == "voice" and case.rubric
+        assert case.voice["window"] == {"app": "WindowControlFixture"}
+        wire = case.expect["wire"]
+        assert wire["engine"] == ["xai_realtime", "openai_live"]
+        assert {"call_ready", "window_control"} <= set(wire["events_all"])
+        assert {"error", "call_ended"} <= set(wire["events_none"])
+        assert wire.get("max_tasks", 1) <= 1
+    # Route assertions: exactly one labelled sanity case, the window task's tool.
+    routed = [case.id for case in cases.values() if case.expect.get("tools_any")]
+    assert routed == ["turn_off_the_sidebar"]
+    assert cases["turn_off_the_sidebar"].expect["tools_any"] == ["computer_task"]
+    assert cases["turn_off_the_sidebar"].expect["wire"]["task_statuses_all"] == ["completed"]
 
 
 def test_the_goodbye_clips_are_whole_goodbyes_and_the_others_only_carry_the_word():
@@ -810,8 +864,17 @@ class FakeVoiceDaemon:
     `goodbye` mode it answers the first utterance with a goodbye and, once that
     has drained, ends the call itself (`call_ended`) and keeps the connection."""
 
-    def __init__(self, mode="answer", complete_after=8, greet=False, answer_ms=200):
+    def __init__(self, mode="answer", complete_after=8, greet=False, answer_ms=200,
+                 window=None):
         self.home = tempfile.mkdtemp(prefix="vx")
+        # Window control (v7): None offers none; "offer" offers it and binds the
+        # window picked; "refuse" offers it and refuses the pick as `busy`.
+        self.window = window
+        self.window_on_at: int | None = None    # chunks heard when control came on
+        # The bind answers this many chunks (100 ms each) after the pick, so a
+        # first clip that did not wait for it would be heard before it.
+        self.bind_after = 10
+        self.bind_countdown: int | None = None
         self.path = voice.socket_path(self.home)
         self.mode = mode
         self.complete_after = complete_after
@@ -884,15 +947,18 @@ class FakeVoiceDaemon:
     def _on(self, frame):
         kind = frame["type"]
         if kind == "client_hello":
-            self.send({"type": "server_hello", "min_version": 1, "max_version": 6})
+            self.send({"type": "server_hello", "min_version": 1, "max_version": 7})
         elif kind == "call_start" and self.mode == "refuse":
             self.send({"type": "error", "reason": "call_in_progress"})
             return "close"
         elif kind == "call_start":
             self.send({"type": "state", "state": "listening"})
-            self.send({"type": "call_ready", "engine": "xai_realtime", "call_id": "voice_live:7",
-                       "call_uuid": "u-7", "conversation": "chat", "tasks_outlive_call": True,
-                       "provider_session_id": "sess_7", "captions": True})
+            ready = {"type": "call_ready", "engine": "xai_realtime", "call_id": "voice_live:7",
+                     "call_uuid": "u-7", "conversation": "chat", "tasks_outlive_call": True,
+                     "provider_session_id": "sess_7", "captions": True}
+            if self.window is not None:
+                ready["window_control"] = True
+            self.send(ready)
             if self.greet:
                 self.send({"type": "state", "state": "speaking"})
                 self.audio("p0", 400)
@@ -903,10 +969,28 @@ class FakeVoiceDaemon:
         elif kind == "call_stop":
             self.send({"type": "state", "state": "idle"})
             self.send({"type": "usage", "status": "live", "accounting": "incomplete"})
+        elif kind == "window_list":
+            self.send({"type": "window_list", "windows": [
+                {"id": "5e0c9a7b-1-1", "app": "Mail", "title": "Inbox"},
+                {"id": "5e0c9a7b-1-2", "app": "WindowControlFixture",
+                 "title": "Window Control Fixture"}]})
+        elif kind == "window_control" and self.window == "refuse":
+            self.send({"type": "window_control", "on": False, "reason": "busy"})
+        elif kind == "window_control":
+            self.bind_countdown = self.bind_after
         return None
+
+    def _bound(self):
+        self.window_on_at = self.chunks
+        self.send({"type": "window_control", "on": True,
+                   "target": {"app": "WindowControlFixture", "title": "Window Control Fixture"}})
 
     def _heard(self, pcm):
         self.chunks += 1
+        if self.bind_countdown is not None:
+            self.bind_countdown -= 1
+            if self.bind_countdown == 0:
+                self._bound()
         if self.mode == "hangup" and self.chunks == 3:
             return "close"
         if self.mode == "live_silence":
@@ -1190,9 +1274,74 @@ def test_a_still_goes_out_as_each_clip_begins(daemon):
     assert len(evidence.summary()["stills_sent"]) == len(evidence.clips) == 2
 
 
-@pytest.mark.parametrize("plan", [_plan, _shown_plan], ids=["shows nothing", "shows a still"])
-def test_the_clients_frames_are_the_vendored_protocol_shapes(daemon, plan):
+def _window_plan():
+    return voice.Plan(_plan().clips, quiet_ms=1_000, window_app="WindowControlFixture")
+
+
+def test_a_call_that_controls_a_window_picks_it_before_the_owner_speaks(daemon):
+    fake = daemon(mode="answer", window="offer")
+
+    evidence = voice.drive(fake.home, _window_plan(), timeout_s=30)
+
+    assert evidence.ok, evidence.error
+    assert fake.sent("client_hello") == [{"type": "client_hello", "protocol_version": 7,
+                                          "camera": True, "screen": True,
+                                          "window_control": True}]
+    assert fake.sent("window_list") == [{"type": "window_list"}]
+    assert fake.sent("window_control") == [{"type": "window_control", "on": True,
+                                            "window_id": "5e0c9a7b-1-2"}]
+    # The first clip waits for control: no voiced chunk before it came on.
+    first_voice = fake.utterances[0]
+    assert fake.window_on_at is not None and fake.window_on_at < first_voice
+    assert evidence.task_outcomes() == {("d1", 1): "completed"}
+    # What the runner keeps of the window frames: never a title.
+    kept = [frame for frame in evidence.frames
+            if frame["type"] in ("window_list", "window_control")]
+    assert [frame["type"] for frame in kept] == ["window_list", "window_control"]
+    assert "Window Control Fixture" not in json.dumps(evidence.frames)
+    assert "Inbox" not in json.dumps(evidence.frames)
+
+
+def test_a_case_that_controls_no_window_says_the_hello_it_always_said(daemon):
     fake = daemon(mode="answer")
+
+    evidence = voice.drive(fake.home, _plan(), timeout_s=30)
+
+    assert evidence.ok, evidence.error
+    assert fake.sent("client_hello") == [{"type": "client_hello", "protocol_version": 6,
+                                          "camera": True, "screen": True}]
+    assert fake.sent("window_list") == []
+
+
+@pytest.mark.parametrize("window, reason", [
+    (None, "the call offers no window control"),
+    ("refuse", "window control was refused: busy"),
+])
+def test_a_window_the_call_cannot_control_is_evidence_not_a_failed_gate(daemon, window, reason):
+    fake = daemon(mode="answer", window=window)
+
+    evidence = voice.drive(fake.home, _window_plan(), timeout_s=30)
+
+    assert not evidence.ok
+    assert reason in evidence.error
+    assert fake.utterances == []
+
+
+def test_an_app_with_no_window_listed_is_evidence_naming_it(daemon):
+    fake = daemon(mode="answer", window="offer")
+    plan = voice.Plan(_plan().clips, quiet_ms=1_000, window_app="Preview")
+
+    evidence = voice.drive(fake.home, plan, timeout_s=30)
+
+    assert not evidence.ok
+    assert "no Preview window to control (2 listed)" in evidence.error
+    assert fake.sent("window_control") == []
+
+
+@pytest.mark.parametrize("plan", [_plan, _shown_plan, _window_plan],
+                         ids=["shows nothing", "shows a still", "controls a window"])
+def test_the_clients_frames_are_the_vendored_protocol_shapes(daemon, plan):
+    fake = daemon(mode="answer", window="offer" if plan is _window_plan else None)
     voice.drive(fake.home, plan(), timeout_s=30)
     with open(CLIENT_FIXTURES, encoding="utf-8") as handle:
         vendored = {}
@@ -1432,6 +1581,25 @@ def test_the_runner_dry_runs_the_camera_and_screen_suite_only_with_the_flag(caps
     assert out.count("[host_readonly; run]") == 4
 
 
+def test_the_runner_dry_runs_the_window_control_suite_only_as_desktop_input(capsys):
+    argv = ["--suite", "voice_window_control", "--judge", "--dry-run"]
+
+    # Not in a default run: its risk is outside the default profile.
+    assert run_eval.main(argv + ["--voice"]) != 0
+    capsys.readouterr()
+
+    argv += ["--profile", "desktop_input"]
+    assert run_eval.main(argv) == 4
+    out = capsys.readouterr().out
+    assert "0 case trial(s) would run" in out and "4 voice trial(s) would skip" in out
+
+    # A dry run reads no home, so the window requirement plans every case.
+    assert run_eval.main(argv + ["--voice"]) == 0
+    out = capsys.readouterr().out
+    assert "4 case trial(s) would each open one paid voice call" in out
+    assert out.count("[desktop_input; run]") == 4
+
+
 def test_driving_voice_cases_needs_the_isolation_attestations(capsys):
     argv = ["--suite", "grok_voice", "--scenario", "spoken_request_answered_through_task",
             "--judge", "--voice"]
@@ -1462,6 +1630,37 @@ def test_the_voice_precondition_reads_the_home_and_probes_the_socket(tmp_path):
             server.close()
     finally:
         shutil.rmtree(short, ignore_errors=True)
+
+
+def test_a_window_case_needs_computer_use_on_and_a_sandbox_that_lets_it_act(tmp_path):
+    # M119: a call offers window control only while Computer Use is on and the
+    # sandbox is not strict, both read from the home's machine.toml.
+    home = tmp_path / "window-eval"
+    home.mkdir()
+    assert "--window-control" in run_eval.requirement_problem("window_control", str(home))
+
+    machine = home / "machine.toml"
+    machine.write_text('[sandbox]\nmode = "strict"\n\n[fermix_core.computer_use]\nenabled = true\n')
+    assert "strict" in run_eval.requirement_problem("window_control", str(home))
+    machine.write_text('[sandbox]\nmode = "standard"\n')
+    assert "Computer Use is off" in run_eval.requirement_problem("window_control", str(home))
+    machine.write_text('[sandbox]\nmode = "standard"\n\n'
+                       '[fermix_core.computer_use]\nenabled = true\n')
+    assert run_eval.requirement_problem("window_control", str(home)) is None
+
+
+def test_a_call_that_controlled_a_window_is_whole_on_its_voice_accounting():
+    # Its tasks ran on the window with no model call, so the trace carries no
+    # token usage although a task completed: the voice's billed seconds and
+    # cost show it whole, as they do for a call that handed over no task.
+    trace = {"metadata": {"backend_turns": 1, "voice_seconds": 41.5,
+                          "voice_cost_millicents": 980}}
+    assert voice.accounted_by_voice(trace, windowed=True)
+    assert not voice.accounted_by_voice(trace, windowed=False)
+    assert not voice.accounted_by_voice({"metadata": {"backend_turns": 1}}, windowed=True)
+    no_task = {"metadata": {"backend_turns": 0, "voice_seconds": 9.0,
+                            "voice_cost_millicents": 120}}
+    assert voice.accounted_by_voice(no_task, windowed=False)
 
 
 # --- the runner's grading -------------------------------------------------------------

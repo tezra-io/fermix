@@ -19,6 +19,7 @@ defmodule FermixChannels.Voice.BridgeTest do
   alias FermixChannels.Voice.Bridge
   alias FermixChannels.Voice.Detached
   alias FermixCore.Agents.ConversationKey
+  alias FermixCore.Agents.VoiceCall
   alias FermixCore.Memory.ConversationStore
   alias FermixCore.Memory.Repo
   alias FermixCore.Realtime.CallRecord
@@ -451,6 +452,33 @@ defmodule FermixChannels.Voice.BridgeTest do
 
         Bridge.close_call(handle)
       end
+    end
+
+    # M119: a task raised while the call controls a window carries the
+    # scope's handle on the turn's trusted map, which is what makes it a
+    # desktop task for that window; an ordinary hand-off carries none.
+    test "a window task's scope handle rides the turn's trusted map", ctx do
+      handle = open(ctx)
+      scope = %{scope: "3b9e7c1d-5a2f-4e8b-9c6d-7f0a1b2c3d4e", generation: 1}
+
+      {:ok, _ref} =
+        Bridge.submit(
+          handle,
+          request(%{computer_task_scope: scope, text: "turn on Sidebar"}),
+          callbacks()
+        )
+
+      assert_receive {:turn_started, msg, _pid}, @turn_start_wait_ms
+      assert msg.content == "turn on Sidebar"
+      assert msg.inbound_attachments == []
+      assert {:ok, %{computer_task_scope: ^scope}} = VoiceCall.from_message(msg)
+      Bridge.close_call(handle)
+
+      handle = open(ctx)
+      {:ok, _ref} = Bridge.submit(handle, request(), callbacks())
+      assert_receive {:turn_started, msg, _pid}, @turn_start_wait_ms
+      assert msg.metadata.voice_call.computer_task_scope == nil
+      Bridge.close_call(handle)
     end
 
     # What the call's earlier hand-offs read rides the turn as its starting

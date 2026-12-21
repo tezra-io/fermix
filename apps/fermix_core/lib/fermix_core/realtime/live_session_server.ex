@@ -75,7 +75,10 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   The Mac's own call may offer window control (M119, Realtime v7): this
   process holds the call's `WindowControl`, decided at `call_ready`, hands it
   the owner's asks, its own messages and Computer Use's pushed changes, and
-  sends the frames it answers with; the settle ends control first.
+  sends the frames it answers with; the settle ends control first. Each move
+  of control reaches the call's tasks (`CallTasks.window_control/4`): while a
+  window is controlled every task is a desktop task for it, and the voice is
+  told as control starts and ends, in one quiet instructions item each.
 
   A call in the chat leaves a gist and one chat row (M56 §4.2): the settle
   closes the record with the settled cost and what the call owes the chat,
@@ -429,7 +432,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
     {window_control, frames} =
       WindowControl.ask(state.window_control, ask, CallTasks.busy?(state.tasks))
 
-    {:reply, :ok, notify_window(%{state | window_control: window_control}, frames)}
+    {:reply, :ok, window_moved(state, window_control, frames)}
   end
 
   # `SessionControl` waits for `cancel_task` and `call_stop` with no timeout, so
@@ -492,7 +495,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
     {window_control, frames} =
       WindowControl.computer_use_changed(state.window_control, CallTasks.busy?(state.tasks))
 
-    {:noreply, notify_window(%{state | window_control: window_control}, frames)}
+    {:noreply, window_moved(state, window_control, frames)}
   end
 
   def handle_cast({:audio_chunk, audio}, state) do
@@ -1043,6 +1046,21 @@ defmodule FermixCore.Realtime.LiveSessionServer do
 
   defp say(:handed_over, state), do: send_thinking(state, nil, @detached_line)
 
+  # Window control started or ended (M119): one quiet item, as the sharing
+  # rule is said.
+  defp say({:window_control, note}, state) do
+    text = LivePrompt.window_control_note(note)
+    event = OpenAILiveClient.instructions_append_event(OpenAILiveClient.new_event_id(), nil, text)
+    send_append(state, event, :instructions, nil)
+  end
+
+  # A window task's outcome said its window went away: control ends.
+  defp say(:window_lost, state) do
+    busy? = CallTasks.busy?(state.tasks)
+    {window_control, frames} = WindowControl.window_closed(state.window_control, busy?)
+    window_moved(state, window_control, frames)
+  end
+
   defp say({:frame, frame}, state) do
     notify(state, frame)
     state
@@ -1227,7 +1245,19 @@ defmodule FermixCore.Realtime.LiveSessionServer do
     {window_control, frames} =
       WindowControl.message(state.window_control, message, CallTasks.busy?(state.tasks))
 
-    {:noreply, notify_window(%{state | window_control: window_control}, frames)}
+    {:noreply, window_moved(state, window_control, frames)}
+  end
+
+  # Window control moved (M119): the client hears it first, then the call's
+  # tasks follow it (`CallTasks.window_control/4`), the voice told as control
+  # starts and ends.
+  defp window_moved(state, window_control, frames) do
+    scope = WindowControl.scope(window_control)
+    {tasks, told} = CallTasks.window_control(state.tasks, scope, frames, state.transcript)
+
+    %{state | window_control: window_control, tasks: tasks}
+    |> notify_window(frames)
+    |> tell(told)
   end
 
   defp notify_window(state, frames) do

@@ -28,7 +28,10 @@ defmodule FermixCore.Capabilities.Builtin.Tool do
           optional(:access_waiting) => true,
           # Set only by a `Capabilities.ExternalEffect` tool on a result that made
           # its effect: the facts `confirmed/1` reads, so nothing parses `output`.
-          optional(:effect) => map()
+          optional(:effect) => map(),
+          # Set only by `Tools.ComputerTask`: its outcome's status and reason
+          # codes, which the voice call reads (M119).
+          optional(:computer_task) => %{status: atom(), reason: atom() | nil}
         }
 
   @type context :: %{
