@@ -50,7 +50,6 @@
     "apps/fermix_core/test/fermix_core/capabilities/mcp/remote/budget_test.exs" => 2,
     "apps/fermix_core/test/fermix_core/capabilities/mcp/runtime_status_test.exs" => 3,
     "apps/fermix_core/test/fermix_core/capabilities/skill_test.exs" => 1,
-    "apps/fermix_core/test/fermix_core/computer_use/port_driver_test.exs" => 1,
     "apps/fermix_core/test/fermix_core/meetings/session_test.exs" => 3
   },
   unpinned_telemetry_attach: %{

@@ -105,15 +105,22 @@ defmodule FermixCore.ComputerUse.PortDriverTest do
   # request is open, and its ack names that request. The previous shape sent the
   # control with nothing in flight, which an adapter that serialised controls
   # behind actions would have passed just as happily.
+  #
+  # The control goes out only once the transport has taken the request: it
+  # serves its calls in order, so the sidecar reads the request first.
   test "a control is answered while a request is open, and its ack names it" do
-    {:ok, state} = PortDriver.start(binary_path: @fake)
+    {:ok, %{transport: transport} = state} = PortDriver.start(binary_path: @fake)
     parent = self()
+    session = :trace.session_create(:port_driver_open_request, self(), [])
+    on_exit(fn -> :trace.session_destroy(session) end)
+    1 = :trace.process(session, transport, true, [:receive])
 
-    spawn_link(fn ->
-      send(parent, {:deferred, PortDriver.execute(state, %{"action" => "defer"})})
-    end)
+    requester =
+      spawn_link(fn ->
+        send(parent, {:deferred, PortDriver.execute(state, %{"action" => "defer"})})
+      end)
 
-    Process.sleep(50)
+    assert_receive {:trace, ^transport, :receive, {:"$gen_call", {^requester, _tag}, _request}}
 
     assert {:ok, ack} = PortDriver.control(state, :pause)
     assert is_binary(ack.in_flight_request_id)
