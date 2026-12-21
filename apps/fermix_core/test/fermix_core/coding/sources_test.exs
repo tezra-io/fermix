@@ -74,12 +74,12 @@ defmodule FermixCore.Coding.SourcesTest do
     assert Enum.sort(Enum.map(first ++ second, & &1.native_id)) == expected
   end
 
-  test "a partial transcript is pending, never used to infer a private title", ctx do
+  test "a partial transcript is pending, and one with no title offers its first prompt's", ctx do
     File.write!(ctx.transcript, "{\"type\":\"us")
     assert {:error, :partial} = Transcript.header(ctx.transcript)
     File.write!(ctx.transcript, user(ctx))
     assert {:ok, %{title: nil, native_id: @id} = header} = Transcript.header(ctx.transcript)
-    refute inspect(header) =~ "private prompt"
+    assert header.prompt_title == "entire private prompt"
 
     File.write!(
       ctx.transcript,
@@ -87,7 +87,8 @@ defmodule FermixCore.Coding.SourcesTest do
       [:append]
     )
 
-    assert {:ok, %{title: "Check retries"}} = Transcript.header(ctx.transcript)
+    assert {:ok, %{title: "Check retries"} = named} = Transcript.header(ctx.transcript)
+    refute inspect(named) =~ "private prompt"
     # One transcript the computer cannot read yet leaves the page whole.
     other = String.replace(ctx.transcript, @id, "1a2b3c4d-0001-4e5f-8a9b-0c1d2e3f4a09")
     File.write!(other, "{\"type\":\"us")
@@ -172,7 +173,96 @@ defmodule FermixCore.Coding.SourcesTest do
     end
   end
 
-  test "a Claude header captures the latest real prompt ID, never a tool result, sidechain or prompt text",
+  # A transcript of `rows`, each a row of this session in the checkout.
+  defp written(ctx, rows) do
+    base = %{"sessionId" => @id, "cwd" => ctx.project}
+    File.write!(ctx.transcript, Enum.map(rows, &[Jason.encode!(Map.merge(base, &1)), "\n"]))
+    assert {:ok, header} = Transcript.header(ctx.transcript)
+    header
+  end
+
+  defp said(content, fields \\ %{}),
+    do: Map.merge(%{"type" => "user", "message" => %{"content" => content}}, fields)
+
+  test "a Claude title is the owner's or the agent's before it is a prompt's, and says whose",
+       ctx do
+    made = %{"type" => "ai-title", "aiTitle" => "Retry fix"}
+    named = %{"type" => "custom-title", "customTitle" => "Orchard"}
+    prompt = said("Fix the retries")
+
+    assert %{title: nil, prompt_title: "Fix the retries", generated: false} =
+             written(ctx, [prompt])
+
+    header = written(ctx, [prompt, made])
+    assert %{title: "Retry fix", prompt_title: nil, generated: true} = header
+    header = written(ctx, [prompt, named, made])
+    assert %{title: "Orchard", prompt_title: nil, generated: false} = header
+    # A name taken away again is none.
+    header = written(ctx, [prompt, named, %{named | "customTitle" => " "}])
+    assert %{title: nil, prompt_title: "Fix the retries", generated: false} = header
+  end
+
+  test "the first prompt is the first thing the owner said, never what Claude Code wrote around it",
+       ctx do
+    image = %{"type" => "image", "source" => %{"type" => "base64", "data" => "aW1n"}}
+    text = &%{"type" => "text", "text" => &1}
+
+    around = [
+      said("Injected context", %{"isMeta" => true}),
+      said("A helper's instruction", %{"isSidechain" => true}),
+      said("A summary of what came before", %{"isCompactSummary" => true}),
+      said("A helper finished", %{"origin" => %{"kind" => "task-notification"}}),
+      said([%{"type" => "tool_result", "content" => "Output"}]),
+      said("[Request interrupted by user]"),
+      said([text.("[Request interrupted by user for tool use]")]),
+      said(
+        "<command-name>/model</command-name>\n  <command-message>model</command-message>\n" <>
+          "  <command-args></command-args>"
+      ),
+      said("<local-command-stdout>Set the model\nto another</local-command-stdout>"),
+      said("<bash-input>ls</bash-input>"),
+      said("<bash-stdout>notes.txt</bash-stdout><bash-stderr></bash-stderr>"),
+      said([text.("<ide_opened_file>notes.txt is open</ide_opened_file>")]),
+      said([image])
+    ]
+
+    assert %{title: nil, prompt_title: nil} = written(ctx, around)
+
+    for {content, title} <- [
+          {"\n\nFix the retries\nand the tests", "Fix the retries"},
+          {[image, text.("Fix the retries")], "Fix the retries"},
+          {[text.("<ide_selection>a line</ide_selection>"), text.("Fix this line")],
+           "Fix this line"},
+          {"<system-reminder>\nA note\n</system-reminder>\nFix the retries", "Fix the retries"},
+          {"<b>bold</b> shows as text", "<b>bold</b> shows as text"},
+          {"<command-name> is not closed", "<command-name> is not closed"}
+        ] do
+      rows = around ++ [said(content), said("A later prompt")]
+      assert %{title: nil, prompt_title: ^title} = written(ctx, rows)
+    end
+  end
+
+  test "a first prompt's title shows no secret, in a Claude transcript or a Codex list", ctx do
+    prompt = "export GITHUB_TOKEN=ghp_#{String.duplicate("Zq7", 12)} then deploy"
+    title = "export [REDACTED:env] then deploy"
+    assert %{prompt_title: ^title} = written(ctx, [said(prompt)])
+
+    source = %{ctx.source | vendor: "codex"}
+    row = %{"id" => "a", "cwd" => ctx.project, "updatedAt" => 1, "preview" => prompt}
+
+    assert {:ok, [%{prompt_title: ^title}], _} =
+             Sources.codex_page(source, Sources.codex_params(nil), %{"data" => [row]}, ctx.opts)
+  end
+
+  test "a later prompt is never taken for a first one the header's opening does not hold", ctx do
+    long = said(String.duplicate("a", 140_000))
+    assert %{title: nil, prompt_title: nil} = written(ctx, [long, said("A later prompt")])
+    # The opening alone holds it, however long the session grew.
+    grown = [said("Fix the retries"), long, said("A later prompt")]
+    assert %{title: nil, prompt_title: "Fix the retries"} = written(ctx, grown)
+  end
+
+  test "a Claude header captures the latest real prompt ID, never a tool result or a sidechain",
        ctx do
     user = Jason.decode!(user(ctx))
 
@@ -187,8 +277,7 @@ defmodule FermixCore.Coding.SourcesTest do
     ]
 
     File.write!(ctx.transcript, Enum.map(rows, &[Jason.encode!(&1), "\n"]))
-    assert {:ok, %{native_turn: "second"} = header} = Transcript.header(ctx.transcript)
-    refute inspect(header) =~ "private prompt"
+    assert {:ok, %{native_turn: "second"}} = Transcript.header(ctx.transcript)
   end
 
   test "only native file identity is trusted and title reads stay bounded", ctx do
@@ -202,7 +291,7 @@ defmodule FermixCore.Coding.SourcesTest do
     assert {:error, _} = Transcript.header(link)
   end
 
-  test "Codex covers every source kind, both archive states and never copies preview text", ctx do
+  test "Codex covers every source kind and both archive states", ctx do
     source = %{ctx.source | vendor: "codex"}
     params = Sources.codex_params(nil)
     assert params["limit"] == 50
@@ -216,7 +305,6 @@ defmodule FermixCore.Coding.SourcesTest do
     data = [
       %{
         "id" => @id,
-        "preview" => "private task",
         "cwd" => ctx.project,
         "source" => "vscode",
         "status" => %{"type" => "active"},
@@ -229,12 +317,34 @@ defmodule FermixCore.Coding.SourcesTest do
 
     assert row.holder == "external"
     assert row.source == "vscode"
-    refute inspect(row) =~ "private task"
     archived = Sources.codex_params(next)
     assert archived["archived"]
 
     assert {:ok, [%{archived: true}], nil} =
              Sources.codex_page(source, archived, %{"data" => data}, ctx.opts)
+  end
+
+  test "a Codex thread with no name offers its first message's, the preview Codex lists", ctx do
+    source = %{ctx.source | vendor: "codex"}
+    base = %{"cwd" => ctx.project, "updatedAt" => 1}
+    preview = "\n  Fix the retries \nand the tests"
+
+    data = [
+      Map.merge(base, %{"id" => "a", "name" => nil, "preview" => preview}),
+      Map.merge(base, %{"id" => "b", "name" => "Retry fix", "preview" => preview}),
+      Map.merge(base, %{"id" => "c", "preview" => ""}),
+      Map.merge(base, %{"id" => "d", "preview" => nil})
+    ]
+
+    assert {:ok, rows, _} =
+             Sources.codex_page(source, Sources.codex_params(nil), %{"data" => data}, ctx.opts)
+
+    assert Enum.map(rows, &{&1.native_id, &1.title, &1.prompt_title}) == [
+             {"a", nil, "Fix the retries"},
+             {"b", "Retry fix", nil},
+             {"c", nil, nil},
+             {"d", nil, nil}
+           ]
   end
 
   test "Codex names no hold another app-server cannot see, so only its resume arbitrates", ctx do
@@ -385,6 +495,28 @@ defmodule FermixCore.Coding.SourcesTest do
     assert %{"Later" => %{folder_id: found}} = rows(store, ctx)
     refute found == gone
   end
+
+  test "a session listed under a stand-in is read again by each full scan until it has a title",
+       ctx do
+    File.write!(ctx.transcript, titled(ctx, @id, nil))
+    {store, _list, opts} = scanning(ctx)
+    # As a look that read no prompt left it: its title a stand-in, its mark
+    # the transcript's own.
+    {:ok, row} = Sources.claude_entry(ctx.transcript, ctx.source, [], ctx.opts)
+    page = {:page, ctx.source, [%{row | prompt_title: nil}], nil, :complete}
+    assert {:ok, 1} = MachineStore.operation({:catalog, page}, server: store)
+    assert %{"Claude Code session" => _} = rows(store, ctx)
+
+    assert {{:ok, %{changed: 1}}, [_]} =
+             headers_read(fn -> Sources.scan(ctx.source, store, opts) end)
+
+    assert %{"entire private prompt" => _} = rows(store, ctx)
+
+    assert {{:ok, %{changed: 0}}, []} =
+             headers_read(fn -> Sources.scan(ctx.source, store, opts) end)
+  end
+
+  defp titled(ctx, id, nil), do: String.replace(user(ctx), @id, id)
 
   defp titled(ctx, id, title),
     do: String.replace(user(ctx), @id, id) <> custom_title(id, title)

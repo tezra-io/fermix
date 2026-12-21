@@ -36,13 +36,15 @@ defmodule FermixCoding.Wire do
 
   # A control the provider no longer takes, and the word for why. The turn
   # runs on: an answer to a request already resolved or withdrawn, a steer
-  # or an interrupt while no native turn runs that would take it, or the
-  # name a new session sent its CLI, which the CLI refused.
+  # or an interrupt while no native turn runs that would take it, the name a
+  # new session sent its CLI, which the CLI refused, or the title it asked
+  # its CLI for, which the CLI did not make.
   @rejections %{
     "answer" => "already_resolved",
     "steer" => "not_steerable",
     "interrupt" => "not_running",
-    "rename" => "rename_refused"
+    "rename" => "rename_refused",
+    "title" => "title_refused"
   }
 
   # How the worker opens a CLI: an interactive Code session, a one-shot

@@ -1472,6 +1472,90 @@ defmodule FermixCoding.ClaudeTest do
     assert {:ok, ^done, []} = Claude.native(done, renamed(key, "success"))
   end
 
+  # A new session opened to be titled by Claude Code itself, from `words`,
+  # its first message sent.
+  defp titling(words) do
+    {s, id, init} = opened("manual", %{}, %{"title_from" => words})
+    assert {:ok, s, [{:event, %{"type" => "bound"}}]} = Claude.native(s, init)
+
+    assert {:ok, s, [{:write, %{"type" => "user"}}, {:write, asked}]} =
+             Claude.control(s, %{"type" => "send", "text" => words <> "\n\nAttached files"})
+
+    assert %{"type" => "control_request", "request_id" => key, "request" => request} = asked
+
+    assert request == %{
+             "subtype" => "generate_session_title",
+             "description" => words,
+             "persist" => true
+           }
+
+    assert {:ok, s, [{:event, %{"type" => "started"}}]} = Claude.native(s, follow_up(id))
+    {s, id, key}
+  end
+
+  # Claude Code's answer that it made no title, as 2.1.354 gives it.
+  defp untitled(key),
+    do: put_in(renamed(key, "success"), ["response", "response"], %{"title" => nil})
+
+  @title_refused {:event,
+                  %{"type" => "rejected", "control" => "title", "reason" => "title_refused"}}
+
+  test "a new session asks Claude Code for its title beside its first message, once" do
+    {s, id, key} = titling("Check the totals")
+    # No title is an answer like any other: nothing for the engine to hear.
+    assert {:ok, s, []} = Claude.native(s, untitled(key))
+    assert {:ok, idle, [_, {:event, %{"idle" => true}}]} = Claude.native(s, answered(id, 30))
+
+    assert {:ok, _, [{:write, %{"type" => "user"}}]} =
+             Claude.control(idle, %{"type" => "send", "text" => "Again"})
+  end
+
+  test "a title Claude Code refuses to make is the engine's to hear, and the turn runs on" do
+    {s, id, key} = titling("Check the totals")
+    assert {:ok, s, [@title_refused]} = Claude.native(s, renamed(key, "error"))
+    assert {:ok, %{stage: :idle}, _} = Claude.native(s, answered(id, 30))
+  end
+
+  test "a title still being made keeps the session loaded, and its answer is taken at rest" do
+    {s, id, key} = titling("Check the totals")
+
+    assert {:ok, %{stage: :idle} = idle, [_, {:event, %{"idle" => true} = result}]} =
+             Claude.native(s, answered(id, 30))
+
+    refute Map.has_key?(result, "name")
+    changed = %{"type" => "system", "subtype" => "session_title_changed", "session_id" => id}
+    assert {:ok, ^idle, []} = Claude.native(idle, changed)
+
+    for {answer, heard} <- [{untitled(key), []}, {renamed(key, "error"), [@title_refused]}] do
+      assert {:ok, %{stage: :idle} = rested, ^heard} = Claude.native(idle, answer)
+
+      assert {:ok, %{stage: :sent}, [{:write, %{"type" => "user"}}]} =
+               Claude.control(rested, %{"type" => "send", "text" => "Again"})
+    end
+  end
+
+  test "a title made during a later turn is taken there, and that turn rests too" do
+    {s, id, key} = titling("Check the totals")
+    assert {:ok, idle, _} = Claude.native(s, answered(id, 30))
+
+    assert {:ok, next, [{:write, %{"type" => "user"}}]} =
+             Claude.control(idle, %{"type" => "send", "text" => "Again"})
+
+    assert {:ok, next, [{:event, %{"type" => "started"}}]} = Claude.native(next, follow_up(id))
+    assert {:ok, %{stage: :idle}, _} = Claude.native(next, answered(id, 5))
+    assert {:ok, next, [@title_refused]} = Claude.native(next, renamed(key, "error"))
+    assert {:ok, %{stage: :idle}, _} = Claude.native(next, answered(id, 5))
+  end
+
+  test "a title still being made keeps loaded no session that would not rest without it" do
+    {s, id, _key} = titling("Check the totals")
+    assert {:ok, s, []} = Claude.native(s, helper(id, "b1", %{"task_type" => "local_bash"}))
+    assert {:ok, %{stage: :done}, [_, {:event, result}]} = Claude.native(s, answered(id, 30))
+    refute Map.has_key?(result, "idle")
+    # Its title is Claude Code's own to give, so no name went unanswered.
+    refute Map.has_key?(result, "name")
+  end
+
   test "a background task, a stop or a queued report leaves the session unloaded" do
     for extra <- [%{"task_type" => "local_bash"}, %{"spawn_depth" => 2}] do
       {s, id} = running()

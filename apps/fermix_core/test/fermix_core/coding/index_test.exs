@@ -143,8 +143,7 @@ defmodule FermixCore.Coding.IndexTest do
     File.write!(file(ctx), initial(ctx))
     for _ <- 1..100, do: Index.hint(ctx.index, s, file(ctx))
     assert_receive {:reported, ^s, {:ok, %{changed: 1}}}, 10_000
-    assert [first] = list(ctx)
-    refute inspect(first) =~ "personal prompt"
+    assert [%{title: "personal prompt"} = first] = list(ctx)
 
     File.write!(
       file(ctx),

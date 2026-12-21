@@ -80,14 +80,13 @@ defmodule FermixCoding.Claude do
   defp home(%{"env" => %{"HOME" => "/" <> _ = home}}), do: home
   defp home(_spec), do: nil
 
-  # A new session's name, if the engine gives one, goes in with its first
-  # message (`named/2`).
+  # What the engine opens a new session with for its name, if anything, goes
+  # in with its first message (`named/2`).
   @impl true
   def control(%{stage: :cold} = s, %{"type" => "open", "native_id" => id} = open)
       when is_nil(id) or id == s.id do
     key = Driver.token()
-    name = open["title"]
-    {:ok, %{s | stage: :opening, open: key, name: name}, [request(key, "initialize")]}
+    {:ok, %{s | stage: :opening, open: key, name: name(open)}, [request(key, "initialize")]}
   end
 
   # A retained session takes the next send as a turn of its own. While a
@@ -156,15 +155,27 @@ defmodule FermixCoding.Claude do
   defp sent(%{own_turn: :running} = s, user), do: {:ok, %{s | prompt: user}, []}
   defp sent(s, user), do: named(%{s | stage: :sent}, [{:write, user}])
 
+  # A name the engine gives (`title`) becomes the session's own. Words to
+  # title it from (`title_from`) ask Claude Code to make a title and keep it
+  # with the session, which it does unasked only in its own terminal. Each is
+  # the control its refusal names (`Wire.rejection/1`) and its request.
+  defp name(%{"title" => title}) when is_binary(title),
+    do: {"rename", "rename_session", %{"title" => title}}
+
+  defp name(%{"title_from" => words}) when is_binary(words),
+    do: {"title", "generate_session_title", %{"description" => words, "persist" => true}}
+
+  defp name(_open), do: nil
+
   # A new session's name follows its first message, as a session Claude Code
   # holds no message of yet has nothing to keep a name with, and the turn
   # never waits for its answer (`native/2`).
   defp named(%{name: nil} = s, writes), do: {:ok, s, writes}
 
-  defp named(s, writes) do
+  defp named(%{name: {control, subtype, fields}} = s, writes) do
     key = Driver.token()
-    rename = request(key, "rename_session", %{"title" => s.name})
-    {:ok, %{s | name: nil, naming: key}, writes ++ [rename]}
+    asked = request(key, subtype, fields)
+    {:ok, %{s | name: nil, naming: {key, control}}, writes ++ [asked]}
   end
 
   defp request(key, subtype, fields \\ %{}),
@@ -179,18 +190,19 @@ defmodule FermixCoding.Claude do
   @impl true
   def native(%{stage: :done} = s, _frame), do: {:ok, s, []}
 
-  # The answer to a new session's name, whenever it comes: the engine hears
-  # of a refusal, and the turn runs on either way.
-  def native(%{naming: key} = s, %{
+  # The answer to a new session's name, whenever it comes, a session at rest
+  # included: the engine hears of a refusal, and the turn runs on either way.
+  # A title it could not make is a success that names none, and one it made
+  # is never read here: the engine reads a session's title from its transcript.
+  def native(%{naming: {key, control}} = s, %{
         "type" => "control_response",
         "response" => %{"request_id" => key} = answer
-      })
-      when is_binary(key) do
+      }) do
     answered = %{s | naming: nil}
 
     if answer["subtype"] == "success",
       do: {:ok, answered, []},
-      else: Driver.rejected(answered, "rename")
+      else: Driver.rejected(answered, control)
   end
 
   # A retained session waits for its next send. A turn it starts on its
@@ -531,11 +543,13 @@ defmodule FermixCoding.Claude do
 
   # Nothing of the turn runs on: no task, question, stop or unanswered name.
   # The session can take the next send as it is, so the result says it may
-  # stay loaded.
+  # stay loaded. A title Claude Code is still making takes a model call of
+  # its own that can outlast a short turn and holds up no send, so the
+  # session rests while it is made.
   defp quiet?(s),
     do:
       s.tasks == %{} and s.pending == %{} and not s.stopped and not s.review and
-        is_nil(s.naming)
+        not unnamed?(s)
 
   defp rest(s, usage) do
     done = {:event, %{"type" => "result", "outcome" => "completed", "idle" => true}}
@@ -571,10 +585,13 @@ defmodule FermixCoding.Claude do
     {:ok, %{s | stage: :done}, counts(added(s.usage, usage)) ++ [done]}
   end
 
-  # A turn that ends before Claude Code answered the session's name says
-  # so, for the engine's log: the session is not kept loaded for it.
-  defp unnamed(%{naming: nil}, result), do: result
-  defp unnamed(_s, result), do: Map.put(result, "name", "unanswered")
+  # A turn that ends before Claude Code answered the name the engine gave
+  # the session says so, for the engine's log: the session is not kept
+  # loaded for it.
+  defp unnamed(s, result),
+    do: if(unnamed?(s), do: Map.put(result, "name", "unanswered"), else: result)
+
+  defp unnamed?(s), do: match?({_key, "rename"}, s.naming)
 
   # Each result counts its own turn's tokens.
   defp added(nil, usage), do: usage

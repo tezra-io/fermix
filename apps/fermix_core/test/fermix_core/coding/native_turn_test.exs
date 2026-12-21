@@ -231,6 +231,17 @@ defmodule FermixCore.Coding.NativeTurnTest do
         "usage" => %{"input_tokens" => 10, "output_tokens" => 4}
       })
 
+  # How Claude Code opens a turn, as `:started` opens the first.
+  defp claude_opened(ctx) do
+    claude(%{
+      "type" => "system",
+      "subtype" => "init",
+      "cwd" => PathPolicy.canonical_path(ctx.project),
+      "permissionMode" => "default",
+      "model" => "fixture-model"
+    })
+  end
+
   defp codex(method, params),
     do: %{"method" => method, "params" => Map.put(params, "threadId", "thread-A")}
 
@@ -802,44 +813,124 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert Jason.encode!(sent) =~ "And the tax"
   end
 
-  test "a new Claude session takes its prompt's title as its name, answered while its turn runs",
+  test "a new Claude session asks Claude Code for its title, and shows its prompt's until then",
        ctx do
     steps = [:handshake, :started, {:frame, claude_result()}, {:read, "next"}]
     {id, _pid} = retained(ctx, steps, "claude")
     assert [%{"type" => "user"}] = lines(ctx, "sent")
+    assert [%{"type" => "control_request", "request" => asked}] = lines(ctx, "renamed")
 
-    assert [
-             %{
-               "type" => "control_request",
-               "request" => %{"subtype" => "rename_session", "title" => "Check the totals"}
-             }
-           ] = lines(ctx, "renamed")
+    assert asked == %{
+             "subtype" => "generate_session_title",
+             "description" => "Check the totals",
+             "persist" => true
+           }
 
-    assert %{"title" => "Check the totals"} = detail(ctx, id)
+    # Claude Code made none, which is an answer like any other.
+    assert %{"title" => "Check the totals", "failure" => nil} = detail(ctx, id)
   end
 
-  for agent <- ["claude", "codex"] do
-    test "a new #{agent} session's turn never waits for its name, and an unanswered one is said once",
-         ctx do
-      agent = unquote(agent)
-      ended = if agent == "claude", do: claude_result(), else: done("turn-A")
-      steps = [:handshake, {:started, :unanswered}, {:frame, ended}, {:read, "rest"}]
+  # What the log says of turn `turn`'s new name.
+  defp said(log, turn),
+    do: log |> String.split("\n") |> Enum.filter(&(&1 =~ turn and &1 =~ ~r/name|title/))
 
-      log =
-        ExUnit.CaptureLog.capture_log(fn ->
-          receipt = start(ctx, agent, steps)
-          id = receipt["task_id"]
-          assert_receive {:coding_activity, _, ^id, :completed}, 15_000
-          send(self(), {:turn, id, receipt["turn_id"]})
-        end)
+  # Tells the test each message its owner takes up.
+  defp handled(test, {:in, message}, _state) do
+    send(test, {:handled, message})
+    test
+  end
 
-      assert_received {:turn, id, turn}
-      assert %{"last_result" => "completed", "failure" => nil} = detail(ctx, id)
-      assert [_name] = lines(ctx, "renamed")
-      # The session is not kept loaded, and the log says why.
-      assert [line] = log |> String.split("\n") |> Enum.filter(&(&1 =~ turn and &1 =~ "name"))
-      assert line =~ "[warning]" and line =~ agent and line =~ "not answered"
-    end
+  defp handled(test, _event, _state), do: test
+
+  # The next Send to Claude task `id`. The script answers no `claude agents`,
+  # so the claim that names a session's holder is left out.
+  defp again(ctx, id, steps) do
+    prepare = CodingDriver.provider("claude", steps, %{resume_claim: false})
+    s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, prepare)}
+    rev = detail(ctx, id)["revision"]
+    fields = %{"intent" => "continue", "task_id" => id, "text" => "And the tax"}
+    Service.call(s, request(s, "turn", Map.put(fields, "expected_rev", rev)))
+  end
+
+  test "a title Claude Code is still making leaves the session loaded, and is taken in a later turn",
+       ctx do
+    steps = [
+      :handshake,
+      {:started, :unanswered},
+      {:frame, claude_result()},
+      {:read, "next"},
+      {:frame, claude_opened(ctx)},
+      {:named, :accepted},
+      {:frame, claude_result()},
+      {:read, "end"}
+    ]
+
+    {id, pid} = retained(ctx, steps, "claude")
+    assert [_asked] = lines(ctx, "renamed")
+    assert {:ok, _} = again(ctx, id, steps)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    # The owner publishes the outcome before it takes its idle value: sync on it first.
+    assert %{rest: {:idle, _}} = :sys.get_state(pid)
+    # The second Send reached the first one's process.
+    assert [%{"type" => "user"} = sent] = lines(ctx, "next")
+    assert Jason.encode!(sent) =~ "And the tax"
+    assert %{"title" => "Check the totals", "failure" => nil} = detail(ctx, id)
+  end
+
+  test "a title Claude Code refuses between turns is logged once, and the session stays loaded",
+       ctx do
+    # The refusal waits at a gate the test opens once the session rests.
+    gate = Path.join(ctx.project, "gate")
+    {_out, 0} = System.cmd("mkfifo", [gate])
+
+    steps = [
+      :handshake,
+      {:started, :unanswered},
+      {:frame, claude_result()},
+      {:gate, "gate"},
+      {:named, :refused},
+      {:read, "next"},
+      {:frame, claude_opened(ctx)},
+      {:frame, claude_result()},
+      {:read, "end"}
+    ]
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        {id, pid} = retained(ctx, steps, "claude")
+        %{r: %{turn_id: turn}, stream: %{ref: ref}} = :sys.get_state(pid)
+        :ok = :sys.install(pid, {&handled/3, self()})
+        {:ok, opened} = File.open(gate, [:write, :raw])
+        :ok = File.close(opened)
+        assert_receive {:handled, {:command_host_data, ^ref, _refusal}}, 15_000
+        assert %{rest: {:idle, _}} = :sys.get_state(pid)
+        assert {:ok, _} = again(ctx, id, steps)
+        assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+        assert {^pid, _} = owner(ctx, id)
+        send(self(), {:turn, turn})
+      end)
+
+    assert_received {:turn, turn}
+    assert [%{"type" => "user"}] = lines(ctx, "next")
+    assert [line] = said(log, turn)
+    assert line =~ "[warning]" and line =~ "claude" and line =~ "title_refused"
+    refute line =~ "invented refusal"
+  end
+
+  test "a title Claude Code refuses while its turn runs is logged once, and the turn runs on",
+       ctx do
+    steps = [:handshake, {:started, :refused}, {:frame, claude_result()}, {:read, "rest"}]
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        {_id, pid} = retained(ctx, steps, "claude")
+        send(self(), {:turn, :sys.get_state(pid).r.turn_id})
+      end)
+
+    assert_received {:turn, turn}
+    assert [line] = said(log, turn)
+    assert line =~ "[warning]" and line =~ "claude" and line =~ "title_refused"
+    refute line =~ "invented refusal"
   end
 
   test "a new Codex thread takes its prompt's title as its name beside its first turn", ctx do
@@ -850,25 +941,55 @@ defmodule FermixCore.Coding.NativeTurnTest do
              lines(ctx, "renamed")
   end
 
-  for agent <- ["claude", "codex"] do
-    test "a name #{agent} refuses is logged once, and the turn runs on to its end", ctx do
-      agent = unquote(agent)
-      ended = if agent == "claude", do: claude_result(), else: done("turn-A")
-      steps = [:handshake, {:started, :refused}, {:frame, ended}, {:read, "rest"}]
+  test "a new Codex thread's name shows no secret its prompt holds", ctx do
+    prompt = "export GITHUB_TOKEN=ghp_#{String.duplicate("Zq7", 12)} then deploy"
+    id = start(ctx, "codex", resident(), prompt)["task_id"]
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    name = "export [REDACTED:env] then deploy"
+    assert %{"title" => ^name} = detail(ctx, id)
+    assert [%{"params" => %{"name" => ^name}}] = lines(ctx, "renamed")
+  end
 
-      log =
-        ExUnit.CaptureLog.capture_log(fn ->
-          receipt = start(ctx, agent, steps)
-          id = receipt["task_id"]
-          assert_receive {:coding_activity, _, ^id, :completed}, 15_000
-          send(self(), {:turn, receipt["turn_id"]})
-        end)
+  test "a new Codex thread's turn never waits for its name, and an unanswered one is said once",
+       ctx do
+    steps = [
+      :handshake,
+      {:started, :unanswered},
+      {:frame, done("turn-A")},
+      {:read, "rest"}
+    ]
 
-      assert_received {:turn, turn}
-      assert [line] = log |> String.split("\n") |> Enum.filter(&(&1 =~ turn and &1 =~ "name"))
-      assert line =~ "[warning]" and line =~ agent and line =~ "rename_refused"
-      refute line =~ "invented refusal"
-    end
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        receipt = start(ctx, "codex", steps)
+        id = receipt["task_id"]
+        assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+        send(self(), {:turn, id, receipt["turn_id"]})
+      end)
+
+    assert_received {:turn, id, turn}
+    assert %{"last_result" => "completed", "failure" => nil} = detail(ctx, id)
+    assert [_name] = lines(ctx, "renamed")
+    # The session is not kept loaded, and the log says why.
+    assert [line] = said(log, turn)
+    assert line =~ "[warning]" and line =~ "codex" and line =~ "not answered"
+  end
+
+  test "a name Codex refuses is logged once, and the turn runs on to its end", ctx do
+    steps = [:handshake, {:started, :refused}, {:frame, done("turn-A")}, {:read, "rest"}]
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        receipt = start(ctx, "codex", steps)
+        id = receipt["task_id"]
+        assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+        send(self(), {:turn, receipt["turn_id"]})
+      end)
+
+    assert_received {:turn, turn}
+    assert [line] = said(log, turn)
+    assert line =~ "[warning]" and line =~ "codex" and line =~ "rename_refused"
+    refute line =~ "invented refusal"
   end
 
   test "a prompt with nothing to show names no session, and leaves the next request ID free",

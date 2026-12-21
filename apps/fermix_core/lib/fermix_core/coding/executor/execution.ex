@@ -13,6 +13,7 @@ defmodule FermixCore.Coding.Executor.Execution do
   alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Executor.Review
   alias FermixCore.Coding.Executor.Spec
+  alias FermixCore.Coding.Executor.Title
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Pages
   alias FermixCore.Harness.MachineStore
@@ -20,12 +21,7 @@ defmodule FermixCore.Coding.Executor.Execution do
 
   # How long a Send waits for a kept session to unload before it refuses.
   @unload_ms 30_000
-  # The most characters a title taken from a prompt shows, "…" included.
-  @title_length 80
   @untitled "New session"
-  # A line has something to show when it holds a character that is not
-  # whitespace, a control or a format character.
-  @shown ~r/[^\s\p{Cc}\p{Cf}]/u
 
   @spec start(map(), map()) :: {:ok, map()} | {:error, term()}
   def start(scope, %{"type" => "coding_turn"} = req) when is_map(scope) do
@@ -96,7 +92,7 @@ defmodule FermixCore.Coding.Executor.Execution do
        agent: req["agent"],
        folder_id: req["folder_id"],
        project_id: req["project_id"],
-       title: prompt_title(req["text"]),
+       title: Title.from_prompt(req["text"]) || @untitled,
        native_id: nil
      }}
   end
@@ -129,40 +125,9 @@ defmodule FermixCore.Coding.Executor.Execution do
 
   defp target(_s, _), do: {:error, :unsupported_operation}
 
-  @doc """
-  The title a session Fermix starts takes from its first prompt: the first
-  line with anything to show, each run of whitespace or control characters
-  one space, at most #{@title_length} characters as they show. A longer
-  line is cut at its last space within that, or at the limit when it has
-  none, and ends in "…". A prompt with nothing to show is "New session".
-  """
-  @spec prompt_title(String.t()) :: String.t()
-  def prompt_title(text) when is_binary(text) do
-    case text |> String.split(~r/\R/u) |> Enum.find(&Regex.match?(@shown, &1)) do
-      nil -> @untitled
-      line -> line |> String.replace(~r/[\s\p{Cc}]+/u, " ") |> String.trim() |> shortened()
-    end
-  end
-
   @doc "The title of a session whose prompt had nothing to show, which stands in for a name."
   @spec untitled() :: String.t()
   def untitled, do: @untitled
-
-  defp shortened(line) do
-    if String.length(line) <= @title_length do
-      line
-    else
-      room = String.slice(line, 0, @title_length)
-
-      words =
-        case :binary.matches(room, " ") do
-          [] -> String.slice(room, 0, @title_length - 1)
-          spaces -> binary_part(room, 0, spaces |> List.last() |> elem(0))
-        end
-
-      words <> "…"
-    end
-  end
 
   # A fork is built from its source's history, never from the spec its
   # source was built from.

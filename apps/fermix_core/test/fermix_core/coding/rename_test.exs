@@ -5,8 +5,8 @@ defmodule FermixCore.Coding.RenameTest do
   through a scripted Claude Code or Codex that records every frame it reads,
   and only then is the title the owner's.
 
-  Not async: a refusal is asserted logged exactly once, and another
-  module's log would land in the capture.
+  Not async: a refusal is asserted logged exactly once, and a title still
+  being made not at all, and another module's log would land in the capture.
   """
   use ExUnit.Case, async: false
   import ExUnit.CaptureLog
@@ -629,6 +629,85 @@ defmodule FermixCore.Coding.RenameTest do
              "revision" => rev,
              "updated_at" => before["updated_at"]
            }
+  end
+
+  # A Claude session Fermix started, whose title Claude Code is still making
+  # as its turn ends and which stays loaded, its transcript as the watcher
+  # read it then. Returns its task ID and live owner.
+  defp untitled(ctx) do
+    result = %{
+      "type" => "result",
+      "subtype" => "success",
+      "is_error" => false,
+      "session_id" => @session
+    }
+
+    steps = [:handshake, {:started, :unanswered}, {:frame, result}, {:read, "next"}]
+    s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, CodingDriver.provider("claude", steps))}
+
+    turn = %{
+      "text" => "Check the totals",
+      "intent" => "start",
+      "agent" => "claude",
+      "folder_id" => ctx.folder,
+      "expected_rev" => 0
+    }
+
+    assert {:ok, %{"task_id" => id}} = Service.call(s, request(s, "turn", turn))
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert [{kept, _}] = owner(s, id)
+    # The owner publishes the outcome before it takes its idle value: sync on it first.
+    assert %{rest: {:idle, _}} = :sys.get_state(kept)
+
+    # The session's own prompt, under the ID Fermix gave it.
+    prompt = ctx.project |> Path.join("sent") |> File.read!() |> Jason.decode!()
+    path = write_transcript(ctx, @session, stored(ctx, id).cwd)
+    File.write!(path, String.replace(File.read!(path), ~s("u1"), Jason.encode!(prompt["uuid"])))
+    watched(ctx)
+    {id, kept}
+  end
+
+  # An `ai-title` row as Claude Code's terminal writes one, `later` seconds
+  # from now, as the watcher reads it.
+  defp agent_titles(ctx, title, later) do
+    row = Jason.encode!(%{type: "ai-title", aiTitle: title, sessionId: @session}) <> "\n"
+    File.write!(transcript_path(ctx), row, [:append])
+    File.touch!(transcript_path(ctx), now() + later)
+    watched(ctx)
+  end
+
+  test "a title Claude Code writes after its turn reaches the row of a session Fermix keeps loaded, as no other app's write",
+       ctx do
+    {id, kept} = untitled(ctx)
+    before = shown(ctx, id)
+    assert %{"title" => "Check the totals", "activity" => "idle"} = before
+
+    # Long after the turn ended, where another app's write would show.
+    agent_titles(ctx, "Totals check", 30)
+    assert shown(ctx, id) == %{before | "title" => "Totals check"}
+    assert %{rest: {:idle, _}} = :sys.get_state(kept)
+  end
+
+  test "a title Claude Code has yet to make when its turn ends is nothing to log", ctx do
+    log =
+      capture_log(fn ->
+        {_id, kept} = untitled(ctx)
+        send(self(), {:turn, :sys.get_state(kept).r.turn_id})
+      end)
+
+    assert_received {:turn, turn}
+    assert log |> String.split("\n") |> Enum.filter(&(&1 =~ turn and &1 =~ ~r/name|title/)) == []
+  end
+
+  test "an owner's rename while Claude Code is still making the title wins over it", ctx do
+    {id, kept} = untitled(ctx)
+    ref = Process.monitor(kept)
+    assert {:ok, _} = rename(ctx, id, "Kiwi count")
+    assert_receive {:DOWN, ^ref, :process, ^kept, :normal}, 10_000
+    assert [_initialize, %{"request" => %{"title" => "Kiwi count"}}] = frames(ctx)
+
+    agent_titles(ctx, "Totals check", 0)
+    assert %{title: "Kiwi count"} = stored(ctx, id)
   end
 
   defp now, do: System.os_time(:second)

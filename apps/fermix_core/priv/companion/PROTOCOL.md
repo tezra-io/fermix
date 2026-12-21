@@ -1863,23 +1863,40 @@ every request made while a read runs shares the next one. A changed value
 reaches `coding_rows` and `coding_changes` as a row change. Show it as
 `fix/x · 2 changed`.
 A row change keeps the session's `revision` when only what the row shows
-changed: its `git` or a model's label (`model_label` and the others).
+changed: its `git`, a model's label (`model_label` and the others), the
+title the agent gives a session whose latest turn is Fermix's, or a first
+prompt's title in place of a stand-in (below).
 Adopt its fields as any row change's. The revision is what an action
 carries and the computer checks (a Send, a Stop, an answer, a steer or a
 review), and only what such an action depends on moves it, so a revision
 read before a display change still holds, and pages read after it answer
 the same one.
 A session Fermix starts is titled from the first line of its first prompt
-until the agent's own title or the owner's rename replaces it. That title,
-like the one a build or a fork starts with, is also the CLI's own name for
-the new session: the engine sends it to Claude Code or Codex beside the
-first message and never waits for the answer, so the CLI's own session list
-shows the same name. A title that only stands in for a name (`New session`,
-or `Codex session` and `Claude Code session` for a listed session the CLI
-named none) sends no name, and a name the CLI refuses changes nothing in
-Code; the engine logs it and the turn runs on. A session takes the agent's
-latest title until the owner renames it; an owner's title stays. Pinning,
-archiving or grouping a session leaves its title to the agent.
+until the agent's own title or the owner's rename replaces it. Claude Code
+makes that title itself: beside the first message the engine asks it to
+title the session from the opening of the prompt, as it titles a session
+started at its terminal. The turn never waits for the title, which can
+land while it runs, after it ended or in a later one. The row takes it once
+Claude Code has written it to the session's transcript, as a change that
+shows no other app at work and moves no `updated_at`, unless another app
+holds the session by then. When Claude Code makes none, or the session
+unloads before it has, the prompt's title stays.
+Codex makes none, so a new thread takes the prompt's title as its own name,
+and a build or a fork takes the title it starts with as its name in either
+CLI: the engine sends the name beside the first message and never waits for
+the answer either. A title or a name the CLI refuses changes nothing in
+Code; the engine logs it and the turn runs on.
+A listed session its CLI named none is titled from its first prompt too,
+until the CLI names it. A title from a prompt shows a marker such as
+`[REDACTED:env]` in place of what the engine recognises as a secret, and so
+does the name a new Codex thread takes from it.
+A title only stands in for a name when the computer
+reads no prompt with anything to show: `New session` for one Fermix starts,
+`Codex session` or `Claude Code session` for a listed one, which takes its
+prompt's title once the computer reads one. A stand-in is never sent to the
+CLI as a name. A session takes the agent's latest title until the owner
+renames it; an owner's title stays, also when Claude Code's lands after it.
+Pinning, archiving or grouping a session leaves its title to the agent.
 A row no longer carries `source`, the agent's own word for where a session
 came from; a helper's row from `coding_children` keeps it. `holder` is one
 of `managed`, `external`, `idle` and `unknown`. `external` means another

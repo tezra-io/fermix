@@ -214,10 +214,11 @@ defmodule FermixCore.Coding.Store.Schema do
   end
 
   @doc """
-  When Fermix last named a session in its CLI (`Executor.Rename`), in
-  seconds; while a rename runs, when its deadline ends. The CLI's own write
-  of the name before then is Fermix's, as a turn's own tail is. NULL for a
-  session never renamed there.
+  When Fermix last named a session in its CLI (`Executor.Rename`), or Claude
+  Code last wrote a title it made for a session Fermix runs
+  (`Inventory.merge/4`), in seconds; while a rename runs, when its deadline
+  ends. The CLI's own write of the name or title before then is Fermix's, as
+  a turn's own tail is. NULL for a session with neither.
   """
   @spec rename_marks() :: String.t()
   def rename_marks, do: "ALTER TABLE coding_tasks ADD COLUMN renamed_at INTEGER;"

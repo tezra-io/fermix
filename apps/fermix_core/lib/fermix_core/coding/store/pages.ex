@@ -8,9 +8,9 @@ defmodule FermixCore.Coding.Store.Pages do
 
   # Another app wrote to a session in the last minute: its native file
   # grew more than a few seconds after Fermix's own last write there ended,
-  # a turn or a rename at its CLI (`renamed_at`), since the agent itself
-  # writes a few rows after its result. `?1` is the time it is read at, the
-  # first parameter of every query that holds it.
+  # a turn, or a name its CLI took from Fermix or made for it (`renamed_at`),
+  # since the agent itself writes a few rows after its result. `?1` is the
+  # time it is read at, the first parameter of every query that holds it.
   @written_s 60
   @own_tail_s 5
   @written """

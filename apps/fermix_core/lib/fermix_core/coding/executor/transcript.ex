@@ -1,14 +1,22 @@
 defmodule FermixCore.Coding.Executor.Transcript do
   @moduledoc """
-  Bounded Claude transcript headers. The first and last 64 KiB are
-  independent windows. Only explicit titles qualify for the session list.
-  A prompt or the vendor's preview never becomes a title.
+  Bounded Claude transcript headers. A transcript of up to 128 KiB is read
+  whole, a longer one as its first and last 64 KiB, which are independent
+  windows. A session's title is the one its transcript names, the owner's
+  before the one Claude Code made. One that names none offers its first
+  prompt's (`Title`), never read from the last window, so a later prompt is
+  never taken for the first.
   """
   alias FermixCoding.Items
+  alias FermixCore.Coding.Executor.Title
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Sandbox.PathPolicy
   @window 65_536
   @filename ~r/\A[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\.jsonl\z/
+  # What Claude Code puts before the owner's own words in a prompt: a command
+  # and its output, an editor's context, a reminder. Each is an element whose
+  # name has a hyphen or an underscore, as no HTML the owner writes about has.
+  @added ~r/\A(?:\s*<([a-z]+(?:[-_][a-z]+)+)(?:\s[^>]*)?>.*?<\/\1>)+/s
   @helper_meta ~r/\Aagent-(a[0-9a-f]{16})\.meta\.json\z/
   @spec name?(String.t()) :: boolean()
   def name?(name) when is_binary(name), do: Regex.match?(@filename, name)
@@ -97,22 +105,22 @@ defmodule FermixCore.Coding.Executor.Transcript do
   end
 
   defp read(fd, stat, path) do
-    with {:ok, records, n} <- windows(fd, stat.size),
-         {:ok, rows} <- parse(records),
+    with {:ok, head, tail, n} <- windows(fd, stat.size),
+         {:ok, opening, rows} <- parse(head, tail),
          :ok <- identity(path, rows),
-         {:ok, meta} <- metadata(path, rows, stat) do
+         {:ok, meta} <- metadata(path, opening, rows, stat) do
       {:ok, Map.put(meta, :read_bytes, n)}
     end
   end
 
   defp windows(fd, n) when n <= 2 * @window do
-    with {:ok, data} <- read_at(fd, 0, n), do: {:ok, complete(data), n}
+    with {:ok, data} <- read_at(fd, 0, n), do: {:ok, complete(data), [], n}
   end
 
   defp windows(fd, n) do
     with {:ok, head} <- read_at(fd, 0, @window),
          {:ok, tail} <- read_at(fd, n - @window, @window) do
-      {:ok, complete(head) ++ Enum.drop(complete(tail), 1), 2 * @window}
+      {:ok, complete(head), Enum.drop(complete(tail), 1), 2 * @window}
     end
   end
 
@@ -126,12 +134,18 @@ defmodule FermixCore.Coding.Executor.Transcript do
 
   defp complete(bytes), do: bytes |> :binary.split("\n", [:global]) |> Enum.drop(-1)
 
-  defp parse([]), do: {:error, :partial}
+  # The rows of the first window, or of a transcript read whole, then every
+  # row read.
+  defp parse([], []), do: {:error, :partial}
 
-  defp parse(lines) do
-    records = for line <- lines, {:ok, row} <- [Jason.decode(line)], is_map(row), do: row
-    if records == [], do: {:error, :invalid_transcript}, else: {:ok, records}
+  defp parse(head, tail) do
+    opening = records(head)
+    rows = opening ++ records(tail)
+    if rows == [], do: {:error, :invalid_transcript}, else: {:ok, opening, rows}
   end
+
+  defp records(lines),
+    do: for(line <- lines, {:ok, row} <- [Jason.decode(line)], is_map(row), do: row)
 
   defp identity(path, rows) do
     id = Path.basename(path, ".jsonl")
@@ -204,10 +218,11 @@ defmodule FermixCore.Coding.Executor.Transcript do
     end)
   end
 
-  defp metadata(path, rows, stat) do
+  defp metadata(path, opening, rows, stat) do
     last = Enum.reverse(rows)
     cwd = Enum.find_value(last, & &1["relocatedCwd"]) || Enum.find_value(rows, & &1["cwd"])
-    title = Enum.find_value(last, & &1["customTitle"]) || Enum.find_value(last, & &1["aiTitle"])
+    custom = label(Enum.find_value(last, & &1["customTitle"]))
+    title = custom || label(Enum.find_value(last, & &1["aiTitle"]))
 
     if is_binary(cwd) and Path.type(cwd) == :absolute do
       {:ok,
@@ -215,7 +230,10 @@ defmodule FermixCore.Coding.Executor.Transcript do
          native_id: Path.basename(path, ".jsonl"),
          native_turn: last_user(last, Path.basename(path, ".jsonl")),
          cwd: cwd,
-         title: label(title),
+         title: title,
+         # Whether Claude Code made the title.
+         generated: is_binary(title) and is_nil(custom),
+         prompt_title: if(is_nil(title), do: first_prompt(opening)),
          source_path: path,
          model: model(last),
          updated_at: stat.mtime,
@@ -227,6 +245,24 @@ defmodule FermixCore.Coding.Executor.Transcript do
     end
   end
 
+  # The title of the first prompt that holds words of the owner's to show.
+  defp first_prompt(rows) do
+    Enum.find_value(rows, fn row -> if prompt?(row), do: Title.from_prompt(said(row)) end)
+  end
+
+  defp said(%{"message" => %{"content" => text}}) when is_binary(text), do: own(text)
+
+  defp said(%{"message" => %{"content" => blocks}}) do
+    words =
+      for %{"type" => "text", "text" => text} when is_binary(text) <- blocks,
+          not Items.interrupt?(text),
+          do: own(text)
+
+    Enum.join(words, "\n")
+  end
+
+  defp own(text), do: Regex.replace(@added, text, "")
+
   defp model(rows) do
     Enum.find_value(rows, fn
       %{"message" => %{"model" => value}} = row when is_binary(value) ->
@@ -237,7 +273,11 @@ defmodule FermixCore.Coding.Executor.Transcript do
     end)
   end
 
-  defp label(text) when is_binary(text), do: String.slice(String.trim(text), 0, 160)
+  defp label(text) when is_binary(text) do
+    shown = String.slice(String.trim(text), 0, 160)
+    if shown != "", do: shown
+  end
+
   defp label(_), do: nil
 
   defp origin(rows) do

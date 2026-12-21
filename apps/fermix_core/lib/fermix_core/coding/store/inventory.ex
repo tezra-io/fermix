@@ -15,11 +15,19 @@ defmodule FermixCore.Coding.Store.Inventory do
   # A session that keeps growing moves its row's time at most this often.
   @heartbeat_s 60
   # A session Fermix keeps loaded after its turn is Fermix's until it
-  # unloads, and one whose writer is fenced until the fence check proves its
-  # process gone: its own process is what another app's list or a read sees.
+  # unloads, its next turn's start included, and one whose writer is fenced
+  # until the fence check proves its process gone: its own process is what
+  # another app's list or a read sees.
   @held """
   SELECT 1 FROM coding_reservations g WHERE g.holder=coding_threads.thread_id
-    AND g.state IN ('idle','releasing','fenced')
+    AND (g.state IN ('idle','releasing','fenced') OR g.process_group IS NOT NULL)
+  """
+  # The latest native turn Fermix is known to have run on a thread. A turn
+  # has none until its CLI answers.
+  @own_turn """
+  SELECT native_turn FROM coding_turns WHERE task_id=coding_threads.task_id
+    AND thread_id=coding_threads.thread_id AND intent!='external' AND native_turn IS NOT NULL
+    ORDER BY seq DESC LIMIT 1
   """
   @title "CASE WHEN named=1 THEN title ELSE COALESCE(?1,title) END"
   @archived "CASE WHEN membership='discovered' THEN ?3 ELSE archived END"
@@ -263,19 +271,39 @@ defmodule FermixCore.Coding.Store.Inventory do
       row[:holder] || "unknown",
       bool(row[:quiet]),
       row[:source_path],
-      Protocol.digest(row)
+      fingerprint(row)
     ])
   end
 
   defp refresh(conn, s, row, task, thread, stamp, role, now) do
-    if stamp == Protocol.digest(row) do
+    with {:ok, prompted} <- prompt_title(conn, s, row, task, role),
+         {:ok, n} <- changed(conn, s, row, task, thread, stamp, role, now),
+         do: {:ok, prompted + n}
+  end
+
+  # A session listed before its first prompt was read, or before it had one,
+  # takes that prompt's title in place of the stand-in, its file changed or
+  # not.
+  defp prompt_title(conn, s, %{prompt_title: title}, task, "primary") when is_binary(title) do
+    sql = "UPDATE coding_tasks SET title=? WHERE task_id=? AND named=0 AND title=?"
+    DB.execute_changes(conn, sql, [title, task, untitled(s.vendor)])
+  end
+
+  defp prompt_title(_conn, _s, _row, _task, _role), do: {:ok, 0}
+
+  defp changed(conn, s, row, task, thread, stamp, role, now) do
+    if stamp == fingerprint(row) do
       {:ok, 0}
     else
       with {:ok, homed} <- rehome(conn, s, row, task, role),
+           {:ok, titled} <- own_title(conn, row, task, thread, role),
            {:ok, n} <- observed(conn, row, task, thread, role, now),
-           do: {:ok, homed + n}
+           do: {:ok, homed + titled + n}
     end
   end
+
+  # What makes a row news of its session: where its title came from does not.
+  defp fingerprint(row), do: Protocol.digest(Map.drop(row, [:prompt_title, :generated]))
 
   defp observed(conn, row, task, thread, role, now) do
     with {:ok, 0} <- own_observation(conn, row, thread),
@@ -336,6 +364,36 @@ defmodule FermixCore.Coding.Store.Inventory do
 
   defp released(_conn, _row, _task, _thread), do: {:ok, 0}
 
+  # The title the agent gave a session whose newest turn is Fermix's, which
+  # it may write long after that turn. Only what the row shows changed, so
+  # the session keeps its revision. One Claude Code made (`generated`) is the
+  # agent answering Fermix, so its write, the first time one is seen or
+  # whenever it says something new, is Fermix's own (`renamed_at`). In a
+  # session another app holds, the title is that app's write. A look that
+  # names a holder where Fermix's own process has the session (`@held`) saw
+  # that process, as `update_thread/3` reads it too.
+  defp own_title(conn, %{title: title} = row, task, thread, "primary") when is_binary(title) do
+    sql = """
+    UPDATE coding_tasks SET title=?1,
+      renamed_at=CASE WHEN ?2 THEN MAX(COALESCE(renamed_at,0),?3) ELSE renamed_at END
+    WHERE task_id=?4 AND named=0 AND (title!=?1 OR (?2 AND renamed_at IS NULL))
+      AND EXISTS (SELECT 1 FROM coding_threads WHERE thread_id=?5 AND (holder='managed' OR
+        (holder!='external' AND ?6=(#{@own_turn}) AND (?7!='external' OR EXISTS (#{@held})))))
+    """
+
+    DB.execute_changes(conn, sql, [
+      title,
+      bool(row[:generated]),
+      row.updated_at,
+      task,
+      thread,
+      row[:native_turn],
+      row[:holder] || "unknown"
+    ])
+  end
+
+  defp own_title(_conn, _row, _task, _thread, _role), do: {:ok, 0}
+
   # A watcher can see a provider's file before or after the driver's
   # terminal event. Only the driver owns its turn, policy and model.
   # A late observation is correlated by native turn ID, never by time.
@@ -344,13 +402,12 @@ defmodule FermixCore.Coding.Store.Inventory do
     UPDATE coding_threads SET source_path=COALESCE(?1,source_path),fingerprint=?2,
       observed_at=MAX(COALESCE(observed_at,0),?3)
     WHERE thread_id=?4 AND (holder='managed' OR
-      (holder!='external' AND ?5!='external' AND ?6 IS NOT NULL AND
-       ?6=(SELECT native_turn FROM coding_turns WHERE task_id=coding_threads.task_id AND thread_id=?4 AND intent!='external' ORDER BY seq DESC LIMIT 1)))
+      (holder!='external' AND ?5!='external' AND ?6=(#{@own_turn})))
     """
 
     DB.execute_changes(conn, sql, [
       row[:source_path],
-      Protocol.digest(row),
+      fingerprint(row),
       row.updated_at,
       thread,
       row[:holder] || "unknown",
@@ -376,7 +433,7 @@ defmodule FermixCore.Coding.Store.Inventory do
       row[:holder],
       bool(row[:quiet]),
       row[:source_path],
-      Protocol.digest(row),
+      fingerprint(row),
       row[:model],
       thread
     ])
@@ -404,7 +461,8 @@ defmodule FermixCore.Coding.Store.Inventory do
   # or once its time is a minute behind: a session that keeps growing moves
   # the list at most once a minute, and the end of its minute (`lapse`)
   # brings the time to its last write. The CLI's own write of a name Fermix
-  # gave it (`renamed_at`) moves no time: a rename is the owner's.
+  # gave it, or of a title it made for a session Fermix runs (`renamed_at`),
+  # moves no time.
   defp update_task(conn, row, task, "primary", moved) do
     renamed = "(renamed_at IS NOT NULL AND ?2<=renamed_at+#{Pages.own_tail_s()})"
 
@@ -576,9 +634,13 @@ defmodule FermixCore.Coding.Store.Inventory do
   defp title(%{title: name}, _) when is_binary(name) and name != "",
     do: String.slice(name, 0, 160)
 
+  defp title(%{prompt_title: prompt}, _) when is_binary(prompt), do: prompt
   defp title(_, vendor), do: untitled(vendor)
 
-  @doc "The title of a listed session its CLI named none, which stands in for a name."
+  @doc """
+  The title of a listed session its CLI named none and whose first prompt
+  holds nothing to show, which stands in for a name.
+  """
   @spec untitled(String.t()) :: String.t()
   def untitled("codex"), do: "Codex session"
   def untitled("claude"), do: "Claude Code session"

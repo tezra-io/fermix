@@ -10,6 +10,7 @@ defmodule FermixCore.Coding.Executor.Sources do
   alias FermixCore.Coding.Executor.Discovery
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.NativeEvidence
+  alias FermixCore.Coding.Executor.Title
   alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Coding.Store.Inventory
@@ -213,12 +214,14 @@ defmodule FermixCore.Coding.Executor.Sources do
       end
 
     {origin, parent} = origin(row["source"])
+    title = label(row["name"])
 
     Map.merge(location, %{
       native_id: id,
       native_turn: latest_turn(row["turns"]),
       updated_at: at,
-      title: label(row["name"]),
+      title: title,
+      prompt_title: if(is_nil(title), do: first_prompt(row["preview"])),
       source: origin,
       parent_id: label(row["parentThreadId"]) || label(parent),
       agent: "codex",
@@ -231,6 +234,10 @@ defmodule FermixCore.Coding.Executor.Sources do
   end
 
   defp codex(_row, _, _, _), do: :invalid
+
+  # Codex lists a thread with its first message, its `preview`.
+  defp first_prompt(preview) when is_binary(preview), do: Title.from_prompt(preview)
+  defp first_prompt(_preview), do: nil
 
   # A thread a session started for itself names its kind, and a spawned
   # one its parent, inside an object; only plain kinds are strings.

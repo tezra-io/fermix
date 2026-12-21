@@ -2,7 +2,9 @@ defmodule FermixCore.Coding.Store.Catalog do
   @moduledoc """
   Durable provider inventory in the executor writer. A source generation
   qualifies every scan, so a late reply cannot resurrect a revoked profile.
-  Only metadata is imported. Native history stays on its original machine.
+  Only metadata is imported, a title taken from the first line of a
+  session's first prompt included (`Executor.Title`). Native history stays
+  on its original machine.
   """
 
   alias FermixCore.Coding.Protocol
@@ -229,13 +231,14 @@ defmodule FermixCore.Coding.Store.Catalog do
   end
 
   # The marks of the transcripts a full scan need not read again: those of
-  # sessions whose folder it found. A session whose folder it could not
-  # read or find is looked at again until it is found.
+  # sessions whose folder it found and that have a title. A session whose
+  # folder it could not read or find is looked at again until it is found,
+  # and one under a stand-in (`Inventory.untitled/1`) until it is titled.
   def execute(conn, {:settled, s, paths}) when is_list(paths) and length(paths) <= 50 do
     placeholders = Enum.map_join(paths, ",", fn _ -> "?" end)
 
     sql = """
-    SELECT m.file_path,m.stamp,t.folder_id,t.worktree_root FROM coding_file_marks m
+    SELECT m.file_path,m.stamp,t.folder_id,t.worktree_root,t.title FROM coding_file_marks m
     LEFT JOIN coding_threads h ON h.source_path=m.file_path AND h.vendor=m.vendor
       AND h.role='primary'
     LEFT JOIN coding_tasks t ON t.task_id=h.task_id AND t.home=m.home AND t.owner=m.owner
@@ -243,9 +246,15 @@ defmodule FermixCore.Coding.Store.Catalog do
     """
 
     with {:ok, rows} <- DB.query_all(conn, sql, key(s) ++ paths) do
-      {refused, settled} = Enum.split_with(rows, fn [_, _, id, root] -> refused?(id, root) end)
-      marks = Map.new(settled, fn [path, stamp, _, _] -> {path, stamp} end)
-      {:ok, Map.drop(marks, Enum.map(refused, &hd/1))}
+      stand_in = Inventory.untitled(s.vendor)
+
+      {again, settled} =
+        Enum.split_with(rows, fn [_, _, id, root, title] ->
+          refused?(id, root) or title == stand_in
+        end)
+
+      marks = Map.new(settled, fn [path, stamp | _] -> {path, stamp} end)
+      {:ok, Map.drop(marks, Enum.map(again, &hd/1))}
     end
   end
 

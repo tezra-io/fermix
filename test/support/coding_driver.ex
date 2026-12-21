@@ -75,21 +75,25 @@ defmodule FermixTestSupport.CodingDriver do
   One step of a scripted provider CLI: print a provider frame, print one
   whose `@@FILL@@` is that many bytes of filler, read the driver's next
   line into a file of the checkout, write a file of the checkout as the
-  vendor's CLI would, or answer a handshake as the vendor's CLI does.
+  vendor's CLI would, wait at a named pipe the test made in the checkout
+  until the test opens it, or answer a handshake as the vendor's CLI does.
   `{:started, answer}` starts the native turn as `:started` does, and
-  answers the name a new session sends beside its first message with
-  `answer`: `:accepted` (what `:started` does), `:refused` or never.
+  answers what a new session sends beside its first message for its name
+  with `answer`: `:accepted` (what `:started` does), `:refused` or never.
+  `{:named, answer}` gives that answer later, after `:unanswered`.
   """
   @type step ::
           {:frame, map()}
           | {:long, map(), pos_integer()}
           | {:read, String.t()}
           | {:write, String.t(), String.t()}
+          | {:gate, String.t()}
           | {:stderr, String.t()}
           | {:exit, 0..255}
           | :handshake
           | :started
           | {:started, :accepted | :refused | :unanswered}
+          | {:named, :accepted | :refused}
 
   @doc "The native session a scripted Claude Code turn opens."
   @spec claude_session() :: String.t()
@@ -104,16 +108,18 @@ defmodule FermixTestSupport.CodingDriver do
   driver of `vendor`, as Claude Code's stream-json or Codex's app-server
   would write them. `:handshake` answers the driver's opening requests and
   `:started` reads the prompt into `sent` and starts the native turn, so a
-  test scripts only what the turn does. A new session also sends its name
-  (`Live.cli_title/1`), which `:started` reads into `renamed` and accepts
-  once the native turn has started. `{:stderr, text}` writes a line to
-  the CLI's stderr and `{:exit, code}` ends the CLI with that status.
+  test scripts only what the turn does. A new session also sends its name,
+  or asks Claude Code for a title (`Live.cli_name/2`), which `:started`
+  reads into `renamed` and accepts once the native turn has started.
+  `{:stderr, text}` writes a line to the CLI's stderr and `{:exit, code}`
+  ends the CLI with that status.
   """
   @spec provider(String.t(), [step()], map()) :: (map(), map(), keyword() -> {:ok, map()})
   def provider(vendor, steps, extra \\ %{})
       when vendor in ["claude", "codex"] and is_list(steps) and is_map(extra) do
     fn task, request, _opts ->
-      named? = is_binary(Live.cli_title(Map.put(task, :action, request["intent"])))
+      claim = Map.put(task, :action, request["intent"])
+      named? = Live.cli_name(claim, request["text"] || "") != %{}
       lines = Enum.map(steps, &line(vendor, &1, task.cwd, named?))
       script = Enum.join(["set -eu" | lines], "\n")
       base = %{program: "/bin/sh", argv: ["-c", script], env: %{}, cwd: task.cwd}
@@ -126,6 +132,9 @@ defmodule FermixTestSupport.CodingDriver do
 
   defp line(vendor, :started, cwd, named?), do: started(vendor, :accepted, cwd, named?)
   defp line(vendor, {:started, answer}, cwd, named?), do: started(vendor, answer, cwd, named?)
+  defp line(vendor, {:named, answer}, _cwd, true), do: answer(vendor, answer)
+  # A Send to a session its CLI already holds sends no name to answer.
+  defp line(_vendor, {:named, _answer}, _cwd, false), do: ":"
   defp line(vendor, step, cwd, _named?), do: step(vendor, step, cwd)
 
   defp step(_vendor, {:frame, frame}, _cwd), do: print(frame)
@@ -138,6 +147,8 @@ defmodule FermixTestSupport.CodingDriver do
 
   defp step(_vendor, {:read, name}, _cwd),
     do: ~s(IFS= read -r line; printf '%s\\n' "$line" >> #{name})
+
+  defp step(_vendor, {:gate, name}, _cwd), do: "cat #{shell(name)} > /dev/null"
 
   defp step(_vendor, {:write, rel, text}, _cwd) when is_binary(rel) and is_binary(text),
     do: "mkdir -p #{shell(Path.dirname(rel))}; printf '%s' #{shell(text)} > #{shell(rel)}"
@@ -216,9 +227,12 @@ defmodule FermixTestSupport.CodingDriver do
 
   defp answer(_vendor, :unanswered), do: ":"
 
+  # A name Claude Code took is answered with no response; asked for a title
+  # it could not make, it answers with a null one, as 2.1.354 does.
   defp answer("claude", :accepted),
     do: ~S"""
-    printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s"}}\n' "$key"
+    case "$name" in *generate_session_title*) made=',"response":{"title":null}';; *) made=;; esac
+    printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s"%s}}\n' "$key" "$made"
     """
 
   defp answer("claude", :refused),

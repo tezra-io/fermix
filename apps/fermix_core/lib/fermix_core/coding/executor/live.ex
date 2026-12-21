@@ -23,6 +23,7 @@ defmodule FermixCore.Coding.Executor.Live do
   alias FermixCore.Coding.Executor.Review
   alias FermixCore.Coding.Executor.ReviewPolicy
   alias FermixCore.Coding.Executor.Spec
+  alias FermixCore.Coding.Executor.Title
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Inventory
@@ -38,6 +39,9 @@ defmodule FermixCore.Coding.Executor.Live do
   @handshake_ms 90_000
   # How long a session stays loaded after its turn, with nothing running.
   @retain_ms 600_000
+  # The most of a prompt, in characters, Claude Code is asked to title a
+  # session from.
+  @title_from 1_000
   @outcomes Protocol.outcome_statuses()
   # What the access check (`authorized/1`) finds changed: the folder moved,
   # went or became one Code never opens, or its grant was forgotten.
@@ -81,18 +85,30 @@ defmodule FermixCore.Coding.Executor.Live do
     do: match?([{_, nil}], Registry.lookup(registry(s), key(s, id)))
 
   @doc """
-  The name claim `c`'s CLI takes for a session it opens new: the title its
-  prompt, its specification or the session it forks from gave it. Nil for a
-  session the CLI already holds, and for a title that only stands in for a
-  name (`Execution.untitled/0`, `Inventory.untitled/1`).
+  What claim `c`'s CLI is opened with for the name of a session it opens
+  new, on `prompt`, as fields of the worker's `open`. A session Claude Code
+  starts is titled by Claude Code itself, as one of its terminal's is, from
+  the opening of the prompt (`title_from`). Any other takes Code's title as
+  its name (`title`): the one a build's specification or a fork's source
+  gave it, and a Codex thread's first prompt, since Codex titles none. No
+  field for a session the CLI already holds, a prompt with nothing to show,
+  or a title that only stands in for a name (`Execution.untitled/0`,
+  `Inventory.untitled/1`).
   """
-  @spec cli_title(map()) :: String.t() | nil
-  def cli_title(%{native_id: nil, action: action, title: title, agent: agent})
-      when action in ~w(start build fork) and is_binary(title) do
-    if title in [Execution.untitled(), Inventory.untitled(agent)], do: nil, else: title
+  @spec cli_name(map(), String.t()) :: %{optional(:title | :title_from) => String.t()}
+  def cli_name(%{native_id: nil, action: "start", agent: "claude"}, prompt)
+      when is_binary(prompt) do
+    if Title.from_prompt(prompt),
+      do: %{title_from: String.slice(prompt, 0, @title_from)},
+      else: %{}
   end
 
-  def cli_title(c) when is_map(c), do: nil
+  def cli_name(%{native_id: nil, action: action, title: title, agent: agent}, _prompt)
+      when action in ~w(start build fork) and is_binary(title) do
+    if title in [Execution.untitled(), Inventory.untitled(agent)], do: %{}, else: %{title: title}
+  end
+
+  def cli_name(c, _prompt) when is_map(c), do: %{}
 
   @doc "What a session kept loaded for task `t` was loaded with, if it is this thread's."
   @spec loaded(map(), map()) :: map() | nil
@@ -367,18 +383,17 @@ defmodule FermixCore.Coding.Executor.Live do
 
   defp launching(s, _message), do: {:noreply, s}
 
-  # A session the CLI opens new also takes its name there (`cli_title/1`).
+  # A session the CLI opens new also gets its name there (`cli_name/2`).
   defp open(s) do
     open = %{
       type: "open",
       native_id: s.c.native_id,
       fork_of: s.c[:fork_of],
       model: s.c.model,
-      mode: s.c.mode,
-      title: cli_title(s.c)
+      mode: s.c.mode
     }
 
-    case input(s, open) do
+    case input(s, Map.merge(open, cli_name(s.c, s.prompt))) do
       :ok -> {:noreply, s}
       {:error, _} -> halt(s, "failed", "open_failed")
     end
@@ -588,9 +603,9 @@ defmodule FermixCore.Coding.Executor.Live do
 
   # The provider no longer takes a control this turn sent: an answer that
   # raced its request's withdrawal, a steer or a Stop's interrupt that
-  # reached a native turn just ending, or the name a new session sent. The
-  # turn runs on. A refused steer is refused to its caller; the others'
-  # outcome is already visible, but for the name, which only the log shows.
+  # reached a native turn just ending, or a new session's name. The turn
+  # runs on. A refused steer is refused to its caller; the others' outcome
+  # is already visible, but for the name, which only the log shows.
   defp event(s, %{"type" => "rejected"} = ev) do
     case Wire.rejected(ev) do
       {:ok, "rename", reason} ->
@@ -600,6 +615,9 @@ defmodule FermixCore.Coding.Executor.Live do
         )
 
         {:ok, s}
+
+      {:ok, "title", reason} ->
+        {:ok, title_refused(s, reason)}
 
       {:ok, control, reason} ->
         Logger.info("Coding turn #{s.r.turn_id}: the agent did not take a #{control} (#{reason})")
@@ -611,7 +629,7 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   # The turn ended before its CLI answered the name a new session sent
-  # (`cli_title/1`), so the session is not kept loaded: said once, in
+  # (`cli_name/2`), so the session is not kept loaded: said once, in
   # Fermix's words.
   defp event(s, %{"type" => "result", "name" => "unanswered"} = ev) do
     Logger.warning(
@@ -759,6 +777,17 @@ defmodule FermixCore.Coding.Executor.Live do
 
   defp logged(s, code, detail),
     do: Logger.warning("Coding turn #{s.r.turn_id} failed #{code}: #{detail}")
+
+  # The CLI refused to title its new session (`cli_name/2`): said once, in
+  # Fermix's words.
+  defp title_refused(s, reason) do
+    Logger.warning(
+      "Coding turn #{s.r.turn_id}: #{s.c.agent} did not make the new session a title " <>
+        "(#{reason}), so Code keeps the one from its first prompt"
+    )
+
+    s
+  end
 
   defp refused_steer(%{steering: {from, _}} = s) do
     GenServer.reply(from, {:error, :steering_unavailable})
@@ -1175,10 +1204,15 @@ defmodule FermixCore.Coding.Executor.Live do
   defp kept(%{rest: {:idle, _}} = s, message) when message in [:revoked, :release], do: unload(s)
   defp kept(%{rest: {:idle, _}, r: %{generation: g}} = s, {:unload, g}), do: unload(s)
 
-  # Output from a kept session means it no longer rests.
-  defp kept(%{rest: {:idle, _}, stream: %{ref: ref}} = s, {:command_host_data, ref, _}) do
+  # Output from a kept session means it no longer rests, but for a refusal
+  # of the title its CLI was still making as its turn ended.
+  defp kept(%{rest: {:idle, _}, stream: %{ref: ref}} = s, {:command_host_data, ref, data}) do
     :ok = WorkerManager.ack(s.stream)
-    unload(s)
+
+    case title_refusal(data) do
+      {:ok, reason} -> {:noreply, title_refused(s, reason)}
+      :error -> unload(s)
+    end
   end
 
   defp kept(%{stream: %{ref: ref}} = s, {:command_host_exit, ref, result}) do
@@ -1195,6 +1229,16 @@ defmodule FermixCore.Coding.Executor.Live do
 
   defp kept(%{watch: ref} = s, {:DOWN, ref, :process, _, _}), do: {:stop, :normal, s}
   defp kept(s, _message), do: {:noreply, s}
+
+  # The worker sends one event a chunk (`FermixCoding.Session`).
+  defp title_refusal(data) do
+    with {:ok, event} <- Jason.decode(data),
+         {:ok, "title", reason} <- Wire.rejected(event) do
+      {:ok, reason}
+    else
+      _other -> :error
+    end
+  end
 
   # The slot frees only once the worker confirms the exit of the session's
   # own process group; until then the session counts as unloading. If the

@@ -246,10 +246,17 @@ defmodule FermixCore.Coding.JournalTest do
 
     open = fn -> machine(ctx, {:catalog, {:open, source, c.task_id}}) end
     assert {:ok, %{revision: rev}} = open.()
-    assert {:ok, 0} = machine(ctx, {:catalog, {:delta, source, [entry]}})
+    # Its title is the one thing of it the row shows, at the same revision.
+    assert {:ok, 1} = machine(ctx, {:catalog, {:delta, source, [entry]}})
 
-    assert {:ok, %{holder: "managed", model: "confirmed", revision: ^rev, source_path: "rollout"}} =
-             open.()
+    assert {:ok,
+            %{
+              title: "Vendor title",
+              holder: "managed",
+              model: "confirmed",
+              revision: ^rev,
+              source_path: "rollout"
+            }} = open.()
 
     {:ok, :reaped} = machine(ctx, {:reaped, r.thread_id, r.generation, "worker", 123})
     {:ok, _} = machine(ctx, {:turn, {:settle, r, "completed", :release}})
