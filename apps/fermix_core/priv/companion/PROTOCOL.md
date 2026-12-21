@@ -2462,9 +2462,11 @@ folder grant. The receipt preserves the project ID at creation.
 `coding_update` can change title, pin, archive or grouping on an idle
 task. Set `ungrouped` to true to clear its explicit assignment. Use
 the same task ID for filtered lists and All. A `title` reaches the CLI's
-own session first, so Claude Code's `/resume` list and Codex's thread
-list show the same name, and the task's title changes only once the CLI
-has taken it; an update without a `title` starts no CLI. The revision and
+own session first: Codex's thread list shows the same name, and Claude
+Code keeps it as the session's title, though its interactive `/resume`
+picker lists only sessions first started at its terminal, never one Code
+started. The task's title changes only once the CLI has taken it; an
+update without a `title` starts no CLI. The revision and
 any turn are checked before the CLI is asked: once the CLI has the name,
 the update is written with it whatever changed the task meanwhile, and
 the CLI's own write of the name shows no other app at work and moves no
