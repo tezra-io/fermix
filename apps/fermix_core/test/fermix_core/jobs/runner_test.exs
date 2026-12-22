@@ -594,8 +594,11 @@ defmodule FermixCore.Jobs.RunnerTest do
 
   setup do
     unique = System.unique_integer([:positive])
-    db_path = Path.join(System.tmp_dir!(), "fermix-jobs-runner-#{unique}.db")
-    output_base_dir = Path.join(System.tmp_dir!(), "fermix-jobs-runner-output-#{unique}")
+    # A directory made for this test: a counter's number comes round again in
+    # a later run, which would then open a database an ended one left.
+    dir = FermixTestSupport.SafeRm.make_tmp_dir!("fermix-jobs-runner")
+    db_path = Path.join(dir, "runner.db")
+    output_base_dir = Path.join(dir, "output")
     repo = :"jobs_runner_repo_#{unique}"
     capability_registry = :"jobs_runner_capability_registry_#{unique}"
 
@@ -609,8 +612,7 @@ defmodule FermixCore.Jobs.RunnerTest do
 
     on_exit(fn ->
       Application.put_env(:fermix_core, :routing, routing)
-      Enum.each([db_path, "#{db_path}-wal", "#{db_path}-shm"], &FermixTestSupport.SafeRm.rm/1)
-      FermixTestSupport.SafeRm.rm_rf!(output_base_dir)
+      FermixTestSupport.SafeRm.rm_rf!(dir)
     end)
 
     %{repo: repo, capability_registry: capability_registry, output_base_dir: output_base_dir}
