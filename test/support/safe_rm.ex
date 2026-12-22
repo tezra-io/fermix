@@ -209,12 +209,13 @@ defmodule FermixTestSupport.SafeRm do
     end
   end
 
+  # A relative link points from the folder it is in.
   defp realpath(path) do
     path
     |> String.to_charlist()
     |> :prim_file.read_link_all()
     |> case do
-      {:ok, chars} -> {:ok, chars |> List.to_string() |> Path.expand()}
+      {:ok, chars} -> {:ok, chars |> List.to_string() |> Path.expand(Path.dirname(path))}
       {:error, :einval} -> {:ok, Path.expand(path)}
       {:error, reason} -> {:error, reason}
     end

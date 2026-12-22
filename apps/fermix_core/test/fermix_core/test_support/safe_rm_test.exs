@@ -40,6 +40,18 @@ defmodule FermixTestSupport.SafeRmTest do
       assert File.read!(kept) == "kept"
     end
 
+    # Read from the current folder, the link would name a file of the
+    # checkout's own, which is protected where the checkout is in a home.
+    test "a relative link that points beside itself", %{dir: dir} do
+      notes = Path.join(dir, "notes.md")
+      link = Path.join(dir, "latest.md")
+      File.write!(notes, "Notes.")
+      File.ln_s!("notes.md", link)
+      assert SafeRm.rm(link) == :ok
+      assert {:error, :enoent} = File.lstat(link)
+      assert File.read!(notes) == "Notes."
+    end
+
     test "a file, and a file already gone", %{dir: dir} do
       file = Path.join(dir, "one.txt")
       File.write!(file, "one")
