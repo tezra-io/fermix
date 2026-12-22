@@ -17,6 +17,13 @@ defmodule FermixCoding.Claude do
   # as a helper's report when the helper died without one.
   @hold_ms 1_800_000
   @calls ~w(command files tool subagent)
+
+  # The folder a session's init names. The first turn of a process is in the
+  # session's own folder. Once a turn has begun there, Claude Code runs each
+  # one where the last command's `cd` left it, and the session id alone says
+  # whose it is.
+  defguardp in_place(s, dir) when dir == s.dir or (s.placed and is_binary(dir))
+
   # Claude Code's closed set of API error tags (`SDKAssistantMessageError`),
   # each on the failure word that says what the owner can do about it. A tag
   # it adds later is `native_error` until it has a word here.
@@ -51,6 +58,7 @@ defmodule FermixCoding.Claude do
   def new(%{"cwd" => dir, "session_id" => id} = spec) when is_binary(id) and is_binary(dir) do
     %{
       dir: dir,
+      placed: false,
       home: home(spec),
       id: id,
       stage: :cold,
@@ -232,11 +240,11 @@ defmodule FermixCoding.Claude do
         %{stage: :sent} = s,
         %{"type" => "system", "subtype" => "init", "session_id" => id, "cwd" => dir} = m
       )
-      when id == s.id and dir == s.dir do
+      when id == s.id and in_place(s, dir) do
     case unfit(s, m) || unreviewed(s, m) do
       nil ->
         event = %{"type" => "started", "native_turn" => s.turn, "model" => m["model"]}
-        {:ok, %{s | stage: :running}, [{:event, event}]}
+        {:ok, %{s | stage: :running, placed: true}, [{:event, event}]}
 
       {code, detail} ->
         Driver.refused(code, detail)
@@ -249,7 +257,7 @@ defmodule FermixCoding.Claude do
         %{stage: :held} = s,
         %{"type" => "system", "subtype" => "init", "session_id" => id, "cwd" => dir} = m
       )
-      when id == s.id and dir == s.dir do
+      when id == s.id and in_place(s, dir) do
     case unfit(s, m) do
       nil -> {:ok, %{s | stage: :running}, []}
       {code, detail} -> Driver.refused(code, detail)
@@ -266,7 +274,7 @@ defmodule FermixCoding.Claude do
       )
       when stage in [:opening, :bound] and id == s.id and dir == s.dir do
     case unfit(s, m) do
-      nil -> {:ok, %{s | own_turn: :running}, []}
+      nil -> {:ok, %{s | own_turn: :running, placed: true}, []}
       {code, detail} -> Driver.refused(code, detail)
     end
   end
@@ -275,13 +283,14 @@ defmodule FermixCoding.Claude do
         %{stage: stage, own_turn: own} = s,
         %{"type" => "system", "subtype" => "init", "cwd" => dir}
       )
-      when stage in [:opening, :bound] and not is_nil(own) and dir == s.dir,
+      when stage in [:opening, :bound] and not is_nil(own) and in_place(s, dir),
       do: Driver.refused(:unexpected_turn, "a second turn of Claude's own in stage #{stage}")
 
-  # An init for another folder is another session's; one out of turn is not
-  # a turn Fermix expects.
-  def native(%{stage: stage, dir: dir}, %{"type" => "system", "subtype" => "init", "cwd" => dir}),
-    do: Driver.refused(:unexpected_turn, "init in stage #{stage}")
+  # A process that opens in another folder opened another session; an init out
+  # of turn is not a turn Fermix expects.
+  def native(%{stage: stage} = s, %{"type" => "system", "subtype" => "init", "cwd" => dir})
+      when in_place(s, dir),
+      do: Driver.refused(:unexpected_turn, "init in stage #{stage}")
 
   def native(%{stage: stage}, %{"type" => "system", "subtype" => "init"}),
     do: Driver.refused(:binding_mismatch, "init for another folder in stage #{stage}")
@@ -326,7 +335,7 @@ defmodule FermixCoding.Claude do
   # which its init opens, or its first message or result when no init came.
   def native(%{stage: stage, own_turn: nil} = s, %{"type" => type} = m)
       when stage in [:opening, :bound] and type in ~w(assistant user result),
-      do: native(%{s | own_turn: :running}, m)
+      do: native(%{s | own_turn: :running, placed: true}, m)
 
   def native(%{stage: stage, own_turn: :ended}, %{"type" => type})
       when stage in [:opening, :bound] and type in ~w(assistant user result),

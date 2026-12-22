@@ -1571,6 +1571,62 @@ defmodule FermixCoding.ClaudeTest do
     assert {:ok, %{stage: :done}, [_, {:event, _}]} = Claude.native(stopping, answered(id, 30))
   end
 
+  # Claude Code runs a turn where the last command's `cd` left it.
+  defp moved(id), do: %{follow_up(id) | "cwd" => "/project/web"}
+
+  test "a session that began in its folder runs on where a command moved to" do
+    {s, id} = running()
+    assert {:ok, idle, _} = Claude.native(s, answered(id, 30))
+    assert {:ok, next, _} = Claude.control(idle, %{"type" => "send", "text" => "Again"})
+    assert {:ok, next, [{:event, %{"type" => "started"}}]} = Claude.native(next, moved(id))
+    assert {:ok, %{stage: :idle}, _} = Claude.native(next, answered(id, 5))
+
+    # A helper's report, answered in the same Fermix turn.
+    {s, id} = running()
+    assert {:ok, s, []} = Claude.native(s, helper(id, "h1"))
+    assert {:ok, s, [{:after, _, _}]} = Claude.native(s, answered(id, 30))
+    assert {:ok, s, []} = Claude.native(s, reported(id, "h1"))
+    assert {:ok, s, []} = Claude.native(s, moved(id))
+    assert {:ok, %{stage: :idle} = idle, _} = Claude.native(s, answered(id, 4))
+
+    assert {:error, {:unexpected_turn, "init in stage idle"}} = Claude.native(idle, moved(id))
+  end
+
+  test "a moved session is still only itself, and its first turn is in its own folder" do
+    {s, id} = running()
+    assert {:ok, idle, _} = Claude.native(s, answered(id, 30))
+    assert {:ok, next, _} = Claude.control(idle, %{"type" => "send", "text" => "Again"})
+
+    assert {:error, {:binding_mismatch, "session id differs"}} =
+             Claude.native(next, moved(Driver.uuid()))
+
+    assert {:error, {:binding_mismatch, "init for another folder in stage sent"}} =
+             Claude.native(next, Map.delete(moved(id), "cwd"))
+
+    {s, id, init} = opened("manual")
+    assert {:ok, s, _} = Claude.native(s, init)
+    assert {:ok, sent, _} = Claude.control(s, %{"type" => "send", "text" => "Go"})
+
+    assert {:error, {:binding_mismatch, "init for another folder in stage sent"}} =
+             Claude.native(sent, moved(id))
+  end
+
+  # Claude Code opens a turn of its own with an init, or with its first words.
+  test "a turn of Claude's own that moved leaves the owner's message to run there" do
+    for first <- [&follow_up/1, &claude_text/1] do
+      {s, id, init} = opened("manual")
+      assert {:ok, s, _} = Claude.native(s, init)
+      assert {:ok, s, _} = Claude.native(s, first.(id))
+
+      assert {:error, {:unexpected_turn, "a second turn of Claude's own in stage bound"}} =
+               Claude.native(s, moved(id))
+
+      assert {:ok, s, []} = Claude.control(s, %{"type" => "send", "text" => "Go"})
+      assert {:ok, s, [{:write, %{"type" => "user"}}]} = Claude.native(s, answered(id, 4))
+      assert {:ok, _, [{:event, %{"type" => "started"}}]} = Claude.native(s, moved(id))
+    end
+  end
+
   test "a retained session that starts a turn of its own is refused" do
     {s, id} = running()
     assert {:ok, idle, [_, {:event, _}]} = Claude.native(s, answered(id, 30))
