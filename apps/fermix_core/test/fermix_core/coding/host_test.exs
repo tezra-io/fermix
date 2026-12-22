@@ -272,22 +272,23 @@ exit 1
     end
   end
 
-  # It is stopped at its reply limit, 10 s.
+  # It is stopped at its reply limit, here shortened from its 10 s.
   test "an app-server that never answers reads unverified", ctx do
     stub(ctx, "codex", "while IFS= read -r _line; do :; done\n")
-    assert %{state: :unverified, ready: false, recovery: nil} = Host.check("codex", ctx.opts)
+    opts = [reply_ms: 200] ++ ctx.opts
+    assert %{state: :unverified, ready: false, recovery: nil} = Host.check("codex", opts)
   end
 
   # Codex brings its account and its models from OpenAI, which was measured
   # past ten seconds: their replies have a wait of their own, longer than a
-  # local one's 10 s.
+  # local one's, which this test shortens once the session is open.
   test "an account or a model list that takes longer than a local reply still answers", ctx do
     stub(ctx, "codex", ~S"""
     IFS= read -r _initialize
     echo '{"id":1,"result":{"userAgent":"codex-cli/0.177.4"}}'
     IFS= read -r _initialized
     IFS= read -r _query
-    sleep 11
+    sleep 1
     echo '{"id":2,"result":{"slow":true}}'
     IFS= read -r _close
     """)
@@ -297,7 +298,7 @@ exit 1
 
     ask = fn method ->
       assert {:ok, conn} = CodexRPC.open(exe, opts)
-      answer = CodexRPC.call(conn, 2, method, %{})
+      answer = CodexRPC.call(%{conn | reply_ms: 100}, 2, method, %{})
       assert :ok = CodexRPC.close(conn)
       answer
     end

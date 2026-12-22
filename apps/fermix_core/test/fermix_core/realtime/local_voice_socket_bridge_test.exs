@@ -148,8 +148,10 @@ defmodule FermixCore.Realtime.LocalVoiceSocketBridgeTest do
       refute_received {:bridge_opened, _handler, _version}
       refute_received {:bridge_event, _event}
 
+      # The closed connection ends its own session.
+      ref = Process.monitor(session)
       :ok = :gen_tcp.close(conn)
-      Agent.stop(session)
+      assert_receive {:DOWN, ^ref, :process, ^session, :normal}
       :ok = end_socket(primary, :stopped)
     end
   end

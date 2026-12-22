@@ -23,6 +23,7 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
           stream: WorkerManager.stream(),
           rest: binary(),
           monitor: reference(),
+          reply_ms: pos_integer(),
           network_ms: pos_integer()
         }
 
@@ -41,7 +42,8 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
 
   @doc """
   Every opener states its session's limit as `timeout_ms` (`session_ms/2`).
-  A test may shorten the wait for a reply from the network (`:network_ms`).
+  A test may shorten the wait for a reply from this computer (`:reply_ms`)
+  or from the network (`:network_ms`).
   """
   @spec open(String.t(), keyword()) :: {:ok, conn()} | {:error, term()}
   def open(exe, opts) when is_binary(exe) and is_list(opts) do
@@ -64,6 +66,7 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
         stream: stream,
         rest: "",
         monitor: Process.monitor(stream.host),
+        reply_ms: Keyword.get(opts, :reply_ms, @reply_ms),
         network_ms: Keyword.get(opts, :network_ms, @network_ms)
       })
     end
@@ -74,7 +77,7 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
 
   defp init(conn) do
     with :ok <- send_line(conn, initialize()),
-         {:ok, _, next} <- response(conn, 1, @reply_ms),
+         {:ok, _, next} <- response(conn, 1, conn.reply_ms),
          :ok <- send_line(next, %{method: "initialized"}) do
       {:ok, next}
     else
@@ -95,7 +98,7 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
   end
 
   defp reply_ms(conn, method) when method in @network, do: conn.network_ms
-  defp reply_ms(_conn, _method), do: @reply_ms
+  defp reply_ms(conn, _method), do: conn.reply_ms
 
   defp send_line(conn, msg) do
     with {:ok, line} <- Jason.encode(msg) do

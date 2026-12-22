@@ -2,7 +2,9 @@
 # the one leg that runs the whole suite in one VM, held by
 # scripts/ci/suite_time_budget.py after that leg's suite. Each is about 1.5
 # times what the app took on 2026-11-24 (run 45327201430), with a 30 s floor:
-# one hosted runner can be that much slower than another.
+# one hosted runner can be that much slower than another. fermix_core's is
+# from 2026-12-22, when Code's tests had joined it: about 530 s, the median of
+# 15 runs.
 #
 # Lower a budget when the suite gets faster; the step says when one is twice
 # what its app takes. Raise one only in the change that makes the suite slower
@@ -10,7 +12,7 @@
 [seconds]
 fermix_channels = 160
 fermix_coding = 30
-fermix_core = 600
+fermix_core = 800
 fermix_nif = 30
 fermix_opik = 30
 fermix_web = 40
