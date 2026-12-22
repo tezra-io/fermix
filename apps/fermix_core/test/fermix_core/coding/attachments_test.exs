@@ -3,6 +3,7 @@ defmodule FermixCore.Coding.AttachmentsTest do
 
   import ExUnit.CaptureLog
 
+  alias FermixCoding.Items
   alias FermixCore.Coding.Executor.Attachments
   alias FermixTestSupport.AttachmentFixtures, as: Fixtures
   alias FermixTestSupport.SafeRm
@@ -181,6 +182,37 @@ defmodule FermixCore.Coding.AttachmentsTest do
 
     assert :ok = Attachments.release(taken)
     assert File.ls!(ctx.copies) == []
+  end
+
+  test "a message shows live with the words and files history will show it with", ctx do
+    copy = &Path.join([ctx.copies, "t1", &1])
+    picture = %{path: copy.("a.png"), name: "a.png", size: 9, image: "image/png"}
+    notes = %{path: copy.("notes.txt"), name: "notes.txt", size: 9, image: nil}
+    nameless = %{path: copy.("file"), name: nil, size: 9, image: nil}
+    long = String.duplicate("é", 5_000)
+
+    for text <- ["Check these", long],
+        files <- [[], [notes], [notes, picture, nameless, picture]] do
+      taken = if files != [], do: %{dir: Path.join(ctx.copies, "t1"), files: files}
+      sent = Attachments.send(text, taken)
+      images = for _ <- Map.get(sent, :images, []), do: %{"type" => "image"}
+
+      row = %{
+        "type" => "user",
+        "uuid" => "u-1",
+        "message" => %{"content" => images ++ [%{"type" => "text", "text" => sent.text}]}
+      }
+
+      assert [said] = Items.claude(row, :desktop, %{copies: ctx.copies})
+      live = Items.message(text, Attachments.shown(taken))
+      assert live == Map.delete(said, :item_id)
+
+      content = for _ <- images, do: %{"type" => "localImage", "path" => "a.png"}
+      words = %{"type" => "text", "text" => sent.text}
+      item = %{"type" => "userMessage", "id" => "u-1", "content" => content ++ [words]}
+      assert [said] = Items.codex(item, :desktop, %{copies: ctx.copies})
+      assert live == Map.delete(said, :item_id)
+    end
   end
 
   test "the send record carries pictures by path and names every other file after the text" do

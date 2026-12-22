@@ -41,6 +41,9 @@ defmodule FermixCoding.Calls do
   # The plan itself is the card the owner reviews; the step only says so.
   defp claude_call("ExitPlanMode", _, _), do: {"plan", "Proposed a plan"}
 
+  # The question itself is the card the owner answers.
+  defp claude_call("AskUserQuestion", _, _), do: {"other", "Asked a question"}
+
   # A skill step names the skill, never the arguments it was given.
   defp claude_call("Skill", %{"skill" => name}, _)
        when is_binary(name) and byte_size(name) in 1..120,

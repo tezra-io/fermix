@@ -112,6 +112,17 @@ defmodule FermixCoding.Items do
   defp claude_ids(items, _), do: items
 
   @doc """
+  The owner's message as history shows it once the agent has written it
+  down: `text` cut as any item's is, and `files`, its attachments in the
+  order history gives them.
+  """
+  @spec message(String.t(), [map()]) :: map()
+  def message(text, files) when is_binary(text) and is_list(files) do
+    [item] = "user" |> text_item(text) |> chips(files)
+    item
+  end
+
+  @doc """
   What a phone reads of an item: what kind of call ran, never its command,
   files or words, and no reasoning summary or token count. Takes an item
   with atom keys, as a page gives it, or string keys, as the live view keeps

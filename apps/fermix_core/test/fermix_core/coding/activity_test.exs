@@ -55,6 +55,34 @@ defmodule FermixCore.Coding.ActivityTest do
              Enum.filter(desktop.items, &(&1["kind"] == "usage"))
   end
 
+  test "the message that started the turn stays first however long the turn runs" do
+    said = %{"kind" => "user", "text" => "Count the crates", "turn_ref" => "t1"}
+    files = [%{kind: "picture"}, %{kind: "file", name: "crates.csv"}]
+    s = Activity.opening(initial(), Map.put(said, "attachments", files))
+
+    long =
+      Enum.reduce(1..120, s, fn i, s ->
+        row(s, "command", %{"item_id" => "c#{i}", "phase" => "final"})
+      end)
+
+    for client <- [:phone, :desktop] do
+      assert %{seq: 1, items: [first], resync: false} = Activity.snapshot(s, client, 0)
+      assert first == Map.merge(said, %{"seq" => 1, "attachments" => files})
+      assert %{items: [^first | rest]} = Activity.snapshot(long, client, 0)
+      assert length(rest) == 48 and Enum.all?(rest, &(&1["kind"] == "command"))
+      # A reader that has it is not sent it again.
+      assert %{items: [%{"item_id" => "c120"}]} = Activity.snapshot(long, client, 120)
+    end
+  end
+
+  test "a message too large to carry leaves room for the turn's steps" do
+    said = %{"kind" => "user", "text" => String.duplicate(<<1>>, 8_192), "turn_ref" => "t1"}
+    s = initial() |> Activity.opening(said) |> row("reply", %{"text" => "Done", "item_id" => "r"})
+
+    assert %{items: [%{"kind" => "gap", "turn_ref" => "t1"}, %{"text" => "Done"}]} =
+             Activity.snapshot(s, :phone, 0)
+  end
+
   test "delta bursts become one replaceable item, and the settled item replaces its partial" do
     s =
       Enum.reduce(1..25, initial(), fn _, s ->

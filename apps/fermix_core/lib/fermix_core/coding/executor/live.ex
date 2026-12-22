@@ -11,6 +11,7 @@ defmodule FermixCore.Coding.Executor.Live do
   """
   use GenServer, restart: :temporary
   require Logger
+  alias FermixCoding.Items
   alias FermixCoding.Wire
   alias FermixCore.Coding.BriefEvidence
   alias FermixCore.Coding.Executor.Activity
@@ -245,6 +246,7 @@ defmodule FermixCore.Coding.Executor.Live do
       prompt: req["text"],
       resume_cli:
         if(program[:resume_claim] == true and is_binary(c.native_id), do: program.program),
+      asked: nil,
       claim: nil,
       launch: nil,
       handshake: nil,
@@ -593,7 +595,7 @@ defmodule FermixCore.Coding.Executor.Live do
   # in the view, and only now is the steer's caller told it was delivered.
   defp event(%{steering: {from, text}} = s, %{"type" => "accepted"} = ev) do
     with {:ok, "steer"} <- Wire.accepted(ev),
-         {:ok, next} <- item(%{s | steering: nil}, %{"kind" => "user", "text" => text}) do
+         {:ok, next} <- item(%{s | steering: nil}, said(text, nil)) do
       GenServer.reply(from, {:ok, %{accepted: true}})
       {:ok, next}
     else
@@ -666,19 +668,20 @@ defmodule FermixCore.Coding.Executor.Live do
          {:ok, text} <- instruction(s),
          :ok <- input(s, Attachments.send(text, s.c[:attached])) do
       Activity.publish(s.scope, s.r, :running)
-      {:ok, %{s | bound: true, prompt: nil, binding: ev}}
+      {:ok, %{s | bound: true, prompt: nil, asked: asked(s, text), binding: ev}}
     else
       {:error, reason} -> {:end_turn, s, "failed", bind_failure(s, reason)}
     end
   end
 
   # Each item the turn shows names its turn as history names it, so an app
-  # groups a live item where the same item from history goes.
+  # groups a live item where the same item from history goes. The message
+  # that started the turn waits for that name.
   defp event(%{bound: true} = s, %{"type" => "started", "native_turn" => id} = ev) do
-    with {:ok, :observed} <- transition(s, {:observed, id, ev["model"]}),
-         do:
-           {:ok,
-            %{s | started: true, seen: ev["model"], turn_ref: Segments.reference(s.r.task_id, id)}}
+    with {:ok, :observed} <- transition(s, {:observed, id, ev["model"]}) do
+      ref = Segments.reference(s.r.task_id, id)
+      opened(%{s | started: true, seen: ev["model"], turn_ref: ref})
+    end
   end
 
   # An item can come before the session is bound: Claude Code may start a
@@ -707,7 +710,9 @@ defmodule FermixCore.Coding.Executor.Live do
       else: {:end_turn, s, "failed", "review_too_large"}
   end
 
-  # The owner's own words enter the live view only through an accepted Steer.
+  # The owner's own words enter the live view as the message that started the
+  # turn (`opened/1`) and through an accepted Steer, never as the CLI echoes
+  # them.
   defp event(s, %{"type" => "item", "kind" => "user"}), do: {:ok, s}
 
   defp event(s, %{"type" => "item"} = ev), do: item(s, ev)
@@ -840,11 +845,25 @@ defmodule FermixCore.Coding.Executor.Live do
 
   defp capture_conclusion(s, _), do: s
 
-  defp item(s, ev) do
+  # A review's request is Fermix's own words, not the owner's.
+  defp asked(%{c: %{action: "review_once"}}, _text), do: nil
+  defp asked(s, text), do: said(text, s.c[:attached])
+
+  # What the agent was sent, as history will show it.
+  defp said(text, attached) do
+    text
+    |> Items.message(Attachments.shown(attached))
+    |> Map.new(fn {key, value} -> {to_string(key), value} end)
+  end
+
+  defp opened(%{asked: nil} = s), do: {:ok, s}
+  defp opened(%{asked: message} = s), do: item(%{s | asked: nil}, message, &Activity.opening/2)
+
+  defp item(s, ev, add \\ &Activity.append/2) do
     s = capture_conclusion(s, ev)
     tick = s.activity_tick || Process.send_after(self(), :activity, 350)
     ev = if s.turn_ref, do: Map.put(ev, "turn_ref", s.turn_ref), else: ev
-    updated = Activity.append(%{s | observed_at: System.system_time(:second)}, ev)
+    updated = add.(%{s | observed_at: System.system_time(:second)}, ev)
 
     changed =
       for role <- [:phone, :desktop],

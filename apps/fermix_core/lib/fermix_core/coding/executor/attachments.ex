@@ -444,6 +444,20 @@ defmodule FermixCore.Coding.Executor.Attachments do
     if images == [], do: record, else: Map.put(record, :images, images)
   end
 
+  @doc "What history names of a turn's files: each picture by kind, then each file by name."
+  @spec shown(taken() | nil) :: [map()]
+  def shown(nil), do: []
+
+  def shown(%{files: files}) when is_list(files) do
+    {pictures, others} = Enum.split_with(files, & &1.image)
+
+    named =
+      for {file, n} <- Enum.with_index(others, 1),
+          do: %{kind: "file", name: file.name || "File #{n}"}
+
+    Enum.map(pictures, fn _ -> %{kind: "picture"} end) ++ named
+  end
+
   @doc "The copies a turn's agent reads by their paths: every one not sent as a picture."
   @spec named(taken() | nil) :: [String.t()]
   def named(nil), do: []

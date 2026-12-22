@@ -2408,7 +2408,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     {draft, grant} = draft(s)
     assert {:ok, _} = Service.call(s, grant)
     assert {:ok, r} = Service.call(s, draft)
-    progressed(r["task_id"], 1)
+    progressed(r["task_id"], 2)
 
     attrs = %{
       "turn_id" => r["turn_id"],
@@ -2418,14 +2418,22 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     steer = request(s, "steer", Map.put(attrs, "text", "also test"))
     assert {:ok, %{"accepted" => true}} = Service.call(s, steer)
-    progressed(r["task_id"], 3)
+    progressed(r["task_id"], 4)
 
     for app <- [ctx.phone, ctx.desktop] do
       live = request(app, "live", %{"task_id" => r["task_id"], "after_seq" => 0})
       assert {:ok, %{"items" => items}} = Service.call(app, live)
 
-      assert [{"reply", "Looking", 1}, {"user", "also test", 2}, {"reply", "Also testing", 3}] ==
-               Enum.map(items, &{&1["kind"], &1["text"], &1["seq"]})
+      assert [
+               {"user", draft["text"], 1},
+               {"reply", "Looking", 2},
+               {"user", "also test", 3},
+               {"reply", "Also testing", 4}
+             ] == Enum.map(items, &{&1["kind"], &1["text"], &1["seq"]})
+
+      # Every item names the turn, the message that started it too.
+      assert [ref] = items |> Enum.map(& &1["turn_ref"]) |> Enum.uniq()
+      assert is_binary(ref)
     end
 
     assert {:ok, _} = Service.call(s, request(s, "cancel", attrs))
@@ -2465,6 +2473,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     # A starting turn reads running too; only a Codex turn under way takes steering.
     assert starting["activity"] == "running" and starting["revision"] == r["revision"]
     refute "steer" in starting["allowed_actions"]
+    assert "history" in starting["allowed_actions"]
     File.write!(Path.join(ctx.project, "go"), "")
     assert_receive {:coding_activity, _, _, :running}, 15_000
 
@@ -2474,7 +2483,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {running["task_id"], running["activity"], running["revision"]} ==
              {r["task_id"], "running", r["revision"]}
 
-    assert "steer" in running["allowed_actions"]
+    assert "steer" in running["allowed_actions"] and "history" in running["allowed_actions"]
 
     attrs = %{
       "turn_id" => r["turn_id"],
@@ -2528,6 +2537,7 @@ defmodule FermixCore.Coding.ExecutionTest do
       assert row["active_turn_id"] == turn_id
       assert row["needs_input"] and row["unread_count"] == 1
       assert "answer" in row["allowed_actions"] and "cancel" in row["allowed_actions"]
+      assert "history" in row["allowed_actions"]
       refute "turn" in row["allowed_actions"]
       refute "steer" in row["allowed_actions"]
       assert row["effective_model"] == detail(app, id)["effective_model"]
@@ -3165,7 +3175,10 @@ defmodule FermixCore.Coding.ExecutionTest do
       IFS= read -r prompt
       case "$prompt" in *"excluded other file"*|*"session-A"*|*"confidential"*) exit 3 ;; esac
       case "$prompt" in *"working copy"*) ;; *) exit 4 ;; esac
+      echo '{"type":"started","native_turn":"review-turn"}'
       echo '{"type":"item","kind":"reply","text":"test_logic.txt:1 check the empty branch of logic.txt:1","phase":"final"}'
+      tries=0
+      while [ -e "$HOLD" ] && [ $tries -lt 600 ]; do sleep 0.05; tries=$((tries + 1)); done
       echo '{"type":"result","outcome":"completed"}'
       """
 
@@ -3174,7 +3187,7 @@ defmodule FermixCore.Coding.ExecutionTest do
          program: "/bin/sh",
          argv: ["-c", script],
          cwd: task.cwd,
-         env: %{},
+         env: %{"HOLD" => review_hold(ctx)},
          model: "review-model",
          review: true
        }}
@@ -3215,6 +3228,9 @@ defmodule FermixCore.Coding.ExecutionTest do
     %{ctx.phone | opts: opts}
   end
 
+  # While this file exists, a review waits before its result.
+  defp review_hold(ctx), do: Path.join(ctx.opts[:os_home], "review-hold")
+
   defp preview_request(s, r, vendor) do
     task = %{"task_id" => r["task_id"]}
     {:ok, %{"files" => files}} = Service.call(s, request(s, "files", task))
@@ -3253,10 +3269,19 @@ defmodule FermixCore.Coding.ExecutionTest do
     test "a confirmed #{reviewer} review stays inside the build with its own findings and receipt",
          ctx do
       {s, confirm, file} = review_case(ctx, ctx.reviewer)
+      File.write!(review_hold(ctx), "")
+      {:ok, _} = Registry.register(ctx.opts[:registry], {:index, s.home, s.owner}, :phone)
       assert {:ok, %{"task_id" => id, "review_id" => child} = r} = Service.call(s, confirm)
       assert id == confirm["task_id"] and child != id
       assert_receive {:reviewer, reviewer, nil}
       assert reviewer == ctx.reviewer
+
+      # A review's request is Fermix's own words, so its view starts with
+      # what the reviewer does.
+      progressed(id, 1)
+      live = request(s, "live", %{"task_id" => id, "after_seq" => 0})
+      assert {:ok, %{"items" => [%{"kind" => "reply"}]}} = Service.call(s, live)
+      SafeRm.rm!(review_hold(ctx))
       assert_receive {:coding_activity, _, ^id, :completed}, 15_000
       assert {:ok, ^r} = Service.call(s, confirm)
 

@@ -1922,8 +1922,9 @@ held to a closed schema of its own
 Every history item, a `gap` included, carries an `item_id`. A
 live item (`coding_live_item`, in a `coding_live` or `coding_open` answer)
 is an item as history gives it, with its `seq`; a `progress` or `usage`
-item, a reply still streaming, a `gap` in place of such a reply, or the
-`user` item of an accepted steer, has no `item_id`.
+item, a reply still streaming, or the `user` item of the message that
+started the turn or of an accepted steer, has no `item_id`, and neither has
+a `gap` in place of one of these.
 Beside the row's fields, all but `restricted`, `pinned` and `archived`, the
 `coding_open` reply carries `mode`, the agent's permission mode or sandbox;
 `effective`, the permissions the agent confirmed when Fermix last launched
@@ -2594,8 +2595,8 @@ does not keep. Only history, and a tail, which reads it, carry an
 `output_id`, the handle to a step's output: on a Codex `command`, and on
 the `tool_result` that answers a Claude call. History
 shows each of the owner's messages as a `user` item. On `coding_live`, a
-Fermix turn's view shows only an accepted steer as one (the message that
-started the turn is history's), and a tail shows a message the owner
+Fermix turn's view shows the message that started the turn and each accepted
+steer as one, without an `item_id` (*Reading a session at work*), and a tail shows a message the owner
 typed in the other app as history does, with history's `item_id`. A line
 the agent wrote too long to read at
 all is a live `gap` with an `item_id` of its own, which history names by
@@ -2605,6 +2606,30 @@ order they ran, and a helper's own history oldest first: each agent's
 history is read the one way it can be, a Claude transcript from its start
 and a Codex thread a few turns at a time from its newest. Group by
 `turn_ref` in either order.
+
+**Reading a session at work.** Every app shows the same session, whichever
+one sent the message. A row offers `history` while a Fermix turn runs, waits
+on an answer or stops, as it does at rest: an app that opens a session at
+work reads the earlier turns there. The running turn's own message is the
+first item of its live view, a `user` item with the turn's `turn_ref`, the
+`text` and `attachments` history gives it and, like a steer, no `item_id`
+(a `gap` when it is too large to carry).
+It comes when the agent starts the turn, stays first however long the turn
+runs, and every `coding_open` of the turn carries it; a review's turn has
+none. History holds the same message, and each accepted steer, once the
+agent has written it down. Within one `turn_ref`, history's first `user`
+item is the live view's first item. Each other live `user` item, from the
+last one back, is the last of history's not yet paired with the same `text`.
+While the turn runs draw the live one of each pair; a steer in one of the
+two only is drawn too, since the agent may not have written a new one down
+and a long turn's view can have dropped an old one. Once the turn has ended
+draw only history's. Any other live item takes
+the place of history's with the same `kind` and `item_id`. The app that sent
+the message shows its own copy until the live one comes. Merge a history
+page read during a turn into the pages already held, never in place of them.
+Earlier engines offered no `history` while a turn ran and left its message
+out of the live view: when a running row offers no `history`, the live
+view's first `user` item is a steer.
 
 A call item (`command`, `files` or `tool`), in `coding_history` and on
 `coding_live` alike, carries
@@ -2664,7 +2689,9 @@ whose `category` is `plan`, in history and live. Codex keeps no copy of
 its checklist, so it appears only on `coding_live`. Both apps receive
 it. `plan` stays Codex's written plan, with `text`. The call by which
 Claude asks to start its plan (`ExitPlanMode`) also has `category` `plan`,
-and on the desktop the `summary` "Proposed a plan"; a Claude `Skill` call
+and on the desktop the `summary` "Proposed a plan"; the call by which it
+asks the owner something (`AskUserQuestion`) has `category` `other` and the
+`summary` "Asked a question"; a Claude `Skill` call
 has `category` `other` and the `summary` "Used the <skill> skill", never
 its arguments.
 

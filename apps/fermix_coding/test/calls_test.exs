@@ -57,6 +57,9 @@ defmodule FermixCoding.CallsTest do
     assert Calls.claude("ExitPlanMode", %{"plan" => "secret"}, @dir) ==
              %{"category" => "plan", "summary" => "Proposed a plan"}
 
+    assert Calls.claude("AskUserQuestion", %{"questions" => [%{"question" => "secret"}]}, @dir) ==
+             %{"category" => "other", "summary" => "Asked a question"}
+
     skill = %{"skill" => "update-config", "args" => "secret"}
 
     assert Calls.claude("Skill", skill, @dir) ==

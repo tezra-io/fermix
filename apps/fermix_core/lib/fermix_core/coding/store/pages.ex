@@ -500,10 +500,16 @@ defmodule FermixCore.Coding.Store.Pages do
 
   defp actions(%{status: "unavailable"}, _), do: {"missing_cli", ~w(forget)}
   defp actions(%{restricted: true}, _), do: {"access_required", ~w(grant forget)}
-  defp actions(%{status: "stopping"}, _), do: {"stopping", ~w(open)}
-  defp actions(%{status: "needs_input"}, _), do: {nil, ~w(open answer cancel)}
-  defp actions(%{status: "running", active_agent: "codex"}, _), do: {nil, ~w(open cancel steer)}
-  defp actions(%{active_turn_id: id}, _) when is_binary(id), do: {nil, ~w(open cancel)}
+
+  # The history of a session at work holds what the owner asked and all that
+  # came before, which the turn's live view does not.
+  defp actions(%{status: "stopping"}, _), do: {"stopping", ~w(open history)}
+  defp actions(%{status: "needs_input"}, _), do: {nil, ~w(open history answer cancel)}
+
+  defp actions(%{status: "running", active_agent: "codex"}, _),
+    do: {nil, ~w(open history cancel steer)}
+
+  defp actions(%{active_turn_id: id}, _) when is_binary(id), do: {nil, ~w(open history cancel)}
 
   # A pending review refuses every launch; reading the history launches nothing.
   defp actions(%{configuration_pending: true}, _),

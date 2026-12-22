@@ -145,8 +145,8 @@ defmodule FermixCore.Coding.OneProjectionTest do
     end
   end
 
-  # Every history item but the owner's own words, which the live view never
-  # shows (only an accepted steer enters it), is in the live view under its
+  # Every history item but the owner's own words, which the live view shows
+  # as they were sent and without an ID, is in the live view under its
   # kind and ID, in the order history gives, with history's fields. A helper's
   # start and end are two history items under one ID and one live item.
   defp same!(stream, history) do

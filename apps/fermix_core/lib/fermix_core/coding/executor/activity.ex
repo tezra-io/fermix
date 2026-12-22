@@ -19,7 +19,7 @@ defmodule FermixCore.Coding.Executor.Activity do
   @max_partial 12_288
   @fields ~w(kind text item_id turn_ref phase status name files count total input output cached reasoning scope
               category summary server steps role started_at ended_at calls command reason truncated
-              failure vendor_message)
+              failure vendor_message attachments)
 
   @spec append(map(), map()) :: map()
   def append(s, %{"kind" => kind} = event) when is_map(s) and kind in @kinds do
@@ -30,6 +30,23 @@ defmodule FermixCore.Coding.Executor.Activity do
   end
 
   def append(s, _) when is_map(s), do: s
+
+  @doc """
+  The message that started the turn. It stands before every other item and
+  never leaves the view, however long the turn runs.
+  """
+  @spec opening(map(), map()) :: map()
+  def opening(s, %{"kind" => "user"} = message) when is_map(s) do
+    streams =
+      for client <- [:phone, :desktop], into: %{} do
+        stream = Map.get(s, client, @empty)
+        seq = stream.seq + 1
+        item = message |> Map.take(@fields) |> settled(nil, seq)
+        {client, Map.merge(stream, %{seq: seq, opening: item})}
+      end
+
+    Map.merge(s, streams)
+  end
 
   @doc """
   Add items a tail read from native history to one client's stream. Each
@@ -56,7 +73,7 @@ defmodule FermixCore.Coding.Executor.Activity do
 
     {kept, dropped} = Enum.split(items, @window)
     floor = Enum.reduce(dropped, stream.floor, &max(&1["seq"], &2))
-    %{seq: seq, items: kept, floor: floor}
+    %{stream | seq: seq, items: kept, floor: floor}
   end
 
   defp placed(items, at, %{"kind" => kind} = item, seq) when kind in @status do
@@ -162,12 +179,14 @@ defmodule FermixCore.Coding.Executor.Activity do
     rows = Enum.filter(stream.items, &(&1["seq"] > after_seq))
     cards = for {_, c} <- s.cards, not Map.get(c, :answered, false), do: c.view
     pending = headers(cards)
-    {visible, _} = Enum.reduce_while(rows, {[], byte_size(Jason.encode!(pending))}, &add/2)
+    first = for %{"seq" => seq} = item <- [stream[:opening]], seq > after_seq, do: item
+    held = byte_size(Jason.encode!(pending)) + byte_size(Jason.encode!(first))
+    {visible, _} = Enum.reduce_while(rows, {[], held}, &add/2)
 
     %{
       turn_id: s.r.turn_id,
       seq: stream.seq,
-      items: visible,
+      items: first ++ visible,
       pending: pending,
       resync: after_seq > stream.seq or after_seq < stream.floor or length(visible) < length(rows)
     }

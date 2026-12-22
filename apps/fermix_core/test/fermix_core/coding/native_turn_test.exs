@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
   the real live owner, fed by a script of the vendor's own frames.
   """
   use ExUnit.Case, async: true
+  alias FermixCoding.Items
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Home.Service
@@ -623,7 +624,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
 
   # A running Codex turn whose one approval is answered, so its native turn
   # has started, then answers the steer it reads with `reply`.
-  defp steered(ctx, reply) do
+  defp steered(ctx, reply, text \\ "Also check the log") do
     ask = %{
       "id" => 7,
       "method" => "item/commandExecution/requestApproval",
@@ -646,7 +647,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
     assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "allow_once")
     assert_receive {:coding_activity, _, ^id, :resolved}, 15_000
-    {receipt, steer(ctx, receipt, "Also check the log")}
+    {receipt, steer(ctx, receipt, text)}
   end
 
   defp stop(ctx, receipt) do
@@ -666,7 +667,10 @@ defmodule FermixCore.Coding.NativeTurnTest do
   test "a steer is shown as the owner's words only once Codex takes it", ctx do
     taken = %{"id" => 5, "result" => %{"turnId" => "turn-A"}}
     assert {receipt, {:ok, %{"accepted" => true}}} = steered(ctx, taken)
-    assert [%{"text" => "Also check the log"} = said] = live_items(ctx, receipt["task_id"])
+
+    assert [%{"text" => "Check the totals"}, %{"text" => "Also check the log"} = said] =
+             live_items(ctx, receipt["task_id"])
+
     # Codex names the message only later, on an item of its own, so the
     # steer comes live without an ID and history's item replaces it.
     said = said |> Jason.encode!() |> Jason.decode!()
@@ -675,10 +679,19 @@ defmodule FermixCore.Coding.NativeTurnTest do
     stop(ctx, receipt)
   end
 
+  test "a long steer is cut in the live view as history cuts it", ctx do
+    taken = %{"id" => 5, "result" => %{"turnId" => "turn-A"}}
+    long = String.duplicate("é", 5_000)
+    assert {receipt, {:ok, %{"accepted" => true}}} = steered(ctx, taken, long)
+    assert [_message, %{"text" => shown}] = live_items(ctx, receipt["task_id"])
+    assert shown == Items.message(long, []).text and shown != long
+    stop(ctx, receipt)
+  end
+
   test "a steer Codex refuses while its turn runs is refused and never shown", ctx do
     refused = %{"id" => 5, "error" => %{"code" => -32_600, "message" => "turn mismatch"}}
     assert {receipt, {:error, :steering_unavailable}} = steered(ctx, refused)
-    assert [] = live_items(ctx, receipt["task_id"])
+    assert [%{"text" => "Check the totals"}] = live_items(ctx, receipt["task_id"])
     stop(ctx, receipt)
   end
 
@@ -850,6 +863,29 @@ defmodule FermixCore.Coding.NativeTurnTest do
     rev = detail(ctx, id)["revision"]
     fields = %{"intent" => "continue", "task_id" => id, "text" => "And the tax"}
     Service.call(s, request(s, "turn", Map.put(fields, "expected_rev", rev)))
+  end
+
+  test "a kept Claude session's next turn starts its view with its own message, named as history will",
+       ctx do
+    steps = [
+      :handshake,
+      :started,
+      {:frame, claude_result()},
+      {:read, "next"},
+      {:frame, claude_opened(ctx)},
+      {:read, "stop"}
+    ]
+
+    {id, _pid} = retained(ctx, steps, "claude")
+    key = {:index, ctx.s.home, ctx.s.owner}
+    {:ok, _} = Registry.register(ctx.s.opts[:registry], key, ctx.s.client)
+    assert {:ok, receipt} = again(ctx, id, steps)
+    assert_receive {:coding_progress, _, ^id, _}, 15_000
+    # History names a turn after the row Claude Code was sent.
+    assert [%{"type" => "user"} = sent] = lines(ctx, "next")
+    turn = Segments.reference(id, sent["uuid"])
+    assert [%{"text" => "And the tax", "turn_ref" => ^turn}] = live_items(ctx, id)
+    stop(ctx, receipt)
   end
 
   test "a title Claude Code is still making leaves the session loaded, and is taken in a later turn",
