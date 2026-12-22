@@ -133,7 +133,10 @@ defmodule FermixCore.Coding.Executor.NativeEvidence do
     end
   end
 
-  defp verify(%{agent: "claude", native_id: id, cwd: cwd, source_path: path}, wanted, {_, rows}) do
+  # The transcript's name and its records' session id say whose turn it is. A
+  # prompt's own folder does not: it is where the last command's `cd` left
+  # Claude Code.
+  defp verify(%{agent: "claude", native_id: id, source_path: path}, wanted, {_, rows}) do
     chain = Enum.filter(rows, &(&1["sessionId"] == id and &1["isSidechain"] != true))
 
     users =
@@ -143,13 +146,9 @@ defmodule FermixCore.Coding.Executor.NativeEvidence do
 
     turn = wanted || List.last(users)
 
-    with true <- valid_id?(turn) and turn in users and Path.basename(path, ".jsonl") == id,
-         %{"cwd" => recorded} <- Enum.find(chain, &(&1["uuid"] == turn)),
-         true <- same?(cwd, recorded) do
-      {:ok, %{native_turn: turn, outcome: claude_outcome(chain, turn)}}
-    else
-      _ -> {:error, :unverified_turn}
-    end
+    if valid_id?(turn) and turn in users and Path.basename(path, ".jsonl") == id,
+      do: {:ok, %{native_turn: turn, outcome: claude_outcome(chain, turn)}},
+      else: {:error, :unverified_turn}
   end
 
   defp verify(_, _, _), do: {:error, :unverified_turn}

@@ -103,6 +103,22 @@ defmodule FermixCore.Coding.NativeEvidenceTest do
     end
   end
 
+  test "a Claude turn whose prompt came where a command had moved to is still the session's", c do
+    t = %{c.task | agent: "claude", source_path: Path.join(c.root, c.task.native_id <> ".jsonl")}
+    web = Path.join(c.root, "web")
+    row = &Map.merge(%{sessionId: t.native_id, cwd: web, isSidechain: false}, &1)
+    user = row.(%{type: "user", uuid: "u1", message: %{content: "a private prompt"}})
+    end_turn = %{stop_reason: "end_turn"}
+    answer = row.(%{type: "assistant", uuid: "a", parentUuid: "u1", message: end_turn})
+    save(t, [user])
+
+    assert {:ok, %{native_turn: "u1", outcome: :running}} =
+             NativeEvidence.read(t, nil, dir: c.root)
+
+    save(t, [user, answer, %{type: "last-prompt", sessionId: t.native_id, leafUuid: "a"}])
+    assert {:ok, %{outcome: "completed"}} = NativeEvidence.read(t, "u1", dir: c.root)
+  end
+
   test "a Claude turn that ran through a compaction descends from its prompt, never the summary",
        c do
     t = %{c.task | agent: "claude", source_path: Path.join(c.root, c.task.native_id <> ".jsonl")}
