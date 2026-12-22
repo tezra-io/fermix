@@ -43,9 +43,9 @@
 (*    are the ones here;                                                   *)
 (*  - a voice call's window task (M119), raised while the call controls a  *)
 (*    window: run/5 hands it to run_window_control/4 through               *)
-(*    run_owner_turn/5 before run_message_loop (turn_runner.ex:132-161),   *)
+(*    run_owner_turn/5 before run_message_loop (turn_runner.ex:133-162),   *)
 (*    and commit/4 to commit_window_control/3 through commit_owner_turn/4  *)
-(*    (:275-297). It persists its user message, runs one computer_task     *)
+(*    (:277-299). It persists its user message, runs one computer_task     *)
 (*    with no model call and commits one reply row, so its Queue steps are *)
 (*    PersistUser, one loop step and Commit, the ones here;                *)
 (*  - consumers other than Acp.Peer: Companion.Turns, which settles the    *)
@@ -67,7 +67,7 @@
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/acp/peer.ex#@moduledoc,handle_info,start_prompt,hand_off,watch_queue,ingest,handle_ingest,apply_turn_result,cancel_turn,cancel_prompt_request,stop_turn,settle_queue_down,close_turn,demonitor_queue,apply_if_open @ 37fc57942bd1
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/acp/session.ex#start_turn,clear_turn,turn_open?,put_queue_ref,queue_ref,queue @ ad21422f117f
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway.ex#ingest,do_deliver_to_agent @ a988106fa5ca
-\* SOURCE: apps/fermix_core/lib/fermix_core/agents/turn_runner.ex#run,run_owner_turn,run_window_control,run_message_loop,persist_user_message,commit,commit_owner_turn,commit_window_control,commit_turn @ ef72f588ecd4
+\* SOURCE: apps/fermix_core/lib/fermix_core/agents/turn_runner.ex#run,run_owner_turn,run_window_control,run_message_loop,persist_user_message,commit,commit_owner_turn,commit_window_control,commit_turn @ a83440b337ae
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/conversation_store.ex @ edab344519da
 EXTENDS Naturals, Sequences, FiniteSets
 
