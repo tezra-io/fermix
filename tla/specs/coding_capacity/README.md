@@ -118,7 +118,10 @@ that task starts beside it, and a session kept loaded unloads first. A title
 Claude Code still makes for a new session as its turn ends holds up no Send: the
 session rests as with nothing running (`claude.ex` `quiet?/1`), the title's
 answer wakes nothing (`live.ex` `kept/2`), and any unload ends it with the
-process.
+process. An unload first records in the store when the close began
+(`live.ex` `closing/1`, `admission.ex` `{:closing, ...}`), and a release when
+the process was seen gone: times on the session's thread, which no slot, lease
+or owner reads.
 
 **Findings:** a fenced row held no slot (`admission.ex` `count/2` skipped
 `state='fenced'`), so a group that outlived its worker ran outside the limit;

@@ -46,10 +46,10 @@
 (* One step = one indivisible thing in the code: one store transaction,   *)
 (* one GenServer callback, or one effect at the platform.                  *)
 (***************************************************************************)
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ 7736de8be2a9
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 3790399e677a
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ 978952892640
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ d6ac8e66cbb2
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 7b81c779de16
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ b6bff5c1968e
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ 77c49015cfc8
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 702699861419
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ a42bc03f6804
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ a8da1240cb95
@@ -276,7 +276,8 @@ EndTurn(s) ==
   /\ ledger' = [ledger EXCEPT ![s] = "none"]
   /\ UNCHANGED <<lease, rowgen, pgen, plea, send, seen, victim, unloadReq, acks, wgen, wup, reused>>
 
-(* Live.unload/1: the owner asks the worker to end the group. *)
+(* Live.unload/1: the owner asks the worker to end the group. It first    *)
+(* records the time of the close, which changes no row of the ledger.     *)
 Unload(s) ==
   /\ owner' = [owner EXCEPT ![s] = "unloading"]
   /\ unloadReq' = [unloadReq EXCEPT ![s] = FALSE]
