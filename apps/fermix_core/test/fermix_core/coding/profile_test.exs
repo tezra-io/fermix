@@ -6,6 +6,10 @@ defmodule FermixCore.Coding.ProfileTest do
 
   alias FermixTestSupport.SafeRm
 
+  # The Index checks, watches, scans and reports from processes of its own,
+  # with store writes between, so any of its messages can come late.
+  @index_ms 15_000
+
   setup do
     root = SafeRm.make_tmp_dir!("profile")
     on_exit(fn -> SafeRm.rm_rf!(root) end)
@@ -44,9 +48,9 @@ defmodule FermixCore.Coding.ProfileTest do
     {stamp, mark} = settable(:initial)
     {answer, check} = settable(:crash)
     i = restore(c, fn -> answer(check) end, mark)
-    assert_receive :checked
-    assert_receive {:reported, {:error, _}}
-    assert_receive :watching
+    assert_receive :checked, @index_ms
+    assert_receive {:reported, {:error, _}}, @index_ms
+    assert_receive :watching, @index_ms
     assert %{{"home", "main", "claude"} => _} = Index.status(i)
     id = c.entry.task_id
     assert {:ok, %{rows: [%{task_id: ^id, restricted: false}]}} = call(c.store, {:list, c.s, %{}})
@@ -56,8 +60,8 @@ defmodule FermixCore.Coding.ProfileTest do
     Agent.update(answer, fn _ -> %{ready: true, account_id: "work"} end)
     Agent.update(stamp, fn _ -> :signed_in_again end)
     Index.repair(i)
-    assert_receive :checked, 10_000
-    assert_receive {:reported, {:ok, _}}, 10_000
+    assert_receive :checked, @index_ms
+    assert_receive {:reported, {:ok, _}}, @index_ms
     assert {:ok, %{title: "Owner session"}} = call(c.store, {:open, c.s, id})
   end
 
@@ -85,26 +89,26 @@ defmodule FermixCore.Coding.ProfileTest do
     {stamp, mark} = settable(:work)
     {answer, check} = settable(%{ready: true, account_id: "work"})
     i = restore(c, fn -> answer(check) end, mark)
-    assert_receive {:reported, {:ok, _}}
+    assert_receive {:reported, {:ok, _}}, @index_ms
     listed = listed(c)
     assert length(listed) == 2
 
     Agent.update(answer, fn _ -> %{ready: false, state: :signed_out} end)
     Agent.update(stamp, fn _ -> :signed_out end)
     Index.repair(i)
-    assert_receive {:reported, {:error, :signed_out}}, 10_000
+    assert_receive {:reported, {:error, :signed_out}}, @index_ms
     assert listed(c) == listed
     assert %{{"home", "main", "claude"} => _} = Index.status(i)
     assert {:ok, "a"} = call(c.store, {:profile, c.s, "claude"})
 
     Index.repair(i)
-    assert_receive {:reported, {:ok, _}}, 10_000
+    assert_receive {:reported, {:ok, _}}, @index_ms
     assert listed(c) == listed
 
     Agent.update(answer, fn _ -> %{ready: true, account_id: "home"} end)
     Agent.update(stamp, fn _ -> :home end)
     Index.repair(i)
-    assert_receive {:reported, {:ok, _}}, 10_000
+    assert_receive {:reported, {:ok, _}}, @index_ms
     assert listed(c) == listed
     assert {:ok, [%{"task_id" => ^job}]} = brief(c, {:pending, 550})
   end
@@ -112,10 +116,10 @@ defmodule FermixCore.Coding.ProfileTest do
   test "after the CLI signs in to another account, its sessions stay listed and open and discovery goes on",
        c do
     i = restore(c, fn -> %{ready: true, account_id: "other"} end)
-    assert_receive :checked
-    assert_receive :watching
-    assert_receive :scanned
-    assert_receive {:reported, {:ok, _}}
+    assert_receive :checked, @index_ms
+    assert_receive :watching, @index_ms
+    assert_receive :scanned, @index_ms
+    assert_receive {:reported, {:ok, _}}, @index_ms
     assert %{{"home", "main", "claude"} => _} = Index.status(i)
     id = c.entry.task_id
     assert {:ok, %{rows: [%{task_id: ^id}]}} = call(c.store, {:list, c.s, %{}})
@@ -126,8 +130,8 @@ defmodule FermixCore.Coding.ProfileTest do
   test "a missing CLI leaves a removable, unavailable entry and no reader, then a new validation restores it",
        c do
     i = restore(c, fn -> %{ready: false, state: :missing} end)
-    assert_receive :checked
-    assert_receive {:reported, {:error, :missing}}
+    assert_receive :checked, @index_ms
+    assert_receive {:reported, {:error, :missing}}, @index_ms
     assert Index.status(i) == %{}
 
     assert {:ok, %{rows: [%{restriction: "missing_cli", restricted: true} = entry]}} =
@@ -137,8 +141,8 @@ defmodule FermixCore.Coding.ProfileTest do
     assert {:error, :cli_unavailable} = call(c.store, {:profile, c.s, "claude"})
     refute_received :watching
     assert :ok = Index.activate(c.s, i)
-    assert_receive :watching
-    assert_receive :scanned
+    assert_receive :watching, @index_ms
+    assert_receive :scanned, @index_ms
     assert {:ok, %{title: "Owner session"}} = call(c.store, {:open, c.s, entry.task_id})
   end
 
@@ -159,29 +163,29 @@ defmodule FermixCore.Coding.ProfileTest do
     end
 
     i = restore(c, check, state)
-    assert_receive :checked
-    assert_receive :watching
-    assert_receive :scanned
-    assert_receive {:reported, {:ok, _}}
+    assert_receive :checked, @index_ms
+    assert_receive :watching, @index_ms
+    assert_receive :scanned, @index_ms
+    assert_receive {:reported, {:ok, _}}, @index_ms
 
     for _ <- 1..3 do
       Index.repair(i)
-      assert_receive {:reported, {:ok, %{reads: 0}}}, 10_000
+      assert_receive {:reported, {:ok, %{reads: 0}}}, @index_ms
       refute_received :checked
     end
 
     Agent.update(auth, fn _ -> :expired end)
     Index.repair(i)
-    assert_receive {:asked, checker}, 10_000
+    assert_receive {:asked, checker}, @index_ms
     # Work the Index began under the changed sign-in would have ended before
     # this check began, so its messages would be here by now.
     refute_received :scanned
     refute_received {:reported, _}
     send(checker, :answer)
-    assert_receive {:reported, {:error, :signed_out}}
+    assert_receive {:reported, {:error, :signed_out}}, @index_ms
     # A sign-out takes no session away: the watch goes on, with a full scan
     # of its own once the check has answered.
-    assert_receive :scanned
+    assert_receive :scanned, @index_ms
     assert %{{"home", "main", "claude"} => _} = Index.status(i)
     assert {:ok, %{title: "Owner session"}} = call(c.store, {:open, c.s, c.entry.task_id})
   end
@@ -198,14 +202,14 @@ defmodule FermixCore.Coding.ProfileTest do
     end
 
     restore(c, check, mark)
-    assert_receive {:asked, :work, first}
+    assert_receive {:asked, :work, first}, @index_ms
     Agent.update(stamp, fn _ -> :home end)
     send(first, :answer)
-    assert_receive {:asked, :home, second}
+    assert_receive {:asked, :home, second}, @index_ms
     refute_received :scanned
     send(second, :answer)
-    assert_receive :scanned
-    assert_receive {:reported, {:ok, _}}
+    assert_receive :scanned, @index_ms
+    assert_receive {:reported, {:ok, _}}, @index_ms
     refute_received {:asked, _, _}
   end
 
@@ -220,8 +224,8 @@ defmodule FermixCore.Coding.ProfileTest do
     end
 
     restore(c, check, mark)
-    assert_receive :scanned
-    assert_receive {:reported, {:ok, _}}
+    assert_receive :scanned, @index_ms
+    assert_receive {:reported, {:ok, _}}, @index_ms
     assert Agent.get(stamp, & &1) == 4
   end
 

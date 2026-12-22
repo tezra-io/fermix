@@ -200,6 +200,10 @@ defmodule FermixCore.Coding.ChangesTest do
     assert {:ok, %{total: %{files: 2}}} = Changes.page(ctx.s, ctx.task, %{})
     few = capped(ctx, %{files: 2})
     assert Changes.page(few, ctx.task, %{}) == {:error, :directory_too_large}
+
+    # Only a committed file's bytes can end a list, and only those no list
+    # above has read and kept.
+    write(ctx.repo, %{"a.md" => "One more.\n"})
     little = capped(ctx, %{bytes: 4})
     assert Changes.page(little, ctx.task, %{}) == {:error, :directory_too_large}
   end
