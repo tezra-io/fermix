@@ -16,6 +16,9 @@ defmodule FermixCore.Coding.CatalogTest do
   # against, never SQLite's own clock or the test's.
   @now 1_765_432_100
 
+  # A store call's own limit is five seconds, which a stalled disk passes.
+  @store_ms 30_000
+
   setup do
     store = CodingStore.start!(clock: fn -> @now end)
     {:ok, executor} = MachineStore.operation(:executor_id, server: store)
@@ -35,7 +38,8 @@ defmodule FermixCore.Coding.CatalogTest do
     %{store: store, source: s, folder: project}
   end
 
-  defp catalog(ctx, op), do: MachineStore.operation({:catalog, op}, server: ctx.store)
+  defp catalog(ctx, op),
+    do: MachineStore.operation({:catalog, op}, server: ctx.store, timeout: @store_ms)
 
   defp list(ctx, s) do
     assert {:ok, %{rows: rows}} = catalog(ctx, {:list, s, %{}})
