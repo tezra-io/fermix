@@ -1833,7 +1833,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
   test "a device sign-in's begin and both its statuses hold to their schemas and goldens", ctx do
     {s, home} =
       signing_in(ctx, """
-      cat "$HOME/gate" > /dev/null
+      IFS= read -r passed < "$HOME/gate"
       echo '{"method":"account/login/completed","params":{"loginId":"native_login","success":true}}'
       IFS= read -r account
       echo '{"id":4,"result":{"account":{"type":"chatgpt","email":"pat@example.test","workspaceName":"Orchard"},"userId":"user-1"}}'
@@ -1852,9 +1852,9 @@ defmodule FermixCore.Coding.WireRepliesTest do
 
     [{owner, _}] = Registry.lookup(s.opts[:active], {:login, login})
     :ok = :sys.install(owner, {&seen/3, self()})
-    {:ok, opened} = File.open(gate, [:write, :raw])
-    :ok = File.close(opened)
+    opened = CodingDriver.open_gate(gate)
     assert_receive {:seen, {:coding_login, _, {:ok, _}}}, 15_000
+    :ok = File.close(opened)
     ready = call(s, "login_status", read)
     exact(ready, "coding_login_status_result", "r40", ~w(account_label billing recovery))
   end

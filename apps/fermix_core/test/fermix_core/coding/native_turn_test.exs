@@ -1056,9 +1056,9 @@ defmodule FermixCore.Coding.NativeTurnTest do
         {id, pid} = retained(ctx, steps, "claude")
         %{r: %{turn_id: turn}, stream: %{ref: ref}} = :sys.get_state(pid)
         :ok = :sys.install(pid, {&handled/3, self()})
-        {:ok, opened} = File.open(gate, [:write, :raw])
-        :ok = File.close(opened)
+        opened = CodingDriver.open_gate(gate)
         assert_receive {:handled, {:command_host_data, ^ref, _refusal}}, 15_000
+        :ok = File.close(opened)
         assert %{rest: {:idle, _}} = :sys.get_state(pid)
         assert {:ok, _} = again(ctx, id, steps)
         assert_receive {:coding_activity, _, ^id, :completed}, 15_000

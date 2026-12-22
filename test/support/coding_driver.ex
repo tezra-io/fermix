@@ -79,7 +79,8 @@ defmodule FermixTestSupport.CodingDriver do
   whose `@@FILL@@` is that many bytes of filler, read the driver's next
   line into a file of the checkout, write a file of the checkout as the
   vendor's CLI would, wait at a named pipe the test made in the checkout
-  until the test opens it, or answer a handshake as the vendor's CLI does.
+  until the test opens it (`open_gate/1`), or answer a handshake as the
+  vendor's CLI does.
   `{:started, answer}` starts the native turn as `:started` does, and
   answers what a new session sends beside its first message for its name
   with `answer`: `:accepted` (what `:started` does), `:refused` or never.
@@ -97,6 +98,19 @@ defmodule FermixTestSupport.CodingDriver do
           | :started
           | {:started, :accepted | :refused | :unanswered}
           | {:named, :accepted | :refused}
+
+  @doc """
+  Lets the script that waits to read a line of the named pipe at `path` go
+  on. Close the answered file only once the script has: macOS can lose the
+  close of a writer that a reader's open has just let in, and a script that
+  waits for the pipe's end then waits for ever.
+  """
+  @spec open_gate(Path.t()) :: File.io_device()
+  def open_gate(path) when is_binary(path) do
+    {:ok, opened} = File.open(path, [:write, :raw])
+    :ok = :file.write(opened, "\n")
+    opened
+  end
 
   @doc "The native session a scripted Claude Code turn opens."
   @spec claude_session() :: String.t()
@@ -173,7 +187,7 @@ defmodule FermixTestSupport.CodingDriver do
   defp step(_vendor, {:read, name}, _cwd),
     do: ~s(IFS= read -r line; history "$line"; printf '%s\\n' "$line" >> #{name})
 
-  defp step(_vendor, {:gate, name}, _cwd), do: "cat #{shell(name)} > /dev/null"
+  defp step(_vendor, {:gate, name}, _cwd), do: "IFS= read -r passed < #{shell(name)}"
 
   defp step(_vendor, {:write, rel, text}, _cwd) when is_binary(rel) and is_binary(text),
     do: "mkdir -p #{shell(Path.dirname(rel))}; printf '%s' #{shell(text)} > #{shell(rel)}"
