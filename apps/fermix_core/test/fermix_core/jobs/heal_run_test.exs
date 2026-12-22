@@ -1458,7 +1458,9 @@ defmodule FermixCore.Jobs.HealRunTest do
   defp run!(ctx, heal, overrides \\ []) do
     pid = start_heal_run!(ctx, heal, overrides)
     ref = Process.monitor(pid)
-    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 10_000
+    # A run can end before it is watched; what it did is each test's to check.
+    assert_receive {:DOWN, ^ref, :process, ^pid, reason}, 10_000
+    assert reason in [:normal, :noproc], "the heal run exited #{inspect(reason)}"
     :ok
   end
 
