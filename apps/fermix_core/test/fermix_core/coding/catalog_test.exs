@@ -526,7 +526,7 @@ defmodule FermixCore.Coding.CatalogTest do
 
     # The proof itself frees it, so the next read of the live list has
     # nothing left to move.
-    assert {:ok, :released} = machine.({:reaped, thread, r.generation, "worker", 4242})
+    assert {:ok, :freed} = machine.({:reaped, thread, r.generation, "worker", 4242})
     assert held.() == {"idle", true}
     assert {:ok, []} = catalog(ctx, {:holders, s, %{}, later})
     assert held.() == {"idle", true}

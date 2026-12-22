@@ -34,12 +34,22 @@ defmodule FermixCore.Coding.Store.Recovery do
           released: non_neg_integer(),
           held: non_neg_integer(),
           failed: %{optional({String.t(), String.t()}) => term()},
-          left: [list()]
+          left: [list()],
+          freed: [String.t()]
         }
 
-  @doc "The schedule a store starts with: no fence known, nothing armed."
+  @doc """
+  The schedule a store starts with: no fence known, nothing armed. `freed`
+  holds the sessions the last pass gave their next turn back
+  (`Admission.retire/4`), until the store takes them to tell the apps.
+  """
   @spec idle() :: map()
-  def idle, do: %{rows: [], wait: nil, token: nil, timer: nil, failed: %{}}
+  def idle, do: %{rows: [], wait: nil, token: nil, timer: nil, failed: %{}, freed: []}
+
+  @doc "The sessions the last pass freed, each handed over once."
+  @spec take_freed(map()) :: {[String.t()], map()}
+  def take_freed(%{fences: %{freed: freed} = fences} = state),
+    do: {freed, %{state | fences: %{fences | freed: []}}}
 
   @doc """
   The answer of the boot read `tag` names, as its process sent it. A
@@ -82,8 +92,13 @@ defmodule FermixCore.Coding.Store.Recovery do
   def pass(%{status: :open} = state) do
     %{conn: conn, group_check: check, boot: boot} = state
     result = reconcile(&Admission.execute(conn, &1), check, boot)
-    {result, state |> scheduled(result) |> boot_read()}
+    {result, state |> scheduled(result) |> freeing(result) |> boot_read()}
   end
+
+  defp freeing(%{fences: fences} = state, {:ok, %{freed: freed}}),
+    do: %{state | fences: %{fences | freed: freed}}
+
+  defp freeing(state, {:error, _unread}), do: state
 
   # This boot, read again while it could not be read: a host command or a
   # file, bounded by the reader, in a process the store monitors from its
@@ -182,7 +197,7 @@ defmodule FermixCore.Coding.Store.Recovery do
 
   defp reconcile(execute, check, boot) do
     with {:ok, rows} <- execute.(:fences) do
-      counts = %{released: 0, held: 0, failed: %{}, left: []}
+      counts = %{released: 0, held: 0, failed: %{}, left: [], freed: []}
       {:ok, Enum.reduce(rows, counts, &recover(&1, &2, execute, {check, boot}))}
     end
   end
@@ -190,6 +205,9 @@ defmodule FermixCore.Coding.Store.Recovery do
   # One row's failure is that row's: it is reported and the rest go on.
   defp recover([holder, generation | _] = row, counts, execute, probes) do
     case proof(row, execute, probes) do
+      {:ok, :freed} ->
+        %{counts | released: counts.released + 1, freed: [holder | counts.freed]}
+
       {:ok, :released} ->
         %{counts | released: counts.released + 1}
 

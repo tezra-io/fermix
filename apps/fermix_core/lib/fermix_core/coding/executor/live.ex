@@ -66,14 +66,20 @@ defmodule FermixCore.Coding.Executor.Live do
   Asks every turn, loaded session and sign-in of `registry` to end because
   the engine is stopping (`FermixCore.EngineStop`), and returns their
   processes. A turn ends as the owner's Stop ends it, and says so in its own
-  word.
+  word. `stopping?/1` tells a later caller it was done.
   """
   @spec engine_stopping(atom()) :: [pid()]
   def engine_stopping(registry) when is_atom(registry) do
+    :ok = Registry.put_meta(registry, :engine_stopping, true)
     owners = for {pid, _key} <- Registry.lookup(registry, :managed_turns), do: pid
     Enum.each(owners, &send(&1, :engine_stopping))
     owners
   end
+
+  @doc "Whether the sessions of `registry` were asked to end with the engine (`engine_stopping/1`)."
+  @spec stopping?(atom()) :: boolean()
+  def stopping?(registry) when is_atom(registry),
+    do: Registry.meta(registry, :engine_stopping) == {:ok, true}
 
   @spec question(map(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
   def question(s, task, id) when is_map(s) and is_binary(task) and is_binary(id),

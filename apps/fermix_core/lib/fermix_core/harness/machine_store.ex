@@ -271,7 +271,7 @@ defmodule FermixCore.Harness.MachineStore do
   defp recover(%{status: :open, conn: conn} = state) do
     with {:ok, _} <- Turn.execute(conn, :recover) do
       case Recovery.pass(state) do
-        {{:ok, _counts}, checked} -> {:ok, checked}
+        {{:ok, _counts}, checked} -> {:ok, untold(checked)}
         {{:error, reason}, _checked} -> {:error, reason}
       end
     end
@@ -377,7 +377,12 @@ defmodule FermixCore.Harness.MachineStore do
 
   defp serve({:sql, :operation, [:recheck_fences]}, _from, state) do
     {result, checked} = Recovery.pass(state)
-    {:reply, result, freed(checked, state)}
+    {:reply, result, freed(checked)}
+  end
+
+  defp serve({:sql, :operation, [{:reaped, _, _, _, _} = op]}, _from, state) do
+    {result, next} = reap(state, op)
+    {:reply, result, next}
   end
 
   defp serve({:sql, :operation, [op]}, {pid, _}, state) do
@@ -415,8 +420,11 @@ defmodule FermixCore.Harness.MachineStore do
     end
   end
 
-  defp reap(%{status: :open} = state, operation),
-    do: {Admission.execute(state.conn, operation), committed(state)}
+  defp reap(%{status: :open} = state, {:reaped, holder, _, _, _} = operation) do
+    result = Admission.execute(state.conn, operation)
+    if result == {:ok, :freed}, do: tell_freed(state, holder)
+    {result, committed(state)}
+  end
 
   defp reap(state, _operation), do: {{:error, :store_unavailable}, state}
 
@@ -519,10 +527,10 @@ defmodule FermixCore.Harness.MachineStore do
   end
 
   defp notice({:recheck_fences, token}, state) when is_reference(token),
-    do: {:noreply, state |> Recovery.due(token) |> freed(state)}
+    do: {:noreply, state |> Recovery.due(token) |> freed()}
 
   defp notice({:boot_read, tag, boot}, state) when is_reference(tag),
-    do: {:noreply, state |> Recovery.boot_answered(tag, boot) |> freed(state)}
+    do: {:noreply, state |> Recovery.boot_answered(tag, boot) |> freed()}
 
   defp notice({:DOWN, ref, :process, _, reason}, %{reading_boot: {_tag, ref}} = state),
     do: {:noreply, Recovery.boot_lost(state, ref, reason)}
@@ -616,15 +624,19 @@ defmodule FermixCore.Harness.MachineStore do
 
   # After every commit: a deferred restart may be due, and a fence may
   # need checking or have ended.
-  defp committed(state),
-    do: state |> Restart.after_commit() |> Recovery.watch() |> freed(state)
+  defp committed(state), do: state |> Restart.after_commit() |> Recovery.watch()
 
-  # A fence that ended freed its session (`Admission.retire/4`), with no
+  # A session whose lost process is proven gone (`Admission.retire/4`, by the
+  # fence check here or by the worker's own confirmation, `reap/2`) has no
   # owner left to tell the apps that its row offers a next turn again.
-  defp freed(%{fences: %{rows: left}} = state, %{fences: %{rows: before}}) do
-    for [thread | _] <- before -- left, do: tell_freed(state, thread)
-    state
+  defp freed(state) do
+    {threads, told} = Recovery.take_freed(state)
+    Enum.each(threads, &tell_freed(state, &1))
+    told
   end
+
+  # At a boot no app listens yet: each reads the rows as it connects.
+  defp untold(state), do: state |> Recovery.take_freed() |> elem(1)
 
   defp tell_freed(state, thread) do
     case Turn.execute(state.conn, {:last, thread}) do
@@ -681,7 +693,6 @@ defmodule FermixCore.Harness.MachineStore do
   defp execute(conn, :fences), do: Admission.execute(conn, :fences)
   defp execute(conn, {:reserve, _} = op), do: Admission.execute(conn, op)
   defp execute(conn, {:dispatch, _, _, _, _, _} = op), do: Admission.execute(conn, op)
-  defp execute(conn, {:reaped, _, _, _, _} = op), do: Admission.execute(conn, op)
 
   defp execute(conn, {:closing, _, _} = op), do: Admission.execute(conn, op)
   defp execute(conn, {:finish_preset, _, _} = op), do: Admission.execute(conn, op)

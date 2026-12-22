@@ -609,6 +609,59 @@ defmodule FermixCore.Coding.JournalTest do
     assert {:ok, {:new, _}} = machine(c, {:turn, {:begin, next}})
   end
 
+  # The word that frees a session is the release's own, so neither another
+  # session's fence nor who proved this one gone leaves it unsaid.
+  test "each session is told free as its own process is proven gone, by the check or its worker",
+       c do
+    registry = :"code_freed_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    {:ok, _} = Registry.register(registry, {:index, c.context.home, "owner"}, :watch)
+    :sys.replace_state(c.store, &%{&1 | registry: registry})
+
+    [r1, r2, r3] =
+      for {n, group} <- [{"1", 221}, {"2", 222}, {"3", 223}] do
+        root = Path.join(c.root, "folder#{n}")
+        File.mkdir_p!(root)
+
+        ids = %{
+          holder: "thread#{n}",
+          task_id: "task#{n}",
+          turn_id: "turn#{n}",
+          request_id: "r#{n}"
+        }
+
+        claim =
+          Map.merge(c.claim, Map.merge(ids, %{roots: [root], generation: "lease#{n}", limit: 3}))
+
+        assert {:ok, {:new, r}} = machine(c, {:turn, {:begin, claim}})
+
+        assert {:ok, :dispatching} =
+                 machine(c, {:dispatch, r.thread_id, r.generation, "w", group})
+
+        bound = {:bound, "session#{n}", "model", nil, %{}}
+        assert {:ok, :running} = machine(c, {:turn, {:transition, r, bound}})
+        prove(c, group, :ok)
+        r
+      end
+
+    # The third ends by itself and stays loaded, so its row is free all along.
+    assert {:ok, _} = machine(c, {:turn, {:settle, r3, "completed", :idle}})
+    assert {:ok, 2} = machine(c, {:turn, :recover})
+    assert {:ok, %{held: 3}} = machine(c, :recheck_fences)
+
+    # The worker confirms the first while the second is still fenced.
+    assert {:ok, :freed} = machine(c, {:reaped, r1.thread_id, r1.generation, "w", 221})
+    assert_received {:coding_activity, _, "task1", :unknown}
+    refute_received {:coding_activity, _, "task2", _}
+
+    prove(c, 222, {:error, :esrch})
+    prove(c, 223, {:error, :esrch})
+    assert {:ok, %{released: 2, freed: [freed]}} = machine(c, :recheck_fences)
+    assert freed == r2.thread_id
+    assert_received {:coding_activity, _, "task2", :unknown}
+    refute_received {:coding_activity, _, _, _}, "a session is told free that always was"
+  end
+
   test "native completion can correct an unknown outcome only after its writer is gone", c do
     assert {:ok, {:new, r}} = machine(c, {:turn, {:begin, c.claim}})
     assert {:ok, :dispatching} = machine(c, {:dispatch, r.thread_id, r.generation, "lost", 222})

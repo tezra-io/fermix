@@ -126,7 +126,7 @@ defmodule FermixCore.Coding.Store.Restart do
   second restart as its last writer ends. Nothing lifts it.
   """
   @spec engine_stopping(map()) :: map()
-  def engine_stopping(state) do
+  def engine_stopping(state) when is_map(state) do
     drain = %{revision: nil, listener: nil, stage: :engine_stopping, watch: nil}
     Map.put(clear(state), :drain, drain)
   end

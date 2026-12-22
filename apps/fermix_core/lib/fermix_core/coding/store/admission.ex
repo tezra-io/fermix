@@ -424,7 +424,9 @@ defmodule FermixCore.Coding.Store.Admission do
   @doc """
   Release only the original generation. Idle frees its roots but keeps its
   slot and its loaded process group; a turn whose CLI already exited
-  leaves nothing loaded and is released.
+  leaves nothing loaded and is released. A release whose proof gave a
+  session its next turn back answers `:freed`, for the store to tell the
+  apps; any other answers `:released`.
   """
   @spec retire(term(), :release | :idle | :fence, String.t(), String.t()) ::
           {:ok, atom()} | {:error, term()}
@@ -448,10 +450,17 @@ defmodule FermixCore.Coding.Store.Admission do
     sql = "DELETE FROM coding_reservations WHERE holder=? AND generation=? RETURNING state"
 
     case DB.query_all(conn, sql, [holder, generation]) do
-      {:ok, [["fenced"]]} -> with :ok <- unfenced(conn, holder), do: closed(conn, holder)
-      {:ok, [[_state]]} -> closed(conn, holder)
-      {:ok, []} -> {:error, :stale_generation}
-      {:error, reason} -> {:error, reason}
+      {:ok, [["fenced"]]} ->
+        with {:ok, ending} <- unfenced(conn, holder), do: closed(conn, holder, ending)
+
+      {:ok, [[_state]]} ->
+        closed(conn, holder, :released)
+
+      {:ok, []} ->
+        {:error, :stale_generation}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -470,11 +479,16 @@ defmodule FermixCore.Coding.Store.Admission do
   # Only its own process's doubtful end made a fenced session's holder
   # `unknown` (`Lifecycle.hold/3`), so the proof that it is gone frees the
   # session: its row changes, and offers a next turn whatever its last one's
-  # outcome was. A hold another app took meanwhile stays.
+  # outcome was. A hold another app took meanwhile stays, and so does the row.
   defp unfenced(conn, holder) do
     free = "UPDATE coding_threads SET holder='idle' WHERE thread_id=? AND holder='unknown'"
     bump = "UPDATE coding_tasks SET revision=revision+1 WHERE primary_thread=?"
-    with :ok <- DB.execute(conn, free, [holder]), do: DB.execute(conn, bump, [holder])
+
+    case DB.execute_changes(conn, free, [holder]) do
+      {:ok, 1} -> with :ok <- DB.execute(conn, bump, [holder]), do: {:ok, :freed}
+      {:ok, 0} -> {:ok, :released}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   defp retirement(:idle),
@@ -493,7 +507,7 @@ defmodule FermixCore.Coding.Store.Admission do
   # another app's: the close then begins only here, and a minute of that
   # app's writes ends as any does (`Pages.lapse/3`). A lease that is no
   # session's marks none.
-  defp closed(conn, holder) do
+  defp closed(conn, holder, ending) do
     sql = """
     UPDATE coding_threads SET closed_at=unixepoch(),closing_at=CASE
       WHEN closed_at IS NULL AND closing_at IS NOT NULL THEN closing_at
@@ -502,6 +516,6 @@ defmodule FermixCore.Coding.Store.Admission do
     WHERE thread_id=?
     """
 
-    with :ok <- DB.execute(conn, sql, [holder]), do: {:ok, :released}
+    with :ok <- DB.execute(conn, sql, [holder]), do: {:ok, ending}
   end
 end

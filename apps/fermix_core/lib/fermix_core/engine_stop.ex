@@ -9,8 +9,9 @@ defmodule FermixCore.EngineStop do
   applications start after the core they need, so they stop before it, and
   the channels application's tree, a call's backend, with them. So the web
   application's `prep_stop/1`, the channels application's and the core's each
-  call `prepare/1`: whichever runs first does the work and the later ones
-  find nothing left. The core's own is the one that counts when it runs
+  call `prepare/1`: whichever runs first does the work, and the later ones
+  neither ask nor wait again, for what has not ended by the bound either, so
+  the whole stop waits once. The core's own is the one that counts when it runs
   alone. Once the trees go down it is too late: the coding worker ends
   before the turns that wait for its word, and a turn that never settled
   comes back `unknown`.
@@ -53,7 +54,7 @@ defmodule FermixCore.EngineStop do
   defp stop_sessions(opts) do
     registry = Keyword.get(opts, :registry, FermixCore.Coding.Registry)
 
-    if Process.whereis(registry) do
+    if Process.whereis(registry) && not Live.stopping?(registry) do
       :ok = refuse_new(Keyword.get(opts, :store, MachineStore))
       for pid <- Live.engine_stopping(registry), do: Process.monitor(pid)
     else

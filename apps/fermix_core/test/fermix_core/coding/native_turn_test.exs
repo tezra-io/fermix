@@ -1471,10 +1471,13 @@ defmodule FermixCore.Coding.NativeTurnTest do
     refute log =~ "Zq8xVb2LmT4wRy7uNc5Pk1"
   end
 
+  # The real worker is suspended until the row is read: it would prove the
+  # process gone, which frees the session.
   test "a cleanup the worker could not confirm leaves the turn unknown, in its words", ctx do
     receipt = start(ctx, "claude", [:handshake, :started, {:read, "rest"}])
     id = receipt["task_id"]
     assert_receive {:coding_activity, _, ^id, :running}, 15_000
+    :ok = :sys.suspend(ctx.s.opts[:worker])
     worker_exit(ctx, id, {:error, {:cleanup_unconfirmed, :process_group}})
     assert_receive {:coding_activity, _, ^id, :unknown}, 15_000
 
@@ -1484,6 +1487,8 @@ defmodule FermixCore.Coding.NativeTurnTest do
              "holder" => "unknown"
            } =
              detail(ctx, id)
+
+    :ok = :sys.resume(ctx.s.opts[:worker])
   end
 
   defp stop_engine(ctx) do

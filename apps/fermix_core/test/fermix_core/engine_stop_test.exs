@@ -102,6 +102,25 @@ defmodule FermixCore.EngineStopTest do
     refute_received {_bound, :reached}
   end
 
+  # Each application that stops prepares again, and the engine has one window
+  # to stop in. A wait here would outlast the test.
+  test "the applications that stop after the first wait for no session again", ctx do
+    stuck = session(ctx)
+    capture_log(fn -> assert :ok = EngineStop.prepare([wait_ms: 0] ++ ctx.opts) end)
+    assert_receive {:coding_stop, ^stuck, _}, 10_000
+
+    # Nor for its store, whose own bound each would wait out.
+    :ok = :sys.suspend(ctx.store)
+    assert :ok = EngineStop.prepare([wait_ms: :timer.hours(1)] ++ ctx.opts)
+    {:messages, waiting} = Process.info(ctx.store, :messages)
+    :ok = :sys.resume(ctx.store)
+    refute Enum.any?(waiting, &match?({:"$gen_call", _from, _asked}, &1))
+
+    # A call to it settles whatever it was sent.
+    _state = :sys.get_state(stuck)
+    refute_received {:coding_stop, ^stuck, _}
+  end
+
   test "an engine with no coding tree stops with nothing to end", ctx do
     opts = [registry: :"engine_stop_none_#{System.unique_integer([:positive])}"]
     assert :ok = EngineStop.prepare(opts ++ ctx.opts)

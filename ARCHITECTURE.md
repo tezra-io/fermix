@@ -1678,14 +1678,16 @@ displacement.
 An orderly stop of the engine ends its coding work before any tree goes
 down: `EngineStop.prepare/1`, run by whichever application's `prep_stop/1`
 comes first, has `MachineStore` refuse new work (`:engine_stopping`), tells
-every session's owner (`Executor.Live`), and waits at most 10 s for them. A
-running turn is stopped as the owner's Stop stops it and recorded `stopped`
+every session's owner (`Executor.Live`), and waits at most 10 s for them,
+once for the whole stop: the applications that stop after it ask and wait for
+none again. A running turn is stopped as the owner's Stop stops it and recorded `stopped`
 with `engine_stopped`. A turn the engine lost instead, in a crash or past
 that bound, is `unknown`, and its session is offered no turn while its
 process group may still run. The proof that the group is gone frees the
 session's holder in the same transaction that frees its slot and checkout,
-and `MachineStore` then announces the row, so the owner's next message
-continues the session.
+and `MachineStore` then announces the row, whether the fence check or the
+worker's own confirmation proved it, so the owner's next message continues
+the session.
 
 `MachineStore` records each process group it dispatches with this boot's
 identity (`Executor.BootIdentity`: `kern.bootsessionuuid` on macOS; on
