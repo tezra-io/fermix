@@ -1,10 +1,15 @@
 defmodule FermixCore.Harness.ManagerTest do
   # async: false — each test spawns real OS process groups through a per-test
-  # CommandHost supervisor + a per-test RunSupervisor, drives a per-test Repo, and
+  # coding worker + a per-test RunSupervisor, drives a per-test Repo, and
   # establishes the `[fermix_core.harness]` app-env baseline here (never leaked).
   # All artifacts land under SafeRm tmp dirs; the vendor CLI is a generated stub.
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
+  alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Home.Cutover
+  alias FermixCore.Coding.Store.OneShot
   alias FermixCore.Harness.Adapters.ClaudeHeadless
   alias FermixCore.Harness.Adapters.CodexExec
   alias FermixCore.Harness.Continuation
@@ -16,6 +21,7 @@ defmodule FermixCore.Harness.ManagerTest do
   alias FermixCore.Harness.RunSupervisor
   alias FermixCore.Harness.SignIn
   alias FermixCore.Harness.VendorConfig
+  alias FermixCore.Harness.Workspace
   alias FermixCore.Memory.Repo
   alias FermixCore.Timeouts
   alias FermixCore.Tools.HarnessSupport
@@ -101,10 +107,24 @@ defmodule FermixCore.Harness.ManagerTest do
     unique = System.unique_integer([:positive])
     db_path = Path.join(System.tmp_dir!(), "fermix-harness-manager-#{unique}.db")
     repo = :"harness_manager_repo_#{unique}"
-    start_supervised!({Repo, name: repo, enabled: true, database_path: db_path})
+    # Every recorded group is gone, and the test hears each probe.
+    test = self()
+
+    group_check = fn pgid ->
+      send(test, {:probe, pgid})
+      {:error, :esrch}
+    end
+
+    start_supervised!(
+      {Repo,
+       name: repo,
+       enabled: true,
+       coding_store: FermixTestSupport.CodingStore.start!(group_check: group_check),
+       database_path: db_path}
+    )
 
     run_sup = start_run_supervisor()
-    host_sup = start_host_supervisor()
+    worker = start_supervised!({WorkerManager, name: nil})
     workspace = FermixTestSupport.SafeRm.make_tmp_dir!("harness-manager-workspace")
     stub_dir = FermixTestSupport.SafeRm.make_tmp_dir!("harness-manager-stub")
     artifacts_base = FermixTestSupport.SafeRm.make_tmp_dir!("harness-manager-artifacts")
@@ -123,7 +143,7 @@ defmodule FermixCore.Harness.ManagerTest do
     %{
       repo: repo,
       run_sup: run_sup,
-      host_sup: host_sup,
+      worker: worker,
       workspace: workspace,
       stub_dir: stub_dir,
       runs_root: runs_root,
@@ -134,6 +154,32 @@ defmodule FermixCore.Harness.ManagerTest do
   # --- Normal completion --------------------------------------------------
 
   describe "normal completion flow" do
+    test "a missing worker refuses a launch without starting the executable in the engine", ctx do
+      manager = start_manager(ctx, worker: {:global, {:missing_worker, make_ref()}})
+      agent = chat_request(ctx, completing_stub(ctx))
+      assert {:ok, id} = Manager.start_run(agent, manager)
+      assert %{status: "failed", reason: reason} = await_status(ctx.repo, id, "failed")
+      assert reason =~ "worker_unavailable"
+      refute File.exists?(Path.join([ctx.runs_root, id, "result.txt"]))
+    end
+
+    test "one-shot work runs only on the worker and creates no interactive task", ctx do
+      manager = start_manager(ctx)
+
+      stub =
+        FakeVendorCli.write!(ctx.stub_dir,
+          lines: [~s({"type":"thread.started","thread_id":"#{@codex_session}"}), "pending"],
+          hang_after: 1
+        )
+
+      assert {:ok, id} = Manager.start_run(chat_request(ctx, stub), manager)
+      assert await_status(ctx.repo, id, "running")
+      assert %{active: 1, status: :ready} = WorkerManager.status(ctx.worker)
+      assert :ok = Manager.cancel(id, :owner, manager)
+      assert await_status(ctx.repo, id, "cancelled")
+      assert %{active: 0} = WorkerManager.status(ctx.worker)
+    end
+
     test "admits, runs the stub CLI to completion, terminalizes + delivers", ctx do
       manager = start_manager(ctx)
       stub = completing_stub(ctx)
@@ -180,6 +226,44 @@ defmodule FermixCore.Harness.ManagerTest do
   # --- Admission refusals + blocked-row split (spec §5 / D8) --------------
 
   describe "admission refusals" do
+    test "Code adoption rejects a guessed native id before dispatch and never resumes by recency",
+         ctx do
+      manager = start_manager(ctx)
+      assert {:ok, store} = Repo.coding(:store, server: ctx.repo)
+      assert {:ok, :adopted} = MachineStore.operation(:adopt, server: store)
+
+      request = chat_request(ctx, completing_stub(ctx))
+
+      assert {:error, :resume_not_owned} =
+               Manager.start_run(%{request | params: %{resume: @codex_session}}, manager)
+
+      assert {:ok, []} = Ledger.list(%{}, server: ctx.repo)
+
+      file = Path.join(ctx.stub_dir, "argv")
+
+      stub =
+        FakeVendorCli.write!(ctx.stub_dir, lines: fixture_lines("claude_stream_success.jsonl"))
+
+      File.write!(
+        stub,
+        String.replace(
+          File.read!(stub),
+          "#!/bin/sh",
+          "#!/bin/sh\nprintf '%s\\n' \"$@\" > '#{file}'"
+        )
+      )
+
+      claude = %{chat_request(ctx, stub) | vendor: "claude", adapter: ClaudeHeadless}
+      assert {:ok, id} = Manager.start_run(claude, manager)
+      assert %{vendor_session_id: native} = await_status(ctx.repo, id, "completed")
+      assert is_binary(native)
+      assert {:ok, next} = Manager.start_run(%{claude | params: %{continue: true}}, manager)
+      assert await_status(ctx.repo, next, "completed")
+      args = File.read!(file)
+      refute args =~ "--continue"
+      assert args =~ "--resume\n#{native}\n"
+    end
+
     test "param error returns the error with NO ledger row", ctx do
       manager = start_manager(ctx)
       stub = completing_stub(ctx)
@@ -862,7 +946,10 @@ defmodule FermixCore.Harness.ManagerTest do
       sign_in = [
         store: store,
         path: path,
-        vendor_opts: [codex_home: Path.join(ctx.home, "codex-home")],
+        vendor_opts: [
+          codex_home: Path.join(ctx.home, "codex-home"),
+          claude_config_dir: Path.join(ctx.home, "claude-config")
+        ],
         stat: fn _file -> {:ok, @stat} end,
         now: fn -> ~U[2026-03-14 09:26:53Z] end
       ]
@@ -872,24 +959,17 @@ defmodule FermixCore.Harness.ManagerTest do
 
     test "a run that failed to sign in is marked after its outcome is handed off", ctx do
       manager = start_manager(ctx, sign_in: ctx.sign_in)
-
-      stub =
-        FakeVendorCli.write!(ctx.stub_dir,
-          lines: fixture_lines("codex_0_166_0_refresh_failed.jsonl"),
-          exit_code: 1
-        )
-
-      {:ok, run_id} = Manager.start_run(chat_request(ctx, stub), manager)
+      {:ok, run_id} = Manager.start_run(expired_claude_request(ctx), manager)
 
       assert row = await_status(ctx.repo, run_id, "failed")
       assert row.reason == "signed_out"
 
       assert_receive {:delivered, "123", text}, @arrival_ms
-      assert text =~ "Please log out and sign in again"
-      assert text =~ "Codex is signed out on this"
+      assert text =~ "OAuth session expired and could not be refreshed"
+      assert text =~ "Claude Code is signed out on this"
 
       _barrier = :sys.get_state(manager)
-      assert {:ok, %{"codex" => %{run_id: ^run_id}}} = MachineStore.marks(server: ctx.store)
+      assert {:ok, %{"claude" => %{run_id: ^run_id}}} = MachineStore.marks(server: ctx.store)
     end
 
     test "a run that completes clears its agent's mark", ctx do
@@ -924,7 +1004,8 @@ defmodule FermixCore.Harness.ManagerTest do
   describe "a coding store that does not answer" do
     test "leaves the Manager and another run alive", ctx do
       mute = start_supervised!(%{id: :mute_store, start: {Task, :start_link, [&never_answer/0]}})
-      sign_in = [store: mute, timeout: 0, vendor_opts: [codex_home: ctx.home]]
+      vendor_opts = [codex_home: ctx.home, claude_config_dir: ctx.home]
+      sign_in = [store: mute, timeout: 0, vendor_opts: vendor_opts]
       manager = start_manager(ctx, timer_enabled: true, sign_in: sign_in)
       pid = Process.whereis(manager)
       ref = Process.monitor(pid)
@@ -937,13 +1018,7 @@ defmodule FermixCore.Harness.ManagerTest do
 
       assert await_active(ctx.repo, other)
 
-      stub =
-        FakeVendorCli.write!(ctx.stub_dir,
-          lines: fixture_lines("codex_0_166_0_refresh_failed.jsonl"),
-          exit_code: 1
-        )
-
-      {:ok, signed_out} = Manager.start_run(chat_request(ctx, stub), manager)
+      {:ok, signed_out} = Manager.start_run(expired_claude_request(ctx), manager)
       assert %{reason: "signed_out"} = await_status(ctx.repo, signed_out, "failed")
       assert_receive {:delivered, "123", _text}, @arrival_ms
 
@@ -958,7 +1033,135 @@ defmodule FermixCore.Harness.ManagerTest do
     end
   end
 
+  describe "a store or home write that fails while the engine runs" do
+    # A store under a name of its own, so the test can stop it and start it
+    # again while the home Repo keeps pointing at it.
+    setup do
+      unique = System.unique_integer([:positive])
+      store = :"harness_manager_named_store_#{unique}"
+      repo = :"harness_manager_named_repo_#{unique}"
+      dir = FermixTestSupport.SafeRm.make_tmp_dir!("harness-manager-named-store")
+      on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(dir) end)
+      path = MachineStore.path(dir)
+
+      store_spec =
+        Supervisor.child_spec({MachineStore, name: store, path: path, open?: true}, id: store)
+
+      start_supervised!(store_spec)
+
+      start_supervised!(
+        Supervisor.child_spec(
+          {Repo,
+           name: repo,
+           enabled: true,
+           coding_store: store,
+           database_path: Path.join(dir, "home.db")},
+          id: repo
+        )
+      )
+
+      %{repo: repo, store: store, store_spec: store_spec}
+    end
+
+    test "a claim an unanswered admission left behind is closed without a restart", ctx do
+      # What an admission whose store answered too late leaves: the home
+      # claimed the run, the machine reserved its folder, nothing published it.
+      {:ok, context} = Cutover.ensure(server: ctx.repo)
+      {:ok, roots} = Workspace.physical_roots([ctx.workspace])
+
+      run = %{
+        id: "hr_0a1b2c3d4e5f",
+        vendor: "codex",
+        status: "starting",
+        worktree_root: ctx.workspace,
+        lock_roots: roots
+      }
+
+      claim = OneShot.claim(run, context.home, 2)
+      assert {:ok, :claimed} = Repo.coding({:claim_run, context, claim}, server: ctx.repo)
+
+      assert {:ok, :reserved} =
+               MachineStore.operation({:one_shot, context.executor_id, {:start, run, claim}},
+                 server: ctx.store
+               )
+
+      manager = start_manager(ctx)
+      request = chat_request(ctx, completing_stub(ctx))
+      assert {:error, {:workspace_locked, _}} = Manager.start_run(request, manager)
+
+      assert %{repair: %{token: token}} = :sys.get_state(manager)
+      send(manager, {:harness_repair, token})
+      assert %{repair: nil} = :sys.get_state(manager)
+      assert {:ok, 0} = Repo.coding(:pending_run_count, server: ctx.repo)
+
+      assert {:ok, run_id} = Manager.start_run(request, manager)
+      assert await_status(ctx.repo, run_id, "completed")
+    end
+
+    test "a terminal write the store missed is written once it answers again", ctx do
+      run_id = seed_active_run(ctx.repo, ctx.workspace)
+      manager = start_manager(ctx)
+      :ok = stop_supervised(ctx.store)
+
+      log =
+        capture_log(fn ->
+          assert :ok = Manager.cancel(run_id, :owner, manager)
+          assert %{repair: %{token: token}} = :sys.get_state(manager)
+          send(manager, {:harness_repair, token})
+          assert %{repair: %{token: again}} = :sys.get_state(manager)
+          assert {:ok, %{status: "starting"}} = Ledger.get(run_id, server: ctx.repo)
+
+          start_supervised!(ctx.store_spec)
+          send(manager, {:harness_repair, again})
+          assert %{repair: nil} = :sys.get_state(manager)
+        end)
+
+      assert log =~ "harness run #{run_id} terminalize failed"
+      assert length(String.split(log, "could not repair yet")) == 2
+      assert {:ok, %{status: "cancelled"}} = Ledger.get(run_id, server: ctx.repo)
+      assert_receive {:delivered, "123", text}, @arrival_ms
+      assert text =~ "[run #{run_id}] cancelled"
+    end
+  end
+
   describe "boot reconciliation" do
+    test "an unreachable pending destination does not hide other interrupted runs", ctx do
+      id = seed_active_run(ctx.repo, ctx.workspace)
+      opts = [server: ctx.repo]
+      context = %{executor_id: "remote", home: "foreign"}
+      claim = %{actor: "owner", request_id: "other", digest: "other", holder: "other"}
+      assert {:ok, :claimed} = Repo.coding({:claim_run, context, claim}, opts)
+      assert {:ok, store} = Repo.coding(:store, opts)
+
+      assert {:ok, :dispatching} =
+               MachineStore.operation({:dispatch, id, id, "previous", 777}, server: store)
+
+      manager = start_manager(ctx, timer_enabled: true)
+      _ = :sys.get_state(manager)
+      assert {:ok, %{status: "interrupted"}} = Ledger.get(id, opts)
+      recheck_fences(store)
+      assert_received {:probe, 777}
+      assert {:ok, []} = MachineStore.operation(:fences, server: store)
+    end
+
+    test "the store rechecks the group of a run fenced during boot reconciliation", ctx do
+      id = seed_active_run(ctx.repo, ctx.workspace)
+      assert {:ok, store} = Repo.coding(:store, server: ctx.repo)
+
+      assert {:ok, :dispatching} =
+               MachineStore.operation({:dispatch, id, id, "previous", 778}, server: store)
+
+      manager = start_manager(ctx, timer_enabled: true)
+      _ = :sys.get_state(manager)
+
+      assert {:ok, [[^id, ^id, "previous", 778, "test-boot"]]} =
+               MachineStore.operation(:fences, server: store)
+
+      recheck_fences(store)
+      assert_received {:probe, 778}
+      assert {:ok, []} = MachineStore.operation(:fences, server: store)
+    end
+
     test "finalizes interrupted with resume guidance and delivers", ctx do
       run_id = seed_active_run(ctx.repo, ctx.workspace)
 
@@ -1171,7 +1374,7 @@ defmodule FermixCore.Harness.ManagerTest do
         name: name,
         repo: ctx.repo,
         run_supervisor: ctx.run_sup,
-        command_supervisor: ctx.host_sup,
+        worker: ctx.worker,
         artifacts_opts: default_artifacts_opts(ctx),
         delivery_opts: [adapter: RecordingAdapter],
         timer_enabled: false,
@@ -1185,6 +1388,13 @@ defmodule FermixCore.Harness.ManagerTest do
 
     start_supervised!(%{id: name, start: {Manager, :start_link, [opts]}})
     name
+  end
+
+  # The store's fence recheck, delivered by hand: its timer is dark under test.
+  defp recheck_fences(store) do
+    %{fences: %{token: token}} = :sys.get_state(store)
+    send(store, {:recheck_fences, token})
+    :sys.get_state(store)
   end
 
   defp default_artifacts_opts(ctx), do: [runs_root: ctx.runs_root, quota_gb: 1000, min_free_gb: 0]
@@ -1341,6 +1551,13 @@ defmodule FermixCore.Harness.ManagerTest do
   end
 
   # The next harness launch in the same root, by the other vendor.
+  # Claude Code 2.1.353 with a login it could not refresh, as captured.
+  defp expired_claude_request(ctx) do
+    lines = fixture_lines("claude_2_1_353_login_expired.jsonl")
+    stub = FakeVendorCli.write!(ctx.stub_dir, lines: lines, exit_code: 1)
+    %{chat_request(ctx, stub) | vendor: "claude", adapter: ClaudeHeadless}
+  end
+
   defp claude_request(ctx, overrides \\ []) do
     stub = FakeVendorCli.write!(ctx.stub_dir, lines: fixture_lines("claude_stream_success.jsonl"))
 
@@ -1526,21 +1743,6 @@ defmodule FermixCore.Harness.ManagerTest do
     name = :"harness_run_sup_#{System.unique_integer([:positive])}"
     start_supervised!(%{id: name, start: {RunSupervisor, :start_link, [[name: name]]}})
     name
-  end
-
-  defp start_host_supervisor do
-    {:ok, sup} = DynamicSupervisor.start_link(strategy: :one_for_one)
-
-    on_exit(fn ->
-      try do
-        DynamicSupervisor.stop(sup)
-      catch
-        :exit, reason when reason in [:noproc, :normal, :shutdown] -> :ok
-        :exit, {reason, _call} when reason in [:noproc, :normal, :shutdown] -> :ok
-      end
-    end)
-
-    sup
   end
 
   defp restore(:harness, nil), do: Application.delete_env(:fermix_core, :harness)

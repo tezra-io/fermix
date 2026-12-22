@@ -1,0 +1,970 @@
+defmodule FermixChannels.Companion.CodeChannelTest do
+  use ExUnit.Case, async: true
+  alias FermixChannels.Companion.Endpoint
+  alias FermixChannels.Companion.Inbox
+  alias FermixChannels.Gateway
+  alias FermixChannels.Gateway.Message
+  alias FermixChannels.Gateway.Queue
+  alias FermixChannels.Mobile.MediaStore
+  alias FermixCore.AgentLoop
+  alias FermixCore.Agents.MainAgent
+  alias FermixCore.Coding.Executor.Activity
+  alias FermixCore.Coding.Executor.Attachments
+  alias FermixCore.Coding.Executor.Execution
+  alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Home.Alert
+  alias FermixCore.Coding.Home.Service
+  alias FermixCore.Harness.Continuation
+  alias FermixCore.Harness.MachineStore
+  alias FermixCore.Memory.ConversationStore
+  alias FermixCore.Memory.Repo
+  alias FermixCore.Providers.Telemetry, as: ProviderTelemetry
+  alias FermixTestSupport.CodeNotices
+  alias FermixTestSupport.CodingDriver
+  alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.ParentProcess
+  alias FermixTestSupport.SafeRm
+  alias FermixTestSupport.TelemetryCapture
+  alias FermixTestSupport.WireSchema
+
+  @schema Application.app_dir(:fermix_core, "priv/companion/coding.schema.json")
+          |> File.read!()
+          |> Jason.decode!()
+  @golden Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_replies.jsonl")
+          |> File.read!()
+          |> String.split("\n", trim: true)
+          |> Enum.map(&Jason.decode!/1)
+
+  defp result(reply, name) do
+    assert WireSchema.errors(reply["result"], WireSchema.ref(name), @schema) == [], name
+    reply
+  end
+
+  # A live frame holds to the schema named after its type and is the
+  # contract's golden frame of that type, the handles minted for this run
+  # aside.
+  defp golden_frame(frame) do
+    assert WireSchema.errors(frame, WireSchema.ref(frame["type"]), @schema) == []
+    golden = Enum.find(@golden, &(&1["type"] == frame["type"]))
+    handles = ~w(executor_id notice_id)
+    assert Map.drop(frame, handles) == Map.drop(golden, handles)
+    frame
+  end
+
+  setup ctx do
+    home = SafeRm.make_tmp_dir!("companion-code")
+    path = Path.join(System.tmp_dir!(), "fermix-code-#{System.unique_integer([:positive])}.sock")
+
+    on_exit(fn ->
+      SafeRm.rm(path)
+      SafeRm.rm_rf!(home)
+    end)
+
+    store = CodingStore.start!()
+
+    repo =
+      start_supervised!(
+        {Repo,
+         name: nil,
+         enabled: true,
+         database_path: Path.join(home, "memory.db"),
+         coding_store: store}
+      )
+
+    connections = start_supervised!({DynamicSupervisor, strategy: :one_for_one})
+    registry = :"code_channel_test_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    test = self()
+
+    scan = fn source, _, _ ->
+      send(test, {:scan, source.vendor})
+      send(test, {:observed, source})
+      {:ok, %{changed: 0, cursor: nil}}
+    end
+
+    index =
+      start_supervised!(
+        {Index,
+         name: nil,
+         store: store,
+         registry: registry,
+         watch: fn _ -> {:ok, []} end,
+         enabled?: fn -> true end,
+         profile_mark: fn _ -> :fixture end,
+         scan: scan}
+      )
+
+    passive = fn vendor, _ -> %{vendor: vendor, ready: false, state: :unverified} end
+    check = fn vendor, _ -> %{vendor: vendor, ready: true, state: :ready, account_id: "work"} end
+
+    original = check
+
+    check = fn vendor, opts ->
+      if ctx[:slow] == true and vendor == "codex" do
+        send(test, {:started, self()})
+
+        receive do
+          :finish -> :ok
+        after
+          10_000 -> raise "missing release"
+        end
+      end
+
+      original.(vendor, opts)
+    end
+
+    coding = [
+      repo: repo,
+      index: index,
+      registry: registry,
+      active: registry,
+      passive: passive,
+      check: check,
+      profile_mark: fn _ -> :fixture end,
+      computer_name: "Studio Mac",
+      always_on?: false,
+      enabled?: fn -> ctx[:off] != true end
+    ]
+
+    tasks = start_supervised!({Task.Supervisor, []})
+    coding = if ctx[:driven], do: execution(home, coding, test, ctx[:misroute]), else: coding
+    # The live-list reads a session's Close ends reach the test instead.
+    coding = if ctx[:shown], do: Keyword.put(coding, :shown, test), else: coding
+    # The media store lives in the Code home, as the engine's does.
+    coding =
+      if ctx[:inbox], do: Keyword.put(coding, :home, Path.join(home, "private")), else: coding
+
+    pid = if ctx[:descendant], do: ParentProcess.os_pid(), else: String.to_integer(System.pid())
+
+    connection = [
+      task_supervisor: tasks,
+      registry: registry,
+      scope: ctx[:scope] || :all,
+      daemon_os_pid: pid,
+      request_opts: [engine_role: %{role: :primary, primary: nil}],
+      primary_epoch: fn -> {:ok, 3} end,
+      move_in_progress: fn -> :none end,
+      coding: coding,
+      inbox: if(ctx[:inbox], do: inbox(home)),
+      takes_files: ctx[:takes_files] != false
+    ]
+
+    opts = [
+      name: nil,
+      socket_path: path,
+      connection_supervisor: connections,
+      connection_opts: connection
+    ]
+
+    start_supervised!({Endpoint, opts})
+
+    {:ok, socket} =
+      :gen_tcp.connect({:local, String.to_charlist(path)}, 0, [
+        :binary,
+        active: false,
+        packet: :line,
+        buffer: 131_072
+      ])
+
+    on_exit(fn -> :gen_tcp.close(socket) end)
+
+    %{
+      socket: socket,
+      registry: registry,
+      opts: coding,
+      store: store,
+      home: home,
+      tasks: tasks,
+      connections: connections
+    }
+  end
+
+  defmodule Sink do
+    @moduledoc false
+    @spec handle_message(map(), pid()) :: :ok
+    def handle_message(%{content: text}, owner) when is_pid(owner) do
+      send(owner, {:wrong_route, text})
+      :ok
+    end
+  end
+
+  defp execution(home, coding, test, misroute) do
+    File.mkdir_p!(Path.join(home, "project/.git"))
+    driver = CodingDriver.options()
+
+    prepare = fn task, req, opts ->
+      if misroute, do: route_to_test_agent(test, req)
+      CodingDriver.prepare(task, req, opts)
+    end
+
+    coding
+    |> Keyword.merge(Keyword.delete(driver, :registry))
+    |> Keyword.merge(
+      prepare: prepare,
+      os_home: home,
+      home: Path.join(home, "private"),
+      protected: []
+    )
+  end
+
+  # The owner's attachment inbox over a running media store, as chat has it.
+  defp inbox(home) do
+    store =
+      start_supervised!(
+        {MediaStore,
+         name: nil, root: Path.join([home, "private", "mobile"]), max_media_bytes: 4_096},
+        id: :code_media
+      )
+
+    start_supervised!({Inbox, name: nil, dir: Path.join(home, "inbox"), store: store},
+      id: :code_inbox
+    )
+  end
+
+  defp route_to_test_agent(owner, req) do
+    msg = %Message{
+      id: req["request_id"],
+      channel: "companion",
+      chat_id: "main",
+      sender: "owner",
+      content: req["text"],
+      reply_target: "main"
+    }
+
+    :ok =
+      Gateway.ingest([msg],
+        channel: __MODULE__,
+        agent: Sink,
+        agent_server: owner,
+        reply_fn: fn _ -> flunk("unexpected outbound response") end
+      )
+  end
+
+  defp observe_routes(ctx) do
+    session = :trace.session_create(__MODULE__, self(), [])
+    on_exit(fn -> :trace.session_destroy(session) end)
+
+    for {mod, fun, arity} <- [
+          {Execution, :start, 2},
+          {Gateway, :ingest, 2},
+          {Queue, :handle_message, 2},
+          {MainAgent, :checkout_turn_state, 2},
+          {AgentLoop, :run, 1},
+          {ProviderTelemetry, :emit_call, 3},
+          {ConversationStore, :add_message, 4},
+          {Repo, :insert_message, 2},
+          {Repo, :append_mobile_client_message, 2},
+          {Continuation, :dispatch, 4}
+        ] do
+      Code.ensure_loaded!(mod)
+      assert :trace.function(session, {mod, fun, arity}, true, [:local]) == 1
+    end
+
+    for pid <- [ctx.tasks, ctx.opts[:repo], ctx.opts[:sessions], ctx.opts[:worker]] do
+      assert :trace.process(session, pid, true, [:call, :arity, :set_on_spawn]) == 1
+    end
+
+    TelemetryCapture.attach([[:fermix, :harness, :run_start], [:fermix, :harness, :run_complete]],
+      rail: "code"
+    )
+
+    session
+  end
+
+  defp trace_delivered(session) do
+    ref = :trace.delivered(session, :all)
+    assert_receive {:trace_delivered, :all, ^ref}, 10_000
+    assert_received {:trace, _, :call, {Execution, :start, 2}}
+  end
+
+  defp invoke(ctx, scope, op, data \\ %{}) do
+    request = CodingDriver.request(scope, op, data)
+    :ok = :gen_tcp.send(ctx.socket, [Jason.encode!(request), "\n"])
+    receive_result(ctx.socket, request["request_id"], 32)
+  end
+
+  defp receive_result(_socket, _id, 0), do: flunk("no Code receipt within 32 frames")
+
+  defp receive_result(socket, id, left) do
+    {:ok, line} = :gen_tcp.recv(socket, 0, 15_000)
+
+    case Jason.decode!(line) do
+      %{"type" => "coding_result", "request_id" => ^id, "result" => result} -> result
+      %{"type" => "coding_error"} = error -> flunk(inspect(error))
+      %{"type" => "coding_" <> _} -> receive_result(socket, id, left - 1)
+    end
+  end
+
+  defp run_code(ctx, session) do
+    %{"targets" => [target], "action_window" => window} = hello(ctx)
+    [{_, connection, :worker, _}] = DynamicSupervisor.which_children(ctx.connections)
+    assert :trace.process(session, connection, true, [:call, :arity, :set_on_spawn]) == 1
+
+    scope = %{
+      executor_id: target["executor_id"],
+      binding_revision: target["binding_revision"],
+      window: window
+    }
+
+    assert %{"continued" => true} = invoke(ctx, scope, "continue", %{"expected_rev" => 0})
+    {:ok, home} = Repo.coding(:home_id, server: ctx.opts[:repo])
+    {:ok, _} = Registry.register(ctx.registry, {:index, home, "main"}, :desktop)
+    %{"folders" => folders} = invoke(ctx, scope, "folders")
+    folder = Enum.find(folders, &(&1["name"] == "project"))
+
+    assert %{"approved" => true} =
+             invoke(ctx, scope, "grant", %{
+               "folder_id" => folder["folder_id"],
+               "expected_rev" => folder["revision"]
+             })
+
+    text = "Check this isolated project #{System.unique_integer([:positive])}"
+
+    start = %{
+      "text" => text,
+      "intent" => "start",
+      "agent" => "codex",
+      "folder_id" => folder["folder_id"],
+      "expected_rev" => 0
+    }
+
+    assert %{"task_id" => task, "turn_id" => turn} = invoke(ctx, scope, "turn", start)
+    assert_receive {:coding_activity, _, ^task, :needs_input}, 15_000
+
+    assert %{"pending" => [card], "revision" => rev} =
+             invoke(ctx, scope, "open", %{"task_id" => task})
+
+    answer = %{
+      "task_id" => task,
+      "turn_id" => turn,
+      "expected_rev" => rev,
+      "decision_id" => card["decision_id"],
+      "digest" => card["digest"],
+      "choice_id" => hd(card["choices"])["id"]
+    }
+
+    assert %{"accepted" => true} = invoke(ctx, scope, "answer", answer)
+    assert_receive {:coding_activity, _, ^task, :completed}, 15_000
+
+    assert %{"notices" => [%{"turn_id" => ^turn, "kind" => "completed"}]} =
+             invoke(ctx, scope, "inbox")
+
+    assert File.read!(Path.join(ctx.home, "project/starts")) == "opened\n"
+
+    assert %{"ref" => "link-1", "choice" => "yes"} =
+             ctx.home |> Path.join("project/answers") |> File.read!() |> Jason.decode!()
+
+    {turn, text}
+  end
+
+  @tag driven: true, misroute: true
+  test "the isolation probe detects an intentional handoff to a local test agent", ctx do
+    session = observe_routes(ctx)
+    {_, text} = run_code(ctx, session)
+    assert_receive {:wrong_route, ^text}
+    trace_delivered(session)
+    assert_received {:trace, _, :call, {Gateway, :ingest, 2}}
+  end
+
+  @tag driven: true
+  test "a Code-only journey crosses the worker and misses every personal agent path", ctx do
+    session = observe_routes(ctx)
+    {turn, text} = run_code(ctx, session)
+    trace = "harness_code_" <> turn
+
+    assert_receive {:telemetry, [:fermix, :harness, :run_start], _,
+                    %{session_id: ^trace} = opened}
+
+    assert_receive {:telemetry, [:fermix, :harness, :run_complete], _,
+                    %{session_id: ^trace} = ended}
+
+    refute inspect([opened, ended]) =~ text
+
+    selector = %{
+      agent_id: "main",
+      kind: "chat_message",
+      channel: "companion",
+      chat_id: "main",
+      thread_scope: "root"
+    }
+
+    assert {:ok, 0} = Repo.message_count(selector, server: ctx.opts[:repo])
+    assert Registry.lookup(ctx.registry, "main") == []
+    trace_delivered(session)
+    refute_received {:trace, _, :call, _}
+  end
+
+  defp send_request(ctx, event) do
+    :ok = :gen_tcp.send(ctx.socket, Jason.encode!(event) <> "\n")
+    {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+    Jason.decode!(line)
+  end
+
+  # A `coding_changed` as the app decodes it, held to the shape the apps
+  # vendor.
+  defp changed!(line) do
+    frame = Jason.decode!(line)
+    assert WireSchema.errors(frame, WireSchema.ref("coding_changed"), @schema) == []
+    frame
+  end
+
+  defp hello(ctx, version \\ 8),
+    do:
+      send_request(ctx, %{
+        type: "client_hello",
+        scope: "code",
+        coding_v: 1,
+        protocol_version: version
+      })
+
+  test "without the owner's media store the Code hello offers no files", ctx do
+    assert %{"type" => "coding_hello", "targets" => [target]} = frame = hello(ctx)
+    refute Map.has_key?(target, "attachments")
+    assert WireSchema.errors(frame, WireSchema.ref("coding_hello"), @schema) == []
+  end
+
+  # A phone's or a linked desktop's channel: the computer runs the inbox,
+  # but the app's files are elsewhere.
+  @tag inbox: true, takes_files: false
+  test "an app that hands the computer no files is offered none, yet its history knows the copies",
+       ctx do
+    assert %{"type" => "coding_hello", "targets" => [target]} = hello(ctx)
+    refute Map.has_key?(target, "attachments")
+    [{_, connection, _, _}] = DynamicSupervisor.which_children(ctx.connections)
+    %{code: %{scope: scope}, inbox: inbox} = :sys.get_state(connection)
+    refute Keyword.has_key?(scope.opts, :attachments)
+    %{store: store} = :sys.get_state(inbox)
+    assert Attachments.copies_dir(scope.opts) == MediaStore.copies_dir(store)
+  end
+
+  @tag driven: true, inbox: true
+  test "files a turn cannot take are answered with a sentence and the stream stays open", ctx do
+    assert %{"targets" => [target], "action_window" => window} = hello(ctx)
+    assert target["attachments"] == %{"max_files" => 8, "max_bytes" => 4_096}
+
+    scope = %{
+      executor_id: target["executor_id"],
+      binding_revision: target["binding_revision"],
+      window: window
+    }
+
+    assert %{"continued" => true} = invoke(ctx, scope, "continue", %{"expected_rev" => 0})
+    %{"folders" => folders} = invoke(ctx, scope, "folders")
+    folder = Enum.find(folders, &(&1["name"] == "project"))
+    grant = %{"folder_id" => folder["folder_id"], "expected_rev" => folder["revision"]}
+    assert %{"approved" => true} = invoke(ctx, scope, "grant", grant)
+
+    start = %{
+      "text" => "Match this screenshot.",
+      "intent" => "start",
+      "agent" => "codex",
+      "folder_id" => folder["folder_id"],
+      "expected_rev" => 0,
+      "attach_ids" => ["shot_01"]
+    }
+
+    assert %{"code" => "attachment_missing", "message" => missing} =
+             refusal(ctx, scope, "turn", start)
+
+    assert missing == "Fermix no longer has a file this message names. Attach it again."
+
+    review = %{
+      "intent" => "review_once",
+      "task_id" => "task_01",
+      "text" => "Review it.",
+      "source_turn_id" => "turn_01",
+      "preview_id" => "preview_01",
+      "preview_digest" => "digest_01",
+      "expected_rev" => 1,
+      "attach_ids" => ["shot_01"]
+    }
+
+    assert %{"code" => "attachments_unsupported"} = refusal(ctx, scope, "turn", review)
+    assert %{"notices" => []} = invoke(ctx, scope, "inbox")
+    refute File.exists?(Path.join(ctx.home, "project/starts"))
+  end
+
+  defp refusal(ctx, scope, op, data) do
+    request = CodingDriver.request(scope, op, data)
+    :ok = :gen_tcp.send(ctx.socket, [Jason.encode!(request), "\n"])
+    {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 15_000)
+    id = request["request_id"]
+    assert %{"type" => "coding_error", "request_id" => ^id} = error = Jason.decode!(line)
+    error
+  end
+
+  test "a current desktop can discover Code over its owner hello without opening a source", ctx do
+    msg = %{
+      type: "client_hello",
+      protocol_version: 8,
+      caps: %{coding: %{version: 1, notices_v: 1}}
+    }
+
+    assert %{
+             "type" => "server_hello",
+             "caps" => %{"coding" => %{"version" => 1, "notices_v" => 1}}
+           } = send_request(ctx, msg)
+
+    refute_received {:scan, _}
+  end
+
+  for {flag, payload} <- [
+        {:ordinary, %{protocol_version: 8}},
+        {:older, %{protocol_version: 7, caps: %{coding: %{version: 1}}}},
+        {:off, %{protocol_version: 8, caps: %{coding: %{version: 1}}}},
+        {:unknown, %{protocol_version: 8, caps: %{coding: %{version: 9}}}}
+      ] do
+    @tag off: flag == :off
+    test "desktop #{flag} chat hello has no unnegotiated Code capability", ctx do
+      msg = Map.put(unquote(Macro.escape(payload)), :type, "client_hello")
+      assert %{"type" => "server_hello"} = ack = send_request(ctx, msg)
+      refute get_in(ack, ["caps", "coding"])
+      refute_received {:scan, _}
+    end
+  end
+
+  @tag off: true
+  test "an owner cannot bypass the global operator switch through a direct Code stream", ctx do
+    assert %{"type" => "error"} = hello(ctx)
+    refute_received {:scan, _}
+  end
+
+  test "a Code subscriber has a bounded outbound queue and a safe remediation message", ctx do
+    %{"targets" => [target]} = hello(ctx)
+    [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
+    socket = :sys.get_state(connection).socket
+
+    assert {:ok, [high_watermark: 1_048_576, low_watermark: 131_072]} =
+             :inet.getopts(socket, [:high_watermark, :low_watermark])
+
+    req = %{
+      type: "coding_list",
+      coding_v: 1,
+      request_id: "restricted",
+      executor_id: target["executor_id"],
+      binding_revision: target["binding_revision"]
+    }
+
+    assert %{"code" => "continue_required", "message" => why} = send_request(ctx, req)
+    assert why =~ "Continue"
+    refute why =~ ctx.home
+  end
+
+  test "a late open never reattaches a closed reader or bypasses the eight-follow bound", ctx do
+    %{"targets" => [target], "action_window" => window} = hello(ctx)
+    host = target["executor_id"]
+
+    req = %{
+      type: "coding_continue",
+      request_id: "go",
+      action_window: window,
+      expected_rev: 0,
+      coding_v: 1,
+      executor_id: host,
+      binding_revision: target["binding_revision"]
+    }
+
+    assert %{"type" => "coding_result"} = send_request(ctx, req)
+    [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
+    slow = make_ref()
+    # Deliver the task result ourselves after the close, in the opposite
+    # order from the requests. No race against a worker or a timer.
+    :sys.replace_state(connection, fn state ->
+      opened = Map.new(1..7, &{{host, "t#{&1}"}, target["binding_revision"]})
+
+      pending = %{
+        "type" => "coding_open",
+        "request_id" => "pending",
+        "executor_id" => host,
+        "task_id" => "t8"
+      }
+
+      state |> put_in([:code, :opened], opened) |> put_in([:code, :pending, slow], pending)
+    end)
+
+    base = Map.take(req, [:coding_v, :executor_id, :binding_revision])
+    open = Map.merge(base, %{type: "coding_open", task_id: "t9", request_id: "extra"})
+    assert %{"code" => "too_many_followed"} = send_request(ctx, open)
+    close = Map.merge(base, %{type: "coding_close", task_id: "t8", request_id: "close"})
+    assert %{"type" => "coding_result"} = send_request(ctx, close)
+    send(connection, {slow, {:ok, %{task_id: "t8", title: "private"}}})
+    assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+    assert %{"request_id" => "pending", "code" => "detached"} = Jason.decode!(line)
+    refute line =~ "private"
+    refute Map.has_key?(:sys.get_state(connection).code.opened, {host, "t8"})
+  end
+
+  @tag shown: true
+  test "a dropped connection closes every session it had open", ctx do
+    %{"targets" => [target], "action_window" => window} = hello(ctx)
+    host = target["executor_id"]
+    binding = target["binding_revision"]
+
+    req = %{
+      type: "coding_continue",
+      request_id: "go",
+      action_window: window,
+      expected_rev: 0,
+      coding_v: 1,
+      executor_id: host,
+      binding_revision: binding
+    }
+
+    assert %{"type" => "coding_result"} = send_request(ctx, req)
+    [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
+    opened = make_ref()
+
+    # The open's answer is delivered by hand: no session row is needed.
+    :sys.replace_state(connection, fn state ->
+      pending = %{
+        "type" => "coding_open",
+        "request_id" => "open",
+        "executor_id" => host,
+        "task_id" => "t1",
+        "binding_revision" => binding
+      }
+
+      put_in(state, [:code, :pending, opened], pending)
+    end)
+
+    send(connection, {opened, {:ok, %{task_id: "t1"}}})
+    assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+    assert %{"request_id" => "open", "type" => "coding_result"} = Jason.decode!(line)
+
+    ref = Process.monitor(connection)
+    :ok = :gen_tcp.close(ctx.socket)
+    assert_receive {:DOWN, ^ref, :process, ^connection, _}, 10_000
+    assert_receive {:"$gen_cast", {:close, {_, _, "t1"}}}, 10_000
+  end
+
+  test "a session's tail is this connection's: only its own position and end reach the app",
+       ctx do
+    %{"targets" => [target], "action_window" => window} = hello(ctx)
+    host = target["executor_id"]
+    binding = target["binding_revision"]
+
+    req = %{
+      type: "coding_continue",
+      request_id: "go",
+      action_window: window,
+      expected_rev: 0,
+      coding_v: 1,
+      executor_id: host,
+      binding_revision: binding
+    }
+
+    assert %{"type" => "coding_result"} = send_request(ctx, req)
+    [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
+    opened = make_ref()
+
+    :sys.replace_state(connection, fn state ->
+      pending = %{
+        "type" => "coding_open",
+        "request_id" => "open",
+        "executor_id" => host,
+        "task_id" => "t1",
+        "binding_revision" => binding
+      }
+
+      put_in(state, [:code, :pending, opened], pending)
+    end)
+
+    send(connection, {opened, {:ok, %{task_id: "t1"}}})
+    assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+    assert %{"request_id" => "open", "type" => "coding_result"} = Jason.decode!(line)
+    own = :sys.get_state(connection).code.scope.stream
+
+    # Another connection's tail on the same session, then this one's: only
+    # this one's reaches the socket, in order.
+    send(connection, {:coding_tail, host, "t1", "another-connection", 5})
+    send(connection, {:coding_tail, host, "t1", "another-connection", :ended})
+    send(connection, {:coding_tail, host, "t1", own, 6})
+    assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+
+    assert %{"type" => "coding_changed", "task_id" => "t1", "status" => "progress", "seq" => 6} =
+             changed!(line)
+
+    send(connection, {:coding_tail, host, "t1", own, :ended})
+    assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+
+    assert %{"type" => "coding_changed", "task_id" => "t1", "status" => "tail_ended"} =
+             changed!(line)
+  end
+
+  test "a turn's status reaches the app in the contract's words, a stopped turn as stopped",
+       ctx do
+    %{"targets" => [target], "action_window" => window} = hello(ctx)
+    host = target["executor_id"]
+
+    req = %{
+      type: "coding_continue",
+      request_id: "go",
+      action_window: window,
+      expected_rev: 0,
+      coding_v: 1,
+      executor_id: host,
+      binding_revision: target["binding_revision"]
+    }
+
+    assert %{"type" => "coding_result"} = send_request(ctx, req)
+    [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
+
+    # The owner on this computer announces an atom; a linked computer's
+    # relay arrives as the string it carried home.
+    for {status, said} <-
+          [
+            running: "running",
+            interrupted: "stopped",
+            completed: "completed",
+            unknown: "unknown"
+          ] ++ [{"interrupted", "stopped"}, {"needs_input", "needs_input"}] do
+      send(connection, {:coding_activity, host, "t1", status})
+      assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+      assert %{"type" => "coding_changed", "task_id" => "t1", "status" => ^said} = changed!(line)
+    end
+  end
+
+  test "negotiated alerts reach a desktop socket and one presentation does not drain the inbox",
+       ctx do
+    hello =
+      send_request(ctx, %{
+        type: "client_hello",
+        scope: "code",
+        protocol_version: 8,
+        coding_v: 1,
+        notices_v: 1
+      })
+
+    assert hello["notices_v"] == 1
+    [target] = hello["targets"]
+
+    base = %{
+      coding_v: 1,
+      executor_id: target["executor_id"],
+      binding_revision: target["binding_revision"]
+    }
+
+    action = Map.merge(base, %{expected_rev: 0, action_window: hello["action_window"]})
+
+    assert %{"type" => "coding_result"} =
+             ctx
+             |> send_request(Map.merge(action, %{type: "coding_continue", request_id: "connect"}))
+             |> result("coding_continue_result")
+
+    repo = ctx.opts[:repo]
+    assert {:ok, home} = Repo.coding(:home_id, server: repo)
+    s = %{repo: repo, owner: "main", home: home, executor_id: base.executor_id}
+    :ok = CodeNotices.publish(s, 1)
+    assert {:ok, [d]} = Repo.coding({:delivery, {:claim, 1000, 1}}, server: repo)
+    opts = Keyword.merge(ctx.opts, epoch: 3, clock: fn -> 1001 end)
+    assert :ok = Alert.deliver(d, opts)
+    assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+
+    assert %{"type" => "coding_notice", "notice_id" => id, "revision" => 1} =
+             golden_frame(Jason.decode!(line))
+
+    mark =
+      Map.merge(action, %{
+        expected_rev: 1,
+        notice_id: id,
+        request_id: "seen",
+        type: "coding_presented"
+      })
+
+    assert %{"result" => %{"presented" => true}} =
+             ctx |> send_request(mark) |> result("coding_presented_result")
+
+    assert %{"result" => %{"unread" => 1, "notice_cursor" => 1}} =
+             ctx
+             |> send_request(Map.merge(base, %{request_id: "recover", type: "coding_inbox"}))
+             |> result("coding_inbox_result")
+
+    :ok =
+      :gen_tcp.send(
+        ctx.socket,
+        Jason.encode!(%{mark | request_id: "read", type: "coding_read"}) <> "\n"
+      )
+
+    events =
+      for _ <- 1..2 do
+        assert {:ok, data} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+        Jason.decode!(data)
+      end
+
+    assert [%{"notice_cursor" => 2}] =
+             for(%{"type" => "coding_inbox_changed"} = e <- events, do: golden_frame(e))
+
+    assert [%{"result" => %{"read_revision" => 1}}] =
+             for(%{"result" => _} = e <- events, do: result(e, "coding_read_result"))
+  end
+
+  test "a real Code socket reads no chat, subscribes before scanning and stays read only until Continue",
+       ctx do
+    assert %{"type" => "coding_hello", "targets" => [target], "action_window" => window} =
+             hello(ctx)
+
+    assert target["name"] == "Studio Mac"
+    refute target["continued"]
+    assert Registry.lookup(ctx.registry, "main") == []
+
+    read = %{
+      type: "coding_list",
+      coding_v: 1,
+      request_id: "r1",
+      executor_id: target["executor_id"],
+      binding_revision: target["binding_revision"]
+    }
+
+    assert %{"type" => "coding_error", "code" => "continue_required"} = send_request(ctx, read)
+    refute_received {:scan, _}
+
+    first =
+      Map.merge(read, %{
+        type: "coding_continue",
+        request_id: "r2",
+        expected_rev: 0,
+        action_window: window
+      })
+
+    assert %{"type" => "coding_result", "result" => %{"continued" => true}} =
+             send_request(ctx, first)
+
+    assert_receive {:scan, "codex"}
+    assert_receive {:scan, "claude"}
+    assert %{"type" => "coding_result", "result" => %{"rows" => []}} = send_request(ctx, read)
+
+    assert %{"type" => "coding_error"} =
+             send_request(ctx, %{type: "msg", client_msg_id: "chat1", text: "start"})
+
+    assert {:error, :closed} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+  end
+
+  test "an active list receives only changed rows and resumes with the same cursor", ctx do
+    assert %{"targets" => [target], "action_window" => window} = hello(ctx)
+    host = target["executor_id"]
+    base = %{coding_v: 1, executor_id: host, binding_revision: target["binding_revision"]}
+
+    grant =
+      Map.merge(base, %{
+        type: "coding_continue",
+        request_id: "r1",
+        expected_rev: 0,
+        action_window: window
+      })
+
+    assert %{"type" => "coding_result"} = send_request(ctx, grant)
+    assert_receive {:observed, %{vendor: "codex"} = source}
+
+    assert %{"result" => %{"change_cursor" => start, "rows" => []}} =
+             send_request(ctx, Map.merge(base, %{type: "coding_list", request_id: "r2"}))
+
+    row = %{
+      native_id: "native_secret",
+      folder_id: "checkout",
+      root: ctx.home,
+      cwd: ctx.home,
+      updated_at: 100,
+      source: "cli",
+      agent: "codex",
+      title: "New task",
+      holder: "external"
+    }
+
+    assert {:ok, 1} =
+             MachineStore.operation({:catalog, {:delta, source, [row]}}, server: ctx.store)
+
+    :ok = Activity.signal(ctx.opts, {:index, source.home, source.owner}, {:coding_index, host})
+    assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+
+    assert %{
+             "type" => "coding_rows",
+             "executor_id" => ^host,
+             "change_cursor" => next,
+             "rows" => [%{"task_id" => task, "revision" => 1, "title" => "New task"}],
+             "more" => false
+           } = frame = Jason.decode!(line)
+
+    assert WireSchema.errors(frame, WireSchema.ref("coding_rows"), @schema) == []
+
+    refute line =~ "native_secret"
+    refute line =~ ctx.home
+    assert next != start
+
+    assert %{"result" => %{"change_cursor" => ^next, "rows" => [%{"task_id" => ^task}]}} =
+             send_request(
+               ctx,
+               Map.merge(base, %{type: "coding_changes", cursor: start, request_id: "recovery"})
+             )
+
+    assert %{"result" => %{"rows" => [], "removed" => []}} =
+             send_request(
+               ctx,
+               Map.merge(base, %{type: "coding_changes", cursor: next, request_id: "caught_up"})
+             )
+
+    assert :ok = Index.revoke(source, ctx.opts[:index])
+    assert {:ok, updated} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+
+    assert %{"type" => "coding_changed", "executor_id" => ^host, "resync" => true} =
+             changed!(updated)
+
+    refute updated =~ "New task"
+
+    assert %{"type" => "coding_error", "code" => "stale_page"} =
+             send_request(
+               ctx,
+               Map.merge(base, %{type: "coding_changes", cursor: next, request_id: "stale"})
+             )
+  end
+
+  @tag slow: true
+  test "an answer from a slow check is withheld after revocation", ctx do
+    %{"targets" => [target], "action_window" => window} = hello(ctx)
+
+    msg = %{
+      type: "coding_continue",
+      coding_v: 1,
+      request_id: "slow",
+      executor_id: target["executor_id"],
+      binding_revision: 3,
+      action_window: window,
+      expected_rev: 0
+    }
+
+    :ok = :gen_tcp.send(ctx.socket, [Jason.encode!(msg), "\n"])
+    assert_receive {:started, pid}, 10_000
+
+    identity = %{
+      device: "local_desktop",
+      client: :desktop,
+      role: :primary,
+      caller: :independent,
+      owner: "main"
+    }
+
+    assert {:ok, scope, _} = Service.open(identity, [epoch: 3] ++ ctx.opts)
+    # Invalidate the durable grant in flight without relying on the socket
+    # close event to suppress the late answer.
+    assert {:ok, :revoked} = Repo.coding({:revoke_all, scope.device}, server: scope.repo)
+    send(pid, :finish)
+    assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+    assert %{"type" => "coding_error", "code" => "not_authorized"} = Jason.decode!(line)
+  end
+
+  @tag scope: :lists
+  test "an unlabelled phone channel cannot escalate to Code", ctx do
+    assert %{"type" => "error"} = hello(ctx)
+    refute_received {:scan, _}
+  end
+
+  @tag descendant: true
+  test "a command the daemon launched cannot open Code", ctx do
+    assert %{"type" => "error"} = hello(ctx)
+    refute_received {:scan, _}
+  end
+
+  test "an older version cannot select the scope", ctx do
+    assert %{"type" => "error"} = hello(ctx, 7)
+    refute_received {:scan, _}
+  end
+end

@@ -4,8 +4,13 @@ defmodule FermixCore.Harness.MachineStoreTest do
   # what starts after it (AGENTS.md "Cascade roots").
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias Exqlite.Sqlite3
+  alias FermixCore.Coding.Store.OneShot
+  alias FermixCore.Coding.Store.Schema
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.StoreFloor
   alias FermixTestSupport.SafeRm
 
   setup do
@@ -30,7 +35,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       assert MachineStore.status(server: store) == :open
       assert File.stat!(ctx.path).mode |> Bitwise.band(0o777) == 0o600
       assert File.stat!(Path.dirname(ctx.path)).mode |> Bitwise.band(0o777) == 0o700
-      assert versions(ctx.path) == [1]
+      assert versions(ctx.path) == Enum.to_list(1..27)
     end
 
     test "opening it again runs the migrations again and changes nothing", ctx do
@@ -41,8 +46,200 @@ defmodule FermixCore.Harness.MachineStoreTest do
       again = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
 
       assert MachineStore.status(server: again) == :open
-      assert versions(ctx.path) == [1]
+      assert versions(ctx.path) == Enum.to_list(1..27)
       assert {:ok, %{"codex" => %{run_id: "hr_0a1b2c3d4e5f"}}} = MachineStore.marks(server: again)
+    end
+
+    test "a grant made before folder grants covers the folders inside it, for its owner only" do
+      {:ok, conn} = Sqlite3.open(":memory:")
+
+      try do
+        assert :ok =
+                 Sqlite3.execute(conn, """
+                 CREATE TABLE coding_project_roots(home TEXT,owner TEXT,folder_id TEXT,root TEXT,
+                   revision INTEGER,approved INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(home,owner,folder_id));
+                 INSERT INTO coding_project_roots VALUES('h','o','a','/w',2,1),('h','o','b','/w/app',1,0),
+                   ('h','o','c','/w-b',1,0),('h','x','d','/w/app',1,0);
+                 """)
+
+        assert :ok = Sqlite3.execute(conn, Schema.folder_grants())
+
+        sql =
+          "SELECT folder_id,approved,granted,revision FROM coding_project_roots ORDER BY folder_id"
+
+        {:ok, stmt} = Sqlite3.prepare(conn, sql)
+        {:ok, rows} = Sqlite3.fetch_all(conn, stmt)
+        :ok = Sqlite3.release(conn, stmt)
+        assert rows == [["a", 1, 1, 2], ["b", 1, 0, 2], ["c", 0, 0, 1], ["d", 0, 0, 1]]
+      after
+        :ok = Sqlite3.close(conn)
+      end
+    end
+
+    test "a session the owner filed before titles had their own mark keeps its title" do
+      {:ok, conn} = Sqlite3.open(":memory:")
+
+      try do
+        assert :ok =
+                 Sqlite3.execute(conn, """
+                 CREATE TABLE coding_tasks(task_id TEXT PRIMARY KEY,membership TEXT NOT NULL);
+                 INSERT INTO coding_tasks VALUES('a','manual'),('b','discovered'),('c','none'),
+                   ('d','explicit');
+                 """)
+
+        assert :ok = Sqlite3.execute(conn, Schema.owner_titles())
+
+        {:ok, stmt} = Sqlite3.prepare(conn, "SELECT task_id,named FROM coding_tasks ORDER BY 1")
+        {:ok, rows} = Sqlite3.fetch_all(conn, stmt)
+        :ok = Sqlite3.release(conn, stmt)
+        assert rows == [["a", 1], ["b", 0], ["c", 0], ["d", 0]]
+      after
+        :ok = Sqlite3.close(conn)
+      end
+    end
+
+    # The ledger move (migration 2) puts one-shot runs in this store, where
+    # an engine from before it never looks: such an engine that checks a floor
+    # knows only the marks (1) and the floor table (19), and must find Code
+    # unavailable here rather than run from the ledger it left behind.
+    test "the ledger move sets the floor an engine from before it refuses", ctx do
+      assert {:ok, conn} = MachineStore.open(ctx.path)
+
+      try do
+        assert StoreFloor.read(conn) == {:ok, [2, 26]}
+
+        assert StoreFloor.check(conn, "coding.db", [1, 19]) ==
+                 {:error, {:store_too_new, "coding.db", 2}}
+      after
+        :ok = Sqlite3.close(conn)
+      end
+    end
+
+    # Migration 27 gives a turn the Ultracode switch it ran with. A turn from
+    # before it says nothing of the switch, and an engine from before it
+    # reads past the column.
+    test "a store from before the Ultracode switch keeps its turns, with none said", ctx do
+      assert {:ok, conn} = MachineStore.open(ctx.path)
+
+      assert :ok =
+               Sqlite3.execute(conn, """
+               PRAGMA foreign_keys=OFF;
+               ALTER TABLE coding_turns DROP COLUMN ultracode;
+               DELETE FROM schema_migrations WHERE version=27;
+               INSERT INTO coding_sources(home,owner,vendor,generation,coverage)
+                 VALUES('h','o','claude','g','complete');
+               INSERT INTO coding_tasks(task_id,home,owner,folder_id,worktree_root,title,
+                   primary_thread,membership,revision,updated_at)
+                 VALUES('task-1','h','o','folder','/w','Pears','thread-1','none',1,10);
+               INSERT INTO coding_threads(thread_id,task_id,vendor,role,source)
+                 VALUES('thread-1','task-1','claude','primary','code');
+               INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,effort,status,
+                   started_at)
+                 VALUES('turn-1','task-1',1,'thread-1','a','start','low','completed',10);
+               """)
+
+      :ok = Sqlite3.close(conn)
+      assert versions(ctx.path) == Enum.to_list(1..26)
+      assert {:ok, conn} = MachineStore.open(ctx.path)
+
+      try do
+        assert StoreFloor.read(conn) == {:ok, [2, 26]}
+        {:ok, stmt} = Sqlite3.prepare(conn, "SELECT turn_id,effort,ultracode FROM coding_turns")
+        {:ok, rows} = Sqlite3.fetch_all(conn, stmt)
+        :ok = Sqlite3.release(conn, stmt)
+        assert rows == [["turn-1", "low", nil]]
+      after
+        :ok = Sqlite3.close(conn)
+      end
+
+      assert versions(ctx.path) == Enum.to_list(1..27)
+    end
+
+    # The words of a turn's failure (migration 20) keep the floor: an engine
+    # from before them knows 1-19, reads the store, and starts and ends its
+    # turns with the statements it shipped, which name their columns, so the
+    # words stay NULL beside the failure it wrote. (Migration 26 later sets a
+    # floor of its own, which such an engine refuses.)
+    test "the words of a turn's failure keep the floor an engine from before them reads past",
+         ctx do
+      assert {:ok, conn} = MachineStore.open(ctx.path)
+
+      try do
+        assert StoreFloor.read(conn) == {:ok, [2, 26]}
+        assert StoreFloor.check(conn, "coding.db", Enum.to_list(1..19) ++ [26]) == :ok
+        assert :ok = Sqlite3.execute(conn, "PRAGMA foreign_keys=OFF")
+
+        assert :ok =
+                 Sqlite3.execute(conn, """
+                 INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,requested_model,
+                   parent_turn,base,fingerprint,requested_policy,effort,status,started_at,cursor_start)
+                 VALUES('turn-1','task-1',1,'thread-1','code','start',NULL,NULL,NULL,NULL,NULL,NULL,
+                   'reserved',unixepoch(),NULL);
+                 UPDATE coding_turns SET failure='signed_out',usage=NULL,last_activity=unixepoch()
+                   WHERE turn_id='turn-1' AND ended_at IS NULL;
+                 """)
+
+        {:ok, stmt} = Sqlite3.prepare(conn, "SELECT failure,vendor_message FROM coding_turns")
+        {:ok, rows} = Sqlite3.fetch_all(conn, stmt)
+        :ok = Sqlite3.release(conn, stmt)
+        assert rows == [["signed_out", nil]]
+      after
+        :ok = Sqlite3.close(conn)
+      end
+    end
+
+    test "a newer engine's migration that keeps the floor is read past", ctx do
+      store = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
+      :ok = MachineStore.put_mark("codex", mark("hr_0a1b2c3d4e5f"), server: store)
+      :ok = stop_supervised(MachineStore)
+      :ok = raw(ctx.path, "INSERT INTO schema_migrations VALUES (999)")
+
+      again = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
+
+      assert MachineStore.status(server: again) == :open
+      assert {:ok, %{"codex" => _}} = MachineStore.marks(server: again)
+      assert {:ok, %{"codex" => _}} = MachineStore.marks_at(ctx.path)
+      assert 999 in versions(ctx.path)
+    end
+
+    test "a floor this engine does not know makes the store unavailable and leaves it as it was",
+         ctx do
+      store = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
+      :ok = MachineStore.put_mark("codex", mark("hr_0a1b2c3d4e5f"), server: store)
+      :ok = stop_supervised(MachineStore)
+
+      :ok = raw(ctx.path, "DELETE FROM schema_migrations WHERE version = 17")
+      :ok = raw(ctx.path, "INSERT INTO store_floor (floor) VALUES (999)")
+      before = versions(ctx.path)
+      refusal = {:store_too_new, "coding.db", 999}
+      path = ctx.path
+
+      log =
+        capture_log(fn ->
+          again = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
+          assert {:unavailable, ^path, ^refusal} = MachineStore.status(server: again)
+
+          assert {:error, {:store_unavailable, ^refusal}} =
+                   MachineStore.operation(:executor_id, server: again)
+        end)
+
+      assert log =~ "coding.db was last opened by a newer Fermix"
+      assert {:error, ^refusal} = MachineStore.open(ctx.path)
+      assert {:error, ^refusal} = MachineStore.marks_at(ctx.path)
+      assert {:error, ^refusal} = MachineStore.delete_marks_at(ctx.path, ["codex"])
+      assert versions(ctx.path) == before
+    end
+
+    # memory.db is checked before anything is written, journal mode
+    # included, and so is this store: a store a newer engine left keeps the
+    # journal it had and gains no table.
+    test "a store a newer engine left is refused before anything is written to it", ctx do
+      File.mkdir_p!(Path.dirname(ctx.path))
+      :ok = raw(ctx.path, StoreFloor.schema() <> "INSERT INTO store_floor (floor) VALUES (999);")
+
+      assert {:error, {:store_too_new, "coding.db", 999}} = MachineStore.open(ctx.path)
+      assert rows(ctx.path, "PRAGMA journal_mode") == [["delete"]]
+      assert rows(ctx.path, "SELECT name FROM sqlite_master ORDER BY name") == [["store_floor"]]
     end
 
     test "a mark is kept per agent, replaced by the next one, and deleted", ctx do
@@ -158,13 +355,78 @@ defmodule FermixCore.Harness.MachineStoreTest do
     end
   end
 
-  defp versions(path) do
+  describe "an operation that raises" do
+    test "is answered store_failed and rolled back, and nothing after the store stops", ctx do
+      children = [
+        %{
+          id: :store,
+          start: {MachineStore, :start_link, [[name: nil, path: ctx.path, open?: true]]}
+        },
+        %{id: :after, start: {Agent, :start_link, [fn -> :after end]}}
+      ]
+
+      sup =
+        start_supervised!(%{
+          id: :parent,
+          start: {Supervisor, :start_link, [children, [strategy: :rest_for_one]]},
+          type: :supervisor
+        })
+
+      assert [{:after, after_pid, _, _}, {:store, store, _, _}] = Supervisor.which_children(sup)
+      assert {:ok, executor} = MachineStore.operation(:executor_id, server: store)
+
+      run = %{
+        id: "hr_0a1b2c3d4e5f",
+        vendor: "codex",
+        status: "starting",
+        worktree_root: ctx.home,
+        lock_roots: [ctx.home]
+      }
+
+      claim = OneShot.claim(run, "invented-home", 2)
+
+      # A run without its vendor raises inside the admission transaction, after
+      # the reservation and its receipt were written.
+      broken = {:one_shot, executor, {:start, Map.delete(run, :vendor), claim}}
+
+      log =
+        capture_log(fn ->
+          assert {:error, {:store_failed, :error}} =
+                   MachineStore.operation(broken, server: store)
+        end)
+
+      assert length(String.split(log, "coding store: one_shot.start raised")) == 2
+      assert [{:after, ^after_pid, _, _}, {:store, ^store, _, _}] = Supervisor.which_children(sup)
+
+      # Nothing the raise interrupted was kept, and the writer is not left
+      # inside the open transaction: the same run is admitted afresh.
+      assert {:ok, %{count: 0}} = MachineStore.operation(:restart_snapshot, server: store)
+
+      assert {:ok, :reserved} =
+               MachineStore.operation({:one_shot, executor, {:start, run, claim}}, server: store)
+    end
+  end
+
+  defp raw(path, sql) do
+    {:ok, conn} = Sqlite3.open(path)
+
+    try do
+      Sqlite3.execute(conn, sql)
+    after
+      :ok = Sqlite3.close(conn)
+    end
+  end
+
+  defp versions(path),
+    do: path |> rows("SELECT version FROM schema_migrations ORDER BY version") |> List.flatten()
+
+  defp rows(path, sql) do
     {:ok, conn} = Sqlite3.open(path, mode: :readonly)
-    {:ok, stmt} = Sqlite3.prepare(conn, "SELECT version FROM schema_migrations ORDER BY version")
+    {:ok, stmt} = Sqlite3.prepare(conn, sql)
     {:ok, rows} = Sqlite3.fetch_all(conn, stmt)
     :ok = Sqlite3.release(conn, stmt)
     :ok = Sqlite3.close(conn)
-    List.flatten(rows)
+    rows
   end
 
   # A sign-in mark is never worth a run: a store that does not answer in time,

@@ -9,12 +9,14 @@ defmodule FermixCore.Memory.Repo do
 
   alias Exqlite.Sqlite3
   alias FermixCore.Agents.IterationLimits
+  alias FermixCore.Coding.Store.Schema, as: CodingSchema
   alias FermixCore.ComputerHistory.Spool
   alias FermixCore.Home.Candidate
   alias FermixCore.Jobs.HealDecision
   alias FermixCore.Jobs.Retry
   alias FermixCore.Memory.Config
   alias FermixCore.Memory.Repo.ChecklistsSql
+  alias FermixCore.Memory.Repo.CodingSql
   alias FermixCore.Memory.Repo.ComputerHistorySql
   alias FermixCore.Memory.Repo.CuesDeliveriesSql
   alias FermixCore.Memory.Repo.CuesFilterSql
@@ -39,6 +41,8 @@ defmodule FermixCore.Memory.Repo do
   alias FermixCore.Memory.Repo.VoiceCallsSql
   alias FermixCore.Memory.Scope
   alias FermixCore.Setup.ConfigStore
+  alias FermixCore.StoreFloor
+  alias FermixCore.StoreSql
   alias FermixCore.Timeouts
 
   @base_migration_version 1
@@ -118,7 +122,113 @@ defmodule FermixCore.Memory.Repo do
   @job_heal_card_migration_version 76
   @phone_call_finished_migration_version 77
   @mobile_push_cursor_migration_version 78
+  @coding_home_migration_version 79
+  @coding_routes_version 80
+  @coding_sharing_version 81
+  @coding_recall_version 82
+  @coding_notifications_version 83
+  @coding_stop_routes_version 84
+  @coding_deferral_version 85
+  @store_floor_migration_version 86
+
+  # Every migration's floor (`StoreFloor`): the migration an engine must know
+  # to read this store once it ran, or 0 when an older engine reads past it.
+  # A new migration adds its row here (`store_floor_test.exs` fails on one
+  # recorded without it). 1-78 ran before stores had a floor, and every engine
+  # that checks a floor knows them all, so a floor naming one would refuse no
+  # engine. 79-85 (M61) add Code's home tables, with their own indexes and
+  # triggers, and columns on those same tables; no engine from before them
+  # reads a coding_ table, so it reads past them all. 86 makes the floor table
+  # itself, which no older engine reads.
+  @migration_floors Map.new(Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..86), &{&1, 0})
+  @known_migrations @migration_floors |> Map.keys() |> Enum.sort()
   @sqlite_open_intent :readwritecreate
+
+  # Every read of a table names its columns, in the order its row reader takes
+  # them, so a column a later migration adds is read past and never shifts the
+  # fields after it. An engine that read a whole row by position broke on every
+  # added column, which is what made each additive migration unsafe to roll back
+  # (`FermixCore.Memory.NamedColumnsTest` holds that no read selects a star).
+  @message_columns ~w(
+    id agent_id owner_id channel chat_id thread_scope sender role kind content metadata_json
+    created_at
+  )
+  @memory_columns ~w(
+    id agent_id owner_id scope_type scope_id category key value confidence promote_target
+    source_message_id created_at updated_at source_id source_type source_name
+    source_description session_id run_id archived_at archived_by archive_reason
+  )
+  @memory_review_state_columns ~w(
+    agent_id owner_id channel chat_id thread_scope last_reviewed_message_id last_reviewed_at
+    last_review_started_at last_review_completed_at last_review_status last_review_failed_at
+    failure_count updated_at
+  )
+  @skill_usage_columns ~w(skill_name views runs last_used_at)
+  @skill_curation_state_columns ~w(
+    id last_cycle_at retry_at claimed_at status last_status updated_at
+  )
+  @skill_curation_proposal_columns ~w(
+    id token cycle_session_id kind skill_name task_signature summary outline_json
+    evidence_json status deferred_cycles disposition_cleared_at origin_channel origin_chat_id
+    created_at actioned_at
+  )
+  @skill_curation_ledger_columns ~w(
+    id skill_name task_signature status created_proposal_id created_at last_updated_at
+    archived_at archive_path
+  )
+  @resource_columns ~w(
+    id agent_id resource_type scope_id resource_path current_revision created_at updated_at
+  )
+  @resource_revision_columns ~w(
+    id agent_id resource_type scope_id revision parent_revision content_hash content byte_size
+    mutation_source provenance_json created_at
+  )
+  @scheduled_job_columns ~w(
+    id name description schedule_kind schedule_expr timezone next_run_at task_prompt
+    skill_name session_mode provider model max_iterations timeout_seconds
+    inactivity_timeout_seconds capability_policy_json allowed_tools_json memory_source_id
+    memory_read_scopes_json memory_write_scope main_visible delivery_mode delivery_target_json
+    silent_marker enabled state last_run_at last_status last_error created_by_agent_id
+    created_by_session_id created_at updated_at expires_at created_by_channel created_by_trust
+  )
+  @job_run_columns ~w(
+    id job_id session_id trigger status claimed_at started_at completed_at prompt_snapshot
+    job_config_snapshot_json capability_policy_snapshot_json output_ref final_response error
+    delivery_status delivery_error iterations token_usage_json latency_json created_at
+    updated_at tool_failures tools_started_at cue_delivery_id
+  )
+  @harness_run_columns ~w(
+    id vendor rail status reason cwd worktree_root lock_roots_json artifacts_dir resumable
+    vendor_session_id exit_code framing_errors artifact_truncated usage_json diagnostics_tail
+    origin_kind origin_session_id parent_job_id delivery_mode platform destination thread
+    send_opts_json delivery_status delivery_attempts next_delivery_at last_delivery_error
+    task_id task_url next_poll_at poll_deadline created_at started_at first_event_at
+    last_event_at completed_at delivered_at continuation_depth client_origin_json
+    vendor_config_json vendor_config_changes_json vendor_config_cleared_at
+  )
+  @memory_source_columns ~w(
+    id source_type name description owner_agent_id visibility schedule_summary status
+    last_run_at last_status memory_scope output_scope metadata_json created_at updated_at
+  )
+
+  @message_column_list Enum.join(@message_columns, ", ")
+  @memory_column_list Enum.join(@memory_columns, ", ")
+  @memory_review_state_column_list Enum.join(@memory_review_state_columns, ", ")
+  @skill_usage_column_list Enum.join(@skill_usage_columns, ", ")
+  @skill_curation_state_column_list Enum.join(@skill_curation_state_columns, ", ")
+  @skill_curation_proposal_column_list Enum.join(@skill_curation_proposal_columns, ", ")
+  @skill_curation_ledger_column_list Enum.join(@skill_curation_ledger_columns, ", ")
+  @resource_column_list Enum.join(@resource_columns, ", ")
+  @resource_revision_column_list Enum.join(@resource_revision_columns, ", ")
+  @scheduled_job_column_list Enum.join(@scheduled_job_columns, ", ")
+  @job_run_column_list Enum.join(@job_run_columns, ", ")
+  @harness_run_column_list Enum.join(@harness_run_columns, ", ")
+  @memory_source_column_list Enum.join(@memory_source_columns, ", ")
+  @job_run_column_list_r Enum.map_join(@job_run_columns, ", ", &("r." <> &1))
+  @job_run_column_list_runs Enum.map_join(@job_run_columns, ", ", &("runs." <> &1))
+  @scheduled_job_column_list_j Enum.map_join(@scheduled_job_columns, ", ", &("j." <> &1))
+  @memory_column_list_memories Enum.map_join(@memory_columns, ", ", &("memories." <> &1))
+  @message_column_list_messages Enum.map_join(@message_columns, ", ", &("messages." <> &1))
 
   # The home's requests about notes from every machine (M97 §8), all served by
   # `computer_history_home/3`.
@@ -438,7 +548,7 @@ defmodule FermixCore.Memory.Repo do
   # `job_run_row/1` reads them, then the facts by name, so a column a later
   # migration adds to `job_run_facts` is read past.
   @job_run_select """
-  SELECT r.*, f.failure_kind, f.tool_timeline_json, f.tool_tally_json
+  SELECT #{@job_run_column_list_r}, f.failure_kind, f.tool_timeline_json, f.tool_tally_json
   FROM job_runs r
   LEFT JOIN job_run_facts f ON f.run_id = r.id
   """
@@ -2192,7 +2302,7 @@ defmodule FermixCore.Memory.Repo do
       end
 
     sql = """
-    SELECT * FROM messages
+    SELECT #{@message_column_list} FROM messages
     WHERE agent_id = ? AND owner_id = ? AND kind = ?#{role_sql}
       AND created_at >= ? AND created_at < ?
     ORDER BY created_at DESC, id DESC
@@ -3120,17 +3230,17 @@ defmodule FermixCore.Memory.Repo do
   # limit, active rows first, so a pass never reads the run history. Each
   # row's facts are read by name (`@job_run_select`).
   @unsettled_job_runs_sql """
-  SELECT runs.*, f.failure_kind, f.tool_timeline_json, f.tool_tally_json
+  SELECT #{@job_run_column_list_runs}, f.failure_kind, f.tool_timeline_json, f.tool_tally_json
   FROM (
-    SELECT * FROM (
-      SELECT * FROM job_runs
+    SELECT #{@job_run_column_list} FROM (
+      SELECT #{@job_run_column_list} FROM job_runs
       WHERE status IN ('queued', 'running')
       ORDER BY created_at ASC, id ASC
       LIMIT ?
     )
     UNION ALL
-    SELECT * FROM (
-      SELECT * FROM job_runs
+    SELECT #{@job_run_column_list} FROM (
+      SELECT #{@job_run_column_list} FROM job_runs
       WHERE delivery_status = 'pending'
       ORDER BY created_at ASC, id ASC
       LIMIT ?
@@ -3165,22 +3275,28 @@ defmodule FermixCore.Memory.Repo do
   @spec unsettled_job_runs_sql() :: String.t()
   def unsettled_job_runs_sql, do: @unsettled_job_runs_sql
 
-  @doc """
-  Atomically admits a coding-harness run.
+  @doc "A home-side coding operation. Machine admission belongs to Harness.MachineStore."
+  @spec coding(atom() | tuple(), keyword()) :: {:ok, term()} | {:error, term()}
+  def coding(operation, opts \\ [])
+      when (is_atom(operation) or is_tuple(operation)) and is_list(opts) do
+    call({:coding, operation}, Keyword.put(opts, :on_timeout, :error))
+  end
 
-  Runs inside a single `BEGIN IMMEDIATE` transaction: it refuses when
-  `max_active` active runs already exist (`{:error, :max_active}`) or when any
-  active run already holds one of `attrs.lock_roots`
-  (`{:error, {:workspace_locked, root}}`), otherwise inserts the row. The Repo
-  is config-free: the caller (`FermixCore.Harness.Ledger`) reads `max_active`
-  and passes it in.
-  """
-  @spec admit_harness_run(harness_run_attrs(), pos_integer(), keyword()) ::
-          {:ok, harness_run_row()}
-          | {:error, :max_active | {:workspace_locked, String.t()} | term()}
-  def admit_harness_run(attrs, max_active, opts \\ [])
-      when is_map(attrs) and is_integer(max_active) and max_active > 0 do
-    call({:admit_harness_run, attrs, max_active}, opts)
+  @doc "Queue withdrawal in the same writer as Continue. Never block the device registry on SQLite."
+  @spec revoke_coding_device(GenServer.server(), String.t()) :: :ok
+  def revoke_coding_device(server, device) when is_binary(device) and device != "" do
+    case GenServer.whereis(server) do
+      nil -> Logger.error("The home writer is unavailable for Code device withdrawal")
+      pid -> GenServer.cast(pid, {:revoke_coding_device, device})
+    end
+  end
+
+  @doc "Publish a reserved one-shot run to the home delivery projection."
+  @spec admit_harness_run(harness_run_attrs(), String.t(), keyword()) ::
+          {:ok, harness_run_row()} | {:error, term()}
+  def admit_harness_run(attrs, executor_id, opts \\ [])
+      when is_map(attrs) and is_binary(executor_id) and is_list(opts) do
+    call({:admit_harness_run, attrs, executor_id}, opts)
   end
 
   @doc """
@@ -4163,6 +4279,21 @@ defmodule FermixCore.Memory.Repo do
     call(:migration_versions, opts)
   end
 
+  @doc "Each migration this engine knows, with the floor it sets (`StoreFloor`)."
+  @spec migration_floors() :: %{pos_integer() => non_neg_integer()}
+  def migration_floors, do: @migration_floors
+
+  @doc """
+  `:ok` when this engine may read the `memory.db` that `conn` is open on:
+  every floor it holds names a migration this engine knows (`StoreFloor`).
+  Any other is `{:store_too_new, "memory.db", floor}`, and nothing may be
+  written to it: this process checks it before it writes a byte, and so does
+  every connection that writes a `memory.db` outside it (`Home.Archive`,
+  `Home.Candidate.Activation`).
+  """
+  @spec readable(term()) :: :ok | {:error, term()}
+  def readable(conn), do: StoreFloor.check(conn, "memory.db", @known_migrations)
+
   @doc """
   Serves one cue request (M60) with the SQL module that owns it: `CuesSql`,
   `CuesWatchersSql`, `CuesFilterSql`, `CuesRunsSql`, `CuesDeliveriesSql` or
@@ -4251,10 +4382,24 @@ defmodule FermixCore.Memory.Repo do
 
     case open_connection(enabled, database_path, carry) do
       {:ok, conn} ->
-        {:ok, %{enabled: true, conn: conn, database_path: database_path, history_carry: carry}}
+        {:ok,
+         %{
+           enabled: true,
+           conn: conn,
+           database_path: database_path,
+           history_carry: carry,
+           coding_store: Keyword.get(opts, :coding_store, FermixCore.Harness.MachineStore)
+         }}
 
       :disabled ->
-        {:ok, %{enabled: false, conn: nil, database_path: database_path, history_carry: carry}}
+        {:ok,
+         %{
+           enabled: false,
+           conn: nil,
+           database_path: database_path,
+           history_carry: carry,
+           coding_store: Keyword.get(opts, :coding_store, FermixCore.Harness.MachineStore)
+         }}
 
       {:error, reason} ->
         {:stop, reason}
@@ -4271,6 +4416,22 @@ defmodule FermixCore.Memory.Repo do
 
       {:error, reason} ->
         Logger.error("memory store #{database_path} did not close: #{inspect(reason)}")
+    end
+  end
+
+  @impl true
+  def handle_cast({:revoke_coding_device, device}, state) when is_binary(device) do
+    if coding_present?(state) do
+      case serve_coding(state, {:revoke_all, device}) do
+        {{:ok, :revoked}, next} ->
+          {:noreply, next}
+
+        {{:error, reason}, next} ->
+          Logger.error("Could not withdraw Code access at the home: #{inspect(reason, limit: 3)}")
+          {:noreply, next}
+      end
+    else
+      {:noreply, state}
     end
   end
 
@@ -5317,13 +5478,32 @@ defmodule FermixCore.Memory.Repo do
     {:reply, reply, state}
   end
 
-  def handle_call({:admit_harness_run, attrs, max_active}, _from, state) do
-    reply = with_connection(state, &admit_harness_run_tx(&1, attrs, max_active))
+  def handle_call({:coding, :store}, _from, %{coding_store: store} = state),
+    do: {:reply, {:ok, store}, state}
+
+  def handle_call({:coding, {:run_route, id}}, _from, state) when is_binary(id) do
+    result = with_connection(state, &CodingSql.run_route(&1, id, state.coding_store))
+    {:reply, result, state}
+  end
+
+  # The primary owns routing, pairing and delivery even with personal
+  # memory off. An unused Code surface must not create a new database.
+  def handle_call({:coding, :present?}, _from, state) do
+    {:reply, {:ok, coding_present?(state)}, state}
+  end
+
+  def handle_call({:coding, operation}, _from, state) do
+    {result, next} = serve_coding(state, operation)
+    {:reply, result, next}
+  end
+
+  def handle_call({:admit_harness_run, attrs, executor_id}, _from, state) do
+    reply = with_connection(state, &admit_harness_run_tx(&1, attrs, executor_id))
     {:reply, reply, state}
   end
 
   def handle_call({:terminalize_harness_run, id, status, fields}, _from, state) do
-    reply = with_connection(state, &terminalize_harness_run_row(&1, id, status, fields))
+    reply = with_connection(state, &project_terminal_run(&1, id, status, fields))
     {:reply, reply, state}
   end
 
@@ -5572,6 +5752,7 @@ defmodule FermixCore.Memory.Repo do
     with :ok <- ensure_database_dir(database_path),
          {:ok, copied?} <- copy_test_template(database_path),
          {:ok, conn} <- Sqlite3.open(database_path, sqlite_open_opts(@sqlite_open_intent)),
+         :ok <- refuse_newer_store(conn, database_path),
          :ok <- configure_connection(conn),
          :ok <- renew_copied_token(conn, copied?),
          :ok <- run_migrations(conn, carry) do
@@ -5623,6 +5804,32 @@ defmodule FermixCore.Memory.Repo do
     [mode: :readwrite]
   end
 
+  # Before anything is written, journal mode included: a store holding a
+  # floor that names a migration this engine does not know was left by a newer
+  # engine and is refused by name (`StoreFloor`). Its connection is closed and the Repo
+  # does not start, so the engine does not boot on it.
+  defp refuse_newer_store(conn, database_path) do
+    case readable(conn) do
+      :ok ->
+        :ok
+
+      {:error, {:store_too_new, _store, _floor} = refusal} ->
+        Logger.error("#{StoreFloor.sentence(refusal)} (#{database_path})")
+        closed_after(conn, refusal)
+
+      {:error, reason} ->
+        Logger.error("memory store #{database_path}: its floor did not read: #{inspect(reason)}")
+        closed_after(conn, reason)
+    end
+  end
+
+  defp closed_after(conn, reason) do
+    case Sqlite3.close(conn) do
+      :ok -> {:error, reason}
+      {:error, close} -> {:error, {reason, {:close, close}}}
+    end
+  end
+
   defp ensure_database_dir(":memory:"), do: :ok
 
   # `File.mkdir_p/1` asks the VM's one file server twice for every folder
@@ -5640,12 +5847,29 @@ defmodule FermixCore.Memory.Repo do
     )
   end
 
+  defp coding_present?(state), do: state.conn != nil or File.regular?(state.database_path)
+
+  defp serve_coding(%{conn: nil} = state, operation) do
+    case open_connection(true, state.database_path, state.history_carry) do
+      {:ok, conn} ->
+        {CodingSql.execute(conn, operation, state.database_path), %{state | conn: conn}}
+
+      {:error, reason} ->
+        {{:error, reason}, state}
+    end
+  end
+
+  defp serve_coding(state, operation),
+    do: {CodingSql.execute(state.conn, operation, state.database_path), state}
+
   defp with_connection(%{enabled: false}, _fun), do: {:error, :disabled}
   defp with_connection(%{conn: conn}, fun), do: fun.(conn)
 
   defp run_migrations(conn, carry) do
     with :ok <- ensure_schema_migrations_table(conn),
          {:ok, versions} <- migration_versions_for_conn(conn),
+         :ok <- apply_store_floor_migration(conn, versions),
+         :ok <- StoreFloor.record(conn, StoreFloor.required(@migration_floors)),
          :ok <- apply_base_migration(conn, versions),
          :ok <- apply_fts_migration(conn, versions),
          :ok <- apply_resource_migration(conn, versions),
@@ -5721,8 +5945,102 @@ defmodule FermixCore.Memory.Repo do
          :ok <- apply_owner_hours_index_migration(conn, versions),
          :ok <- apply_job_heal_card_migration(conn, versions),
          :ok <- apply_phone_call_finished_migration(conn, versions),
-         :ok <- apply_mobile_push_cursor_migration(conn, versions) do
+         :ok <- apply_mobile_push_cursor_migration(conn, versions),
+         :ok <- apply_coding_migration(conn, versions, @coding_home_migration_version),
+         :ok <- apply_coding_migration(conn, versions, @coding_routes_version),
+         :ok <- apply_coding_migration(conn, versions, @coding_sharing_version),
+         :ok <- apply_coding_migration(conn, versions, @coding_recall_version),
+         :ok <- apply_coding_migration(conn, versions, @coding_notifications_version),
+         :ok <- apply_coding_migration(conn, versions, @coding_stop_routes_version),
+         :ok <- apply_coding_migration(conn, versions, @coding_deferral_version) do
       :ok
+    end
+  end
+
+  # The store's floor table (`StoreFloor`), with its version in one
+  # transaction. It runs first, and the floors this engine's migrations add are
+  # recorded before any of them runs: a run cut short leaves a floor an older
+  # engine refuses until this engine finishes the run, never a migration
+  # applied without its floor.
+  defp apply_store_floor_migration(conn, versions) do
+    if @store_floor_migration_version in versions do
+      :ok
+    else
+      with :ok <- Sqlite3.execute(conn, "BEGIN;") do
+        conn |> store_floor_step() |> commit_migration(conn)
+      end
+    end
+  end
+
+  defp store_floor_step(conn) do
+    with :ok <- Sqlite3.execute(conn, StoreFloor.schema()) do
+      Sqlite3.execute(
+        conn,
+        "INSERT INTO schema_migrations(version) VALUES (#{@store_floor_migration_version});"
+      )
+    end
+  end
+
+  # A lost version row must never reassign a home, rewrite a receipt or
+  # advance the cursor that devices use to catch up after reconnecting.
+  defp apply_coding_migration(conn, versions, version) do
+    if version in versions do
+      :ok
+    else
+      with :ok <- Sqlite3.execute(conn, "BEGIN;") do
+        conn |> record_coding_migration(version) |> commit_migration(conn)
+      end
+    end
+  end
+
+  defp record_coding_migration(conn, version) do
+    with :ok <- coding_step(conn, version) do
+      Sqlite3.execute(conn, "INSERT INTO schema_migrations(version) VALUES (#{version});")
+    end
+  end
+
+  defp coding_step(conn, @coding_home_migration_version),
+    do: Sqlite3.execute(conn, CodingSchema.home())
+
+  defp coding_step(conn, @coding_routes_version), do: CodingSql.install_routing(conn)
+
+  defp coding_step(conn, @coding_sharing_version),
+    do: add_columns(conn, "coding_devices", CodingSchema.sharing_columns())
+
+  defp coding_step(conn, @coding_recall_version),
+    do: add_columns(conn, "coding_brief_projects", CodingSchema.recall_columns())
+
+  defp coding_step(conn, @coding_notifications_version) do
+    with {:ok, columns} <- table_columns(conn, "coding_devices"),
+         :ok <- install_coding_delivery(conn, columns),
+         {:ok, _} <- table_ddl(conn, "coding_notice_heads"),
+         do: :ok
+  end
+
+  defp coding_step(conn, @coding_stop_routes_version),
+    do: Sqlite3.execute(conn, CodingSchema.stop_routes())
+
+  defp coding_step(conn, @coding_deferral_version) do
+    counter = """
+    SELECT type,"notnull",dflt_value FROM pragma_table_info('coding_notice_delivery')
+    WHERE name='deferrals'
+    """
+
+    with :ok <- add_columns(conn, "coding_notice_delivery", CodingSchema.deferral_columns()),
+         {:ok, [["INTEGER", 1, "0"]]} <- query_all(conn, counter, []) do
+      :ok
+    else
+      {:ok, _} -> {:error, :invalid_deferral_counter}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp install_coding_delivery(conn, columns) do
+    case {rebuild_state(conn, CodingSchema.delivery_rebuild()), "pairing" in columns} do
+      {:pending, false} -> Sqlite3.execute(conn, CodingSchema.notifications())
+      {:done, true} -> :ok
+      {{:error, reason}, _} -> {:error, reason}
+      _incomplete -> {:error, {:unexpected_columns, "coding_devices", columns}}
     end
   end
 
@@ -7499,7 +7817,11 @@ defmodule FermixCore.Memory.Repo do
 
     with :ok <- execute_message_insert(conn, message),
          {:ok, [row]} <-
-           query_all(conn, "SELECT * FROM messages WHERE id = last_insert_rowid()", []) do
+           query_all(
+             conn,
+             "SELECT #{@message_column_list} FROM messages WHERE id = last_insert_rowid()",
+             []
+           ) do
       {:ok, message_row(row)}
     end
   end
@@ -7535,7 +7857,7 @@ defmodule FermixCore.Memory.Repo do
            query_all(
              conn,
              """
-             SELECT *
+             SELECT #{@message_column_list}
              FROM messages
              WHERE #{where_sql}
              ORDER BY created_at DESC, id DESC
@@ -7742,7 +8064,7 @@ defmodule FermixCore.Memory.Repo do
            query_all(
              conn,
              """
-             SELECT *
+             SELECT #{@memory_column_list}
              FROM memories
              WHERE #{where_sql}
              ORDER BY updated_at DESC, id DESC
@@ -7764,7 +8086,7 @@ defmodule FermixCore.Memory.Repo do
            query_all(
              conn,
              """
-             SELECT *
+             SELECT #{@memory_column_list}
              FROM memories
              WHERE #{where_sql}
              ORDER BY updated_at DESC, id DESC
@@ -7844,7 +8166,7 @@ defmodule FermixCore.Memory.Repo do
            query_all(
              conn,
              """
-             SELECT *
+             SELECT #{@message_column_list}
              FROM messages
              WHERE agent_id = ?
                AND owner_id = ?
@@ -7878,7 +8200,7 @@ defmodule FermixCore.Memory.Repo do
            query_all(
              conn,
              """
-             SELECT *
+             SELECT #{@message_column_list}
              FROM messages
              WHERE agent_id = ?
                AND owner_id = ?
@@ -7930,7 +8252,7 @@ defmodule FermixCore.Memory.Repo do
            query_all(
              conn,
              """
-             SELECT *
+             SELECT #{@memory_review_state_column_list}
              FROM memory_review_state
              WHERE agent_id = ? AND owner_id = ? AND channel = ? AND chat_id = ? AND thread_scope = ?
              LIMIT 1
@@ -8042,7 +8364,7 @@ defmodule FermixCore.Memory.Repo do
     with {:ok, rows} <-
            query_all(
              conn,
-             "SELECT * FROM skill_usage WHERE skill_name = ?",
+             "SELECT #{@skill_usage_column_list} FROM skill_usage WHERE skill_name = ?",
              [skill_name]
            ) do
       case rows do
@@ -8054,7 +8376,11 @@ defmodule FermixCore.Memory.Repo do
 
   defp fetch_all_skill_usage(conn) do
     with {:ok, rows} <-
-           query_all(conn, "SELECT * FROM skill_usage ORDER BY skill_name ASC", []) do
+           query_all(
+             conn,
+             "SELECT #{@skill_usage_column_list} FROM skill_usage ORDER BY skill_name ASC",
+             []
+           ) do
       {:ok, Enum.map(rows, &skill_usage_row/1)}
     end
   end
@@ -8087,7 +8413,11 @@ defmodule FermixCore.Memory.Repo do
 
   defp fetch_skill_curation_state(conn) do
     with {:ok, rows} <-
-           query_all(conn, "SELECT * FROM skill_curation_state WHERE id = 1", []) do
+           query_all(
+             conn,
+             "SELECT #{@skill_curation_state_column_list} FROM skill_curation_state WHERE id = 1",
+             []
+           ) do
       case rows do
         [row] -> {:ok, skill_curation_state_row(row)}
         [] -> {:error, :not_found}
@@ -8202,7 +8532,7 @@ defmodule FermixCore.Memory.Repo do
          {:ok, rows} <-
            query_all(
              conn,
-             "SELECT * FROM skill_curation_proposals WHERE id = last_insert_rowid()",
+             "SELECT #{@skill_curation_proposal_column_list} FROM skill_curation_proposals WHERE id = last_insert_rowid()",
              []
            ) do
       case rows do
@@ -8214,7 +8544,11 @@ defmodule FermixCore.Memory.Repo do
 
   defp fetch_skill_curation_proposal(conn, token) do
     with {:ok, rows} <-
-           query_all(conn, "SELECT * FROM skill_curation_proposals WHERE token = ?", [token]) do
+           query_all(
+             conn,
+             "SELECT #{@skill_curation_proposal_column_list} FROM skill_curation_proposals WHERE token = ?",
+             [token]
+           ) do
       case rows do
         [row] -> {:ok, skill_curation_proposal_row(row)}
         [] -> {:error, :not_found}
@@ -8229,7 +8563,7 @@ defmodule FermixCore.Memory.Repo do
            query_all(
              conn,
              """
-             SELECT * FROM skill_curation_proposals
+             SELECT #{@skill_curation_proposal_column_list} FROM skill_curation_proposals
              WHERE #{where_sql}
              ORDER BY created_at ASC, id ASC
              """,
@@ -8406,9 +8740,13 @@ defmodule FermixCore.Memory.Repo do
 
   defp fetch_skill_curation_ledger(conn, skill_name) do
     with {:ok, rows} <-
-           query_all(conn, "SELECT * FROM skill_curation_ledger WHERE skill_name = ?", [
-             skill_name
-           ]) do
+           query_all(
+             conn,
+             "SELECT #{@skill_curation_ledger_column_list} FROM skill_curation_ledger WHERE skill_name = ?",
+             [
+               skill_name
+             ]
+           ) do
       case rows do
         [row] -> {:ok, skill_curation_ledger_row(row)}
         [] -> {:error, :not_found}
@@ -8427,7 +8765,7 @@ defmodule FermixCore.Memory.Repo do
            query_all(
              conn,
              """
-             SELECT * FROM skill_curation_ledger
+             SELECT #{@skill_curation_ledger_column_list} FROM skill_curation_ledger
              WHERE #{where_sql}
              ORDER BY created_at ASC, id ASC
              """,
@@ -8561,7 +8899,7 @@ defmodule FermixCore.Memory.Repo do
              conn,
              """
              SELECT
-               memories.*,
+               #{@memory_column_list_memories},
                bm25(memories_fts) AS rank
              FROM memories_fts
              JOIN memories ON memories.id = memories_fts.rowid
@@ -8584,7 +8922,7 @@ defmodule FermixCore.Memory.Repo do
              conn,
              """
              SELECT
-               messages.*,
+               #{@message_column_list_messages},
                bm25(messages_fts) AS rank
              FROM messages_fts
              JOIN messages ON messages.id = messages_fts.rowid
@@ -8634,7 +8972,7 @@ defmodule FermixCore.Memory.Repo do
            query_all(
              conn,
              """
-             SELECT *
+             SELECT #{@resource_column_list}
              FROM resources
              WHERE agent_id = ? AND resource_type = ? AND scope_id = ?
              LIMIT 1
@@ -8684,7 +9022,11 @@ defmodule FermixCore.Memory.Repo do
              revision_insert_params(revision)
            ),
          {:ok, [row]} <-
-           query_all(conn, "SELECT * FROM resource_revisions WHERE id = last_insert_rowid()", []) do
+           query_all(
+             conn,
+             "SELECT #{@resource_revision_column_list} FROM resource_revisions WHERE id = last_insert_rowid()",
+             []
+           ) do
       {:ok, resource_revision_row(row)}
     end
   end
@@ -8765,7 +9107,7 @@ defmodule FermixCore.Memory.Repo do
            query_all(
              conn,
              """
-             SELECT *
+             SELECT #{@resource_revision_column_list}
              FROM resource_revisions
              WHERE agent_id = ? AND resource_type = ? AND scope_id = ? AND revision = ?
              LIMIT 1
@@ -8786,7 +9128,7 @@ defmodule FermixCore.Memory.Repo do
            query_all(
              conn,
              """
-             SELECT *
+             SELECT #{@resource_revision_column_list}
              FROM resource_revisions
              WHERE agent_id = ? AND resource_type = ? AND scope_id = ?
              ORDER BY revision DESC
@@ -8808,7 +9150,7 @@ defmodule FermixCore.Memory.Repo do
            query_all(
              conn,
              """
-             SELECT *
+             SELECT #{@resource_revision_column_list}
              FROM resource_revisions
              WHERE agent_id = ? AND resource_type = ? AND scope_id = ?
              ORDER BY revision DESC
@@ -8873,7 +9215,7 @@ defmodule FermixCore.Memory.Repo do
            query_all(
              conn,
              """
-             SELECT j.*, r.retry_at
+             SELECT #{@scheduled_job_column_list_j}, r.retry_at
              FROM scheduled_jobs j
              LEFT JOIN job_retries r ON r.job_id = j.id
              WHERE j.enabled = 1
@@ -8897,7 +9239,7 @@ defmodule FermixCore.Memory.Repo do
            query_all(
              conn,
              """
-             SELECT j.*, r.retry_at
+             SELECT #{@scheduled_job_column_list_j}, r.retry_at
              FROM scheduled_jobs j
              LEFT JOIN job_retries r ON r.job_id = j.id
              WHERE j.enabled = 1
@@ -8915,7 +9257,7 @@ defmodule FermixCore.Memory.Repo do
     end
   end
 
-  # A job row read with its retry's time appended, `SELECT j.*, r.retry_at`.
+  # A job row read with its retry's time appended after the job's own columns.
   defp scheduled_job_with_retry(row) do
     {job_columns, [retry_at]} = Enum.split(row, -1)
     Map.put(scheduled_job_row(job_columns), :retry_at, CuesSql.parse_stamp(retry_at))
@@ -8967,7 +9309,7 @@ defmodule FermixCore.Memory.Repo do
            query_all(
              conn,
              """
-             SELECT j.*
+             SELECT #{@scheduled_job_column_list_j}
              FROM scheduled_jobs j
              JOIN job_retries r ON r.job_id = j.id
              WHERE j.id = ?
@@ -9091,7 +9433,7 @@ defmodule FermixCore.Memory.Repo do
            query_all(
              conn,
              """
-             SELECT *
+             SELECT #{@scheduled_job_column_list}
              FROM scheduled_jobs
              WHERE id = ?
                AND enabled = 1
@@ -9116,7 +9458,7 @@ defmodule FermixCore.Memory.Repo do
            query_all(
              conn,
              """
-             SELECT *
+             SELECT #{@scheduled_job_column_list}
              FROM scheduled_jobs
              WHERE id = ?
                AND enabled = 1
@@ -9435,7 +9777,7 @@ defmodule FermixCore.Memory.Repo do
     with {:ok, rows} <-
            query_all(
              conn,
-             "SELECT * FROM scheduled_jobs WHERE id = ? LIMIT 1",
+             "SELECT #{@scheduled_job_column_list} FROM scheduled_jobs WHERE id = ? LIMIT 1",
              [id]
            ) do
       case rows do
@@ -9595,7 +9937,7 @@ defmodule FermixCore.Memory.Repo do
            query_all(
              conn,
              """
-             SELECT *
+             SELECT #{@scheduled_job_column_list}
              FROM scheduled_jobs
              WHERE #{where_sql}
              ORDER BY created_at DESC, id ASC
@@ -9751,25 +10093,18 @@ defmodule FermixCore.Memory.Repo do
     end
   end
 
-  # Atomic admission: BEGIN IMMEDIATE -> capacity gate -> lock gate -> INSERT ->
-  # COMMIT. Mirrors `transact_claim/2`; a `:busy` on BEGIN never opened the tx so
-  # it passes through without a ROLLBACK, every other error rolls back.
-  defp admit_harness_run_tx(conn, attrs, max_active) do
+  # Machine admission has already committed. Only the home can claim the
+  # originating continuation and expose the new run to delivery.
+  defp admit_harness_run_tx(conn, attrs, executor_id) do
     run = normalize_harness_run_attrs(attrs)
 
-    with :ok <- execute(conn, "BEGIN IMMEDIATE", []),
-         result <- admit_harness_run_in_tx(conn, run, max_active),
-         :ok <- finish_harness_admit(conn, result) do
-      result
-    else
-      {:error, :busy} -> {:error, :busy}
-      {:error, reason} -> rollback_harness_admit(conn, reason)
-    end
+    StoreSql.in_transaction(conn, fn ->
+      admit_harness_run_in_tx(conn, run, executor_id)
+    end)
   end
 
-  defp admit_harness_run_in_tx(conn, run, max_active) do
-    with :ok <- ensure_harness_capacity(conn, max_active),
-         :ok <- ensure_harness_lock_free(conn, run.lock_roots),
+  defp admit_harness_run_in_tx(conn, run, executor_id) do
+    with :ok <- CodingSql.project_run(conn, run.id, executor_id, run.status),
          :ok <- ensure_sole_continuation(conn, run),
          {:ok, row} <- insert_harness_run_row(conn, run),
          :ok <- insert_harness_run_continuation(conn, run) do
@@ -9777,9 +10112,6 @@ defmodule FermixCore.Memory.Repo do
     end
   end
 
-  # A run the access gate dispatched as the chain's next is admitted only as
-  # its finished run's first child, checked in the admit's own transaction so
-  # two chained launches cannot both pass it.
   defp ensure_sole_continuation(conn, %{sole_continuation: true, continued_from_run_id: parent})
        when is_binary(parent) do
     case fetch_harness_run_children(conn, parent) do
@@ -9815,44 +10147,6 @@ defmodule FermixCore.Memory.Repo do
            ) do
       {:ok, Enum.map(rows, fn [run_id] -> run_id end)}
     end
-  end
-
-  defp ensure_harness_capacity(conn, max_active) do
-    with {:ok, [[count]]} <-
-           query_all(
-             conn,
-             "SELECT COUNT(*) FROM harness_runs WHERE status IN (#{@harness_active_status_sql})",
-             []
-           ) do
-      if count < max_active, do: :ok, else: {:error, :max_active}
-    end
-  end
-
-  defp ensure_harness_lock_free(conn, lock_roots) do
-    with {:ok, rows} <-
-           query_all(
-             conn,
-             "SELECT lock_roots_json FROM harness_runs WHERE status IN (#{@harness_active_status_sql})",
-             []
-           ) do
-      held = Enum.flat_map(rows, fn [json] -> Jason.decode!(json) end)
-      harness_lock_conflict(lock_roots, held)
-    end
-  end
-
-  defp harness_lock_conflict(lock_roots, held) do
-    case Enum.find(lock_roots, fn root -> root in held end) do
-      nil -> :ok
-      root -> {:error, {:workspace_locked, root}}
-    end
-  end
-
-  defp finish_harness_admit(conn, {:ok, _run}), do: execute(conn, "COMMIT", [])
-  defp finish_harness_admit(_conn, {:error, reason}), do: {:error, reason}
-
-  defp rollback_harness_admit(conn, reason) do
-    _rollback_result = execute(conn, "ROLLBACK", [])
-    {:error, reason}
   end
 
   defp insert_harness_run_row(conn, run) do
@@ -9910,6 +10204,15 @@ defmodule FermixCore.Memory.Repo do
          {:ok, row} <- fetch_harness_run(conn, run.id) do
       {:ok, row}
     end
+  end
+
+  defp project_terminal_run(conn, id, status, fields) do
+    StoreSql.in_transaction(conn, fn ->
+      with {:ok, row} <- terminalize_harness_run_row(conn, id, status, fields),
+           :ok <- execute(conn, "UPDATE coding_routes SET state=? WHERE run_id=?", [status, id]) do
+        {:ok, row}
+      end
+    end)
   end
 
   # Terminal transition: a single guarded UPDATE (`WHERE status IN active`) so a
@@ -10003,7 +10306,12 @@ defmodule FermixCore.Memory.Repo do
   end
 
   defp fetch_harness_run(conn, id) do
-    with {:ok, rows} <- query_all(conn, "SELECT * FROM harness_runs WHERE id = ? LIMIT 1", [id]) do
+    with {:ok, rows} <-
+           query_all(
+             conn,
+             "SELECT #{@harness_run_column_list} FROM harness_runs WHERE id = ? LIMIT 1",
+             [id]
+           ) do
       case rows do
         [row] -> {:ok, harness_run_row(row)}
         [] -> {:error, :not_found}
@@ -10018,7 +10326,7 @@ defmodule FermixCore.Memory.Repo do
            query_all(
              conn,
              """
-             SELECT *
+             SELECT #{@harness_run_column_list}
              FROM harness_runs
              WHERE #{where_sql}
              ORDER BY created_at DESC, id ASC
@@ -10035,7 +10343,7 @@ defmodule FermixCore.Memory.Repo do
            query_all(
              conn,
              """
-             SELECT *
+             SELECT #{@harness_run_column_list}
              FROM harness_runs
              WHERE status IN (#{@harness_active_status_sql})
              ORDER BY created_at ASC, id ASC
@@ -10051,7 +10359,7 @@ defmodule FermixCore.Memory.Repo do
            query_all(
              conn,
              """
-             SELECT *
+             SELECT #{@harness_run_column_list}
              FROM harness_runs
              WHERE delivery_status = 'pending'
                AND status NOT IN (#{@harness_active_status_sql})
@@ -10069,7 +10377,7 @@ defmodule FermixCore.Memory.Repo do
            query_all(
              conn,
              """
-             SELECT *
+             SELECT #{@harness_run_column_list}
              FROM harness_runs
              WHERE vendor_config_changes_json IS NOT NULL
                AND vendor_config_cleared_at IS NULL
@@ -10131,7 +10439,11 @@ defmodule FermixCore.Memory.Repo do
 
   defp fetch_memory_source(conn, id) do
     with {:ok, rows} <-
-           query_all(conn, "SELECT * FROM memory_sources WHERE id = ? LIMIT 1", [id]) do
+           query_all(
+             conn,
+             "SELECT #{@memory_source_column_list} FROM memory_sources WHERE id = ? LIMIT 1",
+             [id]
+           ) do
       case rows do
         [row] -> {:ok, memory_source_row(row)}
         [] -> {:error, :not_found}
@@ -10146,7 +10458,7 @@ defmodule FermixCore.Memory.Repo do
            query_all(
              conn,
              """
-             SELECT *
+             SELECT #{@memory_source_column_list}
              FROM memory_sources
              WHERE #{where_sql}
              ORDER BY source_type ASC, name ASC, id ASC
@@ -10863,7 +11175,7 @@ defmodule FermixCore.Memory.Repo do
   defp resource_list_query(%{agent_id: agent_id}) do
     {
       """
-      SELECT *
+      SELECT #{@resource_column_list}
       FROM resources
       WHERE agent_id = ?
       ORDER BY resource_type ASC, scope_id ASC
@@ -10875,7 +11187,7 @@ defmodule FermixCore.Memory.Repo do
   defp resource_list_query(%{}) do
     {
       """
-      SELECT *
+      SELECT #{@resource_column_list}
       FROM resources
       ORDER BY agent_id ASC, resource_type ASC, scope_id ASC
       """,

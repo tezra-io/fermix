@@ -405,6 +405,10 @@ defmodule FermixCore.Tools.HarnessSupport do
       "configured posture."
   end
 
+  defp format_error(:resume_not_owned),
+    do:
+      "This coding thread cannot be resumed from this chat or job. Open it in Code or start a new run."
+
   defp format_error(:resume_and_continue) do
     "`resume` names one session and `continue` picks the most recent, so they cannot " <>
       "be combined. Keep `resume` with the session id, or drop it and use `continue` alone."
@@ -471,9 +475,18 @@ defmodule FermixCore.Tools.HarnessSupport do
   defp format_error(:not_found), do: "No coding run found for that id."
   defp format_error(:already_terminal), do: "That coding run has already finished."
   defp format_error(:timeout), do: "Timed out waiting for the coding run."
+
+  defp format_error(:vendor_config_changed),
+    do:
+      "A Code turn changed startup settings in this checkout. The owner can review them in Code before another run."
+
   defp format_error(:max_active), do: "The coding-harness is at its concurrent-run limit."
   defp format_error(:cli_unavailable), do: "The vendor CLI is not installed or not on PATH."
   defp format_error({:workspace_locked, root}), do: "Another run is active in #{root}."
+
+  defp format_error({:workspace_busy_elsewhere, root}),
+    do: "A coding agent in another app is working in #{root}."
+
   # Three distinct causes; collapsing them into "quota is full" sent the model
   # (and the owner) after the wrong problem when the real one was a failed
   # free-space probe or a low disk.

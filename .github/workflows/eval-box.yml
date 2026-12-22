@@ -457,7 +457,10 @@ jobs:
               # Behavioral repo-read cases expand __EVAL_REPO_ROOT__ to this
               # checkout; host-readonly profiles skip the strict-sandbox check,
               # so the checkout may sit in allowed_roots here (and only here).
-              seed_args="$seed_args --allow-root $GITHUB_WORKSPACE"
+              # --code-briefs: the owner's synthetic project decision, with
+              # isolated coding profiles, for coding_harness's
+              # owner_project_recall (held out as NOT EVALUATED without it).
+              seed_args="$seed_args --allow-root $GITHUB_WORKSPACE --code-briefs"
               ;;
             dangerous)
               # run_eval's strict-profile preflight requires the disposable

@@ -8,8 +8,9 @@ defmodule FermixTestSupport.ScreenHelperDouble do
 
   Started per test with `driver/2`'s spec; its knobs are an Agent the test
   holds (`set/3`): `idle_ms` and `idle` (the person's activity, for courtesy),
-  `hold` (an action waits until `release/1` or the driver stops) and
-  `actions`/`input_methods` (what its `hello` lists).
+  `hold` (an action waits until `release/1` or the driver stops),
+  `actions`/`input_methods` (what its `hello` lists) and `ack` (what a control
+  answers beside its action, the helper's atom-keyed acknowledgement).
 
   Each request is told to the test as `{:screen_helper, action, request}`, each
   control as `{:screen_helper_control, action}`, and a stop as
@@ -37,6 +38,7 @@ defmodule FermixTestSupport.ScreenHelperDouble do
       hold: false,
       actions: Protocol.actions(),
       input_methods: ["ax"],
+      ack: %{in_flight_request_id: nil},
       held: nil
     }
 
@@ -96,7 +98,15 @@ defmodule FermixTestSupport.ScreenHelperDouble do
   @impl true
   def control(state, action) do
     send(state.test, {:screen_helper_control, action})
-    {:ok, %{action: action, ok: true, in_flight_request_id: nil}}
+    {:ok, Map.merge(%{action: action, ok: true}, ack(state.knobs))}
+  end
+
+  # A seat that lets go after its test ended, and its knobs with it, hears
+  # nothing under way.
+  defp ack(knobs) do
+    Agent.get(knobs, & &1.ack)
+  catch
+    :exit, {:noproc, _call} -> %{in_flight_request_id: nil}
   end
 
   # The knobs die with the test that held them; a seat stopped after it ends

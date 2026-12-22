@@ -22,6 +22,7 @@ defmodule FermixCore.Application do
   alias FermixCore.Capabilities.MCP.RuntimeStatus, as: McpRuntimeStatus
   alias FermixCore.Capabilities.MCP.Supervisor, as: McpSupervisor
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
+  alias FermixCore.Coding.Executor.Capacity, as: CodingCapacity
   alias FermixCore.CommandHost.Supervisor, as: CommandHostSupervisor
   alias FermixCore.Companion.OriginBackfill
   alias FermixCore.ComputerHistory
@@ -286,6 +287,7 @@ defmodule FermixCore.Application do
     :ok =
       Role.remember!(ConfigStore.fermix_home(), Application.get_env(:fermix_core, :engine, []))
 
+    :ok = CodingCapacity.remember()
     :ok = HostFacts.remember()
     remember_launch_cwd()
     :ok = prepare_home(ConfigStore.fermix_home(), Role.current())
@@ -495,6 +497,9 @@ defmodule FermixCore.Application do
       # supervisor starts them in a daemon and nowhere else. In any other
       # boot it is there and answers, and starts none (`:serve?`).
       {McpSupervisor, capability_registry: CapabilityRegistry, serve?: daemon?},
+      # The executor has no dependency on the primary's memory or MainAgent.
+      # The candidate's allowlist excludes this child.
+      if(daemon?, do: FermixCore.Coding.Executor.Supervisor, else: []),
       Repo,
       # Prompt-template reconciliation (M43 §9.3) runs here and nowhere else:
       # it needs the resource registry, so it cannot join `BootstrapRename` and
@@ -622,7 +627,7 @@ defmodule FermixCore.Application do
       # home with phone calls off, or durable memory off, dials nothing.
       # Primary-only (`Home.Role`).
       {PhoneCallsSupervisor, phone_calls_opts()},
-      maybe_daemon_socket(),
+      maybe_daemon_socket(role),
       maybe_native_host(),
       maybe_realtime_supervisor(),
       maybe_computer_use_supervisor(role),
@@ -651,6 +656,10 @@ defmodule FermixCore.Application do
       # The invocations the server waits on (M97 §6.1), primary-only: a
       # crash loses only its waiters' routing, and they time out.
       FermixCore.Computers.Calls,
+      # Primary-only. The local executor remains available without memory
+      # and without this optional background summarizer.
+      FermixCore.Coding.Home.Follow,
+      FermixCore.Coding.Home.BriefScheduler,
       # The trip placer (M89 D13 B), primary-only: places the stops a trip
       # keeps waiting for a place search that could not run, when a Mac
       # that offers places connects (told by the registry above), at
@@ -803,7 +812,7 @@ defmodule FermixCore.Application do
   # daemon. The socket starts late in the tree, but the lock beside it that a
   # client asks does not: a daemon boot took it before the first child started
   # (`start_holding_home_lock/3`), and this list is built only after that.
-  defp maybe_daemon_socket do
+  defp maybe_daemon_socket(role) do
     if Application.get_env(:fermix_core, :daemon_socket_enabled, false) do
       # The ownership marker is rewritten by the engine that is actually serving
       # this home, which is exactly the set of boots that can claim it: one that
@@ -812,7 +821,8 @@ defmodule FermixCore.Application do
       :ok = EngineOwner.record()
 
       [
-        ManagementLifecycle,
+        {ManagementLifecycle,
+         coding_store: if(role != :candidate, do: FermixCore.Harness.MachineStore)},
         ManagementDoctor,
         ManagementJobs,
         # Always On's steps (`home.act`), one at a time per engine, after the

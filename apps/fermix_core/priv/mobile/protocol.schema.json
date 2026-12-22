@@ -334,6 +334,7 @@
         "call": {"$ref": "#/$defs/callCaps"},
         "lists": {"type": "boolean", "description": "true on a phone's hello_ack when this primary takes the phone's list channel (M85 E4: companion_open, companion_line and companion_close carrying the companion wire's list events, one channel, lists only); absent from a desktop's and an older primary's, and a phone opens a list channel only when it is true."},
         "trips": {"type": "boolean", "description": "true on a phone's hello_ack when this primary serves the owner's trips on the phone's list channel (M89: the companion wire's trip events, from a channel whose client_hello says companion 8); absent from a desktop's and an older primary's, and a phone sends a trip event on its channel only when it is true."},
+        "coding": {"type":"object","required":["version"],"properties":{"version":{"const":1},"notices_v":{"const":1}}},
         "computer": {"$ref": "#/$defs/computerCaps"}
       }
     },
@@ -601,7 +602,7 @@
     "companion_open": {
       "allOf": [{"$ref": "#/$defs/envelope"}], "required": ["v", "t", "seq", "channel"],
       "description": "Desktop to primary: the desktop's companion socket took a connection; the primary runs an ordinary companion connection for it, with owner trust. Phone to primary: the phone opens its list channel (caps.lists), a companion connection in the lists scope; a second is answered companion_close.",
-      "properties": {"t": {"const": "companion_open"}, "channel": {"$ref": "#/$defs/companionChannel"}}
+      "properties": {"t": {"const": "companion_open"}, "channel": {"$ref": "#/$defs/companionChannel"}, "scope": {"const": "code"}}
     },
     "companion_line": {
       "allOf": [{"$ref": "#/$defs/envelope"}], "x-raw-bytes": true, "x-chunked": true, "x-chunk-key": "channel", "x-max-payload-bytes": 1048576,
@@ -705,7 +706,7 @@
         "op": {"type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"},
         "deadline_ms": {"type": "integer", "minimum": 0, "maximum": 900000},
         "epoch": {"type": "integer", "minimum": 1, "maximum": 18446744073709551615},
-        "origin": {"enum": ["chat", "voice", "scheduled", "cue", "worker", "background", "computer"]},
+        "origin": {"enum": ["chat", "voice", "scheduled", "cue", "worker", "background", "computer", "code"]},
         "turn": {"type": "object", "required": ["session_id", "tool_call_id"], "properties": {"session_id": {"$ref": "#/$defs/peerName"}, "tool_call_id": {"$ref": "#/$defs/peerName"}}},
         "part": {"$ref": "#/$defs/invokePart"},
         "index": {"$ref": "#/$defs/chunkIndex"}, "last": {"type": "boolean"}

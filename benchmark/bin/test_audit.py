@@ -122,6 +122,13 @@ class AuditPlanTest(unittest.TestCase):
         self.assertEqual(plan['inventory']['tool_policies']['browser'], 'network')
         self.assertEqual(plan['inventory']['tool_policies']['file_read'], 'read_only')
 
+    def test_project_brief_is_read_only_in_the_coding_family(self):
+        result = self.run_plan()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        inventory = json.loads(result.stdout)['inventory']
+        self.assertEqual(inventory['builtins']['CodingBrief'], {'name': 'coding_brief', 'family': 'F21'})
+        self.assertEqual(inventory['tool_policies']['coding_brief'], 'read_only')
+
     def test_missing_policy_is_refused(self):
         result = self.run_changed_snapshot(lambda snapshot: snapshot['tools']['browser'].pop('policy_class', None))
         self.assertNotEqual(result.returncode, 0)

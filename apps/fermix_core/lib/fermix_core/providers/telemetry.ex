@@ -16,7 +16,13 @@ defmodule FermixCore.Providers.Telemetry do
   alias FermixCore.Telemetry
 
   # The agents whose call content no trace or export keeps (`content_withheld/0`).
-  @content_withheld ["computer_history_summarizer", "window_planner"]
+  @content_withheld [
+    "computer_history_summarizer",
+    "code_dictation",
+    "code_brief",
+    "code_brief_reply",
+    "window_planner"
+  ]
 
   @type opt ::
           {:session_id, String.t() | nil}

@@ -444,6 +444,7 @@ defmodule FermixChannels.Gateway.Queue do
         core_msg =
           msg
           |> Map.drop([
+            :private_reply,
             :reply_fn,
             :typing_fn,
             :typing_interval_ms,
@@ -544,7 +545,7 @@ defmodule FermixChannels.Gateway.Queue do
         {:completed}
 
       true ->
-        deliver_final(turn, response)
+        deliver_answer(turn, response, ran)
         mark_final_reply_delivered(turn)
 
         core_msg
@@ -635,6 +636,13 @@ defmodule FermixChannels.Gateway.Queue do
   defp run_turn(runner, core_msg, turn_state, deliver, stream_callback, activity_callback)
        when is_function(activity_callback, 1),
        do: runner.run(core_msg, turn_state, deliver, stream_callback, activity_callback)
+
+  defp deliver_answer(turn, response, %{private_brief: true}) do
+    discard_draft(turn)
+    turn.deliver.({:private_brief, response})
+  end
+
+  defp deliver_answer(turn, response, _), do: deliver_final(turn, response)
 
   # Final delivery for a streamed turn: seal the draft with the authoritative
   # response. `:no_draft` (no deltas ever arrived) and seal failure both fall

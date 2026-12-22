@@ -79,6 +79,12 @@ LANDLOCK_SRC = c_src/fermix_landlock.c
 LANDLOCK_BIN = $(PREFIX)/fermix_landlock
 LANDLOCK_CFLAGS = -std=c99 -O2 -Wall -Wextra -Werror
 
+# The private inotify port uses the same cross target as the Landlock shim.
+# The release and CI compile this listener for size and strip it.
+WATCH_SRC = c_src/fermix_watch.c
+WATCH_BIN = $(PREFIX)/fermix_watch
+WATCH_CFLAGS = -std=c99 -Os -s -Wall -Wextra -Werror
+
 ifdef DISCLAIM_TARGET
 all: $(DISCLAIM_BIN) $(SERIAL_BIN)
 
@@ -90,11 +96,15 @@ $(SERIAL_BIN): $(SERIAL_SRC)
 	mkdir -p $(PREFIX)
 	zig cc -target $(DISCLAIM_TARGET) $(SERIAL_CFLAGS) $(SERIAL_SRC) -o $(SERIAL_BIN)
 else ifdef LANDLOCK_TARGET
-all: $(LANDLOCK_BIN)
+all: $(LANDLOCK_BIN) $(WATCH_BIN)
 
 $(LANDLOCK_BIN): $(LANDLOCK_SRC)
 	mkdir -p $(PREFIX)
 	zig cc -target $(LANDLOCK_TARGET) $(LANDLOCK_CFLAGS) $(LANDLOCK_SRC) -o $(LANDLOCK_BIN)
+
+$(WATCH_BIN): $(WATCH_SRC)
+	mkdir -p $(PREFIX)
+	zig cc -target $(LANDLOCK_TARGET) $(WATCH_CFLAGS) $(WATCH_SRC) -o $(WATCH_BIN)
 else ifeq ($(KERNEL_NAME), Darwin)
 all: $(DISCLAIM_BIN) $(SERIAL_BIN) $(MAPS_BIN)
 
@@ -110,14 +120,18 @@ $(MAPS_BIN): $(MAPS_SRC)
 	mkdir -p $(PREFIX)
 	swiftc $(MAPS_SWIFTFLAGS) $(MAPS_SRC) -o $(MAPS_BIN)
 else ifeq ($(KERNEL_NAME), Linux)
-all: $(LANDLOCK_BIN)
+all: $(LANDLOCK_BIN) $(WATCH_BIN)
 
 $(LANDLOCK_BIN): $(LANDLOCK_SRC)
 	mkdir -p $(PREFIX)
 	cc $(LANDLOCK_CFLAGS) $(LANDLOCK_SRC) -o $(LANDLOCK_BIN)
+
+$(WATCH_BIN): $(WATCH_SRC)
+	mkdir -p $(PREFIX)
+	cc $(WATCH_CFLAGS) $(WATCH_SRC) -o $(WATCH_BIN)
 endif
 
 clean:
-	$(RM) $(LIB_NAME) $(DISCLAIM_BIN) $(SERIAL_BIN) $(MAPS_BIN) $(LANDLOCK_BIN)
+	$(RM) $(LIB_NAME) $(DISCLAIM_BIN) $(SERIAL_BIN) $(MAPS_BIN) $(LANDLOCK_BIN) $(WATCH_BIN)
 
 .PHONY: all clean

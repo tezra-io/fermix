@@ -1,0 +1,400 @@
+defmodule FermixCore.Coding.Store.Turn do
+  @moduledoc """
+  Machine transactions for an authenticated, resolved task. The request
+  receipt, primary thread and first turn commit with the workspace claim.
+  Subsequent turns use the same session identity. Prompts stay out of the ledger.
+  """
+  require Logger
+
+  alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.Admission
+  alias FermixCore.Coding.Store.BriefStore
+  alias FermixCore.Coding.Store.ConfigReview
+  alias FermixCore.Coding.Store.Journal
+  alias FermixCore.Coding.Store.Lifecycle
+  alias FermixCore.Coding.Store.ReviewStore
+  alias FermixCore.StoreSql, as: DB
+
+  @outcomes Protocol.outcomes()
+
+  @spec execute(term(), tuple() | :recover) :: {:ok, term()} | {:error, term()}
+  def execute(conn, {:begin, %{source: :code, roots: [root | _], action: action} = claim})
+      when action in ~w(start build continue fork review_once) and is_binary(root) do
+    fields = ~w(home owner actor request_id generation holder digest task_id turn_id
+                folder_id cwd profile agent)a
+
+    with true <- Enum.all?(fields, &is_binary(claim[&1])),
+         true <- is_integer(claim[:expected_rev]) and is_integer(claim[:folder_revision]),
+         {:ok, permissions} <- Jason.encode(claim[:permissions] || %{}) do
+      conn
+      |> DB.in_transaction(fn ->
+        begin_turn(conn, Map.put(claim, :requested_policy, permissions))
+      end)
+      |> Admission.displacing(conn)
+    else
+      _invalid -> {:error, :invalid_claim}
+    end
+  end
+
+  def execute(_, {:begin, _}), do: {:error, :invalid_claim}
+
+  def execute(conn, {:settle, receipt, result, release})
+      when is_map(receipt) and result in @outcomes and release in [:release, :idle, :fence] do
+    transaction(conn, receipt, fn -> settle(conn, receipt, result, release) end)
+  end
+
+  def execute(conn, {:receipt, home, actor, id})
+      when is_binary(home) and is_binary(actor) and is_binary(id),
+      do: receipt(conn, home, actor, id)
+
+  def execute(conn, {:state, %{task_id: task, turn_id: turn}})
+      when is_binary(task) and is_binary(turn) do
+    case DB.query_all(conn, "SELECT status FROM coding_turns WHERE task_id=? AND turn_id=?", [
+           task,
+           turn
+         ]) do
+      {:ok, [[state]]} -> {:ok, state}
+      {:ok, []} -> {:error, :not_found}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def execute(conn, {:transition, r, event}) when is_map(r),
+    do: transaction(conn, r, fn -> Lifecycle.transition(conn, r, event) end)
+
+  def execute(conn, {:abandon, r}) when is_map(r),
+    do: transaction(conn, r, fn -> abandon(conn, r) end)
+
+  def execute(conn, :recover), do: recover(conn)
+
+  def execute(_conn, _op), do: {:error, :invalid_turn}
+
+  defp transaction(conn, receipt, operation) do
+    fields = ~w(home actor request_id task_id thread_id turn_id generation action)a
+
+    if Enum.all?(fields, &is_binary(receipt[&1])),
+      do: DB.in_transaction(conn, operation),
+      else: {:error, :invalid_turn}
+  end
+
+  # Only on a full executor boot, before driver admission. An OS pid
+  # persisted by a previous boot is never sufficient proof of ownership.
+  # Each turn settles in a transaction of its own: one that cannot is
+  # logged and left for the next boot, and never holds back the others.
+  defp recover(conn) do
+    sql = """
+    SELECT r.home,r.actor,r.request_id,r.phase FROM coding_requests r
+    JOIN coding_turns t ON t.turn_id=r.turn_id
+    WHERE t.ended_at IS NULL AND r.phase IN ('reserved','dispatching','running','needs_input','stopping')
+    ORDER BY t.started_at, t.turn_id
+    """
+
+    with {:ok, _} <- DB.in_transaction(conn, fn -> presets(conn) end),
+         {:ok, rows} <- DB.query_all(conn, sql, []) do
+      {:ok, Enum.count(rows, &recovered?(conn, &1))}
+    end
+  end
+
+  defp presets(conn) do
+    with :ok <- Admission.recover_presets(conn),
+         :ok <- Admission.recover_retained(conn),
+         do: {:ok, :fenced}
+  end
+
+  defp recovered?(conn, [home, actor, id, phase]) do
+    case DB.in_transaction(conn, fn -> recover_row(conn, home, actor, id, phase) end) do
+      {:ok, _change} ->
+        true
+
+      {:error, reason} ->
+        Logger.error("coding: could not settle interrupted request #{id}: #{inspect(reason)}")
+        false
+    end
+  end
+
+  defp recover_row(conn, home, actor, id, phase) do
+    {result, release} = interruption(phase)
+    with {:ok, r} <- receipt(conn, home, actor, id), do: settle(conn, r, result, release)
+  end
+
+  # A turn whose owner is gone before it settled, at run time or at boot.
+  # One that never left `reserved` was never dispatched, so no writer ever
+  # touched its checkout: it is interrupted and released. A dispatched one
+  # may still have a writer: its outcome is unknown and its roots fenced.
+  defp interruption("reserved"), do: {"interrupted", :release}
+  defp interruption(_dispatched), do: {"unknown", :fence}
+
+  defp abandon(conn, r) do
+    sql =
+      "SELECT phase FROM coding_requests WHERE home=? AND actor=? AND request_id=? AND turn_id=?"
+
+    case DB.query_all(conn, sql, [r.home, r.actor, r.request_id, r.turn_id]) do
+      {:ok, [["settled"]]} -> {:error, :already_terminal}
+      {:ok, [[phase]]} -> abandon(conn, r, interruption(phase))
+      {:ok, []} -> {:error, :unknown_receipt}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp abandon(conn, r, {result, release}) do
+    with {:ok, change} <- settle(conn, r, result, release), do: {:ok, {result, change}}
+  end
+
+  defp begin_turn(conn, claim) do
+    case receipt(conn, claim.home, claim.actor, claim.request_id) do
+      {:ok, %{digest: digest} = row} when digest == claim.digest -> {:ok, {:duplicate, row}}
+      {:ok, _other} -> {:error, :request_conflict}
+      {:error, :not_found} -> new_turn(conn, claim)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp receipt(conn, home, actor, id) do
+    sql = """
+    SELECT r.digest,r.task_id,r.holder,r.turn_id,r.generation,r.expected_rev,r.project_id,r.action
+    FROM coding_requests r WHERE home=? AND actor=? AND request_id=? AND turn_id IS NOT NULL
+    """
+
+    case DB.query_all(conn, sql, [home, actor, id]) do
+      {:ok, [[digest, task, thread, turn, gen, rev, project, action]]} ->
+        {:ok,
+         %{
+           home: home,
+           actor: actor,
+           request_id: id,
+           digest: digest,
+           task_id: task,
+           thread_id: thread,
+           turn_id: turn,
+           generation: gen,
+           project_id: project,
+           action: action,
+           revision: rev + 1
+         }}
+
+      {:ok, []} ->
+        {:error, :not_found}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp new_turn(conn, c) do
+    with :ok <- Lifecycle.authority(conn, c),
+         :ok <- check_task(conn, c),
+         {:ok, {:new, _}} <- Admission.reserve(conn, c),
+         :ok <- bind_task(conn, c),
+         :ok <- add_turn(conn, c),
+         :ok <- ConfigReview.watch(conn, c),
+         {:ok, accepted} <- receipt(conn, c.home, c.actor, c.request_id) do
+      {:ok, {:new, accepted}}
+    end
+  end
+
+  defp check_task(_conn, %{action: action, expected_rev: 0})
+       when action in ["start", "build", "fork"],
+       do: :ok
+
+  defp check_task(conn, %{action: "review_once"} = c), do: ReviewStore.check(conn, c)
+
+  defp check_task(conn, %{roots: [root | _]} = c) do
+    sql = """
+    SELECT t.revision,t.primary_thread,h.vendor,t.worktree_root,t.folder_id
+    FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
+    WHERE t.home=? AND t.owner=? AND t.task_id=?
+    """
+
+    binding = [c.expected_rev, c.holder, c.agent, root, c.folder_id]
+
+    case DB.query_all(conn, sql, [c.home, c.owner, c.task_id]) do
+      {:ok, [[rev | _]]} when rev != c.expected_rev ->
+        {:error, {:stale_revision, rev}}
+
+      {:ok, [^binding]} ->
+        :ok
+
+      {:ok, []} ->
+        {:error, :not_found}
+
+      {:ok, _} ->
+        {:error, :binding_mismatch}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp bind_task(conn, %{expected_rev: 0, roots: [root | _]} = c) do
+    sql = """
+    INSERT INTO coding_tasks(task_id,home,owner,folder_id,worktree_root,title,primary_thread,
+      project_id,membership,revision,source_task,source_revision,artifact_id,purpose,updated_at)
+    VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?,?,unixepoch())
+    """
+
+    membership =
+      cond do
+        is_nil(c[:project_id]) -> "none"
+        c[:inferred] -> "discovered"
+        true -> "explicit"
+      end
+
+    params = [
+      c.task_id,
+      c.home,
+      c.owner,
+      c.folder_id,
+      root,
+      c[:title],
+      c.holder,
+      c[:project_id],
+      membership,
+      c[:source_task],
+      c[:source_revision],
+      c[:spec_id],
+      c.action
+    ]
+
+    with :ok <- DB.execute(conn, sql, params), do: add_thread(conn, c, "primary")
+  end
+
+  defp bind_task(conn, %{action: "review_once"} = c) do
+    with :ok <- add_thread(conn, c, "review"),
+         :ok <- ReviewStore.begin(conn, c) do
+      advance(conn, c)
+    end
+  end
+
+  defp bind_task(conn, c), do: advance(conn, c)
+
+  defp advance(conn, c) do
+    sql = "UPDATE coding_tasks SET revision=revision+1,updated_at=unixepoch() WHERE task_id=?"
+    DB.execute(conn, sql, [c.task_id])
+  end
+
+  defp add_thread(conn, c, role) do
+    sql = """
+    INSERT INTO coding_threads(thread_id,task_id,vendor,role,model,mode,source,parent_turn)
+    VALUES(?,?,?,?,?,?,'code',?)
+    """
+
+    DB.execute(conn, sql, [
+      c.holder,
+      c.task_id,
+      c.agent,
+      role,
+      nil,
+      nil,
+      c[:source_turn_id]
+    ])
+  end
+
+  defp add_turn(conn, c) do
+    sql = """
+    INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,requested_model,parent_turn,
+      base,fingerprint,requested_policy,effort,ultracode,status,started_at,cursor_start)
+    SELECT ?,?,COALESCE(MAX(seq),0)+1,?,?,?,?,?,?,?,?,?,?,'reserved',unixepoch(),
+      (SELECT cursor FROM coding_threads WHERE thread_id=?)
+    FROM coding_turns WHERE task_id=?
+    """
+
+    DB.execute(conn, sql, [
+      c.turn_id,
+      c.task_id,
+      c.holder,
+      c.actor,
+      c.action,
+      c[:model],
+      c[:source_turn_id],
+      c[:base],
+      c[:fingerprint],
+      c.requested_policy,
+      c[:effort],
+      flag(c[:ultracode]),
+      c.holder,
+      c.task_id
+    ])
+  end
+
+  defp flag(nil), do: nil
+  defp flag(true), do: 1
+  defp flag(false), do: 0
+
+  defp settle(conn, r, result, release) do
+    with :ok <- ConfigReview.finish(conn, r),
+         :ok <- ReviewStore.finish(conn, r, result),
+         :ok <- Lifecycle.end_turn(conn, r),
+         :ok <- finish(conn, r, result),
+         {:ok, ending} <- Admission.retire(conn, release, r.thread_id, r.generation),
+         :ok <- Lifecycle.hold(conn, r, ending),
+         :ok <- mark_receipt(conn, r),
+         {:ok, change} <- change(conn, r, result),
+         :ok <- record_brief(conn, r, result) do
+      Journal.outcome(conn, change, r)
+    end
+  end
+
+  defp record_brief(conn, r, result) do
+    kind = if r.action == "review_once", do: "Review", else: "Turn"
+
+    event =
+      Map.merge(r[:brief] || %{}, %{
+        observed: "#{kind} outcome was #{result}.",
+        turn_id: r.turn_id
+      })
+
+    BriefStore.observe(conn, r.task_id, System.system_time(:second), event)
+  end
+
+  defp finish(conn, r, result) do
+    sql = """
+    UPDATE coding_turns SET status=?,outcome=?,ended_at=unixepoch()
+    WHERE turn_id=? AND task_id=? AND thread_id=? AND ended_at IS NULL
+    """
+
+    case DB.execute_changes(conn, sql, [result, result, r.turn_id, r.task_id, r.thread_id]) do
+      {:ok, 1} -> :ok
+      {:ok, 0} -> {:error, :already_terminal}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp mark_receipt(conn, r) do
+    sql =
+      "UPDATE coding_requests SET phase='settled' WHERE home=? AND actor=? AND request_id=? AND turn_id=?"
+
+    case DB.execute_changes(conn, sql, [r.home, r.actor, r.request_id, r.turn_id]) do
+      {:ok, 1} -> :ok
+      {:ok, _} -> {:error, :unknown_receipt}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp change(conn, r, result) do
+    sql = """
+    UPDATE coding_tasks SET revision=revision+1,updated_at=unixepoch()
+    WHERE task_id=? AND home=? RETURNING owner,revision
+    """
+
+    case DB.query_all(conn, sql, [r.task_id, r.home]) do
+      {:ok, [[owner, rev]]} ->
+        {:ok,
+         %{
+           home: r.home,
+           owner: owner,
+           kind: "result",
+           task_id: r.task_id,
+           turn_id: r.turn_id,
+           subject: "result",
+           revision: rev,
+           outcome: result
+         }}
+
+      {:ok, []} ->
+        {:error, :not_found}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+end

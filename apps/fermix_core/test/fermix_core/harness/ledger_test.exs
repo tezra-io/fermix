@@ -5,6 +5,7 @@ defmodule FermixCore.Harness.LedgerTest do
   use ExUnit.Case, async: false
 
   alias FermixCore.Harness.Ledger
+  alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.Workspace
   alias FermixCore.Memory.Repo
 
@@ -16,7 +17,13 @@ defmodule FermixCore.Harness.LedgerTest do
     db_path = Path.join(System.tmp_dir!(), "fermix-harness-ledger-#{unique}.db")
     repo_name = :"harness_ledger_repo_#{unique}"
 
-    start_supervised!({Repo, name: repo_name, enabled: true, database_path: db_path})
+    start_supervised!(
+      {Repo,
+       name: repo_name,
+       enabled: true,
+       coding_store: FermixTestSupport.CodingStore.start!(),
+       database_path: db_path}
+    )
 
     on_exit(fn ->
       case prev_harness do
@@ -29,7 +36,22 @@ defmodule FermixCore.Harness.LedgerTest do
       end)
     end)
 
-    %{repo: repo_name}
+    %{repo: repo_name, db_path: db_path}
+  end
+
+  test "loss of the authority marker blocks admission but preserves the home history", ctx do
+    assert {:ok, run} = Ledger.admit(base_attrs(), server: ctx.repo)
+    assert {:ok, _} = Ledger.terminalize(run.id, "completed", %{}, server: ctx.repo)
+    assert {:ok, db} = Exqlite.Sqlite3.open(ctx.db_path)
+
+    try do
+      assert :ok = Exqlite.Sqlite3.execute(db, "DELETE FROM coding_ledger_fence")
+    after
+      :ok = Exqlite.Sqlite3.close(db)
+    end
+
+    assert {:error, :missing_ledger_marker} = Ledger.admit(base_attrs(), server: ctx.repo)
+    assert {:ok, %{status: "completed"}} = Ledger.get(run.id, server: ctx.repo)
   end
 
   test "generate_id yields the hr_ + 12-hex shape" do
@@ -397,9 +419,13 @@ defmodule FermixCore.Harness.LedgerTest do
     assert {:ok, [%{id: id}]} = Ledger.unresolved_vendor_config(server: repo)
     assert id == run.id
 
+    assert {:ok, store} = Repo.coding(:store, server: repo)
+    pending = {:config_review, {:pending, "/repo"}}
+    assert {:ok, [%{"operation" => ^id}]} = MachineStore.operation(pending, server: store)
     assert {:ok, cleared} = Ledger.clear_vendor_config(run.id, server: repo)
     assert %DateTime{} = cleared.vendor_config_cleared_at
     assert {:ok, []} = Ledger.unresolved_vendor_config(server: repo)
+    assert {:ok, []} = MachineStore.operation(pending, server: store)
   end
 
   test "clearing an unknown run is not_found", %{repo: repo} do

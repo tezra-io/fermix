@@ -1,0 +1,475 @@
+defmodule FermixCoding.Session do
+  @moduledoc """
+  Owns one CLI process group. Output credit is per operation so a stopped
+  reader cannot pin the worker's other sessions. Interactive work has no
+  wall-clock or silence timer. The engine records the group before dispatch.
+  """
+  use GenServer, restart: :temporary
+  alias FermixCoding.Driver
+  alias FermixCoding.Stream, as: NativeStream
+  alias FermixCoding.Wire
+
+  @chunk 16_384
+  @window 32
+  @backlog 2_097_152
+  @gate ~S(IFS= read -r gate && [ "$gate" = run ] || exit 125; exec "$@")
+  # An interactive CLI's stderr goes to a private file named by the first
+  # argument, so a CLI that fails says why in the engine's local log.
+  @kept_gate ~S(f=$1; shift; IFS= read -r gate && [ "$gate" = run ] || exit 125; exec "$@" 2>>"$f")
+  @stderr_tail 4_096
+  @stderr_cap 1_048_576
+  @stderr_check_ms 10_000
+  @modes Wire.modes()
+
+  @spec start_link({pid(), String.t(), map()}) :: GenServer.on_start()
+  def start_link({owner, id, spec}) when is_pid(owner) and is_binary(id) and is_map(spec) do
+    name = {:via, Registry, {FermixCoding.Registry, id}}
+    GenServer.start_link(__MODULE__, {owner, id, spec}, name: name)
+  end
+
+  @impl true
+  def init({bridge, id, spec}) do
+    Process.flag(:trap_exit, true)
+    Process.flag(:sensitive, true)
+
+    state = %{
+      bridge: bridge,
+      id: id,
+      port: nil,
+      pgid: nil,
+      driver: NativeStream.new(spec),
+      pending: :queue.new(),
+      bytes: 0,
+      outstanding: 0,
+      total: 0,
+      limit: spec["max_output_bytes"],
+      result: nil,
+      timeout: spec["timeout_ms"],
+      timer: nil,
+      stopping: nil,
+      signal: &FermixNif.kill_pgid/2,
+      probe: &FermixNif.check_pgid/1,
+      check: nil,
+      checks_left: 3,
+      stderr: nil,
+      stderr_error: nil
+    }
+
+    {:ok, state, {:continue, {:prepare, spec}}}
+  end
+
+  @impl true
+  def handle_continue({:prepare, spec}, state) do
+    case launch(spec) do
+      {:ok, port, pgid, stderr} ->
+        if stderr, do: Process.send_after(self(), :trim_stderr, @stderr_check_ms)
+        emit(state, %{"type" => "prepared", "pgid" => pgid})
+        {:noreply, %{state | port: port, pgid: pgid, stderr: stderr}}
+
+      {:error, reason} ->
+        finish(state, %{"error" => reason})
+    end
+  end
+
+  defp launch(%{
+         "program" => "/" <> _ = executable,
+         "argv" => args,
+         "cwd" => dir,
+         "env" => env,
+         "mode" => mode
+       })
+       when is_list(args) and is_binary(dir) and is_map(env) and
+              mode in @modes do
+    if File.regular?(executable) and File.dir?(dir),
+      do: spawn_group(executable, args, dir, env, mode),
+      else: {:error, "cli_unavailable"}
+  end
+
+  defp launch(_spec), do: {:error, "invalid_launch"}
+
+  # The shell executes only a constant gate. No text, arg or path is
+  # interpolated. The gate keeps even a fast command behind the group receipt.
+  # Providers can print account names and machine paths to stderr, so an
+  # interactive CLI's stderr reaches only the engine's local log, and native
+  # protocols consume only structured errors on stdout.
+  defp spawn_group(program, args, dir, env, "interactive") do
+    with {:ok, path} <- stderr_file() do
+      case open_shell(["-c", @kept_gate, "coding", path, program | args], dir, env, "interactive") do
+        {:ok, port, pgid} -> {:ok, port, pgid, path}
+        {:error, reason} -> discard(path, reason)
+      end
+    end
+  end
+
+  defp spawn_group(program, args, dir, env, mode) do
+    gate =
+      case mode do
+        "one_shot" -> @gate <> " </dev/null"
+        "probe" -> @gate <> " </dev/null 2>/dev/null"
+        "account" -> @gate <> " 2>/dev/null"
+      end
+
+    with {:ok, port, pgid} <- open_shell(["-c", gate, "coding", program | args], dir, env, mode),
+         do: {:ok, port, pgid, nil}
+  end
+
+  defp open_shell(argv, dir, env, mode) do
+    case Wire.command("/bin/sh", argv) do
+      {:ok, executable, argv} -> open_group(executable, argv, dir, env, mode)
+      {:error, :unsupported_platform} -> {:error, "unsupported_platform"}
+    end
+  end
+
+  # A file only this account reads, created new so no other file is reused.
+  defp stderr_file do
+    case System.tmp_dir() do
+      nil -> {:error, "launch_failed"}
+      dir -> create(Path.join(dir, "fermix-coding-" <> Driver.token()))
+    end
+  end
+
+  defp create(path) do
+    with {:ok, fd} <- :file.open(path, [:write, :exclusive, :raw]),
+         :ok <- :file.close(fd),
+         :ok <- :file.change_mode(path, 0o600) do
+      {:ok, path}
+    else
+      {:error, _posix} -> discard(path, "launch_failed")
+    end
+  end
+
+  # A launch that fails takes its file with it; one it cannot remove is a
+  # failed launch whatever the first reason was.
+  defp discard(path, reason) do
+    case remove(path) do
+      :ok -> {:error, reason}
+      {:error, _posix} -> {:error, "launch_failed"}
+    end
+  end
+
+  defp remove(nil), do: :ok
+
+  defp remove(path) do
+    case :file.delete(path, [:raw]) do
+      :ok -> :ok
+      {:error, :enoent} -> :ok
+      {:error, posix} -> {:error, posix}
+    end
+  end
+
+  defp open_group(executable, argv, dir, env, mode) do
+    opts = [
+      :binary,
+      :exit_status,
+      :use_stdio,
+      :hide,
+      cd: dir,
+      args: argv,
+      env: Wire.environment(env)
+    ]
+
+    opts = if mode == "one_shot", do: [:stderr_to_stdout | opts], else: opts
+    port = Port.open({:spawn_executable, executable}, opts)
+
+    case Port.info(port, :os_pid) do
+      {:os_pid, pgid} when pgid > 0 ->
+        {:ok, port, pgid}
+
+      _ ->
+        close(port)
+        {:error, "launch_failed"}
+    end
+  rescue
+    e in [ArgumentError, ErlangError] -> {:error, launch_error(e)}
+  end
+
+  defp launch_error(%ErlangError{original: :enoent}), do: "cli_unavailable"
+  defp launch_error(_error), do: "launch_failed"
+
+  @impl true
+  def handle_info({:control, %{"type" => "dispatch"}}, %{timer: nil} = state) do
+    timer =
+      if state.timeout, do: Process.send_after(self(), :timeout, state.timeout), else: :unlimited
+
+    input(%{state | timer: timer}, "run\n")
+  end
+
+  def handle_info({:control, %{"type" => "input", "data" => encoded}}, state) do
+    case Base.decode64(encoded) do
+      {:ok, data} -> control(state, data)
+      :error -> stop_group(state, "invalid_input")
+    end
+  end
+
+  def handle_info({:control, %{"type" => "cancel"}}, state), do: stop_group(state, "cancelled")
+
+  def handle_info({:control, %{"type" => "ack"}}, %{outstanding: n} = state) when n > 0,
+    do: drain(%{state | outstanding: n - 1})
+
+  def handle_info({port, {:data, data}}, %{port: port, stopping: nil} = state),
+    do: received(state, data)
+
+  def handle_info({port, {:exit_status, code}}, %{port: port} = state) do
+    result = if state.stopping, do: %{"error" => state.stopping}, else: %{"exit" => code}
+    sweep(state, result)
+  end
+
+  def handle_info({:confirm_exit, ref}, %{check: ref} = state) when is_reference(ref) do
+    case state.probe.(state.pgid) do
+      {:error, :esrch} -> drained(state)
+      _still_present_or_denied -> verify_exit(state)
+    end
+  end
+
+  def handle_info({:driver_after, control}, %{stopping: nil, driver: driver} = state)
+      when is_map(driver),
+      do: forward(state, NativeStream.expired(driver, control))
+
+  def handle_info(:trim_stderr, %{stderr: path, stderr_error: nil, port: port} = state)
+      when is_binary(path) and is_port(port) do
+    case trim(path) do
+      :ok ->
+        Process.send_after(self(), :trim_stderr, @stderr_check_ms)
+        {:noreply, state}
+
+      {:error, reason} ->
+        {:noreply, %{state | stderr_error: reason}}
+    end
+  end
+
+  def handle_info(:timeout, state), do: stop_group(state, "timeout")
+  def handle_info(:kill, %{check: nil} = state), do: sweep(state, %{"error" => state.stopping})
+  def handle_info(_other, state), do: {:noreply, state}
+
+  # The group is killed before its input is closed: closing can wait on a
+  # flush the CLI never reads, and a supervisor kill would skip the signal.
+  @impl true
+  def terminate(_reason, state) do
+    if state.pgid && is_nil(state.check) do
+      result = state.signal.(state.pgid, :sigkill)
+      close(state.port)
+
+      case result do
+        :ok -> :ok
+        {:error, :esrch} -> :gone
+        {:error, reason} -> exit({:worker_cleanup, reason})
+      end
+    end
+
+    case remove(state.stderr) do
+      :ok -> :ok
+      {:error, posix} -> exit({:worker_cleanup, {:stderr, posix}})
+    end
+  end
+
+  defp control(%{driver: nil} = s, data), do: input(s, data)
+  defp control(s, data), do: forward(s, NativeStream.control(s.driver, data))
+
+  defp received(%{driver: nil} = s, data), do: output(s, data)
+  defp received(s, data), do: forward(s, NativeStream.output(s.driver, data))
+
+  defp forward(s, {:ok, driver, actions}) do
+    Enum.reduce_while(actions, {:noreply, %{s | driver: driver}}, &apply_action/2)
+  end
+
+  # Only a frame or control the driver cannot take reaches here, and it
+  # ends the turn. A control the provider no longer takes is an event. A
+  # refused frame names the check it failed, for the engine's log.
+  defp forward(s, {:error, {code, detail}}) when is_atom(code) and is_binary(detail),
+    do: output(s, Jason.encode!(Wire.failure(code, nil, detail)) <> "\n")
+
+  defp forward(s, {:error, reason}),
+    do: output(s, Jason.encode!(Wire.failure(reason)) <> "\n")
+
+  defp apply_action({:after, ms, control}, {:noreply, _state} = acc) do
+    Process.send_after(self(), {:driver_after, control}, ms)
+    {:cont, acc}
+  end
+
+  defp apply_action({kind, packet}, {:noreply, state}) do
+    line = Jason.encode!(packet) <> "\n"
+
+    result =
+      case kind do
+        :write -> input(state, line)
+        :event -> output(state, line)
+      end
+
+    case result do
+      {:noreply, %{stopping: nil}} -> {:cont, result}
+      _ -> {:halt, result}
+    end
+  end
+
+  defp input(state, data) do
+    if :erlang.port_command(state.port, data, [:nosuspend]),
+      do: {:noreply, state},
+      else: stop_group(state, "input_stalled")
+  rescue
+    ArgumentError -> stop_group(state, "port_closed")
+  end
+
+  defp output(state, data) do
+    total = state.total + byte_size(data)
+
+    cond do
+      state.limit && total > state.limit ->
+        stop_group(state, "output_limit")
+
+      state.bytes + byte_size(data) > @backlog ->
+        stop_group(%{state | bytes: state.bytes + byte_size(data)}, "subscriber_stalled")
+
+      true ->
+        queue = enqueue(state.pending, data)
+        drain(%{state | pending: queue, bytes: state.bytes + byte_size(data), total: total})
+    end
+  end
+
+  # The backlog bound limits this to at most 128 pieces.
+  defp enqueue(queue, <<chunk::binary-size(@chunk), more::binary>>) when byte_size(more) > 0,
+    do: enqueue(:queue.in(chunk, queue), more)
+
+  defp enqueue(queue, chunk), do: :queue.in(chunk, queue)
+
+  defp drain(%{check: ref} = state) when is_reference(ref), do: {:noreply, state}
+
+  defp drain(%{stopping: stop, result: result} = state) when is_binary(stop) and is_map(result),
+    do: finish(state, result)
+
+  defp drain(%{bytes: 0, result: result} = state) when is_map(result), do: finish(state, result)
+  defp drain(%{outstanding: n} = state) when n >= @window, do: {:noreply, state}
+
+  defp drain(state) do
+    case :queue.out(state.pending) do
+      {:empty, _} ->
+        {:noreply, state}
+
+      {{:value, data}, pending} ->
+        emit(state, %{"type" => "data", "data" => Base.encode64(data)})
+
+        drain(%{
+          state
+          | pending: pending,
+            bytes: state.bytes - byte_size(data),
+            outstanding: state.outstanding + 1
+        })
+    end
+  end
+
+  defp stop_group(%{check: ref} = state, _) when is_reference(ref), do: {:noreply, state}
+  defp stop_group(%{stopping: reason} = state, _new) when is_binary(reason), do: {:noreply, state}
+  defp stop_group(%{pgid: nil} = state, reason), do: finish(state, %{"error" => reason})
+
+  defp stop_group(state, reason) do
+    # A failed graceful stop still requires the same final sweep.
+    case state.signal.(state.pgid, :sigterm) do
+      :ok -> Process.send_after(self(), :kill, 500)
+      {:error, _reason} -> send(self(), :kill)
+    end
+
+    {:noreply, %{state | stopping: reason, pending: :queue.new()}}
+  end
+
+  defp finish(state, result) do
+    message =
+      result
+      |> Map.merge(%{"timeout_ms" => state.timeout, "bytes" => state.bytes})
+      |> Map.merge(last_words(state))
+      |> Wire.exit_frame()
+
+    emit(state, message)
+    {:stop, :normal, state}
+  end
+
+  defp emit(state, msg), do: send(state.bridge, {:out, state.id, msg})
+
+  defp last_words(%{stderr: nil}), do: %{}
+
+  defp last_words(%{stderr_error: reason}) when is_atom(reason) and not is_nil(reason),
+    do: %{"stderr_error" => Atom.to_string(reason)}
+
+  defp last_words(%{stderr: path}) do
+    case tail(path) do
+      {:ok, ""} -> %{}
+      {:ok, text} -> %{"stderr" => text}
+      {:error, reason} -> %{"stderr_error" => Atom.to_string(reason)}
+    end
+  end
+
+  # Bytes the CLI writes between the read and the rewrite are lost, which a
+  # diagnostic tail can afford; it appends, so it writes on at the new end.
+  defp trim(path) do
+    case :file.read_file_info(path, [:raw]) do
+      {:ok, info} ->
+        if File.Stat.from_record(info).size > @stderr_cap, do: keep_tail(path), else: :ok
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp keep_tail(path) do
+    with {:ok, text} <- tail(path), do: :file.write_file(path, text, [:raw])
+  end
+
+  defp tail(path) do
+    with {:ok, fd} <- :file.open(path, [:read, :raw, :binary]) do
+      try do
+        read_tail(fd)
+      after
+        :file.close(fd)
+      end
+    end
+  end
+
+  defp read_tail(fd) do
+    case :file.position(fd, :eof) do
+      {:ok, 0} -> {:ok, ""}
+      {:ok, size} -> pread(fd, max(size - @stderr_tail, 0), min(size, @stderr_tail))
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp pread(fd, at, bytes) do
+    case :file.pread(fd, at, bytes) do
+      {:ok, data} -> {:ok, String.replace_invalid(data)}
+      :eof -> {:ok, ""}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp sweep(state, result) do
+    outcome = state.signal.(state.pgid, :sigkill)
+    close(state.port)
+    if is_reference(state.timer), do: Process.cancel_timer(state.timer)
+    state = %{state | port: nil, result: result}
+
+    case outcome do
+      :ok -> drained(state)
+      {:error, :esrch} -> drained(state)
+      {:error, :eperm} -> verify_exit(state)
+      {:error, _reason} -> unconfirmed(state)
+    end
+  end
+
+  # Darwin can return EPERM as a dying group is reaped. Check for
+  # disappearance without ever sending another signal to a recycled ID.
+  defp verify_exit(%{checks_left: 0} = state), do: unconfirmed(state)
+
+  defp verify_exit(state) do
+    token = make_ref()
+    Process.send_after(self(), {:confirm_exit, token}, 20)
+    {:noreply, %{state | check: token, checks_left: state.checks_left - 1}}
+  end
+
+  defp drained(state), do: drain(%{state | pgid: nil, check: nil})
+  defp unconfirmed(state), do: finish(%{state | pgid: nil}, %{"error" => "cleanup_unconfirmed"})
+
+  defp close(nil), do: :closed
+
+  defp close(port) do
+    if Port.info(port), do: Port.close(port)
+  rescue
+    ArgumentError -> :already_closed
+  end
+end

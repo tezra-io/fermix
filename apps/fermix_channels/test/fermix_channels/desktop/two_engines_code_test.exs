@@ -1,0 +1,1207 @@
+defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
+  # TwoEngines uses the VM-wide relay dial names.
+  use ExUnit.Case, async: false
+
+  import ExUnit.CaptureLog
+
+  alias FermixChannels.Test.TwoEngines
+  alias FermixCore.Coding.Executor
+  alias FermixCore.Coding.Executor.Activity
+  alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Home.BriefBatch
+  alias FermixCore.Coding.Home.Cutover
+  alias FermixCore.Coding.Home.Follow
+  alias FermixCore.Coding.Home.Service
+  alias FermixCore.Computers
+  alias FermixCore.Computers.Capabilities.Coding
+  alias FermixCore.Computers.Switches
+  alias FermixCore.Harness.MachineStore
+  alias FermixCore.Memory.Repo
+  alias FermixTestSupport.CodeBriefs
+  alias FermixTestSupport.CodeNotices
+  alias FermixTestSupport.CodingDriver
+  alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.SafeRm
+
+  setup context do
+    root = SafeRm.make_tmp_dir!("code-linked")
+    on_exit(fn -> SafeRm.rm_rf!(root) end)
+    local = if context[:broken_store], do: :unavailable_vm_test_store, else: CodingStore.start!()
+    target = CodingStore.start!()
+    old = if context[:move], do: old_home(root, target)
+
+    repo =
+      start_supervised!(
+        {Repo,
+         name: nil, enabled: true, database_path: Path.join(root, "home.db"), coding_store: local}
+      )
+
+    driver = if context[:execution], do: CodingDriver.options(), else: []
+    index = observer(target, driver)
+
+    check = fn vendor, _ ->
+      %{vendor: vendor, ready: vendor == "claude", state: :ready, account_id: "local_binding"}
+    end
+
+    passive = fn vendor, _ -> %{vendor: vendor, ready: false, state: :missing} end
+
+    common = [
+      enabled?: fn -> true end,
+      passive: passive,
+      profile_mark: fn _ -> :fixture end,
+      os_home: root,
+      home: Path.join(root, "private"),
+      protected: [],
+      total_memory_bytes: 8_589_934_592
+    ]
+
+    moment = start_supervised!({Agent, fn -> 1_800_000_000 end}, id: :time)
+    now = fn -> Agent.get(moment, & &1) end
+    parent = self()
+    watching = fn cursor -> send(parent, {:following, cursor, self()}) end
+
+    linked =
+      [watching: watching, brief_now: now, check: check, index: index, store: target] ++
+        common ++ driver
+
+    e = TwoEngines.start!(switches: [:coding], coding: linked)
+
+    opts =
+      [
+        epoch: 3,
+        repo: repo,
+        computer_name: "Garden VM",
+        always_on?: true,
+        computers: fn -> {:ok, [TwoEngines.computer(e)]} end,
+        call_opts: TwoEngines.call_opts(e),
+        check: fn _, _ -> flunk("the VM tried to run a linked CLI") end
+      ] ++ common
+
+    actor = %{
+      client: :phone,
+      device: "phone",
+      caller: :independent,
+      role: :primary,
+      owner: "main"
+    }
+
+    {:ok, id} = MachineStore.operation(:executor_id, server: target)
+
+    %{
+      moment: moment,
+      local: local,
+      target: target,
+      id: id,
+      root: root,
+      opts: opts,
+      identity: actor,
+      e: e,
+      old: old,
+      index: index,
+      driver: driver
+    }
+  end
+
+  defp old_home(root, store) do
+    database = Path.join(root, "home.db")
+
+    repo =
+      start_supervised!(
+        {Repo, name: nil, enabled: true, database_path: database, coding_store: store},
+        id: :old_home
+      )
+
+    assert {:ok, s} = Cutover.ensure(server: repo, epoch: 2)
+
+    source =
+      Map.merge(s, %{
+        owner: "main",
+        vendor: "claude",
+        generation: "old",
+        account_id: "local_binding"
+      })
+
+    opts = [os_home: root, home: Path.join(root, "private"), protected: []]
+    path = Path.join(root, "original")
+    File.mkdir_p!(Path.join(path, ".git"))
+    {:ok, folder} = Folders.folder(path, source, opts)
+
+    row =
+      Map.merge(folder, %{
+        agent: "claude",
+        native_id: "local_id",
+        title: "Before move",
+        updated_at: 20,
+        source: "cli",
+        holder: "unknown"
+      })
+
+    assert {:ok, :active} = catalog(store, {:activate, source})
+    assert {:ok, 1} = catalog(store, {:page, source, [row], nil, :complete})
+    assert {:ok, :approved} = catalog(store, {:grant, source, folder.folder_id, 1})
+    assert {:ok, %{rows: [%{restricted: false} = task]}} = catalog(store, {:list, source, %{}})
+    :ok = stop_supervised(:old_home)
+    %{task: task, home: s.home, executor_id: s.executor_id, row: row}
+  end
+
+  defp catalog(store, op), do: MachineStore.operation({:catalog, op}, server: store)
+
+  @tag broken_store: true
+  test "an unavailable local machine store leaves the independent Mac reachable", ctx do
+    assert {:ok, scope, %{targets: [mac]} = hello} = Service.open(ctx.identity, ctx.opts)
+    assert mac.executor_id == ctx.id
+    assert is_nil(scope.local_id)
+    refute Map.has_key?(hello, :always_on_executor_id)
+    assert Enum.any?(hello.unavailable, &(&1.name == "Garden VM"))
+
+    first = %{
+      "coding_v" => 1,
+      "type" => "coding_continue",
+      "binding_revision" => mac.binding_revision,
+      "executor_id" => mac.executor_id,
+      "expected_rev" => 0,
+      "action_window" => scope.window,
+      "request_id" => "hello"
+    }
+
+    assert {:ok, %{"continued" => true}} = Service.call(scope, first)
+    assert_receive {:native, _}, 10_000
+  end
+
+  @tag move: true
+  test "a home move keeps the Mac's durable task ID and requires renewed folder access", ctx do
+    {scope, read, source} = paired(ctx)
+    assert scope.home == ctx.old.home
+    assert source.executor_id == ctx.old.executor_id and source.executor_id != scope.local_id
+
+    assert {:ok, %{"rows" => [%{"title" => "Before move", "restricted" => true} = task]}} =
+             Service.call(scope, read)
+
+    assert task["task_id"] == ctx.old.task.task_id
+    assert {:ok, 0} = catalog(ctx.target, {:page, source, [ctx.old.row], nil, :complete})
+    assert {:ok, %{"rows" => [^task]}} = Service.call(scope, read)
+  end
+
+  test "two computers with the same executor id and an older peer cannot be selected", ctx do
+    c = TwoEngines.computer(ctx.e)
+    peers = [c, %{c | device_id: "collision"}, %{c | standing: :settings_only, device_id: "old"}]
+    opts = Keyword.put(ctx.opts, :computers, fn -> {:ok, peers} end)
+    assert {:ok, _, %{targets: [_vm], unavailable: misses}} = Service.open(ctx.identity, opts)
+
+    assert Enum.map(misses, & &1.reason) == [
+             :ambiguous_binding,
+             :ambiguous_binding,
+             :update_required
+           ]
+
+    refute_received {:native, _}
+  end
+
+  test "a normal tool or job invocation cannot enter the dedicated coding capability", ctx do
+    for origin <- [:chat, :voice, :background, :worker, :scheduled, :computer] do
+      assert {:refused, :off, _} = Coding.admit("read", %{}, %{origin: origin, turn: nil})
+    end
+
+    {scope, read, _} = paired(ctx)
+
+    args = %{
+      "project_grant" => nil,
+      "request" => read,
+      "home" => scope.home,
+      "actor" => scope.actor,
+      "stream" => scope.stream,
+      "client" => "phone",
+      "device" => "phone",
+      "peer_id" => ctx.e.device_id
+    }
+
+    task = TwoEngines.call(ctx.e, Coding, "read", args)
+    assert {:error, %{status: :refused}} = Task.await(task, 15_000)
+  end
+
+  test "revocation drops observation and invalidates even an unchanged computer's old binding",
+       ctx do
+    {_scope, _read, source} = paired(ctx)
+    Agent.update(ctx.e.switch_agent, fn _ -> Switches.only([]) end)
+    GenServer.cast(ctx.index, {:linked_access, false})
+    assert Index.status(ctx.index) == %{}
+    assert {:error, :not_authorized} = catalog(ctx.target, {:progress, source})
+    assert {:ok, []} = MachineStore.operation({:binding, :current}, server: ctx.target)
+  end
+
+  defp observer(store, driver) do
+    test = self()
+
+    scan = fn s, _, _ ->
+      send(test, {:native, s})
+      {:ok, %{cursor: nil, changed: 0}}
+    end
+
+    start_supervised!(
+      {Index,
+       name: nil,
+       linked?: true,
+       registry: driver[:registry],
+       store: store,
+       profile_mark: fn _ -> :fixture end,
+       scan: scan,
+       watch: fn _ -> {:ok, []} end,
+       enabled?: fn -> true end}
+    )
+  end
+
+  test "a lost Continue cannot grant the phone access to a linked executor", ctx do
+    assert {:ok, scope, hello} = Service.open(ctx.identity, ctx.opts)
+    target = Enum.find(hello.targets, &(&1.executor_id == ctx.id))
+    lost = fn _, _, _, _, _, _ -> {:error, :connection_lost} end
+    disconnected = %{scope | opts: Keyword.put(scope.opts, :invoke, lost)}
+
+    read = %{
+      "coding_v" => 1,
+      "executor_id" => ctx.id,
+      "binding_revision" => target.binding_revision,
+      "type" => "coding_list",
+      "request_id" => "read"
+    }
+
+    operation =
+      Map.merge(read, %{
+        "type" => "coding_continue",
+        "request_id" => "first",
+        "action_window" => scope.window,
+        "expected_rev" => 0
+      })
+
+    assert {:error, :executor_unavailable} = Service.call(disconnected, operation)
+    assert {:error, :continue_required} = Service.call(scope, read)
+    assert {:ok, _, reopened} = Service.open(ctx.identity, ctx.opts)
+    refute Enum.find(reopened.targets, &(&1.executor_id == ctx.id)).continued
+  end
+
+  defp paired(ctx) do
+    assert {:ok, scope, hello} = Service.open(ctx.identity, ctx.opts)
+    assert hello.always_on_executor_id == scope.local_id
+    assert length(hello.targets) == 2
+    assert target = Enum.find(hello.targets, &(&1.executor_id == ctx.id))
+    assert target.name == "studio Mac" and target.online
+
+    read = %{
+      "type" => "coding_list",
+      "request_id" => "list",
+      "executor_id" => ctx.id,
+      "binding_revision" => target.binding_revision,
+      "coding_v" => 1
+    }
+
+    first =
+      Map.merge(read, %{
+        "type" => "coding_continue",
+        "request_id" => "first",
+        "action_window" => scope.window,
+        "expected_rev" => 0
+      })
+
+    assert {:error, :continue_required} = Service.call(scope, read)
+    assert {:ok, %{"continued" => true}} = Service.call(scope, first)
+    assert_receive {:native, source}, 10_000
+    assert source.executor_id == ctx.id and source.home == scope.home
+    {scope, read, source}
+  end
+
+  test "only the home summarizes new authorized evidence from the Mac and the Mac retains the result",
+       ctx do
+    test = self()
+
+    key = %{
+      provider: :openai,
+      model: "fixture",
+      auth_mode: :api_key,
+      base_url: "https://test.invalid"
+    }
+
+    opts =
+      Keyword.merge(ctx.opts,
+        brief_enabled?: fn -> true end,
+        brief_adapter: CodeBriefs,
+        brief_routes: fn -> {:ok, [{key, [recipient: test]}]} end,
+        brief_now: fn -> Agent.get(ctx.moment, & &1) end
+      )
+
+    {scope, read, source} = paired(%{ctx | opts: opts})
+    path = Path.join(ctx.root, "Checkout")
+    File.mkdir_p!(Path.join(path, ".git"))
+    assert {:ok, %{"folders" => rows}} = Service.call(scope, %{read | "type" => "coding_folders"})
+
+    assert %{"folder_id" => folder, "revision" => rev} =
+             Enum.find(rows, &(&1["name"] == "Checkout"))
+
+    grant =
+      Map.merge(read, %{
+        "type" => "coding_grant",
+        "request_id" => "allow",
+        "expected_rev" => rev,
+        "action_window" => scope.window,
+        "folder_id" => folder
+      })
+
+    assert {:ok, %{"project_id" => project}} = Service.call(scope, grant)
+    s = %{scope | executor_id: ctx.id, binding_revision: read["binding_revision"]}
+
+    c =
+      CodeBriefs.select(%{
+        s: s,
+        store: ctx.target,
+        project: project,
+        now: 1_800_000_000,
+        source: source,
+        dir: path,
+        folder: folder
+      })
+
+    :ok = CodeBriefs.observe(c, 1, "Wait for the March launch.")
+    Agent.update(ctx.moment, &(&1 + 400))
+    assert {:ok, %{calls: 1, saved: 1}} = BriefBatch.run(opts)
+    assert_received {:brief_call, _, _}
+    assert {:ok, %{"rows" => [%{"covered" => 1}]}} = CodeBriefs.call(c, "list")
+    assert {:ok, local} = Repo.coding(:store, server: scope.repo)
+
+    assert {:error, :brief_revoked} =
+             MachineStore.operation({:brief, s, project, 1, {:list, 1_800_000_401, ""}},
+               server: local
+             )
+
+    Agent.update(ctx.e.switch_agent, fn _ -> Switches.only([]) end)
+    assert {:error, _} = CodeBriefs.call(c, "list")
+  end
+
+  test "an offline linked computer still has its committed result at home, with no reroute",
+       ctx do
+    {scope, req, _source} = paired(ctx)
+    s = %{scope | executor_id: ctx.id, binding_revision: req["binding_revision"]}
+    :ok = CodeNotices.publish(s, 1)
+    peer = TwoEngines.computer(ctx.e)
+    opts = Keyword.put(ctx.opts, :computers, fn -> {:ok, [%{peer | connected: false}]} end)
+    offline = %{scope | opts: opts}
+    assert {:error, :executor_offline} = Service.call(offline, req)
+
+    assert {:ok, %{"delayed" => true, "notices" => [row]}} =
+             Service.call(offline, %{req | "type" => "coding_inbox"})
+
+    assert row["executor_id"] == ctx.id
+
+    read =
+      Map.merge(req, %{
+        "type" => "coding_read",
+        "request_id" => "seen",
+        "notice_id" => row["notice_id"],
+        "expected_rev" => row["revision"],
+        "action_window" => scope.window
+      })
+
+    assert {:ok, %{"read_revision" => 1}} = Service.call(offline, read)
+
+    assert {:ok, %{"changes" => [%{"read_revision" => 1}]}} =
+             Service.call(offline, %{req | "type" => "coding_events"})
+  end
+
+  test "the VM routes only the named link, on the original executor and without a CLI", ctx do
+    {scope, read, source} = paired(ctx)
+    project = Path.join(ctx.root, "checkout")
+    File.mkdir_p!(Path.join(project, ".git"))
+    {:ok, folder} = Folders.folder(project, source, ctx.opts)
+
+    row =
+      Map.merge(folder, %{
+        native_id: "thread1",
+        agent: "claude",
+        title: "Original",
+        updated_at: 3,
+        source: "cli",
+        holder: "external"
+      })
+
+    store = [server: ctx.target]
+
+    assert {:ok, 1} =
+             MachineStore.operation({:catalog, {:page, source, [row], nil, :complete}}, store)
+
+    assert {:ok, %{"rows" => [%{"title" => "Original", "restricted" => true} = task]}} =
+             Service.call(scope, read)
+
+    assert {:ok, 0} =
+             MachineStore.operation({:catalog, {:page, source, [row], nil, :complete}}, store)
+
+    assert {:ok, %{"rows" => [^task]}} = Service.call(scope, read)
+    assert task["folder_name"] == "checkout"
+    refute inspect(task) =~ project
+    assert {:ok, %{rows: []}} = Executor.call(scope, Map.put(read, "executor_id", scope.local_id))
+    assert {:error, :stale_binding} = Service.call(scope, Map.put(read, "binding_revision", 1))
+
+    assert {:error, :wrong_executor} =
+             Service.call(scope, Map.put(read, "executor_id", "ex_other"))
+  end
+
+  # A linked computer's rows reach the VM as that computer projects them,
+  # so they name their models in the words its own CLI last listed.
+  test "a linked computer's row names its model in the words that computer's CLI listed", ctx do
+    {scope, read, source} = paired(ctx)
+    project = Path.join(ctx.root, "orchard")
+    File.mkdir_p!(Path.join(project, ".git"))
+    {:ok, folder} = Folders.folder(project, source, ctx.opts)
+
+    row =
+      Map.merge(folder, %{
+        native_id: "thread1",
+        agent: "claude",
+        title: "Check totals",
+        model: "claude-opus-5-5",
+        updated_at: 3,
+        source: "cli",
+        holder: "idle"
+      })
+
+    store = [server: ctx.target]
+
+    assert {:ok, 1} =
+             MachineStore.operation({:catalog, {:page, source, [row], nil, :complete}}, store)
+
+    assert {:ok, %{"rows" => [unnamed]}} = Service.call(scope, read)
+    assert unnamed["model_label"] == "claude-opus-5-5"
+    labels = %{"claude-opus-5-5" => "Opus 5.5"}
+    assert {:ok, 1} = MachineStore.operation({:catalog, {:model_labels, "claude", labels}}, store)
+    assert {:ok, %{"rows" => [named]}} = Service.call(scope, read)
+    assert {named["model_label"], named["effective_model_label"]} == {"Opus 5.5", "Opus 5.5"}
+
+    # The VM keeps no words of its own for a linked computer's models, and
+    # no session of its own names this one, so no row of its own changes.
+    assert {:ok, local} = Repo.coding(:store, server: scope.repo)
+
+    assert {:ok, 0} =
+             MachineStore.operation(
+               {:catalog, {:model_labels, "claude", %{"claude-opus-5-5" => "Elsewhere"}}},
+               server: local
+             )
+
+    assert {:ok, %{"rows" => [^named]}} = Service.call(scope, read)
+  end
+
+  # A Git state is shown, never acted on: the linked computer records it as
+  # a row change at the session's revision, and the home's list takes it
+  # from that computer's change cursor like any other.
+  test "a linked computer's Git state reaches the home's list at the session's revision", ctx do
+    {scope, read, source} = paired(ctx)
+    project = Path.join(ctx.root, "orchard")
+    File.mkdir_p!(Path.join(project, ".git"))
+    {:ok, folder} = Folders.folder(project, source, ctx.opts)
+
+    row =
+      Map.merge(folder, %{
+        native_id: "thread1",
+        agent: "codex",
+        title: "Check totals",
+        model: "orchard-large",
+        updated_at: 3,
+        source: "cli",
+        holder: "idle"
+      })
+
+    store = [server: ctx.target]
+
+    assert {:ok, 1} =
+             MachineStore.operation({:catalog, {:page, source, [row], nil, :complete}}, store)
+
+    assert {:ok, %{"rows" => [listed], "change_cursor" => cursor, "revision" => before}} =
+             Service.call(scope, read)
+
+    git = %{branch: "main", commit: "4e0deb1", changed: 2, worktree: nil}
+    op = {:catalog, {:git, source, listed["task_id"], git}}
+    assert {:ok, :changed} = MachineStore.operation(op, store)
+
+    changes = Map.merge(read, %{"type" => "coding_changes", "cursor" => cursor})
+    assert {:ok, %{"rows" => [changed], "revision" => moved}} = Service.call(scope, changes)
+    assert changed["revision"] == listed["revision"] and moved > before
+
+    assert changed["git"] ==
+             %{"branch" => "main", "commit" => "4e0deb1", "changed" => 2, "worktree" => nil}
+  end
+
+  test "a reconnected computer without current offers cannot receive an invocation", ctx do
+    {scope, read, _} = paired(ctx)
+    peer = TwoEngines.computer(ctx.e)
+    assert peer.connected
+    opts = Keyword.put(ctx.opts, :computers, fn -> {:ok, [%{peer | offers: []}]} end)
+    waiting = track_calls(%{scope | opts: opts})
+
+    assert {:error, :executor_unavailable} = Service.call(waiting, read)
+
+    assert {:ok, _, %{unavailable: [%{reason: :executor_unavailable}]}} =
+             Service.open(ctx.identity, opts)
+
+    refute_received {:sent_to_link, _, _}
+
+    assert {:ok, %{"rows" => []}} = Service.call(scope, read)
+    old = %{peer | offers: Enum.reject(peer.offers, &(&1.id == "coding"))}
+    assert old.offers != []
+    legacy = %{scope | opts: Keyword.put(ctx.opts, :computers, fn -> {:ok, [old]} end)}
+    assert {:error, :unsupported} = Service.call(legacy, read)
+  end
+
+  test "the computer checks its own live grant even before an updated offer reaches the VM",
+       ctx do
+    {scope, read, _} = paired(ctx)
+    Agent.update(ctx.e.switch_agent, fn _ -> Switches.only([]) end)
+    assert {:error, :link_denied} = Service.call(scope, read)
+  end
+
+  test "capacity is measured by the Mac and its explicit default survives disconnect", ctx do
+    {scope, read, _} = paired(ctx)
+    refresh = %{read | "type" => "coding_refresh", "request_id" => "refresh"}
+
+    assert {:ok, %{"code_session_limit" => 4, "total_memory_bytes" => 8_589_934_592}} =
+             Service.call(scope, refresh)
+
+    pick =
+      Map.merge(read, %{
+        "type" => "coding_default",
+        "request_id" => "save",
+        "expected_rev" => 0,
+        "action_window" => scope.window,
+        "clear" => false
+      })
+
+    assert {:ok, %{"revision" => 1, "executor_id" => id}} = Service.call(scope, pick)
+    assert id == ctx.id
+    :ok = TwoEngines.drop_session!(ctx.e)
+    assert {:ok, _, hello} = Service.open(ctx.identity, ctx.opts)
+    assert hello.preference.executor_id == id and hello.always_on_executor_id != id
+    assert {:error, :executor_offline} = Service.call(scope, refresh)
+  end
+
+  defp start_linked(ctx) do
+    {scope, read, _} = paired(ctx)
+    project = Path.join(ctx.root, "project")
+    File.mkdir_p!(Path.join(project, ".git"))
+
+    {:ok, _} =
+      Registry.register(ctx.driver[:registry], {:index, scope.home, scope.owner}, scope.device)
+
+    folders = %{read | "type" => "coding_folders", "request_id" => "f1"}
+    assert {:ok, %{"folders" => folders}} = Service.call(scope, folders)
+
+    assert %{"folder_id" => folder, "revision" => rev} =
+             Enum.find(folders, &(&1["name"] == "project"))
+
+    grant =
+      Map.merge(read, %{
+        "type" => "coding_grant",
+        "request_id" => "grant",
+        "folder_id" => folder,
+        "expected_rev" => rev,
+        "action_window" => scope.window
+      })
+
+    assert {:ok, %{"approved" => true}} = Service.call(scope, grant)
+
+    send_op =
+      Map.merge(grant, %{
+        "intent" => "start",
+        "agent" => "claude",
+        "expected_rev" => 0,
+        "request_id" => "send",
+        "type" => "coding_turn",
+        "text" => "Please check it"
+      })
+
+    assert {:ok, %{"task_id" => id} = receipt} =
+             start_request(scope, read, send_op, ctx[:lose_start])
+
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    {scope, read, receipt, project}
+  end
+
+  defp start_request(scope, _read, send_op, nil), do: Service.call(scope, send_op)
+
+  defp start_request(scope, read, send_op, mode) when mode in [true, :reported] do
+    drop = fn peer, cap, "start", args, actor, opts ->
+      assert {:ok, response} = Computers.call(peer, cap, "start", args, actor, opts)
+
+      if mode == :reported,
+        do: {:ok, %{response | result: %{"error" => "outcome_unknown"}}},
+        else: {:error, :lost_after_accept}
+    end
+
+    lost = %{scope | opts: Keyword.put(scope.opts, :invoke, drop)}
+    assert {:error, :outcome_unknown} = Service.call(lost, send_op)
+    assert {:error, :outcome_unknown} = Service.call(scope, send_op)
+
+    assert {:error, :request_conflict} =
+             Service.call(scope, %{send_op | "text" => "a different request"})
+
+    status = Map.merge(read, %{"type" => "coding_status", "original_request_id" => "send"})
+    assert {:ok, %{"turn_id" => turn} = view} = Service.call(scope, status)
+    assert {:ok, %{"turn_id" => ^turn}} = Service.call(scope, status)
+    never_start_again = fn _, _, _, _, _, _ -> flunk("duplicate dispatch") end
+    duplicate = %{scope | opts: Keyword.put(scope.opts, :invoke, never_start_again)}
+    assert {:ok, %{"turn_id" => ^turn} = saved} = Service.call(duplicate, send_op)
+    refute Map.has_key?(saved, "status")
+    {:ok, view}
+  end
+
+  @tag execution: true, lose_start: true
+  test "checking a lost start reply restores the durable receipt without resending the instruction",
+       ctx do
+    {s, stop, _, _, project} = stop_linked(ctx)
+    assert {:ok, _} = Service.call(s, stop)
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+    assert File.read!(Path.join(project, "starts")) == "opened\n"
+  end
+
+  @tag execution: true, lose_start: :reported
+  test "a linked unknown result stays reconcilable without a second launch", ctx do
+    {s, stop, _, _, project} = stop_linked(ctx)
+    assert {:ok, _} = Service.call(s, stop)
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+    assert File.read!(Path.join(project, "starts")) == "opened\n"
+  end
+
+  @tag execution: true
+  test "the primary validates an explicit linked project, then the Mac checks the folder again",
+       ctx do
+    {scope, read, _} = paired(ctx)
+    File.mkdir_p!(Path.join(ctx.root, "sample"))
+    opts = %{"action_window" => scope.window, "expected_rev" => 0}
+    assert {:ok, %{"folders" => rows}} = Service.call(scope, %{read | "type" => "coding_folders"})
+    %{"folder_id" => folder, "revision" => rev} = Enum.find(rows, &(&1["name"] == "sample"))
+    base = read |> Map.merge(opts) |> Map.put("folder_id", folder)
+
+    grant =
+      Map.merge(base, %{"type" => "coding_grant", "expected_rev" => rev, "request_id" => "folder"})
+
+    assert {:ok, _} = Service.call(scope, grant)
+
+    create =
+      Map.merge(base, %{
+        "type" => "coding_project_create",
+        "label" => "Linked",
+        "request_id" => "project"
+      })
+
+    assert {:ok, %{"project_id" => id}} = Service.call(scope, create)
+
+    turn =
+      Map.merge(base, %{
+        "type" => "coding_turn",
+        "intent" => "start",
+        "request_id" => "project-send",
+        "project_id" => id,
+        "project_revision" => 1,
+        "agent" => "claude",
+        "text" => "test"
+      })
+
+    assert {:ok, %{"project_id" => ^id, "task_id" => task}} = Service.call(scope, turn)
+
+    assert {:ok, %{"rows" => [%{"task_id" => ^task}]}} =
+             Service.call(scope, Map.put(read, "project_id", id))
+
+    assert {:ok, other, _} = Service.open(ctx.identity, ctx.opts)
+
+    assert {:ok, %{"project_id" => ^id}} =
+             Service.call(
+               other,
+               Map.merge(read, %{
+                 "type" => "coding_status",
+                 "original_request_id" => "project-send"
+               })
+             )
+
+    assert {:error, :continue_required} =
+             Service.call(scope, %{
+               read
+               | "type" => "coding_projects",
+                 "executor_id" => scope.local_id,
+                 "binding_revision" => scope.binding_revision
+             })
+
+    GenServer.cast(ctx.index, {:linked_access, false})
+  end
+
+  @tag execution: true
+  test "a linked accepted turn survives a dropped connection and an answer resolves the VM inbox once",
+       ctx do
+    {scope, read, r, project} = start_linked(ctx)
+    inbox = %{read | "type" => "coding_inbox", "request_id" => "inbox"}
+    assert {:ok, %{"notices" => [%{"kind" => "request"}]}} = Service.call(scope, inbox)
+    :ok = TwoEngines.drop_session!(ctx.e)
+    :ok = reconnect_executor(ctx.e)
+
+    lookup =
+      Map.merge(read, %{
+        "type" => "coding_status",
+        "request_id" => "recover",
+        "original_request_id" => "send"
+      })
+
+    assert {:ok, %{"status" => "needs_input", "task_id" => id}} = Service.call(scope, lookup)
+    assert id == r["task_id"]
+    open = Map.merge(read, %{"type" => "coding_open", "task_id" => id})
+    assert {:ok, %{"pending" => [card], "revision" => rev}} = Service.call(scope, open)
+
+    answer =
+      Map.merge(open, %{
+        "type" => "coding_answer",
+        "turn_id" => r["turn_id"],
+        "decision_id" => card["decision_id"],
+        "digest" => card["digest"],
+        "choice_id" => hd(card["choices"])["id"],
+        "action_window" => scope.window,
+        "expected_rev" => rev
+      })
+
+    assert {:ok, %{"accepted" => true}} = Service.call(scope, answer)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert {:ok, %{"notices" => [%{"kind" => "completed"}]}} = Service.call(scope, inbox)
+    assert {:ok, %{"notices" => [%{"kind" => "completed"}]}} = Service.call(scope, inbox)
+    assert File.read!(Path.join(project, "starts")) == "opened\n"
+
+    assert {:ok, []} =
+             MachineStore.operation({:journal, {:pending, scope.home}}, server: ctx.target)
+  end
+
+  defp stop_linked(ctx) do
+    {s, read, r, project} = start_linked(ctx)
+    open = Map.merge(read, %{"type" => "coding_open", "task_id" => r["task_id"]})
+    assert {:ok, %{"revision" => rev}} = Service.call(s, open)
+
+    stop =
+      Map.merge(open, %{
+        "type" => "coding_cancel",
+        "request_id" => "stop",
+        "turn_id" => r["turn_id"],
+        "expected_rev" => rev,
+        "action_window" => s.window
+      })
+
+    lookup =
+      Map.merge(read, %{
+        "type" => "coding_status",
+        "request_id" => "stop_lookup",
+        "original_request_id" => "stop"
+      })
+
+    {s, stop, lookup, %{read | "type" => "coding_inbox"}, project}
+  end
+
+  # The authenticated connection is up before the primary has the
+  # execution computer's current permissions.
+  defp reconnect_executor(engines) do
+    :ok = TwoEngines.reconnect!(engines)
+    offers = TwoEngines.await_offers(engines)
+    assert Enum.any?(offers, &(&1.id == "coding" and &1.state == :on))
+    :ok
+  end
+
+  defp unplug(ctx, s) do
+    # The production Computers view keeps the last advertised offers on disk.
+    peer = %{TwoEngines.computer(ctx.e) | connected: false}
+    :ok = TwoEngines.drop_session!(ctx.e)
+    %{s | opts: Keyword.put(s.opts, :computers, fn -> {:ok, [peer]} end)}
+  end
+
+  defp track_calls(s) do
+    owner = self()
+
+    invoke = fn peer, cap, op, args, actor, opts ->
+      send(owner, {:sent_to_link, op, args["actor"]})
+      Computers.call(peer, cap, op, args, actor, opts)
+    end
+
+    %{s | opts: Keyword.put(s.opts, :invoke, invoke)}
+  end
+
+  @tag execution: true
+  test "Stop survives a lost link and reaches the exact turn before the first catch-up", ctx do
+    {s, stop, lookup, inbox, project} = stop_linked(ctx)
+    offline = unplug(ctx, s)
+    task = stop["task_id"]
+    turn = stop["turn_id"]
+
+    assert {:ok, %{"status" => "stop_pending", "task_id" => ^task, "turn_id" => ^turn} = pending} =
+             Service.call(offline, stop)
+
+    assert {:ok, ^pending} = Service.call(offline, stop)
+    assert {:ok, ^pending} = Service.call(offline, lookup)
+    assert {:error, :request_conflict} = Service.call(offline, %{stop | "turn_id" => "other"})
+
+    assert {:error, :executor_offline} =
+             Service.call(offline, %{lookup | "original_request_id" => "send"})
+
+    :ok = reconnect_executor(ctx.e)
+    assert {:ok, next, _} = Service.open(ctx.identity, ctx.opts)
+    assert next.window != s.window
+    watched = track_calls(next)
+    assert {:ok, _} = Service.call(watched, inbox)
+    assert_receive {:sent_to_link, first, actor}
+    assert first == "cancel" and actor == s.actor
+    assert_receive {:coding_activity, _, ^task, :interrupted}, 15_000
+
+    assert {:ok, %{"notices" => [%{"kind" => "stopped", "turn_id" => ^turn}]}} =
+             Service.call(watched, inbox)
+
+    assert {:ok, %{"status" => "stopped", "turn_id" => ^turn}} = Service.call(watched, lookup)
+    refute_received {:sent_to_link, "cancel", _}
+    assert File.read!(Path.join(project, "starts")) == "opened\n"
+  end
+
+  @tag execution: true
+  test "a catch-up racing a Stop reply shares the same decision", ctx do
+    {s, stop, _, inbox, _} = stop_linked(ctx)
+    owner = self()
+
+    delayed = fn peer, cap, "cancel", args, actor, opts ->
+      result = Computers.call(peer, cap, "cancel", args, actor, opts)
+      send(owner, {:stop_sent, self()})
+
+      receive do
+        :release_stop_reply -> result
+      after
+        15_000 -> flunk("the catch-up never ran")
+      end
+    end
+
+    slow =
+      Task.async(fn ->
+        Service.call(%{s | opts: Keyword.put(s.opts, :invoke, delayed)}, stop)
+      end)
+
+    assert_receive {:stop_sent, sender}, 10_000
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+    assert {:ok, %{"notices" => [%{"kind" => "stopped"}]}} = Service.call(s, inbox)
+    send(sender, :release_stop_reply)
+    assert {:ok, %{"status" => "stopped"} = receipt} = Task.await(slow, 10_000)
+    assert {:ok, ^receipt} = Service.call(s, stop)
+  end
+
+  @tag execution: true
+  test "a fresh offer arriving before the old watch fails drains one pending Stop first", ctx do
+    {scope, stop, _, _, _} = stop_linked(ctx)
+    owner = self()
+    registry = :"code_reconnecting_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+
+    invoke = fn
+      _peer, _cap, "watch", _args, _actor, _opts ->
+        send(owner, {:pending_watch, self()})
+
+        receive do
+          :lost_connection -> {:error, :connection_lost}
+        after
+          15_000 -> flunk("the simulated connection never dropped")
+        end
+
+      peer, cap, op, args, actor, opts ->
+        send(owner, {:during_reconnect, op})
+        Computers.call(peer, cap, op, args, actor, opts)
+    end
+
+    opts = Keyword.merge(ctx.opts, name: nil, registry: registry, invoke: invoke)
+    follower = start_supervised!({Follow, opts})
+    assert_receive {:pending_watch, first}, 10_000
+    offline = unplug(ctx, scope)
+    assert {:ok, %{"status" => "stop_pending"}} = Service.call(offline, stop)
+    :ok = reconnect_executor(ctx.e)
+
+    # The new offer is visible before the old transport reports its loss.
+    for _ <- 1..3, do: :ok = Follow.reconcile(registry: registry)
+    assert map_size(:sys.get_state(follower).jobs) == 1
+    send(first, :lost_connection)
+    assert_receive {:during_reconnect, "cancel"}, 10_000
+    assert_receive {:pending_watch, second}, 10_000
+    refute first == second
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+    assert map_size(:sys.get_state(follower).jobs) == 1
+    refute_received {:during_reconnect, _}
+  end
+
+  @tag execution: true
+  test "a restarted VM sends the original phone's pending Stop before restoring the desktop watch",
+       ctx do
+    {phone, stop, _, _, _} = stop_linked(ctx)
+    identity = %{ctx.identity | device: "desktop", client: :desktop}
+    assert {:ok, desktop, _} = Service.open(identity, ctx.opts)
+
+    consent =
+      Map.merge(Map.take(stop, ~w(coding_v executor_id binding_revision)), %{
+        "type" => "coding_continue",
+        "request_id" => "other",
+        "expected_rev" => 0,
+        "action_window" => desktop.window
+      })
+
+    assert {:ok, _} = Service.call(desktop, consent)
+    offline = unplug(ctx, phone)
+    assert {:ok, %{"status" => "stop_pending"}} = Service.call(offline, stop)
+    assert :ok = stop_supervised(Repo)
+
+    repo =
+      start_supervised!(
+        {Repo,
+         name: nil,
+         enabled: true,
+         coding_store: ctx.local,
+         database_path: Path.join(ctx.root, "home.db")}
+      )
+
+    assert {:ok, [%{device: "desktop"}]} = Repo.coding(:watch_bindings, server: repo)
+    :ok = reconnect_executor(ctx.e)
+    observed = track_calls(desktop)
+    registry = :"code_restarted_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+
+    start_supervised!(
+      {Follow, Keyword.merge(observed.opts, name: nil, repo: repo, registry: registry)}
+    )
+
+    assert_receive {:sent_to_link, op, actor}, 10_000
+    assert op == "cancel" and actor == phone.actor
+    assert_receive {:following, 3, _}, 15_000
+
+    assert {:ok, [%{kind: "stopped", turn_id: turn}]} =
+             Repo.coding({:notices, phone.home, "main", 0}, server: repo)
+
+    assert turn == stop["turn_id"]
+    refute_received {:sent_to_link, "cancel", _}
+  end
+
+  @tag execution: true
+  test "losing the Stop reply reconciles the terminal result without restarting the turn", ctx do
+    {s, stop, lookup, inbox, project} = stop_linked(ctx)
+
+    invoke = fn peer, cap, "cancel", args, actor, opts ->
+      assert {:ok, _} = Computers.call(peer, cap, "cancel", args, actor, opts)
+      {:error, :connection_lost}
+    end
+
+    drop_reply = %{s | opts: Keyword.put(s.opts, :invoke, invoke)}
+    assert {:ok, %{"status" => "stop_pending"}} = Service.call(drop_reply, stop)
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+    assert {:ok, %{"notices" => [%{"kind" => "stopped"}]}} = Service.call(s, inbox)
+    assert {:ok, %{"status" => "stopped"}} = Service.call(s, lookup)
+    assert File.read!(Path.join(project, "starts")) == "opened\n"
+  end
+
+  @tag execution: true
+  test "a Stop the linked computer never answers does not hold back its journal", ctx do
+    {s, stop, _, inbox, _} = stop_linked(ctx)
+    task = stop["task_id"]
+    offline = unplug(ctx, s)
+    assert {:ok, %{"status" => "stop_pending"}} = Service.call(offline, stop)
+    :ok = reconnect_executor(ctx.e)
+    assert {:ok, next, _} = Service.open(ctx.identity, ctx.opts)
+    owner = self()
+
+    unanswered = fn
+      _peer, _cap, "cancel", _args, _actor, _opts ->
+        send(owner, :stop_unanswered)
+        {:error, :connection_lost}
+
+      peer, cap, op, args, actor, opts ->
+        Computers.call(peer, cap, op, args, actor, opts)
+    end
+
+    stuck = %{next | opts: Keyword.put(next.opts, :invoke, unanswered)}
+
+    open =
+      Map.merge(inbox, %{"type" => "coding_open", "request_id" => "reopen", "task_id" => task})
+
+    assert {:ok, %{"pending" => [card], "revision" => rev}} = Service.call(stuck, open)
+
+    answer =
+      Map.merge(open, %{
+        "type" => "coding_answer",
+        "request_id" => "answer",
+        "turn_id" => stop["turn_id"],
+        "decision_id" => card["decision_id"],
+        "digest" => card["digest"],
+        "choice_id" => hd(card["choices"])["id"],
+        "action_window" => next.window,
+        "expected_rev" => rev
+      })
+
+    assert {:ok, %{"accepted" => true}} = Service.call(stuck, answer)
+    assert_receive {:coding_activity, _, ^task, :completed}, 15_000
+
+    log =
+      capture_log(fn ->
+        assert {:ok, %{"notices" => notices}} = Service.call(stuck, inbox)
+        assert [%{"kind" => "completed"}] = Enum.filter(notices, &(&1["kind"] != "request"))
+      end)
+
+    assert_received :stop_unanswered
+    assert log =~ "a queued Stop for #{inbox["executor_id"]} is not delivered yet"
+
+    # Logged when it starts failing and when it ends, not at every exchange.
+    again = capture_log(fn -> assert {:ok, _} = Service.call(stuck, inbox) end)
+    assert_received :stop_unanswered
+    refute again =~ "queued Stop"
+    ended = capture_log(fn -> assert {:ok, _} = Service.call(next, inbox) end)
+
+    assert ended =~
+             "the queued Stop for #{inbox["executor_id"]} that was not delivered is answered"
+  end
+
+  @tag execution: true
+  test "an offline stop cannot be revived by pairing the same device again", ctx do
+    {s, stop, lookup, inbox, _} = stop_linked(ctx)
+    offline = unplug(ctx, s)
+    assert {:ok, %{"status" => "stop_pending"}} = Service.call(offline, stop)
+    assert {:ok, :revoked} = Repo.coding({:revoke_all, s.device}, server: s.repo)
+    :ok = reconnect_executor(ctx.e)
+
+    consent =
+      Map.merge(inbox, %{
+        "type" => "coding_continue",
+        "request_id" => "again",
+        "action_window" => s.window,
+        "expected_rev" => 0
+      })
+
+    assert {:ok, _} = Service.call(s, consent)
+    monitored = track_calls(s)
+    assert {:ok, %{"notices" => [%{"kind" => "request"}]}} = Service.call(monitored, inbox)
+    assert {:error, :previously_rejected} = Service.call(monitored, lookup)
+    refute_received {:sent_to_link, "cancel", _}
+  end
+
+  @tag execution: true
+  test "a stale Stop cannot cancel work after its revision changes", ctx do
+    {s, stop, lookup, inbox, _} = stop_linked(ctx)
+    offline = unplug(ctx, s)
+    stale = %{stop | "expected_rev" => stop["expected_rev"] - 1}
+    assert {:ok, %{"status" => "stop_pending"}} = Service.call(offline, stale)
+    :ok = reconnect_executor(ctx.e)
+    assert {:ok, %{"notices" => [%{"kind" => "request"}]}} = Service.call(s, inbox)
+    assert {:error, :previously_rejected} = Service.call(s, lookup)
+    assert {:ok, _} = Service.call(s, %{stop | "request_id" => "verified_stop"})
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+  end
+
+  @tag execution: true
+  test "a linked owner can inspect and acknowledge changed startup files on the executor", ctx do
+    {scope, req, r, project} = start_linked(ctx)
+    task = r["task_id"]
+
+    assert {:ok, %{"folder_id" => folder, "revision" => rev}} =
+             Service.call(scope, Map.merge(req, %{"type" => "coding_open", "task_id" => task}))
+
+    File.mkdir_p!(Path.join(project, ".claude"))
+    File.write!(Path.join(project, ".claude/settings.local.json"), ~s({"permissions":{}}))
+
+    stop =
+      Map.merge(req, %{
+        "type" => "coding_cancel",
+        "request_id" => "cancel",
+        "expected_rev" => rev,
+        "action_window" => scope.window,
+        "task_id" => task,
+        "turn_id" => r["turn_id"]
+      })
+
+    assert {:ok, _} = Service.call(scope, stop)
+    assert_receive {:coding_activity, _, ^task, :interrupted}, 15_000
+    inspect_cfg = Map.merge(req, %{"type" => "coding_configuration", "folder_id" => folder})
+
+    assert {:ok,
+            %{
+              "pending" => true,
+              "changes" => [%{"name" => ".claude/settings.local.json"}],
+              "revision" => current,
+              "digest" => hash
+            }} =
+             Service.call(scope, inspect_cfg)
+
+    confirm =
+      Map.merge(inspect_cfg, %{
+        "type" => "coding_acknowledge",
+        "request_id" => "ack",
+        "action_window" => scope.window,
+        "expected_rev" => current,
+        "digest" => hash
+      })
+
+    assert {:ok, %{"accepted" => true}} = Service.call(scope, confirm)
+    assert {:ok, %{"pending" => false}} = Service.call(scope, inspect_cfg)
+  end
+
+  @tag execution: true
+  test "one standing watch delivers a linked question and result with both apps closed", ctx do
+    {scope, req, r, _} = start_linked(ctx)
+    task = r["task_id"]
+    registry = :"code_follow_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    key = {:index, scope.home, scope.owner}
+    {:ok, _} = Registry.register(registry, key, :desktop)
+    follow = start_supervised!({Follow, Keyword.merge(ctx.opts, name: nil, registry: registry)})
+    assert_receive {:coding_cursor, host, 1}, 15_000
+    assert host == ctx.id
+    assert_receive {:following, 1, _}, 10_000
+    assert {:ok, [question]} = Repo.coding({:notices, scope.home, "main", 0}, server: scope.repo)
+    assert question.kind == "request" and question.task_id == task
+
+    assert length(
+             Registry.lookup(ctx.driver[:registry], key)
+             |> Enum.filter(&(elem(&1, 1) == :watch))
+           ) == 1
+
+    :ok =
+      Activity.progress(%{scope | executor_id: host, opts: ctx.driver}, %{task_id: task}, %{
+        desktop: 77
+      })
+
+    assert_receive {:coding_progress, ^host, ^task, 77}, 10_000
+    assert_receive {:following, 1, _}, 10_000
+
+    assert {:ok, %{"revision" => rev}} =
+             Service.call(scope, Map.merge(req, %{"type" => "coding_open", "task_id" => task}))
+
+    cancel =
+      Map.merge(req, %{
+        "type" => "coding_cancel",
+        "request_id" => "stop",
+        "task_id" => task,
+        "turn_id" => r["turn_id"],
+        "expected_rev" => rev,
+        "action_window" => scope.window
+      })
+
+    assert {:ok, _} = Service.call(scope, cancel)
+    assert_receive {:coding_cursor, ^host, 3}, 15_000
+    assert {:ok, [result]} = Repo.coding({:notices, scope.home, "main", 0}, server: scope.repo)
+    assert result.kind == "stopped" and result.turn_id == r["turn_id"]
+    assert_receive {:following, 3, _}, 10_000
+
+    assert {:ok, []} =
+             MachineStore.operation({:journal, {:pending, scope.home}}, server: ctx.target)
+
+    assert Process.alive?(follow)
+  end
+
+  @tag execution: true
+  test "withdrawing permission at the execution computer stops its remote work", ctx do
+    {_scope, _read, receipt, project} = start_linked(ctx)
+    Agent.update(ctx.e.switch_agent, fn _ -> Switches.only([]) end)
+    GenServer.cast(ctx.index, {:linked_access, false})
+    assert_receive {:coding_activity, _, task, :interrupted}, 15_000
+    assert task == receipt["task_id"]
+    refute File.exists?(Path.join(project, "answers"))
+  end
+
+  test "a lost target is never substituted and a stale reply cannot be published", ctx do
+    {scope, read, _} = paired(ctx)
+    :ok = TwoEngines.drop_session!(ctx.e)
+    assert %{connected: false, offers: []} = TwoEngines.computer(ctx.e)
+    assert {:error, :executor_offline} = Service.call(scope, read)
+    refute Service.permitted?(scope, ctx.id)
+  end
+end

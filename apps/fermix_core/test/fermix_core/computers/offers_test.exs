@@ -35,6 +35,18 @@ defmodule FermixCore.Computers.OffersTest do
     |> Map.new(&{&1.id, {&1.state, &1.sentence || &1.detail}})
   end
 
+  test "coding requires a local permission and an identified executor, never files or chat access" do
+    detail = "1.ex_" <> String.duplicate("a", 32) <> ".17.00"
+    gear = Keyword.put(@mac, :coding, detail)
+    assert {:on, ^detail} = states(gear)["coding"]
+    assert {:off, _} = states(gear, Switches.only([:files_and_shell]))["coding"]
+    assert {:off, _} = states(gear, Keyword.put(@all_on, :enabled, false))["coding"]
+    assert {:unavailable, _} = states(@mac)["coding"]
+    encoded = Offers.compute(Offers.modules(), @all_on, Facts.read(gear))
+    assert {:ok, raw, _} = Offers.encode(encoded)
+    assert {:ok, ^encoded} = Offers.decode(raw)
+  end
+
   describe "compute" do
     test "an Apple silicon Mac with everything on offers all of it, the shell and the screen with its mode" do
       assert states(@mac) == %{
@@ -44,7 +56,8 @@ defmodule FermixCore.Computers.OffersTest do
                "computer_use" => {:on, "standard"},
                "imessage" => {:on, nil},
                "history" => {:on, nil},
-               "places" => {:on, nil}
+               "places" => {:on, nil},
+               "coding" => {:unavailable, "Code is unavailable on this computer."}
              }
     end
 

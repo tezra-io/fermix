@@ -40,6 +40,7 @@ defmodule FermixCore.Capabilities.Activity do
     "web_fetch" => "Reading a web page",
     "web_search" => "Searching the web",
     "place_search" => "Looking up places",
+    "coding_brief" => "Checking shared project summaries",
     "recall_activity" => "Looking back at what you were working on",
     "voice_call_context" => "Going over what was said on the call",
     "tool_result_recall" => "Going back over an earlier result",

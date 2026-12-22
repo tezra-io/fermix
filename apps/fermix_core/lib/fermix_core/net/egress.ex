@@ -152,6 +152,10 @@ defmodule FermixCore.Net.Egress do
                  "name or an IPv4 address, with no credentials, path or query " <>
                  "(the value is not shown)"
 
+  @doc "Every key the section takes (`Setup.SettingsRegistry`)."
+  @spec config_keys() :: [String.t(), ...]
+  def config_keys, do: @config_keys
+
   @doc """
   Validates the `[fermix_core.network]` section and returns it as the keyword
   the application environment holds.

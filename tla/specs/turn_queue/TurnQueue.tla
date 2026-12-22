@@ -58,12 +58,12 @@
 (* One step = one indivisible thing in the code: one Queue callback, or   *)
 (* one step of the turn task between two calls into another process.     *)
 (***************************************************************************)
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/queue.ex @ 1fb063fcbb17
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/queue.ex @ 5d097047b444
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/queue_supervisor.ex @ 6bd48b7f67a7
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/stopper.ex @ 3f42aedf7399
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/typing.ex#with_indicator,stop_typing_loop @ 4e91ea3d2f7d
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/draft_stream.ex#start_link @ c185d3d497b1
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/application.ex @ a23a096fc569
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/application.ex @ b498084620f9
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/acp/peer.ex#@moduledoc,handle_info,start_prompt,hand_off,watch_queue,ingest,handle_ingest,apply_turn_result,cancel_turn,cancel_prompt_request,stop_turn,settle_queue_down,close_turn,demonitor_queue,apply_if_open @ 37fc57942bd1
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/acp/session.ex#start_turn,clear_turn,turn_open?,put_queue_ref,queue_ref,queue @ ad21422f117f
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway.ex#ingest,do_deliver_to_agent @ a988106fa5ca
@@ -411,6 +411,8 @@ LoopOk(m) ==
     /\ MoveTo(m, IF Fresh(m) THEN "fresh" ELSE "done")
     /\ QueueUnchanged /\ UNCHANGED <<holding, outcomes, shown, history>>
 
+\* A private project answer bypasses draft sealing. Only its requesting
+\* app receives the text. Commit(m) records the marker for the same m.
 \* deliver_final/2 (queue.ex:547): the user now has the full reply.
 Deliver(m) ==
     /\ pc[m] = "fresh"

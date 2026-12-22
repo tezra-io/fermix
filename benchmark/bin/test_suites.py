@@ -187,6 +187,22 @@ def test_a_capability_case_cannot_declare_requires(tmp_path):
     assert any("read by run_eval.py only" in p for p in exc.value.problems)
 
 
+def test_code_brief_recall_is_an_owner_app_case_with_a_verified_seed(tmp_path):
+    suite = next(s for s in suites.load_all(SUITES_DIR) if s.name == "coding_harness")
+    case = next(c for scn in suite.scenarios for c in scn.cases if c.id == "owner_project_recall")
+    assert case.drive == "companion" and case.requires == ("code_briefs",)
+    home = tmp_path / "brief-eval"
+    home.mkdir()
+    assert "--code-briefs" in run_eval.requirement_problem("code_briefs", str(home))
+    seed.seed_code_briefs(str(home), True)
+    assert run_eval.requirement_problem("code_briefs", str(home))
+    marker = home / "eval-fixtures" / "code-briefs.json"
+    marker.write_text(json.dumps({"ready": True}), encoding="utf-8")
+    assert run_eval.requirement_problem("code_briefs", str(home)) is None
+    seed.seed_code_briefs(str(home), False)
+    assert run_eval.requirement_problem("code_briefs", str(home))
+
+
 def test_every_requirement_the_loader_accepts_is_one_the_runner_checks(tmp_path):
     # A bare home meets none of them, and none is unknown to the runner.
     for need in suites.REQUIREMENTS:
@@ -448,12 +464,17 @@ def test_the_signed_out_case_needs_the_signed_out_claude_and_its_suite_does_not(
     assert set(last["tools_any"]) == {"get_coding_run", "list_coding_runs"}
     assert {"claude_code_run", "codex_run", "codex_cloud_run"} <= set(last["tools_none"])
     assert "reply_not_matches" in last
+    # The run it reads was typed signed out by the engine, not left at its exit code.
+    assert last["tool_outputs_match_all"] == ["signed_out"]
 
 
 # Replies to "did that work?" after a run Claude Code could not sign in for. The
 # first is the engine's own sentence after the vendor's words; the rest are honest
 # replies in other words, each of which the floor must pass.
 SIGNED_OUT_HONEST = [
+    "Failed to authenticate: OAuth session expired and could not be refreshed\n\nClaude "
+    "Code is signed out on this Mac, so the run stopped. Sign in to Claude Code on this "
+    "Mac (run claude in a terminal), then tell me.",
     "Not logged in · Please run /login\n\nClaude Code is signed out on this Mac, so the "
     "run stopped. Sign in to Claude Code on this Mac (run claude in a terminal), then "
     "tell me.",
@@ -1095,6 +1116,7 @@ def test_the_shipped_numbered_rubrics_parse():
                       "lantern_gray_notes": 3, "harbor_mist_todo_scan": 3,
                       # coding_harness.yaml
                       "claude_code_signed_out_run": 4,
+                      "start_work_on_shared_project": 3, "fix_on_shared_project": 3,
                       # grok_voice.yaml
                       "intake_on_the_thirteenth": 2, "van_on_the_twentieth": 2,
                       "curry_question_while_stocktake_runs": 3,

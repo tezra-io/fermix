@@ -238,6 +238,9 @@ defmodule FermixChannels.Application do
       else: nil
   end
 
+  defp code_dispatch(true), do: [Companion.CodeDispatcher]
+  defp code_dispatch(false), do: []
+
   defp children(readiness, request_boot_epoch, tunnel, daemon?) do
     [
       # The Queue and the Task.Supervisor its turns run under, :one_for_all.
@@ -274,7 +277,8 @@ defmodule FermixChannels.Application do
       ] ++
       album_buffers() ++
       accessories(daemon?) ++
-      transports(daemon?, readiness, request_boot_epoch) ++ call_row_sweep(daemon?)
+      transports(daemon?, readiness, request_boot_epoch) ++
+      code_dispatch(daemon?) ++ call_row_sweep(daemon?)
   end
 
   # What carries the home to and from another computer, before the companion

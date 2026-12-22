@@ -1,0 +1,455 @@
+defmodule FermixChannels.Companion.CodeChannel do
+  @moduledoc """
+  Dedicated first-party companion scope. No chat subscription, gateway
+  dispatch, general RPC, proposal inbox or arbitrary command surface. The
+  connection owns its socket and subscriptions, never a paid turn.
+
+  The sessions the app has open are kept with the binding they were opened
+  under, so a connection that ends, however it ends, closes each one: no
+  tail or live-list read outlives the app that asked for it.
+  """
+  require Logger
+
+  alias FermixChannels.Companion.Inbox
+  alias FermixCore.Coding.Home.Alert
+  alias FermixCore.Coding.Home.Service
+  alias FermixCore.Coding.Protocol
+
+  @in_flight 8
+  @budget 1_048_576
+  # Leave space for every in-flight reply before handing more bytes to
+  # the socket. A stalled reader can resubscribe from its durable cursor.
+  @send_limit @budget - @in_flight * 32_768
+
+  @doc "Capability discovery alone starts no store, watcher or provider."
+  @spec advertise(map(), map(), pos_integer(), term()) :: map()
+  def advertise(
+        %{"role" => "primary"} = hello,
+        %{caller: :independent, scope: :all, code_device: {:desktop, _}} = state,
+        version,
+        caps
+      )
+      when is_integer(version) do
+    if Protocol.offered?(caps, :companion, version) and Protocol.available?(state.coding_opts) and
+         state.move_in_progress.() == :none do
+      offer = %{"version" => Protocol.version()}
+
+      offer =
+        if get_in(caps, ["coding", "notices_v"]) == 1,
+          do: Map.put(offer, "notices_v", 1),
+          else: offer
+
+      Map.put(hello, "caps", %{"coding" => offer})
+    else
+      hello
+    end
+  end
+
+  def advertise(hello, _, _, _) when is_map(hello), do: hello
+
+  @spec open(map(), pos_integer(), pos_integer(), term()) :: {:ok, map()} | {:error, term()}
+  def open(%{caller: :independent, code_device: {client, id}} = state, version, epoch, notices)
+      when client in [:phone, :desktop] and is_binary(id) and version >= 8 and is_integer(epoch) do
+    identity = %{device: id, client: client, role: :primary, owner: "main", caller: :independent}
+    opts = state.coding_opts |> Keyword.put(:epoch, epoch) |> attachments(state)
+
+    with true <- Protocol.available?(opts),
+         {:ok, pairing} <- pairing(state, notices),
+         {:ok, scope, hello} <-
+           Service.open(identity, Keyword.put(opts, :notice_pairing, pairing)),
+         hello = if(pairing, do: Map.put(hello, :notices_v, 1), else: hello),
+         :ok <- :inet.setopts(state.socket, high_watermark: @budget, low_watermark: 131_072),
+         :ok <- subscribe(scope, state),
+         :ok <- send_frame(state, Map.merge(hello, %{type: "coding_hello", primary_epoch: epoch})) do
+      code = %{scope: scope, pending: %{}, opened: %{}, watches: %{}}
+      {:ok, %{state | version: version, scope: :code, code: code}}
+    else
+      false -> {:error, :unavailable}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def open(_, _, _, _), do: {:error, :not_authorized}
+
+  # Files a Code message names come from the owner's media store, the one
+  # the chat's attachments use, only while it runs and only from an app on
+  # this computer. History reads the names of the store's copies on every
+  # channel from the computer's own copies folder, so no app is sent their
+  # paths.
+  defp attachments(opts, %{inbox: nil}), do: opts
+  defp attachments(opts, %{takes_files: false}), do: opts
+
+  defp attachments(opts, %{inbox: inbox}) do
+    case Inbox.offer(inbox) do
+      {:ok, %{"max_bytes" => max}} ->
+        Keyword.put(opts, :attachments, %{max_bytes: max, copy: &Inbox.copy(inbox, &1)})
+
+      {:error, :store_not_running} ->
+        opts
+    end
+  end
+
+  defp pairing(_, nil), do: {:ok, nil}
+  defp pairing(%{code_device: {:desktop, id}}, 1), do: {:ok, Protocol.digest(%{desktop: id})}
+
+  defp pairing(%{code_device: {:phone, _}, code_pairing: value}, 1) when is_binary(value),
+    do: {:ok, value}
+
+  defp pairing(_, _), do: {:error, :unsupported_notice_version}
+
+  defp subscribe(scope, state) do
+    registry = Keyword.get(state.coding_opts, :registry, FermixCore.Coding.Registry)
+
+    with :ok <- Alert.subscribe(scope),
+         {:ok, _} <- Registry.register(state.registry, {:code, scope.owner}, scope.actor),
+         {:ok, _} <- Registry.register(registry, :clients, scope.device),
+         {:ok, _} <- Registry.register(registry, {:index, scope.home, scope.owner}, scope.client) do
+      :ok
+    end
+  end
+
+  @spec request(binary(), map()) :: {:cont | :stop, map()}
+  def request(line, %{code: code} = state) when is_binary(line) do
+    with :none <- state.move_in_progress.(),
+         {:ok, %{"type" => "coding_" <> _} = msg} <- Jason.decode(line),
+         :ok <- Protocol.validate(msg) do
+      dispatch(code, state, msg)
+    else
+      _ -> close(state, :invalid_request)
+    end
+  end
+
+  defp dispatch(code, state, %{"type" => "coding_open", "request_id" => id} = msg) do
+    key = {msg["executor_id"], msg["task_id"]}
+
+    readers =
+      for {_, %{"type" => "coding_open", "executor_id" => host, "task_id" => id} = req} <-
+            code.pending,
+          not Map.get(req, :detached, false),
+          into: MapSet.new(Map.keys(code.opened)),
+          do: {host, id}
+
+    if MapSet.size(readers) >= 8 and not MapSet.member?(readers, key) do
+      case send_frame(state, Protocol.error(id, :too_many_followed)) do
+        :ok -> {:cont, state}
+        {:error, _} -> {:stop, state}
+      end
+    else
+      task(code, state, msg)
+    end
+  end
+
+  defp dispatch(
+         code,
+         state,
+         %{"type" => "coding_close", "executor_id" => host, "task_id" => id} = msg
+       ) do
+    pending =
+      Map.new(code.pending, fn
+        {ref, %{"type" => type, "task_id" => ^id, "executor_id" => ^host} = r}
+        when type in ~w(coding_open coding_live coding_history coding_decision coding_preview coding_blob) ->
+          {ref, Map.put(r, :detached, true)}
+
+        entry ->
+          entry
+      end)
+
+    code = %{code | opened: Map.delete(code.opened, {host, id}), pending: pending}
+    task(code, %{state | code: code}, msg)
+  end
+
+  defp dispatch(code, state, msg), do: task(code, state, msg)
+
+  defp task(%{pending: pending}, state, msg) when map_size(pending) >= @in_flight do
+    case send_frame(state, Protocol.error(msg["request_id"], :busy)) do
+      :ok -> {:cont, state}
+      {:error, _reason} -> {:stop, state}
+    end
+  end
+
+  defp task(code, state, msg) do
+    scope = code.scope
+    task = Task.Supervisor.async_nolink(state.task_supervisor, fn -> Service.call(scope, msg) end)
+    info = Map.take(msg, ~w(type executor_id task_id request_id binding_revision))
+    {:cont, put_in(state.code.pending[task.ref], info)}
+  end
+
+  @spec handle_info(term(), map()) :: {:noreply, map()} | {:stop, :normal, map()}
+  def handle_info({ref, result}, %{code: code} = state) when is_map_key(code.pending, ref) do
+    Process.demonitor(ref, [:flush])
+    complete(state, ref, result)
+  end
+
+  def handle_info({:DOWN, ref, :process, _, _}, %{code: code} = state)
+      when is_map_key(code.pending, ref),
+      do: complete(state, ref, {:error, :operation_failed})
+
+  def handle_info({:coding_cursor, host, cursor}, %{code: %{scope: s}} = state)
+      when is_binary(s.pairing) do
+    if Service.permitted?(s, host, "coding_events") and state.move_in_progress.() == :none do
+      emit(state, %{type: "coding_inbox_changed", executor_id: host, notice_cursor: cursor})
+    else
+      {:noreply, state}
+    end
+  end
+
+  def handle_info({:coding_notice, %{executor_id: host} = event}, %{code: %{scope: s}} = state)
+      when is_binary(s.pairing) do
+    if Service.permitted?(s, host, "coding_notice") and state.move_in_progress.() == :none do
+      emit(state, Map.put(event, :type, "coding_notice"))
+    else
+      {:noreply, state}
+    end
+  end
+
+  # A tail is one connection's: only the connection whose stream it is
+  # hears where it stands or that it ended.
+  def handle_info(
+        {:coding_tail, host, task, stream, seq},
+        %{code: %{scope: %{stream: stream}}} = state
+      )
+      when is_integer(seq),
+      do: progressed(state, host, task, seq)
+
+  def handle_info(
+        {:coding_tail, host, task, stream, :ended},
+        %{code: %{scope: %{stream: stream}}} = state
+      ),
+      do: changed(state, host, task, :tail_ended)
+
+  def handle_info({:coding_tail, _, _, _, _}, state), do: {:noreply, state}
+
+  def handle_info({:coding_progress, host, task, seq}, state),
+    do: progressed(state, host, task, seq)
+
+  def handle_info({:coding_activity, host, task, status}, state),
+    do: changed(state, host, task, status)
+
+  def handle_info({:coding_index, host}, %{code: code} = state) do
+    cond do
+      not permitted?(state, host) -> {:noreply, state}
+      Map.has_key?(code.watches, host) -> wake(state, host)
+      true -> emit(state, %{type: "coding_changed", executor_id: host})
+    end
+  end
+
+  def handle_info({:coding_refresh, host}, %{code: code} = state) do
+    if Map.has_key?(code.watches, host) and permitted?(state, host),
+      do: resync(state, host),
+      else: {:noreply, state}
+  end
+
+  def handle_info(:coding_revoked, state), do: {:stop, :normal, state}
+  def handle_info(_unrelated, state), do: {:noreply, state}
+
+  defp complete(state, ref, result) do
+    {request, remaining} = Map.pop(state.code.pending, ref)
+    state = put_in(state.code.pending, remaining)
+    finish(state, request, result)
+  end
+
+  defp finish(state, %{rows_for: host, from: from}, result) do
+    case state.code.watches[host] do
+      %{cursor: ^from} = watch -> deliver_rows(state, host, watch, result)
+      _ -> {:noreply, state}
+    end
+  end
+
+  defp finish(state, %{"request_id" => id, detached: true}, _),
+    do: emit(state, Protocol.error(id, :detached))
+
+  defp finish(state, request, result) do
+    id = request["request_id"]
+
+    case result do
+      {:ok, view} ->
+        if Service.permitted?(state.code.scope, request["executor_id"], request["type"]) and
+             state.move_in_progress.() == :none,
+           do:
+             emit(track(state, request, view), %{
+               type: "coding_result",
+               request_id: id,
+               result: view
+             }),
+           else: emit(state, Protocol.error(id, :not_authorized))
+
+      {:error, reason} ->
+        emit(state, Protocol.error(id, reason))
+    end
+  end
+
+  defp track(state, %{"type" => "coding_open", "task_id" => task, "executor_id" => host} = r, _),
+    do: put_in(state.code.opened[{host, task}], r["binding_revision"])
+
+  defp track(state, %{"type" => type, "executor_id" => host, "binding_revision" => binding}, view)
+       when type in ["coding_list", "coding_changes"] do
+    cursor = view["change_cursor"]
+    rev = view["revision"]
+    previous = state.code.watches[host]
+
+    if is_binary(cursor) and (is_nil(previous) or previous.rev <= rev) do
+      put_in(state.code.watches[host], %{
+        binding: binding,
+        cursor: cursor,
+        rev: rev,
+        busy: false,
+        dirty: false
+      })
+    else
+      state
+    end
+  end
+
+  defp track(state, _, _), do: state
+
+  defp permitted?(state, host),
+    do: state.move_in_progress.() == :none and Service.permitted?(state.code.scope, host)
+
+  # An observer holds one cursor and at most one read per executor. A busy
+  # app gets an explicit resync instead of queuing one task per file event.
+  defp wake(%{code: code} = state, host) do
+    case code.watches[host] do
+      nil -> {:noreply, state}
+      %{busy: true} -> {:noreply, put_in(state.code.watches[host].dirty, true)}
+      _ when map_size(code.pending) >= @in_flight -> resync(state, host)
+      watch -> read_rows(state, host, watch)
+    end
+  end
+
+  defp read_rows(state, host, watch) do
+    scope = state.code.scope
+
+    msg = %{
+      "type" => "coding_changes",
+      "coding_v" => Protocol.version(),
+      "cursor" => watch.cursor,
+      "executor_id" => host,
+      "binding_revision" => watch.binding,
+      "request_id" => "subscription"
+    }
+
+    task = Task.Supervisor.async_nolink(state.task_supervisor, fn -> Service.call(scope, msg) end)
+    state = put_in(state.code.pending[task.ref], %{rows_for: host, from: watch.cursor})
+    {:noreply, put_in(state.code.watches[host].busy, true)}
+  end
+
+  # A page has the wire shape, as every `Service.call/2` answer does, and
+  # its frame adds two fields in that shape.
+  defp deliver_rows(state, host, watch, {:ok, page}) do
+    cursor = page["change_cursor"]
+    more = page["more"]
+
+    if is_binary(cursor) and permitted?(state, host) do
+      rev = page["revision"]
+      next = %{watch | cursor: cursor, rev: rev, busy: false, dirty: false}
+      state = put_in(state.code.watches[host], next)
+      frame = Map.merge(page, %{"type" => "coding_rows", "from_cursor" => watch.cursor})
+
+      follow_rows(emit(state, frame), host, watch.dirty and more != true)
+    else
+      resync(state, host)
+    end
+  end
+
+  defp deliver_rows(state, host, _, {:error, _reason}), do: resync(state, host)
+
+  defp follow_rows({:noreply, state}, host, true), do: wake(state, host)
+  defp follow_rows(reply, _, _), do: reply
+
+  defp resync(state, host) do
+    state = update_in(state.code.watches, &Map.delete(&1, host))
+    emit(state, %{type: "coding_changed", executor_id: host, resync: true})
+  end
+
+  @doc """
+  The connection ended: close every session its app had open, as the app's
+  own Close would, in a task of its own so an unanswering computer delays no
+  exit. A close that fails is logged; that session's reads end at their lease.
+  """
+  @spec release(map()) :: :ok
+  def release(%{code: %{opened: opened}}) when map_size(opened) == 0, do: :ok
+
+  def release(%{code: %{scope: scope, opened: opened}, task_supervisor: tasks}) do
+    closes = for {{host, task}, binding} <- opened, do: close_request(host, task, binding)
+    run = fn -> Enum.each(closes, &close_one(scope, &1)) end
+
+    case Task.Supervisor.start_child(tasks, run) do
+      {:ok, _} -> :ok
+      {:error, reason} -> Logger.info("Code sessions left open at disconnect: #{inspect(reason)}")
+    end
+  end
+
+  defp close_request(host, task, binding) do
+    %{
+      "type" => "coding_close",
+      "coding_v" => Protocol.version(),
+      "request_id" => "release",
+      "executor_id" => host,
+      "binding_revision" => binding,
+      "task_id" => task
+    }
+  end
+
+  defp close_one(scope, request) do
+    case Service.call(scope, request) do
+      {:ok, _} -> :ok
+      {:error, reason} -> Logger.info("Code session left open at disconnect: #{inspect(reason)}")
+    end
+  end
+
+  defp close(state, reason) do
+    _written = send_frame(state, Protocol.error(nil, reason))
+    {:stop, state}
+  end
+
+  defp emit(state, frame) do
+    case send_frame(state, frame) do
+      :ok -> {:noreply, state}
+      {:error, :frame_too_large} -> oversized(state, frame)
+      {:error, _reason} -> {:stop, :normal, state}
+    end
+  end
+
+  defp oversized(state, %{"type" => "coding_rows"} = frame),
+    do: resync(state, frame["executor_id"])
+
+  defp oversized(state, %{type: "coding_result", request_id: id}),
+    do: emit(state, Protocol.error(id, :frame_too_large))
+
+  defp oversized(state, _), do: {:stop, :normal, state}
+
+  defp send_frame(state, frame) do
+    with {:ok, line} <- Protocol.encode_event(frame),
+         {:ok, [send_pend: queue]} <- :inet.getstat(state.socket, [:send_pend]),
+         true <- queue + byte_size(line) <= @send_limit do
+      :gen_tcp.send(state.socket, line)
+    else
+      false -> {:error, :reader_stalled}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp progressed(%{code: code} = state, host, task, seq) do
+    if Map.has_key?(code.opened, {host, task}) and permitted?(state, host) do
+      emit(state, %{
+        type: "coding_changed",
+        executor_id: host,
+        task_id: task,
+        seq: seq,
+        status: "progress"
+      })
+    else
+      {:noreply, state}
+    end
+  end
+
+  defp changed(state, host, task, status) do
+    if permitted?(state, host) do
+      said = Protocol.changed_status(status)
+      frame = %{type: "coding_changed", executor_id: host, task_id: task, status: said}
+      with {:noreply, next} <- emit(state, frame), do: wake(next, host)
+    else
+      {:noreply, state}
+    end
+  end
+end

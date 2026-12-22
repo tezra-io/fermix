@@ -25,8 +25,8 @@ defmodule FermixCore.Management.Text do
   # puts a refresh token in `fermix.log` today. Each quote may also be escaped
   # once, because `inspect/1` of a string holding JSON (a parse error's input, a
   # response body) writes `\"key\": \"value\"`.
-  @scrubbers [
-    {~r{(/Users|/home)/[^/\s"']+}, "\\1/[REDACTED:user]"},
+  @user_paths {~r{(/Users|/home)/[^/\s"']+}, "\\1/[REDACTED:user]"}
+  @secrets [
     {~r/([?&](?:t|token|access_token|refresh_token|code|api_key|key)=)[^&\s"']+/i,
      "\\1[REDACTED:token]"},
     {~r/\b(access_token|refresh_token|id_token)(?:\\?"?\s*(?::|=>|=)\s*\\?"?|\\?"\s*,\s*\\?")[^\s"',}\]\[]{8,}/i,
@@ -38,6 +38,7 @@ defmodule FermixCore.Management.Text do
      "\\1=[REDACTED:secret]"},
     {~r/\b[A-Z][A-Z0-9_]{5,}=[^\s"']{8,}/, "[REDACTED:env]"}
   ]
+  @scrubbers [@user_paths | @secrets]
 
   @ellipsis "…"
 
@@ -49,8 +50,17 @@ defmodule FermixCore.Management.Text do
   Removes every secret class M34 §6 excludes from one operator-visible string.
   """
   @spec scrub(String.t()) :: String.t()
-  def scrub(text) when is_binary(text) do
-    Enum.reduce(@scrubbers, RedactingFormatter.redact(text), fn {pattern, replacement}, acc ->
+  def scrub(text) when is_binary(text), do: replaced(text, @scrubbers)
+
+  @doc """
+  Removes the same secrets as `scrub/1` and leaves the user's name in a path,
+  for text shown to the owner whose words it holds.
+  """
+  @spec scrub_secrets(String.t()) :: String.t()
+  def scrub_secrets(text) when is_binary(text), do: replaced(text, @secrets)
+
+  defp replaced(text, scrubbers) do
+    Enum.reduce(scrubbers, RedactingFormatter.redact(text), fn {pattern, replacement}, acc ->
       Regex.replace(pattern, acc, replacement)
     end)
   end

@@ -21,7 +21,7 @@ defmodule FermixCore.Harness.Vendors do
   `:supervised`, and the config-dir overrides to stay hermetic.
   """
 
-  alias FermixCore.CommandRunner
+  alias FermixCore.Coding.Executor.Native
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.Identity
 
@@ -135,7 +135,7 @@ defmodule FermixCore.Harness.Vendors do
       vendor: vendor,
       binary: binary,
       available?: not is_nil(binary),
-      version: version(binary, opts),
+      version: version(vendor, binary, opts),
       auth: auth_state(vendor, opts)
     }
   end
@@ -172,15 +172,31 @@ defmodule FermixCore.Harness.Vendors do
   defp cli("codex"), do: "codex"
   defp cli("claude"), do: "claude"
 
-  defp version(nil, _opts), do: nil
+  @doc "One bounded version line from the resolved CLI in the execution profile."
+  @spec version(String.t(), String.t() | nil, keyword()) :: String.t() | nil
+  def version(vendor, nil, opts) when vendor in @vendors and is_list(opts), do: nil
 
-  defp version(binary, opts) do
-    supervised = Keyword.get(opts, :supervised, true)
+  def version(vendor, binary, opts)
+      when vendor in @vendors and is_binary(binary) and is_list(opts) do
+    case probe_version(vendor, binary, opts) do
+      {:ok, line} -> line
+      {:error, _reason} -> nil
+    end
+  end
+
+  @spec probe_version(String.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
+  def probe_version(vendor, binary, opts)
+      when vendor in @vendors and is_binary(binary) and is_list(opts) do
     timeout = Keyword.get(opts, :version_timeout_ms, @version_timeout_ms)
 
-    case CommandRunner.run(binary, ["--version"], timeout_ms: timeout, supervised: supervised) do
-      {:ok, %{exit: 0, stdout: out}} -> first_line(out)
-      _probe_failed -> nil
+    with {:ok, spec} <-
+           Native.setup(vendor, binary, ["--version"], Keyword.put(opts, :timeout_ms, timeout)),
+         {:ok, %{exit: 0, stdout: out, truncated?: false}} <- Native.run(spec, opts),
+         line when is_binary(line) <- first_line(out) do
+      {:ok, line}
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :unverified_cli}
     end
   end
 
@@ -294,17 +310,8 @@ defmodule FermixCore.Harness.Vendors do
   # use: an operator who exports `CODEX_HOME`/`CLAUDE_CONFIG_DIR` keeps credentials
   # somewhere Fermix's own config never names, and reporting on the default while
   # running against theirs is how readiness comes out green on a host that refuses.
-  defp codex_home(opts) do
-    Keyword.get(opts, :codex_home) || Identity.vendor_config_dir("codex") ||
-      Path.join(home(), ".codex")
-  end
-
-  defp claude_config_dir(opts) do
-    Keyword.get(opts, :claude_config_dir) || Identity.vendor_config_dir("claude") ||
-      Path.join(home(), ".claude")
-  end
-
-  defp home, do: System.user_home!()
+  defp codex_home(opts), do: Identity.profile_dir("codex", opts)
+  defp claude_config_dir(opts), do: Identity.profile_dir("claude", opts)
 
   defp find_executable(opts), do: Keyword.get(opts, :find_executable, &System.find_executable/1)
 end

@@ -15,6 +15,9 @@ defmodule FermixCore.Setup.ConfigStore do
   alias FermixCore.Capabilities.MCP.OAuth.Grant, as: McpGrant
   alias FermixCore.Capabilities.MCP.Secrets, as: McpSecrets
   alias FermixCore.Capabilities.MCP.Supervisor, as: McpSupervisor
+  alias FermixCore.Coding.Home.Briefs
+  alias FermixCore.Coding.Home.BriefScheduler
+  alias FermixCore.Coding.Home.Service, as: CodingService
   alias FermixCore.ComputerHistory.Config, as: ComputerHistoryConfig
   alias FermixCore.Computers.Switches, as: ComputerSwitches
   alias FermixCore.ComputerUse.Config, as: ComputerUseConfig
@@ -28,6 +31,7 @@ defmodule FermixCore.Setup.ConfigStore do
   alias FermixCore.Home.ServerSandbox
   alias FermixCore.Home.Snapshot.Config, as: SnapshotConfig
   alias FermixCore.IMessage
+  alias FermixCore.Meetings.Config, as: MeetingsConfig
   alias FermixCore.Memory.CompactionConfig
   alias FermixCore.Net.Egress
   alias FermixCore.OpenLoops.Config, as: OpenLoopsConfig
@@ -46,6 +50,7 @@ defmodule FermixCore.Setup.ConfigStore do
   alias FermixCore.Setup.RestartState
   alias FermixCore.Setup.SecretStore
   alias FermixCore.Setup.SecretWriter
+  alias FermixCore.Setup.SettingsGeneration
   alias FermixCore.Setup.WebListener
   alias FermixCore.SkillCuration.Config, as: SkillCurationConfig
   alias FermixCore.Tools.Media.Registry, as: MediaRegistry
@@ -85,6 +90,27 @@ defmodule FermixCore.Setup.ConfigStore do
 
   @mobile_keys ~w(enabled iroh mode port bind advertise_mdns streaming max_media_bytes media_store_max_bytes push)
   @mobile_push_keys ~w(enabled team_id key_id key topic environment)
+  # Always On's retired test switch (`retired_always_on/1`).
+  @always_on ~w(fermix_core always_on)
+  # The iMessage key an earlier build wrote, refused by name (`normalize_imessage/1`).
+  @imessage_posture :posture
+  # The values each value guard accepts (`settings_guards/0`): a channel's
+  # streaming opt-in, the one iMessage refuses, Slack's and the phone
+  # channel's modes, and the push environment.
+  @streaming_values ~w(off draft block)
+  @imessage_streaming_refused "draft"
+  @slack_modes ~w(webhook socket)
+  @mobile_modes ~w(listener)
+  @push_environments ~w(development production)
+  # The lists the lax readers read, which leave out a value they do not take
+  # rather than refuse it: the same lists are their guards' domains, so a
+  # newer file's value outside one is named and kept, never dropped unsaid.
+  @web_search_backends ~w(duckduckgo tavily exa parallel brave perplexity firecrawl)a
+  @channel_modes ~w(polling webhook gateway subprocess listener)a
+  @delivery_modes ~w(none origin channel local)
+  @auth_modes ~w(api_key oauth)a
+  @booleans [true, false]
+  @boolean_words ~w(true false)
 
   # What a writer that re-renders the file from its own parse says when the
   # file carries a section the renderer would drop.
@@ -222,7 +248,9 @@ defmodule FermixCore.Setup.ConfigStore do
   @doc """
   Names, once each at warning, the settings this build retired that the boot
   read found in the settings files and dropped (`bootstrap_runtime_config/1`),
-  and forgets them, so a second call names nothing. No load names them. Each engine process calls it once, where its logging is
+  and those a newer Fermix wrote that it ran without
+  (`SettingsGeneration.notice/3`), and forgets them, so a second call names
+  nothing. No load names them. Each engine process calls it once, where its logging is
   in place: an app engine or a source boot once its tree has started
   (`FermixCore.Application`), and every process of a packaged binary in
   `Fermix.CLI.main/1`, after a verb's tree where it starts one. It reads no
@@ -253,13 +281,15 @@ defmodule FermixCore.Setup.ConfigStore do
   # word. The `[mcp.*]` blocks have their own reader, which drops a retired
   # one and names it from the same text (`McpConfig.retired_notices/1`).
   defp loaded(config, machine, opts) do
-    machine = decode_document(text(machine))
+    {machine, machine_newer} = known_document(text(machine), "machine.toml")
+    {home, home_newer} = known_document(text(config), "config.toml")
     :ok = HarnessConfig.machine_file!(get_in(machine, ["fermix_core", "harness"]))
     :ok = BrowserConfig.machine_file!(get_in(machine, ["fermix_core", "browser"]))
-    document = MachineFile.join(decode_document(text(config)), machine)
+    document = MachineFile.join(home, machine)
     {snapshot, retired} = normalize_document(document)
     {snapshot, machine_retired} = with_machine_history(snapshot, machine)
-    retired = retired ++ machine_retired ++ McpConfig.retired_notices(text(config))
+    newer = Enum.reject([home_newer, machine_newer], &is_nil/1)
+    retired = newer ++ retired ++ machine_retired ++ McpConfig.retired_notices(text(config))
 
     with {:ok, checked} <- platform_checked(snapshot, opts),
          do: {:ok, checked, Enum.uniq(retired)}
@@ -283,6 +313,15 @@ defmodule FermixCore.Setup.ConfigStore do
     {snapshot, ComputerHistoryConfig.retired_notices(table)}
   end
 
+  # A settings file as this build reads it (`SettingsGeneration.known/3`):
+  # what a newer Fermix wrote taken out, with the sentence naming it (nil for
+  # none), which only the boot read keeps.
+  defp known_document(contents, file) do
+    document = decode_document(contents)
+    {known, left} = SettingsGeneration.known(document, file)
+    {known, SettingsGeneration.notice(file, SettingsGeneration.stamp(document), left)}
+  end
+
   defp read_settings(file) do
     case File.read(file) do
       {:ok, contents} -> {:ok, contents}
@@ -301,7 +340,10 @@ defmodule FermixCore.Setup.ConfigStore do
   the config lock. Run at every boot before any setting is read
   (`bootstrap_runtime_config/1`, which `config/runtime.exs` calls for the
   daemon and every CLI verb alike), so a boot stopped between the writes is
-  finished by the next. A home that is not there yet has nothing to move.
+  finished by the next. A home that is not there yet has nothing to move,
+  and neither has one whose `config.toml` or `machine.toml` a newer Fermix
+  saved (stamped above `SettingsGeneration.generation/0`): that Fermix placed
+  each key where it reads it, and this build reads both files as they are.
   The machine file's write also rewrites this computer's switches where an
   engine before M97 D27 wrote them (`Computers.Switches.upgrade/2`), once,
   and logs it once; an old key whose value is not a boolean stops the boot
@@ -361,11 +403,19 @@ defmodule FermixCore.Setup.ConfigStore do
   # refusal naming the home the app's engine migrates.
   defp refuse_if_pending(home, server?) do
     with {:ok, config} <- read_named(home_document_path(home)),
-         {:ok, machine} <- read_named(MachineFile.path(home)),
-         homeward = MachineFile.homeward(text(config), machine),
-         machine = homeward.machine || machine,
-         plan = MachineFile.migration(homeward.config || text(config), machine, server?),
-         {:ok, switches} <- upgraded_switches(home, plan.machine || machine) do
+         {:ok, machine} <- read_named(MachineFile.path(home)) do
+      if newer_settings?(config, machine),
+        do: :ok,
+        else: refuse_pending(home, text(config), machine, server?)
+    end
+  end
+
+  defp refuse_pending(home, config, machine, server?) do
+    homeward = MachineFile.homeward(config, machine)
+    machine = homeward.machine || machine
+    plan = MachineFile.migration(homeward.config || config, machine, server?)
+
+    with {:ok, switches} <- upgraded_switches(home, plan.machine || machine) do
       writes = [homeward.config, homeward.machine, plan.machine, plan.config, switches.machine]
       if Enum.all?(writes, &is_nil/1), do: :ok, else: {:error, {:app_managed, home}}
     end
@@ -373,16 +423,34 @@ defmodule FermixCore.Setup.ConfigStore do
 
   defp migrate_locked(home, server?) do
     with {:ok, config} <- read_named(home_document_path(home)),
-         {:ok, machine} <- read_named(MachineFile.path(home)),
-         {:ok, config, machine} <- homeward(home, text(config), machine),
+         {:ok, machine} <- read_named(MachineFile.path(home)) do
+      if newer_settings?(config, machine),
+        do: :ok,
+        else: move_locked(home, text(config), machine, server?)
+    end
+  end
+
+  defp move_locked(home, config, machine, server?) do
+    with {:ok, config, machine} <- homeward(home, config, machine),
          plan = MachineFile.migration(config, machine, server?),
          {:ok, switches} <- upgraded_switches(home, plan.machine || machine),
-         :ok <- write_if(MachineFile.path(home), switches.machine || plan.machine),
-         :ok <- write_if(home_document_path(home), plan.config),
+         :ok <- write_moved(MachineFile.path(home), switches.machine || plan.machine),
+         :ok <- write_moved(home_document_path(home), plan.config),
          :ok <- record_server_sandbox(home, plan) do
       log_notice(switches.notice)
       log_notice(MachineFile.notice(plan))
     end
+  end
+
+  # A file a newer Fermix stamped holds each key where that Fermix reads it,
+  # so the boot moves nothing while either file is newer: this build then
+  # reads both as the settings generation says (`SettingsGeneration.known/2`),
+  # running without what it does not hold in each, and the newer engine finds
+  # every key where it left it.
+  defp newer_settings?(config, machine) do
+    Enum.any?([config, machine], fn contents ->
+      SettingsGeneration.stamp(decode_document(text(contents))) > SettingsGeneration.generation()
+    end)
   end
 
   # This computer's switches as an engine before M97 D27 wrote them,
@@ -401,8 +469,8 @@ defmodule FermixCore.Setup.ConfigStore do
   defp homeward(home, config, machine) do
     plan = MachineFile.homeward(config, machine)
 
-    with :ok <- write_if(home_document_path(home), plan.config),
-         :ok <- write_if(MachineFile.path(home), plan.machine) do
+    with :ok <- write_moved(home_document_path(home), plan.config),
+         :ok <- write_moved(MachineFile.path(home), plan.machine) do
       if notice = MachineFile.homeward_notice(plan.moved), do: Logger.info(notice)
       {:ok, plan.config || config, plan.machine || machine}
     end
@@ -415,8 +483,14 @@ defmodule FermixCore.Setup.ConfigStore do
 
   defp record_server_sandbox(_home, _plan), do: :ok
 
-  defp write_if(_file, nil), do: :ok
-  defp write_if(file, text), do: write_atomic(file, text)
+  # The migration moves keys from one file to the other, so each file it
+  # writes is stamped as a save stamps it (`SettingsGeneration.stamped/3`):
+  # with this build's generation, since it moves nothing out of a newer file
+  # (`newer_settings?/2`).
+  defp write_moved(_file, nil), do: :ok
+
+  defp write_moved(file, text),
+    do: write_atomic(file, SettingsGeneration.stamped(text, %{}, Path.basename(file)))
 
   defp log_notice(nil), do: :ok
   defp log_notice({:info, sentence}), do: Logger.info(sentence)
@@ -542,9 +616,14 @@ defmodule FermixCore.Setup.ConfigStore do
     file = MachineFile.path(home)
 
     case File.read(file) do
-      {:ok, contents} -> {:ok, contents |> decode_document() |> get_in(String.split(table, "."))}
-      {:error, :enoent} -> {:ok, nil}
-      {:error, reason} -> {:error, {:config, file, reason}}
+      {:ok, contents} ->
+        {:ok, contents |> known_table("machine.toml") |> get_in(String.split(table, "."))}
+
+      {:error, :enoent} ->
+        {:ok, nil}
+
+      {:error, reason} ->
+        {:error, {:config, file, reason}}
     end
   end
 
@@ -580,7 +659,13 @@ defmodule FermixCore.Setup.ConfigStore do
 
     case File.read(file) do
       {:ok, text} ->
-        with :ok <- write_atomic(file, ConfigText.drop_tables(text, table)),
+        dropped = ConfigText.drop_tables(text, table)
+
+        with :ok <-
+               write_atomic(
+                 file,
+                 SettingsGeneration.stamped(dropped, decode_document(text), "machine.toml")
+               ),
              do: persisted_baseline(home)
 
       {:error, :enoent} ->
@@ -602,15 +687,20 @@ defmodule FermixCore.Setup.ConfigStore do
       end
 
     with {:ok, text} <- contents,
-         text =
+         put =
            Enum.reduce(pairs, text, fn {key, raw}, acc -> ConfigText.put(acc, table, key, raw) end),
-         :ok <- write_atomic(file, text) do
+         :ok <-
+           write_atomic(
+             file,
+             SettingsGeneration.stamped(put, decode_document(text), "machine.toml")
+           ) do
       persisted_baseline(home)
     end
   end
 
   defp decode_section(contents, file, section, normalize) do
-    {:ok, contents |> decode_document() |> get_in(["fermix_core", section]) |> normalize.()}
+    {:ok,
+     contents |> known_table("config.toml") |> get_in(["fermix_core", section]) |> normalize.()}
   rescue
     error in [ArgumentError, BadMapError] -> {:error, {:config, file, Exception.message(error)}}
   end
@@ -798,15 +888,57 @@ defmodule FermixCore.Setup.ConfigStore do
 
   defp write_snapshot(snapshot, opts) do
     with {:ok, contents} <- read_home_document(fermix_home()),
+         {:ok, machine} <- read_machine_document(fermix_home()),
          mcp = mcp_document(contents),
          {_home_only, dropped} = MachineFile.strip(contents),
          {:ok, persisted} <- persisted_snapshot(snapshot, opts),
          :ok <- File.mkdir_p(fermix_home()),
          :ok <- ensure_workspace(),
-         :ok <- write_atomic(MachineFile.path(fermix_home()), dump_machine(persisted)),
-         :ok <- File.write(path(), dump_snapshot(Map.put(persisted, :mcp, mcp))) do
+         :ok <-
+           write_atomic(
+             MachineFile.path(fermix_home()),
+             carried(dump_machine(persisted), machine, "machine.toml")
+           ),
+         :ok <-
+           File.write(
+             path(),
+             carried(dump_snapshot(Map.put(persisted, :mcp, mcp)), contents, "config.toml")
+           ) do
       :ok = said_dropped(dropped)
       RestartState.record_persisted_baseline()
+    end
+  end
+
+  # A file a save renders, `file` by name, with what a newer Fermix wrote in
+  # the file it replaces kept and the generation stamped
+  # (`SettingsGeneration.carried/5`), against what this build renders for
+  # that file unchanged.
+  defp carried(rendered, previous, file) do
+    SettingsGeneration.carried(
+      rendered,
+      previous,
+      decode_document(previous),
+      fn -> unchanged(previous, file) end,
+      file
+    )
+  end
+
+  # A settings file as a save that changed nothing renders it again.
+  defp unchanged(previous, "config.toml"),
+    do: render_document(parse_document(previous), McpConfig.document(previous))
+
+  defp unchanged(previous, "machine.toml"),
+    do: previous |> parse_machine() |> persistable_snapshot() |> dump_machine()
+
+  # The machine file a save replaces, "" when there is none. One that cannot
+  # be read is refused rather than replaced, as `config.toml` is.
+  defp read_machine_document(home) do
+    file = MachineFile.path(home)
+
+    case File.read(file) do
+      {:ok, contents} -> {:ok, contents}
+      {:error, :enoent} -> {:ok, ""}
+      {:error, reason} -> {:error, {:config_unreadable, file, reason}}
     end
   end
 
@@ -845,6 +977,7 @@ defmodule FermixCore.Setup.ConfigStore do
     apply_trace_retention_config(Keyword.get(persisted.fermix_core, :trace_retention, []))
     apply_cues_config(Keyword.get(persisted.fermix_core, :cues, []))
     apply_memory_config(Keyword.get(persisted.fermix_core, :memory, []))
+    BriefScheduler.changed(Briefs.enabled?([]))
     apply_realtime_config(Keyword.get(persisted.fermix_core, :realtime, []))
     apply_phone_calls_config(Keyword.get(persisted.fermix_core, :phone_calls, []))
     apply_computer_use_config(Keyword.get(persisted.fermix_core, :computer_use, []))
@@ -1127,7 +1260,7 @@ defmodule FermixCore.Setup.ConfigStore do
          :ok <-
            File.write(
              home_document_path(home),
-             render_document(parse_document(contents), servers)
+             carried(render_document(parse_document(contents), servers), contents, "config.toml")
            ) do
       RestartState.record_persisted_baseline()
     end
@@ -1520,9 +1653,10 @@ defmodule FermixCore.Setup.ConfigStore do
   move hands a primary to the device role; `FermixCore.Home.Move`).
 
   Unlike a settings save it rewrites only that one line
-  (`Home.Archive.ConfigText.put/4`): every other byte, comments and sections
-  this module does not render included, stays as it was, so a file any engine
-  role can boot from is never re-rendered on the way. A file that does not
+  (`Home.Archive.ConfigText.put/4`) and the stamp
+  (`Setup.SettingsGeneration.stamped/3`): every other byte, comments and
+  sections this module does not render included, stays as it was, so a file
+  any engine role can boot from is never re-rendered on the way. A file that does not
   exist is created with the one section. Under the config lock, like every
   writer of the file; written to a temporary file and renamed, mode `0600`.
   """
@@ -1543,8 +1677,9 @@ defmodule FermixCore.Setup.ConfigStore do
         {:error, reason} -> {:error, {:config_unreadable, file, reason}}
       end
 
-    with {:ok, text} <- contents,
-         text = ConfigText.put(text, "fermix_core.engine", "role", ~s("#{role}")),
+    with {:ok, old} <- contents,
+         text = ConfigText.put(old, "fermix_core.engine", "role", ~s("#{role}")),
+         text = SettingsGeneration.stamped(text, decode_document(old), Path.basename(file)),
          :ok <- File.write(tmp, text),
          :ok <- File.chmod(tmp, 0o600),
          :ok <- File.rename(tmp, file) do
@@ -1576,7 +1711,9 @@ defmodule FermixCore.Setup.ConfigStore do
   The renderer emits the sections this module owns and the `[mcp.servers.*]`
   blocks their own reader returns. A settings file carrying any other section
   would lose it in a re-render, so this write **refuses** it and names the
-  section instead. It runs under the config lock, like every writer of the file.
+  section instead, unless a newer Fermix saved the file: what that one wrote
+  is put back as it was (`SettingsGeneration.carried/5`). It runs under the
+  config lock, like every writer of the file.
   """
   @spec put_web_port(Path.t(), pos_integer()) :: :ok | {:error, term()}
   def put_web_port(home, port) when is_binary(home) and is_integer(port) do
@@ -1592,7 +1729,7 @@ defmodule FermixCore.Setup.ConfigStore do
 
       File.write(
         home_document_path(home),
-        render_document(document, McpConfig.document(contents))
+        carried(render_document(document, McpConfig.document(contents)), contents, "config.toml")
       )
     end
   end
@@ -1614,10 +1751,18 @@ defmodule FermixCore.Setup.ConfigStore do
   @renderable_sections ~w(fermix_core sandbox fermix_channels fermix_web mcp)
 
   defp renderable_document(contents, remedy) do
-    case contents |> section_names() |> Enum.reject(&(&1 in @renderable_sections)) do
+    case unrenderable_sections(contents) do
       [] -> :ok
       [name | _rest] -> {:error, {:unrenderable_settings, unrenderable_sentence(name, remedy)}}
     end
+  end
+
+  # A newer Fermix's file keeps the tables this build cannot render
+  # (`carried/2`), so only this build's own file is refused one.
+  defp unrenderable_sections(contents) do
+    if SettingsGeneration.stamp(decode_document(contents)) > SettingsGeneration.generation(),
+      do: [],
+      else: contents |> section_names() |> Enum.reject(&(&1 in @renderable_sections))
   end
 
   defp unrenderable_sentence(name, remedy) do
@@ -1647,17 +1792,14 @@ defmodule FermixCore.Setup.ConfigStore do
   # refusal the operator can act on, never a daemon quietly listening elsewhere.
   defp normalize_web(nil), do: []
 
-  defp normalize_web(config) when is_map(config) or is_list(config) do
-    case web_value(config) do
-      nil -> []
-      port -> [port: validated_web_port!(port)]
-    end
-  end
+  defp normalize_web(config) when is_map(config) or is_list(config),
+    do: read_fields(config, web_fields())
 
   defp normalize_web(_other), do: []
 
-  defp web_value(config) when is_map(config), do: Map.get(config, "port")
-  defp web_value(config) when is_list(config), do: Keyword.get(config, :port)
+  defp web_fields, do: [port: &validated_web_port!/1]
+
+  defp validated_web_port!(nil), do: nil
 
   defp validated_web_port!(port) do
     if WebListener.valid_configured_port?(port) do
@@ -1725,6 +1867,9 @@ defmodule FermixCore.Setup.ConfigStore do
     Application.put_env(:fermix_core, :profile, normalize_profile(profile))
     :ok
   end
+
+  # The keys of the `[fermix_core]` table itself; each always has a value.
+  defp root_fields, do: [profile: &normalize_profile/1, secret_store: &normalize_secret_store/1]
 
   # The profile names the secret namespace (keychain prefix). "general" (the
   # default and the unconfigured case) keeps the legacy bare `fermix:<ENV>`
@@ -1827,6 +1972,7 @@ defmodule FermixCore.Setup.ConfigStore do
   # complete intended state (same rationale as routing/computer_use).
   defp apply_harness_config(harness_config) do
     Application.put_env(:fermix_core, :harness, harness_config)
+    unless HarnessConfig.enabled?(harness_config), do: CodingService.disable()
     :ok
   end
 
@@ -2213,7 +2359,7 @@ defmodule FermixCore.Setup.ConfigStore do
 
   # `[fermix_core.cues]`, then each source and each mandate as its own section
   # by name, a mandate's `pin_args` as its sub-table (the parser reads one
-  # assignment per line, so it has no inline tables).
+  # assignment per line, and an inline table only inside an array).
   defp render_cues([]), do: nil
 
   defp render_cues(cues) do
@@ -2437,17 +2583,40 @@ defmodule FermixCore.Setup.ConfigStore do
   # setting goes from the file as at a settings save; the boot read named it.
   defp parse_document(contents) do
     {snapshot, _retired} =
-      contents |> decode_document() |> MachineFile.drop() |> normalize_document()
+      contents |> known_table("config.toml") |> MachineFile.drop() |> normalize_document()
 
     snapshot
   end
 
+  # `machine.toml` alone, as `parse_document/1` reads `config.toml` alone.
+  defp parse_machine(contents) do
+    machine = known_table(contents, "machine.toml")
+    {snapshot, _retired} = %{} |> MachineFile.join(machine) |> normalize_document()
+    {snapshot, _retired} = with_machine_history(snapshot, machine)
+    snapshot
+  end
+
+  # A settings file, `file` by name, decoded as this build reads it, for a
+  # reader that names nothing it leaves out (the boot read does,
+  # `known_document/2`).
+  defp known_table(contents, file) do
+    {known, _left} = contents |> decode_document() |> SettingsGeneration.known(file)
+    known
+  end
+
+  @doc "A settings file's text as every reader here decodes it (`decode_document/1`)."
+  @spec decode(String.t()) :: map()
+  def decode(contents) when is_binary(contents), do: decode_document(contents)
+
   # The settings file's decoder: one assignment per line under the last
   # `[section]` header, as nested string-keyed maps. Normalisation is separate,
-  # so a caller can normalise one section alone (`engine_config/1`).
+  # so a caller can normalise one section alone (`engine_config/1`). A value
+  # written over several lines is one entry, read as its first line
+  # (`ConfigText.entry_lines/1`, the one reader of where a value ends), so a
+  # line inside it is never a key or a header.
   defp decode_document(contents) do
     contents
-    |> String.split("\n")
+    |> ConfigText.entry_lines()
     |> Enum.reduce({[], %{}}, fn raw_line, {section, acc} ->
       line = String.trim(raw_line)
 
@@ -2503,7 +2672,7 @@ defmodule FermixCore.Setup.ConfigStore do
       fermix_web: normalize_web(get_in(document, ["fermix_web"]))
     }
 
-    always_on = retired_always_on(get_in(document, ["fermix_core", "always_on"]))
+    always_on = retired_always_on(get_in(document, @always_on))
     {snapshot, always_on ++ core_retired ++ mobile_retired}
   end
 
@@ -2532,6 +2701,8 @@ defmodule FermixCore.Setup.ConfigStore do
     {plugin_secrets, secrets_retired} =
       normalize_plugin_secrets(get_in(document, ["fermix_core", "plugin_secrets"]))
 
+    root = Map.get(document, "fermix_core") || %{}
+
     core = [
       providers: providers,
       personalization:
@@ -2559,13 +2730,17 @@ defmodule FermixCore.Setup.ConfigStore do
       tools: tools,
       plugins: plugins,
       oauth: normalize_oauth(get_in(document, ["fermix_core", "oauth"])),
-      plugin_secrets: plugin_secrets,
-      profile: normalize_profile(get_in(document, ["fermix_core", "profile"])),
-      secret_store: normalize_secret_store(get_in(document, ["fermix_core", "secret_store"])),
-      engine: Role.normalize(get_in(document, ["fermix_core", "engine"])),
-      snapshots: SnapshotConfig.normalize(get_in(document, ["fermix_core", "snapshots"])),
-      computer: ComputerSwitches.normalize(get_in(document, ["fermix_core", "computer"]))
+      plugin_secrets: plugin_secrets
     ]
+
+    core =
+      core ++
+        Enum.reverse(read_fields(root, root_fields())) ++
+        [
+          engine: Role.normalize(get_in(document, ["fermix_core", "engine"])),
+          snapshots: SnapshotConfig.normalize(get_in(document, ["fermix_core", "snapshots"])),
+          computer: ComputerSwitches.normalize(get_in(document, ["fermix_core", "computer"]))
+        ]
 
     {core,
      providers_retired ++ history_retired ++ tools_retired ++ plugins_retired ++ secrets_retired}
@@ -2656,17 +2831,51 @@ defmodule FermixCore.Setup.ConfigStore do
   defp unescape_char("r"), do: "\r"
   defp unescape_char("u" <> hex), do: <<String.to_integer(hex, 16)>>
 
-  # An element is a quoted string, with any comma or escaped quote inside it, or
-  # a bare piece up to the next comma. Splitting on every comma read the quoted
-  # `/tmp/a,/,b` as three elements, one of them `/`.
+  # An element is a quoted string, with any comma or escaped quote inside it,
+  # an array or an inline table, with every comma inside it, or a bare piece up
+  # to the next comma. Splitting on every comma read the quoted `/tmp/a,/,b` as
+  # three elements, one of them `/`.
   defp parse_list_value(value) do
-    elements =
-      value
-      |> String.trim_leading("[")
-      |> String.trim_trailing("]")
+    value |> binary_part(1, byte_size(value) - 2) |> elements() |> Enum.map(&parse_element/1)
+  end
 
-    for [element] <- Regex.scan(~r/(?:"(?:[^"\\]|\\.)*"|[^,"]|")+/, elements),
-        do: parse_value(String.trim(element))
+  # The pieces of an array's or an inline table's inside, each trimmed, split
+  # on the commas outside a string and outside a balanced array or table.
+  defp elements(inside) do
+    pattern =
+      ~r/(?:"(?:[^"\\]|\\.)*"|(?<group>\[(?:"(?:[^"\\]|\\.)*"|[^\[\]{}"]|(?&group))*\]|\{(?:"(?:[^"\\]|\\.)*"|[^\[\]{}"]|(?&group))*\})|[^,"]|")+/
+
+    for [element] <- Regex.scan(pattern, inside, capture: :first), do: String.trim(element)
+  end
+
+  # An element in braces is an inline table (the settings record's entries,
+  # `Setup.SettingsGeneration`), read where an array holds one. A value outside
+  # an array is read as before, so an `[mcp.*]` block, whose own reader parses
+  # its inline tables (`McpConfig`), keeps each as written.
+  defp parse_element(element) do
+    if wrapped?(element, "{", "}"), do: parse_inline_table(element), else: parse_value(element)
+  end
+
+  # Each `key = value` of an inline table, a key bare or quoted; a table
+  # holding a part that is not one is kept as written, as every value this
+  # parser does not take is.
+  defp parse_inline_table(table) do
+    pairs =
+      for part <- elements(binary_part(table, 1, byte_size(table) - 2)),
+          part != "",
+          do: inline_pair(part)
+
+    if Enum.all?(pairs, &match?({_key, _value}, &1)), do: Map.new(pairs), else: table
+  end
+
+  defp inline_pair(part) do
+    case Regex.run(~r/\A("(?:[^"\\]|\\.)*"|[A-Za-z0-9_-]+)\s*=\s*(.*)\z/s, part,
+           capture: :all_but_first
+         ) do
+      [~s(") <> _rest = key, value] -> {parse_quoted_value(key), parse_element(value)}
+      [key, value] -> {key, parse_element(value)}
+      nil -> :not_a_pair
+    end
   end
 
   defp parse_float_value(value) do
@@ -3064,38 +3273,29 @@ defmodule FermixCore.Setup.ConfigStore do
   # at read time (config errors are boot errors).
   defp normalize_tool_search(nil), do: []
 
-  defp normalize_tool_search(config) when is_map(config) or is_list(config) do
-    put_if_present([], :enabled, normalize_boolean(lookup(config, "enabled", :enabled)))
-  end
+  defp normalize_tool_search(config) when is_map(config) or is_list(config),
+    do: read_fields(config, tool_search_fields())
 
   defp normalize_tool_search(_config), do: []
 
-  defp normalize_boolean(value) when is_boolean(value), do: value
-  defp normalize_boolean("true"), do: true
-  defp normalize_boolean("false"), do: false
+  defp tool_search_fields, do: [enabled: &normalize_boolean/1]
+
+  defp normalize_boolean(value) when value in @booleans, do: value
+  defp normalize_boolean(value) when value in @boolean_words, do: value == "true"
   defp normalize_boolean(_other), do: nil
 
   # `{plugins, retired}`, the plugins this build retired dropped and named.
   defp normalize_plugins(nil), do: {[], []}
 
   defp normalize_plugins(config) when is_map(config) or is_list(config) do
-    enabled = normalize_string_list(lookup(config, "enabled", :enabled))
-    dev_local = normalize_string(lookup(config, "dev_local", :dev_local))
+    read = read_fields(config, plugins_fields())
+    enabled = Keyword.get(read, :enabled)
 
     entries =
       config
       |> lookup("entries", :entries)
       |> normalize_named_sections([])
-      |> Map.merge(
-        normalize_named_sections(config, [
-          "enabled",
-          :enabled,
-          "entries",
-          :entries,
-          "dev_local",
-          :dev_local
-        ])
-      )
+      |> Map.merge(normalize_named_sections(config, plugin_table_keys()))
 
     # `enabled` is nil when the key is absent, which is not the same as an empty
     # list — `put_if_present` has to keep seeing nil — so the two are dropped apart.
@@ -3103,15 +3303,24 @@ defmodule FermixCore.Setup.ConfigStore do
       Enum.filter(Enum.uniq(List.wrap(enabled) ++ Map.keys(entries)), &Retired.retired?/1)
 
     plugins =
-      []
-      |> put_if_present(:enabled, drop_retired_names(enabled))
-      |> put_if_present(:dev_local, dev_local)
+      read
+      |> Keyword.replace(:enabled, drop_retired_names(enabled))
       |> put_if_present(:entries, Map.drop(entries, retired))
 
     {plugins, retired_plugins(retired)}
   end
 
   defp normalize_plugins(_config), do: {[], []}
+
+  defp plugins_fields, do: [enabled: &normalize_string_list/1, dev_local: &normalize_string/1]
+
+  # Every other key of `[fermix_core.plugins]` names a plugin's own table;
+  # `entries` is the older spelling of the same tables.
+  defp plugin_table_keys do
+    for key <- [:entries | Keyword.keys(plugins_fields())],
+        name <- [key, Atom.to_string(key)],
+        do: name
+  end
 
   # Dropped where the settings are read, so no caller starts a retired plugin,
   # and named by the read that drops it, so the operator learns the plugin is
@@ -3210,36 +3419,22 @@ defmodule FermixCore.Setup.ConfigStore do
 
   defp normalize_web_search_tool(nil), do: []
 
-  defp normalize_web_search_tool(config) when is_map(config) or is_list(config) do
-    []
-    |> put_if_present(:backend, normalize_web_search_backend(lookup(config, "backend", :backend)))
-    |> put_if_present(
-      :tavily_api_key,
-      normalize_string(lookup(config, "tavily_api_key", :tavily_api_key))
-    )
-    |> put_if_present(
-      :exa_api_key,
-      normalize_string(lookup(config, "exa_api_key", :exa_api_key))
-    )
-    |> put_if_present(
-      :parallel_api_key,
-      normalize_string(lookup(config, "parallel_api_key", :parallel_api_key))
-    )
-    |> put_if_present(
-      :brave_api_key,
-      normalize_string(lookup(config, "brave_api_key", :brave_api_key))
-    )
-    |> put_if_present(
-      :perplexity_api_key,
-      normalize_string(lookup(config, "perplexity_api_key", :perplexity_api_key))
-    )
-    |> put_if_present(
-      :firecrawl_api_key,
-      normalize_string(lookup(config, "firecrawl_api_key", :firecrawl_api_key))
-    )
-  end
+  defp normalize_web_search_tool(config) when is_map(config) or is_list(config),
+    do: read_fields(config, web_search_fields())
 
   defp normalize_web_search_tool(_config), do: []
+
+  defp web_search_fields do
+    [
+      backend: &normalize_web_search_backend/1,
+      tavily_api_key: &normalize_string/1,
+      exa_api_key: &normalize_string/1,
+      parallel_api_key: &normalize_string/1,
+      brave_api_key: &normalize_string/1,
+      perplexity_api_key: &normalize_string/1,
+      firecrawl_api_key: &normalize_string/1
+    ]
+  end
 
   # `[fermix_core.tools.place_search]` (M72 §14.1): the one backend choice. An
   # unknown key or backend refuses the load by name (there is no backend to
@@ -3251,22 +3446,16 @@ defmodule FermixCore.Setup.ConfigStore do
     |> PlaceSearchConfig.to_keyword()
   end
 
-  defp normalize_web_search_backend(nil), do: nil
-  defp normalize_web_search_backend(:duckduckgo), do: :duckduckgo
-  defp normalize_web_search_backend(:tavily), do: :tavily
-  defp normalize_web_search_backend(:exa), do: :exa
-  defp normalize_web_search_backend(:parallel), do: :parallel
-  defp normalize_web_search_backend(:brave), do: :brave
-  defp normalize_web_search_backend(:perplexity), do: :perplexity
-  defp normalize_web_search_backend(:firecrawl), do: :firecrawl
-  defp normalize_web_search_backend("duckduckgo"), do: :duckduckgo
-  defp normalize_web_search_backend("tavily"), do: :tavily
-  defp normalize_web_search_backend("exa"), do: :exa
-  defp normalize_web_search_backend("parallel"), do: :parallel
-  defp normalize_web_search_backend("brave"), do: :brave
-  defp normalize_web_search_backend("perplexity"), do: :perplexity
-  defp normalize_web_search_backend("firecrawl"), do: :firecrawl
-  defp normalize_web_search_backend(_value), do: nil
+  defp normalize_web_search_backend(value), do: listed_atom(value, @web_search_backends)
+
+  # A value of `listed`, given as the atom or its name, or nil for any other.
+  defp listed_atom(value, listed) when is_atom(value) and value != nil,
+    do: if(value in listed, do: value)
+
+  defp listed_atom(value, listed) when is_binary(value),
+    do: Enum.find(listed, &(Atom.to_string(&1) == value))
+
+  defp listed_atom(_value, _listed), do: nil
 
   # `[fermix_core.tools.generate_image]` (M15). Image generation has no keyless
   # degrade path, so config drift here must refuse boot rather than silently
@@ -3375,6 +3564,8 @@ defmodule FermixCore.Setup.ConfigStore do
   # validates at the public boundary, so misconfig surfaces cleanly.
   # `minimal` (removed from the enum) migrates up to `low` so an upgrade
   # with a persisted `minimal` keeps working instead of dropping to nil.
+  @retired_reasoning_effort "minimal"
+
   defp normalize_reasoning_effort(nil), do: nil
 
   defp normalize_reasoning_effort(value) do
@@ -3384,10 +3575,16 @@ defmodule FermixCore.Setup.ConfigStore do
     end
   end
 
-  defp migrate_reasoning_effort(value) when value in [:minimal, "minimal"], do: :low
+  defp migrate_reasoning_effort(:minimal), do: :low
+
+  defp migrate_reasoning_effort(value) when is_binary(value),
+    do: if(fold(value) == @retired_reasoning_effort, do: :low, else: value)
+
   defp migrate_reasoning_effort(value), do: value
 
-  defp normalize_bool(value) when is_boolean(value), do: value
+  defp fold(value), do: value |> String.trim() |> String.downcase()
+
+  defp normalize_bool(value) when value in @booleans, do: value
   defp normalize_bool(_value), do: nil
 
   defp has_provider_key?(config) when is_map(config) do
@@ -3444,50 +3641,33 @@ defmodule FermixCore.Setup.ConfigStore do
 
   defp normalize_personalization(nil), do: []
 
-  defp normalize_personalization(config) do
-    []
-    |> put_if_present(:user_name, normalize_string(lookup(config, "user_name", :user_name)))
-    |> put_if_present(:timezone, normalize_string(lookup(config, "timezone", :timezone)))
-    |> put_if_present(
-      :communication_style,
-      normalize_string(lookup(config, "communication_style", :communication_style))
-    )
+  defp normalize_personalization(config), do: read_fields(config, personalization_fields())
+
+  defp personalization_fields do
+    [
+      user_name: &normalize_string/1,
+      timezone: &normalize_string/1,
+      communication_style: &normalize_string/1
+    ]
   end
 
   defp normalize_agent(nil), do: []
+  defp normalize_agent(config), do: read_fields(config, agent_fields())
 
-  defp normalize_agent(config) do
-    []
-    |> put_if_present(:name, normalize_string(lookup(config, "name", :name)))
-    |> put_if_present(:provider, normalize_provider(lookup(config, "provider", :provider)))
-  end
+  defp agent_fields, do: [name: &normalize_string/1, provider: &normalize_provider/1]
 
   defp normalize_jobs(nil), do: []
+  defp normalize_jobs(config), do: read_fields(config, jobs_fields())
 
-  defp normalize_jobs(config) do
-    []
-    |> put_if_present(
-      :default_delivery_mode,
-      normalize_delivery_mode(lookup(config, "default_delivery_mode", :default_delivery_mode))
-    )
-    |> put_if_present(
-      :default_delivery_target,
-      normalize_default_delivery_target(
-        lookup(config, "default_delivery_target", :default_delivery_target)
-      )
-    )
-    |> put_if_present(
-      :network_readiness_enabled,
-      normalize_boolean(lookup(config, "network_readiness_enabled", :network_readiness_enabled))
-    )
-    |> put_if_present(
-      :confirm_sign_in_jobs,
-      normalize_boolean(lookup(config, "confirm_sign_in_jobs", :confirm_sign_in_jobs))
-    )
-    |> put_if_present(
-      :every_tool_jobs,
-      normalize_string(lookup(config, "every_tool_jobs", :every_tool_jobs))
-    )
+  # `default_delivery_target` is a table of its own (`delivery_target_fields/0`).
+  defp jobs_fields do
+    [
+      default_delivery_mode: &normalize_delivery_mode/1,
+      default_delivery_target: &normalize_default_delivery_target/1,
+      network_readiness_enabled: &normalize_boolean/1,
+      confirm_sign_in_jobs: &normalize_boolean/1,
+      every_tool_jobs: &normalize_string/1
+    ]
   end
 
   defp normalize_routing(nil), do: []
@@ -3497,56 +3677,14 @@ defmodule FermixCore.Setup.ConfigStore do
   # docs/design/SUBAGENT_MODEL_SELECTION.md for the rest);
   # kept lax strings here and validated at the consumption seam by
   # FermixCore.Providers.RoutingOverrides.
-  defp normalize_routing(config) do
-    []
-    |> put_if_present(
-      :subagent_provider,
-      normalize_string(lookup(config, "subagent_provider", :subagent_provider))
-    )
-    |> put_if_present(
-      :subagent_model,
-      normalize_string(lookup(config, "subagent_model", :subagent_model))
-    )
-    |> put_if_present(
-      :subagent_reasoning_effort,
-      normalize_string(lookup(config, "subagent_reasoning_effort", :subagent_reasoning_effort))
-    )
-    |> put_if_present(
-      :cron_provider,
-      normalize_string(lookup(config, "cron_provider", :cron_provider))
-    )
-    |> put_if_present(
-      :cron_model,
-      normalize_string(lookup(config, "cron_model", :cron_model))
-    )
-    |> put_if_present(
-      :cron_reasoning_effort,
-      normalize_string(lookup(config, "cron_reasoning_effort", :cron_reasoning_effort))
-    )
-    |> put_if_present(
-      :meeting_provider,
-      normalize_string(lookup(config, "meeting_provider", :meeting_provider))
-    )
-    |> put_if_present(
-      :meeting_model,
-      normalize_string(lookup(config, "meeting_model", :meeting_model))
-    )
-    |> put_if_present(
-      :meeting_reasoning_effort,
-      normalize_string(lookup(config, "meeting_reasoning_effort", :meeting_reasoning_effort))
-    )
-    |> put_if_present(
-      :filter_provider,
-      normalize_string(lookup(config, "filter_provider", :filter_provider))
-    )
-    |> put_if_present(
-      :filter_model,
-      normalize_string(lookup(config, "filter_model", :filter_model))
-    )
-    |> put_if_present(
-      :filter_reasoning_effort,
-      normalize_string(lookup(config, "filter_reasoning_effort", :filter_reasoning_effort))
-    )
+  defp normalize_routing(config), do: read_fields(config, routing_fields())
+
+  defp routing_fields do
+    for key <-
+          ~w(subagent_provider subagent_model subagent_reasoning_effort cron_provider
+             cron_model cron_reasoning_effort meeting_provider meeting_model
+             meeting_reasoning_effort filter_provider filter_model filter_reasoning_effort)a,
+        do: {key, &normalize_string/1}
   end
 
   defp normalize_compaction(config), do: CompactionConfig.normalize(config)
@@ -3734,36 +3872,17 @@ defmodule FermixCore.Setup.ConfigStore do
 
   defp normalize_memory(nil), do: []
 
-  defp normalize_memory(config) when is_map(config) or is_list(config) do
-    []
-    |> put_if_present(
-      :review_interval_hours,
-      normalize_non_negative_integer(
-        lookup(config, "review_interval_hours", :review_interval_hours),
-        :review_interval_hours
-      )
-    )
-    |> put_if_present(
-      :review_max_messages,
-      normalize_positive_memory_integer(
-        lookup(config, "review_max_messages", :review_max_messages),
-        :review_max_messages
-      )
-    )
-    |> put_if_present(
-      :review_input_token_budget,
-      normalize_positive_memory_integer(
-        lookup(config, "review_input_token_budget", :review_input_token_budget),
-        :review_input_token_budget
-      )
-    )
-    |> put_if_present(
-      :review_failure_backoff_ms,
-      normalize_non_negative_integer(
-        lookup(config, "review_failure_backoff_ms", :review_failure_backoff_ms),
-        :review_failure_backoff_ms
-      )
-    )
+  defp normalize_memory(config) when is_map(config) or is_list(config),
+    do: read_fields(config, memory_fields())
+
+  defp memory_fields do
+    [
+      review_interval_hours: &normalize_non_negative_integer(&1, :review_interval_hours),
+      review_max_messages: &normalize_positive_memory_integer(&1, :review_max_messages),
+      review_input_token_budget:
+        &normalize_positive_memory_integer(&1, :review_input_token_budget),
+      review_failure_backoff_ms: &normalize_non_negative_integer(&1, :review_failure_backoff_ms)
+    ]
   end
 
   defp normalize_positive_memory_integer(nil, _key), do: nil
@@ -3786,34 +3905,16 @@ defmodule FermixCore.Setup.ConfigStore do
           "invalid memory.#{key} #{inspect(value)}; expected non-negative integer"
   end
 
-  defp normalize_delivery_mode(:none), do: "none"
-  defp normalize_delivery_mode(:origin), do: "origin"
-  defp normalize_delivery_mode(:channel), do: "channel"
-  defp normalize_delivery_mode(:local), do: "local"
-  defp normalize_delivery_mode("none"), do: "none"
-  defp normalize_delivery_mode("origin"), do: "origin"
-  defp normalize_delivery_mode("channel"), do: "channel"
-  defp normalize_delivery_mode("local"), do: "local"
+  defp normalize_delivery_mode(value) when is_atom(value) and value != nil,
+    do: normalize_delivery_mode(Atom.to_string(value))
+
+  defp normalize_delivery_mode(value) when value in @delivery_modes, do: value
   defp normalize_delivery_mode(_value), do: nil
 
   defp normalize_default_delivery_target(nil), do: nil
 
   defp normalize_default_delivery_target(target) when is_map(target) or is_list(target) do
-    [
-      platform: normalize_string(lookup(target, "platform", :platform)),
-      channel: normalize_string(lookup(target, "channel", :channel)),
-      chat_id: normalize_string(lookup(target, "chat_id", :chat_id)),
-      reply_target: normalize_string(lookup(target, "reply_target", :reply_target)),
-      target: normalize_string(lookup(target, "target", :target)),
-      recipient: normalize_string(lookup(target, "recipient", :recipient)),
-      channel_id: normalize_string(lookup(target, "channel_id", :channel_id)),
-      thread_ts: normalize_string(lookup(target, "thread_ts", :thread_ts)),
-      message_thread_id:
-        normalize_string(lookup(target, "message_thread_id", :message_thread_id)),
-      reply_to: normalize_string(lookup(target, "reply_to", :reply_to))
-    ]
-    |> Enum.reject(fn {_key, value} -> is_nil(value) end)
-    |> case do
+    case target |> read_fields(delivery_target_fields()) |> Enum.reverse() do
       [] -> nil
       values -> values
     end
@@ -3821,81 +3922,59 @@ defmodule FermixCore.Setup.ConfigStore do
 
   defp normalize_default_delivery_target(_target), do: nil
 
-  defp normalize_telegram(nil), do: []
-
-  defp normalize_telegram(config) do
-    []
-    |> put_if_present(:enabled, lookup(config, "enabled", :enabled))
-    |> put_if_present(:mode, normalize_mode(lookup(config, "mode", :mode)))
-    |> put_streaming(config)
-    |> put_if_present(:bot_token, normalize_string(lookup(config, "bot_token", :bot_token)))
-    |> put_command_auth(config)
-    |> put_ids_if_present(
-      :allowed_user_ids,
-      lookup(config, "allowed_user_ids", :allowed_user_ids)
-    )
+  defp delivery_target_fields do
+    for key <-
+          ~w(platform channel chat_id reply_target target recipient channel_id thread_ts
+             message_thread_id reply_to)a,
+        do: {key, &normalize_string/1}
   end
 
-  defp normalize_whatsapp(nil), do: []
+  defp normalize_telegram(nil), do: []
 
-  defp normalize_whatsapp(config) do
-    []
-    |> put_if_present(:enabled, lookup(config, "enabled", :enabled))
-    |> put_if_present(:mode, normalize_mode(lookup(config, "mode", :mode)))
-    |> put_streaming(config)
-    |> put_if_present(
-      :access_token,
-      normalize_string(lookup(config, "access_token", :access_token))
-    )
-    |> put_if_present(
-      :phone_number_id,
-      normalize_string(lookup(config, "phone_number_id", :phone_number_id))
-    )
-    |> put_if_present(
-      :verify_token,
-      normalize_string(lookup(config, "verify_token", :verify_token))
-    )
-    |> put_if_present(:app_secret, normalize_string(lookup(config, "app_secret", :app_secret)))
-    |> put_command_auth(config)
-    |> put_ids_if_present(
-      :allowed_sender_ids,
-      lookup(config, "allowed_sender_ids", :allowed_sender_ids)
+  defp normalize_telegram(config), do: read_fields(config, telegram_fields())
+
+  defp telegram_fields,
+    do: channel_fields(&normalize_mode/1, [bot_token: &normalize_string/1], :allowed_user_ids)
+
+  defp normalize_whatsapp(nil), do: []
+  defp normalize_whatsapp(config), do: read_fields(config, whatsapp_fields())
+
+  defp whatsapp_fields do
+    channel_fields(
+      &normalize_mode/1,
+      [
+        access_token: &normalize_string/1,
+        phone_number_id: &normalize_string/1,
+        verify_token: &normalize_string/1,
+        app_secret: &normalize_string/1
+      ],
+      :allowed_sender_ids
     )
   end
 
   defp normalize_discord(nil), do: []
+  defp normalize_discord(config), do: read_fields(config, discord_fields())
 
-  defp normalize_discord(config) do
-    []
-    |> put_if_present(:enabled, lookup(config, "enabled", :enabled))
-    |> put_if_present(:mode, normalize_mode(lookup(config, "mode", :mode)))
-    |> put_streaming(config)
-    |> put_if_present(:bot_token, normalize_string(lookup(config, "bot_token", :bot_token)))
-    |> put_if_present(:bot_user_id, normalize_string(lookup(config, "bot_user_id", :bot_user_id)))
-    |> put_command_auth(config)
-    |> put_ids_if_present(
-      :allowed_user_ids,
-      lookup(config, "allowed_user_ids", :allowed_user_ids)
+  defp discord_fields do
+    channel_fields(
+      &normalize_mode/1,
+      [bot_token: &normalize_string/1, bot_user_id: &normalize_string/1],
+      :allowed_user_ids
     )
   end
 
   defp normalize_slack(nil), do: []
+  defp normalize_slack(config), do: read_fields(config, slack_fields())
 
-  defp normalize_slack(config) do
-    []
-    |> put_if_present(:enabled, lookup(config, "enabled", :enabled))
-    |> put_if_present(:mode, normalize_slack_mode(lookup(config, "mode", :mode)))
-    |> put_streaming(config)
-    |> put_if_present(:bot_token, normalize_string(lookup(config, "bot_token", :bot_token)))
-    |> put_if_present(
-      :signing_secret,
-      normalize_string(lookup(config, "signing_secret", :signing_secret))
-    )
-    |> put_if_present(:app_token, normalize_string(lookup(config, "app_token", :app_token)))
-    |> put_command_auth(config)
-    |> put_ids_if_present(
-      :allowed_user_ids,
-      lookup(config, "allowed_user_ids", :allowed_user_ids)
+  defp slack_fields do
+    channel_fields(
+      &normalize_slack_mode/1,
+      [
+        bot_token: &normalize_string/1,
+        signing_secret: &normalize_string/1,
+        app_token: &normalize_string/1
+      ],
+      :allowed_user_ids
     )
   end
 
@@ -3904,8 +3983,7 @@ defmodule FermixCore.Setup.ConfigStore do
   # live snapshot renders the same spelling back; refuses anything else by name.
   defp normalize_slack_mode(nil), do: nil
   defp normalize_slack_mode(mode) when mode in [:webhook, :socket], do: mode
-  defp normalize_slack_mode("webhook"), do: :webhook
-  defp normalize_slack_mode("socket"), do: :socket
+  defp normalize_slack_mode(mode) when mode in @slack_modes, do: String.to_existing_atom(mode)
 
   defp normalize_slack_mode(other) do
     raise ArgumentError,
@@ -3915,28 +3993,34 @@ defmodule FermixCore.Setup.ConfigStore do
 
   defp normalize_signal(nil), do: []
 
-  defp normalize_signal(config) do
-    []
-    |> put_if_present(:enabled, lookup(config, "enabled", :enabled))
-    |> put_if_present(:mode, normalize_mode(lookup(config, "mode", :mode)))
-    |> put_streaming(config)
-    |> put_if_present(:account, normalize_string(lookup(config, "account", :account)))
-    |> put_if_present(:cli_path, normalize_string(lookup(config, "cli_path", :cli_path)))
-    |> put_command_auth(config)
-    |> put_ids_if_present(
-      :allowed_sender_ids,
-      lookup(config, "allowed_sender_ids", :allowed_sender_ids)
+  defp normalize_signal(config), do: read_fields(config, signal_fields())
+
+  defp signal_fields do
+    channel_fields(
+      &normalize_mode/1,
+      [account: &normalize_string/1, cli_path: &normalize_string/1],
+      :allowed_sender_ids
     )
+  end
+
+  # A chat channel's keys, in the order its reader reads them: whether it runs,
+  # how it connects (`mode`), its streaming opt-in, its own credentials
+  # (`own`), who may command it, and the key of the ids it takes messages from
+  # (`ids`).
+  defp channel_fields(mode, own, ids) do
+    [enabled: &Function.identity/1, mode: mode, streaming: &normalize_streaming/1] ++
+      own ++
+      [owner_user_id: &normalize_string/1, command_allowlist: &listed_ids/1] ++
+      [{ids, &listed_ids/1}]
   end
 
   # The ACP agent surface (M29 §4): `enabled` is the whole knob. It carries no
   # credential, no ingress list, no owner and no streaming opt-in (its `:raw`
   # tier is decided before the config consult), so nothing else is accepted.
   defp normalize_acp(nil), do: []
+  defp normalize_acp(config), do: read_fields(config, acp_fields())
 
-  defp normalize_acp(config) do
-    put_if_present([], :enabled, lookup(config, "enabled", :enabled))
-  end
+  defp acp_fields, do: [enabled: &Function.identity/1]
 
   # The accessory link (M91). `AccessoriesConfig.normalize/1` refuses a
   # non-boolean `enabled` by name and ignores keys it does not know (a later
@@ -3962,25 +4046,12 @@ defmodule FermixCore.Setup.ConfigStore do
   defp normalize_imessage(nil), do: []
 
   defp normalize_imessage(config) when is_map(config) or is_list(config) do
-    refuse_imessage_posture!(lookup(config, "posture", :posture))
+    refuse_imessage_posture!(lookup(config, Atom.to_string(@imessage_posture), @imessage_posture))
 
-    []
-    |> put_if_present(:enabled, imessage_enabled(lookup(config, "enabled", :enabled)))
-    |> put_if_present(
-      :owner_user_id,
-      imessage_owner(lookup(config, "owner_user_id", :owner_user_id))
-    )
-    |> put_if_present(
-      :allowed_sender_ids,
-      imessage_ids(lookup(config, "allowed_sender_ids", :allowed_sender_ids), :allowed_sender_ids)
-    )
-    |> put_if_present(
-      :command_allowlist,
-      imessage_ids(lookup(config, "command_allowlist", :command_allowlist), :command_allowlist)
-    )
-    |> put_streaming(config)
-    # `put_if_present/3` prepends; reversed, the section renders in the order
-    # the keys are documented in.
+    config
+    |> read_fields(imessage_fields())
+    # `read_fields/2` lists them last first; reversed, the section renders in
+    # the order the keys are documented in.
     |> Enum.reverse()
     |> validate_imessage!()
   end
@@ -3988,6 +4059,16 @@ defmodule FermixCore.Setup.ConfigStore do
   defp normalize_imessage(config) do
     raise ArgumentError,
           "invalid fermix_channels.imessage #{inspect(config)}; expected a table"
+  end
+
+  defp imessage_fields do
+    [
+      enabled: &imessage_enabled/1,
+      owner_user_id: &imessage_owner/1,
+      allowed_sender_ids: &imessage_ids(&1, :allowed_sender_ids),
+      command_allowlist: &imessage_ids(&1, :command_allowlist),
+      streaming: &normalize_streaming/1
+    ]
   end
 
   defp imessage_enabled(value) when is_nil(value) or is_boolean(value), do: value
@@ -4048,7 +4129,7 @@ defmodule FermixCore.Setup.ConfigStore do
   end
 
   defp validate_imessage!(fields) do
-    if Keyword.get(fields, :streaming) == "draft" do
+    if Keyword.get(fields, :streaming) == @imessage_streaming_refused do
       raise ArgumentError,
             "fermix_channels.imessage.streaming \"draft\" is not supported: iMessage " <>
               "cannot edit a sent message; expected \"block\" or \"off\""
@@ -4205,7 +4286,10 @@ defmodule FermixCore.Setup.ConfigStore do
   end
 
   defp normalize_mobile_mode(nil), do: nil
-  defp normalize_mobile_mode(value) when value in [:listener, "listener"], do: :listener
+  defp normalize_mobile_mode(:listener), do: :listener
+
+  defp normalize_mobile_mode(value) when value in @mobile_modes,
+    do: String.to_existing_atom(value)
 
   defp normalize_mobile_mode(value) do
     raise ArgumentError, "invalid mobile.mode #{inspect(value)}; expected listener"
@@ -4213,31 +4297,16 @@ defmodule FermixCore.Setup.ConfigStore do
 
   defp normalize_mobile_environment(nil), do: nil
 
-  defp normalize_mobile_environment(value) when value in ["development", "production"],
-    do: value
+  defp normalize_mobile_environment(value) when value in @push_environments, do: value
 
   defp normalize_mobile_environment(value) do
     raise ArgumentError,
           "invalid mobile.push.environment #{inspect(value)}; expected development or production"
   end
 
-  defp normalize_auth_mode(:api_key), do: :api_key
-  defp normalize_auth_mode("api_key"), do: :api_key
-  defp normalize_auth_mode(:oauth), do: :oauth
-  defp normalize_auth_mode("oauth"), do: :oauth
-  defp normalize_auth_mode(_value), do: nil
+  defp normalize_auth_mode(value), do: listed_atom(value, @auth_modes)
 
-  defp normalize_mode(:polling), do: :polling
-  defp normalize_mode(:webhook), do: :webhook
-  defp normalize_mode(:gateway), do: :gateway
-  defp normalize_mode(:subprocess), do: :subprocess
-  defp normalize_mode(:listener), do: :listener
-  defp normalize_mode("polling"), do: :polling
-  defp normalize_mode("webhook"), do: :webhook
-  defp normalize_mode("gateway"), do: :gateway
-  defp normalize_mode("subprocess"), do: :subprocess
-  defp normalize_mode("listener"), do: :listener
-  defp normalize_mode(_value), do: nil
+  defp normalize_mode(value), do: listed_atom(value, @channel_modes)
 
   # Channel streaming opt-in (docs/design/CHANNEL_STREAMING.md §7). Shared by
   # every channel normalizer so a misconfigured opt-in on ANY channel is
@@ -4251,7 +4320,7 @@ defmodule FermixCore.Setup.ConfigStore do
   end
 
   defp normalize_streaming(nil), do: nil
-  defp normalize_streaming(value) when value in ["off", "draft", "block"], do: value
+  defp normalize_streaming(value) when value in @streaming_values, do: value
 
   defp normalize_streaming(value) do
     raise ArgumentError,
@@ -4265,27 +4334,21 @@ defmodule FermixCore.Setup.ConfigStore do
 
   defp normalize_string(_value), do: nil
 
-  defp normalize_ids(ids) when is_list(ids), do: ids
-  defp normalize_ids(_ids), do: []
+  # A list of ids as written, `[]` for a value that is not a list; nil, for a
+  # key the table does not set, leaves the key out.
+  defp listed_ids(nil), do: nil
+  defp listed_ids(ids) when is_list(ids), do: ids
+  defp listed_ids(_ids), do: []
 
-  defp put_command_auth(keyword, config) do
-    keyword
-    |> put_if_present(
-      :owner_user_id,
-      normalize_string(lookup(config, "owner_user_id", :owner_user_id))
-    )
-    |> put_command_allowlist(config)
+  # A section as its reader reads it: each key of `fields`, the section's one
+  # key list (`settings_keys/0` returns the same), that the table sets,
+  # through that key's normalizer, which answers nil for a key it leaves out.
+  # `put_if_present/3` prepends, so the keyword lists them last first.
+  defp read_fields(config, fields) do
+    Enum.reduce(fields, [], fn {key, normalize}, acc ->
+      put_if_present(acc, key, normalize.(lookup(config, Atom.to_string(key), key)))
+    end)
   end
-
-  defp put_command_allowlist(keyword, config) do
-    case lookup(config, "command_allowlist", :command_allowlist) do
-      nil -> keyword
-      ids -> Keyword.put(keyword, :command_allowlist, normalize_ids(ids))
-    end
-  end
-
-  defp put_ids_if_present(keyword, _key, nil), do: keyword
-  defp put_ids_if_present(keyword, key, ids), do: Keyword.put(keyword, key, normalize_ids(ids))
 
   defp lookup(config, string_key, atom_key) when is_map(config) do
     Map.get(config, string_key, Map.get(config, atom_key))
@@ -4300,4 +4363,229 @@ defmodule FermixCore.Setup.ConfigStore do
 
   defp put_if_present(keyword, _key, nil), do: keyword
   defp put_if_present(keyword, key, value), do: Keyword.put(keyword, key, value)
+
+  # The keys of the sections this module reads itself, for
+  # `Setup.SettingsRegistry`: each the list its reader reads, or for a strict
+  # section the one its validator refuses an unknown key by. A retired key or
+  # table is in it too: this build still reads it, to name it retired.
+  @doc "The tables this module reads itself, each with the keys it takes."
+  @spec settings_keys() :: %{String.t() => [atom() | String.t()] | :any}
+  def settings_keys do
+    %{
+      "fermix_core" => Keyword.keys(root_fields()),
+      Enum.join(@always_on, ".") => :any,
+      "fermix_core.agent" => Keyword.keys(agent_fields()),
+      "fermix_core.personalization" => Keyword.keys(personalization_fields()),
+      "fermix_core.jobs" => Keyword.keys(jobs_fields()) -- [:default_delivery_target],
+      "fermix_core.jobs.default_delivery_target" => Keyword.keys(delivery_target_fields()),
+      "fermix_core.routing" => Keyword.keys(routing_fields()),
+      "fermix_core.memory" => Keyword.keys(memory_fields()),
+      "fermix_core.transcription" => @transcription_keys,
+      "fermix_core.meetings" => @meetings_keys,
+      "fermix_core.tools.web_search" => Keyword.keys(web_search_fields()),
+      "fermix_core.tools.tool_search" => Keyword.keys(tool_search_fields()),
+      "fermix_core.tools.generate_image" => @generate_image_keys,
+      "fermix_core.plugins" => Keyword.keys(plugins_fields()),
+      "fermix_core.plugins.*" => :any,
+      "fermix_core.oauth" => :any,
+      "fermix_core.plugin_secrets" => :any,
+      "fermix_channels.telegram" => Keyword.keys(telegram_fields()),
+      "fermix_channels.whatsapp" => Keyword.keys(whatsapp_fields()),
+      "fermix_channels.discord" => Keyword.keys(discord_fields()),
+      "fermix_channels.slack" => Keyword.keys(slack_fields()),
+      "fermix_channels.signal" => Keyword.keys(signal_fields()),
+      "fermix_channels.acp" => Keyword.keys(acp_fields()),
+      "fermix_channels.imessage" => [@imessage_posture | Keyword.keys(imessage_fields())],
+      "fermix_channels.mobile" => ["fcm" | @mobile_keys],
+      "fermix_channels.mobile.fcm" => :any,
+      "fermix_channels.mobile.push" => @mobile_push_keys,
+      "fermix_web" => Keyword.keys(web_fields()),
+      "mcp" => :any
+    }
+  end
+
+  @doc """
+  The guards on the settings files' values (`Setup.SettingsRegistry`), by
+  table, one for each key whose reader refuses any other value and stops the
+  boot: the keys a refused value withholds, with the values each key it
+  checks accepts. A key withholds itself alone, unless its section's module
+  declares its guards beside its validator, as one whose keys are checked
+  against each other does (`RealtimeConfig.settings_guards/0`), and as one
+  whose default would widen what the section shares, what it runs unasked or
+  who receives its data does, naming the switch that turns the section off
+  while the value is withheld (`MeetingsConfig.settings_guards/0`).
+  Each domain is the list that guard reads, `{:folded, list}` where the guard
+  trims and lowercases a value first (blank among them where blank means
+  unset), `{:exact, list}` otherwise, and `{:each, domain}` for a list,
+  withheld whole when one item is refused. Every chat channel that takes a
+  streaming opt-in has the streaming guard; iMessage refuses one kind of it.
+  A key with no switch and no state where nothing is chosen says `:refuse`,
+  so a value outside it stops the boot by name: a provider's `primary` and
+  `auth_mode` (`refusing_guards/0`).
+
+  Not here, each because running without the value is worse than stopping:
+  `[fermix_core] secret_store`, since a secret written to a store nobody
+  chose is a secret nobody finds (`normalize_secret_store/1`); `[sandbox]
+  mode` and an env source's `source` (`SandboxConfig.settings_guards/0`);
+  `[fermix_core.engine] role`, since an engine without it runs as the
+  primary (`Home.Role`), beside the one that is; `[fermix_core.computer_history]
+  summarizer`, in either file, since a home without it summarizes raw
+  activity on the default provider, one nobody chose for it; and, for the
+  same reason, with no switch to turn off and no state where nothing is
+  chosen, `[fermix_core.agent] provider` (turns would go to
+  `PrimaryConfig.primary/0`'s default), `[fermix_core.transcription]
+  backend` (voice notes to the compiled default backend) and
+  `[fermix_core.tools.place_search] backend` (searches to the backend
+  `PlaceSearch.Backend.resolve/2` picks for the home).
+  """
+  @spec settings_guards() :: %{String.t() => [SettingsGeneration.guard()]}
+  def settings_guards do
+    alone =
+      Map.new(settings_values(), fn {table, domains} ->
+        {table,
+         for({key, domain} <- domains, do: {[to_string(key)], %{to_string(key) => domain}})}
+      end)
+
+    [
+      refusing_guards(),
+      switch_guards(),
+      SandboxConfig.settings_guards(),
+      HarnessConfig.settings_guards(),
+      CuesConfig.settings_guards(),
+      MeetingsConfig.settings_guards(),
+      RealtimeConfig.settings_guards(),
+      PhoneCallsConfig.settings_guards()
+    ]
+    |> Enum.reduce(alone, &Map.merge(&2, &1, fn _table, a, b -> a ++ b end))
+  end
+
+  @doc """
+  What an engine that does not know a key must do when a file holds it with
+  a value named here (`SettingsGeneration.requirement/0`), by table, `"*"`
+  for any name: every write records each such key the file holds beside the
+  stamp, and an older engine applies the record (`Setup.SettingsGeneration`,
+  "The record"). A key not here runs without, the default; one whose absence
+  would widen what its section shares, what it runs unasked or who receives
+  its data names its section's switch, and one with neither switch nor a
+  state where nothing is chosen refuses.
+
+  A provider table marked primary is the agent provider chosen another way:
+  an engine that does not know the provider would send turns to the fallback
+  `PrimaryConfig` reads, so it refuses. Only `true`: the wizard writes
+  `primary = false` on every other provider (`Wizard.mark_primary_provider/2`).
+  """
+  @spec settings_requires() :: %{String.t() => %{String.t() => SettingsGeneration.requirement()}}
+  def settings_requires do
+    %{"fermix_core.providers.*" => %{"primary" => {:refuse, [true]}}}
+  end
+
+  # A provider's `primary` and `auth_mode` pick who receives its turns and on
+  # which account: a provider table has no switch, and nothing is chosen
+  # without them, so a newer value of either stops the boot by name.
+  defp refusing_guards do
+    for descriptor <- Descriptor.all(),
+        domains =
+          provider_domains(descriptor, primary: {:exact, @booleans}, auth_mode: auth_modes()),
+        domains != %{},
+        into: %{},
+        do:
+          {"fermix_core.providers.#{descriptor.id}",
+           for({key, domain} <- domains, do: {[key], %{key => domain}, :refuse})}
+  end
+
+  # Meetings' own switch: a newer value of it runs the section off.
+  defp switch_guards do
+    %{
+      "fermix_core.meetings" => [
+        {["enabled"], %{"enabled" => boolean_domain()}, %{"enabled" => false}}
+      ]
+    }
+  end
+
+  # The domains of `keys` that `descriptor`'s table holds, by name.
+  defp provider_domains(descriptor, keys) do
+    for {key, domain} <- keys, key in descriptor.config_keys, into: %{} do
+      {Atom.to_string(key), domain}
+    end
+  end
+
+  defp auth_modes, do: {:exact, Enum.map(@auth_modes, &Atom.to_string/1)}
+  defp boolean_domain, do: {:exact, @booleans ++ @boolean_words}
+
+  defp settings_values do
+    streaming =
+      for {table, keys} <- settings_keys(),
+          String.starts_with?(table, "fermix_channels."),
+          is_list(keys) and Enum.any?(keys, &(to_string(&1) == "streaming")),
+          into: %{},
+          do: {table, %{streaming: {:exact, @streaming_values}}}
+
+    streaming
+    |> Map.merge(guarded_values(), fn _table, a, b -> Map.merge(a, b) end)
+    |> Map.update!("fermix_channels.imessage", fn domains ->
+      Map.put(domains, :streaming, {:exact, @streaming_values -- [@imessage_streaming_refused]})
+    end)
+  end
+
+  defp guarded_values do
+    %{
+      "fermix_core.tools.generate_image" => %{
+        backend: {:folded, image_backend_names() ++ @retired_image_backends}
+      },
+      "fermix_core.tools.web_search" => %{
+        backend: {:exact, Enum.map(@web_search_backends, &Atom.to_string/1)}
+      },
+      "fermix_core.tools.tool_search" => %{enabled: boolean_domain()},
+      "fermix_core.jobs" => %{
+        default_delivery_mode: {:exact, @delivery_modes},
+        network_readiness_enabled: boolean_domain(),
+        confirm_sign_in_jobs: boolean_domain()
+      },
+      "fermix_core.transcription" => %{local_offered: boolean_domain()},
+      "fermix_core.meetings" => %{announce: boolean_domain(), retain_audio: boolean_domain()},
+      "fermix_core.compaction" => %{
+        reasoning_effort: {:folded, Enum.map(ReasoningEffort.levels(), &Atom.to_string/1)}
+      },
+      "fermix_channels.slack" => %{mode: {:exact, @slack_modes}},
+      "fermix_channels.mobile" => %{mode: {:exact, @mobile_modes}},
+      "fermix_channels.mobile.push" => %{environment: {:exact, @push_environments}},
+      "fermix_core.computer_use" => %{
+        courtesy: {:exact, Enum.map(ComputerUseConfig.courtesies(), &Atom.to_string/1)}
+      },
+      "fermix_core.snapshots" => %{
+        s3_credentials: {:exact, ["" | SnapshotConfig.s3_credentials()]}
+      },
+      "fermix_core.computer_history" => %{
+        remote_summaries:
+          {:each, {:exact, Enum.map(ComputerHistoryConfig.remote_providers(), &Atom.to_string/1)}}
+      }
+    }
+    |> Map.merge(channel_mode_values())
+    |> Map.merge(provider_values())
+  end
+
+  # The chat channels whose `mode` `normalize_mode/1` reads.
+  defp channel_mode_values do
+    for channel <- ~w(telegram whatsapp discord signal),
+        into: %{},
+        do:
+          {"fermix_channels.#{channel}",
+           %{mode: {:exact, Enum.map(@channel_modes, &Atom.to_string/1)}}}
+  end
+
+  # A provider's effort and fast mode, each the list its normalizer reads
+  # (`normalize_reasoning_effort/1` takes the retired `minimal` too).
+  defp provider_values do
+    efforts = Enum.map(ReasoningEffort.levels(), &Atom.to_string/1) ++ [@retired_reasoning_effort]
+
+    for descriptor <- Descriptor.all(),
+        domains =
+          provider_domains(descriptor,
+            reasoning_effort: {:folded, efforts},
+            fast: {:exact, @booleans}
+          ),
+        domains != %{},
+        into: %{},
+        do: {"fermix_core.providers.#{descriptor.id}", domains}
+  end
 end

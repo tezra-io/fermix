@@ -1,0 +1,3700 @@
+defmodule FermixCore.Coding.ExecutionTest do
+  use ExUnit.Case, async: true
+  alias FermixCore.Coding.Executor.AccountCheck
+  alias FermixCore.Coding.Executor.Attachments
+  alias FermixCore.Coding.Executor.Files
+  alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.Host
+  alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Executor.Live
+  alias FermixCore.Coding.Executor.Options
+  alias FermixCore.Coding.Executor.Shown
+  alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Home.Service
+  alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Telemetry, as: CodingTelemetry
+  alias FermixCore.CommandRunner
+  alias FermixCore.Harness.Ledger
+  alias FermixCore.Harness.MachineStore
+  alias FermixCore.Harness.VendorConfig
+  alias FermixCore.Management.Lifecycle
+  alias FermixCore.Memory.Repo
+  alias FermixTestSupport.CatalogStub
+  alias FermixTestSupport.CodingDriver
+  alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.SafeRm
+  alias FermixTestSupport.TelemetryCapture
+  alias FermixTestSupport.WireSchema
+  import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
+
+  @schema Path.expand("../../../priv/companion/coding.schema.json", __DIR__)
+          |> File.read!()
+          |> Jason.decode!()
+
+  setup do
+    root = SafeRm.make_tmp_dir!("coding-live")
+    on_exit(fn -> SafeRm.rm_rf!(root) end)
+    project = Path.join(root, "work")
+    File.mkdir_p!(Path.join(project, ".git"))
+    private = Path.join(root, "private")
+    File.mkdir_p!(private)
+    store = CodingStore.start!()
+
+    repo =
+      start_supervised!(
+        {Repo,
+         name: nil,
+         enabled: true,
+         coding_store: store,
+         database_path: Path.join(private, "home.db")}
+      )
+
+    runtime = CodingDriver.options()
+
+    index =
+      start_supervised!(
+        {Index,
+         name: nil,
+         store: store,
+         repo: repo,
+         registry: runtime[:registry],
+         watch: fn _ -> {:ok, []} end,
+         profile_mark: fn _ -> :fixture end,
+         scan: fn _, _, _ -> {:ok, %{changed: 0, cursor: nil}} end,
+         enabled?: fn -> true end}
+      )
+
+    check = fn v, _ -> %{vendor: v, account_id: "userA", ready: true, state: :ready} end
+
+    opts =
+      runtime ++
+        [
+          repo: repo,
+          index: index,
+          check: check,
+          passive: check,
+          computer_name: "Lab",
+          always_on?: false,
+          enabled?: fn -> true end,
+          computers: fn -> {:ok, []} end,
+          os_home: root,
+          home: private,
+          protected: []
+        ]
+
+    phone = client(:phone, opts)
+    desktop = client(:desktop, opts)
+    {:ok, _} = Registry.register(opts[:registry], {:index, phone.home, phone.owner}, phone.device)
+    %{phone: phone, desktop: desktop, project: project, opts: opts, store: store}
+  end
+
+  test "a live child starts without waiting for the shared SQL writer and exits if not admitted",
+       ctx do
+    supervisor = ctx.opts[:sessions]
+    parent = self()
+
+    admission =
+      Task.async(fn ->
+        assert {:ok, child} =
+                 DynamicSupervisor.start_child(supervisor, {Live, {ctx.phone, "pending", self()}})
+
+        send(parent, {:pending, child})
+
+        receive do
+          :cancel -> :ok
+        after
+          15_000 -> flunk("unreleased admission")
+        end
+      end)
+
+    assert_receive {:pending, child}, 10_000
+    ref = Process.monitor(child)
+    assert {:monitored_by, owners} = Process.info(admission.pid, :monitored_by)
+    assert child in owners
+    assert %{active: 1} = DynamicSupervisor.count_children(supervisor)
+    send(admission.pid, :cancel)
+    assert :ok = Task.await(admission)
+    assert_receive {:DOWN, ^ref, :process, ^child, :normal}
+    assert {:ok, %{count: 0}} = MachineStore.operation(:restart_snapshot, server: ctx.store)
+  end
+
+  test "a late revocation or answer failure cannot overwrite a terminal outcome", ctx do
+    stream = %{host: ctx.opts[:worker], ref: make_ref()}
+    done = %{stream: stream, outcome: "completed", reason: nil}
+
+    for message <- [:revoked, :answer_failed] do
+      assert {:noreply, ^done} = Live.handle_info(message, done)
+    end
+  end
+
+  test "valid native events preserve access and pending decision failures", ctx do
+    ref = make_ref()
+    stream = %{host: ctx.opts[:worker], ref: ref}
+    missing = Path.join(ctx.project, "gone")
+    claim = %{root: missing, cwd: missing, folder_id: "gone"}
+
+    state = %{
+      stream: stream,
+      scope: ctx.phone,
+      c: claim,
+      buffer: "",
+      resume_cli: nil,
+      bound: false,
+      stopping: false,
+      outcome: nil,
+      reason: nil,
+      cards: %{}
+    }
+
+    bound = Jason.encode!(%{type: "bound", native_id: "thread"}) <> "\n"
+
+    assert {:noreply, %{reason: "access_changed"}} =
+             Live.handle_info({:command_host_data, ref, bound}, state)
+
+    full = %{state | bound: true, cards: Map.new(1..8, &{&1, %{}})}
+    ninth = Jason.encode!(%{type: "decision", ref: "ninth"}) <> "\n"
+
+    assert {:noreply, %{reason: "too_many_decisions"}} =
+             Live.handle_info({:command_host_data, ref, ninth}, full)
+  end
+
+  # Access is checked again before a launch, a resume, the prompt and each
+  # steer. A store that cannot answer that check is the store's fault, named
+  # the same at every one of them; only an answer that the folder changed is
+  # changed access.
+  test "a store fault while access is checked again is the store's, never changed access", ctx do
+    {:ok, folder} = Folders.folder(ctx.project, ctx.phone, ctx.opts)
+    {:ok, config} = VendorConfig.project(folder.root, folder.cwd)
+    claim = Map.merge(folder, %{fingerprint: Protocol.digest(config), folder_revision: 1})
+
+    answers = [
+      {{:ok, %{approved: false, revision: 1}}, "access_changed", :access_changed},
+      {{:error, {:store_unavailable, :closed}}, "store_unavailable",
+       {:store_unavailable, :closed}},
+      {{:error, {:store_failed, :error}}, "operation_failed", {:store_failed, :error}}
+    ]
+
+    for {answer, word, reply} <- answers do
+      state = checked_state(ctx, claim, answer)
+      assert {:stop, :normal, _} = Live.handle_continue({:launch, %{}}, state)
+      assert_received {:settled, ^word}
+      assert {:noreply, %{reason: ^word}} = Live.handle_continue(:resume, state)
+      bound = Jason.encode!(%{type: "bound", native_id: "thread"}) <> "\n"
+
+      assert {:noreply, %{reason: ^word}} =
+               Live.handle_info({:command_host_data, state.stream.ref, bound}, state)
+
+      steer = %{"type" => "coding_steer", "text" => "Keep the retry.", "expected_rev" => 2}
+      running = %{state | bound: true, started: true}
+
+      assert {:reply, {:error, ^reply}, _} =
+               Live.handle_call({:control, "main", "turn", steer}, {self(), make_ref()}, running)
+    end
+  end
+
+  # The same check finds a folder the computer may not read, or project
+  # settings it cannot verify, with the grant intact: neither is changed
+  # access. The folder keeps its own word; a fault the turn has no word for
+  # is folded into the step's, and the log names it, while a steer is
+  # answered with the fault's own code.
+  test "a folder the computer may not read, or settings it cannot verify, is never changed access",
+       ctx do
+    outer = Path.join(ctx.project, "outer")
+    inner = Path.join(outer, "inner")
+    File.mkdir_p!(inner)
+    {:ok, folder} = Folders.folder(inner, ctx.phone, ctx.opts)
+    {:ok, config} = VendorConfig.project(folder.root, folder.cwd)
+    claim = Map.merge(folder, %{fingerprint: Protocol.digest(config), folder_revision: 1})
+    state = checked_state(ctx, claim, {:ok, %{approved: true, revision: 1}})
+    bound = Jason.encode!(%{type: "bound", native_id: "thread"}) <> "\n"
+    steer = %{"type" => "coding_steer", "text" => "Keep the retry.", "expected_rev" => 2}
+    running = %{state | bound: true, started: true}
+
+    steered = fn ->
+      Live.handle_call({:control, "main", "turn", steer}, {self(), make_ref()}, running)
+    end
+
+    File.chmod!(outer, 0o000)
+    on_exit(fn -> File.chmod(outer, 0o755) end)
+    assert {:stop, :normal, _} = Live.handle_continue({:launch, %{}}, state)
+    assert_received {:settled, "folder_unreadable"}
+    assert {:noreply, %{reason: "folder_unreadable"}} = Live.handle_continue(:resume, state)
+
+    assert {:noreply, %{reason: "folder_unreadable"}} =
+             Live.handle_info({:command_host_data, state.stream.ref, bound}, state)
+
+    assert {:reply, {:error, :folder_unreadable}, _} = steered.()
+
+    File.chmod!(outer, 0o755)
+    File.mkdir_p!(Path.join(inner, ".mcp.json"))
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:stop, :normal, _} = Live.handle_continue({:launch, %{}}, state)
+        assert_received {:settled, "launch_failed"}
+
+        assert {:noreply, %{reason: "input_failed"}} =
+                 Live.handle_info({:command_host_data, state.stream.ref, bound}, state)
+      end)
+
+    assert length(String.split(log, ":config_unverifiable")) == 3
+    assert {:reply, {:error, :config_unverifiable}, _} = steered.()
+  end
+
+  # A build's prompt carries its approved specification and a forwarded
+  # review its selected findings, both read from the store as the turn
+  # binds. A store that cannot answer ends the turn as the store's fault.
+  test "a store fault while a build or review prompt is read ends the turn store_unavailable",
+       ctx do
+    {:ok, folder} = Folders.folder(ctx.project, ctx.phone, ctx.opts)
+    {:ok, config} = VendorConfig.project(folder.root, folder.cwd)
+    claim = Map.merge(folder, %{fingerprint: Protocol.digest(config), folder_revision: 1})
+    fault = {:error, {:store_unavailable, :closed}}
+
+    store =
+      CatalogStub.start!(fn
+        {:folder, _, _} -> {:ok, %{approved: true, revision: 1}}
+        {:turn, {:transition, _, {:bound, "thread", _, _, _}}} -> {:ok, :running}
+        {:spec, {:get, _, "spec"}} -> fault
+        {:review, {:read, _, "review"}} -> fault
+      end)
+
+    build = %{action: "build", spec_id: "spec", spec_digest: "d", source_revision: 1}
+    review = %{forward: {"review", ["f1"]}}
+    bound = Jason.encode!(%{type: "bound", native_id: "thread"}) <> "\n"
+
+    for prompt <- [build, review] do
+      state = checked_state(ctx, claim, nil)
+
+      state = %{
+        state
+        | c: Map.merge(state.c, prompt),
+          scope: %{state.scope | store: store}
+      }
+
+      state = Map.put(state, :prompt, "Carry on.")
+
+      assert {:noreply, %{reason: "store_unavailable"}} =
+               Live.handle_info({:command_host_data, state.stream.ref, bound}, state)
+    end
+  end
+
+  defp checked_state(ctx, claim, answer) do
+    test = self()
+
+    store =
+      CatalogStub.start!(fn
+        {:folder, _, _} ->
+          answer
+
+        {:turn, {:settle, record, "failed", :release}} ->
+          send(test, {:settled, record.failure})
+          {:ok, :settled}
+      end)
+
+    c = Map.merge(claim, %{turn_id: "turn", agent: "codex", action: "start"})
+
+    %{
+      scope: Map.delete(%{ctx.phone | store: store}, :repo),
+      r: %{task_id: "task", turn_id: "turn", thread_id: "thread", generation: 1},
+      c: Map.put(c, :trace, CodingTelemetry.metadata(c)),
+      stream: %{host: ctx.opts[:worker], ref: make_ref(), generation: 1, pgid: 1},
+      loaded: %{binding: %{}},
+      buffer: "",
+      resume_cli: nil,
+      bound: false,
+      started: false,
+      steer: true,
+      steering: nil,
+      stopping: false,
+      outcome: nil,
+      reason: nil,
+      said: nil,
+      usage: nil,
+      finding: nil,
+      brief: %{},
+      cards: %{}
+    }
+  end
+
+  defp client(kind, opts) do
+    who = %{
+      device: Atom.to_string(kind),
+      client: kind,
+      role: :primary,
+      owner: "main",
+      caller: :independent
+    }
+
+    assert {:ok, s, _} = Service.open(who, opts)
+    assert {:ok, _} = Service.call(s, request(s, "continue", %{"expected_rev" => 0}))
+    s
+  end
+
+  defp draft(s) do
+    assert {:ok, %{"folders" => [%{"name" => "work", "folder_id" => folder, "revision" => rev}]}} =
+             Service.call(s, request(s, "folders"))
+
+    attrs = %{
+      "text" => "one confidential instruction",
+      "intent" => "start",
+      "agent" => "codex",
+      "folder_id" => folder,
+      "expected_rev" => 0
+    }
+
+    {request(s, "turn", attrs),
+     request(s, "grant", %{"folder_id" => folder, "expected_rev" => rev})}
+  end
+
+  defp launch(s) do
+    {send_req, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    assert {:ok, %{"task_id" => task} = receipt} = Service.call(s, send_req)
+    assert_receive {:coding_activity, _, ^task, :needs_input}, 15_000
+    {send_req, receipt}
+  end
+
+  defp detail(s, id) do
+    assert {:ok, view} = Service.call(s, request(s, "open", %{"task_id" => id}))
+    view
+  end
+
+  test "opening a draft launches nothing and an invalid target or stale grant never writes",
+       ctx do
+    s = ctx.phone
+    {draft, grant} = draft(s)
+    assert %{status: :stopped} = WorkerManager.status(ctx.opts[:worker])
+    assert {:ok, %{"rows" => []}} = Service.call(s, request(s, "list"))
+    assert {:error, :access_required} = Service.call(s, draft)
+    assert {:ok, %{"approved" => true}} = Service.call(s, grant)
+    assert {:ok, %{"approved" => true}} = Service.call(s, grant)
+    assert {:error, :request_conflict} = Service.call(s, Map.put(grant, "folder_id", "other"))
+
+    assert {:error, :expired_action} =
+             Service.call(s, %{draft | "action_window" => "old", "request_id" => "expired"})
+
+    assert %{status: :stopped} = WorkerManager.status(ctx.opts[:worker])
+    refute File.exists?(Path.join(ctx.project, "starts"))
+  end
+
+  test "a Send after the CLI signs in to another account launches under it, checked on the selected worker",
+       ctx do
+    {req, grant} = draft(ctx.phone)
+    assert {:ok, _} = Service.call(ctx.phone, grant)
+    expected = ctx.opts[:worker]
+    parent = self()
+
+    check = fn "codex", opts ->
+      send(parent, {:verified, opts[:worker]})
+      %{vendor: "codex", ready: true, state: :ready, account_id: "changed"}
+    end
+
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :check, check)}
+    assert {:ok, %{"task_id" => task}} = Service.call(s, req)
+    assert_received {:verified, ^expected}
+    assert_receive {:coding_activity, _, ^task, :needs_input}, 15_000
+  end
+
+  test "another CLI login while a turn runs leaves the turn to its owner", ctx do
+    {_, receipt} = launch(ctx.phone)
+    other = fn v, _ -> %{vendor: v, ready: true, state: :ready, account_id: "B"} end
+    desktop = %{ctx.desktop | opts: Keyword.put(ctx.opts, :check, other)}
+
+    assert {:ok, %{"ready" => true, "state" => "ready"}} =
+             Service.call(desktop, request(desktop, "check", %{"agent" => "codex"}))
+
+    view = detail(ctx.phone, receipt["task_id"])
+    assert view["active_turn_id"] == receipt["turn_id"]
+
+    stop =
+      request(ctx.phone, "cancel", %{
+        "task_id" => receipt["task_id"],
+        "turn_id" => receipt["turn_id"],
+        "expected_rev" => view["revision"]
+      })
+
+    assert {:ok, _} = Service.call(ctx.phone, stop)
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+  end
+
+  defp renewing_driver(task, _, _) do
+    # A single write includes turn/start and the terminal error. Receipt
+    # attribution must survive any packet boundary in the worker.
+    script = ~S"""
+    set -eu
+    IFS= read -r setup
+    echo '{"id":1,"result":{"userAgent":"fermix/0.177.4"}}'
+    IFS= read -r initialized
+    IFS= read -r start
+    printf '%s\n' "$start" >> sessions
+    printf '{"id":2,"result":{"thread":{"id":"same-native"},"cwd":"%s","approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly"},"model":"gpt","modelProvider":"openai"}}\n' "$PWD"
+    IFS= read -r turn
+    printf '%s\n' "$turn" >> sent
+    case "$start" in
+      *thread/resume*)
+        printf '%s\n' '{"id":3,"result":{"turn":{"id":"second"}}}' '{"method":"turn/completed","params":{"threadId":"same-native","turn":{"id":"second","status":"completed"}}}'
+        ;;
+      *)
+        printf '%s\n' '{"id":3,"result":{"turn":{"id":"first"}}}' '{"method":"error","params":{"threadId":"same-native","turnId":"first","willRetry":false,"error":{"codexErrorInfo":"unauthorized","message":"private details"}}}'
+        ;;
+    esac
+    """
+
+    {:ok, %{program: "/bin/sh", driver: "codex", argv: ["-c", script], cwd: task.cwd, env: %{}}}
+  end
+
+  # `renewing_driver/3`, its script first writing every argument the CLI
+  # was started with after the script.
+  defp arguments_driver(task, request, opts) do
+    {:ok, %{argv: ["-c", script]} = launch} = renewing_driver(task, request, opts)
+    {:ok, %{launch | argv: ["-c", ~S(printf '%s\n' "$@" > launched) <> "\n" <> script]}}
+  end
+
+  defp claude_resume(ctx, owners, extra_opts \\ [], fields \\ %{}, script \\ claude_script()) do
+    s = ctx.phone
+    {_, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    {:ok, rows} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(rows, &(&1.vendor == "claude"))
+    {:ok, folder} = Folders.folder(ctx.project, source, ctx.opts)
+
+    record =
+      Map.merge(folder, %{
+        native_id: "thread-a",
+        agent: "claude",
+        source: "cli",
+        holder: "unknown",
+        updated_at: 1
+      })
+
+    assert {:ok, 1} =
+             MachineStore.operation({:catalog, {:page, source, [record], nil, :complete}},
+               server: ctx.store
+             )
+
+    assert {:ok, %{"rows" => [task]}} = Service.call(s, request(s, "list"))
+    host = ctx.opts[:home]
+    cli = Path.join(host, "claude")
+    File.write!(Path.join(host, "owners"), owners)
+    File.write!(cli, script)
+    File.chmod!(cli, 0o700)
+
+    prepare = fn launch, _, _ ->
+      {:ok,
+       %{
+         driver: "claude",
+         resume_claim: true,
+         session_id: launch.native_id,
+         program: cli,
+         argv: ["--resume", launch.native_id],
+         cwd: launch.cwd,
+         env: %{"HOME" => host, "PATH" => "/bin:/usr/bin"}
+       }}
+    end
+
+    vendor = [home: host, user: "fixture", path: "/bin:/usr/bin", claude_config_dir: host]
+    opts = Keyword.merge(ctx.opts, [vendor_opts: vendor, prepare: prepare] ++ extra_opts)
+    next = %{s | opts: opts}
+
+    resume =
+      request(
+        next,
+        "turn",
+        Map.merge(
+          %{
+            "task_id" => task["task_id"],
+            "expected_rev" => task["revision"],
+            "intent" => "continue",
+            "text" => "Private follow-up"
+          },
+          fields
+        )
+      )
+
+    assert {:ok, %{"task_id" => id}} = Service.call(next, resume)
+    {next, id}
+  end
+
+  # `reported` is what the CLI says before it answers `initialize`, and
+  # `turn` what it says once it has read the prompt.
+  defp claude_script(reported \\ "", turn \\ "") do
+    ~S"""
+    #!/bin/sh
+    set -eu
+    if [ "$1" = agents ]; then
+      pid=$(cat "$HOME/child")
+      case "$(cat "$HOME/owners")" in
+        sole) printf '[{"sessionId":"thread-a","status":"idle","pid":%s}]\n' "$pid";;
+        other) printf '[{"sessionId":"thread-a","status":"idle","pid":%s},{"sessionId":"thread-a","status":"busy","pid":99}]\n' "$pid";;
+        quiet) printf '[{"sessionId":"thread-a","status":"idle","pid":%s},{"sessionId":"thread-a","status":"idle","pid":99}]\n' "$pid";;
+        none) printf '[]\n';;
+      esac
+      exit 0
+    fi
+    printf '%s\n' "$$" > "$HOME/child"
+    IFS= read -r control
+    req=$(printf '%s' "$control" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
+    REPORTED
+    printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"current_permission_mode":"default","claude_code_version":"2.1.348"}}}\n' "$req"
+    IFS= read -r prompt
+    printf '%s\n' "$prompt" >> sent
+    TURN
+    echo '{"type":"result","subtype":"success","session_id":"thread-a","is_error":false}'
+    """
+    |> String.replace("REPORTED", reported)
+    |> String.replace("TURN", turn)
+  end
+
+  test "Claude rechecks after initialization and sends no text when a terminal joined the same thread",
+       ctx do
+    {s, id} = claude_resume(ctx, "other")
+    assert_receive {:coding_activity, _, ^id, status} when status in [:failed, :completed], 15_000
+    assert status == :failed
+    assert %{"holder" => "external", "failure" => "external_writer"} = detail(s, id)
+    refute File.exists?(Path.join(ctx.project, "sent"))
+  end
+
+  test "a Claude resume with no proof of the owned CLI process is refused before any input",
+       ctx do
+    {s, id} = claude_resume(ctx, "none")
+    assert_receive {:coding_activity, _, ^id, status} when status in [:failed, :completed], 15_000
+    assert status == :failed
+    assert %{"failure" => "resume_unconfirmed"} = detail(s, id)
+    refute File.exists?(Path.join(ctx.project, "sent"))
+  end
+
+  test "the confirmed Claude process can receive the new instruction exactly once", ctx do
+    {_, id} = claude_resume(ctx, "sole")
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+
+    assert [%{"message" => %{"content" => [%{"text" => "Private follow-up"}]}}] =
+             read_requests(ctx.project, "sent")
+  end
+
+  # A Claude session Fermix did not start, listed in `owners`' words, whose
+  # CLI is `script` and whose options and launch take the real path: Claude
+  # Code's settings, as `get_settings` answers, carry what the project's
+  # local settings file says. Returns the client and the session's row.
+  # What the store reads of the terminal's Claude session, as a scan lists it.
+  defp list_thread(ctx, hold) do
+    {:ok, rows} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(rows, &(&1.vendor == "claude"))
+    {:ok, folder} = Folders.folder(ctx.project, source, ctx.opts)
+    record = Map.merge(folder, %{native_id: "thread-a", agent: "claude", source: "cli"})
+    page = {:catalog, {:page, source, [Map.merge(record, hold)], nil, :complete}}
+    assert {:ok, _} = MachineStore.operation(page, server: ctx.store)
+  end
+
+  defp claude_listed(ctx, owners, script, hold \\ %{holder: "idle"}) do
+    s = ctx.phone
+    {_, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    list_thread(ctx, Map.put(hold, :updated_at, 1))
+    host = ctx.opts[:home]
+    cli = Path.join(host, "claude")
+    File.write!(Path.join(host, "owners"), owners)
+    File.write!(cli, script)
+    File.chmod!(cli, 0o700)
+    settings = Path.join(ctx.project, ".claude/settings.local.json")
+    File.mkdir_p!(Path.dirname(settings))
+    File.write!(settings, ~s({"model":"first"}))
+
+    facts = fn _task, _opts ->
+      {:ok,
+       %{
+         version: "2.1.348",
+         binary: cli,
+         config: %{
+           "mode" => "manual",
+           "bash_sandbox" => nil,
+           "settings" => Jason.decode!(File.read!(settings))
+         },
+         auto: false,
+         default_model: "actual",
+         models: [
+           %{
+             model: "alias",
+             resolved: "actual",
+             label: "Model A",
+             efforts: [],
+             default: true,
+             overflow: false
+           }
+         ]
+       }}
+    end
+
+    vendor = [home: host, user: "fixture", path: "/bin:/usr/bin", claude_config_dir: host]
+    opts = Keyword.merge(Keyword.delete(ctx.opts, :prepare), vendor_opts: vendor)
+    s = %{s | opts: Keyword.put(opts, :inspect_agent, facts)}
+    assert %{"rows" => [row]} = send!(s, request(s, "list"))
+    {s, row}
+  end
+
+  # The session's options, then a Send with the policy they carry.
+  defp claude_options(s, row) do
+    fields = Map.take(row, ~w(task_id agent folder_id))
+    send!(s, request(s, "options", fields))
+  end
+
+  defp claude_send(s, row, view, text) do
+    Service.call(
+      s,
+      request(s, "turn", %{
+        "intent" => "continue",
+        "task_id" => row["task_id"],
+        "expected_rev" => detail(s, row["task_id"])["revision"],
+        "text" => text,
+        "policy_revision" => view["policy_revision"],
+        "permission_id" => hd(view["permissions"])["id"]
+      })
+    )
+  end
+
+  # The CLI stays loaded after its result, as Claude Code does, until
+  # Fermix unloads it.
+  defp kept_claude_script do
+    claude_script() <>
+      ~S"""
+      IFS= read -r next || exit 0
+      """
+  end
+
+  # A listed Claude session whose CLI offers Ultracode, in effect or not as
+  # `reported` says, its launches' arguments kept in `launched`.
+  defp ultracode_listed(ctx, reported, facts \\ %{}, hold \\ %{holder: "idle"}, turn \\ "") do
+    script =
+      claude_script(~S(printf '%s\n' "$@" > launched), turn) <>
+        ~S"""
+        while IFS= read -r line; do
+          case "$line" in
+            *'"type":"user"'*)
+              printf '%s\n' "$line" >> sent
+              echo '{"type":"result","subtype":"success","session_id":"thread-a","is_error":false}' ;;
+          esac
+        done
+        """
+
+    {s, row} = claude_listed(ctx, "sole", script, hold)
+    inspected = s.opts[:inspect_agent]
+
+    offering = fn task, opts ->
+      {:ok, host} = inspected.(task, opts)
+      {:ok, Map.merge(host, Map.put(facts, :ultracode, reported))}
+    end
+
+    {%{s | opts: Keyword.put(s.opts, :inspect_agent, offering)}, row}
+  end
+
+  # A turn sent with the policy the options carry now, and what they say.
+  defp ultracode_turn(s, id, fields) do
+    view = claude_options(s, detail(s, id))
+
+    attrs = %{
+      "task_id" => id,
+      "expected_rev" => detail(s, id)["revision"],
+      "text" => "Next step",
+      "policy_revision" => view["policy_revision"],
+      "permission_id" => hd(view["permissions"])["id"]
+    }
+
+    Service.call(s, request(s, "turn", Map.merge(attrs, fields)))
+  end
+
+  defp loaded_owner(ctx, s, id) do
+    assert [{pid, _}] = Registry.lookup(ctx.opts[:active], {s.home, s.executor_id, s.owner, id})
+    assert %{rest: {:idle, _}} = :sys.get_state(pid)
+    pid
+  end
+
+  test "a session keeps the Ultracode position its latest turn ran with, on every device", ctx do
+    {s, %{"task_id" => id}} = ultracode_listed(ctx, false)
+    desktop = %{ctx.desktop | opts: s.opts}
+    continue = %{"intent" => "continue"}
+    shown = fn client -> claude_options(client, detail(client, id))["ultracode"] end
+    # A session Fermix has run no turn of shows what the CLI reports.
+    assert shown.(s) == false
+
+    assert {:ok, _} = ultracode_turn(s, id, Map.put(continue, "ultracode", true))
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert ~s({"ultracode":true}) in launched(ctx)
+    pid = loaded_owner(ctx, s, id)
+    assert shown.(s) == true and shown.(desktop) == true
+
+    # A Send that says nothing keeps it, in the same loaded process.
+    assert {:ok, _} = ultracode_turn(desktop, id, continue)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert loaded_owner(ctx, s, id) == pid
+    assert shown.(s) == true
+
+    # Another position unloads it and loads the session afresh.
+    ref = Process.monitor(pid)
+    assert {:ok, _} = ultracode_turn(s, id, Map.put(continue, "ultracode", false))
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert ~s({"ultracode":false}) in launched(ctx)
+    refute loaded_owner(ctx, s, id) == pid
+    assert shown.(s) == false and shown.(desktop) == false
+    assert length(read_requests(ctx.project, "sent")) == 3
+  end
+
+  # Three rows, two of which run the same model.
+  defp two_ways_to_run do
+    row = fn model, resolved, default ->
+      efforts = if default, do: ~w(low high), else: ~w(low high max)
+      fields = %{model: model, resolved: resolved, label: model, efforts: efforts}
+      Map.merge(fields, %{default: default, overflow: false})
+    end
+
+    %{
+      models: [
+        row.("default", "actual", true),
+        row.("other", "elsewhere", false),
+        row.("alias", "actual", false)
+      ]
+    }
+  end
+
+  # The label of the row the options name as running, and the effort's word.
+  defp running(client, id) do
+    view = claude_options(client, detail(client, id))
+
+    case Enum.find(view["models"], &(&1["id"] == view["effective_model_id"])) do
+      nil -> {nil, view["effective_effort_id"]}
+      row -> {row["label"], effort_name(row, view["effective_effort_id"])}
+    end
+  end
+
+  defp effort_name(_row, nil), do: nil
+  defp effort_name(row, id), do: Enum.find(row["efforts"], &(&1["id"] == id))["name"]
+
+  # A Send of `label`'s row and, unless nil, its effort `name`.
+  defp picked(s, id, label, name) do
+    view = claude_options(s, detail(s, id))
+    row = Enum.find(view["models"], &(&1["label"] == label))
+    fields = %{"intent" => "continue", "model_id" => row["id"]}
+    effort = Enum.find(row["efforts"], &(&1["name"] == name))
+    fields = if effort, do: Map.put(fields, "effort_id", effort["id"]), else: fields
+    assert {:ok, _} = ultracode_turn(s, id, fields)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+  end
+
+  test "a session's options name the row and effort it runs, the same on every device", ctx do
+    hold = %{holder: "idle", model: "actual"}
+    # The stand-in reports the model it runs, as Claude Code does.
+    reports = ~S"""
+    case "$*" in *'--model other'*) model=elsewhere;; *) model=actual;; esac
+    printf '{"type":"system","subtype":"init","session_id":"thread-a","cwd":"%s","permissionMode":"default","model":"%s"}\n' "$PWD" "$model"
+    """
+
+    {s, %{"task_id" => id}} = ultracode_listed(ctx, nil, two_ways_to_run(), hold, reports)
+    desktop = %{ctx.desktop | opts: s.opts}
+    # Fermix has run no turn of it: the model's own row, and no effort known.
+    assert running(s, id) == {"alias", nil}
+
+    picked(s, id, "default", "High")
+    assert running(s, id) == {"default", "High"} and running(desktop, id) == {"default", "High"}
+    pid = loaded_owner(ctx, s, id)
+
+    # A follow-up that names neither keeps the model and the effort, in the
+    # same loaded process. It is sent by the model's own name, not as the
+    # default, so the model's own row is the one it runs.
+    assert {:ok, _} = ultracode_turn(desktop, id, %{"intent" => "continue"})
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert loaded_owner(ctx, s, id) == pid
+    assert running(s, id) == {"alias", "High"}
+
+    picked(s, id, "alias", "Maximum")
+    assert running(desktop, id) == {"alias", "Maximum"}
+
+    assert ["--effort", "max"] ==
+             ctx |> launched() |> Enum.drop_while(&(&1 != "--effort")) |> Enum.take(2)
+
+    # A model named with no effort runs at that model's own, the one the
+    # kept process already runs included.
+    picked(s, id, "alias", nil)
+    assert running(s, id) == {"alias", nil}
+    refute "--effort" in launched(ctx)
+    picked(s, id, "other", nil)
+    assert running(s, id) == {"other", nil}
+    refute "--effort" in launched(ctx)
+
+    # The effort sent for one model is not kept for another the owner chose
+    # in the terminal since.
+    picked(s, id, "other", "High")
+    assert running(s, id) == {"other", "High"}
+    list_thread(ctx, %{holder: "idle", model: "actual", updated_at: 9_999_999_999})
+    assert running(s, id) == {"alias", nil}
+  end
+
+  test "a session on a model no row runs names no row and no effort", ctx do
+    hold = %{holder: "idle", model: "withdrawn"}
+    {s, %{"task_id" => id} = row} = ultracode_listed(ctx, nil, two_ways_to_run(), hold)
+    view = claude_options(s, row)
+    assert view["effective_model"] == "withdrawn"
+    refute Map.has_key?(view, "effective_model_id") or Map.has_key?(view, "effective_effort_id")
+    draft = send!(s, request(s, "options", Map.take(detail(s, id), ~w(agent folder_id))))
+    refute Map.has_key?(draft, "effective_model_id")
+  end
+
+  test "a session last run with Ultracode off stays off though the CLI's own settings turn it on",
+       ctx do
+    {s, %{"task_id" => id} = row} = ultracode_listed(ctx, true)
+    assert claude_options(s, row)["ultracode"] == true
+    assert {:ok, _} = ultracode_turn(s, id, %{"intent" => "continue", "ultracode" => false})
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert claude_options(s, detail(s, id))["ultracode"] == false
+  end
+
+  test "a fork starts from its source's Ultracode position", ctx do
+    {s, %{"task_id" => id}} = ultracode_listed(ctx, false)
+    assert {:ok, _} = ultracode_turn(s, id, %{"intent" => "continue", "ultracode" => true})
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    pid = loaded_owner(ctx, s, id)
+    ref = Process.monitor(pid)
+    send(pid, :release)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+
+    assert {:ok, %{"task_id" => fork}} = ultracode_turn(s, id, %{"intent" => "fork"})
+    refute fork == id
+    # The scripted CLI answers under the source's ID, so the turn itself
+    # fails; what the fork was launched with and keeps is what counts here.
+    assert_receive {:coding_activity, _, ^fork, :failed}, 15_000
+    assert "--fork-session" in launched(ctx) and ~s({"ultracode":true}) in launched(ctx)
+    assert claude_options(s, detail(s, fork))["ultracode"] == true
+  end
+
+  test "a Send naming Ultracode where the CLI does not offer it starts nothing", ctx do
+    {s, %{"task_id" => id}} = ultracode_listed(ctx, nil)
+
+    assert {:error, :ultracode_unavailable} =
+             ultracode_turn(s, id, %{"intent" => "continue", "ultracode" => false})
+
+    refute File.exists?(Path.join(ctx.project, "launched"))
+    said = Protocol.error("r", :ultracode_unavailable)
+    assert said.code == "ultracode_unavailable" and said.message =~ "Ultracode"
+  end
+
+  test "after the project's settings change outside the agent, one options read lets the next Send through",
+       ctx do
+    {s, row} = claude_listed(ctx, "sole", kept_claude_script())
+    id = row["task_id"]
+    first = claude_options(s, row)
+    assert {:ok, _} = claude_send(s, row, first, "First follow-up")
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert [{pid, _}] = Registry.lookup(ctx.opts[:active], {s.home, s.executor_id, s.owner, id})
+    # The owner publishes the outcome before it takes its idle value: sync on it first.
+    assert %{rest: {:idle, _}} = :sys.get_state(pid)
+
+    File.write!(Path.join(ctx.project, ".claude/settings.local.json"), ~s({"model":"second"}))
+    assert {:error, :stale_options} = claude_send(s, row, first, "Refused follow-up")
+
+    second = claude_options(s, row)
+    assert {:ok, _} = claude_send(s, row, second, "Second follow-up")
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+
+    assert ["First follow-up", "Second follow-up"] =
+             for(%{"message" => %{"content" => [%{"text" => t}]}} <- sent(ctx), do: t)
+  end
+
+  defp sent(ctx), do: read_requests(ctx.project, "sent")
+
+  # The quiet hold: a terminal at its prompt holds the session and works in
+  # none of it, so Fermix's turn goes in beside it.
+  test "a Claude session a terminal holds at its prompt takes a turn, sent once", ctx do
+    hold = %{holder: "external", quiet: true}
+    {s, row} = claude_listed(ctx, "quiet", claude_script(), hold)
+    id = row["task_id"]
+    assert %{"holder" => "external", "activity" => "idle"} = row
+    assert row["restriction"] == nil
+    assert ~w(turn fork) -- row["allowed_actions"] == []
+    refute "notify" in row["allowed_actions"]
+    assert {:ok, _} = claude_send(s, row, claude_options(s, row), "Beside the terminal")
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert [%{"message" => %{"content" => [%{"text" => "Beside the terminal"}]}}] = sent(ctx)
+  end
+
+  test "a Claude session a terminal works in offers notify and refuses a turn", ctx do
+    hold = %{holder: "external", quiet: false}
+    {s, row} = claude_listed(ctx, "other", claude_script(), hold)
+    assert %{"activity" => "open_elsewhere", "restriction" => "external_writer"} = row
+    assert row["allowed_actions"] == ~w(open history notify fork)
+    view = claude_options(s, row)
+    assert {:error, :external_writer} = claude_send(s, row, view, "Never sent")
+    refute File.exists?(Path.join(ctx.project, "sent"))
+  end
+
+  test "a Claude session another app works in locks its checkout for another session, and says so",
+       ctx do
+    s = ctx.phone
+    {start, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    {:ok, rows} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(rows, &(&1.vendor == "claude"))
+    {:ok, folder} = Folders.folder(ctx.project, source, ctx.opts)
+    fields = %{native_id: "outside", agent: "claude", source: "cli", holder: "external"}
+    record = Map.merge(folder, Map.merge(fields, %{quiet: false, updated_at: 1}))
+    page = {:catalog, {:page, source, [record], nil, :complete}}
+    assert {:ok, 1} = MachineStore.operation(page, server: ctx.store)
+    assert {:error, :workspace_busy_elsewhere} = Service.call(s, start)
+    assert Protocol.error("r", :workspace_busy_elsewhere).message =~ "another app"
+
+    # Back at its prompt, it locks nothing.
+    later = System.os_time(:second) + 60
+    quiet = {:catalog, {:holders, source, %{"outside" => :quiet}, later}}
+    assert {:ok, [_]} = MachineStore.operation(quiet, server: ctx.store)
+    assert %{"task_id" => id} = send!(s, %{start | "request_id" => "after-quiet"})
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+  end
+
+  # A Codex CLI on the real path: the account check, the settings probe and
+  # a turn, each over its own app-server, which stays up after its turn as
+  # Codex's does until Fermix unloads it. Each start is counted in
+  # `app-servers`.
+  defp codex_cli do
+    ~S"""
+    #!/bin/sh
+    set -eu
+    if [ "$1" = --version ]; then echo 'codex-cli 0.177.4'; exit 0; fi
+    [ "$1" = app-server ]
+    printf 'started\n' >> "$HOME/app-servers"
+    completed() {
+      printf '{"method":"turn/completed","params":{"threadId":"codex-thread","turn":{"id":"turn-%s","status":"completed"}}}\n' "$1"
+    }
+    while IFS= read -r line; do
+      id=$(printf '%s\n' "$line" | sed -n 's/^.*"id":\([0-9][0-9]*\).*$/\1/p')
+      case "$line" in
+        *'"method":"initialized"'*) ;;
+        *'"method":"initialize"'*)
+          printf '{"id":%s,"result":{"userAgent":"fermix/0.177.4"}}\n' "$id" ;;
+        *'"method":"account/read"'*)
+          printf '{"id":%s,"result":{"account":{"type":"apiKey"}}}\n' "$id" ;;
+        *'"method":"config/read"'*)
+          printf '{"id":%s,"result":{"config":{"model":"gpt","approval_policy":"on-request","sandbox_mode":"read-only","approvals_reviewer":"user"}}}\n' "$id" ;;
+        *'"method":"configRequirements/read"'*)
+          printf '{"id":%s,"result":{"requirements":null}}\n' "$id" ;;
+        *'"method":"model/list"'*)
+          printf '{"id":%s,"result":{"data":[{"model":"gpt","displayName":"GPT","supportedReasoningEfforts":[],"isDefault":true}],"nextCursor":null}}\n' "$id" ;;
+        *'"method":"thread/list"'*)
+          printf '{"id":%s,"result":{"data":[{"id":"codex-thread","cwd":"%s","modelProvider":"openai"}]}}\n' "$id" "$(cat "$HOME/thread-cwd")" ;;
+        *'"method":"thread/read"'*)
+          printf '{"id":%s,"result":{"thread":{"id":"codex-thread","status":{"type":"notLoaded"}}}}\n' "$id" ;;
+        *'"method":"thread/start"'*|*'"method":"thread/resume"'*)
+          case "$line" in *'"method":"thread/start"'*) fresh=1 ;; *) fresh= ;; esac
+          printf '%s' "$PWD" > "$HOME/thread-cwd"
+          printf '{"id":%s,"result":{"thread":{"id":"codex-thread"},"cwd":"%s","approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly"},"model":"gpt","modelProvider":"openai"}}\n' "$id" "$PWD" ;;
+        *'"method":"thread/name/set"'*)
+          printf '%s\n' "$line" >> "$HOME/names"
+          printf '{"id":%s,"result":{}}\n' "$id"
+          if [ -n "${held:-}" ]; then completed "$held"; held=; fi ;;
+        *'"method":"turn/start"'*)
+          printf '%s\n' "$line" >> "$PWD/sent"
+          printf '{"id":%s,"result":{"turn":{"id":"turn-%s"}}}\n' "$id" "$id"
+          # A new thread's first turn outlasts the answer to its name, as a model's turn does.
+          if [ -n "${fresh:-}" ]; then held=$id; fresh=; else completed "$id"; fi ;;
+        *) printf '%s\n' "$line" >> "$HOME/unexpected" ;;
+      esac
+    done
+    """
+  end
+
+  # That CLI, installed as the only Codex a client finds.
+  defp codex_vendor(ctx) do
+    host = ctx.opts[:home]
+    cli = Path.join(host, "codex")
+    File.write!(cli, codex_cli())
+    File.chmod!(cli, 0o700)
+
+    [
+      worker: ctx.opts[:worker],
+      home: host,
+      user: "fixture",
+      path: "/bin:/usr/bin",
+      codex_home: Path.join(host, "codex-state"),
+      find_executable: fn name ->
+        file = Path.join(host, name)
+        if File.exists?(file), do: file
+      end
+    ]
+  end
+
+  # Client `s` with that CLI installed, so a rename reaches the session's
+  # own Codex thread (`Rename`), which records it in `names`.
+  defp naming(s, ctx), do: %{s | opts: Keyword.put(s.opts, :vendor_opts, codex_vendor(ctx))}
+
+  defp names(ctx),
+    do: read_requests(ctx.opts[:home], "names") |> Enum.map(& &1["params"])
+
+  # The client with that CLI installed, every check and probe run for real.
+  defp codex_client(ctx) do
+    vendor = codex_vendor(ctx)
+
+    opts =
+      ctx.opts
+      |> Keyword.delete(:prepare)
+      |> Keyword.merge(vendor_opts: vendor, check: &Host.check/2)
+
+    %{ctx.phone | opts: opts}
+  end
+
+  defp app_servers(ctx), do: ctx.opts[:home] |> Path.join("app-servers") |> File.read!()
+
+  test "a Codex session kept loaded after its turn answers options and a check from the facts it runs with",
+       ctx do
+    s = codex_client(ctx)
+    {start, grant} = draft(s)
+    send!(s, grant)
+    fields = Map.take(start, ~w(agent folder_id))
+    view = send!(s, request(s, "options", fields))
+
+    choice = %{
+      "policy_revision" => view["policy_revision"],
+      "permission_id" => hd(view["permissions"])["id"]
+    }
+
+    assert %{"task_id" => id} = send!(s, Map.merge(start, choice))
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert [{pid, _}] = Registry.lookup(ctx.opts[:active], {s.home, s.executor_id, s.owner, id})
+    # The owner publishes the outcome before it takes its idle value: sync on it first.
+    assert %{rest: {:idle, _}} = :sys.get_state(pid)
+
+    assert [%{"threadId" => "codex-thread", "name" => "one confidential instruction"}] =
+             names(ctx)
+
+    before = app_servers(ctx)
+
+    kept = send!(s, request(s, "options", Map.put(fields, "task_id", id)))
+    assert {:ok, %{"ready" => true}} = Service.call(s, request(s, "check", %{"agent" => "codex"}))
+    # Each read checked the account once, and no settings probe ran beside the kept session.
+    assert app_servers(ctx) == before <> "started\nstarted\n"
+
+    follow = %{
+      "intent" => "continue",
+      "task_id" => id,
+      "expected_rev" => detail(s, id)["revision"],
+      "text" => "Next step",
+      "policy_revision" => kept["policy_revision"],
+      "permission_id" => hd(kept["permissions"])["id"]
+    }
+
+    assert %{"task_id" => ^id} = send!(s, request(s, "turn", follow))
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert length(read_requests(ctx.project, "sent")) == 2
+    # The Send checked the account once more and ran in the kept process.
+    assert app_servers(ctx) == before <> String.duplicate("started\n", 3)
+    refute File.exists?(Path.join(ctx.opts[:home], "unexpected"))
+  end
+
+  # The folder's Git state is shown, never acted on: a read that lands after
+  # the app opened the session changes its row and keeps its revision, so
+  # its pages and a follow-up carry the revision the open answered.
+  test "a Git state read after an open keeps the revision the open answered", ctx do
+    s = codex_client(ctx)
+    git(ctx.project, ~w(init -q))
+    File.write!(Path.join(ctx.project, "crates.md"), "Four crates.\n")
+    git(ctx.project, ~w(add -- crates.md))
+    who = ~w(-c user.name=Fixture -c user.email=test@example.invalid)
+    git(ctx.project, who ++ ~w(commit -qm initial))
+    {start, grant} = draft(s)
+    send!(s, grant)
+    fields = Map.take(start, ~w(agent folder_id))
+    view = send!(s, request(s, "options", fields))
+
+    choice =
+      Map.take(view, ~w(policy_revision))
+      |> Map.put("permission_id", hd(view["permissions"])["id"])
+
+    assert %{"task_id" => id} = send!(s, Map.merge(start, choice))
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+
+    opened = detail(s, id)
+    File.write!(Path.join(ctx.project, "ladders.md"), "Two ladders.\n")
+    # A list waits for a read that starts after it, which keeps the state.
+    assert %{"total" => %{"files" => listed}} =
+             send!(s, request(s, "changed_files", %{"task_id" => id}))
+
+    assert %{"revision" => revision, "git" => %{"changed" => ^listed}} = detail(s, id)
+    assert revision == opened["revision"]
+    kept = send!(s, request(s, "options", Map.put(fields, "task_id", id)))
+
+    follow = %{
+      "intent" => "continue",
+      "task_id" => id,
+      "expected_rev" => opened["revision"],
+      "text" => "Next step",
+      "policy_revision" => kept["policy_revision"],
+      "permission_id" => hd(kept["permissions"])["id"]
+    }
+
+    assert %{"task_id" => ^id} = send!(s, request(s, "turn", follow))
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+  end
+
+  # A finish notification follows a turn another app runs, so it is offered
+  # and taken only while that app works in the session, whatever the
+  # transcript's last turn looks like.
+  test "a Claude session another app holds at its prompt has no live turn to follow", ctx do
+    s = ctx.phone
+    {_, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    {:ok, rows} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(rows, &(&1.vendor == "claude"))
+    {:ok, folder} = Folders.folder(ctx.project, source, ctx.opts)
+    profile = Path.join(ctx.opts[:os_home], "claude-profile")
+    native = "70000000-0000-4000-8000-0000000000c3"
+    path = Path.join([profile, "projects", "work", native <> ".jsonl"])
+    File.mkdir_p!(Path.dirname(path))
+    asked = %{type: "user", sessionId: native, uuid: "u1", cwd: folder.cwd}
+
+    File.write!(path, [
+      Jason.encode!(Map.put(asked, :message, %{content: "Fix the rounding"})),
+      "\n"
+    ])
+
+    fields = %{native_id: native, agent: "claude", source: "cli", holder: "external"}
+
+    record =
+      Map.merge(folder, Map.merge(fields, %{quiet: true, updated_at: 1, source_path: path}))
+
+    page = {:catalog, {:page, source, [record], nil, :complete}}
+    assert {:ok, 1} = MachineStore.operation(page, server: ctx.store)
+    s = %{s | opts: Keyword.put(s.opts, :vendor_opts, claude_config_dir: profile)}
+    assert %{"rows" => [%{"task_id" => id} = row]} = send!(s, request(s, "list"))
+    refute "notify" in row["allowed_actions"]
+
+    notify =
+      &request(s, "notify", %{
+        "task_id" => id,
+        "expected_rev" => &1,
+        "notify_when_finished" => true
+      })
+
+    assert {:error, :no_live_external_turn} = Service.call(s, notify.(row["revision"]))
+
+    # The same transcript, the other app working in it.
+    busy = {:catalog, {:delta, source, [%{record | quiet: false, updated_at: 2}]}}
+    assert {:ok, 1} = MachineStore.operation(busy, server: ctx.store)
+
+    assert %{"revision" => rev, "allowed_actions" => actions} =
+             send!(s, request(s, "open", %{"task_id" => id}))
+
+    assert "notify" in actions
+    assert {:ok, %{"armed" => true}} = Service.call(s, notify.(rev))
+  end
+
+  # Every reply these tests read holds to the schema of its request's result.
+  defp send!(s, %{"type" => "coding_" <> op} = request) do
+    assert {:ok, reply} = Service.call(s, request)
+    name = "coding_#{op}_result"
+    assert WireSchema.errors(reply, WireSchema.ref(name), @schema) == [], name
+    reply
+  end
+
+  # Claude Code reports a helper the stop of the last turn took with it, in
+  # a turn of its own, as soon as the session reopens.
+  test "a turn Claude starts on its own as a session reopens shows, and the prompt follows it",
+       ctx do
+    init =
+      ~S(printf '{"type":"system","subtype":"init","session_id":"thread-a","cwd":"%s","permissionMode":"default","model":"m"}\n' "$PWD")
+
+    reported =
+      Enum.join(
+        [
+          init,
+          ~S(echo '{"type":"assistant","session_id":"thread-a","message":{"content":[{"type":"text","text":"unasked"}]}}'),
+          ~S(echo '{"type":"result","subtype":"success","session_id":"thread-a","is_error":false}')
+        ],
+        "\n"
+      )
+
+    {s, id} = claude_resume(ctx, "sole", [], %{}, claude_script(reported, init))
+    assert_receive {:coding_activity, _, ^id, status} when status in [:failed, :completed], 15_000
+    assert status == :completed, inspect(detail(s, id)["failure"])
+
+    assert [%{"message" => %{"content" => [%{"text" => "Private follow-up"}]}}] =
+             read_requests(ctx.project, "sent")
+  end
+
+  test "a Codex session another app writes stays open elsewhere until a later try is accepted",
+       ctx do
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, &renewing_driver/3)}
+    {start, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    assert {:ok, %{"task_id" => id}} = Service.call(s, start)
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+    assert {:ok, %{"ready" => true}} = Service.call(s, request(s, "check", %{"agent" => "codex"}))
+
+    script = ~S"""
+    set -eu
+    IFS= read -r init
+    echo '{"id":1,"result":{"userAgent":"fermix/0.177.4"}}'
+    IFS= read -r initialized
+    IFS= read -r start
+    echo '{"id":2,"error":{"code":-32600,"message":"thread same-native already has an active writer"}}'
+    if IFS= read -r input; then printf 'unexpected' >> sent; fi
+    """
+
+    prepare = fn task, _, _ ->
+      {:ok, %{program: "/bin/sh", driver: "codex", argv: ["-c", script], cwd: task.cwd, env: %{}}}
+    end
+
+    s = %{s | opts: Keyword.put(s.opts, :prepare, prepare)}
+
+    resume =
+      request(s, "turn", %{
+        "intent" => "continue",
+        "text" => "Never delivered",
+        "task_id" => id,
+        "expected_rev" => detail(s, id)["revision"]
+      })
+
+    assert {:ok, _} = Service.call(s, resume)
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+    ended(ctx, s, id)
+
+    held = %{
+      "holder" => "external",
+      "failure" => "external_writer",
+      "activity" => "open_elsewhere"
+    }
+
+    assert ^held = Map.take(detail(s, id), Map.keys(held))
+    assert "turn" in detail(s, id)["allowed_actions"]
+    again = fn r, rev -> Map.merge(resume, %{"request_id" => r, "expected_rev" => rev}) end
+    assert {:ok, _} = Service.call(s, again.("again", detail(s, id)["revision"]))
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+    ended(ctx, s, id)
+    assert ^held = Map.take(detail(s, id), Map.keys(held))
+    assert length(read_requests(ctx.project, "sent")) == 1
+
+    s = %{s | opts: Keyword.put(s.opts, :prepare, &renewing_driver/3)}
+    assert {:ok, _} = Service.call(s, again.("accepted", detail(s, id)["revision"]))
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert %{"holder" => "idle", "activity" => "idle"} = opened = detail(s, id)
+    refute Map.has_key?(opened, "status")
+  end
+
+  test "a turn waiting for the owner reads needs an answer on its row and page", ctx do
+    {_, %{"task_id" => id}} = launch(ctx.phone)
+
+    assert {:ok, %{"rows" => [%{"activity" => "needs_answer"}]}} =
+             Service.call(ctx.phone, request(ctx.phone, "list"))
+
+    assert %{"activity" => "needs_answer", "needs_input" => true} = view = detail(ctx.phone, id)
+    refute "fork" in view["allowed_actions"]
+  end
+
+  # Codex opens the first session with thread/start and a fork with
+  # thread/fork, takes the name each new session sends beside its first
+  # turn, then runs that turn, which completes.
+  defp forking_driver(task, _, _) do
+    script = ~S"""
+    set -eu
+    IFS= read -r setup
+    echo '{"id":1,"result":{"userAgent":"fermix/0.178.0"}}'
+    IFS= read -r initialized
+    IFS= read -r start
+    printf '%s\n' "$start" >> sessions
+    case "$start" in
+      *thread/fork*) thread=forked-native ;;
+      *) thread=first-native ;;
+    esac
+    printf '{"id":2,"result":{"thread":{"id":"%s","forkedFromId":"first-native"},"cwd":"%s","approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly"},"model":"gpt","modelProvider":"openai"}}\n' "$thread" "$PWD"
+    IFS= read -r turn
+    printf '%s\n' "$turn" >> sent
+    IFS= read -r name
+    printf '%s\n' "$name" >> names
+    printf '{"id":3,"result":{"turn":{"id":"turn-%s"}}}\n' "$thread"
+    echo '{"id":4,"result":{}}'
+    printf '{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"turn-%s","status":"completed"}}}\n' "$thread" "$thread"
+    """
+
+    {:ok, %{program: "/bin/sh", driver: "codex", argv: ["-c", script], cwd: task.cwd, env: %{}}}
+  end
+
+  test "a fork starts a new session from the original's history and leaves the original as it was",
+       ctx do
+    parent = self()
+
+    prepare = fn task, req, opts ->
+      send(parent, {:prepared, task})
+      forking_driver(task, req, opts)
+    end
+
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, prepare)}
+    {start, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    assert {:ok, %{"task_id" => id}} = Service.call(s, start)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    ended(ctx, s, id)
+    source = detail(s, id)
+    assert "fork" in source["allowed_actions"]
+
+    fields = %{
+      "intent" => "fork",
+      "task_id" => id,
+      "expected_rev" => source["revision"],
+      "text" => "Try it the other way"
+    }
+
+    stale = request(s, "turn", %{fields | "expected_rev" => source["revision"] + 1})
+    assert {:error, {:stale_revision, _}} = Service.call(s, stale)
+
+    assert {:ok, %{"task_id" => fork, "revision" => 1}} =
+             Service.call(s, request(s, "turn", fields))
+
+    refute fork == id
+    assert_receive {:prepared, %{task_id: ^fork, native_id: nil, fork_of: "first-native"}}
+    assert_receive {:coding_activity, _, ^fork, :completed}, 15_000
+    ended(ctx, s, fork)
+
+    assert [_, %{"method" => "thread/fork", "params" => %{"threadId" => "first-native"}}] =
+             read_requests(ctx.project, "sessions")
+
+    assert %{"revision" => rev, "title" => title} = detail(s, id)
+    assert rev == source["revision"] and title == source["title"]
+
+    assert %{"agent" => "codex", "title" => ^title, "folder_id" => folder} =
+             forked = detail(s, fork)
+
+    assert folder == source["folder_id"]
+    assert %{"purpose" => "fork", "source_task" => ^id} = forked
+
+    assert [
+             %{"method" => "thread/name/set", "params" => first},
+             %{"method" => "thread/name/set", "params" => copy}
+           ] = read_requests(ctx.project, "names")
+
+    assert first == %{"threadId" => "first-native", "name" => "one confidential instruction"}
+    assert copy == %{"threadId" => "forked-native", "name" => title}
+  end
+
+  test "a fork of a build names the build as its source, never the build's spec", ctx do
+    {_design, attrs, _} = spec(ctx)
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, &forking_driver/3)}
+    build = %{attrs | "agent" => "codex"}
+    assert {:ok, %{"task_id" => id}} = Service.call(s, request(s, "turn", build))
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    ended(ctx, s, id)
+    source = detail(s, id)
+    assert %{"purpose" => "build", "spec_id" => spec, "title" => "Build · proposal.md"} = source
+    assert is_binary(spec)
+
+    fields = %{
+      "intent" => "fork",
+      "task_id" => id,
+      "expected_rev" => source["revision"],
+      "text" => "Try it the other way"
+    }
+
+    assert {:ok, %{"task_id" => fork}} = Service.call(s, request(s, "turn", fields))
+    assert_receive {:coding_activity, _, ^fork, :completed}, 15_000
+    ended(ctx, s, fork)
+    assert %{"purpose" => "fork", "source_task" => ^id, "spec_id" => nil} = detail(s, fork)
+
+    named =
+      for %{"params" => %{"name" => name, "threadId" => thread}} <-
+            read_requests(ctx.project, "names"),
+          do: {thread, name}
+
+    assert named == [
+             {"first-native", "Build · proposal.md"},
+             {"forked-native", "Build · proposal.md"}
+           ]
+  end
+
+  test "the agent's own writes just after a Fermix turn ends are not another app's", ctx do
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, &forking_driver/3)}
+    {start, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    assert {:ok, %{"task_id" => id}} = Service.call(s, start)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    ended(ctx, s, id)
+
+    assert {:ok, %{"turns" => [%{"ended_at" => at}]}} =
+             Service.call(s, request(s, "details", %{"task_id" => id}))
+
+    {:ok, sources} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(sources, &(&1.vendor == "codex"))
+    {:ok, folder} = Folders.folder(ctx.project, source, ctx.opts)
+
+    write = fn time ->
+      fields = %{native_id: "first-native", agent: "codex", source: "cli", updated_at: time}
+      delta = {:catalog, {:delta, source, [Map.merge(folder, fields)]}}
+      assert {:ok, 1} = MachineStore.operation(delta, server: ctx.store)
+      detail(s, id)["activity"]
+    end
+
+    assert write.(at + 2) == "idle"
+    assert write.(at + 6) == "open_elsewhere"
+  end
+
+  # A start whose scripted Codex answers the opening with `opened`, then, once
+  # it has the prompt, says `then`. Whatever it reads after that is kept.
+  defp refused_start(ctx, opened, then) do
+    script =
+      ~S"""
+      set -eu
+      IFS= read -r setup
+      echo '{"id":1,"result":{"userAgent":"fermix/0.177.4"}}'
+      IFS= read -r initialized
+      IFS= read -r start
+      printf 'OPENED\n' "$PWD"
+      if IFS= read -r turn; then printf '%s\n' "$turn" >> sent; fi
+      THEN
+      if IFS= read -r input; then printf '%s\n' "$input" >> after; fi
+      """
+      |> String.replace("OPENED", opened)
+      |> String.replace("THEN", then)
+
+    prepare = fn task, _, _ ->
+      {:ok, %{program: "/bin/sh", driver: "codex", argv: ["-c", script], cwd: task.cwd, env: %{}}}
+    end
+
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, prepare)}
+    {start, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    assert {:ok, %{"task_id" => id}} = Service.call(s, start)
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+    ended(ctx, s, id)
+    {s, id}
+  end
+
+  defp failed_turn(s, id) do
+    assert {:ok, %{"turns" => [turn]}} =
+             Service.call(s, request(s, "details", %{"task_id" => id}))
+
+    Map.take(turn, ["failure", "failure_message"])
+  end
+
+  @opened ~S({"id":2,"result":{"thread":{"id":"native-r"},"cwd":"%s","approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly"},"model":"gpt","modelProvider":"openai"}})
+
+  test "a thread Codex opens in another folder ends the turn as a different session", ctx do
+    elsewhere = String.replace(@opened, ~S("cwd":"%s"), ~S("cwd":"%s/elsewhere"))
+    {s, id} = refused_start(ctx, elsewhere, "")
+    assert %{"failure" => "binding_mismatch", "failure_message" => sentence} = failed_turn(s, id)
+
+    assert sentence ==
+             "The CLI opened a different session. Check the original session before resuming."
+
+    refute File.exists?(Path.join(ctx.project, "sent"))
+  end
+
+  test "a turn Codex starts beside the one Fermix asked for ends the turn as unexpected", ctx do
+    beside =
+      ~S(printf '%s\n' '{"id":3,"result":{"turn":{"id":"first"}}}' '{"method":"turn/started","params":{"threadId":"native-r","turn":{"id":"second"}}}')
+
+    {s, id} = refused_start(ctx, @opened, beside)
+    assert %{"failure" => "unexpected_turn", "failure_message" => sentence} = failed_turn(s, id)
+    assert sentence == Protocol.failure_message("unexpected_turn")
+    assert sentence =~ "did something Fermix did not expect"
+    assert [%{"method" => "turn/start"}] = read_requests(ctx.project, "sent")
+  end
+
+  test "a provider policy refusal fails exactly once without opening an account incident", ctx do
+    prepare = fn task, req, opts ->
+      {:ok, %{argv: ["-c", script]} = plan} = renewing_driver(task, req, opts)
+
+      denied =
+        String.replace(
+          script,
+          ~s("unauthorized"),
+          ~s({"httpConnectionFailed":{"httpStatusCode":403}})
+        )
+
+      {:ok, %{plan | argv: ["-c", denied]}}
+    end
+
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, prepare)}
+    {draft, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    assert {:ok, %{"task_id" => id}} = Service.call(s, draft)
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+    assert %{"failure" => "forbidden"} = detail(s, id)
+    assert {:ok, %{"notices" => [%{"kind" => "failed"}]}} = Service.call(s, request(s, "inbox"))
+
+    assert {:ok, %{"turns" => [%{"failure" => "forbidden", "failure_message" => safe}]}} =
+             Service.call(s, request(s, "details", %{"task_id" => id}))
+
+    refute safe =~ "private details"
+  end
+
+  # OpenAI can end a sign-in with its file unchanged: the turn is what
+  # finds out, so the next read asks Codex again.
+  test "a Codex turn that ends signed out ends the kept answer about its account", ctx do
+    test = self()
+
+    check = fn v, _ ->
+      send(test, {:asked, v})
+      %{vendor: v, account_id: "userA", ready: true, state: :ready}
+    end
+
+    keeping = [
+      account_check: start_supervised!({AccountCheck, name: nil}),
+      check: check,
+      profile_mark: fn _ -> {:program, {1}, :file} end,
+      prepare: &renewing_driver/3
+    ]
+
+    s = %{ctx.phone | opts: Keyword.merge(ctx.opts, keeping)}
+    {draft, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    assert {:ok, %{"task_id" => id}} = Service.call(s, draft)
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+    assert_received {:asked, "codex"}
+    assert {:ok, _, _} = Options.account(s, %{agent: "codex"})
+    assert_received {:asked, "codex"}
+    assert {:ok, _, _} = Options.account(s, %{agent: "codex"})
+    refute_received {:asked, _}
+  end
+
+  test "after a native sign-out the same owner resumes the same thread only on an explicit next Send",
+       ctx do
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, &renewing_driver/3)}
+    manager = s.opts[:worker]
+    {draft, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    assert {:ok, %{"task_id" => id, "thread_id" => thread} = original} = Service.call(s, draft)
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+
+    assert %{"last_result" => "failed", "failure" => "signed_out", "failure_message" => message} =
+             detail(s, id)
+
+    refute message =~ "private"
+    assert detail(s, id)["vendor_message"] == "private details"
+    assert {:ok, %{"notices" => rows}} = Service.call(s, request(s, "inbox"))
+    assert Enum.sort(Enum.map(rows, & &1["kind"])) == ["failed", "login"]
+
+    check = request(s, "check", %{"agent" => "codex"})
+    assert {:ok, %{"ready" => true} = agent} = Service.call(s, check)
+    refute Map.has_key?(agent, "account_id")
+    assert {:ok, %{"notices" => [%{"kind" => "failed"}]}} = Service.call(s, request(s, "inbox"))
+    assert {:ok, ^original} = Service.call(s, draft)
+    sent = Path.join(ctx.project, "sent")
+    assert length(File.read!(sent) |> String.split("\n", trim: true)) == 1
+
+    assert %{"last_result" => "failed", "revision" => rev} = detail(s, id)
+
+    resume =
+      request(s, "turn", %{
+        "intent" => "continue",
+        "text" => "Continue after sign-in",
+        "task_id" => id,
+        "expected_rev" => rev
+      })
+
+    assert {:ok, %{"task_id" => ^id, "thread_id" => ^thread, "turn_id" => next}} =
+             Service.call(s, resume)
+
+    assert next != original["turn_id"]
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert Process.alive?(manager) and WorkerManager.status(manager).active == 0
+
+    assert {:ok, %{"turns" => [a, b]}} =
+             Service.call(s, request(s, "details", %{"task_id" => id}))
+
+    assert a["status"] == "failed" and a["failure"] == "signed_out" and is_binary(a["turn_ref"])
+    assert b["previous_ref"] == a["turn_ref"] and b["status"] == "completed"
+
+    assert [
+             %{"method" => "thread/start"},
+             %{"method" => "thread/resume", "params" => %{"threadId" => "same-native"}}
+           ] =
+             read_requests(ctx.project, "sessions")
+
+    assert length(read_requests(ctx.project, "sent")) == 2
+  end
+
+  # The owner's media store as Code sees it: each named file is copied into
+  # the computer's copies folder `dir` for one turn, as
+  # `MediaStore.materialize_attachment/2` does.
+  defp attaching(ctx, held) do
+    dir = Attachments.copies_dir(ctx.opts)
+    File.mkdir_p!(dir)
+
+    copy = fn id ->
+      case Map.fetch(held, id) do
+        {:ok, {name, bytes}} ->
+          path = Path.join(dir, "#{id}-#{System.unique_integer([:positive])}.bin")
+          File.write!(path, bytes)
+          {:ok, %{attach_id: id, file_name: name, path: path}}
+
+        :error ->
+          {:error, :unknown_attachment}
+      end
+    end
+
+    {dir, [attachments: %{max_bytes: 20_971_520, copy: copy}]}
+  end
+
+  defp picture(w, h),
+    do:
+      <<0x89, "PNG\r\n", 0x1A, "\n", 13::32, "IHDR", w::32, h::32, 8, 6, 0, 0, 0, 0::32, 0::32,
+        "IEND", 0::32>>
+
+  # The turn's process has exited and the store has settled its end.
+  defp ended(ctx, s, id) do
+    case Registry.lookup(ctx.opts[:active], {s.home, s.executor_id, s.owner, id}) do
+      [{pid, _}] ->
+        ref = Process.monitor(pid)
+        assert_receive {:DOWN, ^ref, :process, ^pid, _}, 15_000
+
+      [] ->
+        :ok
+    end
+
+    assert {:ok, _} = MachineStore.operation(:restart_snapshot, server: ctx.store)
+  end
+
+  test "only this computer's hello offers files, and only while a store is supplied", ctx do
+    who = %{device: "mac", client: :desktop, role: :primary, owner: "main", caller: :independent}
+    assert {:ok, _, %{targets: [target]}} = Service.open(who, ctx.opts)
+    refute Map.has_key?(target, :attachments)
+
+    {_, files} = attaching(ctx, %{})
+    assert {:ok, _, %{targets: [target]}} = Service.open(who, ctx.opts ++ files)
+    assert target.attachments == %{max_files: 8, max_bytes: 20_971_520}
+  end
+
+  test "Codex gets pictures as copies by path and other files named after the text, until the turn ends",
+       ctx do
+    held = %{"shot_01" => {"shot.png", picture(40, 30)}, "notes_02" => {"notes.txt", "remember"}}
+    {dir, files} = attaching(ctx, held)
+    s = %{ctx.phone | opts: Keyword.merge(ctx.opts, files ++ [prepare: &arguments_driver/3])}
+    {start, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    req = Map.put(start, "attach_ids", ["shot_01", "notes_02"])
+    assert {:ok, %{"task_id" => id} = receipt} = Service.call(s, req)
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+
+    assert [%{"method" => "turn/start", "params" => %{"input" => input}}] =
+             read_requests(ctx.project, "sent")
+
+    assert [%{"type" => "localImage", "path" => shot}, %{"type" => "text", "text" => text}] =
+             input
+
+    # Each copy keeps its owner's name in a folder of the turn's own. The
+    # turn has ended and may already have removed them: the paths come from
+    # what the agent was sent, never from the folder.
+    turn = Path.dirname(shot)
+    assert Path.dirname(turn) == dir and Path.basename(shot) == "shot.png"
+
+    assert text ==
+             "one confidential instruction\n\nAttached files:\n- notes.txt: #{turn}/notes.txt"
+
+    # Codex reads the copy in its sandbox, as any file: its launch is as it was.
+    assert launched(ctx) == []
+
+    ended(ctx, s, id)
+    assert File.ls!(dir) == []
+
+    # The attach ids are part of the request: a retry returns its receipt,
+    # other files under the same request ID are a conflict.
+    assert {:ok, ^receipt} = Service.call(s, req)
+    assert {:error, :request_conflict} = Service.call(s, %{req | "attach_ids" => ["shot_01"]})
+    assert length(read_requests(ctx.project, "sent")) == 1
+  end
+
+  test "Claude gets each picture's bytes from the worker, beside its text", ctx do
+    bytes = picture(64, 48)
+    {dir, files} = attaching(ctx, %{"shot_01" => {"shot.png", bytes}})
+    {s, id} = claude_resume(ctx, "sole", files, %{"attach_ids" => ["shot_01"]})
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+
+    assert [
+             %{
+               "message" => %{
+                 "content" => [image, %{"type" => "text", "text" => "Private follow-up"}]
+               }
+             }
+           ] =
+             read_requests(ctx.project, "sent")
+
+    assert image == %{
+             "type" => "image",
+             "source" => %{
+               "type" => "base64",
+               "media_type" => "image/png",
+               "data" => Base.encode64(bytes)
+             }
+           }
+
+    ended(ctx, s, id)
+    assert File.ls!(dir) == []
+  end
+
+  # Claude Code reads a file outside the session's folders only on a rule
+  # or after asking: the turn launches with one rule for each file its
+  # message names, by that file's own path, and none for a picture, which
+  # it is sent whole.
+  test "Claude reads the files its message names without asking, and nothing more", ctx do
+    held = %{"shot_01" => {"shot.png", picture(64, 48)}, "notes_02" => {"notes.txt", "remember"}}
+    {dir, files} = attaching(ctx, held)
+    script = claude_script(~S(printf '%s\n' "$@" > launched))
+    named = %{"attach_ids" => ["shot_01", "notes_02"]}
+    {s, id} = claude_resume(ctx, "sole", files, named, script)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+
+    assert [%{"message" => %{"content" => [%{"type" => "image"}, %{"text" => text}]}}] =
+             read_requests(ctx.project, "sent")
+
+    assert "Private follow-up\n\nAttached files:\n- notes.txt: " <> notes = text
+    assert Path.dirname(Path.dirname(notes)) == dir and Path.basename(notes) == "notes.txt"
+
+    assert launched(ctx) == ["--resume", "thread-a", "--allowedTools", "Read(/" <> notes <> ")"]
+
+    ended(ctx, s, id)
+    assert File.ls!(dir) == []
+  end
+
+  # A kept session's CLI was started without the rule a new file needs.
+  test "a Send with a file Claude must read unloads its kept session and loads it with the rule",
+       ctx do
+    {dir, files} = attaching(ctx, %{"notes_02" => {"notes.txt", "remember"}})
+    script = claude_script(~S(printf '%s\n' "$@" > launched)) <> "IFS= read -r next\n"
+    {s, id} = claude_resume(ctx, "sole", files, %{}, script)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert [{pid, _}] = Registry.lookup(ctx.opts[:active], {s.home, s.executor_id, s.owner, id})
+    assert %{rest: {:idle, _}} = :sys.get_state(pid)
+    assert launched(ctx) == ["--resume", "thread-a"]
+    ref = Process.monitor(pid)
+
+    follow_up =
+      request(s, "turn", %{
+        "intent" => "continue",
+        "task_id" => id,
+        "text" => "And these notes",
+        "expected_rev" => detail(s, id)["revision"],
+        "attach_ids" => ["notes_02"]
+      })
+
+    assert {:ok, %{"task_id" => ^id}} = Service.call(s, follow_up)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+
+    assert [_, %{"message" => %{"content" => [%{"text" => text}]}}] =
+             read_requests(ctx.project, "sent")
+
+    assert "And these notes\n\nAttached files:\n- notes.txt: " <> notes = text
+    assert Path.dirname(Path.dirname(notes)) == dir
+    assert launched(ctx) == ["--resume", "thread-a", "--allowedTools", "Read(/" <> notes <> ")"]
+  end
+
+  # Every argument the scripted CLI's latest launch was started with.
+  defp launched(ctx),
+    do: ctx.project |> Path.join("launched") |> File.read!() |> String.split("\n", trim: true)
+
+  test "a file the turn cannot take starts nothing, keeps no copy and says which and why", ctx do
+    held = %{
+      "shot_01" => {"shot.png", picture(40, 30)},
+      "spin_02" => {"spin.gif", FermixTestSupport.AttachmentFixtures.animated_gif()}
+    }
+
+    {dir, files} = attaching(ctx, held)
+    s = %{ctx.phone | opts: Keyword.merge(ctx.opts, files)}
+    {start, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    named = &Map.merge(start, %{"attach_ids" => &1, "request_id" => &2})
+
+    assert {:error, :attachment_missing} = Service.call(s, named.(~w(shot_01 gone_03), "gone"))
+
+    assert {:error, {:attachment_invalid, animation}} =
+             Service.call(s, named.(~w(shot_01 spin_02), "animated"))
+
+    assert animation ==
+             "Codex cannot take the animation “spin.gif”. Attach a still picture instead."
+
+    assert {:error, {:attachment_invalid, _}} =
+             Service.call(s, named.(~w(shot_01 shot_01), "twice"))
+
+    assert {:error, :attachments_unsupported} =
+             Service.call(ctx.phone, named.(["shot_01"], "no_store"))
+
+    assert File.ls!(dir) == []
+    assert %{status: :stopped} = WorkerManager.status(ctx.opts[:worker])
+    refute File.exists?(Path.join(ctx.project, "starts"))
+    assert {:ok, %{"rows" => []}} = Service.call(s, request(s, "list"))
+  end
+
+  test "a review and a steering message take no files", ctx do
+    {dir, files} = attaching(ctx, %{"shot_01" => {"shot.png", picture(4, 4)}})
+    s = %{ctx.phone | opts: Keyword.merge(ctx.opts, files)}
+
+    review =
+      request(s, "turn", %{
+        "intent" => "review_once",
+        "task_id" => "task_01",
+        "text" => "Review it",
+        "source_turn_id" => "turn_01",
+        "preview_id" => "preview_01",
+        "preview_digest" => "digest_01",
+        "expected_rev" => 1,
+        "attach_ids" => ["shot_01"]
+      })
+
+    assert {:error, :attachments_unsupported} = Service.call(s, review)
+
+    steer =
+      request(s, "steer", %{
+        "task_id" => "task_01",
+        "turn_id" => "turn_01",
+        "text" => "Also this",
+        "expected_rev" => 1,
+        "attach_ids" => ["shot_01"]
+      })
+
+    assert {:error, :unknown_field} = Service.call(s, steer)
+    assert File.ls!(dir) == []
+  end
+
+  defp read_requests(root, name) do
+    Path.join(root, name)
+    |> File.read!()
+    |> String.split("\n", trim: true)
+    |> Enum.map(&Jason.decode!/1)
+  end
+
+  test "a durable rule requires a separate actor-bound preview before any native answer", ctx do
+    prepare = fn task, _, _ ->
+      script = ~S"""
+      set -eu
+      IFS= read -r init
+      echo '{"type":"bound","native_id":"native"}'
+      IFS= read -r send
+      echo '{"type":"decision","ref":"original","kind":"command","title":"Run tests","detail":"make test","choices":[{"id":"exact","kind":"save_rule","label":"Save","rule":{"match":"make test","destination":"codex_rules","impact":"Future calls","revoke":"Edit rules"}}]}'
+      IFS= read -r answer
+      printf '%s\n' "$answer" > answer
+      echo '{"type":"resolved","ref":"original"}'
+      echo '{"type":"result","outcome":"completed"}'
+      """
+
+      {:ok, %{program: "/bin/sh", argv: ["-c", script], env: %{}, cwd: task.cwd}}
+    end
+
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, prepare)}
+    {_, r} = launch(s)
+    assert %{"pending" => [card], "revision" => rev} = detail(s, r["task_id"])
+    assert [%{"requires_confirmation" => true, "id" => id}] = card["choices"]
+
+    input = %{
+      "expected_rev" => rev,
+      "task_id" => r["task_id"],
+      "turn_id" => r["turn_id"],
+      "decision_id" => card["decision_id"],
+      "digest" => card["digest"],
+      "choice_id" => id
+    }
+
+    assert {:error, :confirmation_required} = Service.call(s, request(s, "answer", input))
+    preview = request(s, "rule_preview", input)
+
+    assert {:ok,
+            %{
+              "confirmation_id" => token,
+              "rule" => %{"match" => "make test", "destination" => "codex_rules"}
+            }} = Service.call(s, preview)
+
+    assert {:ok, %{"confirmation_id" => ^token}} = Service.call(s, preview)
+    data = Map.put(input, "confirmation_id", token)
+
+    assert {:error, :confirmation_required} =
+             Service.call(ctx.desktop, request(ctx.desktop, "answer", data))
+
+    refute File.exists?(Path.join(ctx.project, "answer"))
+    req = request(s, "answer", data)
+    assert {:ok, %{"accepted" => true}} = Service.call(s, req)
+    assert_receive {:coding_activity, _, _, :completed}, 15_000
+    assert {:ok, %{"accepted" => true}} = Service.call(s, req)
+
+    assert %{"choice" => "exact", "ref" => "original"} =
+             ctx.project |> Path.join("answer") |> File.read!() |> Jason.decode!()
+
+    assert {:error, :inactive} = Service.call(s, preview)
+  end
+
+  test "an approved one-shot change does not ask again when the next launch comes from chat",
+       ctx do
+    {draft, grant} = draft(ctx.phone)
+    assert {:ok, _} = Service.call(ctx.phone, grant)
+    opts = [server: ctx.phone.repo, epoch: 1]
+
+    attrs = %{
+      vendor: "codex",
+      rail: "local",
+      status: "starting",
+      cwd: ctx.project,
+      worktree_root: ctx.project,
+      lock_roots: [ctx.project],
+      artifacts_dir: ctx.project,
+      origin_kind: "chat",
+      origin_session_id: "main",
+      delivery_mode: "reply"
+    }
+
+    {:ok, run} = Ledger.admit(attrs, opts)
+    file = ".mcp.json"
+    File.write!(Path.join(ctx.project, file), ~s({"mcpServers":{}}))
+    delta = %{"before" => nil, "after" => "changed", "commit_clears" => false}
+    changes = %{ctx.project => %{file => delta}}
+
+    assert {:ok, _} =
+             Ledger.terminalize(run.id, "completed", %{vendor_config_changes: changes}, opts)
+
+    assert {:ok, [_]} = Ledger.unresolved_vendor_config(opts)
+    folder = draft["folder_id"]
+    read = request(ctx.phone, "configuration", %{"folder_id" => folder})
+
+    assert {:ok, %{"digest" => digest, "revision" => rev, "pending" => true}} =
+             Service.call(ctx.phone, read)
+
+    decision = %{"folder_id" => folder, "expected_rev" => rev, "digest" => digest}
+    assert {:ok, _} = Service.call(ctx.phone, request(ctx.phone, "acknowledge", decision))
+    assert {:ok, []} = Ledger.unresolved_vendor_config(opts)
+  end
+
+  test "a startup configuration change blocks every new provider until its exact digest is approved",
+       ctx do
+    {first, r} = launch(ctx.phone)
+    folder = first["folder_id"]
+    config = Path.join(ctx.project, ".mcp.json")
+    File.write!(config, ~s({"mcpServers":{},"private":"not for the wire"}))
+
+    stop =
+      request(ctx.desktop, "cancel", %{
+        "turn_id" => r["turn_id"],
+        "task_id" => r["task_id"],
+        "expected_rev" => detail(ctx.desktop, r["task_id"])["revision"]
+      })
+
+    assert {:ok, _} = Service.call(ctx.desktop, stop)
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+
+    # Reading the history launches nothing, so a pending review leaves it open.
+    assert %{
+             "configuration_pending" => true,
+             "restriction" => "vendor_config_changed",
+             "allowed_actions" => ~w(open history configuration)
+           } = detail(ctx.phone, r["task_id"])
+
+    assert {:ok, %{"rows" => [%{"configuration_pending" => true}]}} =
+             Service.call(ctx.phone, request(ctx.phone, "list"))
+
+    blocked = %{first | "request_id" => "after_edit", "agent" => "claude"}
+    assert {:error, :vendor_config_changed} = Service.call(ctx.phone, blocked)
+    assert File.read!(Path.join(ctx.project, "starts")) == "opened\n"
+
+    peek = request(ctx.phone, "configuration", %{"folder_id" => folder})
+
+    assert {:ok,
+            %{"pending" => true, "revision" => rev, "digest" => digest, "changes" => changes} =
+              proof} =
+             Service.call(ctx.phone, peek)
+
+    assert [%{"name" => ".mcp.json", "change" => "created"}] = changes
+    refute inspect(proof) =~ ctx.project
+    refute inspect(proof) =~ "not for the wire"
+    params = %{"folder_id" => folder, "expected_rev" => rev, "digest" => digest}
+
+    assert {:error, :stale_config} =
+             Service.call(ctx.desktop, request(ctx.desktop, "acknowledge", params))
+
+    File.write!(config, String.duplicate("x", 300_000))
+    assert {:error, :config_too_large} = Service.call(ctx.phone, peek)
+
+    assert {:error, :config_too_large} =
+             Service.call(ctx.phone, request(ctx.phone, "acknowledge", params))
+
+    File.write!(config, ~s({"mcpServers":{}}))
+
+    assert {:error, :stale_config} =
+             Service.call(ctx.phone, request(ctx.phone, "acknowledge", params))
+
+    assert {:ok, %{"digest" => current}} = Service.call(ctx.phone, peek)
+    refute current == digest
+    ack = request(ctx.phone, "acknowledge", %{params | "digest" => current})
+    assert {:ok, %{"accepted" => true}} = Service.call(ctx.phone, ack)
+    assert {:ok, %{"accepted" => true}} = Service.call(ctx.phone, ack)
+    assert %{"configuration_pending" => false} = detail(ctx.phone, r["task_id"])
+    assert {:ok, %{"pending" => false}} = Service.call(ctx.phone, peek)
+
+    assert {:ok, %{"task_id" => next}} =
+             Service.call(ctx.phone, %{blocked | "request_id" => "new_action"})
+
+    assert_receive {:coding_activity, _, ^next, :needs_input}, 15_000
+    assert File.read!(Path.join(ctx.project, "starts")) == "opened\nopened\n"
+  end
+
+  test "unverifiable startup files never reach the CLI or a settings acknowledgement", ctx do
+    {first, grant} = draft(ctx.phone)
+    assert {:ok, _} = Service.call(ctx.phone, grant)
+    root = ctx.project
+    settings = Path.join(root, ".mcp.json")
+    outside = Path.join(Path.dirname(root), "outside.json")
+    File.write!(outside, "{}")
+    File.ln_s!(outside, settings)
+
+    options =
+      first
+      |> Map.take(~w(agent folder_id))
+      |> then(&request(ctx.phone, "options", &1))
+
+    assert {:error, :config_unverifiable} = Service.call(ctx.phone, options)
+    assert {:error, :config_unverifiable} = Service.call(ctx.phone, first)
+    refute File.exists?(Path.join(root, "starts"))
+
+    File.rename!(settings, settings <> ".removed")
+    {_, r} = launch(ctx.phone)
+    File.ln_s!(outside, settings)
+
+    stop =
+      request(ctx.desktop, "cancel", %{
+        "turn_id" => r["turn_id"],
+        "task_id" => r["task_id"],
+        "expected_rev" => detail(ctx.desktop, r["task_id"])["revision"]
+      })
+
+    assert {:ok, _} = Service.call(ctx.desktop, stop)
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+    peek = request(ctx.phone, "configuration", %{"folder_id" => first["folder_id"]})
+    assert {:error, :config_unverifiable} = Service.call(ctx.phone, peek)
+    File.rename!(settings, settings <> ".removed-again")
+    assert {:ok, %{"pending" => false}} = Service.call(ctx.phone, peek)
+  end
+
+  test "startup changes require an owner review before even a model or configuration probe runs",
+       ctx do
+    {first, r} = launch(ctx.phone)
+    root = ctx.project
+    File.mkdir_p!(Path.join(root, ".codex"))
+    path = Path.join(root, ".codex/hooks.json")
+    File.write!(path, ~s({"hooks":{}}))
+
+    stop =
+      request(ctx.desktop, "cancel", %{
+        "turn_id" => r["turn_id"],
+        "task_id" => r["task_id"],
+        "expected_rev" => detail(ctx.desktop, r["task_id"])["revision"]
+      })
+
+    assert {:ok, _} = Service.call(ctx.desktop, stop)
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+
+    op =
+      request(ctx.phone, "options", %{
+        "agent" => "claude",
+        "folder_id" => first["folder_id"]
+      })
+
+    check = fn _, _ -> flunk("the host ran a vendor process with unresolved settings") end
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :check, check)}
+    assert {:error, :vendor_config_changed} = Service.call(s, op)
+    peek = request(ctx.phone, "configuration", %{"folder_id" => first["folder_id"]})
+    assert {:ok, %{"pending" => true}} = Service.call(s, peek)
+    File.rename!(path, path <> ".removed")
+    assert {:ok, %{"pending" => false, "changes" => []}} = Service.call(s, peek)
+    assert %{"configuration_pending" => false} = detail(ctx.desktop, r["task_id"])
+  end
+
+  test "a manual restart waits for the last local writer and lets a second app answer", ctx do
+    parent = self()
+
+    server =
+      start_supervised!(
+        {Lifecycle,
+         name: nil,
+         coding_store: ctx.store,
+         can_restart?: true,
+         phone_check: fn -> :ok end,
+         restart: fn ->
+           send(parent, :safe_to_restart)
+           :ok
+         end}
+      )
+
+    {_, %{"task_id" => task, "turn_id" => turn}} = launch(ctx.phone)
+
+    assert {:ok,
+            %{
+              "revision" => r,
+              "count" => 1,
+              "waiting" => 1,
+              "runs" => [%{"agent" => "codex", "task_id" => ^task, "turn_id" => ^turn}]
+            }} =
+             Lifecycle.prepare_restart(:preview, server: server)
+
+    assert {:ok, %{"status" => "deferred"}} =
+             Lifecycle.prepare_restart({:defer, r}, server: server)
+
+    assert %{"pending" => [card], "revision" => rev} = detail(ctx.desktop, task)
+
+    answer =
+      request(ctx.desktop, "answer", %{
+        "task_id" => task,
+        "turn_id" => turn,
+        "expected_rev" => rev,
+        "decision_id" => card["decision_id"],
+        "choice_id" => hd(card["choices"])["id"],
+        "digest" => card["digest"]
+      })
+
+    refute_received :safe_to_restart
+    assert {:ok, %{"accepted" => true}} = Service.call(ctx.desktop, answer)
+    assert_receive {:coding_activity, _, ^task, :completed}, 15_000
+    assert_receive :safe_to_restart
+    assert %{"last_result" => "completed", "pending" => []} = detail(ctx.desktop, task)
+  end
+
+  test "a dropped receipt recovers the same turn and a second app answers its only live request",
+       ctx do
+    s = ctx.phone
+    {start, receipt} = launch(s)
+    assert {:ok, ^receipt} = Service.call(s, start)
+    assert {:error, :request_conflict} = Service.call(s, %{start | "text" => "new"})
+    lookup = request(s, "status", %{"original_request_id" => start["request_id"]})
+    assert {:ok, %{"task_id" => task, "status" => "needs_input"}} = Service.call(s, lookup)
+    assert task == receipt["task_id"]
+    assert {:ok, %{"rows" => [%{"task_id" => ^task}]}} = Service.call(s, request(s, "list"))
+    assert :ok = Service.revoke(s.device, s.opts)
+    desktop = ctx.desktop
+    assert %{"pending" => [card], "revision" => rev} = detail(desktop, task)
+    assert card["detail"] == "make test"
+    refute inspect(card) =~ "link-1"
+    assert Enum.map(card["choices"], & &1["kind"]) == ~w(allow_once deny)
+
+    action = %{
+      "task_id" => task,
+      "turn_id" => receipt["turn_id"],
+      "expected_rev" => rev,
+      "decision_id" => card["decision_id"],
+      "choice_id" => hd(card["choices"])["id"],
+      "digest" => card["digest"]
+    }
+
+    assert {:error, :continue_required} = Service.call(s, request(s, "answer", action))
+    answer = request(desktop, "answer", action)
+
+    assert {:error, :invalid_choice} =
+             Service.call(desktop, %{answer | "choice_id" => "yes", "request_id" => "wrong"})
+
+    assert {:ok, %{"accepted" => true}} = Service.call(desktop, answer)
+    assert_receive {:coding_activity, _, ^task, :completed}, 15_000
+    assert %{"pending" => [], "last_result" => "completed"} = detail(desktop, task)
+
+    assert {:ok, %{"turns" => [%{"usage" => usage}]}} =
+             Service.call(desktop, request(desktop, "details", %{"task_id" => task}))
+
+    assert usage["output"] == 41 and usage["reasoning"] == 11
+    refute inspect(usage) =~ "secret"
+    refute Map.has_key?(detail(desktop, task), "usage")
+    assert File.read!(Path.join(ctx.project, "starts")) == "opened\n"
+
+    assert [%{"type" => "answer", "ref" => "link-1", "choice" => "yes"}] =
+             ctx.project
+             |> Path.join("answers")
+             |> File.read!()
+             |> String.split("\n", trim: true)
+             |> Enum.map(&Jason.decode!/1)
+  end
+
+  test "the durable inbox outlives the socket, closes old questions, then marks one result revision read",
+       ctx do
+    {_, r} = launch(ctx.phone)
+    task = r["task_id"]
+    inbox = request(ctx.desktop, "inbox")
+
+    assert {:ok, %{"notices" => [%{"kind" => "request", "task_id" => ^task} = waiting]}} =
+             Service.call(ctx.desktop, inbox)
+
+    assert %{"revision" => rev} = detail(ctx.phone, task)
+
+    assert {:ok, _} =
+             Service.call(
+               ctx.phone,
+               request(ctx.phone, "cancel", %{
+                 "turn_id" => r["turn_id"],
+                 "task_id" => task,
+                 "expected_rev" => rev
+               })
+             )
+
+    assert_receive {:coding_activity, _, ^task, :interrupted}, 15_000
+
+    assert {:ok, %{"notices" => [%{"kind" => "stopped", "read_revision" => 0} = finished]}} =
+             Service.call(ctx.desktop, inbox)
+
+    assert finished["notice_id"] != waiting["notice_id"]
+
+    read =
+      request(ctx.desktop, "read", %{
+        "expected_rev" => finished["revision"],
+        "notice_id" => finished["notice_id"]
+      })
+
+    assert {:ok, %{"read_revision" => revision}} = Service.call(ctx.desktop, read)
+    assert revision == finished["revision"]
+
+    assert {:ok, %{"notices" => [%{"read_revision" => ^revision}]}} =
+             Service.call(ctx.phone, request(ctx.phone, "inbox"))
+  end
+
+  test "a notice names its session as the list does, and only this computer's own sessions",
+       ctx do
+    {start, r} = launch(ctx.phone)
+    task = r["task_id"]
+    stop = %{"turn_id" => r["turn_id"], "task_id" => task}
+    revision = fn -> detail(ctx.phone, task)["revision"] end
+
+    assert {:ok, _} =
+             Service.call(
+               ctx.phone,
+               request(ctx.phone, "cancel", Map.put(stop, "expected_rev", revision.()))
+             )
+
+    assert_receive {:coding_activity, _, ^task, :interrupted}, 15_000
+    name = %{"task_id" => task, "expected_rev" => revision.(), "title" => "Checkout fix"}
+    assert {:ok, _} = Service.call(naming(ctx.phone, ctx), request(ctx.phone, "update", name))
+    d = ctx.desktop
+
+    assert {:ok, %{"notices" => [notice]}} = Service.call(d, request(d, "inbox"))
+
+    assert {notice["task_id"], notice["kind"], notice["title"]} ==
+             {task, "stopped", "Checkout fix"}
+
+    assert %{"last_result" => "stopped"} = detail(ctx.phone, task)
+    details = request(d, "details", %{"task_id" => task})
+    assert {:ok, %{"turns" => [%{"status" => "stopped"}]}} = Service.call(d, details)
+    lookup = request(ctx.phone, "status", %{"original_request_id" => start["request_id"]})
+    assert {:ok, %{"status" => "stopped"}} = Service.call(ctx.phone, lookup)
+    again = request(ctx.phone, "cancel", Map.put(stop, "expected_rev", revision.()))
+    assert {:ok, %{"status" => "stopped"}} = Service.call(ctx.phone, again)
+    assert {:ok, %{"changes" => [_ | _] = changes}} = Service.call(d, request(d, "events"))
+    assert Enum.all?(changes, &(&1["task_id"] == task and &1["title"] == "Checkout fix"))
+    fetch = request(d, "notice", %{"notice_id" => notice["notice_id"]})
+    assert {:ok, %{"title" => "Checkout fix"}} = Service.call(d, fetch)
+
+    linked = Map.put(d, :peer, %{connected: false})
+    assert {:ok, %{"notices" => [elsewhere]}} = Service.call(linked, request(linked, "inbox"))
+    assert elsewhere["notice_id"] == notice["notice_id"]
+    refute Map.has_key?(elsewhere, "title")
+  end
+
+  test "an answer race has one winner and no outcome or request can be replayed as a second write",
+       ctx do
+    {_, r} = launch(ctx.phone)
+    %{"pending" => [card], "revision" => rev} = detail(ctx.phone, r["task_id"])
+
+    replies =
+      for s <- [ctx.phone, ctx.desktop] do
+        op =
+          request(s, "answer", %{
+            "task_id" => r["task_id"],
+            "turn_id" => r["turn_id"],
+            "expected_rev" => rev,
+            "decision_id" => card["decision_id"],
+            "digest" => card["digest"],
+            "choice_id" => List.last(card["choices"])["id"]
+          })
+
+        Task.async(fn -> Service.call(s, op) end)
+      end
+
+    results = Enum.map(replies, &Task.await(&1, 15_000))
+    assert Enum.count(results, &match?({:ok, %{"accepted" => true}}, &1)) == 1
+    assert Enum.count(results, &match?({:error, _}, &1)) == 1
+    assert_receive {:coding_activity, _, _, :completed}, 15_000
+
+    assert [_one] =
+             File.read!(Path.join(ctx.project, "answers")) |> String.split("\n", trim: true)
+  end
+
+  test "loss of a live owner expires its card, fences uncertainty and never restarts the turn",
+       ctx do
+    {_, r} = launch(ctx.phone)
+    %{"pending" => [card], "revision" => rev} = detail(ctx.phone, r["task_id"])
+
+    [{pid, _}] =
+      Registry.lookup(
+        ctx.opts[:active],
+        {ctx.phone.home, ctx.phone.executor_id, "main", r["task_id"]}
+      )
+
+    Process.exit(pid, :kill)
+    assert_receive {:coding_activity, _, _, :unknown}, 15_000
+    assert %{"last_result" => "unknown", "pending" => []} = detail(ctx.desktop, r["task_id"])
+
+    old =
+      request(ctx.desktop, "answer", %{
+        "task_id" => r["task_id"],
+        "turn_id" => r["turn_id"],
+        "expected_rev" => rev,
+        "decision_id" => card["decision_id"],
+        "choice_id" => hd(card["choices"])["id"],
+        "digest" => card["digest"]
+      })
+
+    assert {:error, _} = Service.call(ctx.desktop, old)
+    assert File.read!(Path.join(ctx.project, "starts")) == "opened\n"
+    refute File.exists?(Path.join(ctx.project, "answers"))
+  end
+
+  test "a folder revocation while waiting prevents any answer and terminates just that turn",
+       ctx do
+    {start, r} = launch(ctx.phone)
+    op = request(ctx.phone, "ungrant", %{"folder_id" => start["folder_id"], "expected_rev" => 2})
+    assert {:ok, %{"approved" => false}} = Service.call(ctx.phone, op)
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+
+    assert {:error, :access_required} =
+             Service.call(ctx.desktop, request(ctx.desktop, "open", %{"task_id" => r["task_id"]}))
+
+    refute File.exists?(Path.join(ctx.project, "answers"))
+  end
+
+  test "a grant covers a folder inside it, and removing it stops a turn waiting there", ctx do
+    s = ctx.phone
+    File.mkdir_p!(Path.join(ctx.project, "app"))
+    {_, grant} = draft(s)
+    assert {:ok, %{"approved" => true, "folder_id" => work}} = Service.call(s, grant)
+    browse = request(s, "folders", %{"parent_id" => work})
+
+    assert {:ok, %{"folders" => [%{"name" => "app", "folder_id" => app, "approved" => true}]}} =
+             Service.call(s, browse)
+
+    start = %{
+      "text" => "one confidential instruction",
+      "intent" => "start",
+      "agent" => "codex",
+      "folder_id" => app,
+      "expected_rev" => 0
+    }
+
+    assert {:ok, %{"task_id" => task}} = Service.call(s, request(s, "turn", start))
+    assert_receive {:coding_activity, _, ^task, :needs_input}, 15_000
+    op = request(s, "ungrant", %{"folder_id" => work, "expected_rev" => 2})
+    assert {:ok, %{"approved" => false}} = Service.call(s, op)
+    assert_receive {:coding_activity, _, ^task, :interrupted}, 15_000
+  end
+
+  test "the home revokes pairing and pending consent even when discovery is down", ctx do
+    s = ctx.phone
+    {:ok, _} = Registry.register(ctx.opts[:registry], :clients, s.device)
+    assert :ok = stop_supervised(Index)
+    assert {:ok, :pending} = Repo.coding({:begin_continue, s, "late"}, server: s.repo)
+    assert :ok = Service.revoke(s.device, s.opts)
+    assert_receive :coding_revoked
+    refute Service.permitted?(s)
+    assert Service.permitted?(ctx.desktop)
+    assert {:error, :not_authorized} = Repo.coding({:grant_device, s, "late"}, server: s.repo)
+  end
+
+  test "disabling Code interrupts its managed worker even when discovery is down", ctx do
+    {_, r} = launch(ctx.phone)
+    task = r["task_id"]
+    assert :ok = stop_supervised(Index)
+    assert :ok = Service.disable(ctx.opts)
+    assert_receive {:coding_activity, _, ^task, :interrupted}, 15_000
+    refute File.exists?(Path.join(ctx.project, "answers"))
+  end
+
+  test "explicit pairing revocation clears the device only, then disabling Code stops new observation and writers",
+       ctx do
+    {_, r} = launch(ctx.phone)
+    index = ctx.opts[:index]
+    assert :ok = Service.revoke(ctx.phone.device, ctx.opts)
+    assert map_size(Index.status(index)) > 0
+    refute Service.permitted?(ctx.phone)
+    assert Service.permitted?(ctx.desktop)
+    assert %{"activity" => "needs_answer"} = detail(ctx.desktop, r["task_id"])
+    assert :ok = Service.disable(ctx.opts)
+    assert Index.status(index) == %{}
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+    refute File.exists?(Path.join(ctx.project, "answers"))
+  end
+
+  test "an external terminal writer also blocks a one-shot on the same physical worktree", ctx do
+    s = ctx.phone
+    {_, grant} = draft(s)
+    {:ok, _} = Service.call(s, grant)
+    {:ok, rows} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(rows, &(&1.vendor == "codex"))
+    {:ok, folder} = Folders.folder(ctx.project, source, ctx.opts)
+
+    record =
+      Map.merge(folder, %{
+        native_id: "outside",
+        agent: "codex",
+        source: "cli",
+        holder: "external",
+        updated_at: 1
+      })
+
+    assert {:ok, 1} =
+             MachineStore.operation({:catalog, {:page, source, [record], nil, :complete}},
+               server: ctx.store
+             )
+
+    once = %{
+      source: :one_shot,
+      limit: 2,
+      expected_rev: 0,
+      actor: "chat",
+      generation: "one",
+      action: "run",
+      holder: "one",
+      home: s.home,
+      digest: "x",
+      request_id: "one",
+      roots: [ctx.project]
+    }
+
+    assert {:error, {:workspace_busy_elsewhere, _}} =
+             MachineStore.operation({:reserve, once}, server: ctx.store)
+  end
+
+  test "opening a Claude session reads who holds it, at once and until Close", ctx do
+    s = ctx.phone
+    {_, grant} = draft(s)
+    {:ok, _} = Service.call(s, grant)
+    {:ok, rows} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(rows, &(&1.vendor == "claude"))
+    {:ok, folder} = Folders.folder(ctx.project, source, ctx.opts)
+    fields = %{native_id: "outside", agent: "claude", source: "cli", holder: "external"}
+    record = Map.merge(folder, Map.put(fields, :updated_at, 1))
+    page = {:catalog, {:page, source, [record], nil, :complete}}
+    assert {:ok, 1} = MachineStore.operation(page, server: ctx.store)
+    test = self()
+
+    shown =
+      start_supervised!(
+        {Shown,
+         name: nil,
+         store: ctx.store,
+         registry: ctx.opts[:registry],
+         task_supervisor: start_supervised!(Task.Supervisor),
+         list: fn ->
+           send(test, {:listed, self()})
+           {:ok, %{}}
+         end,
+         every_ms: 600_000}
+      )
+
+    s = %{s | opts: Keyword.put(s.opts, :shown, shown)}
+
+    assert {:ok, %{"rows" => [%{"task_id" => id, "activity" => "open_elsewhere"}]}} =
+             Service.call(s, request(s, "list"))
+
+    assert %{"activity" => "open_elsewhere"} = detail(s, id)
+    assert_receive {:listed, reader}
+    ref = Process.monitor(reader)
+    assert_receive {:DOWN, ^ref, :process, ^reader, _}
+    assert %{"holder" => "idle", "activity" => "idle"} = detail(s, id)
+    assert_receive {:listed, _}
+    assert {:ok, _} = Service.call(s, request(s, "close", %{"task_id" => id}))
+    assert %{leases: leases} = :sys.get_state(shown)
+    assert leases == %{}
+  end
+
+  test "an open Claude session's new lines reach coding_live under history's IDs until Close",
+       ctx do
+    s = ctx.phone
+    {_, grant} = draft(s)
+    {:ok, _} = Service.call(s, grant)
+    {:ok, rows} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(rows, &(&1.vendor == "claude"))
+    {:ok, folder} = Folders.folder(ctx.project, source, ctx.opts)
+    profile = Path.join(ctx.opts[:os_home], "claude-profile")
+    native = "70000000-0000-4000-8000-0000000000b2"
+    path = Path.join([profile, "projects", "work", native <> ".jsonl"])
+    File.mkdir_p!(Path.dirname(path))
+    line = &(Jason.encode!(Map.merge(&2, %{sessionId: native, uuid: &1})) <> "\n")
+    File.write!(path, line.("u1", %{type: "user", message: %{content: "Fix the rounding"}}))
+    fields = %{native_id: native, agent: "claude", source: "cli", holder: "external"}
+    record = Map.merge(folder, Map.merge(fields, %{updated_at: 1, source_path: path}))
+    page = {:catalog, {:page, source, [record], nil, :complete}}
+    assert {:ok, 1} = MachineStore.operation(page, server: ctx.store)
+    s = %{s | opts: Keyword.put(s.opts, :vendor_opts, claude_config_dir: profile)}
+    assert {:ok, %{"rows" => [%{"task_id" => id}]}} = Service.call(s, request(s, "list"))
+    assert %{"tail" => true} = detail(s, id)
+    key = {:tail, s.home, s.executor_id, s.owner, s.actor, s.stream, id}
+    assert [{tail, _}] = Registry.lookup(ctx.opts[:active], key)
+
+    done = %{type: "assistant", message: %{content: [%{type: "text", text: "Done"}]}}
+    File.write!(path, line.("a1", done), [:append])
+    {token, _} = :sys.get_state(tail).tick
+    send(tail, {:tick, token})
+    :sys.get_state(tail)
+    live = request(s, "live", %{"task_id" => id, "after_seq" => 0})
+
+    assert {:ok,
+            %{
+              "items" => [%{"kind" => "reply", "text" => "Done", "item_id" => item}],
+              "seq" => 1,
+              "tail" => true
+            }} =
+             Service.call(s, live)
+
+    assert {:ok, %{"items" => history}} =
+             Service.call(s, request(s, "history", %{"task_id" => id}))
+
+    assert Enum.any?(history, &(&1["item_id"] == item and &1["text"] == "Done"))
+
+    ref = Process.monitor(tail)
+    assert {:ok, _} = Service.call(s, request(s, "close", %{"task_id" => id}))
+    assert_receive {:DOWN, ^ref, :process, ^tail, :normal}
+    assert {:ok, %{"tail" => false}} = Service.call(s, live)
+    elsewhere = Path.join(ctx.opts[:os_home], "other-profile")
+    File.mkdir_p!(Path.join(elsewhere, "projects"))
+    unread = %{s | opts: Keyword.put(s.opts, :vendor_opts, claude_config_dir: elsewhere)}
+    refute Map.has_key?(detail(unread, id), "tail")
+  end
+
+  test "a native turn closes its own private trace and never attaches content", ctx do
+    {_, r} = launch(ctx.phone)
+    session = "harness_code_" <> r["turn_id"]
+    TelemetryCapture.attach([[:fermix, :harness, :run_error]], session_id: session)
+    rev = detail(ctx.desktop, r["task_id"])["revision"]
+    attrs = %{"task_id" => r["task_id"], "turn_id" => r["turn_id"], "expected_rev" => rev}
+    assert {:ok, _} = Service.call(ctx.desktop, request(ctx.desktop, "cancel", attrs))
+
+    assert_receive {:telemetry, [:fermix, :harness, :run_error], _,
+                    %{session_id: ^session, rail: "code", status: "interrupted"} = meta},
+                   15_000
+
+    refute Map.has_key?(meta, :parent_session)
+    refute inspect(meta) =~ "confidential"
+  end
+
+  test "a stale steering revision cannot reach a provider and Stop sends a native interrupt first",
+       ctx do
+    script = ~S"""
+    set -eu
+    IFS= read -r line
+    echo '{"type":"bound","native_id":"thread-b"}'
+    IFS= read -r prompt
+    echo '{"type":"started","native_turn":"turn-b"}'
+    echo '{"type":"item","kind":"reply","item_id":"a1","phase":"final","text":"Looking"}'
+    IFS= read -r update
+    printf '%s\n' "$update" >> requests
+    echo '{"type":"accepted","control":"steer"}'
+    IFS= read -r stop
+    printf '%s\n' "$stop" >> requests
+    echo '{"type":"result","outcome":"interrupted"}'
+    """
+
+    make = fn task, _, _ ->
+      {:ok,
+       %{
+         program: "/bin/sh",
+         argv: ["-c", script],
+         cwd: task.cwd,
+         env: %{},
+         interrupt: true,
+         steer: true
+       }}
+    end
+
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, make)}
+    {:ok, _} = Registry.register(ctx.opts[:registry], {:index, s.home, s.owner}, :desktop)
+    {draft, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    assert {:ok, r} = Service.call(s, draft)
+    assert_receive {:coding_activity, _, _, :running}, 15_000
+    progressed(r["task_id"], 1)
+
+    attrs = %{
+      "turn_id" => r["turn_id"],
+      "task_id" => r["task_id"],
+      "expected_rev" => r["revision"]
+    }
+
+    good = request(s, "steer", Map.put(attrs, "text", "also test"))
+
+    assert {:error, {:stale_revision, _}} =
+             Service.call(s, %{good | "expected_rev" => 77, "request_id" => "stale"})
+
+    assert {:ok, %{"accepted" => true}} = Service.call(s, good)
+    assert {:ok, _} = Service.call(s, request(s, "cancel", attrs))
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+
+    assert [%{"type" => "steer", "text" => "also test"}, %{"type" => "interrupt"}] =
+             Path.join(ctx.project, "requests")
+             |> File.read!()
+             |> String.split("\n", trim: true)
+             |> Enum.map(&Jason.decode!/1)
+  end
+
+  test "an accepted steering message shows in the live view where it was sent, on both apps",
+       ctx do
+    script = ~S"""
+    set -eu
+    IFS= read -r open
+    echo '{"type":"bound","native_id":"thread-s"}'
+    IFS= read -r prompt
+    echo '{"type":"started","native_turn":"turn-s"}'
+    echo '{"type":"item","kind":"reply","item_id":"a1","phase":"final","text":"Looking"}'
+    IFS= read -r steer
+    echo '{"type":"accepted","control":"steer"}'
+    echo '{"type":"item","kind":"user","text":"not the owner"}'
+    echo '{"type":"item","kind":"reply","item_id":"a2","phase":"final","text":"Also testing"}'
+    IFS= read -r stop
+    echo '{"type":"result","outcome":"interrupted"}'
+    """
+
+    make = fn task, _, _ ->
+      {:ok,
+       %{
+         program: "/bin/sh",
+         argv: ["-c", script],
+         cwd: task.cwd,
+         env: %{},
+         interrupt: true,
+         steer: true
+       }}
+    end
+
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, make)}
+    {:ok, _} = Registry.register(ctx.opts[:registry], {:index, s.home, s.owner}, :desktop)
+    {draft, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    assert {:ok, r} = Service.call(s, draft)
+    progressed(r["task_id"], 2)
+
+    attrs = %{
+      "turn_id" => r["turn_id"],
+      "task_id" => r["task_id"],
+      "expected_rev" => r["revision"]
+    }
+
+    steer = request(s, "steer", Map.put(attrs, "text", "also test"))
+    assert {:ok, %{"accepted" => true}} = Service.call(s, steer)
+    progressed(r["task_id"], 4)
+
+    for app <- [ctx.phone, ctx.desktop] do
+      live = request(app, "live", %{"task_id" => r["task_id"], "after_seq" => 0})
+      assert {:ok, %{"items" => items}} = Service.call(app, live)
+
+      assert [
+               {"user", draft["text"], 1},
+               {"reply", "Looking", 2},
+               {"user", "also test", 3},
+               {"reply", "Also testing", 4}
+             ] == Enum.map(items, &{&1["kind"], &1["text"], &1["seq"]})
+
+      # Every item names the turn, the message that started it too.
+      assert [ref] = items |> Enum.map(& &1["turn_ref"]) |> Enum.uniq()
+      assert is_binary(ref)
+    end
+
+    assert {:ok, _} = Service.call(s, request(s, "cancel", attrs))
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+  end
+
+  test "a list hears that a turn started running, and Stop still takes the receipt's revision",
+       ctx do
+    # The worker binds only after the test has read the list of a starting turn.
+    script = ~S"""
+    set -eu
+    IFS= read -r open
+    n=0
+    until [ -e go ]; do
+      n=$((n + 1))
+      [ "$n" -le 1200 ] || exit 1
+      sleep 0.05
+    done
+    echo '{"type":"bound","native_id":"thread-r"}'
+    IFS= read -r prompt
+    IFS= read -r stop
+    echo '{"type":"result","outcome":"interrupted"}'
+    """
+
+    make = fn task, _, _ ->
+      {:ok, %{program: "/bin/sh", argv: ["-c", script], cwd: task.cwd, env: %{}, interrupt: true}}
+    end
+
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, make)}
+    {draft, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    assert {:ok, r} = Service.call(s, draft)
+
+    assert {:ok, %{"rows" => [starting], "change_cursor" => cursor}} =
+             Service.call(s, request(s, "list"))
+
+    # A starting turn reads running too; only a Codex turn under way takes steering.
+    assert starting["activity"] == "running" and starting["revision"] == r["revision"]
+    refute "steer" in starting["allowed_actions"]
+    assert "history" in starting["allowed_actions"]
+    File.write!(Path.join(ctx.project, "go"), "")
+    assert_receive {:coding_activity, _, _, :running}, 15_000
+
+    assert {:ok, %{"rows" => [running], "removed" => []}} =
+             Service.call(s, request(s, "changes", %{"cursor" => cursor}))
+
+    assert {running["task_id"], running["activity"], running["revision"]} ==
+             {r["task_id"], "running", r["revision"]}
+
+    assert "steer" in running["allowed_actions"] and "history" in running["allowed_actions"]
+
+    attrs = %{
+      "turn_id" => r["turn_id"],
+      "task_id" => r["task_id"],
+      "expected_rev" => r["revision"]
+    }
+
+    assert {:ok, %{"status" => "stopping"}} = Service.call(s, request(s, "cancel", attrs))
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+  end
+
+  # Positions arrive coalesced; wait for the one that covers `seq`.
+  defp progressed(task, seq) do
+    Enum.reduce_while(1..8, nil, fn _, _ ->
+      assert_receive {:coding_progress, _, ^task, at}, 15_000
+      if at >= seq, do: {:halt, at}, else: {:cont, at}
+    end)
+    |> then(&assert(&1 >= seq))
+  end
+
+  defp project(ctx) do
+    s = ctx.phone
+    {turn, grant} = draft(s)
+    assert {:ok, %{"approved" => true}} = Service.call(s, grant)
+
+    assert {:ok, %{"projects" => [%{"project_id" => automatic}]}} =
+             Service.call(s, request(s, "projects"))
+
+    create =
+      request(s, "project_create", %{
+        "expected_rev" => 0,
+        "label" => "Website",
+        "folder_id" => grant["folder_id"]
+      })
+
+    assert {:ok, %{"project_id" => project, "revision" => 1}} = Service.call(s, create)
+    refute automatic == project
+    assert {:ok, %{"project_id" => ^project, "revision" => 1}} = Service.call(s, create)
+    {Map.merge(turn, %{"project_id" => project, "project_revision" => 1}), project}
+  end
+
+  test "project labels, actionable state and unread counts travel with the task on both apps",
+       ctx do
+    {turn, project} = project(ctx)
+    assert {:ok, %{"task_id" => id, "turn_id" => turn_id}} = Service.call(ctx.phone, turn)
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+
+    for app <- [ctx.phone, ctx.desktop] do
+      assert {:ok, %{"rows" => [row]}} = Service.call(app, request(app, "list"))
+      assert row["project_id"] == project and row["project_label"] == "Website"
+      assert row["active_turn_id"] == turn_id
+      assert row["needs_input"] and row["unread_count"] == 1
+      assert "answer" in row["allowed_actions"] and "cancel" in row["allowed_actions"]
+      assert "history" in row["allowed_actions"]
+      refute "turn" in row["allowed_actions"]
+      refute "steer" in row["allowed_actions"]
+      assert row["effective_model"] == detail(app, id)["effective_model"]
+      refute inspect(row) =~ "make test"
+      # The prompt names the session until the agent does, and nothing else.
+      assert row["title"] == "one confidential instruction"
+      refute inspect(Map.delete(row, "title")) =~ "one confidential"
+    end
+
+    view = detail(ctx.desktop, id)
+    [card] = view["pending"]
+
+    answer =
+      request(ctx.desktop, "answer", %{
+        "task_id" => id,
+        "turn_id" => turn_id,
+        "expected_rev" => view["revision"],
+        "decision_id" => card["decision_id"],
+        "choice_id" => hd(card["choices"])["id"],
+        "digest" => card["digest"]
+      })
+
+    assert {:ok, %{"accepted" => true}} = Service.call(ctx.desktop, answer)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+
+    assert {:ok, %{"notices" => [notice]}} = Service.call(ctx.phone, request(ctx.phone, "inbox"))
+    assert {:ok, %{"rows" => [result]}} = Service.call(ctx.phone, request(ctx.phone, "list"))
+    assert result["last_result"] == "completed" and result["unread_count"] == 1
+    assert result["active_turn_id"] == nil and not result["needs_input"]
+    assert "turn" in result["allowed_actions"] and "options" in result["allowed_actions"]
+    refute "answer" in result["allowed_actions"]
+
+    read =
+      request(ctx.desktop, "read", %{
+        "notice_id" => notice["notice_id"],
+        "expected_rev" => notice["revision"]
+      })
+
+    assert {:ok, _} = Service.call(ctx.desktop, read)
+    assert %{"project_label" => "Website", "unread_count" => 0} = detail(ctx.phone, id)
+  end
+
+  test "a project shortcut and a replay create one session with explicit membership before dispatch",
+       ctx do
+    {turn, project} = project(ctx)
+
+    assert {:ok, %{"project_id" => ^project, "task_id" => id} = receipt} =
+             Service.call(ctx.phone, turn)
+
+    assert {:ok, ^receipt} = Service.call(ctx.phone, turn)
+    all = request(ctx.desktop, "list")
+    filtered = Map.put(all, "project_id", project)
+
+    assert {:ok, %{"rows" => [%{"task_id" => ^id, "project_id" => ^project}]}} =
+             Service.call(ctx.desktop, filtered)
+
+    assert {:ok, %{"rows" => [%{"task_id" => ^id, "project_id" => ^project}]}} =
+             Service.call(ctx.desktop, all)
+
+    assert {:ok, %{"rows" => []}} = Service.call(ctx.desktop, Map.put(all, "filter", "ungrouped"))
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+
+    stop =
+      request(ctx.desktop, "cancel", %{
+        "task_id" => id,
+        "turn_id" => receipt["turn_id"],
+        "expected_rev" => detail(ctx.desktop, id)["revision"]
+      })
+
+    assert {:ok, _} = Service.call(ctx.desktop, stop)
+    assert_receive {:coding_activity, _, ^id, :interrupted}, 15_000
+
+    update =
+      request(ctx.desktop, "update", %{
+        "task_id" => id,
+        "expected_rev" => detail(ctx.desktop, id)["revision"],
+        "ungrouped" => true,
+        "title" => "Manual label",
+        "pinned" => true,
+        "archived" => true
+      })
+
+    assert {:ok, %{"task_id" => ^id}} = Service.call(naming(ctx.desktop, ctx), update)
+    assert [%{"threadId" => "session-A", "name" => "Manual label"}] = names(ctx)
+    replay = request(ctx.phone, "status", %{"original_request_id" => turn["request_id"]})
+    assert {:ok, %{"task_id" => ^id, "project_id" => ^project}} = Service.call(ctx.phone, replay)
+    assert {:ok, %{"rows" => []}} = Service.call(ctx.desktop, filtered)
+
+    assert {:ok,
+            %{"rows" => [%{"project_id" => nil, "pinned" => true, "title" => "Manual label"}]}} =
+             Service.call(
+               ctx.desktop,
+               Map.merge(all, %{"filter" => "ungrouped", "archived" => true})
+             )
+  end
+
+  test "All infers one repository project and preserves the explicit task label across discovery",
+       ctx do
+    s = ctx.phone
+    {start, receipt} = launch(s)
+
+    assert {:ok, %{"projects" => [%{"project_id" => id}]}} =
+             Service.call(s, request(s, "projects"))
+
+    assert receipt["project_id"] == id
+    detail = detail(s, receipt["task_id"])
+
+    stop =
+      request(s, "cancel", %{
+        "task_id" => receipt["task_id"],
+        "turn_id" => receipt["turn_id"],
+        "expected_rev" => detail["revision"]
+      })
+
+    assert {:ok, _} = Service.call(s, stop)
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+    view = detail(s, receipt["task_id"])
+
+    edit =
+      request(s, "update", %{
+        "task_id" => receipt["task_id"],
+        "expected_rev" => view["revision"],
+        "title" => "Mine"
+      })
+
+    assert {:ok, _} = Service.call(naming(s, ctx), edit)
+    {:ok, all} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(all, &(&1.vendor == "codex"))
+    {:ok, folder} = Folders.folder(ctx.project, source, ctx.opts)
+
+    row =
+      Map.merge(folder, %{
+        native_id: "session-A",
+        agent: "codex",
+        source: "cli",
+        title: "Vendor",
+        holder: "idle",
+        updated_at: 31
+      })
+
+    # The owner's label stays, so discovery has nothing to move.
+    assert {:ok, 0} =
+             MachineStore.operation({:catalog, {:page, source, [row], nil, :complete}},
+               server: ctx.store
+             )
+
+    assert %{"title" => "Mine", "project_id" => ^id} = detail(s, receipt["task_id"])
+    assert receipt["task_id"] == detail["task_id"]
+    assert {:ok, %{"task_id" => task}} = Service.call(s, start)
+    assert task == receipt["task_id"]
+  end
+
+  test "a session Fermix starts is titled from its prompt until the agent or the owner names it",
+       ctx do
+    s = ctx.phone
+    {_start, receipt} = launch(s)
+    id = receipt["task_id"]
+    assert %{"title" => "one confidential instruction"} = detail(s, id)
+    stop = %{"task_id" => id, "turn_id" => receipt["turn_id"]}
+    stop = request(s, "cancel", Map.put(stop, "expected_rev", detail(s, id)["revision"]))
+    assert {:ok, _} = Service.call(s, stop)
+    assert_receive {:coding_activity, _, ^id, :interrupted}, 15_000
+    {:ok, sources} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(sources, &(&1.vendor == "codex"))
+    {:ok, folder} = Folders.folder(ctx.project, source, ctx.opts)
+
+    discovered = fn title ->
+      fields = %{native_id: "session-A", agent: "codex", source: "cli", holder: "idle"}
+      row = Map.merge(folder, Map.merge(fields, %{title: title, updated_at: 31}))
+      page = {:catalog, {:page, source, [row], nil, :complete}}
+      MachineStore.operation(page, server: ctx.store)
+    end
+
+    # Until the agent names the session, the prompt's title stays.
+    assert {:ok, 0} = discovered.(nil)
+    assert %{"title" => "one confidential instruction"} = detail(s, id)
+    assert {:ok, 1} = discovered.("Harvest totals")
+    assert %{"title" => "Harvest totals"} = view = detail(s, id)
+    rename = %{"task_id" => id, "expected_rev" => view["revision"], "title" => "Mine"}
+    assert {:ok, _} = Service.call(naming(s, ctx), request(s, "update", rename))
+    assert [%{"threadId" => "session-A", "name" => "Mine"}] = names(ctx)
+    assert {:ok, 0} = discovered.("Later name")
+    assert %{"title" => "Mine"} = detail(s, id)
+  end
+
+  test "a changed project blocks first Send and removal never creates an orphan", ctx do
+    s = ctx.phone
+    {turn, project} = project(ctx)
+
+    rename =
+      request(s, "project_rename", %{
+        "project_id" => project,
+        "expected_rev" => 1,
+        "label" => "Storefront"
+      })
+
+    assert {:ok, %{"project_id" => ^project, "revision" => 2}} = Service.call(s, rename)
+    assert {:error, {:stale_revision, 2}} = Service.call(s, turn)
+
+    assert {:ok, %{"projects" => projects}} =
+             Service.call(ctx.desktop, request(ctx.desktop, "projects"))
+
+    assert %{"label" => "Storefront"} = Enum.find(projects, &(&1["project_id"] == project))
+    remove = request(s, "project_remove", %{"project_id" => project, "expected_rev" => 2})
+    assert {:ok, _} = Service.call(s, remove)
+
+    assert {:error, :project_unavailable} =
+             Service.call(s, %{turn | "request_id" => "again", "project_revision" => 2})
+
+    assert {:ok, %{"rows" => []}} = Service.call(s, request(s, "list"))
+    refute File.exists?(Path.join(ctx.project, "starts"))
+  end
+
+  test "even a valid project revision never grants a different checkout", ctx do
+    s = ctx.phone
+    {turn, _} = project(ctx)
+    File.mkdir!(Path.join(Path.dirname(ctx.project), "other"))
+    {:ok, %{"folders" => folders}} = Service.call(s, request(s, "folders"))
+    other = Enum.find(folders, &(&1["name"] == "other"))
+
+    assert {:ok, _} =
+             Service.call(
+               s,
+               request(s, "grant", %{
+                 "folder_id" => other["folder_id"],
+                 "expected_rev" => other["revision"]
+               })
+             )
+
+    assert {:error, :wrong_project} = Service.call(s, %{turn | "folder_id" => other["folder_id"]})
+    refute File.exists?(Path.join([Path.dirname(ctx.project), other["name"], "starts"]))
+    assert %{status: :stopped} = WorkerManager.status(ctx.opts[:worker])
+  end
+
+  defp stopped(ctx) do
+    {_, r} = launch(ctx.phone)
+    rev = detail(ctx.phone, r["task_id"])["revision"]
+
+    assert {:ok, _} =
+             Service.call(
+               ctx.phone,
+               request(ctx.phone, "cancel", %{
+                 "task_id" => r["task_id"],
+                 "turn_id" => r["turn_id"],
+                 "expected_rev" => rev
+               })
+             )
+
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+    r["task_id"]
+  end
+
+  test "scoped file handles serve one checked version and never follow links or read private entries",
+       ctx do
+    task = stopped(ctx)
+    s = ctx.phone
+    attrs = %{"task_id" => task}
+    file = Path.join(ctx.project, "notes.txt")
+    data = String.duplicate("private result", 3200)
+    File.write!(file, data)
+    File.write!(Path.join(ctx.project, ".env"), "sensitive")
+    File.write!(Path.join(ctx.project, "credential.pem"), "private")
+    File.ln_s!(file, Path.join(ctx.project, "alias"))
+    assert {:ok, %{"files" => entries}} = Service.call(s, request(s, "files", attrs))
+    names = Enum.map(entries, & &1["name"])
+    assert "notes.txt" in names
+    for bad <- [".git", ".env", "credential.pem", "alias"], do: refute(bad in names)
+    refute inspect(entries) =~ ctx.project
+    id = Enum.find(entries, &(&1["name"] == "notes.txt"))["file_id"]
+    preview = Map.merge(attrs, %{"file_id" => id, "view" => "file"})
+    assert {:error, _} = Service.call(ctx.desktop, request(ctx.desktop, "preview", preview))
+
+    assert {:error, _} =
+             Service.call(s, request(s, "preview", %{preview | "file_id" => "../../escape"}))
+
+    assert {:ok, %{"blob_id" => blob, "mime" => "text/plain", "sha256" => hash, "size" => n}} =
+             Service.call(s, request(s, "preview", preview))
+
+    assert n == byte_size(data) and
+             hash == Base.encode16(:crypto.hash(:sha256, data), case: :lower)
+
+    fetch = Map.merge(attrs, %{"blob_id" => blob, "sha256" => hash, "offset" => 0})
+
+    assert {:ok, %{"data" => part, "next_offset" => next}} =
+             Service.call(s, request(s, "blob", fetch))
+
+    assert binary_part(data, 0, next) == Base.decode64!(part)
+    assert byte_size(part) < 32_768
+    assert {:error, :invalid_offset} = Service.call(s, request(s, "blob", fetch))
+    File.write!(file, String.duplicate("x", byte_size(data)))
+
+    assert {:error, :file_changed} =
+             Service.call(s, request(s, "blob", %{fetch | "offset" => next}))
+  end
+
+  test "a screenshot keeps its MIME and digest, binary data is refused and Close releases a reader",
+       ctx do
+    task = stopped(ctx)
+    s = ctx.phone
+    # A valid 1 by 1 grayscale PNG.
+    image =
+      Base.decode64!(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+      )
+
+    File.write!(Path.join(ctx.project, "validation.png"), image)
+    File.write!(Path.join(ctx.project, "broken.png"), <<0, 1, 2, 3>>)
+    attrs = %{"task_id" => task}
+    assert {:ok, %{"files" => entries}} = Service.call(s, request(s, "files", attrs))
+
+    open = fn name ->
+      item = Enum.find(entries, &(&1["name"] == name))
+
+      Service.call(
+        s,
+        request(s, "preview", Map.merge(attrs, %{"file_id" => item["file_id"], "view" => "file"}))
+      )
+    end
+
+    assert {:error, :unsupported_format} = open.("broken.png")
+
+    assert {:ok, %{"blob_id" => id, "sha256" => sha, "mime" => "image/png"}} =
+             open.("validation.png")
+
+    fetch = Map.merge(attrs, %{"blob_id" => id, "sha256" => sha, "offset" => 0})
+    assert {:ok, _} = Service.call(s, request(s, "close", attrs))
+    assert {:error, :expired_blob} = Service.call(s, request(s, "blob", fetch))
+  end
+
+  test "deep file references stay inside a projected line, including every name through paging",
+       ctx do
+    {_, r} = launch(ctx.phone)
+    dirs = List.duplicate(String.duplicate("z", 180), 4)
+    path = Path.join([ctx.project | dirs])
+    File.mkdir_p!(path)
+    names = for n <- 1..25, do: "record-#{n}-" <> String.duplicate("y", 160)
+    for name <- names, do: File.write!(Path.join(path, name), "sample")
+
+    folder =
+      Enum.reduce(dirs, nil, fn name, parent ->
+        attrs = %{"task_id" => r["task_id"]}
+        attrs = if parent, do: Map.put(attrs, "directory_id", parent), else: attrs
+
+        assert {:ok, %{"files" => rows}} =
+                 Service.call(ctx.phone, request(ctx.phone, "files", attrs))
+
+        Enum.find(rows, &(&1["name"] == name))["file_id"]
+      end)
+
+    {seen, nil} =
+      Enum.reduce_while(1..10, {[], nil}, fn _, {seen, cursor} ->
+        req = %{"task_id" => r["task_id"], "directory_id" => folder}
+        req = if cursor, do: Map.put(req, "cursor", cursor), else: req
+
+        assert {:ok, %{"files" => files, "next_cursor" => next} = page} =
+                 Service.call(ctx.phone, request(ctx.phone, "files", req))
+
+        assert byte_size(Jason.encode!(page)) < 32_000
+        {if(next, do: :cont, else: :halt), {seen ++ Enum.map(files, & &1["name"]), next}}
+      end)
+
+    assert Enum.sort(seen) == Enum.sort(names)
+  end
+
+  test "an explicit unified diff covers the verified file and goes stale after a change", ctx do
+    cwd = ctx.project
+    git(cwd, ~w(init -q))
+    path = Path.join(cwd, "code.txt")
+    File.write!(path, "first\nbefore\n")
+    git(cwd, ~w(add -- code.txt))
+
+    git(cwd, [
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-qm",
+      "initial"
+    ])
+
+    File.write!(path, "first\nafter\n")
+    s = ctx.desktop
+    task = stopped(ctx)
+    attrs = %{"task_id" => task}
+    assert {:ok, %{"files" => files}} = Service.call(s, request(s, "files", attrs))
+    item = Enum.find(files, &(&1["name"] == "code.txt"))
+
+    op =
+      request(s, "preview", Map.merge(attrs, %{"view" => "diff", "file_id" => item["file_id"]}))
+
+    assert {:ok, %{"blob_id" => id, "sha256" => digest, "mime" => "text/x-diff"}} =
+             Service.call(s, op)
+
+    fetch = Map.merge(attrs, %{"blob_id" => id, "sha256" => digest, "offset" => 0})
+    assert {:ok, %{"data" => data, "done" => true}} = Service.call(s, request(s, "blob", fetch))
+    patch = Base.decode64!(data)
+    assert patch =~ "-before\n+after"
+    refute patch =~ cwd
+    File.write!(path, "first\nagain\nmore\n")
+    assert {:error, :file_changed} = Service.call(s, op)
+  end
+
+  defp git(dir, args) do
+    opts = [
+      cwd: dir,
+      env_mode: :replace,
+      env: [{"HOME", dir}, {"GIT_CONFIG_NOSYSTEM", "1"}, {"PATH", "/usr/bin:/bin"}],
+      timeout_ms: 10_000
+    ]
+
+    assert {:ok, %{exit: 0}} = CommandRunner.run(System.find_executable("git"), args, opts)
+  end
+
+  defp spec(ctx) do
+    design = stopped(ctx)
+    s = ctx.phone
+    %{"revision" => rev, "project_id" => project} = detail(s, design)
+
+    assert {:ok, %{"projects" => [%{"revision" => project_rev, "destinations" => [root]}]}} =
+             Service.call(s, request(s, "projects"))
+
+    text = "Build the selected revision only."
+    path = Path.join(ctx.project, "proposal.md")
+    File.write!(path, text)
+    attrs = %{"task_id" => design}
+    assert {:ok, %{"files" => files}} = Service.call(s, request(s, "files", attrs))
+    file = Enum.find(files, &(&1["name"] == "proposal.md"))
+
+    approve =
+      request(
+        s,
+        "approve_spec",
+        Map.merge(attrs, %{
+          "expected_rev" => rev,
+          "file_id" => file["file_id"],
+          "folder_id" => root["folder_id"],
+          "project_id" => project,
+          "project_revision" => project_rev,
+          "sha256" => Files.sha256(text)
+        })
+      )
+
+    assert {:ok, %{"spec_id" => id, "spec_digest" => digest, "source_revision" => ^rev}} =
+             Service.call(s, approve)
+
+    build = %{
+      "intent" => "build",
+      "expected_rev" => 0,
+      "folder_id" => root["folder_id"],
+      "project_id" => project,
+      "project_revision" => project_rev,
+      "spec_id" => id,
+      "spec_digest" => digest,
+      "source_revision" => rev,
+      "agent" => "claude",
+      "text" => "Implement this."
+    }
+
+    {design, build, path}
+  end
+
+  test "an external spec can be read and approved in an authorized folder without a design session",
+       ctx do
+    s = ctx.phone
+    {_turn, grant} = draft(s)
+    assert {:ok, %{"project_id" => project, "folder_revision" => rev}} = Service.call(s, grant)
+    attrs = %{"folder_id" => grant["folder_id"]}
+    File.write!(Path.join(ctx.project, "external.md"), "External plan")
+
+    assert {:ok, %{"files" => [%{"file_id" => file}]}} =
+             Service.call(s, request(s, "spec_files", attrs))
+
+    read = Map.merge(attrs, %{"file_id" => file, "offset" => 0})
+
+    assert {:ok, %{"sha256" => sha, "data" => data, "done" => true}} =
+             Service.call(s, request(s, "spec_read", read))
+
+    assert Base.decode64!(data) == "External plan"
+
+    attrs =
+      Map.merge(attrs, %{
+        "file_id" => file,
+        "expected_rev" => rev,
+        "project_id" => project,
+        "project_revision" => 1,
+        "sha256" => sha
+      })
+
+    assert {:ok, %{"spec_id" => _, "spec_digest" => ^sha}} =
+             Service.call(s, request(s, "approve_spec", attrs))
+
+    assert {:ok, %{"rows" => []}} = Service.call(s, request(s, "list"))
+    assert %{status: :stopped} = WorkerManager.status(ctx.opts[:worker])
+  end
+
+  test "a new build uses the approved file only and never makes the checkout the conversation",
+       ctx do
+    {design, attrs, _} = spec(ctx)
+    test = self()
+
+    prepare = fn t, req, opts ->
+      send(test, {:prepared, t.agent, t.native_id})
+      CodingDriver.prepare(t, req, opts)
+    end
+
+    s = %{ctx.desktop | opts: Keyword.put(ctx.desktop.opts, :prepare, prepare)}
+    op = request(s, "turn", attrs)
+    assert {:ok, %{"task_id" => build, "project_id" => project} = receipt} = Service.call(s, op)
+    assert project == attrs["project_id"] and build != design
+    assert_receive {:prepared, "claude", nil}
+    assert_receive {:coding_activity, _, ^build, :needs_input}, 15_000
+    assert {:ok, ^receipt} = Service.call(s, op)
+
+    assert %{"source_task" => ^design, "source_revision" => rev, "purpose" => "build"} =
+             detail(s, build)
+
+    assert rev == attrs["source_revision"]
+
+    assert {:ok, %{"rows" => rows}} =
+             Service.call(s, request(s, "list", %{"project_id" => project}))
+
+    assert Enum.sort(Enum.map(rows, & &1["task_id"])) == Enum.sort([design, build])
+
+    assert {:ok, _} =
+             Service.call(
+               s,
+               request(s, "cancel", %{
+                 "task_id" => build,
+                 "turn_id" => receipt["turn_id"],
+                 "expected_rev" => detail(s, build)["revision"]
+               })
+             )
+
+    assert_receive {:coding_activity, _, ^build, :interrupted}, 15_000
+    prompt = File.read!(Path.join(ctx.project, "build-input"))
+    assert prompt =~ "Implement this."
+    assert prompt =~ "Build the selected revision only."
+    refute prompt =~ "confidential"
+    refute prompt =~ "session-A"
+  end
+
+  test "a stale or tampered specification never starts a new billable turn", ctx do
+    {_design, build, file} = spec(ctx)
+    s = ctx.phone
+
+    assert {:error, :stale_spec} =
+             Service.call(s, request(s, "turn", %{build | "source_revision" => 99}))
+
+    assert {:error, :stale_spec} =
+             Service.call(
+               s,
+               request(s, "turn", %{build | "spec_digest" => String.duplicate("0", 64)})
+             )
+
+    File.write!(file, "Changed since approval")
+    assert {:error, :stale_spec} = Service.call(s, request(s, "turn", build))
+    assert File.read!(Path.join(ctx.project, "starts")) == "opened\n"
+  end
+
+  defp review_case(ctx, provider) do
+    # The fake driver is invoked only after the executor has verified
+    # the snapshot, permission revision, actor and child reservation.
+    {_, r} = launch(ctx.phone)
+    %{"revision" => rev, "pending" => [card]} = detail(ctx.phone, r["task_id"])
+
+    answer = %{
+      "task_id" => r["task_id"],
+      "turn_id" => r["turn_id"],
+      "expected_rev" => rev,
+      "decision_id" => card["decision_id"],
+      "digest" => card["digest"],
+      "choice_id" => hd(card["choices"])["id"]
+    }
+
+    assert {:ok, _} = Service.call(ctx.phone, request(ctx.phone, "answer", answer))
+    assert_receive {:coding_activity, _, _, :completed}, 15_000
+    git(ctx.project, ~w(init -q))
+    code = Path.join(ctx.project, "logic.txt")
+    File.write!(code, "original\n")
+    git(ctx.project, ~w(add -- logic.txt))
+
+    git(ctx.project, [
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-qm",
+      "initial"
+    ])
+
+    File.write!(code, "staged\n")
+    git(ctx.project, ~w(add -- logic.txt))
+    File.write!(code, "working copy\n")
+    File.write!(Path.join(ctx.project, "test_logic.txt"), "test the empty branch\n")
+    File.write!(Path.join(ctx.project, "other.txt"), "excluded other file")
+    scope = review_client(ctx, provider)
+    preview = preview_request(scope, r, provider)
+    assert {:ok, view} = Service.call(scope, preview)
+    assert view["instruction"] == "Check the implementation."
+
+    assert [
+             %{"name" => "logic.txt", "staged" => true, "unstaged" => true},
+             %{"name" => "test_logic.txt"}
+           ] =
+             view["files"]
+
+    refute inspect(view) =~ "excluded other file"
+
+    confirm =
+      request(scope, "turn", %{
+        "intent" => "review_once",
+        "text" => preview["text"],
+        "task_id" => r["task_id"],
+        "expected_rev" => preview["expected_rev"],
+        "source_turn_id" => r["turn_id"],
+        "preview_id" => view["preview_id"],
+        "preview_digest" => view["preview_digest"]
+      })
+
+    {scope, confirm, code}
+  end
+
+  defp review_client(ctx, vendor) do
+    test = self()
+
+    prepare = fn task, _, _ ->
+      send(test, {:reviewer, task.agent, task.native_id})
+
+      script = ~S"""
+      set -eu
+      IFS= read -r open
+      echo '{"type":"bound","native_id":"review-temp","model":"review-model"}'
+      IFS= read -r prompt
+      case "$prompt" in *"excluded other file"*|*"session-A"*|*"confidential"*) exit 3 ;; esac
+      case "$prompt" in *"working copy"*) ;; *) exit 4 ;; esac
+      echo '{"type":"started","native_turn":"review-turn"}'
+      echo '{"type":"item","kind":"reply","text":"test_logic.txt:1 check the empty branch of logic.txt:1","phase":"final"}'
+      tries=0
+      while [ -e "$HOLD" ] && [ $tries -lt 600 ]; do sleep 0.05; tries=$((tries + 1)); done
+      echo '{"type":"result","outcome":"completed"}'
+      """
+
+      {:ok,
+       %{
+         program: "/bin/sh",
+         argv: ["-c", script],
+         cwd: task.cwd,
+         env: %{"HOLD" => review_hold(ctx)},
+         model: "review-model",
+         review: true
+       }}
+    end
+
+    inspect_agent = fn _, _ ->
+      {:ok,
+       %{
+         version: if(vendor == "codex", do: "0.177.4", else: "2.1.348"),
+         auto: false,
+         binary: "/bin/false",
+         config: %{},
+         default_model: nil,
+         models: [
+           %{
+             model: "review-model",
+             resolved: "review-model",
+             label: "Review",
+             default: true,
+             overflow: false,
+             efforts: []
+           }
+         ]
+       }}
+    end
+
+    profile = Path.join(ctx.opts[:os_home], "profile")
+    File.mkdir!(profile)
+    vendor_opts = [home: profile, codex_home: profile, claude_config_dir: profile]
+
+    opts =
+      Keyword.merge(ctx.opts,
+        prepare: prepare,
+        inspect_agent: inspect_agent,
+        vendor_opts: vendor_opts
+      )
+
+    %{ctx.phone | opts: opts}
+  end
+
+  # While this file exists, a review waits before its result.
+  defp review_hold(ctx), do: Path.join(ctx.opts[:os_home], "review-hold")
+
+  defp preview_request(s, r, vendor) do
+    task = %{"task_id" => r["task_id"]}
+    {:ok, %{"files" => files}} = Service.call(s, request(s, "files", task))
+    file = Enum.find(files, &(&1["name"] == "logic.txt"))
+    test_file = Enum.find(files, &(&1["name"] == "test_logic.txt"))
+    # An open asks for a read of the folder's Git state, which may move the
+    # revision review options carry; a change list waits for that read.
+    _view = detail(s, r["task_id"])
+    {:ok, _changes} = Service.call(s, request(s, "changed_files", task))
+    revision = detail(s, r["task_id"])["revision"]
+
+    {:ok, opts} =
+      Service.call(
+        s,
+        request(
+          s,
+          "review_options",
+          Map.put(task, "agent", vendor)
+        )
+      )
+
+    request(s, "review_preview", %{
+      "task_id" => r["task_id"],
+      "expected_rev" => revision,
+      "source_turn_id" => r["turn_id"],
+      "agent" => vendor,
+      "model_id" => hd(opts["models"])["id"],
+      "policy_revision" => opts["policy_revision"],
+      "text" => "Check the implementation.",
+      "files" => [file["file_id"], test_file["file_id"]]
+    })
+  end
+
+  for reviewer <- ["codex", "claude"] do
+    @tag reviewer: reviewer
+    test "a confirmed #{reviewer} review stays inside the build with its own findings and receipt",
+         ctx do
+      {s, confirm, file} = review_case(ctx, ctx.reviewer)
+      File.write!(review_hold(ctx), "")
+      {:ok, _} = Registry.register(ctx.opts[:registry], {:index, s.home, s.owner}, :phone)
+      assert {:ok, %{"task_id" => id, "review_id" => child} = r} = Service.call(s, confirm)
+      assert id == confirm["task_id"] and child != id
+      assert_receive {:reviewer, reviewer, nil}
+      assert reviewer == ctx.reviewer
+
+      # A review's request is Fermix's own words, so its view starts with
+      # what the reviewer does.
+      progressed(id, 1)
+      live = request(s, "live", %{"task_id" => id, "after_seq" => 0})
+      assert {:ok, %{"items" => [%{"kind" => "reply"}]}} = Service.call(s, live)
+      SafeRm.rm!(review_hold(ctx))
+      assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+      assert {:ok, ^r} = Service.call(s, confirm)
+
+      assert {:ok,
+              %{
+                "rows" => [
+                  %{"task_id" => ^id, "agent" => "codex", "children" => 1, "review_id" => ^child}
+                ]
+              }} =
+               Service.call(s, request(s, "list"))
+
+      assert {:ok,
+              %{
+                "children" => [
+                  %{"role" => "review", "thread_id" => ^child, "agent" => ^reviewer} = ref
+                ]
+              }} =
+               Service.call(s, request(s, "children", %{"task_id" => id}))
+
+      refute Map.has_key?(ref, "native_id")
+      refute Map.has_key?(ref, "account_id")
+
+      assert {:ok,
+              %{
+                "turns" => [
+                  %{"role" => "primary"},
+                  %{"role" => "review", "review_id" => ^child, "source_turn_id" => source}
+                ]
+              }} =
+               Service.call(ctx.desktop, request(ctx.desktop, "details", %{"task_id" => id}))
+
+      assert source == confirm["source_turn_id"]
+
+      review = request(s, "findings", %{"task_id" => id, "review_id" => child})
+
+      assert {:ok, %{"stale" => false, "findings" => [%{"text" => text}]}} =
+               Service.call(s, review)
+
+      assert text =~ "empty branch"
+      File.write!(file, "changed")
+      assert {:ok, %{"stale" => true}} = Service.call(s, review)
+    end
+  end
+
+  test "a secret-like value added to the selected evidence blocks a new preview", ctx do
+    {s, confirm, file} = review_case(ctx, "codex")
+    File.write!(file, ~s(api_key="not-a-real-credential"))
+    source = %{"task_id" => confirm["task_id"], "turn_id" => confirm["source_turn_id"]}
+    op = preview_request(s, source, "codex")
+    assert {:error, :sensitive_evidence} = Service.call(s, op)
+    refute_received {:reviewer, _, _}
+  end
+
+  test "the exact review preview contains selected staged and unstaged edits and excludes other files",
+       ctx do
+    {s, confirm, file} = review_case(ctx, "codex")
+
+    op =
+      request(s, "review_evidence", %{
+        "preview_id" => confirm["preview_id"],
+        "preview_digest" => confirm["preview_digest"],
+        "task_id" => confirm["task_id"],
+        "offset" => 0
+      })
+
+    assert {:ok, %{"data" => block, "done" => true, "sha256" => sha}} = Service.call(s, op)
+    bytes = Base.decode64!(block)
+    assert Files.sha256(bytes) == sha
+
+    assert %{"files" => [item, %{"name" => "test_logic.txt", "untracked" => true}]} =
+             Jason.decode!(bytes)
+
+    assert item["staged_diff"] =~ "+staged"
+    assert item["unstaged_diff"] =~ "+working copy"
+    refute bytes =~ "excluded other file"
+    File.write!(file, "changed")
+    assert {:error, :stale_preview} = Service.call(s, op)
+    refute_received {:reviewer, _, _}
+  end
+
+  test "only selected, current findings are forwarded as quoted data to the original provider",
+       ctx do
+    {s, confirm, _} = review_case(ctx, "claude")
+    {:ok, %{"task_id" => id, "review_id" => child}} = Service.call(s, confirm)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    desktop = ctx.desktop
+    lookup = request(desktop, "findings", %{"task_id" => id, "review_id" => child})
+
+    assert {:ok,
+            %{"findings" => [%{"anchor" => %{"file" => "test_logic.txt", "line" => 1}} = item]}} =
+             Service.call(desktop, lookup)
+
+    attrs = %{
+      "intent" => "continue",
+      "task_id" => id,
+      "expected_rev" => detail(desktop, id)["revision"],
+      "review_id" => child,
+      "finding_ids" => [item["id"]],
+      "text" => "Please address this finding."
+    }
+
+    assert {:error, :invalid_finding} =
+             Service.call(
+               desktop,
+               request(desktop, "turn", %{attrs | "finding_ids" => ["forged"]})
+             )
+
+    assert {:ok, receipt} = Service.call(desktop, request(desktop, "turn", attrs))
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    prompt = File.read!(Path.join(ctx.project, "build-input"))
+    assert prompt =~ "Please address this finding."
+    assert prompt =~ "empty branch"
+    refute prompt =~ "review-temp"
+    refute prompt =~ "excluded other file"
+    assert detail(desktop, id)["agent"] == "codex"
+
+    assert {:ok, _} =
+             Service.call(
+               desktop,
+               request(desktop, "cancel", %{
+                 "task_id" => id,
+                 "turn_id" => receipt["turn_id"],
+                 "expected_rev" => detail(desktop, id)["revision"]
+               })
+             )
+
+    assert_receive {:coding_activity, _, ^id, :interrupted}, 15_000
+  end
+
+  test "neither a different requester, changed instruction nor changed evidence can dispatch the preview",
+       ctx do
+    {s, req, file} = review_case(ctx, "claude")
+    assert {:error, _} = Service.call(ctx.desktop, %{req | "action_window" => ctx.desktop.window})
+
+    assert {:error, :stale_preview} =
+             Service.call(s, %{req | "text" => "other", "request_id" => "altered"})
+
+    File.write!(file, "changed")
+    assert {:error, :stale_preview} = Service.call(s, req)
+    refute_received {:reviewer, _, _}
+    assert {:ok, %{"rows" => [%{"children" => 0}]}} = Service.call(s, request(s, "list"))
+  end
+
+  test "Stop addresses a single turn, holds its root until cleanup, closes the decision and releases its slot",
+       ctx do
+    s = ctx.phone
+    {_, r} = launch(s)
+    %{"revision" => rev} = detail(s, r["task_id"])
+
+    stop =
+      request(s, "cancel", %{
+        "task_id" => r["task_id"],
+        "turn_id" => r["turn_id"],
+        "expected_rev" => rev
+      })
+
+    assert {:error, :wrong_turn} =
+             Service.call(s, %{stop | "turn_id" => "old", "request_id" => "old"})
+
+    assert {:ok, %{"status" => "stopping"}} = Service.call(s, stop)
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+    assert %{"last_result" => "stopped", "pending" => []} = detail(s, r["task_id"])
+    assert {:ok, %{count: 0}} = MachineStore.operation(:restart_snapshot, server: ctx.store)
+    assert %{status: :stopped} = WorkerManager.status(ctx.opts[:worker])
+  end
+end

@@ -9,6 +9,7 @@
 # on purpose, with the reason in its commit message.
 [seconds]
 fermix_channels = 160
+fermix_coding = 30
 fermix_core = 600
 fermix_nif = 30
 fermix_opik = 30

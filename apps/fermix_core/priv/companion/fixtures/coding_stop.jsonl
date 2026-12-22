@@ -1,0 +1,4 @@
+{"type":"coding_cancel","coding_v":1,"request_id":"stop1","executor_id":"studio_02","binding_revision":7,"action_window":"w8","expected_rev":4,"task_id":"t1","turn_id":"u1"}
+{"type":"coding_result","coding_v":1,"request_id":"stop1","result":{"executor_id":"studio_02","task_id":"t1","turn_id":"u1","status":"stop_pending"}}
+{"type":"coding_status","coding_v":1,"request_id":"lookup","original_request_id":"stop1","executor_id":"studio_02","binding_revision":7}
+{"type":"coding_result","coding_v":1,"request_id":"lookup","result":{"executor_id":"studio_02","task_id":"t1","turn_id":"u1","status":"stopped"}}

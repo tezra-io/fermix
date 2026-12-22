@@ -154,18 +154,21 @@ defmodule FermixChannels.Companion.Connection do
   The hello tells the owner's connection (`:independent`) where to hand the
   daemon a file, `attachments: {dir, max_bytes}`, read from
   `Companion.Inbox` (`:inbox`) while the media store runs; any other
-  connection, a connection with no inbox (`nil`, as a desktop's tunnel on the
-  primary is started, since the app is on another computer) and a hello
-  while the store is down get none. Every hello carries `commands`, the slash
-  commands of `Gateway.Commands.Registry.catalog/0`, the phone's list.
+  connection, a connection with no inbox (`nil`), one that takes no files
+  (`takes_files: false`, as a tunnel on the primary is started, since the
+  app is on another computer, though Code still reads the inbox's copies
+  folder) and a hello while the store is down get none. Every hello
+  carries `commands`, the slash commands of
+  `Gateway.Commands.Registry.catalog/0`, the phone's list.
 
   An `attach_file` from a version 7 owner's connection is served in the step
   that read it, as a grant is: the inbox reads the file into the media store
   and removes it, and the answer is `attach_status` (`present`) or
   `error: request_failed` with the inbox's sentence and the `attach_id`. From
   any other connection it is refused the same way and its file removed
-  unread, and with no inbox it is refused too (an engine in the device role
-  refuses it as every write, naming the `attach_id`). A `msg` that names an
+  unread, and with no inbox or no intake it is refused too (an engine in
+  the device role refuses it as every write, naming the `attach_id`). A
+  `msg` that names an
   attachment is taken only from a
   version 7 owner's connection, and refused `attachments_unsupported` (and the
   connection closed) from any other; one whose attachment the store no longer
@@ -212,6 +215,7 @@ defmodule FermixChannels.Companion.Connection do
   alias FermixChannels.Channels.Companion
   alias FermixChannels.Companion.Approvals
   alias FermixChannels.Companion.Checklists
+  alias FermixChannels.Companion.CodeChannel
   alias FermixChannels.Companion.Fanout
   alias FermixChannels.Companion.Inbox
   alias FermixChannels.Companion.Kept
@@ -302,8 +306,10 @@ defmodule FermixChannels.Companion.Connection do
       # The grants server, and the module that speaks to it (a test's stand-in).
       media_grants: Keyword.get(opts, :media_grants, MediaGrants),
       media_grants_module: Keyword.get(opts, :media_grants_module, MediaGrants),
-      # The attachment inbox (version 7), nil for none.
+      # The attachment inbox (version 7), nil for none, and whether this
+      # app hands it files: an app on another computer does not.
       inbox: Keyword.get(opts, :inbox),
+      takes_files: Keyword.get(opts, :takes_files, true),
       proposal_opts: Keyword.get(opts, :proposal_opts, []),
       # The Always On watch a version 6 connection subscribes to.
       status_watch: Keyword.get(opts, :status_watch, StatusWatch),
@@ -324,6 +330,10 @@ defmodule FermixChannels.Companion.Connection do
       # A phone's list channel (moduledoc): the scope it serves, who its edits
       # are made via, and the session told when it draws lists.
       scope: scope!(Keyword.get(opts, :scope, :all)),
+      coding_opts: Keyword.get(opts, :coding, []),
+      code_pairing: Keyword.get(opts, :code_pairing),
+      code_device: Keyword.get(opts, :code_device, {:desktop, "local_desktop"}),
+      code: nil,
       made_via: made_via!(Keyword.get(opts, :made_via, "mac")),
       draws_to: Keyword.get(opts, :draws_to),
       # The block types sent by name its hello named (moduledoc).
@@ -340,6 +350,13 @@ defmodule FermixChannels.Companion.Connection do
 
     {:ok, state, @handover_timeout_ms}
   end
+
+  # However the connection ends, the Code sessions its app had open close.
+  @impl true
+  def terminate(_reason, %{scope: :code, code: code} = state) when not is_nil(code),
+    do: CodeChannel.release(state)
+
+  def terminate(_reason, _state), do: :ok
 
   @impl true
   def handle_info(:socket_handover, state) do
@@ -368,6 +385,9 @@ defmodule FermixChannels.Companion.Connection do
     Logger.debug("companion connection read error: #{inspect(reason)}")
     {:stop, :normal, state}
   end
+
+  def handle_info(message, %{scope: :code, code: code} = state) when not is_nil(code),
+    do: CodeChannel.handle_info(message, state)
 
   def handle_info({:companion_event, event}, state),
     do: write_event(event, forget_stream(event, state))
@@ -452,6 +472,9 @@ defmodule FermixChannels.Companion.Connection do
   defp continue_draining({:cont, state}), do: drain_lines(state)
   defp continue_draining({:stop, state}), do: {:stop, state}
 
+  defp handle_line(line, %{scope: :code, code: code} = state) when not is_nil(code),
+    do: CodeChannel.request(line, state)
+
   defp handle_line(line, state) do
     case Protocol.decode_client_event(line) do
       {:ok, event} -> dispatch(event, state)
@@ -490,7 +513,7 @@ defmodule FermixChannels.Companion.Connection do
   defp in_scope?(type, %{scope: :lists}), do: type in @list_events
   defp in_scope?(_type, %{scope: :all}), do: true
 
-  defp scope!(scope) when scope in [:all, :lists], do: scope
+  defp scope!(scope) when scope in [:all, :lists, :code], do: scope
   defp made_via!(via) when via in ["mac", "phone"], do: via
 
   # The events that read or write the home's store, besides a `msg` or
@@ -604,6 +627,27 @@ defmodule FermixChannels.Companion.Connection do
   defp hello(_payload, %{version: version} = state) when is_integer(version),
     do: refuse(:unexpected_client_hello, state)
 
+  defp hello(
+         %{"scope" => "code", "coding_v" => 1, "protocol_version" => version} = payload,
+         state
+       )
+       when state.scope in [:all, :code] do
+    with {:ok, served} when served >= 8 <-
+           Protocol.negotiate(version, payload["min_protocol_version"]),
+         :primary <- engine_role(state),
+         :none <- state.move_in_progress.(),
+         {:ok, epoch} <- state.primary_epoch.(),
+         true <- is_nil(payload["primary_epoch"]) or payload["primary_epoch"] <= epoch,
+         {:ok, ready} <- CodeChannel.open(state, served, epoch, payload["notices_v"]) do
+      {:cont, ready}
+    else
+      _ -> refuse({:invalid_field, "scope"}, state)
+    end
+  end
+
+  defp hello(%{"scope" => _}, state), do: refuse({:invalid_field, "scope"}, state)
+  defp hello(_payload, %{scope: :code} = state), do: refuse({:invalid_field, "scope"}, state)
+
   # A newer client that still speaks this daemon's newest version is served
   # it, and the hello says so (M97 §3.4: the window runs both ways).
   defp hello(%{"protocol_version" => version} = payload, state) do
@@ -611,10 +655,10 @@ defmodule FermixChannels.Companion.Connection do
 
     case Protocol.negotiate(version, payload["min_protocol_version"]) do
       {:ok, ^version} ->
-        primary_hello(version, payload["primary_epoch"], %{}, state)
+        primary_hello(version, payload, %{}, state)
 
       {:ok, served} ->
-        primary_hello(served, payload["primary_epoch"], served_field(served), state)
+        primary_hello(served, payload, served_field(served), state)
 
       {:error, direction} ->
         refuse_version(direction, version, state)
@@ -633,14 +677,20 @@ defmodule FermixChannels.Companion.Connection do
 
   # The client's highest-seen epoch against the home's (moduledoc). The hello
   # names the engine's role, so a client compares a primary's epoch only.
-  defp primary_hello(version, theirs, served, state) do
+  defp primary_hello(version, payload, served, state) do
     role = engine_role(state)
     named = Map.put(served, "role", Atom.to_string(role))
 
     case state.primary_epoch.() do
-      {:ok, mine} -> epoch_hello(version, {role, mine}, {theirs, named}, state)
-      :absent -> join(version, named, state)
-      {:error, reason} -> refuse_unread_epoch(reason, state)
+      {:ok, mine} ->
+        view = CodeChannel.advertise(named, state, version, payload["caps"])
+        epoch_hello(version, {role, mine}, {payload["primary_epoch"], view}, state)
+
+      :absent ->
+        join(version, named, state)
+
+      {:error, reason} ->
+        refuse_unread_epoch(reason, state)
     end
   end
 
@@ -683,7 +733,8 @@ defmodule FermixChannels.Companion.Connection do
 
   # The inbox and the largest file it takes, for the owner's connection alone
   # and only while the store runs (moduledoc).
-  defp offer_attachments(hello, %{caller: :independent, inbox: inbox}) when inbox != nil do
+  defp offer_attachments(hello, %{caller: :independent, inbox: inbox, takes_files: true})
+       when inbox != nil do
     case Inbox.offer(inbox) do
       {:ok, offer} -> Map.put(hello, "attachments", offer)
       {:error, :store_not_running} -> hello
@@ -875,9 +926,11 @@ defmodule FermixChannels.Companion.Connection do
   end
 
   defp take_attachment(_payload, %{inbox: nil}), do: {:error, :no_inbox}
+  defp take_attachment(_payload, %{takes_files: false}), do: {:error, :no_inbox}
   defp take_attachment(payload, state), do: Inbox.take(state.inbox, payload)
 
   defp discard_attachment(_attach_id, %{inbox: nil}), do: :ok
+  defp discard_attachment(_attach_id, %{takes_files: false}), do: :ok
   defp discard_attachment(attach_id, state), do: Inbox.discard(state.inbox, attach_id)
 
   defp attachment_answer({:ok, :present}, id),

@@ -127,6 +127,7 @@ defmodule FermixChannels.Companion.Turns do
   alias FermixCore.Agents.ConversationKey
   alias FermixCore.Agents.LiveCallTurn
   alias FermixCore.Agents.TurnRunner
+  alias FermixCore.Coding.Home.BriefRecall
   alias FermixCore.ReplyBlocks
   alias FermixCore.Telemetry
   alias FermixCore.Tools.HarnessSupport
@@ -309,6 +310,16 @@ defmodule FermixChannels.Companion.Turns do
   def handle_call({:cancel, profile, client_id}, _from, state) do
     :ok = stop(state, {profile, client_id})
     {:reply, :ok, state}
+  end
+
+  def handle_call({:reply, message, text, [private_brief: sink]}, _from, state)
+      when is_function(sink, 1) do
+    key = turn_key(message)
+    attempt = message_attempt(message)
+
+    if is_integer(attempt) and tracked?(state, key, attempt),
+      do: {:reply, :ok, hold(state, key, {:private_brief, text, sink})},
+      else: {:reply, {:error, :private_route_required}, state}
   end
 
   def handle_call({:reply, message, text, opts}, _from, state) do
@@ -641,6 +652,35 @@ defmodule FermixChannels.Companion.Turns do
   # to read: the turn still completes, as it did in the conversation's own
   # history. The row is the outbound message, counted as
   # `Companion.send_message/3` counts its own.
+  # Persist one neutral receipt. Only the socket or paired device that
+  # asked gets the answer. Link previews, pushes and replay see no text.
+  defp write_reply(state, turn, {:private_brief, text, sink}, _records) do
+    attrs = %{
+      in_reply_to: turn.client_id,
+      attempt: turn.attempt,
+      turn_id: turn.turn_id,
+      blocks: []
+    }
+
+    write = fn ->
+      Output.persist_text(store(state, turn), turn.profile, BriefRecall.marker(), attrs)
+    end
+
+    case guarded(turn.client_id, "private receipt", write) do
+      {:ok, {:created, row}} ->
+        done = Output.text_done(turn.turn_id, row, text)
+        private_delivery(sink, done)
+        other = if turn.transport == :mobile, do: :companion, else: :mobile
+        Fanout.announce(turn.profile, Output.row(turn.profile, row), audience: other)
+
+      {:ok, {:existing, _}} ->
+        :ok
+
+      {:error, _reason} ->
+        Logger.error("Private project receipt could not be saved")
+    end
+  end
+
   defp write_reply(state, turn, text, records) do
     blocks = ReplyBlocks.build(text, records)
 
@@ -669,6 +709,15 @@ defmodule FermixChannels.Companion.Turns do
       {:error, reason} ->
         Logger.error("companion reply for #{turn.turn_id} was not written: #{inspect(reason)}")
     end
+  end
+
+  defp private_delivery(sink, done) do
+    case sink.(done) do
+      {:error, _reason} -> Logger.warning("Private project reply recipient is offline")
+      _sent -> :ok
+    end
+  catch
+    :exit, _reason -> Logger.warning("Private project reply channel closed")
   end
 
   # One reply of a turn Fermix started itself. It answers no request, so it is

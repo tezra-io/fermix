@@ -16,11 +16,14 @@ defmodule FermixCore.Realtime.Config do
 
   alias FermixCore.Config, as: CoreConfig
   alias FermixCore.Setup.ConfigStore
+  alias FermixCore.Setup.SettingsGeneration
 
   # The engine axis. Each engine names the provider it bills (`@engine_providers`):
   # the same OpenAI Platform key authenticates the Realtime and the Live wire, and
   # Grok takes the SpaceXAI provider's own key.
   @valid_engines ~w(openai_realtime openai_live xai_realtime)
+  # The engine of a section that names none.
+  @default_engine "openai_realtime"
   @engine_providers %{
     "openai_realtime" => "openai",
     "openai_live" => "openai",
@@ -106,6 +109,9 @@ defmodule FermixCore.Realtime.Config do
   # conversation, or, `private`, in one of the call's own as before.
   @conversations ~w(chat private)
 
+  # What `bool/3` reads as a boolean.
+  @booleans [true, false, "true", "false"]
+
   # A secret reference that never resolved out of the keychain or the secrets
   # directory is a marker, not a key, and an empty value is no key at all.
   @unresolved_keys ["", "@keyring", "@file"]
@@ -133,7 +139,7 @@ defmodule FermixCore.Realtime.Config do
 
   defstruct enabled?: false,
             provider: "openai",
-            engine: "openai_realtime",
+            engine: @default_engine,
             model: "gpt-realtime-2",
             reasoning_effort: "low",
             voice: "marin",
@@ -166,6 +172,65 @@ defmodule FermixCore.Realtime.Config do
             # What the file says, `nil` while nobody has set it: `conversation/1`
             # is the value in force, and only a set value is written back.
             conversation: nil
+
+  @doc """
+  Every key the section takes (`Setup.SettingsRegistry`): one per field of
+  the normalized section, as the file spells it (no `?`).
+  """
+  @spec config_keys() :: [String.t(), ...]
+  def config_keys do
+    %__MODULE__{}
+    |> Map.from_struct()
+    |> Map.keys()
+    |> Enum.map(&(&1 |> Atom.to_string() |> String.trim_trailing("?")))
+    |> Enum.sort()
+  end
+
+  @doc """
+  The guards on the section's values (`Setup.ConfigStore.settings_guards/0`).
+  The engine and every key `normalize/1` checks against it are one group: a
+  newer file's value this build refuses in any of them withholds them all,
+  so none is checked against an engine it was not written for, and the
+  section runs with `enabled = false`: the default engine would take the
+  voice elsewhere, with the camera and the screen shared by default. The
+  audio formats and `persist_audio` are each alone, their defaults the
+  narrowest.
+  """
+  @spec settings_guards() :: %{String.t() => [SettingsGeneration.guard()]}
+  def settings_guards do
+    realtime = ["openai_realtime"]
+
+    engine_group = %{
+      "engine" => {:exact, @valid_engines},
+      "provider" => by_engine(&{:exact, [provider_for_engine(&1)]}),
+      "model" => by_engine(&{:exact, valid_models(&1)}),
+      "voice" => by_engine(&{:exact, valid_voices(&1)}),
+      "reasoning_effort" => by_engine(&only(&1, realtime, {:exact, @valid_reasoning_efforts})),
+      "transcription_model" => by_engine(&only(&1, realtime, :any)),
+      "max_response_output_tokens" => by_engine(&only(&1, realtime, :any)),
+      "conversation" => by_engine(&only(&1, @task_engines, {:exact, @conversations})),
+      "camera_share" => by_engine(&only(&1, @task_engines, {:exact, @booleans})),
+      "screen_share" => by_engine(&screen_shares/1)
+    }
+
+    %{
+      "fermix_core.realtime" => [
+        {Map.keys(engine_group), engine_group, %{"enabled" => false}},
+        {["input_audio_format"], %{"input_audio_format" => {:exact, ["pcm16"]}}},
+        {["output_audio_format"], %{"output_audio_format" => {:exact, ["pcm16"]}}},
+        {["persist_audio"], %{"persist_audio" => {:exact, [false, "false"]}}}
+      ]
+    }
+  end
+
+  defp by_engine(domain),
+    do: {:by, "engine", @default_engine, Map.new(@valid_engines, &{&1, domain.(&1)})}
+
+  # A key only `engines` take: refused, present, under any other.
+  defp only(engine, engines, domain), do: if(engine in engines, do: domain, else: {:exact, []})
+
+  defp screen_shares("xai_realtime"), do: {:exact, [false, "false"]}
+  defp screen_shares(_openai_engine), do: {:exact, @booleans}
 
   @spec current() :: t()
   def current do
@@ -424,7 +489,7 @@ defmodule FermixCore.Realtime.Config do
     do: [conversation: conversation]
 
   defp engine(config) do
-    engine = string(config, :engine, "openai_realtime")
+    engine = string(config, :engine, @default_engine)
     assert_one_of!(engine, @valid_engines, :engine)
     engine
   end

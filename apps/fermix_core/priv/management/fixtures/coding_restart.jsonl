@@ -1,0 +1,4 @@
+{"params":{"coding_v":1},"result":{"status":"confirmation_required","revision":"WYOXRlfPZT-lY001m5rVVLVk-5sxTE7r2H_LKS7PL9I","count":1,"waiting":1,"runs":[{"source":"code","agent":"codex","state":"waiting","task_id":"t1","turn_id":"r1"}],"choices":["defer","now","cancel"]}}
+{"params":{"coding_v":1,"choice":"defer","revision":"WYOXRlfPZT-lY001m5rVVLVk-5sxTE7r2H_LKS7PL9I"},"result":{"status":"deferred","revision":"WYOXRlfPZT-lY001m5rVVLVk-5sxTE7r2H_LKS7PL9I","count":1,"waiting":1,"runs":[{"source":"code","agent":"codex","state":"waiting","task_id":"t1","turn_id":"r1"}]}}
+{"params":{"coding_v":1,"choice":"cancel","revision":"WYOXRlfPZT-lY001m5rVVLVk-5sxTE7r2H_LKS7PL9I"},"result":{"status":"cancelled"}}
+{"params":{"coding_v":1,"choice":"now","revision":"WYOXRlfPZT-lY001m5rVVLVk-5sxTE7r2H_LKS7PL9I"},"result":{"lease_id":"lease1","ttl_ms":30000}}

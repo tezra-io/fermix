@@ -884,6 +884,60 @@ defmodule FermixChannels.Mobile.SocketHandlerTest do
     send(worker, :release)
   end
 
+  test "even an immediate phone request runs with its session already monitoring it" do
+    owner = self()
+    state = instant_request(owner, &Task.start/1)
+
+    assert {:ok, %{request_ref: ref} = active} =
+             SocketHandler.handle_in({"msg", opcode: :binary}, state)
+
+    assert_receive {:routed, worker, watchers}
+    assert owner in watchers
+    assert_receive {:DOWN, ^ref, :process, ^worker, :normal} = done
+    assert {:ok, %{request_ref: nil}} = SocketHandler.handle_info(done, active)
+  end
+
+  test "a request cannot run or leak when the session dies before accepting its worker" do
+    test = self()
+
+    launch = fn job ->
+      send(test, {:before_handoff, job})
+      exit(:normal)
+    end
+
+    {owner, owner_ref} =
+      spawn_monitor(fn ->
+        SocketHandler.handle_in({"msg", opcode: :binary}, instant_request(test, launch))
+      end)
+
+    assert_receive {:before_handoff, job}
+    assert_receive {:DOWN, ^owner_ref, :process, ^owner, :normal}
+    {worker, ref} = spawn_monitor(job)
+    assert_receive {:DOWN, ^ref, :process, ^worker, :normal}
+    refute_received {:routed, ^worker, _}
+  end
+
+  defp instant_request(test, launch) do
+    {:ok, state} =
+      init_socket(%{
+        phase: :ready,
+        device_id: "paired-device",
+        noise: :noise,
+        negotiated_version: 2,
+        authorize_socket: fn _registry, "paired-device", _pid -> :ok end,
+        decrypt: fn :noise, "msg" -> {:ok, "msg", :noise} end,
+        decode_client: fn "msg", _opts -> {:ok, client_msg("fast", 1)} end,
+        event_router: fn _event, _context, _opts ->
+          {:monitored_by, watchers} = Process.info(self(), :monitored_by)
+          send(test, {:routed, self(), watchers})
+          :ok
+        end,
+        run_request: launch
+      })
+
+    state
+  end
+
   test "queued requests run one at a time in arrival order" do
     test_pid = self()
 

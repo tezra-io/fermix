@@ -21,7 +21,8 @@ defmodule FermixCore.Harness.Config do
   (zero framing tolerance; no free-space floor).
 
   **Split by key (M98 D5).** The table is in both settings files. Whether
-  coding agents may run here (`approved`) and where Codex and Claude Code keep
+  chat may delegate (`approved`), whether projects can share briefs (`code_briefs`)
+  and where Codex and Claude Code keep
   their sign-ins (`codex_home`, `claude_config_dir`) are this computer's own,
   in its `machine.toml` (`Setup.MachineFile`), which no move or backup
   carries; every other key, the default agent among them, is the home's, in
@@ -30,6 +31,9 @@ defmodule FermixCore.Harness.Config do
   The machine file's table always holds `approved`, written even when off:
   it is how a boot knows this computer's keys were taken from `config.toml`.
   """
+
+  alias FermixCore.Harness.Vendors
+  alias FermixCore.Setup.SettingsGeneration
 
   @type t :: keyword()
 
@@ -57,6 +61,7 @@ defmodule FermixCore.Harness.Config do
   @config_keys [
     :enabled,
     :approved,
+    :code_briefs,
     :cloud_enabled,
     :default_vendor,
     :max_active,
@@ -78,7 +83,7 @@ defmodule FermixCore.Harness.Config do
   ]
 
   # This computer's own keys, in machine.toml; every other is the home's.
-  @machine_keys [:approved, :codex_home, :claude_config_dir]
+  @machine_keys [:approved, :code_briefs, :codex_home, :claude_config_dir]
 
   @non_negative_int_keys [:max_framing_errors, :min_free_gb]
 
@@ -104,6 +109,22 @@ defmodule FermixCore.Harness.Config do
   @spec config_keys() :: [atom()]
   def config_keys, do: @config_keys
 
+  @doc """
+  The guard on the section's values (`Setup.ConfigStore.settings_guards/0`):
+  a newer file's `default_vendor` this build does not know is withheld, and
+  the section runs with `enabled = false`, since without it a run naming no
+  agent would go to whichever one is ready, one the file did not choose.
+  """
+  @spec settings_guards() :: %{String.t() => [SettingsGeneration.guard()]}
+  def settings_guards do
+    %{
+      "fermix_core.harness" => [
+        {["default_vendor"], %{"default_vendor" => {:exact, Vendors.vendors()}},
+         %{"enabled" => false}}
+      ]
+    }
+  end
+
   @doc "The keys that are this computer's own, in its `machine.toml`, in the order it writes them."
   @spec machine_keys() :: [atom(), ...]
   def machine_keys, do: @machine_keys
@@ -115,10 +136,9 @@ defmodule FermixCore.Harness.Config do
   """
   @spec machine_keyword(t()) :: t()
   def machine_keyword(block) when is_list(block) do
-    folders =
-      for key <- @machine_keys -- [:approved], is_binary(block[key]), do: {key, block[key]}
-
-    [{:approved, Keyword.get(block, :approved, @default_approved)} | folders]
+    for key <- @machine_keys, key == :approved or Keyword.has_key?(block, key) do
+      {key, Keyword.get(block, key, @default_approved)}
+    end
   end
 
   @doc "The home's keys of a block (`normalize/1`'s shape), as `config.toml` holds them."
@@ -145,7 +165,7 @@ defmodule FermixCore.Harness.Config do
         raise ArgumentError,
               "machine.toml [fermix_core.harness] has unknown key(s): " <>
                 "#{unknown |> Enum.sort() |> Enum.join(", ")}. It takes this computer's " <>
-                "approved, codex_home and claude_config_dir; the rest are in config.toml."
+                "approved, code_briefs, codex_home and claude_config_dir; the rest are in config.toml."
     end
   end
 
@@ -186,6 +206,12 @@ defmodule FermixCore.Harness.Config do
   def cloud_enabled?(config \\ Application.get_env(:fermix_core, :harness, [])) do
     Keyword.get(config, :cloud_enabled, @default_cloud_enabled)
   end
+
+  @doc "Brief lookup and capture both require the home master and this machine's consent."
+  @spec code_briefs?(t()) :: boolean()
+  def code_briefs?(config \\ Application.get_env(:fermix_core, :harness, []))
+      when is_list(config),
+      do: enabled?(config) and Keyword.get(config, :code_briefs, false)
 
   @spec default_vendor(t()) :: String.t() | nil
   def default_vendor(config \\ Application.get_env(:fermix_core, :harness, [])) do
@@ -275,6 +301,11 @@ defmodule FermixCore.Harness.Config do
   defp normalize_value(_key, nil), do: nil
   defp normalize_value(:enabled, value), do: normalize_enabled(value)
   defp normalize_value(:approved, value), do: normalize_approved(value)
+  defp normalize_value(:code_briefs, value) when is_boolean(value), do: value
+
+  defp normalize_value(:code_briefs, _value),
+    do: raise(ArgumentError, "invalid harness.code_briefs, expected boolean true or false")
+
   defp normalize_value(:cloud_enabled, value), do: normalize_cloud_enabled(value)
   defp normalize_value(:default_vendor, value), do: normalize_default_vendor(value)
   defp normalize_value(:codex_home, value), do: normalize_path(:codex_home, value)
@@ -307,12 +338,18 @@ defmodule FermixCore.Harness.Config do
           "invalid harness.cloud_enabled #{inspect(value)}; expected boolean true or false"
   end
 
-  defp normalize_default_vendor(value) when value in [:codex, "codex"], do: "codex"
-  defp normalize_default_vendor(value) when value in [:claude, "claude"], do: "claude"
-
+  # The one vendor list (`Vendors.vendors/0`), which the settings registry
+  # reads too (`Setup.ConfigStore.settings_guards/0`).
   defp normalize_default_vendor(value) do
-    raise ArgumentError,
+    vendor = if is_atom(value), do: Atom.to_string(value), else: value
+
+    if vendor in Vendors.vendors(),
+      do: vendor,
+      else:
+        raise(
+          ArgumentError,
           "invalid harness.default_vendor #{inspect(value)}; expected \"codex\" or \"claude\""
+        )
   end
 
   defp normalize_path(_key, value) when is_binary(value) do

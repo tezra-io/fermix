@@ -1,0 +1,1564 @@
+defmodule FermixCore.Coding.HistoryTest do
+  use ExUnit.Case, async: true
+  alias FermixCoding.AttachedFiles
+  alias FermixCoding.Items
+  alias FermixCore.Coding.Executor.History
+  alias FermixCore.Coding.Executor.Transcript
+  alias FermixTestSupport.SafeRm
+
+  @id "70000000-0000-4000-8000-000000000001"
+  @secret "hidden-for-test"
+  setup do
+    root = SafeRm.make_tmp_dir!("code-history")
+    on_exit(fn -> SafeRm.rm_rf!(root) end)
+    dir = Path.join(root, "projects/project")
+    File.mkdir_p!(dir)
+    file = Path.join(dir, @id <> ".jsonl")
+
+    task = %{
+      task_id: "t",
+      native_id: @id,
+      agent: "claude",
+      source_path: file,
+      cwd: nil
+    }
+
+    key = %{key: :crypto.strong_rand_bytes(32), aad: "one-owner"}
+    %{task: task, root: root, opts: [claude_config_dir: root, reference: key]}
+  end
+
+  test "raw reasoning never enters a projection and a public summary is desktop detail only" do
+    item = %{"type" => "reasoning", "content" => [@secret], "summary" => ["Checking constraints"]}
+    assert Items.codex(item, :phone) == []
+    assert [%{kind: "summary", text: "Checking constraints"}] = Items.codex(item, :desktop)
+    refute inspect(Items.codex(item, :desktop)) =~ @secret
+
+    assert [%{kind: "reply", text: "Answer"}] =
+             Items.codex(%{"type" => "agentMessage", "text" => "Answer"}, :phone)
+
+    command = %{
+      "type" => "commandExecution",
+      "status" => "completed",
+      "aggregatedOutput" => @secret,
+      "command" => "mix test"
+    }
+
+    refute inspect(Items.codex(command, :phone)) =~ @secret
+    assert [%{kind: "command", status: "completed"}] = Items.codex(command, :phone)
+
+    for {native, shown} <- [
+          {"inProgress", "running"},
+          {"failed", "failed"},
+          {"declined", "declined"},
+          {"canceled", "stopped"},
+          {"interrupted", "stopped"}
+        ] do
+      assert [%{status: ^shown}] = Items.codex(%{command | "status" => native}, :phone)
+    end
+
+    for native <- [nil, "succeeded", 7] do
+      assert [item] = Items.codex(%{command | "status" => native}, :phone)
+      refute Map.has_key?(item, :status)
+    end
+  end
+
+  test "a Codex command reads as Codex shows it only when its shell wrapper is exact" do
+    shown = fn text ->
+      item = %{"type" => "commandExecution", "status" => "completed", "command" => text}
+      [%{command: command}] = Items.codex(item, :desktop)
+      command
+    end
+
+    inner = "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -q"
+    assert shown.("/bin/zsh -lc '#{inner}'") == inner
+    assert shown.("/bin/bash -lc 'make test\n  && make lint'") == "make test\n  && make lint"
+
+    for kept <- [
+          "/bin/zsh -lc 'echo '\\''hi'\\'''",
+          ~s(/bin/zsh -lc "echo hi"),
+          "/tmp/zsh -lc 'echo hi'",
+          "/bin/zsh -c 'echo hi'",
+          "/bin/zsh -lc 'echo hi' && rm x",
+          "/bin/zsh -lc ''",
+          "mix test"
+        ] do
+      assert shown.(kept) == kept
+    end
+  end
+
+  test "a new managed thread can read its native transcript by exact id before the watcher has observed its filename",
+       ctx do
+    body =
+      Jason.encode!(%{
+        sessionId: @id,
+        cwd: ctx.root,
+        type: "assistant",
+        message: %{content: "Done"}
+      }) <> "\n"
+
+    File.write!(ctx.task.source_path, body)
+    task = Map.merge(ctx.task, %{source_path: nil, cwd: ctx.root})
+
+    assert {:ok, %{items: [%{kind: "reply", text: "Done"}]}} =
+             History.page(task, :phone, %{}, ctx.opts)
+
+    assert {:error, _} =
+             History.page(%{task | cwd: "/different"}, :phone, %{}, ctx.opts)
+  end
+
+  test "command output requires a separate capability and a changed native result expires it",
+       ctx do
+    key = %{key: :crypto.strong_rand_bytes(32), aad: "one owner"}
+
+    msg = fn text ->
+      body = [%{type: "tool_result", tool_use_id: "call1", content: text}]
+      Jason.encode!(%{type: "user", sessionId: @id, message: %{content: body}}) <> "\n"
+    end
+
+    File.write!(ctx.task.source_path, msg.("private output"))
+    opts = [claude_config_dir: ctx.root, reference: key]
+    assert {:ok, %{items: [%{output_id: id} = row]}} = History.page(ctx.task, :phone, %{}, opts)
+    refute inspect(row) =~ "private output"
+    assert {:ok, %{bytes: "private output"}} = History.output(ctx.task, key, id, opts)
+    File.write!(ctx.task.source_path, msg.("new output"))
+    assert {:error, :output_changed} = History.output(ctx.task, key, id, opts)
+  end
+
+  # The type is Fermix's, from Claude Code's own tag; the words are Claude
+  # Code's, one bounded line. A row is never a reply, and raises no notice.
+  test "a saved provider rejection is a warning with Claude Code's type and words, never a reply" do
+    words = "Failed to authenticate: OAuth session expired and could not be refreshed"
+
+    row = fn extra, text ->
+      Map.merge(
+        %{
+          "type" => "assistant",
+          "isApiErrorMessage" => true,
+          "message" => %{
+            "model" => "<synthetic>",
+            "content" => [%{"type" => "text", "text" => text}]
+          }
+        },
+        extra
+      )
+    end
+
+    for client <- [:phone, :desktop] do
+      assert Items.claude(row.(%{"error" => "authentication_failed"}, words), client) ==
+               [
+                 %{
+                   kind: "warning",
+                   status: "failed",
+                   failure: "signed_out",
+                   vendor_message: words
+                 }
+               ]
+
+      assert [%{failure: "rate_limited", vendor_message: "Rate limited"}] =
+               Items.claude(row.(%{"error" => "rate_limit"}, "Rate\nlimited"), client)
+
+      assert Items.claude(row.(%{}, " "), client) == [%{kind: "warning", status: "failed"}]
+    end
+  end
+
+  # The row Claude Code 2.1.353 saved in its session for a login it could not
+  # refresh, as captured (ids, time and folder invented).
+  test "the row Claude Code saves for an expired login reads as a sign-out warning in its words" do
+    [row] =
+      "../../fixtures/harness/claude_2_1_353_transcript_login_expired.jsonl"
+      |> Path.expand(__DIR__)
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&Jason.decode!/1)
+
+    words = "Failed to authenticate: OAuth session expired and could not be refreshed"
+
+    for client <- [:phone, :desktop] do
+      assert [%{item_id: id} = item] = Items.claude(row, client)
+      assert is_binary(id)
+
+      assert Map.delete(item, :item_id) ==
+               %{kind: "warning", status: "failed", failure: "signed_out", vendor_message: words}
+    end
+  end
+
+  test "a Claude step names its command and its file on the desktop only" do
+    use = fn name, input ->
+      block = %{"type" => "tool_use", "id" => "u1", "name" => name, "input" => input}
+      %{"type" => "assistant", "message" => %{"content" => [block]}}
+    end
+
+    bash = use.("Bash", %{"command" => "mix test", "description" => "Run the suite"})
+    edit = use.("Edit", %{"file_path" => "/project/src/tip.ex", "old_string" => @secret})
+    notebook = use.("NotebookEdit", %{"notebook_path" => "/project/a.ipynb"})
+
+    assert Items.claude(bash, :desktop) == [
+             %{
+               kind: "command",
+               name: "Bash",
+               command: "mix test",
+               item_id: "u1",
+               category: "run",
+               summary: "Run the suite"
+             }
+           ]
+
+    assert Items.claude(edit, :desktop) == [
+             %{
+               kind: "files",
+               name: "Edit",
+               files: ["tip.ex"],
+               count: 1,
+               item_id: "u1",
+               category: "edit",
+               summary: "tip.ex"
+             }
+           ]
+
+    assert [%{files: ["a.ipynb"], count: 1}] = Items.claude(notebook, :desktop)
+
+    for {row, name, extra} <- [
+          {bash, "Bash", []},
+          {edit, "Edit", [:count]},
+          {notebook, "NotebookEdit", [:count]}
+        ] do
+      assert [%{name: ^name} = phone] = Items.claude(row, :phone)
+
+      assert Map.keys(phone) |> Enum.sort() ==
+               Enum.sort([:category, :item_id, :kind, :name] ++ extra)
+    end
+  end
+
+  defp report(task, use, status, calls) do
+    usage = "<usage><subagent_tokens>9</subagent_tokens><tool_uses>#{calls}</tool_uses></usage>"
+
+    "<task-notification>\n<task-id>#{task}</task-id>\n<tool-use-id>#{use}</tool-use-id>\n" <>
+      "<status>#{status}</status>\n<summary>Agent \"Count\" finished</summary>\n" <>
+      "<result><tool_uses>99</tool_uses></result>\n#{usage}\n</task-notification>"
+  end
+
+  test "a Claude helper shows where it started and again where it ended, as one subagent" do
+    input = %{
+      "description" => "Find the parser",
+      "subagent_type" => "Explore",
+      "prompt" => @secret
+    }
+
+    call = %{"type" => "tool_use", "id" => "a1", "name" => "Agent", "input" => input}
+
+    start = %{
+      "type" => "assistant",
+      "timestamp" => "2026-12-18T04:29:36.955Z",
+      "message" => %{"content" => [call]}
+    }
+
+    assert [first] = Items.claude(start, :desktop)
+    assert %{kind: "subagent", item_id: "a1", role: "Explore", category: "subagent"} = first
+    assert %{summary: "Find the parser", started_at: 1_797_568_176} = first
+    refute Map.has_key?(first, :status)
+    assert [phone] = Items.claude(start, :phone)
+    refute Map.has_key?(phone, :summary) or inspect(phone) =~ @secret
+
+    answer = fn result ->
+      block = %{"type" => "tool_result", "tool_use_id" => "a1", "content" => "launched"}
+
+      %{
+        "type" => "user",
+        "timestamp" => "2026-12-18T04:30:36.000Z",
+        "toolUseResult" => result,
+        "message" => %{"content" => [block]}
+      }
+    end
+
+    assert [] = Items.claude(answer.(%{"status" => "async_launched", "agentId" => "a0"}), :phone)
+
+    waited = %{
+      "status" => "completed",
+      "agentId" => "a0",
+      "agentType" => "Explore",
+      "totalToolUseCount" => 5
+    }
+
+    assert [ended] = Items.claude(answer.(waited), :phone)
+
+    assert ended == %{
+             kind: "subagent",
+             item_id: "a1",
+             status: "completed",
+             role: "Explore",
+             calls: 5,
+             ended_at: 1_797_568_236
+           }
+
+    row = fn text ->
+      %{
+        "type" => "user",
+        "timestamp" => "2026-12-18T04:31:00.000Z",
+        "origin" => %{"kind" => "task-notification"},
+        "message" => %{"content" => text}
+      }
+    end
+
+    assert [
+             %{
+               kind: "subagent",
+               item_id: "a1",
+               status: "stopped",
+               calls: 4,
+               ended_at: 1_797_568_260
+             }
+           ] =
+             Items.claude(row.(report("a0123456789abcdef", "a1", "killed", 4)), :desktop)
+
+    queued = %{
+      "type" => "attachment",
+      "timestamp" => "2026-12-18T04:31:00.000Z",
+      "attachment" => %{
+        "type" => "queued_command",
+        "origin" => %{"kind" => "task-notification"},
+        "prompt" => report("a0123456789abcdef", "a1", "completed", 2)
+      }
+    }
+
+    assert [%{kind: "subagent", item_id: "a1", status: "completed", calls: 2}] =
+             Items.claude(queued, :phone)
+
+    bare =
+      String.replace(
+        report("a0123456789abcdef", "a1", "stopped", 2),
+        ~r/<usage>.*<\/usage>\n/,
+        ""
+      )
+
+    assert [%{status: "stopped"} = unknown] = Items.claude(row.(bare), :phone)
+    refute Map.has_key?(unknown, :calls)
+    assert [] = Items.claude(row.(report("b0123456789abcdef", "a1", "completed", 2)), :phone)
+
+    assert [] =
+             Items.claude(
+               row.(
+                 String.replace(
+                   report("a0123456789abcdef", "a1", "completed", 2),
+                   "<tool-use-id>a1</tool-use-id>\n",
+                   ""
+                 )
+               ),
+               :phone
+             )
+  end
+
+  test "a Codex helper's start and end share one ID and name the helper, never its thread" do
+    activity = fn kind ->
+      %{
+        "type" => "subAgentActivity",
+        "id" => "call_#{kind}",
+        "kind" => kind,
+        "agentThreadId" => "child-1",
+        "agentPath" => "/root/count",
+        "startedAtMs" => 1_797_568_449_066
+      }
+    end
+
+    id = FermixCoding.Codex.helper_id("child-1")
+
+    assert [%{kind: "subagent", item_id: ^id, role: "count", started_at: 1_797_568_449} = first] =
+             Items.codex(activity.("started"), :desktop)
+
+    refute Map.has_key?(first, :status) or inspect(first) =~ "child-1"
+
+    assert [%{item_id: ^id, status: "completed", ended_at: 1_797_568_449}] =
+             Items.codex(activity.("completed"), :phone)
+
+    assert [%{item_id: ^id, status: "stopped"}] = Items.codex(activity.("interrupted"), :phone)
+    assert [] = Items.codex(activity.("interacted"), :phone)
+  end
+
+  test "a Claude helper's history is its own transcript, and its cursor reads on only there",
+       ctx do
+    row = fn fields ->
+      Jason.encode!(Map.merge(%{sessionId: @id, timestamp: "2026-12-18T04:29:36.955Z"}, fields)) <>
+        "\n"
+    end
+
+    call = %{type: "tool_use", id: "toolu_helper", name: "Agent", input: %{description: "Count"}}
+
+    File.write!(ctx.task.source_path, [
+      row.(%{type: "user", uuid: "u1", message: %{content: "Go"}}),
+      row.(%{type: "assistant", uuid: "u2", message: %{content: [call]}})
+    ])
+
+    helpers = Path.join([Path.dirname(ctx.task.source_path), @id, "subagents"])
+    File.mkdir_p!(helpers)
+    own = fn agent, fields -> row.(Map.merge(%{isSidechain: true, agentId: agent}, fields)) end
+    other = "a0000000000000000"
+    File.write!(Path.join(helpers, "agent-#{other}.meta.json"), ~s({"toolUseId":"toolu_other"}))
+    said = %{type: "assistant", uuid: "o1", message: %{content: "Not this one"}}
+    File.write!(Path.join(helpers, "agent-#{other}.jsonl"), own.(other, said))
+    agent = "ac01fdca62921d2ad"
+    meta = ~s({"agentType":"Explore","toolUseId":"toolu_helper"})
+    File.write!(Path.join(helpers, "agent-#{agent}.meta.json"), meta)
+    ls = %{type: "tool_use", id: "toolu_ls", name: "Bash", input: %{command: "ls"}}
+
+    File.write!(Path.join(helpers, "agent-#{agent}.jsonl"), [
+      own.(agent, %{type: "user", uuid: "s1", message: %{content: "Count the files"}}),
+      own.(agent, %{type: "assistant", uuid: "s2", message: %{content: [ls]}}),
+      own.(agent, %{
+        type: "user",
+        uuid: "s3",
+        message: %{content: [%{type: "tool_result", tool_use_id: "toolu_ls", content: "a b"}]}
+      }),
+      own.(agent, %{type: "assistant", uuid: "s4", message: %{content: "Two files"}})
+    ])
+
+    helper = %{"subagent" => "toolu_helper"}
+
+    assert {:ok, %{items: items, next_cursor: nil}} =
+             History.page(ctx.task, :desktop, helper, ctx.opts)
+
+    assert [
+             %{kind: "user", text: "Count the files"},
+             %{kind: "command", item_id: "toolu_ls", command: "ls"},
+             %{kind: "tool_result", item_id: "toolu_ls", status: "completed"},
+             %{kind: "reply", text: "Two files"}
+           ] = items
+
+    refute Enum.any?(items, &Map.has_key?(&1, :turn_ref))
+    assert %{output_id: out} = Enum.at(items, 2)
+    key = ctx.opts[:reference]
+    assert {:ok, %{bytes: "a b"}} = History.output(ctx.task, key, out, ctx.opts)
+
+    assert {:ok, %{items: [%{kind: "user", turn_ref: _}, %{kind: "subagent"}]}} =
+             History.page(ctx.task, :desktop, %{}, ctx.opts)
+
+    first = Map.put(helper, "limit", 1)
+    assert {:ok, %{next_cursor: cursor}} = History.page(ctx.task, :phone, first, ctx.opts)
+    next = Map.put(first, "cursor", cursor)
+    assert {:ok, %{items: [%{kind: "command"}]}} = History.page(ctx.task, :phone, next, ctx.opts)
+    assert {:error, :stale_page} = History.page(ctx.task, :phone, %{"cursor" => cursor}, ctx.opts)
+
+    assert {:error, :stale_page} =
+             History.page(ctx.task, :phone, %{next | "subagent" => "toolu_other"}, ctx.opts)
+
+    assert {:ok, %{items: [%{kind: "reply", text: "Not this one"}]}} =
+             History.page(ctx.task, :phone, %{"subagent" => "toolu_other"}, ctx.opts)
+
+    assert {:error, :history_unavailable} =
+             History.page(ctx.task, :phone, %{"subagent" => "toolu_missing"}, ctx.opts)
+  end
+
+  test "a Codex helper's history is its own thread among its session's, read from its ask" do
+    home = SafeRm.make_tmp_dir!("code-helper")
+    on_exit(fn -> SafeRm.rm_rf!(home) end)
+    child = %{"id" => "child-1", "parentThreadId" => "parent-thread"}
+    elsewhere = %{"id" => "child-2", "parentThreadId" => "another"}
+
+    said =
+      &%{"type" => "userMessage", "id" => &1, "content" => [%{"type" => "text", "text" => &2}]}
+
+    first = %{
+      "id" => "turn-1",
+      "items" => [
+        said.("u1", "Count the files"),
+        %{"type" => "agentMessage", "id" => "m1", "text" => "Counting"},
+        %{"type" => "commandExecution", "id" => "c1", "command" => "ls", "status" => "completed"}
+      ]
+    }
+
+    later = %{"id" => "turn-2", "items" => [said.("u2", "Now the folders")]}
+    list = Jason.encode!(%{"data" => [elsewhere, child], "nextCursor" => nil})
+    # Codex lists turns in the direction asked, newest first by default.
+    oldest = Jason.encode!(%{"data" => [first, later], "nextCursor" => nil})
+    newest = Jason.encode!(%{"data" => [later, first], "nextCursor" => nil})
+    stub = Path.join(home, "codex")
+
+    File.write!(stub, """
+    #!/bin/sh
+    set -eu
+    if [ "$1" = --version ]; then echo 'codex-cli 0.178.0'; exit 0; fi
+    IFS= read -r initialize
+    echo '{"id":1,"result":{"userAgent":"codex-cli/0.178.0"}}'
+    IFS= read -r initialized
+    while IFS= read -r line; do
+      printf '%s\\n' "$line" >> "$HOME/requests"
+      case "$line" in
+        *'"thread/list"'*) echo '{"id":4,"result":#{list}}' ;;
+        *'"thread/turns/list"'*)
+          case "$line" in
+            *'"sortDirection":"asc"'*) echo '{"id":3,"result":#{oldest}}' ;;
+            *) echo '{"id":3,"result":#{newest}}' ;;
+          esac
+          ;;
+        *) exit 1 ;;
+      esac
+    done
+    """)
+
+    File.chmod!(stub, 0o700)
+
+    opts = [
+      worker: start_supervised!({FermixCore.Coding.Executor.WorkerManager, name: nil}),
+      home: home,
+      user: "owner",
+      path: "/bin:/usr/bin",
+      find_executable: fn name -> if name == "codex", do: stub end,
+      codex_home: Path.join(home, "codex-state"),
+      reference: %{key: :crypto.strong_rand_bytes(32), aad: "one-owner"}
+    ]
+
+    task = %{task_id: "t", native_id: "parent-thread", agent: "codex", cwd: nil}
+    helper = %{"subagent" => FermixCoding.Codex.helper_id("child-1")}
+
+    assert {:ok, %{items: items, next_cursor: nil}} =
+             History.page(task, :desktop, helper, opts)
+
+    assert [
+             %{kind: "user", text: "Count the files"},
+             %{kind: "reply", text: "Counting"},
+             %{kind: "command", item_id: "c1"},
+             %{kind: "user", text: "Now the folders"}
+           ] = items
+
+    refute Enum.any?(items, &Map.has_key?(&1, :turn_ref))
+    requests = File.read!(Path.join(home, "requests")) |> String.split("\n", trim: true)
+    [listed, read] = Enum.map(requests, &Jason.decode!/1)
+
+    assert %{"method" => "thread/list", "params" => %{"parentThreadId" => "parent-thread"}} =
+             listed
+
+    assert %{"method" => "thread/turns/list", "params" => %{"threadId" => "child-1"} = params} =
+             read
+
+    assert params["sortDirection"] == "asc"
+
+    assert {:error, :history_unavailable} =
+             History.page(
+               task,
+               :desktop,
+               %{"subagent" => FermixCoding.Codex.helper_id("child-2")},
+               opts
+             )
+  end
+
+  test "a Claude step and its result carry the call's ID, so calls made together pair up" do
+    call = &%{"type" => "tool_use", "id" => &1, "name" => &2, "input" => &3}
+    result = &%{"type" => "tool_result", "tool_use_id" => &1, "is_error" => &2}
+    asked = &%{"type" => "assistant", "message" => %{"content" => &1}}
+    answered = &%{"type" => "user", "message" => %{"content" => &1}}
+    edit = call.("call-edit", "Edit", %{"file_path" => "/project/tip.py"})
+    test = call.("call-test", "Bash", %{"command" => "pytest"})
+
+    for client <- [:phone, :desktop] do
+      assert [%{kind: "files", item_id: "call-edit"}, %{kind: "command", item_id: "call-test"}] =
+               Items.claude(asked.([edit, test]), client)
+
+      assert [
+               %{kind: "tool_result", item_id: "call-edit", status: "completed"},
+               %{kind: "tool_result", item_id: "call-test", status: "failed"}
+             ] =
+               Items.claude(
+                 answered.([result.("call-edit", false), result.("call-test", true)]),
+                 client
+               )
+    end
+
+    edge = String.duplicate("x", 128)
+
+    for id <- [nil, "", 7, edge <> "x"], client <- [:phone, :desktop] do
+      assert [step] = Items.claude(asked.([call.(id, "Bash", %{})]), client)
+      assert [reply] = Items.claude(answered.([result.(id, false)]), client)
+      refute Map.has_key?(step, :item_id) or Map.has_key?(reply, :item_id)
+    end
+
+    assert [%{item_id: ^edge}] = Items.claude(asked.([call.(edge, "Bash", %{})]), :phone)
+    assert [%{item_id: ^edge}] = Items.claude(answered.([result.(edge, false)]), :phone)
+  end
+
+  test "a step says what it did: its words for the desktop, its category for every app" do
+    use = fn name, input ->
+      call = %{"type" => "tool_use", "id" => "c1", "name" => name, "input" => input}
+      %{"type" => "assistant", "message" => %{"content" => [call]}}
+    end
+
+    place = %{dir: "/project"}
+    bash = use.("Bash", %{"command" => "pytest -q", "description" => "Run the tests"})
+
+    assert [%{kind: "command", category: "run", summary: "Run the tests"}] =
+             Items.claude(bash, :desktop, place)
+
+    for {client, step} <- [phone: Items.claude(bash, :phone, place)] do
+      assert [%{category: "run"} = shown] = step, "#{client}"
+      refute Map.has_key?(shown, :summary)
+    end
+
+    read = use.("Read", %{"file_path" => "/project/src/tip.py"})
+    assert [%{category: "read", summary: "src/tip.py"}] = Items.claude(read, :desktop, place)
+    mcp = use.("mcp__github__list_pulls", %{"state" => "open"})
+
+    for client <- [:phone, :desktop] do
+      assert [%{category: "mcp", server: "github"}] = Items.claude(mcp, client, place)
+    end
+
+    pulls = %{"type" => "mcpToolCall", "server" => "github", "tool" => "list_pulls"}
+
+    assert [%{kind: "tool", category: "mcp", server: "github", summary: "list_pulls"}] =
+             Items.codex(Map.put(pulls, "status", "completed"), :desktop, place)
+
+    change = %{"type" => "fileChange", "changes" => [%{"path" => "/project/src/tip.py"}]}
+
+    assert [%{kind: "files", category: "edit", summary: "src/tip.py"}] =
+             Items.codex(change, :desktop, place)
+
+    refute inspect(Items.codex(change, :phone, place)) =~ "tip.py"
+  end
+
+  test "Claude's todo list shows as the turn's checklist right after its call, on every app" do
+    todos = [
+      %{"content" => "Fix rounding", "status" => "completed"},
+      %{"content" => "Run the tests", "status" => "pending"}
+    ]
+
+    use = %{
+      "type" => "tool_use",
+      "id" => "t1",
+      "name" => "TodoWrite",
+      "input" => %{"todos" => todos}
+    }
+
+    row = %{"type" => "assistant", "message" => %{"content" => [use]}}
+
+    for client <- [:phone, :desktop] do
+      assert [
+               %{kind: "tool", item_id: "t1", category: "plan"},
+               %{
+                 kind: "checklist",
+                 item_id: "checklist",
+                 count: 2,
+                 steps: [
+                   %{"text" => "Fix rounding", "state" => "completed"},
+                   %{"text" => "Run the tests", "state" => "pending"}
+                 ]
+               }
+             ] = Items.claude(row, client)
+    end
+  end
+
+  test "Claude's interrupt lines are not the owner's messages, and other bracketed text is" do
+    said = fn content ->
+      %{"type" => "user", "message" => %{"role" => "user", "content" => content}}
+    end
+
+    block = fn text -> %{"type" => "text", "text" => text} end
+
+    for marker <- ["[Request interrupted by user]", "[Request interrupted by user for tool use]"],
+        row <- [said.(marker), said.([block.(marker)])],
+        client <- [:phone, :desktop] do
+      assert Items.claude(row, client) == []
+    end
+
+    kept = said.([block.("[Request interrupted by user] and then go on")])
+
+    assert [%{kind: "user", text: "[Request interrupted by user] and then go on"}] =
+             Items.claude(kept, :phone)
+
+    assert [%{kind: "user", text: "[draft]"}] = Items.claude(said.("[draft]"), :desktop)
+  end
+
+  test "Claude items keep opaque turn attribution across pages and changing speakers", ctx do
+    rows = [
+      %{type: "user", uuid: "user-1", message: %{content: "Question"}},
+      %{type: "assistant", uuid: "reply-1", parentUuid: "user-1", message: %{content: "Answer"}},
+      %{type: "user", uuid: "user-2", parentUuid: "reply-1", message: %{content: "Follow-up"}}
+    ]
+
+    body =
+      Enum.map_join(rows, "", fn row -> Jason.encode!(Map.put(row, :sessionId, @id)) <> "\n" end)
+
+    File.write!(ctx.task.source_path, body)
+    opts = ctx.opts
+
+    assert {:ok, %{items: [%{turn_ref: key}], next_cursor: cursor}} =
+             History.page(ctx.task, :phone, %{"limit" => 1}, opts)
+
+    assert {:ok, %{items: [%{turn_ref: ^key}, %{turn_ref: next}]}} =
+             History.page(ctx.task, :phone, %{"cursor" => cursor}, opts)
+
+    refute key == next
+    refute inspect([key, next]) =~ "user-"
+    refute Base.url_decode64!(cursor, padding: false) =~ "user-1"
+  end
+
+  test "a reply Claude Code wrote itself is not the model's, and an API error still warns", ctx do
+    said = fn model, extra ->
+      message = %{model: model, content: [%{type: "text", text: "No response requested."}]}
+      Map.merge(%{type: "assistant", message: message}, extra)
+    end
+
+    rows = [
+      %{type: "user", uuid: "user-1", message: %{content: "Question"}},
+      said.("claude-test", %{uuid: "reply-1"}),
+      %{type: "user", uuid: "stop", message: %{content: "[Request interrupted by user]"}},
+      said.("<synthetic>", %{uuid: "own-1"})
+    ]
+
+    line = &(Jason.encode!(Map.merge(&1, %{sessionId: @id, cwd: ctx.root})) <> "\n")
+    File.write!(ctx.task.source_path, Enum.map_join(rows, "", line))
+    assert {:ok, %{model: "claude-test"}} = Transcript.header(ctx.task.source_path)
+    decoded = &Jason.decode!(Jason.encode!(&1))
+
+    for client <- [:phone, :desktop] do
+      assert {:ok, %{items: [%{kind: "user"}, %{kind: "reply"}]}} =
+               History.page(ctx.task, client, %{}, ctx.opts)
+
+      assert Items.claude(decoded.(said.("<synthetic>", %{})), client) == []
+      failed = decoded.(said.("<synthetic>", %{isApiErrorMessage: true}))
+      assert [%{kind: "warning", status: "failed"}] = Items.claude(failed, client)
+      assert [%{kind: "reply"}] = Items.claude(decoded.(said.("synthetic", %{})), client)
+    end
+  end
+
+  test "a compaction's summary is not the owner's: the compaction shows once and the turn goes on",
+       ctx do
+    summary =
+      "This session is being continued from a previous conversation that ran out of context."
+
+    rows = [
+      %{type: "user", uuid: "user-1", message: %{content: "Question"}},
+      %{type: "assistant", uuid: "reply-1", message: %{content: "Working"}},
+      %{type: "system", subtype: "compact_boundary", uuid: "boundary-1"},
+      %{
+        type: "user",
+        uuid: "summary-1",
+        isCompactSummary: true,
+        isVisibleInTranscriptOnly: true,
+        message: %{content: summary}
+      },
+      %{type: "assistant", uuid: "reply-2", message: %{content: "Answer"}}
+    ]
+
+    line = &(Jason.encode!(Map.merge(&1, %{sessionId: @id, cwd: ctx.root})) <> "\n")
+    File.write!(ctx.task.source_path, Enum.map_join(rows, "", line))
+
+    for client <- [:phone, :desktop] do
+      assert {:ok, %{items: [asked, working, %{kind: "compaction"}, answer]}} =
+               History.page(ctx.task, client, %{}, ctx.opts)
+
+      assert %{kind: "user", text: "Question"} = asked
+      assert asked.turn_ref == working.turn_ref and working.turn_ref == answer.turn_ref
+    end
+
+    assert {:ok, %{native_turn: "user-1"}} = Transcript.header(ctx.task.source_path)
+
+    refute Transcript.prompt?(%{
+             "type" => "user",
+             "isCompactSummary" => true,
+             "message" => %{"content" => summary}
+           })
+  end
+
+  test "a prompt that shows its pictures before its words opens its own turn", ctx do
+    picture = %{type: "image", source: %{type: "base64", media_type: "image/png", data: "AAAA"}}
+    words = %{type: "text", text: "This one"}
+
+    rows = [
+      %{type: "user", uuid: "user-1", message: %{content: "Question"}},
+      %{type: "assistant", uuid: "reply-1", message: %{content: "Answer"}},
+      %{type: "user", uuid: "user-2", message: %{content: [picture, words]}},
+      %{type: "assistant", uuid: "reply-2", message: %{content: "Seen"}}
+    ]
+
+    line = &(Jason.encode!(Map.merge(&1, %{sessionId: @id, cwd: ctx.root})) <> "\n")
+    File.write!(ctx.task.source_path, Enum.map_join(rows, "", line))
+
+    assert {:ok, %{items: [asked, answer, shown, seen]}} =
+             History.page(ctx.task, :desktop, %{}, ctx.opts)
+
+    assert %{kind: "user", text: "This one"} = shown
+    assert asked.turn_ref == answer.turn_ref
+    assert shown.turn_ref == seen.turn_ref and shown.turn_ref != answer.turn_ref
+    assert {:ok, %{native_turn: "user-2"}} = Transcript.header(ctx.task.source_path)
+
+    only = %{"type" => "user", "message" => %{"content" => [%{"type" => "image"}]}}
+    refute Transcript.prompt?(only)
+    reply = %{"type" => "tool_result", "tool_use_id" => "call"}
+    refute Transcript.prompt?(put_in(only, ["message", "content"], [%{"type" => "image"}, reply]))
+  end
+
+  test "a helper's report is not the owner's, and Claude's answer to it stays in the owner's turn",
+       ctx do
+    agent = %{type: "tool_use", id: "use-h1", name: "Agent", input: %{description: "Count"}}
+    launched = %{type: "tool_result", tool_use_id: "use-h1", content: "Async agent launched"}
+
+    report =
+      "<task-notification>\n<task-id>h1</task-id>\n<status>completed</status>\n</task-notification>"
+
+    rows = [
+      %{type: "user", uuid: "user-1", message: %{content: "Count the files"}},
+      %{type: "assistant", uuid: "call-1", message: %{content: [agent]}},
+      %{type: "user", uuid: "launch-1", message: %{content: [launched]}},
+      %{type: "assistant", uuid: "reply-1", message: %{content: "It is counting."}},
+      %{
+        type: "user",
+        uuid: "report-1",
+        origin: %{kind: "task-notification", producer: "session-task"},
+        message: %{content: report}
+      },
+      %{type: "assistant", uuid: "reply-2", message: %{content: "Two files."}}
+    ]
+
+    line = &(Jason.encode!(Map.merge(&1, %{sessionId: @id, cwd: ctx.root})) <> "\n")
+    File.write!(ctx.task.source_path, Enum.map_join(rows, "", line))
+
+    assert {:ok, %{items: items}} = History.page(ctx.task, :desktop, %{}, ctx.opts)
+    assert [%{kind: "user", text: "Count the files"} | _] = items
+    assert [%{text: "Two files."} | _] = Enum.reverse(items)
+    assert Enum.count(items, &(&1.kind == "user")) == 1
+    assert items |> Enum.map(& &1.turn_ref) |> Enum.uniq() |> length() == 1
+    refute inspect(items) =~ "task-notification"
+    assert {:ok, %{native_turn: "user-1"}} = Transcript.header(ctx.task.source_path)
+  end
+
+  test "the owner's message shows its files as chips, never the block or path Fermix added",
+       ctx do
+    copies = Path.join(ctx.root, "materialized")
+
+    sent =
+      "Say what app it shows\n\nAttached files:\n- notes.txt: #{copies}/t1/notes.txt\n- File 2: #{copies}/t1/File"
+
+    typed =
+      "Keep this\n\nAttached files:\n- notes.txt: #{copies}/t1/notes.txt\n- plan: /elsewhere/plan.md"
+
+    picture = %{type: "image", source: %{type: "base64", media_type: "image/png", data: "AAAA"}}
+
+    rows = [
+      %{
+        type: "user",
+        uuid: "user-1",
+        message: %{content: [picture, %{type: "text", text: sent}]}
+      },
+      %{type: "assistant", uuid: "reply-1", message: %{content: "Seen"}},
+      %{type: "user", uuid: "user-2", message: %{content: typed}},
+      %{type: "user", uuid: "user-3", message: %{content: [picture, picture]}}
+    ]
+
+    line = &(Jason.encode!(Map.merge(&1, %{sessionId: @id, cwd: ctx.root})) <> "\n")
+    File.write!(ctx.task.source_path, Enum.map_join(rows, "", line))
+    opts = Keyword.put(ctx.opts, :copies, copies)
+
+    assert {:ok, %{items: [asked, _seen, kept, shown]}} =
+             History.page(ctx.task, :phone, %{}, opts)
+
+    assert %{kind: "user", text: "Say what app it shows"} = asked
+
+    assert asked.attachments == [
+             %{kind: "picture"},
+             %{kind: "file", name: "notes.txt"},
+             %{kind: "file", name: "File 2"}
+           ]
+
+    assert %{kind: "user", text: ^typed} = kept
+    refute Map.has_key?(kept, :attachments)
+
+    assert %{kind: "user", text: "", attachments: [%{kind: "picture"}, %{kind: "picture"}]} =
+             shown
+
+    refute inspect([asked, shown]) =~ copies
+
+    assert {:ok, %{items: [%{text: ^sent} = plain | _]}} =
+             History.page(ctx.task, :phone, %{}, ctx.opts)
+
+    assert plain.attachments == [%{kind: "picture"}]
+
+    # Fermix names each copy in a folder of its turn's own, directly in the
+    # copies folder: a path of any other shape is the owner's own words.
+    for stray <- ["#{copies}/notes.txt", "#{copies}/t1/deeper/notes.txt", "#{copies}/t1/"] do
+      words = "Keep this\n\nAttached files:\n- notes.txt: " <> stray
+      assert AttachedFiles.detach(words, copies) == {words, []}
+    end
+  end
+
+  test "every item a Claude history page sends holds to the item schema", ctx do
+    schema =
+      Path.expand("../../../priv/companion/coding.schema.json", __DIR__)
+      |> File.read!()
+      |> Jason.decode!()
+
+    use = fn id, name, input -> %{type: "tool_use", id: id, name: name, input: input} end
+    result = %{type: "tool_result", tool_use_id: "call-1", content: "ok"}
+
+    rows = [
+      %{type: "user", uuid: "user-1", message: %{content: "Check the totals"}},
+      %{
+        type: "assistant",
+        uuid: "reply-1",
+        message: %{
+          content: [
+            %{type: "text", text: "Looking."},
+            use.("call-1", "Bash", %{command: "make totals", description: "Run totals"}),
+            use.("call-2", "Edit", %{file_path: Path.join(ctx.root, "a.txt")}),
+            use.("call-3", "WebSearch", %{query: "ledger"}),
+            use.("call-4", "Task", %{description: "Check", subagent_type: "general-purpose"})
+          ]
+        }
+      },
+      %{type: "user", uuid: "user-2", message: %{content: [result]}},
+      %{type: "assistant", uuid: "reply-2", message: %{content: "Done."}},
+      %{
+        type: "assistant",
+        uuid: "error-1",
+        error: "rate_limit",
+        isApiErrorMessage: true,
+        message: %{model: "<synthetic>", content: [%{type: "text", text: "Rate limited"}]}
+      }
+    ]
+
+    line = &(Jason.encode!(Map.merge(&1, %{sessionId: @id, cwd: ctx.root})) <> "\n")
+    File.write!(ctx.task.source_path, Enum.map_join(rows, "", line) <> "{broken\n")
+
+    for audience <- [:phone, :desktop] do
+      assert {:ok, %{items: items}} = History.page(ctx.task, audience, %{}, ctx.opts)
+      kinds = items |> Enum.map(& &1.kind) |> Enum.uniq()
+      assert ~w(user reply command files tool subagent tool_result gap warning) -- kinds == []
+
+      for item <- items do
+        wire = item |> Jason.encode!() |> Jason.decode!()
+        ref = FermixTestSupport.WireSchema.ref("coding_item")
+        assert FermixTestSupport.WireSchema.errors(wire, ref, schema) == [], inspect(item)
+      end
+    end
+  end
+
+  # The golden history reply is the page History gives for this transcript,
+  # so the example an app builds its decoder from is the engine's own.
+  test "the golden history reply is the page History gives for its transcript", ctx do
+    golden =
+      Path.expand("../../../priv/companion/fixtures/coding_replies.jsonl", __DIR__)
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&Jason.decode!/1)
+      |> Enum.find(&(&1["request_id"] == "r3"))
+
+    task = %{ctx.task | task_id: golden["result"]["task_id"]}
+    use = fn id, name, input -> %{type: "tool_use", id: id, name: name, input: input} end
+    at = &"2026-12-18T09:0#{&1}:00Z"
+    picture = %{type: "image", source: %{type: "base64", media_type: "image/png", data: "AAAA"}}
+
+    # The copy's path is as long as the golden's transcript had it, which
+    # keeps the gap's place and so its ID.
+    asked = "Match the totals to the ledger\n\nAttached files:\n- ledger.csv: /copies/t/l.cs"
+
+    todos = [
+      %{content: "Read the ledger", status: "completed"},
+      %{content: "Fix the totals", status: "in_progress"}
+    ]
+
+    rows = [
+      %{type: "user", uuid: "u-1", message: %{content: [picture, %{type: "text", text: asked}]}},
+      %{
+        type: "assistant",
+        uuid: "a-1",
+        message: %{content: [%{type: "text", text: "Reading the ledger first."}]}
+      },
+      %{
+        type: "assistant",
+        uuid: "a-2",
+        message: %{
+          content: [
+            use.("call_03", "Bash", %{
+              command: "python3 totals.py",
+              description: "Run the totals script"
+            })
+          ]
+        }
+      },
+      %{
+        type: "user",
+        uuid: "u-2",
+        message: %{content: [%{type: "tool_result", tool_use_id: "call_03", is_error: false}]}
+      },
+      %{
+        type: "assistant",
+        uuid: "a-3",
+        message: %{content: [use.("call_04", "Edit", %{file_path: "/project/totals.py"})]}
+      },
+      %{
+        type: "assistant",
+        uuid: "a-4",
+        message: %{content: [use.("call_05", "WebSearch", %{query: "ledger rounding rules"})]}
+      },
+      %{
+        type: "assistant",
+        uuid: "a-5",
+        timestamp: at.(1),
+        message: %{
+          content: [
+            use.("call_06", "Agent", %{description: "Check the totals", subagent_type: "auditor"})
+          ]
+        }
+      },
+      %{
+        type: "user",
+        uuid: "u-3",
+        timestamp: at.(2),
+        toolUseResult: %{
+          agentId: "a1b2",
+          agentType: "auditor",
+          status: "completed",
+          totalToolUseCount: 4
+        },
+        message: %{content: [%{type: "tool_result", tool_use_id: "call_06", is_error: false}]}
+      },
+      %{
+        type: "assistant",
+        uuid: "a-6",
+        message: %{content: [use.("call_07", "TodoWrite", %{todos: todos})]}
+      },
+      %{type: "system", subtype: "compact_boundary", uuid: "s-1"},
+      %{
+        type: "assistant",
+        uuid: "a-7",
+        error: "authentication_failed",
+        isApiErrorMessage: true,
+        message: %{
+          model: "<synthetic>",
+          content: [
+            %{
+              type: "text",
+              text: "Failed to authenticate: OAuth session expired and could not be refreshed"
+            }
+          ]
+        }
+      }
+    ]
+
+    line = &(Jason.encode!(Map.merge(&1, %{sessionId: @id, cwd: "/project"})) <> "\n")
+    File.write!(task.source_path, Enum.map_join(rows, "", line) <> "{broken\n")
+    opts = Keyword.put(ctx.opts, :copies, "/copies")
+    assert {:ok, %{items: items}} = History.page(task, :desktop, %{}, opts)
+    assert golden["result"]["items"] == items |> Jason.encode!() |> Jason.decode!()
+  end
+
+  test "a Codex message lists its pictures and the files Fermix named after it" do
+    copies = "/copies"
+    text = "Check these\n\nAttached files:\n- notes.txt: /copies/t1/notes.txt"
+
+    message = %{
+      "type" => "userMessage",
+      "content" => [
+        %{"type" => "text", "text" => text},
+        %{"type" => "localImage", "path" => "/copies/p1.png"},
+        %{"type" => "image", "url" => "data:image/png;base64,AAAA"}
+      ]
+    }
+
+    assert [%{kind: "user", text: "Check these", attachments: chips}] =
+             Items.codex(message, :desktop, %{copies: copies})
+
+    assert chips == [%{kind: "picture"}, %{kind: "picture"}, %{kind: "file", name: "notes.txt"}]
+    refute inspect(chips) =~ "/copies"
+  end
+
+  test "a page token belongs to one grant, display class and transcript, and reads on while it grows",
+       ctx do
+    path = ctx.task.source_path
+    File.write!(path, assistant("First") <> assistant("Second"))
+
+    assert {:ok, %{next_cursor: token}} =
+             History.page(ctx.task, :desktop, %{"limit" => 1}, ctx.opts)
+
+    req = %{"cursor" => token}
+    assert {:error, :stale_page} = History.page(ctx.task, :phone, req, ctx.opts)
+    other = put_in(ctx.opts, [:reference, :aad], "different-owner-or-revision")
+    assert {:error, :stale_page} = History.page(ctx.task, :desktop, req, other)
+    assert {:error, _} = Jason.decode(Base.url_decode64!(token, padding: false))
+
+    # The session is written while the app pages: its row moved, its place did not.
+    File.write!(path, assistant("Third"), [:append])
+    grown = Map.put(ctx.task, :revision, 3)
+
+    assert {:ok, %{items: [%{text: "Second"}, %{text: "Third"}]}} =
+             History.page(grown, :desktop, req, ctx.opts)
+
+    # A transcript written anew is another file: its places are not this one's.
+    fresh = path <> ".new"
+    File.write!(fresh, assistant("First") <> assistant("Rewritten"))
+    File.rename!(fresh, path)
+    assert {:error, :stale_page} = History.page(grown, :desktop, req, ctx.opts)
+  end
+
+  test "a Codex history page reads on at the same item while the session is written" do
+    home = SafeRm.make_tmp_dir!("code-codex-pages")
+    on_exit(fn -> SafeRm.rm_rf!(home) end)
+    turns = Path.join(home, "turns.json")
+
+    said =
+      &%{"type" => "userMessage", "id" => &1, "content" => [%{"type" => "text", "text" => &2}]}
+
+    reply = &%{"type" => "agentMessage", "id" => &1, "text" => &2}
+
+    first = %{
+      "id" => "turn-1",
+      "items" => [said.("u1", "Count"), reply.("m1", "One"), reply.("m2", "Two")]
+    }
+
+    second = %{"id" => "turn-2", "items" => [said.("u2", "Again")]}
+    put = &File.write!(turns, Jason.encode!(%{"data" => &1, "nextCursor" => nil}))
+    put.([second, first])
+    stub = Path.join(home, "codex")
+
+    File.write!(stub, """
+    #!/bin/sh
+    set -eu
+    if [ "$1" = --version ]; then echo 'codex-cli 0.178.0'; exit 0; fi
+    IFS= read -r initialize
+    echo '{"id":1,"result":{"userAgent":"codex-cli/0.178.0"}}'
+    IFS= read -r initialized
+    while IFS= read -r line; do
+      id=$(printf '%s' "$line" | sed -E 's/^[{]"id":([0-9]+).*/\\1/')
+      case "$line" in
+        *'"thread/read"'*) echo "{\\"id\\":$id,\\"result\\":{\\"thread\\":{\\"id\\":\\"session\\"}}}" ;;
+        *'"thread/turns/list"'*) printf '{"id":%s,"result":%s}\\n' "$id" "$(cat #{turns})" ;;
+        *) exit 1 ;;
+      esac
+    done
+    """)
+
+    File.chmod!(stub, 0o700)
+
+    opts = [
+      worker: start_supervised!({FermixCore.Coding.Executor.WorkerManager, name: nil}),
+      home: home,
+      user: "owner",
+      path: "/bin:/usr/bin",
+      find_executable: fn name -> if name == "codex", do: stub end,
+      codex_home: Path.join(home, "codex-state"),
+      reference: %{key: :crypto.strong_rand_bytes(32), aad: "one-owner"}
+    ]
+
+    task = %{task_id: "t", native_id: "session", agent: "codex", cwd: nil}
+
+    assert {:ok, %{items: [%{text: "Again"}, %{text: "Count"}], next_cursor: cursor}} =
+             History.page(task, :phone, %{"limit" => 2}, opts)
+
+    # The newest turn grows and a new one starts before the next page.
+    put.([
+      %{"id" => "turn-3", "items" => [said.("u3", "Later")]},
+      %{second | "items" => second["items"] ++ [reply.("m3", "Done")]},
+      first
+    ])
+
+    assert {:ok, %{items: [%{text: "One"}, %{text: "Two"}], next_cursor: nil}} =
+             History.page(task, :phone, %{"cursor" => cursor}, opts)
+  end
+
+  test "one native block spanning multiple pages cannot hide the final reply", ctx do
+    blocks = for n <- 1..5, do: %{type: "text", text: "#{n}" <> String.duplicate("x", 7700)}
+    File.write!(ctx.task.source_path, assistant(blocks) <> assistant("Last"))
+    opts = ctx.opts
+
+    assert {:ok, %{items: a, next_cursor: one}} =
+             History.page(ctx.task, :phone, %{"limit" => 2}, opts)
+
+    assert length(a) == 2
+
+    assert {:ok, %{items: b, next_cursor: two}} =
+             History.page(ctx.task, :phone, %{"cursor" => one, "limit" => 2}, opts)
+
+    assert length(b) == 2 and one != two
+
+    assert {:ok, %{items: c, next_cursor: nil}} =
+             History.page(ctx.task, :phone, %{"cursor" => two, "limit" => 2}, opts)
+
+    assert Enum.map(a ++ b ++ c, &String.first(&1.text)) == ~w(1 2 3 4 5 L)
+  end
+
+  test "a message longer than one read, such as one carrying a picture, is read whole", ctx do
+    data = Base.encode64(:crypto.strong_rand_bytes(600_000))
+    picture = %{type: "image", source: %{type: "base64", media_type: "image/png", data: data}}
+    content = [picture, %{type: "text", text: "What is this?"}]
+    row = %{sessionId: @id, type: "user", uuid: "user-1", message: %{content: content}}
+    asked = Jason.encode!(row) <> "\n"
+    assert byte_size(asked) > 524_288
+    File.write!(ctx.task.source_path, asked <> assistant("A chart"))
+
+    # The long line takes a page of its own; the reply comes on the next.
+    assert {:ok, %{items: [user], next_cursor: token}} =
+             History.page(ctx.task, :phone, %{}, ctx.opts)
+
+    assert {:ok, %{items: [reply], next_cursor: nil}} =
+             History.page(ctx.task, :phone, %{"cursor" => token}, ctx.opts)
+
+    assert %{kind: "user", text: "What is this?", attachments: [%{kind: "picture"}]} = user
+    assert %{kind: "reply", text: "A chart"} = reply
+  end
+
+  test "a long message is read in growing steps, not in one read of the longest line", ctx do
+    data = Base.encode64(:crypto.strong_rand_bytes(450_000))
+    asked = user_line(data)
+
+    later =
+      String.duplicate(assistant("A chart"), div(3_000_000, byte_size(assistant("A chart"))))
+
+    File.write!(ctx.task.source_path, asked <> later)
+
+    # A process does not see its own calls traced, so a reader of the test's
+    # own reads the page.
+    test = self()
+
+    reader =
+      spawn_link(fn ->
+        receive do
+          :read -> send(test, {:page, History.page(ctx.task, :phone, %{}, ctx.opts)})
+        end
+      end)
+
+    session = :trace.session_create(:history_long_line_reads, self(), [])
+    on_exit(fn -> :trace.session_destroy(session) end)
+    assert :trace.function(session, {:file, :pread, 3}, true, [:local]) == 1
+    assert :trace.process(session, reader, true, [:call]) == 1
+    send(reader, :read)
+
+    assert_receive {:page, {:ok, %{items: [%{kind: "user"}], next_cursor: token}}}, 10_000
+    assert is_binary(token)
+    ref = :trace.delivered(session, :all)
+    assert_receive {:trace_delivered, :all, ^ref}, 10_000
+    lengths = read_lengths([])
+
+    # The bytes read stay near the line's own length, not the file's rest.
+    assert Enum.sum(lengths) < 2 * byte_size(asked)
+    assert Enum.max(lengths) <= 1_048_576
+  end
+
+  defp user_line(data) do
+    picture = %{type: "image", source: %{type: "base64", media_type: "image/png", data: data}}
+    content = [picture, %{type: "text", text: "What is this?"}]
+    row = %{sessionId: @id, type: "user", uuid: "user-1", message: %{content: content}}
+    Jason.encode!(row) <> "\n"
+  end
+
+  defp read_lengths(acc) do
+    receive do
+      {:trace, _, :call, {:file, :pread, [_, _, length]}} -> read_lengths([length | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
+  test "a line past the longest a read takes leaves a gap and later records remain reachable",
+       ctx do
+    huge = assistant(String.duplicate(@secret, 1_200_000))
+    assert byte_size(huge) > 16_777_216
+    File.write!(ctx.task.source_path, huge <> assistant("Still visible"))
+
+    assert {:ok, %{items: [%{kind: "gap", reason: "item_too_large"}], next_cursor: token}} =
+             History.page(ctx.task, :phone, %{}, ctx.opts)
+
+    # The rest of the line is skipped one read at a time, on empty pages.
+    assert [%{text: "Still visible"}] = follow(ctx, token, 10)
+  end
+
+  # An app's paging: on through empty pages while a cursor is present.
+  defp follow(ctx, token, pages) when is_binary(token) and pages > 0 do
+    case History.page(ctx.task, :phone, %{"cursor" => token}, ctx.opts) do
+      {:ok, %{items: [], next_cursor: next}} when is_binary(next) -> follow(ctx, next, pages - 1)
+      {:ok, %{items: items, next_cursor: nil}} -> items
+    end
+  end
+
+  test "invalid and over-budget entries leave visible gaps without losing later content", ctx do
+    invalid = "corrupt-transcript-entry\n"
+    bytes = invalid <> assistant(String.duplicate(<<1>>, 8_000)) <> assistant("Still here")
+    File.write!(ctx.task.source_path, bytes)
+
+    assert {:ok,
+            %{
+              items: [
+                %{kind: "gap", reason: "invalid_record"},
+                %{kind: "gap", reason: "item_too_large"},
+                %{kind: "reply", text: "Still here"}
+              ],
+              next_cursor: nil
+            }} = History.page(ctx.task, :phone, %{}, ctx.opts)
+  end
+
+  # The worker computes a live item's ID without knowing the task, so an ID
+  # is a function of its record alone: the live view, history and a tail
+  # give the same one.
+  test "every item a row gives has an ID that stays the same each time the row is read" do
+    call = %{"type" => "tool_use", "id" => "call-1", "name" => "Bash", "input" => %{}}
+    text = %{"type" => "text", "text" => "Looking"}
+    row = %{"uuid" => "row-1", "type" => "assistant", "message" => %{"content" => [text, call]}}
+    items = Items.claude(row, :desktop)
+    assert [%{kind: "reply", item_id: reply}, %{kind: "command", item_id: "call-1"}] = items
+    assert byte_size(reply) == 43
+    refute reply =~ "row-1"
+    assert Items.claude(row, :desktop) == items
+    assert Enum.map(Items.claude(row, :phone), & &1.item_id) == [reply, "call-1"]
+    refute hd(Items.claude(%{row | "uuid" => "row-2"}, :desktop)).item_id == reply
+
+    thinking = %{"type" => "reasoning", "id" => "rs_1", "summary" => ["One", "Two"]}
+    assert [%{item_id: "rs_1"}, %{item_id: "rs_1:1"}] = Items.codex(thinking, :desktop)
+    reply = %{"type" => "agentMessage", "id" => "msg_1", "text" => "Done"}
+    assert [%{item_id: "msg_1"}] = Items.codex(reply, :phone)
+  end
+
+  test "a tail starts after the last whole line, in the turn of the last prompt, and reads on as history does",
+       ctx do
+    prompt = row("u1", %{type: "user", message: %{content: "Fix the rounding"}})
+
+    File.write!(
+      ctx.task.source_path,
+      prompt <> row("a1", assistant_body("Looking")) <> ~s({"partial)
+    )
+
+    whole = byte_size(prompt) + byte_size(row("a1", assistant_body("Looking")))
+    assert {:ok, {^whole, turn}, path} = History.anchor(ctx.task, :desktop, ctx.opts)
+    assert Path.basename(path) == @id <> ".jsonl"
+    assert is_binary(turn)
+
+    File.write!(ctx.task.source_path, prompt <> row("a1", assistant_body("Looking")))
+    File.write!(ctx.task.source_path, row("a2", assistant_body("Done")) <> ~s({"half), [:append])
+
+    assert {:ok, [done], {after_done, ^turn}} =
+             History.since(ctx.task, :desktop, {whole, turn}, ctx.opts)
+
+    assert %{kind: "reply", text: "Done", turn_ref: ^turn, item_id: id} = done
+
+    assert {:ok, [], {^after_done, ^turn}} =
+             History.since(ctx.task, :desktop, {after_done, turn}, ctx.opts)
+
+    File.write!(
+      ctx.task.source_path,
+      ~s(" : 1}\n) <> row("u2", %{type: "user", message: %{content: "Next"}}),
+      [:append]
+    )
+
+    assert {:ok, [%{kind: "user", turn_ref: next}], _} =
+             History.since(ctx.task, :phone, {after_done, turn}, ctx.opts)
+
+    refute next == turn
+    assert {:ok, %{items: page}} = History.page(ctx.task, :desktop, %{}, ctx.opts)
+    assert Enum.find(page, &(&1[:text] == "Done")) == done
+    assert Enum.find(page, &(&1[:item_id] == id)) == done
+  end
+
+  test "a history page ends before a line the agent is still writing, and a tail shows it once whole",
+       ctx do
+    prompt = row("u1", %{type: "user", message: %{content: "Fix the rounding"}})
+    File.write!(ctx.task.source_path, ~s({"half))
+
+    assert {:ok, %{items: [], next_cursor: nil}} =
+             History.page(ctx.task, :desktop, %{}, ctx.opts)
+
+    File.write!(ctx.task.source_path, prompt <> ~s({"half))
+    assert {:ok, {at, turn}, _} = History.anchor(ctx.task, :desktop, ctx.opts)
+
+    assert {:ok, %{items: [%{kind: "user"}], next_cursor: cursor}} =
+             History.page(ctx.task, :desktop, %{}, ctx.opts)
+
+    assert {:ok, %{items: [], next_cursor: nil}} =
+             History.page(ctx.task, :desktop, %{"cursor" => cursor}, ctx.opts)
+
+    File.write!(ctx.task.source_path, prompt <> row("a1", assistant_body("Done")))
+
+    assert {:ok, [%{kind: "reply", text: "Done"}], _} =
+             History.since(ctx.task, :desktop, {at, turn}, ctx.opts)
+  end
+
+  defp row(uuid, body),
+    do: Jason.encode!(Map.merge(body, %{sessionId: @id, uuid: uuid})) <> "\n"
+
+  defp assistant_body(text),
+    do: %{type: "assistant", message: %{content: [%{type: "text", text: text}]}}
+
+  defp assistant(content) do
+    Jason.encode!(%{sessionId: @id, type: "assistant", message: %{content: content}}) <> "\n"
+  end
+
+  test "Claude history pages do not forward thinking signatures, usage, hidden blocks or live handles",
+       ctx do
+    data = [
+      %{type: "user", message: %{content: "Show the changes"}},
+      %{
+        type: "assistant",
+        message: %{
+          content: [
+            %{type: "thinking", thinking: @secret, signature: @secret},
+            %{type: "text", text: "Done."}
+          ],
+          usage: %{output_tokens: 21}
+        }
+      },
+      %{
+        type: "assistant",
+        message: %{
+          content: [
+            %{type: "tool_use", name: "Bash", input: %{command: "mix test", credentials: @secret}}
+          ]
+        }
+      },
+      %{type: "user", message: %{content: [%{type: "tool_result", content: @secret}]}},
+      %{type: "assistant", message: %{content: "Final message"}}
+    ]
+
+    body =
+      Enum.map_join(data, "", fn row -> Jason.encode!(Map.put(row, :sessionId, @id)) <> "\n" end)
+
+    File.write!(ctx.task.source_path, body)
+    opts = ctx.opts
+
+    assert {:ok, %{items: first, next_cursor: cursor}} =
+             History.page(ctx.task, :phone, %{"limit" => 2}, opts)
+
+    assert [%{kind: "user", text: "Show the changes"}, %{kind: "reply", text: "Done."}] = first
+    assert is_binary(cursor)
+
+    assert {:ok, %{items: next, next_cursor: nil}} =
+             History.page(ctx.task, :phone, %{"cursor" => cursor}, opts)
+
+    assert List.last(next).text == "Final message"
+    refute inspect(first ++ next) =~ @secret
+    refute inspect(first ++ next) =~ "usage"
+    assert {:error, :stale_page} = History.page(ctx.task, :phone, %{"cursor" => "forged"}, opts)
+    File.write!(ctx.task.source_path, "{}\n")
+    assert {:error, :stale_page} = History.page(ctx.task, :phone, %{"cursor" => cursor}, opts)
+  end
+
+  # A session Fermix started while its first turn runs, before discovery
+  # has stored its transcript's path.
+  defp first_turn(task, root),
+    do:
+      Map.merge(task, %{
+        source_path: nil,
+        cwd: root,
+        source: "code",
+        active_turn_id: "turn-1",
+        last_result: nil
+      })
+
+  # Claude Code writes a new session's transcript only once its first turn
+  # runs, and Fermix knows the session's ID only once Claude Code opened it:
+  # until then a page is empty, with no cursor to follow.
+  test "a new session's history is an empty page until Claude writes it", ctx do
+    task = first_turn(ctx.task, ctx.root)
+
+    for unwritten <- [%{task | native_id: nil}, task], client <- [:phone, :desktop] do
+      assert {:ok, %{task_id: "t", items: [], next_cursor: nil}} =
+               History.page(unwritten, client, %{}, ctx.opts)
+    end
+
+    rows = [
+      %{type: "user", uuid: "u-1", message: %{content: "Count the crates"}},
+      %{type: "assistant", uuid: "a-1", message: %{content: "Twelve"}}
+    ]
+
+    line = &(Jason.encode!(Map.merge(&1, %{sessionId: @id, cwd: ctx.root})) <> "\n")
+    File.write!(ctx.task.source_path, Enum.map_join(rows, "", line))
+
+    assert {:ok, %{items: [%{kind: "user", text: "Count the crates"}, %{kind: "reply"}]}} =
+             History.page(task, :phone, %{}, ctx.opts)
+  end
+
+  # Only a session Fermix started has no history to verify, and only until
+  # its first turn ends; a file that is there must still be its own.
+  test "history that is missing elsewhere, or there and not the session's own, is unavailable",
+       ctx do
+    task = first_turn(ctx.task, ctx.root)
+
+    for other <- [
+          %{task | source: "cli"},
+          %{task | active_turn_id: nil, last_result: "completed"},
+          %{task | last_result: "failed"}
+        ] do
+      assert {:error, :history_unavailable} = History.page(other, :phone, %{}, ctx.opts)
+    end
+
+    target = Path.join(ctx.root, "elsewhere")
+    File.write!(target, Jason.encode!(%{sessionId: @id, cwd: ctx.root}) <> "\n")
+    File.ln_s!(target, ctx.task.source_path)
+    assert {:error, :history_unavailable} = History.page(task, :phone, %{}, ctx.opts)
+  end
+
+  test "a new Codex session's history is empty until Codex can read its thread" do
+    home = SafeRm.make_tmp_dir!("code-new-thread")
+    on_exit(fn -> SafeRm.rm_rf!(home) end)
+
+    turn = %{
+      "id" => "turn-1",
+      "items" => [
+        %{
+          "type" => "userMessage",
+          "id" => "u1",
+          "content" => [%{"type" => "text", "text" => "Sort the crates"}]
+        },
+        %{"type" => "agentMessage", "id" => "m1", "text" => "Sorted"}
+      ]
+    }
+
+    turns = Jason.encode!(%{"data" => [turn], "nextCursor" => nil})
+    stub = Path.join(home, "codex")
+
+    File.write!(stub, """
+    #!/bin/sh
+    set -eu
+    if [ "$1" = --version ]; then echo 'codex-cli 0.178.0'; exit 0; fi
+    IFS= read -r initialize
+    echo '{"id":1,"result":{"userAgent":"codex-cli/0.178.0"}}'
+    IFS= read -r initialized
+    while IFS= read -r line; do
+      printf '%s\\n' "$line" >> "$HOME/requests"
+      case "$line" in
+        *'"thread/read"'*)
+          if [ -f "$HOME/written" ]; then
+            echo '{"id":2,"result":{"thread":{"id":"thread-new"}}}'
+          else
+            echo '{"id":2,"error":{"code":-32600,"message":"no rollout found for thread id thread-new"}}'
+          fi
+          ;;
+        *'"thread/turns/list"'*) echo '{"id":3,"result":#{turns}}' ;;
+        *) exit 1 ;;
+      esac
+    done
+    """)
+
+    File.chmod!(stub, 0o700)
+
+    opts = [
+      worker: start_supervised!({FermixCore.Coding.Executor.WorkerManager, name: nil}),
+      home: home,
+      user: "owner",
+      path: "/bin:/usr/bin",
+      find_executable: fn name -> if name == "codex", do: stub end,
+      codex_home: Path.join(home, "codex-state"),
+      reference: %{key: :crypto.strong_rand_bytes(32), aad: "one-owner"}
+    ]
+
+    task =
+      first_turn(%{task_id: "t", native_id: "thread-new", agent: "codex"}, nil)
+
+    assert {:ok, %{task_id: "t", items: [], next_cursor: nil}} =
+             History.page(%{task | native_id: nil}, :desktop, %{}, opts)
+
+    refute File.exists?(Path.join(home, "requests"))
+
+    # A thread whose rollout the computer has seen is there to be read.
+    observed = %{task | source_path: Path.join(home, "rollout-thread-new.jsonl")}
+    assert {:error, :history_unavailable} = History.page(observed, :desktop, %{}, opts)
+
+    assert {:ok, %{task_id: "t", items: [], next_cursor: nil}} =
+             History.page(task, :desktop, %{}, opts)
+
+    File.write!(Path.join(home, "written"), "")
+
+    assert {:ok, %{items: [%{kind: "user", text: "Sort the crates"}, %{kind: "reply"}]}} =
+             History.page(task, :desktop, %{}, opts)
+  end
+
+  test "a substituted history path cannot leave the CLI profile", ctx do
+    target = Path.join(ctx.root, "elsewhere")
+    File.write!(target, "{}\n")
+    File.ln_s!(target, ctx.task.source_path)
+
+    assert {:error, :history_unavailable} =
+             History.page(ctx.task, :desktop, %{}, ctx.opts)
+  end
+end

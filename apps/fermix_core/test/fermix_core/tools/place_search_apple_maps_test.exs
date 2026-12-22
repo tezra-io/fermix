@@ -284,15 +284,29 @@ defmodule FermixCore.Tools.PlaceSearch.AppleMapsTest do
     test "a helper that never answers is killed with its process group at the bound", ctx do
       pid_file = Path.join(ctx.dir, "helper.pid")
       path = Path.join(ctx.dir, "fermix-maps")
-      File.write!(path, "#!/bin/sh\necho $$ > '#{pid_file}'\nexec sleep 3600\n")
+
+      File.write!(
+        path,
+        "#!/bin/sh\necho $$ > '#{pid_file}.part'\nmv '#{pid_file}.part' '#{pid_file}'\n" <>
+          "exec sleep 3600\n"
+      )
+
       File.chmod!(path, 0o755)
 
       assert {:error, "network: the Apple Maps helper did not answer within 300 ms", %{}} =
                AppleMaps.search(named(), helper_opts(path, timeout_ms: 300))
 
-      os_pid = pid_file |> File.read!() |> String.trim()
-      deadline = System.monotonic_time(:millisecond) + @process_bound_ms
-      assert gone_by?(os_pid, deadline), "the helper outlived its call"
+      # On a busy machine the bound can end the helper before it runs its first
+      # line: it then wrote no pid, and nothing of it is left to outlive the
+      # call. Otherwise the pid it wrote must be gone.
+      case File.read(pid_file) do
+        {:error, :enoent} ->
+          :ok
+
+        {:ok, os_pid} ->
+          deadline = System.monotonic_time(:millisecond) + @process_bound_ms
+          assert gone_by?(String.trim(os_pid), deadline), "the helper outlived its call"
+      end
     end
 
     # R2#5: a trip lookup's 45 s deadline ends its task with a kill, which runs

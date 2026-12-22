@@ -23,14 +23,16 @@
 (*  - FermixCore.Application: start_supervision_tree/0, which for a daemon *)
 (*    boot takes the lock first (start_holding_home_lock/3,                *)
 (*    take_home_lock/2) and only then runs start_tree/0: the role,         *)
-(*    prepare_home/2 and the ownership marker (maybe_daemon_socket/0,      *)
+(*    prepare_home/2 and the ownership marker (maybe_daemon_socket/1,      *)
 (*    EngineOwner.record/0), which write the home, and                     *)
 (*    supervision_children/3, whose order puts every rail before the       *)
 (*    control socket and which starts the rails in a daemon's boot alone   *)
 (*    (daemon_children/2: any other boot ends at MainAgent) and hands      *)
 (*    daemon? to the children before MainAgent that have work of the       *)
 (*    engine's own (every_boot_children/3, plugin_reinstall/1); stop/1,    *)
-(*    which lets go of the lock.                                           *)
+(*    which lets go of the lock. The role supplies a local writer store    *)
+(*    to the management lifecycle for restart decisions after boot.        *)
+(*    Preparing a restart never releases the lock or changes boot order.   *)
 (*  - FermixCore.Plugins.Dist.Installer: init/1, whose boot sweep          *)
 (*    (boot_sweep/2) deletes the plugin store's token files, a daemon's    *)
 (*    alone.                                                               *)
@@ -44,12 +46,51 @@
 (*  - Fermix.CLI.Daemon: init/1 binds the control socket, the last step of *)
 (*    a daemon boot.                                                       *)
 (*  - The rails' boot reconciliation, one step for all of them:            *)
+(*    MachineStore.handle_continue(:recover) in the daemon-only Code     *)
+(*    tree. It settles abandoned claims and checks the fences before     *)
+(*    the first operation can run, without starting a provider worker.   *)
 (*    Jobs.Scheduler.init/1 (reconcile_active_runs/1),                     *)
 (*    Temporal.Scheduler.init/1 (boot_sweep/1), Harness.Manager            *)
 (*    (handle_continue :reconcile), Meetings.Sweep, PhoneCalls.Manager     *)
 (*    (handle_continue :reconcile).                                        *)
 (*                                                                         *)
 (* Not modelled:                                                           *)
+(*  - The primary daemon starts the Code notification dispatcher via    *)
+(*    code_dispatch/1. MobileCodePush models its leased delivery steps.   *)
+(*  - Follow on the primary daemon reopens linked journal subscriptions. *)
+(*    Losing it leaves the corresponding executor tasks running.         *)
+(*  - The primary daemon's opt-in brief sweep starts after the Repo.     *)
+(*    Its charges and privacy revisions never own a coding turn.          *)
+(*  - RestartGuard only restarts local infrastructure after a cooldown,  *)
+(*    at most 30 times, then leaves it stopped until the engine restarts.  *)
+(*    StartRails abstracts each usable rail's first reconciliation. A   *)
+(*    recovering or unavailable writer cannot accept Claim; a coding.db  *)
+(*    holding a floor this engine lacks leaves the writer unavailable    *)
+(*    and the file unchanged. No timing between an unrelated rail        *)
+(*    becoming available and the first call to the Code writer is        *)
+(*    assumed.                                                           *)
+(*  - Recovery.pass/1 checks each fenced writer group for absence, at    *)
+(*    the store's start and again while a fence is left: a group         *)
+(*    recorded under an earlier boot of the computer is gone, any other  *)
+(*    is checked by its process group. A group it cannot check, or one   *)
+(*    whose boot it cannot compare because the current boot cannot be    *)
+(*    read, stays fenced and holds back no other; a boot that could not  *)
+(*    be read is read again on each pass until it can, in a process the  *)
+(*    store monitors, so no call to the store waits on the read. It      *)
+(*    cannot signal a group, dispatch an agent or infer completion.      *)
+(*  - Code index restoration observes previously authorized native       *)
+(*    metadata. It never claims a turn or resumes a provider command.      *)
+(*  - Coding.Executor.Shown starts with no open session and settles       *)
+(*    nothing at its start. It reads Claude Code's live list for          *)
+(*    sessions an app opened, and moves only the hold of a session no     *)
+(*    turn is running.                                                    *)
+(*  - Coding.Executor.AccountCheck starts empty, in memory only, and       *)
+(*    settles nothing: it holds Codex's last ready sign-in answer until    *)
+(*    the sign-in file changes, and a restart asks Codex again.            *)
+(*  - Coding.Tails starts empty and holds nothing over a restart. A tail   *)
+(*    only reads a session an app opened (a Claude transcript, a Codex     *)
+(*    rollout and its turns) and writes nothing; a restart ends it, and    *)
+(*    the app reads history again.                                         *)
 (*  - what each rail's sweep writes and what its own spec proves about it  *)
 (*    (job_runs, reminder_delivery, harness_delivery, open_loop_lifecycle, *)
 (*    cue_inbox): each of those specs assumes the one engine this spec     *)
@@ -80,9 +121,14 @@
 (* engine's worker, or the end of a process.                               *)
 (***************************************************************************)
 
-\* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_supervision_tree,start_holding_home_lock,take_home_lock,acquire_home_lock,start_holding,release_home_lock,start_tree,stop,supervision_children,every_boot_children,plugin_reinstall,daemon_children,maybe_daemon_socket,daemon_boot? @ 4f9ff619be62
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/supervisor.ex @ 96442c52115a
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/restart_guard.ex @ 5b2b93ad02df
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex#init,handle_continue @ c10e544cfdc4
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/turn.ex#recover,recover_row @ 636d6a91ea24
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex#pass,reconcile,recover @ 08184e689e13
+\* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_supervision_tree,start_holding_home_lock,take_home_lock,acquire_home_lock,start_holding,release_home_lock,start_tree,stop,supervision_children,every_boot_children,plugin_reinstall,daemon_children,maybe_daemon_socket,daemon_boot? @ 518198c51a75
 \* SOURCE: apps/fermix_core/lib/fermix_core/plugins/dist/installer.ex#init,boot_sweep @ 17212733a74a
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/application.ex#start,boot_plan,children,call_row_sweep @ fb5e9be454fb
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/application.ex#start,boot_plan,children,code_dispatch,call_row_sweep @ 442695dd7fa7
 \* SOURCE: apps/fermix_core/lib/fermix/cli/daemon/lock.ex @ c68d18c190c1
 \* SOURCE: apps/fermix_core/lib/fermix/cli/daemon.ex#init,bind,clear_stale_socket,terminate @ 851bd39720d1
 

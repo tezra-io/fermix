@@ -1,0 +1,1534 @@
+defmodule FermixCore.Coding.NativeTurnTest do
+  @moduledoc """
+  A turn through the real worker, the real Claude Code or Codex driver and
+  the real live owner, fed by a script of the vendor's own frames.
+  """
+  use ExUnit.Case, async: true
+  alias FermixCoding.Items
+  alias FermixCore.Coding.Executor.AccountCheck
+  alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Executor.Live
+  alias FermixCore.Coding.Executor.Options
+  alias FermixCore.Coding.Home.Service
+  alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.Segments
+  alias FermixCore.Harness.MachineStore
+  alias FermixCore.Harness.VendorConfig
+  alias FermixCore.Memory.Repo
+  alias FermixCore.Sandbox.PathPolicy
+  alias FermixTestSupport.CodingDriver
+  alias FermixTestSupport.SafeRm
+  alias FermixTestSupport.WireSchema
+  import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
+
+  @session CodingDriver.claude_session()
+  @rule "Bash(python3 -m unittest -v)"
+  # Claude Code's own offer to always allow the unit tests in this project.
+  @always %{
+    "type" => "addRules",
+    "behavior" => "allow",
+    "destination" => "localSettings",
+    "rules" => [%{"toolName" => "Bash", "ruleContent" => "python3 -m unittest -v"}]
+  }
+  @schema Path.expand("../../../priv/companion/coding.schema.json", __DIR__)
+          |> File.read!()
+          |> Jason.decode!()
+
+  defmodule Relay do
+    @moduledoc """
+    Stands between a session and its machine store. Every request reaches
+    the store as it was sent, so the store sees each caller and answers it
+    itself, except the one each `{:hold, picks?}` rule holds for the test,
+    once an `{:after, seen?}` rule before it has seen its request pass. A
+    `{:pass, picks?}` rule tells the test once the store has served the
+    request it picks.
+    """
+    use GenServer
+
+    def start_link({store, test, rules}),
+      do: GenServer.start_link(__MODULE__, %{store: store, test: test, rules: rules})
+
+    @impl true
+    def init(state), do: {:ok, state}
+
+    @impl true
+    def handle_call(request, from, %{rules: [{:after, seen?} | rest]} = s) do
+      forward(s.store, from, request)
+      {:noreply, if(seen?.(request), do: %{s | rules: rest}, else: s)}
+    end
+
+    def handle_call(request, from, %{rules: [{:pass, picks?} | rest]} = s) do
+      forward(s.store, from, request)
+
+      if picks?.(request) do
+        _served = :sys.get_state(s.store)
+        send(s.test, {:passed, self(), request})
+        {:noreply, %{s | rules: rest}}
+      else
+        {:noreply, s}
+      end
+    end
+
+    def handle_call(request, from, %{rules: [{:hold, picks?} | rest]} = s) do
+      if picks?.(request) do
+        send(s.test, {:held, self(), from, request})
+        {:noreply, %{s | rules: rest}}
+      else
+        forward(s.store, from, request)
+        {:noreply, s}
+      end
+    end
+
+    def handle_call(request, from, s) do
+      forward(s.store, from, request)
+      {:noreply, s}
+    end
+
+    @impl true
+    def handle_cast(request, s) do
+      GenServer.cast(s.store, request)
+      {:noreply, s}
+    end
+
+    # The held request reaches the store, which answers its caller.
+    @impl true
+    def handle_info({:deliver, from, request}, s) do
+      forward(s.store, from, request)
+      {:noreply, s}
+    end
+
+    # The store commits the held request after its caller stopped waiting.
+    def handle_info({:time_out, {caller, _tag} = from, request}, s) do
+      forward(s.store, {caller, make_ref()}, request)
+      _committed = :sys.get_state(s.store)
+      GenServer.reply(from, {:error, {:store_unavailable, :timeout}})
+      {:noreply, s}
+    end
+
+    defp forward(store, from, request), do: send(store, {:"$gen_call", from, request})
+  end
+
+  setup do
+    root = SafeRm.make_tmp_dir!("coding-native")
+    on_exit(fn -> SafeRm.rm_rf!(root) end)
+    project = Path.join(root, "work")
+    File.mkdir_p!(Path.join(project, ".git"))
+    private = Path.join(root, "private")
+    File.mkdir_p!(private)
+    ledger = SafeRm.make_tmp_dir!("coding-native-store")
+    on_exit(fn -> SafeRm.rm_rf!(ledger) end)
+    db = MachineStore.path(ledger)
+    store = start_supervised!({MachineStore, name: nil, path: db, open?: true})
+
+    repo =
+      start_supervised!(
+        {Repo,
+         name: nil,
+         enabled: true,
+         coding_store: store,
+         database_path: Path.join(private, "home.db")}
+      )
+
+    runtime = CodingDriver.options()
+
+    index =
+      start_supervised!(
+        {Index,
+         name: nil,
+         store: store,
+         repo: repo,
+         registry: runtime[:registry],
+         watch: fn _ -> {:ok, []} end,
+         profile_mark: fn _ -> :fixture end,
+         scan: fn _, _, _ -> {:ok, %{changed: 0, cursor: nil}} end,
+         enabled?: fn -> true end}
+      )
+
+    check = fn v, _ -> %{vendor: v, account_id: "userA", ready: true, state: :ready} end
+
+    opts =
+      runtime ++
+        [
+          repo: repo,
+          index: index,
+          check: check,
+          passive: check,
+          computer_name: "Lab",
+          always_on?: false,
+          enabled?: fn -> true end,
+          computers: fn -> {:ok, []} end,
+          os_home: root,
+          home: private,
+          protected: []
+        ]
+
+    who = %{device: "phone", client: :phone, role: :primary, owner: "main", caller: :independent}
+    assert {:ok, s, _} = Service.open(who, opts)
+    assert {:ok, _} = Service.call(s, request(s, "continue", %{"expected_rev" => 0}))
+    {:ok, _} = Registry.register(opts[:registry], {:index, s.home, s.owner}, s.device)
+    %{s: s, project: project, db: db}
+  end
+
+  # Starts a turn for `agent` whose CLI is `steps` with the prompt `text`;
+  # returns its receipt.
+  defp start(ctx, agent, steps, text \\ "Check the totals") do
+    s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, CodingDriver.provider(agent, steps))}
+
+    assert {:ok, %{"folders" => [%{"folder_id" => folder, "revision" => rev}]}} =
+             Service.call(s, request(s, "folders"))
+
+    grant = request(s, "grant", %{"folder_id" => folder, "expected_rev" => rev})
+    assert {:ok, _} = Service.call(s, grant)
+
+    turn = %{
+      "text" => text,
+      "intent" => "start",
+      "agent" => agent,
+      "folder_id" => folder,
+      "expected_rev" => 0
+    }
+
+    assert {:ok, receipt} = Service.call(s, request(s, "turn", turn))
+    receipt
+  end
+
+  defp detail(ctx, id) do
+    assert {:ok, view} = Service.call(ctx.s, request(ctx.s, "open", %{"task_id" => id}))
+    view
+  end
+
+  # Answers the one live card with the choice of `kind`.
+  defp answer(ctx, receipt, kind) do
+    assert %{"pending" => [card], "revision" => rev} = detail(ctx, receipt["task_id"])
+    choice = Enum.find(card["choices"], &(&1["kind"] == kind))
+
+    answer =
+      request(ctx.s, "answer", %{
+        "task_id" => receipt["task_id"],
+        "turn_id" => receipt["turn_id"],
+        "expected_rev" => rev,
+        "decision_id" => card["decision_id"],
+        "choice_id" => choice["id"],
+        "digest" => card["digest"]
+      })
+
+    Service.call(ctx.s, answer)
+  end
+
+  defp lines(ctx, name) do
+    ctx.project
+    |> Path.join(name)
+    |> File.read!()
+    |> String.split("\n", trim: true)
+    |> Enum.map(&Jason.decode!/1)
+  end
+
+  defp claude(frame), do: Map.put(frame, "session_id", @session)
+
+  defp claude_result,
+    do:
+      claude(%{
+        "type" => "result",
+        "subtype" => "success",
+        "is_error" => false,
+        "usage" => %{"input_tokens" => 10, "output_tokens" => 4}
+      })
+
+  # How Claude Code opens a turn, as `:started` opens the first.
+  defp claude_opened(ctx) do
+    claude(%{
+      "type" => "system",
+      "subtype" => "init",
+      "cwd" => PathPolicy.canonical_path(ctx.project),
+      "permissionMode" => "default",
+      "model" => "fixture-model"
+    })
+  end
+
+  defp codex(method, params),
+    do: %{"method" => method, "params" => Map.put(params, "threadId", "thread-A")}
+
+  # Claude Code 2.1.353's own frames for a login that expired and could not
+  # be refreshed, as captured: a retry on 401, the message tagged
+  # `authentication_failed`, and an error result with no HTTP status.
+  defp refused_frames do
+    Path.expand("../../fixtures/harness/claude_2_1_353_interactive_refused.jsonl", __DIR__)
+    |> File.read!()
+    |> String.split("\n", trim: true)
+    |> Enum.map(&Jason.decode!/1)
+    |> Enum.filter(&(&1["type"] in ["assistant", "result"] or &1["subtype"] == "api_retry"))
+    |> Enum.map(&claude/1)
+  end
+
+  test "a Claude turn whose login expired fails signed_out, in Claude Code's words", ctx do
+    words = "Failed to authenticate: OAuth session expired and could not be refreshed"
+    frames = refused_frames()
+    assert [%{"subtype" => "api_retry"}, %{"error" => "authentication_failed"}, _] = frames
+    receipt = start(ctx, "claude", [:handshake, :started | Enum.map(frames, &{:frame, &1})])
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+
+    assert %{"last_result" => "failed", "failure" => "signed_out", "failure_message" => sentence} =
+             detail(ctx, id)
+
+    assert sentence == Protocol.failure_message("signed_out")
+    assert detail(ctx, id)["vendor_message"] == words
+
+    assert {:ok, %{"turns" => [turn]}} =
+             Service.call(ctx.s, request(ctx.s, "details", %{"task_id" => id}))
+
+    assert turn["vendor_message"] == words
+    assert {:ok, %{"notices" => rows}} = Service.call(ctx.s, request(ctx.s, "inbox"))
+    assert Enum.sort(Enum.map(rows, & &1["kind"])) == ["failed", "login"]
+    refute inspect(rows) =~ "OAuth"
+    assert length(lines(ctx, "sent")) == 1
+    check = request(ctx.s, "check", %{"agent" => "claude"})
+    assert {:ok, %{"ready" => true}} = Service.call(ctx.s, check)
+
+    assert {:ok, %{"notices" => [%{"kind" => "failed"}]}} =
+             Service.call(ctx.s, request(ctx.s, "inbox"))
+  end
+
+  test "a Claude helper's approved step resolves its card and the turn completes", ctx do
+    helper = %{"type" => "tool_use", "id" => "task-1", "name" => "Task", "input" => %{}}
+    asked = %{"tool_name" => "Bash", "tool_use_id" => "b9", "input" => %{"command" => "make"}}
+    ran = %{"type" => "tool_result", "tool_use_id" => "b9", "content" => "ok"}
+    reported = %{"type" => "tool_result", "tool_use_id" => "task-1", "content" => "done"}
+
+    steps = [
+      :handshake,
+      :started,
+      {:frame, claude(%{"type" => "assistant", "message" => %{"content" => [helper]}})},
+      {:frame,
+       %{
+         "type" => "control_request",
+         "request_id" => "req-1",
+         "request" => Map.put(asked, "subtype", "can_use_tool")
+       }},
+      {:read, "answers"},
+      {:frame,
+       claude(%{
+         "type" => "user",
+         "parent_tool_use_id" => "task-1",
+         "message" => %{"content" => [ran]}
+       })},
+      {:frame, claude(%{"type" => "user", "message" => %{"content" => [reported]}})},
+      {:frame, claude_result()}
+    ]
+
+    receipt = start(ctx, "claude", steps)
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "allow_once")
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert %{"last_result" => "completed", "failure" => nil, "pending" => []} = detail(ctx, id)
+
+    assert [%{"response" => %{"request_id" => "req-1", "response" => %{"behavior" => "allow"}}}] =
+             lines(ctx, "answers")
+  end
+
+  # Claude Code asks to run the unit tests as call `use`, offering, when
+  # `offer` is true, to always allow them in this project's local settings.
+  defp tests_asked(id, use, offer) do
+    request = %{
+      "subtype" => "can_use_tool",
+      "tool_name" => "Bash",
+      "tool_use_id" => use,
+      "input" => %{"command" => "python3 -m unittest -v"},
+      "permission_suggestions" => if(offer, do: [@always], else: [])
+    }
+
+    {:frame, %{"type" => "control_request", "request_id" => id, "request" => request}}
+  end
+
+  defp tests_ran(use) do
+    ran = %{"type" => "tool_result", "tool_use_id" => use, "content" => "OK"}
+    {:frame, claude(%{"type" => "user", "message" => %{"content" => [ran]}})}
+  end
+
+  # The local settings as Claude Code writes them, holding `rules`.
+  defp saved(rules),
+    do: {:write, ".claude/settings.local.json", Jason.encode!(%{permissions: %{allow: rules}})}
+
+  # Confirms the live card's "Always allow" through its rule preview, as an app does.
+  defp always(ctx, receipt) do
+    assert %{"pending" => [card], "revision" => rev} = detail(ctx, receipt["task_id"])
+    choice = Enum.find(card["choices"], &(&1["kind"] == "save_rule"))
+
+    input = %{
+      "task_id" => receipt["task_id"],
+      "turn_id" => receipt["turn_id"],
+      "expected_rev" => rev,
+      "decision_id" => card["decision_id"],
+      "choice_id" => choice["id"],
+      "digest" => card["digest"]
+    }
+
+    preview = request(ctx.s, "rule_preview", input)
+    assert {:ok, %{"confirmation_id" => token}} = Service.call(ctx.s, preview)
+    Service.call(ctx.s, request(ctx.s, "answer", Map.put(input, "confirmation_id", token)))
+  end
+
+  test "an Always allow the owner confirmed leaves the rest of its turn and its settings alone",
+       ctx do
+    steps = [
+      :handshake,
+      :started,
+      tests_asked("req-1", "b1", true),
+      {:read, "answers"},
+      saved([@rule]),
+      tests_ran("b1"),
+      tests_asked("req-2", "b2", false),
+      {:read, "answers"},
+      tests_ran("b2"),
+      {:frame, claude_result()},
+      {:read, "next"}
+    ]
+
+    receipt = start(ctx, "claude", steps)
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:ok, %{"accepted" => true}} = always(ctx, receipt)
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "allow_once")
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert %{"last_result" => "completed", "configuration_pending" => false} = detail(ctx, id)
+    assert [first, _second] = lines(ctx, "answers")
+    assert get_in(first, ~w(response response updatedPermissions)) == [@always]
+    # The kept session was loaded with the settings as they are now.
+    {pid, _} = owner(ctx, id)
+    dir = PathPolicy.canonical_path(ctx.project)
+    assert {:ok, files} = VendorConfig.project(dir, dir)
+    assert %{rest: {:idle, _}, loaded: %{fingerprint: kept}} = :sys.get_state(pid)
+    assert kept == Protocol.digest(files)
+  end
+
+  test "a rule the owner confirmed and Claude Code saves after its last answer is no settings change",
+       ctx do
+    steps = [
+      :handshake,
+      :started,
+      tests_asked("req-1", "b1", true),
+      {:read, "answers"},
+      saved([@rule]),
+      tests_ran("b1"),
+      {:frame, claude_result()}
+    ]
+
+    receipt = start(ctx, "claude", steps)
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:ok, %{"accepted" => true}} = always(ctx, receipt)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert %{"last_result" => "completed", "configuration_pending" => false} = detail(ctx, id)
+  end
+
+  test "settings that gain more than the rule the owner confirmed are changed access", ctx do
+    steps = [
+      :handshake,
+      :started,
+      tests_asked("req-1", "b1", true),
+      {:read, "answers"},
+      saved([@rule, "Bash(curl:*)"]),
+      tests_ran("b1"),
+      tests_asked("req-2", "b2", false),
+      {:read, "answers"}
+    ]
+
+    receipt = start(ctx, "claude", steps)
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:ok, %{"accepted" => true}} = always(ctx, receipt)
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:error, :access_changed} = answer(ctx, receipt, "allow_once")
+    stop(ctx, receipt)
+    assert %{"configuration_pending" => true} = detail(ctx, id)
+  end
+
+  test "project settings that change with no rule confirmed are changed access", ctx do
+    steps = [
+      :handshake,
+      :started,
+      tests_asked("req-1", "b1", true),
+      {:read, "answers"},
+      saved([@rule]),
+      tests_ran("b1"),
+      tests_asked("req-2", "b2", false),
+      {:read, "answers"}
+    ]
+
+    receipt = start(ctx, "claude", steps)
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "allow_once")
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:error, :access_changed} = answer(ctx, receipt, "allow_once")
+    stop(ctx, receipt)
+    assert %{"configuration_pending" => true} = detail(ctx, id)
+  end
+
+  test "a Codex helper's approved command resolves its card and the turn completes", ctx do
+    activity = fn kind ->
+      %{
+        "item" => %{
+          "type" => "subAgentActivity",
+          "kind" => kind,
+          "agentThreadId" => "helper-1",
+          "agentPath" => "/root/count"
+        },
+        "turnId" => "turn-A"
+      }
+    end
+
+    ask = %{
+      "id" => 7,
+      "method" => "item/commandExecution/requestApproval",
+      "params" => %{"threadId" => "helper-1", "turnId" => "helper-turn", "command" => "make"}
+    }
+
+    resolved = %{
+      "method" => "serverRequest/resolved",
+      "params" => %{"threadId" => "helper-1", "requestId" => 7}
+    }
+
+    done = %{"turn" => %{"id" => "turn-A", "status" => "completed"}}
+
+    steps = [
+      :handshake,
+      :started,
+      {:frame, codex("item/started", activity.("started"))},
+      {:frame, ask},
+      {:read, "answers"},
+      {:frame, resolved},
+      {:frame, codex("item/completed", activity.("completed"))},
+      {:frame, codex("turn/completed", done)}
+    ]
+
+    receipt = start(ctx, "codex", steps)
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "allow_once")
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert %{"last_result" => "completed", "failure" => nil, "pending" => []} = detail(ctx, id)
+    assert [%{"id" => 7, "result" => %{"decision" => "accept"}}] = lines(ctx, "answers")
+  end
+
+  test "every item a live app follows names its turn, as history names it", ctx do
+    said = %{"type" => "agentMessage", "id" => "m1", "text" => "Totals checked"}
+
+    ask = %{
+      "id" => 7,
+      "method" => "item/commandExecution/requestApproval",
+      "params" => %{"threadId" => "thread-A", "turnId" => "turn-A", "command" => "make"}
+    }
+
+    done = %{"turn" => %{"id" => "turn-A", "status" => "completed"}}
+
+    steps = [
+      :handshake,
+      :started,
+      {:frame, codex("item/completed", %{"item" => said, "turnId" => "turn-A"})},
+      {:frame, ask},
+      {:read, "answers"},
+      {:frame, codex("serverRequest/resolved", %{"requestId" => 7})},
+      {:frame, codex("turn/completed", done)}
+    ]
+
+    receipt = start(ctx, "codex", steps)
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    live = request(ctx.s, "live", %{"task_id" => id, "after_seq" => 0})
+    assert {:ok, %{"items" => [_ | _] = items}} = Service.call(ctx.s, live)
+    turn = Segments.reference(id, "turn-A")
+
+    assert [%{"item_id" => "m1", "turn_ref" => ^turn}] =
+             Enum.filter(items, &(&1["kind"] == "reply"))
+
+    assert Enum.all?(items, &(&1["turn_ref"] == turn))
+    assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "allow_once")
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+  end
+
+  test "a Codex turn records the model it was rerouted to, not the one it asked for", ctx do
+    rerouted = %{
+      "turnId" => "turn-A",
+      "fromModel" => "fixture-model",
+      "toModel" => "fixture-safer",
+      "reason" => "highRiskCyberActivity"
+    }
+
+    done = %{"turn" => %{"id" => "turn-A", "status" => "completed"}}
+
+    steps = [
+      :handshake,
+      :started,
+      {:frame, codex("model/rerouted", rerouted)},
+      {:frame, codex("turn/completed", done)}
+    ]
+
+    receipt = start(ctx, "codex", steps)
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert %{"last_result" => "completed", "observed_model" => "fixture-safer"} = detail(ctx, id)
+  end
+
+  defp steer(ctx, receipt, text) do
+    rev = detail(ctx, receipt["task_id"])["revision"]
+
+    Service.call(
+      ctx.s,
+      request(ctx.s, "steer", %{
+        "task_id" => receipt["task_id"],
+        "turn_id" => receipt["turn_id"],
+        "expected_rev" => rev,
+        "text" => text
+      })
+    )
+  end
+
+  test "a steer Codex refuses as its turn ends leaves the turn to its own outcome", ctx do
+    ask = %{
+      "id" => 7,
+      "method" => "item/commandExecution/requestApproval",
+      "params" => %{"threadId" => "thread-A", "turnId" => "turn-A", "command" => "make"}
+    }
+
+    refused = %{"id" => 5, "error" => %{"code" => -32_600, "message" => "no active turn"}}
+    done = %{"turn" => %{"id" => "turn-A", "status" => "completed"}}
+
+    steps = [
+      :handshake,
+      :started,
+      {:frame, ask},
+      {:read, "answers"},
+      {:frame, codex("serverRequest/resolved", %{"requestId" => 7})},
+      {:read, "steers"},
+      {:frame, refused},
+      {:frame, codex("turn/completed", done)}
+    ]
+
+    receipt = start(ctx, "codex", steps)
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "allow_once")
+    assert_receive {:coding_activity, _, ^id, :resolved}, 15_000
+    assert {:error, :steering_unavailable} = steer(ctx, receipt, "Also check the log")
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert %{"last_result" => "completed", "failure" => nil} = detail(ctx, id)
+    assert [%{"id" => 5, "method" => "turn/steer"}] = lines(ctx, "steers")
+  end
+
+  defp live_items(ctx, id) do
+    live = request(ctx.s, "live", %{"task_id" => id, "after_seq" => 0})
+    assert {:ok, %{"items" => items}} = Service.call(ctx.s, live)
+    Enum.filter(items, &(&1["kind"] == "user"))
+  end
+
+  # A running Codex turn whose one approval is answered, so its native turn
+  # has started, then answers the steer it reads with `reply`.
+  defp steered(ctx, reply, text \\ "Also check the log") do
+    ask = %{
+      "id" => 7,
+      "method" => "item/commandExecution/requestApproval",
+      "params" => %{"threadId" => "thread-A", "turnId" => "turn-A", "command" => "make"}
+    }
+
+    steps = [
+      :handshake,
+      :started,
+      {:frame, ask},
+      {:read, "answers"},
+      {:frame, codex("serverRequest/resolved", %{"requestId" => 7})},
+      {:read, "steers"},
+      {:frame, reply},
+      {:read, "rest"}
+    ]
+
+    receipt = start(ctx, "codex", steps)
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "allow_once")
+    assert_receive {:coding_activity, _, ^id, :resolved}, 15_000
+    {receipt, steer(ctx, receipt, text)}
+  end
+
+  defp stop(ctx, receipt) do
+    id = receipt["task_id"]
+
+    stop =
+      request(ctx.s, "cancel", %{
+        "task_id" => id,
+        "turn_id" => receipt["turn_id"],
+        "expected_rev" => detail(ctx, id)["revision"]
+      })
+
+    assert {:ok, %{"status" => "stopping"}} = Service.call(ctx.s, stop)
+    assert_receive {:coding_activity, _, ^id, :interrupted}, 15_000
+  end
+
+  test "a steer is shown as the owner's words only once Codex takes it", ctx do
+    taken = %{"id" => 5, "result" => %{"turnId" => "turn-A"}}
+    assert {receipt, {:ok, %{"accepted" => true}}} = steered(ctx, taken)
+
+    assert [%{"text" => "Check the totals"}, %{"text" => "Also check the log"} = said] =
+             live_items(ctx, receipt["task_id"])
+
+    # Codex names the message only later, on an item of its own, so the
+    # steer comes live without an ID and history's item replaces it.
+    said = said |> Jason.encode!() |> Jason.decode!()
+    refute Map.has_key?(said, "item_id")
+    assert WireSchema.errors(said, WireSchema.ref("coding_live_item"), @schema) == []
+    stop(ctx, receipt)
+  end
+
+  test "a long steer is cut in the live view as history cuts it", ctx do
+    taken = %{"id" => 5, "result" => %{"turnId" => "turn-A"}}
+    long = String.duplicate("é", 5_000)
+    assert {receipt, {:ok, %{"accepted" => true}}} = steered(ctx, taken, long)
+    assert [_message, %{"text" => shown}] = live_items(ctx, receipt["task_id"])
+    assert shown == Items.message(long, []).text and shown != long
+    stop(ctx, receipt)
+  end
+
+  test "a steer Codex refuses while its turn runs is refused and never shown", ctx do
+    refused = %{"id" => 5, "error" => %{"code" => -32_600, "message" => "turn mismatch"}}
+    assert {receipt, {:error, :steering_unavailable}} = steered(ctx, refused)
+    assert [%{"text" => "Check the totals"}] = live_items(ctx, receipt["task_id"])
+    stop(ctx, receipt)
+  end
+
+  test "a steer still unanswered when the turn ends is refused, never shown", ctx do
+    done = codex("turn/completed", %{"turn" => %{"id" => "turn-A", "status" => "completed"}})
+    assert {receipt, {:error, :steering_unavailable}} = steered(ctx, done)
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert %{"last_result" => "completed", "failure" => nil} = detail(ctx, id)
+  end
+
+  # Sends a turn whose CLI is `steps`, or the steps a function of the
+  # checkout makes, with the request fields `fields`.
+  defp turn(ctx, agent, steps, fields) do
+    prepare = fn task, req, opts ->
+      steps = if is_function(steps, 1), do: steps.(task.cwd), else: steps
+      CodingDriver.provider(agent, steps).(task, req, opts)
+    end
+
+    s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, prepare)}
+    Service.call(s, request(s, "turn", Map.put_new(fields, "text", "Check the totals")))
+  end
+
+  # Codex opening native thread `thread` in `cwd`, starting its turn and
+  # taking the name the new thread sends beside it.
+  defp opening(thread, cwd) do
+    opened = %{
+      "thread" => %{"id" => thread},
+      "cwd" => cwd,
+      "approvalPolicy" => "on-request",
+      "approvalsReviewer" => "user",
+      "sandbox" => %{"type" => "workspaceWrite"},
+      "model" => "fixture-model",
+      "modelProvider" => "openai"
+    }
+
+    [
+      {:read, "init"},
+      {:frame, %{"id" => 1, "result" => %{"userAgent" => "fermix/0.180.0"}}},
+      {:read, "initialized"},
+      {:read, "sessions"},
+      {:frame, %{"id" => 2, "result" => opened}},
+      {:read, "sent"},
+      {:read, "renamed"},
+      {:frame, %{"id" => 3, "result" => %{"turn" => %{"id" => "turn-A"}}}},
+      {:frame, %{"id" => 4, "result" => %{}}}
+    ]
+  end
+
+  # A session of its own native thread that then runs `steps`.
+  defp session(thread, steps), do: fn cwd -> opening(thread, cwd) ++ steps end
+
+  defp new_turn(ctx, steps, folder) do
+    fields = %{
+      "intent" => "start",
+      "agent" => "codex",
+      "folder_id" => folder,
+      "expected_rev" => 0
+    }
+
+    turn(ctx, "codex", steps, fields)
+  end
+
+  # Grants a new folder named `name` beside the checkout.
+  defp folder(ctx, name) do
+    File.mkdir_p!(Path.join(Path.dirname(ctx.project), name))
+    assert {:ok, %{"folders" => folders}} = Service.call(ctx.s, request(ctx.s, "folders"))
+    %{"folder_id" => id, "revision" => rev} = Enum.find(folders, &(&1["name"] == name))
+    grant = request(ctx.s, "grant", %{"folder_id" => id, "expected_rev" => rev})
+    assert {:ok, _} = Service.call(ctx.s, grant)
+    id
+  end
+
+  defp owner(ctx, id) do
+    s = ctx.s
+    assert [entry] = Registry.lookup(s.opts[:active], {s.home, s.executor_id, s.owner, id})
+    entry
+  end
+
+  defp done(turn, thread \\ "thread-A") do
+    params = %{"threadId" => thread, "turn" => %{"id" => turn, "status" => "completed"}}
+    %{"method" => "turn/completed", "params" => params}
+  end
+
+  # A Codex turn that leaves nothing running, after which the CLI waits.
+  defp resident, do: [:handshake, :started, {:frame, done("turn-A")}, {:read, "next"}]
+
+  # A retained session on the checkout; returns its task and live owner.
+  defp retained(ctx, steps, agent \\ "codex") do
+    id = start(ctx, agent, steps)["task_id"]
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    {pid, _} = owner(ctx, id)
+    assert %{rest: {:idle, _}} = :sys.get_state(pid)
+    assert {^pid, {:idle, _}} = owner(ctx, id)
+    {id, pid}
+  end
+
+  test "a finished Codex turn stays loaded, and the next Send reuses its process and slot", ctx do
+    steps = [
+      :handshake,
+      :started,
+      {:frame, done("turn-A")},
+      {:read, "next"},
+      {:frame, %{"id" => 5, "result" => %{"turn" => %{"id" => "turn-B"}}}},
+      {:frame, done("turn-B")},
+      {:read, "end"}
+    ]
+
+    {id, pid} = retained(ctx, steps)
+    refute Live.active?(ctx.s, id)
+
+    assert %{"holder" => "idle", "activity" => "idle", "last_result" => "completed"} =
+             detail(ctx, id)
+
+    %{stream: %{pgid: pgid}, r: %{turn_id: first}} = :sys.get_state(pid)
+
+    fields = %{
+      "intent" => "continue",
+      "task_id" => id,
+      "text" => "And the tax",
+      "expected_rev" => detail(ctx, id)["revision"]
+    }
+
+    assert {:ok, %{"turn_id" => second}} = turn(ctx, "codex", steps, fields)
+    assert second != first
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    # The owner publishes the outcome before it takes its idle value: sync on it first.
+    assert %{stream: %{pgid: ^pgid}, rest: {:idle, _}} = :sys.get_state(pid)
+    assert {^pid, {:idle, _}} = owner(ctx, id)
+    assert [_one_launch] = lines(ctx, "sessions")
+    assert [%{"id" => 5, "method" => "turn/start"} = sent] = lines(ctx, "next")
+    assert Jason.encode!(sent) =~ "And the tax"
+  end
+
+  test "a new Claude session asks Claude Code for its title, and shows its prompt's until then",
+       ctx do
+    steps = [:handshake, :started, {:frame, claude_result()}, {:read, "next"}]
+    {id, _pid} = retained(ctx, steps, "claude")
+    assert [%{"type" => "user"}] = lines(ctx, "sent")
+    assert [%{"type" => "control_request", "request" => asked}] = lines(ctx, "renamed")
+
+    assert asked == %{
+             "subtype" => "generate_session_title",
+             "description" => "Check the totals",
+             "persist" => true
+           }
+
+    # Claude Code made none, which is an answer like any other.
+    assert %{"title" => "Check the totals", "failure" => nil} = detail(ctx, id)
+  end
+
+  # What the log says of turn `turn`'s new name.
+  defp said(log, turn),
+    do: log |> String.split("\n") |> Enum.filter(&(&1 =~ turn and &1 =~ ~r/name|title/))
+
+  # Tells the test each message its owner takes up.
+  defp handled(test, {:in, message}, _state) do
+    send(test, {:handled, message})
+    test
+  end
+
+  defp handled(test, _event, _state), do: test
+
+  # The next Send to Claude task `id`. The script answers no `claude agents`,
+  # so the claim that names a session's holder is left out.
+  defp again(ctx, id, steps) do
+    prepare = CodingDriver.provider("claude", steps, %{resume_claim: false})
+    s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, prepare)}
+    rev = detail(ctx, id)["revision"]
+    fields = %{"intent" => "continue", "task_id" => id, "text" => "And the tax"}
+    Service.call(s, request(s, "turn", Map.put(fields, "expected_rev", rev)))
+  end
+
+  test "a kept Claude session's next turn starts its view with its own message, named as history will",
+       ctx do
+    steps = [
+      :handshake,
+      :started,
+      {:frame, claude_result()},
+      {:read, "next"},
+      {:frame, claude_opened(ctx)},
+      {:read, "stop"}
+    ]
+
+    {id, _pid} = retained(ctx, steps, "claude")
+    key = {:index, ctx.s.home, ctx.s.owner}
+    {:ok, _} = Registry.register(ctx.s.opts[:registry], key, ctx.s.client)
+    assert {:ok, receipt} = again(ctx, id, steps)
+    assert_receive {:coding_progress, _, ^id, _}, 15_000
+    # History names a turn after the row Claude Code was sent.
+    assert [%{"type" => "user"} = sent] = lines(ctx, "next")
+    turn = Segments.reference(id, sent["uuid"])
+    assert [%{"text" => "And the tax", "turn_ref" => ^turn}] = live_items(ctx, id)
+    stop(ctx, receipt)
+  end
+
+  test "a title Claude Code is still making leaves the session loaded, and is taken in a later turn",
+       ctx do
+    steps = [
+      :handshake,
+      {:started, :unanswered},
+      {:frame, claude_result()},
+      {:read, "next"},
+      {:frame, claude_opened(ctx)},
+      {:named, :accepted},
+      {:frame, claude_result()},
+      {:read, "end"}
+    ]
+
+    {id, pid} = retained(ctx, steps, "claude")
+    assert [_asked] = lines(ctx, "renamed")
+    assert {:ok, _} = again(ctx, id, steps)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    # The owner publishes the outcome before it takes its idle value: sync on it first.
+    assert %{rest: {:idle, _}} = :sys.get_state(pid)
+    # The second Send reached the first one's process.
+    assert [%{"type" => "user"} = sent] = lines(ctx, "next")
+    assert Jason.encode!(sent) =~ "And the tax"
+    assert %{"title" => "Check the totals", "failure" => nil} = detail(ctx, id)
+  end
+
+  test "a title Claude Code refuses between turns is logged once, and the session stays loaded",
+       ctx do
+    # The refusal waits at a gate the test opens once the session rests.
+    gate = Path.join(ctx.project, "gate")
+    {_out, 0} = System.cmd("mkfifo", [gate])
+
+    steps = [
+      :handshake,
+      {:started, :unanswered},
+      {:frame, claude_result()},
+      {:gate, "gate"},
+      {:named, :refused},
+      {:read, "next"},
+      {:frame, claude_opened(ctx)},
+      {:frame, claude_result()},
+      {:read, "end"}
+    ]
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        {id, pid} = retained(ctx, steps, "claude")
+        %{r: %{turn_id: turn}, stream: %{ref: ref}} = :sys.get_state(pid)
+        :ok = :sys.install(pid, {&handled/3, self()})
+        {:ok, opened} = File.open(gate, [:write, :raw])
+        :ok = File.close(opened)
+        assert_receive {:handled, {:command_host_data, ^ref, _refusal}}, 15_000
+        assert %{rest: {:idle, _}} = :sys.get_state(pid)
+        assert {:ok, _} = again(ctx, id, steps)
+        assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+        assert {^pid, _} = owner(ctx, id)
+        send(self(), {:turn, turn})
+      end)
+
+    assert_received {:turn, turn}
+    assert [%{"type" => "user"}] = lines(ctx, "next")
+    assert [line] = said(log, turn)
+    assert line =~ "[warning]" and line =~ "claude" and line =~ "title_refused"
+    refute line =~ "invented refusal"
+  end
+
+  test "a title Claude Code refuses while its turn runs is logged once, and the turn runs on",
+       ctx do
+    steps = [:handshake, {:started, :refused}, {:frame, claude_result()}, {:read, "rest"}]
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        {_id, pid} = retained(ctx, steps, "claude")
+        send(self(), {:turn, :sys.get_state(pid).r.turn_id})
+      end)
+
+    assert_received {:turn, turn}
+    assert [line] = said(log, turn)
+    assert line =~ "[warning]" and line =~ "claude" and line =~ "title_refused"
+    refute line =~ "invented refusal"
+  end
+
+  test "a new Codex thread takes its prompt's title as its name beside its first turn", ctx do
+    {_id, _pid} = retained(ctx, resident())
+    params = %{"threadId" => "thread-A", "name" => "Check the totals"}
+
+    assert [%{"id" => 4, "method" => "thread/name/set", "params" => ^params}] =
+             lines(ctx, "renamed")
+  end
+
+  test "a new Codex thread's name shows no secret its prompt holds", ctx do
+    prompt = "export GITHUB_TOKEN=ghp_#{String.duplicate("Zq7", 12)} then deploy"
+    id = start(ctx, "codex", resident(), prompt)["task_id"]
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    name = "export [REDACTED:env] then deploy"
+    assert %{"title" => ^name} = detail(ctx, id)
+    assert [%{"params" => %{"name" => ^name}}] = lines(ctx, "renamed")
+  end
+
+  test "a new Codex thread's turn never waits for its name, and an unanswered one is said once",
+       ctx do
+    steps = [
+      :handshake,
+      {:started, :unanswered},
+      {:frame, done("turn-A")},
+      {:read, "rest"}
+    ]
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        receipt = start(ctx, "codex", steps)
+        id = receipt["task_id"]
+        assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+        send(self(), {:turn, id, receipt["turn_id"]})
+      end)
+
+    assert_received {:turn, id, turn}
+    assert %{"last_result" => "completed", "failure" => nil} = detail(ctx, id)
+    assert [_name] = lines(ctx, "renamed")
+    # The session is not kept loaded, and the log says why.
+    assert [line] = said(log, turn)
+    assert line =~ "[warning]" and line =~ "codex" and line =~ "not answered"
+  end
+
+  test "a name Codex refuses is logged once, and the turn runs on to its end", ctx do
+    steps = [:handshake, {:started, :refused}, {:frame, done("turn-A")}, {:read, "rest"}]
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        receipt = start(ctx, "codex", steps)
+        id = receipt["task_id"]
+        assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+        send(self(), {:turn, receipt["turn_id"]})
+      end)
+
+    assert_received {:turn, turn}
+    assert [line] = said(log, turn)
+    assert line =~ "[warning]" and line =~ "codex" and line =~ "rename_refused"
+    refute line =~ "invented refusal"
+  end
+
+  test "a prompt with nothing to show names no session, and leaves the next request ID free",
+       ctx do
+    steps = [
+      :handshake,
+      :started,
+      {:frame, done("turn-A")},
+      {:read, "next"},
+      {:frame, %{"id" => 4, "result" => %{"turn" => %{"id" => "turn-B"}}}},
+      {:frame, done("turn-B")},
+      {:read, "end"}
+    ]
+
+    id = start(ctx, "codex", steps, "\u200B")["task_id"]
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert %{"title" => "New session"} = detail(ctx, id)
+
+    fields = %{
+      "intent" => "continue",
+      "task_id" => id,
+      "text" => "And the tax",
+      "expected_rev" => detail(ctx, id)["revision"]
+    }
+
+    assert {:ok, _} = turn(ctx, "codex", steps, fields)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert [%{"id" => 4, "method" => "turn/start"}] = lines(ctx, "next")
+    refute File.exists?(Path.join(ctx.project, "renamed"))
+  end
+
+  test "a Send with choices the kept session was not loaded with unloads it and loads afresh",
+       ctx do
+    {id, pid} = retained(ctx, resident())
+    ref = Process.monitor(pid)
+    prepare = CodingDriver.provider("codex", resident(), %{effort: "high"})
+    s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, prepare)}
+
+    fields = %{
+      "intent" => "continue",
+      "task_id" => id,
+      "text" => "Again, carefully",
+      "expected_rev" => detail(ctx, id)["revision"]
+    }
+
+    assert {:ok, _} = Service.call(s, request(s, "turn", fields))
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert [_, _] = lines(ctx, "sessions")
+  end
+
+  test "a Send after the CLI signs in to another account unloads the kept session and loads afresh",
+       ctx do
+    {id, pid} = retained(ctx, resident())
+    ref = Process.monitor(pid)
+    other = fn v, _ -> %{vendor: v, account_id: "userB", ready: true, state: :ready} end
+    prepare = CodingDriver.provider("codex", resident())
+    s = %{ctx.s | opts: Keyword.merge(ctx.s.opts, check: other, prepare: prepare)}
+
+    fields = %{
+      "intent" => "continue",
+      "task_id" => id,
+      "text" => "Again, as the other account",
+      "expected_rev" => detail(ctx, id)["revision"]
+    }
+
+    assert {:ok, _} = Service.call(s, request(s, "turn", fields))
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert [_, _] = lines(ctx, "sessions")
+  end
+
+  test "a Codex sign-in is asked for once, by an explicit check always, and a switch reloads the kept session",
+       ctx do
+    sign_in = start_supervised!({Agent, fn -> {1, "userA"} end}, id: :sign_in)
+    test = self()
+
+    check = fn v, _ ->
+      send(test, {:asked, v})
+      account = Agent.get(sign_in, &elem(&1, 1))
+      %{vendor: v, account_id: account, ready: true, state: :ready}
+    end
+
+    keeping = [
+      account_check: start_supervised!({AccountCheck, name: nil}),
+      check: check,
+      profile_mark: fn _ -> {:program, {Agent.get(sign_in, &elem(&1, 0))}, :file} end
+    ]
+
+    ctx = %{ctx | s: %{ctx.s | opts: Keyword.merge(ctx.s.opts, keeping)}}
+    {id, pid} = retained(ctx, resident())
+    assert_received {:asked, "codex"}
+    assert {:ok, %{account_id: "userA"}, _} = Options.account(ctx.s, %{agent: "codex"})
+    refute_received {:asked, _}
+
+    checked = request(ctx.s, "check", %{"agent" => "codex"})
+    assert {:ok, %{"ready" => true}} = Service.call(ctx.s, checked)
+    assert_received {:asked, "codex"}
+
+    ref = Process.monitor(pid)
+    Agent.update(sign_in, fn _ -> {2, "userB"} end)
+    prepare = CodingDriver.provider("codex", resident())
+    s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, prepare)}
+
+    fields = %{
+      "intent" => "continue",
+      "task_id" => id,
+      "text" => "Again, as the other account",
+      "expected_rev" => detail(ctx, id)["revision"]
+    }
+
+    assert {:ok, _} = Service.call(s, request(s, "turn", fields))
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert [_, _] = lines(ctx, "sessions")
+  end
+
+  test "a retained session unloads when its idle time runs out, and only then frees its slot",
+       ctx do
+    {_id, pid} = retained(ctx, resident())
+    %{rest: {:idle, token}} = :sys.get_state(pid)
+    send(pid, {:expire, make_ref()})
+    assert %{rest: {:idle, ^token}} = :sys.get_state(pid)
+    ref = Process.monitor(pid)
+    send(pid, {:expire, token})
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+
+    # No owner is left that could be displaced: the slot was freed by proof.
+    steps = session("thread-B", [{:frame, done("turn-A", "thread-B")}, {:read, "next"}])
+    assert {:ok, %{"task_id" => next}} = new_turn(ctx, steps, folder(ctx, "other"))
+    assert_receive {:coding_activity, _, ^next, :completed}, 15_000
+  end
+
+  test "at the limit a new session displaces the retained one, and never a waiting one", ctx do
+    {_id, pid} = retained(ctx, resident())
+    ref = Process.monitor(pid)
+
+    ask = %{
+      "id" => 7,
+      "method" => "item/commandExecution/requestApproval",
+      "params" => %{"threadId" => "thread-B", "turnId" => "turn-A", "command" => "make"}
+    }
+
+    waiting = session("thread-B", [{:frame, ask}, {:read, "answers"}])
+    assert {:ok, %{"task_id" => b}} = new_turn(ctx, waiting, folder(ctx, "other"))
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+    assert_receive {:coding_activity, _, ^b, :needs_input}, 15_000
+
+    third = session("thread-C", [{:frame, done("turn-A", "thread-C")}, {:read, "next"}])
+    assert {:error, :code_capacity_full} = new_turn(ctx, third, folder(ctx, "third"))
+    assert {_running, nil} = owner(ctx, b)
+  end
+
+  # A second Send at the limit, through a relay that tells the test once
+  # the store has served its begin: the kept session is marked releasing by
+  # then, and its owner asked to unload.
+  defp next_session(ctx) do
+    begin? = &match?({:sql, :operation, [{:turn, {:begin, _}}]}, &1)
+    relay = start_supervised!({Relay, {ctx.s.store, self(), [{:pass, begin?}]}}, id: :next)
+    steps = session("thread-B", [{:frame, done("turn-A", "thread-B")}, {:read, "next"}])
+    folder = folder(ctx, "other")
+    next = Task.async(fn -> new_turn(%{ctx | s: %{ctx.s | store: relay}}, steps, folder) end)
+    assert_receive {:passed, ^relay, _begin}, 15_000
+    next
+  end
+
+  test "a Send at the limit waits for a kept session that is already unloading", ctx do
+    {_id, pid} = retained(ctx, resident())
+    %{rest: {:idle, token}, stream: %{ref: ref}} = :sys.get_state(pid)
+    # The owner's cancel comes to this test, standing in for its worker,
+    # which passes it on only once the Send waits.
+    test = self()
+    :sys.replace_state(pid, &put_in(&1.stream.host, test))
+    send(pid, {:expire, token})
+    assert_receive {:"$gen_call", from, {:cancel, ^ref}}
+    GenServer.reply(from, :ok)
+    assert %{rest: :unloading} = :sys.get_state(pid)
+    next = next_session(ctx)
+    send(ctx.s.opts[:worker], {:"$gen_call", {pid, make_ref()}, {:cancel, ref}})
+    assert {:ok, %{"task_id" => b}} = Task.await(next, 30_000)
+    assert_receive {:coding_activity, _, ^b, :completed}, 15_000
+  end
+
+  test "a Send at the limit unloads a session that settled idle and has not rested yet", ctx do
+    settle? = &match?({:sql, :operation, [{:turn, {:settle, _, _, :idle}}]}, &1)
+    pending? = &match?({:sql, :operation, [{:journal, {:pending, _}}]}, &1)
+    rules = [{:after, settle?}, {:hold, pending?}]
+    relay = start_supervised!({Relay, {ctx.s.store, self(), rules}})
+    # The owner settled its turn idle; it rests only after the outcome it
+    # publishes next, which the relay holds.
+    id = start(%{ctx | s: %{ctx.s | store: relay}}, "codex", resident())["task_id"]
+    assert_receive {:held, ^relay, from, request}, 15_000
+    assert {_pid, nil} = owner(ctx, id)
+    next = next_session(ctx)
+    send(relay, {:deliver, from, request})
+    assert {:ok, %{"task_id" => b}} = Task.await(next, 30_000)
+    assert_receive {:coding_activity, _, ^b, :completed}, 15_000
+  end
+
+  test "revoked access or coding turned off unloads a retained session", ctx do
+    {_id, pid} = retained(ctx, resident())
+    ref = Process.monitor(pid)
+    :ok = Live.revoke(ctx.s.opts[:registry], :all)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+  end
+
+  test "a sign-out unloads only that profile's retained sessions", ctx do
+    {id, pid} = retained(ctx, resident())
+    ref = Process.monitor(pid)
+    s = ctx.s
+    :ok = Live.release(s.opts[:registry], {s.home, s.owner, "claude"})
+    assert %{rest: {:idle, _}} = :sys.get_state(pid)
+    assert {^pid, {:idle, _}} = owner(ctx, id)
+    :ok = Live.release(s.opts[:registry], {s.home, s.owner, "codex"})
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+  end
+
+  test "a kept session whose follow-up the store took after it stopped waiting unloads, and that turn ends",
+       ctx do
+    settle? = &match?({:sql, :operation, [{:turn, {:settle, _, _, :idle}}]}, &1)
+    begin? = &match?({:sql, :operation, [{:turn, {:begin, _}}]}, &1)
+    rules = [{:after, settle?}, {:hold, begin?}]
+    relay = start_supervised!({Relay, {ctx.s.store, self(), rules}})
+    relayed = %{ctx | s: %{ctx.s | store: relay}}
+    {id, pid} = retained(relayed, resident())
+    ref = Process.monitor(pid)
+
+    fields = %{
+      "intent" => "continue",
+      "task_id" => id,
+      "text" => "And the tax",
+      "expected_rev" => detail(ctx, id)["revision"]
+    }
+
+    follow_up = Task.async(fn -> turn(relayed, "codex", resident(), fields) end)
+    # The store commits the follow-up's begin after the owner stopped waiting.
+    assert_receive {:held, ^relay, from, request}, 15_000
+    send(relay, {:time_out, from, request})
+    assert {:error, _unanswered} = Task.await(follow_up, 30_000)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+    assert_receive {:coding_activity, _, ^id, :interrupted}, 15_000
+    assert %{"holder" => "idle", "last_result" => "stopped"} = detail(ctx, id)
+  end
+
+  test "a retained session whose owner is lost unconfirmed stays counted until proven gone",
+       ctx do
+    {_id, pid} = retained(ctx, resident())
+    %{r: %{thread_id: thread}, stream: %{pgid: pgid}} = :sys.get_state(pid)
+    worker = ctx.s.opts[:worker]
+    :ok = :sys.suspend(worker)
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+
+    assert {:ok, [[^thread, _, _, ^pgid, "test-boot"]]} =
+             MachineStore.operation(:fences, server: ctx.s.store)
+
+    :ok = :sys.resume(worker)
+  end
+
+  # Ends the running turn `id` with `result`, as its worker manager delivers it.
+  defp worker_exit(ctx, id, result) do
+    s = ctx.s
+    assert [{live, _}] = Registry.lookup(s.opts[:active], {s.home, s.executor_id, s.owner, id})
+    %{stream: %{ref: ref}} = :sys.get_state(live)
+    send(live, {:command_host_exit, ref, result})
+  end
+
+  test "a failure stored in a word the contract no longer has reaches the app as operation_failed",
+       ctx do
+    receipt = start(ctx, "claude", [:handshake, :started, {:read, "rest"}])
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :running}, 15_000
+    worker_exit(ctx, id, {:error, :input_stalled})
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+
+    # A turn an engine recorded before the contract closed its words.
+    {:ok, db} = Exqlite.Sqlite3.open(ctx.db)
+    sql = "UPDATE coding_turns SET failure='pool_backpressure' WHERE task_id='#{id}'"
+    :ok = Exqlite.Sqlite3.execute(db, sql)
+    :ok = Exqlite.Sqlite3.close(db)
+    details = request(ctx.s, "details", %{"task_id" => id})
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        send(self(), {:read, detail(ctx, id), Service.call(ctx.s, details)})
+      end)
+
+    assert_received {:read, opened, {:ok, %{"turns" => [turn]} = page}}
+    said = %{"failure" => "operation_failed"}
+    said = Map.put(said, "failure_message", Protocol.failure_message("operation_failed"))
+    assert Map.take(opened, ["failure", "failure_message"]) == said
+    assert Map.take(turn, ["failure", "failure_message"]) == said
+    assert WireSchema.errors(opened, WireSchema.ref("coding_open_result"), @schema) == []
+    assert WireSchema.errors(page, WireSchema.ref("coding_details_result"), @schema) == []
+    assert log =~ "pool_backpressure"
+  end
+
+  test "the worker's own reason for ending a turn reaches the turn's row", ctx do
+    receipt = start(ctx, "claude", [:handshake, :started, {:read, "rest"}])
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :running}, 15_000
+    worker_exit(ctx, id, {:error, {:subscriber_stalled, 2_097_300}})
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+    assert %{"last_result" => "failed", "failure" => "subscriber_stalled"} = detail(ctx, id)
+  end
+
+  test "a worker's reason the contract has no word for fails the turn operation_failed, and the log names it",
+       ctx do
+    receipt = start(ctx, "claude", [:handshake, :started, {:read, "rest"}])
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :running}, 15_000
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        worker_exit(ctx, id, {:error, :backpressure})
+        assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+      end)
+
+    assert %{"last_result" => "failed", "failure" => "operation_failed"} = view = detail(ctx, id)
+    assert view["failure_message"] == Protocol.failure_message("operation_failed")
+    assert log =~ "backpressure"
+  end
+
+  test "a CLI that exits without a result leaves its last words, redacted, in the log", ctx do
+    words = "error: unknown option '--permission-mode' (key sk-ant-api03-Zq8xVb2LmT4wRy7uNc5Pk1)"
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        receipt = start(ctx, "claude", [:handshake, :started, {:stderr, words}, {:exit, 3}])
+        id = receipt["task_id"]
+        assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+        assert %{"last_result" => "failed", "failure" => "incomplete_result"} = detail(ctx, id)
+      end)
+
+    assert log =~ "the CLI exited 3 without a result"
+    assert log =~ "error: unknown option '--permission-mode'"
+    refute log =~ "Zq8xVb2LmT4wRy7uNc5Pk1"
+  end
+
+  test "a cleanup the worker could not confirm leaves the turn unknown, in its words", ctx do
+    receipt = start(ctx, "claude", [:handshake, :started, {:read, "rest"}])
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :running}, 15_000
+    worker_exit(ctx, id, {:error, {:cleanup_unconfirmed, :process_group}})
+    assert_receive {:coding_activity, _, ^id, :unknown}, 15_000
+
+    assert %{
+             "last_result" => "unknown",
+             "failure" => "cleanup_unconfirmed",
+             "holder" => "unknown"
+           } =
+             detail(ctx, id)
+  end
+
+  # The running turn `id` with this test standing in for its worker: the
+  # owner's cancel comes here, and the real worker, suspended until the test
+  # resumes it, cannot confirm the CLI's end behind the test's back. Returns
+  # the owner, its stream's ref and its thread.
+  defp hosted(ctx, id) do
+    {pid, _} = owner(ctx, id)
+    test = self()
+    :ok = :sys.suspend(ctx.s.opts[:worker])
+    :sys.replace_state(pid, &put_in(&1.stream.host, test))
+    %{stream: %{ref: ref}, r: %{thread_id: thread}} = :sys.get_state(pid)
+    {pid, ref, thread}
+  end
+
+  # The agent's own event, as the worker delivers its output.
+  defp reports(pid, ref, event),
+    do: send(pid, {:command_host_data, ref, Jason.encode!(event) <> "\n"})
+
+  defp fenced?(ctx, thread) do
+    {:ok, rows} = MachineStore.operation(:fences, server: ctx.s.store)
+    Enum.any?(rows, &match?([^thread | _], &1))
+  end
+
+  test "a turn the agent ended keeps its outcome and words when its cleanup is unconfirmed, fenced",
+       ctx do
+    receipt = start(ctx, "claude", [:handshake, :started, {:read, "rest"}])
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :running}, 15_000
+    {pid, ref, thread} = hosted(ctx, id)
+    words = "Usage limit reached for this hour"
+    reports(pid, ref, %{"type" => "error", "code" => "rate_limited", "vendor_message" => words})
+    assert_receive {:"$gen_call", from, {:cancel, ^ref}}, 15_000
+    GenServer.reply(from, :ok)
+    send(pid, {:command_host_exit, ref, {:error, {:cleanup_unconfirmed, :process_group}}})
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+
+    assert %{"last_result" => "failed", "failure" => "rate_limited", "holder" => "unknown"} =
+             view = detail(ctx, id)
+
+    assert view["vendor_message"] == words
+    assert fenced?(ctx, thread)
+    :ok = :sys.resume(ctx.s.opts[:worker])
+  end
+
+  test "a turn the agent completed keeps that outcome when its worker cannot be asked to end it",
+       ctx do
+    receipt = start(ctx, "claude", [:handshake, :started, {:read, "rest"}])
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :running}, 15_000
+    {pid, ref, thread} = hosted(ctx, id)
+    reports(pid, ref, %{"type" => "result", "outcome" => "completed"})
+    assert_receive {:"$gen_call", from, {:cancel, ^ref}}, 15_000
+    GenServer.reply(from, {:error, :worker_unavailable})
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert %{"last_result" => "completed", "holder" => "unknown"} = detail(ctx, id)
+    assert fenced?(ctx, thread)
+    :ok = :sys.resume(ctx.s.opts[:worker])
+  end
+
+  # An idle session started cold again is not held by Fermix until the CLI
+  # binds it. An agent that fails before that, with its end unconfirmed,
+  # still leaves a process that may hold the session.
+  test "a turn that fails before its session is bound, its cleanup unconfirmed, leaves its holder unknown",
+       ctx do
+    {id, kept} = retained(ctx, resident())
+    %{rest: {:idle, token}} = :sys.get_state(kept)
+    unloaded = Process.monitor(kept)
+    send(kept, {:expire, token})
+    assert_receive {:DOWN, ^unloaded, :process, ^kept, :normal}, 15_000
+    assert %{"holder" => "idle", "revision" => rev} = detail(ctx, id)
+
+    # The new owner records its process group as its launch is answered;
+    # once it has served the test after that, it holds its stream.
+    dispatch? = &match?({:sql, :operation, [{:dispatch, _, _, _, _}]}, &1)
+    relay = start_supervised!({Relay, {ctx.s.store, self(), [{:hold, dispatch?}]}})
+    relayed = %{ctx | s: %{ctx.s | store: relay}}
+    fields = %{"intent" => "continue", "task_id" => id, "expected_rev" => rev}
+    assert {:ok, _} = turn(relayed, "codex", [{:read, "init"}, {:read, "rest"}], fields)
+    assert_receive {:held, ^relay, from, request}, 15_000
+    {owner, _} = owner(ctx, id)
+    send(relay, {:deliver, from, request})
+    assert %{stream: %{ref: _}, bound: false} = :sys.get_state(owner)
+    {pid, ref, thread} = hosted(ctx, id)
+    words = "no rollout found for thread id thread-A"
+    reports(pid, ref, %{"type" => "error", "code" => "native_error", "vendor_message" => words})
+    assert_receive {:"$gen_call", from, {:cancel, ^ref}}, 15_000
+    GenServer.reply(from, :ok)
+    send(pid, {:command_host_exit, ref, {:error, {:cleanup_unconfirmed, :process_group}}})
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+
+    assert %{"last_result" => "failed", "failure" => "native_error", "holder" => "unknown"} =
+             detail(ctx, id)
+
+    assert fenced?(ctx, thread)
+    :ok = :sys.resume(ctx.s.opts[:worker])
+  end
+
+  test "a Stop while the worker is still starting is answered at once and ends the turn", ctx do
+    worker = ctx.s.opts[:worker]
+    :ok = :sys.suspend(worker)
+    receipt = start(ctx, "claude", [:handshake, :started, {:read, "rest"}])
+    id = receipt["task_id"]
+
+    stop =
+      request(ctx.s, "cancel", %{
+        "task_id" => id,
+        "turn_id" => receipt["turn_id"],
+        "expected_rev" => detail(ctx, id)["revision"]
+      })
+
+    assert {:ok, %{"status" => "stopping"}} = Service.call(ctx.s, stop)
+    :ok = :sys.resume(worker)
+    assert_receive {:coding_activity, _, ^id, :interrupted}, 15_000
+    assert %{"last_result" => "stopped", "failure" => "owner_stop"} = detail(ctx, id)
+  end
+
+  test "a CLI that never answers its opening handshake fails the turn at a bound", ctx do
+    receipt = start(ctx, "claude", [{:read, "opened"}, {:read, "rest"}])
+    id = receipt["task_id"]
+    s = ctx.s
+    assert [{live, _}] = Registry.lookup(s.opts[:active], {s.home, s.executor_id, s.owner, id})
+    %{handshake: token} = :sys.get_state(live)
+    send(live, {:handshake, token})
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+    assert %{"last_result" => "failed", "failure" => "handshake_timeout"} = detail(ctx, id)
+  end
+
+  test "a steer before the native turn starts, or to an agent that takes none, is refused" do
+    s = %{
+      r: %{turn_id: "turn"},
+      c: %{agent: "codex"},
+      steer: true,
+      stopping: false,
+      outcome: nil,
+      bound: true,
+      started: false,
+      cards: %{}
+    }
+
+    steer = %{"type" => "coding_steer", "text" => "early", "expected_rev" => 1}
+
+    assert {:reply, {:error, :steering_unavailable}, ^s} =
+             Live.handle_call({:control, "actor", "turn", steer}, {self(), make_ref()}, s)
+
+    fixed = %{s | steer: false, started: true}
+
+    assert {:reply, {:error, :steering_unavailable}, ^fixed} =
+             Live.handle_call({:control, "actor", "turn", steer}, {self(), make_ref()}, fixed)
+  end
+end

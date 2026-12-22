@@ -25,6 +25,25 @@ defmodule FermixOpik.AggregationTest do
   defp span_named(spans, name), do: Enum.find(spans, &(&1.name == name))
   defp spans_of_type(spans, type), do: Enum.filter(spans, &(&1[:type] == type))
 
+  test "Code delivery points never reopen a completed turn or export a notice body" do
+    meta = %{
+      phase: :accepted,
+      notice_id: "opaque",
+      revision: 3,
+      attempts: 1,
+      pairing: "private",
+      device: "private",
+      message: "private",
+      session_id: "finished"
+    }
+
+    {state, closed} = run([{[:fermix, :code, :notice], %{count: 1}, meta}])
+    assert [%{trace: %{name: "code_notice:accepted", metadata: data}, spans: []}] = closed
+    assert data.notice_id == "opaque" and data.revision == 3
+    refute inspect(closed) =~ "private"
+    assert state == Aggregation.new(project: "fermix", ttl_ms: 120_000)
+  end
+
   describe "spans arriving after their trace shipped" do
     test "a late draft-stream seal is dropped, not turned into an empty second root" do
       # Observed live: a fast turn closed at 21:50:55 and its `stream:open` /
@@ -1920,6 +1939,38 @@ defmodule FermixOpik.AggregationTest do
     assert trace.name == "computer_history_rollup"
   end
 
+  test "a project-summary call and a Code dictation are their own kinds, not subagents" do
+    # Both are headless single provider calls with no bookend events: the
+    # provider span creates the session, so the kind rides the id prefix
+    # (`Coding.Home.BriefBatch`, `Coding.Home.Dictation`).
+    {state, closed} =
+      run([
+        {[:fermix, :provider, :call], %{duration_ms: 700},
+         %{
+           provider: :openai,
+           model: "gpt-5.5",
+           status: :ok,
+           agent: "code_brief",
+           session_id: "code_brief_5d41402abc4b2a76b9719d911017c592",
+           tokens: %{prompt: 900, completion: 30}
+         }},
+        {[:fermix, :provider, :call], %{duration_ms: 1_100},
+         %{
+           provider: :openai,
+           model: "gpt-4o-transcribe",
+           status: :ok,
+           agent: "code_dictation",
+           session_id: "dictation_7d793037a0760186574b0282f2f435e7",
+           tokens: %{}
+         }}
+      ])
+
+    assert closed == []
+    traces = state.traces |> Map.values() |> Map.new(&{&1.tags, &1.name})
+    # The agent name already says what each is: no kind prefix on top.
+    assert traces == %{["code_brief"] => "code_brief", ["code_dictation"] => "code_dictation"}
+  end
+
   test "a soul-curation draft's synthetic command parent keeps it a standalone root" do
     # The draft's parent_session is the originating command id (never a registered
     # turn session), so it resolves to its own root trace — correlatable but
@@ -2282,6 +2333,54 @@ defmodule FermixOpik.AggregationTest do
     {_state, drained} = Aggregation.drain(state)
     assert [%{trace: trace}] = drained
     refute Map.has_key?(trace, :thread_id)
+  end
+
+  test "a Code root whose owner disappeared is flushed once without imposing a live timeout" do
+    owner = Task.async(fn -> :done end)
+    assert :done = Task.await(owner)
+    ref = Process.monitor(owner.pid)
+    assert_receive {:DOWN, ^ref, :process, _, _}
+
+    event = %{
+      rail: "code",
+      session_id: "harness_code_lost",
+      run_id: "code_lost",
+      vendor: "codex",
+      code_owner: owner.pid
+    }
+
+    {state, []} = run([{[:fermix, :harness, :run_start], %{}, event}])
+    assert {state, [result]} = Aggregation.sweep(state, 604_800_000_000)
+    assert result.trace.name == "code:codex"
+    refute inspect(result) =~ "code_owner"
+    assert {_, []} = Aggregation.sweep(state, 604_801_000_000)
+  end
+
+  test "the Code root stays open while awaiting a decision and omits any caller content" do
+    event = %{
+      rail: "code",
+      code_owner: self(),
+      session_id: "harness_code_123",
+      run_id: "code_123",
+      origin_kind: "review",
+      vendor: "codex",
+      input: "sensitive instruction",
+      output: "sensitive output",
+      status: "completed"
+    }
+
+    {state, []} = run([{[:fermix, :harness, :run_start], %{}, event}])
+    assert {state, []} = Aggregation.sweep(state, 604_800_000_000)
+
+    assert {_, [result]} =
+             Aggregation.apply_event(state, [:fermix, :harness, :run_complete], %{}, event, %{
+               at: ~U[2026-06-10 12:00:00.000Z],
+               mono: 691_200_000_000
+             })
+
+    assert result.trace.name == "code:codex"
+    refute inspect(result) =~ "sensitive"
+    assert result.trace.metadata.origin_kind == "review"
   end
 
   test "a harness run is its own root trace, correlated to the turn but never nested" do

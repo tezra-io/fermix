@@ -35,6 +35,7 @@ defmodule FermixCore.Capabilities.UntrustedContent do
   alias FermixCore.Checklists.Render, as: ChecklistRender
   alias FermixCore.Tools.ChecklistEdit
   alias FermixCore.Tools.ChecklistRead
+  alias FermixCore.Tools.CodingBrief
   alias FermixCore.Tools.GetCodingRun
   alias FermixCore.Tools.GetJobRun
   alias FermixCore.Tools.ListCues
@@ -101,7 +102,7 @@ defmodule FermixCore.Capabilities.UntrustedContent do
   # History's summaries of the pages and documents the owner had open, which
   # other people wrote. `ComputerHistory.Recall` frames them itself, so the tool
   # is not `external?/1`, but what it returns is outside content all the same.
-  @screen_text_modules [RecallActivity]
+  @screen_text_modules [CodingBrief, RecallActivity]
 
   # The words an attachment's kind is named by in a confirmation prompt. Never
   # the sender's file name: that prompt quotes no sender.
@@ -129,6 +130,7 @@ defmodule FermixCore.Capabilities.UntrustedContent do
 
   @doc "Whether a capability's output is external/attacker-controllable content."
   @spec external?(Capability.t()) :: boolean()
+  def external?(%Capability{metadata: %{tool_module: CodingBrief}}), do: true
   def external?(%Capability{kind: :mcp}), do: true
   def external?(%Capability{policy_class: :network}), do: true
   # Screenshots/UI text from computer-use are attacker-controllable surfaces

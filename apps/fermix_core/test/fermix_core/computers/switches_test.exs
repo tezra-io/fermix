@@ -60,13 +60,14 @@ defmodule FermixCore.Computers.SwitchesTest do
     # recorder's own setting) and none for what reaches the server from the
     # computer. A key an earlier engine wrote is read once, by the boot's
     # upgrade, and nowhere else.
-    test "the switches are the master, the review and five, and nothing else loads" do
+    test "the switches are the master, the review and six, and nothing else loads" do
       assert Switches.switches() == [
                :files_and_shell,
                :browser,
                :computer_use,
                :imessage,
-               :places
+               :places,
+               :coding
              ]
 
       for gone <- ~w(files shell history voice attachments accessory notifications camera) do

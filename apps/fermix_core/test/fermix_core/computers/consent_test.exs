@@ -151,7 +151,8 @@ defmodule FermixCore.Computers.ConsentTest do
              browser: true,
              computer_use: true,
              imessage: true,
-             places: true
+             places: true,
+             coding: false
            ]
 
     # History is the recorder's own: proposed where it records, never written.

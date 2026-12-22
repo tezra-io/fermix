@@ -37,10 +37,13 @@ defmodule FermixCore.MixProject do
       {:burrito, "~> 1.5"},
       {:exqlite, "~> 0.36.0"},
       {:anubis_mcp, "~> 2.0.0"},
+      # The pinned macOS FSEvents listener for opted-in local session stores.
+      {:file_system, "~> 1.1"},
       {:floki, "~> 0.36"},
       {:jason, "~> 1.4"},
       {:compux, github: "tezra-io/compux", ref: "ff990b5814650eb91f30e81b73fefdc662370011"},
       # Native kill(2) process-group shim used by the command-sweep (ProcessGroup).
+      {:fermix_coding, in_umbrella: true, runtime: false},
       {:fermix_nif, in_umbrella: true},
       # The cue door (M60 §6.7): a loopback Bandit listener with a Plug router,
       # inside `Cues.Supervisor`, so it exists under `--no-web` too.

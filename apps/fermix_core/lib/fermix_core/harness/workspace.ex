@@ -9,10 +9,8 @@ defmodule FermixCore.Harness.Workspace do
     * a directory inside a git worktree → `git rev-parse --show-toplevel`, whose
       output is git's own physical (symlink-resolved) path;
     * a directory outside any git worktree → the `Path.expand`-normalized cwd
-      itself (`.`/`..`/`~` collapsed). This is NOT symlink-resolved, so two
-      symlink aliases of one non-git directory (e.g. macOS `/tmp` vs
-      `/private/tmp`) take distinct lock roots — the narrower guarantee accepted
-      for the non-repo class, where the harness is not expected to run.
+      itself. The machine admission transaction gets the physical paths of
+      all roots, so aliases of one directory contend even outside Git.
 
   A git spawn failure or timeout is never guessed around: it returns
   `{:error, {:git_failed, reason}}` and the caller fails loud.
@@ -23,9 +21,30 @@ defmodule FermixCore.Harness.Workspace do
   """
 
   alias FermixCore.CommandRunner
+  alias FermixCore.Sandbox.PathPolicy
   alias FermixCore.Tools.GitCommand
 
   @rev_parse_timeout_ms 5_000
+
+  @doc "Resolve each writable path before acquiring the machine lease, including non-git aliases."
+  @spec physical_roots([String.t()]) :: {:ok, [String.t()]} | {:error, term()}
+  def physical_roots(roots) when is_list(roots) and length(roots) <= 128 do
+    case Enum.reduce_while(roots, [], &physical_root/2) do
+      {:error, reason} -> {:error, reason}
+      paths -> {:ok, paths |> Enum.reverse() |> Enum.uniq()}
+    end
+  end
+
+  def physical_roots(_roots), do: {:error, :invalid_roots}
+
+  defp physical_root("/" <> _ = root, paths) do
+    case PathPolicy.resolve_links(root) do
+      {:ok, physical} -> {:cont, [physical | paths]}
+      {:error, reason} -> {:halt, {:error, {:invalid_root, reason}}}
+    end
+  end
+
+  defp physical_root(_root, _paths), do: {:halt, {:error, :invalid_root}}
 
   @spec lock_root(String.t()) :: {:ok, String.t()} | {:error, term()}
   def lock_root(cwd) when is_binary(cwd), do: lock_root(cwd, [])

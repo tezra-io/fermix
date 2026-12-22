@@ -1,18 +1,19 @@
 defmodule FermixCore.Harness.Ledger do
   @moduledoc """
-  Public face over the `harness_runs` table.
-
-  The ledger owns run-id generation and reads `FermixCore.Harness.Config`, then
-  delegates every persistence operation to `FermixCore.Memory.Repo` (the single
-  serialized SQLite owner). Keeping config reads here leaves the Repo
-  config-free: admission passes the current `max_active` in explicitly.
+  Coordinates one-shot work. The machine owns admission, native session
+  identity and the outcome. The primary keeps the route, continuation and
+  delivery projection. Neither side needs the user's prompt for recovery.
 
   A run id is `"hr_"` followed by 12 lowercase hex characters (6 random bytes).
   Uniqueness is by the table's primary key; a caller may pin an id in `attrs`
   (reconciliation, tests) and the ledger keeps it.
   """
 
+  alias FermixCore.Coding.Home.Cutover
+  alias FermixCore.Coding.Store.OneShot
   alias FermixCore.Harness.Config
+  alias FermixCore.Harness.MachineStore
+  alias FermixCore.Harness.Workspace
   alias FermixCore.Memory.Repo
 
   @id_prefix "hr_"
@@ -37,25 +38,120 @@ defmodule FermixCore.Harness.Ledger do
   @doc """
   Atomically admits a run, assigning a fresh id when `attrs` has none.
 
-  Reads `Config.max_active/0` and passes it to the Repo's `BEGIN IMMEDIATE`
+  Reads `Config.max_active/0` and passes it to the machine’s `BEGIN IMMEDIATE`
   admission. Returns `{:error, :max_active}` at capacity or
   `{:error, {:workspace_locked, root}}` when an active run already holds a lock
-  root.
+  root, or `{:error, {:workspace_busy_elsewhere, root}}` when a coding agent in
+  another app is working in one.
   """
   @spec admit(map(), keyword()) ::
           {:ok, map()}
           | {:error,
              :max_active
              | {:workspace_locked, String.t()}
+             | {:workspace_busy_elsewhere, String.t()}
              | {:invalid_admit_status, term()}
              | term()}
   def admit(attrs, opts \\ []) when is_map(attrs) and is_list(opts) do
-    with :ok <- ensure_admit_status(attrs) do
-      attrs
-      |> Map.put_new_lazy(:id, &generate_id/0)
-      |> Repo.admit_harness_run(Config.max_active(), opts)
+    with :ok <- ensure_admit_status(attrs),
+         {:ok, roots} <- Workspace.physical_roots(attrs.lock_roots),
+         {:ok, context} <- Cutover.ensure(opts) do
+      run = Map.put_new_lazy(attrs, :id, &generate_id/0)
+      claim = OneShot.claim(run, context.home, Config.max_active())
+      reserve(context, run, %{claim | roots: roots}, opts)
     end
   end
+
+  defp reserve(context, run, claim, opts) do
+    with {:ok, :claimed} <- Repo.coding({:claim_run, context, claim}, opts) do
+      case machine(context, {:start, run, claim}) do
+        {:ok, :reserved} -> publish(context, run, opts)
+        {:error, {:store_unavailable, _}} = unknown -> unknown
+        {:error, reason} -> reject(run.id, reason, opts)
+      end
+    end
+  end
+
+  defp publish(context, run, opts) do
+    case Repo.admit_harness_run(run, context.executor_id, opts) do
+      {:ok, row} ->
+        {:ok, row}
+
+      {:error, reason} ->
+        with {:ok, _} <- machine(context, {:finish, run.id, "blocked", "admission_failed"}) do
+          reject(run.id, reason, opts)
+        end
+    end
+  end
+
+  defp reject(id, reason, opts) do
+    with {:ok, :rejected} <- Repo.coding({:reject_run, id}, opts), do: {:error, reason}
+  end
+
+  @doc """
+  Before the Manager accepts work, close unacknowledged one-shot admissions.
+  Pending means the home transaction that permits dispatch never committed.
+  A published run is absent from this query and follows normal recovery.
+  """
+  @spec recover_pending(keyword()) :: :ok | {:error, term()}
+  def recover_pending(opts) when is_list(opts) do
+    case Repo.coding(:pending_run_count, opts) do
+      {:ok, 0} ->
+        :ok
+
+      {:ok, count} ->
+        with {:ok, context} <- Cutover.ensure(opts), do: recover_rows(count, context, opts)
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # Successful rows leave the pending set. Bound the scan by its initial
+  # size, and leave claims owned by other computers with those computers.
+  defp recover_rows(0, _, _), do: :ok
+
+  defp recover_rows(remaining, context, opts) do
+    with {:ok, rows} <-
+           Repo.coding({:pending_runs, context.executor_id, min(remaining, 128)}, opts),
+         :ok <- Enum.reduce_while(rows, :ok, fn [id], :ok -> recover_row(id, context, opts) end) do
+      if rows == [], do: :ok, else: recover_rows(remaining - length(rows), context, opts)
+    end
+  end
+
+  defp recover_row(id, context, opts) do
+    case machine(context, {:finish, id, "blocked", "not_dispatched"}) do
+      {:ok, {:recorded, "blocked"}} -> discard_pending(id, opts)
+      {:error, :not_found} -> discard_pending(id, opts)
+      {:error, reason} -> {:halt, {:error, reason}}
+      {:ok, _other} -> {:halt, {:error, :unexpected_outcome}}
+    end
+  end
+
+  defp discard_pending(id, opts) do
+    case Repo.coding({:reject_run, id}, opts) do
+      {:ok, :rejected} -> {:cont, :ok}
+      {:error, reason} -> {:halt, {:error, reason}}
+    end
+  end
+
+  @spec lease(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def lease(run_id, opts) when is_binary(run_id) and is_list(opts) do
+    with {:ok, context} <- Cutover.for_run(run_id, opts) do
+      {:ok, Map.merge(context, %{holder: run_id, generation: run_id})}
+    end
+  end
+
+  @doc "Resolve the original chat or scheduled job's own thread before constructing vendor arguments."
+  @spec resolve_resume(map(), String.t() | :latest, keyword()) ::
+          {:ok, String.t() | :latest} | {:error, term()}
+  def resolve_resume(attrs, ref, opts \\ [])
+      when is_map(attrs) and (is_binary(ref) or ref == :latest) and is_list(opts) do
+    with {:ok, context} <- Cutover.ensure(opts), do: machine(context, {:resume, attrs, ref})
+  end
+
+  defp machine(context, op),
+    do: MachineStore.operation({:one_shot, context.executor_id, op}, server: context.store)
 
   @doc """
   Terminalizes a run, releasing its workspace locks. `fields` carries the
@@ -72,11 +168,22 @@ defmodule FermixCore.Harness.Ledger do
   def terminalize(id, status, fields \\ %{}, opts \\ [])
       when is_binary(id) and is_binary(status) and is_map(fields) and is_list(opts) do
     if status in @terminal_statuses do
-      Repo.terminalize_harness_run(id, status, fields, opts)
+      with {:ok, context} <- Cutover.for_run(id, opts),
+           {:ok, {:recorded, actual}} <-
+             machine(
+               context,
+               {:finish, id, status, fields[:reason], fields[:vendor_config_changes]}
+             ) do
+        recorded = outcome_fields(status, actual, fields)
+        Repo.terminalize_harness_run(id, actual, recorded, opts)
+      end
     else
       {:error, {:invalid_terminal_status, status}}
     end
   end
+
+  defp outcome_fields(status, status, fields), do: fields
+  defp outcome_fields(_requested, _durable, _fields), do: %{}
 
   @spec get(String.t(), keyword()) :: {:ok, map()} | {:error, :not_found | term()}
   def get(id, opts \\ []) when is_binary(id) and is_list(opts) do
@@ -113,7 +220,14 @@ defmodule FermixCore.Harness.Ledger do
   """
   @spec unresolved_vendor_config(keyword()) :: {:ok, [map()]} | {:error, term()}
   def unresolved_vendor_config(opts \\ []) when is_list(opts) do
-    Repo.unresolved_harness_vendor_config(opts)
+    # The home row supplies the chat notification. Code can already have
+    # reviewed the same change on this executor. Never infer acceptance
+    # from a missing machine row or another computer's copy.
+    with {:ok, [_ | _] = rows} <- Repo.unresolved_harness_vendor_config(opts),
+         {:ok, ctx} <- Cutover.ensure(opts),
+         {:ok, done} <- config(ctx, {:resolved_runs, Enum.map(rows, & &1.id)}) do
+      {:ok, Enum.reject(rows, &MapSet.member?(done, &1.id))}
+    end
   end
 
   @doc """
@@ -123,8 +237,16 @@ defmodule FermixCore.Harness.Ledger do
   @spec clear_vendor_config(String.t(), keyword()) ::
           {:ok, map()} | {:error, :not_found | term()}
   def clear_vendor_config(id, opts \\ []) when is_binary(id) and is_list(opts) do
-    Repo.update_harness_run(id, %{vendor_config_cleared_at: DateTime.utc_now()}, opts)
+    decision = Keyword.get(opts, :resolution, :accepted)
+
+    with {:ok, _run} <- get(id, opts),
+         {:ok, ctx} <- Cutover.ensure(opts),
+         {:ok, _} <- config(ctx, {:resolve_run, id, decision}) do
+      Repo.update_harness_run(id, %{vendor_config_cleared_at: DateTime.utc_now()}, opts)
+    end
   end
+
+  defp config(ctx, op), do: MachineStore.operation({:config_review, op}, server: ctx.store)
 
   @doc """
   Records the vendor session id once the harness reports it (resume handle).
@@ -133,7 +255,10 @@ defmodule FermixCore.Harness.Ledger do
           {:ok, map()} | {:error, :not_found | term()}
   def record_session(id, vendor_session_id, opts \\ [])
       when is_binary(id) and is_binary(vendor_session_id) and is_list(opts) do
-    Repo.update_harness_run(id, %{vendor_session_id: vendor_session_id}, opts)
+    with {:ok, context} <- Cutover.for_run(id, opts),
+         {:ok, :recorded} <- machine(context, {:session, id, vendor_session_id}) do
+      Repo.update_harness_run(id, %{vendor_session_id: vendor_session_id}, opts)
+    end
   end
 
   @doc """
@@ -144,7 +269,10 @@ defmodule FermixCore.Harness.Ledger do
   """
   @spec mark_running(String.t(), keyword()) :: {:ok, map()} | {:error, :not_found | term()}
   def mark_running(id, opts \\ []) when is_binary(id) and is_list(opts) do
-    Repo.mark_harness_run_running(id, opts)
+    with {:ok, context} <- Cutover.for_run(id, opts),
+         {:ok, :recorded} <- machine(context, {:progress, id, "running"}) do
+      Repo.mark_harness_run_running(id, opts)
+    end
   end
 
   @doc """
@@ -169,7 +297,10 @@ defmodule FermixCore.Harness.Ledger do
           {:ok, map()} | {:error, :not_found | term()}
   def mark_polling(id, fields, opts \\ [])
       when is_binary(id) and is_map(fields) and map_size(fields) > 0 and is_list(opts) do
-    Repo.promote_harness_run_polling(id, fields, opts)
+    with {:ok, context} <- Cutover.for_run(id, opts),
+         {:ok, :recorded} <- machine(context, {:progress, id, "polling"}) do
+      Repo.promote_harness_run_polling(id, fields, opts)
+    end
   end
 
   @doc """

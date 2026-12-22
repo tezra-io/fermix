@@ -52,7 +52,7 @@ defmodule FermixCore.Management.Router do
   # Operations whose contract is "no input at all". Every other method declares
   # its own parameter set, so an unexpected key is refused rather than ignored.
   @no_param_methods ~w(
-    hello overview.get setup.session.create lifecycle.prepare lifecycle.prepare_restart
+    hello overview.get setup.session.create lifecycle.prepare
     diagnostics.build setup.state.get
     settings.sections job.list plugins.list meetings.signin.start
     computer_use.grant.start computer_use.permissions.get mobile.status mobile.pair.start
@@ -65,15 +65,15 @@ defmodule FermixCore.Management.Router do
   @doctor_session_params ~w(session_id)
   @doctor_start_params ~w(scope)
   @doctor_scopes %{"local" => :local, "network" => :network}
-  @settings_get_params ~w(section)
-  @settings_apply_params ~w(section values)
+  @settings_get_params ~w(section coding_v)
+  @settings_apply_params ~w(section values coding_v)
   # The section an outside edit was refused for (M97 §19.3): it names the
   # machine whose settings are read again.
   @settings_reload_params ~w(section)
   @secret_set_params ~w(id value)
   @secret_clear_params ~w(id)
   @detect_params ~w(targets)
-  @coding_agents_check_params ~w(vendors)
+  @coding_agents_check_params ~w(vendors coding_v executor_id)
   @coding_agents ~w(codex claude)
   @job_id_params ~w(job_id)
   @provider_params ~w(provider)
@@ -203,9 +203,12 @@ defmodule FermixCore.Management.Router do
   # The owner's own restart (M94 §12): the same drain window, refused while a
   # phone call is in progress. An update, a move or a disable takes
   # `lifecycle.prepare`, which no call holds.
-  defp route_known("lifecycle.prepare_restart", %{}, opts) do
+  defp route_known("lifecycle.prepare_restart", params, opts) do
     phone_calls = opts |> operation_opts() |> Keyword.get(:phone_calls, [])
-    with :ok <- PhoneCalls.check_restart(phone_calls), do: lifecycle_prepare(opts)
+
+    with {:ok, mode} <- restart_input(params),
+         :ok <- restart_admitted(mode, phone_calls),
+         do: lifecycle_prepare(opts, mode)
   end
 
   defp route_known("lifecycle.commit", params, opts), do: lifecycle_release(:commit, params, opts)
@@ -600,9 +603,20 @@ defmodule FermixCore.Management.Router do
   defp coding_agents_check(params, opts) do
     with :ok <- reject_unknown_params(params, @coding_agents_check_params),
          {:ok, vendors} <- fetch_coding_agents(params) do
-      operation_result(Detect.check_agents(vendors, operation_opts(opts)))
+      check_on_executor(params, vendors, operation_opts(opts))
     end
   end
+
+  defp check_on_executor(%{"coding_v" => 1, "executor_id" => id}, vendors, opts)
+       when is_binary(id) and byte_size(id) in 1..128,
+       do: operation_result(Detect.check_code(vendors, id, opts))
+
+  defp check_on_executor(%{"coding_v" => 1}, _vendors, _opts), do: invalid_params("executor_id")
+  defp check_on_executor(%{"coding_v" => _}, _vendors, _opts), do: invalid_params("coding_v")
+  defp check_on_executor(%{"executor_id" => _}, _vendors, _opts), do: invalid_params("coding_v")
+
+  defp check_on_executor(_params, vendors, opts),
+    do: operation_result(Detect.check_agents(vendors, opts))
 
   # Every agent when none is named; a named list is non-empty, known and
   # without repeats.
@@ -1155,8 +1169,9 @@ defmodule FermixCore.Management.Router do
     reader = Keyword.get(opts, :settings_reader, &Settings.get/2)
 
     with {:ok, section} <- fetch_section(params, @settings_get_params),
-         {:ok, plain} <- here(section, opts) do
-      case reader.(plain, settings_opts(opts)) do
+         {:ok, plain} <- here(section, opts),
+         {:ok, settings} <- coding_settings(plain, params, opts) do
+      case reader.(plain, settings) do
         {:ok, view} -> {:ok, ComputerSettings.own_view(view, section, settings_opts(opts))}
         {:error, {:unknown_section, _section}} -> invalid_params("section")
       end
@@ -1169,9 +1184,10 @@ defmodule FermixCore.Management.Router do
     with :ok <- reject_unknown_params(params, @settings_apply_params),
          {:ok, section} <- fetch_section(params, @settings_apply_params),
          {:ok, plain} <- here(section, opts),
+         {:ok, settings} <- coding_settings(plain, params, opts),
          {:ok, values} <- fetch_values(params) do
       moving = moving_from_computer(section, values, opts)
-      result = writer.(plain, values, settings_opts(opts))
+      result = writer.(plain, values, settings)
       :ok = said_from_computer(result, moving, opts)
 
       result
@@ -1378,6 +1394,13 @@ defmodule FermixCore.Management.Router do
     end
   end
 
+  defp coding_settings(section, %{"coding_v" => 1}, opts)
+       when section in ["harness", "harness_machine", "computer"],
+       do: {:ok, Keyword.put(settings_opts(opts), :coding_v, 1)}
+
+  defp coding_settings(_section, %{"coding_v" => _}, _opts), do: invalid_params("coding_v")
+  defp coding_settings(_section, _params, opts), do: {:ok, settings_opts(opts)}
+
   defp settings_opts(opts),
     do: Keyword.take(opts, [:snapshot, :supervised, :macos?, :computer?, :server_primary?])
 
@@ -1468,8 +1491,32 @@ defmodule FermixCore.Management.Router do
     end
   end
 
-  defp lifecycle_prepare(opts) do
-    case Lifecycle.prepare(lifecycle_opts(opts)) do
+  defp restart_input(params) when map_size(params) == 0, do: {:ok, :ordinary}
+  defp restart_input(%{"coding_v" => 1} = params) when map_size(params) == 1, do: {:ok, :preview}
+
+  defp restart_input(%{"coding_v" => 1, "choice" => choice, "revision" => rev} = params)
+       when map_size(params) == 3 and is_binary(rev) and byte_size(rev) == 43 and
+              choice in ~w(defer now cancel) do
+    {:ok, {Map.fetch!(%{"defer" => :defer, "now" => :now, "cancel" => :cancel}, choice), rev}}
+  end
+
+  defp restart_input(_), do: {:error, :invalid_params, %{"method" => "lifecycle.prepare_restart"}}
+
+  defp restart_admitted({:cancel, _}, _), do: :ok
+  defp restart_admitted(_, opts), do: PhoneCalls.check_restart(opts)
+
+  defp lifecycle_prepare(opts, mode \\ :ordinary) do
+    server = lifecycle_opts(opts)
+
+    result =
+      if mode == :ordinary,
+        do: Lifecycle.prepare(server),
+        else: Lifecycle.prepare_restart(mode, server)
+
+    case result do
+      {:ok, %{"status" => _} = reply} ->
+        {:ok, reply}
+
       {:ok, %{lease_id: lease_id, ttl_ms: ttl_ms}} ->
         {:ok, %{"lease_id" => lease_id, "ttl_ms" => ttl_ms}}
 
@@ -1494,6 +1541,9 @@ defmodule FermixCore.Management.Router do
     case result do
       {:ok, %{lease_id: id, status: status}} ->
         {:ok, %{"lease_id" => id, "status" => Atom.to_string(status)}}
+
+      {:error, :busy} ->
+        {:error, :busy, %{"operation" => "lifecycle"}}
 
       {:error, reason} when reason in [:lease_expired, :unknown_lease] ->
         {:error, reason, %{"lease_id" => lease_id}}

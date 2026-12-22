@@ -66,6 +66,9 @@ defmodule FermixChannels.Desktop.Companion do
        device_id: device_id,
        registry: registry,
        kind: kind,
+       code_pairing: Keyword.get(opts, :code_pairing),
+       coding?: Keyword.get(opts, :coding?, false),
+       code_channel: nil,
        standing: Map.get(context, :standing, :current),
        session: Map.get(context, :session),
        endpoint: Keyword.get(opts, :endpoint, Endpoint),
@@ -79,9 +82,9 @@ defmodule FermixChannels.Desktop.Companion do
   end
 
   @impl true
-  def handle_event("companion_open", %{"channel" => channel}, _payload, state) do
+  def handle_event("companion_open", %{"channel" => channel} = header, _payload, state) do
     if Versions.served?(state.standing),
-      do: {:ok, open(channel, prune(state))},
+      do: {:ok, open(channel, header["scope"], prune(state))},
       else: {:ok, close(state, channel, @settings_only_sentence)}
   end
 
@@ -119,26 +122,30 @@ defmodule FermixChannels.Desktop.Companion do
     Enum.each(state.channels, fn {_channel, pump} -> stop_pump(state, pump) end)
   end
 
-  defp open(channel, %{kind: :phone} = state) do
-    if map_size(state.channels) >= 1,
+  defp open(channel, _scope, %{channels: channels} = state) when is_map_key(channels, channel),
+    do: close(state, channel, "That channel is already open.")
+
+  defp open(channel, "code", %{kind: :phone, coding?: true, code_channel: nil} = state),
+    do: start_pump(channel, :code, state)
+
+  defp open(channel, "code", %{kind: :phone} = state),
+    do: close(state, channel, "This phone cannot open another coding channel.")
+
+  defp open(channel, nil, %{kind: :phone} = state) do
+    if Enum.any?(Map.keys(state.channels), &(&1 != state.code_channel)),
       do: close(state, channel, "One list channel is open from this phone."),
-      else: start_pump(channel, state)
+      else: start_pump(channel, :lists, state)
   end
 
-  defp open(channel, state) do
-    cond do
-      Map.has_key?(state.channels, channel) ->
-        close(state, channel, "That channel is already open.")
-
-      map_size(state.channels) >= @max_channels ->
-        close(state, channel, "Four chats are already open from this desktop.")
-
-      true ->
-        start_pump(channel, state)
-    end
+  defp open(channel, scope, %{kind: :desktop} = state) when scope in [nil, "code"] do
+    if map_size(state.channels) >= @max_channels,
+      do: close(state, channel, "Four chats are already open from this desktop."),
+      else: start_pump(channel, if(scope == "code", do: :code, else: :all), state)
   end
 
-  defp start_pump(channel, state) do
+  defp open(channel, _other, state), do: close(state, channel, "This channel is unavailable.")
+
+  defp start_pump(channel, scope, state) do
     opts = [
       device_id: state.device_id,
       channel: channel,
@@ -148,12 +155,15 @@ defmodule FermixChannels.Desktop.Companion do
       supervisor: state.supervisor,
       socket_dir: state.socket_dir,
       kind: state.kind,
+      code_pairing: state.code_pairing,
+      scope: scope,
       session: state.session
     ]
 
     case DynamicSupervisor.start_child(state.supervisor, {CompanionPump, opts}) do
       {:ok, pump} ->
-        %{state | channels: Map.put(state.channels, channel, pump)}
+        code = if scope == :code, do: channel, else: state.code_channel
+        %{state | channels: Map.put(state.channels, channel, pump), code_channel: code}
 
       {:error, reason} ->
         Logger.error("desktop companion: channel #{channel} did not open: #{inspect(reason)}")
@@ -162,11 +172,11 @@ defmodule FermixChannels.Desktop.Companion do
   end
 
   # A pump that died without saying so no longer holds its channel.
-  defp prune(state),
-    do: %{
-      state
-      | channels: Map.filter(state.channels, fn {_channel, pump} -> Process.alive?(pump) end)
-    }
+  defp prune(state) do
+    live = Map.filter(state.channels, fn {_channel, pump} -> Process.alive?(pump) end)
+    code = if Map.has_key?(live, state.code_channel), do: state.code_channel
+    %{state | channels: live, code_channel: code}
+  end
 
   defp stop_pump(state, pump) do
     _ = DynamicSupervisor.terminate_child(state.supervisor, pump)

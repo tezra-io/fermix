@@ -41,6 +41,8 @@ defmodule FermixCore.Home.Snapshot.Config do
   @section "[fermix_core.snapshots]"
   @keys ~w(recipient interval_hours s3_bucket s3_region s3_prefix s3_endpoint
            s3_access_key_id s3_secret_access_key s3_credentials)
+  # Every `s3_credentials` the section takes: the Always On server's own role.
+  @s3_credentials ~w(instance_role)
   # What `s3_credentials = "instance_role"` takes nothing of.
   @instance_role_refuses ~w(s3_endpoint s3_access_key_id s3_secret_access_key)a
   @default_interval_hours 6
@@ -62,6 +64,10 @@ defmodule FermixCore.Home.Snapshot.Config do
           access_key_id: String.t() | nil,
           secret_access_key: String.t() | nil
         }
+
+  @doc "Every key the section takes (`Setup.SettingsRegistry`)."
+  @spec config_keys() :: [String.t(), ...]
+  def config_keys, do: @keys
 
   @doc "The interval when none is set, in hours."
   @spec default_interval_hours() :: pos_integer()
@@ -126,6 +132,14 @@ defmodule FermixCore.Home.Snapshot.Config do
     end
   end
 
+  @doc """
+  Every `s3_credentials` the section takes, the one list its guard and the
+  settings registry read (`Setup.ConfigStore.settings_guards/0`); an empty
+  value reads as absent.
+  """
+  @spec s3_credentials() :: [String.t(), ...]
+  def s3_credentials, do: @s3_credentials
+
   @doc "How often a snapshot is written, in hours."
   @spec interval_hours(t()) :: pos_integer()
   def interval_hours(config) when is_list(config),
@@ -186,15 +200,17 @@ defmodule FermixCore.Home.Snapshot.Config do
   defp value!("s3_region", value), do: matching!("s3_region", value, @region, region_rule())
   defp value!("s3_prefix", value), do: prefix!(value)
   defp value!("s3_endpoint", value), do: endpoint!(value)
-  defp value!("s3_credentials", "instance_role"), do: "instance_role"
 
-  defp value!("s3_credentials", _value),
-    do:
-      refuse(
-        "s3_credentials",
-        ~s(takes only "instance_role", the Always On server's own role; leave it out to ) <>
-          "sign with access keys"
-      )
+  defp value!("s3_credentials", value) do
+    if value in @s3_credentials,
+      do: value,
+      else:
+        refuse(
+          "s3_credentials",
+          ~s(takes only "instance_role", the Always On server's own role; leave it out to ) <>
+            "sign with access keys"
+        )
+  end
 
   defp value!(key, value), do: secret!(key, value)
 

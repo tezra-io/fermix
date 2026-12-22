@@ -1,0 +1,293 @@
+defmodule FermixCore.Coding.Executor.Activity do
+  @moduledoc "A bounded view of a running turn. Native history is authoritative after the turn."
+  require Logger
+  alias FermixCoding.Items
+  alias FermixCore.Coding.Home.Sync
+  alias FermixCore.Coding.Protocol
+
+  @window 48
+  @budget 28_000
+  @empty %{seq: 0, floor: 0, items: []}
+  @kinds ~w(progress plan checklist tool command files tool_result subagent reply warning usage summary
+             compaction user gap)
+  @status ~w(usage progress)
+  @calls ~w(command files tool subagent)
+  # A status after which the journal is drained to a home on this computer:
+  # a question, its answer, a stop, and every outcome a turn settles with.
+  @drained [:needs_input, :resolved, :stopping | Map.values(Protocol.outcome_statuses())]
+  @turn_statuses Protocol.turn_status_atoms()
+  @max_partial 12_288
+  @fields ~w(kind text item_id turn_ref phase status name files count total input output cached reasoning scope
+              category summary server steps role started_at ended_at calls command reason truncated
+              failure vendor_message attachments)
+
+  @spec append(map(), map()) :: map()
+  def append(s, %{"kind" => kind} = event) when is_map(s) and kind in @kinds do
+    item = Map.take(event, @fields)
+    desktop = record(Map.get(s, :desktop, @empty), item)
+    phone = Enum.reduce(Items.phone(item), Map.get(s, :phone, @empty), &record(&2, &1))
+    Map.merge(s, %{desktop: desktop, phone: phone})
+  end
+
+  def append(s, _) when is_map(s), do: s
+
+  @doc """
+  The message that started the turn. It stands before every other item and
+  never leaves the view, however long the turn runs.
+  """
+  @spec opening(map(), map()) :: map()
+  def opening(s, %{"kind" => "user"} = message) when is_map(s) do
+    streams =
+      for client <- [:phone, :desktop], into: %{} do
+        stream = Map.get(s, client, @empty)
+        seq = stream.seq + 1
+        item = message |> Map.take(@fields) |> settled(nil, seq)
+        {client, Map.merge(stream, %{seq: seq, opening: item})}
+      end
+
+    Map.merge(s, streams)
+  end
+
+  @doc """
+  Add items a tail read from native history to one client's stream. Each
+  is already shaped as that client's history page shows it, so only its
+  keys become the stream's.
+  """
+  @spec trail(map(), [map()]) :: map()
+  def trail(%{seq: _, floor: _, items: _} = stream, items) when is_list(items),
+    do: Enum.reduce(items, stream, &record(&2, Map.new(&1, fn {k, v} -> {to_string(k), v} end)))
+
+  # Items are kept newest first, in the order they first appeared: an
+  # updated step keeps its place and takes a new `seq`, so a reload draws
+  # it where it started. Usage and progress say how the turn stands now,
+  # so each moves to the newest place.
+  defp record(stream, item) do
+    seq = stream.seq + 1
+
+    items =
+      case Enum.find_index(stream.items, &same?(&1, item)) || streamed(stream.items, item) do
+        nil -> [settled(item, nil, seq) | stream.items]
+        at -> placed(stream.items, at, item, seq)
+      end
+      |> answered(item, seq)
+
+    {kept, dropped} = Enum.split(items, @window)
+    floor = Enum.reduce(dropped, stream.floor, &max(&1["seq"], &2))
+    %{stream | seq: seq, items: kept, floor: floor}
+  end
+
+  defp placed(items, at, %{"kind" => kind} = item, seq) when kind in @status do
+    {old, rest} = List.pop_at(items, at)
+    [settled(item, old, seq) | rest]
+  end
+
+  defp placed(items, at, item, seq), do: List.update_at(items, at, &settled(item, &1, seq))
+
+  # An item too large to keep is a gap in its place, as history shows one.
+  defp settled(item, old, seq) do
+    merged = coalesce(item, old) |> Map.put("seq", seq)
+
+    if byte_size(Jason.encode!(merged)) > 16_384 do
+      Map.merge(
+        %{"kind" => "gap", "reason" => "item_too_large", "seq" => seq},
+        Map.take(merged, ["item_id", "turn_ref"])
+      )
+    else
+      merged
+    end
+  end
+
+  # A result names its call, which history gives as two items: the result
+  # keeps its own place and the call's line takes its status, as a Codex
+  # call's does in place.
+  defp answered(items, %{"kind" => "tool_result", "item_id" => id, "status" => status}, seq)
+       when is_binary(id) do
+    Enum.map(items, fn item ->
+      if item["kind"] in @calls and item["item_id"] == id,
+        do: Map.merge(item, %{"status" => status, "seq" => seq}),
+        else: item
+    end)
+  end
+
+  defp answered(items, _, _), do: items
+
+  # An item is the one before it of its kind and ID; a checklist is also
+  # its turn's, since every turn's list has the same ID.
+  defp same?(candidate, %{"kind" => kind} = row) do
+    key = row["item_id"]
+
+    candidate["kind"] == kind and
+      (kind in @status or
+         (is_binary(key) and candidate["item_id"] == key and turn?(candidate, row)))
+  end
+
+  defp turn?(candidate, %{"kind" => "checklist"} = row),
+    do: candidate["turn_ref"] == row["turn_ref"]
+
+  defp turn?(_, _), do: true
+
+  # A reply Claude streams has no ID until it ends, so the next reply takes
+  # its place, unless the owner has spoken since.
+  defp streamed(items, %{"kind" => "reply"}) do
+    items
+    |> Enum.take_while(&(&1["kind"] != "user"))
+    |> Enum.find_index(
+      &(&1["kind"] == "reply" and is_nil(&1["item_id"]) and &1["phase"] == "partial")
+    )
+  end
+
+  defp streamed(_, _), do: nil
+
+  # A streamed reply keeps its first 12,288 bytes: once cut there, it keeps
+  # that text and `truncated` until its final form replaces it.
+  defp coalesce(%{"phase" => "delta", "text" => _} = item, %{"phase" => "partial"} = old)
+       when is_map_key(old, "truncated"),
+       do: Map.merge(item, %{"text" => old["text"], "phase" => "partial", "truncated" => true})
+
+  defp coalesce(%{"phase" => "delta", "text" => text} = item, old) when is_binary(text) do
+    prefix = if old && old["phase"] == "partial", do: old["text"], else: ""
+    merged = prefix <> text
+    item = %{item | "text" => cut(merged), "phase" => "partial"}
+    if byte_size(merged) > @max_partial, do: Map.put(item, "truncated", true), else: item
+  end
+
+  # History gives a helper's start and its end as two items under one ID,
+  # so the end a tail reads lays its fields over the start's. A live
+  # update is whole, so laying it over changes nothing.
+  defp coalesce(%{"kind" => "subagent"} = item, %{"kind" => "subagent"} = old),
+    do: Map.merge(old, item)
+
+  defp coalesce(item, _old), do: item
+
+  defp cut(text) when byte_size(text) <= @max_partial, do: text
+
+  defp cut(text) do
+    case :unicode.characters_to_binary(binary_part(text, 0, @max_partial)) do
+      whole when is_binary(whole) -> whole
+      {_, whole, _} -> whole
+    end
+  end
+
+  @spec position(map(), :phone | :desktop) :: non_neg_integer()
+  def position(s, client) when is_map(s) and client in [:phone, :desktop],
+    do: Map.get(s, client, @empty).seq
+
+  @spec snapshot(map(), atom(), non_neg_integer()) :: map()
+  def snapshot(s, client, after_seq)
+      when client in [:phone, :desktop] and is_integer(after_seq) and after_seq >= 0 do
+    stream = Map.get(s, client, @empty)
+    rows = Enum.filter(stream.items, &(&1["seq"] > after_seq))
+    cards = for {_, c} <- s.cards, not Map.get(c, :answered, false), do: c.view
+    pending = headers(cards)
+    first = for %{"seq" => seq} = item <- [stream[:opening]], seq > after_seq, do: item
+    held = byte_size(Jason.encode!(pending)) + byte_size(Jason.encode!(first))
+    {visible, _} = Enum.reduce_while(rows, {[], held}, &add/2)
+
+    %{
+      turn_id: s.r.turn_id,
+      seq: stream.seq,
+      items: first ++ visible,
+      pending: pending,
+      resync: after_seq > stream.seq or after_seq < stream.floor or length(visible) < length(rows)
+    }
+  end
+
+  defp headers(cards) do
+    if byte_size(Jason.encode!(cards)) <= 10_000 do
+      cards
+    else
+      for card <- cards do
+        card |> Map.take([:decision_id, :turn_id, :task_id, :kind]) |> Map.put(:must_open, true)
+      end
+    end
+  end
+
+  defp add(item, {acc, bytes} = state) do
+    total = bytes + byte_size(Jason.encode!(item))
+    if total > @budget, do: {:halt, state}, else: {:cont, {[item | acc], total}}
+  end
+
+  @spec progress(map(), map(), map()) :: :ok
+  def progress(scope, r, positions) when is_map(scope) and is_map(r) and is_map(positions) do
+    registry = Keyword.get(scope.opts, :registry, FermixCore.Coding.Registry)
+
+    Registry.dispatch(registry, {:index, scope.home, scope.owner}, fn entries ->
+      Enum.each(entries, fn {pid, client} ->
+        notify(pid, client, scope.executor_id, r.task_id, positions)
+      end)
+    end)
+
+    :ok
+  end
+
+  defp notify(pid, :watch, executor, task, positions) do
+    send(pid, {:coding_feed, executor, task, Map.take(positions, [:phone, :desktop])})
+  end
+
+  defp notify(pid, client, executor, task, positions) when is_map_key(positions, client) do
+    send(pid, {:coding_progress, executor, task, positions[client]})
+  end
+
+  defp notify(_pid, _client, _executor, _task, _positions), do: :not_following
+
+  @doc """
+  Tell the one connection whose tail this is (`stream`) that its tail
+  moved to `seq`, or that it ended. Every connection of the owner hears it,
+  as a linked computer's watch does, which carries it home; only the
+  connection with that stream acts on it.
+  """
+  @spec tail(map(), String.t(), String.t(), pos_integer() | :ended) :: :ok
+  def tail(scope, task, stream, event)
+      when is_binary(task) and is_binary(stream) and
+             (event == :ended or (is_integer(event) and event > 0)) do
+    event = {:coding_tail, scope.executor_id, task, stream, event}
+    signal(scope.opts, {:index, scope.home, scope.owner}, event)
+  end
+
+  @spec publish(map(), map(), atom()) :: :ok
+  def publish(scope, receipt, status)
+      when is_map(scope) and is_map(receipt) and status in @turn_statuses do
+    if scope[:repo] && status in @drained do
+      flush(scope)
+    end
+
+    announce_status(scope, receipt, status)
+  end
+
+  @doc """
+  Tell every connection of the owner that the turn of `receipt` is now
+  `status`, and nothing else: a signal through `Coding.Registry`, never a
+  store call, so a store's own writer can send it (`Harness.MachineStore`,
+  for an owner it lost).
+  """
+  @spec announce_status(map(), map(), atom()) :: :ok
+  def announce_status(scope, receipt, status)
+      when is_map(scope) and is_map(receipt) and status in @turn_statuses,
+      do: announce(scope, {:coding_activity, scope.executor_id, receipt.task_id, status})
+
+  @spec announce(map(), tuple()) :: :ok
+  def announce(scope, event) when is_map(scope) and is_tuple(event) do
+    signal(scope.opts, {:index, scope.home, scope.owner}, event)
+  end
+
+  @spec signal(keyword(), term(), term()) :: :ok
+  def signal(opts, key, event) when is_list(opts) do
+    registry = Keyword.get(opts, :registry, FermixCore.Coding.Registry)
+
+    if registry && Process.whereis(registry) do
+      Registry.dispatch(registry, key, &notify_entries(&1, event))
+    end
+
+    :ok
+  end
+
+  defp notify_entries(entries, event), do: Enum.each(entries, fn {pid, _} -> send(pid, event) end)
+
+  defp flush(scope) do
+    case Sync.flush(scope, server: scope.repo) do
+      {:ok, 0} -> :idle
+      {:ok, _} -> Sync.committed(scope)
+      {:error, reason} -> Logger.warning("Code notice delivery deferred: #{inspect(reason)}")
+    end
+  end
+end

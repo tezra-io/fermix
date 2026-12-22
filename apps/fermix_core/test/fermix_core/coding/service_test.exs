@@ -1,0 +1,687 @@
+defmodule FermixCore.Coding.ServiceTest do
+  use ExUnit.Case, async: true
+
+  import ExUnit.CaptureLog
+
+  alias FermixCore.Coding.Executor
+  alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Home.Requests
+  alias FermixCore.Coding.Home.Service
+  alias FermixCore.Coding.Protocol
+  alias FermixCore.Computers.Outcome
+  alias FermixCore.Harness.MachineStore
+  alias FermixCore.Memory.Repo
+  alias FermixCore.Sandbox.PathPolicy
+  alias FermixTestSupport.CodeNotices
+  alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.SafeRm
+
+  setup do
+    root = SafeRm.make_tmp_dir!("code-service")
+    on_exit(fn -> SafeRm.rm_rf!(root) end)
+    project = Path.join(root, "source")
+    File.mkdir_p!(Path.join(project, ".git"))
+    machine = CodingStore.start!()
+
+    repo =
+      start_supervised!(
+        {Repo,
+         name: nil,
+         enabled: true,
+         coding_store: machine,
+         database_path: Path.join(root, "memory.db")}
+      )
+
+    test = self()
+
+    scan = fn s, _, _ ->
+      send(test, {:discovery, s})
+      {:ok, %{changed: 0, cursor: nil}}
+    end
+
+    index =
+      start_supervised!(
+        {Index,
+         name: nil,
+         store: machine,
+         profile_mark: fn _ -> :fixture end,
+         scan: scan,
+         enabled?: fn -> true end,
+         watch: fn _ -> {:ok, []} end}
+      )
+
+    info = fn
+      "codex", _ -> %{vendor: "codex", ready: true, state: :ready, account_id: "account"}
+      "claude", _ -> %{vendor: "claude", ready: false, state: :missing}
+    end
+
+    active = :"code_service_active_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :unique, name: active})
+
+    opts = [
+      active: active,
+      repo: repo,
+      index: index,
+      enabled?: fn -> true end,
+      check: info,
+      profile_mark: fn _ -> :fixture end,
+      passive: fn vendor, _ -> %{vendor: vendor, state: :unverified, ready: false} end,
+      os_home: root,
+      home: Path.join(root, "private"),
+      protected: [],
+      always_on?: true,
+      computer_name: "Garden VM",
+      epoch: 1
+    ]
+
+    identity = %{
+      device: "phone",
+      client: :phone,
+      caller: :independent,
+      role: :primary,
+      owner: "main"
+    }
+
+    %{opts: opts, identity: identity, store: machine, project: project}
+  end
+
+  test "discovery distinguishes a missing committed ledger from an unavailable machine", ctx do
+    opts = Keyword.put(ctx.opts, :computers, fn -> {:ok, []} end)
+    assert {:ok, _, %{targets: [_]}} = Service.open(ctx.identity, opts)
+    %{path: path} = :sys.get_state(ctx.store)
+    {:ok, conn} = Exqlite.Sqlite3.open(path, mode: :readwrite)
+
+    try do
+      assert :ok = Exqlite.Sqlite3.execute(conn, "DELETE FROM coding_ledger_imports")
+    after
+      assert :ok = Exqlite.Sqlite3.close(conn)
+    end
+
+    assert {:ok, _, hello} = Service.open(ctx.identity, opts)
+    assert hello.targets == []
+    assert hello.unavailable == [%{name: "Garden VM", reason: :missing_committed_ledger}]
+  end
+
+  defp open(ctx, identity) do
+    assert {:ok, scope, hello} = Service.open(identity, ctx.opts)
+    assert hello.always_on_executor_id == scope.executor_id
+    {scope, hello}
+  end
+
+  defp request(scope, type, extra \\ %{}) do
+    Map.merge(
+      %{
+        "type" => type,
+        "coding_v" => 1,
+        "executor_id" => scope.executor_id,
+        "binding_revision" => 1,
+        "request_id" => "r_" <> type
+      },
+      extra
+    )
+  end
+
+  defp first(scope, hello) do
+    op =
+      request(scope, "coding_continue", %{
+        "action_window" => hello.action_window,
+        "expected_rev" => 0
+      })
+
+    assert {:ok, %{"continued" => true}} = Service.call(scope, op)
+  end
+
+  test "status cannot manufacture a receipt for a missing or rejected route", ctx do
+    {scope, hello} = open(ctx, ctx.identity)
+    first(scope, hello)
+    linked = Map.put(scope, :peer, %{connected: true})
+
+    send_op =
+      request(scope, "coding_turn", %{"expected_rev" => 0, "action_window" => scope.window})
+
+    status = request(scope, "coding_status", %{"original_request_id" => send_op["request_id"]})
+    receipt = %{"executor_id" => scope.executor_id, "task_id" => "task", "turn_id" => "turn"}
+    lookup = fn _ -> {:ok, receipt} end
+
+    assert {:error, :invalid_receipt} = Requests.once(linked, status, lookup)
+    assert {:error, :forbidden} = Requests.once(linked, send_op, fn _ -> {:error, :forbidden} end)
+    assert {:error, :invalid_receipt} = Requests.once(linked, status, lookup)
+  end
+
+  test "a local request left claimed is settled by a status check on its id", ctx do
+    {scope, hello} = open(ctx, ctx.identity)
+    first(scope, hello)
+
+    send_op =
+      request(scope, "coding_turn", %{"expected_rev" => 0, "action_window" => scope.window})
+
+    # The engine stopped between the home's claim and its record of the reply.
+    assert :engine_stopped = catch_throw(Requests.once(scope, send_op, &throw_stopped/1))
+    twice = fn _ -> flunk("dispatched twice") end
+    assert {:error, :outcome_unknown} = Requests.once(scope, send_op, twice)
+
+    # This computer's own status view, as `Route.call/2` brings back what
+    # `Execution.status/2` answers.
+    view = %{
+      "executor_id" => scope.executor_id,
+      "task_id" => "task",
+      "thread_id" => "thread",
+      "turn_id" => "turn",
+      "revision" => 1,
+      "status" => "running"
+    }
+
+    status = request(scope, "coding_status", %{"original_request_id" => send_op["request_id"]})
+    assert {:ok, ^view} = Requests.once(scope, status, fn _ -> {:ok, view} end)
+
+    assert {:ok, %{"task_id" => "task", "turn_id" => "turn"}} =
+             Requests.once(scope, send_op, twice)
+  end
+
+  defp throw_stopped(_scope), do: throw(:engine_stopped)
+
+  test "a repeated request answers with the first answer's receipt, in the same shape", ctx do
+    {scope, hello} = open(ctx, ctx.identity)
+    first(scope, hello)
+    linked = Map.put(scope, :peer, %{connected: true})
+
+    send_op =
+      request(scope, "coding_turn", %{"expected_rev" => 0, "action_window" => scope.window})
+
+    receipt = %{
+      "executor_id" => scope.executor_id,
+      "task_id" => "task",
+      "turn_id" => "turn",
+      "status" => "running"
+    }
+
+    answer = Map.put(receipt, "title", "Fix the sign-in page")
+    assert {:ok, ^answer} = Requests.once(linked, send_op, fn _ -> {:ok, answer} end)
+    twice = fn _ -> flunk("dispatched twice") end
+    assert {:ok, ^receipt} = Requests.once(linked, send_op, twice)
+  end
+
+  test "a Stop queued for an offline computer answers in one shape however it is asked", ctx do
+    {scope, hello} = open(ctx, ctx.identity)
+    first(scope, hello)
+    offline = Map.put(scope, :peer, %{connected: false})
+    fields = %{"task_id" => "task", "turn_id" => "turn", "expected_rev" => 1}
+    stop = request(scope, "coding_cancel", Map.put(fields, "action_window", scope.window))
+    never = fn _ -> flunk("a Stop for an offline computer was sent") end
+
+    pending = %{
+      "status" => "stop_pending",
+      "task_id" => "task",
+      "turn_id" => "turn",
+      "executor_id" => scope.executor_id
+    }
+
+    assert {:ok, ^pending} = Requests.once(offline, stop, never)
+    assert {:ok, ^pending} = Requests.once(offline, stop, never)
+    lookup = request(scope, "coding_status", %{"original_request_id" => stop["request_id"]})
+    assert {:ok, ^pending} = Requests.once(offline, lookup, never)
+  end
+
+  # A Stop queued for an offline computer, its delivery failed once and
+  # marked so, as `Home.Stops` marks it.
+  defp undelivered_stop(ctx) do
+    {scope, hello} = open(ctx, ctx.identity)
+    first(scope, hello)
+    offline = Map.put(scope, :peer, %{connected: false})
+    fields = %{"task_id" => "task", "turn_id" => "turn", "expected_rev" => 1}
+    stop = request(scope, "coding_cancel", Map.put(fields, "action_window", scope.window))
+    never = fn _ -> flunk("a Stop for an offline computer was sent") end
+    assert {:ok, %{"status" => "stop_pending"}} = Requests.once(offline, stop, never)
+    stops = &Repo.coding({:route, {:stop, &1}}, server: scope.repo)
+    assert {:ok, [[actor, id, digest | _]]} = stops.({:pending, scope})
+    assert {:ok, true} = stops.({:undelivered, scope, %{actor: actor, id: id, digest: digest}})
+    scope
+  end
+
+  # The warning a Stop not delivered starts closes when an answer ends it,
+  # and also when unpairing or pairing its device again withdraws it.
+  test "a Stop not delivered that unpairing its device withdraws closes its warning", ctx do
+    scope = undelivered_stop(ctx)
+
+    log =
+      capture_log(fn ->
+        assert {:ok, :revoked} = Repo.coding({:revoke_all, scope.device}, server: scope.repo)
+      end)
+
+    assert log =~ "the queued Stop for #{scope.executor_id} that was not delivered is withdrawn"
+  end
+
+  test "a Stop not delivered that pairing its device again withdraws closes its warning", ctx do
+    scope = undelivered_stop(ctx)
+    assert {:ok, :pending} = Repo.coding({:begin_continue, scope, "again"}, server: scope.repo)
+    renewed = %{scope | generation: scope.generation <> "-renewed"}
+
+    log =
+      capture_log(fn ->
+        assert {:ok, :granted} =
+                 Repo.coding({:grant_device, renewed, "again"}, server: scope.repo)
+      end)
+
+    assert log =~ "the queued Stop for #{scope.executor_id} that was not delivered is withdrawn"
+    assert {:ok, []} = Repo.coding({:route, {:stop, {:pending, renewed}}}, server: scope.repo)
+  end
+
+  @linked "ex_" <> String.duplicate("a1", 16)
+
+  # A computer linked to this home. It answers as this computer's own
+  # executor does, and its answer crosses the link as JSON, the way
+  # `Computers.call/6` brings one back.
+  defp studio do
+    offer = %{id: "coding", state: :on, detail: "1.#{@linked}.1.11"}
+    %{device_id: "studio", name: "Studio", connected: true, offers: [offer]}
+  end
+
+  defp over_link(scope) do
+    answering = Map.put(scope, :authorized?, fn -> true end)
+
+    invoke = fn %{device_id: device}, _capability, _op, %{"request" => req}, _actor, _opts ->
+      {:ok, view} = Executor.call(answering, req)
+      sent = %Outcome{invocation: "link", status: :ok, result: %{"result" => view}}
+      {header, payload} = Outcome.to_wire(sent)
+      {:ok, received} = Outcome.from_wire(header, payload)
+      {:ok, %{received | computer: device}}
+    end
+
+    %{scope | opts: Keyword.put(scope.opts, :invoke, invoke)}
+  end
+
+  test "one reader reads a session list alike from this computer and from a linked one", ctx do
+    ctx = %{ctx | opts: Keyword.put(ctx.opts, :computers, fn -> {:ok, [studio()]} end)}
+    {scope, _, _} = session(ctx, "Feature")
+    scope = over_link(scope)
+    linked = %{"executor_id" => @linked, "binding_revision" => 1}
+    consent = %{"action_window" => scope.window, "expected_rev" => 0}
+    continue = request(scope, "coding_continue", Map.merge(linked, consent))
+    assert {:ok, %{"continued" => true}} = Service.call(scope, continue)
+
+    read = fn list ->
+      assert {:ok, %{"rows" => [%{"title" => title, "unread_count" => 0}]}} =
+               Service.call(scope, list)
+
+      title
+    end
+
+    list = request(scope, "coding_list")
+    assert read.(Map.merge(list, linked)) == "Feature"
+    assert read.(list) == "Feature"
+  end
+
+  test "a suggested Always On VM is distinct from an explicitly saved destination", ctx do
+    {scope, hello} = open(ctx, ctx.identity)
+    assert hello.preference == %{executor_id: nil, revision: 0}
+    first(scope, hello)
+
+    pick =
+      request(scope, "coding_default", %{
+        "expected_rev" => 0,
+        "action_window" => hello.action_window,
+        "clear" => false
+      })
+
+    assert {:ok, %{"revision" => 1, "executor_id" => id}} = Service.call(scope, pick)
+    assert id == scope.local_id
+    {other, reopened} = open(ctx, %{ctx.identity | device: "tablet"})
+    assert reopened.preference == %{executor_id: id, revision: 1}
+    assert {:error, :continue_required} = Service.call(other, request(other, "coding_list"))
+    changed = Map.merge(pick, %{"request_id" => "clear", "clear" => true})
+    assert {:error, {:stale_revision, 1}} = Service.call(scope, changed)
+
+    assert {:ok, %{"executor_id" => nil, "revision" => 2}} =
+             Service.call(scope, %{changed | "expected_rev" => 1, "request_id" => "clear2"})
+  end
+
+  test "pair identity is mandatory and never accepted from payload", ctx do
+    for changes <- [
+          %{role: :device},
+          %{role: :candidate},
+          %{caller: :daemon_descendant},
+          %{client: :telegram},
+          %{client: :job},
+          %{owner: "guest"},
+          %{device: nil}
+        ] do
+      assert {:error, :not_authorized} = Service.open(Map.merge(ctx.identity, changes), ctx.opts)
+    end
+
+    assert {:error, :disabled} =
+             Service.open(ctx.identity, [enabled?: fn -> false end] ++ ctx.opts)
+
+    {scope, _} = open(ctx, ctx.identity)
+
+    assert {:error, :unknown_field} =
+             Service.call(scope, request(scope, "coding_list", %{"actor" => "owner"}))
+
+    assert {:error, :wrong_executor} =
+             Service.call(scope, request(scope, "coding_list", %{"executor_id" => "different"}))
+
+    assert {:error, :continue_required} = Service.call(scope, request(scope, "coding_list"))
+    refute_received {:discovery, _}
+  end
+
+  test "a build with no qualified device login points at the host rather than offering a dead button",
+       ctx do
+    passive = fn vendor, _ ->
+      %{vendor: vendor, state: :signed_out, ready: false, recovery: :device_code}
+    end
+
+    opts = Keyword.merge(ctx.opts, passive: passive, check: passive)
+    assert {:ok, s, %{targets: [target]} = hello} = Service.open(ctx.identity, opts)
+    assert Enum.all?(target.agents, &(&1.recovery == :host))
+    first(s, hello)
+
+    assert {:ok, %{"recovery" => "host"}} =
+             Service.call(s, request(s, "coding_check", %{"agent" => "codex"}))
+  end
+
+  test "Code follows another CLI login without asking, and the sign-in alert follows it too",
+       ctx do
+    {scope, hello} = open(ctx, ctx.identity)
+    first(scope, hello)
+    assert_receive {:discovery, source}
+    check = request(scope, "coding_check", %{"agent" => "codex"})
+    inbox = request(scope, "coding_inbox")
+    now = 1_900_000_000
+
+    login = fn account, at ->
+      probe = fn v, _ ->
+        %{vendor: v, ready: true, state: :ready, account_id: account, expires_at: at}
+      end
+
+      %{scope | opts: Keyword.put(scope.opts, :check, probe)}
+    end
+
+    assert {:ok, _} = Service.call(login.("account", now + 86_400), check)
+    assert {:ok, :changed} = MachineStore.operation({:login_due, source, now}, server: ctx.store)
+    assert {:ok, %{"notices" => [%{"subject" => "login.codex"}]}} = Service.call(scope, inbox)
+
+    # Another account in the CLI clears the old account's alert and is ready at once.
+    assert {:ok, %{"ready" => true, "state" => "ready"} = agent} =
+             Service.call(login.("new", now + 30 * 86_400), check)
+
+    refute Map.has_key?(agent, "account_id")
+    assert {:ok, %{"notices" => []}} = Service.call(scope, inbox)
+    assert {:ok, :quiet} = MachineStore.operation({:login_due, source, now}, server: ctx.store)
+
+    # The 7-day warning watches the account the CLI is signed in to now.
+    assert {:ok, _} = Service.call(login.("new", now + 86_400), check)
+    assert {:ok, :changed} = MachineStore.operation({:login_due, source, now}, server: ctx.store)
+    assert {:ok, %{"notices" => [%{"subject" => "login.codex"}]}} = Service.call(scope, inbox)
+  end
+
+  test "a confirmed sign-out is withdrawn only on a verified check", ctx do
+    {scope, hello} = open(ctx, ctx.identity)
+    first(scope, hello)
+    assert_receive {:discovery, %{vendor: "codex"}}
+
+    assert {:ok, %{"state" => "signed_out"}} =
+             Service.call(
+               %{
+                 scope
+                 | opts:
+                     Keyword.put(scope.opts, :check, fn v, _ ->
+                       %{vendor: v, ready: false, state: :signed_out}
+                     end)
+               },
+               request(scope, "coding_check", %{"agent" => "codex"})
+             )
+
+    assert {:ok, %{"notices" => [%{"subject" => "login.codex"}]}} =
+             Service.call(scope, request(scope, "coding_inbox"))
+
+    assert {:ok, %{"ready" => true}} =
+             Service.call(scope, request(scope, "coding_check", %{"agent" => "codex"}))
+
+    assert {:ok, %{"notices" => []}} = Service.call(scope, request(scope, "coding_inbox"))
+  end
+
+  test "one known deadline creates one advisory and a verified recovery removes it", ctx do
+    {scope, hello} = open(ctx, ctx.identity)
+    first(scope, hello)
+    assert_receive {:discovery, %{vendor: "codex"} = source}
+    check = request(scope, "coding_check", %{"agent" => "codex"})
+
+    with_expiry = fn at ->
+      probe = fn v, _ ->
+        %{vendor: v, ready: true, state: :ready, account_id: "account", expires_at: at}
+      end
+
+      %{scope | opts: Keyword.put(scope.opts, :check, probe)}
+    end
+
+    now = 1_900_000_000
+    assert {:ok, _} = Service.call(with_expiry.(now + 8 * 86_400), check)
+    assert {:ok, :quiet} = MachineStore.operation({:login_due, source, now}, server: ctx.store)
+    inbox = request(scope, "coding_inbox")
+    assert {:ok, %{"notices" => []}} = Service.call(scope, inbox)
+
+    assert {:ok, :changed} =
+             MachineStore.operation({:login_due, source, now + 86_400}, server: ctx.store)
+
+    assert {:ok, :quiet} =
+             MachineStore.operation({:login_due, source, now + 86_401}, server: ctx.store)
+
+    assert {:ok, %{"notices" => [%{"kind" => "login", "subject" => "login.codex"} = notice]}} =
+             Service.call(scope, inbox)
+
+    refute inspect(notice) =~ "account"
+    assert {:ok, _} = Service.call(with_expiry.(now + 90 * 86_400), check)
+    assert {:ok, %{"notices" => []}} = Service.call(scope, inbox)
+  end
+
+  # A sign-out is often the moment between two accounts: the app's check
+  # reports it, and the sessions stay listed and watched.
+  test "a sign-out the app's check finds keeps the profile listed and watched", ctx do
+    {scope, hello} = open(ctx, ctx.identity)
+    first(scope, hello)
+    assert_receive {:discovery, s}
+    assert {:ok, %{}} = MachineStore.operation({:catalog, {:progress, s}}, server: ctx.store)
+
+    opts =
+      Keyword.put(scope.opts, :check, fn vendor, _ ->
+        %{vendor: vendor, ready: false, state: :signed_out}
+      end)
+
+    assert {:ok, %{"state" => "signed_out"}} =
+             Service.call(
+               %{scope | opts: opts},
+               request(scope, "coding_check", %{"agent" => "codex"})
+             )
+
+    key = {s.home, s.owner, "codex"}
+    assert %{^key => _} = Index.status(opts[:index])
+
+    assert {:ok, 0} =
+             MachineStore.operation({:catalog, {:page, s, [], nil, :complete}}, server: ctx.store)
+  end
+
+  # One discovered session with this title on the scope's own computer.
+  defp session(ctx, title) do
+    {scope, hello} = open(ctx, ctx.identity)
+    first(scope, hello)
+    assert_receive {:discovery, s}
+    {:ok, record} = Folders.folder(ctx.project, s, ctx.opts)
+    fields = %{agent: "codex", native_id: "thread", source: "cli", updated_at: 100}
+    row = Map.merge(record, Map.merge(fields, %{holder: "idle", title: title}))
+    page = {:catalog, {:page, s, [row], nil, :complete}}
+    assert {:ok, 1} = MachineStore.operation(page, server: ctx.store)
+
+    assert {:ok, %{"rows" => [%{"task_id" => id}]}} =
+             Service.call(scope, request(scope, "coding_list"))
+
+    {scope, s, id}
+  end
+
+  # The copies folder is the computer's own, so the owner's words read the
+  # same with no media store running and on an app that hands in no files.
+  test "history shows a message's files by name, never the block Fermix added", ctx do
+    claude = fn
+      "claude", _ -> %{vendor: "claude", ready: true, state: :ready, account_id: "account"}
+      "codex", _ -> %{vendor: "codex", ready: false, state: :missing}
+    end
+
+    config = Path.join(Path.dirname(ctx.project), "claude-config")
+    copies = Path.join([Keyword.fetch!(ctx.opts, :home), "mobile", "materialized"])
+    id = "70000000-0000-4000-8000-000000000002"
+    file = Path.join([config, "projects", "source", id <> ".jsonl"])
+    File.mkdir_p!(Path.dirname(file))
+    text = "Read the notes\n\nAttached files:\n- notes.txt: #{copies}/t1/notes.txt"
+    {:ok, cwd} = PathPolicy.resolve_links(ctx.project)
+    line = %{type: "user", uuid: "user-1", sessionId: id, cwd: cwd, message: %{content: text}}
+    File.write!(file, Jason.encode!(line) <> "\n")
+
+    opts = Keyword.merge(ctx.opts, check: claude, vendor_opts: [claude_config_dir: config])
+    {scope, hello} = open(%{ctx | opts: opts}, ctx.identity)
+    first(scope, hello)
+    assert_receive {:discovery, %{vendor: "claude"} = s}
+    {:ok, record} = Folders.folder(ctx.project, s, opts)
+    fields = %{agent: "claude", native_id: id, source: "cli", updated_at: 100, holder: "idle"}
+    row = Map.merge(record, Map.put(fields, :source_path, file))
+
+    assert {:ok, 1} =
+             MachineStore.operation({:catalog, {:page, s, [row], nil, :complete}},
+               server: ctx.store
+             )
+
+    assert {:ok, %{"rows" => [task]}} = Service.call(scope, request(scope, "coding_list"))
+
+    grant = %{"folder_id" => task["folder_id"], "expected_rev" => task["folder_revision"]}
+    grant = Map.put(grant, "action_window", hello.action_window)
+
+    assert {:ok, %{"approved" => true}} =
+             Service.call(scope, request(scope, "coding_grant", grant))
+
+    read = request(scope, "coding_history", %{"task_id" => task["task_id"]})
+    assert {:ok, %{"items" => [said]}} = Service.call(scope, read)
+
+    assert %{
+             "kind" => "user",
+             "text" => "Read the notes",
+             "attachments" => [%{"kind" => "file", "name" => "notes.txt"}]
+           } = said
+  end
+
+  test "a session's title is known for a notice exactly while its list shows the session", ctx do
+    {scope, s, id} = session(ctx, "Feature")
+    titles = {:catalog, {:titles, s, [id, "unknown"]}}
+    assert {:ok, %{^id => "Feature"} = known} = MachineStore.operation(titles, server: ctx.store)
+    assert map_size(known) == 1
+    many = {:catalog, {:titles, s, Enum.map(1..101, &"task-#{&1}")}}
+    assert {:error, :invalid_field} = MachineStore.operation(many, server: ctx.store)
+
+    revoked = {:catalog, {:revoke, s}}
+    assert {:ok, :revoked} = MachineStore.operation(revoked, server: ctx.store)
+    assert {:ok, %{"rows" => []}} = Service.call(scope, request(scope, "coding_list"))
+    assert {:ok, %{}} == MachineStore.operation(titles, server: ctx.store)
+  end
+
+  test "titles fill an inbox page in order and never push it past one Code line", ctx do
+    long = String.duplicate("🌿", 160)
+    {scope, _, id} = session(ctx, long)
+
+    for seq <- 1..50 do
+      change = CodeNotices.event(scope, seq, task: id, turn: "turn#{seq}")
+
+      assert {:ok, :accepted} =
+               Repo.coding({:change, scope.executor_id, change}, server: scope.repo)
+    end
+
+    inbox = request(scope, "coding_inbox", %{"limit" => 50})
+    assert {:ok, %{"notices" => notices} = page} = Service.call(scope, inbox)
+    assert length(notices) == 50
+    {named, rest} = Enum.split_while(notices, &Map.has_key?(&1, "title"))
+    assert named != [] and rest != []
+    assert Enum.all?(named, &(&1["title"] == long))
+    refute Enum.any?(rest, &Map.has_key?(&1, "title"))
+    assert {:ok, _} = Protocol.encode_event(%{type: "coding_result", result: page})
+  end
+
+  test "first use belongs to one device and one target and metadata cannot authorize content",
+       ctx do
+    {phone, hello} = open(ctx, ctx.identity)
+    {mac, other} = open(ctx, %{ctx.identity | client: :desktop, device: "mac"})
+    first(phone, hello)
+    assert_receive {:discovery, s}
+    cwd = Path.join(ctx.project, "Client work")
+    File.mkdir_p!(cwd)
+    {:ok, record} = Folders.folder(cwd, s, ctx.opts)
+
+    row =
+      Map.merge(record, %{
+        agent: "codex",
+        native_id: "thread",
+        source: "cli",
+        updated_at: 100,
+        holder: "external",
+        title: "Feature"
+      })
+
+    assert {:ok, 1} =
+             MachineStore.operation({:catalog, {:page, s, [row], nil, :complete}},
+               server: ctx.store
+             )
+
+    assert {:ok, %{"rows" => [task]}} = Service.call(phone, request(phone, "coding_list"))
+    assert task["restricted"]
+    assert task["restriction"] == "access_required"
+    assert task["folder_name"] == "Client work"
+    refute inspect(task) =~ ctx.project
+    assert task["allowed_actions"] == ~w(grant forget)
+    assert task["observed_at"] == 100
+    assert task["unread_count"] == 0
+    refute Map.has_key?(task, "native_id")
+    refute Map.has_key?(task, "account_id")
+
+    assert {:ok,
+            %{
+              "coverage" => [
+                %{"agent" => "codex", "state" => "complete", "observation" => "live"}
+              ]
+            }} =
+             Service.call(phone, request(phone, "coding_list"))
+
+    assert {:error, :continue_required} = Service.call(mac, request(mac, "coding_list"))
+    first(mac, other)
+    assert {:ok, %{"rows" => [same]}} = Service.call(mac, request(mac, "coding_list"))
+    assert same["task_id"] == task["task_id"]
+    open_task = request(mac, "coding_open", %{"task_id" => task["task_id"]})
+    assert {:error, :access_required} = Service.call(mac, open_task)
+
+    grant =
+      request(mac, "coding_grant", %{
+        "folder_id" => task["folder_id"],
+        "expected_rev" => task["folder_revision"],
+        "action_window" => other.action_window
+      })
+
+    assert {:ok, %{"approved" => true} = approved} = Service.call(mac, grant)
+    assert approved["name"] == task["folder_name"]
+    assert approved["folder_revision"] == task["folder_revision"] + 1
+    destination = request(phone, "coding_destination", %{"folder_id" => task["folder_id"]})
+    assert {:ok, ^approved} = Service.call(phone, destination)
+
+    assert {:ok, %{"task_id" => _, "holder" => "external"} = detail} =
+             Service.call(mac, open_task)
+
+    assert detail["folder_id"] == task["folder_id"]
+    assert detail["folder_name"] == "Client work"
+    assert detail["project_label"] == "source"
+    assert detail["restriction"] == "external_writer"
+    assert detail["activity"] == "open_elsewhere"
+    assert detail["observed_at"] == 100
+    assert "history" in detail["allowed_actions"]
+    assert "turn" in detail["allowed_actions"]
+    refute "cancel" in detail["allowed_actions"]
+    refute "answer" in detail["allowed_actions"]
+    refute Map.has_key?(detail, "native_id")
+    refute inspect(detail) =~ ctx.project
+    assert :ok = Service.revoke(mac.device, mac.opts)
+    assert {:error, :continue_required} = Service.call(mac, open_task)
+    assert {:ok, %{"rows" => [_]}} = Service.call(phone, request(phone, "coding_list"))
+  end
+end

@@ -1,0 +1,825 @@
+defmodule FermixCore.Coding.JournalTest do
+  use ExUnit.Case, async: true
+
+  import ExUnit.CaptureLog
+
+  alias Exqlite.Sqlite3
+  alias FermixCore.Coding.Executor.NativeOutcomes
+  alias FermixCore.Coding.Executor.Sources
+  alias FermixCore.Coding.Executor.Transcript
+  alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Home.Cutover
+  alias FermixCore.Coding.Home.Sync
+  alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Telemetry
+  alias FermixCore.Harness.MachineStore
+  alias FermixCore.Harness.Workspace
+  alias FermixCore.Memory.Repo
+  alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.SafeRm
+
+  setup do
+    project = SafeRm.make_tmp_dir!("code-journey")
+    on_exit(fn -> SafeRm.rm_rf!(project) end)
+    # The test answers the process-group probe: present until it says
+    # otherwise, and no host group is ever asked about.
+    test = self()
+    proofs = start_supervised!(Supervisor.child_spec({Agent, fn -> %{} end}, id: :proofs))
+
+    check = fn pgid ->
+      send(test, {:probe, pgid})
+      Agent.get(proofs, &Map.get(&1, pgid, :ok))
+    end
+
+    store = CodingStore.start!(group_check: check)
+
+    repo =
+      start_supervised!(
+        {Repo,
+         name: nil,
+         enabled: true,
+         database_path: Path.join(project, "home.db"),
+         coding_store: store}
+      )
+
+    {:ok, context} = Cutover.ensure(server: repo)
+
+    source = %{
+      home: context.home,
+      owner: "owner",
+      vendor: "codex",
+      account_id: "account",
+      generation: "profile"
+    }
+
+    folder = %{folder_id: "folder", project_id: "project", cwd: project}
+    {:ok, :active} = MachineStore.operation({:catalog, {:activate, source}}, server: store)
+    {:ok, [_]} = MachineStore.operation({:catalog, {:folders, source, [folder]}}, server: store)
+
+    {:ok, :approved} =
+      MachineStore.operation({:catalog, {:grant, source, "folder", 1}}, server: store)
+
+    claim = %{
+      actor: "phone",
+      home: context.home,
+      owner: "owner",
+      source: :code,
+      roots: [project],
+      cwd: project,
+      folder_revision: 2,
+      vendor_config: %{},
+      profile: "profile",
+      holder: "thread",
+      generation: "lease_1",
+      request_id: "req1",
+      action: "start",
+      digest: Protocol.digest(%{text: "synthetic prompt"}),
+      limit: 1,
+      expected_rev: 0,
+      task_id: "task",
+      turn_id: "turn",
+      agent: "codex",
+      project_id: "project",
+      folder_id: "folder",
+      title: "A small task"
+    }
+
+    %{store: store, repo: repo, context: context, claim: claim, root: project, proofs: proofs}
+  end
+
+  defp machine(ctx, op), do: MachineStore.operation(op, server: ctx.store)
+  defp prove(ctx, pgid, answer), do: Agent.update(ctx.proofs, &Map.put(&1, pgid, answer))
+
+  test "malformed provider metadata cannot take down the machine or partially change a turn",
+       ctx do
+    assert {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, ctx.claim}})
+
+    assert {:ok, :dispatching} =
+             machine(ctx, {:dispatch, r.thread_id, r.generation, "worker", 123})
+
+    change = fn op -> machine(ctx, {:turn, {:transition, r, op}}) end
+
+    assert {:error, :invalid_transition} =
+             change.({:bound, "native", nil, nil, %{"mode" => self()}})
+
+    assert {:error, :invalid_transition} = change.({:bound, "native", nil, nil, %{"mode" => []}})
+
+    assert {:error, :invalid_turn} =
+             machine(ctx, {:turn, {:transition, %{}, {:observed, "event", nil}}})
+
+    assert {:ok, :running} = change.({:bound, "native", nil, nil, %{}})
+
+    assert {:error, :invalid_transition} =
+             machine(
+               ctx,
+               {:turn, {:settle, Map.put(r, :usage, %{tokens: self()}), "completed", :release}}
+             )
+
+    assert {:ok, "running"} = machine(ctx, {:turn, {:state, r}})
+    assert {:ok, :reaped} = machine(ctx, {:reaped, r.thread_id, r.generation, "worker", 123})
+
+    assert {:ok, %{outcome: "completed"}} =
+             machine(ctx, {:turn, {:settle, r, "completed", :release}})
+  end
+
+  test "a malformed preference leaves the writer and the selected default unchanged", ctx do
+    save = fn choice ->
+      machine(ctx, {:catalog, {:save_preference, ctx.claim, "codex", 0, choice}})
+    end
+
+    assert {:error, :invalid_permission} = save.(%{"sandbox" => self()})
+    assert {:ok, %{revision: 1}} = save.(%{"sandbox" => "read-only"})
+  end
+
+  test "accepting Stop withdraws live questions before the worker reports its outcome", ctx do
+    assert {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, ctx.claim}})
+
+    assert {:ok, :dispatching} =
+             machine(ctx, {:dispatch, r.thread_id, r.generation, "worker", 123})
+
+    change = fn op -> machine(ctx, {:turn, {:transition, r, op}}) end
+    assert {:ok, :running} = change.({:bound, "native", nil, nil, %{}})
+    assert {:ok, _} = change.({:question, "a", "digest1", "worker"})
+    assert {:ok, %{revision: rev}} = change.({:question, "b", "digest2", "worker"})
+    assert {:error, {:stale_revision, ^rev}} = change.({:stopping, rev - 1})
+    assert {:ok, :stopping} = change.({:stopping, rev})
+    assert {:ok, events} = machine(ctx, {:journal, {:pending, ctx.claim.home}})
+    assert Enum.map(events, & &1.kind) == ~w(request request resolved resolved)
+    assert for(e <- events, e.kind == "resolved", do: e.subject) |> Enum.sort() == ~w(a b)
+    assert {:error, :already_resolved} = change.({:resolve, "b"})
+    assert {:ok, "stopping"} = machine(ctx, {:turn, {:state, r}})
+    assert {:ok, :reaped} = machine(ctx, {:reaped, r.thread_id, r.generation, "worker", 123})
+
+    assert {:ok, %{seq: 5, outcome: "interrupted"}} =
+             machine(ctx, {:turn, {:settle, r, "interrupted", :release}})
+  end
+
+  test "an opted-in task commits its own source trail with settlement, outside the delivery log",
+       ctx do
+    run = fn op -> machine(ctx, {:brief, ctx.claim, "project", 1, op}) end
+    assert {:ok, :current} = run.({:select, true, 0})
+    assert {:ok, {:new, receipt}} = machine(ctx, {:turn, {:begin, ctx.claim}})
+    evidence = %{owner: "Use the server check.", agent: "A targeted check passed."}
+    receipt = Map.put(receipt, :brief, evidence)
+    assert {:ok, change} = machine(ctx, {:turn, {:settle, receipt, "completed", :release}})
+    refute inspect(change) =~ "server"
+    assert {:ok, [job]} = run.({:pending, System.system_time(:second) + 360})
+    assert Enum.map(job["sources"], & &1["kind"]) == ~w(observed owner agent)
+    assert Enum.all?(job["sources"], &(&1["turn_id"] == "turn"))
+    refute hd(job["sources"])["text"] =~ "passed"
+    assert {:ok, events} = machine(ctx, {:journal, {:pending, ctx.claim.home}})
+    refute inspect(events) =~ "targeted"
+  end
+
+  test "vendor expiry creates a separate sign-in notice, while Forget withdraws every result",
+       ctx do
+    assert {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, ctx.claim}})
+    r = Map.put(r, :failure, "authentication_required")
+    assert {:ok, _} = machine(ctx, {:turn, {:settle, r, "failed", :release}})
+    assert {:ok, 2} = Sync.flush(ctx.context, server: ctx.repo)
+    inbox = fn -> Repo.coding({:notices, ctx.context.home, "owner", 0}, server: ctx.repo) end
+    assert {:ok, [result, auth]} = inbox.()
+    assert result.kind == "failed" and auth.kind == "login" and auth.subject == "login.codex"
+    assert auth.task_id == result.task_id and auth.turn_id == result.turn_id
+    refute inspect(auth) =~ "authentication_required"
+    assert {:ok, :forgotten} = machine(ctx, {:catalog, {:forget, ctx.claim, "task", 2}})
+    assert {:ok, 1} = Sync.flush(ctx.context, server: ctx.repo)
+    assert {:ok, []} = inbox.()
+  end
+
+  test "requested and confirmed models stay separate and resume keeps the last real model", ctx do
+    claim = Map.put(ctx.claim, :model, "alias")
+    assert {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, claim}})
+
+    assert {:ok, %{selected_model: "alias", effective_model: nil, model_state: "pending"}} =
+             machine(ctx, {:catalog, {:open, claim, claim.task_id}})
+
+    assert {:ok, :dispatching} =
+             machine(ctx, {:dispatch, r.thread_id, r.generation, "worker", 123})
+
+    assert {:ok, :running} =
+             machine(ctx, {:turn, {:transition, r, {:bound, "native", nil, nil, %{}}}})
+
+    assert {:ok, :observed} =
+             machine(ctx, {:turn, {:transition, r, {:observed, "native-turn", "resolved-model"}}})
+
+    assert {:ok, :reaped} = machine(ctx, {:reaped, r.thread_id, r.generation, "worker", 123})
+    assert {:ok, _} = machine(ctx, {:turn, {:settle, r, "completed", :release}})
+
+    assert {:ok,
+            %{
+              selected_model: "alias",
+              effective_model: "resolved-model",
+              model_state: "confirmed",
+              model: "resolved-model"
+            }} =
+             machine(ctx, {:catalog, {:open, claim, claim.task_id}})
+  end
+
+  test "rediscovering the worker's own transcript cannot change a decision or invalidate a review",
+       ctx do
+    c = ctx.claim
+    {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, c}})
+    {:ok, :dispatching} = machine(ctx, {:dispatch, r.thread_id, r.generation, "worker", 123})
+
+    {:ok, :running} =
+      machine(ctx, {:turn, {:transition, r, {:bound, "native", "selected", "openai", %{}}}})
+
+    {:ok, :observed} =
+      machine(ctx, {:turn, {:transition, r, {:observed, "owned-turn", "confirmed"}}})
+
+    source = Map.merge(c, %{vendor: c.agent, generation: c.profile})
+
+    entry = %{
+      native_id: "native",
+      holder: "unknown",
+      native_turn: "owned-turn",
+      updated_at: 100,
+      source_path: "rollout",
+      model: "alias-from-file",
+      source: "cli",
+      cwd: c.cwd,
+      root: c.cwd,
+      folder_id: c.folder_id,
+      title: "Vendor title"
+    }
+
+    open = fn -> machine(ctx, {:catalog, {:open, source, c.task_id}}) end
+    assert {:ok, %{revision: rev}} = open.()
+    # Its title is the one thing of it the row shows, at the same revision.
+    assert {:ok, 1} = machine(ctx, {:catalog, {:delta, source, [entry]}})
+
+    assert {:ok,
+            %{
+              title: "Vendor title",
+              holder: "managed",
+              model: "confirmed",
+              revision: ^rev,
+              source_path: "rollout"
+            }} = open.()
+
+    {:ok, :reaped} = machine(ctx, {:reaped, r.thread_id, r.generation, "worker", 123})
+    {:ok, _} = machine(ctx, {:turn, {:settle, r, "completed", :release}})
+    assert {:ok, %{revision: completed}} = open.()
+    assert {:ok, 0} = machine(ctx, {:catalog, {:delta, source, [%{entry | updated_at: 102}]}})
+    assert {:ok, %{holder: "idle", revision: ^completed, model: "confirmed"}} = open.()
+    other = %{entry | holder: "external", native_turn: "terminal-turn", updated_at: 103}
+    assert {:ok, 1} = machine(ctx, {:catalog, {:delta, source, [other]}})
+    assert {:ok, %{holder: "external", revision: external} = state} = open.()
+
+    assert {:ok, %{turns: [managed, outside]}} =
+             machine(ctx, {:catalog, {:details, state, 0, 10}})
+
+    assert managed.source == "code" and managed.status == "completed"
+    assert outside.source == "cli" and outside.intent == "external"
+    assert outside.previous_ref == managed.turn_ref and is_binary(managed.turn_ref)
+    refute inspect([managed, outside]) =~ "owned-turn"
+    assert external > completed
+  end
+
+  @session "5f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f"
+  @prompt "6a7b8c9d-0e1f-4a2b-9c3d-4e5f6a7b8c9d"
+
+  defp claude_turn(ctx) do
+    c = %{ctx.claim | agent: "claude"}
+
+    source = %{
+      home: c.home,
+      owner: "owner",
+      vendor: "claude",
+      account_id: "account",
+      generation: "profile"
+    }
+
+    {:ok, :active} = machine(ctx, {:catalog, {:activate, source}})
+    {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, c}})
+    {:ok, :dispatching} = machine(ctx, {:dispatch, r.thread_id, r.generation, "worker", 123})
+    bound = {:bound, @session, "selected", "anthropic", %{}}
+    {:ok, :running} = machine(ctx, {:turn, {:transition, r, bound}})
+    {:ok, :observed} = machine(ctx, {:turn, {:transition, r, {:observed, @prompt, "confirmed"}}})
+    {:ok, :reaped} = machine(ctx, {:reaped, r.thread_id, r.generation, "worker", 123})
+    {:ok, _} = machine(ctx, {:turn, {:settle, r, "completed", :release}})
+    {source, fn -> machine(ctx, {:catalog, {:open, source, c.task_id}}) end}
+  end
+
+  # Claude Code writes Fermix's picture before the words, then more output
+  # than either header window holds, so a rescan cannot read the prompt.
+  defp claude_transcript(ctx) do
+    path = Path.join(ctx.root, @session <> ".jsonl")
+    row = &Jason.encode!(Map.merge(%{sessionId: @session, cwd: ctx.root}, &1))
+    data = String.duplicate("A", 100_000)
+    picture = %{type: "image", source: %{type: "base64", media_type: "image/png", data: data}}
+    words = %{type: "text", text: "Round the tip"}
+    said = &%{role: "assistant", model: "claude-test", content: [%{type: "text", text: &1}]}
+
+    rows = [
+      row.(%{type: "queue-operation"}),
+      row.(%{type: "user", uuid: @prompt, message: %{role: "user", content: [picture, words]}}),
+      row.(%{type: "assistant", uuid: "reply-1", message: said.(String.duplicate("b", 70_000))}),
+      row.(%{type: "assistant", uuid: "reply-2", message: said.("Done")})
+    ]
+
+    File.write!(path, Enum.map(rows, &[&1, "\n"]))
+    path
+  end
+
+  defp can_continue?({:ok, %{allowed_actions: actions}}), do: "turn" in actions
+
+  test "a Claude session Fermix drove takes its next turn after a rescan that cannot read its prompt",
+       ctx do
+    {source, open} = claude_turn(ctx)
+    assert {:ok, %{holder: "idle", revision: ended}} = open.()
+    path = claude_transcript(ctx)
+    assert {:ok, %{native_turn: nil}} = Transcript.header(path)
+    scan = &Sources.claude_entry(path, source, &1, [])
+
+    assert {:ok, released} = scan.([%{"sessionId" => @session, "status" => "stopped"}])
+    assert {:ok, 1} = machine(ctx, {:catalog, {:page, source, [released], nil, :complete}})
+    assert {:ok, %{holder: "idle", revision: revision} = task} = state = open.()
+    assert can_continue?(state) and revision > ended
+
+    assert {:ok, %{turns: [%{intent: "start"}]}} =
+             machine(ctx, {:catalog, {:details, task, 0, 10}})
+
+    # A terminal at its prompt holds the session and works in none of it;
+    # once it works there, the session waits for it.
+    terminal = &[%{"sessionId" => @session, "pid" => 9, "status" => &1}]
+    assert {:ok, quiet} = scan.(terminal.("idle"))
+    assert {:ok, 1} = machine(ctx, {:catalog, {:page, source, [quiet], nil, :complete}})
+    assert {:ok, %{holder: "external"}} = state = open.()
+    assert can_continue?(state)
+
+    assert {:ok, busy} = scan.(terminal.("busy"))
+    assert {:ok, 1} = machine(ctx, {:catalog, {:page, source, [busy], nil, :complete}})
+    assert {:ok, %{holder: "external"}} = state = open.()
+    refute can_continue?(state)
+  end
+
+  test "a passive notice leaves a driven Claude session unverified until a rescan sees no process",
+       ctx do
+    {source, open} = claude_turn(ctx)
+
+    seen = %{
+      native_id: @session,
+      updated_at: 200,
+      source_path: Path.join(ctx.root, @session <> ".jsonl"),
+      source: "automation",
+      cwd: ctx.root,
+      root: ctx.root,
+      folder_id: "folder"
+    }
+
+    assert {:ok, 1} = machine(ctx, {:catalog, {:delta, source, [seen]}})
+    assert {:ok, %{holder: "unknown", restriction: "verification_required"}} = state = open.()
+    refute can_continue?(state)
+    assert {:ok, %{revision: unverified}} = state
+
+    verified = Map.merge(seen, %{native_turn: @prompt, holder: "idle", updated_at: 201})
+    assert {:ok, 1} = machine(ctx, {:catalog, {:page, source, [verified], nil, :complete}})
+    assert {:ok, %{holder: "idle", revision: revision}} = state = open.()
+    assert can_continue?(state) and revision > unverified
+  end
+
+  test "a crash before comparing settings leaves an admission check on the machine", ctx do
+    before_launch = %{ctx.root => %{}}
+
+    claim =
+      Map.merge(ctx.claim, %{
+        vendor_config: before_launch,
+        fingerprint: Protocol.digest(before_launch)
+      })
+
+    assert {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, claim}})
+
+    assert {:ok, :dispatching} =
+             machine(ctx, {:dispatch, r.thread_id, r.generation, "worker", 132})
+
+    File.write!(Path.join(ctx.root, ".mcp.json"), "{}")
+    assert {:ok, 1} = machine(ctx, {:turn, :recover})
+    assert {:error, :workspace_locked} = machine(ctx, {:config_review, {:pending, ctx.root}})
+    prove(ctx, 132, {:error, :esrch})
+    assert {:ok, %{released: 1}} = machine(ctx, :recheck_fences)
+
+    chat = %{
+      ctx.claim
+      | source: :one_shot,
+        request_id: "delegated",
+        holder: "chat",
+        generation: "g",
+        digest: "new"
+    }
+
+    assert {:ok, [physical]} = Workspace.physical_roots([ctx.root])
+    assert {:ok, [%{"state" => "pending"}]} = machine(ctx, {:config_review, {:pending, ctx.root}})
+
+    assert {:ok, [%{"directory" => ^physical}]} =
+             machine(ctx, {:config_review, {:pending, physical}})
+
+    assert {:error, :vendor_config_changed} = machine(ctx, {:reserve, chat})
+  end
+
+  test "a real worker dispatches only after a durable receipt, then a dropped ack cannot repeat delivery",
+       ctx do
+    assert {:ok, {:new, receipt}} = machine(ctx, {:turn, {:begin, ctx.claim}})
+    assert receipt.task_id == "task"
+
+    assert {:ok, {:duplicate, ^receipt}} =
+             machine(ctx, {:turn, {:begin, %{ctx.claim | holder: "new", turn_id: "other"}}})
+
+    assert {:error, :request_conflict} =
+             machine(ctx, {:turn, {:begin, %{ctx.claim | digest: "changed"}}})
+
+    manager = start_supervised!({WorkerManager, name: nil})
+
+    spec = %{
+      id: "turn",
+      vendor: "codex",
+      mode: "interactive",
+      source: "code",
+      task_id: "task",
+      turn_id: "turn",
+      program: "/bin/cat",
+      argv: [],
+      cwd: ctx.root,
+      env: %{},
+      lease: %{holder: "thread", generation: "lease_1", store: ctx.store}
+    }
+
+    assert {:ok, stream} = WorkerManager.start(spec, manager)
+    ref = stream.ref
+    assert :ok = WorkerManager.input(stream, "synthetic prompt\n")
+    assert_receive {:command_host_data, ^ref, "synthetic prompt\n"}, 10_000
+    WorkerManager.ack(stream)
+    assert :ok = WorkerManager.cancel(stream)
+    assert_receive {:command_host_exit, ^ref, {:error, :cancelled}}, 10_000
+    assert {:ok, change} = machine(ctx, {:turn, {:settle, receipt, "interrupted", :release}})
+    assert {:ok, [^change]} = machine(ctx, {:journal, {:pending, ctx.context.home}})
+    refute inspect(change) =~ "synthetic prompt"
+
+    assert {:ok, :accepted} =
+             Repo.coding({:change, ctx.context.executor_id, change}, server: ctx.repo)
+
+    assert {:ok, :duplicate} =
+             Repo.coding({:change, ctx.context.executor_id, change}, server: ctx.repo)
+
+    assert {:ok, 1} = Sync.flush(ctx.context, server: ctx.repo)
+    assert {:ok, 0} = Sync.flush(ctx.context, server: ctx.repo)
+
+    assert {:ok, [notice]} =
+             Repo.coding({:notices, ctx.context.home, "owner", 0}, server: ctx.repo)
+
+    assert notice.turn_id == "turn"
+    assert notice.kind == "stopped"
+    assert {:ok, []} = Repo.coding({:notices, ctx.context.home, "other", 0}, server: ctx.repo)
+
+    assert {:error, :already_terminal} =
+             machine(ctx, {:turn, {:settle, receipt, "completed", :release}})
+  end
+
+  test "boot settles every interrupted turn it can when one of them cannot settle", ctx do
+    assert {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, ctx.claim}})
+
+    assert {:ok, :dispatching} =
+             machine(ctx, {:dispatch, r.thread_id, r.generation, "worker", 222})
+
+    # A second receipt names the same turn under a holder with no
+    # reservation, so it can never settle.
+    ghost = """
+    INSERT INTO coding_requests(home,actor,request_id,digest,action,expected_rev,holder,
+      task_id,turn_id,generation,phase,created_at)
+    VALUES('#{ctx.context.home}','phone','ghost','d','start',0,'ghost','task','turn','g0',
+      'dispatching',0)
+    """
+
+    {:ok, conn} = Sqlite3.open(:sys.get_state(ctx.store).path)
+
+    try do
+      :ok = Sqlite3.execute(conn, "PRAGMA busy_timeout=5000;")
+      :ok = Sqlite3.execute(conn, ghost)
+    after
+      :ok = Sqlite3.close(conn)
+    end
+
+    log = capture_log(fn -> assert {:ok, 1} = machine(ctx, {:turn, :recover}) end)
+    assert log =~ "could not settle interrupted request ghost"
+    assert {:ok, "unknown"} = machine(ctx, {:turn, {:state, r}})
+  end
+
+  test "restart never replays dispatch and fences work whose exit is unproven", ctx do
+    assert {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, ctx.claim}})
+
+    assert {:ok, :dispatching} =
+             machine(ctx, {:dispatch, r.thread_id, r.generation, "worker_1", 222})
+
+    assert {:ok, "dispatching"} = machine(ctx, {:turn, {:state, r}})
+    assert {:ok, 1} = machine(ctx, {:turn, :recover})
+    assert {:ok, 0} = machine(ctx, {:turn, :recover})
+    assert {:ok, "unknown"} = machine(ctx, {:turn, {:state, r}})
+    assert {:ok, [%{outcome: "unknown"}]} = machine(ctx, {:journal, {:pending, ctx.context.home}})
+
+    other = %{
+      ctx.claim
+      | holder: "writer2",
+        task_id: "task2",
+        turn_id: "next",
+        request_id: "next"
+    }
+
+    assert {:error, {:workspace_locked, _}} = machine(ctx, {:turn, {:begin, other}})
+    assert {:ok, {:duplicate, ^r}} = machine(ctx, {:turn, {:begin, ctx.claim}})
+  end
+
+  test "a cold restart confirms a writer is gone without inferring the outcome or signaling an old PID",
+       c do
+    assert {:ok, {:new, r}} = machine(c, {:turn, {:begin, c.claim}})
+
+    assert {:ok, :dispatching} =
+             machine(c, {:dispatch, r.thread_id, r.generation, "previous", 222})
+
+    assert {:ok, 1} = machine(c, {:turn, :recover})
+
+    next = %{
+      c.claim
+      | holder: "new_thread",
+        task_id: "next_task",
+        turn_id: "next_turn",
+        request_id: "req2"
+    }
+
+    for proof <- [:ok, {:error, :eperm}] do
+      prove(c, 222, proof)
+      assert {:ok, %{released: 0, held: 1}} = machine(c, :recheck_fences)
+      assert_received {:probe, 222}
+      assert {:error, {:workspace_locked, _}} = machine(c, {:turn, {:begin, next}})
+    end
+
+    prove(c, 222, {:error, :esrch})
+    assert {:ok, %{released: 1, held: 0}} = machine(c, :recheck_fences)
+    assert_received {:probe, 222}
+    assert {:ok, %{released: 0, held: 0}} = machine(c, :recheck_fences)
+    refute_received {:probe, 222}, "checked twice"
+
+    assert {:ok, "unknown"} = machine(c, {:turn, {:state, r}})
+    assert {:ok, [%{outcome: "unknown"}]} = machine(c, {:journal, {:pending, c.claim.home}})
+    assert {:ok, {:new, _}} = machine(c, {:turn, {:begin, next}})
+
+    # A late exit for the freed lease is confirmed and changes nothing.
+    assert {:ok, :released} = machine(c, {:reaped, r.thread_id, r.generation, "previous", 222})
+    assert {:ok, "unknown"} = machine(c, {:turn, {:state, r}})
+    third = %{next | holder: "third", task_id: "third", turn_id: "third", request_id: "req3"}
+    assert {:error, {:workspace_locked, _}} = machine(c, {:turn, {:begin, third}})
+  end
+
+  test "native completion can correct an unknown outcome only after its writer is gone", c do
+    assert {:ok, {:new, r}} = machine(c, {:turn, {:begin, c.claim}})
+    assert {:ok, :dispatching} = machine(c, {:dispatch, r.thread_id, r.generation, "lost", 222})
+
+    assert {:ok, :running} =
+             machine(c, {:turn, {:transition, r, {:bound, "session", "model", nil, %{}}}})
+
+    assert {:ok, :observed} = machine(c, {:turn, {:transition, r, {:observed, "target", nil}}})
+    assert {:ok, 1} = machine(c, {:turn, :recover})
+    assert {:ok, 1} = Sync.flush(c.context, server: c.repo)
+    inbox = fn -> Repo.coding({:notices, c.context.home, "owner", 0}, server: c.repo) end
+    assert {:ok, [%{kind: "unknown"} = before]} = inbox.()
+    File.mkdir_p!(Path.join(c.root, "sessions"))
+    file = Path.join(c.root, "sessions/rollout-test.jsonl")
+
+    rows = [
+      %{type: "session_meta", payload: %{id: "session", cwd: c.root}},
+      %{type: "event_msg", payload: %{type: "task_started", turn_id: "target"}},
+      %{type: "event_msg", payload: %{type: "task_complete", turn_id: "target", completed_at: 8}}
+    ]
+
+    File.write!(file, Enum.map(rows, &[Jason.encode!(&1), "\n"]))
+
+    s = %{
+      home: c.claim.home,
+      owner: "owner",
+      vendor: "codex",
+      account_id: "account",
+      generation: "profile",
+      dir: c.root
+    }
+
+    row = %{
+      native_id: "session",
+      source_path: file,
+      cwd: c.root,
+      root: c.root,
+      folder_id: "folder",
+      source: "cli",
+      updated_at: 44
+    }
+
+    # The turn's own write changes nothing the row shows.
+    assert {:ok, 0} = machine(c, {:catalog, {:delta, s, [row]}})
+    assert {:ok, 0} = NativeOutcomes.refresh(s, c.store)
+    prove(c, 222, {:error, :esrch})
+    assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
+    assert {:ok, 1} = NativeOutcomes.refresh(s, c.store)
+    assert {:ok, 0} = NativeOutcomes.refresh(s, c.store)
+    assert {:ok, 1} = Sync.flush(c.context, server: c.repo)
+    assert {:ok, [%{kind: "completed"} = finished]} = inbox.()
+    assert finished.notice_id == before.notice_id and finished.revision > before.revision
+    assert {:ok, "completed"} = machine(c, {:turn, {:state, r}})
+  end
+
+  # The owner of a begun turn dies before its CLI was dispatched: nothing
+  # ever wrote the checkout, whatever way the owner ended. A normal exit is
+  # the one a begin that timed out and then committed leaves behind.
+  for {ending, exit} <- [{"is killed", :kill}, {"exits normally", :normal}] do
+    test "an owner that #{ending} before dispatch is interrupted and frees the folder", ctx do
+      registry = :"code_owner_loss_#{System.unique_integer([:positive])}"
+      start_supervised!({Registry, keys: :duplicate, name: registry})
+      {:ok, _} = Registry.register(registry, {:index, ctx.context.home, "owner"}, :watch)
+
+      observe = %{
+        executor_id: ctx.context.executor_id,
+        home: ctx.context.home,
+        owner: "owner",
+        opts: [registry: registry],
+        trace: Telemetry.metadata(ctx.claim),
+        scratch: nil,
+        attached: nil
+      }
+
+      test = self()
+
+      owner =
+        spawn(fn ->
+          send(
+            test,
+            {:begun, machine(ctx, {:turn, {:begin, Map.put(ctx.claim, :observe, observe)}})}
+          )
+
+          receive do
+            :end -> exit(unquote(exit))
+          end
+        end)
+
+      assert_receive {:begun, {:ok, {:new, r}}}
+      send(owner, :end)
+      if unquote(exit) == :kill, do: Process.exit(owner, :kill)
+      assert_receive {:coding_activity, _, "task", :interrupted}
+      assert {:ok, "interrupted"} = machine(ctx, {:turn, {:state, r}})
+      assert {:ok, []} = machine(ctx, :fences)
+
+      next = %{ctx.claim | holder: "next", task_id: "next", turn_id: "next", request_id: "next"}
+      assert {:ok, {:new, _}} = machine(ctx, {:turn, {:begin, next}})
+    end
+  end
+
+  # No owner is left to flush the journal, and a home on this computer
+  # holds no standing watch for an activity to wake.
+  test "an outcome the store records for a lost owner asks the home to pull it at once", ctx do
+    registry = :"code_owner_pull_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    {:ok, _} = Registry.register(registry, :code_follow, nil)
+
+    observe = %{
+      executor_id: ctx.context.executor_id,
+      home: ctx.context.home,
+      owner: "owner",
+      opts: [registry: registry],
+      trace: Telemetry.metadata(ctx.claim),
+      scratch: nil,
+      attached: nil
+    }
+
+    test = self()
+
+    owner =
+      spawn(fn ->
+        begun = machine(ctx, {:turn, {:begin, Map.put(ctx.claim, :observe, observe)}})
+        send(test, {:begun, begun})
+
+        receive do
+          :end -> :ok
+        end
+      end)
+
+    assert_receive {:begun, {:ok, {:new, _r}}}
+    Process.exit(owner, :kill)
+    assert_receive :reconcile
+    assert {:ok, 1} = Sync.flush(ctx.context, server: ctx.repo)
+
+    assert {:ok, [%{kind: "stopped"}]} =
+             Repo.coding({:notices, ctx.context.home, "owner", 0}, server: ctx.repo)
+  end
+
+  # The owner stopped waiting for its settle (a store call that timed out)
+  # and exited, but the settle committed: it announced nothing.
+  test "an outcome its owner recorded but never announced is announced once the owner is gone",
+       ctx do
+    registry = :"code_owner_late_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    {:ok, _} = Registry.register(registry, :code_follow, nil)
+    {:ok, _} = Registry.register(registry, {:index, ctx.context.home, "owner"}, :watch)
+
+    observe = %{
+      executor_id: ctx.context.executor_id,
+      home: ctx.context.home,
+      owner: "owner",
+      opts: [registry: registry],
+      trace: Telemetry.metadata(ctx.claim),
+      scratch: nil,
+      attached: nil
+    }
+
+    test = self()
+
+    owner =
+      spawn(fn ->
+        {:ok, {:new, r}} =
+          machine(ctx, {:turn, {:begin, Map.put(ctx.claim, :observe, observe)}})
+
+        {:ok, _change} = machine(ctx, {:turn, {:settle, r, "failed", :release}})
+        send(test, :settled)
+
+        receive do
+          :end -> exit({:outcome_not_recorded, {:store_unavailable, :timeout}})
+        end
+      end)
+
+    assert_receive :settled
+    send(owner, :end)
+    assert_receive {:coding_activity, _, "task", :failed}
+    assert_receive :reconcile
+  end
+
+  # The store announces a lost owner's outcome from its own writer, so it
+  # only signals: draining the journal there would call a store, the store
+  # itself included, which waits on itself. The scope here names the test
+  # as its store and its home, so any such call would reach the test.
+  test "a lost owner's outcome is announced without the store calling a store its scope names",
+       ctx do
+    registry = :"code_owner_scope_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    {:ok, _} = Registry.register(registry, :code_follow, nil)
+    {:ok, _} = Registry.register(registry, {:index, ctx.context.home, "owner"}, :watch)
+
+    observe = %{
+      executor_id: ctx.context.executor_id,
+      home: ctx.context.home,
+      owner: "owner",
+      opts: [registry: registry],
+      trace: Telemetry.metadata(ctx.claim),
+      scratch: nil,
+      attached: nil,
+      store: self(),
+      repo: self()
+    }
+
+    test = self()
+
+    owner =
+      spawn(fn ->
+        begun = machine(ctx, {:turn, {:begin, Map.put(ctx.claim, :observe, observe)}})
+        send(test, {:begun, begun})
+
+        receive do
+          :end -> :ok
+        end
+      end)
+
+    assert_receive {:begun, {:ok, {:new, _r}}}
+    Process.exit(owner, :kill)
+    assert_receive {:coding_activity, _, "task", :interrupted}
+    assert_receive :reconcile
+    refute_received {:"$gen_call", _from, _request}
+  end
+
+  test "a pre-dispatch failure never acquires a fence or repeats launch on restart", ctx do
+    assert {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, ctx.claim}})
+    assert {:ok, 1} = machine(ctx, {:turn, :recover})
+    assert {:ok, "interrupted"} = machine(ctx, {:turn, {:state, r}})
+    assert {:ok, %{count: 0}} = machine(ctx, :restart_snapshot)
+    assert {:ok, 1} = Sync.flush(ctx.context, server: ctx.repo)
+
+    assert {:ok, [%{kind: "stopped"}]} =
+             Repo.coding({:notices, ctx.context.home, "owner", 0}, server: ctx.repo)
+  end
+
+  test "missing change, foreign generation and stale task revision cannot release or signal a result",
+       ctx do
+    assert {:ok, {:new, receipt}} = machine(ctx, {:turn, {:begin, ctx.claim}})
+    stale = %{receipt | generation: "boot-old"}
+
+    assert {:error, :stale_generation} =
+             machine(ctx, {:turn, {:settle, stale, "completed", :release}})
+
+    assert {:ok, change} = machine(ctx, {:turn, {:settle, receipt, "failed", :release}})
+    later = %{change | seq: change.seq + 1}
+
+    assert {:error, {:change_gap, 1}} =
+             Repo.coding({:change, ctx.context.executor_id, later}, server: ctx.repo)
+
+    assert {:error, :unconfirmed_change} = machine(ctx, {:journal, {:ack, later}})
+    assert {:ok, []} = Repo.coding({:notices, ctx.context.home, "owner", 0}, server: ctx.repo)
+    next = %{ctx.claim | request_id: "req2", turn_id: "next", expected_rev: 1, action: "continue"}
+    assert {:error, {:stale_revision, 2}} = machine(ctx, {:turn, {:begin, next}})
+    assert {:ok, {:new, second}} = machine(ctx, {:turn, {:begin, %{next | expected_rev: 2}}})
+    assert second.thread_id == receipt.thread_id
+  end
+end

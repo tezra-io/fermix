@@ -42,6 +42,7 @@ defmodule FermixCore.PhoneCalls.Config do
   alias FermixCore.PhoneCalls.UsNumbers
   alias FermixCore.Realtime.Config, as: RealtimeConfig
   alias FermixCore.Setup.SecretWriter
+  alias FermixCore.Setup.SettingsGeneration
 
   @section "config.toml [fermix_core.phone_calls]"
   @config_keys [:enabled, :engine, :voice, :caller_number, :sip_username, :sip_password]
@@ -84,6 +85,27 @@ defmodule FermixCore.PhoneCalls.Config do
   @doc "The section's keys, in the order `to_keyword/1` writes them."
   @spec config_keys() :: [atom(), ...]
   def config_keys, do: @config_keys
+
+  @doc """
+  The guards on the section's values (`Setup.ConfigStore.settings_guards/0`):
+  the engine and the voice checked against it, one group, so a newer file's
+  engine or voice this build refuses withholds both, and the section runs
+  with `enabled = false`: no call is answered on an engine the file did not
+  choose.
+  """
+  @spec settings_guards() :: %{String.t() => [SettingsGeneration.guard()]}
+  def settings_guards do
+    engines = CarrierProfile.engines()
+    voices = Map.new(engines, &{&1, {:exact, RealtimeConfig.valid_voices(&1)}})
+
+    %{
+      "fermix_core.phone_calls" => [
+        {["engine", "voice"],
+         %{"engine" => {:exact, engines}, "voice" => {:by, "engine", @default_engine, voices}},
+         %{"enabled" => false}}
+      ]
+    }
+  end
 
   @doc "The voices a call of `profile` may speak in: its engine's catalog."
   @spec voices(CarrierProfile.t()) :: [String.t(), ...]

@@ -23,6 +23,9 @@ defmodule FermixCore.Computers.RegistryTest do
        home: home,
        clock: fn -> @ended end,
        status_changed: fn -> send(test, :computers_changed) && :ok end,
+       coding_offered: fn ->
+         send(test, {:coding_offered, Registry.live(name)[@studio]}) && :ok
+       end,
        places_offered: fn device_id -> send(test, {:places_offered, device_id}) && :ok end,
        announce: fn registry -> send(test, {:announce, registry}) && :ok end}
     )
@@ -73,6 +76,31 @@ defmodule FermixCore.Computers.RegistryTest do
 
     assert %{@studio => %{offers: []}} = Registry.live(name)
     assert {:ok, %{@studio => %{offers: [], offers_rev: nil}}} = Store.read_all(home)
+  end
+
+  test "only a current Code offer wakes recovery and the offer is already readable", %{name: name} do
+    current = session()
+    detail = "1.ex_" <> String.duplicate("a", 32) <> ".17.00"
+    on = [%{id: "coding", state: :on, sentence: nil, detail: detail}]
+    off = [%{id: "coding", state: :off, sentence: "Access is off.", detail: nil}]
+
+    :ok =
+      Registry.connected(name, @studio, %{since: @since, session: current, standing: :current})
+
+    :ok = Registry.offers(name, @studio, current, @offers, "0123456789abcdef")
+    :ok = Registry.offers(name, @studio, current, off, "1123456789abcdef")
+    :ok = Registry.offers(name, @studio, session(), on, "2123456789abcdef")
+    :ok = Registry.offers(name, @studio, current, [], nil)
+    settled(name)
+    refute_received {:coding_offered, _}
+
+    :ok = Registry.offers(name, @studio, current, on, "3123456789abcdef")
+    settled(name)
+
+    assert_received {:coding_offered,
+                     %{session: ^current, offers: ^on, offers_rev: "3123456789abcdef"}}
+
+    refute_received {:coding_offered, _}
   end
 
   # M89 D13 B: a computer saying it offers Apple Maps is what wakes the trip

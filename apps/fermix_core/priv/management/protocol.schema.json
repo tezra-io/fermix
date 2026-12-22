@@ -1855,12 +1855,71 @@
       }
     },
     "lifecycle_prepare_restart_params": {
-      "type": "object",
-      "description": "The owner's own restart (fermix restart, the apps' restart to apply): the drain window lifecycle.prepare opens, refused with unavailable (capability phone_calls, and the sentence saying how to go on) while a phone call is positively in progress (its worker runs), since the restart would hang it up with no outcome read; unreadable call records do not refuse it. An update, a move or a disable takes lifecycle.prepare, which no call holds.",
-      "maxProperties": 0,
-      "additionalProperties": false
+      "description": "An owner restart rechecks phone calls and local coding writers. Coding-aware clients can ask, then confirm a specific set of writers.",
+      "oneOf": [
+        { "type": "object", "additionalProperties": false },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["coding_v"],
+          "properties": { "coding_v": { "const": 1 } }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["coding_v", "choice", "revision"],
+          "properties": {
+            "coding_v": { "const": 1 },
+            "choice": { "$ref": "#/$defs/restart_choice" },
+            "revision": { "$ref": "#/$defs/restart_revision" }
+          }
+        }
+      ]
     },
-    "lifecycle_prepare_restart_result": { "$ref": "#/$defs/lifecycle_prepare_result" },
+    "restart_choice": { "enum": ["defer", "now", "cancel"] },
+    "restart_revision": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" },
+    "restart_run": {
+      "type": "object", "additionalProperties": false,
+      "required": ["source", "state"],
+      "properties": {
+        "source": { "enum": ["code", "one_shot"] },
+        "state": { "enum": ["starting", "running", "waiting", "stopping"] },
+        "agent": { "type": "string", "minLength": 1 },
+        "task_id": { "type": "string", "minLength": 1 },
+        "turn_id": { "type": "string", "minLength": 1 }
+      }
+    },
+    "lifecycle_prepare_restart_result": {
+      "oneOf": [
+        { "$ref": "#/$defs/lifecycle_prepare_result" },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["status"],
+          "properties": { "status": { "const": "cancelled" } }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["status", "revision", "count", "waiting", "runs", "choices"],
+          "properties": {
+            "status": { "const": "confirmation_required" },
+            "revision": { "$ref": "#/$defs/restart_revision" },
+            "count": { "type": "integer", "minimum": 1 },
+            "waiting": { "type": "integer", "minimum": 0 },
+            "runs": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "$ref": "#/$defs/restart_run" } },
+            "choices": { "type": "array", "minItems": 2, "maxItems": 3, "items": { "$ref": "#/$defs/restart_choice" } }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["status", "revision", "count", "waiting", "runs"],
+          "properties": {
+            "status": { "const": "deferred" },
+            "revision": { "$ref": "#/$defs/restart_revision" },
+            "count": { "type": "integer", "minimum": 1 },
+            "waiting": { "type": "integer", "minimum": 0 },
+            "runs": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "$ref": "#/$defs/restart_run" } }
+          }
+        }
+      ]
+    },
     "lifecycle_commit_params": {
       "type": "object",
       "required": ["lease_id"],
@@ -2499,7 +2558,7 @@
       "type": "object",
       "required": ["section"],
       "additionalProperties": false,
-      "properties": { "section": { "type": "string", "minLength": 1, "maxLength": 128 } }
+      "properties": { "coding_v": { "const": 1 }, "section": { "type": "string", "minLength": 1, "maxLength": 128 } }
     },
     "settings_get_result": {
       "type": "object",
@@ -2516,7 +2575,7 @@
       "required": ["section", "values"],
       "additionalProperties": false,
       "properties": {
-        "section": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "coding_v": { "const": 1 }, "section": { "type": "string", "minLength": 1, "maxLength": 128 },
         "values": {
           "type": "object",
           "maxProperties": 60,
@@ -2752,10 +2811,42 @@
         "results": { "type": "array", "maxItems": 6, "items": { "$ref": "#/$defs/detectResult" } }
       }
     },
+    "codingAccount": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vendor","state","ready","recovery","checked_at"],
+      "properties": {
+        "vendor": { "enum": ["claude","codex"] },
+        "ready": { "type": "boolean" },
+        "state": { "enum": ["ready","unverified","missing","login_found","missing_login","signed_out","expiring","expired","quota","offline","forbidden","not_permitted","unsupported_cli","worker_unavailable"] },
+        "recovery": { "enum": ["device_code","host",null] },
+        "billing": { "enum": ["api","subscription"] },
+        "account_label": { "type": "string","maxLength": 80 },
+        "version": { "type": "string", "pattern": "^[0-9]{1,5}\\.[0-9]{1,5}\\.[0-9]{1,5}$" },
+        "expires_at": { "type": "integer" },
+        "checked_at": { "type": "integer" }
+      }
+    },
+    "codingStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["coding_v","executor_id","agents","installation"],
+      "properties": {
+        "coding_v": { "const": 1 },
+        "executor_id": { "type": "string","maxLength": 128 },
+        "total_memory_bytes": { "type": "integer","minimum": 1 },
+        "code_session_limit": { "type": "integer","minimum": 1 },
+        "code_capacity_error": { "const": "code_capacity_unavailable" },
+        "installation": { "const": "host" },
+        "agents": { "type": "array","minItems": 1,"maxItems": 2,"items": { "$ref": "#/$defs/codingAccount" } }
+      }
+    },
     "coding_agents_check_params": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "coding_v": { "const": 1 },
+        "executor_id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "vendors": {
           "type": "array",
           "minItems": 1,
@@ -2770,6 +2861,7 @@
       "required": ["results"],
       "additionalProperties": false,
       "properties": {
+        "coding": { "$ref": "#/$defs/codingStatus" },
         "results": {
           "type": "array",
           "minItems": 1,
@@ -6299,7 +6391,7 @@
           }
         },
         "restart_hold": {
-          "description": "What holds the engine's restart after an update, which the server's update reads: reason move (a move under way, for as long as it runs) or computer_work (work in progress on a computer, at most ten minutes from the oldest one's start), count (the work in progress, 0 for a move), wait_s (the seconds the restart still waits, 0 to 600; 0 once the ten minutes are over) and the sentence; null when nothing holds it. Absent from an engine older than it.",
+          "description": "What holds the engine's restart after an update, which the server's update reads: reason move (a move under way, for as long as it runs) or computer_work (work in progress on a computer, a local coding session holds this until it settles, other work at most ten minutes from the oldest start), count (the work in progress, 0 for a move), wait_s (the seconds the restart still waits, 0 to 600; 0 once the ten minutes are over) and the sentence; null when nothing holds it. Absent from an engine older than it.",
           "oneOf": [
             {
               "type": "object",

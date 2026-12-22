@@ -467,12 +467,14 @@ jobs:
           done
       # The Linux Landlock exec shim ships in every Linux payload, cross-built
       # by zig per target the same way (LANDLOCK_CFLAGS in the Makefile).
-      - name: Cross-compile the Landlock shim for both Linux targets
+      - name: Cross-compile the Landlock shim and session observer for both Linux targets
         run: |
           set -euo pipefail
           for target in aarch64-linux-musl x86_64-linux-musl; do
             zig cc -target "$target" -std=c99 -O2 -Wall -Wextra -Werror \
               apps/fermix_nif/c_src/fermix_landlock.c -o "${RUNNER_TEMP}/fermix_landlock_${target}"
+            zig cc -target "$target" -std=c99 -Os -s -Wall -Wextra -Werror \
+              apps/fermix_nif/c_src/fermix_watch.c -o "${RUNNER_TEMP}/fermix_watch_${target}"
             echo "built ${target}"
           done
       # erl_nif.h only; the OTP the release builds with (release.yml).

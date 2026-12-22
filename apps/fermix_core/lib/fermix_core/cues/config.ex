@@ -43,6 +43,7 @@ defmodule FermixCore.Cues.Config do
   alias FermixCore.Cues.XAccounts
   alias FermixCore.Providers.DecisionModel
   alias FermixCore.Setup.SecretWriter
+  alias FermixCore.Setup.SettingsGeneration
 
   @default_door_port 4032
   @door_ports 1024..65_535
@@ -199,6 +200,49 @@ defmodule FermixCore.Cues.Config do
   """
   @spec config_keys() :: [atom()]
   def config_keys, do: @config_keys
+
+  @doc """
+  The guards on the section's values (`Setup.ConfigStore.settings_guards/0`),
+  by table, each the list `normalize/1` refuses any other value by. A newer
+  file's screen or decision provider this build refuses runs the section
+  with `enabled = false`: the keyword screen and Automatic, the model
+  `DecisionModel.route/1` picks, would read items the file did not send
+  them. A mandate's mode runs as `approve`. A source with a kind, preset,
+  check or id this build refuses cannot run on another, so it is withheld
+  whole and the other sources run.
+  """
+  @spec settings_guards() :: %{String.t() => [SettingsGeneration.guard()]}
+  def settings_guards do
+    %{
+      "fermix_core.cues" => [
+        {["screen"], %{"screen" => {:exact, names(@screens)}}, %{"enabled" => false}},
+        {["decision_provider"],
+         %{"decision_provider" => {:exact, names(DecisionModel.choices())}},
+         %{"enabled" => false}}
+      ],
+      "fermix_core.cues.sources.*" => [
+        {:table,
+         %{
+           "kind" => {:exact, names(@kinds)},
+           "preset" => {:exact, Presets.names()},
+           "verify" => {:exact, names(@verify_methods)},
+           "id" => {:exact, names(@id_choices)},
+           "algorithm" => {:exact, Webhook.algorithms()}
+         }}
+      ],
+      "fermix_core.cues.mandates.*" => [{["mode"], %{"mode" => {:exact, names(@modes)}}}]
+    }
+  end
+
+  defp names(atoms), do: Enum.map(atoms, &Atom.to_string/1)
+
+  @doc "The keys a `[fermix_core.cues.sources.<ref>]` table takes."
+  @spec source_keys() :: [atom()]
+  def source_keys, do: @source_keys
+
+  @doc "The keys a `[fermix_core.cues.mandates.<name>]` table takes."
+  @spec mandate_keys() :: [atom()]
+  def mandate_keys, do: @mandate_keys
 
   @doc "The most sources a surface may add to one settings file."
   @spec max_sources() :: pos_integer()

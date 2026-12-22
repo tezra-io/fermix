@@ -1498,6 +1498,19 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
     Path.expand("../../../priv/skills/self_knowledge/references/#{name}.md", __DIR__)
   end
 
+  test "interactive Code and delegated coding have separate guidance and machine permissions" do
+    body = File.read!(self_knowledge_path())
+    assert body =~ ~s(file: "code_sessions")
+    assert body =~ "coding_brief"
+    sessions = File.read!(reference_path("code_sessions"))
+    assert sessions =~ "Allow coding from chat and jobs"
+    assert sessions =~ "Share project summaries"
+    assert sessions =~ "coding_brief"
+
+    for name <- ~w(config coding_harness),
+        do: assert(File.read!(reference_path(name)) =~ "code_briefs")
+  end
+
   test "stays decomposed: main body has headroom, references are bounded, pointers resolve" do
     core = Path.expand("../../../priv/skills", __DIR__)
     refs_dir = Path.join([core, "self_knowledge", "references"])

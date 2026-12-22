@@ -13,7 +13,7 @@ live in `AGENTS.md`.
 
 Fermix is an Elixir umbrella application for a self-hosted AI assistant.
 Messaging channels, the Phoenix web app, the local companion sockets, and the
-agent runtime run in one BEAM VM. There are no HTTP bridges between Fermix
+agent runtime run in one BEAM VM. The engine can start a private coding worker in a second VM from the same package. There are no HTTP bridges between Fermix
 applications.
 
 A chat turn:
@@ -1359,9 +1359,9 @@ own 100 ms window, so lists add no process, timer service or poll.
 What is mechanism and not list (M89 §07) is shared by every kind of thing
 Fermix keeps: in core `Kept.Ids` (ids), `Kept.Positions` (position gaps),
 `Kept.Access` (who may call, by tool prefix, and the outside-content frame),
-`Kept.Notify` (the notifier) and `Memory.Repo.KeptSql` (the transaction, the
-30-day cutoff and a device edit's receipt, applied once by its kind and
-`client_msg_id`); in channels `Companion.Kept` (what a connection holds and
+`Kept.Notify` (the notifier), `StoreSql` (the transaction, which both
+stores use) and `Memory.Repo.KeptSql` (the 30-day cutoff and a device edit's
+receipt, applied once by its kind and `client_msg_id`); in channels `Companion.Kept` (what a connection holds and
 owes of a kind) and the connection's one pull, edit and flush plumbing over a
 `Companion.KeptKind` module, which `Companion.Checklists` is for the lists.
 A kind's ops and their sentences, its SQL, rendering, tools and wire shapes
@@ -1581,20 +1581,175 @@ output cap, owner death, or shutdown), it signals the whole process group.
 
 ### `FermixCore.Harness`
 
-The coding harness runs vendor coding CLIs as background runs: Codex
-(`Adapters.CodexExec`), Claude Code (`ClaudeHeadless`), and Codex cloud
-(`CodexCloud`). `Harness.Supervisor` is always started and supervises
-`Manager`, `RunSupervisor`, and `DeliveryWorker`. `Manager` admits a run
-(worktree lock, artifact quota, `harness_runs` ledger row) before it starts; the
-run streams the CLI under a sanitized environment (`Harness.Env`,
+The coding harness runs Codex (`Adapters.CodexExec`), Claude Code
+(`ClaudeHeadless`), and Codex cloud (`CodexCloud`). The daemon supervises
+`Manager`, `RunSupervisor` and `DeliveryWorker`. `Harness.Ledger` claims
+the home route, reserves the machine and publishes the admitted run before
+the CLI starts. The run streams under a sanitized environment (`Harness.Env`,
 `Harness.Identity`) and spools output under `FERMIX_HOME/harness/runs/<id>`.
 Launch needs both `Authorization` (an attended owner turn or an allowlisted job)
 and `Consent` (`[fermix_core.harness] approved`, this computer's own in its
 `machine.toml`, with `codex_home` and `claude_config_dir`: M98 D5). Outcomes come back through
 `Continuation` or `Harness.Delivery`.
 
-Architecture Invariant: run state is ledgered before any OS process starts, and
-`Manager` is the only writer of terminal status.
+`Harness.MachineStore` owns `device/coding.db`. Its single writer checks
+the receipt, all physical write roots and the appropriate capacity in one
+transaction. Interactive and one-shot work have separate limits and the
+same checkout locks. `Memory.Repo` keeps the home route, continuation and
+delivery projection. `Coding.Home.Cutover` freezes the legacy inventory and
+verifies the machine commit before enabling admission. Rollback goes back
+only to a floor-aware release: it refuses `coding.db` by the ledger move's
+floor, admits no one-shot run while it does or wherever `memory.db` holds the
+ledger fence, and keeps Code's settings it does not know (`docs/RELEASING.md`,
+*Rollback* and *First floor-aware release*). New work verifies the executor and its import marker against this home's
+epoch. For an admitted run, the home looks up its original executor and the
+machine checks that identity inside its writer before recording the session,
+progress or outcome. This path needs no new admission or epoch file read.
+The first use of Code narrows chat resume to an exact, untransferred thread
+in the originating chat or scheduled job.
+
+### Coding worker
+
+The coding modules are split by where they run, one namespace each.
+`Coding.Home.*` runs on the home: the Code channel's entry (`Service`),
+routes, request claims, queued Stops, notices, briefs and dictation, which
+reach their records through `Memory.Repo`. `Coding.Executor.*` runs on the
+computer that runs the CLI: discovery, sessions, turns, the worker and its
+CLIs, which reach `device/coding.db` through `Harness.MachineStore`;
+`Coding.Executor` itself is the entry both routes reach. The home computer
+runs its own executor in the same VM, and there the two halves meet
+directly: `Home.Service` opens that executor's store and names its own
+sessions in a notice, `Home.Sync` drains its journal into `memory.db`,
+`Home.Cutover` moves the old ledger into `device/coding.db` once, and
+`Executor.Activity`, `Executor.Index` and `Executor.Preset` reach the home
+back on that same local path. Each of these serves this computer only,
+never a linked one: `Service.titled/2` takes no scope with a `:peer`, and
+`Activity.publish/3` drains to the home only for a scope that carries the
+home's `:repo`. `Coding.Store.*` is the in-store code a store runs in its
+own writer: the `execute(conn, op)` operations `MachineStore` and
+`Memory.Repo.CodingSql` dispatch to, and the fence schedule and restart
+drain `MachineStore` keeps in its state. An in-store module never names
+either store process, or a Home or Executor module that reaches one, since
+that call would wait on itself (`:calling_self`). A module that does both
+halves of one job is split in two, one per side, under the same name
+(`Store.ConfigReview` and `Executor.ConfigReview`, `Home.Sync` and
+`Executor.Sync`, and so on). Three modules serve every role and stay at
+`Coding.*`: `Protocol` (the wire vocabulary: request types from
+`coding.schema.json`, turn outcomes, opaque handles), `Telemetry` and
+`BriefEvidence`. `Coding.RoleBoundaryTest` scans the source and holds five
+rules: no in-store module names a store process or a Home or Executor
+module; no shared module names a store process or any role module; every
+module sits in its role's folder or is one of the four at the root; the
+store processes' own code calls a Home or Executor module only through a
+listed few that reach no store; and every call across the Home and Executor
+split is listed by module, function and store operation. Both lists only
+shrink.
+
+A Code session whose turn completed with nothing running and no card
+stays loaded for ten minutes (`Executor.Live`): its reservation turns
+`idle`, keeps its slot and gives up its write roots, and a follow-up Send
+with the same choices runs in the same CLI process once the workspace
+and access are checked again and the CLI is still signed in to the account
+it loaded under; after a switch the Send loads the session afresh. At the
+limit the begin's
+transaction rolls back and, in the same store call,
+`Admission.displacing/2` marks the longest-idle session `releasing`, still
+counted; `MachineStore` sends `{:unload, generation}` to the owner it
+watches for that session before it answers, and the Send waits on that
+owner at most 30 s and tries once more (`Executor.Execution`). A running or
+waiting turn is never displaced, and with no idle session the Send is
+refused `code_capacity_full`. No unload, revoke or lost owner deletes a
+reservation: the worker's confirmed exit of that session's own lease,
+generation and process group frees it, or the fence check does once the
+group is gone. While a session's reservation is idle, releasing or fenced,
+a read, another app's list or the file of Fermix's own turn leaves the
+session's holder as it is, so it is not offered a turn it would refuse.
+Whether another app wrote to a session in the last minute is read against
+the store's clock (`MachineStore`'s `:clock`), never SQLite's.
+`tla/specs/coding_capacity` models the slots, kept sessions and
+displacement.
+
+`MachineStore` records each process group it dispatches with this boot's
+identity (`Executor.BootIdentity`: `kern.bootsessionuuid` on macOS; on
+Linux the kernel's `boot_id` with the start of process 1, since a
+container started again keeps the kernel's boot id). The fence check
+(`Store.Recovery`, run only inside `MachineStore`, on its own schedule)
+counts a group recorded under another boot as gone without asking about
+its number, which may since name another process. While this boot cannot
+be read, a group recorded under a boot stays fenced as
+`{:boot_unverified, reason}`, and a pass reads the boot again in a process
+of its own whose answer the store takes as a message, so a read that hangs
+keeps no store call waiting, and a readable answer checks the fences at
+once; a group recorded with no boot is asked about by its number alone.
+`device/coding.db` carries store floors (*Configuration*, *Rollback*): an
+engine that does not know a floor the file holds leaves it as it is and
+finds the store unavailable.
+
+A failed turn names one `failure` from the closed set `Protocol.failures/0`
+(the worker's `Wire.failures/0` and `Wire.reasons/0` and the engine's own;
+`wire_contract_test` holds the schema's `coding_failure` and *How a turn
+failed* in `PROTOCOL.md` to it). A word outside it, such as one an older
+engine recorded, is served as `operation_failed` and logged. The
+provider's own words for that failure travel only as the turn's
+`vendor_message`, one line of at most 500 bytes
+(`FermixCoding.Wire.vendor_message/1`), never in an error reply, a notice
+or a push. A turn whose access the store could not check fails
+`store_unavailable`, and one whose folder the computer may not read
+`folder_unreadable`, never `access_changed`, which `Live.authorized/1`
+keeps for a folder, grant or project settings that changed; any other
+fault of that check is logged and folded into the step's word
+(`launch_failed`, `input_failed`).
+
+`FermixCore.Coding.Executor.Supervisor` lives in the daemon ahead of the home Repo
+and personal agent. Primary and linked computers share this local runtime.
+Its first child, `MachineStore`, finishes recovery in `handle_continue`
+before answering calls. A writer failure restarts its dependents under
+`:rest_for_one`, so a stale lease or monitor cannot authorize another turn.
+Discovery has a separate restart budget. `Coding.Executor.RestartGuard` gives an
+exhausted subtree a local cooldown and starts its infrastructure again
+without restarting chat, once a minute and at most 30 times; past that it
+stays stopped until the engine restarts. A start ends the count only once
+the subtree has stayed up a minute, so one that starts and fails again (its
+store failing in `handle_continue`) is one more retry. Losing discovery alone leaves
+running work intact.
+The private `WorkerManager` opens the packaged `erlexec` on demand with
+`coding.boot`, verifies the build and watches each operation owner. Only
+`fermix_coding` and its small dependency set start in that VM. Distribution
+is off. The worker has no listener or database. It uses the engine account
+and the vendor’s own permissions. Separate VM memory gives no OS isolation.
+
+The one-shot tools, the two built-in coding command presets, local cloud
+submit and status invocations and vendor probes share this worker. The
+manager keeps cloud polling timers and the remote task ID. A status query
+can start a fresh worker without resubmitting the original request.
+
+The child reports its process group before the engine allows the CLI to
+start. A temporary session owns its command, flow-control window and exit.
+The engine and worker each serialize outbound frames through a single
+writer. Backpressure bounds new input while acknowledgements and cancellation
+can still drain. A confirmed exit retires its group. An unconfirmed cleanup
+keeps the reservation until reconciliation proves the workspace is free.
+Only one-shot work and probes accept deadlines. Loss of the pipe ends the
+worker and requires reconciliation. No supervisor retries a paid turn.
+
+The primary owns app consent, request receipts, project destinations and
+the notification inbox. It records consent only after the selected executor
+accepts Continue. `Coding.Home.Route` sends a linked request over the existing
+computer connection. `Coding.Home.Requests` preserves an uncertain result until
+the original executor can answer a status query. On the execution computer
+`Coding.Executor.Index` tracks CLI history and `Coding.Executor.Live` owns the interactive
+turn. Disconnecting a subscriber leaves that turn running. Code follows
+whatever account the CLI is signed in to: sessions, sources and saved
+permissions carry no account, so a switch never pauses Code or hides a
+session, and only the sign-in alert (`Coding.Store.LoginStatus`) names the
+current account. A sign-out keeps the source and its sessions listed and
+watched and refuses only a turn; only `not_permitted` removes a source. A
+sign-in change re-checks the CLI without pausing anything, and every
+check, options read, Send and review records what it found
+(`{:login, ...}`), so a switch in Claude Code's macOS keychain moves the
+alert too. Private project
+summaries recheck their recipients on each provider attempt. The capability's
+`private_result?` flag excludes that content from telemetry and compaction.
 
 ### `FermixCore.Plugins` and MCP
 
@@ -2904,10 +3059,12 @@ HTTP and UI boundary over core APIs.
 
 ### `apps/fermix_nif`
 
-Native helpers, built with `elixir_make`. The NIF exports one function,
-`FermixNif.kill_pgid/2` (`kill(-pgid, signal)`), called only through
-`FermixCore.ProcessGroup` by `CommandHost`, `CommandRunner`, the local speech
-sidecar, and meetings. The app also builds `disclaim`, a macOS-only exec shim: a
+Native helpers are built with `elixir_make`. The NIF exposes process-group
+signalling and existence checks, terminal echo control and a bounded
+directory listing on a dirty I/O scheduler. Code uses the latter for folder
+and file browsing. On Linux, `fermix_watch` reports session directory changes
+and explicitly reports partial coverage if inotify cannot watch the full tree.
+The app also builds `disclaim`, a macOS-only exec shim. A
 process spawned through it becomes its own TCC "responsible process" instead of
 inheriting the daemon's. Chrome and the meetings sign-in and sidecar launch
 through it, `fermix doctor` checks it, and CI cross-compiles it.
@@ -3000,6 +3157,23 @@ environment overlays, and live changes go through `ConfigStore.apply_snapshot/2`
 A config section that normalizes strings to atoms ships the inverse, so a save
 round-trips. Channel enablement affects both readiness and which long-running
 channel clients are supervised.
+
+**Rollback.** A home can go back to any release whose settings generation and
+store floors its data satisfy (`docs/RELEASING.md`, *Rollback*). Every save
+stamps both settings files with `Setup.SettingsGeneration`'s generation and
+records beside it each key the file holds that declares what an engine without
+it must do; an engine that reads a file stamped above its own runs without the
+keys `Setup.SettingsRegistry` does not hold for that file (where the record
+names one, with its section off or refusing the file, as it says) and the
+values its boot guards refuse, each with the keys or the source its guard
+withholds beside it and its section switched off where running without it would
+widen what the section shares or where its data goes, names them once and
+writes them back unchanged. `memory.db`, `device/coding.db` and `device/history.db` each record
+a set of floors (`StoreFloor`), declared per migration in `Memory.Repo`,
+`Harness.MachineStore.Sql` and `ComputerHistory.Spool`; an engine that does not
+know every floor a store holds refuses the store by name and changes nothing in
+it. No store read selects `*` (`named_columns_test.exs`), so an added column
+never moves an older reader's row.
 
 ### Error Handling
 

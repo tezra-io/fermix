@@ -29,6 +29,7 @@ defmodule FermixChannels.Companion.Fanout do
   alias FermixChannels.Channels.Mobile
   alias FermixChannels.Mobile.DeviceRegistry
   alias FermixChannels.Mobile.Protocol, as: MobileProtocol
+  alias FermixCore.Coding.Home.BriefRecall
   alias FermixCore.Companion.Protocol, as: CompanionProtocol
 
   @typedoc "One of the two companion transports: the Mac's socket or the phones."
@@ -52,6 +53,23 @@ defmodule FermixChannels.Companion.Fanout do
     audience = Keyword.get(opts, :audience, :all)
     :ok = to_companion(audience, profile_id, event, opts)
     to_phones(audience, profile_id, event, opts)
+  end
+
+  @doc "End the same turn for every other watcher using the durable, content-free text."
+  @spec private_receipt(String.t(), pid() | {:device, String.t()}, map()) :: :ok
+  def private_receipt(profile, pid, %{"t" => "text_done"} = done)
+      when is_binary(profile) and is_pid(pid) do
+    event = Map.put(done, "text", BriefRecall.marker())
+
+    Registry.dispatch(Companion.registry(), profile, fn entries ->
+      for {watcher, _} <- entries, watcher != pid, do: send(watcher, {:companion_event, event})
+    end)
+  end
+
+  def private_receipt(profile, {:device, id}, %{"t" => "text_done"} = done)
+      when is_binary(profile) and is_binary(id) do
+    event = Map.put(done, "text", BriefRecall.marker())
+    DeviceRegistry.broadcast_except(DeviceRegistry, profile, id, event)
   end
 
   defp to_companion(audience, profile_id, %{"t" => type} = event, opts)

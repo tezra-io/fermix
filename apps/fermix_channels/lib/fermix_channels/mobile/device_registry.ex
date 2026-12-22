@@ -65,6 +65,7 @@ defmodule FermixChannels.Mobile.DeviceRegistry do
   alias FermixChannels.Mobile.DeviceStore
   alias FermixChannels.Mobile.Iroh.Helper
   alias FermixChannels.Telemetry
+  alias FermixCore.Coding.Home.Service, as: CodingService
 
   @type device_id :: String.t()
   @type profile_id :: String.t()
@@ -172,7 +173,14 @@ defmodule FermixChannels.Mobile.DeviceRegistry do
   @spec broadcast(GenServer.server(), profile_id(), map()) :: :ok
   def broadcast(server, profile_id, event)
       when is_binary(profile_id) and profile_id != "" and is_map(event) do
-    GenServer.cast(server, {:broadcast, profile_id, event})
+    broadcast_except(server, profile_id, nil, event)
+  end
+
+  @spec broadcast_except(GenServer.server(), profile_id(), device_id() | nil, map()) :: :ok
+  def broadcast_except(server, profile_id, skip, event)
+      when is_binary(profile_id) and is_map(event) and
+             (is_binary(skip) or is_nil(skip)) do
+    GenServer.cast(server, {:broadcast, profile_id, skip, event})
   end
 
   @doc """
@@ -192,6 +200,13 @@ defmodule FermixChannels.Mobile.DeviceRegistry do
   @spec push_relay(GenServer.server()) :: push_relay()
   def push_relay(server \\ __MODULE__), do: GenServer.call(server, :push_relay)
 
+  @doc false
+  @spec revoke_requests(String.t()) :: :ok
+  def revoke_requests(device) when is_binary(device) and device != "" do
+    :ok = CodingService.revoke(device)
+    Turns.revoke_device(Turns, device)
+  end
+
   @impl true
   def init(opts) when is_list(opts) do
     {:ok,
@@ -202,7 +217,7 @@ defmodule FermixChannels.Mobile.DeviceRegistry do
        device_store: Keyword.get(opts, :device_store, DeviceStore),
        authorize_device: Keyword.get(opts, :authorize_device, &DeviceStore.fetch/2),
        delete_device: Keyword.get(opts, :delete_device, &DeviceStore.delete/2),
-       revoke_requests: Keyword.get(opts, :revoke_requests, &Turns.revoke_device(Turns, &1)),
+       revoke_requests: Keyword.get(opts, :revoke_requests, &revoke_requests/1),
        end_call: Keyword.get(opts, :end_call, &Call.notify(&1, &2)),
        relays_changed:
          Keyword.get(opts, :relays_changed, fn -> Helper.relays_acknowledged(Helper) end),
@@ -317,11 +332,11 @@ defmodule FermixChannels.Mobile.DeviceRegistry do
   end
 
   @impl true
-  def handle_cast({:broadcast, profile_id, event}, state) do
-    state.by_device
-    |> Map.values()
-    |> Enum.filter(&phone_of?(&1, profile_id))
-    |> Enum.each(&send(&1.pid, {:mobile_event, event}))
+  def handle_cast({:broadcast, profile_id, skip, event}, state) do
+    for {id, entry} <- state.by_device,
+        id != skip,
+        phone_of?(entry, profile_id),
+        do: send(entry.pid, {:mobile_event, event})
 
     {:noreply, state}
   end

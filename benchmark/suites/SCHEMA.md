@@ -46,12 +46,22 @@ away computers to an Always On home (their device rows and records) for the
 the suite's cases out as **NOT EVALUATED** (it reads
 `eval-fixtures/computers.json` in the home).
 
+`code_briefs` runs the private owner recall case through the companion
+chat socket. Use `FERMIX_CAP_SEED_ARGS=--code-briefs capability-daemon.sh up`
+on a disposable home. The seeder selects the configured model for one
+invented project, records an earlier suggestion and applies the owner's
+correction. Only a successful read of that correction marks
+`eval-fixtures/code-briefs.json` ready. The fixture makes no model call.
+A live recall trial uses the configured chat model. Run real CLI account
+cases in a separate home because this fixture uses isolated profiles.
+
 `coding_signed_out` — the home was seeded with `seed_capability_home.py
 --coding-signed-out` (`FERMIX_CAP_SEED_ARGS=--coding-signed-out
 capability-daemon.sh up`), which puts a stub `claude` first on the daemon's PATH
-that answers `--version` and fails every run the way Claude Code fails one it
-cannot sign in for ("Not logged in · Please run /login", exit 1), so no vendor
-runs. On a home seeded without it `run_eval.py` holds the case out as **NOT
+that answers `--version` and fails every run the way Claude Code 2.1.353 failed
+one whose login it could not refresh, printing that CLI's own captured stream
+(a message tagged `authentication_failed`, then "Failed to authenticate: OAuth
+session expired and could not be refreshed", exit 1), so no vendor runs. On a home seeded without it `run_eval.py` holds the case out as **NOT
 EVALUATED** (it looks for the executable stub at `eval-bin/claude` in the home).
 With it every Claude Code run in the home fails, so a case that needs a real
 Claude Code is not run on that seed.

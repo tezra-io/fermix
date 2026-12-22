@@ -426,6 +426,21 @@ defmodule FermixOpik.Aggregation do
     })
   end
 
+  # The turn closed before its receipt could arrive. Keep one correlated
+  # point per transition without opening an orphaned run in the tracker.
+  def apply_event(state, [:fermix, :code, :notice], _meas, meta, at) do
+    trace = %{
+      id: Mapper.new_id(at.at),
+      project_name: state.project,
+      name: "code_notice:#{stringify(meta.phase)}",
+      start_time: Mapper.iso(at.at),
+      end_time: Mapper.iso(at.at),
+      metadata: Map.take(meta, [:notice_id, :revision, :executor_id, :attempts])
+    }
+
+    {state, [%{trace: trace, spans: []}]}
+  end
+
   # A coding-harness run (codex/claude, local/cloud) is its OWN root trace: the
   # spawning turn/cron rides as `origin_session_id` correlation metadata, NEVER a
   # parent_session (hard-coded nil below). A detached run finishing after its
@@ -443,9 +458,10 @@ defmodule FermixOpik.Aggregation do
       session_id ->
         ctx = %{
           parent_session: nil,
-          kind: :harness,
+          kind: if(meta[:rail] == "code", do: :code, else: :harness),
+          code_owner: meta[:code_owner],
           name: Map.get(meta, :vendor) || Map.get(meta, :agent),
-          input: Map.get(meta, :input),
+          input: unless(meta[:rail] == "code", do: Map.get(meta, :input)),
           max_duration_ms: Map.get(meta, :max_duration_ms),
           trace_metadata:
             compact(%{
@@ -469,7 +485,7 @@ defmodule FermixOpik.Aggregation do
     status = if run == :run_error, do: "error", else: Map.get(meta, :status, "ok")
 
     close_root(state, meta, at, %{
-      output: Map.get(meta, :output) || Map.get(meta, :error),
+      output: unless(meta[:rail] == "code", do: Map.get(meta, :output) || Map.get(meta, :error)),
       status: status,
       metadata:
         compact(%{
@@ -1646,6 +1662,11 @@ defmodule FermixOpik.Aggregation do
     %{state | closed_sessions: kept}
   end
 
+  # A live owner may wait days. Only apply the ordinary idle grace once
+  # that local process has disappeared without its terminal event.
+  defp stale?(%{sweep_floor_mono: {:owner, pid}} = acc, now, ttl),
+    do: now - acc.last_seen_mono > ttl * 1000 and not Process.alive?(pid)
+
   defp stale?(%{sweep_floor_mono: floor}, now_mono, _ttl_ms) when is_integer(floor),
     do: now_mono > floor
 
@@ -1868,6 +1889,9 @@ defmodule FermixOpik.Aggregation do
   # only force-close once it is past the point where it could still be alive
   # (its max duration + grace). Roots without a max duration (main turns,
   # subagents, realtime) get `nil` and fall back to the idle TTL.
+  defp sweep_floor(%{kind: :code, code_owner: pid}) when is_pid(pid) and node(pid) == node(),
+    do: {:owner, pid}
+
   defp sweep_floor(ctx) do
     case Map.get(ctx, :max_duration_ms) do
       ms when is_integer(ms) and ms > 0 -> ctx.mono + (ms + @sweep_grace_ms) * 1000
@@ -2040,6 +2064,7 @@ defmodule FermixOpik.Aggregation do
 
   defp infer_kind("main-" <> _), do: :main
   defp infer_kind("cron_" <> _), do: :scheduled
+  defp infer_kind("harness_code_" <> _), do: :code
   defp infer_kind("harness_" <> _), do: :harness
   defp infer_kind("session:" <> _), do: :realtime
   defp infer_kind("skill_curation:" <> _), do: :skill_curation
@@ -2079,6 +2104,13 @@ defmodule FermixOpik.Aggregation do
   # cycle, parented to it: its own kind, so a rewrite of current work is never
   # read as one more window summary.
   defp infer_kind("computer_history_rollup:" <> _), do: :computer_history_rollup
+  # A project-summary call (`Coding.Home.BriefBatch`, "code_brief_<attempt digest>")
+  # and a Code dictation (`Coding.Home.Dictation`, "dictation_<id>") are headless
+  # single provider calls with no bookends, like the summarizer above: keep
+  # the prefixes in lockstep with those modules, or each reads as a
+  # `:subagent` phantom root.
+  defp infer_kind("code_brief_" <> _), do: :code_brief
+  defp infer_kind("dictation_" <> _), do: :code_dictation
   # A computer-use session. The prefix is minted in `ComputerUse.Session`; without
   # this clause a completion whose opener was missed reads as a `:subagent`
   # phantom root, which is what the voice-call clauses above exist to prevent.
@@ -2099,6 +2131,7 @@ defmodule FermixOpik.Aggregation do
 
   defp wrapper_name(:main, _name, _session), do: "agent:main"
   defp wrapper_name(:scheduled, name, session), do: "scheduled:#{name || session}"
+  defp wrapper_name(:code, name, session), do: "code:#{name || session}"
   defp wrapper_name(:harness, name, session), do: "harness:#{name || session}"
   # The run's agent name ("open_loop:<id>") already reads as a label, and its
   # session id ("open_loop_<id>_<touch>") is its own fallback — the generic
@@ -2132,6 +2165,10 @@ defmodule FermixOpik.Aggregation do
   # Same shape: the agent name is "computer_history_rollup" and so is the session
   # prefix — the generic "<kind>:<name>" would say it twice.
   defp wrapper_name(:computer_history_rollup, name, session), do: name || session
+  # The agent names ("code_brief", "code_dictation") are the kinds; the
+  # session ids are opaque.
+  defp wrapper_name(:code_brief, name, session), do: name || session
+  defp wrapper_name(:code_dictation, name, session), do: name || session
   # A computer-use session's `agent` is the TURN's name ("main"), which says
   # nothing about which session it was — so the id identifies it, as for a voice
   # delegation. One conversation can run several sessions in a day.

@@ -1,6 +1,7 @@
 // C NIF for fermix_nif. First native code in this app.
 //
-// Exposes two POSIX shims:
+// Narrow POSIX helpers for process groups, terminal echo and directory
+// reads. Directory enumeration runs on dirty I/O schedulers.
 //
 //   * kill(2) on a process group, used by the subprocess-lifecycle sweep. The
 //     sweep must not allocate an OS process (spawning `kill` fails precisely
@@ -20,8 +21,15 @@
 // Must precede every #include so the feature macro is set before the system
 // headers load.
 #define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+/* Darwin exposes O_NOFOLLOW with its additional open(2) flags. */
+#define _DARWIN_C_SOURCE 1
+#endif
 
 #include <erl_nif.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <errno.h>
 #include <string.h>
@@ -42,7 +50,7 @@ static ERL_NIF_TERM mk_error(ErlNifEnv *env, ERL_NIF_TERM reason)
 // kill_pgid_nif(pgid, signal) -> :ok | {:error, reason}
 //
 // Callers reach this only through FermixNif.kill_pgid/2, whose guards have
-// already asserted pgid is a positive integer and signal is :sigterm/:sigkill.
+// already asserted pgid is a positive integer and signal is :sigterm/:sigkill or the zero-signal probe.
 // The validation here is defense-in-depth: a bad argument fails loud with
 // badarg rather than signalling the wrong target.
 static ERL_NIF_TERM kill_pgid_nif(ErlNifEnv *env, int argc,
@@ -69,6 +77,8 @@ static ERL_NIF_TERM kill_pgid_nif(ErlNifEnv *env, int argc,
         sig = SIGTERM;
     } else if (strcmp(sig_atom, "sigkill") == 0) {
         sig = SIGKILL;
+    } else if (strcmp(sig_atom, "check") == 0) {
+        sig = 0;
     } else {
         return enif_make_badarg(env);
     }
@@ -155,7 +165,63 @@ static ERL_NIF_TERM set_stdin_echo_nif(ErlNifEnv *env, int argc,
                             mk_atom(env, previous ? "true" : "false"));
 }
 
+static ERL_NIF_TERM names(ErlNifEnv *env, DIR *dir, unsigned limit)
+{
+    ERL_NIF_TERM list = enif_make_list(env, 0);
+    size_t remaining = 2 * 1024 * 1024;
+    unsigned count = 0;
+    for (unsigned n = 0; n < limit + 3; ++n) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) {
+            if (errno) return errno_error(env, errno);
+            return enif_make_tuple2(env, mk_atom(env, "ok"), list);
+        }
+        const char *name = entry->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        size_t size = strlen(name);
+        if (size > remaining || ++count > limit) break;
+        remaining -= size;
+        ERL_NIF_TERM term;
+        unsigned char *dst = enif_make_new_binary(env, size, &term);
+        if (!dst) return mk_error(env, mk_atom(env, "enomem"));
+        memcpy(dst, name, size);
+        list = enif_make_list_cell(env, term, list);
+    }
+    return mk_error(env, mk_atom(env, "directory_too_large"));
+}
+
+static ERL_NIF_TERM directory_names_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
+{
+    char path[PATH_MAX];
+    ErlNifBinary raw;
+    unsigned limit;
+    if (argc != 2 || !enif_inspect_binary(env, argv[0], &raw) ||
+        !enif_get_uint(env, argv[1], &limit) || !limit || limit > 32768)
+        return enif_make_badarg(env);
+    if (!raw.size || raw.size >= sizeof(path) || raw.data[0] != '/' ||
+        memchr(raw.data, 0, raw.size))
+        return mk_error(env, mk_atom(env, "invalid_directory"));
+    memcpy(path, raw.data, raw.size);
+    path[raw.size] = 0;
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        if (errno == ENOENT) return mk_error(env, mk_atom(env, "enoent"));
+        return errno_error(env, errno);
+    }
+    DIR *dir = fdopendir(fd);
+    if (!dir) {
+        int reason = errno;
+        close(fd);
+        return errno_error(env, reason);
+    }
+    ERL_NIF_TERM result = names(env, dir, limit);
+    if (closedir(dir)) return errno_error(env, errno);
+    return result;
+}
+
 static ErlNifFunc nif_funcs[] = {
+    {"directory_names_nif", 2, directory_names_nif, ERL_NIF_DIRTY_JOB_IO_BOUND},
     {"kill_pgid_nif", 2, kill_pgid_nif, 0},
     {"set_stdin_echo_nif", 1, set_stdin_echo_nif, 0},
 };

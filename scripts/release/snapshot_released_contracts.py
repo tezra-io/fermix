@@ -40,6 +40,9 @@ SNAPSHOTS = "test/released_contracts"
 
 # What the released-contract tests read, by path under `priv/`.
 FILES = (
+    "companion/protocol.schema.json",
+    "companion/fixtures/client_events.jsonl",
+    "companion/fixtures/server_events.jsonl",
     "management/protocol.schema.json",
     "management/fixtures/requests.jsonl",
     "management/fixtures/success.jsonl",

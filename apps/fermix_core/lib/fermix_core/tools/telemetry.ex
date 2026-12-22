@@ -10,6 +10,7 @@ defmodule FermixCore.Tools.Telemetry do
   content capture is enabled.
   """
 
+  alias FermixCore.Capabilities.Builtin
   alias FermixCore.Telemetry
 
   # The emitter is authoritative for these; a caller's `:metadata` cannot
@@ -70,6 +71,7 @@ defmodule FermixCore.Tools.Telemetry do
              is_integer(duration_ms) and duration_ms >= 0 and is_list(opts) do
     agent = Map.get(context, :agent_name, "unknown")
     redact = redact_values(context)
+    opts = protect_private(opts, tool_name, context)
 
     metadata =
       opts
@@ -96,6 +98,12 @@ defmodule FermixCore.Tools.Telemetry do
   @spec redact(String.t(), [term()]) :: String.t()
   def redact(text, values) when is_binary(text) and is_list(values),
     do: scrub(text, redactable(values))
+
+  defp protect_private(opts, name, context) do
+    if Builtin.private_result?(name) or Builtin.private_turn?(context),
+      do: [metadata: %{content_withheld: true}],
+      else: opts
+  end
 
   defp maybe_put_content(metadata, opts, redact) do
     if Telemetry.capture_content?() do

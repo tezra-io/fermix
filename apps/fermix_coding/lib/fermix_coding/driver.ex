@@ -1,0 +1,222 @@
+defmodule FermixCoding.Driver do
+  @moduledoc """
+  Typed duplex driver inside the execution VM. A driver can send a native
+  JSON message to its own child or publish a normalized event. No executable,
+  path or provider method comes from the control stream.
+  """
+  alias FermixCoding.Wire
+
+  @typedoc """
+  A native message to the child, an event for the engine, or a control the
+  session hands back to the driver after `ms`: a pure driver's only clock.
+  """
+  @type action :: {:write, map()} | {:event, map()} | {:after, pos_integer(), map()}
+  @typedoc """
+  The words a refused provider frame ends a turn on (`refused/2`): the CLI
+  did not confirm the model or permissions asked (`incompatible`), opened
+  another session than the one asked for (`binding_mismatch`), could not
+  show a review's read-only scope (`review_not_isolated`), or did what no
+  turn here expects (`unexpected_turn`).
+  """
+  @type refusal :: :incompatible | :binding_mismatch | :review_not_isolated | :unexpected_turn
+  @refusals [:incompatible, :binding_mismatch, :review_not_isolated, :unexpected_turn]
+  @typedoc """
+  Why a turn ends on the driver's word: a failure word, or a refusal with
+  which check failed and what arrived in which stage (`refused/2`).
+  """
+  @type error :: atom() | {refusal(), String.t()}
+  @typedoc """
+  A new state and its actions, or an error that ends the turn: a provider
+  frame the driver cannot read, or a control it cannot take. A control the
+  provider merely no longer takes is not an error (`rejected/2`).
+  """
+  @type reply :: {:ok, map(), [action()]} | {:error, error()}
+  @callback new(map()) :: map()
+  @callback native(map(), map()) :: reply()
+  @callback control(map(), map()) :: reply()
+  @doc "The largest picture the provider takes inline, or nil when it takes a picture's path."
+  @callback inline_picture_bytes() :: pos_integer() | nil
+
+  @spec token() :: String.t()
+  def token, do: Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
+
+  @spec uuid() :: String.t()
+  def uuid do
+    <<a::48, _::4, b::12, _::2, c::62>> = :crypto.strong_rand_bytes(16)
+
+    <<one::binary-size(8), two::binary-size(4), three::binary-size(4), four::binary-size(4),
+      five::binary>> =
+      Base.encode16(<<a::48, 4::4, b::12, 2::2, c::62>>, case: :lower)
+
+    Enum.join([one, two, three, four, five], "-")
+  end
+
+  @doc """
+  Project a terminal provider error, with the provider's own words for it
+  when it gave any, without losing earlier events decoded in the same packet.
+  """
+  @spec failed(map(), atom(), term()) :: reply()
+  def failed(state, code, words \\ nil) when is_map(state) and is_atom(code),
+    do: {:ok, %{state | stage: :done}, [{:event, Wire.failure(code, words)}]}
+
+  @doc """
+  A provider frame the driver cannot take, ending the turn on the refusal
+  whose sentence is true for the check it failed, and naming that check
+  and what arrived in which stage, in Fermix's own short words and never
+  the frame's message. The detail reaches only the engine's log
+  (`Wire.failure/3`).
+  """
+  @spec refused(refusal(), String.t()) :: {:error, {refusal(), String.t()}}
+  def refused(code, detail) when code in @refusals and is_binary(detail) and detail != "",
+    do: {:error, {code, detail}}
+
+  @doc "A value the provider reported, as a refusal names it: at most 64 characters, or `none`."
+  @spec named(term()) :: String.t()
+  def named(value) when is_binary(value) and value != "", do: String.slice(value, 0, 64)
+  def named(_value), do: "none"
+
+  @doc """
+  A control the provider no longer takes, such as an answer racing the
+  request's withdrawal. The engine hears why, and the turn runs on.
+  """
+  @spec rejected(map(), String.t()) :: reply()
+  def rejected(state, control) when is_map(state) and is_binary(control),
+    do: {:ok, state, [{:event, Wire.rejection(control)}]}
+
+  @doc "A control the provider took, for a control the engine waits on (`Wire.acceptance/1`)."
+  @spec accepted(map(), String.t()) :: reply()
+  def accepted(state, "steer") when is_map(state),
+    do: {:ok, state, [{:event, Wire.acceptance("steer")}]}
+
+  @spec http_error(term()) :: atom()
+  def http_error(401), do: :signed_out
+  def http_error(403), do: :forbidden
+  def http_error(429), do: :rate_limited
+  def http_error(status) when status in [502, 503, 529], do: :provider_busy
+  def http_error(_status), do: :native_error
+
+  @spec item(String.t(), map()) :: action()
+  def item(kind, fields) when is_binary(kind) and is_map(fields),
+    do: {:event, Map.merge(fields, %{"type" => "item", "kind" => kind})}
+
+  @doc "An item of the one projection (`FermixCoding.Items`), with atom keys, as an event."
+  @spec projected(map()) :: action()
+  def projected(%{kind: kind} = item) when is_binary(kind) do
+    fields = Map.new(Map.delete(item, :kind), fn {key, value} -> {Atom.to_string(key), value} end)
+    item(kind, fields)
+  end
+
+  @doc """
+  A path as a card shows it. One inside the session's folder `dir` is
+  written from it, the folder itself as `.`; any other stays absolute, one
+  under the owner's `home` written from `~`. Paths compare as text with
+  `.` and `..` resolved and no trailing slash: the folder is the physical
+  one the engine resolved, so the file system is never asked. A path
+  already written from `~` is shown as written. Only a card shows this:
+  what goes back to the CLI keeps the path it gave.
+  """
+  @spec shown_path(String.t(), String.t(), String.t() | nil) :: String.t()
+  def shown_path("~" <> _ = path, "/" <> _, _home), do: path
+
+  def shown_path(path, "/" <> _ = dir, home)
+      when is_binary(path) and (is_nil(home) or (is_binary(home) and home != "")) do
+    full = Path.expand(path, dir)
+
+    case from(full, Path.expand(dir)) do
+      {:inside, shown} -> shown
+      :outside -> homed(full, home)
+    end
+  end
+
+  defp homed(full, nil), do: full
+
+  defp homed(full, home) do
+    case from(full, Path.expand(home, "/")) do
+      {:inside, "."} -> "~"
+      {:inside, rest} -> "~/" <> rest
+      :outside -> full
+    end
+  end
+
+  # `full` from `folder`, both expanded: the folder itself is `.`.
+  defp from(folder, folder), do: {:inside, "."}
+
+  defp from(full, folder) do
+    below = if folder == "/", do: "/", else: folder <> "/"
+
+    if String.starts_with?(full, below),
+      do: {:inside, String.replace_prefix(full, below, "")},
+      else: :outside
+  end
+
+  @spec text(term(), pos_integer()) :: String.t()
+  def text(value, limit) when is_integer(limit) and limit > 0 do
+    if is_binary(value), do: String.slice(value, 0, limit), else: ""
+  end
+
+  @doc """
+  A card for a live request, and the handle its answer is read by. `info`
+  names the item of the step the request gates (`item_id`), the ID the
+  step's item carries in the live view and history, or nil when it names
+  none.
+  """
+  @spec question(String.t(), map(), map(), list()) :: {map(), map()}
+  def question(kind, %{item_id: item} = info, actions, fields)
+      when is_binary(kind) and (is_nil(item) or is_binary(item)) and is_map(actions) and
+             is_list(fields) do
+    ref = token()
+
+    {options, replies} =
+      Enum.map_reduce(info.choices, %{}, &choice/2)
+
+    card = %{
+      "type" => "decision",
+      "kind" => kind,
+      "ref" => ref,
+      "item_id" => item,
+      "choices" => options,
+      "detail" => info.detail,
+      "title" => info.title,
+      "fields" => fields
+    }
+
+    {card, replies} = bounded(card, replies)
+    {card, Map.merge(actions, %{ref: ref, replies: replies, answered: false})}
+  end
+
+  # Keep native data out of the primary if the complete request
+  # cannot fit an app frame. A negative answer still selects the
+  # provider's exact response, or the unsupported request ends the turn.
+  defp bounded(card, replies) do
+    if byte_size(Jason.encode!(card)) > 32_768 do
+      choices = Enum.filter(card["choices"], &(&1["kind"] in ~w(deny cancel)))
+      proof = Base.url_encode64(:crypto.hash(:sha256, Jason.encode!(card)), padding: false)
+
+      view =
+        Map.merge(card, %{
+          "blocked_reason" => "action_too_large",
+          "native_digest" => proof,
+          "choices" => choices,
+          "title" => "Action too large to display",
+          "detail" => "",
+          "fields" => []
+        })
+
+      {view, Map.take(replies, Enum.map(choices, & &1["id"]))}
+    else
+      {card, replies}
+    end
+  end
+
+  # A saved rule also carries the native update its answer relays, which
+  # the engine reads to know what the vendor will write, never to answer.
+  defp choice({"save_rule", label, action, rule}, map) do
+    {entry, replies} = choice({"save_rule", label, action}, map)
+    {Map.merge(entry, %{"rule" => rule, "update" => action}), replies}
+  end
+
+  defp choice({key, label, action}, map) do
+    id = token()
+    {%{"kind" => key, "label" => label, "id" => id}, Map.put(map, id, action)}
+  end
+end

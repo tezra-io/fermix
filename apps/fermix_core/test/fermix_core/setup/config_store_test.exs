@@ -7,16 +7,25 @@ defmodule FermixCore.Setup.ConfigStoreTest do
   alias FermixCore.Cues.Config, as: CuesConfig
   alias FermixCore.Cues.SourceManager
   alias FermixCore.Cues.SourceSupervisor
+  alias FermixCore.Harness.Config, as: HarnessConfig
+  alias FermixCore.Home.Archive.ConfigText
   alias FermixCore.Meetings.Config, as: MeetingsConfig
   alias FermixCore.OpenLoops.Config, as: OpenLoopsConfig
+  alias FermixCore.PhoneCalls.Config, as: PhoneCallsConfig
   alias FermixCore.Plugins.Retired
   alias FermixCore.Providers.Descriptor
+  alias FermixCore.Providers.PrimaryConfig
+  alias FermixCore.Realtime.Config, as: RealtimeConfig
   alias FermixCore.Realtime.GrokSessionServer
   alias FermixCore.Realtime.LiveSessionServer
   alias FermixCore.Realtime.SessionServer
   alias FermixCore.Realtime.SessionSupervisor
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.MachineFile
+  alias FermixCore.Setup.SettingsGeneration
+  alias FermixCore.Setup.SettingsRegistry
+  alias FermixCore.Tools.Media.Registry, as: MediaRegistry
+  alias FermixCore.Tools.PlaceSearch.Config, as: PlaceSearchConfig
   alias FermixCore.Trace.RetentionConfig, as: TraceRetentionConfig
 
   setup do
@@ -1426,6 +1435,34 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     assert loaded.sandbox.allowed_roots == roots
     assert loaded.fermix_core[:computer_history][:apps] == apps
     assert loaded.fermix_core[:plugins][:entries]["google_calendar"] == [{"CALENDARS", calendars}]
+  end
+
+  # The settings record is an array of inline tables (`SettingsGeneration`):
+  # an array splits only on the commas outside a string, an array or a table,
+  # and an element in braces reads as a map. One that is not `key = value`
+  # throughout, and an inline table outside an array, read as written, as
+  # every value the decoder does not take always has.
+  test "an array of inline tables reads as maps, each comma inside an element kept" do
+    document =
+      ConfigStore.decode(~S"""
+      [t]
+      entries = [{path = ["a", "b.c", "d e"], key = "k", "odd key" = 1, nested = [["x, y"], {z = true}]}, {}]
+      loose = [{not a pair}, "plain"]
+      bare = {a = 1}
+      """)
+
+    assert document["t"]["entries"] == [
+             %{
+               "path" => ["a", "b.c", "d e"],
+               "key" => "k",
+               "odd key" => 1,
+               "nested" => [["x, y"], %{"z" => true}]
+             },
+             %{}
+           ]
+
+    assert document["t"]["loose"] == ["{not a pair}", "plain"]
+    assert document["t"]["bare"] == "{a = 1}"
   end
 
   # M38 §4.7. The listener port is a home setting, and the pitfall this file's
@@ -4228,7 +4265,14 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       config = File.read!(Path.join(home, "config.toml"))
       machine = File.read!(Path.join(home, "machine.toml"))
 
-      for gone <- ["always_on", "fast =", "openai_codex\"", "eden", "fcm", "mcp.inbound"] do
+      for gone <- [
+            "always_on",
+            "fast =",
+            ~s(backend = "openai_codex"),
+            "eden",
+            "fcm",
+            "mcp.inbound"
+          ] do
         refute config =~ gone, "config.toml still carries #{gone}:\n#{config}"
       end
 
@@ -4321,6 +4365,1110 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     ]
 
     providers ++ history ++ plugins ++ tables
+  end
+
+  # WP5 A: a home a newer Fermix saved starts on this one, which runs on
+  # what it knows, names the rest once, and writes it back unchanged.
+  # Every write stamps the file it changes (`Setup.SettingsGeneration`), the
+  # writers that change one line in place included, so a key one adds is
+  # never read as a typo by an older build, and a newer file keeps its stamp.
+  describe "a writer that changes a settings file in place" do
+    setup do
+      home = FermixTestSupport.SafeRm.make_tmp_dir!("config-store-in-place")
+      on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(home) end)
+      %{home: home}
+    end
+
+    test "stamps the file, and keeps a newer one's stamp", %{home: home} do
+      generation = Integer.to_string(SettingsGeneration.generation())
+      config = Path.join(home, "config.toml")
+      machine = Path.join(home, "machine.toml")
+      stamp = &ConfigText.value(File.read!(&1), "fermix_core.settings", "generation")
+      File.write!(config, "[fermix_core.agent]\nname = \"Juniper\"\n")
+      File.write!(machine, "[fermix_core.accessories]\nenabled = true\n")
+
+      assert :ok = ConfigStore.put_engine_role(home, :device)
+      assert stamp.(config) == {:ok, generation}
+      assert :ok = ConfigStore.drop_machine_table(home, "fermix_core.accessories")
+      assert stamp.(machine) == {:ok, generation}
+
+      newer = Integer.to_string(SettingsGeneration.generation() + 1)
+      File.write!(config, "[fermix_core.settings]\ngeneration = #{newer}\n")
+      assert :ok = ConfigStore.put_engine_role(home, :primary)
+      assert stamp.(config) == {:ok, newer}
+    end
+  end
+
+  describe "a settings file a newer Fermix saved" do
+    setup :isolated_app_env
+
+    setup do
+      tmp_home = FermixTestSupport.SafeRm.make_tmp_dir!("config-store-newer-generation")
+      on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(tmp_home) end)
+      System.put_env("FERMIX_HOME", tmp_home)
+      newer = SettingsGeneration.generation() + 1
+      File.write!(Path.join(tmp_home, "config.toml"), newer_config_toml(newer))
+      File.write!(Path.join(tmp_home, "machine.toml"), newer_machine_toml(newer))
+      %{home: tmp_home, newer: newer}
+    end
+
+    test "loads with what this build knows, and the boot read names the rest once", %{
+      newer: newer
+    } do
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert loaded.fermix_core[:agent][:name] == "Juniper"
+      assert loaded.fermix_core[:providers][:anthropic][:default_model] == "claude-orchard-1"
+      assert loaded.fermix_core[:harness][:approved] == true
+
+      {boot_log, log} = boot_and_say()
+      refute boot_log =~ "newer Fermix"
+
+      generation = SettingsGeneration.generation()
+
+      assert occurrences(log, "config.toml was saved by a newer Fermix") == 1, log
+      assert occurrences(log, "machine.toml was saved by a newer Fermix") == 1, log
+
+      assert log =~
+               "config.toml was saved by a newer Fermix (settings generation #{newer}; " <>
+                 "this one knows #{generation}). It runs without these settings and keeps " <>
+                 "them in the file: [fermix_core.orchard_newer], " <>
+                 "[fermix_core.providers.anthropic] lantern, [orchard_newer]."
+
+      assert log =~ "keeps them in the file: [fermix_core.harness] lantern_machine."
+      assert occurrences(log, "[warning]") == 2
+    end
+
+    test "a save keeps what it does not know, verbatim, under the newer stamp", %{
+      home: home,
+      newer: newer
+    } do
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      renamed = put_in(loaded, [:fermix_core, :agent, :name], "Rowan")
+      assert :ok = ConfigStore.save_snapshot(renamed)
+
+      config = File.read!(Path.join(home, "config.toml"))
+      machine = File.read!(Path.join(home, "machine.toml"))
+
+      assert ConfigText.value(config, "fermix_core.agent", "name") == {:ok, ~s("Rowan")}
+
+      assert ConfigText.value(config, "fermix_core.providers.anthropic", "lantern") ==
+               {:ok, ~s("kept")}
+
+      assert ConfigText.tables(config, "fermix_core.orchard_newer") ==
+               ["[fermix_core.orchard_newer]\nrows = 3\n"]
+
+      assert ConfigText.tables(config, "orchard_newer") ==
+               ["[orchard_newer]\nrows = 3\nshade = \"deep\"\n"]
+
+      assert ConfigText.value(machine, "fermix_core.harness", "lantern_machine") ==
+               {:ok, ~s("kept")}
+
+      for text <- [config, machine] do
+        assert ConfigText.value(text, "fermix_core.settings", "generation") ==
+                 {:ok, Integer.to_string(newer)}
+      end
+
+      assert {:ok, again} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert again.fermix_core[:agent][:name] == "Rowan"
+    end
+
+    # A newer key hand-written over several lines, as a multi-line string and
+    # as an array, survives a save whole and the file still reads back.
+    test "a save keeps a newer key written over several lines whole, string and array alike", %{
+      home: home,
+      newer: newer
+    } do
+      notes = ~s(lantern_notes = """\nfirst line\nsecond line\n""")
+      rows = ~s(lantern_rows = [\n  "north",  # a comment\n  "south",\n])
+
+      File.write!(
+        Path.join(home, "config.toml"),
+        "[fermix_core.settings]\ngeneration = #{newer}\n\n[fermix_core.agent]\n" <>
+          ~s(name = "Juniper"\n) <> notes <> "\n" <> rows <> "\n"
+      )
+
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert loaded.fermix_core[:agent] == [name: "Juniper"]
+
+      assert :ok =
+               ConfigStore.save_snapshot(put_in(loaded, [:fermix_core, :agent, :name], "Rowan"))
+
+      config = File.read!(Path.join(home, "config.toml"))
+      assert config =~ notes <> "\n"
+      assert config =~ rows <> "\n"
+      assert ConfigText.value(config, "fermix_core.agent", "name") == {:ok, ~s("Rowan")}
+
+      assert {:ok, again} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert again.fermix_core[:agent] == [name: "Rowan"]
+    end
+
+    # A line inside a value written over several lines is part of that value:
+    # one that looks like a header or a setting is read as neither, in a file
+    # of this build's own and in a newer one alike.
+    test "a line inside a multi-line value is never read as a header or a key", %{
+      home: home,
+      newer: newer
+    } do
+      style =
+        ~s(communication_style = """\nShort answers.\n[fermix_core.providers.anthropic]\n) <>
+          ~s(lantern = "a line of the style, not a setting"\n""")
+
+      own = SettingsGeneration.generation()
+
+      File.write!(
+        Path.join(home, "config.toml"),
+        "[fermix_core.settings]\ngeneration = #{own}\n\n[fermix_core.personalization]\n" <>
+          style <> ~s(\nuser_name = "Juniper"\n)
+      )
+
+      File.write!(Path.join(home, "machine.toml"), "")
+
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert loaded.fermix_core[:personalization][:user_name] == "Juniper"
+      assert loaded.fermix_core[:providers][:anthropic] == []
+
+      notes = ~s(lantern_notes = """\nfirst line\n[looks.like.a.table]\ninner = "x"\n""")
+
+      File.write!(
+        Path.join(home, "config.toml"),
+        "[fermix_core.settings]\ngeneration = #{newer}\n\n[fermix_core.agent]\n" <>
+          notes <> ~s(\nname = "Juniper"\n)
+      )
+
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert loaded.fermix_core[:agent] == [name: "Juniper"]
+
+      {_boot_log, log} = boot_and_say()
+      assert log =~ "keeps them in the file: [fermix_core.agent] lantern_notes.", log
+    end
+
+    # Each file has its own registry: what a newer Fermix moved into
+    # machine.toml, which this build reads only from config.toml, is left out
+    # of the machine file and kept there, never refused as a typo of it nor
+    # dropped on the next save.
+    test "a key or table a newer Fermix moved into machine.toml is left out and kept there", %{
+      home: home,
+      newer: newer
+    } do
+      File.write!(Path.join(home, "machine.toml"), """
+      [fermix_core.settings]
+      generation = #{newer}
+
+      [fermix_core.harness]
+      approved = true
+      default_vendor = "claude"
+
+      [fermix_core.agent]
+      name = "Elsewhere"
+      """)
+
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert loaded.fermix_core[:harness][:approved] == true
+      assert loaded.fermix_core[:agent][:name] == "Juniper"
+
+      {_boot_log, log} = boot_and_say()
+
+      assert log =~
+               "keeps them in the file: [fermix_core.agent], [fermix_core.harness] default_vendor."
+
+      assert :ok = ConfigStore.save_snapshot(loaded)
+      machine = File.read!(Path.join(home, "machine.toml"))
+
+      assert ConfigText.value(machine, "fermix_core.harness", "default_vendor") ==
+               {:ok, ~s("claude")}
+
+      assert ConfigText.value(machine, "fermix_core.agent", "name") == {:ok, ~s("Elsewhere")}
+      refute File.read!(Path.join(home, "config.toml")) =~ "default_vendor"
+    end
+
+    # A value a newer Fermix accepts and this build's guard refuses (a new
+    # provider, backend, mode or streaming kind) is an unknown key's equal: the
+    # boot runs without it, names it once, and a save puts it back. A file of
+    # this build's own still refuses it.
+    test "a value a guard refuses runs without it, is named once and comes back on save", %{
+      home: home,
+      newer: newer
+    } do
+      File.write!(Path.join(home, "config.toml"), refused_values_toml(newer))
+
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert loaded.fermix_core[:agent] == [name: "Juniper"]
+      assert ComputerHistoryConfig.remote_summaries(loaded.fermix_core[:computer_history]) == []
+
+      assert {:error, unchosen} =
+               MediaRegistry.active_backend(:image, loaded.fermix_core[:tools][:generate_image])
+
+      assert unchosen =~ "has no configured backend"
+
+      {_boot_log, log} = boot_and_say()
+      assert occurrences(log, "config.toml was saved by a newer Fermix") == 1, log
+
+      for named <- refused_values() do
+        assert log =~ named, log
+      end
+
+      assert :ok = ConfigStore.save_snapshot(loaded)
+      config = File.read!(Path.join(home, "config.toml"))
+
+      for {table, key, raw} <- refused_raw() do
+        assert ConfigText.value(config, table, key) == {:ok, raw}, "#{table} #{key}\n#{config}"
+      end
+
+      for table <- ["fermix_core.harness", "fermix_core.cues", "fermix_core.meetings"],
+          do: assert(ConfigText.value(config, table, "enabled") == :absent, config)
+
+      generation = SettingsGeneration.generation()
+      File.write!(Path.join(home, "config.toml"), refused_values_toml(generation))
+
+      assert_raise ArgumentError, ~r/"orchard/, fn ->
+        ConfigStore.load_runtime_config(resolve_secrets: false)
+      end
+    end
+
+    # Keys checked against each other (the voice engine against its model,
+    # voice and engine-only settings): one refused withholds the group, so
+    # none is checked against the default engine, and a save puts the group
+    # back as the newer file held it, a key it did not hold left out, with
+    # the section's switch.
+    test "keys checked against each other are withheld, named and put back together", %{
+      home: home,
+      newer: newer
+    } do
+      File.write!(Path.join(home, "config.toml"), """
+      [fermix_core.settings]
+      generation = #{newer}
+
+      [fermix_core.realtime]
+      enabled = true
+      engine = "orchard_live"
+      voice = "eve"
+      camera_share = false
+      max_session_minutes = 20
+      input_audio_format = "opus"
+      persist_audio = true
+
+      [fermix_core.phone_calls]
+      engine = "orchard_voice"
+      voice = "eve"
+      """)
+
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      realtime = loaded.fermix_core[:realtime]
+      assert realtime[:engine] == "openai_realtime"
+      assert realtime[:voice] == "marin"
+      assert realtime[:max_session_minutes] == 20
+      assert loaded.fermix_core[:phone_calls] == []
+
+      {_boot_log, log} = boot_and_say()
+
+      off = " (the section is off until a Fermix that knows them)"
+
+      assert log =~
+               ~s([fermix_core.phone_calls] engine = "orchard_voice", voice = "eve") <>
+                 off <>
+                 ~s(, [fermix_core.realtime] camera_share = false, engine = "orchard_live", ) <>
+                 ~s(voice = "eve") <>
+                 off <>
+                 ~s(, [fermix_core.realtime] input_audio_format = "opus", ) <>
+                 ~s([fermix_core.realtime] persist_audio = true.),
+             log
+
+      assert :ok = ConfigStore.save_snapshot(loaded)
+      config = File.read!(Path.join(home, "config.toml"))
+
+      for {table, key, raw} <- [
+            {"realtime", "enabled", "true"},
+            {"realtime", "engine", ~s("orchard_live")},
+            {"realtime", "voice", ~s("eve")},
+            {"realtime", "camera_share", "false"},
+            {"realtime", "max_session_minutes", "20"},
+            {"realtime", "input_audio_format", ~s("opus")},
+            {"realtime", "persist_audio", "true"},
+            {"phone_calls", "engine", ~s("orchard_voice")},
+            {"phone_calls", "voice", ~s("eve")}
+          ] do
+        assert ConfigText.value(config, "fermix_core.#{table}", key) == {:ok, raw}, config
+      end
+
+      for key <- ~w(provider model reasoning_effort screen_share),
+          do: assert(ConfigText.value(config, "fermix_core.realtime", key) == :absent, config)
+
+      chosen = Keyword.put(realtime, :voice, "cedar")
+
+      assert :ok =
+               ConfigStore.save_snapshot(%{
+                 loaded
+                 | fermix_core: Keyword.put(loaded.fermix_core, :realtime, chosen)
+               })
+
+      config = File.read!(Path.join(home, "config.toml"))
+
+      assert ConfigText.value(config, "fermix_core.realtime", "engine") ==
+               {:ok, ~s("openai_realtime")}
+
+      assert ConfigText.value(config, "fermix_core.realtime", "voice") == {:ok, ~s("cedar")}
+      assert ConfigText.value(config, "fermix_core.realtime", "enabled") == {:ok, "false"}
+
+      assert ConfigText.value(config, "fermix_core.phone_calls", "engine") ==
+               {:ok, ~s("orchard_voice")}
+    end
+
+    # A withheld value whose default would share more, run unasked or send
+    # data where the file did not (another voice engine with the camera and
+    # screen shares on, calls answered on another engine, a coding agent or a
+    # decision model picked for it) runs its section off: the engine reads
+    # the switch off, names the section once, and a save keeps the switch
+    # and the values as the file held them.
+    test "a withheld value whose default would widen runs its section off", %{
+      home: home,
+      newer: newer
+    } do
+      for {section, rows, enabled?} <- off_cases() do
+        table = "fermix_core.#{section}"
+        written = Enum.map_join(rows, "", fn {key, raw} -> "#{key} = #{raw}\n" end)
+
+        File.write!(
+          Path.join(home, "config.toml"),
+          "[fermix_core.settings]\ngeneration = #{newer}\n\n[#{table}]\n" <> written
+        )
+
+        assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+        {_boot_log, log} = boot_and_say()
+        refute enabled?.(), table
+
+        named = for {key, raw} <- rows, raw != "true", do: "#{key} = #{raw}"
+
+        assert log =~
+                 "[#{table}] #{Enum.join(named, ", ")} " <>
+                   "(the section is off until a Fermix that knows them)",
+               log
+
+        assert :ok = ConfigStore.save_snapshot(loaded)
+        config = File.read!(Path.join(home, "config.toml"))
+
+        for {key, raw} <- rows,
+            do: assert(ConfigText.value(config, table, key) == {:ok, raw}, "#{key}\n#{config}")
+      end
+    end
+
+    # A section a withheld value turned off, turned back on here, is a
+    # choice: it stays on, on this build's default, and the newer value is
+    # not put back over it. The save's baseline runs the section off as the
+    # read did, so turning it on is what the save sees.
+    test "a section turned back on over a withheld value stays on, on this build's default", %{
+      home: home,
+      newer: newer
+    } do
+      config = Path.join(home, "config.toml")
+
+      File.write!(config, """
+      [fermix_core.settings]
+      generation = #{newer}
+
+      [fermix_core.meetings]
+      enabled = true
+      transcription_backend = "orchard-ear"
+      """)
+
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      refute loaded.fermix_core[:meetings][:enabled]
+
+      on = update_in(loaded, [:fermix_core, :meetings], &Keyword.put(&1, :enabled, true))
+      assert :ok = ConfigStore.save_snapshot(on)
+      saved = File.read!(config)
+      assert ConfigText.value(saved, "fermix_core.meetings", "enabled") == {:ok, "true"}
+
+      refute ConfigText.value(saved, "fermix_core.meetings", "transcription_backend") ==
+               {:ok, ~s("orchard-ear")}
+
+      assert {:ok, reloaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert reloaded.fermix_core[:meetings][:enabled] == true
+    end
+
+    # A cue source whose kind this build refuses does not run: the whole
+    # table is withheld, named once, and put back on save, while the other
+    # sources run.
+    test "a source a guard refuses is withheld whole while the others run", %{
+      home: home,
+      newer: newer
+    } do
+      File.write!(Path.join(home, "config.toml"), """
+      [fermix_core.settings]
+      generation = #{newer}
+
+      [fermix_core.cues]
+      enabled = true
+
+      [fermix_core.cues.sources.orchard-wire]
+      kind = "carrier_pigeon"
+      url = "https://feeds.example.net/orchard"
+      lantern = "kept"
+
+      [fermix_core.cues.sources.meadow-notes]
+      preset = "rss"
+      url = "https://example.org/meadow.atom"
+      interval = 300
+
+      [fermix_core.cues.mandates.orchard-issues]
+      job = "orchard_watch_7c2d"
+      mode = "delegate"
+      """)
+
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      cues = loaded.fermix_core[:cues]
+      assert Map.keys(cues[:sources]) == ["meadow-notes"]
+      assert cues[:mandates]["orchard-issues"] == [job: "orchard_watch_7c2d"]
+
+      {_boot_log, log} = boot_and_say()
+
+      assert log =~
+               ~s(keeps them in the file: [fermix_core.cues.mandates.orchard-issues] ) <>
+                 ~s(mode = "delegate", [fermix_core.cues.sources.orchard-wire].),
+             log
+
+      assert :ok = ConfigStore.save_snapshot(loaded)
+      config = File.read!(Path.join(home, "config.toml"))
+      wire = "fermix_core.cues.sources.orchard-wire"
+      assert ConfigText.value(config, wire, "kind") == {:ok, ~s("carrier_pigeon")}
+      assert ConfigText.value(config, wire, "lantern") == {:ok, ~s("kept")}
+      assert length(ConfigText.tables(config, wire)) == 1
+
+      assert ConfigText.value(config, "fermix_core.cues.sources.meadow-notes", "preset") ==
+               {:ok, ~s("rss")}
+
+      assert ConfigText.value(config, "fermix_core.cues.mandates.orchard-issues", "mode") ==
+               {:ok, ~s("delegate")}
+    end
+
+    # An env source whose `source` this build does not know has no default
+    # that supplies nothing: without it, an allowed name is read from the
+    # engine's own environment, a value nobody chose for it. That file still
+    # stops the boot, naming the source.
+    test "an env source whose source this build does not know still stops the boot", %{
+      home: home,
+      newer: newer
+    } do
+      for header <- ["sandbox.env.ORCHARD_TOKEN", "sandbox.env.sources.ORCHARD_TOKEN"] do
+        File.write!(Path.join(home, "machine.toml"), """
+        [fermix_core.settings]
+        generation = #{newer}
+
+        [sandbox.env]
+        allow = ["ORCHARD_TOKEN"]
+
+        [#{header}]
+        source = "keychain"
+        """)
+
+        assert_raise ArgumentError, ~r/invalid sandbox source "keychain"/, fn ->
+          ConfigStore.load_runtime_config(resolve_secrets: false)
+        end
+      end
+    end
+
+    # A newer provider's table that names itself the primary is the agent
+    # provider chosen another way: run without it, turns would go to the
+    # fallback (`PrimaryConfig`: the agent provider, else :openai). The save
+    # that wrote it recorded that (`settings_requires/0`), so it stops the
+    # boot by name; nothing else in this build matches that shape. One that
+    # is not the primary is withheld and put back as before, and a file of
+    # this build's own reads as it always has.
+    test "a newer provider's table that is the primary stops the boot through the record", %{
+      home: home,
+      newer: newer
+    } do
+      config = Path.join(home, "config.toml")
+      primary = "[fermix_core.providers.orchard]\nprimary = true\ndefault_model = \"orchard-1\"\n"
+
+      record =
+        ~s(requires = [{path = ["fermix_core", "providers", "orchard"], key = "primary", ) <>
+          ~s(action = "refuse"}]\n)
+
+      write = fn generation, stamp, table ->
+        File.write!(
+          config,
+          "[fermix_core.settings]\ngeneration = #{generation}\n#{stamp}\n" <> table
+        )
+      end
+
+      load = fn -> refusal(fn -> ConfigStore.load_runtime_config(resolve_secrets: false) end) end
+
+      write.(newer, record, primary)
+
+      case load.() do
+        {:refused, message} ->
+          assert message =~ "cannot run without [fermix_core.providers.orchard] primary = true",
+                 message
+
+        {:ok, loaded} ->
+          core = loaded.fermix_core
+
+          flunk(
+            "runs turns on #{inspect(PrimaryConfig.primary_in(core[:providers], core[:agent]))}"
+          )
+      end
+
+      write.(newer, "", primary)
+      assert {:ok, _loaded} = load.()
+
+      write.(newer, "", String.replace(primary, "primary = true\n", ""))
+      assert {:ok, loaded} = load.()
+      assert :ok = ConfigStore.save_snapshot(loaded)
+
+      assert ConfigText.value(
+               File.read!(config),
+               "fermix_core.providers.orchard",
+               "default_model"
+             ) ==
+               {:ok, ~s("orchard-1")}
+
+      write.(SettingsGeneration.generation(), record, primary)
+      assert {:ok, _loaded} = load.()
+    end
+
+    # Every save records the primary provider beside the stamp, so an engine
+    # that does not know it stops rather than sending turns elsewhere; a
+    # home with none records nothing.
+    test "a save records the primary provider beside the stamp, and nothing without one", %{
+      home: home
+    } do
+      config = Path.join(home, "config.toml")
+
+      File.write!(config, """
+      [fermix_core.providers.anthropic]
+      primary = true
+      default_model = "claude-orchard-1"
+
+      [fermix_core.providers.openai]
+      primary = false
+      default_model = "gpt-orchard-1"
+      """)
+
+      File.write!(Path.join(home, "machine.toml"), "")
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert :ok = ConfigStore.save_snapshot(loaded)
+
+      assert ConfigText.value(File.read!(config), "fermix_core.settings", "requires") ==
+               {:ok,
+                ~s([{path = ["fermix_core", "providers", "anthropic"], key = "primary", ) <>
+                  ~s(action = "refuse"}])}
+
+      providers =
+        Keyword.update!(loaded.fermix_core[:providers], :anthropic, &Keyword.delete(&1, :primary))
+
+      assert :ok =
+               ConfigStore.save_snapshot(
+                 Map.update!(loaded, :fermix_core, &Keyword.put(&1, :providers, providers))
+               )
+
+      assert ConfigText.value(File.read!(config), "fermix_core.settings", "requires") == :absent
+    end
+
+    # A key this build does not know, recorded off, runs its section off
+    # (meetings here, on its own switch), is named once, and comes back on
+    # save with its switch and its record.
+    @orchard_rooms_off ~s([{path = ["fermix_core", "meetings"], key = "orchard_rooms", ) <>
+                         ~s(action = "off", switch = "enabled"}])
+
+    test "a key recorded off runs its section off, and a save keeps it with its record", %{
+      home: home,
+      newer: newer
+    } do
+      config = Path.join(home, "config.toml")
+
+      File.write!(config, """
+      [fermix_core.settings]
+      generation = #{newer}
+      requires = #{@orchard_rooms_off}
+
+      [fermix_core.meetings]
+      enabled = true
+      orchard_rooms = ["east"]
+      """)
+
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      {_boot_log, log} = boot_and_say()
+      refute MeetingsConfig.enabled?()
+
+      assert log =~
+               "[fermix_core.meetings] orchard_rooms " <>
+                 "(the section is off until a Fermix that knows it)",
+             log
+
+      assert :ok = ConfigStore.save_snapshot(loaded)
+      saved = File.read!(config)
+
+      assert ConfigText.value(saved, "fermix_core.meetings", "orchard_rooms") ==
+               {:ok, ~s(["east"])}
+
+      assert ConfigText.value(saved, "fermix_core.meetings", "enabled") == {:ok, "true"}
+
+      assert ConfigText.value(saved, "fermix_core.settings", "requires") ==
+               {:ok, @orchard_rooms_off}
+    end
+
+    # A withheld choice with no state for none and no switch would run on
+    # this build's default: turns on the default provider, voice notes on
+    # the default backend, place searches on the backend the home picks. A
+    # newer file naming one this build lacks still stops the boot, naming it.
+    test "a provider or backend with no state for none still stops the boot", %{
+      home: home,
+      newer: newer
+    } do
+      for {table, key, running} <- unchosen_refusals() do
+        File.write!(
+          Path.join(home, "config.toml"),
+          "[fermix_core.settings]\ngeneration = #{newer}\n\n[#{table}]\n#{key} = \"orchard\"\n"
+        )
+
+        case refusal(fn -> ConfigStore.load_runtime_config(resolve_secrets: false) end) do
+          {:refused, message} ->
+            assert message =~ ~s("orchard"), message
+
+          {:ok, loaded} ->
+            flunk("[#{table}] #{key} withheld runs on #{inspect(running.(loaded))}")
+        end
+      end
+    end
+
+    # Each kind of guard (a list, keys checked together, a table) withholds
+    # only from a newer file: in one of this build's own it refuses as before.
+    test "a file of this build's own still refuses each kind of guard's value", %{home: home} do
+      generation = SettingsGeneration.generation()
+
+      for {table, rows} <- own_generation_refusals() do
+        File.write!(Path.join(home, "config.toml"), """
+        [fermix_core.settings]
+        generation = #{generation}
+
+        [#{table}]
+        #{rows}
+        """)
+
+        assert_raise ArgumentError, fn ->
+          ConfigStore.load_runtime_config(resolve_secrets: false)
+        end
+      end
+    end
+
+    # A renderer that always writes its key writes this build's default for
+    # a value the engine ran without: the save puts the newer value back over
+    # it, and keeps a value someone chose on this build instead.
+    test "a newer value comes back over the default the save rendered for it", %{
+      home: home,
+      newer: newer
+    } do
+      File.write!(Path.join(home, "machine.toml"), """
+      [fermix_core.settings]
+      generation = #{newer}
+
+      [sandbox.env]
+      mode = "orchard"
+
+      [sandbox.commands]
+      profile = "orchard"
+
+      [fermix_core.computer_use]
+      courtesy = "orchard"
+      """)
+
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert loaded.sandbox.commands.profile == :bare
+
+      {_boot_log, log} = boot_and_say()
+
+      assert log =~
+               ~s(keeps them in the file: [fermix_core.computer_use] courtesy = "orchard", ) <>
+                 ~s([sandbox.commands] profile = "orchard", [sandbox.env] mode = "orchard".),
+             log
+
+      assert :ok = ConfigStore.save_snapshot(loaded)
+      machine = File.read!(Path.join(home, "machine.toml"))
+      assert ConfigText.value(machine, "sandbox.env", "mode") == {:ok, ~s("orchard")}
+      assert ConfigText.value(machine, "sandbox.commands", "profile") == {:ok, ~s("orchard")}
+
+      assert ConfigText.value(machine, "fermix_core.computer_use", "courtesy") ==
+               {:ok, ~s("orchard")}
+
+      commands = %{loaded.sandbox.commands | profile: :assistant}
+
+      assert :ok =
+               ConfigStore.save_snapshot(%{
+                 loaded
+                 | sandbox: %{loaded.sandbox | commands: commands}
+               })
+
+      machine = File.read!(Path.join(home, "machine.toml"))
+      assert ConfigText.value(machine, "sandbox.commands", "profile") == {:ok, ~s("assistant")}
+      assert ConfigText.value(machine, "sandbox.env", "mode") == {:ok, ~s("orchard")}
+    end
+
+    # The class a value guard closes, held over every key either settings
+    # file holds: a value of a key's own form that this build does not read
+    # (a newer backend, mode, level or switch state) is refused at boot,
+    # withheld and named (then put back on save), or read as written. A key
+    # with a declared domain (`ConfigStore.settings_guards/0`) must do one of
+    # those with both probes; any other key must read one of them as written
+    # or refuse both. Only a normalizer that maps a value it does not know to
+    # absent or a default, with no domain declared, fails here.
+    test "no reader drops a newer value of a key's own form without a word", %{
+      home: home,
+      newer: newer
+    } do
+      silent =
+        for file <- SettingsRegistry.files(),
+            {path, keys} <- SettingsRegistry.tables(file),
+            is_list(keys),
+            key <- keys,
+            probed_key?(file, path, key),
+            outcomes = Enum.map(probes(), &probe(home, newer, file, path, key, &1)),
+            silent?(guarded?(file, path, key), outcomes),
+            do: {file, Enum.join(path, "."), key, outcomes}
+
+      assert silent == [],
+             "a newer value is dropped without a word (declare its domain in a guard):\n" <>
+               Enum.map_join(silent, "\n", &inspect/1)
+    end
+
+    test "a port write keeps the newer file's own tables instead of refusing them", %{
+      home: home,
+      newer: newer
+    } do
+      assert :ok = ConfigStore.put_web_port(home, 4_197)
+
+      config = File.read!(Path.join(home, "config.toml"))
+      assert ConfigText.value(config, "fermix_web", "port") == {:ok, "4197"}
+      assert ConfigText.tables(config, "orchard_newer") != []
+
+      assert ConfigText.value(config, "fermix_core.settings", "generation") ==
+               {:ok, Integer.to_string(newer)}
+    end
+
+    # The registry holds every key this build writes: a newer copy of the
+    # round-trip gate's whole file reads back the same, with nothing left out.
+    test "a newer copy of everything this build writes loses nothing on the way in", %{
+      home: home,
+      newer: newer
+    } do
+      File.write!(Path.join(home, "config.toml"), @roundtrip_toml)
+      File.write!(Path.join(home, "machine.toml"), "")
+      assert :ok = ConfigStore.migrate_machine_file(home, server?: false)
+      assert {:ok, first} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert :ok = ConfigStore.save_snapshot(first)
+
+      for file <- ["config.toml", "machine.toml"] do
+        path = Path.join(home, file)
+        text = File.read!(path)
+        File.write!(path, ConfigText.put(text, "fermix_core.settings", "generation", "#{newer}"))
+      end
+
+      assert {:ok, read} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert read == first
+    end
+
+    test "a file at this build's generation still refuses a key it does not know", %{home: home} do
+      generation = SettingsGeneration.generation()
+      File.write!(Path.join(home, "config.toml"), newer_config_toml(generation))
+      File.write!(Path.join(home, "machine.toml"), "")
+
+      assert_raise ArgumentError,
+                   ~r/\[fermix_core.providers.anthropic\] has unknown key\(s\): lantern/,
+                   fn -> ConfigStore.load_runtime_config(resolve_secrets: false) end
+    end
+
+    test "a save stamps both files with this build's generation", %{home: home} do
+      File.write!(Path.join(home, "config.toml"), "")
+      File.write!(Path.join(home, "machine.toml"), "")
+
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert :ok = ConfigStore.save_snapshot(loaded)
+
+      generation = Integer.to_string(SettingsGeneration.generation())
+
+      for file <- ["config.toml", "machine.toml"] do
+        text = File.read!(Path.join(home, file))
+        assert ConfigText.value(text, "fermix_core.settings", "generation") == {:ok, generation}
+      end
+    end
+  end
+
+  # The two newer values each key is probed with: a word, and a list of one
+  # (an absolute path, so a key that expands a path reads it as written).
+  defp probes, do: [~s("/orchard-probe"), ~s(["/orchard-probe"])]
+
+  # A setting the newer-value probe reads past, each for its reason: a
+  # retired key (accepted, dropped and named once), an older spelling of a
+  # key the save writes under its own name, a key no build writes (each a
+  # round trip of its own, outside the rule), the stamp, and a key that
+  # names a table.
+  @written_elsewhere %{
+    "sandbox.commands" => ["enabled_presets"],
+    "sandbox.commands.explicit.*" => :every,
+    "sandbox.env.sources.*" => :every,
+    "sandbox" => ["home", "os_home"],
+    "fermix_core.realtime" => ["transcription_model"]
+  }
+
+  defp probed_key?(file, path, key) do
+    table = Enum.join(path, ".")
+    elsewhere = Map.get(@written_elsewhere, table, [])
+
+    table != "fermix_core.settings" and elsewhere != :every and key not in elsewhere and
+      key not in retired_setting_keys(table) and
+      not names_table?(SettingsRegistry.tables(file), path ++ [key])
+  end
+
+  defp names_table?(tables, prefix),
+    do: Enum.any?(Map.keys(tables), &(Enum.take(&1, length(prefix)) == prefix))
+
+  defp retired_setting_keys("fermix_core.computer_history"),
+    do: Enum.map(ComputerHistoryConfig.retired_keys(), &Atom.to_string/1)
+
+  defp retired_setting_keys("fermix_core.providers." <> id) do
+    case Enum.find(Descriptor.all(), &(Atom.to_string(&1.id) == id)) do
+      nil -> []
+      descriptor -> Enum.map(descriptor.retired_config_keys, &Atom.to_string/1)
+    end
+  end
+
+  defp retired_setting_keys(_table), do: []
+
+  defp guarded?(file, path, key) do
+    file
+    |> SettingsRegistry.guards()
+    |> Map.get(path, [])
+    |> Enum.any?(fn guard -> Map.has_key?(elem(guard, 1), key) end)
+  end
+
+  # A declared domain withholds or refuses what it does not take, so no probe
+  # may vanish; any other key reads one probe as written, or refuses both.
+  defp silent?(true, outcomes), do: :dropped in outcomes
+  defp silent?(false, outcomes), do: :kept not in outcomes and outcomes != [:refused, :refused]
+
+  # A newer pair of files, one key of `path` set to `raw` in `file`, loaded
+  # and saved: `:refused`, `:kept` (read as written, put back, or moved to
+  # the keyring as a secret is), or `:dropped`.
+  defp probe(home, newer, file, path, key, raw) do
+    table = Enum.map_join(path, ".", &probe_instance(path, &1))
+    baseline = probe_baseline(newer)
+    texts = Map.update!(baseline, file, &ConfigText.put(&1, table, key, raw))
+    for {name, text} <- texts, do: File.write!(Path.join(home, name), text)
+
+    case probe_load() do
+      :refused -> :refused
+      {:ok, loaded} -> saved_probe(home, file, table, key, raw, loaded)
+    end
+  end
+
+  # Whatever a normalizer raises stops the boot out loud, the one outcome the
+  # probe needs from it.
+  defp probe_load do
+    ConfigStore.load_runtime_config(resolve_secrets: false)
+  rescue
+    _stopped_the_boot -> :refused
+  end
+
+  defp saved_probe(home, file, table, key, raw, loaded) do
+    :ok = ConfigStore.save_snapshot(loaded)
+
+    case ConfigText.value(File.read!(Path.join(home, file)), table, key) do
+      {:ok, ^raw} -> :kept
+      {:ok, sentinel} when sentinel in [~s("@keyring"), ~s("@file")] -> :kept
+      _gone -> :dropped
+    end
+  end
+
+  # A valid pair of newer files with one of each table a wildcard names, so
+  # a probe into one is read in a table that otherwise loads.
+  defp probe_baseline(newer) do
+    stamp = "[fermix_core.settings]\ngeneration = #{newer}\n\n"
+    %{"config.toml" => stamp <> probe_config(), "machine.toml" => stamp <> probe_machine()}
+  end
+
+  defp probe_config do
+    """
+    [fermix_core.agent]
+    name = "Juniper"
+
+    [fermix_core.cues]
+    enabled = true
+
+    [fermix_core.cues.sources.orchard-feed]
+    preset = "rss"
+    url = "https://example.org/releases.atom"
+    interval = 300
+
+    [fermix_core.cues.mandates.orchard-issues]
+    job = "release_watch_4b1e"
+    mode = "approve"
+    approve_within = "30m"
+    tools = ["github_create_issue"]
+    """
+  end
+
+  defp probe_machine do
+    """
+    [sandbox.env.ORCHARD_TOKEN]
+    source = "env"
+    name = "ORCHARD_SOURCE"
+
+    [sandbox.env.sources.ORCHARD_KEY]
+    source = "env"
+    name = "ORCHARD_SOURCE"
+
+    [sandbox.commands.orchard]
+    command = "/bin/echo"
+
+    [sandbox.commands.explicit.lantern]
+    command = "/bin/echo"
+    """
+  end
+
+  defp probe_instance(["fermix_core", "cues", "sources", "*"], "*"), do: "orchard-feed"
+  defp probe_instance(["fermix_core", "cues", "mandates", "*"], "*"), do: "orchard-issues"
+  defp probe_instance(["sandbox", "env", "*"], "*"), do: "ORCHARD_TOKEN"
+  defp probe_instance(["sandbox", "env", "sources", "*"], "*"), do: "ORCHARD_KEY"
+  defp probe_instance(["sandbox", "commands", "*"], "*"), do: "orchard"
+  defp probe_instance(["sandbox", "commands", "explicit", "*"], "*"), do: "lantern"
+  defp probe_instance(_path, name), do: name
+
+  # One value each value guard refuses, as the file holds it.
+  defp refused_raw do
+    [
+      {"fermix_core.meetings", "transcription_backend", ~s("orchard-ear")},
+      {"fermix_core.tools.generate_image", "backend", ~s("orchard-paint")},
+      {"fermix_core.compaction", "reasoning_effort", ~s("orchard")},
+      {"fermix_channels.slack", "mode", ~s("orchard")},
+      {"fermix_channels.telegram", "streaming", ~s("orchard")},
+      {"fermix_channels.imessage", "streaming", ~s("draft")},
+      {"fermix_channels.mobile", "mode", ~s("orchard")},
+      {"fermix_channels.mobile.push", "environment", ~s("orchard")},
+      {"fermix_core.harness", "default_vendor", ~s("orchard")},
+      {"fermix_core.cues", "screen", ~s("orchard")},
+      {"fermix_core.cues", "decision_provider", ~s("orchard")},
+      {"fermix_core.snapshots", "s3_credentials", ~s("orchard")},
+      {"fermix_core.computer_history", "remote_summaries", ~s(["openai", "orchard"])},
+      {"fermix_core.tools.web_search", "backend", ~s("orchard")},
+      {"fermix_core.tools.tool_search", "enabled", ~s("orchard")},
+      {"fermix_channels.whatsapp", "mode", ~s("orchard")},
+      {"fermix_core.jobs", "default_delivery_mode", ~s("orchard")},
+      {"fermix_core.jobs", "confirm_sign_in_jobs", ~s("orchard")},
+      {"fermix_core.jobs", "network_readiness_enabled", ~s("orchard")},
+      {"fermix_core.providers.openai", "reasoning_effort", ~s("orchard")},
+      {"fermix_core.providers.openai", "fast", ~s("orchard")},
+      {"fermix_core.transcription", "local_offered", ~s("orchard")},
+      {"fermix_core.meetings", "announce", ~s("orchard")},
+      {"fermix_core.meetings", "retain_audio", ~s("orchard")}
+    ]
+  end
+
+  # One refused value per kind of guard, each a table of its own.
+  defp own_generation_refusals do
+    [
+      {"fermix_core.computer_history", ~s(remote_summaries = ["openai", "orchard"])},
+      {"fermix_core.realtime", ~s(engine = "orchard_live")},
+      {"fermix_core.cues.sources.orchard-wire", ~s(kind = "carrier_pigeon")}
+    ]
+  end
+
+  # Per section, a newer value whose default would widen, with the
+  # section's switch on, as the file holds them, and the engine's reading of
+  # that switch.
+  defp off_cases do
+    [
+      {:realtime,
+       [{"enabled", "true"}, {"engine", ~s("orchard_live")}, {"screen_share", "false"}],
+       &RealtimeConfig.enabled?/0},
+      {:phone_calls, [{"enabled", "true"}, {"engine", ~s("orchard_voice")}],
+       &PhoneCallsConfig.enabled?/0},
+      {:harness, [{"default_vendor", ~s("orchard")}, {"enabled", "true"}],
+       &HarnessConfig.enabled?/0},
+      {:cues, [{"enabled", "true"}, {"screen", ~s("orchard")}], &CuesConfig.enabled?/0},
+      {:cues, [{"decision_provider", ~s("orchard")}, {"enabled", "true"}],
+       &CuesConfig.enabled?/0},
+      {:meetings, [{"enabled", "true"}, {"transcription_backend", ~s("orchard-ear")}],
+       &MeetingsConfig.enabled?/0},
+      {:meetings, [{"enabled", ~s("orchard")}], &MeetingsConfig.enabled?/0}
+    ]
+  end
+
+  # Per choice with no state for none and no switch, what the engine runs
+  # on without it: the provider turns go to, the backend voice notes go to,
+  # the place search section the home then decides for.
+  defp unchosen_refusals do
+    [
+      {"fermix_core.agent", "provider",
+       &PrimaryConfig.primary_in(&1.fermix_core[:providers] || [], &1.fermix_core[:agent] || [])},
+      {"fermix_core.transcription", "backend",
+       &(:fermix_core
+         |> Application.get_env(:transcription, [])
+         |> Keyword.merge(&1.fermix_core[:transcription] || [])
+         |> Keyword.get(:backend))},
+      {"fermix_core.tools.place_search", "backend",
+       &PlaceSearchConfig.normalize(&1.fermix_core[:tools][:place_search])},
+      {"fermix_core.providers.anthropic", "primary",
+       &PrimaryConfig.primary_in(&1.fermix_core[:providers] || [], &1.fermix_core[:agent] || [])},
+      {"fermix_core.providers.xai", "auth_mode",
+       &Keyword.get(
+         &1.fermix_core[:providers][:xai] || [],
+         :auth_mode,
+         Descriptor.default_auth_mode(Descriptor.fetch!(:xai))
+       )}
+    ]
+  end
+
+  defp refusal(load) do
+    load.()
+  rescue
+    error in ArgumentError -> {:refused, Exception.message(error)}
+  end
+
+  defp refused_values do
+    for {table, key, raw} <- refused_raw(), do: "[#{table}] #{key} = #{raw}"
+  end
+
+  defp refused_values_toml(generation) do
+    tables =
+      [{"fermix_core.agent", "name", ~s("Juniper")} | refused_raw()]
+      |> Enum.group_by(&elem(&1, 0))
+      |> Enum.sort()
+      |> Enum.map_join("\n", fn {table, rows} ->
+        "[#{table}]\n" <> Enum.map_join(rows, "", fn {_t, key, raw} -> "#{key} = #{raw}\n" end)
+      end)
+
+    "[fermix_core.settings]\ngeneration = #{generation}\n\n" <> tables
+  end
+
+  defp newer_config_toml(generation) do
+    """
+    [fermix_core.settings]
+    generation = #{generation}
+
+    [fermix_core.agent]
+    name = "Juniper"
+
+    [fermix_core.providers.anthropic]
+    default_model = "claude-orchard-1"
+    lantern = "kept"
+
+    [fermix_core.orchard_newer]
+    rows = 3
+
+    [orchard_newer]
+    rows = 3
+    shade = "deep"
+    """
+  end
+
+  defp newer_machine_toml(generation) do
+    """
+    [fermix_core.settings]
+    generation = #{generation}
+
+    [fermix_core.harness]
+    approved = true
+    lantern_machine = "kept"
+    """
   end
 
   # What the engine process names for the home on disk: the boot read keeps

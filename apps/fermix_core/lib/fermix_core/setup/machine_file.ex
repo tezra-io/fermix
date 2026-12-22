@@ -32,12 +32,14 @@ defmodule FermixCore.Setup.MachineFile do
   any setting is read: it writes `machine.toml`, then removes the settings
   from `config.toml`, each write atomic. A boot that finds both files
   finishes the removal and the machine file wins, since it was written
-  first. A home with neither is left as it is, except on an Always On server
-  (`Home.Candidate.server?/1`): a server's new machine file starts from the
-  server's own default (`server_default/0`: the sandbox `open`, the agent free
-  inside the server's account, Fermix's secrets unreadable in every mode),
-  and the settings a server inherited from the computer its home came from
-  are left out, which `notice/1` says once.
+  first. A home where either file is a newer Fermix's (stamped above this
+  build's settings generation) is left as it is: that Fermix placed each
+  key where it reads it. A home with neither is left as it is, except on an
+  Always On server (`Home.Candidate.server?/1`): a server's new machine file
+  starts from the server's own default (`server_default/0`: the sandbox
+  `open`, the agent free inside the server's account, Fermix's secrets
+  unreadable in every mode), and the settings a server inherited from the
+  computer its home came from are left out, which `notice/1` says once.
 
   Computer history's keys follow the same steps: `enabled` and `apps` move,
   a local `summarizer` is copied (`copied/1`) and stays in `config.toml` as
@@ -46,7 +48,7 @@ defmodule FermixCore.Setup.MachineFile do
   home's route and grants.
 
   **The coding agents' keys (M98 D5).** `[fermix_core.harness]` splits by key
-  too (`Harness.Config`): `approved`, `codex_home` and `claude_config_dir` are
+  too (`Harness.Config`). `approved`, `code_briefs`, `codex_home` and `claude_config_dir` are
   this machine's, every other key the home's. A machine file an earlier engine
   wrote has none of them, and the rule above would drop them from
   `config.toml` with nothing taking them. So every machine file this engine
@@ -165,6 +167,22 @@ defmodule FermixCore.Setup.MachineFile do
   @doc "Each machine section, as `Management.Placement` names it, with its table."
   @spec sections() :: %{String.t() => String.t()}
   def sections, do: @sections
+
+  @doc """
+  What the machine file holds (`Setup.SettingsRegistry`): the tables it holds
+  whole, each with every table beneath it; the keys of a home table it holds
+  alone, as `{table, key}`, which `config.toml` never does; and the keys it
+  holds that `config.toml` holds too (`copied/1`).
+  """
+  @spec placement() :: %{
+          tables: [String.t()],
+          keys: [{String.t(), String.t()}],
+          copied: [{String.t(), String.t()}]
+        }
+  def placement do
+    {table, key, _local} = @local_summarizer
+    %{tables: @tables, keys: @keys, copied: [{table, key}]}
+  end
 
   @doc "The sandbox mode an Always On server's new machine file starts with."
   @spec server_sandbox_mode() :: :open

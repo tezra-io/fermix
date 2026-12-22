@@ -86,7 +86,9 @@ defmodule FermixCore.Computers.Consent do
 
   @doc "Every line a move or a review decides, in the block's order."
   @spec decided() :: [decision()]
-  def decided, do: Switches.switches() ++ [:history]
+  # Linked Code consent is given only on the linked computer after joining.
+  # A move's keep list must never carry it across the change of authority.
+  def decided, do: (Switches.switches() -- [:coding]) ++ [:history]
 
   @doc """
   The block of a move from this computer (the moduledoc): what it keeps on

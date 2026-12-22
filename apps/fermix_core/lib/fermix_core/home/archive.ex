@@ -73,6 +73,7 @@ defmodule FermixCore.Home.Archive do
   alias FermixCore.Home.Epoch
   alias FermixCore.Home.Moved
   alias FermixCore.Home.Readable
+  alias FermixCore.Memory.Repo
   alias FermixCore.Memory.Repo.ComputerHistorySql
   alias FermixCore.Setup.SecretWriter
 
@@ -862,9 +863,15 @@ defmodule FermixCore.Home.Archive do
 
   defp renew_token(db) do
     case Sqlite3.open(db, mode: :readwrite) do
-      {:ok, conn} -> renewed(ComputerHistorySql.renew_home_token(conn), Sqlite3.close(conn))
+      {:ok, conn} -> renewed(renew_readable(conn), Sqlite3.close(conn))
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  # A store a newer engine raised a floor in is one this engine changes
+  # nothing in (`Memory.Repo.readable/1`), so the restore is refused.
+  defp renew_readable(conn) do
+    with :ok <- Repo.readable(conn), do: ComputerHistorySql.renew_home_token(conn)
   end
 
   defp renewed(:ok, :ok), do: :ok

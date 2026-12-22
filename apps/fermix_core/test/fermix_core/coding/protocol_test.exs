@@ -1,0 +1,780 @@
+defmodule FermixCore.Coding.ProtocolTest do
+  use ExUnit.Case, async: true
+
+  alias FermixCoding.Claude.Approvals
+  alias FermixCore.Coding.Executor.Decision
+  alias FermixCore.Coding.Executor.Options
+  alias FermixCore.Coding.Executor.Rename
+  alias FermixCore.Coding.Home.Route
+  alias FermixCore.Coding.Protocol
+  alias FermixCore.Computers.Capabilities.Coding
+  alias FermixCore.Computers.Outcome
+
+  @start %{
+    "type" => "coding_turn",
+    "coding_v" => 1,
+    "intent" => "start",
+    "executor_id" => "studio_02",
+    "binding_revision" => 4,
+    "request_id" => "request_15",
+    "action_window" => "w8",
+    "expected_rev" => 0,
+    "agent" => "codex",
+    "folder_id" => "checkout",
+    "project_id" => "t21",
+    "text" => "Run the tests."
+  }
+
+  test "the request types are the contract's, and a list naming another type is refused" do
+    types = Protocol.types()
+    assert "coding_turn" in types and "coding_inbox" in types
+    assert types == types |> Enum.uniq() |> Enum.sort()
+    assert Protocol.subset!(~w(coding_list coding_turn)) == ~w(coding_list coding_turn)
+
+    assert_raise ArgumentError, ~r/coding_lsit/, fn ->
+      Protocol.subset!(~w(coding_list coding_lsit))
+    end
+  end
+
+  test "a turn settles with one of four outcomes, each announced as its own status" do
+    assert Protocol.outcomes() == ~w(completed failed interrupted unknown)
+
+    assert Protocol.outcome_statuses() == %{
+             "completed" => :completed,
+             "failed" => :failed,
+             "interrupted" => :interrupted,
+             "unknown" => :unknown
+           }
+  end
+
+  test "pure discovery and evidence reads do not enter the linked change journal" do
+    for read <- ~w(files preview blob details options decision review_options review_evidence
+                    findings spec_files spec_read configuration destination projects brief_options
+                    brief_list events notice inbox list history live folders children changes) do
+      op = Coding.operation("coding_" <> read)
+      assert op == "read", read
+      refute Coding.recorded?(op, %{})
+    end
+
+    for write <- ~w(turn answer cancel dictation_chunk grant project_create) do
+      assert Coding.effect?(Coding.operation("coding_" <> write))
+    end
+  end
+
+  test "every code a coding_error carries has a sentence of its own" do
+    generic = Protocol.error("r", :operation_failed).message
+    codes = Protocol.error_codes()
+
+    messages =
+      for code <- codes do
+        frame = Protocol.error("r", String.to_atom(code))
+        assert frame.code == code
+        assert code == "operation_failed" or frame.message != generic, code
+        frame.message
+      end
+
+    assert length(Enum.uniq(messages)) == length(codes)
+
+    for code <- ~w(no_commit invalid_offset evidence_unavailable stale_preview folder_unreadable) do
+      assert code in codes, code
+    end
+  end
+
+  test "a reason with no sentence goes out as operation_failed and the log names it" do
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert %{code: "operation_failed"} = Protocol.error("r", :reason_with_no_sentence)
+        assert %{code: "operation_failed"} = Protocol.error("r", {:linked, "linked_with_none"})
+      end)
+
+    assert log =~ "reason_with_no_sentence" and log =~ "linked_with_none"
+  end
+
+  test "a timed-out writer cannot be reported as a definite rejection or a sign-in problem" do
+    assert Protocol.uncertain?({:store_unavailable, :timeout})
+    assert Protocol.error("r", {:store_unavailable, :timeout}).code == "outcome_unknown"
+    assert Protocol.error("r", {:store_unavailable, :not_running}).code == "store_unavailable"
+    assert Protocol.error("r", {:store_unavailable, "secret path"}).code == "store_unavailable"
+    refute inspect(Protocol.error("r", {:store_unavailable, "secret path"})) =~ "secret path"
+    assert Protocol.uncertain?({:linked, "outcome_unknown"})
+    refute Protocol.uncertain?({:linked, "executor_busy"})
+  end
+
+  test "a linked timeout distinguishes reads from effects and preserves an explicit busy refusal" do
+    timeout = %Outcome{status: :timed_out, computer: "computer"}
+    assert {:error, :outcome_unknown} = invoke(timeout, "coding_turn")
+    assert {:error, :executor_timeout} = invoke(timeout, "coding_history")
+    busy = %{timeout | status: :refused, refusal: :busy}
+    assert {:error, :executor_busy} = invoke(busy, "coding_turn")
+    assert {:error, :link_denied} = invoke(%{busy | refusal: :off}, "coding_history")
+
+    assert {:error, :executor_unavailable} =
+             invoke(%{busy | computer: "wrong", refusal: :off}, "coding_history")
+  end
+
+  defp invoke(result, op) do
+    call = fn _, _, _, _, _, _ -> {:error, result} end
+
+    scope = %{
+      peer: %{device_id: "computer"},
+      actor: "owner",
+      stream: "connection",
+      client: :phone,
+      epoch: 1,
+      home: "home",
+      device: "phone",
+      opts: [invoke: call]
+    }
+
+    Route.call(scope, %{"type" => op})
+  end
+
+  test "a linked request names the connection whose tail it reads, and one naming none is refused" do
+    test = self()
+
+    call = fn _, _, op, args, _, _ ->
+      send(test, {:sent, op, args})
+      {:ok, %Outcome{status: :ok, computer: "computer", result: %{"result" => %{}}}}
+    end
+
+    scope = %{
+      peer: %{device_id: "computer"},
+      actor: "owner",
+      stream: "connection",
+      client: :phone,
+      epoch: 1,
+      home: "home",
+      device: "phone",
+      opts: [invoke: call]
+    }
+
+    req = %{
+      "type" => "coding_live",
+      "coding_v" => 1,
+      "request_id" => "r",
+      "executor_id" => "lab",
+      "binding_revision" => 1,
+      "task_id" => "t1",
+      "after_seq" => 0
+    }
+
+    assert {:ok, %{}} = Route.call(scope, req)
+    assert_received {:sent, "read", %{"stream" => "connection"} = args}
+    assert :ok = Coding.validate("read", args)
+    assert {:error, _} = Coding.validate("read", Map.delete(args, "stream"))
+    assert {:error, _} = Coding.validate("read", %{args | "stream" => ""})
+  end
+
+  # A linked computer stops a request at its deadline. A rename runs the
+  # coding CLI there (`Executor.Rename`), so its deadline covers that run;
+  # any other change keeps the default (`Computers.Invocation`).
+  test "a rename on a linked computer is given the deadline its CLI's run needs" do
+    test = self()
+
+    call = fn _, _, op, _, _, opts ->
+      send(test, {:sent, op, opts[:deadline_ms]})
+      {:ok, %Outcome{status: :ok, computer: "computer", result: %{"result" => %{}}}}
+    end
+
+    scope = %{
+      peer: %{device_id: "computer"},
+      actor: "owner",
+      stream: "connection",
+      client: :phone,
+      epoch: 1,
+      home: "home",
+      device: "phone",
+      opts: [invoke: call]
+    }
+
+    update = %{
+      "type" => "coding_update",
+      "coding_v" => 1,
+      "request_id" => "r",
+      "executor_id" => "lab",
+      "binding_revision" => 1,
+      "task_id" => "t1",
+      "expected_rev" => 3
+    }
+
+    assert {:ok, %{}} = Route.call(scope, Map.put(update, "title", "Plum count"))
+    assert_received {:sent, "change", deadline}
+    assert deadline == Rename.deadline_ms() and deadline > 30_000
+
+    assert {:ok, %{}} = Route.call(scope, Map.put(update, "pinned", true))
+    assert_received {:sent, "change", 30_000}
+
+    # Codex may take 30 s for its account and as long for its models, so a
+    # request that may ask it is given the time for both.
+    for {type, op} <- [
+          {"coding_options", "read"},
+          {"coding_review_options", "read"},
+          {"coding_review_preview", "change"},
+          {"coding_turn", "start"},
+          {"coding_continue", "change"},
+          {"coding_check", "change"},
+          {"coding_refresh", "change"},
+          {"coding_permission", "change"}
+        ] do
+      assert {:ok, %{}} = Route.call(scope, Map.put(update, "type", type))
+      assert_received {:sent, ^op, deadline}
+      assert deadline == Options.deadline_ms() and deadline > 30_000
+    end
+  end
+
+  test "an unavailable executor has actionable copy distinct from an offline computer" do
+    %{code: "executor_unavailable", message: message} =
+      Protocol.error("query", :executor_unavailable)
+
+    refute message == Protocol.error("query", :operation_failed).message
+    refute message == Protocol.error("query", :executor_offline).message
+  end
+
+  test "owner stops, vendor failures and unconfirmed exits have distinct recovery advice" do
+    messages =
+      Enum.map(
+        ~w(owner_stop signed_out quota rate_limited forbidden sandbox_unavailable worker_lost native_error),
+        &Protocol.failure_message/1
+      )
+
+    assert Enum.all?(messages, &(is_binary(&1) and byte_size(&1) > 8))
+    assert length(Enum.uniq(messages)) == length(messages)
+    # Only a word failure/1 gave has a sentence: anything else is refused, never echoed.
+    assert_raise FunctionClauseError, fn -> Protocol.failure_message("unknown /private/home") end
+    assert Protocol.failure_message(nil) == nil
+  end
+
+  test "every way the worker can end a turn without a result has its own sentence" do
+    results = [
+      {:ok, %{exit: 1, truncated?: false}},
+      {:ok, %{exit: nil, truncated?: true}},
+      {:error, {:subscriber_stalled, 2_097_300}},
+      {:error, {:cleanup_unconfirmed, :process_group}},
+      {:error, :input_stalled},
+      {:error, :port_closed},
+      {:error, :invalid_input},
+      {:error, :worker_lost},
+      {:error, :transport_timeout},
+      {:error, {:timeout, 600_000}}
+    ]
+
+    exits =
+      for word <- ~w(cancelled cli_unavailable input_stalled port_closed invalid_input
+                     launch_failed invalid_launch start_failed unsupported_platform),
+          do: FermixCoding.Wire.exit_result(%{"error" => word})
+
+    generic = Protocol.failure_message("native_error")
+
+    for result <- results ++ exits do
+      refute Protocol.failure_message(FermixCoding.Wire.reason(result)) == generic,
+             "no sentence for #{inspect(result)}"
+    end
+  end
+
+  test "every word a turn's failure can be has a sentence of its own" do
+    generic = Protocol.failure_message("native_error")
+    worded = Protocol.failures() -- ["native_error"]
+    assert Enum.reject(worded, &(Protocol.failure_message(&1) != generic)) == []
+    assert Enum.all?(Protocol.failures(), &(&1 in Protocol.error_codes()))
+    assert Protocol.account_failures() -- Protocol.failures() == []
+  end
+
+  test "a turn's reason outside the contract's words is operation_failed, and the log names it" do
+    for word <- Protocol.failures(), do: assert(Protocol.failure(word) == word)
+    assert Protocol.failure(nil) == nil
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert Protocol.failure("backpressure") == "operation_failed"
+      end)
+
+    assert log =~ "backpressure"
+  end
+
+  test "a CLI that never opens its session says so on the turn" do
+    generic = Protocol.failure_message("native_error")
+
+    for reason <- ~w(handshake_timeout open_failed) do
+      refute Protocol.failure_message(reason) == generic, "no sentence for #{reason}"
+    end
+  end
+
+  test "a folder no grant can cover says so rather than failing generically" do
+    message = Protocol.error("r", :folder_unavailable).message
+    refute message == Protocol.error("r", :operation_failed).message
+    refute message == Protocol.error("r", :access_required).message
+  end
+
+  test "access held through an enclosing folder says where to remove it" do
+    message = Protocol.error("r", :access_inherited).message
+    refute message == Protocol.error("r", :operation_failed).message
+  end
+
+  test "missing native history offers a recovery specific to that gap" do
+    refute Protocol.error("r", :history_unavailable).message ==
+             Protocol.error("r", :operation_failed).message
+
+    refute Protocol.error("r", :partial_history).message ==
+             Protocol.error("r", :operation_failed).message
+  end
+
+  test "the projected line limit includes escaped text, the envelope and newline" do
+    frame = %{
+      type: "coding_result",
+      request_id: "r",
+      result: %{text: String.duplicate("\n", 16_341)}
+    }
+
+    assert {:ok, line} = Protocol.encode_event(frame)
+    assert byte_size(line) <= 32_768 and String.ends_with?(line, "\n")
+    assert Jason.decode!(line)["coding_v"] == 1
+
+    assert {:error, :frame_too_large} =
+             Protocol.encode_event(put_in(frame.result.text, String.duplicate("\n", 16_384)))
+  end
+
+  test "a restricted session grants its own folder and opens the same task without browsing" do
+    path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_session.jsonl")
+    frames = File.stream!(path) |> Enum.map(&Jason.decode!/1)
+
+    [list, page, grant, reply, open] =
+      frames |> Enum.drop_while(&(&1["request_id"] != "r4")) |> Enum.take(5)
+
+    assert [list["type"], grant["type"], open["type"]] == ~w(coding_list coding_grant coding_open)
+    assert [row] = page["result"]["rows"]
+    assert row["folder_name"] == "Client work"
+    assert row["allowed_actions"] == ~w(grant forget)
+    assert grant["expected_rev"] == row["folder_revision"]
+    assert grant["folder_id"] == row["folder_id"]
+    assert reply["result"]["approved"] == true
+    assert reply["result"]["name"] == row["folder_name"]
+    assert reply["result"]["folder_id"] == row["folder_id"]
+    assert reply["result"]["folder_revision"] == grant["expected_rev"] + 1
+    assert open["task_id"] == row["task_id"]
+
+    for req <- [list, grant, open] do
+      assert :ok = Protocol.validate(req)
+      assert req["executor_id"] == page["result"]["executor_id"]
+      refute Map.has_key?(req, "folder_name")
+    end
+  end
+
+  test "a plan to approve reads as the plan Claude sent, with approve and deny only" do
+    path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_plan.jsonl")
+    [fetch, reply] = File.stream!(path) |> Enum.map(&Jason.decode!/1)
+    assert :ok = Protocol.validate(fetch)
+    shown = reply["result"]
+    assert reply["request_id"] == fetch["request_id"]
+    assert Map.take(shown, ~w(decision_id task_id)) == Map.take(fetch, ~w(decision_id task_id))
+
+    call = %{
+      "subtype" => "can_use_tool",
+      "tool_name" => "ExitPlanMode",
+      "tool_use_id" => shown["item_id"],
+      "input" => %{"plan" => shown["detail"]}
+    }
+
+    native = %{"request_id" => "req", "request" => call}
+
+    session = %{pending: %{}, dir: "/orchard", home: nil, helper_calls: %{}, agents: %{}}
+    assert {:ok, _, [{:event, card}]} = Approvals.receive_request(session, native)
+
+    run = %{thread_id: "thread", turn_id: shown["turn_id"], task_id: shown["task_id"]}
+    assert {:ok, %{view: view}} = Decision.issue(card, run, "worker")
+    ids = Enum.map(shown["choices"], & &1["id"])
+    choices = Enum.zip_with(view.choices, ids, &%{&1 | id: &2})
+    made = %{view | decision_id: shown["decision_id"], digest: shown["digest"], choices: choices}
+    assert Jason.decode!(Jason.encode!(made)) == shown
+  end
+
+  test "a queued Stop has a stable receipt and a separate terminal result" do
+    path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_stop.jsonl")
+    [stop, pending, query, outcome] = File.stream!(path) |> Enum.map(&Jason.decode!/1)
+    assert :ok = Protocol.validate(stop)
+    assert :ok = Protocol.validate(query)
+    assert stop["request_id"] == query["original_request_id"]
+    assert pending["result"]["status"] == "stop_pending"
+    assert outcome["result"]["status"] == "stopped"
+
+    for key <- ~w(task_id turn_id executor_id) do
+      assert stop[key] == pending["result"][key]
+      assert stop[key] == outcome["result"][key]
+    end
+  end
+
+  test "the notice exchange distinguishes a display from a read and advances the committed cursor" do
+    path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_notices.jsonl")
+
+    [hello, event, fetch, view, display, presented, read, changed, mark] =
+      File.stream!(path) |> Enum.map(&Jason.decode!/1)
+
+    assert hello["notices_v"] == 1
+    assert event["type"] == "coding_notice"
+
+    for req <- [fetch, display, read] do
+      assert :ok = Protocol.validate(req)
+      assert event["notice_id"] == req["notice_id"]
+      assert event["executor_id"] == req["executor_id"]
+    end
+
+    assert view["result"]["revision"] == display["expected_rev"]
+    assert presented["result"]["presented"] == true
+    assert changed["notice_cursor"] > view["result"]["cursor"]
+    assert mark["result"]["read_revision"] == read["expected_rev"]
+  end
+
+  test "every advertised operation has a validated example and a closed schema" do
+    dir = Application.app_dir(:fermix_core, "priv/companion")
+    schema = dir |> Path.join("coding.schema.json") |> File.read!() |> Jason.decode!()
+
+    examples =
+      dir
+      |> Path.join("fixtures/coding_requests.jsonl")
+      |> File.read!()
+      |> String.split("\n", trim: true)
+
+    assert length(examples) == length(schema["oneOf"])
+
+    for line <- examples do
+      request = Jason.decode!(line)
+      assert [] == FermixTestSupport.WireSchema.errors(request, schema, schema)
+
+      refute [] ==
+               FermixTestSupport.WireSchema.errors(
+                 Map.put(request, "actor", "guest"),
+                 schema,
+                 schema
+               )
+
+      assert :ok = Protocol.validate(request)
+      assert {:error, :unknown_field} = Protocol.validate(Map.put(request, "actor", "guest"))
+    end
+  end
+
+  test "the shipped protocol can serve an owner without enabling automated delegation" do
+    assert Protocol.available?(enabled?: fn -> true end)
+    refute Protocol.available?(enabled?: fn -> false end)
+  end
+
+  test "the owner discovery exchange validates at the companion hello boundary" do
+    dir = Application.app_dir(:fermix_core, "priv/companion")
+    schema = dir |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
+
+    entries =
+      dir
+      |> Path.join("fixtures/coding_capability.jsonl")
+      |> File.stream!()
+      |> Enum.map(&Jason.decode!/1)
+
+    [client, server] = entries
+    assert Protocol.offered?(client["caps"], :companion, client["protocol_version"])
+    assert client["caps"] == server["caps"]
+
+    for frame <- entries do
+      assert [] ==
+               FermixTestSupport.WireSchema.errors(frame, schema["$defs"][frame["type"]], schema)
+    end
+  end
+
+  test "local and linked errors agree and never include a raw path or a vendor diagnostic" do
+    local = Protocol.error("req", {:workspace_locked, "/home/someone/private"})
+    linked = Protocol.error("req", {:linked, "workspace_locked"})
+    assert local == linked
+    assert local.code == "workspace_locked" and local.message =~ "checkout"
+    refute inspect(local) =~ "private"
+    # Another app working in the checkout says so, in a word of its own.
+    elsewhere = Protocol.error("req", {:workspace_busy_elsewhere, "/home/someone/private"})
+    assert elsewhere == Protocol.error("req", {:linked, "workspace_busy_elsewhere"})
+    assert elsewhere.message =~ "another app" and not (elsewhere.message =~ "private")
+    # Following another app's turn has a sentence of its own, never operation_failed.
+    unfollowed = Protocol.error("req", :no_live_external_turn)
+    assert unfollowed.code == "no_live_external_turn" and unfollowed.message =~ "other app"
+    assert %{code: "operation_failed"} = Protocol.error("req", {:linked, "private output"})
+    assert %{code: "stale_revision", revision: 3} = Protocol.error("req", {:stale_revision, 3})
+  end
+
+  test "one explicit Code scope, never inferred from a chat or list channel" do
+    caps = %{"coding" => %{"version" => 1}}
+    assert Protocol.offered?(caps, :mobile, 3)
+    assert Protocol.offered?(caps, :companion, 8)
+    refute Protocol.offered?(%{}, :companion, 8)
+    refute Protocol.offered?(caps, :companion, 7)
+    refute Protocol.offered?(caps, :mobile, 2)
+    refute Protocol.offered?(%{"coding" => %{"version" => 2}}, :mobile, 3)
+  end
+
+  test "validate the same operation on local and linked routes with stable replay identity" do
+    assert :ok = Protocol.validate(@start)
+    assert Protocol.digest(@start) == Protocol.digest(Jason.decode!(Jason.encode!(@start)))
+
+    for {field, value} <- [
+          {"text", "Other prompt"},
+          {"executor_id", "new_mac"},
+          {"project_id", "t20"}
+        ] do
+      refute Protocol.digest(@start) == Protocol.digest(Map.put(@start, field, value))
+    end
+  end
+
+  test "reject forged authorities, paths, vendor arguments and malformed operations at entry" do
+    for key <- ~w(actor role origin owner home epoch cwd approvalPolicy shell argv task_id token) do
+      assert {:error, _} = Protocol.validate(Map.put(@start, key, "claimed"))
+    end
+
+    for field <-
+          ~w(coding_v executor_id binding_revision agent folder_id request_id action_window expected_rev text intent) do
+      assert {:error, _} = Protocol.validate(Map.delete(@start, field))
+    end
+
+    for {field, value} <- [
+          {"type", "msg"},
+          {"intent", "fork"},
+          {"text", " "},
+          {"coding_v", 2},
+          {"agent", "unknown"},
+          {"text", String.duplicate("x", 65_536)},
+          {"expected_rev", -1},
+          {"folder_id", "/tmp"}
+        ] do
+      assert {:error, _} = Protocol.validate(Map.put(@start, field, value))
+    end
+  end
+
+  test "every turn but a review can name the Ultracode switch, on or off" do
+    [start, build, continue, fork, review] =
+      :fermix_core
+      |> Application.app_dir("priv/companion/fixtures/coding_requests.jsonl")
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&Jason.decode!/1)
+      |> Enum.filter(&(&1["type"] == "coding_turn"))
+
+    for turn <- [start, build, continue, fork], on <- [true, false] do
+      assert :ok = Protocol.validate(Map.put(turn, "ultracode", on))
+    end
+
+    for bad <- [nil, "on", 1] do
+      assert {:error, :invalid_field} = Protocol.validate(Map.put(start, "ultracode", bad))
+    end
+
+    assert review["intent"] == "review_once"
+    assert {:error, :unknown_field} = Protocol.validate(Map.put(review, "ultracode", false))
+    refute Protocol.digest(Map.put(start, "ultracode", true)) == Protocol.digest(start)
+  end
+
+  # The home carries the switch both ways and adds none of its own, so a
+  # linked computer whose engine never heard of it shows no switch and is
+  # sent no word of it.
+  test "the Ultracode switch crosses a link as it was said, and only when it was" do
+    test = self()
+
+    linked = fn view ->
+      invoke = fn _, _, op, args, _, _ ->
+        send(test, {:sent, op, args})
+        {:ok, %Outcome{status: :ok, computer: "computer", result: %{"result" => view}}}
+      end
+
+      %{
+        peer: %{device_id: "computer"},
+        actor: "owner",
+        stream: "connection",
+        client: :phone,
+        epoch: 1,
+        home: "home",
+        device: "phone",
+        opts: [invoke: invoke]
+      }
+    end
+
+    options = %{"type" => "coding_options", "agent" => "claude"}
+    offered = %{"ultracode" => false, "version" => "1"}
+    assert {:ok, ^offered} = Route.call(linked.(offered), options)
+    earlier = %{"version" => "1"}
+    assert {:ok, ^earlier} = Route.call(linked.(earlier), options)
+
+    named = @start |> Map.put("ultracode", true)
+    assert {:ok, _} = Route.call(linked.(%{}), named)
+    assert_received {:sent, "start", %{"request" => ^named} = args}
+    assert :ok = Coding.validate("start", args)
+    assert {:ok, _} = Route.call(linked.(%{}), @start)
+    assert_received {:sent, "start", %{"request" => unnamed}}
+    refute Map.has_key?(unnamed, "ultracode")
+  end
+
+  test "a message names stored files by attach id, a turn that sends no message is answered" do
+    named = Map.put(@start, "attach_ids", ["shot_01", "notes_02"])
+    assert :ok = Protocol.validate(named)
+    assert Protocol.digest(named) != Protocol.digest(@start)
+    assert Protocol.digest(named) != Protocol.digest(%{named | "attach_ids" => ["shot_01"]})
+
+    # Count and repeats are refused by the home with a sentence, not by closing.
+    assert :ok = Protocol.validate(%{named | "attach_ids" => ~w(a a b c d e f g h)})
+
+    for bad <- [[], "shot_01", ["../shot"], [String.duplicate("a", 65)], List.duplicate("a", 65)] do
+      assert {:error, :invalid_field} = Protocol.validate(%{named | "attach_ids" => bad})
+    end
+
+    review = %{
+      @start
+      | "intent" => "review_once",
+        "expected_rev" => 2
+    }
+
+    review =
+      review
+      |> Map.drop(~w(agent folder_id project_id))
+      |> Map.merge(%{
+        "task_id" => "task_01",
+        "source_turn_id" => "turn_01",
+        "preview_id" => "preview_01",
+        "preview_digest" => "digest_01"
+      })
+
+    assert :ok = Protocol.validate(review)
+    assert :ok = Protocol.validate(Map.put(review, "attach_ids", ["shot_01"]))
+    assert {:error, :invalid_field} = Protocol.validate(Map.put(review, "attach_ids", ["../x"]))
+    assert {:error, :unknown_field} = Protocol.validate(Map.put(review, "actor", "guest"))
+
+    steer = %{
+      "type" => "coding_steer",
+      "coding_v" => 1,
+      "request_id" => "r9",
+      "executor_id" => "studio_02",
+      "binding_revision" => 4,
+      "action_window" => "w8",
+      "expected_rev" => 2,
+      "task_id" => "task_01",
+      "turn_id" => "turn_01",
+      "text" => "Also this."
+    }
+
+    assert :ok = Protocol.validate(steer)
+    assert {:error, :unknown_field} = Protocol.validate(Map.put(steer, "attach_ids", ["shot_01"]))
+  end
+
+  test "a refused file is answered with its own sentence and no path" do
+    sentence = "Codex cannot take the animation “spin.gif”. Attach a still picture instead."
+
+    assert Protocol.error("r7", {:attachment_invalid, sentence}) == %{
+             type: "coding_error",
+             request_id: "r7",
+             code: "attachment_invalid",
+             message: sentence
+           }
+
+    assert %{code: "attachment_missing", message: missing} =
+             Protocol.error("r8", :attachment_missing)
+
+    assert missing == "Fermix no longer has a file this message names. Attach it again."
+
+    assert %{code: "attachments_unsupported", message: unsupported} =
+             Protocol.error("r9", :attachments_unsupported)
+
+    assert unsupported =~ "files"
+    assert %{code: "operation_failed"} = Protocol.error("r9", {:attachment_copy_failed, :enospc})
+  end
+
+  test "the session example names files on its own computer and answers a missing one" do
+    dir = Application.app_dir(:fermix_core, "priv/companion")
+    schema = dir |> Path.join("coding.schema.json") |> File.read!() |> Jason.decode!()
+
+    frames =
+      dir
+      |> Path.join("fixtures/coding_session.jsonl")
+      |> File.stream!()
+      |> Enum.map(&Jason.decode!/1)
+
+    [hello] = Enum.filter(frames, &(&1["type"] == "coding_hello"))
+    assert [%{"attachments" => %{"max_files" => 8, "max_bytes" => max}}] = hello["targets"]
+    assert is_integer(max) and max > 0
+
+    turns = Enum.filter(frames, &(&1["type"] == "coding_turn"))
+    assert Enum.map(turns, & &1["attach_ids"]) == [["shot_01", "notes_02"], ["log_03"]]
+
+    for turn <- turns do
+      assert :ok = Protocol.validate(turn)
+      assert [] == FermixTestSupport.WireSchema.errors(turn, schema, schema)
+    end
+
+    assert [] !=
+             FermixTestSupport.WireSchema.errors(
+               Map.put(hd(turns), "attach_ids", Enum.map(1..9, &"f#{&1}")),
+               schema,
+               schema
+             )
+
+    [missing] = Enum.filter(frames, &(&1["code"] == "attachment_missing"))
+    assert missing["request_id"] == List.last(turns)["request_id"]
+    assert missing["message"] == Protocol.error(nil, :attachment_missing).message
+  end
+
+  test "bounded catalog filters and opaque history cursors round trip" do
+    base = Map.take(@start, ~w(coding_v executor_id binding_revision request_id))
+
+    list =
+      Map.merge(base, %{
+        "type" => "coding_list",
+        "archived" => true,
+        "search" => "One project",
+        "filter" => "active"
+      })
+
+    assert :ok = Protocol.validate(list)
+
+    for {key, value} <- [{"archived", 1}, {"filter", "deleted"}, {"search", <<0>>}, {"limit", 51}] do
+      assert {:error, :invalid_field} = Protocol.validate(Map.put(list, key, value))
+    end
+
+    history =
+      Map.merge(base, %{
+        "type" => "coding_history",
+        "task_id" => "task",
+        "cursor" => String.duplicate("a", 930)
+      })
+
+    assert :ok = Protocol.validate(history)
+    assert :ok = Protocol.validate(Map.put(history, "subagent", "toolu_01FjfUsCvcWJdYC7VzPPMJJN"))
+    assert {:error, :invalid_field} = Protocol.validate(Map.put(history, "subagent", "../a"))
+
+    assert {:error, :invalid_field} =
+             Protocol.validate(Map.put(history, "cursor", String.duplicate("a", 1025)))
+  end
+
+  test "a continuation carries an exact task, no provider or folder choice" do
+    turn =
+      @start
+      |> Map.drop(~w(agent folder_id project_id))
+      |> Map.merge(%{"intent" => "continue", "task_id" => "t77", "expected_rev" => 4})
+
+    assert :ok = Protocol.validate(turn)
+    assert {:error, _} = Protocol.validate(Map.put(turn, "agent", "claude"))
+    assert {:error, _} = Protocol.validate(Map.delete(turn, "task_id"))
+    assert {:error, _} = Protocol.validate(Map.put(turn, "expected_rev", 0))
+  end
+end
+
+defmodule FermixCore.Coding.ProtocolUnnamedFaultTest do
+  # An error reply for a fault that is no code, such as a listing's errno,
+  # leaves its name only in the log, so this module has the log to itself.
+  use ExUnit.Case, async: false
+  alias FermixCore.Coding.Protocol
+
+  test "a fault that is no code goes out as operation_failed and the log names it" do
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert %{code: "operation_failed"} = Protocol.error("r", {:errno, 5})
+        assert %{code: "operation_failed"} = Protocol.error("r", %{fault: "disk_io_5"})
+      end)
+
+    assert log =~ "{:errno, 5}" and log =~ "disk_io_5"
+  end
+
+  test "a linked computer's word that is no code goes out as operation_failed and the log names it" do
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert %{code: "operation_failed"} = Protocol.error("r", {:linked, "Disk Full!"})
+      end)
+
+    assert log =~ ~s("Disk Full!")
+  end
+end

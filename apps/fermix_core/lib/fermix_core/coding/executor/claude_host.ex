@@ -1,0 +1,338 @@
+defmodule FermixCore.Coding.Executor.ClaudeHost do
+  @moduledoc """
+  Ask Claude Code which account model choices and native mode apply on
+  the executor, and name a session in Claude Code itself. Neither the
+  sessionless capability probe nor a rename sends a user message.
+  """
+  alias FermixCoding.Claude
+  alias FermixCoding.Driver
+  alias FermixCore.Coding.Executor.Native
+  alias FermixCore.Coding.Executor.Probe
+  alias FermixCore.Coding.Executor.ReviewPolicy
+  alias FermixCore.Coding.Executor.Transcript
+  alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Protocol
+
+  @argv ~w(-p --verbose --input-format stream-json --output-format stream-json --include-partial-messages
+           --permission-prompt-tool stdio --permission-prompts host)
+  # How long each control request's reply may take.
+  @reply_ms 10_000
+  # The probe's whole session: initialize and get_settings at their reply
+  # wait, then the close, whose cancel reaches the worker within
+  # WorkerManager's 5 s call bound.
+  @probe_ms 2 * @reply_ms + 5_000
+  # A rename's whole session: initialize and rename_session at their reply
+  # wait, then the close.
+  @rename_ms 2 * @reply_ms + 5_000
+
+  @spec probe(map(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def probe(task, exe, opts) when is_map(task) and is_binary(exe) and is_list(opts) do
+    worker = Keyword.get(opts, :worker, WorkerManager)
+
+    flags =
+      if Keyword.has_key?(opts, :review),
+        do: ReviewPolicy.flags(opts),
+        else: ["--no-session-persistence"]
+
+    with :ok <- exclusive(task, exe, opts),
+         {:ok, spec} <- Native.setup("claude", exe, @argv ++ flags, opts),
+         inspect = %{
+           spec
+           | cwd: Keyword.get(opts, :probe_dir, task.cwd),
+             mode: "account",
+             max_output_bytes: 8_388_608,
+             timeout_ms: @probe_ms
+         },
+         {:ok, stream} <- opened(WorkerManager.start(inspect, worker)) do
+      mon = Process.monitor(stream.host)
+
+      try do
+        metadata(%{stream: stream, monitor: mon, rest: ""})
+      after
+        Native.close(stream, mon)
+      end
+    end
+  end
+
+  # A probe that could not start names its step for the log (`Provider`).
+  defp opened({:error, reason}), do: {:error, {"open", reason}}
+  defp opened(started), do: started
+
+  @doc """
+  Name Claude Code's own session `title`, as its `/rename` does, so its
+  `/resume` list shows the name: a CLI resumes the session, takes
+  initialize, then rename_session, and is closed before it hears anything
+  else. Claude Code writes the name into the session's transcript. A
+  session another app works in is refused before the CLI starts; one that
+  app holds quietly at its prompt is not. A failed step comes back named
+  for the caller's log.
+  """
+  @spec rename(map(), String.t(), String.t(), keyword()) :: :ok | {:error, term()}
+  def rename(%{native_id: id, cwd: cwd} = task, exe, title, opts)
+      when is_binary(id) and is_binary(cwd) and is_binary(exe) and is_binary(title) and
+             is_list(opts) do
+    worker = Keyword.get(opts, :worker, WorkerManager)
+
+    with :ok <- exclusive(task, exe, opts),
+         {:ok, spec} <- Native.setup("claude", exe, @argv ++ ["--resume", id], opts),
+         session = %{
+           spec
+           | cwd: cwd,
+             mode: "account",
+             max_output_bytes: 8_388_608,
+             timeout_ms: @rename_ms
+         },
+         {:ok, stream} <- opened(WorkerManager.start(session, worker)) do
+      mon = Process.monitor(stream.host)
+
+      try do
+        named(%{stream: stream, monitor: mon, rest: ""}, title)
+      after
+        Native.close(stream, mon)
+      end
+    end
+  end
+
+  defp named(conn, title) do
+    with {:ok, _, next} <- step("initialize", request(conn, "initialize")),
+         {:ok, _, _} <- step("rename", request(next, "rename_session", %{title: title})),
+         do: :ok
+  end
+
+  defp step(_name, {:ok, _, _} = answered), do: answered
+  defp step(name, {:error, reason}), do: {:error, {name, reason}}
+
+  defp exclusive(%{native_id: nil}, _, _), do: :ok
+
+  defp exclusive(%{native_id: id} = t, exe, opts) when is_binary(id) do
+    with {:ok, _} <- Transcript.resolve(t, opts),
+         {:ok, entries} <- agents(exe, opts) do
+      if Enum.any?(entries, &working?(&1, id)), do: {:error, :external_writer}, else: :ok
+    else
+      {:error, _} -> {:error, :resume_unconfirmed}
+    end
+  end
+
+  @doc """
+  Claude can initialize twice on one ID. Verify again immediately before
+  sending that Fermix's process holds the session and no other works in it:
+  another app holding it at its prompt does not refuse the turn.
+  """
+  @spec claim(String.t(), String.t(), pos_integer(), keyword()) :: :ok | {:error, atom()}
+  def claim(exe, id, pid, opts)
+      when is_binary(exe) and is_binary(id) and is_integer(pid) and pid > 1 and is_list(opts) do
+    with {:ok, entries} <- agents(exe, opts) do
+      held = Enum.filter(entries, &active?(&1, id))
+
+      cond do
+        Enum.any?(held, &(&1["pid"] != pid and working?(&1, id))) -> {:error, :external_writer}
+        Enum.any?(held, &(&1["pid"] == pid)) -> :ok
+        true -> {:error, :resume_unconfirmed}
+      end
+    end
+  end
+
+  # An interactive session reports its `status` and a background one its
+  # `state`; `--all` also lists background sessions that have finished.
+  @finished ~w(stopped completed failed)
+
+  @spec active?(map(), String.t()) :: boolean()
+  def active?(%{"sessionId" => id} = entry, id) when is_binary(id),
+    do: entry["status"] not in @finished and entry["state"] not in @finished
+
+  def active?(_, _), do: false
+
+  # The one place busy and quiet are decided. A process holds a session
+  # quietly only while its interactive entry reads `idle`, at its prompt; a
+  # background session that has not finished, and any other word, one this
+  # engine does not know included, is working in it.
+  defp working?(entry, id),
+    do: active?(entry, id) and not (entry["status"] == "idle" and is_nil(entry["state"]))
+
+  @doc "The sessions a live Claude Code process holds on this computer, and how."
+  @spec held(String.t(), keyword()) ::
+          {:ok, %{String.t() => :working | :quiet}} | {:error, :agent_list_unavailable}
+  def held(exe, opts) when is_binary(exe) and is_list(opts) do
+    with {:ok, entries} <- agents(exe, opts), do: {:ok, live(entries)}
+  end
+
+  @doc """
+  The sessions a list `agents/2` read says a live process holds: `:working`
+  when any process works in one, `:quiet` when every process holding it sits
+  at its prompt.
+  """
+  @spec live([map()]) :: %{String.t() => :working | :quiet}
+  def live(entries) when is_list(entries) do
+    for %{"sessionId" => id} = e <- entries, active?(e, id), reduce: %{} do
+      acc -> if acc[id] == :working, do: acc, else: Map.put(acc, id, hold(e, id))
+    end
+  end
+
+  defp hold(entry, id), do: if(working?(entry, id), do: :working, else: :quiet)
+
+  @spec agents(String.t(), keyword()) :: {:ok, [map()]} | {:error, :agent_list_unavailable}
+  def agents(exe, opts) when is_binary(exe) and is_list(opts) do
+    with {:ok, spec} <- Native.setup("claude", exe, ~w(agents --json --all), opts),
+         {:ok, %{exit: 0, stdout: data, truncated?: false}} <-
+           Native.run(%{spec | max_output_bytes: 2_097_152}, opts),
+         {:ok, entries} when is_list(entries) <- Jason.decode(data),
+         true <- Enum.all?(entries, &is_map/1) do
+      {:ok, entries}
+    else
+      _ -> {:error, :agent_list_unavailable}
+    end
+  end
+
+  defp metadata(conn) do
+    with {:ok, %{"models" => rows} = init, next} when is_list(rows) and length(rows) <= 100 <-
+           request(conn, "initialize"),
+         {:ok, %{"applied" => applied} = settings, _} when is_map(applied) <-
+           request(next, "get_settings"),
+         mode when is_binary(mode) <- Claude.mode(init["current_permission_mode"]) do
+      auto = Enum.any?(rows, &(&1["supportsAutoMode"] == true))
+
+      config = %{
+        "mode" => mode,
+        "bash_sandbox" => init["sandbox_enabled"],
+        "model" => applied["model"],
+        "effort" => applied["effort"],
+        "settings" => settings["effective"]
+      }
+
+      {:ok,
+       %{
+         models: models(rows),
+         config: config,
+         default_model: applied["model"],
+         auto: auto,
+         ultracode: ultracode(applied)
+       }}
+    else
+      _ -> {:error, :unverified_cli}
+    end
+  end
+
+  # Ultracode, Claude Code's own switch for a session: whether it is in
+  # effect, or nil where the CLI does not offer it, as an older one says
+  # nothing of it.
+  defp ultracode(%{"ultracodeAvailable" => true} = applied), do: applied["ultracode"] == true
+  defp ultracode(_applied), do: nil
+
+  @doc """
+  The models Claude Code's `initialize` lists, as Fermix offers them. A row
+  is `overflow`, drawn under More models, exactly when the CLI's own row
+  says `overflow: true`, as its own menu does for pinned older models; a
+  null, absent or any other value keeps it on top.
+  """
+  @spec models([map()]) :: [map()]
+  def models(rows) when is_list(rows) do
+    for %{"value" => name, "displayName" => label} = m <- rows,
+        is_binary(name) and is_binary(label),
+        do: model(m)
+  end
+
+  defp model(m) do
+    efforts =
+      for name <- m["supportedEffortLevels"] || [],
+          name in ~w(low medium high xhigh max),
+          do: name
+
+    %{
+      model: m["value"],
+      auto: m["supportsAutoMode"] == true,
+      resolved: m["resolvedModel"],
+      label: m["displayName"],
+      efforts: efforts,
+      default: m["value"] == "default",
+      overflow: m["overflow"] == true
+    }
+  end
+
+  # A success answers with its `response`, or with none when the request
+  # has nothing to return (rename_session).
+  defp request(conn, method, fields \\ %{}) do
+    id = Protocol.id()
+    msg = %{type: "control_request", request_id: id, request: Map.put(fields, :subtype, method)}
+
+    with :ok <- WorkerManager.input(conn.stream, Jason.encode!(msg) <> "\n") do
+      Probe.next(
+        conn,
+        fn
+          %{
+            "type" => "control_response",
+            "response" => %{"request_id" => ^id, "subtype" => "success"} = answer
+          } ->
+            {:done, answer["response"]}
+
+          %{"type" => "control_response", "response" => %{"request_id" => ^id}} ->
+            {:error, :request_failed}
+
+          %{"type" => "control_request"} ->
+            {:error, :unavailable}
+
+          _ ->
+            :skip
+        end,
+        @reply_ms
+      )
+    end
+  end
+
+  @spec plan(map(), map(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def plan(task, host, selected, opts)
+      when is_map(task) and is_map(host) and is_map(selected) and is_list(opts) do
+    id = task.native_id || Driver.uuid()
+    session = session(task, id)
+    model = Enum.find(host.models, &(&1.model == selected.model))
+    expected = if model, do: model.resolved, else: selected.model
+
+    args =
+      @argv ++
+        session ++
+        flag("--model", selected.model) ++
+        flag("--effort", selected.effort) ++
+        flag("--permission-mode", selected.permissions["mode"]) ++
+        flag("--settings", switched(selected[:ultracode]))
+
+    with {:ok, cli} <- Native.plan("claude", host.binary, args, opts) do
+      attrs =
+        Map.merge(selected, %{
+          driver: "claude",
+          resume_claim: true,
+          session_id: id,
+          cwd: task.cwd,
+          expected_model: expected
+        })
+
+      {:ok, Native.spec(cli, attrs)}
+    end
+  end
+
+  # A fork copies the source's history into a new session of its own ID
+  # and leaves the source as it was, even while another app holds it.
+  defp session(%{native_id: id}, id) when is_binary(id), do: ["--resume", id]
+
+  defp session(%{fork_of: source}, id) when is_binary(source),
+    do: ["--resume", source, "--fork-session", "--session-id", id]
+
+  defp session(_, id), do: ["--session-id", id]
+
+  # The Ultracode position a launch states, on or off, so the CLI's own
+  # settings never decide it; nil says nothing where the CLI has no switch.
+  defp switched(nil), do: nil
+  defp switched(on) when is_boolean(on), do: Jason.encode!(%{ultracode: on})
+
+  defp flag(_, nil), do: []
+  defp flag(name, value) when is_binary(value) and value != "", do: [name, value]
+
+  @doc """
+  The flags that let a turn read exactly the files at `paths` without
+  asking: one Claude Code allow rule for each, naming its absolute path as
+  Claude Code writes one (`//` and the path), never a folder or a pattern.
+  """
+  @spec readable([String.t()]) :: [String.t()]
+  def readable([]), do: []
+
+  def readable(paths) when is_list(paths),
+    do: ["--allowedTools" | Enum.map(paths, fn "/" <> _ = path -> "Read(/" <> path <> ")" end)]
+end

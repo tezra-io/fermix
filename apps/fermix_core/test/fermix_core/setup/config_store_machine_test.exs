@@ -16,6 +16,7 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
   alias FermixCore.Sandbox.Config, as: SandboxConfig
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.MachineFile
+  alias FermixCore.Setup.SettingsGeneration
   alias FermixTestSupport.SafeRm
 
   # Every application whose environment a load or a boot writes; restored
@@ -244,9 +245,9 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
       machine = File.read!(MachineFile.path(ctx.home))
       config = File.read!(Path.join(ctx.home, "config.toml"))
 
-      assert machine == MachineFile.extract(@old_config)
+      assert machine == stamped(MachineFile.extract(@old_config))
       assert machine =~ "# this Mac's own\nmode = \"strict\""
-      assert config == elem(MachineFile.strip(@old_config), 0)
+      assert config == stamped_config(elem(MachineFile.strip(@old_config), 0))
       refute File.exists?(MachineFile.path(ctx.home) <> ".tmp")
       refute File.exists?(Path.join(ctx.home, "config.toml.tmp"))
 
@@ -306,6 +307,60 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
       assert File.read!(MachineFile.path(ctx.home)) == machine
     end
 
+    # The migration moves keys between the two files, so each file it writes
+    # is stamped as a save stamps it, with the larger of this build's
+    # generation and both files' own: an older engine then never reads a key
+    # it moved as a typo, nor this one a newer engine's key.
+    test "stamps each file it writes with the settings generation, as a save does", ctx do
+      File.write!(Path.join(ctx.home, "config.toml"), @old_config)
+
+      assert :ok = ConfigStore.migrate_machine_file(ctx.home, server?: false)
+
+      generation = Integer.to_string(SettingsGeneration.generation())
+
+      for file <- [MachineFile.path(ctx.home), Path.join(ctx.home, "config.toml")] do
+        assert ConfigText.value(File.read!(file), "fermix_core.settings", "generation") ==
+                 {:ok, generation}
+      end
+    end
+
+    # A newer Fermix placed each key in the file it reads it from, so the
+    # boot moves nothing while either file is stamped above this build's
+    # generation: it runs on what it knows, as the settings generation says,
+    # and the newer engine finds its keys where it left them.
+    test "moves nothing out of a newer config.toml, and the boot reads it as it is", ctx do
+      newer = Integer.to_string(SettingsGeneration.generation() + 1)
+      stamped = "[fermix_core.settings]\ngeneration = #{newer}\n\n" <> @old_config
+      File.write!(Path.join(ctx.home, "config.toml"), stamped)
+
+      assert :ok =
+               ConfigStore.bootstrap_runtime_config(
+                 supervised: false,
+                 macos?: true,
+                 server?: false
+               )
+
+      assert File.read!(Path.join(ctx.home, "config.toml")) == stamped
+      refute File.exists?(MachineFile.path(ctx.home))
+      assert SandboxConfig.current().mode == SandboxConfig.default().mode
+    end
+
+    test "moves nothing back out of a newer machine.toml either", ctx do
+      newer = Integer.to_string(SettingsGeneration.generation() + 1)
+
+      machine =
+        "[fermix_core.settings]\ngeneration = #{newer}\n\n[sandbox]\nmode = \"strict\"\n\n" <>
+          "[fermix_channels.imessage]\nenabled = true\n"
+
+      File.write!(Path.join(ctx.home, "config.toml"), @old_config)
+      File.write!(MachineFile.path(ctx.home), machine)
+
+      assert :ok = ConfigStore.migrate_machine_file(ctx.home, server?: false)
+
+      assert File.read!(Path.join(ctx.home, "config.toml")) == @old_config
+      assert File.read!(MachineFile.path(ctx.home)) == machine
+    end
+
     # Interrupted between the two writes: both files hold the settings. The
     # machine file wins, since it was written first.
     test "a boot stopped after the machine file was written finishes the removal", ctx do
@@ -325,7 +380,7 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
       refute File.exists?(Path.join(ctx.home, "config.toml.tmp"))
 
       assert File.read!(Path.join(ctx.home, "config.toml")) ==
-               elem(MachineFile.strip(@old_config), 0)
+               stamped_config(elem(MachineFile.strip(@old_config), 0))
 
       assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false, macos?: true)
       assert loaded.sandbox.mode == :standard
@@ -338,11 +393,11 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
 
       assert :ok = ConfigStore.migrate_machine_file(ctx.home, server?: false)
 
-      assert File.read!(MachineFile.path(ctx.home)) == MachineFile.extract(@old_config)
+      assert File.read!(MachineFile.path(ctx.home)) == stamped(MachineFile.extract(@old_config))
       refute File.exists?(MachineFile.path(ctx.home) <> ".tmp")
 
       assert File.read!(Path.join(ctx.home, "config.toml")) ==
-               elem(MachineFile.strip(@old_config), 0)
+               stamped_config(elem(MachineFile.strip(@old_config), 0))
     end
 
     # The machine file is written before config.toml loses anything, so a
@@ -370,7 +425,7 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
                )
 
       assert SandboxConfig.current().mode == :strict
-      assert File.read!(MachineFile.path(ctx.home)) == MachineFile.extract(@old_config)
+      assert File.read!(MachineFile.path(ctx.home)) == stamped(MachineFile.extract(@old_config))
     end
   end
 
@@ -540,7 +595,7 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
       File.write!(Path.join(ctx.home, "config.toml"), @old_config)
 
       assert :ok = ConfigStore.migrate_machine_file(ctx.home, server?: false, app_engine?: true)
-      assert File.read!(MachineFile.path(ctx.home)) == MachineFile.extract(@old_config)
+      assert File.read!(MachineFile.path(ctx.home)) == stamped(MachineFile.extract(@old_config))
     end
 
     test "another engine refuses by name, and writes nothing there", ctx do
@@ -578,13 +633,13 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
                  bundle_exists?: fn _bundle -> false end
                )
 
-      assert File.read!(MachineFile.path(ctx.home)) == MachineFile.extract(@old_config)
+      assert File.read!(MachineFile.path(ctx.home)) == stamped(MachineFile.extract(@old_config))
 
       other = Path.join(ctx.tmp, "dev-home")
       File.mkdir!(other)
       File.write!(Path.join(other, "config.toml"), @old_config)
       assert :ok = ConfigStore.migrate_machine_file(other, server?: false, app_engine?: false)
-      assert File.read!(MachineFile.path(other)) == MachineFile.extract(@old_config)
+      assert File.read!(MachineFile.path(other)) == stamped(MachineFile.extract(@old_config))
     end
 
     test "a settings file it cannot read is named", ctx do
@@ -658,7 +713,7 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
          ctx do
       assert :ok = ConfigStore.migrate_machine_file(ctx.home, server?: true)
 
-      assert File.read!(MachineFile.path(ctx.home)) == MachineFile.server_default()
+      assert File.read!(MachineFile.path(ctx.home)) == stamped(MachineFile.server_default())
       refute File.exists?(Path.join(ctx.home, "config.toml"))
 
       assert {:ok, loaded} =
@@ -674,7 +729,7 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
       File.write!(Candidate.server_path(ctx.home), "{}")
 
       assert :ok = ConfigStore.migrate_machine_file(ctx.home)
-      assert File.read!(MachineFile.path(ctx.home)) == MachineFile.server_default()
+      assert File.read!(MachineFile.path(ctx.home)) == stamped(MachineFile.server_default())
     end
 
     test "a home that is not there yet has nothing to move, and is not made", ctx do
@@ -700,9 +755,9 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
     # The home uses iMessage, and its server knows the owner (M97 §4).
     refute log =~ "fermix_channels.imessage"
 
-    assert File.read!(MachineFile.path(ctx.home)) == MachineFile.server_default()
+    assert File.read!(MachineFile.path(ctx.home)) == stamped(MachineFile.server_default())
     config = File.read!(Path.join(ctx.home, "config.toml"))
-    assert config == elem(MachineFile.strip(@old_config), 0)
+    assert config == stamped_config(elem(MachineFile.strip(@old_config), 0))
     refute config =~ "/Users/invented"
 
     # The server knows who the owner is: the Mac that carries Messages runs
@@ -781,7 +836,7 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
 
       assert :ok = ConfigStore.migrate_machine_file(ctx.home, server?: false)
 
-      assert File.read!(Path.join(ctx.home, "config.toml")) == plan.config
+      assert File.read!(Path.join(ctx.home, "config.toml")) == stamped_config(plan.config)
       assert File.read!(MachineFile.path(ctx.home)) == plan.machine
       assert ComputerHistoryConfig.summarizer(loaded_history()) == :local
       assert loaded_history()[:apps] == ["com.example.Notes"]
@@ -792,7 +847,7 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
 
       assert :ok = ConfigStore.migrate_machine_file(ctx.home, server?: true)
 
-      assert File.read!(MachineFile.path(ctx.home)) == MachineFile.server_default()
+      assert File.read!(MachineFile.path(ctx.home)) == stamped(MachineFile.server_default())
       history = loaded_history()
 
       assert history[:summarizer] == :local
@@ -833,8 +888,8 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
 
       assert :ok = ConfigStore.migrate_machine_file(ctx.home, server?: false)
 
-      assert File.read!(Path.join(ctx.home, "config.toml")) == plan.config
-      assert File.read!(MachineFile.path(ctx.home)) == plan.machine
+      assert File.read!(Path.join(ctx.home, "config.toml")) == stamped_config(plan.config)
+      assert File.read!(MachineFile.path(ctx.home)) == stamped(plan.machine)
       assert loaded_history() == stage0_loaded()
     end
 
@@ -927,6 +982,28 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
       assert File.read!(Path.join(ctx.home, "config.toml")) == config
     end
 
+    test "machine-local brief consent survives an unrelated save without enabling chat", ctx do
+      path = MachineFile.path(ctx.home)
+      config = Path.join(ctx.home, "config.toml")
+      File.write!(config, @released_harness)
+      File.write!(path, "[fermix_core.harness]\napproved = false\ncode_briefs = true\n")
+
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert loaded.fermix_core[:harness][:code_briefs] == true
+      refute HarnessConfig.approved?(loaded.fermix_core[:harness])
+
+      assert :ok =
+               ConfigStore.save_snapshot(put_in(loaded, [:fermix_core, :agent, :name], "Garden"))
+
+      refute File.read!(config) =~ "code_briefs"
+
+      assert ConfigText.value(File.read!(path), "fermix_core.harness", "code_briefs") ==
+               {:ok, "true"}
+
+      assert {:ok, again} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert again.fermix_core[:harness][:code_briefs] == true
+    end
+
     # The marker: a save writes the approval even when it is off.
     test "a save with no approval writes it off, and it loads off", ctx do
       snapshot = %{
@@ -1003,7 +1080,7 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
 
       assert log =~ "so they were removed from it: fermix_core.harness.approved"
       assert File.read!(MachineFile.path(ctx.home)) == plan.machine
-      assert File.read!(Path.join(ctx.home, "config.toml")) == plan.config
+      assert File.read!(Path.join(ctx.home, "config.toml")) == stamped_config(plan.config)
       assert loaded_harness()[:approved] == true
     end
 
@@ -1019,7 +1096,7 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
       refute File.exists?(MachineFile.path(ctx.home) <> ".tmp")
 
       assert File.read!(MachineFile.path(ctx.home)) ==
-               MachineFile.migration(@released_harness, @m97_machine, false).machine
+               stamped(MachineFile.migration(@released_harness, @m97_machine, false).machine)
 
       assert loaded_harness()[:approved] == true
     end
@@ -1058,7 +1135,7 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
         end)
 
       assert log =~ "left out: fermix_core.harness.approved, fermix_core.harness.codex_home."
-      assert File.read!(MachineFile.path(ctx.home)) == MachineFile.server_default()
+      assert File.read!(MachineFile.path(ctx.home)) == stamped(MachineFile.server_default())
 
       assert ConfigText.value(MachineFile.server_default(), "fermix_core.harness", "approved") ==
                {:ok, "false"}
@@ -1082,7 +1159,7 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
 
       assert error.message ==
                "machine.toml [fermix_core.harness] has unknown key(s): default_vendor. It " <>
-                 "takes this computer's approved, codex_home and claude_config_dir; the rest " <>
+                 "takes this computer's approved, code_briefs, codex_home and claude_config_dir; the rest " <>
                  "are in config.toml."
     end
 
@@ -1254,7 +1331,7 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
       assert :ok = ConfigStore.migrate_machine_file(ctx.home, server?: false)
 
       machine = File.read!(MachineFile.path(ctx.home))
-      assert machine == MachineFile.extract(@released_browser)
+      assert machine == stamped(MachineFile.extract(@released_browser))
       assert ConfigText.value(machine, "fermix_core.browser", "max_tabs") == {:ok, "4"}
       refute File.read!(Path.join(ctx.home, "config.toml")) =~ "max_tabs"
       assert loaded_browser()[:max_tabs] == 4
@@ -1272,7 +1349,7 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
       refute File.exists?(MachineFile.path(ctx.home) <> ".tmp")
 
       assert File.read!(MachineFile.path(ctx.home)) ==
-               MachineFile.migration(@released_browser, @earlier_machine, false).machine
+               stamped(MachineFile.migration(@released_browser, @earlier_machine, false).machine)
 
       assert loaded_browser()[:max_tabs] == 4
     end
@@ -1293,7 +1370,7 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
 
       assert log =~ "so they were removed from it: fermix_core.browser.allowed_hosts"
       assert File.read!(MachineFile.path(ctx.home)) == plan.machine
-      assert File.read!(Path.join(ctx.home, "config.toml")) == plan.config
+      assert File.read!(Path.join(ctx.home, "config.toml")) == stamped_config(plan.config)
       assert loaded_browser()[:max_tabs] == 4
     end
 
@@ -1308,7 +1385,7 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
       assert :ok = ConfigStore.migrate_machine_file(ctx.home, server?: false)
 
       refute File.exists?(Path.join(ctx.home, "config.toml.tmp"))
-      assert File.read!(Path.join(ctx.home, "config.toml")) == plan.config
+      assert File.read!(Path.join(ctx.home, "config.toml")) == stamped_config(plan.config)
       assert File.read!(MachineFile.path(ctx.home)) == plan.machine
     end
 
@@ -1373,7 +1450,7 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
 
       assert log =~ "left out: fermix_core.browser.allowed_hosts, fermix_core.browser.max_tabs."
       machine = File.read!(MachineFile.path(ctx.home))
-      assert machine == MachineFile.server_default()
+      assert machine == stamped(MachineFile.server_default())
 
       assert ConfigText.value(machine, "fermix_core.browser", "default_profile") ==
                {:ok, ~s("fermix")}
@@ -1470,6 +1547,11 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
       assert loaded_browser()[:max_tabs] == 7
     end
   end
+
+  # What the boot's migration writes: the moved text, stamped as a save
+  # stamps it (`SettingsGeneration.stamped/3`).
+  defp stamped(text), do: SettingsGeneration.stamped(text, %{}, "machine.toml")
+  defp stamped_config(text), do: SettingsGeneration.stamped(text, %{}, "config.toml")
 
   defp loaded_browser do
     assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)

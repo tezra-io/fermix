@@ -33,6 +33,17 @@ def _args(**overrides):
     return argparse.Namespace(**base)
 
 
+def test_project_brief_consent_and_profile_paths_stay_in_an_opted_in_eval_home(tmp_path):
+    home = str(tmp_path / "owner-eval")
+    plain = tomllib.loads(seed.render_machine(home))["fermix_core"]["harness"]
+    assert "code_briefs" not in plain
+    shared = tomllib.loads(seed.render_machine(home, code_briefs=True))["fermix_core"]["harness"]
+    assert shared["code_briefs"] is True
+    for name in ("codex_home", "claude_config_dir"):
+        assert os.path.commonpath([home, shared[name]]) == home
+    assert ("fermix_core.harness", "code_briefs") in seed.MACHINE_KEYS
+
+
 def test_explicit_spec_builds_an_env_key_provider_block():
     pid, blk = seed.explicit_spec(_args(provider="openai", model="gpt-5.6-luna"))
     assert pid == "openai"
@@ -875,12 +886,6 @@ def test_no_seed_writes_the_retired_always_on_switch():
 
 # --- a signed-out Claude Code (M98 D10) ------------------------------------------
 
-# Claude Code's terminal line for a run it cannot sign in for, as `Harness.Run`
-# quotes it; the lines before it are to confirm against a real signed-out CLI.
-_NOT_LOGGED_IN = ('{"type":"result","subtype":"success","is_error":true,'
-                  '"result":"Not logged in · Please run /login"}')
-
-
 def _claude_run(stub):
     """The stub run the way `Adapters.ClaudeHeadless` renders a run."""
     return subprocess.run(
@@ -902,16 +907,20 @@ def test_coding_signed_out_puts_a_claude_first_that_fails_every_run_as_signed_ou
     version = subprocess.run([str(stub), "--version"], capture_output=True, text=True)
     assert version.returncode == 0 and version.stdout.strip()
 
+    # A run prints Claude Code 2.1.353's own stream for a login it could not
+    # refresh, byte for byte: the init event with the session id the adapter
+    # records, the message tagged `authentication_failed` the engine types the
+    # run by, and the error result with Claude Code's words.
     run = _claude_run(stub)
     assert run.returncode == 1
-    lines = run.stdout.splitlines()
-    events = [json.loads(line) for line in lines]
-    # The init event carries the session id the adapter records; the terminal
-    # `result` event, with its words, is the last line.
-    assert events[0]["type"] == "system" and events[0]["subtype"] == "init"
-    assert events[0]["session_id"]
-    assert lines[-1] == _NOT_LOGGED_IN
-    assert [e["type"] for e in events].count("result") == 1
+    with open(seed.CLAUDE_EXPIRED_STREAM, encoding="utf-8") as fh:
+        assert run.stdout == fh.read()
+    events = [json.loads(line) for line in run.stdout.splitlines()]
+    assert [e["type"] for e in events] == ["system", "assistant", "result"]
+    assert events[0]["subtype"] == "init" and events[0]["session_id"]
+    assert events[1]["error"] == "authentication_failed"
+    assert events[2]["result"] == seed.CLAUDE_EXPIRED_WORDS
+    assert events[2]["is_error"] is True and events[2]["api_error_status"] is None
 
     # Nothing else in the home changes: the approval stays the only harness key,
     # and Claude Code's sign-in folder is the host's own as in any other seed.

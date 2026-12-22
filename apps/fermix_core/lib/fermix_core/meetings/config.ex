@@ -20,7 +20,9 @@ defmodule FermixCore.Meetings.Config do
   """
 
   alias FermixCore.Setup.ConfigStore
+  alias FermixCore.Setup.SettingsGeneration
   alias FermixCore.Setup.Wizard
+  alias FermixCore.Transcription.Registry, as: TranscriptionRegistry
 
   @default_bot_name "Fermix Notetaker"
   @default_owner_name "the operator"
@@ -67,6 +69,26 @@ defmodule FermixCore.Meetings.Config do
   @doc "The notetaker's shipped name, published so a settings row shows the same default."
   @spec default_bot_name() :: String.t()
   def default_bot_name, do: @default_bot_name
+
+  @doc """
+  The guard on the section's values (`Setup.ConfigStore.settings_guards/0`),
+  the backends `ConfigStore` reads `transcription_backend` by, blank for the
+  one `[fermix_core.transcription]` selects: a newer file's backend this
+  build does not know is withheld and the section runs with
+  `enabled = false`, since a meeting's audio would otherwise go to a backend
+  the file did not choose for it.
+  """
+  @spec settings_guards() :: %{String.t() => [SettingsGeneration.guard()]}
+  def settings_guards do
+    backends = for {name, _module} <- TranscriptionRegistry.backends(), do: Atom.to_string(name)
+
+    %{
+      "fermix_core.meetings" => [
+        {["transcription_backend"], %{"transcription_backend" => {:folded, ["" | backends]}},
+         %{"enabled" => false}}
+      ]
+    }
+  end
 
   @doc "Snapshots the whole `[fermix_core.meetings]` block, with `announce_message` resolved."
   @spec load() :: t()

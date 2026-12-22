@@ -83,6 +83,46 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertEqual(len(source_bindings), 2)
         self.assertEqual(self.release.count('"$SOURCE_COMMIT"'), 2)
 
+    def test_every_release_rehearses_its_rollback_before_staging(self):
+        job = self.release.split("  rollback-rehearsal:\n", 1)[1].split("\n  stage-release:\n", 1)[0]
+        self.assertIn("needs: [preflight, verify-candidate, rollback-rehearsal]", self.release)
+        self.assertIn(
+            "uv run scripts/release/rollback_target.py scripts/release/rollback_target.json", job
+        )
+        self.assertIn('gh release download "$TARGET"', job)
+        self.assertIn("cosign verify-blob", job)
+        self.assertIn("refs/tags/${{ steps.target.outputs.tag }}", job)
+        self.assertIn("uv run scripts/release/verify_coding_rollback.py", job)
+        self.assertIn("mix compile --warnings-as-errors", job)
+
+    # A release no older release reads (the first floor-aware one, or one that
+    # raises a memory.db floor) names no target, and the target script prints an
+    # empty tag for it, so it rehearses nothing: its claim is held to the code by
+    # a step that fails, never by a notice alone.
+    def test_a_claim_that_no_older_release_reads_the_data_is_checked_by_a_step_that_can_fail(self):
+        job = self.release.split("  rollback-rehearsal:\n", 1)[1].split("\n  stage-release:\n", 1)[0]
+        steps = job.split("\n      - ")
+        claim = [step for step in steps if "rollback_target_test.exs" in step]
+        self.assertEqual(len(claim), 1, "one step checks the claim that no older release reads the data")
+        self.assertIn("if: steps.target.outputs.tag == ''", claim[0])
+        self.assertIn(
+            "mix test --warnings-as-errors apps/fermix_core/test/fermix_core/release/rollback_target_test.exs",
+            claim[0],
+        )
+        for step in steps:
+            if "erlef/setup-beam@" in step or "mix compile --warnings-as-errors" in step:
+                with self.subTest(step=step.splitlines()[0]):
+                    self.assertNotIn("if:", step, "the claim check needs the build as much as the rehearsal")
+
+    def test_every_step_that_needs_a_target_skips_when_there_is_none(self):
+        job = self.release.split("  rollback-rehearsal:\n", 1)[1].split("\n  stage-release:\n", 1)[0]
+        needs_target = ("download-artifact@", "cosign-installer@", "gh release download", "verify_coding_rollback.py")
+        steps = [step for step in job.split("\n      - ") if any(use in step for use in needs_target)]
+        self.assertEqual(len(steps), 4)
+        for step in steps:
+            with self.subTest(step=step.splitlines()[0]):
+                self.assertIn("if: steps.target.outputs.tag != ''", step)
+
     def test_ci_runs_intel_and_release_script_tests_as_required_gates(self):
         self.assertIn("macos-15-intel", self.ci)
         self.assertIn('for t in scripts/release/test_*.py; do echo "== $t =="; uv run "$t" || exit 1; done', self.ci)
@@ -167,6 +207,18 @@ class ReleaseWorkflowTest(unittest.TestCase):
                 self.assertLess(preflight.index(installer.group(0)), preflight.index(check))
                 self.assertLess(preflight.index("astral-sh/setup-uv@"), preflight.index(check))
         self.assertNotIn("continue-on-error", preflight)
+
+    # A tag ships its settings generation only once the release pull request
+    # recorded that generation's registry copy as released, so the number can
+    # never take another registry; checked before anything is built.
+    def test_preflight_refuses_a_settings_generation_not_recorded_as_released(self):
+        preflight = self._job("preflight")
+        check = "        run: uv run scripts/release/settings_released.py --check\n"
+        self.assertEqual(preflight.count(check), 1)
+        self.assertLess(preflight.index("astral-sh/setup-uv@"), preflight.index(check))
+        for job in ("standalone", "linux-packages", "app-engine"):
+            with self.subTest(job=job):
+                self.assertIn("needs: preflight\n", self._job(job))
 
     def test_only_publishing_waits_on_the_release_environment(self):
         environments = re.findall(

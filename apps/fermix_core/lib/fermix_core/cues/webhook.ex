@@ -77,6 +77,13 @@ defmodule FermixCore.Cues.Webhook do
 
   # --- the URL ---------------------------------------------------------------
 
+  @doc """
+  Every HMAC `algorithm` a webhook source may name, the one list its check
+  and the settings registry read (`Cues.Config.settings_guards/0`).
+  """
+  @spec algorithms() :: [String.t(), ...]
+  def algorithms, do: @algorithms
+
   @doc "The door path of a webhook source: `/cues/hooks/<ref>/<random>`."
   @spec path(String.t(), String.t()) :: String.t()
   def path(ref, random) when is_binary(ref) and is_binary(random) do

@@ -138,6 +138,25 @@ defmodule FermixChannels.Mobile.PushRelay do
     end
   end
 
+  @doc "One encrypted request. The durable Code dispatcher owns the attempt budget and backoff."
+  @spec send_once(subscription(), binary(), pos_integer(), keyword()) ::
+          :ok | {:error, reason() | {:retry, non_neg_integer()}}
+  def send_once(subscription, text, ttl, opts)
+      when is_map(subscription) and is_binary(text) and
+             is_integer(ttl) and ttl > 0 and is_list(opts) do
+    case prepare(subscription, text, ttl, opts) do
+      {:ok, push} -> attempt_once(push)
+      {:error, reason} -> {:error, {:invalid, reason}}
+    end
+  end
+
+  defp attempt_once(push) do
+    case classify(HttpClient.request(push.request, @label)) do
+      {:again, _last, _said, hint} -> {:error, {:retry, hint || 0}}
+      answer -> settle(answer, push, 1)
+    end
+  end
+
   # -- before the first attempt ------------------------------------------------
 
   defp prepare(subscription, plaintext, ttl_s, opts) do

@@ -1,0 +1,700 @@
+defmodule FermixCoding.Codex do
+  @moduledoc "One app-server connection. No user input until the engine commits the returned native thread id."
+  @behaviour FermixCoding.Driver
+  alias FermixCoding.Checklist
+  alias FermixCoding.Codex.Approvals
+  alias FermixCoding.Driver
+  alias FermixCoding.Items
+
+  @access %{"readOnly" => "read-only", "workspaceWrite" => "workspace-write"}
+  @status %{"completed" => "completed", "interrupted" => "interrupted", "failed" => "failed"}
+  @client %{"name" => "fermix", "title" => "Fermix", "version" => "1"}
+
+  @steps %{
+    "inProgress" => "running",
+    "completed" => "completed",
+    "failed" => "failed",
+    "declined" => "declined",
+    "canceled" => "stopped",
+    "interrupted" => "stopped"
+  }
+
+  @tools ~w(mcpToolCall dynamicToolCall collabAgentToolCall webSearch imageView imageGeneration)
+  @calls ["commandExecution", "fileChange" | @tools]
+
+  @doc "A Codex step's status in Code's words, nil for one Code does not know."
+  @spec step_status(term()) :: String.t() | nil
+  def step_status(status), do: Map.get(@steps, status)
+
+  @doc "A helper's item ID: a digest of its thread, so no thread ID reaches an app."
+  @spec helper_id(String.t()) :: String.t()
+  def helper_id(thread) when is_binary(thread),
+    do: Base.url_encode64(binary_part(:crypto.hash(:sha256, thread), 0, 16), padding: false)
+
+  @doc """
+  What a helper's activity item says of it, keyed by the helper's thread:
+  its start, or its end in Code's words. Nil for any other item, including
+  a message the agent sent a helper already running.
+  """
+  @spec activity(map()) :: {:started | :ended, String.t(), map()} | nil
+  def activity(%{"type" => "subAgentActivity", "kind" => kind, "agentThreadId" => thread} = item)
+      when kind in ~w(started completed interrupted) and is_binary(thread) and
+             byte_size(thread) in 1..128 do
+    at = item["startedAtMs"]
+    time = if is_integer(at) and at > 0, do: div(at, 1000)
+
+    fields =
+      Map.merge(
+        %{"item_id" => helper_id(thread), "role" => role(item["agentPath"])},
+        moment(kind, time)
+      )
+
+    {if(kind == "started", do: :started, else: :ended), thread,
+     Map.reject(fields, &is_nil(elem(&1, 1)))}
+  end
+
+  def activity(_), do: nil
+
+  defp moment("started", at), do: %{"started_at" => at}
+  defp moment("completed", at), do: %{"status" => "completed", "ended_at" => at}
+  defp moment("interrupted", at), do: %{"status" => "stopped", "ended_at" => at}
+
+  # The helper's name is the last part of its path, as `/root/count`.
+  defp role(path) when is_binary(path) do
+    case Path.basename(path) do
+      "" -> nil
+      name -> String.slice(name, 0, 64)
+    end
+  end
+
+  defp role(_), do: nil
+
+  @doc """
+  What Codex takes as a picture: a still PNG, JPEG, GIF or WebP of any size,
+  which the app-server scales down itself. It cannot read an animation.
+  """
+  @spec image_limits() :: map()
+  def image_limits, do: %{animation: false}
+
+  @shells ~w(/bin/zsh /bin/bash /bin/sh /usr/bin/zsh /usr/bin/bash /usr/bin/sh
+             /usr/local/bin/zsh /usr/local/bin/bash /opt/homebrew/bin/zsh /opt/homebrew/bin/bash)
+
+  @doc """
+  A command as Codex's own interface shows it. Codex runs a script as
+  `<shell> -lc '<script>'`; when the script holds no single quote, that
+  quoting is exact and the script alone is the command. Any other text is
+  returned as it came, never re-parsed.
+  """
+  @spec shown_command(String.t()) :: String.t()
+  def shown_command(command) when is_binary(command) do
+    case Regex.run(~r/\A(\S+) -lc '([^']+)'\z/, command, capture: :all_but_first) do
+      [shell, script] when shell in @shells -> script
+      _ -> command
+    end
+  end
+
+  # Codex reads a local picture from its path.
+  @impl true
+  def inline_picture_bytes, do: nil
+
+  @impl true
+  def new(%{"cwd" => dir} = spec) when is_binary(dir) do
+    %{
+      cwd: dir,
+      home: home(spec),
+      policy: spec["permissions"] || %{},
+      model: spec["model"],
+      ran: nil,
+      effort: spec["effort"],
+      provider: spec["model_provider"],
+      requested: nil,
+      fork_of: nil,
+      name: nil,
+      thread: nil,
+      turn: nil,
+      stage: :cold,
+      pending: %{},
+      patches: %{},
+      helpers: %{},
+      commands: %{},
+      starting: 3,
+      counter: 4,
+      controls: %{},
+      review: spec["review"] == true
+    }
+  end
+
+  # The owner's home, from the CLI's environment, which a card writes as `~`.
+  defp home(%{"env" => %{"HOME" => "/" <> _ = home}}), do: home
+  defp home(_spec), do: nil
+
+  @impl true
+  # A fork names the thread it copies and opens no thread of its own. A new
+  # thread's name, if the engine gives one, goes with its first turn.
+  def control(
+        %{stage: :cold} = s,
+        %{"type" => "open", "native_id" => nil, "fork_of" => source} = open
+      )
+      when is_binary(source),
+      do: initialize(%{s | name: open["title"]}, nil, source)
+
+  def control(%{stage: :cold} = s, %{"type" => "open", "native_id" => id} = open)
+      when (is_nil(id) or is_binary(id)) and
+             (not is_map_key(open, "fork_of") or :erlang.map_get("fork_of", open) == nil),
+      do: initialize(%{s | name: open["title"]}, id, nil)
+
+  # The first turn starts with the request ID the opening leaves free; a
+  # retained thread's next turn takes the next free ID.
+  def control(%{stage: stage} = s, %{"type" => "send", "text" => text} = cmd)
+      when stage in [:bound, :idle] and is_binary(text) do
+    with {:ok, images} <- images(Map.get(cmd, "images", [])) do
+      args = %{
+        "threadId" => s.thread,
+        "input" => images ++ input(text),
+        "model" => s.model,
+        "effort" => s.effort
+      }
+
+      {id, counter} = if stage == :idle, do: {s.counter, s.counter + 1}, else: {3, s.counter}
+      next = %{s | stage: :sent, starting: id, counter: counter, patches: %{}, commands: %{}}
+      named(next, [rpc(id, "turn/start", args)])
+    end
+  end
+
+  def control(%{stage: :running} = s, %{"type" => "steer", "text" => text})
+      when is_binary(text) and map_size(s.controls) < 16 do
+    params = %{"threadId" => s.thread, "expectedTurnId" => s.turn, "input" => input(text)}
+    sent(s, "steer", "turn/steer", params)
+  end
+
+  def control(%{stage: :running} = s, %{"type" => "interrupt"}) when map_size(s.controls) < 16,
+    do: sent(s, "interrupt", "turn/interrupt", %{"threadId" => s.thread, "turnId" => s.turn})
+
+  def control(%{stage: :running} = s, %{"type" => "answer"} = cmd), do: Approvals.answer(s, cmd)
+
+  # A steer or an interrupt takes only a running native turn: one not yet
+  # started, already ended, or with too many unanswered controls refuses it.
+  def control(s, %{"type" => control}) when control in ["steer", "interrupt"],
+    do: Driver.rejected(s, control)
+
+  # Once the turn ends no request waits on an answer.
+  def control(%{stage: :done} = s, %{"type" => "answer"}), do: Driver.rejected(s, "answer")
+  def control(_, _), do: {:error, :invalid_control}
+
+  # Codex answers each control by its ID; an error answers only that control.
+  defp sent(s, control, method, params) do
+    next = %{s | counter: s.counter + 1, controls: Map.put(s.controls, s.counter, control)}
+    {:ok, next, [rpc(s.counter, method, params)]}
+  end
+
+  # A new thread's name follows its first turn's start, as Codex keeps a new
+  # thread only from its first message on. It is a control of its own: the
+  # turn never waits for its answer.
+  defp named(%{name: nil} = s, writes), do: {:ok, s, writes}
+
+  defp named(s, writes) do
+    params = %{"threadId" => s.thread, "name" => s.name}
+    {:ok, next, rename} = sent(%{s | name: nil}, "rename", "thread/name/set", params)
+    {:ok, next, writes ++ rename}
+  end
+
+  defp initialize(s, id, source) do
+    call =
+      rpc(1, "initialize", %{
+        "clientInfo" => @client,
+        "capabilities" => %{"experimentalApi" => true}
+      })
+
+    {:ok, %{s | stage: :init, requested: id, fork_of: source}, [call]}
+  end
+
+  defp input(text), do: [%{"type" => "text", "text" => text, "text_elements" => []}]
+
+  # A picture is the absolute path of its stored copy; the app-server reads
+  # and resizes it itself.
+  defp images(entries) when is_list(entries) and length(entries) <= 8 do
+    if Enum.all?(entries, &image?/1),
+      do: {:ok, Enum.map(entries, &%{"type" => "localImage", "path" => &1["path"]})},
+      else: {:error, :invalid_control}
+  end
+
+  defp images(_), do: {:error, :invalid_control}
+
+  defp image?(%{"path" => path}) when is_binary(path), do: Path.type(path) == :absolute
+  defp image?(_), do: false
+
+  defp rpc(id, method, params),
+    do:
+      {:write,
+       %{
+         "id" => id,
+         "method" => method,
+         "params" => Map.reject(params, fn {_, v} -> is_nil(v) end)
+       }}
+
+  @impl true
+  def native(%{stage: :done} = s, _frame), do: {:ok, s, []}
+
+  # A retained thread waits for its next send. A request or a turn it
+  # starts on its own is not Fermix's, and the engine unloads it.
+  def native(%{stage: :idle}, %{"id" => _, "method" => _}), do: {:error, :unsupported_decision}
+
+  def native(%{stage: :idle}, %{"method" => "turn/started"}),
+    do: Driver.refused(:unexpected_turn, "turn started in stage idle")
+
+  def native(%{stage: :idle} = s, %{"method" => _}), do: {:ok, s, []}
+
+  def native(s, %{"id" => _, "method" => _} = req) do
+    if s.review, do: {:error, :permission_denied}, else: Approvals.receive_request(s, req)
+  end
+
+  def native(%{stage: :init} = s, %{"id" => 1, "result" => %{"userAgent" => agent}})
+      when is_binary(agent) do
+    # Any release is taken: the CLI is the user's own install, updated on its
+    # own. A frame this driver cannot take ends the turn on the word for the
+    # check it failed (`Driver.refused/2`).
+    if String.starts_with?(agent, "fermix/"),
+      do: {:ok, %{s | stage: :opening}, [{:write, %{"method" => "initialized"}}, open(s)]},
+      else: Driver.refused(:unexpected_turn, "user agent names another client")
+  end
+
+  def native(%{stage: :opening} = s, %{
+        "id" => 2,
+        "result" => %{"thread" => %{"id" => id} = thread} = result
+      })
+      when is_binary(id) and byte_size(id) > 0 do
+    with :ok <- opened(s, id, thread, result),
+         {:ok, policy} <- verify(s, result) do
+      bound = %{
+        "type" => "bound",
+        "native_id" => id,
+        "model" => result["model"],
+        "model_provider" => result["modelProvider"],
+        "effective" => policy
+      }
+
+      {:ok, %{s | stage: :bound, thread: id, ran: result["model"]}, [{:event, bound}]}
+    else
+      {:error, :permission_mismatch} -> Driver.refused(:incompatible, "permissions differ")
+      {:error, {_code, _detail}} = refused -> refused
+    end
+  end
+
+  def native(%{starting: start} = s, %{"id" => start, "result" => %{"turn" => %{"id" => id}}})
+      when is_binary(id),
+      do: started(s, id)
+
+  # A steer the native turn took is the one control the engine waits on.
+  def native(s, %{"id" => id, "result" => _}) when is_map_key(s.controls, id) do
+    next = %{s | controls: Map.delete(s.controls, id)}
+    if s.controls[id] == "steer", do: Driver.accepted(next, "steer"), else: {:ok, next, []}
+  end
+
+  # A steer or an interrupt the native turn refused, for one that has just
+  # ended for instance. Errors answering the opening requests end the turn.
+  def native(s, %{"id" => id, "error" => _}) when is_map_key(s.controls, id),
+    do: Driver.rejected(%{s | controls: Map.delete(s.controls, id)}, s.controls[id])
+
+  # A different app-server reports notLoaded even when an external
+  # terminal owns the thread. Only the native resume claim arbitrates it.
+  def native(%{stage: :opening, requested: id} = s, %{
+        "id" => 2,
+        "error" => %{"code" => -32_600, "message" => text}
+      })
+      when is_binary(id) do
+    if text == "thread #{id} already has an active writer",
+      do: Driver.failed(s, :external_writer),
+      else: Driver.failed(s, :native_error)
+  end
+
+  def native(s, %{"id" => _, "error" => %{"data" => data}}), do: failure(s, data)
+  def native(s, %{"id" => _, "error" => _}), do: Driver.failed(s, :native_error)
+
+  # A request ID is this connection's, whichever thread asked: this turn's
+  # or a helper's, which may have ended by the time its request resolves.
+  def native(s, %{"method" => "serverRequest/resolved", "params" => %{"requestId" => id}}),
+    do: Approvals.resolve(s, id)
+
+  def native(s, %{"method" => method, "params" => %{"threadId" => thread} = params})
+      when thread == s.thread,
+      do: notification(s, method, params)
+
+  # A helper's own steps arrive on its own thread: each one it finishes
+  # counts, and a file change it starts is kept for its approval card.
+  def native(s, %{"method" => "item/started", "params" => %{"threadId" => thread, "item" => item}})
+      when is_map_key(s.helpers, thread) and is_map(item),
+      do: {:ok, patches(s, item, "item/started"), []}
+
+  def native(s, %{
+        "method" => "item/fileChange/patchUpdated",
+        "params" => %{"threadId" => thread, "itemId" => id, "changes" => changes}
+      })
+      when is_map_key(s.helpers, thread),
+      do: {:ok, patched(s, id, changes), []}
+
+  def native(s, %{
+        "method" => "item/completed",
+        "params" => %{"threadId" => thread, "item" => %{"type" => type} = item}
+      })
+      when is_map_key(s.helpers, thread) and type in @calls do
+    facts = Map.update!(s.helpers[thread], :calls, &(&1 + 1))
+    {:ok, put_in(patches(s, item, "item/completed").helpers[thread], facts), [running(facts)]}
+  end
+
+  def native(s, %{"method" => _}), do: {:ok, s, []}
+  def native(_, _), do: {:error, :invalid_native_frame}
+
+  defp open(s) do
+    params = %{
+      "cwd" => s.cwd,
+      "model" => s.model,
+      "approvalPolicy" => s.policy["approval"],
+      "approvalsReviewer" => s.policy["reviewer"],
+      "sandbox" => s.policy["sandbox"]
+    }
+
+    cond do
+      s.requested ->
+        rpc(
+          2,
+          "thread/resume",
+          Map.merge(params, %{"threadId" => s.requested, "excludeTurns" => true})
+        )
+
+      s.fork_of ->
+        rpc(
+          2,
+          "thread/fork",
+          Map.merge(params, %{"threadId" => s.fork_of, "excludeTurns" => true})
+        )
+
+      s.review ->
+        rpc(2, "thread/start", Map.put(params, "ephemeral", true))
+
+      true ->
+        rpc(2, "thread/start", params)
+    end
+  end
+
+  # The thread Codex opened is the one asked for, or which part is not.
+  defp opened(s, id, thread, result) do
+    with :ok <- same_thread(s, id, thread),
+         :ok <- same_place(s, thread, result),
+         do: same_model(s, result)
+  end
+
+  defp same_thread(s, id, thread) do
+    cond do
+      not (is_nil(s.requested) or id == s.requested) ->
+        Driver.refused(:binding_mismatch, "thread id differs")
+
+      not (is_nil(s.fork_of) or thread["forkedFromId"] == s.fork_of) ->
+        Driver.refused(:binding_mismatch, "fork source differs")
+
+      true ->
+        :ok
+    end
+  end
+
+  # A review's thread keeps nothing and reads no instructions; every thread
+  # opens in the folder asked for, neither running nor broken.
+  defp same_place(s, thread, result) do
+    status = get_in(thread, ["status", "type"])
+    isolated? = thread["ephemeral"] == true and result["instructionSources"] in [nil, []]
+
+    cond do
+      s.review and not isolated? ->
+        Driver.refused(:review_not_isolated, "review thread not isolated")
+
+      result["cwd"] != s.cwd ->
+        Driver.refused(:binding_mismatch, "folder differs")
+
+      status in ["active", "systemError"] ->
+        Driver.refused(:unexpected_turn, "thread status #{status}")
+
+      true ->
+        :ok
+    end
+  end
+
+  defp same_model(s, result) do
+    cond do
+      not compatible?(s.model, result["model"]) ->
+        Driver.refused(
+          :incompatible,
+          "model #{s.model} asked, #{Driver.named(result["model"])} reported"
+        )
+
+      not compatible?(s.provider, result["modelProvider"]) ->
+        Driver.refused(
+          :incompatible,
+          "model provider #{s.provider} asked, #{Driver.named(result["modelProvider"])} reported"
+        )
+
+      true ->
+        :ok
+    end
+  end
+
+  defp compatible?(nil, _observed), do: true
+  defp compatible?(value, value), do: true
+  defp compatible?(_, _), do: false
+
+  defp verify(s, %{
+         "sandbox" => %{"type" => kind} = sandbox,
+         "approvalPolicy" => approval,
+         "approvalsReviewer" => who
+       })
+       when is_map_key(@access, kind) and approval in ["on-request", "untrusted"] and
+              who in ["user", "auto_review"] do
+    actual = %{
+      "sandbox" => @access[kind],
+      "approval" => approval,
+      "reviewer" => who,
+      "network" => sandbox["networkAccess"]
+    }
+
+    extra = Map.get(sandbox, "writableRoots", [])
+
+    if Enum.all?(s.policy, fn {k, v} -> actual[k] == v end) and is_list(extra) and
+         Enum.all?(extra, &(&1 == s.cwd)) and
+         (not s.review or (kind == "readOnly" and sandbox["networkAccess"] == false)),
+       do: {:ok, actual},
+       else: {:error, :permission_mismatch}
+  end
+
+  defp verify(_, _), do: {:error, :permission_mismatch}
+
+  defp started(%{stage: :sent} = s, id) do
+    {:ok, %{s | stage: :running, turn: id},
+     [{:event, %{"type" => "started", "native_turn" => id, "model" => s.ran}}]}
+  end
+
+  defp started(%{turn: id} = s, id), do: {:ok, s, []}
+
+  defp started(%{stage: stage}, _id),
+    do: Driver.refused(:unexpected_turn, "turn started in stage #{stage}")
+
+  defp notification(s, "turn/started", %{"turn" => %{"id" => id}}) when is_binary(id),
+    do: started(s, id)
+
+  defp notification(s, _, %{"turnId" => other}) when other != s.turn, do: {:ok, s, []}
+
+  # The turn runs on another model than the thread opened with: the turn
+  # is started again under the model that runs it.
+  defp notification(%{stage: :running} = s, "model/rerouted", %{"toModel" => model})
+       when is_binary(model) do
+    event = %{"type" => "started", "native_turn" => s.turn, "model" => model}
+    {:ok, %{s | ran: model}, [{:event, event}]}
+  end
+
+  defp notification(%{turn: id} = s, "turn/completed", %{
+         "turn" => %{"id" => id, "status" => outcome} = turn
+       })
+       when is_map_key(@status, outcome) and is_binary(id) do
+    result = %{"type" => "result", "outcome" => @status[outcome]}
+
+    cond do
+      outcome == "failed" -> failure(s, turn["error"])
+      outcome == "completed" and quiet?(s) -> rest(s, result)
+      true -> {:ok, %{s | stage: :done}, [{:event, unnamed(s, result)}]}
+    end
+  end
+
+  defp notification(s, "thread/tokenUsage/updated", %{"tokenUsage" => %{"total" => totals}})
+       when is_map(totals) do
+    counts = %{
+      "scope" => "thread",
+      "input" => totals["inputTokens"],
+      "cached" => totals["cachedInputTokens"],
+      "output" => totals["outputTokens"],
+      "reasoning" => totals["reasoningOutputTokens"],
+      "total" => totals["totalTokens"]
+    }
+
+    {:ok, s, [Driver.item("usage", counts)]}
+  end
+
+  defp notification(s, "turn/plan/updated", %{"plan" => plan}) do
+    case Checklist.codex(plan) do
+      {:ok, fields} -> {:ok, s, [Driver.item("checklist", Map.put(fields, "phase", "final"))]}
+      :none -> {:ok, s, []}
+    end
+  end
+
+  defp notification(s, "item/agentMessage/delta", p), do: delta(s, "reply", p)
+  defp notification(s, "item/reasoning/summaryTextDelta", p), do: delta(s, "summary", p)
+  defp notification(s, "item/plan/delta", p), do: delta(s, "plan", p)
+
+  defp notification(s, method, %{"item" => %{"type" => "subAgentActivity"} = item})
+       when method in ["item/started", "item/completed"],
+       do: helper(s, activity(item), item)
+
+  defp notification(s, method, %{"item" => item})
+       when method in ["item/started", "item/completed"] and is_map(item) do
+    state = s |> patches(item, method) |> commands(item, method)
+    {:ok, state, project(item, method, s.cwd)}
+  end
+
+  defp notification(s, "error", %{"willRetry" => true}),
+    do: {:ok, s, [Driver.item("progress", %{"phase" => "retry"})]}
+
+  defp notification(s, "error", p), do: failure(s, p["error"])
+
+  defp notification(s, "modelProvider/authRecoveryStarted", _),
+    do: {:ok, s, [Driver.item("progress", %{"phase" => "auth_recovery_started"})]}
+
+  defp notification(s, "modelProvider/authRecoveryCompleted", _),
+    do: {:ok, s, [Driver.item("progress", %{"phase" => "auth_recovery_completed"})]}
+
+  defp notification(s, "item/fileChange/patchUpdated", %{"itemId" => id, "changes" => changes}),
+    do: {:ok, patched(s, id, changes), []}
+
+  defp notification(s, _, _), do: {:ok, s, []}
+
+  # The type is Fermix's, from Codex's structured `codexErrorInfo` only; the
+  # words are Codex's own, its error's `message`.
+  defp failure(s, %{"codexErrorInfo" => info} = error),
+    do: Driver.failed(s, reason(info), error["message"])
+
+  defp failure(s, %{} = error), do: Driver.failed(s, :native_error, error["message"])
+  defp failure(s, _), do: Driver.failed(s, :native_error)
+
+  defp reason("unauthorized"), do: :signed_out
+  defp reason("rateLimitExceeded"), do: :rate_limited
+  defp reason("contextWindowExceeded"), do: :context_full
+  defp reason("sandboxError"), do: :sandbox_unavailable
+  defp reason("modelNotFound"), do: :model_unavailable
+  defp reason("serverOverloaded"), do: :provider_busy
+
+  defp reason(value)
+       when value in ~w(sessionBudgetExceeded usageLimitExceeded apiKeySpendLimitExceeded projectSpendLimitExceeded organizationSpendLimitExceeded gatewaySpendLimitExceeded),
+       do: :quota
+
+  defp reason(info) when is_map(info) and map_size(info) == 1 do
+    case Map.to_list(info) do
+      [{kind, %{"httpStatusCode" => status}}]
+      when kind in ~w(httpConnectionFailed responseStreamConnectionFailed responseStreamDisconnected responseTooManyFailedAttempts) ->
+        Driver.http_error(status)
+
+      _ ->
+        :native_error
+    end
+  end
+
+  defp reason(_), do: :native_error
+
+  # A helper is one item from its start to its end, as history gives its
+  # start and its end under one ID. Codex sends each activity as started and
+  # again as completed; the first one says it. The live view also counts
+  # the calls the helper makes, which history does not keep.
+  defp helper(s, {:started, thread, _}, item)
+       when not is_map_key(s.helpers, thread) and map_size(s.helpers) < 64 do
+    [start] = Items.codex(item, :desktop, %{dir: s.cwd})
+    facts = %{item_id: start.item_id, calls: 0}
+    {:ok, put_in(s.helpers[thread], facts), [running(Map.merge(start, facts))]}
+  end
+
+  defp helper(s, {:ended, thread, _}, item) when is_map_key(s.helpers, thread) do
+    {facts, helpers} = Map.pop(s.helpers, thread)
+    ended = for shown <- Items.codex(item, :desktop, %{dir: s.cwd}), do: Map.merge(shown, facts)
+
+    {:ok, %{s | helpers: helpers},
+     Enum.map(ended, &Driver.projected(Map.put(&1, :phase, "final")))}
+  end
+
+  defp helper(s, _, _), do: {:ok, s, []}
+
+  defp running(facts),
+    do:
+      Driver.projected(Map.merge(facts, %{kind: "subagent", phase: "started", status: "running"}))
+
+  # A summary's parts are items of their own, numbered as history numbers
+  # them after the first.
+  defp delta(s, kind, %{"delta" => text} = p) when is_binary(text) do
+    id =
+      case {p["itemId"], p["summaryIndex"]} do
+        {item, n} when is_binary(item) and is_integer(n) and n > 0 -> "#{item}:#{n}"
+        {item, _} -> item
+      end
+
+    {:ok, s,
+     [
+       Driver.item(kind, %{
+         "item_id" => id,
+         "text" => Driver.text(text, 8_192),
+         "phase" => "delta"
+       })
+     ]}
+  end
+
+  defp delta(s, _, _), do: {:ok, s, []}
+
+  defp patches(s, %{"id" => id, "type" => "fileChange", "changes" => changes}, "item/started"),
+    do: patched(s, id, changes)
+
+  defp patches(s, %{"id" => id}, "item/completed"), do: %{s | patches: Map.delete(s.patches, id)}
+  defp patches(s, _, _), do: s
+
+  # A file change's patch, kept for its approval card: as the item starts,
+  # and whole again each time Codex updates it. One past the card's bound
+  # is dropped, never kept stale.
+  defp patched(s, id, changes) when is_binary(id) and is_list(changes) do
+    cond do
+      byte_size(Jason.encode!(changes)) > 32_000 -> %{s | patches: Map.delete(s.patches, id)}
+      is_map_key(s.patches, id) or map_size(s.patches) < 12 -> put_in(s.patches[id], changes)
+      true -> s
+    end
+  end
+
+  defp patched(s, _id, _changes), do: s
+
+  # A command runs until its item ends with an exit code. One that ends
+  # with a terminal process and no exit code may still run in the
+  # background; one past the bound is never seen to end.
+  defp commands(s, %{"type" => "commandExecution", "id" => id}, "item/started")
+       when is_binary(id) do
+    if map_size(s.commands) < 64,
+      do: put_in(s.commands[id], true),
+      else: put_in(s.commands[:untracked], true)
+  end
+
+  defp commands(s, %{"type" => "commandExecution", "id" => id} = item, "item/completed") do
+    if is_binary(item["processId"]) and is_nil(item["exitCode"]),
+      do: put_in(s.commands[id], true),
+      else: %{s | commands: Map.delete(s.commands, id)}
+  end
+
+  defp commands(s, _, _), do: s
+
+  # Nothing of the turn runs on: no command, helper, question or control.
+  # The thread can take the next send as it is, so it may stay loaded.
+  defp quiet?(s),
+    do:
+      s.commands == %{} and s.helpers == %{} and s.pending == %{} and s.controls == %{} and
+        not s.review
+
+  defp rest(s, result),
+    do: {:ok, %{s | stage: :idle}, [{:event, Map.put(result, "idle", true)}]}
+
+  # A turn that ends before Codex answered the thread's name says so, for
+  # the engine's log: the thread is not kept loaded for it.
+  defp unnamed(s, result) do
+    if "rename" in Map.values(s.controls),
+      do: Map.put(result, "name", "unanswered"),
+      else: result
+  end
+
+  # Each item shows as history gives it, through the one projection, so the
+  # live item is the item history gives. A reasoning item says only that the
+  # agent is thinking until it ends with its summary.
+  defp project(%{"type" => "reasoning"}, "item/started", _),
+    do: [Driver.item("progress", %{"phase" => "thinking"})]
+
+  defp project(item, method, dir) do
+    phase = if method == "item/completed", do: "final", else: "started"
+
+    for shown <- Items.codex(item, :desktop, %{dir: dir}),
+        do: Driver.projected(Map.put(shown, :phase, phase))
+  end
+end

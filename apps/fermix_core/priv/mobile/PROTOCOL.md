@@ -2377,3 +2377,70 @@ the device has since replaced.
 | `4003` | `device revoked`, `device unknown` (an `IK` handshake from a key no row holds), `pairing <reason>` after `pair_denied`, `authenticated device mismatch` (the `hello` named another device), `enrollment <reason>` after a refused enrollment, `join <reason>` after `join_denied`, or `move <code>` after a refused move step | do not reconnect with this identity until it pairs again; a candidate, a joining computer or a move's source reads the `error` or the `join_denied` before it |
 
 A connection past its memory bound is dropped with no close frame.
+
+## First-party Code channel
+
+Code uses an explicitly negotiated companion scope. The mobile outer
+protocol stays at 2–3, with Code available only at 3 and companion 8.
+The existing unscoped phone channel remains restricted to Lists and Trips.
+Both ends must opt in to `caps.coding.version = 1` before opening Code.
+A session that did not negotiate it receives no Code frames. Enrollment,
+joining and move messages retain their released versions. The capability
+remains unpublished until the engine can serve it.
+
+Open a second channel with `companion_open` carrying a distinct positive
+`channel` and `scope = "code"`. Send the companion Code hello as the
+first reassembled `companion_line`. Framing, fragment indexes and limits
+are those of the paired list channel. Only one channel of each scope may
+be open. A new connection negotiates again. Never send Code operations
+through `msg`, the list channel, or a third-party route.
+
+### Linked execution
+
+An M97 computer with local consent advertises `coding`. Its on-state
+`detail` is `1.<executor_id>.<binding_revision>.<codex><claude>`. The
+last two digits describe passive discovery. Zero means missing, one
+means unverified, and two means login files were found. Confirm readiness
+on the selected computer before Send. Use a fresh authenticated link after
+a move. A disabled offer carries no executor or login detail.
+
+Only a negotiated first-party Code request uses the non-turn origin
+`code` with capability `coding`. The invocation carries the home reference,
+peer ID, authenticated device and actor, client class and closed Code
+request. The executor verifies the home epoch, link, revision and local
+permission. A `read` returns one page, `change` modifies session metadata,
+`start` returns a receipt and `status` looks up the original request.
+`answer`, `cancel` and `watch` act on that same executor. Dropping an
+invocation cannot cancel a turn. Provider credentials stay on the target.
+
+A reconnected computer offers nothing until the home receives its current
+permissions. On `executor_unavailable`, keep the draft and any pending
+receipt. Once the offer returns, check the original request by ID.
+Do not automatically repeat a start or answer.
+
+### Code alerts
+
+On mobile 3, a phone supporting the Code inbox includes `notices_v = 1`
+alongside `version = 1` under `caps.coding`. Read the negotiated value on
+`hello_ack` and repeat `notices_v = 1` on the Code companion hello.
+Omitting that offer on a later phone hello disables Code push. A new
+pairing cannot inherit deliveries. Normal chat push is unchanged.
+
+An alert is generic. Open is the only action. Both APNs and the phone's
+encrypted Web Push subscription carry the same private object shown
+in `fixtures/coding_push.json` with `kind`, `version`, `notice_id` and
+`revision`. The outer alert never identifies a task, action or agent. The
+receiving app binds the reference to the authenticated home that decrypted
+it. Resolve `notice_id` against that home's current Code inbox after unlock.
+Use the executor in that record. Never open a URL or submit a decision from
+a push. Treat read, withdrawn or superseded notices as obsolete.
+
+No Code socket means immediate push. With a live subscription, acknowledge
+presentation after posting or displaying the exact revision within five
+seconds. A missing receipt allows a push. The home leases each pending
+device delivery and records up to three total attempts across restarts.
+A relay or APNs receipt means transport acceptance only. One relay POST
+is one attempt. Its retry hint is persisted for the next attempt. A lost
+reply may cause a duplicate, so deduplicate by home, ID and revision even
+after restarting the app. Fetch outstanding results on return even if
+no alert arrived.

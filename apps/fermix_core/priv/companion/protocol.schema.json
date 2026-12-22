@@ -272,11 +272,28 @@
         }
       ]
     },
+    "coding_capability": {
+      "type": "object",
+      "properties": {
+        "coding": {
+          "type": "object",
+          "required": ["version"],
+          "properties": {
+            "version": { "const": 1 },
+            "notices_v": { "const": 1 }
+          }
+        }
+      }
+    },
     "client_hello": {
       "type": "object",
       "required": ["type", "protocol_version"],
       "properties": {
         "type": { "const": "client_hello" },
+        "caps": { "$ref": "#/$defs/coding_capability" },
+        "scope": { "const": "code" },
+        "notices_v": { "const": 1 },
+        "coding_v": { "const": 1 },
         "protocol_version": { "type": "integer", "minimum": 1 },
         "min_protocol_version": {
           "type": "integer",
@@ -517,6 +534,7 @@
       "required": ["type", "min_version", "max_version"],
       "properties": {
         "type": { "const": "server_hello" },
+        "caps": { "$ref": "#/$defs/coding_capability" },
         "min_version": { "type": "integer", "minimum": 1 },
         "max_version": { "type": "integer", "minimum": 1 },
         "protocol_version": {

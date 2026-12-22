@@ -238,6 +238,9 @@ verify_pinned_helper fermix-iroh iroh_helper "$iroh_pin" "$iroh_fields"
 verify_pinned_helper fermix-sip sip_helper "$sip_pin" "$sip_fields"
 
 # ── the bundled Landlock shim (Linux) ───────────────────────────────────────
+sh "$(dirname "$0")/verify_coding_worker.sh" "$payload" "$version" ||
+  fail "the standalone coding worker could not start and settle a probe"
+
 # On Linux every command a turn runs goes through `fermix_landlock`, and a
 # release without it, or with one that cannot run, refuses every command on
 # every install ("Fermix's Landlock shim is missing"). The NIF build makes it

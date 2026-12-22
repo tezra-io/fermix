@@ -311,6 +311,47 @@ benchmark rate card reads it there: a `fast` call is priced from the fast table
 `fast` call on a route the fast table lacks is reported unpriced rather than
 priced at the standard rate.
 
+## Interactive Code turns
+
+The existing harness lifecycle brackets every accepted Code turn with
+`rail = "code"` and a unique `harness_code_<turn_id>` session. Its
+`origin_kind` is `interactive` or `review`. A review has its own root.
+A terminal owner failure closes the root with a safe failure class. A
+pending decision can span days. Opik closes these roots on a terminal
+bookend or shutdown, independently of the ordinary idle sweep.
+
+Never attach prompts, replies, paths, decisions, sign-in challenges,
+credentials or native stream content, including when capture is on.
+The external CLI stream does not emit tool or provider calls. Actual
+project-summary calls and brief queries use the existing telemetry
+wrappers for those operations, with private content omitted.
+
+A primary summary call uses `code_brief` and one charged attempt ID, its
+session `code_brief_<attempt digest>`. A
+personal provider call that sees shared facts uses `code_brief_reply` on
+the personal turn’s session. Mark its answer and the `coding_brief` tool
+event as withheld even with content capture enabled. The provider wrapper
+retains counts and timing. Neither the model’s selection nor the source
+statements belong in trace previews or Opik.
+
+The `[:fermix, :code, :notice]` event is a delivery point recorded after
+the corresponding database commit. Its phase, opaque notice and executor
+IDs, revision and attempt count correlate an outcome, an alert, local
+presentation and an owner read. Each is a self-closing Opik point. A
+late read cannot reopen the run. No device, pairing, address, payload or
+project information belongs in telemetry.
+
+Code dictation uses the configured file transcription service with agent
+`code_dictation` and its own session ID, `dictation_<id>`. Keep provider, status and timing,
+withhold all content and replace a raw error with a safe category before
+logging. No transcript becomes a chat row or coding prompt automatically.
+
+Both are headless single provider calls with no bookends, like the
+computer-history summarizer: the provider span creates the session and the
+exporter keys the kind off the id prefix (`infer_kind("code_brief_" <> _) →
+:code_brief`, `infer_kind("dictation_" <> _) → :code_dictation`), so keep each
+prefix and its exporter clause in lockstep.
+
 ## Adding a new "run kind" (something that drives the agent loop)
 
 A subagent or scheduled job is a *run*. New run kinds (anything that calls

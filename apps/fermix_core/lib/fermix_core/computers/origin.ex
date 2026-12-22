@@ -22,6 +22,9 @@ defmodule FermixCore.Computers.Origin do
   `computer` is no turn's: it is a computer asking its server for one of the
   home's services, which only the wire carries (`wire_origins/0`).
 
+  Only an authenticated first-party Code route sends the non-turn origin
+  `code`. No loop context resolves to it.
+
   The origin is the server's word. Checking it on the computer guards
   against a bug on the server, not against a server that was taken over.
   Pure.
@@ -33,7 +36,7 @@ defmodule FermixCore.Computers.Origin do
   @type t :: :chat | :voice | :scheduled | :cue | :worker | :background
 
   @origins [:chat, :voice, :scheduled, :cue, :worker, :background]
-  @wire_origins @origins ++ [:computer]
+  @wire_origins @origins ++ [:computer, :code]
   @words Map.new(@wire_origins, &{Atom.to_string(&1), &1})
   @scheduled_triggers ~w(schedule manual watcher retry)
   # Every key `of/1` reads (`Access.worker?/1`'s depths among them).
@@ -50,7 +53,7 @@ defmodule FermixCore.Computers.Origin do
   def origins, do: @origins
 
   @doc "Every origin the wire carries: a turn's, and a computer's own request."
-  @spec wire_origins() :: [t() | :computer]
+  @spec wire_origins() :: [t() | :computer | :code]
   def wire_origins, do: @wire_origins
 
   @doc "The origin of the turn whose loop context is `context` (the moduledoc)."
@@ -75,15 +78,15 @@ defmodule FermixCore.Computers.Origin do
   def facts(context) when is_map(context), do: Map.take(context, @facts)
 
   @doc "The origin a wire word names, or `:error`."
-  @spec from_wire(term()) :: {:ok, t() | :computer} | :error
+  @spec from_wire(term()) :: {:ok, t() | :computer | :code} | :error
   def from_wire(word), do: Map.fetch(@words, word)
 
   @doc "Whether `origin` is a turn's, which names its turn on the wire."
-  @spec turn?(t() | :computer) :: boolean()
+  @spec turn?(t() | :computer | :code) :: boolean()
   def turn?(origin), do: origin in @origins
 
   @doc "Whether `origin` is a turn the owner is in now: a chat or a call."
-  @spec attended?(t() | :computer) :: boolean()
+  @spec attended?(t() | :computer | :code) :: boolean()
   def attended?(origin), do: origin in [:chat, :voice]
 
   defp surface(:voice), do: :voice

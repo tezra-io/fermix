@@ -121,7 +121,14 @@ defmodule FermixCore.Transcription.Support do
     :ok
   end
 
+  # The caller still receives the provider result. A private draft never
+  # becomes a captured preview or a vendor diagnostic in the trace.
   defp emit(provider, model, opts, result, duration_ms) do
+    private = opts[:agent] == "code_dictation"
+
+    safe =
+      if private and match?({:error, _}, result), do: {:error, :dictation_failed}, else: result
+
     metadata =
       %{
         provider: provider,
@@ -132,10 +139,11 @@ defmodule FermixCore.Transcription.Support do
         reasoning_effort: nil,
         purpose: :transcription
       }
-      |> put_error_metadata(result)
+      |> put_error_metadata(safe)
 
-    log_failure(provider, model, result)
-    ProviderTelemetry.emit_call(metadata, duration_ms, telemetry_opts(opts, result))
+    metadata = if private, do: Map.put(metadata, :agent, "code_dictation"), else: metadata
+    log_failure(provider, model, safe)
+    ProviderTelemetry.emit_call(metadata, duration_ms, telemetry_opts(opts, safe))
   end
 
   defp status({:ok, text}) when is_binary(text), do: :ok

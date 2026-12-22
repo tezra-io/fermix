@@ -56,7 +56,7 @@ defmodule Fermix.MixProject do
       fermix: [
         applications: applications,
         include_executables_for: [:unix],
-        steps: [:assemble, &Burrito.wrap/1],
+        steps: [&__MODULE__.coding_boot/1, :assemble, &Burrito.wrap/1],
         burrito: [
           # Built into the wrapper, relative to the umbrella root a release
           # builds from: a working directory the account cannot open is
@@ -115,6 +115,7 @@ defmodule Fermix.MixProject do
         steps: [
           &__MODULE__.validate_app_engine/1,
           &__MODULE__.build_app_engine_assets/1,
+          &__MODULE__.coding_boot/1,
           :assemble,
           &__MODULE__.place_app_engine_helpers/1,
           &__MODULE__.write_app_engine_manifest/1
@@ -132,7 +133,12 @@ defmodule Fermix.MixProject do
       fermix_linux_package: [
         applications: applications,
         include_executables_for: [:unix],
-        steps: [&__MODULE__.validate_linux_package/1, :assemble, &Burrito.wrap/1],
+        steps: [
+          &__MODULE__.validate_linux_package/1,
+          &__MODULE__.coding_boot/1,
+          :assemble,
+          &Burrito.wrap/1
+        ],
         burrito: [
           plugin: "rel/burrito_plugin.zig",
           targets: [
@@ -248,9 +254,18 @@ defmodule Fermix.MixProject do
     end
   end
 
+  @doc false
+  @spec coding_boot(Mix.Release.t()) :: Mix.Release.t()
+  def coding_boot(%Mix.Release{} = release) do
+    # Shared ERTS, independent boot script. No runtime.exs or personal OTP tree.
+    modes = Enum.map(FermixCoding.Boot.applications(), &{&1, :permanent})
+    %{release | boot_scripts: Map.put(release.boot_scripts, :coding, modes)}
+  end
+
   defp release_applications do
     [
       fermix_core: :permanent,
+      fermix_coding: :load,
       fermix_channels: :permanent,
       fermix_web: :permanent,
       fermix_nif: :temporary,

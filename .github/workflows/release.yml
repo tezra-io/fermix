@@ -57,6 +57,12 @@ jobs:
       - name: Verify the pinned sip helper against its signed release
         run: uv run scripts/release/pin_sip_helper.py --check
 
+      # A tag ships its settings generation only once the release pull request
+      # recorded that generation's registry copy as released
+      # (docs/RELEASING.md, Rollback), so the number never takes another one.
+      - name: Refuse a settings generation not recorded as released
+        run: uv run scripts/release/settings_released.py --check
+
       - name: Assemble release notes from CHANGELOG
         env:
           TAG_NAME: ${{ github.ref_name }}
@@ -458,9 +464,103 @@ jobs:
         if: matrix.kind == 'always_on'
         run: cmp "$CANDIDATE_ARTIFACT" packaging/cloud/first-boot.sh
 
+  # The candidate rolled back to the oldest release its data satisfies
+  # (docs/RELEASING.md, Rollback): that release's published app engine seeds a
+  # home, the candidate upgrades it, the target takes it back and saves a
+  # setting, and the candidate starts on it twice more. The target is named in
+  # scripts/release/rollback_target.json. Two releases name none, because no
+  # older release reads their data: the first floor-aware release, and one that
+  # raises a memory.db floor; any other file without a target fails here. Either
+  # rehearses nothing, so its claim is checked against the code instead
+  # (rollback_target_test.exs: settings generation 1 and no store floor declared;
+  # or this build's own version and a memory.db floor its migrations declare).
+  rollback-rehearsal:
+    name: Rehearse rollback to the target release
+    needs: sign-candidate
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      ELIXIR_VERSION: "1.19.7"
+      OTP_VERSION: "28.5.0.8"
+      ENGINE: fermix_app_engine_macos_aarch64.tar.gz
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+
+      - name: Name the rollback target
+        id: target
+        run: |
+          set -euo pipefail
+          tag="$(uv run scripts/release/rollback_target.py scripts/release/rollback_target.json)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: ${{ env.OTP_VERSION }}
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+
+      # The claim check is an ExUnit test, and the fixtures run with the isolated
+      # secret writer the test build holds.
+      - name: Build the test tree
+        env:
+          MIX_ENV: test
+        run: |
+          set -euo pipefail
+          mix deps.get
+          mix compile --warnings-as-errors
+
+      - name: Check the claim that no older release reads this candidate's data
+        if: steps.target.outputs.tag == ''
+        env:
+          MIX_ENV: test
+        run: mix test --warnings-as-errors apps/fermix_core/test/fermix_core/release/rollback_target_test.exs
+
+      - name: Download signed release candidate
+        if: steps.target.outputs.tag != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: signed-release-candidate
+          path: .
+
+      - name: Install cosign
+        if: steps.target.outputs.tag != ''
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
+
+      - name: Download and verify both app engines
+        if: steps.target.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ steps.target.outputs.tag }}
+          CANDIDATE_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@refs/tags/${{ github.ref_name }}
+          TARGET_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@refs/tags/${{ steps.target.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p target_out candidate target
+          gh release download "$TARGET" --repo "${{ github.repository }}" --dir target_out \
+            --pattern "$ENGINE" --pattern "$ENGINE.sha256" --pattern "$ENGINE.sig" --pattern "$ENGINE.pem"
+          for pair in "app_engine_out $CANDIDATE_IDENTITY candidate" "target_out $TARGET_IDENTITY target"; do
+            set -- $pair
+            (cd "$1" && shasum -a 256 -c "$ENGINE.sha256")
+            cosign verify-blob \
+              --certificate "$1/$ENGINE.pem" \
+              --signature "$1/$ENGINE.sig" \
+              --certificate-identity "$2" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              "$1/$ENGINE"
+            tar -xzf "$1/$ENGINE" -C "$3"
+          done
+
+      - name: Rehearse a rollback to the target and back
+        if: steps.target.outputs.tag != ''
+        run: |
+          uv run scripts/release/verify_coding_rollback.py \
+            target/fermix_app_engine/bin/fermix_app_engine \
+            target/fermix_app_engine/bin/fermix_app_engine \
+            candidate/fermix_app_engine/bin/fermix_app_engine
+
   stage-release:
     name: Stage draft release
-    needs: [preflight, verify-candidate]
+    needs: [preflight, verify-candidate, rollback-rehearsal]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

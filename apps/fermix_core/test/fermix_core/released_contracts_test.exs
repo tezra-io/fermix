@@ -2,13 +2,14 @@ defmodule FermixCore.ReleasedContractsTest do
   @moduledoc """
   An app that has not updated still works against this engine: for every
   release with a snapshot (`FermixTestSupport.ReleasedContracts`), its
-  management and Realtime contracts still hold here. The phone and computer
+  management, companion and Realtime contracts still hold here. The phone and computer
   protocol's half is `FermixChannels.Mobile.ReleasedContractsTest`, beside its
   decoder.
   """
 
   use ExUnit.Case, async: true
 
+  alias FermixCore.Companion.Protocol, as: Companion
   alias FermixCore.Management.Protocol, as: Management
   alias FermixCore.Realtime.Config
   alias FermixCore.Realtime.Protocol, as: Realtime
@@ -116,6 +117,43 @@ defmodule FermixCore.ReleasedContractsTest do
 
         assert breaks == [], "#{release}'s apps can no longer read:\n" <> Enum.join(breaks, "\n")
       end
+    end
+  end
+
+  test "released desktop and phone companion channels keep their versions, frames and shapes" do
+    releases = Enum.filter(ReleasedContracts.releases(), &has_companion?/1)
+    assert releases != []
+
+    for release <- releases do
+      root = ReleasedContracts.dir(release)
+      contract = ReleasedContracts.event_schema(root, "companion", "type")
+      %{"min" => low, "max" => high} = contract.document["x-supported-version-range"]
+
+      for version <- low..high do
+        assert {:ok, ^version} = Companion.negotiate(version)
+      end
+
+      for line <- ReleasedContracts.lines(root, "companion/fixtures/client_events.jsonl") do
+        assert {:ok, _} = Companion.decode_client_event(line), "#{release} rejected #{line}"
+      end
+
+      assert [] =
+               ReleasedContracts.shape_breaks(
+                 companion_samples(root),
+                 companion_samples(@priv),
+                 contract
+               )
+    end
+  end
+
+  # Older immutable snapshots predate the companion export.
+  defp has_companion?(tag) do
+    File.regular?(Path.join(ReleasedContracts.dir(tag), schema("companion")))
+  end
+
+  defp companion_samples(root) do
+    for event <- ReleasedContracts.jsonl(root, "companion/fixtures/server_events.jsonl") do
+      {Map.fetch!(event, "type"), event}
     end
   end
 

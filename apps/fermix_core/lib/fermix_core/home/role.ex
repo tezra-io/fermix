@@ -84,6 +84,9 @@ defmodule FermixCore.Home.Role do
     {FermixCore.Temporal.DeliverySupervisor, "delivers a fired reminder to a channel"},
     {FermixCore.OpenLoops.Scheduler, "scans open loops and starts their check-ins"},
     {FermixCore.OpenLoops.CheckInSupervisor, "runs an open loop's check-in turn"},
+    {FermixCore.Coding.Home.Follow, "projects the linked execution journals into the home inbox"},
+    {FermixCore.Coding.Home.BriefScheduler,
+     "holds the project sharing grants and calls the selected model"},
     {FermixCore.Harness.Supervisor,
      "reconciles coding runs and delivers a finished one as a continuation turn"},
     {FermixCore.PhoneCalls.Supervisor,
@@ -101,6 +104,8 @@ defmodule FermixCore.Home.Role do
      "takes iMessages into turns; a Mac whose home is on a server carries them for it " <>
        "(the bridge, device-only)"},
     {FermixChannels.Channels.Acp.Supervisor, "runs an ACP client's prompts as turns"},
+    {FermixChannels.Companion.CodeDispatcher,
+     "dispatches committed Code notices from the primary"},
     {FermixChannels.Mobile.Supervisor,
      "admits the home's phones and computers through the identity bundle, which moved with " <>
        "the primary"},
@@ -206,6 +211,10 @@ defmodule FermixCore.Home.Role do
           | {:config, Path.t(), File.posix() | String.t()}
   @type refusal :: {:device_role, String.t()}
   @type child :: Supervisor.child_spec() | {module(), term()} | module()
+
+  @doc "Every key the section takes (`Setup.SettingsRegistry`)."
+  @spec config_keys() :: [String.t(), ...]
+  def config_keys, do: @config_keys
 
   @doc """
   The role `root` runs in under `config`, the `[fermix_core.engine]` section in

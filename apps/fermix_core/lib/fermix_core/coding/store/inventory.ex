@@ -1,0 +1,650 @@
+defmodule FermixCore.Coding.Store.Inventory do
+  @moduledoc false
+  alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.BriefStore
+  alias FermixCore.Coding.Store.Journal
+  alias FermixCore.Coding.Store.Pages
+  alias FermixCore.Coding.Store.Segments
+  alias FermixCore.StoreSql, as: DB
+
+  # A folder that is gone, not a path, or one Code never opens (the home
+  # folder, Fermix's own) has no grant. Any other refusal, such as a
+  # permission error or a damaged repository, is the computer failing to
+  # read it, and the next look tries again.
+  @gone [:folder_unavailable, :protected_root, :invalid_folder]
+  # A session that keeps growing moves its row's time at most this often.
+  @heartbeat_s 60
+  # A session Fermix keeps loaded after its turn is Fermix's until it
+  # unloads, its next turn's start included, and one whose writer is fenced
+  # until the fence check proves its process gone: its own process is what
+  # another app's list or a read sees.
+  @held """
+  SELECT 1 FROM coding_reservations g WHERE g.holder=coding_threads.thread_id
+    AND (g.state IN ('idle','releasing','fenced') OR g.process_group IS NOT NULL)
+  """
+  # The latest native turn Fermix is known to have run on a thread. A turn
+  # has none until its CLI answers.
+  @own_turn """
+  SELECT native_turn FROM coding_turns WHERE task_id=coding_threads.task_id
+    AND thread_id=coding_threads.thread_id AND intent!='external' AND native_turn IS NOT NULL
+    ORDER BY seq DESC LIMIT 1
+  """
+  @title "CASE WHEN named=1 THEN title ELSE COALESCE(?1,title) END"
+  @archived "CASE WHEN membership='discovered' THEN ?3 ELSE archived END"
+
+  @doc "The handle of a working directory no grant can cover: gone, or one Code never opens."
+  @spec unavailable(String.t()) :: String.t()
+  def unavailable(cwd) when is_binary(cwd), do: Protocol.digest(%{missing: cwd})
+
+  @doc "The handle of a working directory the computer could not read when it last looked."
+  @spec unreadable(String.t()) :: String.t()
+  def unreadable(cwd) when is_binary(cwd), do: Protocol.digest(%{unreadable: cwd})
+
+  @doc "The handle a session takes for its working directory when `Executor.Folders.folder/3` refuses it."
+  @spec refused(String.t(), term()) :: String.t()
+  def refused(cwd, reason) when is_binary(cwd) and reason in @gone, do: unavailable(cwd)
+  def refused(cwd, _reason) when is_binary(cwd), do: unreadable(cwd)
+
+  @doc "Whether a handle is one `refused/2` gave for this working directory."
+  @spec refused?(String.t(), String.t()) :: boolean()
+  def refused?(id, cwd) when is_binary(id) and is_binary(cwd),
+    do: id in [unavailable(cwd), unreadable(cwd)]
+
+  @doc """
+  Records provider rows observed at `now`, the store's clock, which a row's
+  minute of another app's writes is read against.
+  """
+  @spec merge(term(), map(), list(), integer()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def merge(conn, s, rows, now)
+      when is_map(s) and is_list(rows) and length(rows) <= 50 and is_integer(now) do
+    Enum.reduce_while(rows, {:ok, 0}, fn row, {:ok, n} ->
+      case merge_row(conn, s, row, now) do
+        {:ok, count} -> {:cont, {:ok, n + count}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  defp merge_row(conn, s, row, now) do
+    with {:ok, n} <- observe(conn, s, row, now), :ok <- mark(conn, s, row), do: {:ok, n}
+  end
+
+  @spec mark(term(), map(), map()) :: :ok | {:error, term()}
+  def mark(conn, s, %{source_path: path, stamp: stamp})
+      when is_binary(path) and is_binary(stamp) do
+    sql = """
+    INSERT INTO coding_file_marks(home,owner,vendor,file_path,stamp)
+    VALUES(?,?,?,?,?) ON CONFLICT(home,owner,vendor,file_path)
+    DO UPDATE SET stamp=excluded.stamp WHERE stamp!=excluded.stamp
+    """
+
+    DB.execute(conn, sql, [s.home, s.owner, s.vendor, path, stamp])
+  end
+
+  def mark(_conn, _s, _row), do: :ok
+
+  defp observe(conn, s, %{source: "subAgent" <> _, parent_id: nil, native_id: id}, _now)
+       when is_binary(id),
+       do: withdraw(conn, s, id)
+
+  defp observe(conn, s, %{native_id: id, updated_at: at, source: source} = row, now)
+       when is_binary(id) and byte_size(id) in 1..256 and is_integer(at) and is_binary(source) do
+    case status(conn, s, id) do
+      {:ok, :suppressed} ->
+        {:ok, 0}
+
+      {:ok, :new} ->
+        create(conn, s, row)
+
+      {:ok, {:known, task, thread, fingerprint, role}} ->
+        refresh(conn, s, row, task, thread, fingerprint, role, now)
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp observe(_conn, _s, _row, _now), do: {:error, :invalid_session}
+
+  defp status(conn, s, id) do
+    sql = """
+    SELECT NULL,NULL,NULL,NULL FROM coding_suppressed
+      WHERE home=?1 AND owner=?2 AND vendor=?3 AND native_id=?4
+    UNION ALL SELECT t.task_id,h.thread_id,h.fingerprint,h.role
+      FROM coding_threads h JOIN coding_tasks t ON t.task_id=h.task_id
+      WHERE t.home=?1 AND t.owner=?2 AND h.vendor=?3 AND h.native_id=?4 LIMIT 1
+    """
+
+    case DB.query_all(conn, sql, [s.home, s.owner, s.vendor, id]) do
+      {:ok, []} -> {:ok, :new}
+      {:ok, [[nil | _]]} -> {:ok, :suppressed}
+      {:ok, [[task, thread, stamp, role]]} -> {:ok, {:known, task, thread, stamp, role}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # A thread the vendor ran for a session, such as Codex's approval
+  # reviewer, with no parent to sit under is not a session of its own.
+  # Withdraw one listed before; never one Fermix has run a turn on.
+  defp withdraw(conn, s, id) do
+    sql = """
+    SELECT t.task_id,t.revision FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
+    WHERE t.home=? AND t.owner=? AND h.vendor=? AND h.native_id=?
+      AND NOT EXISTS(SELECT 1 FROM coding_turns WHERE task_id=t.task_id AND intent!='external')
+    """
+
+    case DB.query_all(conn, sql, [s.home, s.owner, s.vendor, id]) do
+      {:ok, []} ->
+        {:ok, 0}
+
+      {:ok, [[task, revision]]} ->
+        with {:ok, :forgotten} <- forget(conn, s, task, revision), do: {:ok, 1}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp create(conn, s, %{parent_id: parent} = row) when is_binary(parent) do
+    case status(conn, s, parent) do
+      {:ok, :suppressed} -> {:ok, 0}
+      {:ok, :new} -> pending_helper(conn, s, row)
+      {:ok, {:known, task, _, _, _}} -> add_helper(conn, s, row, task)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp create(conn, s, row) do
+    task = Protocol.id()
+    thread = Protocol.id()
+
+    with {:ok, handle, moved} <- folder(conn, s, row),
+         :ok <- insert_task(conn, s, %{row | folder_id: handle}, task, thread),
+         :ok <- insert_thread(conn, s, row, task, thread, "primary"),
+         :ok <- Segments.observe(conn, task, thread, row),
+         :ok <- attach_helpers(conn, s, row.native_id, task),
+         :ok <- capture(conn, task, row) do
+      {:ok, 1 + moved}
+    end
+  end
+
+  @doc """
+  Record a working folder once and answer the handle a session there takes,
+  with how many sessions moved to it. A grant on a folder that contains it
+  covers it at once. One path holds one handle: a folder found where a
+  session's folder was refused (`refused/2`) takes that handle's
+  place, with every session that had it, and a later refusal replaces an
+  earlier one. A refusal never displaces a folder found before: an open
+  checks the folder again.
+  """
+  @spec folder(term(), map(), map()) ::
+          {:ok, String.t(), non_neg_integer()} | {:error, term()}
+  def folder(conn, s, %{folder_id: id, cwd: cwd} = row) when is_binary(id) and is_binary(cwd) do
+    sql = "SELECT folder_id FROM coding_project_roots WHERE home=? AND owner=? AND root=?"
+
+    case DB.query_all(conn, sql, [s.home, s.owner, cwd]) do
+      {:ok, []} -> with :ok <- insert_folder(conn, s, row), do: {:ok, id, 0}
+      {:ok, [[^id]]} -> {:ok, id, 0}
+      {:ok, [[held]]} -> settle_folder(conn, s, row, held)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp insert_folder(conn, s, %{folder_id: id, cwd: cwd} = row) do
+    sql = """
+    INSERT INTO coding_project_roots(home,owner,folder_id,project_id,root,revision,approved)
+    SELECT ?1,?2,?3,?4,?5,1,EXISTS(SELECT 1 FROM coding_project_roots g
+      WHERE g.home=?1 AND g.owner=?2 AND g.granted=1 AND substr(?5,1,length(g.root)+1)=g.root||'/')
+    WHERE true ON CONFLICT(home,owner,folder_id) DO NOTHING
+    """
+
+    DB.execute(conn, sql, [s.home, s.owner, id, row[:project_id], cwd])
+  end
+
+  defp settle_folder(conn, s, %{folder_id: id, cwd: cwd} = row, held) do
+    cond do
+      refused?(held, cwd) -> replace_folder(conn, s, row, held)
+      refused?(id, cwd) -> {:ok, held, 0}
+      true -> {:error, :folder_conflict}
+    end
+  end
+
+  defp replace_folder(conn, s, row, held) do
+    roots = """
+    UPDATE coding_project_roots SET folder_id=?4,project_id=?5,revision=revision+1
+    WHERE home=?1 AND owner=?2 AND folder_id=?3
+    """
+
+    tasks = """
+    UPDATE coding_tasks SET folder_id=?4,project_id=?5,worktree_root=?6,revision=revision+1
+    WHERE home=?1 AND owner=?2 AND folder_id=?3
+    """
+
+    key = [s.home, s.owner, held, row.folder_id, row[:project_id]]
+
+    with :ok <- DB.execute(conn, roots, key),
+         {:ok, moved} <- DB.execute_changes(conn, tasks, key ++ [row.root]),
+         do: {:ok, row.folder_id, moved}
+  end
+
+  defp insert_task(conn, s, row, task, thread) do
+    sql = """
+    INSERT INTO coding_tasks(task_id,home,owner,folder_id,worktree_root,title,primary_thread,
+      project_id,membership,revision,archived,updated_at) VALUES(?,?,?,?,?,?,?,?,'discovered',1,?,?)
+    """
+
+    DB.execute(conn, sql, [
+      task,
+      s.home,
+      s.owner,
+      row.folder_id,
+      row.root,
+      title(row, s.vendor),
+      thread,
+      row[:project_id],
+      bool(row[:archived]),
+      row.updated_at
+    ])
+  end
+
+  defp insert_thread(conn, s, row, task, thread, role) do
+    sql = """
+    INSERT INTO coding_threads(thread_id,task_id,vendor,native_id,role,model_provider,model,
+      source,observed_at,holder,quiet,source_path,fingerprint)
+    VALUES(?,?,?,?,?,?,?,CASE WHEN EXISTS (
+      SELECT 1 FROM coding_runs WHERE vendor=? AND native_id=?
+    ) THEN 'one_shot' ELSE ? END,?,?,?,?,?)
+    """
+
+    DB.execute(conn, sql, [
+      thread,
+      task,
+      s.vendor,
+      row.native_id,
+      role,
+      row[:model_provider],
+      row[:model],
+      s.vendor,
+      row.native_id,
+      row.source,
+      row.updated_at,
+      row[:holder] || "unknown",
+      bool(row[:quiet]),
+      row[:source_path],
+      fingerprint(row)
+    ])
+  end
+
+  defp refresh(conn, s, row, task, thread, stamp, role, now) do
+    with {:ok, prompted} <- prompt_title(conn, s, row, task, role),
+         {:ok, n} <- changed(conn, s, row, task, thread, stamp, role, now),
+         do: {:ok, prompted + n}
+  end
+
+  # A session listed before its first prompt was read, or before it had one,
+  # takes that prompt's title in place of the stand-in, its file changed or
+  # not.
+  defp prompt_title(conn, s, %{prompt_title: title}, task, "primary") when is_binary(title) do
+    sql = "UPDATE coding_tasks SET title=? WHERE task_id=? AND named=0 AND title=?"
+    DB.execute_changes(conn, sql, [title, task, untitled(s.vendor)])
+  end
+
+  defp prompt_title(_conn, _s, _row, _task, _role), do: {:ok, 0}
+
+  defp changed(conn, s, row, task, thread, stamp, role, now) do
+    if stamp == fingerprint(row) do
+      {:ok, 0}
+    else
+      with {:ok, homed} <- rehome(conn, s, row, task, role),
+           {:ok, titled} <- own_title(conn, row, task, thread, role),
+           {:ok, n} <- observed(conn, row, task, thread, role, now),
+           do: {:ok, homed + titled + n}
+    end
+  end
+
+  # What makes a row news of its session: where its title came from does not.
+  defp fingerprint(row), do: Protocol.digest(Map.drop(row, [:prompt_title, :generated]))
+
+  defp observed(conn, row, task, thread, role, now) do
+    with {:ok, 0} <- own_observation(conn, row, thread),
+         {:ok, before} <- shown(conn, task, thread, now),
+         :ok <- update_thread(conn, row, thread),
+         :ok <- Segments.observe(conn, task, thread, row),
+         {:ok, current} <- shown(conn, task, thread, now) do
+      update_task(conn, row, task, role, before != current)
+    else
+      {:ok, 1} -> released(conn, row, task, thread)
+      {:error, why} -> {:error, why}
+    end
+  end
+
+  # A session first seen where its folder was refused, such as on a volume
+  # not mounted yet or behind a permission error, takes the folder a later
+  # observation finds, or the later refusal. A folder once found is kept:
+  # an open checks it again.
+  defp rehome(conn, s, row, task, "primary") do
+    sql = "SELECT folder_id,worktree_root FROM coding_tasks WHERE task_id=?"
+
+    case DB.query_all(conn, sql, [task]) do
+      {:ok, [[id, root]]} ->
+        if refused?(id, root), do: move(conn, s, row, task), else: {:ok, 0}
+
+      {:ok, []} ->
+        {:error, :invalid_session}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp rehome(_conn, _s, _row, _task, _role), do: {:ok, 0}
+
+  defp move(conn, s, row, task) do
+    sql = """
+    UPDATE coding_tasks SET folder_id=?2,worktree_root=?3,project_id=?4,revision=revision+1
+    WHERE task_id=?1 AND folder_id!=?2
+    """
+
+    with {:ok, handle, moved} <- folder(conn, s, row),
+         {:ok, n} <- DB.execute_changes(conn, sql, [task, handle, row.root, row[:project_id]]),
+         do: {:ok, moved + n}
+  end
+
+  # The latest native turn is Fermix's own and the provider saw no process
+  # holding the session, so a passive notice's doubt no longer applies; a
+  # fenced writer's doubt stays until the fence check ends it.
+  defp released(conn, %{holder: "idle"}, task, thread) do
+    sql = """
+    UPDATE coding_threads SET holder='idle'
+    WHERE thread_id=? AND holder='unknown' AND NOT EXISTS (#{@held})
+    """
+
+    with {:ok, 1} <- DB.execute_changes(conn, sql, [thread]), do: bump(conn, task)
+  end
+
+  defp released(_conn, _row, _task, _thread), do: {:ok, 0}
+
+  # The title the agent gave a session whose newest turn is Fermix's, which
+  # it may write long after that turn. Only what the row shows changed, so
+  # the session keeps its revision. One Claude Code made (`generated`) is the
+  # agent answering Fermix, so its write, the first time one is seen or
+  # whenever it says something new, is Fermix's own (`renamed_at`). In a
+  # session another app holds, the title is that app's write. A look that
+  # names a holder where Fermix's own process has the session (`@held`) saw
+  # that process, as `update_thread/3` reads it too.
+  defp own_title(conn, %{title: title} = row, task, thread, "primary") when is_binary(title) do
+    sql = """
+    UPDATE coding_tasks SET title=?1,
+      renamed_at=CASE WHEN ?2 THEN MAX(COALESCE(renamed_at,0),?3) ELSE renamed_at END
+    WHERE task_id=?4 AND named=0 AND (title!=?1 OR (?2 AND renamed_at IS NULL))
+      AND EXISTS (SELECT 1 FROM coding_threads WHERE thread_id=?5 AND (holder='managed' OR
+        (holder!='external' AND ?6=(#{@own_turn}) AND (?7!='external' OR EXISTS (#{@held})))))
+    """
+
+    DB.execute_changes(conn, sql, [
+      title,
+      bool(row[:generated]),
+      row.updated_at,
+      task,
+      thread,
+      row[:native_turn],
+      row[:holder] || "unknown"
+    ])
+  end
+
+  defp own_title(_conn, _row, _task, _thread, _role), do: {:ok, 0}
+
+  # A watcher can see a provider's file before or after the driver's
+  # terminal event. Only the driver owns its turn, policy and model.
+  # A late observation is correlated by native turn ID, never by time.
+  defp own_observation(conn, row, thread) do
+    sql = """
+    UPDATE coding_threads SET source_path=COALESCE(?1,source_path),fingerprint=?2,
+      observed_at=MAX(COALESCE(observed_at,0),?3)
+    WHERE thread_id=?4 AND (holder='managed' OR
+      (holder!='external' AND ?5!='external' AND ?6=(#{@own_turn})))
+    """
+
+    DB.execute_changes(conn, sql, [
+      row[:source_path],
+      fingerprint(row),
+      row.updated_at,
+      thread,
+      row[:holder] || "unknown",
+      row[:native_turn]
+    ])
+  end
+
+  # A read that names who holds the session moves the hold and whether the
+  # other app works in it together; one that cannot tell keeps both.
+  defp update_thread(conn, row, thread) do
+    kept = "holder='managed' OR (holder='external' AND ?2 IS NULL) OR EXISTS (#{@held})"
+
+    sql = """
+    UPDATE coding_threads SET observed_at=?1,
+      holder=CASE WHEN #{kept} THEN holder ELSE COALESCE(?2,'unknown') END,
+      quiet=CASE WHEN #{kept} THEN quiet ELSE ?3 END,
+      source_path=COALESCE(?4,source_path),fingerprint=?5,model=COALESCE(?6,model)
+      WHERE thread_id=?7
+    """
+
+    DB.execute(conn, sql, [
+      row.updated_at,
+      row[:holder],
+      bool(row[:quiet]),
+      row[:source_path],
+      fingerprint(row),
+      row[:model],
+      thread
+    ])
+  end
+
+  # What a row shows of a session besides its title, archive and time: its
+  # hold, model, the minute of another app's writes and its turns. A growth
+  # that changes none of these keeps the thread current and no revision.
+  defp shown(conn, task, thread, now) do
+    sql = """
+    SELECT h.holder,h.quiet,h.model,#{Pages.written()},
+      (SELECT MAX(seq) FROM coding_turns WHERE task_id=t.task_id),
+      (SELECT native_turn IS NOT NULL FROM coding_turns WHERE task_id=t.task_id ORDER BY seq DESC LIMIT 1)
+    FROM coding_tasks t JOIN coding_threads h ON h.thread_id=?3 WHERE t.task_id=?2
+    """
+
+    case DB.query_all(conn, sql, [now, task, thread]) do
+      {:ok, [values]} -> {:ok, values}
+      {:ok, []} -> {:error, :invalid_session}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # The row moves when what it shows does, its title or archive included,
+  # or once its time is a minute behind: a session that keeps growing moves
+  # the list at most once a minute, and the end of its minute (`lapse`)
+  # brings the time to its last write. The CLI's own write of a name Fermix
+  # gave it, or of a title it made for a session Fermix runs (`renamed_at`),
+  # moves no time.
+  defp update_task(conn, row, task, "primary", moved) do
+    renamed = "(renamed_at IS NOT NULL AND ?2<=renamed_at+#{Pages.own_tail_s()})"
+
+    sql = """
+    UPDATE coding_tasks SET title=#{@title},revision=revision+1,
+      updated_at=CASE WHEN #{renamed} THEN updated_at ELSE MAX(updated_at,?2) END,
+      archived=#{@archived}
+    WHERE task_id=?4 AND (?5 OR (?2>=updated_at+#{@heartbeat_s} AND NOT #{renamed})
+      OR title IS NOT #{@title} OR archived IS NOT #{@archived})
+    """
+
+    params = [row[:title], row.updated_at, bool(row[:archived]), task, bool(moved)]
+
+    with {:ok, n} <- DB.execute_changes(conn, sql, params),
+         :ok <- capture(conn, task, row),
+         do: {:ok, n}
+  end
+
+  defp update_task(conn, _row, task, _role, true), do: bump(conn, task)
+  defp update_task(_conn, _row, _task, _role, false), do: {:ok, 0}
+
+  defp capture(conn, task, row) do
+    event = %{observed: "The provider saved new session activity.", agent: row[:title]}
+    BriefStore.observe(conn, task, row.updated_at, event)
+  end
+
+  defp pending_helper(conn, s, row) do
+    sql = """
+    INSERT OR IGNORE INTO coding_helpers(home,owner,vendor,native_id,parent_id,source,observed_at)
+      VALUES(?,?,?,?,?,?,?)
+    """
+
+    with :ok <-
+           DB.execute(conn, sql, [
+             s.home,
+             s.owner,
+             s.vendor,
+             row.native_id,
+             row.parent_id,
+             row.source,
+             row.updated_at
+           ]),
+         do: {:ok, 0}
+  end
+
+  defp add_helper(conn, s, row, task) do
+    with :ok <- insert_thread(conn, s, row, task, Protocol.id(), "helper"), do: bump(conn, task)
+  end
+
+  defp attach_helpers(conn, s, parent, task) do
+    where = " WHERE home=? AND owner=? AND vendor=? AND parent_id=?"
+    params = [s.home, s.owner, s.vendor, parent]
+
+    sql = """
+    INSERT INTO coding_threads(thread_id,task_id,vendor,native_id,role,source,observed_at)
+      SELECT lower(hex(randomblob(16))),?,vendor,native_id,'helper',source,observed_at
+      FROM coding_helpers
+    """
+
+    with :ok <- DB.execute(conn, sql <> where, [task | params]),
+         do: DB.execute(conn, "DELETE FROM coding_helpers" <> where, params)
+  end
+
+  @doc """
+  Claude Code's live list decides who holds each Claude session Fermix is
+  not running: a listed one is open in another app, quietly when every
+  process holding it sits at its prompt (`ClaudeHost.live/1`), and any
+  other is free, including one another app wrote to since the last read. A
+  session with a turn or a rename at its CLI in flight, or one that ended
+  since the list was read, keeps its hold until the next read: the list
+  names Fermix's own process. Returns the tasks it moved.
+  """
+  @spec holders(term(), map(), %{String.t() => :working | :quiet}, integer()) ::
+          {:ok, [String.t()]} | {:error, term()}
+  def holders(conn, s, live, read_at) when is_map(s) and is_map(live) and is_integer(read_at) do
+    held =
+      "CASE WHEN native_id IN (SELECT value FROM json_each(?3)) THEN 'external' ELSE 'idle' END"
+
+    quiet = "(native_id IN (SELECT value FROM json_each(?5)))"
+
+    sql = """
+    UPDATE coding_threads SET holder=#{held},quiet=#{quiet}
+    WHERE vendor='claude' AND role='primary' AND native_id IS NOT NULL
+      AND holder IN ('idle','external','unknown') AND (holder!=#{held} OR quiet!=#{quiet})
+      AND task_id IN (SELECT task_id FROM coding_tasks WHERE home=?1 AND owner=?2
+        AND (renamed_at IS NULL OR renamed_at<?4))
+      AND NOT EXISTS (SELECT 1 FROM coding_turns v WHERE v.task_id=coding_threads.task_id
+        AND (v.ended_at IS NULL OR v.ended_at>=?4))
+      AND NOT EXISTS (#{@held})
+    RETURNING task_id
+    """
+
+    bump =
+      "UPDATE coding_tasks SET revision=revision+1 WHERE task_id IN (SELECT value FROM json_each(?))"
+
+    quiet_ids = for {id, :quiet} <- live, do: id
+    params = [s.home, s.owner, Jason.encode!(Map.keys(live)), read_at, Jason.encode!(quiet_ids)]
+
+    with {:ok, rows} <- DB.query_all(conn, sql, params),
+         ids = Enum.map(rows, &hd/1),
+         :ok <- DB.execute(conn, bump, [Jason.encode!(ids)]) do
+      {:ok, ids}
+    end
+  end
+
+  @doc "Remove a session and keep it from coming back. Runs inside the caller's transaction."
+  @spec forget(term(), map(), String.t(), integer()) :: {:ok, :forgotten} | {:error, term()}
+  def forget(conn, s, id, revision) when is_map(s) and is_binary(id) and is_integer(revision) do
+    sql = """
+    INSERT OR IGNORE INTO coding_suppressed(home,owner,vendor,native_id)
+    SELECT t.home,t.owner,h.vendor,h.native_id FROM coding_tasks t
+    JOIN coding_threads h ON h.task_id=t.task_id
+    WHERE t.home=? AND t.owner=? AND t.task_id=? AND t.revision=? AND h.native_id IS NOT NULL
+    """
+
+    with :ok <- DB.execute(conn, sql, [s.home, s.owner, id, revision]),
+         do: remove(conn, s, id, revision, false)
+  end
+
+  @doc """
+  Remove sessions whose transcripts the agent deleted, as forgetting does
+  but without keeping them out: a transcript put back is listed again. A
+  session Fermix ran a turn on, or one that changed since, stays.
+  """
+  @spec vanish(term(), map(), [[term()]]) :: {:ok, non_neg_integer()} | {:error, term()}
+  def vanish(conn, s, gone) when is_map(s) and is_list(gone) do
+    Enum.reduce_while(gone, {:ok, 0}, fn [id, revision], {:ok, n} ->
+      case remove(conn, s, id, revision, true) do
+        {:ok, :forgotten} -> {:cont, {:ok, n + 1}}
+        {:error, :stale_or_active} -> {:cont, {:ok, n}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  defp remove(conn, s, id, revision, only_discovered) do
+    delete = """
+    DELETE FROM coding_tasks WHERE home=?1 AND owner=?2 AND task_id=?3 AND revision=?4
+      AND NOT EXISTS(SELECT 1 FROM coding_turns WHERE task_id=?3
+        AND (ended_at IS NULL OR (?5 AND intent!='external')))
+    """
+
+    with {:ok, 1} <-
+           DB.execute_changes(conn, delete, [s.home, s.owner, id, revision, bool(only_discovered)]),
+         :ok <-
+           DB.execute(conn, "DELETE FROM coding_briefs WHERE owner=? AND task_id=?", [s.owner, id]),
+         {:ok, _} <-
+           Journal.append(conn, %{
+             home: s.home,
+             owner: s.owner,
+             task_id: id,
+             turn_id: nil,
+             subject: "forgotten",
+             kind: "forgotten",
+             outcome: nil,
+             revision: revision + 1
+           }) do
+      {:ok, :forgotten}
+    else
+      {:ok, 0} -> {:error, :stale_or_active}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp bump(conn, id),
+    do:
+      DB.execute_changes(conn, "UPDATE coding_tasks SET revision=revision+1 WHERE task_id=?", [id])
+
+  defp title(%{title: name}, _) when is_binary(name) and name != "",
+    do: String.slice(name, 0, 160)
+
+  defp title(%{prompt_title: prompt}, _) when is_binary(prompt), do: prompt
+  defp title(_, vendor), do: untitled(vendor)
+
+  @doc """
+  The title of a listed session its CLI named none and whose first prompt
+  holds nothing to show, which stands in for a name.
+  """
+  @spec untitled(String.t()) :: String.t()
+  def untitled("codex"), do: "Codex session"
+  def untitled("claude"), do: "Claude Code session"
+
+  defp bool(true), do: 1
+  defp bool(_), do: 0
+end

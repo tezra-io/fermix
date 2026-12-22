@@ -30,6 +30,7 @@ kind="$2"
 version="$3"
 # The helpers the package must carry are the ones this checkout pins.
 checkout_priv="$(cd "$(dirname "$0")/../.." && pwd -P)/apps/fermix_core/priv"
+worker_check="$(cd "$(dirname "$0")" && pwd -P)/verify_coding_worker.sh"
 iroh_pin="${4:-$checkout_priv/iroh_helper/PIN.json}"
 sip_pin="${5:-$checkout_priv/sip_helper/PIN.json}"
 
@@ -230,6 +231,8 @@ if [ "$kind" = rpm ]; then
   # stderr so the last stdout line stays the status envelope.
   status_output="$(
     docker run --rm -v "$package":/pkg.rpm:ro \
+      -e WORKER_CHECK="$(cat "$worker_check")" \
+      -e PRODUCT_VERSION="$version" \
       -e PINNED_HELPER_CHECK="$pinned_helper_check" \
       -e IROH_EXPECTED="$iroh_expected" \
       -e SIP_EXPECTED="$sip_expected" \
@@ -241,6 +244,7 @@ if [ "$kind" = rpm ]; then
       sh -c "$PINNED_HELPER_CHECK" pinned-helper-check "$IROH_EXPECTED" >&2
       sh -c "$PINNED_HELPER_CHECK" pinned-helper-check "$SIP_EXPECTED" >&2
       sh -c "$LANDLOCK_SHIM_CHECK" landlock-shim-check >&2
+      sh -c "$WORKER_CHECK" worker-check "$(fermix maintenance directory)" "$PRODUCT_VERSION" >&2
       # The rpm family gets its own refusal, on a host whose package database
       # really does own /usr/bin/fermix.
       fermix upgrade 2>&1 | grep -F "dnf upgrade fermix" >/dev/null ||
@@ -308,6 +312,8 @@ sh -c "$pinned_helper_check" pinned-helper-check "$iroh_expected" ||
   fail "the deb does not carry the pinned fermix-iroh helper and its notices for $target (the reason is above)"
 sh -c "$pinned_helper_check" pinned-helper-check "$sip_expected" ||
   fail "the deb does not carry the pinned fermix-sip helper and its notices for $target (the reason is above)"
+sh "$worker_check" "$(fermix maintenance directory)" "$version" ||
+  fail "the Debian coding worker could not start and settle a probe"
 sh -c "$landlock_shim_check" landlock-shim-check ||
   fail "the deb does not carry a Landlock shim that runs for $target (the reason is above)"
 

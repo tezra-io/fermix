@@ -1,0 +1,206 @@
+defmodule FermixCore.Coding.RepairTest do
+  use ExUnit.Case, async: true
+
+  alias FermixCore.Coding.Executor.Provider
+  alias FermixCore.Coding.Executor.Repair
+  alias FermixCore.Coding.Executor.Sources
+  alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Harness.MachineStore
+  alias FermixCore.Sandbox.PathPolicy
+  alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.SafeRm
+
+  @id "11111111-1234-4789-b010-111111111111"
+  @other "22222222-1234-4789-b010-222222222222"
+
+  setup do
+    tmp = SafeRm.make_tmp_dir!("codex-repair")
+    on_exit(fn -> SafeRm.rm_rf!(tmp) end)
+    {:ok, root} = PathPolicy.resolve_links(tmp)
+    store = CodingStore.start!()
+    worker = start_supervised!({WorkerManager, name: nil})
+    profile = Path.join(root, ".codex")
+    project = Path.join(root, "checkout")
+    File.mkdir_p!(Path.join(project, ".git"))
+    folder = Path.join(profile, "sessions/2026/01/31")
+    File.mkdir_p!(folder)
+    path = Path.join(folder, "rollout-2026-01-31T11-20-30-#{@id}.jsonl")
+    File.write!(path, "{}\n")
+
+    source = %{
+      vendor: "codex",
+      owner: "main",
+      home: "owner",
+      executor_id: "vm",
+      account_id: "account",
+      generation: "grant",
+      dir: profile
+    }
+
+    assert {:ok, :active} = MachineStore.operation({:catalog, {:activate, source}}, server: store)
+
+    opts = [
+      worker: worker,
+      find_executable: fn "codex" -> Path.join(root, "codex") end,
+      home: Path.join(root, "private"),
+      os_home: root,
+      protected: [],
+      user: "fixture",
+      path: "/bin:/usr/bin",
+      codex_home: profile
+    ]
+
+    File.mkdir!(opts[:home])
+    stub(root)
+    %{store: store, source: source, rollout: path, opts: opts, project: project}
+  end
+
+  defp stub(root) do
+    exe = Path.join(root, "codex")
+
+    File.write!(exe, ~S"""
+    #!/bin/sh
+    set -eu
+    IFS= read -r init
+    echo '{"id":1,"result":{"userAgent":"fixture"}}'
+    IFS= read -r initialized
+    for n in 1 2 3 4 5; do
+      IFS= read -r req
+      printf '%s\n' "$req" >> "$CODEX_HOME/requests"
+      id=$(printf '%s\n' "$req" | sed -E 's/^.*"id":([0-9]+).*$/\1/')
+      if [ -f "$CODEX_HOME/grow" ]; then printf '{}\n' >> "$(cat "$CODEX_HOME/grow")"; fi
+      printf '{"id":%s,"result":%s}\n' "$id" "$(cat "$CODEX_HOME/reply")"
+    done
+    """)
+
+    File.chmod!(exe, 0o700)
+  end
+
+  defp repair(ctx, data) do
+    File.write!(Path.join(ctx.source.dir, "reply"), Jason.encode!(%{data: data}))
+    Repair.run(ctx.source, ctx.store, ctx.opts, MapSet.new([ctx.rollout]), nil)
+  end
+
+  defp row(ctx),
+    do: %{
+      "id" => @id,
+      "path" => ctx.rollout,
+      "cwd" => ctx.project,
+      "updatedAt" => 77,
+      "source" => "cli"
+    }
+
+  test "a late Codex observation keeps the verified turn id without copying the transcript",
+       ctx do
+    # thread/list normally returns no turns. Only the end of the rollout is needed.
+    earlier = %{type: "event_msg", payload: %{type: "task_started", turn_id: "previous"}}
+
+    large = %{
+      type: "response_item",
+      payload: %{text: String.duplicate("nonexported-content", 45_000)}
+    }
+
+    final = %{
+      type: "event_msg",
+      payload: %{
+        type: "task_complete",
+        turn_id: "named-turn",
+        completed_at: 123,
+        error: %{message: "private details"}
+      }
+    }
+
+    File.write!(ctx.rollout, Enum.map([earlier, large, final], &[Jason.encode!(&1), "\n"]))
+
+    page = fn item ->
+      result = %{"data" => [item]}
+
+      assert {:ok, [seen], _} =
+               Sources.codex_page(ctx.source, Sources.codex_params(nil), result, ctx.opts)
+
+      seen
+    end
+
+    assert %{native_turn: "named-turn", holder: "unknown"} = item = page.(row(ctx))
+    refute Jason.encode!(item) =~ "private details"
+    refute Jason.encode!(item) =~ "nonexported-content"
+    assert %{native_turn: nil} = page.(%{row(ctx) | "id" => @other})
+    File.write!(ctx.rollout, ~s({"type":"event_msg","payload":), [:append])
+    assert %{native_turn: nil} = page.(row(ctx))
+  end
+
+  test "a named resume uses the same source kinds as discovery and checks the thread again",
+       ctx do
+    row = Map.merge(row(ctx), %{"source" => "exec", "modelProvider" => "provider"})
+
+    target = %{
+      agent: "codex",
+      native_id: @id,
+      cwd: ctx.project,
+      cli_version: "0.177.4",
+      model_provider: "provider"
+    }
+
+    reply = fn item, state ->
+      data = %{
+        config: %{},
+        requirements: %{},
+        data: [item],
+        thread: %{id: @id, status: %{type: state}}
+      }
+
+      File.write!(Path.join(ctx.source.dir, "reply"), Jason.encode!(data))
+      Provider.inspect_agent(target, ctx.opts)
+    end
+
+    assert {:ok, _} = reply.(row, "idle")
+    requests = File.stream!(Path.join(ctx.source.dir, "requests")) |> Enum.map(&Jason.decode!/1)
+    assert [%{"params" => params}] = Enum.filter(requests, &(&1["method"] == "thread/list"))
+
+    assert params ==
+             Map.merge(Sources.codex_params(nil), %{"limit" => 1, "includedThreadIds" => [@id]})
+
+    assert {:error, :resume_unconfirmed} = reply.(row, "active")
+    assert {:error, :resume_unconfirmed} = reply.(%{row | "modelProvider" => "different"}, "idle")
+    assert {:error, :resume_unconfirmed} = reply.(%{row | "id" => @other}, "idle")
+    assert {:error, :resume_unconfirmed} = reply.(%{row | "cwd" => "/unrelated"}, "idle")
+  end
+
+  test "one changed file uses one ID-filtered native lookup and leaves the backfill cursor alone",
+       ctx do
+    op = fn cmd -> MachineStore.operation({:catalog, cmd}, server: ctx.store) end
+    pos = %{"cursor" => "page_24", "archived" => false}
+    assert {:ok, 0} = op.({:page, ctx.source, [], pos, :indexing})
+    assert {:ok, %{changed: 1, reads: 1}} = repair(ctx, [row(ctx)])
+    assert {:ok, %{cursor: ^pos, coverage: "indexing"}} = op.({:progress, ctx.source})
+    assert {:ok, %{changed: 0, reads: 0}} = repair(ctx, [])
+    [req] = File.stream!(Path.join(ctx.source.dir, "requests")) |> Enum.map(&Jason.decode!/1)
+    assert req["method"] == "thread/list"
+    assert req["params"]["includedThreadIds"] == [@id]
+    assert req["params"]["currentAccountOnly"] and req["params"]["archived"] == false
+    assert req["params"]["cursor"] == nil
+  end
+
+  test "a rollout Codex keeps writing while it is looked up registers at once", ctx do
+    File.write!(Path.join(ctx.source.dir, "grow"), ctx.rollout)
+    assert {:ok, %{changed: 1, reads: 1}} = repair(ctx, [row(ctx)])
+
+    assert [_] =
+             File.read!(Path.join(ctx.source.dir, "requests")) |> String.split("\n", trim: true)
+  end
+
+  test "a rollout missing from the native index stays pending, never failing the agent",
+       ctx do
+    assert {:ok, %{changed: 0} = missing} = repair(ctx, [])
+    refute Map.has_key?(missing, :coverage)
+    assert {:ok, %{changed: 0}} = repair(ctx, [%{row(ctx) | "id" => @other}])
+
+    assert {:ok, %{coverage: [%{state: "indexing"}]}} =
+             MachineStore.operation({:catalog, {:list, ctx.source, %{}}}, server: ctx.store)
+
+    assert {:ok, %{changed: 1}} = repair(ctx, [row(ctx)])
+
+    assert {:ok, %{rows: [_]}} =
+             MachineStore.operation({:catalog, {:list, ctx.source, %{}}}, server: ctx.store)
+  end
+end

@@ -5,15 +5,79 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   `:ok`, `{:ok, value}` or `{:error, reason}`; none raises on what the
   database says.
 
-  Schema v1 holds one table, `coding_agent_marks`: one row per coding agent
-  whose last run here failed to sign in (M98 D10), with the stat of the
-  agent's sign-in file when it was marked (its size, mtime and inode, never
-  its bytes) so a later check can tell the file changed.
+  The original `coding_agent_marks` table holds sign-in file metadata
+  (size, mtime and inode, never the file contents). The ordered migrations
+  below also own the executor identity, workspace reservations, native
+  session index, turns, decision receipts and machine-local project evidence.
+  The home stores the separate routing and delivery projection.
   """
 
-  alias Exqlite.Sqlite3
+  import FermixCore.StoreSql, only: [execute: 3, query_all: 3]
 
-  @schema_version 1
+  alias Exqlite.Sqlite3
+  alias FermixCore.Coding.Store.Schema
+  alias FermixCore.StoreFloor
+
+  # Each migration: its version, the floor it adds (`StoreFloor`: the
+  # migration an engine must know to read this store once it ran, or 0 when
+  # an older engine reads past it) and its DDL. 1, the sign-in marks, is the
+  # first schema and sets none. 2 is the ledger move: one-shot runs, their
+  # reservations and their fences live here from then on, and an engine from
+  # before it would run from the ledger memory.db kept and never see a run
+  # started after it, so it must find Code unavailable here: floor 2. 3-17
+  # add tables, columns with a default or none, indexes and triggers that an
+  # engine knowing 2 reads past, and all of them first ship with 2, so no
+  # released engine knows 2 without them. 18 adds the boot a writer's
+  # process group was started in, a column with no default that an engine
+  # without it never reads. 19 makes the floor table itself. 20 adds the
+  # provider's own words for a turn's failure, a column with no default that
+  # an engine without it never reads: floor 0. 21 adds the vendor's own
+  # names for its models, a table an engine without it never reads: floor 0.
+  # 22 marks another app's hold quiet, a column whose default reads as the
+  # working hold an engine without it assumes for every hold: floor 0. 23
+  # marks a title as the owner's, a column with a default an engine without
+  # it never reads, which reads the title from the owner's filing as
+  # before: floor 0. 24 marks when Fermix last named a session in its CLI, a
+  # column with no default that an engine without it never reads, which
+  # reads the CLI's own write of the name as another app's as before:
+  # floor 0. 25 keeps each session's Git state, a column with no default
+  # that an engine without it never reads: floor 0. 26 keys sessions,
+  # sources, preferences and discovery without the CLI's account, merging
+  # the rows a session had under two accounts; an engine without it asks
+  # for the account column it dropped: floor 26. 27 keeps the Ultracode
+  # position a turn ran with, a column with no default that an engine
+  # without it never reads: floor 0.
+  @migrations [
+    {2, 2, &Schema.device/0},
+    {3, 0, &Schema.catalog/0},
+    {4, 0, &Schema.link/0},
+    {5, 0, &Schema.execution/0},
+    {6, 0, &Schema.permissions/0},
+    {7, 0, &Schema.project_receipts/0},
+    {8, 0, &Schema.details/0},
+    {9, 0, &Schema.handoffs/0},
+    {10, 0, &Schema.reviews/0},
+    {11, 0, &Schema.briefs/0},
+    {12, 0, &Schema.native_outcomes/0},
+    {13, 0, &Schema.row_changes/0},
+    {14, 0, &Schema.login_status/0},
+    {15, 0, &Schema.config_reviews/0},
+    {16, 0, &Schema.folder_grants/0},
+    {17, 0, &Schema.coverage_reason/0},
+    {18, 0, &Schema.boot_identity/0},
+    {19, 0, &StoreFloor.schema/0},
+    {20, 0, &Schema.vendor_message/0},
+    {21, 0, &Schema.model_labels/0},
+    {22, 0, &Schema.quiet_hold/0},
+    {23, 0, &Schema.owner_titles/0},
+    {24, 0, &Schema.rename_marks/0},
+    {25, 0, &Schema.git_state/0},
+    {26, 26, &Schema.any_account/0},
+    {27, 0, &Schema.ultracode/0}
+  ]
+  @schema_version elem(List.last(@migrations), 0)
+  @floors Map.new([{1, 0} | Enum.map(@migrations, fn {v, floor, _ddl} -> {v, floor} end)])
+  @known_versions @floors |> Map.keys() |> Enum.sort()
 
   @schema_sql """
   CREATE TABLE IF NOT EXISTS coding_agent_marks (
@@ -25,13 +89,86 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   );
   """
 
+  @doc """
+  `:ok` when this engine may read the store: every floor it holds names a
+  migration this engine knows (`StoreFloor`). Any other store a newer engine
+  left is refused before anything touches it, even by a standalone check, as
+  `{:store_too_new, "coding.db", floor}`.
+  """
+  @spec readable(term()) :: :ok | {:error, term()}
+  def readable(conn), do: StoreFloor.check(conn, "coding.db", @known_versions)
+
   @doc "The schema version this module writes."
   @spec schema_version() :: pos_integer()
   def schema_version, do: @schema_version
 
-  @doc "Creates the schema (each statement safe to run again)."
-  @spec create_schema(term()) :: :ok | {:error, term()}
-  def create_schema(conn), do: Sqlite3.execute(conn, @schema_sql)
+  @doc "Each migration this engine knows, with the floor it adds (`StoreFloor`)."
+  @spec migration_floors() :: %{pos_integer() => non_neg_integer()}
+  def migration_floors, do: @floors
+
+  @doc """
+  Advance an empty or v1 file without recreating its installation identity,
+  and record the floors this engine's migrations add, all in the caller's one
+  transaction, on a store the caller found `readable/1` before it wrote
+  anything.
+  """
+  @spec migrate(term()) :: :ok | {:error, term()}
+  def migrate(conn) do
+    with :ok <- Sqlite3.execute(conn, @schema_sql),
+         :ok <- execute(conn, "INSERT OR IGNORE INTO schema_migrations VALUES (1)", []),
+         {:ok, versions} <- query_all(conn, "SELECT version FROM schema_migrations", []),
+         :ok <- advance(conn, versions),
+         :ok <- StoreFloor.record(conn, StoreFloor.required(@floors)) do
+      verify_identity(conn)
+    end
+  end
+
+  defp advance(conn, versions) do
+    pending = Enum.reject(@migrations, fn {v, _floor, _ddl} -> [v] in versions end)
+
+    result =
+      Enum.reduce_while(pending, :ok, fn {v, _floor, ddl}, :ok ->
+        case install(conn, v, ddl.()) do
+          :ok -> {:cont, :ok}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+      end)
+
+    if result == :ok and pending != [], do: references(conn), else: result
+  end
+
+  # Migrations run with foreign keys off, so a table others reference can be
+  # rebuilt (26) without cascading deletes; before they commit, every
+  # reference must still hold.
+  defp references(conn) do
+    case query_all(conn, "PRAGMA foreign_key_check", []) do
+      {:ok, []} -> :ok
+      {:ok, [first | _]} -> {:error, {:foreign_key_check, first}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp install(conn, version, schema) do
+    with :ok <- Sqlite3.execute(conn, schema) do
+      execute(conn, "INSERT INTO schema_migrations VALUES (?)", [version])
+    end
+  end
+
+  defp verify_identity(conn) do
+    case executor_id(conn) do
+      {:ok, _id} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @spec executor_id(term()) :: {:ok, String.t()} | {:error, term()}
+  def executor_id(conn) do
+    case query_all(conn, "SELECT executor_id FROM coding_executor WHERE singleton=1", []) do
+      {:ok, [["ex_" <> suffix = id]]} when byte_size(suffix) == 32 -> {:ok, id}
+      {:ok, _rows} -> {:error, :invalid_executor_identity}
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   @doc "Every mark, keyed by agent."
   @spec marks(term()) :: {:ok, %{String.t() => map()}} | {:error, term()}
@@ -75,14 +212,6 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     end)
   end
 
-  @doc "Records the schema version as applied."
-  @spec record_version(term()) :: :ok | {:error, term()}
-  def record_version(conn) do
-    execute(conn, "INSERT OR IGNORE INTO schema_migrations(version) VALUES (?1)", [
-      @schema_version
-    ])
-  end
-
   # --- rows ---------------------------------------------------------------------
 
   defp collect([], acc), do: {:ok, acc}
@@ -121,42 +250,6 @@ defmodule FermixCore.Harness.MachineStore.Sql do
       {:ok, %{} = stat} -> {:ok, stat}
       {:ok, _other} -> {:error, :not_a_stat}
       {:error, error} -> {:error, Exception.message(error)}
-    end
-  end
-
-  # --- statements -----------------------------------------------------------------
-
-  defp query_all(conn, sql, params) do
-    with_statement(conn, sql, fn stmt ->
-      with :ok <- bind(stmt, params), do: Sqlite3.fetch_all(conn, stmt)
-    end)
-  end
-
-  defp execute(conn, sql, params) do
-    with_statement(conn, sql, fn stmt ->
-      with :ok <- bind(stmt, params), do: step_result(Sqlite3.step(conn, stmt))
-    end)
-  end
-
-  defp bind(_stmt, []), do: :ok
-  defp bind(stmt, params), do: Sqlite3.bind(stmt, params)
-
-  defp step_result(:done), do: :ok
-  defp step_result(:busy), do: {:error, :busy}
-  defp step_result({:row, _row}), do: :ok
-  defp step_result({:error, reason}), do: {:error, reason}
-
-  defp with_statement(conn, sql, fun) do
-    case Sqlite3.prepare(conn, sql) do
-      {:ok, stmt} -> release_after(conn, stmt, fun.(stmt))
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp release_after(conn, stmt, result) do
-    case Sqlite3.release(conn, stmt) do
-      :ok -> result
-      {:error, reason} -> {:error, reason}
     end
   end
 end

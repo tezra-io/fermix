@@ -18,9 +18,11 @@ defmodule FermixChannels.Desktop.CompanionPump do
   trust: the trust the desktop's own `companion.sock` gave the one process it
   carries, the owner's app, which the desktop placed with the same resolver
   before it opened the channel. Nothing else crosses the tunnel. The one
-  option it changes is the attachment inbox, which it starts the connection
-  without: the app writes its files on the desktop, where the primary's inbox
-  is not, so the hello offers no attachments (companion protocol 7).
+  option it changes is file intake, which it starts the connection without
+  (`takes_files: false`): the app writes its files on the desktop, where the
+  primary's inbox is not, so the hello offers no attachments (companion
+  protocol 7). The inbox stays, so Code history still knows the names of
+  the store's copies and never sends their paths.
 
   A phone's list channel (`kind: :phone`, M85 E4) changes three more: the
   connection serves the lists scope (`scope: :lists`), its edits are made via
@@ -76,6 +78,8 @@ defmodule FermixChannels.Desktop.CompanionPump do
       supervisor: Keyword.fetch!(opts, :supervisor),
       socket_dir: Keyword.fetch!(opts, :socket_dir),
       kind: Keyword.get(opts, :kind, :desktop),
+      code_pairing: Keyword.get(opts, :code_pairing),
+      scope: Keyword.get(opts, :scope, :all),
       session: Keyword.get(opts, :session),
       line_bound: line_bound,
       client: nil,
@@ -232,16 +236,26 @@ defmodule FermixChannels.Desktop.CompanionPump do
 
   # A phone's list channel serves the lists and the trips, its edits made via
   # the phone, and its session hears when it draws them (moduledoc).
+  defp for_kind(connection_opts, %{scope: :code} = state),
+    do:
+      Keyword.merge(connection_opts,
+        scope: :code,
+        code_pairing: state.code_pairing,
+        code_device: {state.kind, state.device_id}
+      )
+
   defp for_kind(connection_opts, %{kind: :phone, session: session}) when is_pid(session),
     do: Keyword.merge(connection_opts, scope: :lists, made_via: "phone", draws_to: session)
 
-  defp for_kind(connection_opts, %{kind: :desktop}), do: connection_opts
+  defp for_kind(connection_opts, %{kind: :desktop, device_id: id}),
+    do: Keyword.put(connection_opts, :code_device, {:desktop, id})
 
   # The desktop's app writes its files on the desktop, which the primary's
   # inbox is not on, so the connection offers it no attachments.
   defp start_connection(supervisor, connection_opts, server) do
     spec =
-      {Connection, connection_opts |> Keyword.put(:socket, server) |> Keyword.put(:inbox, nil)}
+      {Connection,
+       connection_opts |> Keyword.put(:socket, server) |> Keyword.put(:takes_files, false)}
 
     with {:ok, connection} <- DynamicSupervisor.start_child(supervisor, spec),
          :ok <- hand_over(server, connection, supervisor) do

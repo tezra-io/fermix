@@ -26,7 +26,9 @@ defmodule FermixChannels.Companion.Inbox do
   `discard/2` removes a file whose `attach_file` was refused before it was
   read (a connection not placed as the owner's, an engine in the device
   role). `describe_error/1` is the engine's sentence for every refusal, for
-  the `error` that answers a refused `attach_file`.
+  the `error` that answers a refused `attach_file`. `copy/2` gives a Code
+  message (`coding_turn.attach_ids`) its own copy of a stored file, made by
+  the store as a chat turn's is.
   """
 
   use GenServer
@@ -83,6 +85,17 @@ defmodule FermixChannels.Companion.Inbox do
   @spec discard(GenServer.server(), String.t()) :: :ok
   def discard(server, attach_id) when is_binary(attach_id),
     do: GenServer.call(server, {:discard, attach_id}, @call_timeout_ms)
+
+  @doc """
+  A new copy of the file `attach_id` names, for a Code message: the media
+  store's descriptor with the `path` of a file the caller owns and removes
+  (`MediaStore.materialize_attachment/2`). `{:error, :unknown_attachment}`
+  once the store no longer holds it, `{:error, :store_not_running}` while no
+  store runs.
+  """
+  @spec copy(GenServer.server(), String.t()) :: {:ok, map()} | {:error, term()}
+  def copy(server, attach_id) when is_binary(attach_id),
+    do: GenServer.call(server, {:copy, attach_id}, @call_timeout_ms)
 
   @doc """
   The engine's sentence for why an `attach_file` was refused, at most 512
@@ -162,6 +175,9 @@ defmodule FermixChannels.Companion.Inbox do
   def handle_call({:take, attachment}, _from, state),
     do: {:reply, take_file(attachment, state), state}
 
+  def handle_call({:copy, attach_id}, _from, state),
+    do: {:reply, copy_attachment(attach_id, state.store), state}
+
   def handle_call({:discard, attach_id}, _from, state) do
     :ok = remove_named(attach_id, state)
     {:reply, :ok, state}
@@ -200,6 +216,12 @@ defmodule FermixChannels.Companion.Inbox do
          :ok <- store_running(state.store) do
       MediaStore.import_file(state.store, Path.join(state.dir, attach_id), spec(attachment))
     end
+  catch
+    :exit, {:noproc, {GenServer, :call, _args}} -> {:error, :store_not_running}
+  end
+
+  defp copy_attachment(attach_id, store) do
+    with :ok <- store_running(store), do: MediaStore.materialize_attachment(store, attach_id)
   catch
     :exit, {:noproc, {GenServer, :call, _args}} -> {:error, :store_not_running}
   end

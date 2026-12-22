@@ -170,6 +170,7 @@ defmodule FermixCore.Capabilities.BuiltinTest do
                # Every row of a list is the owner's own (MILESTONE_85 §11).
                "checklist_edit",
                "checklist_read",
+               "coding_brief",
                # Changes and reads the owner's own window on their call (M119 §12).
                "computer_task",
                "content_search",

@@ -36,6 +36,7 @@ defmodule FermixCore.Management.Lifecycle do
   alias Fermix.CLI.Service
   alias Fermix.CLI.Service.Systemd
   alias FermixCore.BuildInfo
+  alias FermixCore.Management.CodeRestart
 
   require Logger
 
@@ -47,7 +48,7 @@ defmodule FermixCore.Management.Lifecycle do
   @shutdown_delay_ms 150
 
   @type lease :: %{lease_id: String.t(), ttl_ms: pos_integer()}
-  @type lease_error :: :lease_expired | :unknown_lease
+  @type lease_error :: :lease_expired | :unknown_lease | :busy
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) when is_list(opts) do
@@ -61,8 +62,13 @@ defmodule FermixCore.Management.Lifecycle do
   @doc "Opens the single drain window. `{:error, :busy}` when one is already open."
   @spec prepare(keyword()) :: {:ok, lease()} | {:error, :busy}
   def prepare(opts \\ []) when is_list(opts) do
-    GenServer.call(server(opts), :prepare)
+    GenServer.call(server(opts), {:prepare, :ordinary})
   end
+
+  @spec prepare_restart(:preview | {atom(), String.t()}, keyword()) ::
+          {:ok, map()} | {:error, :busy}
+  def prepare_restart(mode, opts) when is_list(opts),
+    do: GenServer.call(server(opts), {:prepare, mode})
 
   @doc "Commits the prepared drain by running the daemon shutdown path."
   @spec commit(String.t(), keyword()) ::
@@ -89,6 +95,7 @@ defmodule FermixCore.Management.Lifecycle do
     {:ok,
      %{
        lease: nil,
+       coding: CodeRestart.new(opts),
        elapsed: [],
        lease_ttl_ms: Keyword.get(opts, :lease_ttl_ms, @default_lease_ttl_ms),
        shutdown: Keyword.get(opts, :shutdown, default_stopper())
@@ -98,19 +105,15 @@ defmodule FermixCore.Management.Lifecycle do
   @impl true
   def handle_call(:prepared?, _from, state), do: {:reply, state.lease != nil, state}
 
-  def handle_call(:prepare, _from, %{lease: nil} = state) do
-    lease_id = mint_lease_id()
-    timer = Process.send_after(self(), {:lease_expired, lease_id}, state.lease_ttl_ms)
-
-    Logger.info(
-      "Management lifecycle drain prepared: lease=#{lease_id} ttl_ms=#{state.lease_ttl_ms}"
-    )
-
-    lease = %{lease_id: lease_id, ttl_ms: state.lease_ttl_ms, timer: timer}
-    {:reply, {:ok, public_lease(lease)}, %{state | lease: lease}}
+  def handle_call({:prepare, mode}, _from, %{lease: nil} = state) do
+    case CodeRestart.prepare(state.coding, mode) do
+      {:lease, held} -> open_lease(state, held)
+      {:ok, answer, coding} -> {:reply, {:ok, answer}, %{state | coding: coding}}
+      {:error, :busy} -> {:reply, {:error, :busy}, state}
+    end
   end
 
-  def handle_call(:prepare, _from, state), do: {:reply, {:error, :busy}, state}
+  def handle_call({:prepare, _}, _from, state), do: {:reply, {:error, :busy}, state}
 
   def handle_call({:release, lease_id, outcome}, _from, state) do
     case state.lease do
@@ -119,10 +122,36 @@ defmodule FermixCore.Management.Lifecycle do
     end
   end
 
+  defp open_lease(state, held) do
+    lease_id = mint_lease_id()
+    timer = Process.send_after(self(), {:lease_expired, lease_id}, state.lease_ttl_ms)
+
+    Logger.info(
+      "Management lifecycle drain prepared: lease=#{lease_id} ttl_ms=#{state.lease_ttl_ms}"
+    )
+
+    lease = %{lease_id: lease_id, ttl_ms: state.lease_ttl_ms, timer: timer, held: held}
+    {:reply, {:ok, public_lease(lease)}, %{state | lease: lease}}
+  end
+
   @impl true
   def handle_info({:lease_expired, lease_id}, %{lease: %{lease_id: lease_id}} = state) do
+    CodeRestart.release(state.coding, state.lease.held)
     Logger.info("Management lifecycle drain lease expired, daemon resumed: lease=#{lease_id}")
     {:noreply, %{state | lease: nil, elapsed: remember(state.elapsed, lease_id)}}
+  end
+
+  def handle_info({:coding_drained, rev}, state),
+    do: {:noreply, %{state | coding: CodeRestart.drained(state.coding, rev)}}
+
+  def handle_info({:DOWN, ref, :process, _, _}, %{coding: %{pending: %{monitor: ref}}} = state) do
+    Logger.warning("Deferred restart cancelled because the coding ledger restarted")
+    {:noreply, %{state | coding: CodeRestart.clear(state.coding)}}
+  end
+
+  def handle_info({:coding_restart_failed, _reason}, state) do
+    Logger.error("A deferred restart lost its coding hold")
+    {:noreply, %{state | coding: CodeRestart.clear(state.coding)}}
   end
 
   def handle_info({:lease_expired, _stale_lease_id}, state), do: {:noreply, state}
@@ -225,9 +254,26 @@ defmodule FermixCore.Management.Lifecycle do
 
   defp release(state, lease, outcome) do
     Process.cancel_timer(lease.timer)
-    :ok = run_outcome(state, lease, outcome)
-    reply = {:ok, %{lease_id: lease.lease_id, status: outcome}}
+    reply = finish(state, lease, outcome)
     {:reply, reply, %{state | lease: nil}}
+  end
+
+  defp finish(state, lease, outcome) do
+    release =
+      case outcome do
+        :committed -> CodeRestart.commit(state.coding, lease.held)
+        :cancelled -> CodeRestart.cancel(state.coding, lease.held)
+      end
+
+    case release do
+      :ok ->
+        :ok = run_outcome(state, lease, outcome)
+        {:ok, %{lease_id: lease.lease_id, status: outcome}}
+
+      {:error, :busy} ->
+        CodeRestart.release(state.coding, lease.held)
+        {:error, :busy}
+    end
   end
 
   # A committed lease shuts the daemon down; a cancelled one leaves it serving.

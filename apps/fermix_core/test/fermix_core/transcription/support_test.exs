@@ -82,6 +82,24 @@ defmodule FermixCore.Transcription.SupportTest do
       :ok
     end
 
+    test "Code dictation suppresses the transcript and raw provider errors even with capture on" do
+      Application.put_env(:fermix_core, :telemetry, capture_content: true)
+      opts = [session_id: "private_audio", agent: "code_dictation"]
+
+      for outcome <- [{:ok, "private drafting"}, {:error, "provider_error: private drafting"}] do
+        log =
+          ExUnit.CaptureLog.capture_log(fn ->
+            assert ^outcome = Support.with_provider_call(:xai, "stt", opts, fn -> outcome end)
+          end)
+
+        assert_receive {:provider_call, _, %{session_id: "private_audio"} = metadata}
+        assert metadata.content_withheld
+        refute Map.has_key?(metadata, :output)
+        refute inspect(metadata) =~ "private drafting"
+        refute log =~ "private drafting"
+      end
+    end
+
     test "emits a provider call with no token cost and a transcript output preview" do
       Application.put_env(:fermix_core, :telemetry, capture_content: true)
 

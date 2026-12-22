@@ -635,6 +635,15 @@ defmodule FermixCore.Management.ProtocolContractTest do
   # section the daemon publishes with none is one an app built from the goldens
   # refuses as "not published by this daemon", as the Mac's fake daemon did for
   # `accessories`; said here by name rather than as a shape mismatch.
+  test "the separate coding permissions match the versioned settings fixtures" do
+    for section <- ~w(harness harness_machine) do
+      params = %{"section" => section, "coding_v" => 1}
+      opts = [macos?: true, computer?: false, snapshot: %{fermix_core: [harness: []]}]
+      assert {:ok, actual} = Router.route(request("settings.get", params), opts)
+      assert named_fixture_result("settings_get_code_" <> section) == json(actual)
+    end
+  end
+
   test "every section the daemon publishes has its own settings.get golden" do
     goldens =
       for fixture <- fixtures(@successes),
@@ -2457,6 +2466,7 @@ defmodule FermixCore.Management.ProtocolContractTest do
 
     seams = [
       server_restart: name,
+      coding_store: FermixTestSupport.CodingStore.start!(),
       restart_hold: fn -> nil end,
       restarts_itself: true,
       restart: fn -> :ok end

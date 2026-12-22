@@ -34,6 +34,7 @@ defmodule FermixOpik.Reporter do
     [:fermix, :job, :heal_run_start],
     [:fermix, :job, :heal_run_complete],
     [:fermix, :job, :heal_run_error],
+    [:fermix, :code, :notice],
     [:fermix, :harness, :run_start],
     [:fermix, :harness, :run_complete],
     [:fermix, :harness, :run_error],
@@ -132,6 +133,21 @@ defmodule FermixOpik.Reporter do
   def detach(handler_id \\ @handler_id), do: :telemetry.detach(handler_id)
 
   @spec handle_event([atom()], map(), map(), map()) :: :ok
+  def handle_event(
+        [:fermix, :harness, :run_start] = event,
+        measurements,
+        %{rail: "code"} = meta,
+        %{aggregator: aggregator}
+      ) do
+    Aggregator.record(
+      aggregator,
+      event,
+      measurements,
+      Map.put(meta, :code_owner, self()),
+      DateTime.utc_now()
+    )
+  end
+
   def handle_event(event, measurements, metadata, %{aggregator: aggregator}) do
     Aggregator.record(aggregator, event, measurements, metadata, DateTime.utc_now())
   end

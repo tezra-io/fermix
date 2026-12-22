@@ -22,6 +22,10 @@ defmodule FermixCore.Tools.PlaceSearch.Config do
   @type backend :: :apple_maps | :computer | :brave
   @type t :: %{backend: backend() | nil}
 
+  @doc "Every key the section takes (`Setup.SettingsRegistry`)."
+  @spec config_keys() :: [String.t(), ...]
+  def config_keys, do: @keys
+
   @doc "Every backend a configuration may name, in the order a choice lists them."
   @spec backends() :: [backend()]
   def backends, do: [:apple_maps, :computer, :brave]

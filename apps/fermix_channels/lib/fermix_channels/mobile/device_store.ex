@@ -68,6 +68,7 @@ defmodule FermixChannels.Mobile.DeviceStore do
                   boot_state: nil,
                   device_locked: nil,
                   relay_list_rev: nil,
+                  code_notices: nil,
                   backups: nil
                 ]
 
@@ -90,6 +91,7 @@ defmodule FermixChannels.Mobile.DeviceStore do
             boot_state: :verified | nil,
             device_locked: true | nil,
             relay_list_rev: String.t() | nil,
+            code_notices: 1 | nil,
             backups: boolean() | nil
           }
   end
@@ -114,6 +116,7 @@ defmodule FermixChannels.Mobile.DeviceStore do
     :boot_state,
     :device_locked,
     :relay_list_rev,
+    :code_notices,
     :backups
   ]
   # A row's `platform`, by its kind: what a phone's attestation proved, or the
@@ -129,6 +132,7 @@ defmodule FermixChannels.Mobile.DeviceStore do
   # What only a phone has: its push salt and registration, and what its
   # attestation proved. A desktop row carries none of them.
   @phone_only_fields [
+    :code_notices,
     :apns_key_salt,
     :push_token,
     :push_service,
@@ -145,7 +149,14 @@ defmodule FermixChannels.Mobile.DeviceStore do
   # set, or none.
   @subscription_fields [:push_service, :push_p256dh, :push_auth]
   @registration_fields [:push_token | @subscription_fields]
-  @update_fields [:name, :model, :last_seen, :relay_list_rev, :platform | @registration_fields]
+  @update_fields [
+    :name,
+    :model,
+    :last_seen,
+    :relay_list_rev,
+    :code_notices,
+    :platform | @registration_fields
+  ]
   @relay_list_rev_regex ~r/\A[0-9a-f]{16}\z/
   # last_seen is informational, and every hello records it: a newer value
   # inside this window is not worth a durable, fsync'd rewrite of the store.
@@ -579,6 +590,7 @@ defmodule FermixChannels.Mobile.DeviceStore do
       boot_state: decode_boot_state(row["boot_state"]),
       device_locked: row["device_locked"],
       relay_list_rev: row["relay_list_rev"],
+      code_notices: row["code_notices"],
       backups: row["backups"]
     }
 
@@ -672,9 +684,15 @@ defmodule FermixChannels.Mobile.DeviceStore do
     end
   end
 
+  defp validate_code_notices(v) when v in [nil, 1], do: :ok
+
+  defp validate_code_notices(_),
+    do: {:error, {:invalid_device, :code_notices, :unsupported_version}}
+
   defp validate_phone(attrs) do
     with :ok <- validate_binary32(:apns_key_salt, attrs[:apns_key_salt]),
          :ok <- validate_registration(attrs),
+         :ok <- validate_code_notices(attrs[:code_notices]),
          :ok <- absent_fields(attrs, @desktop_only_fields, :phone_field) do
       validate_attestation_facts(attrs)
     end
@@ -955,6 +973,7 @@ defmodule FermixChannels.Mobile.DeviceStore do
     |> maybe_put("boot_state", encode_atom(device.boot_state))
     |> maybe_put("device_locked", device.device_locked)
     |> maybe_put("relay_list_rev", device.relay_list_rev)
+    |> maybe_put("code_notices", device.code_notices)
     |> maybe_put("backups", device.backups)
   end
 
