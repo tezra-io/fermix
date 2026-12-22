@@ -132,16 +132,19 @@ defmodule FermixCore.Coding.Store.Turn do
   end
 
   defp recover_row(conn, home, actor, id, phase) do
-    {result, release} = interruption(phase)
-    with {:ok, r} <- receipt(conn, home, actor, id), do: settle(conn, r, result, release)
+    {result, release, why} = interruption(phase, "engine_stopped")
+
+    with {:ok, r} <- receipt(conn, home, actor, id),
+         do: settle(conn, Map.put(r, :failure, why), result, release)
   end
 
   # A turn whose owner is gone before it settled, at run time or at boot.
   # One that never left `reserved` was never dispatched, so no writer ever
-  # touched its checkout: it is interrupted and released. A dispatched one
-  # may still have a writer: its outcome is unknown and its roots fenced.
-  defp interruption("reserved"), do: {"interrupted", :release}
-  defp interruption(_dispatched), do: {"unknown", :fence}
+  # touched its checkout: it is interrupted for the reason `unstarted` and
+  # released. A dispatched one may still have a writer: its outcome is
+  # unknown, the worker that ran it lost, and its roots fenced.
+  defp interruption("reserved", unstarted), do: {"interrupted", :release, unstarted}
+  defp interruption(_dispatched, _unstarted), do: {"unknown", :fence, "worker_lost"}
 
   defp abandon(conn, r) do
     sql =
@@ -149,14 +152,15 @@ defmodule FermixCore.Coding.Store.Turn do
 
     case DB.query_all(conn, sql, [r.home, r.actor, r.request_id, r.turn_id]) do
       {:ok, [["settled"]]} -> {:error, :already_terminal}
-      {:ok, [[phase]]} -> abandon(conn, r, interruption(phase))
+      {:ok, [[phase]]} -> abandon(conn, r, interruption(phase, "start_failed"))
       {:ok, []} -> {:error, :unknown_receipt}
       {:error, reason} -> {:error, reason}
     end
   end
 
-  defp abandon(conn, r, {result, release}) do
-    with {:ok, change} <- settle(conn, r, result, release), do: {:ok, {result, change}}
+  defp abandon(conn, r, {result, release, why}) do
+    with {:ok, change} <- settle(conn, Map.put(r, :failure, why), result, release),
+         do: {:ok, {result, change}}
   end
 
   defp begin_turn(conn, claim) do

@@ -2070,7 +2070,8 @@ not known. The computer reads that list while the session is open and on
 track of a turn and cannot yet prove that its agent's process is gone: only
 `open` and `history` are offered. The computer checks on its own, within
 seconds and then at least once a minute, and the row changes once that
-process is gone. Its `last_result` is still `unknown`, with the `failure`
+process is gone. A changed configuration waits for that too: its
+`vendor_config_changed` shows only then. Its `last_result` is still `unknown`, with the `failure`
 beside it, and `turn` and `fork` are offered again: the owner's next message
 continues the session. `folder_unavailable` means the working
 directory is gone from that computer or is one Code never opens, such as the
@@ -2471,8 +2472,10 @@ each `coding_details` entry and on a `warning` item: one of the words
 below (`coding_failure` in `coding.schema.json`), with `failure_message`,
 its sentence, beside it. A stopped turn says who stopped it
 (`owner_stop`, `access_revoked`, or `engine_stopped` when Fermix stopped or
-restarted on that computer while the turn ran), and an `unknown` one what the
-computer lost (`worker_lost`, `cleanup_unconfirmed`, `stop_unconfirmed`). A turn
+restarted on that computer while the turn ran or waited to start), or
+`start_failed` when the computer lost it before the agent started, and an
+`unknown` one what the computer lost (`worker_lost`, `cleanup_unconfirmed`,
+`stop_unconfirmed`): an engine that was killed leaves `worker_lost`. A turn
 whose access the computer's coding database could not check fails
 `store_unavailable`, never `access_changed`. The computer checks access
 again as a turn starts, before it sends the prompt, and before each steer,
@@ -3086,7 +3089,10 @@ Stop does, and records them: each is `stopped` with `failure`
 work is refused `restart_pending` meanwhile. The engine waits up to 10
 seconds for them.
 
-An interrupted engine cannot use a previously saved process ID to stop
+An engine that was killed records nothing. The coding worker it leaves asks
+each agent to end, which ends the commands that agent runs, and ends with
+them; the turn is `unknown` with `failure` `worker_lost` once the engine is
+back. An interrupted engine cannot use a previously saved process ID to stop
 a process. Check group presence without signalling it. If the old group
 could still exist, the workspace remains reserved. Once it is gone the
 outcome can still be `unknown`. Only a matching current sign-in, session,

@@ -595,18 +595,73 @@ defmodule FermixCore.Coding.JournalTest do
 
     assert {:ok, %{restriction: "outcome_unknown", holder: "unknown"} = held} = open.()
     assert held.allowed_actions == ~w(open history)
+    assert held.failure == "worker_lost"
     refute_received {:coding_activity, _, "task", _}
 
     prove(c, 222, {:error, :esrch})
     assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
     assert_received {:coding_activity, _, "task", :unknown}
     assert {:ok, %{restriction: nil, holder: "idle", last_result: "unknown"} = free} = open.()
+    assert free.failure == "worker_lost"
     assert can_continue?({:ok, free}) and "fork" in free.allowed_actions
     assert free.revision > held.revision
 
     next = %{action: "continue", turn_id: "turn2", request_id: "req2", generation: "lease_2"}
     next = Map.merge(c.claim, Map.put(next, :expected_rev, free.revision))
     assert {:ok, {:new, _}} = machine(c, {:turn, {:begin, next}})
+  end
+
+  # A review of the settings cannot be read or approved while the lost turn's
+  # process may still write, so the row names what it waits for first.
+  test "a lost turn's session is unknown before its changed settings ask for a review", c do
+    before_launch = %{c.root => %{}}
+    settings = %{vendor_config: before_launch, fingerprint: Protocol.digest(before_launch)}
+    assert {:ok, {:new, r}} = machine(c, {:turn, {:begin, Map.merge(c.claim, settings)}})
+    assert {:ok, :dispatching} = machine(c, {:dispatch, r.thread_id, r.generation, "lost", 222})
+    bound = {:bound, "session", "model", nil, %{}}
+    assert {:ok, :running} = machine(c, {:turn, {:transition, r, bound}})
+    File.write!(Path.join(c.root, ".mcp.json"), "{}")
+    assert {:ok, 1} = machine(c, {:turn, :recover})
+
+    s = %{home: c.claim.home, owner: "owner"}
+    open = fn -> machine(c, {:catalog, {:open, s, "task"}}) end
+    assert {:ok, %{configuration_pending: true, restriction: "outcome_unknown"} = held} = open.()
+    assert held.allowed_actions == ~w(open history)
+
+    prove(c, 222, {:error, :esrch})
+    assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
+    assert {:ok, %{restriction: "vendor_config_changed"} = free} = open.()
+    assert free.allowed_actions == ~w(open history configuration)
+  end
+
+  # No process of a turn never dispatched touched the checkout. At a start the
+  # engine's own stop ended it; an owner lost while the engine runs never
+  # started it.
+  for {how, op, failure} <- [
+        {"the engine stopped", :recover, "engine_stopped"},
+        {"its owner was lost", :abandon, "start_failed"}
+      ] do
+    test "a turn never dispatched when #{how} says so and holds nothing", c do
+      assert {:ok, {:new, r}} = machine(c, {:turn, {:begin, c.claim}})
+      op = if unquote(op) == :recover, do: :recover, else: {:abandon, r}
+      assert {:ok, _} = machine(c, {:turn, op})
+      assert {:ok, "interrupted"} = machine(c, {:turn, {:state, r}})
+      s = %{home: c.claim.home, owner: "owner"}
+      assert {:ok, %{failure: failure} = task} = machine(c, {:catalog, {:open, s, "task"}})
+      assert failure == unquote(failure)
+      # The CLI never opened a session, so there is none to be held.
+      assert %{last_result: "stopped", restriction: "missing_native_session"} = task
+    end
+  end
+
+  test "a dispatched turn whose owner was lost says its worker was", c do
+    assert {:ok, {:new, r}} = machine(c, {:turn, {:begin, c.claim}})
+    assert {:ok, :dispatching} = machine(c, {:dispatch, r.thread_id, r.generation, "lost", 222})
+    assert {:ok, {"unknown", _change}} = machine(c, {:turn, {:abandon, r}})
+    s = %{home: c.claim.home, owner: "owner"}
+
+    assert {:ok, %{failure: "worker_lost", restriction: "outcome_unknown"}} =
+             machine(c, {:catalog, {:open, s, "task"}})
   end
 
   # The word that frees a session is the release's own, so neither another

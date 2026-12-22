@@ -528,6 +528,13 @@ defmodule FermixCore.Coding.Store.Pages do
 
   defp actions(%{active_turn_id: id}, _) when is_binary(id), do: {nil, ~w(open history cancel)}
 
+  # Only while the process of the turn that got lost may still be at work.
+  # Once it is proven gone the session is free, its last result still
+  # unknown, and the owner's next message continues it. A review its settings
+  # wait for cannot be read or approved before that either.
+  defp actions(%{status: "unknown", last_result: "unknown", holder: "unknown"}, _),
+    do: {"outcome_unknown", ~w(open history)}
+
   # A pending review refuses every launch; reading the history launches nothing.
   defp actions(%{configuration_pending: true}, _),
     do: {"vendor_config_changed", ~w(open history configuration)}
@@ -540,12 +547,6 @@ defmodule FermixCore.Coding.Store.Pages do
 
   defp actions(%{holder: "external", quiet: false}, _),
     do: {"external_writer", ~w(open history notify fork)}
-
-  # Only while the process of the turn that got lost may still be at work.
-  # Once it is proven gone the session is free, its last result still
-  # unknown, and the owner's next message continues it.
-  defp actions(%{status: "unknown", last_result: "unknown", holder: "unknown"}, _),
-    do: {"outcome_unknown", ~w(open history)}
 
   defp actions(_, 0), do: {"missing_native_session", ~w(open update forget)}
 
