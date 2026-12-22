@@ -19,6 +19,23 @@ defmodule FermixCore.Coding.WatcherTest do
     assert :ignore = Watcher.hint(ctx.source, Path.join(ctx.source.dir, "not-a-session"))
   end
 
+  test "a Mac event that says changes were missed asks for a full scan, whatever its path", ctx do
+    folder = Path.join(ctx.source.dir, "orchard")
+    File.mkdir!(folder)
+    file = Path.join(folder, "first.jsonl")
+    File.write!(file, "{}\n")
+    line = &"889092880\t0x00011000=[#{&1}]\t#{&2}"
+
+    for flags <- ~w(mustscansubdirs mustscansubdirs,userdropped mustscansubdirs,kerneldropped
+                    rootchanged) do
+      assert :overflow = Watcher.hint(ctx.source, line.(flags, ctx.source.dir))
+    end
+
+    assert {:ok, seen} = Watcher.hint(ctx.source, line.("created,modified,isfile", file))
+    assert Path.basename(seen) == "first.jsonl"
+    assert :ignore = Watcher.hint(ctx.source, line.("created,isdir", folder))
+  end
+
   test "a CLI history directory that is a link to another tree is never watched", ctx do
     alias_path = Path.join(ctx.root, "alias")
     File.ln_s!(ctx.root, alias_path)

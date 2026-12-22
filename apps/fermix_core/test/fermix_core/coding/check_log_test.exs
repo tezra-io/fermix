@@ -144,6 +144,44 @@ defmodule FermixCore.Coding.CheckLogTest do
     assert log =~ "its sessions answered {:ok, :unchanged}"
   end
 
+  test "session files that cannot be watched are named with the cause, a CLI with none yet is not",
+       ctx do
+    refused = unwatched_log(ctx, {:listener, "Erlang error: :eacces"})
+    assert refused =~ "Code cannot watch claude session files: {:listener, "
+    assert refused =~ ":eacces"
+    refute unwatched_log(ctx, :no_session_directory) =~ "cannot watch"
+  end
+
+  # What the observer logs when the listener's first start answers `reason`.
+  defp unwatched_log(ctx, reason) do
+    store = CodingStore.start!()
+    {:ok, executor} = MachineStore.operation(:executor_id, server: store)
+    test = self()
+    s = %{home: "home", owner: "main", executor_id: executor, vendor: "claude"}
+
+    index =
+      start_supervised!(
+        {Index,
+         name: nil,
+         store: store,
+         enabled?: fn -> true end,
+         linked?: false,
+         source_opts: [claude_config_dir: ctx.home],
+         profile_mark: fn _ -> :initial end,
+         watch: fn _ -> {:error, reason} end,
+         report: fn _, result -> send(test, {:reported, reason, result}) end,
+         scan: fn _, _, _ -> {:ok, %{changed: 0}} end},
+        id: {:index, reason}
+      )
+
+    source = Map.merge(s, %{account_id: "work", generation: "a"})
+
+    capture_log(fn ->
+      assert :ok = Index.activate(source, index)
+      assert_receive {:reported, ^reason, {:ok, _}}, 10_000
+    end)
+  end
+
   # The settings probe behind every options read and Send says the same: the
   # agent, the step, the reason and the time, once, and a fault of the CLI's
   # reads as the CLI's, never as the worker's.

@@ -8,6 +8,10 @@ defmodule FermixCore.Coding.Executor.Watcher do
   alias FermixCore.Harness.Identity
   alias FermixCore.Sandbox.PathPolicy
 
+  # The flags the Mac listener prints when FSEvents could not name every
+  # change (`FSEVENTSBITS` in its common.h): only a full scan finds the rest.
+  @missed ~w(mustscansubdirs userdropped kerneldropped rootchanged)
+
   @spec source(map(), keyword()) :: map()
   def source(s, opts \\ [])
   def source(%{dir: dir} = s, _) when is_binary(dir) and dir != "", do: s
@@ -45,7 +49,7 @@ defmodule FermixCore.Coding.Executor.Watcher do
 
     {:ok, [Port.open({:spawn_executable, exe}, opts)]}
   rescue
-    e in [ArgumentError, ErlangError] -> {:error, {:listener, e.__struct__}}
+    e in [ArgumentError, ErlangError] -> {:error, {:listener, Exception.message(e)}}
   end
 
   @spec close([port()]) :: :ok
@@ -61,7 +65,7 @@ defmodule FermixCore.Coding.Executor.Watcher do
   def hint(source, line) when is_map(source) and is_binary(line) do
     case :binary.split(line, "\t", [:global]) do
       [_id, flags, path] ->
-        if String.contains?(flags, ["MustScanSubDirs", "Dropped", "RootChanged"]),
+        if String.contains?(flags, @missed),
           do: :overflow,
           else: check(source, path)
 
