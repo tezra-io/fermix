@@ -1353,6 +1353,9 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     assert %{"activity" => "needs_answer", "needs_input" => true} = view = detail(ctx.phone, id)
     refute "fork" in view["allowed_actions"]
+    # Its choices wait for the turn, which is what the refusal says.
+    choices = request(ctx.phone, "options", Map.take(view, ~w(task_id agent folder_id)))
+    assert {:error, :turn_active} = Service.call(ctx.phone, choices)
   end
 
   # Codex opens the first session with thread/start and a fork with

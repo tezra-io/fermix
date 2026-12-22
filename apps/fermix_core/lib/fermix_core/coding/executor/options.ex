@@ -243,7 +243,7 @@ defmodule FermixCore.Coding.Executor.Options do
   defp target(s, %{"task_id" => id} = req) do
     with {:ok, task} <- catalog(s, {:open, s, id}),
          true <- task.agent == req["agent"] and task.folder_id == req["folder_id"],
-         true <- task.holder != "managed",
+         :ok <- between_turns(task),
          :ok <- Folders.recheck(task, s, s.opts),
          {:ok, folder} <- catalog(s, {:folder, s, task.folder_id}) do
       {:ok, Map.put(task, :folder_revision, folder.revision)}
@@ -267,6 +267,9 @@ defmodule FermixCore.Coding.Executor.Options do
       {:error, reason} -> {:error, reason}
     end
   end
+
+  defp between_turns(%{holder: "managed"}), do: {:error, :turn_active}
+  defp between_turns(_task), do: :ok
 
   @doc """
   The CLI's login on the same worker and profile used to prepare the
