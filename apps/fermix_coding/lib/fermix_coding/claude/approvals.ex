@@ -330,8 +330,10 @@ defmodule FermixCoding.Claude.Approvals do
 
   defp rules(_, _), do: []
 
+  # Taking a rule also allows this whole call, which can hold more than the
+  # rule names, such as other commands chained to it: the label says both.
   defp suggestion(_, rule, "session", update),
-    do: {"allow_session", "Allow #{rule} for this session", update}
+    do: {"allow_session", "Allow this, and allow #{rule} for this session", update}
 
   # Where a rule is saved is said in plain words, as its impact is: an app
   # shows them as given and names the computer itself.
@@ -360,7 +362,7 @@ defmodule FermixCoding.Claude.Approvals do
       "revoke" => "Remove the matching rule in Claude Code permissions at the same scope."
     }
 
-    {"save_rule", "Always allow #{rule} #{where}", update, details}
+    {"save_rule", "Allow this, and always allow #{rule} #{where}", update, details}
   end
 
   @doc """

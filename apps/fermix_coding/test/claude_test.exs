@@ -1109,7 +1109,9 @@ defmodule FermixCoding.ClaudeTest do
     assert outcome.(denied, aborted) == "interrupted"
   end
 
-  test "a saved rule says in plain words where it applies" do
+  # The answer also allows this whole call, which can hold more than the rule
+  # names, such as other commands chained to it.
+  test "a saved rule says it allows the call too, and in plain words where it applies" do
     {s, _} = running()
 
     shown =
@@ -1125,10 +1127,10 @@ defmodule FermixCoding.ClaudeTest do
       end
 
     assert Enum.map(shown, & &1["label"]) == [
-             "Always allow make test in this project",
-             "Always allow make test in this project for everyone",
-             "Always allow make test in all your projects",
-             "Allow make test for this session"
+             "Allow this, and always allow make test in this project",
+             "Allow this, and always allow make test in this project for everyone",
+             "Allow this, and always allow make test in all your projects",
+             "Allow this, and allow make test for this session"
            ]
 
     # The app shows where a saved rule goes as given, naming the computer itself.
