@@ -43,7 +43,17 @@ defmodule FermixCore.Setup.WizardTest do
     end
   end
 
+  # Sections of this computer's machine.toml that a save here applies to app env.
+  # A save takes each one it did not change from that file
+  # (`ConfigStore.save_changes/3`), so an answer that only repeats what an
+  # earlier test left in app env is no change, and the empty home's default is
+  # saved in its place. Every test starts from the empty home's own.
+  @machine_sections [:computer_use, :computer_history, :computer, :harness, :browser]
+
   setup do
+    machine_sections =
+      Enum.map(@machine_sections, &{&1, Application.fetch_env(:fermix_core, &1)})
+
     providers = Application.fetch_env(:fermix_core, :providers)
     # Every save applies its sandbox to app env, and a provider key answer adds
     # a keyring-backed `[sandbox.env]` allow entry under the stub writer.
@@ -72,6 +82,7 @@ defmodule FermixCore.Setup.WizardTest do
     System.put_env("FERMIX_HOME", tmp_home)
     FermixTestSupport.SecretWriterStub.reset()
     Application.put_env(:fermix_core, :secret_writer, FermixTestSupport.SecretWriterStub)
+    Enum.each(@machine_sections, &Application.put_env(:fermix_core, &1, []))
     Application.put_env(:fermix_core, :providers, [])
     Application.put_env(:fermix_core, :tools, [])
     Application.delete_env(:fermix_channels, :telegram)
@@ -105,6 +116,7 @@ defmodule FermixCore.Setup.WizardTest do
     Application.put_env(:fermix_core, :agent, name: "fermix")
 
     on_exit(fn ->
+      Enum.each(machine_sections, fn {key, value} -> restore_env(:fermix_core, key, value) end)
       restore_env(:fermix_core, :providers, providers)
       restore_env(:fermix_core, :sandbox, sandbox)
       restore_env(:fermix_core, :tools, tools)
@@ -3431,16 +3443,6 @@ defmodule FermixCore.Setup.WizardTest do
   # writes the machine tables it changed and nothing else of the machine
   # file: every other is the file's at save time, and so is what runs.
   describe "a page that went stale" do
-    setup do
-      saved =
-        for key <- [:computer, :computer_history, :computer_use],
-            do: {key, Application.fetch_env(:fermix_core, key)}
-
-      on_exit(fn ->
-        Enum.each(saved, fn {key, value} -> restore_env(:fermix_core, key, value) end)
-      end)
-    end
-
     test "never turns a machine switch back on, loosens the sandbox or starts the recorder" do
       home = System.get_env("FERMIX_HOME")
 
