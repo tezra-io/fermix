@@ -209,8 +209,12 @@ defmodule FermixCore.Coding.ProtocolTest do
     for {type, op} <- [
           {"coding_options", "read"},
           {"coding_review_options", "read"},
+          {"coding_review_preview", "change"},
           {"coding_turn", "start"},
-          {"coding_check", "change"}
+          {"coding_continue", "change"},
+          {"coding_check", "change"},
+          {"coding_refresh", "change"},
+          {"coding_permission", "change"}
         ] do
       assert {:ok, %{}} = Route.call(scope, Map.put(update, "type", type))
       assert_received {:sent, ^op, deadline}

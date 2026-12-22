@@ -107,12 +107,13 @@ defmodule FermixCore.Coding.SessionLimitTest do
   # A linked computer stops a request at the deadline its home gives it, so
   # one that may ask Codex (`Options.deadline_ms/0`) covers each wait of a
   # Send: the version (5 s), the account check's whole session, the settings
-  # probe's with its models on one page, and a kept session's unload (30 s).
+  # probe's with its models on one page, then all three again once a kept
+  # session unloaded (30 s).
   test "a Send's deadline on a linked computer covers every wait before its launch", ctx do
     Host.check("codex", ctx.opts)
     account = launched("codex").timeout_ms
     probe = CodexRPC.session_ms(4, 1)
-    assert Options.deadline_ms() > 5_000 + account + probe + 30_000
+    assert Options.deadline_ms() > 2 * (5_000 + account + probe) + 30_000
   end
 
   # initialize, two config reads, up to five model pages, then the session

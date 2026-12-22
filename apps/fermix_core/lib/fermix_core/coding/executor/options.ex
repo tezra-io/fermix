@@ -34,9 +34,10 @@ defmodule FermixCore.Coding.Executor.Options do
   # A linked computer stops a request at its deadline (`Computers.Invocation`,
   # 30 s unless the home names one). One that may ask the CLI covers a whole
   # Send with each wait at its limit: the CLI's version (5 s), the account
-  # check (45 s), the settings probe with its model list on one page (75 s)
-  # and a kept session's unload (30 s), then the store.
-  @deadline_ms 180_000
+  # check (45 s) and the settings probe with its model list on one page
+  # (85 s), all twice when a kept session must unload in between (30 s),
+  # then the store.
+  @deadline_ms 330_000
 
   @doc "The deadline a home gives a request that may ask the CLI on a linked computer."
   @spec deadline_ms() :: pos_integer()
@@ -387,7 +388,9 @@ defmodule FermixCore.Coding.Executor.Options do
   end
 
   # The row the session runs, and the effort of that row its latest Fermix
-  # turn was sent, which a Send that names no model keeps. Several rows can
+  # turn was sent, which a Send that names no model keeps. One sent for
+  # another model, which the owner has since left in the terminal, says
+  # nothing of this one. Several rows can
   # run one model, as Claude Code's default row and that model's own do: the
   # one the owner picked comes first, then any but the default, whose model
   # can change.
@@ -395,7 +398,8 @@ defmodule FermixCore.Coding.Executor.Options do
     rows = Enum.filter(rows, &runs?(&1, [name]))
     row = Enum.find(rows, &(&1.model == t[:sent_model])) || Enum.find(rows, &(not &1.default))
     row = row || List.first(rows)
-    {row, if(row && t[:sent_effort] in row.efforts, do: t.sent_effort)}
+    kept? = row && runs?(row, [t[:sent_model]]) && t[:sent_effort] in row.efforts
+    {row, if(kept?, do: t.sent_effort)}
   end
 
   defp running(_rows, _t), do: {nil, nil}

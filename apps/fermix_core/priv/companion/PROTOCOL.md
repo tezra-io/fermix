@@ -2302,7 +2302,8 @@ session's model (`coding_options` only: a review has none) are never
 newest version of each model line stays on top.
 For a session, `effective_model_id` is the `id` of the row it runs, absent
 when no row runs its model, and `effective_effort_id` the `id` of that
-row's effort its latest Fermix turn was sent, absent when it was sent none:
+row's effort its latest Fermix turn was sent, absent when it was sent none
+or the session has changed model in the terminal since:
 an app checks that row and effort in its menu, and draws nothing checked
 for an absent one. They are the same on every device. To change only the
 effort send the new `effort_id` with that `model_id`. A Send without a
@@ -2380,13 +2381,13 @@ switches the CLI's account itself.
 Codex asks OpenAI for its account over the network, which can take many
 seconds. An options read, a Send and a review take its last ready answer
 while the sign-in file on that computer is unchanged, and ask again once
-it changed, once a turn or a check found Codex signed out, or when no
-file holds the sign-in. `coding_check` and `coding_refresh` always ask,
-and Claude Code is always asked. When Codex is asked, its account and
+or the Codex program changed, once a turn or a check found Codex signed
+out, or when no file holds the sign-in. `coding_check`, `coding_refresh`
+and `coding_continue` always ask, and Claude Code is always asked. When Codex is asked, its account and
 each page of its models may take up to 30 seconds. A request that may ask
 an agent (`coding_continue`, `coding_check`, `coding_refresh`,
 `coding_options`, `coding_permission`, `coding_turn`,
-`coding_review_options`, `coding_review_preview`) can take up to 180
+`coding_review_options`, `coding_review_preview`) can take up to 330
 seconds on a linked computer, so keep it pending that long before calling
 it lost.
 

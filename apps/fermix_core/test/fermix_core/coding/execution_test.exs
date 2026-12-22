@@ -576,17 +576,21 @@ defmodule FermixCore.Coding.ExecutionTest do
   # CLI is `script` and whose options and launch take the real path: Claude
   # Code's settings, as `get_settings` answers, carry what the project's
   # local settings file says. Returns the client and the session's row.
-  defp claude_listed(ctx, owners, script, hold \\ %{holder: "idle"}) do
-    s = ctx.phone
-    {_, grant} = draft(s)
-    assert {:ok, _} = Service.call(s, grant)
+  # What the store reads of the terminal's Claude session, as a scan lists it.
+  defp list_thread(ctx, hold) do
     {:ok, rows} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
     source = Enum.find(rows, &(&1.vendor == "claude"))
     {:ok, folder} = Folders.folder(ctx.project, source, ctx.opts)
     record = Map.merge(folder, %{native_id: "thread-a", agent: "claude", source: "cli"})
-    record = Map.merge(record, Map.put(hold, :updated_at, 1))
-    page = {:catalog, {:page, source, [record], nil, :complete}}
-    assert {:ok, 1} = MachineStore.operation(page, server: ctx.store)
+    page = {:catalog, {:page, source, [Map.merge(record, hold)], nil, :complete}}
+    assert {:ok, _} = MachineStore.operation(page, server: ctx.store)
+  end
+
+  defp claude_listed(ctx, owners, script, hold \\ %{holder: "idle"}) do
+    s = ctx.phone
+    {_, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    list_thread(ctx, Map.put(hold, :updated_at, 1))
     host = ctx.opts[:home]
     cli = Path.join(host, "claude")
     File.write!(Path.join(host, "owners"), owners)
@@ -807,10 +811,21 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert ["--effort", "max"] ==
              ctx |> launched() |> Enum.drop_while(&(&1 != "--effort")) |> Enum.take(2)
 
-    # A model named with no effort runs at that model's own.
+    # A model named with no effort runs at that model's own, the one the
+    # kept process already runs included.
+    picked(s, id, "alias", nil)
+    assert running(s, id) == {"alias", nil}
+    refute "--effort" in launched(ctx)
     picked(s, id, "other", nil)
     assert running(s, id) == {"other", nil}
     refute "--effort" in launched(ctx)
+
+    # The effort sent for one model is not kept for another the owner chose
+    # in the terminal since.
+    picked(s, id, "other", "High")
+    assert running(s, id) == {"other", "High"}
+    list_thread(ctx, %{holder: "idle", model: "actual", updated_at: 9_999_999_999})
+    assert running(s, id) == {"alias", nil}
   end
 
   test "a session on a model no row runs names no row and no effort", ctx do

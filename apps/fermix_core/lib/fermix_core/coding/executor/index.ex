@@ -37,6 +37,9 @@ defmodule FermixCore.Coding.Executor.Index do
   @quiet_ms 2_000
   @quiet_max_s 15
   @watch_start_ms 10_000
+  # How many times in a row a sign-in file that changed during its own check
+  # has the CLI checked again.
+  @rechecks 3
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) when is_list(opts),
     do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -300,7 +303,7 @@ defmodule FermixCore.Coding.Executor.Index do
   # observer, which can still serve a request. The mark is taken before the
   # check starts and stays the source's after it (`checked/4`), so a sign-in
   # that changes meanwhile is checked again.
-  defp verify(state, s) do
+  defp verify(state, s, rechecks \\ 0) do
     k = key(s)
     mark = state.mark.(s)
     opts = state.opts
@@ -321,6 +324,7 @@ defmodule FermixCore.Coding.Executor.Index do
       cursor: nil,
       status: :checking,
       mark: mark,
+      rechecks: rechecks,
       retry: nil,
       retries: 0,
       rewatch: nil,
@@ -334,27 +338,27 @@ defmodule FermixCore.Coding.Executor.Index do
 
   # Whatever account the CLI is signed in to now; the source goes on under
   # it, and the sign-in alert follows it (`Store.LoginStatus`).
-  defp checked(state, s, mark, %{ready: true, account_id: id} = info) when is_binary(id) do
+  defp checked(state, s, asked, %{ready: true, account_id: id} = info) when is_binary(id) do
     verified = Map.merge(s, Map.take(info, [:account_id, :expires_at, :checked_at]))
 
     with true <- state.enabled?.(),
          {:ok, :active} <- catalog(state, {:activate, verified}) do
       :ok = signal(state, s)
-      observe(state, s, mark)
+      observe(state, s, asked)
     else
       false -> state
-      {:error, why} -> reject(state, s, mark, why)
+      {:error, why} -> reject(state, s, asked, why)
     end
   end
 
-  defp checked(state, s, mark, %{state: reason}), do: reject(state, s, mark, reason)
-  defp checked(state, s, mark, {:error, reason}), do: reject(state, s, mark, reason)
-  defp checked(state, s, mark, _), do: reject(state, s, mark, :unverified)
+  defp checked(state, s, asked, %{state: reason}), do: reject(state, s, asked, reason)
+  defp checked(state, s, asked, {:error, reason}), do: reject(state, s, asked, reason)
+  defp checked(state, s, asked, _), do: reject(state, s, asked, :unverified)
 
   # A report of a failed check reaches no log, so the observer names it
   # here. A source the check leaves is watched again, so the next sign-in
   # change is checked with no app asking.
-  defp reject(state, s, mark, reason) do
+  defp reject(state, s, asked, reason) do
     result = unready(state, s, reason)
 
     Logger.warning(
@@ -371,11 +375,11 @@ defmodule FermixCore.Coding.Executor.Index do
 
       {:ok, _kept} ->
         state.report.(s, {:error, reason})
-        observe(state, s, mark)
+        observe(state, s, asked)
 
       {:error, why} ->
         state.report.(s, {:error, why})
-        observe(state, s, mark)
+        observe(state, s, asked)
     end
   end
 
@@ -414,7 +418,7 @@ defmodule FermixCore.Coding.Executor.Index do
         queue(put_in(state.sources[k], %{item | retries: 0}), k, :full)
 
       previous ->
-        state = observe(detach(state, k), source, state.mark.(source))
+        state = observe(detach(state, k), source, {state.mark.(source), 0})
         if match?(%{lost: true}, previous), do: refreshed(state, k), else: state
     end
   end
@@ -426,7 +430,7 @@ defmodule FermixCore.Coding.Executor.Index do
     put_in(state.sources[k], %{item | lost: item.watching != :native})
   end
 
-  defp observe(state, s, mark) do
+  defp observe(state, s, {mark, rechecks}) do
     {watching, ports} =
       case state.watch.(s) do
         {:ok, handles} -> {watch_state(handles), handles}
@@ -438,6 +442,7 @@ defmodule FermixCore.Coding.Executor.Index do
     item = %{
       source: s,
       mark: mark,
+      rechecks: rechecks,
       ports: ports,
       watching: watching,
       active: nil,
@@ -636,11 +641,11 @@ defmodule FermixCore.Coding.Executor.Index do
         detach(state, k)
 
       state.mark.(item.source) != item.mark ->
-        verify(detach(state, k), item.source)
+        verify(detach(state, k), item.source, item.rechecks + 1)
 
       true ->
         :ok = check_due(state, item)
-        start_job(state, k, item)
+        start_job(state, k, %{item | rechecks: 0})
     end
   end
 
@@ -694,7 +699,7 @@ defmodule FermixCore.Coding.Executor.Index do
 
     cond do
       item.watching == :checking ->
-        checked(detach(state, k), item.source, item.mark, result)
+        checked(detach(state, k), item.source, asked_under(state, item), result)
 
       item.mark != state.mark.(item.source) ->
         verify(detach(state, k), item.source)
@@ -704,6 +709,14 @@ defmodule FermixCore.Coding.Executor.Index do
         state |> schedule(k, progress(item, result)) |> written(result) |> settle(k, result)
     end
   end
+
+  # The mark a check's answer stands under, with its place in a run of them:
+  # the mark taken before it, so a sign-in that changed meanwhile is checked
+  # again. A CLI whose own check rewrites its sign-in file would be checked
+  # without end: past the cap the file as the check left it stands, until it
+  # next changes.
+  defp asked_under(_state, %{rechecks: n, mark: mark}) when n < @rechecks, do: {mark, n}
+  defp asked_under(state, item), do: {state.mark.(item.source), 0}
 
   # A failed job leaves the source incomplete, says why and tries a full
   # scan again later, a bounded number of times; a complete scan ends that.

@@ -209,6 +209,22 @@ defmodule FermixCore.Coding.ProfileTest do
     refute_received {:asked, _, _}
   end
 
+  # A CLI whose own check rewrites its sign-in file changes the mark every
+  # time: it is checked again a bounded number of times, then goes on.
+  test "a check that rewrites the sign-in file itself is not repeated without end", c do
+    {stamp, mark} = settable(0)
+
+    check = fn ->
+      Agent.update(stamp, &(&1 + 1))
+      %{ready: true, account_id: "work"}
+    end
+
+    restore(c, check, mark)
+    assert_receive :scanned
+    assert_receive {:reported, {:ok, _}}
+    assert Agent.get(stamp, & &1) == 4
+  end
+
   defp restore(c, answer, stamp \\ fn -> :initial end) do
     test = self()
 
