@@ -263,6 +263,13 @@ that raises a floor or adds a settings key. Code (M61) does both: it adds
 into the machine ledger (`coding.db` floor 2). Rolling back below the first
 floor-aware release is not supported.
 
+**Code is on `dev` since `5b1b632e9`.** This release is therefore cut from a
+branch at `6d261782b`, the last commit of `dev` before Code, and takes what it
+needs from `dev`'s history, which holds every commit named below. In this section
+`dev` means `dev` at `6d261782b`, and Code's line, or this branch, means `dev`
+since that merge. The release job refuses a release cut from Code's line until
+`scripts/release/rollback_target.json` names its rollback target.
+
 **Every install passes through it.** Code's release names the first floor-aware
 release as its rollback target, so each way an install moves carries that
 release before Code's: the Mac app's pin (`engine/PIN.json` in `fermix-macos`),
@@ -288,8 +295,8 @@ home it cannot read. Making it stop at the first floor-aware release, or ask
 `.previous` whether it reads the home before restoring it, is the owner's
 decision and is not built.
 
-**What to take from this branch.** The generic commits, by their ids on
-`feat/m61-code-engine`, in this order. Every commit marked *copy* writes the
+**What to take from this branch.** The generic commits, by their ids, in this
+order. Every commit marked *copy* writes the
 settings registry copy (`apps/fermix_core/test/fixtures/settings/registry.json`)
 at generation 2, which holds Code's `coding` and `code_briefs` sections: take its
 code and tests, and write the copy once more after the last of them from the
