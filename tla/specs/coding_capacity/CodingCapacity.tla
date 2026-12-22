@@ -46,17 +46,21 @@
 (*    the owner's Stop does and unloads a kept session as a revoke does,   *)
 (*    after which the store admits nothing until the next start;           *)
 (*  - what a fence's end does besides freeing its row: the session's       *)
-(*    holder goes back to idle and its row is announced (admission.ex      *)
-(*    unfenced/2), which no slot, lease or owner reads.                    *)
+(*    holder goes back to idle (admission.ex unfenced/2) and its row is    *)
+(*    announced (machine_store.ex tell_freed/2), which no slot, lease or   *)
+(*    owner reads;                                                         *)
+(*  - why a kept session is not reused: other choices, another account or a*)
+(*    turn another app ran in it (execution.ex current/3). The Send unloads*)
+(*    it as a revoke does and is then an Admit like any other.             *)
 (*                                                                         *)
 (* One step = one indivisible thing in the code: one store transaction,   *)
 (* one GenServer callback, or one effect at the platform.                  *)
 (***************************************************************************)
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ f5168cc50346
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 186a51fa8235
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 7b81c779de16
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ 050b8f4f9ee1
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 702699861419
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ dfec134b8cb9
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 6e2d86be80ae
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 713d42c44f90
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ d950e329dcc4
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 2f94a32ed144
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ a42bc03f6804
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ a8da1240cb95
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/claude.ex @ f1b6b4c9f681
@@ -72,7 +76,8 @@ CONSTANTS
   OwnersCanStop,      \* the owner's Stop while a decision waits
   WorkerCanDie,       \* the worker BEAM dies while sessions are kept or unloading
   ProcessesCanExit,   \* a kept CLI exits on its own
-  AccessCanBeRevoked, \* revoke, coding off or a sign-out (Live.revoke, Live.release)
+  AccessCanBeRevoked, \* revoke, coding off, a sign-out or another process at work
+                      \* in it (Live.revoke, Live.release, Live.yield)
   \* Mechanism switches: TRUE is the code.
   CountUnderLock,       \* admission counts and inserts in one store transaction (admission.ex capacity/2, count/2)
   IdleOnly,             \* only an idle Code row is displaced (admission.ex displace/2)

@@ -24,8 +24,9 @@ a holder that was loaded again.
   that was running or waiting is settled unknown and its row fenced
   (`TurnLost`).
 - `ProcessesCanExit`: a kept CLI exits on its own; the worker confirms it.
-- `AccessCanBeRevoked`: a revoke, coding turned off or a sign-out unloads a
-  kept session (`Live.revoke`, `Live.release`).
+- `AccessCanBeRevoked`: a revoke, coding turned off, a sign-out or another
+  process at work in a kept Claude session unloads it (`Live.revoke`,
+  `Live.release`, `Live.yield`).
 
 **Mechanism switches** (`TRUE` is the real code):
 - `CountUnderLock`: admission counts and inserts in one transaction of the
@@ -125,8 +126,11 @@ or owner reads.
 The engine's own stop (`live.ex` `engine_stopping/1`) ends a turn as the owner's
 Stop does and unloads a kept session as a revoke does, after which the store
 admits nothing until the next start. A fence's end also puts the session's
-holder back to idle and announces its row (`admission.ex` `unfenced/2`), which
-no slot, lease or owner reads either.
+holder back to idle (`admission.ex` `unfenced/2`) and announces its row
+(`machine_store.ex` `tell_freed/2`), which no slot, lease or owner reads
+either. A Send that may not reuse a kept session, for other choices, another
+account or a turn another app ran in it (`execution.ex` `current/3`), unloads
+it as a revoke does and is then an `Admit` like any other.
 
 **Findings:** a fenced row held no slot (`admission.ex` `count/2` skipped
 `state='fenced'`), so a group that outlived its worker ran outside the limit;
