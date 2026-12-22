@@ -199,11 +199,24 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
         "settings" => settings["effective"]
       }
 
-      {:ok, %{models: models(rows), config: config, default_model: applied["model"], auto: auto}}
+      {:ok,
+       %{
+         models: models(rows),
+         config: config,
+         default_model: applied["model"],
+         auto: auto,
+         ultracode: ultracode(applied)
+       }}
     else
       _ -> {:error, :unverified_cli}
     end
   end
+
+  # Ultracode, Claude Code's own switch for a session: whether it is in
+  # effect, or nil where the CLI does not offer it, as an older one says
+  # nothing of it.
+  defp ultracode(%{"ultracodeAvailable" => true} = applied), do: applied["ultracode"] == true
+  defp ultracode(_applied), do: nil
 
   @doc """
   The models Claude Code's `initialize` lists, as Fermix offers them. A row
@@ -278,7 +291,8 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
         session ++
         flag("--model", selected.model) ++
         flag("--effort", selected.effort) ++
-        flag("--permission-mode", selected.permissions["mode"])
+        flag("--permission-mode", selected.permissions["mode"]) ++
+        flag("--settings", switched(selected[:ultracode]))
 
     with {:ok, cli} <- Native.plan("claude", host.binary, args, opts) do
       attrs =
@@ -302,6 +316,11 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
     do: ["--resume", source, "--fork-session", "--session-id", id]
 
   defp session(_, id), do: ["--session-id", id]
+
+  # The Ultracode position a launch states, on or off, so the CLI's own
+  # settings never decide it; nil says nothing where the CLI has no switch.
+  defp switched(nil), do: nil
+  defp switched(on) when is_boolean(on), do: Jason.encode!(%{ultracode: on})
 
   defp flag(_, nil), do: []
   defp flag(name, value) when is_binary(value) and value != "", do: [name, value]

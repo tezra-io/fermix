@@ -122,6 +122,20 @@ defmodule FermixCore.Coding.Executor.ReviewPolicy do
     end
   end
 
+  @doc """
+  The flags `policy`'s review launches with. Claude Code takes one
+  `--settings`, so where it offers its Ultracode switch (`ultracode` is what
+  the CLI reports, nil where it offers none) the policy's own carries it off.
+  """
+  @spec launch_flags(map(), boolean() | nil) :: [String.t()]
+  def launch_flags(%{flags: flags}, nil) when is_list(flags), do: flags
+
+  def launch_flags(%{flags: flags}, ultracode) when is_list(flags) and is_boolean(ultracode) do
+    {before, ["--settings", settings | rest]} = Enum.split_while(flags, &(&1 != "--settings"))
+    off = settings |> Jason.decode!() |> Map.put("ultracode", false) |> Jason.encode!()
+    before ++ ["--settings", off | rest]
+  end
+
   @spec scratch() :: {:ok, String.t()} | {:error, term()}
   def scratch do
     with {:ok, tmp} <- PathPolicy.resolve_links(System.tmp_dir!()),

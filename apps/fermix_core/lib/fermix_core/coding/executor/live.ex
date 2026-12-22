@@ -1166,7 +1166,8 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   # What the next Send must match to run in this process: the same thread,
-  # CLI account, permissions, effort, model and project configuration.
+  # CLI account, permissions, effort, Ultracode position, model and project
+  # configuration.
   defp loaded_with(s) do
     %{
       thread_id: s.r.thread_id,
@@ -1176,6 +1177,7 @@ defmodule FermixCore.Coding.Executor.Live do
       host: s.c[:host],
       permissions: s.c[:permissions],
       effort: s.c[:effort],
+      ultracode: s.c[:ultracode],
       models: Enum.uniq(Enum.reject([s.c.model, s.binding["model"], s.seen], &is_nil/1)),
       fingerprint: s.c.fingerprint,
       binding: s.binding

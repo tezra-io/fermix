@@ -301,6 +301,7 @@
         "transcription_unavailable",
         "transport_timeout",
         "turn_active",
+        "ultracode_unavailable",
         "unavailable",
         "unexpected_turn",
         "unknown_attachment",
@@ -3844,6 +3845,9 @@
             }
           }
         },
+        "ultracode": {
+          "type": "boolean"
+        },
         "effective_model": {
           "anyOf": [
             {
@@ -6086,6 +6090,9 @@
         "effort_id": {
           "$ref": "#/$defs/id"
         },
+        "ultracode": {
+          "type": "boolean"
+        },
         "permission_id": {
           "$ref": "#/$defs/id"
         },
@@ -6168,6 +6175,9 @@
         "effort_id": {
           "$ref": "#/$defs/id"
         },
+        "ultracode": {
+          "type": "boolean"
+        },
         "permission_id": {
           "$ref": "#/$defs/id"
         },
@@ -6243,6 +6253,9 @@
         "effort_id": {
           "$ref": "#/$defs/id"
         },
+        "ultracode": {
+          "type": "boolean"
+        },
         "permission_id": {
           "$ref": "#/$defs/id"
         },
@@ -6305,6 +6318,9 @@
         },
         "effort_id": {
           "$ref": "#/$defs/id"
+        },
+        "ultracode": {
+          "type": "boolean"
         },
         "permission_id": {
           "$ref": "#/$defs/id"

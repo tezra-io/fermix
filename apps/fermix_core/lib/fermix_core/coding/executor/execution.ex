@@ -235,6 +235,7 @@ defmodule FermixCore.Coding.Executor.Execution do
       model: program[:model] || task[:model],
       permissions: program[:permissions],
       effort: program[:effort],
+      ultracode: program[:ultracode],
       mode: program[:mode_id] || task[:mode]
     })
   end
@@ -268,7 +269,8 @@ defmodule FermixCore.Coding.Executor.Execution do
 
   defp reusable?(c, loaded) do
     c.action == "continue" and rules(c) == [] and c.permissions == loaded.permissions and
-      c.effort in [nil, loaded.effort] and (is_nil(c.model) or c.model in loaded.models) and
+      c.effort in [nil, loaded.effort] and c.ultracode == loaded.ultracode and
+      (is_nil(c.model) or c.model in loaded.models) and
       c.fingerprint == loaded.fingerprint and c.login == loaded.login
   end
 

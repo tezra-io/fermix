@@ -749,6 +749,84 @@ defmodule FermixCore.Coding.OptionsTest do
     assert labels.(older, true) == pinned -- ["Opus 4.8"]
   end
 
+  # Ultracode is Claude Code's own switch for a session, at any effort. The
+  # options carry it only while the CLI offers it.
+  test "options show the Ultracode switch only while Claude Code offers it", ctx do
+    claude = %{ctx.req | "agent" => "claude"}
+
+    for position <- [true, false] do
+      s = adjusted(ctx.scope, %{ultracode: position})
+      assert {:ok, %{ultracode: ^position}} = Options.describe(s, claude)
+    end
+
+    assert {:ok, view} = Options.describe(adjusted(ctx.scope, %{ultracode: nil}), claude)
+    refute Map.has_key?(view, :ultracode)
+    # What an older Claude Code or Codex reports has no word of it.
+    assert {:ok, view} = Options.describe(ctx.scope, claude)
+    refute Map.has_key?(view, :ultracode)
+    assert {:ok, view} = Options.describe(ctx.scope, ctx.req)
+    refute Map.has_key?(view, :ultracode)
+  end
+
+  test "a Send takes the switch it names, else the position the options show", ctx do
+    for shown <- [true, false], sent <- [nil, true, false] do
+      s = adjusted(ctx.scope, %{ultracode: shown})
+      expected = if is_nil(sent), do: shown, else: sent
+      assert {:ok, plan, _host, _login} = claude_prepare(ctx, s, sent)
+      assert plan.ultracode == expected
+      assert ~s({"ultracode":#{expected}}) in plan.argv
+    end
+  end
+
+  test "a Send naming the switch where it is not offered is refused, on or off", ctx do
+    for sent <- [true, false] do
+      assert {:error, :ultracode_unavailable} = claude_prepare(ctx, ctx.scope, sent)
+      assert {:ok, view} = Options.describe(ctx.scope, ctx.req)
+      send = %{"policy_revision" => view.policy_revision, "ultracode" => sent}
+      assert {:error, :ultracode_unavailable} = Options.prepare(ctx.task, send, ctx.scope)
+    end
+
+    assert {:ok, plan, _host, _login} = claude_prepare(ctx, ctx.scope, nil)
+    refute "--settings" in plan.argv
+  end
+
+  test "a changed answer about the switch makes earlier options stale", ctx do
+    claude = %{ctx.req | "agent" => "claude"}
+
+    revisions =
+      for position <- [nil, true, false] do
+        s = adjusted(ctx.scope, %{ultracode: position})
+        assert {:ok, view} = Options.describe(s, claude)
+        view.policy_revision
+      end
+
+    assert length(Enum.uniq(revisions)) == 3
+  end
+
+  test "a review is planned with the switch off, whatever the CLI or its session has", ctx do
+    s = adjusted(ctx.scope, %{ultracode: true})
+    task = Map.merge(ctx.task, %{agent: "claude", ultracode: true})
+    assert {:ok, info} = Options.reviewer(s, task, %{"agent" => "claude"})
+
+    chosen = %{
+      "policy_revision" => info.view.policy_revision,
+      "model_id" => hd(info.view.models).id
+    }
+
+    assert {:ok, plan} = Options.review_program(s, info, chosen)
+    assert [_, json] = Enum.drop_while(plan.argv, &(&1 != "--settings")) |> Enum.take(2)
+    assert Jason.decode!(json) == %{"disableAllHooks" => true, "ultracode" => false}
+    assert Enum.count(plan.argv, &(&1 == "--settings")) == 1
+  end
+
+  defp claude_prepare(ctx, s, sent) do
+    assert {:ok, view} = Options.describe(s, %{ctx.req | "agent" => "claude"})
+    choice = hd(view.permissions).id
+    send = %{"policy_revision" => view.policy_revision, "permission_id" => choice}
+    send = if is_nil(sent), do: send, else: Map.put(send, "ultracode", sent)
+    Options.prepare(%{ctx.task | agent: "claude"}, send, s)
+  end
+
   # One session of `vendor` whose model is `model`, and the label its list
   # row reads now.
   defp continuation(ctx, vendor, model) do

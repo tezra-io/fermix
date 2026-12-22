@@ -2300,6 +2300,20 @@ row has it. The default row, the model the CLI's own settings run and a
 session's model (`coding_options` only: a review has none) are never
 `overflow`. Claude Code's `overflow` is the CLI's own; for Codex, the
 newest version of each model line stays on top.
+`ultracode` is Claude Code's own Ultracode switch for one session, on or
+off at any effort; it is not an effort. `coding_options` carries it only
+while the computer's Claude Code offers the switch, so an app draws the
+switch exactly when the field is there. Codex has none, and neither does a
+computer whose engine or Claude Code is too old for it. Its value is the
+switch's position now: what the session's latest Fermix turn ran with, the
+same on every device, and before one, what Claude Code itself has in
+effect, which the owner's own Claude settings can turn on. On a `start`,
+`build`, `continue` or `fork` turn, send `ultracode` only when the options
+for it carried the field, with the position the owner chose. A Send without
+it runs at the position the options show; a fork starts from its source's.
+A Send that names it where it is not offered, on or off, starts nothing and
+answers `ultracode_unavailable`. A review (`coding_review_options`,
+`review_once`) has no such field and never runs with it on.
 A session Fermix keeps loaded after its turn answers from the settings it
 runs its next turn with, while its CLI stays signed in to the account it
 loaded under; after a switch the next Send loads it afresh. When the computer cannot read the agent's

@@ -785,6 +785,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
        binary: "/bin/cat",
        config: %{"mode" => "manual", "bash_sandbox" => nil},
        auto: false,
+       ultracode: false,
        default_model: nil,
        models: ClaudeHost.models(rows)
      }}
@@ -1103,6 +1104,10 @@ defmodule FermixCore.Coding.WireRepliesTest do
 
     assert Enum.map(claude["models"], &{&1["label"], &1["overflow"]}) ==
              [{"Default (recommended)", false}, {"Meadow 4.9", true}]
+
+    assert claude["ultracode"] == false
+    refute Map.has_key?(options, "ultracode")
+    refute errors(%{claude | "ultracode" => "off"}, "coding_options_result") == []
 
     projects = held(call(ctx.s, "projects", %{}), "coding_projects_result", "r14")
 

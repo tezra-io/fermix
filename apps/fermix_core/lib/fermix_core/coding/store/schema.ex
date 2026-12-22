@@ -494,6 +494,13 @@ defmodule FermixCore.Coding.Store.Schema do
   def quiet_hold,
     do: "ALTER TABLE coding_threads ADD COLUMN quiet INTEGER NOT NULL DEFAULT 0;"
 
+  @doc """
+  The position of Claude Code's Ultracode switch a turn ran with, 1 on and 0
+  off, NULL where the CLI offered none.
+  """
+  @spec ultracode() :: String.t()
+  def ultracode, do: "ALTER TABLE coding_turns ADD COLUMN ultracode INTEGER;"
+
   @spec login_status() :: String.t()
   def login_status do
     """

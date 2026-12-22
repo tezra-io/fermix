@@ -522,6 +522,67 @@ defmodule FermixCore.Coding.ProtocolTest do
     end
   end
 
+  test "every turn but a review can name the Ultracode switch, on or off" do
+    [start, build, continue, fork, review] =
+      :fermix_core
+      |> Application.app_dir("priv/companion/fixtures/coding_requests.jsonl")
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&Jason.decode!/1)
+      |> Enum.filter(&(&1["type"] == "coding_turn"))
+
+    for turn <- [start, build, continue, fork], on <- [true, false] do
+      assert :ok = Protocol.validate(Map.put(turn, "ultracode", on))
+    end
+
+    for bad <- [nil, "on", 1] do
+      assert {:error, :invalid_field} = Protocol.validate(Map.put(start, "ultracode", bad))
+    end
+
+    assert review["intent"] == "review_once"
+    assert {:error, :unknown_field} = Protocol.validate(Map.put(review, "ultracode", false))
+    refute Protocol.digest(Map.put(start, "ultracode", true)) == Protocol.digest(start)
+  end
+
+  # The home carries the switch both ways and adds none of its own, so a
+  # linked computer whose engine never heard of it shows no switch and is
+  # sent no word of it.
+  test "the Ultracode switch crosses a link as it was said, and only when it was" do
+    test = self()
+
+    linked = fn view ->
+      invoke = fn _, _, op, args, _, _ ->
+        send(test, {:sent, op, args})
+        {:ok, %Outcome{status: :ok, computer: "computer", result: %{"result" => view}}}
+      end
+
+      %{
+        peer: %{device_id: "computer"},
+        actor: "owner",
+        stream: "connection",
+        client: :phone,
+        epoch: 1,
+        home: "home",
+        device: "phone",
+        opts: [invoke: invoke]
+      }
+    end
+
+    options = %{"type" => "coding_options", "agent" => "claude"}
+    offered = %{"ultracode" => false, "version" => "1"}
+    assert {:ok, ^offered} = Route.call(linked.(offered), options)
+    earlier = %{"version" => "1"}
+    assert {:ok, ^earlier} = Route.call(linked.(earlier), options)
+
+    named = @start |> Map.put("ultracode", true)
+    assert {:ok, _} = Route.call(linked.(%{}), named)
+    assert_received {:sent, "start", %{"request" => ^named} = args}
+    assert :ok = Coding.validate("start", args)
+    assert {:ok, _} = Route.call(linked.(%{}), @start)
+    assert_received {:sent, "start", %{"request" => unnamed}}
+    refute Map.has_key?(unnamed, "ultracode")
+  end
+
   test "a message names stored files by attach id, a turn that sends no message is answered" do
     named = Map.put(@start, "attach_ids", ["shot_01", "notes_02"])
     assert :ok = Protocol.validate(named)

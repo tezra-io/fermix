@@ -111,7 +111,8 @@ defmodule FermixCore.Coding.Executor.Options do
       }
 
       with {:ok, plan} <- Provider.plan(info.target, info.host, fields, vendor_opts(s)) do
-        {:ok, Map.merge(plan, %{argv: plan.argv ++ info.policy.flags, review: true})}
+        flags = ReviewPolicy.launch_flags(info.policy, info.host[:ultracode])
+        {:ok, Map.merge(plan, %{argv: plan.argv ++ flags, review: true})}
       end
     end
   end
@@ -137,11 +138,13 @@ defmodule FermixCore.Coding.Executor.Options do
          :ok <- fresh(info.view, req),
          {:ok, p} <- permission(info.view, req["permission_id"]),
          {:ok, model, effort} <- selection(info, req),
-         :ok <- eligible(info.host, p, model) do
+         :ok <- eligible(info.host, p, model),
+         {:ok, ultracode} <- switch(info, req) do
       selected = %{
         permissions: p,
         model: model,
         effort: effort,
+        ultracode: ultracode,
         mode_id: p["mode"] || p["sandbox"]
       }
 
@@ -200,6 +203,19 @@ defmodule FermixCore.Coding.Executor.Options do
       nil -> {:error, :invalid_effort}
     end
   end
+
+  # The Ultracode position a Send runs with: the one it names, else the one
+  # the options show, nil where the CLI offers no switch.
+  defp switch(%{ultracode: nil}, %{"ultracode" => _}), do: {:error, :ultracode_unavailable}
+  defp switch(_info, %{"ultracode" => on}) when is_boolean(on), do: {:ok, on}
+  defp switch(info, _req), do: {:ok, info.ultracode}
+
+  # A session shows what its latest Fermix turn ran with, so every device
+  # shows one position, and a fork its source's; with none kept, what the
+  # CLI reports in effect.
+  defp position(nil, _kept), do: nil
+  defp position(reported, nil) when is_boolean(reported), do: reported
+  defp position(_reported, kept) when is_boolean(kept), do: kept
 
   defp target(s, %{"task_id" => id} = req) do
     with {:ok, task} <- catalog(s, {:open, s, id}),
@@ -317,6 +333,7 @@ defmodule FermixCore.Coding.Executor.Options do
         config: host.config,
         requirements: host[:requirements],
         models: host.models,
+        ultracode: host[:ultracode],
         review: get_in(t, [:review_policy, :digest]),
         preference: rev,
         session: t.native_id || t[:fork_of],
@@ -329,6 +346,7 @@ defmodule FermixCore.Coding.Executor.Options do
     models = Map.new(host.models, &model(key, &1))
     ordered = offered(t, host, key, settings)
     binding = Map.take(t, [:folder_id, :folder_revision, :agent, :task_id, :revision])
+    ultracode = position(host[:ultracode], t[:ultracode])
 
     view =
       Map.merge(settings, %{
@@ -342,7 +360,8 @@ defmodule FermixCore.Coding.Executor.Options do
         effective_model_label: ModelLabels.label(ModelLabels.entries(host.models), t[:model])
       })
 
-    %{view: view, host: host, models: models, preserve: t[:model]}
+    view = if is_nil(ultracode), do: view, else: Map.put(view, :ultracode, ultracode)
+    %{view: view, host: host, models: models, preserve: t[:model], ultracode: ultracode}
   end
 
   # Each row as the menu draws it, with the permissions it allows. A row

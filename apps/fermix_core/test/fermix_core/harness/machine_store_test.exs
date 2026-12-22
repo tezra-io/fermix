@@ -35,7 +35,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       assert MachineStore.status(server: store) == :open
       assert File.stat!(ctx.path).mode |> Bitwise.band(0o777) == 0o600
       assert File.stat!(Path.dirname(ctx.path)).mode |> Bitwise.band(0o777) == 0o700
-      assert versions(ctx.path) == Enum.to_list(1..26)
+      assert versions(ctx.path) == Enum.to_list(1..27)
     end
 
     test "opening it again runs the migrations again and changes nothing", ctx do
@@ -46,7 +46,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       again = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
 
       assert MachineStore.status(server: again) == :open
-      assert versions(ctx.path) == Enum.to_list(1..26)
+      assert versions(ctx.path) == Enum.to_list(1..27)
       assert {:ok, %{"codex" => %{run_id: "hr_0a1b2c3d4e5f"}}} = MachineStore.marks(server: again)
     end
 
@@ -113,6 +113,46 @@ defmodule FermixCore.Harness.MachineStoreTest do
       after
         :ok = Sqlite3.close(conn)
       end
+    end
+
+    # Migration 27 gives a turn the Ultracode switch it ran with. A turn from
+    # before it says nothing of the switch, and an engine from before it
+    # reads past the column.
+    test "a store from before the Ultracode switch keeps its turns, with none said", ctx do
+      assert {:ok, conn} = MachineStore.open(ctx.path)
+
+      assert :ok =
+               Sqlite3.execute(conn, """
+               PRAGMA foreign_keys=OFF;
+               ALTER TABLE coding_turns DROP COLUMN ultracode;
+               DELETE FROM schema_migrations WHERE version=27;
+               INSERT INTO coding_sources(home,owner,vendor,generation,coverage)
+                 VALUES('h','o','claude','g','complete');
+               INSERT INTO coding_tasks(task_id,home,owner,folder_id,worktree_root,title,
+                   primary_thread,membership,revision,updated_at)
+                 VALUES('task-1','h','o','folder','/w','Pears','thread-1','none',1,10);
+               INSERT INTO coding_threads(thread_id,task_id,vendor,role,source)
+                 VALUES('thread-1','task-1','claude','primary','code');
+               INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,effort,status,
+                   started_at)
+                 VALUES('turn-1','task-1',1,'thread-1','a','start','low','completed',10);
+               """)
+
+      :ok = Sqlite3.close(conn)
+      assert versions(ctx.path) == Enum.to_list(1..26)
+      assert {:ok, conn} = MachineStore.open(ctx.path)
+
+      try do
+        assert StoreFloor.read(conn) == {:ok, [2, 26]}
+        {:ok, stmt} = Sqlite3.prepare(conn, "SELECT turn_id,effort,ultracode FROM coding_turns")
+        {:ok, rows} = Sqlite3.fetch_all(conn, stmt)
+        :ok = Sqlite3.release(conn, stmt)
+        assert rows == [["turn-1", "low", nil]]
+      after
+        :ok = Sqlite3.close(conn)
+      end
+
+      assert versions(ctx.path) == Enum.to_list(1..27)
     end
 
     # The words of a turn's failure (migration 20) keep the floor: an engine

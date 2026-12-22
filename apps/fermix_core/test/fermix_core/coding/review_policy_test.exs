@@ -46,4 +46,26 @@ defmodule FermixCore.Coding.ReviewPolicyTest do
     File.write!(Path.join(ctx.profile, "AGENTS.md"), "Private home-level instruction")
     assert {:error, :review_unavailable} = ReviewPolicy.settings("codex", ctx.opts)
   end
+
+  # Claude Code takes one `--settings`: the review's own carries the switch.
+  test "a review launches with Ultracode off wherever Claude Code offers it", ctx do
+    assert {:ok, policy} = ReviewPolicy.settings("claude", ctx.opts)
+    assert ReviewPolicy.launch_flags(policy, nil) == policy.flags
+
+    for reported <- [true, false] do
+      flags = ReviewPolicy.launch_flags(policy, reported)
+      assert Enum.count(flags, &(&1 == "--settings")) == 1
+      [before, [settings | later]] = split(flags)
+      assert Jason.decode!(settings) == %{"disableAllHooks" => true, "ultracode" => false}
+      assert [^before, [_ | ^later]] = split(policy.flags)
+    end
+
+    assert {:ok, codex} = ReviewPolicy.settings("codex", ctx.opts)
+    assert ReviewPolicy.launch_flags(codex, nil) == codex.flags
+  end
+
+  defp split(flags) do
+    {before, ["--settings" | later]} = Enum.split_while(flags, &(&1 != "--settings"))
+    [before, later]
+  end
 end

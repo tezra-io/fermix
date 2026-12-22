@@ -933,6 +933,54 @@ defmodule FermixCore.Coding.CatalogTest do
     assert ids == Enum.uniq(ids) and length(ids) >= 3
   end
 
+  # The Ultracode position a session shows is its own latest Fermix turn's:
+  # a review of it runs apart, and a turn another app ran says nothing.
+  test "a session's Ultracode position passes over its reviews and other apps' turns", ctx do
+    home = SafeRm.make_tmp_dir!("code-ultracode")
+    on_exit(fn -> SafeRm.rm_rf!(home) end)
+    path = MachineStore.path(home)
+    child = {MachineStore, name: nil, path: path, open?: true}
+    ctx = %{ctx | store: start_supervised!(Supervisor.child_spec(child, id: :ultracode))}
+    s = ctx.source
+    parent = entry(42, ctx)
+    review = Map.put(entry(1, ctx), :parent_id, parent.native_id)
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    assert {:ok, _} = catalog(ctx, {:page, s, [parent, review], nil, :complete})
+    assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
+    [%{task_id: id} = row] = list(ctx, s)
+    refute Map.has_key?(row, :ultracode)
+    assert {:ok, %{thread_id: thread, ultracode: nil}} = catalog(ctx, {:open, s, id})
+
+    assert {:ok, %{children: [%{thread_id: other}]}} =
+             catalog(ctx, {:children, s, id, nil, 5})
+
+    turns = [
+      {thread, "start", "0", false},
+      {thread, "continue", "1", true},
+      {other, "review_once", "NULL", true},
+      {thread, "external", "NULL", true},
+      {thread, "continue", "0", false},
+      {thread, "continue", "NULL", nil}
+    ]
+
+    {:ok, db} = Exqlite.Sqlite3.open(path)
+
+    shown =
+      for {{on, intent, value, _shown}, seq} <- Enum.with_index(turns, 1) do
+        :ok =
+          Exqlite.Sqlite3.execute(db, """
+          INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,ultracode,status,started_at,ended_at)
+          VALUES('turn#{seq}','#{id}',#{seq},'#{on}','owner','#{intent}',#{value},'completed',1,2)
+          """)
+
+        assert {:ok, task} = catalog(ctx, {:open, s, id})
+        task.ultracode
+      end
+
+    :ok = Exqlite.Sqlite3.close(db)
+    assert shown == for({_, _, _, expected} <- turns, do: expected)
+  end
+
   test "a session whose transcript the agent deleted leaves the list after a complete scan",
        ctx do
     home = SafeRm.make_tmp_dir!("code-vanished")

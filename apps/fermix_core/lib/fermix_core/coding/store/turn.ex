@@ -292,8 +292,8 @@ defmodule FermixCore.Coding.Store.Turn do
   defp add_turn(conn, c) do
     sql = """
     INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,requested_model,parent_turn,
-      base,fingerprint,requested_policy,effort,status,started_at,cursor_start)
-    SELECT ?,?,COALESCE(MAX(seq),0)+1,?,?,?,?,?,?,?,?,?,'reserved',unixepoch(),
+      base,fingerprint,requested_policy,effort,ultracode,status,started_at,cursor_start)
+    SELECT ?,?,COALESCE(MAX(seq),0)+1,?,?,?,?,?,?,?,?,?,?,'reserved',unixepoch(),
       (SELECT cursor FROM coding_threads WHERE thread_id=?)
     FROM coding_turns WHERE task_id=?
     """
@@ -310,10 +310,15 @@ defmodule FermixCore.Coding.Store.Turn do
       c[:fingerprint],
       c.requested_policy,
       c[:effort],
+      flag(c[:ultracode]),
       c.holder,
       c.task_id
     ])
   end
+
+  defp flag(nil), do: nil
+  defp flag(true), do: 1
+  defp flag(false), do: 0
 
   defp settle(conn, r, result, release) do
     with :ok <- ConfigReview.finish(conn, r),

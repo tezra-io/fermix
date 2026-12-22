@@ -417,11 +417,14 @@ defmodule FermixCore.Coding.AnyAccountMigrationTest do
       "SELECT thread_id,task_id,vendor,native_id,role,source,notify_turn FROM coding_threads ORDER BY 1"
 
     index = "SELECT revision,(SELECT count(*) FROM coding_row_changes) FROM coding_index"
-    before = Enum.map([tasks, turns, threads, index], &rows(ctx.path, &1))
+    before = Enum.map([tasks, threads, index], &rows(ctx.path, &1))
+    turned = rows(ctx.path, turns)
 
     migrate!(ctx.path)
 
-    assert Enum.map([tasks, turns, threads, index], &rows(ctx.path, &1)) == before
+    assert Enum.map([tasks, threads, index], &rows(ctx.path, &1)) == before
+    # 27 adds a column of its own to each turn, with nothing in it.
+    assert rows(ctx.path, turns) == Enum.map(turned, &(&1 ++ [nil]))
   end
 
   # Migrations run with foreign keys off and check them before they
@@ -446,7 +449,7 @@ defmodule FermixCore.Coding.AnyAccountMigrationTest do
   defp migrate!(path) do
     assert {:ok, conn} = MachineStore.open(path)
     :ok = Sqlite3.close(conn)
-    assert versions(path) == Enum.to_list(1..26)
+    assert versions(path) == Enum.to_list(1..27)
   end
 
   defp raw(path, sql) do

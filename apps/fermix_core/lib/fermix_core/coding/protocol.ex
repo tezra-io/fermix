@@ -441,6 +441,7 @@ defmodule FermixCore.Coding.Protocol do
     "invalid_spec" => "This specification cannot be read. Check the file on that computer.",
     "invalid_model" => "This model is not one this session offers. Review the choices.",
     "invalid_effort" => "This effort level is not one this model offers. Review the choices.",
+    "ultracode_unavailable" => "Ultracode is not available for this session. Review the choices.",
     "invalid_permission" => "This permission is not one this session offers. Review the choices.",
     "model_limit" =>
       "The provider's limit for this model was reached. Choose another model or wait.",
@@ -708,8 +709,9 @@ defmodule FermixCore.Coding.Protocol do
   defp valid?({"answers", _}), do: false
   defp valid?({"limit", n}), do: n in 1..50
 
-  defp valid?({key, value}) when key in ["pinned", "default", "notify_when_finished"],
-    do: is_boolean(value)
+  defp valid?({key, value})
+       when key in ["pinned", "default", "notify_when_finished", "ultracode"],
+       do: is_boolean(value)
 
   defp valid?({"ungrouped", value}), do: value == true
 

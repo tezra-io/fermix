@@ -655,6 +655,122 @@ defmodule FermixCore.Coding.ExecutionTest do
       """
   end
 
+  # A listed Claude session whose CLI offers Ultracode, in effect or not as
+  # `reported` says, its launches' arguments kept in `launched`.
+  defp ultracode_listed(ctx, reported) do
+    script =
+      claude_script(~S(printf '%s\n' "$@" > launched)) <>
+        ~S"""
+        while IFS= read -r line; do
+          case "$line" in
+            *'"type":"user"'*)
+              printf '%s\n' "$line" >> sent
+              echo '{"type":"result","subtype":"success","session_id":"thread-a","is_error":false}' ;;
+          esac
+        done
+        """
+
+    {s, row} = claude_listed(ctx, "sole", script)
+    facts = s.opts[:inspect_agent]
+
+    offering = fn task, opts ->
+      {:ok, host} = facts.(task, opts)
+      {:ok, Map.put(host, :ultracode, reported)}
+    end
+
+    {%{s | opts: Keyword.put(s.opts, :inspect_agent, offering)}, row}
+  end
+
+  # A turn sent with the policy the options carry now, and what they say.
+  defp ultracode_turn(s, id, fields) do
+    view = claude_options(s, detail(s, id))
+
+    attrs = %{
+      "task_id" => id,
+      "expected_rev" => detail(s, id)["revision"],
+      "text" => "Next step",
+      "policy_revision" => view["policy_revision"],
+      "permission_id" => hd(view["permissions"])["id"]
+    }
+
+    Service.call(s, request(s, "turn", Map.merge(attrs, fields)))
+  end
+
+  defp loaded_owner(ctx, s, id) do
+    assert [{pid, _}] = Registry.lookup(ctx.opts[:active], {s.home, s.executor_id, s.owner, id})
+    assert %{rest: {:idle, _}} = :sys.get_state(pid)
+    pid
+  end
+
+  test "a session keeps the Ultracode position its latest turn ran with, on every device", ctx do
+    {s, %{"task_id" => id}} = ultracode_listed(ctx, false)
+    desktop = %{ctx.desktop | opts: s.opts}
+    continue = %{"intent" => "continue"}
+    shown = fn client -> claude_options(client, detail(client, id))["ultracode"] end
+    # A session Fermix has run no turn of shows what the CLI reports.
+    assert shown.(s) == false
+
+    assert {:ok, _} = ultracode_turn(s, id, Map.put(continue, "ultracode", true))
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert ~s({"ultracode":true}) in launched(ctx)
+    pid = loaded_owner(ctx, s, id)
+    assert shown.(s) == true and shown.(desktop) == true
+
+    # A Send that says nothing keeps it, in the same loaded process.
+    assert {:ok, _} = ultracode_turn(desktop, id, continue)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert loaded_owner(ctx, s, id) == pid
+    assert shown.(s) == true
+
+    # Another position unloads it and loads the session afresh.
+    ref = Process.monitor(pid)
+    assert {:ok, _} = ultracode_turn(s, id, Map.put(continue, "ultracode", false))
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert ~s({"ultracode":false}) in launched(ctx)
+    refute loaded_owner(ctx, s, id) == pid
+    assert shown.(s) == false and shown.(desktop) == false
+    assert length(read_requests(ctx.project, "sent")) == 3
+  end
+
+  test "a session last run with Ultracode off stays off though the CLI's own settings turn it on",
+       ctx do
+    {s, %{"task_id" => id} = row} = ultracode_listed(ctx, true)
+    assert claude_options(s, row)["ultracode"] == true
+    assert {:ok, _} = ultracode_turn(s, id, %{"intent" => "continue", "ultracode" => false})
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert claude_options(s, detail(s, id))["ultracode"] == false
+  end
+
+  test "a fork starts from its source's Ultracode position", ctx do
+    {s, %{"task_id" => id}} = ultracode_listed(ctx, false)
+    assert {:ok, _} = ultracode_turn(s, id, %{"intent" => "continue", "ultracode" => true})
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    pid = loaded_owner(ctx, s, id)
+    ref = Process.monitor(pid)
+    send(pid, :release)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+
+    assert {:ok, %{"task_id" => fork}} = ultracode_turn(s, id, %{"intent" => "fork"})
+    refute fork == id
+    # The scripted CLI answers under the source's ID, so the turn itself
+    # fails; what the fork was launched with and keeps is what counts here.
+    assert_receive {:coding_activity, _, ^fork, :failed}, 15_000
+    assert "--fork-session" in launched(ctx) and ~s({"ultracode":true}) in launched(ctx)
+    assert claude_options(s, detail(s, fork))["ultracode"] == true
+  end
+
+  test "a Send naming Ultracode where the CLI does not offer it starts nothing", ctx do
+    {s, %{"task_id" => id}} = ultracode_listed(ctx, nil)
+
+    assert {:error, :ultracode_unavailable} =
+             ultracode_turn(s, id, %{"intent" => "continue", "ultracode" => false})
+
+    refute File.exists?(Path.join(ctx.project, "launched"))
+    said = Protocol.error("r", :ultracode_unavailable)
+    assert said.code == "ultracode_unavailable" and said.message =~ "Ultracode"
+  end
+
   test "after the project's settings change outside the agent, one options read lets the next Send through",
        ctx do
     {s, row} = claude_listed(ctx, "sole", kept_claude_script())

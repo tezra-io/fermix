@@ -1,6 +1,8 @@
 defmodule FermixCore.Coding.ClaudeHostTest do
   use ExUnit.Case, async: true
   alias FermixCore.Coding.Executor.ClaudeHost
+  alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixTestSupport.SafeRm
 
   @host %{binary: "/bin/sh", models: []}
   @models Path.expand("../../fixtures/harness/claude_2_1_353_initialize_models.json", __DIR__)
@@ -102,5 +104,64 @@ defmodule FermixCore.Coding.ClaudeHostTest do
              "new-word" => :working,
              "background" => :working
            }
+  end
+
+  # What `get_settings` answers about Ultracode, Claude Code's own switch
+  # for a session: whether it can be offered, whether it was asked for, and
+  # whether it is in effect.
+  test "the settings probe reads whether Claude Code offers Ultracode, and whether it is on" do
+    on = %{"ultracodeAvailable" => true, "ultracodeRequested" => true, "ultracode" => true}
+
+    assert probed(on) == true
+    assert probed(%{on | "ultracodeRequested" => false, "ultracode" => false}) == false
+    # Asked for but not in effect is off.
+    assert probed(%{on | "ultracode" => false}) == false
+    assert probed(%{on | "ultracodeAvailable" => false}) == nil
+    # An older Claude Code says nothing of it.
+    assert probed(%{}) == nil
+  end
+
+  defp probed(applied) do
+    home = SafeRm.make_tmp_dir!("code-claude-probe")
+    on_exit(fn -> SafeRm.rm_rf!(home) end)
+    cli = Path.join(home, "claude")
+    File.write!(cli, settings_script())
+    File.chmod!(cli, 0o700)
+    applied = Map.merge(%{"model" => "meadow-5-2", "effort" => "low"}, applied)
+    File.write!(Path.join(home, "applied"), Jason.encode!(applied))
+    worker = start_supervised!({WorkerManager, name: nil}, id: make_ref())
+    opts = [worker: worker, home: home, user: "fixture", path: "/bin:/usr/bin"]
+    opts = Keyword.put(opts, :claude_config_dir, Path.join(home, "claude-state"))
+    assert {:ok, facts} = ClaudeHost.probe(%{native_id: nil, cwd: home}, cli, opts)
+    Map.fetch!(facts, :ultracode)
+  end
+
+  defp settings_script do
+    ~S"""
+    #!/bin/sh
+    set -eu
+    while IFS= read -r line; do
+      id=$(printf '%s' "$line" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
+      case "$line" in
+        *'"subtype":"initialize"'*) body='{"models":[],"current_permission_mode":"default"}' ;;
+        *'"subtype":"get_settings"'*) body=$(printf '{"applied":%s,"effective":{}}' "$(cat "$HOME/applied")") ;;
+      esac
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":%s}}\n' "$id" "$body"
+    done
+    """
+  end
+
+  test "a launch says Ultracode on or off wherever Claude Code offers it, and nothing elsewhere" do
+    assert settings(true) == [%{"ultracode" => true}]
+    assert settings(false) == [%{"ultracode" => false}]
+    assert settings(nil) == []
+  end
+
+  defp settings(position) do
+    opts = [home: "/nonexistent-home", path: "/bin:/usr/bin", user: "fixture"]
+    chosen = Map.put(@selected, :ultracode, position)
+    task = %{native_id: "source-id", cwd: "/work"}
+    assert {:ok, %{argv: argv}} = ClaudeHost.plan(task, @host, chosen, opts)
+    for ["--settings", json] <- Enum.chunk_every(argv, 2, 1), do: Jason.decode!(json)
   end
 end
