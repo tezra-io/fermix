@@ -7,6 +7,10 @@ defmodule FermixCoding.Bridge do
   alias FermixCoding.Wire
   alias FermixCoding.Writer
 
+  # Longer than a session takes to stop its CLI, shorter than the engine
+  # waits before it kills this VM.
+  @stop_ms 2_000
+
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) when is_list(opts), do: GenServer.start_link(__MODULE__, opts)
 
@@ -87,12 +91,31 @@ defmodule FermixCoding.Bridge do
 
   defp retire(state, _id, _message), do: state
 
+  # The engine is gone, or no longer reads this pipe. A CLI runs each command
+  # in a process group of its own and ends it only when asked to end itself,
+  # so every session is stopped as a cancel stops it. One that has not ended
+  # within the bound is killed.
   @spec shutdown(map()) :: no_return()
   defp shutdown(state) do
-    Enum.each(state.sessions, fn {_id, {pid, _}} ->
-      DynamicSupervisor.terminate_child(FermixCoding.Sessions, pid)
-    end)
-
+    sessions = Map.values(state.sessions)
+    due = make_ref()
+    Process.send_after(self(), {:stop_due, due}, @stop_ms)
+    Enum.each(sessions, fn {pid, _} -> send(pid, {:control, %{"type" => "cancel"}}) end)
+    ended(sessions, due)
     System.halt(0)
+  end
+
+  defp ended([], _due), do: :ok
+
+  defp ended([{pid, ref} | rest] = left, due) do
+    receive do
+      {:DOWN, ^ref, :process, ^pid, _} ->
+        ended(rest, due)
+
+      {:stop_due, ^due} ->
+        Enum.each(left, fn {pid, _} ->
+          DynamicSupervisor.terminate_child(FermixCoding.Sessions, pid)
+        end)
+    end
   end
 end

@@ -21,6 +21,10 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
   @prepare_ms 10_000
   @cancel_ms 10_000
   @exit_ms 5_000
+  # How long a CLI asked to end has to end the commands it runs, which are in
+  # process groups of their own, before its own group is killed.
+  @grace_ms 500
+  @grace_check_ms 20
   # How long a store may take to acknowledge a reaped process group.
   @reap_ms 15_000
   # Client bounds on the manager itself, which never blocks in a callback.
@@ -248,20 +252,39 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
     end
   end
 
-  def handle_info({:worker_exit, token}, state) do
-    {pid, exiting} = Map.pop(state.exiting, token)
-    if pid, do: ProcessGroup.signal(pid, :sigkill)
+  def handle_info({:group_exit, token}, state) do
+    {group, exiting} = Map.pop(state.exiting, token)
+    if group, do: ProcessGroup.signal(group, :sigkill)
     {:noreply, %{state | exiting: exiting}}
   end
 
   def handle_info(_msg, state), do: {:noreply, state}
 
-  # Nothing is left to wait for the worker to read its end of input.
+  # No timer runs after this, so what was asked to end is waited for here and
+  # then killed, the worker with it: nothing is left to read its end of input.
   @impl true
   def terminate(_reason, state) do
+    groups = running(state.operations)
+    Enum.each(groups, &ProcessGroup.signal(&1, :sigterm))
+    ending = groups ++ Map.values(state.exiting)
+    await_gone(ending, div(@grace_ms, @grace_check_ms))
     if is_port(state.port), do: kill_worker(state.port)
+    Enum.each(ending, &ProcessGroup.signal(&1, :sigkill))
     shutdown(state)
     :ok
+  end
+
+  defp await_gone(_groups, 0), do: :ok
+
+  defp await_gone(groups, checks) do
+    case Enum.reject(groups, &(FermixNif.check_pgid(&1) == {:error, :esrch})) do
+      [] ->
+        :ok
+
+      left ->
+        Process.sleep(@grace_check_ms)
+        await_gone(left, checks - 1)
+    end
   end
 
   defp valid_launch(
@@ -564,9 +587,12 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
     for {_id, op} <- interrupted do
       Process.demonitor(op.ref, [:flush])
       if op.deadline, do: Process.cancel_timer(elem(op.deadline, 0))
-      sweep(op)
       deliver(op, {:error, reason})
     end
+
+    groups = running(interrupted)
+    Enum.each(groups, &ProcessGroup.signal(&1, :sigterm))
+    exiting = Enum.reduce(groups, state.exiting, &expire(&2, &1, @grace_ms))
 
     # No worker is left to report these groups reaped: each store checks
     # the fences they leave at its first wait.
@@ -574,7 +600,7 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
     Enum.each(stores, &MachineStore.recheck/1)
 
     refs = Map.filter(state.refs, fn {_ref, id} -> is_map_key(reported, id) end)
-    stopped = shutdown(%{state | operations: reported, refs: refs})
+    stopped = shutdown(%{state | operations: reported, refs: refs, exiting: exiting})
     budget = state.budget - 1
     timer = state.budget_timer || renew_budget()
     stage = if budget <= 0, do: :suspended, else: :stopped
@@ -595,7 +621,6 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
     if state.timer, do: Process.cancel_timer(state.timer)
     if is_pid(state.writer), do: Process.exit(state.writer, :shutdown)
     exiting = close_worker(state.port, state.exiting)
-    Enum.each(state.operations, fn {_, op} -> sweep(op) end)
 
     %{
       state
@@ -617,9 +642,7 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
     case Port.info(port, :os_pid) do
       {:os_pid, pid} ->
         Port.close(port)
-        token = make_ref()
-        Process.send_after(self(), {:worker_exit, token}, @exit_ms)
-        Map.put(exiting, token, pid)
+        expire(exiting, pid, @exit_ms)
 
       nil ->
         exiting
@@ -628,6 +651,13 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
 
   defp close_worker(_port, exiting), do: exiting
 
+  # `group` is killed `ms` from now, whatever it was asked before.
+  defp expire(exiting, group, ms) do
+    token = make_ref()
+    Process.send_after(self(), {:group_exit, token}, ms)
+    Map.put(exiting, token, group)
+  end
+
   defp kill_worker(port) do
     case Port.info(port, :os_pid) do
       {:os_pid, pid} -> ProcessGroup.signal(pid, :sigkill)
@@ -635,7 +665,7 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
     end
   end
 
-  defp sweep(%{pending_exit: {_, _}}), do: :ok
-  defp sweep(%{pgid: nil}), do: :ok
-  defp sweep(%{pgid: pgid}), do: ProcessGroup.signal(pgid, :sigkill)
+  # The groups of the operations whose exit no worker has reported.
+  defp running(operations),
+    do: for({_id, %{pgid: group, pending_exit: nil}} <- operations, group, do: group)
 end

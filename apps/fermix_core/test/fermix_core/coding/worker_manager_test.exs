@@ -417,8 +417,8 @@ defmodule FermixCore.Coding.WorkerManagerTest do
     assert {:reply, {:error, :transport_timeout}} = reply
 
     assert %{exiting: exiting} = :sys.get_state(target)
-    assert [{exit_token, ^pid}] = Map.to_list(exiting)
-    send(target, {:worker_exit, exit_token})
+    assert {exit_token, ^pid} = Enum.find(exiting, &(elem(&1, 1) == pid))
+    send(target, {:group_exit, exit_token})
     assert gone?(pid)
   end
 
@@ -430,6 +430,73 @@ defmodule FermixCore.Coding.WorkerManagerTest do
     %{operations: %{"silent-stop" => %{deadline: {_, token}}}} = :sys.get_state(target)
     send(target, {:deadline, "silent-stop", token})
     assert_receive {:command_host_exit, ^ref, {:error, :transport_timeout}}, 10_000
+  end
+
+  # A coding CLI runs each command in a process group of its own and ends it
+  # only when it is asked to end itself. It prints that group once the command
+  # has it and the CLI is ready to be asked. With `deaf` it ignores the asking.
+  @cli ~S"""
+  $| = 1;
+  pipe(my $read, my $write);
+  my $command = fork;
+  if (!$command) { setpgrp(0, 0); syswrite($write, "x"); sleep 600; exit }
+  sysread($read, my $ready, 1);
+  $SIG{TERM} = $ARGV[0] eq "deaf" ? "IGNORE" : sub { kill TERM => $command; exit 0 };
+  print "$command\n";
+  sleep 600;
+  """
+
+  defp commanding(target, id, how \\ "listening") do
+    spec = %{command(id) | program: "/usr/bin/perl", argv: ["-e", @cli, how]}
+    assert {:ok, %{ref: ref, pgid: cli} = stream} = WorkerManager.start(spec, target)
+    assert_receive {:command_host_data, ^ref, line}, 10_000
+    command = line |> String.trim() |> String.to_integer()
+    on_exit(fn -> for group <- [cli, command], do: FermixNif.kill_pgid(group, :sigkill) end)
+    assert FermixNif.check_pgid(command) == :ok
+    %{ref: stream.ref, cli: cli, command: command}
+  end
+
+  # Killed outright, the CLI would leave the command at work in a checkout
+  # that reads as free once the CLI's own group is gone.
+  test "an engine killed outright takes the running command of every CLI with it" do
+    child = Supervisor.child_spec({WorkerManager, name: nil}, restart: :temporary)
+    target = start_supervised!(child)
+    running = for id <- ["first", "second"], do: commanding(target, id)
+    Process.exit(target, :kill)
+    for %{cli: cli, command: command} <- running, do: assert(gone?(cli) and gone?(command))
+  end
+
+  test "a lost worker's CLIs are asked to end, so their commands end too" do
+    target = start_worker(restart_budget: 2)
+    %{ref: ref, cli: cli, command: command} = commanding(target, "asked")
+    freeze_worker(target)
+    %{port: port} = :sys.get_state(target)
+    send(target, {port, {:data, "invalid envelope"}})
+    assert_receive {:command_host_exit, ^ref, {:error, :worker_lost}}, 10_000
+    assert gone?(cli) and gone?(command)
+  end
+
+  test "a lost worker's CLI that will not end when asked is killed" do
+    target = start_worker(restart_budget: 2)
+    %{ref: ref, cli: cli} = commanding(target, "deaf", "deaf")
+    freeze_worker(target)
+    %{port: port} = :sys.get_state(target)
+    send(target, {port, {:data, "invalid envelope"}})
+    assert_receive {:command_host_exit, ^ref, {:error, :worker_lost}}, 10_000
+    assert %{exiting: exiting} = :sys.get_state(target)
+    assert cli in Map.values(exiting)
+    assert gone?(cli)
+  end
+
+  for how <- ["listening", "deaf"] do
+    test "a stopped manager leaves neither a #{how} CLI nor its worker behind" do
+      target = start_worker()
+      %{cli: cli, command: command} = commanding(target, "stopped", unquote(how))
+      worker = freeze_worker(target)
+      :ok = stop_supervised(WorkerManager)
+      assert gone?(cli) and gone?(worker)
+      if unquote(how) == "listening", do: assert(gone?(command))
+    end
   end
 
   # Takes one call and holds it until the test says to answer, so the caller's
