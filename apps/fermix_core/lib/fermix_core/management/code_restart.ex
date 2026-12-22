@@ -1,12 +1,12 @@
 defmodule FermixCore.Management.CodeRestart do
   @moduledoc """
   Manual and automatic restart admission. A short management lease holds
-  new launches. Only Commit may interrupt an existing writer. An owner
-  deferral instead waits for the writer transaction with no lease timer.
+  new launches. Only Commit may interrupt an existing writer: it marks the
+  writers as stopping, and the engine's stop that follows it ends them
+  (`FermixCore.EngineStop`), as every orderly stop does. An owner deferral
+  instead waits for the writer transaction with no lease timer.
   """
   require Logger
-  alias FermixCore.Coding.Executor.Live
-  alias FermixCore.Coding.Home.Follow
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Management.Lifecycle
   alias FermixCore.Management.PhoneCalls
@@ -18,8 +18,7 @@ defmodule FermixCore.Management.CodeRestart do
       pending: nil,
       phone_check: Keyword.get(opts, :phone_check, &PhoneCalls.check_restart/0),
       can_restart?: opts[:can_restart?],
-      restart: Keyword.get(opts, :restart, &Lifecycle.restart_self/0),
-      interrupt: Keyword.get(opts, :interrupt, &interrupt/0)
+      restart: Keyword.get(opts, :restart, &Lifecycle.restart_self/0)
     }
   end
 
@@ -109,10 +108,7 @@ defmodule FermixCore.Management.CodeRestart do
   @spec commit(map(), map() | nil) :: :ok | {:error, :busy}
   def commit(_c, nil), do: :ok
 
-  def commit(c, %{interrupt?: true, revision: rev} = held) do
-    with :ok <- reserve(held, :now, rev), do: c.interrupt.()
-  end
-
+  def commit(_c, %{interrupt?: true, revision: rev} = held), do: reserve(held, :now, rev)
   def commit(_c, %{revision: rev} = held), do: reserve(held, :hold, rev)
 
   @spec cancel(map(), map() | nil) :: :ok | {:error, :busy}
@@ -167,10 +163,5 @@ defmodule FermixCore.Management.CodeRestart do
     )
 
     {:error, :busy}
-  end
-
-  defp interrupt do
-    :ok = Live.revoke(FermixCore.Coding.Registry, :all)
-    Follow.reconcile()
   end
 end

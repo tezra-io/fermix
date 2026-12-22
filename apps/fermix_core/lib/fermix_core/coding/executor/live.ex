@@ -62,6 +62,19 @@ defmodule FermixCore.Coding.Executor.Live do
     for {pid, key} <- owners, match == :all or key == match, do: send(pid, :revoked)
   end
 
+  @doc """
+  Asks every turn, loaded session and sign-in of `registry` to end because
+  the engine is stopping (`FermixCore.EngineStop`), and returns their
+  processes. A turn ends as the owner's Stop ends it, and says so in its own
+  word.
+  """
+  @spec engine_stopping(atom()) :: [pid()]
+  def engine_stopping(registry) when is_atom(registry) do
+    owners = for {pid, _key} <- Registry.lookup(registry, :managed_turns), do: pid
+    Enum.each(owners, &send(&1, :engine_stopping))
+    owners
+  end
+
   @spec question(map(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
   def question(s, task, id) when is_map(s) and is_binary(task) and is_binary(id),
     do: call(s, task, {:question, id})
@@ -286,7 +299,8 @@ defmodule FermixCore.Coding.Executor.Live do
 
   @impl true
   # A native interrupt gives the provider a chance to commit its own
-  # interrupted turn. The short cleanup grace only starts on explicit Stop.
+  # interrupted turn. The short cleanup grace only starts on explicit Stop
+  # and as the engine stops; `reason` says which of the two it is.
   def handle_continue(:stop, %{interrupt: true, bound: true} = s) do
     case input(s, %{type: "interrupt"}) do
       :ok ->
@@ -294,13 +308,13 @@ defmodule FermixCore.Coding.Executor.Live do
         {:noreply, s}
 
       {:error, _reason} ->
-        halt(s, "interrupted", "owner_stop")
+        halt(s, "interrupted", s.reason)
     end
   end
 
   # A Stop while the worker starts is applied once the launch answers.
   def handle_continue(:stop, %{launch: %{}} = s), do: {:noreply, s}
-  def handle_continue(:stop, s), do: halt(s, "interrupted", "owner_stop")
+  def handle_continue(:stop, s), do: halt(s, "interrupted", s.reason)
 
   # The launch is answered as a message, so Stop, views and answers are
   # served while the worker boots and prepares the process group.
@@ -363,7 +377,7 @@ defmodule FermixCore.Coding.Executor.Live do
 
     cond do
       s.outcome -> halt(next, s.outcome, s.reason)
-      s.stopping -> halt(next, "interrupted", "owner_stop")
+      s.stopping -> halt(next, "interrupted", s.reason)
       true -> open(next)
     end
   end
@@ -371,15 +385,19 @@ defmodule FermixCore.Coding.Executor.Live do
   defp launched(s, {:error, _reason}) do
     cond do
       s.outcome -> settle(s, s.outcome, s.reason)
-      s.stopping -> settle(s, "interrupted", "owner_stop")
+      s.stopping -> settle(s, "interrupted", s.reason)
       true -> settle(s, "failed", "launch_failed")
     end
   end
 
-  # Of what reaches a turn still starting, only a revocation or the
-  # handshake's bound concerns it.
+  # Of what reaches a turn still starting, only a revocation, the engine's
+  # stop or the handshake's bound concerns it. A stop is applied once the
+  # launch answers, as the owner's is.
   defp launching(%{outcome: nil} = s, :revoked),
     do: {:noreply, %{s | outcome: "interrupted", reason: "access_revoked"}}
+
+  defp launching(%{outcome: nil, stopping: false} = s, :engine_stopping),
+    do: {:noreply, stopping(s, "engine_stopped")}
 
   defp launching(%{outcome: nil, stopping: false, handshake: token} = s, {:handshake, token}),
     do: {:noreply, %{s | outcome: "failed", reason: "handshake_timeout"}}
@@ -476,8 +494,7 @@ defmodule FermixCore.Coding.Executor.Live do
     with {:ok, :stopping} <- transition(s, {:stopping, req["expected_rev"]}) do
       :ok = Activity.publish(s.scope, s.r, :stopping)
 
-      {:reply, {:ok, %{status: "stopping"}},
-       %{s | stopping: true, reason: "owner_stop", cards: %{}}, {:continue, :stop}}
+      {:reply, {:ok, %{status: "stopping"}}, stopping(s, "owner_stop"), {:continue, :stop}}
     else
       {:error, reason} -> {:reply, {:error, reason}, s}
     end
@@ -536,7 +553,7 @@ defmodule FermixCore.Coding.Executor.Live do
     cond do
       WorkerManager.unconfirmed?(result) -> unconfirmed(s, Wire.reason(result))
       s.outcome -> settle(s, s.outcome, s.reason)
-      s.stopping -> settle(s, "interrupted", "owner_stop")
+      s.stopping -> settle(s, "interrupted", s.reason)
       true -> settle(s, "failed", ended(s, result))
     end
   end
@@ -550,9 +567,12 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   def handle_info(:stop_group, %{stopping: true, outcome: nil} = s),
-    do: halt(s, "interrupted", "owner_stop")
+    do: halt(s, "interrupted", s.reason)
 
   def handle_info(:revoked, %{outcome: nil} = s), do: halt(s, "interrupted", "access_revoked")
+
+  def handle_info(:engine_stopping, %{outcome: nil, stopping: false} = s),
+    do: {:noreply, stopping(s, "engine_stopped"), {:continue, :stop}}
 
   def handle_info({:handshake, token}, %{handshake: token, bound: false} = s)
       when is_nil(s.outcome) and not s.stopping,
@@ -645,8 +665,7 @@ defmodule FermixCore.Coding.Executor.Live do
 
   defp event(%{stopping: true} = s, %{"type" => "result", "outcome" => status})
        when status in ~w(completed interrupted failed),
-       do:
-         {:end_turn, %{s | reported: true}, status, if(status == "interrupted", do: "owner_stop")}
+       do: {:end_turn, %{s | reported: true}, status, if(status == "interrupted", do: s.reason)}
 
   defp event(%{stopping: true} = s, _), do: {:ok, s}
 
@@ -1005,6 +1024,10 @@ defmodule FermixCore.Coding.Executor.Live do
     with {:ok, json} <- Jason.encode(record), do: WorkerManager.input(s.stream, json <> "\n")
   end
 
+  # The first to stop a turn is what ends it: a Stop already under way when
+  # the engine stops stays the owner's.
+  defp stopping(s, reason), do: %{s | stopping: true, reason: reason, cards: %{}}
+
   defp transition(s, event), do: operation(s, {:transition, s.r, event})
   defp operation(s, event), do: MachineStore.operation({:turn, event}, server: s.scope.store)
 
@@ -1233,7 +1256,11 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   defp kept(%{rest: {:idle, token}} = s, {:expire, token}), do: unload(s)
-  defp kept(%{rest: {:idle, _}} = s, message) when message in [:revoked, :release], do: unload(s)
+
+  defp kept(%{rest: {:idle, _}} = s, message)
+       when message in [:revoked, :release, :engine_stopping],
+       do: unload(s)
+
   defp kept(%{rest: {:idle, _}, r: %{generation: g}} = s, {:unload, g}), do: unload(s)
 
   # Output from a kept session means it no longer rests, but for a refusal

@@ -444,6 +444,17 @@ defmodule FermixCore.Coding.Store.Admission do
     end
   end
 
+  defp retire_owned(conn, :release, holder, generation) do
+    sql = "DELETE FROM coding_reservations WHERE holder=? AND generation=? RETURNING state"
+
+    case DB.query_all(conn, sql, [holder, generation]) do
+      {:ok, [["fenced"]]} -> with :ok <- unfenced(conn, holder), do: closed(conn, holder)
+      {:ok, [[_state]]} -> closed(conn, holder)
+      {:ok, []} -> {:error, :stale_generation}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   defp retire_owned(conn, op, holder, generation) do
     {statement, result} = retirement(op)
     sql = statement <> " WHERE holder=? AND generation=?"
@@ -451,13 +462,20 @@ defmodule FermixCore.Coding.Store.Admission do
     case DB.execute_changes(conn, sql, [holder, generation]) do
       {:ok, 0} -> {:error, :stale_generation}
       {:ok, 1} when op == :idle -> idle(conn, holder)
-      {:ok, 1} when op == :release -> closed(conn, holder)
       {:ok, 1} -> {:ok, result}
       {:error, reason} -> {:error, reason}
     end
   end
 
-  defp retirement(:release), do: {"DELETE FROM coding_reservations", :released}
+  # Only its own process's doubtful end made a fenced session's holder
+  # `unknown` (`Lifecycle.hold/3`), so the proof that it is gone frees the
+  # session: its row changes, and offers a next turn whatever its last one's
+  # outcome was. A hold another app took meanwhile stays.
+  defp unfenced(conn, holder) do
+    free = "UPDATE coding_threads SET holder='idle' WHERE thread_id=? AND holder='unknown'"
+    bump = "UPDATE coding_tasks SET revision=revision+1 WHERE primary_thread=?"
+    with :ok <- DB.execute(conn, free, [holder]), do: DB.execute(conn, bump, [holder])
+  end
 
   defp retirement(:idle),
     do: {"UPDATE coding_reservations SET state='idle', updated_at=unixepoch()", :idle}

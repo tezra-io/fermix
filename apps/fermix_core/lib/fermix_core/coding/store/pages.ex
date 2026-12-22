@@ -537,7 +537,10 @@ defmodule FermixCore.Coding.Store.Pages do
   defp actions(%{holder: "external", quiet: false}, _),
     do: {"external_writer", ~w(open history notify fork)}
 
-  defp actions(%{status: "unknown", last_result: "unknown"}, _),
+  # Only while the process of the turn that got lost may still be at work.
+  # Once it is proven gone the session is free, its last result still
+  # unknown, and the owner's next message continues it.
+  defp actions(%{status: "unknown", last_result: "unknown", holder: "unknown"}, _),
     do: {"outcome_unknown", ~w(open history)}
 
   defp actions(_, 0), do: {"missing_native_session", ~w(open update forget)}

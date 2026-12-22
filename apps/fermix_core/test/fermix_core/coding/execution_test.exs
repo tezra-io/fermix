@@ -121,9 +121,9 @@ defmodule FermixCore.Coding.ExecutionTest do
 
   test "a late revocation or answer failure cannot overwrite a terminal outcome", ctx do
     stream = %{host: ctx.opts[:worker], ref: make_ref()}
-    done = %{stream: stream, outcome: "completed", reason: nil}
+    done = %{stream: stream, outcome: "completed", reason: nil, stopping: false}
 
-    for message <- [:revoked, :answer_failed] do
+    for message <- [:revoked, :answer_failed, :engine_stopping] do
       assert {:noreply, ^done} = Live.handle_info(message, done)
     end
   end
@@ -443,6 +443,13 @@ defmodule FermixCore.Coding.ExecutionTest do
     """
 
     {:ok, %{program: "/bin/sh", driver: "codex", argv: ["-c", script], cwd: task.cwd, env: %{}}}
+  end
+
+  # The turn first starts a worker and its CLI, which takes most of the time
+  # on a busy machine: each step is waited for by its own name.
+  defp failed_once_running!(id) do
+    assert_receive {:coding_activity, _, ^id, :running}, 15_000
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
   end
 
   # `renewing_driver/3`, its script first writing every argument the CLI
@@ -1270,7 +1277,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     {start, grant} = draft(s)
     assert {:ok, _} = Service.call(s, grant)
     assert {:ok, %{"task_id" => id}} = Service.call(s, start)
-    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+    failed_once_running!(id)
     assert {:ok, %{"ready" => true}} = Service.call(s, request(s, "check", %{"agent" => "codex"}))
 
     script = ~S"""
@@ -1559,7 +1566,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     {draft, grant} = draft(s)
     assert {:ok, _} = Service.call(s, grant)
     assert {:ok, %{"task_id" => id}} = Service.call(s, draft)
-    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+    failed_once_running!(id)
     assert %{"failure" => "forbidden"} = detail(s, id)
     assert {:ok, %{"notices" => [%{"kind" => "failed"}]}} = Service.call(s, request(s, "inbox"))
 
@@ -1590,7 +1597,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     {draft, grant} = draft(s)
     assert {:ok, _} = Service.call(s, grant)
     assert {:ok, %{"task_id" => id}} = Service.call(s, draft)
-    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+    failed_once_running!(id)
     assert_received {:asked, "codex"}
     assert {:ok, _, _} = Options.account(s, %{agent: "codex"})
     assert_received {:asked, "codex"}
@@ -1605,7 +1612,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     {draft, grant} = draft(s)
     assert {:ok, _} = Service.call(s, grant)
     assert {:ok, %{"task_id" => id, "thread_id" => thread} = original} = Service.call(s, draft)
-    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+    failed_once_running!(id)
 
     assert %{"last_result" => "failed", "failure" => "signed_out", "failure_message" => message} =
              detail(s, id)

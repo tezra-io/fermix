@@ -212,7 +212,10 @@ defmodule FermixCore.Memory.Repo.CodingNotices do
   defp query(conn, s, clause, params) do
     sql = """
     SELECT h.seq,n.notice_id,n.executor_id,n.task_id,n.turn_id,n.subject,n.kind,n.revision,
-      n.read_revision,n.withdrawn,d.error,d.accepted_at,d.presented_at
+      n.read_revision,n.withdrawn,d.error,d.accepted_at,d.presented_at,
+      (SELECT COUNT(*) FROM coding_notices u WHERE u.home=n.home AND u.owner=n.owner
+        AND u.executor_id=n.executor_id AND u.task_id=n.task_id
+        AND u.withdrawn=0 AND u.read_revision<u.revision)
     FROM coding_notices n JOIN coding_notice_heads h USING(notice_id)
     LEFT JOIN coding_notice_delivery d ON d.notice_id=n.notice_id AND d.revision=n.revision AND d.device=?1
     WHERE n.home=?2 AND n.owner=?3 AND (?4 IS NULL OR n.executor_id=?4)
@@ -235,7 +238,8 @@ defmodule FermixCore.Memory.Repo.CodingNotices do
          withdrawn,
          err,
          accepted,
-         presented
+         presented,
+         unread
        ]) do
     %{
       cursor: seq,
@@ -250,7 +254,8 @@ defmodule FermixCore.Memory.Repo.CodingNotices do
       withdrawn: withdrawn == 1,
       alert: err,
       accepted: accepted != nil,
-      presented: presented != nil
+      presented: presented != nil,
+      unread_count: unread
     }
   end
 end

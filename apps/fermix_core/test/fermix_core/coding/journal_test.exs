@@ -575,6 +575,40 @@ defmodule FermixCore.Coding.JournalTest do
     assert {:error, {:workspace_locked, _}} = machine(c, {:turn, {:begin, third}})
   end
 
+  # No owner is left after a crash, so the store itself tells the apps.
+  test "a session whose lost turn is proven gone can continue, its last result still unknown",
+       c do
+    registry = :"code_freed_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    {:ok, _} = Registry.register(registry, {:index, c.context.home, "owner"}, :watch)
+    :sys.replace_state(c.store, &%{&1 | registry: registry})
+    s = %{home: c.claim.home, owner: "owner"}
+    open = fn -> machine(c, {:catalog, {:open, s, "task"}}) end
+
+    assert {:ok, {:new, r}} = machine(c, {:turn, {:begin, c.claim}})
+    assert {:ok, :dispatching} = machine(c, {:dispatch, r.thread_id, r.generation, "lost", 222})
+    bound = {:bound, "session", "model", nil, %{}}
+    assert {:ok, :running} = machine(c, {:turn, {:transition, r, bound}})
+    assert {:ok, 1} = machine(c, {:turn, :recover})
+    prove(c, 222, :ok)
+    assert {:ok, %{held: 1}} = machine(c, :recheck_fences)
+
+    assert {:ok, %{restriction: "outcome_unknown", holder: "unknown"} = held} = open.()
+    assert held.allowed_actions == ~w(open history)
+    refute_received {:coding_activity, _, "task", _}
+
+    prove(c, 222, {:error, :esrch})
+    assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
+    assert_received {:coding_activity, _, "task", :unknown}
+    assert {:ok, %{restriction: nil, holder: "idle", last_result: "unknown"} = free} = open.()
+    assert can_continue?({:ok, free}) and "fork" in free.allowed_actions
+    assert free.revision > held.revision
+
+    next = %{action: "continue", turn_id: "turn2", request_id: "req2", generation: "lease_2"}
+    next = Map.merge(c.claim, Map.put(next, :expected_rev, free.revision))
+    assert {:ok, {:new, _}} = machine(c, {:turn, {:begin, next}})
+  end
+
   test "native completion can correct an unknown outcome only after its writer is gone", c do
     assert {:ok, {:new, r}} = machine(c, {:turn, {:begin, c.claim}})
     assert {:ok, :dispatching} = machine(c, {:dispatch, r.thread_id, r.generation, "lost", 222})

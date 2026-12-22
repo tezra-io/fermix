@@ -75,7 +75,9 @@ defmodule FermixCore.Coding.ProtocolTest do
 
     assert length(Enum.uniq(messages)) == length(codes)
 
-    for code <- ~w(no_commit invalid_offset evidence_unavailable stale_preview folder_unreadable) do
+    for code <-
+          ~w(no_commit invalid_offset evidence_unavailable stale_preview folder_unreadable
+             busy invalid_cursor stale_notice notice_unavailable) do
       assert code in codes, code
     end
   end

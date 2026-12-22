@@ -15,6 +15,7 @@ defmodule FermixChannels.ApplicationStopTest do
   alias FermixCore.PhoneCalls.Brief
   alias FermixCore.PhoneCalls.Ledger
   alias FermixCore.PhoneCalls.Manager
+  alias FermixTestSupport.CodingSession
   alias FermixTestSupport.PhoneCallFakes, as: Fakes
 
   # Every name, number and id here is invented.
@@ -110,6 +111,14 @@ defmodule FermixChannels.ApplicationStopTest do
 
     # The core's own stop reaches the drain again later; it answers at once.
     assert :already_drained = Manager.drain(ctx.names.manager)
+  end
+
+  test "its stop ends the coding turns while its own tree still runs" do
+    session = CodingSession.start!(CodingSession.registry!())
+    assert :state = ChannelsApplication.prep_stop(:state)
+    assert_received {:coding_stop, ^session, trees}
+    assert FermixChannels.Supervisor in trees
+    refute Process.alive?(session)
   end
 
   defp start_call!(names) do

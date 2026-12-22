@@ -2,11 +2,13 @@ defmodule FermixWeb.ApplicationStopTest do
   # When the web application runs, it started last, after the channels and
   # the core it needs, so an orderly stop stops it first: its `prep_stop/1`
   # drains the phone call in progress while every other tree still runs
-  # (M94 §04). A stand-in for the Manager answers the drain and says what was
-  # up when it was asked; the stop reaches it through
-  # `:phone_calls_stop_manager`. async: false: that seam is application
-  # environment.
+  # (M94 §04), and ends the coding turns. A stand-in for the Manager answers
+  # the drain and says what was up when it was asked; the stop reaches it
+  # through `:phone_calls_stop_manager`. async: false: that seam is
+  # application environment, and the coding registry has one name.
   use ExUnit.Case, async: false
+
+  alias FermixTestSupport.CodingSession
 
   defmodule StandIn do
     use GenServer
@@ -52,5 +54,13 @@ defmodule FermixWeb.ApplicationStopTest do
     assert :state = FermixWeb.Application.prep_stop(:state)
     assert_receive {:drain_asked, [channels, core]}
     assert is_pid(channels) and is_pid(core)
+  end
+
+  test "its stop ends the coding turns while the channels and core trees run" do
+    session = CodingSession.start!(CodingSession.registry!())
+    assert :state = FermixWeb.Application.prep_stop(:state)
+    assert_received {:coding_stop, ^session, trees}
+    assert FermixChannels.Supervisor in trees and FermixCore.Supervisor in trees
+    refute Process.alive?(session)
   end
 end

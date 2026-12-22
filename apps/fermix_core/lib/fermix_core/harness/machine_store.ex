@@ -238,6 +238,7 @@ defmodule FermixCore.Harness.MachineStore do
       reading_boot: nil,
       clock: Keyword.get(opts, :clock, fn -> System.os_time(:second) end),
       timer_enabled: Keyword.get(opts, :timer_enabled, @compiled_env != :test),
+      registry: Keyword.get(opts, :registry, FermixCore.Coding.Registry),
       fences: Recovery.idle()
     }
 
@@ -323,6 +324,10 @@ defmodule FermixCore.Harness.MachineStore do
     {:reply, result, state}
   end
 
+  defp serve({:sql, :operation, [:engine_stopping]}, _from, %{status: status} = state)
+       when status in [:open, :absent],
+       do: {:reply, {:ok, :held}, Restart.engine_stopping(state)}
+
   defp serve(
          {:sql, :operation, [:activate_store]},
          _from,
@@ -372,7 +377,7 @@ defmodule FermixCore.Harness.MachineStore do
 
   defp serve({:sql, :operation, [:recheck_fences]}, _from, state) do
     {result, checked} = Recovery.pass(state)
-    {:reply, result, checked}
+    {:reply, result, freed(checked, state)}
   end
 
   defp serve({:sql, :operation, [op]}, {pid, _}, state) do
@@ -514,10 +519,10 @@ defmodule FermixCore.Harness.MachineStore do
   end
 
   defp notice({:recheck_fences, token}, state) when is_reference(token),
-    do: {:noreply, Recovery.due(state, token)}
+    do: {:noreply, state |> Recovery.due(token) |> freed(state)}
 
   defp notice({:boot_read, tag, boot}, state) when is_reference(tag),
-    do: {:noreply, Recovery.boot_answered(state, tag, boot)}
+    do: {:noreply, state |> Recovery.boot_answered(tag, boot) |> freed(state)}
 
   defp notice({:DOWN, ref, :process, _, reason}, %{reading_boot: {_tag, ref}} = state),
     do: {:noreply, Recovery.boot_lost(state, ref, reason)}
@@ -610,8 +615,29 @@ defmodule FermixCore.Harness.MachineStore do
   end
 
   # After every commit: a deferred restart may be due, and a fence may
-  # need checking.
-  defp committed(state), do: state |> Restart.after_commit() |> Recovery.watch()
+  # need checking or have ended.
+  defp committed(state),
+    do: state |> Restart.after_commit() |> Recovery.watch() |> freed(state)
+
+  # A fence that ended freed its session (`Admission.retire/4`), with no
+  # owner left to tell the apps that its row offers a next turn again.
+  defp freed(%{fences: %{rows: left}} = state, %{fences: %{rows: before}}) do
+    for [thread | _] <- before -- left, do: tell_freed(state, thread)
+    state
+  end
+
+  defp tell_freed(state, thread) do
+    case Turn.execute(state.conn, {:last, thread}) do
+      {:ok, %{status: status} = last} when is_map_key(@outcomes, status) ->
+        announced(Map.put(last, :opts, registry: state.registry), last, status)
+
+      {:ok, _no_session} ->
+        :untold
+
+      {:error, reason} ->
+        Logger.warning("Code could not tell the apps of a freed session: #{inspect(reason)}")
+    end
+  end
 
   defp activation(:open), do: {:ok, :open}
   defp activation({:unavailable, _file, reason}), do: {:error, {:store_unavailable, reason}}

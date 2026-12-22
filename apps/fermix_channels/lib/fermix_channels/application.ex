@@ -17,9 +17,9 @@ defmodule FermixChannels.Application do
   alias FermixChannels.Mobile.Served
   alias FermixChannels.Mobile.Supervisor, as: MobileSupervisor
   alias FermixCore.Application, as: CoreApplication
+  alias FermixCore.EngineStop
   alias FermixCore.Home.DesktopLink
   alias FermixCore.Home.Role
-  alias FermixCore.PhoneCalls.Manager, as: PhoneCallsManager
   alias FermixCore.Readiness
   alias FermixCore.Setup.ConfigStore
 
@@ -31,11 +31,11 @@ defmodule FermixChannels.Application do
 
   # An orderly stop stops this application before the core it needs, and
   # with it the backend a phone call's turns run on, so the call in progress
-  # is drained here first (`FermixCore.PhoneCalls.Manager.drain_for_stop/0`,
-  # which answers at once when the web application drained it already).
+  # and the coding turns are ended here first (`FermixCore.EngineStop`, which
+  # finds nothing left when the web application ended them already).
   @impl true
   def prep_stop(state) do
-    _drained = PhoneCallsManager.drain_for_stop()
+    :ok = EngineStop.prepare()
     state
   end
 

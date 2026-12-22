@@ -113,12 +113,23 @@ defmodule FermixCore.Coding.Store.Restart do
     Map.put(clear(state), :drain, drain)
   end
 
-  defp clear(%{drain: %{watch: watch}} = state) do
+  defp clear(%{drain: %{watch: watch}} = state) when is_reference(watch) do
     Process.demonitor(watch, [:flush])
     Map.delete(state, :drain)
   end
 
   defp clear(state), do: state
+
+  @doc """
+  The engine is going away (`FermixCore.EngineStop`): no writer starts here
+  again, whatever hold a restart had taken, and a deferred one asks for no
+  second restart as its last writer ends. Nothing lifts it.
+  """
+  @spec engine_stopping(map()) :: map()
+  def engine_stopping(state) do
+    drain = %{revision: nil, listener: nil, stage: :engine_stopping, watch: nil}
+    Map.put(clear(state), :drain, drain)
+  end
 
   @spec after_commit(map()) :: map()
   def after_commit(%{drain: %{stage: :deferred} = d} = state) do

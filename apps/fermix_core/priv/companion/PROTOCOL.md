@@ -1804,7 +1804,8 @@ gets, restart the list.
 `coding_history` pages separately. A restricted row requires its folder's
 current revision on `coding_grant`. A terminal-owned session is watch-only.
 A malformed frame closes the stream. An operation error carries the
-original `request_id`. Limit each stream to eight outstanding calls.
+original `request_id`. Limit each stream to eight outstanding calls: a
+ninth answers `busy`.
 The example exchange in `fixtures/coding_session.jsonl` uses fictitious
 identifiers. An app can receive changes between any two replies. Every frame
 in the `fixtures/coding_*.jsonl` exchanges, every reply among them, holds to
@@ -1986,9 +1987,10 @@ for a Claude session that app holds (below). An outcome
 is never an activity: `last_result` reports it. A turn's outcome, in
 `last_result`, a `coding_details` entry's `status`, the `status` of a
 `coding_status` or `coding_cancel` answer and a result notice's `kind`, is
-`completed`, `failed`, `stopped` (the owner stopped it, revoked access
-ended it or it stopped before it was sent) or `unknown`, when the computer
-lost track of how it ended. A turn whose agent gave its result keeps that
+`completed`, `failed`, `stopped` (the owner stopped it, the engine stopped
+or restarted while it ran, revoked access ended it or it stopped before it
+was sent) or `unknown`, when the computer lost track of how it ended, as
+after a crash. A turn whose agent gave its result keeps that
 outcome, and with a failure the agent's words, even when the computer cannot
 confirm that the agent's process ended: the row's `holder` is then `unknown`
 and its folder stays reserved until the computer proves that process gone.
@@ -2060,7 +2062,13 @@ blocked actions. Opening or following a row grants no launch authority.
 since the computer last read Claude Code's live list, so who holds it is
 not known. The computer reads that list while the session is open and on
 `coding_refresh`, and the row then changes to a hold or a free session;
-`coding_options` checks nothing. `folder_unavailable` means the working
+`coding_options` checks nothing. `outcome_unknown` means the computer lost
+track of a turn and cannot yet prove that its agent's process is gone: only
+`open` and `history` are offered. The computer checks on its own, within
+seconds and then at least once a minute, and the row changes once that
+process is gone. Its `last_result` is still `unknown`, with the `failure`
+beside it, and `turn` and `fork` are offered again: the owner's next message
+continues the session. `folder_unavailable` means the working
 directory is gone from that computer or is one Code never opens, such as the
 home folder itself, so no grant can cover it, not even one on a folder around
 it: only `forget` is offered, and opening it answers `folder_unavailable`.
@@ -2456,8 +2464,9 @@ A turn that did not complete names why in `failure`, on `coding_open`, in
 each `coding_details` entry and on a `warning` item: one of the words
 below (`coding_failure` in `coding.schema.json`), with `failure_message`,
 its sentence, beside it. A stopped turn says who stopped it
-(`owner_stop`, `access_revoked`), and an `unknown` one what the computer
-lost (`worker_lost`, `cleanup_unconfirmed`, `stop_unconfirmed`). A turn
+(`owner_stop`, `access_revoked`, or `engine_stopped` when Fermix stopped or
+restarted on that computer while the turn ran), and an `unknown` one what the
+computer lost (`worker_lost`, `cleanup_unconfirmed`, `stop_unconfirmed`). A turn
 whose access the computer's coding database could not check fails
 `store_unavailable`, never `access_changed`. The computer checks access
 again as a turn starts, before it sends the prompt, and before each steer,
@@ -2498,6 +2507,7 @@ also raises a sign-in notice.
 | `native_error` | The coding agent reported an error. Check its history on the execution computer. |  |
 | `owner_stop` | You stopped this turn. Check for partial changes before continuing. |  |
 | `access_revoked` | Code access was withdrawn. Check permissions on the execution computer. |  |
+| `engine_stopped` | Fermix stopped or restarted on that computer, which ended this turn. Check for partial changes before continuing. |  |
 | `access_changed` | The project, its settings or its access changed, so Fermix did not send this. |  |
 | `folder_unreadable` | That computer could not read this folder when it last looked. Refresh to check again. |  |
 | `stale_spec` | The approved specification changed. Review the current file before building. |  |
@@ -2999,7 +3009,12 @@ remains available while that computer has an active grant in the home.
 A notice from `coding_inbox`, `coding_events` or `coding_notice` can carry
 `title`, its session's current title as the list shows it. Only a session
 on the home's own computer has one, and a page leaves out the titles that
-would not fit in its line.
+would not fit in its line. Each also carries `unread_count`, the number of
+its session's notices still unread when the reply was made. That is the
+`unread_count` of the session's row. The home counts it, so a new, read or
+withdrawn notice sends no `coding_rows` frame: after
+`coding_inbox_changed`, set a held row's count from the changed notice that
+names its `task_id`.
 
 Subscribe before the first pull. Read `coding_events` with `after_seq` and
 `limit`. Hold `through_seq` from its first page until `more` is false, using
@@ -3008,7 +3023,11 @@ Merge by home, executor and `notice_id`. Each page contains the newest
 version of a changed notice. It can skip superseded positions. A marker
 with `withdrawn` removes that alert. A newer result for the same unknown
 turn has the same ID and a higher revision. Repeated pages are idempotent.
-Reconcile even if the last indication of a change was missed.
+Reconcile even if the last indication of a change was missed. A cursor
+past the end of the inbox answers `invalid_cursor`: load `coding_inbox`
+again. A notice since withdrawn answers `stale_notice` to `coding_read`
+and `coding_presented`, and one the home does not hold answers
+`notice_unavailable`.
 
 `coding_notice` resolves the opaque reference after authentication. A
 `request` names its decision ID in `subject`. Check the current decision
@@ -3044,6 +3063,13 @@ to follow: that app holds the session at its prompt, or this provider has
 no supported live turn there. Disarming affects only the alert. No Code slot, permission
 response, takeover or Stop is involved. A verified outcome appears as
 one `external` item in `coding_details` for the same task.
+
+An engine that stops in order (a restart, "Restart now" included, an update,
+the computer's own shutdown) first stops the turns it runs, as the owner's
+Stop does, and records them: each is `stopped` with `failure`
+`engine_stopped`, and its session can continue once the engine is back. New
+work is refused `restart_pending` meanwhile. The engine waits up to 10
+seconds for them.
 
 An interrupted engine cannot use a previously saved process ID to stop
 a process. Check group presence without signalling it. If the old group

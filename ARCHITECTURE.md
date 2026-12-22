@@ -1675,6 +1675,18 @@ it, moves neither the row nor its times (`Inventory`).
 `tla/specs/coding_capacity` models the slots, kept sessions and
 displacement.
 
+An orderly stop of the engine ends its coding work before any tree goes
+down: `EngineStop.prepare/1`, run by whichever application's `prep_stop/1`
+comes first, has `MachineStore` refuse new work (`:engine_stopping`), tells
+every session's owner (`Executor.Live`), and waits at most 10 s for them. A
+running turn is stopped as the owner's Stop stops it and recorded `stopped`
+with `engine_stopped`. A turn the engine lost instead, in a crash or past
+that bound, is `unknown`, and its session is offered no turn while its
+process group may still run. The proof that the group is gone frees the
+session's holder in the same transaction that frees its slot and checkout,
+and `MachineStore` then announces the row, so the owner's next message
+continues the session.
+
 `MachineStore` records each process group it dispatches with this boot's
 identity (`Executor.BootIdentity`: `kern.bootsessionuuid` on macOS; on
 Linux the kernel's `boot_id` with the start of process 1, since a
@@ -2032,9 +2044,10 @@ was not read, its reader's own failure included, and such a result keeps each
 speaker's last words as its evidence, `Call.LastWords`) and sends the Manager
 one end report.
 An engine stop shortens that ending: the first application to stop runs
-`Manager.drain_for_stop/0` from its `prep_stop/1`, while every tree, the
-call's backend among them, still runs: it asks each live call to hang up, and
-no outcome is read. The Manager writes the terminal row once and hands it off:
+`EngineStop.prepare/1` from its `prep_stop/1`, while every tree, the call's
+backend among them, still runs. That step ends the coding sessions and, with
+`Manager.drain_for_stop/0`, asks each live call to hang up, and no outcome is
+read. The Manager writes the terminal row once and hands it off:
 a chat origin whose call the owner did not stop re-enters its conversation
 (`PhoneCalls.Continuation`, through the dispatcher `Delivery.Continuation`
 resolves for every run kind) as a turn

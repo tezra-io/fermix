@@ -13,6 +13,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Segments
+  alias FermixCore.EngineStop
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig
   alias FermixCore.Memory.Repo
@@ -1483,6 +1484,79 @@ defmodule FermixCore.Coding.NativeTurnTest do
              "holder" => "unknown"
            } =
              detail(ctx, id)
+  end
+
+  defp stop_engine(ctx) do
+    opts = [registry: ctx.s.opts[:registry], store: ctx.s.store, end_call: fn -> :idle end]
+    EngineStop.prepare(opts)
+  end
+
+  # The turn waits for an answer, so its native turn has started and takes
+  # an interrupt.
+  test "an engine that stops first stops its turns, and their sessions can continue", ctx do
+    ask = %{
+      "id" => 7,
+      "method" => "item/commandExecution/requestApproval",
+      "params" => %{"threadId" => "thread-A", "turnId" => "turn-A", "command" => "make"}
+    }
+
+    interrupted = put_in(done("turn-A"), ["params", "turn", "status"], "interrupted")
+
+    steps = [
+      :handshake,
+      :started,
+      {:frame, ask},
+      {:read, "interrupt"},
+      {:frame, interrupted},
+      {:read, "rest"}
+    ]
+
+    id = start(ctx, "codex", steps)["task_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert :ok = stop_engine(ctx)
+
+    # Settled before the trees go down, and no process left to doubt.
+    assert_received {:coding_activity, _, ^id, :interrupted}
+    assert [%{"method" => "turn/interrupt"}] = lines(ctx, "interrupt")
+    assert {:ok, []} = MachineStore.operation(:fences, server: ctx.s.store)
+
+    assert %{
+             "last_result" => "stopped",
+             "failure" => "engine_stopped",
+             "failure_message" => "Fermix stopped or restarted" <> _,
+             "holder" => "idle",
+             "pending" => [],
+             "restriction" => nil,
+             "allowed_actions" => actions
+           } = view = detail(ctx, id)
+
+    assert "turn" in actions and "fork" in actions
+    assert WireSchema.errors(view, WireSchema.ref("coding_open_result"), @schema) == []
+  end
+
+  test "an engine that stops closes a session kept loaded, whose turn stays completed", ctx do
+    {id, pid} = retained(ctx, resident())
+    assert :ok = stop_engine(ctx)
+    refute Process.alive?(pid)
+    assert {:ok, []} = MachineStore.operation(:fences, server: ctx.s.store)
+    assert %{"last_result" => "completed", "holder" => "idle"} = detail(ctx, id)
+  end
+
+  test "a turn the owner is stopping stays the owner's stop when the engine stops too", ctx do
+    receipt = start(ctx, "claude", [:handshake, :started, {:read, "interrupt"}, {:read, "rest"}])
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :running}, 15_000
+
+    stop =
+      request(ctx.s, "cancel", %{
+        "task_id" => id,
+        "turn_id" => receipt["turn_id"],
+        "expected_rev" => detail(ctx, id)["revision"]
+      })
+
+    assert {:ok, %{"status" => "stopping"}} = Service.call(ctx.s, stop)
+    assert :ok = stop_engine(ctx)
+    assert %{"last_result" => "stopped", "failure" => "owner_stop"} = detail(ctx, id)
   end
 
   # The running turn `id` with this test standing in for its worker: the

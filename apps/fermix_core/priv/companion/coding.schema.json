@@ -72,6 +72,7 @@
         "cleanup_unconfirmed",
         "cli_unavailable",
         "context_full",
+        "engine_stopped",
         "external_writer",
         "folder_unreadable",
         "forbidden",
@@ -137,6 +138,7 @@
         "binding_mismatch",
         "brief_revoked",
         "briefs_disabled",
+        "busy",
         "cancellation_unconfirmed",
         "cancelled",
         "changed_action",
@@ -158,6 +160,7 @@
         "driver_unavailable",
         "empty_prompt",
         "empty_update",
+        "engine_stopped",
         "evidence_too_large",
         "evidence_unavailable",
         "executor_busy",
@@ -193,6 +196,7 @@
         "invalid_audio",
         "invalid_choice",
         "invalid_chunk",
+        "invalid_cursor",
         "invalid_directory",
         "invalid_effort",
         "invalid_event",
@@ -237,6 +241,7 @@
         "not_cloud",
         "not_found",
         "not_permitted",
+        "notice_unavailable",
         "open_failed",
         "operation_failed",
         "outcome_unknown",
@@ -279,6 +284,7 @@
         "stale_epoch",
         "stale_folder",
         "stale_generation",
+        "stale_notice",
         "stale_options",
         "stale_or_active",
         "stale_page",
@@ -5110,7 +5116,8 @@
         "withdrawn",
         "alert",
         "accepted",
-        "presented"
+        "presented",
+        "unread_count"
       ],
       "properties": {
         "cursor": {
@@ -5213,6 +5220,10 @@
         },
         "presented": {
           "type": "boolean"
+        },
+        "unread_count": {
+          "type": "integer",
+          "minimum": 0
         },
         "title": {
           "type": "string",

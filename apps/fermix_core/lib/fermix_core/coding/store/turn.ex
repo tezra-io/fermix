@@ -59,6 +59,25 @@ defmodule FermixCore.Coding.Store.Turn do
     end
   end
 
+  # The session `thread` is the primary of, with the latest turn Fermix ran
+  # there and its status: nil for a one-shot run's lease, a helper's thread or
+  # a session Fermix ran no turn in.
+  def execute(conn, {:last, thread}) when is_binary(thread) do
+    sql = """
+    SELECT t.home,t.owner,(SELECT executor_id FROM coding_executor),t.task_id,v.turn_id,v.status
+    FROM coding_tasks t JOIN coding_turns v ON v.task_id=t.task_id AND v.thread_id=t.primary_thread
+    WHERE t.primary_thread=? AND v.intent!='external' ORDER BY v.seq DESC LIMIT 1
+    """
+
+    keys = [:home, :owner, :executor_id, :task_id, :turn_id, :status]
+
+    case DB.query_all(conn, sql, [thread]) do
+      {:ok, [row]} -> {:ok, Map.new(Enum.zip(keys, row))}
+      {:ok, []} -> {:ok, nil}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   def execute(conn, {:transition, r, event}) when is_map(r),
     do: transaction(conn, r, fn -> Lifecycle.transition(conn, r, event) end)
 

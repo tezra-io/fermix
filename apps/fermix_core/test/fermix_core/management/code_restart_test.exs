@@ -23,10 +23,6 @@ defmodule FermixCore.Management.CodeRestartTest do
          coding_store: store,
          can_restart?: true,
          phone_check: fn -> :ok end,
-         interrupt: fn ->
-           send(parent, :interrupted)
-           :ok
-         end,
          restart: fn ->
            send(parent, :restarted)
            :ok
@@ -78,6 +74,12 @@ defmodule FermixCore.Management.CodeRestartTest do
 
   defp release(c, id), do: MachineStore.operation({:finish_preset, id, id}, server: c.store)
 
+  # What a committed "Restart now" marks for the engine's stop to end.
+  defp states(c) do
+    assert {:ok, %{runs: runs}} = MachineStore.operation(:restart_snapshot, server: c.store)
+    Enum.map(runs, & &1["state"])
+  end
+
   test "a ledger fault while taking the restart hold is logged as a fault, not left as busy" do
     view = %{revision: "r1", count: 0, waiting: 0, runs: []}
 
@@ -119,7 +121,7 @@ defmodule FermixCore.Management.CodeRestartTest do
     assert new != rev
     assert {:ok, %{"status" => "cancelled"}} = decide(c, "cancel", new)
     refute_received :shutdown
-    refute_received :interrupted
+    assert states(c) == ["starting", "starting"]
   end
 
   test "server restart takes an atomic hold even when the first status reported idle", c do
@@ -174,7 +176,6 @@ defmodule FermixCore.Management.CodeRestartTest do
     refute_received :restarted
     assert {:ok, _} = release(c, "a")
     assert_receive :restarted
-    refute_received :interrupted
     refute_received :shutdown
   end
 
@@ -184,14 +185,15 @@ defmodule FermixCore.Management.CodeRestartTest do
     assert {:ok, %{"revision" => rev}} = request(c, %{"coding_v" => 1})
     assert {:ok, %{"lease_id" => first}} = decide(c, "now", rev)
     assert {:error, :restart_pending} = reserve(c, "b")
-    refute_received :interrupted
+    assert states(c) == ["starting"]
     assert {:ok, _} = Lifecycle.cancel(first, server: c.server)
     assert {:ok, %{"lease_id" => second}} = decide(c, "now", rev)
     send(c.server, {:lease_expired, second})
     refute Lifecycle.prepared?(server: c.server)
     assert {:ok, %{"lease_id" => third}} = decide(c, "now", rev)
+    assert states(c) == ["starting"]
     assert {:ok, _} = Lifecycle.commit(third, server: c.server)
-    assert_receive :interrupted
+    assert states(c) == ["stopping"]
     assert_receive :shutdown
     refute_received :restarted
   end
@@ -229,7 +231,7 @@ defmodule FermixCore.Management.CodeRestartTest do
     assert {:error, :busy} = Lifecycle.commit(id, server: c.server)
     assert {:ok, _} = reserve(c, "other")
     refute_received :shutdown
-    refute_received :interrupted
+    assert states(c) == ["starting"]
   end
 
   test "a new phone call at drain time releases the hold and prevents shutdown", c do

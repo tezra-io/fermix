@@ -2,6 +2,7 @@ defmodule FermixCore.Coding.NoticeDeliveryTest do
   use ExUnit.Case, async: true
   alias Exqlite.Sqlite3
   alias FermixCore.Coding.Home.Service
+  alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Schema
   alias FermixCore.Memory.Repo
   alias FermixCore.StoreSql, as: DB
@@ -92,6 +93,44 @@ defmodule FermixCore.Coding.NoticeDeliveryTest do
 
     assert {:ok, %{"changes" => []}} =
              Service.call(p, request(p, "events", %{"after_seq" => cursor}))
+  end
+
+  # The home counts a row's unread notices, so a read moves no row. The
+  # changed notice brings the session's new count, the one its row has.
+  test "a changed notice carries its session's unread count, the count of its row", %{p: p} do
+    publish(p, 1, task: "orchard", turn: "turn1")
+    publish(p, 2, task: "orchard", turn: "turn2")
+    publish(p, 3, task: "cellar", turn: "turn3")
+
+    assert {:ok, %{"notices" => [first, _, _] = notices}} = Service.call(p, request(p, "inbox"))
+    assert Enum.map(notices, & &1["unread_count"]) == [2, 2, 1]
+    assert unread(p, "orchard") == 2 and unread(p, "cellar") == 1
+
+    assert {:ok, %{"cursor" => seen}} = Service.call(p, request(p, "events"))
+    attrs = %{"expected_rev" => 1, "notice_id" => first["notice_id"]}
+    assert {:ok, %{"read_revision" => 1}} = Service.call(p, request(p, "read", attrs))
+
+    assert {:ok, %{"changes" => [%{"task_id" => "orchard", "unread_count" => 1}]}} =
+             Service.call(p, request(p, "events", %{"after_seq" => seen}))
+
+    assert unread(p, "orchard") == 1 and unread(p, "cellar") == 1
+  end
+
+  test "a withdrawn notice, an unknown one and a cursor past the end each have a word", %{p: p} do
+    publish(p, 1, kind: "login", subject: "login.codex")
+    assert {:ok, %{"notices" => [login]}} = Service.call(p, request(p, "inbox"))
+    assert {:ok, :withdrawn} = home(p, {:delivery, {:withdraw, p, "login.codex"}})
+    attrs = %{"expected_rev" => 1, "notice_id" => login["notice_id"]}
+    unknown = %{attrs | "notice_id" => String.duplicate("A", 43)}
+
+    answers = [
+      Service.call(p, request(p, "read", attrs)),
+      Service.call(p, request(p, "read", unknown)),
+      Service.call(p, request(p, "events", %{"after_seq" => 900}))
+    ]
+
+    codes = for {:error, reason} <- answers, do: Protocol.error("r", reason).code
+    assert codes == ["stale_notice", "notice_unavailable", "invalid_cursor"]
   end
 
   test "deferred authorization checks are bounded separately and never mark a notice read", %{
@@ -217,5 +256,10 @@ defmodule FermixCore.Coding.NoticeDeliveryTest do
 
     assert withdrawn["notice_id"] == card["notice_id"] and withdrawn["withdrawn"]
     assert {:ok, %{"notices" => [_]}} = Service.call(p, request(p, "inbox"))
+  end
+
+  defp unread(s, task) do
+    assert {:ok, %{^task => row}} = home(s, {:row_info, s, [[task, nil]]})
+    row.unread_count
   end
 end

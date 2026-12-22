@@ -122,6 +122,6 @@ defmodule FermixCore.Coding.Executor.Challenge do
     {:stop, :normal, s}
   end
 
-  def handle_info(msg, s) when msg in [:expired, :coding_revoked, :revoked],
+  def handle_info(msg, s) when msg in [:expired, :coding_revoked, :revoked, :engine_stopping],
     do: {:stop, :normal, s}
 end

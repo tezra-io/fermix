@@ -32,6 +32,7 @@ defmodule FermixCore.Application do
   alias FermixCore.ComputerUse.Supervisor, as: ComputerUseSupervisor
   alias FermixCore.Cues
   alias FermixCore.Cues.Supervisor, as: CuesSupervisor
+  alias FermixCore.EngineStop
   alias FermixCore.Harness.Supervisor, as: HarnessSupervisor
   alias FermixCore.Home.AlwaysOn
   alias FermixCore.Home.Candidate
@@ -65,7 +66,6 @@ defmodule FermixCore.Application do
   alias FermixCore.PhoneCalls.Call, as: PhoneCallWorker
   alias FermixCore.PhoneCalls.CallTransport, as: PhoneCallTransport
   alias FermixCore.PhoneCalls.Delegate, as: PhoneCallDelegate
-  alias FermixCore.PhoneCalls.Manager, as: PhoneCallsManager
   alias FermixCore.PhoneCalls.OpenAILive, as: PhoneCallOpenAILive
   alias FermixCore.PhoneCalls.OpenAILive.Sideband, as: PhoneCallSideband
   alias FermixCore.PhoneCalls.Supervisor, as: PhoneCallsSupervisor
@@ -305,25 +305,18 @@ defmodule FermixCore.Application do
     )
   end
 
-  # The call in progress is drained by the FIRST application an orderly stop
-  # of the engine stops (a restart, an upgrade, a move, the management
-  # lifecycle's stop, the service manager's SIGTERM): applications stop in
-  # reverse start order, and the web and channels applications start after
-  # this one, which they need, so they stop before it, the channels
-  # application's tree, the call's backend, with them. So the web
-  # application's `prep_stop/1`, the channels application's and this one each
-  # call `PhoneCalls.Manager.drain_for_stop/0`: whichever runs first asks the
-  # call to end and its end report written within
-  # `PhoneCalls.Limits.shutdown_drain_ms/0` while every tree still runs, and
-  # the later ones answer at once (M94 §04, §09). This one is the drain when
-  # the core alone runs. The subtree's own shutdown would run later, with its
-  # workers killed by their supervisor first, and also whenever a crash of an
-  # earlier sibling restarts it under `:rest_for_one`, when the Repo may be
-  # the thing that crashed. A crash or a kill of the engine runs nothing here:
-  # boot reconciliation settles it, as before.
+  # The call in progress and the coding turns are ended by the FIRST
+  # application an orderly stop of the engine stops, while every tree still
+  # runs (`EngineStop`; M94 §04, §09): the web application, else the channels
+  # application, else this one, whose turn it is when the core alone runs. The
+  # subtrees' own shutdown would run later, with their workers killed by their
+  # supervisor first, and also whenever a crash of an earlier sibling restarts
+  # them under `:rest_for_one`, when the Repo may be the thing that crashed. A
+  # crash or a kill of the engine runs nothing here: boot reconciliation
+  # settles it, as before.
   @impl true
   def prep_stop(state) do
-    _drained = PhoneCallsManager.drain_for_stop()
+    :ok = EngineStop.prepare()
     state
   end
 

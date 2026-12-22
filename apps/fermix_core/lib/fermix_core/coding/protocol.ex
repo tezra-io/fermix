@@ -91,7 +91,7 @@ defmodule FermixCore.Coding.Protocol do
   # the agent's worker reports (`FermixCoding.Wire.failures/0`), the
   # worker's word for its own exit (`FermixCoding.Wire.reasons/0`), and the
   # engine's own words below. A reason outside them is `operation_failed`.
-  @engine_failures ~w(owner_stop access_revoked access_changed folder_unreadable stale_spec binding_mismatch
+  @engine_failures ~w(owner_stop engine_stopped access_revoked access_changed folder_unreadable stale_spec binding_mismatch
                       stale_preview invalid_finding open_failed handshake_timeout invalid_event
                       answer_unconfirmed resume_unconfirmed review_too_large review_not_isolated
                       too_many_decisions pending_decision stop_unconfirmed worker_lost
@@ -201,6 +201,8 @@ defmodule FermixCore.Coding.Protocol do
     "provider_busy" =>
       "The provider could not serve the request. Check the last result before retrying.",
     "owner_stop" => "You stopped this turn. Check for partial changes before continuing.",
+    "engine_stopped" =>
+      "Fermix stopped or restarted on that computer, which ended this turn. Check for partial changes before continuing.",
     "access_revoked" => "Code access was withdrawn. Check permissions on the execution computer.",
     "access_changed" =>
       "The project, its settings or its access changed, so Fermix did not send this.",
@@ -279,6 +281,10 @@ defmodule FermixCore.Coding.Protocol do
     "invalid_native_cursor" =>
       "The provider returned an unusable history position. Reopen the session on that computer.",
     "stale_page" => "The list changed. Reload it from the first page.",
+    "invalid_cursor" => "This place in the inbox no longer exists. Reload the inbox.",
+    "stale_notice" => "This notice was withdrawn. Refresh the inbox.",
+    "notice_unavailable" => "This notice is no longer available. Refresh the inbox.",
+    "busy" => "Too many Code requests are waiting for an answer. Try again in a moment.",
     "config_too_large" =>
       "Review the project settings on the execution computer and restore a verifiable configuration.",
     "config_unverifiable" =>
