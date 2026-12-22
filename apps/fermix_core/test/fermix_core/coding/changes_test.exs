@@ -15,6 +15,10 @@ defmodule FermixCore.Coding.ChangesTest do
   alias FermixTestSupport.CatalogStub
   alias FermixTestSupport.SafeRm
 
+  # A read runs several Git commands before it hashes a file, so a wait for
+  # one is as long as a page's own: for the read running and the next.
+  @read_ms 25_000
+
   setup do
     root = SafeRm.make_tmp_dir!("coding-changes")
     on_exit(fn -> SafeRm.rm_rf!(root) end)
@@ -294,20 +298,20 @@ defmodule FermixCore.Coding.ChangesTest do
     s = with_opts(ctx, hashing: hold, now_s: fn -> written end)
 
     assert Changes.refresh(s, ctx.task) == :ok
-    assert_receive {:hashing, first}
+    assert_receive {:hashing, first}, @read_ms
     assert Changes.refresh(s, ctx.task) == :ok
     assert Changes.refresh(s, ctx.task) == :ok
     refute_received {:hashing, _}
     send(first, :go)
-    assert_receive {:hashing, second}
+    assert_receive {:hashing, second}, @read_ms
     assert second != first
     send(second, :go)
 
     # A page waits for a read that starts after it, which is one more.
     page = Task.async(fn -> Changes.page(s, ctx.task, %{}) end)
-    assert_receive {:hashing, third}
+    assert_receive {:hashing, third}, @read_ms
     send(third, :go)
-    assert {:ok, %{files: [%{name: "a.md"}]}} = Task.await(page, 10_000)
+    assert {:ok, %{files: [%{name: "a.md"}]}} = Task.await(page, @read_ms)
     for _read <- 1..3, do: assert_receive({:kept, %{changed: 1}})
     refute_received {:kept, _}
     refute_received {:hashing, _}
@@ -326,14 +330,14 @@ defmodule FermixCore.Coding.ChangesTest do
     hold = fn _path -> send(test, {:hashing, self()}) && receive(do: (:go -> :ok)) end
     s = with_opts(ctx, hashing: hold)
     page = Task.async(fn -> Changes.page(s, ctx.task, %{}) end)
-    assert_receive {:hashing, read}
+    assert_receive {:hashing, read}, @read_ms
     watch = Process.monitor(read)
 
     [{reader, _}] =
       Registry.lookup(ctx.s.opts[:active], {:change_reader, "home", "lab", "owner", "t1"})
 
     send(reader, {:overdue, read})
-    assert Task.await(page, 10_000) == {:error, :executor_timeout}
+    assert Task.await(page, @read_ms) == {:error, :executor_timeout}
     assert_receive {:DOWN, ^watch, :process, ^read, :killed}
   end
 
@@ -349,7 +353,7 @@ defmodule FermixCore.Coding.ChangesTest do
     s = with_opts(ctx, hashing: hold, change_now_ms: fn -> :atomics.get(now, 1) end)
 
     page = Task.async(fn -> Changes.page(s, ctx.task, %{}) end)
-    assert_receive {:hashing, _first}
+    assert_receive {:hashing, _first}, @read_ms
 
     [{reader, _}] =
       Registry.lookup(ctx.s.opts[:active], {:change_reader, "home", "lab", "owner", "t1"})
@@ -358,7 +362,7 @@ defmodule FermixCore.Coding.ChangesTest do
     :atomics.put(now, 1, 25_000 - 1)
     Process.exit(reader, :kill)
     assert_receive {:DOWN, ^watch, :process, ^reader, :killed}
-    assert Task.await(page, 10_000) == {:error, :executor_timeout}
+    assert Task.await(page, @read_ms) == {:error, :executor_timeout}
   end
 
   # A message the reader does not know is logged, and the reader goes on.
