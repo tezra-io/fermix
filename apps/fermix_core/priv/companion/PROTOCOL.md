@@ -2300,12 +2300,20 @@ row has it. The default row, the model the CLI's own settings run and a
 session's model (`coding_options` only: a review has none) are never
 `overflow`. Claude Code's `overflow` is the CLI's own; for Codex, the
 newest version of each model line stays on top.
+For a session, `effective_model_id` is the `id` of the row it runs, absent
+when no row runs its model, and `effective_effort_id` the `id` of that
+row's effort its latest Fermix turn was sent, absent when it was sent none:
+an app checks that row and effort in its menu, and draws nothing checked
+for an absent one. They are the same on every device. To change only the
+effort send the new `effort_id` with that `model_id`. A Send without a
+`model_id` keeps the session's model and effort; one with a `model_id` and
+no `effort_id` runs at that model's own default effort.
 `ultracode` is Claude Code's own Ultracode switch for one session, on or
 off at any effort; it is not an effort. `coding_options` carries it only
 while the computer's Claude Code offers the switch, so an app draws the
 switch exactly when the field is there. Codex has none, and neither does a
 computer whose engine or Claude Code is too old for it. Its value is the
-switch's position now: what the session's latest Fermix turn ran with, the
+switch's position now: what the session's latest Fermix turn was sent, the
 same on every device, and before one, what Claude Code itself has in
 effect, which the owner's own Claude settings can turn on. On a `start`,
 `build`, `continue` or `fork` turn, send `ultracode` only when the options

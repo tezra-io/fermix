@@ -193,7 +193,7 @@ defmodule FermixCore.Coding.Executor.Options do
   end
 
   defp selection(_, %{"effort_id" => _}), do: {:error, :invalid_effort}
-  defp selection(info, _), do: {:ok, info.preserve, nil}
+  defp selection(info, _), do: {:ok, info.preserve, info.effort}
 
   defp effort(_, nil), do: {:ok, nil}
 
@@ -360,8 +360,40 @@ defmodule FermixCore.Coding.Executor.Options do
         effective_model_label: ModelLabels.label(ModelLabels.entries(host.models), t[:model])
       })
 
-    view = if is_nil(ultracode), do: view, else: Map.put(view, :ultracode, ultracode)
-    %{view: view, host: host, models: models, preserve: t[:model], ultracode: ultracode}
+    {row, effort} = running(host.models, t)
+    now = now(models, key, row, effort) |> Map.put(:ultracode, ultracode)
+
+    %{
+      view: Map.merge(view, Map.reject(now, fn {_, value} -> is_nil(value) end)),
+      host: host,
+      models: models,
+      preserve: t[:model],
+      effort: effort,
+      ultracode: ultracode
+    }
+  end
+
+  # The row the session runs, and the effort of that row its latest Fermix
+  # turn was sent, which a Send that names no model keeps. Several rows can
+  # run one model, as Claude Code's default row and that model's own do: the
+  # one the owner picked comes first, then any but the default, whose model
+  # can change.
+  defp running(rows, %{model: name} = t) when is_binary(name) do
+    rows = Enum.filter(rows, &runs?(&1, [name]))
+    row = Enum.find(rows, &(&1.model == t[:sent_model])) || Enum.find(rows, &(not &1.default))
+    row = row || List.first(rows)
+    {row, if(row && t[:sent_effort] in row.efforts, do: t.sent_effort)}
+  end
+
+  defp running(_rows, _t), do: {nil, nil}
+
+  # That row and effort by the handles the menu gives them.
+  defp now(_models, _key, nil, _effort), do: %{}
+
+  defp now(models, key, row, effort) do
+    {id, _} = model(key, row)
+    chosen = for {handle, ^effort} <- models[id].efforts, do: handle
+    %{effective_model_id: id, effective_effort_id: List.first(chosen)}
   end
 
   # Each row as the menu draws it, with the permissions it allows. A row

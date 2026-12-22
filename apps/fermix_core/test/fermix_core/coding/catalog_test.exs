@@ -935,7 +935,8 @@ defmodule FermixCore.Coding.CatalogTest do
 
   # The Ultracode position a session shows is its own latest Fermix turn's:
   # a review of it runs apart, and a turn another app ran says nothing.
-  test "a session's Ultracode position passes over its reviews and other apps' turns", ctx do
+  test "what a session's latest turn was sent passes over its reviews and other apps' turns",
+       ctx do
     home = SafeRm.make_tmp_dir!("code-ultracode")
     on_exit(fn -> SafeRm.rm_rf!(home) end)
     path = MachineStore.path(home)
@@ -948,33 +949,34 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, _} = catalog(ctx, {:page, s, [parent, review], nil, :complete})
     assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
     [%{task_id: id} = row] = list(ctx, s)
-    refute Map.has_key?(row, :ultracode)
-    assert {:ok, %{thread_id: thread, ultracode: nil}} = catalog(ctx, {:open, s, id})
+    for sent <- [:sent_model, :sent_effort, :ultracode], do: refute(Map.has_key?(row, sent))
+    assert {:ok, %{thread_id: thread} = task} = catalog(ctx, {:open, s, id})
+    assert %{sent_model: nil, sent_effort: nil, ultracode: nil} = task
 
     assert {:ok, %{children: [%{thread_id: other}]}} =
              catalog(ctx, {:children, s, id, nil, 5})
 
     turns = [
-      {thread, "start", "0", false},
-      {thread, "continue", "1", true},
-      {other, "review_once", "NULL", true},
-      {thread, "external", "NULL", true},
-      {thread, "continue", "0", false},
-      {thread, "continue", "NULL", nil}
+      {thread, "start", "'one','low',0", {"one", "low", false}},
+      {thread, "continue", "'two','high',1", {"two", "high", true}},
+      {other, "review_once", "'three','max',NULL", {"two", "high", true}},
+      {thread, "external", "NULL,NULL,NULL", {"two", "high", true}},
+      {thread, "continue", "'two',NULL,0", {"two", nil, false}},
+      {thread, "continue", "NULL,NULL,NULL", {nil, nil, nil}}
     ]
 
     {:ok, db} = Exqlite.Sqlite3.open(path)
 
     shown =
-      for {{on, intent, value, _shown}, seq} <- Enum.with_index(turns, 1) do
+      for {{on, intent, sent, _shown}, seq} <- Enum.with_index(turns, 1) do
         :ok =
           Exqlite.Sqlite3.execute(db, """
-          INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,ultracode,status,started_at,ended_at)
-          VALUES('turn#{seq}','#{id}',#{seq},'#{on}','owner','#{intent}',#{value},'completed',1,2)
+          INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,requested_model,effort,ultracode,status,started_at,ended_at)
+          VALUES('turn#{seq}','#{id}',#{seq},'#{on}','owner','#{intent}',#{sent},'completed',1,2)
           """)
 
         assert {:ok, task} = catalog(ctx, {:open, s, id})
-        task.ultracode
+        {task.sent_model, task.sent_effort, task.ultracode}
       end
 
     :ok = Exqlite.Sqlite3.close(db)

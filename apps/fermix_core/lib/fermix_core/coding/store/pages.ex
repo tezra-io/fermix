@@ -53,12 +53,14 @@ defmodule FermixCore.Coding.Store.Pages do
     SELECT MAX(seq) FROM coding_turns WHERE task_id=t.task_id AND thread_id=h.thread_id)
   """
 
-  # The Ultracode position the session's own latest Fermix turn ran with. A
-  # review of it runs apart, and a turn another app ran says nothing of it.
-  @ultracode """
-    (SELECT x.ultracode FROM coding_turns x WHERE x.task_id=t.task_id AND x.thread_id=h.thread_id
-     AND x.intent!='external' ORDER BY x.seq DESC LIMIT 1)
+  # The session's own latest Fermix turn, whose model, effort and Ultracode
+  # position the next one keeps. A review of it runs apart, and a turn
+  # another app ran says nothing of them.
+  @latest """
+    FROM coding_turns x WHERE x.task_id=t.task_id AND x.thread_id=h.thread_id
+    AND x.intent!='external' ORDER BY x.seq DESC LIMIT 1
   """
+  @sent "(SELECT x.requested_model #{@latest}),(SELECT x.effort #{@latest}),(SELECT x.ultracode #{@latest})"
 
   # The list's order: a session waiting on the owner first, then pinned,
   # then by last activity, the task ID breaking ties.
@@ -619,7 +621,7 @@ defmodule FermixCore.Coding.Store.Pages do
     SELECT s.coverage,r.approved,t.task_id,t.revision,t.title,t.folder_id,t.project_id,t.worktree_root,r.root,
       h.thread_id,h.vendor,h.native_id,h.model_provider,h.model,h.mode,h.source,h.holder,
       h.source_path,CASE WHEN v.status='observed' THEN h.holder ELSE v.status END,s.generation,h.effective,v.failure,v.vendor_message,v.observed_model,
-      #{ModelLabels.sql("a.vendor", "v.observed_model")},v.started_at,v.last_activity,v.ended_at,t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn,t.updated_at,#{@ultracode},#{@attributes}
+      #{ModelLabels.sql("a.vendor", "v.observed_model")},v.started_at,v.last_activity,v.ended_at,t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn,t.updated_at,#{@sent},#{@attributes}
     #{@tables}
     WHERE t.home=? AND t.owner=? AND t.task_id=?
     """
@@ -658,7 +660,7 @@ defmodule FermixCore.Coding.Store.Pages do
     keys =
       ~w(task_id revision title folder_id project_id root cwd thread_id agent native_id
        model_provider model mode source holder source_path status generation effective failure vendor_message observed_model
-       observed_model_label started_at last_activity ended_at source_task source_revision spec_id purpose notify_turn updated_at ultracode)a
+       observed_model_label started_at last_activity ended_at source_task source_revision spec_id purpose notify_turn updated_at sent_model sent_effort ultracode)a
 
     {values, attrs} = Enum.split(row, length(keys))
     fields = annotate(Map.new(Enum.zip(keys, values)), attrs)

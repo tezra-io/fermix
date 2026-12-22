@@ -1108,6 +1108,11 @@ defmodule FermixCore.Coding.WireRepliesTest do
     assert claude["ultracode"] == false
     refute Map.has_key?(options, "ultracode")
     refute errors(%{claude | "ultracode" => "off"}, "coding_options_result") == []
+    # A draft runs no row yet; a session's options name its row and effort.
+    refute Map.has_key?(claude, "effective_model_id")
+    running = %{"effective_model_id" => "row", "effective_effort_id" => "effort"}
+    assert errors(Map.merge(claude, running), "coding_options_result") == []
+    refute errors(Map.put(claude, "effective_model_id", nil), "coding_options_result") == []
 
     projects = held(call(ctx.s, "projects", %{}), "coding_projects_result", "r14")
 

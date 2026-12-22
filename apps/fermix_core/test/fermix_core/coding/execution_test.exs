@@ -657,9 +657,9 @@ defmodule FermixCore.Coding.ExecutionTest do
 
   # A listed Claude session whose CLI offers Ultracode, in effect or not as
   # `reported` says, its launches' arguments kept in `launched`.
-  defp ultracode_listed(ctx, reported) do
+  defp ultracode_listed(ctx, reported, facts \\ %{}, hold \\ %{holder: "idle"}, turn \\ "") do
     script =
-      claude_script(~S(printf '%s\n' "$@" > launched)) <>
+      claude_script(~S(printf '%s\n' "$@" > launched), turn) <>
         ~S"""
         while IFS= read -r line; do
           case "$line" in
@@ -670,12 +670,12 @@ defmodule FermixCore.Coding.ExecutionTest do
         done
         """
 
-    {s, row} = claude_listed(ctx, "sole", script)
-    facts = s.opts[:inspect_agent]
+    {s, row} = claude_listed(ctx, "sole", script, hold)
+    inspected = s.opts[:inspect_agent]
 
     offering = fn task, opts ->
-      {:ok, host} = facts.(task, opts)
-      {:ok, Map.put(host, :ultracode, reported)}
+      {:ok, host} = inspected.(task, opts)
+      {:ok, Map.merge(host, Map.put(facts, :ultracode, reported))}
     end
 
     {%{s | opts: Keyword.put(s.opts, :inspect_agent, offering)}, row}
@@ -731,6 +731,94 @@ defmodule FermixCore.Coding.ExecutionTest do
     refute loaded_owner(ctx, s, id) == pid
     assert shown.(s) == false and shown.(desktop) == false
     assert length(read_requests(ctx.project, "sent")) == 3
+  end
+
+  # Three rows, two of which run the same model.
+  defp two_ways_to_run do
+    row = fn model, resolved, default ->
+      efforts = if default, do: ~w(low high), else: ~w(low high max)
+      fields = %{model: model, resolved: resolved, label: model, efforts: efforts}
+      Map.merge(fields, %{default: default, overflow: false})
+    end
+
+    %{
+      models: [
+        row.("default", "actual", true),
+        row.("other", "elsewhere", false),
+        row.("alias", "actual", false)
+      ]
+    }
+  end
+
+  # The label of the row the options name as running, and the effort's word.
+  defp running(client, id) do
+    view = claude_options(client, detail(client, id))
+
+    case Enum.find(view["models"], &(&1["id"] == view["effective_model_id"])) do
+      nil -> {nil, view["effective_effort_id"]}
+      row -> {row["label"], effort_name(row, view["effective_effort_id"])}
+    end
+  end
+
+  defp effort_name(_row, nil), do: nil
+  defp effort_name(row, id), do: Enum.find(row["efforts"], &(&1["id"] == id))["name"]
+
+  # A Send of `label`'s row and, unless nil, its effort `name`.
+  defp picked(s, id, label, name) do
+    view = claude_options(s, detail(s, id))
+    row = Enum.find(view["models"], &(&1["label"] == label))
+    fields = %{"intent" => "continue", "model_id" => row["id"]}
+    effort = Enum.find(row["efforts"], &(&1["name"] == name))
+    fields = if effort, do: Map.put(fields, "effort_id", effort["id"]), else: fields
+    assert {:ok, _} = ultracode_turn(s, id, fields)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+  end
+
+  test "a session's options name the row and effort it runs, the same on every device", ctx do
+    hold = %{holder: "idle", model: "actual"}
+    # The stand-in reports the model it runs, as Claude Code does.
+    reports = ~S"""
+    case "$*" in *'--model other'*) model=elsewhere;; *) model=actual;; esac
+    printf '{"type":"system","subtype":"init","session_id":"thread-a","cwd":"%s","permissionMode":"default","model":"%s"}\n' "$PWD" "$model"
+    """
+
+    {s, %{"task_id" => id}} = ultracode_listed(ctx, nil, two_ways_to_run(), hold, reports)
+    desktop = %{ctx.desktop | opts: s.opts}
+    # Fermix has run no turn of it: the model's own row, and no effort known.
+    assert running(s, id) == {"alias", nil}
+
+    picked(s, id, "default", "High")
+    assert running(s, id) == {"default", "High"} and running(desktop, id) == {"default", "High"}
+    pid = loaded_owner(ctx, s, id)
+
+    # A follow-up that names neither keeps the model and the effort, in the
+    # same loaded process. It is sent by the model's own name, not as the
+    # default, so the model's own row is the one it runs.
+    assert {:ok, _} = ultracode_turn(desktop, id, %{"intent" => "continue"})
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert loaded_owner(ctx, s, id) == pid
+    assert running(s, id) == {"alias", "High"}
+
+    picked(s, id, "alias", "Maximum")
+    assert running(desktop, id) == {"alias", "Maximum"}
+
+    assert ["--effort", "max"] ==
+             ctx |> launched() |> Enum.drop_while(&(&1 != "--effort")) |> Enum.take(2)
+
+    # A model named with no effort runs at that model's own.
+    picked(s, id, "other", nil)
+    assert running(s, id) == {"other", nil}
+    refute "--effort" in launched(ctx)
+  end
+
+  test "a session on a model no row runs names no row and no effort", ctx do
+    hold = %{holder: "idle", model: "withdrawn"}
+    {s, %{"task_id" => id} = row} = ultracode_listed(ctx, nil, two_ways_to_run(), hold)
+    view = claude_options(s, row)
+    assert view["effective_model"] == "withdrawn"
+    refute Map.has_key?(view, "effective_model_id") or Map.has_key?(view, "effective_effort_id")
+    draft = send!(s, request(s, "options", Map.take(detail(s, id), ~w(agent folder_id))))
+    refute Map.has_key?(draft, "effective_model_id")
   end
 
   test "a session last run with Ultracode off stays off though the CLI's own settings turn it on",
