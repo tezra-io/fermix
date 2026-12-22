@@ -2276,9 +2276,9 @@ carries `attachments` with `max_files` (8) and `max_bytes`, the bound
 `server_hello.attachments` names. A linked computer never offers it.
 Hand each file to the home on the owner's chat stream (`attach_file`) and
 wait for `present`. Then list up to `max_files` distinct attach IDs in
-`attach_ids` on a `start`, `build` or `continue` turn. `text` stays
-required. The attach IDs are part of the request's identity. Steering
-carries text only.
+`attach_ids` on a `start`, `build`, `continue` or `fork` turn. `text`
+stays required. The attach IDs are part of the request's identity.
+Steering carries text only.
 
 The executor copies and checks every file before the turn starts, and a
 refusal starts nothing. `attachments_unsupported`: this target, its
@@ -2824,7 +2824,9 @@ and 20,000,000 bytes. Accepted files are mono Ogg Opus or canonical mono
 16-bit PCM WAV at 16, 24 or 48 kHz. Honor any shorter local recording limit.
 
 `coding_dictation_begin` names a draft and revision, optionally an
-authorized task and its current revision, byte count and SHA-256. Use
+authorized task and the revision the app shows of it, byte count and
+SHA-256. The text changes nothing in that task, so one that moved since
+never refuses the recording or its text. Use
 `coding_dictation_chunk` with the returned ID, original action window,
 contiguous offset and up to 18,432 bytes encoded in Base64. Send one
 chunk per acknowledgement. `coding_dictation_finish` returns only to

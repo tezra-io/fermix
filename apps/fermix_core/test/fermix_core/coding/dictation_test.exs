@@ -1,8 +1,10 @@
 defmodule FermixCore.Coding.DictationTest do
   use ExUnit.Case, async: true
+  alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Home.Clip
   alias FermixCore.Coding.Home.Service
+  alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
@@ -77,7 +79,7 @@ defmodule FermixCore.Coding.DictationTest do
       pcm::binary>>
   end
 
-  defp start(s, bytes) do
+  defp start(s, bytes, fields \\ %{}) do
     attrs = %{
       "draft_id" => "unsent",
       "draft_revision" => 4,
@@ -87,7 +89,7 @@ defmodule FermixCore.Coding.DictationTest do
       "sha256" => Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
     }
 
-    req = CodingDriver.request(s, "dictation_begin", attrs)
+    req = CodingDriver.request(s, "dictation_begin", Map.merge(attrs, fields))
     assert {:ok, %{"upload_id" => id}} = Service.call(s, req)
     id
   end
@@ -97,8 +99,8 @@ defmodule FermixCore.Coding.DictationTest do
     CodingDriver.request(s, "dictation_" <> what, fields)
   end
 
-  defp upload(s, bytes) do
-    id = start(s, bytes)
+  defp upload(s, bytes, fields \\ %{}) do
+    id = start(s, bytes, fields)
     attrs = %{"offset" => 0, "data" => Base.encode64(bytes)}
     req = command(s, "chunk", id, attrs)
     assert {:ok, %{"offset" => size}} = Service.call(s, req)
@@ -141,6 +143,48 @@ defmodule FermixCore.Coding.DictationTest do
     # keeps its Code access, so the refusal is never not_authorized.
     req = CodingDriver.request(ctx.phone, "dictation_begin", attrs)
     assert {:error, :not_found} = Service.call(ctx.phone, req)
+  end
+
+  # The text goes to a draft and changes nothing in the session.
+  test "a session that moves while the owner speaks or the words are heard takes them", ctx do
+    s = ctx.phone
+    source = %{home: s.home, owner: s.owner, vendor: "claude", generation: "profile"}
+    source = Map.merge(source, %{account_id: "account", executor_id: s.executor_id})
+    catalog = &MachineStore.operation({:catalog, &1}, server: s.store)
+    assert {:ok, :active} = catalog.({:activate, source})
+    project = SafeRm.make_tmp_dir!("code-voice-work")
+    on_exit(fn -> SafeRm.rm_rf!(project) end)
+    assert {:ok, folder} = Folders.folder(project, source, ctx.opts)
+    session = Map.merge(folder, %{native_id: "native-1", agent: "claude", source: "cli"})
+
+    titled = fn title ->
+      row = Map.merge(session, %{title: title, holder: "idle", updated_at: 5})
+      assert {:ok, 1} = catalog.({:delta, source, [row]})
+      assert {:ok, %{"rows" => [row]}} = Service.call(s, CodingDriver.request(s, "list"))
+      {row["task_id"], row["revision"]}
+    end
+
+    {task, _new} = titled.("Count the totals")
+    assert {:ok, :approved} = catalog.({:grant, source, folder.folder_id, 1})
+    {^task, seen} = titled.("Round the totals")
+    assert {^task, moved} = titled.("Cut the totals")
+    assert moved > seen
+
+    {_id, finish} = upload(s, wav(), %{"task_id" => task, "expected_rev" => seen})
+    answer = Task.async(fn -> Service.call(s, finish) end)
+    assert_receive {:audio, pid, _path, _}, 10_000
+    assert {^task, later} = titled.("Trim the totals")
+    assert later > moved
+    send(pid, :done)
+    assert {:ok, %{"text" => "Allow, then check the tests."}} = Task.await(answer, 10_000)
+
+    # One whose folder the owner withdrew meanwhile gives nothing.
+    {_id, finish} = upload(s, wav(), %{"task_id" => task, "expected_rev" => seen})
+    answer = Task.async(fn -> Service.call(s, finish) end)
+    assert_receive {:audio, pid, _path, _}, 10_000
+    assert {:ok, {:revoked, _}} = catalog.({:ungrant, source, folder.folder_id, 2})
+    send(pid, :done)
+    assert {:error, :access_required} = Task.await(answer, 10_000)
   end
 
   test "an expired upload deletes its private file and cannot be completed", ctx do

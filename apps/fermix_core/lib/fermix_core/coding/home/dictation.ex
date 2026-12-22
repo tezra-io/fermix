@@ -207,8 +207,9 @@ defmodule FermixCore.Coding.Home.Dictation do
   defp text(_, _), do: {:error, :transcription_failed}
 
   # Only a device whose Code access is gone reads not_authorized; a task
-  # the open refuses keeps the open's own word, and a moved one is stale.
-  defp access(s, %{"task_id" => id} = req) do
+  # the open refuses keeps the open's own word. The words go to a draft and
+  # change nothing in the task, so one that moved meanwhile takes them.
+  defp access(s, %{"task_id" => id}) do
     check = %{
       "type" => "coding_open",
       "request_id" => Protocol.id(),
@@ -218,20 +219,14 @@ defmodule FermixCore.Coding.Home.Dictation do
       "binding_revision" => s.binding_revision
     }
 
-    with :ok <- authorized(s), do: task(Route.call(s, check), req["expected_rev"])
+    with :ok <- authorized(s),
+         {:ok, _task} <- Route.call(s, check),
+         do: :ok
   end
 
   defp access(s, _), do: authorized(s)
 
   defp authorized(s), do: if(s.authorized?.(), do: :ok, else: {:error, :not_authorized})
-
-  defp task({:ok, %{"revision" => rev}}, rev), do: :ok
-
-  defp task({:ok, %{"revision" => now}}, _) when is_integer(now),
-    do: {:error, {:stale_revision, now}}
-
-  defp task({:ok, _}, _), do: {:error, :stale_revision}
-  defp task({:error, reason}, _), do: {:error, reason}
 
   @impl true
   def handle_info({ref, value}, %{job: %{ref: ref}} = s) do
