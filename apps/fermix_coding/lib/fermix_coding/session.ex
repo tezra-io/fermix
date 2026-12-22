@@ -19,6 +19,10 @@ defmodule FermixCoding.Session do
   @stderr_tail 4_096
   @stderr_cap 1_048_576
   @stderr_check_ms 10_000
+  # A session that ends before its CLI gives it half a second to end when
+  # asked, as a stop does, well inside the supervisor's own limit.
+  @asked_check_ms 20
+  @asked_checks 25
   @modes Wire.modes()
 
   @spec start_link({pid(), String.t(), map()}) :: GenServer.on_start()
@@ -241,12 +245,12 @@ defmodule FermixCoding.Session do
   def handle_info(:kill, %{check: nil} = state), do: sweep(state, %{"error" => state.stopping})
   def handle_info(_other, state), do: {:noreply, state}
 
-  # The group is killed before its input is closed: closing can wait on a
-  # flush the CLI never reads, and a supervisor kill would skip the signal.
+  # The group ends before its input is closed: closing can wait on a flush
+  # the CLI never reads, and a supervisor kill would skip the signals.
   @impl true
   def terminate(_reason, state) do
     if state.pgid && is_nil(state.check) do
-      result = state.signal.(state.pgid, :sigkill)
+      result = end_group(state)
       close(state.port)
 
       case result do
@@ -259,6 +263,32 @@ defmodule FermixCoding.Session do
     case remove(state.stderr) do
       :ok -> :ok
       {:error, posix} -> exit({:worker_cleanup, {:stderr, posix}})
+    end
+  end
+
+  # A CLI ends the command it runs only when it is asked to end itself, so one
+  # no stop has asked yet is asked here, and killed only when it stays.
+  defp end_group(%{stopping: nil} = state) do
+    case state.signal.(state.pgid, :sigterm) do
+      :ok -> if gone?(state, @asked_checks), do: {:error, :esrch}, else: kill(state)
+      {:error, _reason} -> kill(state)
+    end
+  end
+
+  defp end_group(state), do: kill(state)
+
+  defp kill(state), do: state.signal.(state.pgid, :sigkill)
+
+  defp gone?(_state, 0), do: false
+
+  defp gone?(state, left) do
+    case state.probe.(state.pgid) do
+      {:error, :esrch} ->
+        true
+
+      _present_or_denied ->
+        Process.sleep(@asked_check_ms)
+        gone?(state, left - 1)
     end
   end
 

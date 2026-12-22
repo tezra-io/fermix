@@ -1766,10 +1766,11 @@ worker and requires reconciliation. No supervisor retries a paid turn.
 Both CLIs run each command in a process group of its own, which no signal to
 the CLI's group reaches, and end it only when asked to end themselves. So a
 CLI is asked (`SIGTERM`) and killed only after a short wait, however its
-turn ends: a stop, the worker losing the engine (`Bridge`), the engine
-losing the worker, or the manager's own end (`WorkerManager`). A CLI that
-is killed outright, such as by a system that kills every process at once,
-can leave a command running that no reservation accounts for.
+turn ends: a stop, a failure of its own session in the worker (`Session`),
+the worker losing the engine (`Bridge`), the engine losing the worker, or
+the manager's own end (`WorkerManager`). A CLI that is killed outright, such
+as by a system that kills every process at once, can leave a command running
+that no reservation accounts for.
 
 The primary owns app consent, request receipts, project destinations and
 the notification inbox. It records consent only after the selected executor

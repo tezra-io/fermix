@@ -483,8 +483,6 @@ defmodule FermixCore.Coding.WorkerManagerTest do
     %{port: port} = :sys.get_state(target)
     send(target, {port, {:data, "invalid envelope"}})
     assert_receive {:command_host_exit, ^ref, {:error, :worker_lost}}, 10_000
-    assert %{exiting: exiting} = :sys.get_state(target)
-    assert cli in Map.values(exiting)
     assert gone?(cli)
   end
 
