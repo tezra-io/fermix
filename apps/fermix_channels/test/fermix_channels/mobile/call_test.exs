@@ -525,6 +525,41 @@ defmodule FermixChannels.Mobile.CallTest do
       refute second == voice
     end
 
+    # The removal can reach the ending call after the open, before it, or be
+    # what ends the call.
+    for {order, first} <- [
+          {[:close, :open, :revoke], "ended"},
+          {[:close, :revoke, :open], "ended"},
+          {[:revoke, :open], "revoked"}
+        ] do
+      test "a device removed as its call ends keeps no call it opened meanwhile (#{inspect(order)})",
+           ctx do
+        %{call: call, relay: relay} = call_alone!(ctx, "openai_live")
+        call_opts = [calls: ctx.calls, call_supervisor: ctx.call_supervisor]
+        open_opts = Keyword.put(call_opts, :call_options, call_options(ctx, []))
+
+        send = fn
+          :close ->
+            Call.deliver(@phone_id, relay, "call_close", %{"call_id" => @call}, <<>>, call_opts)
+
+          :open ->
+            Call.open({:phone, @phone_id}, relay, "c-2", false, open_opts)
+
+          :revoke ->
+            Call.notify(ctx.calls, @phone_id, {:mobile_revoked, @phone_id})
+        end
+
+        :ok = :sys.suspend(call)
+        for word <- unquote(order), do: assert(send.(word) == :ok)
+        :ok = :sys.resume(call)
+
+        assert %{"call_id" => @call, "reason" => unquote(first)} =
+                 List.last(controls_until_close())
+
+        assert %{"call_id" => "c-2", "reason" => "revoked"} = List.last(controls_until_close())
+      end
+    end
+
     test "End pressed while away: the next session's first call frame closes the call", ctx do
       {driver, client} = ready_phone!(ctx)
       {_client, voice} = call_up!(driver, client, 2)

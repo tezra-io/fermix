@@ -233,9 +233,12 @@ defmodule FermixChannels.Mobile.Call do
       when is_binary(device_id) and is_pid(session) and is_binary(type) and is_map(header) and
              is_binary(bytes) and is_list(opts) do
     at = Keyword.get(opts, :clock, &monotonic_ms/0).()
+    pass(calls(opts), device_id, {:call_frame, session, type, header, bytes, at})
+  end
 
-    case lookup(calls(opts), device_id) do
-      {:ok, call} -> tell(call, {:call_frame, session, type, header, bytes, at})
+  defp pass(calls, device_id, {:call_frame, _session, type, _header, _bytes, _at} = frame) do
+    case lookup(calls, device_id) do
+      {:ok, call} -> tell(call, frame)
       :none when type == "call_close" -> {:close, "unknown_call"}
       :none -> :ok
     end
@@ -332,6 +335,8 @@ defmodule FermixChannels.Mobile.Call do
        call_id: Keyword.fetch!(opts, :call_id),
        endpoint: endpoint,
        start_opts: Keyword.fetch!(opts, :start_opts),
+       # The word that ended the device's call (`notify/3`), once one has.
+       last_word: nil,
        config: nil,
        client: nil,
        attached: nil,
@@ -384,13 +389,14 @@ defmodule FermixChannels.Mobile.Call do
 
   def handle_info({:link_quiet, _stale}, state), do: {:noreply, state}
 
-  def handle_info({:mobile_revoked, _device_id}, state), do: revoke(state)
+  def handle_info({:mobile_revoked, _device_id} = word, state),
+    do: revoke(%{state | last_word: word})
 
   def handle_info({:call_end_now, ending}, state), do: finish(state, ending)
 
-  def handle_info({:call_end, reason}, state) do
+  def handle_info({:call_end, reason} = word, state) do
     Logger.info("voice: #{who(state)}'s call ended: #{inspect(reason)}")
-    finish(state, "ended")
+    finish(%{state | last_word: word}, "ended")
   end
 
   def handle_info(message, state) do
@@ -1018,25 +1024,33 @@ defmodule FermixChannels.Mobile.Call do
   # and its next one called at once, opened its next call while this one was
   # stopping its session. That open and the frames sent after it are waiting
   # here: with the name given up, they go where the device meant them to, a
-  # new call. At most what is waiting now is handed on.
-  defp hand_on(state) do
+  # new call, as old as they are. A word that ends the device's call
+  # (`notify/3`), the one that ended this call too, goes on after them,
+  # whichever came first, for it ends any call they open. At most what is
+  # waiting now is handed on.
+  defp hand_on(%{calls: calls, device_id: device_id} = state) do
     {:message_queue_len, waiting} = Process.info(self(), :message_queue_len)
-    hand_on(state, waiting)
+    words = hand_on(state, waiting, List.wrap(state.last_word))
+    Enum.each(words, &notify(calls, device_id, &1))
   end
 
-  defp hand_on(_state, 0), do: :ok
+  defp hand_on(_state, 0, words), do: words
 
-  defp hand_on(%{device_id: device_id, start_opts: opts} = state, left) do
+  defp hand_on(%{calls: calls, device_id: device_id} = state, left, words) do
     receive do
       {:call_open, session, call_id, resume?} ->
-        :ok = answered(open(state.endpoint, session, call_id, resume?, opts), session, call_id)
-        hand_on(state, left - 1)
+        opened = open(state.endpoint, session, call_id, resume?, state.start_opts)
+        :ok = answered(opened, session, call_id)
+        hand_on(state, left - 1, words)
 
-      {:call_frame, session, type, %{"call_id" => call_id} = header, bytes, _at} ->
-        :ok = answered(deliver(device_id, session, type, header, bytes, opts), session, call_id)
-        hand_on(state, left - 1)
+      {:call_frame, session, _type, %{"call_id" => call_id}, _bytes, _at} = frame ->
+        :ok = answered(pass(calls, device_id, frame), session, call_id)
+        hand_on(state, left - 1, words)
+
+      {kind, _why} = word when kind in [:mobile_revoked, :call_end] ->
+        hand_on(state, left - 1, [word | words])
     after
-      0 -> :ok
+      0 -> words
     end
   end
 
