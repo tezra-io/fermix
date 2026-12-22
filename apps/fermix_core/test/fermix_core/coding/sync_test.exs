@@ -135,6 +135,23 @@ defmodule FermixCore.Coding.SyncTest do
            ]
   end
 
+  # A question asked, answered and followed by another leaves the turn
+  # waiting: the last word an app hears of it says so.
+  test "a turn's word that comes again is told where it came last", ctx do
+    watch = watching(ctx, 1)
+    assert_receive {:waiting, pid}, 10_000
+    for word <- ~w(needs_input resolved needs_input), do: said(pid, "t1", word)
+    said(pid, "t2", "resolved")
+    send(pid, :go)
+
+    assert {:ok, %{signals: signals}} = Task.await(watch, 10_000)
+
+    assert Enum.map(signals, &{&1.task, &1.status}) ==
+             [{"t1", "resolved"}, {"t1", "needs_input"}, {"t2", "resolved"}]
+  end
+
+  defp said(pid, task, word), do: send(pid, {:coding_activity, "lab", task, word})
+
   test "a list change between two watches is answered at once by the next", ctx do
     watch = watching(ctx, 0)
     assert {:ok, %{signals: [%{kind: "index"}], index_rev: 1}} = Task.await(watch, 10_000)

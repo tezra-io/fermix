@@ -150,7 +150,8 @@ defmodule FermixCore.Coding.Executor.Sync do
   defp index_rev(s), do: MachineStore.operation({:catalog, :index_revision}, server: s.store)
 
   # The first signal, then every one already queued behind it, once each:
-  # the list once, a turn's words in order, a session's latest positions.
+  # the list once, each of a turn's words where it came last, a session's
+  # latest positions.
   defp signals(id) do
     case next_signal(id, @wait_ms) do
       nil -> []
@@ -188,7 +189,7 @@ defmodule FermixCore.Coding.Executor.Sync do
     end
   end
 
-  defp merge_signal(signal, acc), do: if(signal in acc, do: acc, else: [signal | acc])
+  defp merge_signal(signal, acc), do: [signal | List.delete(acc, signal)]
 
   defp next_signal(id, timeout) do
     receive do
