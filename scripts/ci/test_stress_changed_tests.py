@@ -65,19 +65,29 @@ RELEASE_0_18_RUN_SECONDS = {"fermix_channels": 270, "fermix_core": 237, "fermix_
 # and last by name, never started.
 MERGE_FILES = {"fermix_channels": 17, "fermix_coding": 7, "fermix_core": 121, "fermix_nif": 1, "fermix_opik": 1}
 MERGE_FILE_SECONDS = {"fermix_channels": 18, "fermix_coding": 1, "fermix_core": 26, "fermix_nif": 5, "fermix_opik": 5}
+# The push that followed that merge (run 51008983228): fermix_core's first 15
+# files took 138 s, and the next 15 were still running 690 s later, when the
+# step's own timeout killed the script and every result with it.
+PUSH_FIRST_RUN_S = 138
+PUSH_SECOND_RUN_S = 3000
 CI_YML = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
 
 
-def stress_step_timeout_s() -> int:
-    """The stress step's own `timeout-minutes` in ci.yml, in seconds."""
+def stress_step_value(prefix: str) -> int:
+    """The whole number after `prefix` on its own line of ci.yml's stress step."""
     lines = CI_YML.read_text(encoding="utf-8").splitlines()
     start = lines.index("      - name: Stress the change's test files under load")
     for line in lines[start + 1 :]:
         if line.startswith("      - name:"):
             break
-        if line.strip().startswith("timeout-minutes:"):
-            return int(line.split(":", 1)[1]) * 60
-    raise AssertionError("the stress step in ci.yml has no timeout-minutes")
+        if line.strip().startswith(prefix):
+            return int(line.strip().removeprefix(prefix))
+    raise AssertionError(f"the stress step in ci.yml has no {prefix}")
+
+
+def stress_step_timeout_s() -> int:
+    """The stress step's own `timeout-minutes` in ci.yml, in seconds."""
+    return stress_step_value("timeout-minutes:") * 60
 
 
 def git(cwd, *args):
@@ -269,6 +279,13 @@ class RoundRobinTest(unittest.TestCase):
         self.assertEqual((states["a"].runs, states["a"].stopped), (2, stress.FAILED))
         self.assertEqual((states["b"].runs, states["b"].stopped), (3, ""))
 
+    def test_a_run_cut_at_the_limit_stops_its_app_and_does_not_count_as_a_run(self):
+        states, order, _ = simulate({"a": 1}, 3, 100, {("a", 2): stress.CUT}, files={"a": 2 * stress.RUN_FILES})
+
+        self.assertEqual(order, ["a", "a"])
+        self.assertEqual((states["a"].runs, states["a"].stopped), (1, stress.CUT))
+        self.assertEqual(stress.unstressed_files(states["a"]), states["a"].files[stress.RUN_FILES :])
+
     def test_an_app_that_ran_no_tests_is_not_repeated(self):
         states, order, _ = simulate({"a": 1}, 5, 100, {("a", 1): stress.NO_TESTS})
 
@@ -287,8 +304,8 @@ class RoundRobinTest(unittest.TestCase):
             RELEASE_RUN_SECONDS, stress.REPEATS_WHEN_MANY, 720, files=RELEASE_FILES
         )
 
-        # Every app ran; a run that starts inside the budget is never cut short,
-        # so the step ends by the budget plus one run, inside its timeout.
+        # Every app ran, and the last run ends by the budget plus one run,
+        # inside the step's timeout with nothing to cut.
         self.assertTrue(all(s.runs > 0 for s in states.values()))
         self.assertLessEqual(used, 720 + max(RELEASE_RUN_SECONDS.values()))
         self.assertLessEqual(used, stress_step_timeout_s() - 60)
@@ -331,7 +348,7 @@ def app_state(runs, stopped, last_s=145.0, file_count=1):
 
 class ReportTest(unittest.TestCase):
     def test_a_budget_stop_after_a_run_is_a_notice_naming_the_count(self):
-        annotation = stress.budget_annotation(app_state(2, stress.BUDGET), 5, 720)
+        annotation = stress.stop_annotation(app_state(2, stress.BUDGET), 5, 720)
 
         self.assertTrue(annotation.startswith("::notice title=Stress budget reached::fermix_core: 2 of 5 runs"))
         self.assertIn("last run took 145 s", annotation)
@@ -339,21 +356,41 @@ class ReportTest(unittest.TestCase):
     def test_a_budget_stop_before_every_chunk_ran_names_the_files_left_unstressed(self):
         state = app_state(1, stress.BUDGET, file_count=2 * stress.RUN_FILES + 1)
 
-        annotation = stress.budget_annotation(state, 5, 720)
+        annotation = stress.stop_annotation(state, 5, 720)
 
         self.assertTrue(annotation.startswith("::notice title=Stress budget reached::fermix_core: 1 of 15 runs"))
-        self.assertIn("16 of its 31 changed test files never ran under load", annotation)
+        left, count = stress.RUN_FILES + 1, 2 * stress.RUN_FILES + 1
+        self.assertIn(f"{left} of its {count} changed test files never finished a run under load", annotation)
         self.assertEqual(stress.unstressed_files(state), state.files[stress.RUN_FILES :])
-        self.assertEqual(stress.unstressed_files(app_state(3, stress.BUDGET, file_count=31)), [])
+        whole = app_state(3, stress.BUDGET, file_count=2 * stress.RUN_FILES + 1)
+        self.assertEqual(stress.unstressed_files(whole), [])
 
     def test_an_app_that_never_ran_is_an_error(self):
-        annotation = stress.budget_annotation(app_state(0, stress.BUDGET, None), 5, 720)
+        annotation = stress.stop_annotation(app_state(0, stress.BUDGET, None), 5, 720)
 
         self.assertTrue(annotation.startswith("::error title=Stress budget spent::fermix_core never ran under load"))
 
-    def test_an_app_the_budget_did_not_stop_has_no_budget_annotation(self):
+    def test_a_run_cut_after_a_finished_one_is_a_notice_naming_the_files_it_left(self):
+        state = app_state(1, stress.CUT, file_count=2 * stress.RUN_FILES)
+
+        annotation = stress.stop_annotation(state, 5, 720)
+
+        self.assertTrue(annotation.startswith("::notice title=Stress run cut::fermix_core: 1 of 10 runs"))
+        self.assertIn("run 2 was still going at the time limit", annotation)
+        self.assertIn(f"{stress.RUN_FILES} of its {2 * stress.RUN_FILES} changed test files never finished", annotation)
+
+    def test_an_app_whose_first_run_was_cut_is_an_error(self):
+        annotation = stress.stop_annotation(app_state(0, stress.CUT, None), 5, 720)
+
+        self.assertTrue(annotation.startswith("::error title=Stress run cut::fermix_core never finished a run"))
+
+    def test_an_app_nothing_cut_short_has_no_annotation(self):
         for state in (app_state(5, ""), app_state(2, stress.FAILED), app_state(1, stress.NO_TESTS)):
-            self.assertEqual(stress.budget_annotation(state, 5, 720), "")
+            self.assertEqual(stress.stop_annotation(state, 5, 720), "")
+
+    def test_a_cut_passes_only_after_a_finished_run(self):
+        self.assertEqual(stress.exit_status([app_state(1, stress.CUT)]), 0)
+        self.assertEqual(stress.exit_status([app_state(5, ""), app_state(0, stress.CUT, None)]), 1)
 
     def test_a_budget_stop_passes_but_a_failure_or_an_app_that_never_ran_fails(self):
         self.assertEqual(stress.exit_status([app_state(5, ""), app_state(2, stress.BUDGET)]), 0)
@@ -374,8 +411,16 @@ class ReportTest(unittest.TestCase):
             "fermix_core: never ran; the budget was spent before its first run",
         )
         self.assertEqual(
-            stress.describe(app_state(2, stress.BUDGET, file_count=61), 5),
+            stress.describe(app_state(2, stress.BUDGET, file_count=4 * stress.RUN_FILES + 1), 5),
             "fermix_core: 2 of 25 runs passed, then the budget stopped it",
+        )
+        self.assertEqual(
+            stress.describe(app_state(2, stress.CUT), 5),
+            "fermix_core: 2 of 5 runs passed, then the time limit cut run 3",
+        )
+        self.assertEqual(
+            stress.describe(app_state(0, stress.CUT, None), 5),
+            "fermix_core: finished no run; the time limit cut its first",
         )
 
 
@@ -385,6 +430,7 @@ class RunOnceTest(unittest.TestCase):
         self.log_dir = Path(self.tmp.name)
         self.commands = []
         self.logs = []
+        self.limits = []
         # Each line the run prints, and when the load goes on and off between them.
         self.events = []
         self.burner = mock.Mock()
@@ -398,13 +444,16 @@ class RunOnceTest(unittest.TestCase):
         return [self.burner]
 
     def run_app(self, code, text, runs_before=0):
-        def fake(command, log, on_line):
+        def fake(command, log, on_line, limit_s):
             self.commands.append(command)
             self.logs.append(log)
+            self.limits.append(limit_s)
             log.write_text(text)
             for line in text.splitlines(keepends=True):
                 self.events.append(line.strip())
                 on_line(line)
+            if code is None:
+                raise stress.LimitReached(limit_s)
             return code
 
         return self.run_once(fake, runs_before)
@@ -414,7 +463,7 @@ class RunOnceTest(unittest.TestCase):
         with mock.patch.object(stress, "run_teed", fake), mock.patch.object(
             stress, "start_burners", self.start_burners
         ), contextlib.redirect_stdout(io.StringIO()) as out:
-            outcome = stress.run_once(state, 20, self.log_dir)
+            outcome = stress.run_once(state, 20, self.log_dir, 600)
         return outcome, out.getvalue()
 
     def test_the_load_runs_from_the_first_test_to_the_end_of_the_run(self):
@@ -437,7 +486,7 @@ class RunOnceTest(unittest.TestCase):
         self.assertNotIn("load on", self.events)
 
     def test_the_load_stops_when_a_run_raises(self):
-        def fake(_command, _log, on_line):
+        def fake(_command, _log, on_line, _limit_s):
             on_line("Running ExUnit with seed: 11, max_cases: 8\n")
             raise RuntimeError("boom")
 
@@ -455,11 +504,12 @@ class RunOnceTest(unittest.TestCase):
             ["mix", "test", "--warnings-as-errors", "--max-failures", "1", "apps/fermix_core/test/x_test.exs"],
         )
         self.assertEqual(self.logs[0], self.log_dir / "stress-fermix_core-3.log")
+        self.assertEqual(self.limits, [600])
 
     def test_each_run_takes_the_next_chunk_and_the_runs_cycle_through_them(self):
         files = [f"apps/fermix_core/test/f{n}_test.exs" for n in range(stress.RUN_FILES + 1)]
 
-        def fake(command, log, _on_line):
+        def fake(command, log, _on_line, _limit_s):
             self.commands.append(command)
             log.write_text(GREEN_RUN)
             return 0
@@ -478,6 +528,19 @@ class RunOnceTest(unittest.TestCase):
             "::error file=apps/fermix_core/test/fermix_core/foo_test.exs,line=42,title=Flaky under load::", out
         )
         self.assertIn("(run 2, seed 12)", out)
+
+    def test_a_run_cut_at_the_limit_with_nothing_failed_is_a_cut_and_ends_its_load(self):
+        outcome, out = self.run_app(None, "Running ExUnit with seed: 11, max_cases: 8\n")
+
+        self.assertEqual(outcome, stress.CUT)
+        self.assertNotIn("::error", out)
+        self.assertEqual(self.events[-1], "load off")
+
+    def test_a_run_cut_after_a_test_failed_is_a_failure(self):
+        outcome, out = self.run_app(None, FAILED_RUN)
+
+        self.assertEqual(outcome, stress.FAILED)
+        self.assertIn("title=Flaky under load::", out)
 
     def test_a_failure_with_no_named_test_still_fails_and_says_so(self):
         outcome, out = self.run_app(1, "==> fermix_core\n** (Mix) could not compile\n")
@@ -502,19 +565,25 @@ class MainTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_main(self, files, seconds, results=None, budget="720"):
-        """main() over fake runs: `seconds[app]` per run, `results[app]` the (exit code, log) of each."""
+    def run_main(self, files, seconds, results=None, budget="720", limit="1080"):
+        """main() over fake runs: `seconds[app]` per run, or one per run in order; `results[app]` the (exit code, log)."""
+        started = {}
 
-        def fake(command, log, on_line):
+        def fake(command, log, on_line, limit_s):
             app = command[-1].split("/")[1]
-            self.clock.now += seconds[app]
+            started[app] = started.get(app, 0) + 1
+            took = seconds[app] if isinstance(seconds[app], int) else seconds[app][started[app] - 1]
+            self.clock.now += min(took, limit_s)
+            if took > limit_s:
+                log.write_text("")
+                raise stress.LimitReached(limit_s)
             code, text = (results or {}).get(app, (0, GREEN_RUN))
             log.write_text(text)
             for line in text.splitlines(keepends=True):
                 on_line(line)
             return code
 
-        argv = ["--base", "abc", "--budget-s", budget, "--log-dir", str(self.log_dir)]
+        argv = ["--base", "abc", "--budget-s", budget, "--limit-s", limit, "--log-dir", str(self.log_dir)]
         with mock.patch.object(stress, "changed_test_files", return_value=(files, "")), mock.patch.object(
             stress, "start_burners", return_value=[self.burner]
         ), mock.patch.object(stress, "run_teed", fake), contextlib.redirect_stdout(io.StringIO()) as out:
@@ -525,7 +594,9 @@ class MainTest(unittest.TestCase):
         with mock.patch.object(stress, "changed_test_files", return_value=([], "")), mock.patch.object(
             stress, "run_teed"
         ) as run_teed, contextlib.redirect_stdout(io.StringIO()):
-            code = stress.main(["--base", "abc", "--budget-s", "720", "--log-dir", str(self.log_dir)])
+            code = stress.main(
+                ["--base", "abc", "--budget-s", "720", "--limit-s", "1080", "--log-dir", str(self.log_dir)]
+            )
 
         self.assertEqual(code, 0)
         run_teed.assert_not_called()
@@ -544,6 +615,30 @@ class MainTest(unittest.TestCase):
             ["stress-fermix_core-1.log", "stress-fermix_core-2.log", "stress-fermix_web-1.log"],
         )
         self.assertEqual(self.burner.kill.call_count, 3, "each run has its own load")
+
+    def test_a_run_slower_than_the_last_one_is_cut_before_the_step_timeout_and_the_step_passes(self):
+        files = [f"apps/fermix_core/test/f{n:03}_test.exs" for n in range(2 * stress.RUN_FILES)]
+        began = self.clock.now
+
+        code, out = self.run_main(files, {"fermix_core": [PUSH_FIRST_RUN_S, PUSH_SECOND_RUN_S]})
+
+        self.assertEqual(code, 0)
+        self.assertEqual(self.clock.now - began, 1080)
+        self.assertIn("::notice title=Stress run cut::fermix_core: 1 of ", out)
+        for path in files[stress.RUN_FILES :]:
+            self.assertIn(f"not stressed: {path}", out)
+
+    def test_the_limit_in_ci_ends_the_script_well_inside_the_step(self):
+        budget, limit = stress_step_value("--budget-s "), stress_step_value("--limit-s ")
+
+        self.assertLess(budget, limit)
+        self.assertLessEqual(limit, stress_step_timeout_s() - 120)
+
+    def test_a_limit_inside_the_budget_is_refused(self):
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            stress.parse_args(["--budget-s", "720", "--limit-s", "720", "--log-dir", str(self.log_dir)])
+
+        self.assertIn("--limit-s must be longer than --budget-s", err.getvalue())
 
     def test_an_app_the_budget_never_reached_fails_the_step(self):
         files = ["apps/fermix_core/test/a_test.exs", "apps/fermix_web/test/b_test.exs"]
