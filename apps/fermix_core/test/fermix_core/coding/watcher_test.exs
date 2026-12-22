@@ -25,6 +25,45 @@ defmodule FermixCore.Coding.WatcherTest do
     assert {:error, :invalid_watch_root} = Watcher.open(%{ctx.source | dir: alias_path})
   end
 
+  if match?({:unix, :darwin}, :os.type()) do
+    # FSEvents names no start: the file is written again until it is seen.
+    test "the bundled Mac listener names a session file written under the store, then stops",
+         ctx do
+      assert {:ok, [port]} = Watcher.open(ctx.source)
+
+      try do
+        repo = Path.join(ctx.source.dir, "orchard")
+        File.mkdir!(repo)
+        assert {:ok, seen} = written(port, ctx.source, Path.join(repo, "first.jsonl"), 40)
+        assert Path.basename(seen) == "first.jsonl"
+      after
+        :ok = Watcher.close([port])
+      end
+
+      assert Port.info(port) == nil
+    end
+
+    defp written(_port, _source, _file, 0), do: :never_seen
+
+    defp written(port, source, file, tries) do
+      File.write!(file, "{}\n", [:append])
+
+      receive do
+        {^port, {:data, {:eol, line}}} -> named(port, source, file, tries, line)
+        {^port, {:exit_status, status}} -> {:exited, status}
+      after
+        500 -> written(port, source, file, tries - 1)
+      end
+    end
+
+    defp named(port, source, file, tries, line) do
+      case Watcher.hint(source, line) do
+        {:ok, seen} -> {:ok, seen}
+        _other -> written(port, source, file, tries - 1)
+      end
+    end
+  end
+
   if match?({:unix, :linux}, :os.type()) do
     test "one unrepresentable folder reports incomplete coverage and preserves other watches",
          ctx do

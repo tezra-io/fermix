@@ -22,22 +22,28 @@ defmodule FermixCore.Coding.Executor.Watcher do
   def open(source) when is_map(source) do
     with {:ok, dirs} <- roots(directories(source)),
          {:ok, program, args} <- listener(:os.type(), dirs),
-         {exe, argv} = Wire.command(program, args),
+         {:ok, exe, argv} <- Wire.command(program, args),
          true <- File.regular?(program) do
-      opts = [
-        :binary,
-        :exit_status,
-        :use_stdio,
-        line: 8192,
-        args: argv,
-        env: Wire.environment(%{"LANG" => "C"})
-      ]
-
-      {:ok, [Port.open({:spawn_executable, exe}, opts)]}
+      listen(exe, argv)
     else
       false -> {:error, :listener_unavailable}
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  # Only the launch itself may fail this way: any other raise is a defect
+  # the caller must see.
+  defp listen(exe, argv) do
+    opts = [
+      :binary,
+      :exit_status,
+      :use_stdio,
+      line: 8192,
+      args: argv,
+      env: Wire.environment(%{"LANG" => "C"})
+    ]
+
+    {:ok, [Port.open({:spawn_executable, exe}, opts)]}
   rescue
     e in [ArgumentError, ErlangError] -> {:error, {:listener, e.__struct__}}
   end

@@ -421,7 +421,7 @@ defmodule FermixCore.Coding.Executor.Index do
     {watching, ports} =
       case state.watch.(s) do
         {:ok, handles} -> {watch_state(handles), handles}
-        {:error, reason} -> {{:unavailable, reason}, []}
+        {:error, reason} -> {unwatched(s, reason), []}
       end
 
     k = key(s)
@@ -447,6 +447,15 @@ defmodule FermixCore.Coding.Executor.Index do
     state = %{state | ports: Enum.reduce(ports, state.ports, &Map.put(&2, &1, k))}
     state = arm(put_in(state.sources[k], item))
     if watching == :starting, do: state, else: launch(state, k, item)
+  end
+
+  # A CLI that has kept no session yet has nothing to watch. Any other cause
+  # leaves the list to refreshes and the maintenance pass, so the log says why.
+  defp unwatched(_s, :no_session_directory), do: {:unavailable, :no_session_directory}
+
+  defp unwatched(s, reason) do
+    Logger.warning("Code cannot watch #{s.vendor} session files: #{inspect(reason)}")
+    {:unavailable, reason}
   end
 
   defp watch_state([port]) when is_port(port) do
