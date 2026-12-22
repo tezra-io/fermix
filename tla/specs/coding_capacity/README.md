@@ -109,7 +109,10 @@ exit, a worker's death and an orphan's end are never fair.
 and the roots check runs before a displacement in the same transaction;
 `admission_test` covers it); one-shot reservations (their own count, under the
 same rule that a fenced row counts, `admission_test`); the launch's own steps; a
-follow-up's begin racing its process's exit; process-group id reuse; setup CLIs
+follow-up's begin racing its process's exit; process-group id reuse; the
+commands a CLI runs, each in a process group of its own that no row records (a
+CLI is asked to end, which ends them, before its group is killed: `bridge.ex`
+`shutdown/1`, `worker_manager.ex` `lost/2`, `worker_manager_test`); setup CLIs
 (the worker's `@setup_modes`: the account check, the settings probe, history and
 listing reads, and the owner's rename of a session at its CLI), each one
 exchange bounded by its own limit that runs no turn and records no process

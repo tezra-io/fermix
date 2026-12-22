@@ -31,6 +31,9 @@
 (*    send fails and the turn settles released);                           *)
 (*  - process-group id reuse: the fence check then holds a row longer,     *)
 (*    which is safe;                                                       *)
+(*  - the commands a CLI runs, each in a process group of its own that no  *)
+(*    row records: a CLI is asked to end, which ends them, before its group*)
+(*    is killed (bridge.ex shutdown/1, worker_manager.ex lost/2);          *)
 (*  - setup CLIs (worker_manager.ex @setup_modes: the account check, the   *)
 (*    settings probe, history and listing reads, and the owner's rename of *)
 (*    a session at its CLI, rename.ex): each is one exchange bounded by    *)
@@ -61,7 +64,7 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 713d42c44f90
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ d950e329dcc4
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 2f94a32ed144
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ a42bc03f6804
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ 7c8b302a7676
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ a8da1240cb95
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/claude.ex @ f1b6b4c9f681
 EXTENDS Naturals, FiniteSets
@@ -353,8 +356,9 @@ OwnerLost(s) ==
                  wgen, wup, reused>>
 
 (* A running or waiting turn whose worker died: Live settles it unknown   *)
-(* and the ledger fences its row (Admission.retire(:fence)); the worker's  *)
-(* sweep may not have ended its group.                                     *)
+(* and the ledger fences its row (Admission.retire(:fence)); its group is  *)
+(* asked to end and killed after a short wait, so it may outlive the row's *)
+(* fencing.                                                                *)
 TurnLost(s) ==
   /\ owner[s] \in {"running", "waiting"} /\ ~Serving(s)
   /\ owner' = [owner EXCEPT ![s] = "none"]
