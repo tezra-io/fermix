@@ -1088,10 +1088,19 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, :active} = catalog(ctx, {:activate, s})
     assert {:ok, %{change_cursor: cursor}} = catalog(ctx, {:list, s, %{}})
 
-    for batch <- 1..21 do
-      rows = for n <- 1..50, do: entry(50 * batch + n, ctx)
-      assert {:ok, 50} = catalog(ctx, {:page, s, rows, nil, :complete})
-    end
+    rows = for n <- 1..50, do: entry(n, ctx)
+    assert {:ok, 50} = catalog(ctx, {:page, s, rows, nil, :complete})
+    assert {:ok, %{rows: [_ | _]}} = catalog(ctx, {:changes, s, cursor, 50})
+
+    # Past the bound by moving the same rows, each move one more change, in
+    # one call: a thousand new sessions take a minute on a busy machine.
+    {:ok, db} = Exqlite.Sqlite3.open(:sys.get_state(ctx.store).path)
+    move = "UPDATE coding_tasks SET revision=revision+1;"
+    assert :ok = Exqlite.Sqlite3.execute(db, String.duplicate(move, 21))
+    {:ok, count} = Exqlite.Sqlite3.prepare(db, "SELECT COUNT(*) FROM coding_row_changes")
+    assert {:row, [1024]} = Exqlite.Sqlite3.step(db, count)
+    :ok = Exqlite.Sqlite3.release(db, count)
+    :ok = Exqlite.Sqlite3.close(db)
 
     assert {:error, :stale_page} = catalog(ctx, {:changes, s, cursor, 50})
     assert {:ok, %{change_cursor: fresh}} = catalog(ctx, {:list, s, %{}})
