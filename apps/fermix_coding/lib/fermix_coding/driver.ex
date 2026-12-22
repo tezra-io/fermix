@@ -20,6 +20,8 @@ defmodule FermixCoding.Driver do
   """
   @type refusal :: :incompatible | :binding_mismatch | :review_not_isolated | :unexpected_turn
   @refusals [:incompatible, :binding_mismatch, :review_not_isolated, :unexpected_turn]
+  # The most characters of a saved rule a label shows, "…" included.
+  @rule_shown 80
   @typedoc """
   Why a turn ends on the driver's word: a failure word, or a refusal with
   which check failed and what arrived in which stage (`refused/2`).
@@ -147,6 +149,19 @@ defmodule FermixCoding.Driver do
     if String.starts_with?(full, below),
       do: {:inside, String.replace_prefix(full, below, "")},
       else: :outside
+  end
+
+  @doc """
+  A rule on one line for the label of the choice that saves it, ending in
+  `rest` when whole and cut when long: the choice's own step shows all of it.
+  """
+  @spec rule_words(String.t(), String.t()) :: String.t()
+  def rule_words(rule, rest) when is_binary(rule) and is_binary(rest) do
+    line = String.replace(rule, ~r/[\s\p{Cc}]+/u, " ")
+
+    if String.length(line) <= @rule_shown,
+      do: line <> rest,
+      else: String.slice(line, 0, @rule_shown - 1) <> "…"
   end
 
   @spec text(term(), pos_integer()) :: String.t()

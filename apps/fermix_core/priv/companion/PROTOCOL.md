@@ -2697,8 +2697,15 @@ Count by it and treat any other value as `other`. Its `status` is
 `running`, `completed`, `failed`, `declined` or `stopped`, and is absent
 while the step's result is not known, such as a Claude call in history
 before its result. That result is a `tool_result` item of its own in
-Claude history, under the call's `item_id`, with `status` `completed` or
-`failed`: draw it as the call's status. On `coding_live` a Claude call
+Claude history, under the call's `item_id`, with `status` `completed`,
+`failed`, `declined` or `stopped`: draw it as the call's status. A step the
+owner denied, alone or with its turn, is `declined`. One that a stop ended,
+before or while it ran, or that was cut off when Claude Code itself ended, is
+`stopped`, and it may have done part of its work.
+One that a rule, a hook or auto mode refused is `failed`, as is any other
+error. A step denied in a terminal, or before this engine, can say
+`stopped`, since Claude Code did not always record which it was. Earlier
+engines sent every one of a Claude session's as `failed`. On `coding_live` a Claude call
 starts with `status` `running`, and its result comes as the same
 `tool_result` item, after which the call's own item carries the result's
 `status`; a Codex call changes in place. Earlier engines sent a file
@@ -2716,8 +2723,9 @@ to keep, with `reason` `item_too_large` and that item's `item_id` and
 `status` `failed`, live as in history, with `failure`, the type Fermix reads
 from Claude Code's own tag, and `vendor_message`, Claude Code's own words for
 it (one line of at most 500 bytes), each only where Claude Code gave one. A
-warning read from history or a tail raises no notice and no push. A helper whose call fails before
-the helper starts ends there, with no `subagent` end. A Claude call also
+warning read from history or a tail raises no notice and no push. A helper whose call fails, is
+declined or is stopped before the helper reports ends there, with a
+`tool_result` and no `subagent` end. A Claude call also
 carries `name`, Claude Code's own name for the tool (such as `Bash`,
 `Edit` or an MCP tool's full name), at most 128 bytes; a Codex `tool`
 carries the kind of Codex item it is (`mcpToolCall`, `dynamicToolCall`,
@@ -2762,7 +2770,8 @@ where known. The desktop also receives `summary`, the agent's own phrase
 for the helper's task. On `coding_live` it is one item from start to end,
 each update laid over it as history's end over its start: `status` is
 `running` while it works (absent on a tail, which shapes it as history
-does), then `completed`, `failed` or `stopped`. When a turn ends with a helper still working, as
+does), then `completed`, `failed`, `stopped` or, when the owner denied the
+call that would start it, `declined`. When a turn ends with a helper or another step still working, as
 after a stop, its live item gets no last update; history has the rest. In
 `coding_history` a helper is two `subagent` items with one `item_id`,
 which can fall in different turns: its start, without `status`, where the

@@ -1107,6 +1107,20 @@ defmodule FermixCoding.ClaudeTest do
     assert {:ok, denied, [{:write, reply}]} = Claude.control(asking, answer)
     assert get_in(reply, ~w(response response interrupt)) == true
     assert outcome.(denied, aborted) == "interrupted"
+
+    # Claude Code records a denial as a person's only when it is told so.
+    deny = Enum.find(card["choices"], &(&1["kind"] == "deny"))
+
+    assert {:ok, _, [{:write, alone}]} =
+             Claude.control(asking, %{answer | "choice" => deny["id"]})
+
+    for {sent, stops?} <- [{reply, true}, {alone, false}] do
+      assert %{
+               "behavior" => "deny",
+               "decisionClassification" => "user_reject",
+               "interrupt" => ^stops?
+             } = get_in(sent, ~w(response response))
+    end
   end
 
   # The answer also allows this whole call, which can hold more than the rule
@@ -1140,6 +1154,31 @@ defmodule FermixCoding.ClaudeTest do
              "Your Claude Code settings, for every project",
              nil
            ]
+  end
+
+  # A saved rule has a step of its own that shows it whole, so its label can
+  # be cut; a session's rule has none, so its label is all the owner reads.
+  test "a long rule is cut in a saved rule's label only, and kept whole in the rule" do
+    {s, _} = running()
+    long = "cd /srv/app &&\n  make " <> String.duplicate("é", 200)
+
+    [saved, session] =
+      for dst <- ~w(localSettings session) do
+        rule = %{
+          "type" => "addRules",
+          "behavior" => "allow",
+          "destination" => dst,
+          "rules" => [%{"toolName" => "Bash", "ruleContent" => long}]
+        }
+
+        Enum.at(card(s, "Bash", %{"command" => long}, [rule])["choices"], 1)
+      end
+
+    cut = "cd /srv/app && make " <> String.duplicate("é", 59) <> "…"
+    assert String.length(cut) == 80
+    assert saved["label"] == "Allow this, and always allow #{cut} in this project"
+    assert saved["rule"]["match"] == "Bash(#{long})"
+    assert session["label"] == "Allow this, and allow #{long} for this session"
   end
 
   # Claude Code starts a helper in the background unless the model asks

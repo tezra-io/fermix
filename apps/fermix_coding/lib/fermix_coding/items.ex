@@ -25,6 +25,10 @@ defmodule FermixCoding.Items do
     "killed" => "stopped",
     "stopped" => "stopped"
   }
+  # Claude Code's words for a call that a stop ended, or its own end cut off:
+  # by how the call ended or, where that is not said, by its kind.
+  @stopped ~w(stopped_before_run stopped_during_run task_stopped)
+  @stopped_kinds ~w(user-rejected interrupted cancelled)
   @phone_hidden ~w(summary usage)
   @phone_dropped ~w(summary command files)
   @helper_fields %{
@@ -49,7 +53,7 @@ defmodule FermixCoding.Items do
   defp codex_items(%{"type" => "agentMessage", "text" => text}, _), do: text_item("reply", text)
 
   defp codex_items(%{"type" => "userMessage", "content" => blocks}, place) when is_list(blocks),
-    do: owner(blocks, place[:copies])
+    do: owner(blocks, place)
 
   defp codex_items(%{"type" => "reasoning", "summary" => summary}, _) when is_list(summary),
     do: Enum.flat_map(summary, &text_item("summary", &1))
@@ -140,8 +144,9 @@ defmodule FermixCoding.Items do
 
   @doc """
   The row Claude Code writes to its transcript for a frame it streams: the
-  stream names a few keys its own way, and marks an API error by the error
-  rather than by `isApiErrorMessage`. A frame without a time takes `now`.
+  stream names a few keys its own way, tells how a step ended in a list
+  beside its result, and marks an API error by the error rather than by
+  `isApiErrorMessage`. A frame without a time takes `now`.
   """
   @spec claude_row(map(), DateTime.t()) :: map()
   def claude_row(frame, %DateTime{} = now) when is_map(frame) do
@@ -156,11 +161,26 @@ defmodule FermixCoding.Items do
         (frame["error"] != nil or is_integer(frame["api_error_status"]))
 
     frame
-    |> Map.drop(["session_id", "tool_use_result"])
+    |> Map.drop(["session_id", "tool_use_result", "tool_result_meta"])
     |> Map.merge(renamed)
+    |> Map.merge(said_of_step(frame["tool_result_meta"]))
     |> Map.put_new("timestamp", DateTime.to_iso8601(now))
     |> then(&if(error?, do: Map.put(&1, "isApiErrorMessage", true), else: &1))
   end
+
+  # Claude Code gives a step's result a message of its own.
+  defp said_of_step([%{} = said]) do
+    decision = said["permission_decision"]
+
+    %{
+      "toolDenialKind" => said["non_execution_kind"],
+      "toolCallEnded" => said["call_ended"],
+      "permissionDecision" =>
+        if(is_map(decision), do: Map.put(decision, "reasonType", decision["reason_type"]))
+    }
+  end
+
+  defp said_of_step(_), do: %{}
 
   @doc """
   The end of a Claude helper that Claude Code reports by its call's ID, in
@@ -232,13 +252,16 @@ defmodule FermixCoding.Items do
     if row["isMeta"] == true or row["isSidechain"] == true or row["isCompactSummary"] == true or
          synthetic?(row),
        do: [],
-       else: content(body, role, Map.put(place, :at, time(row["timestamp"])))
+       else: content(body, role, Map.merge(place, of_row(row)))
   end
 
   defp claude_items(%{"type" => "system", "subtype" => "compact_boundary"}, _),
     do: [%{kind: "compaction"}]
 
   defp claude_items(_, _), do: []
+
+  # What a row says of every block in it.
+  defp of_row(row), do: %{at: time(row["timestamp"]), unfinished: unfinished(row)}
 
   defp api_error(row) do
     failure =
@@ -255,23 +278,26 @@ defmodule FermixCoding.Items do
   defp content(body, "assistant", place), do: parts(body, "reply", place)
 
   defp content(body, "user", place) when is_list(body),
-    do: owner(Enum.reject(body, &interrupt?/1), place[:copies])
+    do: owner(Enum.reject(body, &interrupt?/1), place)
 
   defp content(body, "user", place),
-    do: if(interrupt?(body), do: [], else: owner([body], place[:copies]))
+    do: if(interrupt?(body), do: [], else: owner([body], place))
 
   # The owner's words, then the files the message carried as chips on its
   # last words: each picture by kind, since the agent keeps no name for it,
   # then each file named in the block Fermix added after the words.
-  defp owner(blocks, copies) do
+  defp owner(blocks, place) do
     pictures = for block <- blocks, picture?(block), do: %{kind: "picture"}
-    {items, files} = Enum.flat_map_reduce(blocks, [], &said(&1, &2, copies))
+    {items, files} = Enum.flat_map_reduce(blocks, [], &said(&1, &2, place))
     chips(items, pictures ++ files)
   end
 
-  defp said(text, files, copies) when is_binary(text), do: words(text, files, copies)
-  defp said(%{"type" => "text", "text" => text}, files, copies), do: words(text, files, copies)
-  defp said(block, files, _), do: {block(block, "user", %{}), files}
+  defp said(text, files, place) when is_binary(text), do: words(text, files, place[:copies])
+
+  defp said(%{"type" => "text", "text" => text}, files, place),
+    do: words(text, files, place[:copies])
+
+  defp said(block, files, place), do: {block(block, "user", place), files}
 
   defp words(text, files, copies) do
     {shown, named} = AttachedFiles.detach(text, copies)
@@ -321,15 +347,33 @@ defmodule FermixCoding.Items do
     [item | checklist(name, use["input"])]
   end
 
-  defp block(%{"type" => "tool_result"} = block, _, _) do
-    status = if block["is_error"] == true, do: "failed", else: "completed"
+  defp block(%{"type" => "tool_result"} = block, _, %{unfinished: word}) do
+    status = if block["is_error"] == true, do: word, else: "completed"
     [call(%{kind: "tool_result", status: status}, block["tool_use_id"])]
   end
 
   defp block(_, _, _), do: []
 
+  # Why a step's result is an error, from what Claude Code records of it and
+  # never from its words. The owner declined it when their answer said so
+  # (`FermixCoding.Claude.Approvals`); one declined in a terminal, or before
+  # that mark, names them as who decided and gives no reason. A rule in their
+  # own settings names them too, with its reason: a rule, a hook or auto mode
+  # that refused the step made it fail.
+  defp unfinished(%{"toolCallEnded" => "refused"}), do: "declined"
+
+  defp unfinished(%{"permissionDecision" => %{"decision" => "reject"} = decision}) do
+    if decision["source"] == "user_reject" and is_nil(decision["reasonType"]),
+      do: "declined",
+      else: "failed"
+  end
+
+  defp unfinished(%{"toolCallEnded" => ended}) when ended in @stopped, do: "stopped"
+  defp unfinished(%{"toolDenialKind" => kind}) when kind in @stopped_kinds, do: "stopped"
+  defp unfinished(_), do: "failed"
+
   defp answered(id, result, answer, row) do
-    status = if result["is_error"] == true, do: "failed", else: "completed"
+    status = if result["is_error"] == true, do: unfinished(row), else: "completed"
 
     if answer["status"] == "async_launched",
       do: [],

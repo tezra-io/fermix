@@ -362,7 +362,8 @@ defmodule FermixCoding.Claude.Approvals do
       "revoke" => "Remove the matching rule in Claude Code permissions at the same scope."
     }
 
-    {"save_rule", "Allow this, and always allow #{rule} #{where}", update, details}
+    label = "Allow this, and always allow #{Driver.rule_words(rule, "")} #{where}"
+    {"save_rule", label, update, details}
   end
 
   @doc """
@@ -418,10 +419,17 @@ defmodule FermixCoding.Claude.Approvals do
   defp reply(input, rule, answers) when is_map(rule) and map_size(answers) == 0,
     do: {:ok, Map.put(allow(input), "updatedPermissions", [rule])}
 
-  defp reply(_, kind, _) when kind in [:deny, :stop],
-    do:
-      {:ok,
-       %{"behavior" => "deny", "message" => "The owner declined.", "interrupt" => kind == :stop}}
+  # Said to be a person's own, so Claude Code records the step as refused by
+  # one and not by a rule or a stop (`FermixCoding.Items`).
+  defp reply(_, kind, _) when kind in [:deny, :stop] do
+    {:ok,
+     %{
+       "behavior" => "deny",
+       "message" => "The owner declined.",
+       "interrupt" => kind == :stop,
+       "decisionClassification" => "user_reject"
+     }}
+  end
 
   defp reply(_, _, _), do: :invalid
 

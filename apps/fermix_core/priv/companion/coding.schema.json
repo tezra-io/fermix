@@ -1239,7 +1239,9 @@
             "status": {
               "enum": [
                 "completed",
-                "failed"
+                "failed",
+                "declined",
+                "stopped"
               ]
             },
             "output_id": {
@@ -1273,6 +1275,7 @@
                 "running",
                 "completed",
                 "failed",
+                "declined",
                 "stopped"
               ]
             },
@@ -1824,7 +1827,9 @@
             "status": {
               "enum": [
                 "completed",
-                "failed"
+                "failed",
+                "declined",
+                "stopped"
               ]
             },
             "output_id": {
@@ -1867,6 +1872,7 @@
                 "running",
                 "completed",
                 "failed",
+                "declined",
                 "stopped"
               ]
             },

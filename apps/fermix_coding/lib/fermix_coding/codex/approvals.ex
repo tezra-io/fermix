@@ -9,8 +9,6 @@ defmodule FermixCoding.Codex.Approvals do
   @ask "item/tool/requestUserInput"
   @elicitation "mcpServer/elicitation/request"
   @command_keys ~w(kind command cwd environmentId reason networkApprovalContext additionalPermissions proposedNetworkPolicyAmendments proposedExecpolicyAmendment availableDecisions)
-  # The most characters of a saved prefix a label shows, "…" included.
-  @prefix_shown 80
 
   @spec receive_request(map(), map()) :: Driver.reply()
   def receive_request(s, %{"id" => id, "method" => method, "params" => params})
@@ -210,15 +208,7 @@ defmodule FermixCoding.Codex.Approvals do
 
   defp describe_action(_), do: :unsupported
 
-  # A saved prefix in a label: one line, cut when it is long. The rule's
-  # `match` shows it whole before the owner confirms it.
-  defp prefix_words(prefix) do
-    line = prefix |> Enum.join(" ") |> String.replace(~r/[\s\p{Cc}]+/u, " ")
-
-    if String.length(line) <= @prefix_shown,
-      do: line <> " *",
-      else: String.slice(line, 0, @prefix_shown - 1) <> "…"
-  end
+  defp prefix_words(prefix), do: prefix |> Enum.join(" ") |> Driver.rule_words(" *")
 
   @doc """
   The owner's answer to a live request. A request Codex resolved or that is

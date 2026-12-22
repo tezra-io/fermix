@@ -573,6 +573,53 @@ defmodule FermixCore.Coding.HistoryTest do
     assert [%{item_id: ^edge}] = Items.claude(answered.([result.(edge, false)]), :phone)
   end
 
+  # The keys are Claude Code's own, as 2.1.319 to 2.1.355 write them. Its kind
+  # `user-rejected` covers a No and a stop alike, and a rule in the owner's own
+  # settings can name the owner as the one who refused.
+  test "a Claude step the owner denied is declined and one they stopped is stopped, never failed" do
+    row = fn error?, said ->
+      block = %{"type" => "tool_result", "tool_use_id" => "b1", "is_error" => error?}
+      Map.merge(%{"type" => "user", "message" => %{"content" => [block]}}, said)
+    end
+
+    by = &%{"permissionDecision" => %{"decision" => "reject", "source" => &1}}
+    owner = by.("user_reject")
+    own_rule = &put_in(owner, ["permissionDecision", "reasonType"], &1)
+    marked = &Map.merge(&3, %{"toolDenialKind" => &1, "toolCallEnded" => &2})
+
+    for {said, status} <- [
+          {marked.("permission-rule", "refused", owner), "declined"},
+          {marked.("user-rejected", "refused", %{"toolDenialBeforeRun" => true}), "declined"},
+          {marked.("permission-rule", nil, owner), "declined"},
+          {marked.("user-rejected", nil, owner), "declined"},
+          {marked.("user-rejected", "stopped_before_run", %{}), "stopped"},
+          {marked.("user-rejected", "stopped_during_run", %{}), "stopped"},
+          {marked.(nil, "task_stopped", %{}), "stopped"},
+          {marked.("user-rejected", nil, %{}), "stopped"},
+          {marked.("interrupted", nil, %{}), "stopped"},
+          {marked.("cancelled", nil, %{}), "stopped"},
+          {marked.("permission-rule", nil, own_rule.("rule")), "failed"},
+          {marked.("permission-rule", nil, own_rule.("subcommandResults")), "failed"},
+          {marked.("permission-rule", nil, by.("config")), "failed"},
+          {marked.("user-rejected", nil, by.("config")), "failed"},
+          {marked.("automode-blocked", nil, by.("config")), "failed"},
+          {marked.(nil, "target_unavailable", %{}), "failed"},
+          {marked.(7, 7, %{"permissionDecision" => "no"}), "failed"},
+          {%{}, "failed"}
+        ],
+        client <- [:phone, :desktop] do
+      assert [%{kind: "tool_result", item_id: "b1", status: ^status}] =
+               Items.claude(row.(true, said), client)
+    end
+
+    ran = %{"permissionDecision" => %{"decision" => "accept", "source" => "user_temporary"}}
+    assert [%{status: "completed"}] = Items.claude(row.(false, ran), :phone)
+
+    # A Codex message answers no Claude call.
+    %{"message" => %{"content" => blocks}} = row.(true, %{})
+    assert [] = Items.codex(%{"type" => "userMessage", "content" => blocks}, :desktop)
+  end
+
   test "a step says what it did: its words for the desktop, its category for every app" do
     use = fn name, input ->
       call = %{"type" => "tool_use", "id" => "c1", "name" => name, "input" => input}
@@ -1030,8 +1077,39 @@ defmodule FermixCore.Coding.HistoryTest do
       }
     ]
 
+    # A second turn: the owner denies a command and a helper, then stops the
+    # command that runs.
+    asks = fn row, call -> %{type: "assistant", uuid: row, message: %{content: [call]}} end
+
+    ends = fn row, id, said ->
+      block = %{type: "tool_result", tool_use_id: id, is_error: true}
+      Map.merge(%{type: "user", uuid: row, message: %{content: [block]}}, said)
+    end
+
+    denied = %{
+      toolDenialKind: "permission-rule",
+      toolCallEnded: "refused",
+      permissionDecision: %{decision: "reject", source: "user_reject"}
+    }
+
+    second = [
+      %{type: "user", uuid: "u-7", message: %{content: "Push it, then build it all"}},
+      asks.("a-8", use.("call_08", "Bash", %{command: "git push", description: "Push the fix"})),
+      ends.("u-4", "call_08", denied),
+      "a-9"
+      |> asks.(use.("call_09", "Agent", %{description: "Recheck", subagent_type: "auditor"}))
+      |> Map.put(:timestamp, at.(3)),
+      ends.("u-5", "call_09", denied),
+      asks.("a-10", use.("call_10", "Bash", %{command: "make all", description: "Build it all"})),
+      ends.("u-6", "call_10", %{
+        toolDenialKind: "user-rejected",
+        toolCallEnded: "stopped_during_run"
+      })
+    ]
+
     line = &(Jason.encode!(Map.merge(&1, %{sessionId: @id, cwd: "/project"})) <> "\n")
-    File.write!(task.source_path, Enum.map_join(rows, "", line) <> "{broken\n")
+    lines = &Enum.map_join(&1, "", line)
+    File.write!(task.source_path, lines.(rows) <> "{broken\n" <> lines.(second))
     opts = Keyword.put(ctx.opts, :copies, "/copies")
     assert {:ok, %{items: items}} = History.page(task, :desktop, %{}, opts)
     assert golden["result"]["items"] == items |> Jason.encode!() |> Jason.decode!()

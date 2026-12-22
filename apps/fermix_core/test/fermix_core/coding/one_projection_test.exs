@@ -42,11 +42,47 @@ defmodule FermixCore.Coding.OneProjectionTest do
         "totalToolUseCount" => 3
       }),
       user("u-4", [result("t1", false)], nil),
-      assistant("a-6", [%{"type" => "text", "text" => "Fixed."}])
+      assistant("a-6", [use("b2", "Bash", %{"command" => "git push"})]),
+      unfinished("u-5", "b2", %{
+        "non_execution_kind" => "permission-rule",
+        "call_ended" => "refused",
+        "permission_decision" => %{"decision" => "reject", "source" => "user_reject"}
+      }),
+      assistant("a-7", [use("h2", "Agent", %{"description" => "Look again"})]),
+      unfinished("u-6", "h2", %{
+        "non_execution_kind" => "user-rejected",
+        "call_ended" => "refused"
+      }),
+      assistant("a-7b", [use("b4", "Bash", %{"command" => "rm -r build"})]),
+      unfinished("u-6b", "b4", %{
+        "non_execution_kind" => "permission-rule",
+        "permission_decision" => %{
+          "decision" => "reject",
+          "source" => "user_reject",
+          "reason_type" => "rule"
+        }
+      }),
+      assistant("a-8", [use("b3", "Bash", %{"command" => "sleep 45"})]),
+      unfinished("u-7", "b3", %{
+        "non_execution_kind" => "user-rejected",
+        "call_ended" => "stopped_during_run"
+      }),
+      assistant("a-9", [%{"type" => "text", "text" => "Fixed."}])
     ]
 
     driver = %{Claude.new(%{"cwd" => ctx.root, "session_id" => @id}) | stage: :running}
     live = followed(frames, driver, &Claude.native/2)
+
+    ended = for %{"status" => status} = item <- live.desktop.items, do: {item["item_id"], status}
+
+    for step <- [
+          {"b1", "failed"},
+          {"b2", "declined"},
+          {"h2", "declined"},
+          {"b4", "failed"},
+          {"b3", "stopped"}
+        ],
+        do: assert(Enum.count(ended, &(&1 == step)) == 2, inspect({step, ended}))
 
     file = Path.join([ctx.root, "projects/project", @id <> ".jsonl"])
     File.mkdir_p!(Path.dirname(file))
@@ -219,11 +255,34 @@ defmodule FermixCore.Coding.OneProjectionTest do
   defp result(id, error?),
     do: %{"type" => "tool_result", "tool_use_id" => id, "is_error" => error?}
 
+  # A step that did not run to its end, as Claude Code 2.1.355 streams it.
+  defp unfinished(uuid, id, said) do
+    frame = user(uuid, [result(id, true)], "User rejected tool use")
+    Map.put(frame, "tool_result_meta", [Map.put(said, "id", id)])
+  end
+
   defp todo(text, status), do: %{"content" => text, "status" => status, "activeForm" => text}
+
+  @meta %{
+    "non_execution_kind" => "toolDenialKind",
+    "call_ended" => "toolCallEnded",
+    "permission_decision" => "permissionDecision"
+  }
+
+  defp camel({"reason_type", value}), do: {"reasonType", value}
+  defp camel(pair), do: pair
 
   # The row Claude Code writes to its transcript for a frame it streams.
   defp transcript(frame) do
-    row = Map.drop(frame, ["session_id", "parent_tool_use_id", "tool_use_result"])
+    streamed = ["session_id", "parent_tool_use_id", "tool_use_result", "tool_result_meta"]
+    [said] = Map.get(frame, "tool_result_meta", [%{}])
+
+    kept =
+      for {key, value} <- Map.delete(said, "id"), into: %{} do
+        {@meta[key], if(is_map(value), do: Map.new(value, &camel/1), else: value)}
+      end
+
+    row = frame |> Map.drop(streamed) |> Map.merge(kept)
     row = Map.put(row, "sessionId", frame["session_id"])
 
     if Map.has_key?(frame, "tool_use_result"),
