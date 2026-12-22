@@ -739,8 +739,9 @@ defmodule FermixCore.Coding.Executor.Live do
   defp event(s, %{"type" => "resolved", "ref" => ref}) do
     with {id, _} <- Enum.find(s.cards, fn {_, c} -> c.ref == ref end),
          {:ok, _} <- transition(s, {:resolve, id}) do
-      Activity.publish(s.scope, s.r, :resolved)
-      {:ok, %{s | cards: Map.delete(s.cards, id)}}
+      left = Map.delete(s.cards, id)
+      Activity.publish(s.scope, s.r, if(left == %{}, do: :resolved, else: :needs_input))
+      {:ok, %{s | cards: left}}
     else
       _ -> {:error, :invalid_resolution}
     end

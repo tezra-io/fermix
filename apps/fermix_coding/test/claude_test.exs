@@ -1328,7 +1328,7 @@ defmodule FermixCoding.ClaudeTest do
     own = Map.put(own, "message", %{"content" => [ran]})
     assert {:ok, ^s, []} = Claude.native(s, own)
 
-    # A helper's step whose question was settled elsewhere settles it here.
+    # Its result settles a question nobody answered.
     assert {:ok, s, [{:event, %{"type" => "resolved", "ref" => ^ref}}]} =
              Claude.native(asking, own)
 

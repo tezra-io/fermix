@@ -59,6 +59,8 @@ defmodule FermixCore.Coding.Executor.Decision do
       display(event, %{
         id: id,
         ref: ref,
+        # Its place among the cards open with it: the oldest lists first.
+        asked: System.unique_integer([:monotonic]),
         digest: digest,
         worker: worker,
         view: view,

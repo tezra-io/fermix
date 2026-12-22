@@ -200,7 +200,11 @@ defmodule FermixCore.Coding.NativeTurnTest do
 
   # Answers the one live card with the choice of `kind`.
   defp answer(ctx, receipt, kind) do
-    assert %{"pending" => [card], "revision" => rev} = detail(ctx, receipt["task_id"])
+    assert %{"pending" => [card]} = view = detail(ctx, receipt["task_id"])
+    answer(ctx, receipt, kind, card, view["revision"])
+  end
+
+  defp answer(ctx, receipt, kind, card, rev) do
     choice = Enum.find(card["choices"], &(&1["kind"] == kind))
 
     answer =
@@ -331,23 +335,8 @@ defmodule FermixCore.Coding.NativeTurnTest do
   # The step an answer allows can run for minutes, and Claude Code says
   # nothing of the answer itself.
   test "a turn runs again as soon as its Claude question is answered", ctx do
-    asked = %{"tool_name" => "Bash", "tool_use_id" => "b1", "input" => %{"command" => "make"}}
-
-    ask = %{
-      "type" => "control_request",
-      "request_id" => "req-1",
-      "request" => Map.put(asked, "subtype", "can_use_tool")
-    }
-
-    receipt =
-      start(ctx, "claude", [
-        :handshake,
-        :started,
-        {:frame, ask},
-        {:read, "answers"},
-        {:read, "rest"}
-      ])
-
+    steps = [:handshake, :started, {:frame, make_asked(1)}, {:read, "answers"}, {:read, "rest"}]
+    receipt = start(ctx, "claude", steps)
     id = receipt["task_id"]
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
     assert %{"activity" => "needs_answer"} = detail(ctx, id)
@@ -355,6 +344,57 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert_receive {:coding_activity, _, ^id, :resolved}, 15_000
     assert %{"activity" => "running", "pending" => []} = detail(ctx, id)
     stop(ctx, receipt)
+  end
+
+  # Claude Code can ask for several steps of one message at a time. The cards
+  # list in the order they were asked, so a new one never takes the place of
+  # the one the owner is reading.
+  test "questions open at once list oldest first, and the turn waits for the last", ctx do
+    asks = for n <- 1..8, do: {:frame, make_asked(n)}
+    reads = [read: "first", read: "last", read: "rest"]
+    receipt = start(ctx, "claude", [:handshake, :started] ++ asks ++ reads)
+    id = receipt["task_id"]
+    for _ <- 1..8, do: assert_receive({:coding_activity, _, ^id, :needs_input}, 15_000)
+
+    assert %{"pending" => [first | others] = cards, "revision" => rev} = detail(ctx, id)
+    assert Enum.map(cards, & &1["detail"]) == Enum.map(1..8, &"make part#{&1}")
+    assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "allow_once", first, rev)
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    refute_received {:coding_activity, _, ^id, :resolved}
+    assert %{"activity" => "needs_answer", "pending" => ^others} = detail(ctx, id)
+    stop(ctx, receipt)
+    assert [%{"response" => %{"request_id" => "req-1"}}] = lines(ctx, "first")
+  end
+
+  test "a turn runs again once the last of two questions is answered", ctx do
+    asks = for n <- 1..2, do: {:frame, make_asked(n)}
+    reads = [read: "first", read: "last", read: "rest"]
+    receipt = start(ctx, "claude", [:handshake, :started] ++ asks ++ reads)
+    id = receipt["task_id"]
+    for _ <- 1..2, do: assert_receive({:coding_activity, _, ^id, :needs_input}, 15_000)
+
+    assert %{"pending" => [first, second], "revision" => rev} = detail(ctx, id)
+    assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "allow_once", first, rev)
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert %{"pending" => [^second], "revision" => rev} = detail(ctx, id)
+    assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "deny", second, rev)
+    assert_receive {:coding_activity, _, ^id, :resolved}, 15_000
+    assert %{"activity" => "running", "pending" => []} = detail(ctx, id)
+    stop(ctx, receipt)
+    sent = for name <- ~w(first last), line <- lines(ctx, name), do: line["response"]
+    assert ["req-1", "req-2"] == Enum.map(sent, & &1["request_id"])
+    assert ["allow", "deny"] == Enum.map(sent, & &1["response"]["behavior"])
+  end
+
+  defp make_asked(n) do
+    request = %{
+      "subtype" => "can_use_tool",
+      "tool_name" => "Bash",
+      "tool_use_id" => "b#{n}",
+      "input" => %{"command" => "make part#{n}"}
+    }
+
+    %{"type" => "control_request", "request_id" => "req-#{n}", "request" => request}
   end
 
   # Claude Code asks to run the unit tests as call `use`, offering, when

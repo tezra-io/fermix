@@ -177,8 +177,8 @@ defmodule FermixCore.Coding.Executor.Activity do
       when client in [:phone, :desktop] and is_integer(after_seq) and after_seq >= 0 do
     stream = Map.get(s, client, @empty)
     rows = Enum.filter(stream.items, &(&1["seq"] > after_seq))
-    cards = for {_, c} <- s.cards, not Map.get(c, :answered, false), do: c.view
-    pending = headers(cards)
+    open = for {_, c} <- s.cards, not Map.get(c, :answered, false), do: c
+    pending = open |> Enum.sort_by(& &1.asked) |> Enum.map(& &1.view) |> headers()
     first = for %{"seq" => seq} = item <- [stream[:opening]], seq > after_seq, do: item
     held = byte_size(Jason.encode!(pending)) + byte_size(Jason.encode!(first))
     {visible, _} = Enum.reduce_while(rows, {[], held}, &add/2)
