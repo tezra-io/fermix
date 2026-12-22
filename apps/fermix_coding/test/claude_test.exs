@@ -867,7 +867,7 @@ defmodule FermixCoding.ClaudeTest do
     end
 
     for odd <- [
-          %{"command" => command, "shell" => "/bin/zsh"},
+          %{"command" => command, "shell" => ["/bin/zsh"]},
           %{"command" => command, "timeout" => "2m"},
           %{"command" => command, "timeout" => 0},
           %{"command" => command, "run_in_background" => "yes"},
@@ -990,7 +990,7 @@ defmodule FermixCoding.ClaudeTest do
     assert {bare["title"], bare["detail"]} == {"Use the pdf skill", "No arguments."}
 
     for odd <- [
-          Map.put(asked, "model", "orchard-large"),
+          Map.put(asked, "model", %{"name" => "orchard-large"}),
           %{"skill" => String.duplicate("s", 121)},
           %{"skill" => "pdf", "args" => 7}
         ] do
@@ -1019,10 +1019,10 @@ defmodule FermixCoding.ClaudeTest do
     for {tool, odd} <- [
           {"WebFetch", %{"url" => "not a link", "prompt" => "Read it"}},
           {"WebSearch", %{"query" => "orchard", "allowed_domains" => "fixture.example"}},
-          {"WebSearch", %{"query" => "orchard", "region" => "fixture"}},
+          {"WebSearch", %{"query" => "orchard", "region" => ["fixture"]}},
           {"Read", %{"file_path" => "/elsewhere/plan.txt", "offset" => 0}},
           {"Read", %{"file_path" => "/elsewhere/plan.pdf", "offset" => 4, "pages" => "1-2"}},
-          {"Read", %{"file_path" => "/elsewhere/plan.txt", "encoding" => "latin1"}}
+          {"Read", %{"file_path" => "/elsewhere/plan.txt", "encoding" => "a\nb"}}
         ] do
       raw = card(s, tool, odd)
       assert raw["title"] == tool
@@ -1069,14 +1069,44 @@ defmodule FermixCoding.ClaudeTest do
              "shelf retry bounds\nOnly from: docs.fixture.example, fixture.example\nNever from: ads.fixture.example"
 
     for {tool, odd} <- [
-          {"Glob", %{"pattern" => "*.ex", "depth" => 2}},
+          {"Glob", %{"pattern" => "*.ex", "depth" => [2]}},
           {"Glob", %{"pattern" => "a\nb"}},
-          {"Grep", %{"pattern" => "TODO", "output_mode" => "content"}},
+          {"Grep", %{"pattern" => "TODO", "output_mode" => String.duplicate("c", 201)}},
           {"Grep", %{"pattern" => String.duplicate("x", 121)}}
         ] do
       raw = card(s, tool, odd)
       assert raw["title"] == tool
       assert Jason.decode!(raw["detail"])["input"] == odd
+    end
+  end
+
+  # Claude Code adds fields to its tools between one release and the next: a
+  # web search gained `mode`. A plain one is a line under the words the card
+  # has, so a new release never turns a card back into JSON or hides a field.
+  test "a field a card has no words for is a line of its own" do
+    {s, _} = running()
+    url = "https://docs.fixture.example/harvest"
+
+    for {tool, input, title, detail} <- [
+          {"WebSearch", %{"query" => "orchard bounds", "mode" => "standard"}, "Search the web",
+           "orchard bounds\nmode: standard"},
+          {"WebFetch", %{"url" => url, "prompt" => "Read it", "offset" => 4000},
+           "Fetch docs.fixture.example", url <> "\n\nRead it\n\noffset: 4000"},
+          {"Bash", %{"command" => "make test", "timeout" => 60_000, "shell" => "/bin/zsh"},
+           "Run a command", "make test\n\nTime limit: 1 minute\nshell: /bin/zsh"},
+          {"Skill", %{"skill" => "pdf", "model" => "orchard-large"}, "Use the pdf skill",
+           "No arguments.\nmodel: orchard-large"},
+          {"Read", %{"file_path" => "/project/plan.txt", "encoding" => "latin1"}, "Read plan.txt",
+           "plan.txt\nencoding: latin1"},
+          {"Glob", %{"pattern" => "*.ex", "depth" => 2}, "Find files matching *.ex",
+           "In the current folder\ndepth: 2"},
+          {"Glob", %{"pattern" => "*.ex", "sort" => nil}, "Find files matching *.ex",
+           "In the current folder\nsort: null"},
+          {"Grep", %{"pattern" => "TODO", "output_mode" => "content", "-i" => true},
+           "Search for TODO", "In the current folder\n-i: true\noutput_mode: content"}
+        ] do
+      shown = card(s, tool, input)
+      assert {shown["title"], shown["detail"]} == {title, detail}
     end
   end
 

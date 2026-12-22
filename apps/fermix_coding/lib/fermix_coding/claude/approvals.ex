@@ -116,19 +116,18 @@ defmodule FermixCoding.Claude.Approvals do
     Jason.encode!(detail, pretty: true)
   end
 
-  # A readable card shows the whole action. An input with a key its form
-  # does not show keeps the raw form instead. A command asking to run
-  # outside the sandbox says so first, so the owner cannot miss it.
+  # A readable card shows the whole action. A plain field its form has no
+  # words for is a line of its own (`rest/2`), and an input of another shape
+  # keeps the raw form instead. A command asking to run outside the sandbox
+  # says so first, so the owner cannot miss it.
   defp readable("Bash", %{"command" => command} = input, _place) when is_binary(command) do
-    with true <- only?(input, @command_keys),
+    with {:ok, rest} <- rest(input, @command_keys),
          {:ok, outside} <-
            flag(input["dangerouslyDisableSandbox"], "Asks to run outside the sandbox."),
          {:ok, background} <- flag(input["run_in_background"], "Runs in the background."),
          {:ok, limit} <- time_limit(input["timeout"]) do
-      notes = if background ++ limit == [], do: [], else: [Enum.join(background ++ limit, "\n")]
-      {:ok, command_title(input["description"]), Enum.join(outside ++ [command | notes], "\n\n")}
-    else
-      _ -> :error
+      parts = outside ++ [command | noted(background ++ limit ++ rest)]
+      {:ok, command_title(input["description"]), Enum.join(parts, "\n\n")}
     end
   end
 
@@ -164,61 +163,87 @@ defmodule FermixCoding.Claude.Approvals do
        when is_binary(name) and byte_size(name) in 1..120 do
     args = Map.get(input, "args", "")
 
-    if is_binary(args) and only?(input, ~w(skill args)),
-      do: {:ok, "Use the #{name} skill", if(args == "", do: "No arguments.", else: args)},
-      else: :error
+    with true <- is_binary(args),
+         {:ok, rest} <- rest(input, ~w(skill args)) do
+      said = if args == "", do: "No arguments.", else: args
+      {:ok, "Use the #{name} skill", Enum.join([said | rest], "\n")}
+    else
+      _ -> :error
+    end
   end
 
   defp readable("WebFetch", %{"url" => url, "prompt" => prompt} = input, _place)
-       when is_binary(url) and is_binary(prompt) and map_size(input) == 2 do
-    case URI.parse(url) do
-      %URI{host: host} when is_binary(host) and host != "" ->
-        {:ok, "Fetch " <> host, url <> "\n\n" <> prompt}
-
-      _ ->
-        :error
+       when is_binary(url) and is_binary(prompt) do
+    with %URI{host: host} when is_binary(host) and host != "" <- URI.parse(url),
+         {:ok, rest} <- rest(input, ~w(url prompt)) do
+      {:ok, "Fetch " <> host, Enum.join([url, prompt | noted(rest)], "\n\n")}
+    else
+      _ -> :error
     end
   end
 
   defp readable("WebSearch", %{"query" => query} = input, _place) when is_binary(query) do
-    with true <- only?(input, ~w(query allowed_domains blocked_domains)),
+    with {:ok, rest} <- rest(input, ~w(query allowed_domains blocked_domains)),
          {:ok, only} <- domains(input["allowed_domains"], "Only from: "),
          {:ok, never} <- domains(input["blocked_domains"], "Never from: ") do
-      {:ok, "Search the web", Enum.join([query | only ++ never], "\n")}
-    else
-      _ -> :error
+      {:ok, "Search the web", Enum.join([query | only ++ never ++ rest], "\n")}
     end
   end
 
   defp readable("Read", %{"file_path" => path} = input, place) when is_binary(path) do
-    with true <- only?(input, ~w(file_path offset limit pages)),
+    with {:ok, rest} <- rest(input, ~w(file_path offset limit pages)),
          {:ok, part} <- part(input["offset"], input["limit"], input["pages"]) do
-      {:ok, "Read " <> Path.basename(path), Enum.join([shown(path, place) | part], "\n")}
-    else
-      _ -> :error
+      {:ok, "Read " <> Path.basename(path), Enum.join([shown(path, place) | part ++ rest], "\n")}
     end
   end
 
   defp readable("Glob", %{"pattern" => pattern} = input, place) do
-    with true <- subject?(pattern) and only?(input, ~w(pattern path)),
+    with true <- subject?(pattern),
+         {:ok, rest} <- rest(input, ~w(pattern path)),
          {:ok, folder} <- folder(input["path"], place) do
-      {:ok, "Find files matching " <> pattern, folder}
+      {:ok, "Find files matching " <> pattern, Enum.join([folder | rest], "\n")}
     else
       _ -> :error
     end
   end
 
   defp readable("Grep", %{"pattern" => pattern} = input, place) do
-    with true <- subject?(pattern) and only?(input, ~w(pattern path glob)),
+    with true <- subject?(pattern),
+         {:ok, rest} <- rest(input, ~w(pattern path glob)),
          {:ok, folder} <- folder(input["path"], place),
          {:ok, files} <- files(input["glob"]) do
-      {:ok, "Search for " <> pattern, Enum.join([folder | files], "\n")}
+      {:ok, "Search for " <> pattern, Enum.join([folder | files ++ rest], "\n")}
     else
       _ -> :error
     end
   end
 
   defp readable(_, _, _), do: :error
+
+  # The fields of an input its form has no words for, each a line under its
+  # own name: Claude Code adds some to its tools between releases. One that
+  # is not a short plain value leaves the whole input raw.
+  defp rest(input, known) do
+    fields = input |> Map.drop(known) |> Enum.sort()
+
+    if length(fields) <= 16 and Enum.all?(fields, &plain?/1),
+      do: {:ok, Enum.map(fields, fn {name, value} -> "#{name}: #{worded(value)}" end)},
+      else: :error
+  end
+
+  defp plain?({name, value}), do: line?(name, 64) and plain_value?(value)
+
+  defp plain_value?(value) when is_binary(value), do: line?(value, 200)
+  defp plain_value?(value), do: is_number(value) or is_boolean(value) or is_nil(value)
+
+  defp line?(text, max), do: byte_size(text) <= max and not String.match?(text, ~r/[[:cntrl:]]/)
+
+  defp worded(value) when is_binary(value), do: value
+  defp worded(value), do: Jason.encode!(value)
+
+  # The lines said under a command or a prompt, as one paragraph.
+  defp noted([]), do: []
+  defp noted(lines), do: [Enum.join(lines, "\n")]
 
   # A pattern a title names whole, on one line.
   defp subject?(text),
