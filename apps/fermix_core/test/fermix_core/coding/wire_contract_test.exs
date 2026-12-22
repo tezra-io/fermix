@@ -10,6 +10,7 @@ defmodule FermixCore.Coding.WireContractTest do
   alias FermixCore.Coding.Home.Stops
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Inventory
+  alias FermixCore.Coding.Store.Requests
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
@@ -45,7 +46,48 @@ defmodule FermixCore.Coding.WireContractTest do
     "r25" => "coding_review_options_result",
     "r26" => "coding_review_preview_result",
     "r27" => "coding_changed_files_result",
-    "r28" => "coding_options_result"
+    "r28" => "coding_options_result",
+    "r29" => "coding_changes_result",
+    "r30" => "coding_close_result",
+    "r31" => "coding_steer_result",
+    "r32" => "coding_forget_result",
+    "r33" => "coding_check_result",
+    "r34" => "coding_refresh_result",
+    "r35" => "coding_default_result",
+    "r36" => "coding_ungrant_result",
+    "r37" => "coding_permission_result",
+    "r38" => "coding_login_begin_result",
+    "r39" => "coding_login_status_result",
+    "r40" => "coding_login_status_result",
+    "r41" => "coding_login_cancel_result",
+    "r42" => "coding_project_create_result",
+    "r43" => "coding_project_rename_result",
+    "r44" => "coding_project_attach_result",
+    "r45" => "coding_project_detach_result",
+    "r46" => "coding_project_remove_result",
+    "r47" => "coding_update_result",
+    "r48" => "coding_dictation_begin_result",
+    "r49" => "coding_dictation_chunk_result",
+    "r50" => "coding_dictation_finish_result",
+    "r51" => "coding_dictation_cancel_result",
+    "r52" => "coding_release_result",
+    "r53" => "coding_spec_files_result",
+    "r54" => "coding_spec_read_result",
+    "r55" => "coding_approve_spec_result",
+    "r56" => "coding_review_evidence_result",
+    "r57" => "coding_brief_options_result",
+    "r58" => "coding_brief_select_result",
+    "r59" => "coding_brief_exclude_result",
+    "r60" => "coding_brief_list_result",
+    "r61" => "coding_brief_correct_result",
+    "r62" => "coding_brief_forget_result",
+    "r63" => "coding_brief_backfill_result",
+    "r64" => "coding_events_result",
+    "r65" => "coding_notify_result",
+    "r66" => "coding_configuration_result",
+    "r67" => "coding_acknowledge_result",
+    "r68" => "coding_answer_result",
+    "r69" => "coding_notice_row"
   }
   @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
   @companion @priv |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
@@ -131,7 +173,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 32
+    assert length(replies) == 73
 
     for frame <- replies do
       case frame do
@@ -149,6 +191,32 @@ defmodule FermixCore.Coding.WireContractTest do
     said = &Map.put(opened, "vendor_message", String.duplicate("é", &1))
     assert errors(said.(250), "coding_open_result") == []
     refute errors(said.(251), "coding_open_result") == []
+  end
+
+  # A request added to the contract without its reply's schema, or without a
+  # golden of that reply, fails here by name.
+  test "every request type has a schema for its reply and a golden that holds to it" do
+    types =
+      for %{"properties" => %{"type" => %{"const" => t}}} <- @schema["oneOf"], uniq: true, do: t
+
+    assert Enum.sort(types) == Enum.sort(Protocol.types())
+    assert for(t <- types, not is_map_key(@schema["$defs"], reply_def(t)), do: t) == []
+
+    held =
+      for %{"request_id" => id, "result" => result} <- frames("coding_replies.jsonl"),
+          errors(result, @replies[id]) == [],
+          do: @replies[id]
+
+    assert for(t <- types, reply_def(t) not in held, do: t) == []
+  end
+
+  # The fields PROTOCOL.md says a repeated request's receipt keeps are the
+  # ones the engine keeps.
+  test "the notes name every field a receipt keeps" do
+    [_, rest] = String.split(@protocol, "retrieves the recorded receipt", parts: 2)
+    [list, _] = String.split(rest, "Any other is missing", parts: 2)
+    named = Regex.scan(~r/`([a-z_]+)`/, list, capture: :all_but_first)
+    assert named |> List.flatten() |> Enum.sort() == Enum.sort(Requests.safe_fields())
   end
 
   # A reply is closed at its top as well as in its rows and items: a field
@@ -720,15 +788,21 @@ defmodule FermixCore.Coding.WireRepliesTest do
 
   alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Executor.ClaudeHost
+  alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Executor.Login
   alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Executor.ReviewSnapshot
+  alias FermixCore.Coding.Home.BriefBatch
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.Requests
   alias FermixCore.Coding.Store.ReviewStore
   alias FermixCore.CommandRunner
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
+  alias FermixTestSupport.CodeBriefs
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.WireSchema
@@ -753,14 +827,17 @@ defmodule FermixCore.Coding.WireRepliesTest do
   # The handles and clock readings the engine mints for each run. A golden
   # names them with fictitious values, so each is compared by where it
   # recurs, never by its value.
-  @minted ~w(action_window blob_id choice_id confirmation_id decision_id digest executor_id
-             expires_at field_id file_id folder_id id next_cursor notice_id permission_ids
-             policy_revision preview_digest preview_id project_id selected_permission_id
-             source_turn_id task_id thread_id turn_id)
+  @minted ~w(action_window blob_id change_cursor choice_id closed confirmation_id decision_id
+             digest executor_id expires_at field_id file_id folder_id forgotten id login_id
+             next_cursor notice_id permission_ids policy_revision preview_digest preview_id
+             project_id route_id selected selected_permission_id source_turn_id spec_id task_id
+             thread_id turn_id upload_id)
 
   defmodule Transcriber do
-    @moduledoc "A dictation backend the home finds configured."
+    @moduledoc "A dictation backend the home finds configured, which hears one sentence."
+    def name, do: :custom
     def configured?(_opts), do: :ok
+    def transcribe(_path, _opts), do: {:ok, "Count the crates again."}
   end
 
   # Each CLI's models as it lists them, each marked by Fermix's own rule for
@@ -913,12 +990,18 @@ defmodule FermixCore.Coding.WireRepliesTest do
     map
     |> Enum.sort()
     |> Enum.reduce(acc, fn {key, value}, acc ->
-      if key in handles, do: Enum.reverse(List.wrap(value)) ++ acc, else: minted(value, acc)
+      if key in handles and handle?(value),
+        do: Enum.reverse(List.wrap(value)) ++ acc,
+        else: minted(value, acc)
     end)
   end
 
   defp minted(list, acc) when is_list(list), do: Enum.reduce(list, acc, &minted/2)
   defp minted(_scalar, acc), do: acc
+
+  # Two names are a handle in one reply and a plain value in another: an
+  # options reply's `selected` choices, and the `forgotten` of a brief.
+  defp handle?(value), do: not is_map(value) and not is_boolean(value)
 
   defp rename(map, names) when is_map(map),
     do: Map.new(map, fn {k, v} -> {k, rename(v, names)} end)
@@ -968,7 +1051,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
              page = call(s, "folders", %{})
 
     grant = %{"folder_id" => folder, "expected_rev" => rev}
-    assert %{"approved" => true} = reply = call(s, "grant", grant)
+    assert %{"approved" => true} = reply = twice(s, "grant", grant)
     {folder, page, reply}
   end
 
@@ -1142,12 +1225,19 @@ defmodule FermixCore.Coding.WireRepliesTest do
       "digest" => card["digest"]
     }
 
-    assert %{"accepted" => true} = call(ctx.s, "answer", answer)
+    exact(twice(ctx.s, "answer", answer), "coding_answer_result", "r68")
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
     inbox = held(call(ctx.s, "inbox", %{}), "coding_inbox_result", "r16")
     retyped = put_in(inbox, ["notices", Access.at(0), "kind"], "interrupted")
     refute errors(retyped, "coding_inbox_result") == []
     [%{"notice_id" => notice, "revision" => shown}] = inbox["notices"]
+    exact(call(ctx.s, "notice", %{"notice_id" => notice}), "coding_notice_row", "r69", ["title"])
+
+    # The card's own notice, withdrawn by its answer, names the card.
+    events = call(ctx.s, "events", %{})
+    assert %{"changes" => [%{"kind" => "request", "subject" => ^decision}, _]} = events
+    named = put_in(events, ["changes", Access.at(0), "subject"], "decision_01")
+    exact(named, "coding_events_result", "r64", ["title"])
     seen = %{"notice_id" => notice, "expected_rev" => shown}
     held(call(ctx.s, "presented", seen), "coding_presented_result", "r22")
     held(call(ctx.s, "read", seen), "coding_read_result", "r23")
@@ -1411,7 +1501,8 @@ defmodule FermixCore.Coding.WireRepliesTest do
 
   # The computer's Codex reviews a settled turn, its profile an empty
   # folder of this test's own, outside the folders Code lists.
-  test "a review's options and its preview hold to their schemas and goldens", ctx do
+  test "a review's options, its preview and its evidence hold to their schemas and goldens",
+       ctx do
     profile = SafeRm.make_tmp_dir!("coding-wire-review-profile")
     on_exit(fn -> SafeRm.rm_rf!(profile) end)
     vendor = [home: profile, codex_home: profile, claude_config_dir: profile]
@@ -1440,6 +1531,524 @@ defmodule FermixCore.Coding.WireRepliesTest do
 
     shown = held(call(s, "review_preview", preview), "coding_review_preview_result", "r26")
     assert {shown["model"], shown["model_label"]} == {"orchard-large", "Orchard Large"}
+
+    asked = Map.merge(Map.take(shown, ~w(task_id preview_id preview_digest)), %{"offset" => 0})
+    evidence = call(s, "review_evidence", asked)
+    %{"result" => kept} = golden("r56")
+
+    # The evidence is JSON whose fields come in no promised order, so its
+    # bytes are compared by what they say.
+    [live, recorded] =
+      for %{"data" => data, "sha256" => sha, "size" => size} <- [evidence, kept] do
+        bytes = Base.decode64!(data)
+        assert {sha256(bytes), byte_size(bytes)} == {sha, size}
+        Jason.decode!(bytes)
+      end
+
+    assert live == recorded
+    ordered = Map.merge(evidence, Map.take(kept, ~w(data sha256)))
+    exact(ordered, "coding_review_evidence_result", "r56")
+  end
+
+  # The reply is its golden, and a drifted one does not hold.
+  defp exact(reply, name, id, optional \\ []) do
+    held(reply, name, id)
+    strict(reply, name, optional)
+  end
+
+  # The schema refuses the reply with one thing wrong at a time: a field
+  # the engine always sends left out, a field of another type or a field it
+  # does not name, at every level. `optional` names the fields the engine
+  # sends only when it has them.
+  defp strict(reply, name, optional) do
+    assert errors(reply, name) == [], name
+
+    for wrong <- drifted(reply, optional),
+        do: refute(errors(wrong, name) == [], "#{name} takes #{inspect(wrong)}")
+
+    reply
+  end
+
+  defp drifted(map, optional) when is_map(map) do
+    short = for {key, _} <- map, key not in optional, do: Map.delete(map, key)
+    typed = for {key, _} <- map, do: Map.put(map, key, %{"x" => 1})
+
+    deep =
+      for {key, inner} <- map, wrong <- drifted(inner, optional), do: Map.put(map, key, wrong)
+
+    [Map.put(map, "native_id", "019a2b3c") | short ++ typed ++ deep]
+  end
+
+  defp drifted(list, optional) when is_list(list) do
+    for {item, at} <- Enum.with_index(list),
+        wrong <- drifted(item, optional),
+        do: List.replace_at(list, at, wrong)
+  end
+
+  defp drifted(_scalar, _optional), do: []
+
+  # A request the home records answers its repeat from the receipt: the
+  # first reply's fields that a receipt keeps, and no other.
+  defp twice(s, op, attrs) do
+    sent = request(s, op, attrs)
+    reply = send!(s, sent)
+    assert {:ok, receipt} = Service.call(s, sent)
+    assert receipt == Map.take(reply, Requests.safe_fields()), op
+    reply
+  end
+
+  # Claude Code as the computer finds it, a program of this test's own that
+  # is signed in, checked for real. The computer has no Codex.
+  defp checked(ctx) do
+    home = SafeRm.make_tmp_dir!("coding-wire-agent")
+    on_exit(fn -> SafeRm.rm_rf!(home) end)
+    program = Path.join(home, "claude")
+
+    File.write!(program, """
+    #!/bin/sh
+    case "$*" in
+      --version) echo '2.1.353 (Claude Code)';;
+      *) echo '{"loggedIn":true,"authMethod":"claude.ai","email":"pat@example.test","loginExpiresAt":"2027-02-20T09:00:00Z"}';;
+    esac
+    """)
+
+    File.chmod!(program, 0o700)
+
+    vendor = [
+      worker: ctx.s.opts[:worker],
+      home: home,
+      user: "owner",
+      path: "/bin:/usr/bin",
+      find_executable: fn name -> if name == "claude", do: program end,
+      codex_home: Path.join(home, "codex"),
+      claude_config_dir: Path.join(home, "claude-state"),
+      now: 1_797_400_000
+    ]
+
+    %{ctx.s | opts: Keyword.merge(ctx.s.opts, check: &Host.check/2, vendor_opts: vendor)}
+  end
+
+  # The clock stamps each check, so its golden and the reply are compared
+  # at one time.
+  test "an agent's check and a Refresh hold to their schemas and goldens", ctx do
+    s = checked(ctx)
+    known = ~w(account_label billing checked_at expires_at recovery version)
+    timed = &%{&1 | "checked_at" => 1_797_400_000}
+    agent = timed.(call(s, "check", %{"agent" => "claude"}))
+    exact(agent, "coding_check_result", "r33", known)
+    limits = ~w(code_session_limit total_memory_bytes)
+    refreshed = update_in(call(s, "refresh", %{}), ["agents", Access.all()], timed)
+    exact(refreshed, "coding_refresh_result", "r34", known ++ limits)
+    assert agent in refreshed["agents"]
+
+    # A computer whose memory cannot be read says so in place of its limits.
+    unread = %{"code_capacity_error" => "code_capacity_unavailable"}
+    assert errors(Map.merge(Map.drop(refreshed, limits), unread), "coding_refresh_result") == []
+  end
+
+  test "a default computer, a kept permission and a folder's withdrawal hold to their schemas and goldens",
+       ctx do
+    {folder, _, _} = granted(ctx.s)
+    set = twice(ctx.s, "default", %{"clear" => false, "expected_rev" => 0})
+    exact(set, "coding_default_result", "r35")
+    clear = %{"clear" => true, "expected_rev" => set["revision"]}
+    assert %{"executor_id" => nil} = twice(ctx.s, "default", clear)
+
+    options = call(ctx.s, "options", %{"agent" => "codex", "folder_id" => folder})
+
+    chosen = %{
+      "agent" => "codex",
+      "folder_id" => folder,
+      "policy_revision" => options["policy_revision"],
+      "permission_id" => hd(options["permissions"])["id"],
+      "expected_rev" => options["preference_revision"]
+    }
+
+    exact(twice(ctx.s, "permission", chosen), "coding_permission_result", "r37")
+    withdrawn = twice(ctx.s, "ungrant", %{"folder_id" => folder, "expected_rev" => 2})
+    exact(withdrawn, "coding_ungrant_result", "r36")
+  end
+
+  test "each change to a project holds to its schema and golden", ctx do
+    {folder, _, _} = granted(ctx.s)
+    named = %{"label" => "Harvest", "folder_id" => folder, "expected_rev" => 0}
+    made = twice(ctx.s, "project_create", named)
+    exact(made, "coding_project_create_result", "r42")
+
+    changes = [
+      {"rename", %{"label" => "Late harvest"}, "r43"},
+      {"attach", %{"folder_id" => folder, "default" => true}, "r44"},
+      {"detach", %{"folder_id" => folder}, "r45"},
+      {"remove", %{}, "r46"}
+    ]
+
+    for {{op, fields, id}, rev} <- Enum.with_index(changes, 1) do
+      at = %{"project_id" => made["project_id"], "expected_rev" => rev}
+      changed = twice(ctx.s, "project_" <> op, Map.merge(at, fields))
+      exact(changed, "coding_project_#{op}_result", id)
+      assert changed["revision"] == rev + 1
+    end
+  end
+
+  # Terminal sessions of the folder, as the computer's own list finds them.
+  defp found(ctx, folder, rows) do
+    assert {:ok, %{folder_id: ^folder} = place} = Folders.folder(ctx.project, ctx.s, ctx.s.opts)
+    catalog = &MachineStore.operation({:catalog, &1}, server: ctx.s.store)
+    assert {:ok, sources} = catalog.(:sources)
+    codex = Enum.find(sources, &(&1.vendor == "codex"))
+    place = Map.take(place, [:cwd, :root, :folder_id, :project_id])
+    listed = Map.merge(place, %{source: "cli", updated_at: 1_797_400_100})
+    count = length(rows)
+    rows = Enum.map(rows, &Map.merge(listed, &1))
+    assert {:ok, ^count} = catalog.({:delta, codex, rows})
+  end
+
+  # The list's first page, one session pinned and the other forgotten after
+  # it, and what changed since that page. The computer's clock stamps the
+  # row, so its golden and the reply are compared at one time.
+  test "a session's update, its removal and the changes since a list hold to their schemas and goldens",
+       ctx do
+    {folder, _, _} = granted(ctx.s)
+
+    found(ctx, folder, [
+      %{native_id: "terminal-1", title: "Count the crates"},
+      %{native_id: "terminal-2", title: "Mend the ladder"}
+    ])
+
+    %{"rows" => rows, "change_cursor" => cursor} = call(ctx.s, "list", %{})
+    [kept, gone] = Enum.sort_by(rows, & &1["title"])
+    pin = %{"task_id" => kept["task_id"], "pinned" => true, "expected_rev" => kept["revision"]}
+    exact(twice(ctx.s, "update", pin), "coding_update_result", "r47")
+    forget = %{"task_id" => gone["task_id"], "expected_rev" => gone["revision"]}
+    exact(twice(ctx.s, "forget", forget), "coding_forget_result", "r32")
+
+    changes = call(ctx.s, "changes", %{"cursor" => cursor})
+    assert [%{"observed_at" => at}] = changes["rows"]
+    assert is_integer(at)
+    timed = put_in(changes, ["rows", Access.at(0), "observed_at"], 1_797_400_100)
+    held(timed, "coding_changes_result", "r29")
+    strict(%{changes | "rows" => []}, "coding_changes_result", ~w(observed_at observation))
+    leaked = put_in(changes, ["rows", Access.at(0), "native_id"], "terminal-1")
+    refute errors(leaked, "coding_changes_result") == []
+  end
+
+  # A `coding_changes` reply is a `coding_rows` frame without its type, its
+  # version and the cursor it starts from.
+  test "a changes reply has the fields of a rows frame" do
+    fields = &Enum.sort(Map.keys(@schema["$defs"][&1]["properties"]))
+    frame = fields.("coding_rows") -- ~w(type coding_v from_cursor)
+    assert fields.("coding_changes_result") == frame
+  end
+
+  test "a preview's release and a session's close hold to their schemas and goldens", ctx do
+    {_sent, %{"task_id" => id}} = waiting(ctx)
+    lib = Enum.find(call(ctx.s, "files", %{"task_id" => id})["files"], &(&1["name"] == "lib"))
+    listed = call(ctx.s, "files", %{"task_id" => id, "directory_id" => lib["file_id"]})
+    file = Enum.find(listed["files"], &(&1["name"] == "harvest.ex"))
+    asked = %{"task_id" => id, "file_id" => file["file_id"], "view" => "diff"}
+    %{"blob_id" => blob} = call(ctx.s, "preview", asked)
+    released = call(ctx.s, "release", %{"task_id" => id, "blob_id" => blob})
+    assert exact(released, "coding_release_result", "r52") == %{"closed" => blob}
+    closed = call(ctx.s, "close", %{"task_id" => id})
+    assert %{"closed" => ^id} = exact(closed, "coding_close_result", "r30")
+  end
+
+  # A turn whose CLI takes a message while it runs, then waits.
+  defp steerable(task, _request, _opts) do
+    script = ~S"""
+    set -eu
+    IFS= read -r open
+    echo '{"type":"bound","native_id":"session-B"}'
+    IFS= read -r prompt
+    echo '{"type":"started","native_turn":"turn-B"}'
+    echo '{"type":"item","kind":"reply","item_id":"a1","phase":"final","text":"Counting"}'
+    IFS= read -r steer
+    echo '{"type":"accepted","control":"steer"}'
+    IFS= read -r stop
+    echo '{"type":"result","outcome":"interrupted"}'
+    """
+
+    launch = %{program: "/bin/sh", argv: ["-c", script], cwd: task.cwd, env: %{}}
+    {:ok, Map.merge(launch, %{interrupt: true, steer: true})}
+  end
+
+  test "a message to a running turn holds to its schema and golden", ctx do
+    s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, &steerable/3)}
+    {:ok, _} = Registry.register(s.opts[:registry], {:index, s.home, s.owner}, s.client)
+    {folder, _, _} = granted(s)
+
+    assert %{"task_id" => id, "turn_id" => turn} =
+             sent = send!(s, request(s, "turn", turn(folder)))
+
+    assert_receive {:coding_activity, _, ^id, :running}, 15_000
+    assert_receive {:coding_progress, _, ^id, _}, 15_000
+    more = %{"task_id" => id, "turn_id" => turn, "text" => "Count the pears too"}
+    steer = Map.put(more, "expected_rev", sent["revision"])
+    exact(twice(s, "steer", steer), "coding_steer_result", "r31")
+  end
+
+  # The device sign-in Codex runs, spoken by a program of this test's own:
+  # it gives the code to show, then runs `rest`.
+  defp signing_in(ctx, rest) do
+    home = SafeRm.make_tmp_dir!("coding-wire-login")
+    on_exit(fn -> SafeRm.rm_rf!(home) end)
+    program = Path.join(home, "codex")
+
+    File.write!(program, """
+    #!/bin/sh
+    set -eu
+    IFS= read -r init
+    echo '{"id":1,"result":{}}'
+    IFS= read -r initialized
+    IFS= read -r start
+    echo '{"id":2,"result":{"type":"chatgptDeviceCode","loginId":"native_login","verificationUrl":"https://auth.openai.com/codex/device","userCode":"PEAR-2468"}}'
+    #{rest}
+    """)
+
+    File.chmod!(program, 0o700)
+    tasks = start_supervised!(Task.Supervisor)
+
+    vendor = [
+      worker: ctx.s.opts[:worker],
+      home: home,
+      user: "owner",
+      path: "/bin:/usr/bin",
+      codex_home: home,
+      find_executable: fn _ -> program end,
+      server: start_supervised!({Login, name: nil, task_supervisor: tasks})
+    ]
+
+    opts = Keyword.merge(ctx.s.opts, device_login?: true, vendor_opts: vendor)
+    {%{ctx.s | opts: opts}, home}
+  end
+
+  defp seen(test, {:in, message}, _state), do: tap(test, &send(&1, {:seen, message}))
+  defp seen(test, _event, _state), do: test
+
+  # A sign-in answers its code until the owner has finished it, then the
+  # agent as this computer checked it.
+  test "a device sign-in's begin and both its statuses hold to their schemas and goldens", ctx do
+    {s, home} =
+      signing_in(ctx, """
+      cat "$HOME/gate" > /dev/null
+      echo '{"method":"account/login/completed","params":{"loginId":"native_login","success":true}}'
+      IFS= read -r account
+      echo '{"id":4,"result":{"account":{"type":"chatgpt","email":"pat@example.test","workspaceName":"Orchard"},"userId":"user-1"}}'
+      IFS= read -r unused
+      """)
+
+    gate = Path.join(home, "gate")
+    {_out, 0} = System.cmd("mkfifo", [gate])
+    began = twice(s, "login_begin", %{"agent" => "codex", "expected_rev" => 0})
+    %{"login_id" => login} = exact(began, "coding_login_begin_result", "r38")
+    read = %{"login_id" => login, "action_window" => s.window}
+    code = call(s, "login_status", read)
+    exact(code, "coding_login_status_result", "r39")
+    elsewhere = %{code | "url" => "https://example.test/device"}
+    refute errors(elsewhere, "coding_login_status_result") == []
+
+    [{owner, _}] = Registry.lookup(s.opts[:active], {:login, login})
+    :ok = :sys.install(owner, {&seen/3, self()})
+    {:ok, opened} = File.open(gate, [:write, :raw])
+    :ok = File.close(opened)
+    assert_receive {:seen, {:coding_login, _, {:ok, _}}}, 15_000
+    ready = call(s, "login_status", read)
+    exact(ready, "coding_login_status_result", "r40", ~w(account_label billing recovery))
+  end
+
+  test "a device sign-in's cancel holds to its schema and golden", ctx do
+    {s, _home} =
+      signing_in(ctx, """
+      IFS= read -r cancel
+      echo '{"id":3,"result":{"status":"canceled"}}'
+      IFS= read -r unused
+      """)
+
+    %{"login_id" => login} = call(s, "login_begin", %{"agent" => "codex", "expected_rev" => 0})
+    stop = %{"login_id" => login, "expected_rev" => 1}
+    exact(twice(s, "login_cancel", stop), "coding_login_cancel_result", "r41")
+  end
+
+  defp sha256(bytes), do: Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+
+  defp clip do
+    pcm = :binary.copy(<<1, 0>>, 4000)
+
+    <<"RIFF", 8036::little-32, "WAVEfmt ", 16::little-32, 1::little-16, 1::little-16,
+      16_000::little-32, 32_000::little-32, 2::little-16, 16::little-16, "data", 8000::little-32,
+      pcm::binary>>
+  end
+
+  test "a dictation from its first byte to its text, and its cancel, hold to their schemas and goldens",
+       ctx do
+    recording = clip()
+
+    begin = %{
+      "draft_id" => "draft_01",
+      "draft_revision" => 4,
+      "expected_rev" => 0,
+      "mime" => "audio/wav",
+      "size" => byte_size(recording),
+      "sha256" => sha256(recording)
+    }
+
+    began = twice(ctx.s, "dictation_begin", begin)
+    exact(began, "coding_dictation_begin_result", "r48")
+    at = %{"upload_id" => began["upload_id"], "action_window" => ctx.s.window}
+    part = Map.merge(at, %{"offset" => 0, "data" => Base.encode64(recording)})
+    exact(call(ctx.s, "dictation_chunk", part), "coding_dictation_chunk_result", "r49")
+    said = call(ctx.s, "dictation_finish", Map.put(at, "expected_rev", 1))
+    exact(said, "coding_dictation_finish_result", "r50")
+
+    hears = &errors(%{said | "text" => fill(&1)}, "coding_dictation_finish_result")
+    assert hears.(24_576) == []
+    refute hears.(24_577) == []
+
+    %{"upload_id" => upload} = call(ctx.s, "dictation_begin", %{begin | "draft_id" => "draft_02"})
+    stop = %{"upload_id" => upload, "expected_rev" => 1}
+    exact(twice(ctx.s, "dictation_cancel", stop), "coding_dictation_cancel_result", "r51")
+  end
+
+  # A folder's own size is the filesystem's, so each is compared at zero.
+  test "a folder's files, a specification read there and its approval hold to their schemas and goldens",
+       ctx do
+    {folder, _, %{"project_id" => project}} = granted(ctx.s)
+    File.write!(Path.join(ctx.project, "plan.md"), "Pick the pears before the first frost.\n")
+    listed = call(ctx.s, "spec_files", %{"folder_id" => folder})
+    folders = ["files", Access.filter(& &1["directory"]), "size"]
+    exact(put_in(listed, folders, 0), "coding_spec_files_result", "r53", ["changed"])
+    plan = Enum.find(listed["files"], &(&1["name"] == "plan.md"))
+    file = %{"folder_id" => folder, "file_id" => plan["file_id"]}
+    read = call(ctx.s, "spec_read", Map.put(file, "offset", 0))
+    exact(read, "coding_spec_read_result", "r54")
+    assert Base.decode64!(read["data"]) == "Pick the pears before the first frost.\n"
+
+    approve =
+      Map.merge(file, %{
+        "expected_rev" => 2,
+        "project_id" => project,
+        "project_revision" => 1,
+        "sha256" => read["sha256"]
+      })
+
+    exact(twice(ctx.s, "approve_spec", approve), "coding_approve_spec_result", "r55")
+  end
+
+  # A home that shares one project's briefs with one model, its clock and
+  # its model this test's own.
+  defp briefed(s) do
+    route = fn url ->
+      {%{provider: :openai, model: "orchard-brief", auth_mode: :api_key, base_url: url},
+       [recipient: self()]}
+    end
+
+    routes = [route.("https://models.example.test/v1")]
+
+    opts = [
+      brief_enabled?: fn -> true end,
+      brief_now: fn -> 1_797_400_000 end,
+      brief_routes: fn -> {:ok, routes} end,
+      brief_adapter: CodeBriefs
+    ]
+
+    # A model whose address names no scheme has no host to show.
+    bare = fn -> {:ok, routes ++ [route.("models.example.test/v1")]} end
+    {%{s | opts: Keyword.merge(s.opts, opts)}, bare}
+  end
+
+  test "a project's briefs, from the choice of a model to forgetting one, hold to their schemas and goldens",
+       ctx do
+    {s, bare} = briefed(ctx.s)
+    {folder, _, %{"project_id" => project}} = granted(s)
+    at = %{"project_id" => project}
+    first = call(s, "brief_options", at)
+    assert %{"enabled" => false, "selected" => nil, "revision" => 0, "routes" => [route]} = first
+    unnamed = call(%{s | opts: Keyword.put(s.opts, :brief_routes, bare)}, "brief_options", at)
+    assert [%{"host" => "models.example.test"}, %{"host" => nil}] = unnamed["routes"]
+
+    select = Map.merge(at, %{"route_id" => route["route_id"], "expected_rev" => 0})
+    exact(twice(s, "brief_select", select), "coding_brief_select_result", "r58")
+    exact(call(s, "brief_options", at), "coding_brief_options_result", "r57")
+    found(ctx, folder, [%{native_id: "terminal-1", title: "Count the pears by Friday."}])
+
+    # Its brief waits for the quiet that starts a summary, then is written.
+    assert %{"rows" => [%{"status" => "pending", "updated_at" => nil}]} =
+             call(s, "brief_list", at)
+
+    later = Keyword.put(s.opts, :brief_now, fn -> 1_797_400_600 end)
+    assert {:ok, %{calls: 1, saved: 1}} = BriefBatch.run(later)
+    s = %{s | opts: later}
+    listed = exact(call(s, "brief_list", at), "coding_brief_list_result", "r60")
+
+    assert [%{"status" => "current", "facts" => [_, _], "task_id" => task} = brief] =
+             listed["rows"]
+
+    named = Map.merge(at, %{"task_id" => task, "expected_rev" => brief["revision"]})
+    correct = Map.put(named, "text", "Pick the pears in October.")
+    corrected = twice(s, "brief_correct", correct)
+    exact(corrected, "coding_brief_correct_result", "r61")
+    forget = %{named | "expected_rev" => corrected["revision"]}
+    exact(twice(s, "brief_forget", forget), "coding_brief_forget_result", "r62")
+
+    [%{"revision" => rev}] = call(s, "list", %{})["rows"]
+    again = %{named | "expected_rev" => rev}
+    exact(twice(s, "brief_backfill", again), "coding_brief_backfill_result", "r63")
+    exclude = Map.put(at, "expected_rev", 1)
+    exact(twice(s, "brief_exclude", exclude), "coding_brief_exclude_result", "r59")
+  end
+
+  # A turn running in a terminal, in a profile of this test's own: Fermix
+  # tells the owner when it ends once an app has asked for that.
+  test "asking to be told when a terminal's turn ends holds to its schema and golden", ctx do
+    profile = SafeRm.make_tmp_dir!("coding-wire-terminal")
+    on_exit(fn -> SafeRm.rm_rf!(profile) end)
+    transcript = Path.join(profile, "sessions/rollout-pears.jsonl")
+    File.mkdir_p!(Path.dirname(transcript))
+
+    lines = [
+      %{type: "session_meta", payload: %{id: "terminal-1", cwd: ctx.project}},
+      %{type: "event_msg", payload: %{type: "task_started", turn_id: "native-turn"}}
+    ]
+
+    File.write!(transcript, Enum.map(lines, &(Jason.encode!(&1) <> "\n")))
+    s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :vendor_opts, codex_home: profile)}
+    {folder, _, _} = granted(s)
+
+    found(ctx, folder, [
+      %{
+        native_id: "terminal-1",
+        native_turn: "native-turn",
+        source_path: transcript,
+        holder: "external",
+        title: "Count the pears"
+      }
+    ])
+
+    assert %{"rows" => [%{"task_id" => id, "revision" => rev}]} = call(s, "list", %{})
+    tell = %{"task_id" => id, "expected_rev" => rev, "notify_when_finished" => true}
+    armed = exact(twice(s, "notify", tell), "coding_notify_result", "r65")
+    hush = %{tell | "expected_rev" => armed["revision"], "notify_when_finished" => false}
+    assert %{"armed" => false} = twice(s, "notify", hush)
+  end
+
+  # The turn's agent made a settings file its next launch would read: the
+  # folder waits for the owner's answer to it.
+  test "a folder's changed settings and the owner's answer hold to their schemas and goldens",
+       ctx do
+    {_sent, %{"task_id" => id, "turn_id" => turn}} = waiting(ctx)
+    File.write!(Path.join(ctx.project, ".mcp.json"), ~s({"mcpServers":{}}))
+    %{"revision" => rev, "folder_id" => folder} = row(ctx.s, id)
+    stop = %{"task_id" => id, "turn_id" => turn, "expected_rev" => rev}
+    assert %{"status" => "stopping"} = call(ctx.s, "cancel", stop)
+    assert_receive {:coding_activity, _, ^id, :interrupted}, 15_000
+
+    changed = call(ctx.s, "configuration", %{"folder_id" => folder})
+    exact(changed, "coding_configuration_result", "r66")
+    accept = %{"folder_id" => folder, "expected_rev" => 2, "digest" => changed["digest"]}
+    exact(twice(ctx.s, "acknowledge", accept), "coding_acknowledge_result", "r67")
+
+    assert %{"pending" => false, "changes" => []} =
+             call(ctx.s, "configuration", %{"folder_id" => folder})
   end
 
   # A helper the agent started and a finished review, as the store keeps

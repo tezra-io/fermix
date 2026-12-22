@@ -2248,6 +2248,28 @@
         }
       }
     },
+    "coding_removed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task_id",
+        "revision",
+        "removed"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "removed": {
+          "const": true
+        }
+      }
+    },
     "coding_rows": {
       "type": "object",
       "additionalProperties": false,
@@ -2288,7 +2310,10 @@
           }
         },
         "removed": {
-          "type": "array"
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/coding_removed"
+          }
         },
         "coverage": {
           "type": "array",
@@ -5839,6 +5864,1036 @@
           "$ref": "#/$defs/id"
         }
       }
+    },
+    "coding_changes_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "executor_id",
+        "change_cursor",
+        "revision",
+        "rows",
+        "removed",
+        "coverage",
+        "more"
+      ],
+      "properties": {
+        "executor_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "change_cursor": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/coding_row"
+          }
+        },
+        "removed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/coding_removed"
+          }
+        },
+        "coverage": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/coding_coverage"
+          }
+        },
+        "more": {
+          "type": "boolean"
+        }
+      }
+    },
+    "coding_close_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "closed",
+        "executor_id"
+      ],
+      "properties": {
+        "closed": {
+          "type": "string",
+          "minLength": 1
+        },
+        "executor_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "coding_steer_result": {
+      "$ref": "#/$defs/coding_answer_result"
+    },
+    "coding_forget_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "forgotten"
+      ],
+      "properties": {
+        "forgotten": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "coding_check_result": {
+      "$ref": "#/$defs/coding_agent_status"
+    },
+    "coding_refresh_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "executor_id",
+        "agents"
+      ],
+      "properties": {
+        "executor_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/coding_agent_status"
+          }
+        },
+        "total_memory_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "code_session_limit": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "code_capacity_error": {
+          "const": "code_capacity_unavailable"
+        }
+      }
+    },
+    "coding_default_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "executor_id",
+        "revision"
+      ],
+      "properties": {
+        "executor_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "coding_ungrant_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "folder_id",
+        "approved"
+      ],
+      "properties": {
+        "folder_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "approved": {
+          "const": false
+        }
+      }
+    },
+    "coding_permission_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "revision"
+      ],
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "coding_login_begin_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "login_id",
+        "revision"
+      ],
+      "properties": {
+        "login_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "coding_login_challenge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "url",
+        "code",
+        "expires_in_s"
+      ],
+      "properties": {
+        "state": {
+          "const": "challenge"
+        },
+        "url": {
+          "const": "https://auth.openai.com/codex/device"
+        },
+        "code": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9-]{4,32}$"
+        },
+        "expires_in_s": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "coding_login_status_result": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/coding_login_challenge"
+        },
+        {
+          "$ref": "#/$defs/coding_agent_status"
+        }
+      ]
+    },
+    "coding_login_cancel_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cancelled"
+      ],
+      "properties": {
+        "cancelled": {
+          "const": true
+        }
+      }
+    },
+    "coding_project_revision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project_id",
+        "revision"
+      ],
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "coding_project_create_result": {
+      "$ref": "#/$defs/coding_project_revision"
+    },
+    "coding_project_rename_result": {
+      "$ref": "#/$defs/coding_project_revision"
+    },
+    "coding_project_attach_result": {
+      "$ref": "#/$defs/coding_project_revision"
+    },
+    "coding_project_detach_result": {
+      "$ref": "#/$defs/coding_project_revision"
+    },
+    "coding_project_remove_result": {
+      "$ref": "#/$defs/coding_project_revision"
+    },
+    "coding_update_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task_id",
+        "project_id",
+        "revision"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "project_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "coding_dictation_begin_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "upload_id",
+        "revision",
+        "offset",
+        "active"
+      ],
+      "properties": {
+        "upload_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "offset": {
+          "const": 0
+        },
+        "active": {
+          "const": true
+        }
+      }
+    },
+    "coding_dictation_chunk_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "offset"
+      ],
+      "properties": {
+        "offset": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "coding_dictation_finish_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "draft_id",
+        "draft_revision",
+        "text"
+      ],
+      "properties": {
+        "draft_id": {
+          "$ref": "#/$defs/id"
+        },
+        "draft_revision": {
+          "$ref": "#/$defs/draft_revision"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?![\\s\\S]*\\x00)[\\s\\S]*\\S[\\s\\S]*$",
+          "x-max-bytes": 24576
+        }
+      }
+    },
+    "coding_dictation_cancel_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cancelled"
+      ],
+      "properties": {
+        "cancelled": {
+          "const": true
+        }
+      }
+    },
+    "coding_release_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "closed"
+      ],
+      "properties": {
+        "closed": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "coding_spec_files_result": {
+      "$ref": "#/$defs/coding_files_result"
+    },
+    "coding_spec_read_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "size",
+        "sha256",
+        "offset",
+        "data",
+        "done"
+      ],
+      "properties": {
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 262144
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "data": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+        },
+        "done": {
+          "type": "boolean"
+        }
+      }
+    },
+    "coding_approve_spec_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "spec_id",
+        "spec_digest",
+        "source_revision"
+      ],
+      "properties": {
+        "spec_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "spec_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "source_revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "coding_review_evidence_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "size",
+        "sha256",
+        "offset",
+        "data",
+        "done"
+      ],
+      "properties": {
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 196608
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "data": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+        },
+        "done": {
+          "type": "boolean"
+        }
+      }
+    },
+    "coding_brief_recipient": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "model",
+        "host"
+      ],
+      "properties": {
+        "provider": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "host": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "coding_brief_spent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "calls",
+        "input",
+        "output",
+        "unreported"
+      ],
+      "properties": {
+        "calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "input": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "output": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unreported": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "coding_brief_kind": {
+      "enum": [
+        "observed",
+        "owner",
+        "agent"
+      ]
+    },
+    "coding_brief_options_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project_id",
+        "revision",
+        "enabled",
+        "consent_required",
+        "pending",
+        "routes",
+        "selected",
+        "day_limit",
+        "batch_input_tokens",
+        "billing",
+        "spent"
+      ],
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "consent_required": {
+          "type": "boolean"
+        },
+        "pending": {
+          "type": "boolean"
+        },
+        "routes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "route_id",
+              "provider",
+              "model",
+              "host",
+              "recipients"
+            ],
+            "properties": {
+              "route_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "provider": {
+                "type": "string",
+                "minLength": 1
+              },
+              "model": {
+                "type": "string",
+                "minLength": 1
+              },
+              "host": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "enum": [
+                      null
+                    ]
+                  }
+                ]
+              },
+              "recipients": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "$ref": "#/$defs/coding_brief_recipient"
+                }
+              }
+            }
+          }
+        },
+        "selected": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "day_limit": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "batch_input_tokens": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "billing": {
+          "type": "string",
+          "minLength": 1
+        },
+        "spent": {
+          "$ref": "#/$defs/coding_brief_spent"
+        }
+      }
+    },
+    "coding_brief_select_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project_id",
+        "revision",
+        "enabled"
+      ],
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "enabled": {
+          "const": true
+        }
+      }
+    },
+    "coding_brief_exclude_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project_id",
+        "revision",
+        "enabled"
+      ],
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "enabled": {
+          "const": false
+        }
+      }
+    },
+    "coding_brief_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task_id",
+        "revision",
+        "sources",
+        "changed",
+        "covered",
+        "facts",
+        "updated_at",
+        "status"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "revision",
+              "turn_id",
+              "kind"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "turn_id": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "enum": [
+                      null
+                    ]
+                  }
+                ]
+              },
+              "kind": {
+                "$ref": "#/$defs/coding_brief_kind"
+              }
+            }
+          }
+        },
+        "changed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "covered": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "facts": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "kind",
+              "text"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "kind": {
+                "$ref": "#/$defs/coding_brief_kind"
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^(?![\\s\\S]*\\x00)[\\s\\S]*\\S[\\s\\S]*$",
+                "x-max-bytes": 384
+              }
+            }
+          }
+        },
+        "updated_at": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "status": {
+          "enum": [
+            "current",
+            "pending",
+            "retry",
+            "failed"
+          ]
+        }
+      }
+    },
+    "coding_brief_list_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "category",
+        "rows",
+        "project_id",
+        "revision",
+        "next_cursor",
+        "spent"
+      ],
+      "properties": {
+        "category": {
+          "const": "coding_task"
+        },
+        "rows": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/coding_brief_row"
+          }
+        },
+        "project_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "next_cursor": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "spent": {
+          "$ref": "#/$defs/coding_brief_spent"
+        }
+      }
+    },
+    "coding_brief_correct_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "revision"
+      ],
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "coding_brief_forget_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "forgotten"
+      ],
+      "properties": {
+        "forgotten": {
+          "const": true
+        }
+      }
+    },
+    "coding_brief_backfill_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "const": "queued"
+        }
+      }
+    },
+    "coding_events_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "changes",
+        "cursor",
+        "through_seq",
+        "more",
+        "notice_cursor"
+      ],
+      "properties": {
+        "changes": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/$defs/coding_notice_row"
+          }
+        },
+        "cursor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "through_seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "more": {
+          "type": "boolean"
+        },
+        "notice_cursor": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "coding_notify_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "task_id",
+        "revision",
+        "armed"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "armed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "coding_configuration_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "folder_id",
+        "revision",
+        "pending",
+        "changes",
+        "digest"
+      ],
+      "properties": {
+        "folder_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "pending": {
+          "type": "boolean"
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "change",
+              "source"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "change": {
+                "enum": [
+                  "created",
+                  "modified",
+                  "removed"
+                ]
+              },
+              "source": {
+                "enum": [
+                  "code",
+                  "one_shot"
+                ]
+              }
+            }
+          }
+        },
+        "digest": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "coding_acknowledge_result": {
+      "$ref": "#/$defs/coding_answer_result"
     },
     "through_seq": {
       "type": "integer",

@@ -1757,7 +1757,18 @@ profile, origin and device identity. Apps send opaque folder handles.
 They cannot select an arbitrary path or vendor command.
 
 A new task uses revision zero. Continuing a task keeps its original
-provider. Retrying an identical request retrieves the recorded receipt.
+provider. Retrying an identical request that carries `action_window` and
+`expected_rev` retrieves the recorded receipt, which keeps only these of the
+first reply's fields: `upload_id`, `login_id`, `cancelled`, `executor_id`,
+`revision`, `task_id`, `thread_id`, `turn_id`, `status`, `accepted`,
+`folder_id`, `approved`, `armed`, `forgotten`, `notice_id`, `presented`,
+`read_revision`, `project_id`, `spec_digest`, `preview_id`,
+`preview_digest`, `decision_id`, `source_revision`, `spec_id`, `review_id`,
+`pinned` and `archived`. Any other is missing, one the reply's schema
+requires included, such as a grant's `name`. `coding_continue`,
+`coding_read`, `coding_presented` and `coding_rule_preview` run again and
+answer in full, as a request without both fields does, and a repeated
+`coding_dictation_finish` is refused `already_consumed`.
 Reuse with different input is a conflict. On an uncertain reply the app
 queries the original ID. Closing the scope detaches the reader.
 
@@ -1916,9 +1927,12 @@ its handles renamed, for the `coding_hello`, `coding_notice` and
 for each agent), files,
 changed files, preview, blob, findings, projects, folders, inbox, continue, grant, Send
 (`coding_turn`), Stop (`coding_cancel`), presented, read, rule preview,
-review options and review preview replies and the decision card, each
-held to a closed schema of its own
-(`coding_status_result` and so on, `coding_decision_card` for the card).
+review options and review preview replies and the decision card, and for
+the reply to every other request (`coding_login_status` has two, its code and
+the agent once signed in), each held to a closed schema of its own
+(`coding_status_result` and so on, `coding_decision_card` for the card,
+`coding_notice_row` for a `coding_notice` reply and `coding_grant_result` for
+a `coding_destination` one).
 Every history item, a `gap` included, carries an `item_id`. A
 live item (`coding_live_item`, in a `coding_live` or `coding_open` answer)
 is an item as history gives it, with its `seq`; a `progress` or `usage`
@@ -2084,12 +2098,14 @@ observed list receives `coding_rows` with `executor_id`, `from_cursor`,
 Apply a frame only at its starting cursor. Merge by executor and task
 ID and revision, reapplying local filters: a row at the revision already
 held replaces it too, since a change to `git` or a model label alone
-keeps the revision. A removal contains the task ID and a later revision. A metadata change can update more than one
+keeps the revision. A removal (`coding_removed`) contains the task ID, a
+later revision and `removed: true`. A metadata change can update more than one
 view of a task. No command output travels on this stream.
 
 Use `coding_changes` with the last applied change cursor on reconnect,
-a missed frame or `more`. Continue until `more` is false. On
-`stale_page` or `coding_changed` with `resync: true`, discard the
+a missed frame or `more`. Its reply has the fields of a `coding_rows` frame
+without `type`, `coding_v` and `from_cursor`. Continue until `more` is false.
+On `stale_page` or `coding_changed` with `resync: true`, discard the
 affected executor's cached rows and cursors. Recheck access before
 loading a fresh list. Access changes break continuity on purpose. The
 executor keeps at most 1,024 positions containing opaque identifiers
@@ -2388,8 +2404,12 @@ each page of its models may take up to 30 seconds. A request that may ask
 an agent (`coding_continue`, `coding_check`, `coding_refresh`,
 `coding_options`, `coding_permission`, `coding_turn`,
 `coding_review_options`, `coding_review_preview`) can take up to 330
-seconds on a linked computer, so keep it pending that long before calling
-it lost.
+seconds on a linked computer. A rename there can take up to 60 (*Projects*)
+and any other request 30. The home waits two seconds beyond each, so keep a
+request pending that long before calling it lost. Two take longer:
+`coding_dictation_finish`, up to 15 minutes for the transcript, and
+`coding_inbox`, which first delivers any Stop the home still holds for that
+computer.
 
 The executor compares known issuer deadlines during ordinary metadata
 repair. It emits one attention item in the final seven days or on confirmed
@@ -2552,7 +2572,8 @@ and `cli_unavailable`, `unverified_cli`, `resume_unconfirmed` or
 session's rename runs, a Send to it is refused `turn_active`; a Codex
 rename names the thread outside its folder and refuses nothing beside it.
 A session whose CLI has not yet named a session of its own is renamed in
-Code alone. A rename on a linked computer can take up to 60 seconds.
+Code alone. A rename on a linked computer can take up to 60 seconds
+(*Agent choices and login* has the other waits).
 
 ### Stream positions and usage
 
