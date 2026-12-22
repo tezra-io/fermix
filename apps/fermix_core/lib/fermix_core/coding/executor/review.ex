@@ -13,7 +13,12 @@ defmodule FermixCore.Coding.Executor.Review do
   @spec call(map(), map(), map()) :: {:ok, map()} | {:error, term()}
   def call(s, t, %{"type" => "coding_review_options"} = req) do
     with {:ok, info} <- Options.reviewer(s, t, req) do
-      models = Enum.map(info.view.models, &Map.delete(&1, :permission_ids))
+      models =
+        for row <- info.view.models do
+          row
+          |> Map.delete(:permission_ids)
+          |> Map.put(:session_model, row.id in info.session_models)
+        end
 
       options =
         Map.take(info.view, [:policy_revision, :version, :binding])

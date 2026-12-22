@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.OptionsTest do
   alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Options
+  alias FermixCore.Coding.Executor.Review
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig
@@ -883,6 +884,53 @@ defmodule FermixCore.Coding.OptionsTest do
     assert [_, json] = Enum.drop_while(plan.argv, &(&1 != "--settings")) |> Enum.take(2)
     assert Jason.decode!(json) == %{"disableAllHooks" => true, "ultracode" => false}
     assert Enum.count(plan.argv, &(&1 == "--settings")) == 1
+  end
+
+  # A review runs on the exact instruction its owner confirmed.
+  test "no review takes a steering message, Codex's as little as Claude's", ctx do
+    s = with_profile(ctx)
+
+    for agent <- ["codex", "claude"] do
+      assert {:ok, info} = Options.reviewer(s, ctx.task, %{"agent" => agent})
+      row = Enum.find(info.view.models, & &1.default)
+      chosen = %{"policy_revision" => info.view.policy_revision, "model_id" => row.id}
+      assert {:ok, %{review: true, steer: false}} = Options.review_program(s, info, chosen)
+    end
+  end
+
+  # A session names its model whole and a row can name it by an alias, so
+  # only the computer can tell that they are one.
+  test "a review's options mark every row of the model the session itself runs", ctx do
+    row = &%{model: &1, resolved: &2, label: &1, efforts: [], default: &3, overflow: false}
+
+    models = [
+      row.("default", "claude-haiku-5-5", true),
+      row.("haiku", "claude-haiku-5-5", false),
+      row.("sonnet", "claude-sonnet-5-6", false)
+    ]
+
+    s = adjusted(with_profile(ctx), %{models: models})
+
+    marked = fn session, reviewer ->
+      asked = %{"type" => "coding_review_options", "agent" => reviewer}
+      assert {:ok, options} = Review.call(s, Map.merge(ctx.task, session), asked)
+      for row <- options.models, row.session_model, do: row.label
+    end
+
+    claude = &%{agent: "claude", model: &1}
+    assert marked.(claude.("claude-haiku-5-5"), "claude") == ["default", "haiku"]
+    assert marked.(claude.("claude-sonnet-5-6"), "claude") == ["sonnet"]
+    # One whose model nobody named yet, and another agent's session.
+    assert marked.(claude.(nil), "claude") == []
+    assert marked.(%{agent: "codex", model: "claude-haiku-5-5"}, "claude") == []
+  end
+
+  # A reviewer's profile, empty and this test's own.
+  defp with_profile(ctx) do
+    profile = Path.join(ctx.scope.opts[:os_home], "profile")
+    File.mkdir!(profile)
+    vendor = [home: profile, codex_home: profile, claude_config_dir: profile]
+    %{ctx.scope | opts: Keyword.put(ctx.scope.opts, :vendor_opts, vendor)}
   end
 
   defp claude_prepare(ctx, s, sent) do

@@ -1506,7 +1506,8 @@ defmodule FermixCore.Coding.WireRepliesTest do
     profile = SafeRm.make_tmp_dir!("coding-wire-review-profile")
     on_exit(fn -> SafeRm.rm_rf!(profile) end)
     vendor = [home: profile, codex_home: profile, claude_config_dir: profile]
-    s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :vendor_opts, vendor)}
+    opts = Keyword.merge(ctx.s.opts, vendor_opts: vendor, prepare: reporting("orchard-large"))
+    s = %{ctx.s | opts: opts}
     {id, turn} = settled(%{ctx | s: s})
     lib = Enum.find(call(s, "files", %{"task_id" => id})["files"], &(&1["name"] == "lib"))
     listed = call(s, "files", %{"task_id" => id, "directory_id" => lib["file_id"]})
@@ -1515,6 +1516,8 @@ defmodule FermixCore.Coding.WireRepliesTest do
     options = held(call(s, "review_options", asked), "coding_review_options_result", "r25")
     [%{"id" => model, "default" => true} | _] = options["models"]
     assert Enum.map(options["models"], & &1["overflow"]) == [false, false, true]
+    # The session under review runs the first.
+    assert Enum.map(options["models"], & &1["session_model"]) == [true, false, false]
     unmarked = update_in(options, ["models", Access.at(2)], &Map.delete(&1, "overflow"))
     refute errors(unmarked, "coding_review_options_result") == []
 

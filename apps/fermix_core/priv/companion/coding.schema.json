@@ -4721,6 +4721,7 @@
               "label",
               "default",
               "overflow",
+              "session_model",
               "efforts"
             ],
             "properties": {
@@ -4736,6 +4737,9 @@
                 "type": "boolean"
               },
               "overflow": {
+                "type": "boolean"
+              },
+              "session_model": {
                 "type": "boolean"
               },
               "efforts": {

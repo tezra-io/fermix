@@ -99,9 +99,20 @@ defmodule FermixCore.Coding.Executor.Options do
           review_policy: policy
         })
 
-      ReviewPolicy.isolated(policy, opts, &inspect_reviewer(s, target, &1))
+      with {:ok, info} <- ReviewPolicy.isolated(policy, opts, &inspect_reviewer(s, target, &1)),
+           do: {:ok, Map.put(info, :session_models, session_models(info, task, req["agent"]))}
     end
   end
+
+  # The rows that run the model the session itself runs, by their handles: it
+  # would review its own work. A session names a model whole, while a row can
+  # name it by an alias.
+  defp session_models(%{host: host, view: view}, %{agent: agent, model: model}, agent)
+       when is_binary(model) do
+    for row <- host.models, runs?(row, [model]), do: elem(model(view.policy_revision, row), 0)
+  end
+
+  defp session_models(_info, _task, _reviewer), do: []
 
   defp inspect_reviewer(s, target, safe) do
     scoped = %{s | opts: Keyword.put(s.opts, :vendor_opts, safe)}
@@ -124,7 +135,7 @@ defmodule FermixCore.Coding.Executor.Options do
 
       with {:ok, plan} <- Provider.plan(info.target, info.host, fields, vendor_opts(s)) do
         flags = ReviewPolicy.launch_flags(info.policy, info.host[:ultracode])
-        {:ok, Map.merge(plan, %{argv: plan.argv ++ flags, review: true})}
+        {:ok, Map.merge(plan, %{argv: plan.argv ++ flags, review: true, steer: false})}
       end
     end
   end

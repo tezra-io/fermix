@@ -3606,6 +3606,9 @@ defmodule FermixCore.Coding.ExecutionTest do
       progressed(id, 1)
       live = request(s, "live", %{"task_id" => id, "after_seq" => 0})
       assert {:ok, %{"items" => [%{"kind" => "reply"}]}} = Service.call(s, live)
+      # The instruction is the one confirmed: a review is stopped, not steered.
+      assert %{"activity" => "running", "allowed_actions" => actions} = detail(s, id)
+      assert actions == ~w(open history cancel)
       SafeRm.rm!(review_hold(ctx))
       assert_receive {:coding_activity, _, ^id, :completed}, 15_000
       assert {:ok, ^r} = Service.call(s, confirm)

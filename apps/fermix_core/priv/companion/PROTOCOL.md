@@ -2922,7 +2922,12 @@ original project and its conversation is never forwarded.
 `coding_review_options` checks that a reviewer can run with an empty
 working directory, no checkout tools or hooks and a fresh, nonpersistent
 native thread. Disable review on profiles that fail this check. It does
-not reuse the primary thread's ID or permissions.
+not reuse the primary thread's ID or permissions. A model row whose
+`session_model` is true runs the model the session itself runs, by whatever
+name: leave it out of the choices, so no model reviews its own work, and
+never compare model names for this. Another agent's rows are never marked,
+and a computer whose engine is older leaves the field out, which reads as
+false.
 
 `coding_review_preview` accepts a settled source turn, the reviewer’s
 agent and model handle, an explicit instruction and up to eight text
@@ -2934,7 +2939,9 @@ naming a specification approved in another project is refused
 `wrong_project`. The preview
 expires in fifteen minutes and belongs to that owner and device.
 
-Confirm its digest with `intent = "review_once"`. One child under the
+Confirm its digest with `intent = "review_once"`. A review runs on exactly
+the instruction confirmed, so while it runs the row offers `cancel` and
+never `steer`, whichever agent reviews. One child under the
 original task owns the review's receipt, turn and outcome. Get its ID
 from `coding_details` after reconnect. `coding_findings` returns the
 reviewer, selected-file anchors where recognized, and a stale flag, with

@@ -40,11 +40,12 @@ defmodule FermixCore.Coding.Store.Pages do
       (g.directory=t.worktree_root OR substr(g.directory,1,length(t.worktree_root)+1)=t.worktree_root||'/')),
     #{@written},#{ModelLabels.sql("h.vendor", "h.model")},
     #{ModelLabels.sql("h.vendor", "COALESCE(vp.observed_model,h.model)")},
-    #{ModelLabels.sql("h.vendor", "vp.requested_model")},h.quiet,t.git
+    #{ModelLabels.sql("h.vendor", "vp.requested_model")},h.quiet,t.git,
+    v.ended_at IS NULL AND v.intent='review_once'
   """
   @attribute_keys ~w(folder_revision observed_at selected_model effective_model model_state last_result review_id
     active_turn_id active_agent resumable children configuration_pending written model_label
-    effective_model_label selected_model_label quiet git)a
+    effective_model_label selected_model_label quiet git reviewing)a
 
   @tables """
   FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
@@ -362,7 +363,7 @@ defmodule FermixCore.Coding.Store.Pages do
     # apps read `activity` and `last_result`, never it, and read a quiet
     # hold from `activity` and `allowed_actions`. The vendor's own word for
     # where a session came from stays on its helpers' rows.
-    |> Map.drop([:status, :source, :quiet])
+    |> Map.drop([:status, :source, :quiet, :reviewing])
   end
 
   # Every row names its working folder, which can be below the project
@@ -414,6 +415,7 @@ defmodule FermixCore.Coding.Store.Pages do
       data
       | configuration_pending: data.configuration_pending == 1,
         quiet: data.quiet == 1,
+        reviewing: data.reviewing == 1,
         git: GitState.read(data.git)
     }
 
@@ -519,7 +521,8 @@ defmodule FermixCore.Coding.Store.Pages do
   defp actions(%{status: "stopping"}, _), do: {"stopping", ~w(open history)}
   defp actions(%{status: "needs_input"}, _), do: {nil, ~w(open history answer cancel)}
 
-  defp actions(%{status: "running", active_agent: "codex"}, _),
+  # A review runs on the exact instruction the owner confirmed.
+  defp actions(%{status: "running", active_agent: "codex", reviewing: false}, _),
     do: {nil, ~w(open history cancel steer)}
 
   defp actions(%{active_turn_id: id}, _) when is_binary(id), do: {nil, ~w(open history cancel)}
