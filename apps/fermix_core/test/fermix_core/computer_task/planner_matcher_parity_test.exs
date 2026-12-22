@@ -1,9 +1,10 @@
 defmodule FermixCore.ComputerTask.PlannerMatcherParityTest do
   @moduledoc """
   The planner model is never stricter than the matcher (M119 section 05):
-  every command the matcher plans, answered with the matcher's own plan and
-  honest quotes of the owner's words, passes `Planner.check/4`. Pure: the
-  windows are invented and nothing is sent.
+  every command the matcher plans and the plan validator lets through,
+  answered with the matcher's own plan and honest quotes of the owner's
+  words, passes `Planner.check/4`. Pure: the windows are invented and nothing
+  is sent.
   """
 
   use ExUnit.Case, async: true
@@ -66,16 +67,16 @@ defmodule FermixCore.ComputerTask.PlannerMatcherParityTest do
 
   # Whether some answer with the matcher's plan, each goal quoting a name the
   # matcher reads as its control and one state word said for its state,
-  # passes the planner's checks. Nil when the matcher makes no plan.
+  # passes the planner's checks. Nil when the matcher makes no plan, or one
+  # `Plan.validate/2` refuses, as the executor does whoever made the plan.
   defp planner_passes_matcher(instruction, choices) do
-    case Matcher.match(instruction, choices, []) do
-      {:ok, %Plan{goals: goals}} ->
-        instruction
-        |> honest_answers(choices, goals)
-        |> Enum.any?(&match?({:ok, _plan}, Planner.check(instruction, choices, [], &1)))
-
-      _stop ->
-        nil
+    with {:ok, %Plan{goals: goals} = plan} <- Matcher.match(instruction, choices, []),
+         :ok <- Plan.validate(plan, choices) do
+      instruction
+      |> honest_answers(choices, goals)
+      |> Enum.any?(&match?({:ok, _plan}, Planner.check(instruction, choices, [], &1)))
+    else
+      _refused -> nil
     end
   end
 
@@ -135,7 +136,7 @@ defmodule FermixCore.ComputerTask.PlannerMatcherParityTest do
 
       for {choices, command} <- commands do
         verdict = planner_passes_matcher(command, choices)
-        assert verdict == true, "#{command}: #{inspect(verdict)} (nil: the matcher makes no plan)"
+        assert verdict == true, "#{command}: #{inspect(verdict)} (nil: no plan to carry out)"
       end
     end
   end
@@ -147,15 +148,13 @@ defmodule FermixCore.ComputerTask.PlannerMatcherParityTest do
     test "over a small alphabet, exhaustively" do
       for {choices, alphabet} <- [
             {layout(), ~w(Grid Guides on off the and turn)},
-            {layout(), ~w(Grid Layout show hide expand , also)},
+            {layout(), ~w(Grid Layout show hide expand collapse , also)},
             {shared(), ~w(Archive Personal Shared in on the turn)},
             {shared(), ~w(Grid Layout Shared under off hide the)}
           ],
-          words <- sequences(alphabet, 5),
-          instruction = Enum.join(words, " "),
-          verdict = planner_passes_matcher(instruction, choices),
-          verdict != nil do
-        assert verdict, instruction
+          words <- sequences(alphabet, 5) do
+        instruction = Enum.join(words, " ")
+        assert planner_passes_matcher(instruction, choices) in [true, nil], instruction
       end
     end
 
