@@ -122,6 +122,11 @@ process. An unload first records in the store when the close began
 (`live.ex` `closing/1`, `admission.ex` `{:closing, ...}`), and a release when
 the process was seen gone: times on the session's thread, which no slot, lease
 or owner reads.
+The engine's own stop (`live.ex` `engine_stopping/1`) ends a turn as the owner's
+Stop does and unloads a kept session as a revoke does, after which the store
+admits nothing until the next start. A fence's end also puts the session's
+holder back to idle and announces its row (`admission.ex` `unfenced/2`), which
+no slot, lease or owner reads either.
 
 **Findings:** a fenced row held no slot (`admission.ex` `count/2` skipped
 `state='fenced'`), so a group that outlived its worker ran outside the limit;

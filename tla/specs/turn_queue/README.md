@@ -891,3 +891,11 @@ lines (it named an earlier layout, `turns.ex:322-327`).
 No claim, start, stop, result or answer the spec models changed. The
 `turn_runner.ex` citations moved with the code: `commit/4` is `:227` (it
 was `:201`) and `commit_turn/4` `:237-283` (`:210-256`).
+
+## Re-read for the engine's stop (2026-12-22)
+
+`ccb6a5bdb` staled the `application.ex` pin, in `prep_stop/1` alone: it calls
+`FermixCore.EngineStop.prepare/1`, which drains the phone calls as before and
+ends the coding turns too, before any child stops. The channels' children,
+their order and `QueueSupervisor`'s place among them (`:244`) are as they
+were, and nothing here models the engine's stop.

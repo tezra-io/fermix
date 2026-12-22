@@ -41,15 +41,21 @@
 (*  - a title Claude Code still makes for a new session as its turn ends:  *)
 (*    it holds up no Send, so the session rests as with nothing running    *)
 (*    (claude.ex quiet?/1), its answer wakes nothing (live.ex kept/2), and *)
-(*    any unload ends it with the process.                                 *)
+(*    any unload ends it with the process;                                 *)
+(*  - the engine's own stop (live.ex engine_stopping/1): it ends a turn as *)
+(*    the owner's Stop does and unloads a kept session as a revoke does,   *)
+(*    after which the store admits nothing until the next start;           *)
+(*  - what a fence's end does besides freeing its row: the session's       *)
+(*    holder goes back to idle and its row is announced (admission.ex      *)
+(*    unfenced/2), which no slot, lease or owner reads.                    *)
 (*                                                                         *)
 (* One step = one indivisible thing in the code: one store transaction,   *)
 (* one GenServer callback, or one effect at the platform.                  *)
 (***************************************************************************)
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ 978952892640
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 28f319990293
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ f5168cc50346
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 186a51fa8235
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ 7b81c779de16
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ 77c49015cfc8
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ 050b8f4f9ee1
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 702699861419
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ a42bc03f6804
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ a8da1240cb95
