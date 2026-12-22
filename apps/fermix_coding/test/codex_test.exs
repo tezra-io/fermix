@@ -405,6 +405,44 @@ defmodule FermixCoding.CodexTest do
     assert rule["kind"] == "save_rule" and cancel["kind"] == "cancel"
     assert rule["rule"]["match"] == "deny fixture.example"
     assert rule["rule"]["destination"] == "Your Codex profile's network rules, for every project"
+    assert rule["label"] == "Deny this, and always deny fixture.example in all your projects"
+
+    allow =
+      put_in(
+        proposal,
+        ["applyNetworkPolicyAmendment", "network_policy_amendment", "action"],
+        "allow"
+      )
+
+    assert {:ok, _, [{:event, %{"choices" => [rule]}}]} =
+             Codex.native(ready(), put_in(req, ["params", "availableDecisions"], [allow]))
+
+    assert rule["label"] == "Allow this, and always allow fixture.example in all your projects"
+  end
+
+  # The label says the rule it saves and that it allows this command too. A
+  # prefix is one line of it at most, and the confirmation shows it whole.
+  test "a command rule's label names its prefix, cut when it is long" do
+    label = fn prefix ->
+      req =
+        message("item/commandExecution/requestApproval", %{
+          "command" => "make test",
+          "itemId" => "n",
+          "availableDecisions" => [
+            %{"acceptWithExecpolicyAmendment" => %{"execpolicy_amendment" => prefix}}
+          ]
+        })
+        |> Map.put("id", 19)
+
+      assert {:ok, _, [{:event, %{"choices" => [rule]}}]} = Codex.native(ready(), req)
+      assert rule["rule"]["match"] == Jason.encode!(prefix)
+      rule["label"]
+    end
+
+    assert label.(["gh", "api"]) == "Allow this, and always allow gh api * in all your projects"
+
+    assert label.(["sh", "-c", "set -e\n  make " <> String.duplicate("é", 200)]) ==
+             "Allow this, and always allow sh -c set -e make #{String.duplicate("é", 61)}… in all your projects"
   end
 
   test "commands offer only native choices and relay an exact policy amendment without minting a denial" do
@@ -427,6 +465,7 @@ defmodule FermixCoding.CodexTest do
     assert card["detail"] =~ "make test"
     assert card["item_id"] == "i"
     assert Enum.map(card["choices"], & &1["kind"]) == ~w(allow_once save_rule cancel)
+    assert List.last(card["choices"])["label"] == "Deny and stop"
 
     assert %{
              "match" => ~s(["make","test"]),
