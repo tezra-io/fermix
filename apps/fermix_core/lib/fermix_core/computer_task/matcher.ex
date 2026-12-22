@@ -47,9 +47,11 @@ defmodule FermixCore.ComputerTask.Matcher do
   - **No guessing.** A question mark, speech that ends on a joining word, a
     negation (contracted or not), a pronoun or other reference ("it", "the
     other one", "both"), a name more than one control answers, two names run
-    together, a state word with no control or halfway between two, a control
-    with no state word or two, and a control asked for twice each stop the
-    plan as `:ambiguous`, and the owner is asked.
+    together, a state word with no control or halfway between two, two state
+    words that would each reach over the other to its control ("Grid hide on
+    the option Guides"), a control with no state word or two, and a control
+    asked for twice each stop the plan as `:ambiguous`, and the owner is
+    asked.
   - **Polite requests.** Transcripts punctuate a polite request as a
     question. A request whose first words, after any fillers ("okay",
     "please", …) and commas, are an opener from a short fixed table ("can
@@ -582,17 +584,20 @@ defmodule FermixCore.ComputerTask.Matcher do
     end
   end
 
-  # Each state word with its control, and what the clause left unclear.
+  # Each state word with its control, in the order the states were said, and
+  # what the clause left unclear.
   defp bind(clause) do
     names = for {_at, {:name, name}} <- clause, do: name
     targets = for {at, {:state, word, mode}} <- clause, do: {target(names, at, mode), word}
     pairs = for {%{} = name, word} <- targets, do: {name, word}
+    reached = for {name, _word} <- pairs, do: name.from
     counts = Enum.frequencies_by(pairs, fn {name, _word} -> name.from end)
 
     %{
       pairs: pairs,
       no_control: Enum.any?(targets, &match?({:none, _word}, &1)),
       tie: Enum.any?(targets, &match?({:tie, _word}, &1)),
+      crossed: reached != Enum.sort(reached),
       two_states: Enum.filter(names, &(Map.get(counts, &1.from, 0) > 1)),
       no_state: Enum.filter(names, &(Map.get(counts, &1.from, 0) == 0))
     }
@@ -630,6 +635,7 @@ defmodule FermixCore.ComputerTask.Matcher do
       Enum.any?(bound, & &1.tie) -> stop(:ambiguous, :tie)
       two_states != [] -> stop(:ambiguous, :two_states, name_subjects(two_states))
       no_state != [] -> stop(:ambiguous, :no_state, name_subjects(no_state))
+      Enum.any?(bound, & &1.crossed) -> stop(:ambiguous, :tie)
       true -> nil
     end
   end

@@ -116,6 +116,14 @@ defmodule FermixCore.ComputerTask.MatcherTest do
       assert match("turn Grid on Guides off") == stop(:ambiguous, :tie)
     end
 
+    # "Hide" would reach over "on" to the second name, and "on" back over
+    # "hide" to the first.
+    test "two states that would each reach over the other are not guessed" do
+      assert match("Grid hide on the option Sidebar") == stop(:ambiguous, :tie)
+      assert match("Rulers untick on also checkbox Sidebar") == stop(:ambiguous, :tie)
+      assert match("Grid hide off set alright turn Sidebar") == stop(:ambiguous, :tie)
+    end
+
     test "a verb with no control after it in its clause has no control" do
       assert match("turn on, Grid") == stop(:ambiguous, :no_control)
       assert match("turn on Grid and off") == stop(:ambiguous, :no_control)
@@ -687,17 +695,14 @@ defmodule FermixCore.ComputerTask.MatcherTest do
     end
 
     # Every single clause of up to six words over two names, on, off and "the"
-    # (the review's exhaustive check), and up to five over two names, the verbs
+    # (the review's exhaustive check), and the same over two names, the verbs
     # show and hide, on and "the": a plan always pairs the n-th named control
     # with the n-th state word, so no binding ever crosses.
     test "no plan crosses a binding, and none drops a name or a state word" do
       two = [choice(1, "Grid", :toggle), choice(2, "Guides", :toggle)]
 
-      for {alphabet, longest} <- [
-            {~w(Grid Guides on off the), 6},
-            {~w(Grid Guides show hide on the), 5}
-          ],
-          words <- sequences(alphabet, longest),
+      for alphabet <- [~w(Grid Guides on off the), ~w(Grid Guides show hide on the)],
+          words <- sequences(alphabet, 6),
           Enum.count(words, &(&1 == "Grid")) <= 1,
           Enum.count(words, &(&1 == "Guides")) <= 1,
           Enum.count(words, &(&1 == "the")) <= 2,
