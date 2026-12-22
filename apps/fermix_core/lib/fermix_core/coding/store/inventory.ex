@@ -462,9 +462,17 @@ defmodule FermixCore.Coding.Store.Inventory do
   end
 
   # A read that names who holds the session moves the hold and whether the
-  # other app works in it together; one that cannot tell keeps both.
+  # other app works in it together; one that cannot tell keeps both, and
+  # leaves a free session free where the write it saw is its CLI taking a name
+  # Fermix gave it (`renamed_at`).
   defp update_thread(conn, row, thread) do
-    kept = "holder='managed' OR (holder='external' AND ?2 IS NULL) OR #{own_process("?8")}"
+    named = """
+    SELECT 1 FROM coding_tasks n WHERE n.task_id=coding_threads.task_id
+      AND ?1<=n.renamed_at+#{Pages.own_tail_s()}
+    """
+
+    unsaid = "?2 IS NULL AND (holder='external' OR (holder='idle' AND EXISTS (#{named})))"
+    kept = "holder='managed' OR (#{unsaid}) OR #{own_process("?8")}"
 
     sql = """
     UPDATE coding_threads SET observed_at=?1,

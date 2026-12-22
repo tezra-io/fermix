@@ -2352,7 +2352,9 @@ answers `ultracode_unavailable`. A review (`coding_review_options`,
 `review_once`) has no such field and never runs with it on.
 A session Fermix keeps loaded after its turn answers from the settings it
 runs its next turn with, while its CLI stays signed in to the account it
-loaded under; after a switch the next Send loads it afresh. When the computer cannot read the agent's
+loaded under; after a switch the next Send loads it afresh, and so does one
+after another app ran a turn in a Claude Code session meanwhile, so the
+answer knows that turn. When the computer cannot read the agent's
 settings, the read answers `unverified_cli` for a fault of the CLI's own,
 such as an exit, a refusal or no answer, and the worker's own word, such
 as `worker_unavailable`, only for the coding worker; the computer's log

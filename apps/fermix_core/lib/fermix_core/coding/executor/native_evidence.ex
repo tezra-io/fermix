@@ -3,15 +3,19 @@ defmodule FermixCore.Coding.Executor.NativeEvidence do
   Verifies a particular native turn without starting a CLI. Read only
   selected sessions. Never infer completion from silence, file dates or
   process exit. A truncated chain or an unfamiliar record proves nothing.
+
+  A history is read from its end, as far back as the turn's own start: a long
+  turn writes many megabytes, and one longer than the last window proves
+  nothing either.
   """
+  alias FermixCoding.Items
   alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Sandbox.PathPolicy
 
   @marker_bytes 8_192
   @head 262_144
-  @tail 1_048_576
-  @max_records 4096
+  @windows [1_048_576, 8_388_608, 67_108_864]
   @type result :: %{native_turn: String.t(), outcome: :running | String.t()}
 
   @doc """
@@ -59,9 +63,10 @@ defmodule FermixCore.Coding.Executor.NativeEvidence do
     with {:ok, file} <- Watcher.check(source, path),
          {:ok, %{type: :regular, size: size} = stat} <- File.lstat(file, time: :posix),
          true <- size > 0,
-         {:ok, rows} <- records(file, size),
+         {:ok, fd} <- :file.open(file, [:read, :raw, :binary]),
+         result = search(fd, size, task, turn),
          {:ok, ^stat} <- File.lstat(file, time: :posix) |> stable(stat) do
-      verify(task, turn, rows)
+      result
     else
       _ -> {:error, :unverified_transcript}
     end
@@ -78,32 +83,44 @@ defmodule FermixCore.Coding.Executor.NativeEvidence do
 
   defp stable(_, _), do: :changed
 
-  defp records(file, size) do
-    with {:ok, fd} <- :file.open(file, [:read, :raw, :binary]) do
-      try do
-        with {:ok, head} <- :file.pread(fd, 0, min(size, @head)),
-             {:ok, tail} <- :file.pread(fd, max(size - @tail, 0), min(size, @tail)),
-             true <- :binary.last(tail) == 10 do
-          parse(head, tail, size)
-        else
-          _ -> {:error, :partial}
-        end
-      after
-        :ok = :file.close(fd)
+  defp search(fd, size, task, turn) do
+    with {:ok, header} <- header(task, fd, size),
+         do: reach(fd, size, header, task, turn, @windows)
+  after
+    :ok = :file.close(fd)
+  end
+
+  # A rollout's first record says whose it is. Every record of a transcript
+  # does, and its first can hold a whole picture.
+  defp header(%{agent: "claude"}, _fd, _size), do: {:ok, nil}
+
+  defp header(%{agent: "codex"}, fd, size) do
+    with {:ok, head} <- :file.pread(fd, 0, min(size, @head)),
+         do: head |> :binary.split("\n") |> hd() |> Jason.decode()
+  end
+
+  # The next window is read only where this one does not reach the turn's
+  # start.
+  defp reach(fd, size, header, task, turn, [window | deeper]) do
+    with {:ok, rows} <- rows(fd, size, window) do
+      case verify(task, turn, {header, rows}) do
+        {:error, :unverified_turn} when deeper != [] and window < size ->
+          reach(fd, size, header, task, turn, deeper)
+
+        result ->
+          result
       end
     end
   end
 
-  defp parse(head, tail, size) do
-    [first | _] = :binary.split(head, "\n")
-    lines = :binary.split(tail, "\n", [:global]) |> Enum.drop(-1)
-    lines = if size > @tail, do: tl(lines), else: lines
-    lines = Enum.take(lines, -@max_records)
-    rows = for line <- lines, {:ok, row} <- [Jason.decode(line)], is_map(row), do: row
-
-    with {:ok, header} <- Jason.decode(first),
+  defp rows(fd, size, window) do
+    with {:ok, tail} <- :file.pread(fd, max(size - window, 0), min(size, window)),
+         true <- :binary.last(tail) == 10,
+         lines = tail |> :binary.split("\n", [:global]) |> Enum.drop(-1),
+         lines = if(size > window, do: tl(lines), else: lines),
+         rows = for(line <- lines, {:ok, row} <- [Jason.decode(line)], is_map(row), do: row),
          true <- length(rows) == length(lines) do
-      {:ok, {header, rows}}
+      {:ok, rows}
     else
       _ -> {:error, :partial}
     end
@@ -164,35 +181,49 @@ defmodule FermixCore.Coding.Executor.NativeEvidence do
 
   defp codex_outcome(_, _), do: nil
 
+  # The turn's own records are those that descend from its prompt with no
+  # other prompt between. The newest word of the agent, answer to a tool's
+  # call or stop among them says where the turn stands.
   defp claude_outcome(chain, turn) do
-    tree = Map.new(chain, &{&1["uuid"], &1})
-    leaves = for %{"type" => "last-prompt", "leafUuid" => leaf} <- chain, do: leaf
+    {_own, newest} =
+      Enum.reduce(chain, {MapSet.new([turn]), nil}, fn row, {own, newest} ->
+        if own?(row, own),
+          do: {MapSet.put(own, row["uuid"]), message(row) || newest},
+          else: {own, newest}
+      end)
 
-    with leaf when is_binary(leaf) <- List.last(leaves),
-         %{"type" => "assistant", "message" => %{"stop_reason" => "end_turn"}} = final <-
-           tree[leaf],
-         true <- final["isApiErrorMessage"] != true and descends?(tree, final, turn, @max_records) do
-      "completed"
-    else
-      _ -> :running
-    end
+    ended(newest)
   end
 
-  defp descends?(_tree, _entry, _turn, 0), do: false
+  defp own?(%{"uuid" => id} = row, own) when is_binary(id),
+    do: MapSet.member?(own, parent(row)) and not Transcript.prompt?(row)
 
-  defp descends?(tree, entry, turn, left) do
-    case parent(entry) do
-      ^turn ->
-        true
+  defp own?(_row, _own), do: false
 
-      id when is_binary(id) ->
-        row = tree[id]
-        not Transcript.prompt?(row) and descends?(tree, row, turn, left - 1)
+  # What Claude Code writes in the user's name beside those, a caveat before a
+  # command or a compaction's summary, says nothing of it.
+  defp message(%{"type" => "assistant"} = row), do: row
 
-      _ ->
-        false
-    end
+  defp message(%{"type" => "user", "message" => %{"content" => said}} = row) do
+    if said |> List.wrap() |> Enum.any?(&(answer?(&1) or Items.interrupt?(&1))), do: row
   end
+
+  defp message(_row), do: nil
+
+  defp answer?(block), do: match?(%{"type" => "tool_result"}, block)
+
+  # The agent ended its turn, Claude Code gave up on an error of the API's, or
+  # someone stopped it. A tool's call or its result is a turn at work.
+  defp ended(%{"type" => "assistant", "isApiErrorMessage" => true}), do: "failed"
+
+  defp ended(%{"type" => "assistant", "message" => %{"stop_reason" => "end_turn"}}),
+    do: "completed"
+
+  defp ended(%{"type" => "user", "message" => %{"content" => said}}) do
+    if said |> List.wrap() |> Enum.any?(&Items.interrupt?/1), do: "interrupted", else: :running
+  end
+
+  defp ended(_row), do: :running
 
   # A compaction starts the chain again; its boundary names the record the
   # chain continues from, so a turn that ran through one still reaches its

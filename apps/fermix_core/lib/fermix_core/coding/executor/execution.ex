@@ -4,18 +4,23 @@ defmodule FermixCore.Coding.Executor.Execution do
   computer. The caller never supplies a command, path, identity or deadline.
   A receipt is durable before a temporary driver is started.
   """
+  require Logger
+
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Capacity
   alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Live
+  alias FermixCore.Coding.Executor.NativeEvidence
   alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Executor.Review
   alias FermixCore.Coding.Executor.Spec
   alias FermixCore.Coding.Executor.Title
+  alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Pages
+  alias FermixCore.Coding.Store.Segments
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig
 
@@ -51,7 +56,8 @@ defmodule FermixCore.Coding.Executor.Execution do
       extra = %{attached: attached, host: host, login: login, displace: round == 1}
       claim = Map.merge(claim(s, req, task, program, limit), extra)
       program = readable(program, claim)
-      retry(s, req, round, reserve(s, req, claim, program, Live.loaded(s, task)))
+      loaded = current(s, task, Live.loaded(s, task))
+      retry(s, req, round, reserve(s, req, claim, program, loaded))
     else
       false -> {:error, :not_authorized}
       {:error, reason} -> {:error, reason}
@@ -260,6 +266,26 @@ defmodule FermixCore.Coding.Executor.Execution do
       flags -> Map.update!(program, :argv, &(&1 ++ flags))
     end
   end
+
+  # A kept Claude session answers from what its process holds in memory, and
+  # Claude Code lets another app run turns in it meanwhile. Only a history
+  # whose newest turn is still the session's own proves it has them all; any
+  # other loads it afresh. Codex refuses a second writer.
+  defp current(s, %{agent: "claude"} = task, %{turn_ref: ref} = loaded) do
+    opts = Options.vendor_opts(s)
+
+    with {:ok, path} <- Transcript.resolve(task, opts),
+         {:ok, %{native_turn: id}} <- NativeEvidence.read(%{task | source_path: path}, nil, opts),
+         ^ref <- Segments.reference(task.task_id, id) do
+      loaded
+    else
+      _ ->
+        Logger.info("Code loads a kept session afresh: its history does not end in its own turn")
+        nil
+    end
+  end
+
+  defp current(_s, _task, loaded), do: loaded
 
   # A follow-up runs in a kept session only with what that session was
   # loaded with, under the account the CLI was signed in to then; any other

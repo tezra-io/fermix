@@ -31,6 +31,8 @@ defmodule FermixCore.Coding.ExecutionTest do
   @schema Path.expand("../../../priv/companion/coding.schema.json", __DIR__)
           |> File.read!()
           |> Jason.decode!()
+  # The listed Claude session of these tests, `SID` in a stand-in's script.
+  @claude_id "0b5c6a2e-4d8f-4a1b-9c3d-2e7f6a5b4c3d"
 
   setup do
     root = SafeRm.make_tmp_dir!("coding-live")
@@ -469,7 +471,7 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     record =
       Map.merge(folder, %{
-        native_id: "thread-a",
+        native_id: @claude_id,
         agent: "claude",
         source: "cli",
         holder: "unknown",
@@ -485,7 +487,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     host = ctx.opts[:home]
     cli = Path.join(host, "claude")
     File.write!(Path.join(host, "owners"), owners)
-    File.write!(cli, script)
+    File.write!(cli, String.replace(script, "SID", @claude_id))
     File.chmod!(cli, 0o700)
 
     prepare = fn launch, _, _ ->
@@ -533,22 +535,30 @@ defmodule FermixCore.Coding.ExecutionTest do
     if [ "$1" = agents ]; then
       pid=$(cat "$HOME/child")
       case "$(cat "$HOME/owners")" in
-        sole) printf '[{"sessionId":"thread-a","status":"idle","pid":%s}]\n' "$pid";;
-        other) printf '[{"sessionId":"thread-a","status":"idle","pid":%s},{"sessionId":"thread-a","status":"busy","pid":99}]\n' "$pid";;
-        quiet) printf '[{"sessionId":"thread-a","status":"idle","pid":%s},{"sessionId":"thread-a","status":"idle","pid":99}]\n' "$pid";;
+        sole) printf '[{"sessionId":"SID","status":"idle","pid":%s}]\n' "$pid";;
+        other) printf '[{"sessionId":"SID","status":"idle","pid":%s},{"sessionId":"SID","status":"busy","pid":99}]\n' "$pid";;
+        quiet) printf '[{"sessionId":"SID","status":"idle","pid":%s},{"sessionId":"SID","status":"idle","pid":99}]\n' "$pid";;
         none) printf '[]\n';;
       esac
       exit 0
     fi
     printf '%s\n' "$$" > "$HOME/child"
+    # Each message it reads is a row of its session's transcript.
+    asked() {
+      printf '%s\n' "$1" >> sent
+      mkdir -p "$HOME/projects/work"
+      id=$(printf '%s' "$1" | sed -E 's/.*"uuid":"([^"]+)".*/\1/')
+      printf '{"type":"user","uuid":"%s","sessionId":"SID","cwd":"%s","message":{"content":"asked"}}\n' \
+        "$id" "$PWD" >> "$HOME/projects/work/SID.jsonl"
+    }
     IFS= read -r control
     req=$(printf '%s' "$control" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
     REPORTED
     printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"current_permission_mode":"default","claude_code_version":"2.1.348"}}}\n' "$req"
     IFS= read -r prompt
-    printf '%s\n' "$prompt" >> sent
+    asked "$prompt"
     TURN
-    echo '{"type":"result","subtype":"success","session_id":"thread-a","is_error":false}'
+    echo '{"type":"result","subtype":"success","session_id":"SID","is_error":false}'
     """
     |> String.replace("REPORTED", reported)
     |> String.replace("TURN", turn)
@@ -589,7 +599,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     {:ok, rows} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
     source = Enum.find(rows, &(&1.vendor == "claude"))
     {:ok, folder} = Folders.folder(ctx.project, source, ctx.opts)
-    record = Map.merge(folder, %{native_id: "thread-a", agent: "claude", source: "cli"})
+    record = Map.merge(folder, %{native_id: @claude_id, agent: "claude", source: "cli"})
     page = {:catalog, {:page, source, [Map.merge(record, hold)], nil, :complete}}
     assert {:ok, _} = MachineStore.operation(page, server: ctx.store)
   end
@@ -602,7 +612,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     host = ctx.opts[:home]
     cli = Path.join(host, "claude")
     File.write!(Path.join(host, "owners"), owners)
-    File.write!(cli, script)
+    File.write!(cli, String.replace(script, "SID", @claude_id))
     File.chmod!(cli, 0o700)
     settings = Path.join(ctx.project, ".claude/settings.local.json")
     File.mkdir_p!(Path.dirname(settings))
@@ -669,20 +679,25 @@ defmodule FermixCore.Coding.ExecutionTest do
       """
   end
 
+  # What Claude Code opens every turn with.
+  @opens ~S(printf '{"type":"system","subtype":"init","session_id":"SID","cwd":"%s","permissionMode":"default","model":"m"}\n' "$PWD")
+
   # A listed Claude session whose CLI offers Ultracode, in effect or not as
   # `reported` says, its launches' arguments kept in `launched`.
-  defp ultracode_listed(ctx, reported, facts \\ %{}, hold \\ %{holder: "idle"}, turn \\ "") do
+  defp ultracode_listed(ctx, reported, facts \\ %{}, hold \\ %{holder: "idle"}, turn \\ @opens) do
     script =
-      claude_script(~S(printf '%s\n' "$@" > launched), turn) <>
-        ~S"""
-        while IFS= read -r line; do
-          case "$line" in
-            *'"type":"user"'*)
-              printf '%s\n' "$line" >> sent
-              echo '{"type":"result","subtype":"success","session_id":"thread-a","is_error":false}' ;;
-          esac
-        done
-        """
+      (claude_script(~S(printf '%s\n' "$@" > launched), turn) <>
+         ~S"""
+         while IFS= read -r line; do
+           case "$line" in
+             *'"type":"user"'*)
+               asked "$line"
+               TURN
+               echo '{"type":"result","subtype":"success","session_id":"SID","is_error":false}' ;;
+           esac
+         done
+         """)
+      |> String.replace("TURN", turn)
 
     {s, row} = claude_listed(ctx, "sole", script, hold)
     inspected = s.opts[:inspect_agent]
@@ -840,7 +855,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     # The stand-in reports the model it runs, as Claude Code does.
     reports = ~S"""
     case "$*" in *'--model other'*) model=elsewhere;; *) model=actual;; esac
-    printf '{"type":"system","subtype":"init","session_id":"thread-a","cwd":"%s","permissionMode":"default","model":"%s"}\n' "$PWD" "$model"
+    printf '{"type":"system","subtype":"init","session_id":"SID","cwd":"%s","permissionMode":"default","model":"%s"}\n' "$PWD" "$model"
     """
 
     {s, %{"task_id" => id}} = ultracode_listed(ctx, nil, two_ways_to_run(), hold, reports)
@@ -1251,14 +1266,14 @@ defmodule FermixCore.Coding.ExecutionTest do
   test "a turn Claude starts on its own as a session reopens shows, and the prompt follows it",
        ctx do
     init =
-      ~S(printf '{"type":"system","subtype":"init","session_id":"thread-a","cwd":"%s","permissionMode":"default","model":"m"}\n' "$PWD")
+      ~S(printf '{"type":"system","subtype":"init","session_id":"SID","cwd":"%s","permissionMode":"default","model":"m"}\n' "$PWD")
 
     reported =
       Enum.join(
         [
           init,
-          ~S(echo '{"type":"assistant","session_id":"thread-a","message":{"content":[{"type":"text","text":"unasked"}]}}'),
-          ~S(echo '{"type":"result","subtype":"success","session_id":"thread-a","is_error":false}')
+          ~S(echo '{"type":"assistant","session_id":"SID","message":{"content":[{"type":"text","text":"unasked"}]}}'),
+          ~S(echo '{"type":"result","subtype":"success","session_id":"SID","is_error":false}')
         ],
         "\n"
       )
@@ -1798,7 +1813,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert "Private follow-up\n\nAttached files:\n- notes.txt: " <> notes = text
     assert Path.dirname(Path.dirname(notes)) == dir and Path.basename(notes) == "notes.txt"
 
-    assert launched(ctx) == ["--resume", "thread-a", "--allowedTools", "Read(/" <> notes <> ")"]
+    assert launched(ctx) == ["--resume", @claude_id, "--allowedTools", "Read(/" <> notes <> ")"]
 
     ended(ctx, s, id)
     assert File.ls!(dir) == []
@@ -1813,7 +1828,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
     assert [{pid, _}] = Registry.lookup(ctx.opts[:active], {s.home, s.executor_id, s.owner, id})
     assert %{rest: {:idle, _}} = :sys.get_state(pid)
-    assert launched(ctx) == ["--resume", "thread-a"]
+    assert launched(ctx) == ["--resume", @claude_id]
     ref = Process.monitor(pid)
 
     follow_up =
@@ -1834,7 +1849,7 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     assert "And these notes\n\nAttached files:\n- notes.txt: " <> notes = text
     assert Path.dirname(Path.dirname(notes)) == dir
-    assert launched(ctx) == ["--resume", "thread-a", "--allowedTools", "Read(/" <> notes <> ")"]
+    assert launched(ctx) == ["--resume", @claude_id, "--allowedTools", "Read(/" <> notes <> ")"]
   end
 
   # Every argument the scripted CLI's latest launch was started with.
@@ -2530,7 +2545,7 @@ defmodule FermixCore.Coding.ExecutionTest do
          task_supervisor: start_supervised!(Task.Supervisor),
          list: fn ->
            send(test, {:listed, self()})
-           {:ok, %{}}
+           {:ok, []}
          end,
          every_ms: 600_000}
       )

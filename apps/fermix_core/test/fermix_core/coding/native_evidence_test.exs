@@ -61,46 +61,127 @@ defmodule FermixCore.Coding.NativeEvidenceTest do
     assert {:ok, %{outcome: :running}} = NativeEvidence.read(t, "t1", dir: c.root)
   end
 
-  test "Claude requires the exact prompt ancestry, session and final leaf, never a tool result or sidechain",
+  # A Claude session's transcript, its rows as Claude Code writes them.
+  defp claude(c),
+    do: %{c.task | agent: "claude", source_path: Path.join(c.root, c.task.native_id <> ".jsonl")}
+
+  defp row(t, fields),
+    do: Map.merge(%{sessionId: t.native_id, cwd: t.cwd, isSidechain: false}, fields)
+
+  defp asked(t, id, parent),
+    do: row(t, %{type: "user", uuid: id, parentUuid: parent, message: %{content: "a prompt"}})
+
+  defp said(t, id, parent, stop \\ "end_turn"),
+    do: row(t, %{type: "assistant", uuid: id, parentUuid: parent, message: %{stop_reason: stop}})
+
+  defp outcome(t, c, rows, turn \\ "u1") do
+    save(t, rows)
+    with {:ok, %{outcome: outcome}} <- NativeEvidence.read(t, turn, dir: c.root), do: outcome
+  end
+
+  test "Claude requires the exact prompt ancestry and session, never a tool result or sidechain",
        c do
-    t = %{c.task | agent: "claude", source_path: Path.join(c.root, c.task.native_id <> ".jsonl")}
-
-    user = %{
-      type: "user",
-      sessionId: t.native_id,
-      cwd: c.root,
-      uuid: "u1",
-      isSidechain: false,
-      message: %{content: "a private prompt"}
-    }
-
-    answer = %{
-      type: "assistant",
-      sessionId: t.native_id,
-      cwd: c.root,
-      uuid: "a",
-      parentUuid: "u1",
-      isSidechain: false,
-      message: %{stop_reason: "end_turn"}
-    }
-
-    marker = %{type: "last-prompt", sessionId: t.native_id, leafUuid: "a"}
+    t = claude(c)
+    user = asked(t, "u1", nil)
+    answer = said(t, "a", "u1")
+    assert outcome(t, c, [user]) == :running
     save(t, [user, answer])
-    assert {:ok, %{outcome: :running}} = NativeEvidence.read(t, nil, dir: c.root)
-    save(t, [user, answer, marker])
 
     assert {:ok, %{native_turn: "u1", outcome: "completed"}} =
-             NativeEvidence.read(t, "u1", dir: c.root)
+             NativeEvidence.read(t, nil, dir: c.root)
 
     for invalid <- [
           %{answer | parentUuid: "other"},
           %{answer | isSidechain: true},
           %{answer | message: %{stop_reason: "tool_use"}},
           %{answer | sessionId: "another"}
-        ] do
-      save(t, [user, invalid, marker])
-      refute match?({:ok, %{outcome: "completed"}}, NativeEvidence.read(t, "u1", dir: c.root))
-    end
+        ],
+        do: assert(outcome(t, c, [user, invalid]) == :running)
+  end
+
+  # In a terminal that stays open Claude Code writes `last-prompt` as each
+  # request starts, so it never names the reply that ended the turn.
+  test "a Claude turn ends with its agent's own word, whatever record Claude Code writes after it",
+       c do
+    t = claude(c)
+    call = said(t, "a1", "u1", "tool_use")
+
+    result =
+      row(t, %{
+        type: "user",
+        uuid: "r1",
+        parentUuid: "a1",
+        message: %{content: [%{type: "tool_result", content: "4 crates"}]}
+      })
+
+    pointer = %{type: "last-prompt", sessionId: t.native_id, leafUuid: "r1"}
+    hooks = row(t, %{type: "system", subtype: "stop_hook_summary", uuid: "s1", parentUuid: "a2"})
+    time = row(t, %{type: "system", subtype: "turn_duration", uuid: "s2", parentUuid: "s1"})
+    working = [asked(t, "u1", nil), call, result, pointer]
+    assert outcome(t, c, working) == :running
+    done = working ++ [said(t, "a2", "r1"), hooks, time]
+    assert outcome(t, c, done) == "completed"
+
+    # The next prompt goes on from it, and is a turn of its own.
+    next = done ++ [asked(t, "u2", "s2"), said(t, "a3", "u2", "tool_use")]
+    assert outcome(t, c, next) == "completed"
+    assert outcome(t, c, next, "u2") == :running
+
+    # What Claude Code writes in the user's name there, a caveat before a
+    # command or a Stop hook's words, is no work: the agent going on is.
+    note = row(t, %{type: "user", uuid: "m1", parentUuid: "s2", isMeta: true})
+    noted = done ++ [Map.put(note, :message, %{content: "Run the tests"})]
+    assert outcome(t, c, noted) == "completed"
+    assert outcome(t, c, noted ++ [said(t, "a3", "m1", "tool_use")]) == :running
+  end
+
+  test "a Claude turn is judged however long its session's first record is", c do
+    t = claude(c)
+    picture = %{type: "image", source: %{data: String.duplicate("a", 300_000)}}
+    words = %{type: "text", text: "What is in it?"}
+    first = %{asked(t, "u1", nil) | message: %{content: [picture, words]}}
+    assert outcome(t, c, [first, said(t, "a1", "u1")], nil) == "completed"
+  end
+
+  test "a Claude turn someone stopped, or that Claude Code gave up on, has ended", c do
+    t = claude(c)
+    stopped = %{content: [%{type: "text", text: "[Request interrupted by user]"}]}
+    stop = row(t, %{type: "user", uuid: "i1", parentUuid: "a1", message: stopped})
+    working = [asked(t, "u1", nil), said(t, "a1", "u1", "tool_use")]
+    assert outcome(t, c, working ++ [stop]) == "interrupted"
+
+    refused = Map.put(said(t, "e1", "a1", "stop_sequence"), :isApiErrorMessage, true)
+    assert outcome(t, c, working ++ [refused]) == "failed"
+    # Sent back to work beside a stop, it is at work again.
+    assert outcome(t, c, working ++ [stop, said(t, "a2", "i1", "tool_use")]) == :running
+  end
+
+  test "a turn that wrote many megabytes is still found by its own start", c do
+    t = claude(c)
+
+    # Two thousand tool calls of about 1 KiB each, in the one turn.
+    steps =
+      for n <- 1..2_000 do
+        parent = if n == 1, do: "u1", else: "c#{n - 1}"
+        Map.put(said(t, "c#{n}", parent, "tool_use"), :padding, String.duplicate("a", 1_000))
+      end
+
+    working = [asked(t, "u0", nil), said(t, "a0", "u0"), asked(t, "u1", "a0") | steps]
+    save(t, working)
+
+    assert {:ok, %{native_turn: "u1", outcome: :running}} =
+             NativeEvidence.read(t, nil, dir: c.root)
+
+    assert outcome(t, c, working ++ [said(t, "a1", "c2000")]) == "completed"
+
+    meta = %{type: "session_meta", payload: %{cwd: c.root, id: c.task.native_id}}
+    start = %{type: "event_msg", payload: %{type: "task_started", turn_id: "t1"}}
+    noise = for _ <- 1..2_000, do: %{type: "item", padding: String.duplicate("a", 1_000)}
+    done = %{type: "task_complete", turn_id: "t1", completed_at: 123}
+    codex = [meta, start | noise]
+    assert outcome(c.task, c, codex, nil) == :running
+    ended = codex ++ [%{type: "event_msg", payload: done}]
+    assert outcome(c.task, c, ended, "t1") == "completed"
   end
 
   test "a Claude turn whose prompt came where a command had moved to is still the session's", c do

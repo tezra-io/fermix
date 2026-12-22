@@ -146,6 +146,28 @@ defmodule FermixCore.Coding.Executor.Live do
 
   def loaded(_s, _t), do: nil
 
+  @doc """
+  Unload every kept Claude session another process works in, of those
+  Claude Code lists as `{session, pid}` (`ClaudeHost.working/1`): what Fermix
+  holds in memory falls behind it, and only its history has both.
+  """
+  @spec yield(atom(), [{String.t(), integer()}]) :: :ok
+  def yield(registry, working) when is_atom(registry) and is_list(working) do
+    if Process.whereis(registry),
+      do: Registry.dispatch(registry, :retained, &yield_kept(&1, working))
+
+    :ok
+  end
+
+  defp yield_kept(entries, working) do
+    for {pid, {{_home, _owner, "claude"}, own}} <- entries,
+        Enum.any?(working, &elsewhere?(&1, own)),
+        do: send(pid, :release)
+  end
+
+  defp elsewhere?({id, pid}, {id, own}), do: pid != own
+  defp elsewhere?(_other, _own), do: false
+
   @doc "Unload every session kept loaded for a signed-out `{home, owner, agent}`."
   @spec release(atom() | nil, {String.t(), String.t(), String.t()}) :: :ok
   def release(registry, {home, owner, agent} = profile)
@@ -157,7 +179,7 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   defp release_kept(entries, profile),
-    do: for({pid, ^profile} <- entries, do: send(pid, :release))
+    do: for({pid, {^profile, _own}} <- entries, do: send(pid, :release))
 
   @spec control(map(), map()) :: {:ok, map()} | {:error, term()}
   def control(s, %{"task_id" => task, "turn_id" => turn} = req)
@@ -1172,10 +1194,11 @@ defmodule FermixCore.Coding.Executor.Live do
     :ok = flush(s)
     loaded = loaded_with(s)
     profile = {s.scope.home, s.scope.owner, s.c.agent}
-    # Only `release/2` reads this entry, by profile. A displacement needs no
-    # lookup: the store watches this owner and asks it to unload
-    # (`Harness.MachineStore`).
-    {:ok, _} = Registry.register(streams(s.scope), :retained, profile)
+    own = {s.binding["native_id"], s.stream.pgid}
+    # `release/2` reads this entry by profile, `yield/2` by the session's own
+    # process. A displacement needs no lookup: the store watches this owner
+    # and asks it to unload (`Harness.MachineStore`).
+    {:ok, _} = Registry.register(streams(s.scope), :retained, {profile, own})
 
     {_, _} =
       Registry.update_value(registry(s.scope), key(s.scope, s.r.task_id), fn _ ->
@@ -1214,6 +1237,7 @@ defmodule FermixCore.Coding.Executor.Live do
       agent: s.c.agent,
       login: s.c[:login],
       generation: s.r.generation,
+      turn_ref: s.turn_ref,
       host: s.c[:host],
       permissions: s.c[:permissions],
       effort: s.c[:effort],

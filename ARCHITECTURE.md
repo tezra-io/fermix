@@ -1650,7 +1650,13 @@ stays loaded for ten minutes (`Executor.Live`): its reservation turns
 `idle`, keeps its slot and gives up its write roots, and a follow-up Send
 with the same choices runs in the same CLI process once the workspace
 and access are checked again and the CLI is still signed in to the account
-it loaded under; after a switch the Send loads the session afresh. At the
+it loaded under; after a switch the Send loads the session afresh. Claude
+Code lets a terminal run turns in a session Fermix keeps loaded, and the kept
+process never learns of them, so a Claude session is reused only while the
+newest turn of its transcript is its own last one (`Executor.Execution`,
+`Executor.NativeEvidence`); and while the session is open in Code, the list
+of live processes that shows another one at work in it unloads it at once
+(`Executor.Shown`). Codex refuses the second writer. At the
 limit the begin's
 transaction rolls back and, in the same store call,
 `Admission.displacing/2` marks the longest-idle session `releasing`, still

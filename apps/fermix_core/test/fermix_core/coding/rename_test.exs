@@ -631,6 +631,31 @@ defmodule FermixCore.Coding.RenameTest do
            }
   end
 
+  # A look at a changed file cannot say who holds the session. Its answer
+  # after another app's write is the live list's, seconds later.
+  test "the CLI's own write of the name leaves a free session free", ctx do
+    id = settled(ctx)
+    # The list as it is read a second later: that session is held by no one.
+    free = {:catalog, {:holders, claude_source(ctx), %{}, now() + 1}}
+    assert {:ok, [^id]} = MachineStore.operation(free, server: ctx.store)
+
+    row = fn ->
+      assert {:ok, %{"rows" => rows}} = Service.call(ctx.s, request(ctx.s, "list"))
+      Enum.find(rows, &(&1["task_id"] == id))
+    end
+
+    assert %{"restriction" => nil} = row.()
+    assert {:ok, _} = rename(ctx, id, "Apple count")
+    watched(ctx)
+    assert %{"restriction" => nil, "holder" => "idle", "allowed_actions" => actions} = row.()
+    assert "turn" in actions
+
+    # A write long after the name is another app's, and leaves it unsaid.
+    File.touch!(transcript_path(ctx), now() + 60)
+    watched(ctx)
+    assert %{"restriction" => "verification_required"} = row.()
+  end
+
   # A Claude session Fermix started, whose title Claude Code is still making
   # as its turn ends and which stays loaded, its transcript as the watcher
   # read it then. Returns its task ID and live owner.

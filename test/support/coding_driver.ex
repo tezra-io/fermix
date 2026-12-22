@@ -115,19 +115,41 @@ defmodule FermixTestSupport.CodingDriver do
   or asks Claude Code for a title (`Live.cli_name/2`), which `:started`
   reads into `renamed` and accepts once the native turn has started.
   `{:stderr, text}` writes a line to the CLI's stderr and `{:exit, code}`
-  ends the CLI with that status.
+  ends the CLI with that status. With `history: path` in `extra`, a
+  scripted Claude Code writes each prompt it reads to its session's
+  transcript there, as Claude Code does.
   """
   @spec provider(String.t(), [step()], map()) :: (map(), map(), keyword() -> {:ok, map()})
   def provider(vendor, steps, extra \\ %{})
       when vendor in ["claude", "codex"] and is_list(steps) and is_map(extra) do
+    {history, extra} = Map.pop(extra, :history)
+
     fn task, request, _opts ->
       claim = Map.put(task, :action, request["intent"])
       named? = Live.cli_name(claim, request["text"] || "") != %{}
       lines = Enum.map(steps, &line(vendor, &1, task.cwd, named?))
-      script = Enum.join(["set -eu" | lines], "\n")
+      script = Enum.join(["set -eu", history(history, task.cwd) | lines], "\n")
       base = %{program: "/bin/sh", argv: ["-c", script], env: %{}, cwd: task.cwd}
       {:ok, base |> Map.merge(native(vendor)) |> Map.merge(extra)}
     end
+  end
+
+  # What a scripted CLI does with each line it reads: nothing, or for a
+  # user's message, a row of the transcript at `path`.
+  defp history(nil, _cwd), do: "history() { :; }"
+
+  defp history(path, cwd) when is_binary(path) do
+    row = %{type: "user", uuid: "%s", sessionId: @session, cwd: cwd, message: %{content: "asked"}}
+
+    """
+    history() {
+      case "$1" in *'"type":"user"'*)
+        id=$(printf '%s' "$1" | sed -E 's/.*"uuid":"([^"]+)".*/\\1/')
+        mkdir -p #{shell(Path.dirname(path))}
+        printf #{shell(Jason.encode!(row) <> "\\n")} "$id" >> #{shell(path)};;
+      esac
+    }
+    """
   end
 
   defp native("claude"), do: %{driver: "claude", resume_claim: true, session_id: @session}
@@ -149,7 +171,7 @@ defmodule FermixTestSupport.CodingDriver do
     do: "exit #{code}"
 
   defp step(_vendor, {:read, name}, _cwd),
-    do: ~s(IFS= read -r line; printf '%s\\n' "$line" >> #{name})
+    do: ~s(IFS= read -r line; history "$line"; printf '%s\\n' "$line" >> #{name})
 
   defp step(_vendor, {:gate, name}, _cwd), do: "cat #{shell(name)} > /dev/null"
 

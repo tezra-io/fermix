@@ -161,6 +161,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
           computers: fn -> {:ok, []} end,
           os_home: root,
           home: private,
+          vendor_opts: [claude_config_dir: Path.join(root, "claude")],
           protected: []
         ]
 
@@ -168,13 +169,18 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert {:ok, s, _} = Service.open(who, opts)
     assert {:ok, _} = Service.call(s, request(s, "continue", %{"expected_rev" => 0}))
     {:ok, _} = Registry.register(opts[:registry], {:index, s.home, s.owner}, s.device)
-    %{s: s, project: project, db: db}
+    history = Path.join(root, "claude/projects/work/#{@session}.jsonl")
+    %{s: s, project: project, db: db, history: history}
   end
+
+  # A scripted turn's launch. Its Claude Code keeps a transcript.
+  defp scripted(ctx, agent, steps, extra \\ %{}),
+    do: CodingDriver.provider(agent, steps, Map.put(extra, :history, ctx.history))
 
   # Starts a turn for `agent` whose CLI is `steps` with the prompt `text`;
   # returns its receipt.
   defp start(ctx, agent, steps, text \\ "Check the totals") do
-    s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, CodingDriver.provider(agent, steps))}
+    s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, scripted(ctx, agent, steps))}
 
     assert {:ok, %{"folders" => [%{"folder_id" => folder, "revision" => rev}]}} =
              Service.call(s, request(s, "folders"))
@@ -931,7 +937,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
   # The next Send to Claude task `id`. The script answers no `claude agents`,
   # so the claim that names a session's holder is left out.
   defp again(ctx, id, steps) do
-    prepare = CodingDriver.provider("claude", steps, %{resume_claim: false})
+    prepare = scripted(ctx, "claude", steps, %{resume_claim: false})
     s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, prepare)}
     rev = detail(ctx, id)["revision"]
     fields = %{"intent" => "continue", "task_id" => id, "text" => "And the tax"}
@@ -959,6 +965,47 @@ defmodule FermixCore.Coding.NativeTurnTest do
     turn = Segments.reference(id, sent["uuid"])
     assert [%{"text" => "And the tax", "turn_ref" => ^turn}] = live_items(ctx, id)
     stop(ctx, receipt)
+  end
+
+  # Claude Code lets a terminal resume a session Fermix keeps loaded, and
+  # what that terminal does reaches only the transcript.
+  test "a kept Claude session another app ran a turn in is loaded afresh for the next Send",
+       ctx do
+    steps = [
+      :handshake,
+      :started,
+      {:frame, claude_result()},
+      {:read, "next"},
+      {:frame, claude_opened(ctx)},
+      {:frame, claude_result()},
+      {:read, "end"}
+    ]
+
+    {id, pid} = retained(ctx, steps, "claude")
+    ref = Process.monitor(pid)
+    [asked] = ctx.history |> File.read!() |> String.split("\n", trim: true)
+    terminal = asked |> Jason.decode!() |> Map.put("uuid", "terminal-1") |> Jason.encode!()
+    File.write!(ctx.history, terminal <> "\n", [:append])
+
+    assert {:ok, _} = again(ctx, id, steps)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    refute File.exists?(Path.join(ctx.project, "next"))
+    assert [_first, %{"type" => "user"} = sent] = lines(ctx, "sent")
+    assert Jason.encode!(sent) =~ "And the tax"
+  end
+
+  test "a kept Claude session another process works in is asked to unload, never for its own",
+       ctx do
+    steps = [:handshake, :started, {:frame, claude_result()}, {:read, "next"}]
+    {_id, pid} = retained(ctx, steps, "claude")
+    ref = Process.monitor(pid)
+    %{stream: %{pgid: own}} = :sys.get_state(pid)
+    registry = ctx.s.opts[:registry]
+    assert :ok = Live.yield(registry, [{@session, own}, {"another", own + 1}])
+    assert %{rest: {:idle, _}} = :sys.get_state(pid)
+    assert :ok = Live.yield(registry, [{@session, own + 1}])
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
   end
 
   test "a title Claude Code is still making leaves the session loaded, and is taken in a later turn",

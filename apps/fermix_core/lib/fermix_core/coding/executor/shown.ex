@@ -3,7 +3,8 @@ defmodule FermixCore.Coding.Executor.Shown do
   Claude sessions the owner has open in Code on this computer. Claude Code
   lists every session a live process holds here, so while one is open the
   engine reads that list when it opens and every few seconds after, and
-  each Claude session's hold follows it. Each app that has a session open
+  each Claude session's hold follows it. A session Fermix keeps loaded that
+  another process works in unloads, so the next read shows whose it is. Each app that has a session open
   holds a lease of its own, which its reads renew; the reads end when every
   app has closed the session or let its lease expire. Codex lists no session
   another app holds, so only a refused resume marks one. The list is read
@@ -14,6 +15,7 @@ defmodule FermixCore.Coding.Executor.Shown do
 
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.ClaudeHost
+  alias FermixCore.Coding.Executor.Live
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.Vendors
 
@@ -146,7 +148,10 @@ defmodule FermixCore.Coding.Executor.Shown do
   defp apply_list(scopes, list, store, registry) do
     read_at = System.os_time(:second)
 
-    with {:ok, live} <- list.() do
+    with {:ok, entries} <- list.() do
+      :ok = Live.yield(registry, ClaudeHost.working(entries))
+      live = ClaudeHost.live(entries)
+
       Enum.reduce_while(scopes, :ok, fn scope, :ok ->
         apply_scope(scope, {live, read_at}, store, registry)
       end)
@@ -168,6 +173,6 @@ defmodule FermixCore.Coding.Executor.Shown do
     do: Activity.signal([registry: registry], {:index, home, owner}, {:coding_index, executor})
 
   defp held(opts) do
-    with {:ok, exe} <- Vendors.binary("claude", opts), do: ClaudeHost.held(exe, opts)
+    with {:ok, exe} <- Vendors.binary("claude", opts), do: ClaudeHost.agents(exe, opts)
   end
 end

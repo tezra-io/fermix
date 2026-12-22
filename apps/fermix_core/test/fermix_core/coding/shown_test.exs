@@ -46,7 +46,7 @@ defmodule FermixCore.Coding.ShownTest do
     registry = :"code_shown_#{System.unique_integer([:positive])}"
     start_supervised!({Registry, keys: :duplicate, name: registry})
     {:ok, _} = Registry.register(registry, {:index, s.home, s.owner}, :desktop)
-    live = start_supervised!({Agent, fn -> %{} end})
+    live = start_supervised!({Agent, fn -> [] end})
     clock = :atomics.new(1, [])
     test = self()
 
@@ -65,13 +65,28 @@ defmodule FermixCore.Coding.ShownTest do
          every_ms: @lease_ms * 2}
       )
 
-    %{store: store, source: s, id: id, live: live, clock: clock, shown: shown, row: row}
+    %{
+      store: store,
+      source: s,
+      id: id,
+      live: live,
+      clock: clock,
+      shown: shown,
+      row: row,
+      registry: registry
+    }
   end
 
   defp catalog(store, op), do: MachineStore.operation({:catalog, op}, server: store)
 
   defp base(ctx), do: ctx.row
   defp row_cwd(ctx), do: ctx.row.cwd
+
+  # Another app's process has the session, `status` in Claude Code's word.
+  defp lists(ctx, status) do
+    entry = %{"sessionId" => "native_1", "status" => status, "pid" => 99}
+    Agent.update(ctx.live, fn _ -> [entry] end)
+  end
 
   defp hold(ctx) do
     assert {:ok, %{rows: [row]}} = catalog(ctx.store, {:list, ctx.source, %{}})
@@ -99,7 +114,7 @@ defmodule FermixCore.Coding.ShownTest do
     assert_received {:coding_index, ^executor}
     assert hold(ctx) == {"idle", "idle"}
 
-    Agent.update(ctx.live, fn _ -> %{"native_1" => :working} end)
+    lists(ctx, "busy")
     tick(ctx)
     read(ctx)
     assert_received {:coding_index, ^executor}
@@ -110,7 +125,7 @@ defmodule FermixCore.Coding.ShownTest do
     refute_received {:coding_index, _}
 
     # The other app's process goes back to its prompt: still held, not working.
-    Agent.update(ctx.live, fn _ -> %{"native_1" => :quiet} end)
+    lists(ctx, "idle")
     tick(ctx)
     read(ctx)
     assert_received {:coding_index, ^executor}
@@ -141,6 +156,19 @@ defmodule FermixCore.Coding.ShownTest do
     assert row.revision < settled.revision
   end
 
+  test "a session Fermix keeps loaded unloads once another process works in it", ctx do
+    profile = {ctx.source.home, ctx.source.owner, "claude"}
+    {:ok, _} = Registry.register(ctx.registry, :retained, {profile, {"native_1", 42}})
+    lists(ctx, "idle")
+    :ok = Shown.open(ctx.shown, ctx.source, ctx.id)
+    read(ctx)
+    refute_received :release
+    lists(ctx, "busy")
+    tick(ctx)
+    read(ctx)
+    assert_received :release
+  end
+
   test "one app's Close leaves another app's reads of the same session running", ctx do
     phone = %{ctx.source | actor: "phone"}
     :ok = Shown.open(ctx.shown, ctx.source, ctx.id)
@@ -149,7 +177,7 @@ defmodule FermixCore.Coding.ShownTest do
     read(ctx)
     :ok = Shown.close(ctx.shown, ctx.source, ctx.id)
 
-    Agent.update(ctx.live, fn _ -> %{"native_1" => :working} end)
+    lists(ctx, "busy")
     tick(ctx)
     read(ctx)
     assert hold(ctx) == {"external", "open_elsewhere"}

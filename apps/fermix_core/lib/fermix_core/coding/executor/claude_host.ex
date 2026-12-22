@@ -149,11 +149,13 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   defp working?(entry, id),
     do: active?(entry, id) and not (entry["status"] == "idle" and is_nil(entry["state"]))
 
-  @doc "The sessions a live Claude Code process holds on this computer, and how."
-  @spec held(String.t(), keyword()) ::
-          {:ok, %{String.t() => :working | :quiet}} | {:error, :agent_list_unavailable}
-  def held(exe, opts) when is_binary(exe) and is_list(opts) do
-    with {:ok, entries} <- agents(exe, opts), do: {:ok, live(entries)}
+  @doc "The processes a list `agents/2` read says work in a session, as `{session, pid}`."
+  @spec working([map()]) :: [{String.t(), integer()}]
+  def working(entries) when is_list(entries) do
+    for %{"sessionId" => id, "pid" => pid} = e <- entries,
+        is_integer(pid),
+        working?(e, id),
+        do: {id, pid}
   end
 
   @doc """
