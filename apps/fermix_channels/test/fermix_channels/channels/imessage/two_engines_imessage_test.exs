@@ -325,6 +325,9 @@ defmodule FermixChannels.Channels.IMessage.TwoEnginesIMessageTest do
 
     assert_eventually(fn -> Listener.status(server.listener).class == "computer_away" end)
 
+    # The helper tells the listener before it writes the health it is read by.
+    _state = :sys.get_state(server.helper)
+
     assert ComputerHelper.poll_health(server.helper) == %{
              status: :away,
              detail: "studio Mac, the Mac that carries Messages, is asleep or offline."
