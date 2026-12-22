@@ -2798,7 +2798,10 @@ folder since gone) answers `invalid_directory`, and a page cursor sent as
 a `file_id` answers `invalid_reference`. Each entry carries `directory`
 and `size`; a directory's `size` is the computer's own figure for it, not
 its contents. `coding_preview` opens the named file, its unified diff
-against HEAD, or a history row’s `output_id` with `view = "output"`.
+against HEAD, or a history row’s `output_id` with `view = "output"`. A
+PNG or JPEG comes as its image, any text file as `text/plain`, an SVG
+included: show its source, never draw it. Any other file answers
+`unsupported_format`.
 The opaque reference is valid only for this device, task, computer and
 current grant. No absolute path is accepted.
 

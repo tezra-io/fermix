@@ -292,7 +292,7 @@ defmodule FermixCore.Coding.Executor.Files do
 
   def mime(bytes, rel) when is_binary(bytes) and is_binary(rel) do
     cond do
-      String.downcase(Path.extname(rel)) in ~w(.png .jpg .jpeg .gif .svg .webp) ->
+      String.downcase(Path.extname(rel)) in ~w(.png .jpg .jpeg .gif .webp) ->
         {:error, :unsupported_format}
 
       String.valid?(bytes) and not String.contains?(bytes, <<0>>) ->

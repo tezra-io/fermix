@@ -3083,7 +3083,7 @@ defmodule FermixCore.Coding.ExecutionTest do
              Service.call(s, request(s, "blob", %{fetch | "offset" => next}))
   end
 
-  test "a screenshot keeps its MIME and digest, binary data is refused and Close releases a reader",
+  test "a screenshot keeps its MIME and digest, an SVG is text, binary data is refused and Close releases a reader",
        ctx do
     task = stopped(ctx)
     s = ctx.phone
@@ -3095,6 +3095,8 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     File.write!(Path.join(ctx.project, "validation.png"), image)
     File.write!(Path.join(ctx.project, "broken.png"), <<0, 1, 2, 3>>)
+    File.write!(Path.join(ctx.project, "mark.svg"), ~s(<svg xmlns="http://www.w3.org/2000/svg"/>))
+    File.write!(Path.join(ctx.project, "packed.svg"), <<31, 139, 0, 255>>)
     attrs = %{"task_id" => task}
     assert {:ok, %{"files" => entries}} = Service.call(s, request(s, "files", attrs))
 
@@ -3108,6 +3110,8 @@ defmodule FermixCore.Coding.ExecutionTest do
     end
 
     assert {:error, :unsupported_format} = open.("broken.png")
+    assert {:error, :unsupported_format} = open.("packed.svg")
+    assert {:ok, %{"mime" => "text/plain"}} = open.("mark.svg")
 
     assert {:ok, %{"blob_id" => id, "sha256" => sha, "mime" => "image/png"}} =
              open.("validation.png")
