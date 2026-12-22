@@ -5,13 +5,18 @@ defmodule FermixCore.Coding.Executor.Transcript do
   windows. A session's title is the one its transcript names, the owner's
   before the one Claude Code made. One that names none offers its first
   prompt's (`Title`), never read from the last window, so a later prompt is
-  never taken for the first.
+  never taken for the first. Its folder is the one its first record names, read
+  on past the first window when a picture there is longer: a later record names
+  wherever a command's `cd` had moved to.
   """
   alias FermixCoding.Items
   alias FermixCore.Coding.Executor.Title
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Sandbox.PathPolicy
   @window 65_536
+  # How far past the first window the folder is looked for, in windows: 32 MiB,
+  # more than the pictures of one message.
+  @opening_windows 512
   @filename ~r/\A[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\.jsonl\z/
   # What Claude Code puts before the owner's own words in a prompt: a command
   # and its output, an editor's context, a reminder. Each is an element whose
@@ -108,10 +113,40 @@ defmodule FermixCore.Coding.Executor.Transcript do
     with {:ok, head, tail, n} <- windows(fd, stat.size),
          {:ok, opening, rows} <- parse(head, tail),
          :ok <- identity(path, rows),
-         {:ok, meta} <- metadata(path, opening, rows, stat) do
-      {:ok, Map.put(meta, :read_bytes, n)}
+         {:ok, folder, more} <- folder(fd, head, opening, stat.size),
+         {:ok, meta} <- metadata(path, opening, rows, folder, stat) do
+      {:ok, Map.put(meta, :read_bytes, n + more)}
     end
   end
+
+  # The folder the session opened in and the bytes read past the first window
+  # to find it, or no folder when no record names one yet.
+  defp folder(fd, head, opening, size) do
+    case named(opening) do
+      nil -> folder_past(fd, consumed(head), size, 0, @opening_windows)
+      folder -> {:ok, folder, 0}
+    end
+  end
+
+  defp folder_past(_fd, at, size, read, left) when at >= size or left == 0, do: {:ok, nil, read}
+
+  # A window inside a long record holds no whole line, and the one its end is
+  # in begins with a piece of it, which is no JSON.
+  defp folder_past(fd, at, size, read, left) do
+    with {:ok, data} <- read_at(fd, at, min(@window, size - at)) do
+      lines = complete(data)
+      read = read + byte_size(data)
+      next = if lines == [], do: byte_size(data), else: consumed(lines)
+
+      case named(records(lines)) do
+        nil -> folder_past(fd, at + next, size, read, left - 1)
+        folder -> {:ok, folder, read}
+      end
+    end
+  end
+
+  defp named(rows), do: Enum.find_value(rows, & &1["cwd"])
+  defp consumed(lines), do: Enum.sum_by(lines, &(byte_size(&1) + 1))
 
   defp windows(fd, n) when n <= 2 * @window do
     with {:ok, data} <- read_at(fd, 0, n), do: {:ok, complete(data), [], n}
@@ -218,9 +253,9 @@ defmodule FermixCore.Coding.Executor.Transcript do
     end)
   end
 
-  defp metadata(path, opening, rows, stat) do
+  defp metadata(path, opening, rows, folder, stat) do
     last = Enum.reverse(rows)
-    cwd = Enum.find_value(last, & &1["relocatedCwd"]) || Enum.find_value(rows, & &1["cwd"])
+    cwd = Enum.find_value(last, & &1["relocatedCwd"]) || folder
     custom = label(Enum.find_value(last, & &1["customTitle"]))
     title = custom || label(Enum.find_value(last, & &1["aiTitle"]))
 

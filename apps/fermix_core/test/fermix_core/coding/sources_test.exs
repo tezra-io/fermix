@@ -98,6 +98,28 @@ defmodule FermixCore.Coding.SourcesTest do
     refute inspect(row) =~ "private prompt"
   end
 
+  # A picture in the first prompt can be longer than the windows, and the
+  # last window then names the folder a command's `cd` moved to.
+  test "a session that opened with a picture is in the folder it opened in, wherever it moved",
+       ctx do
+    row = &(Jason.encode!(Map.merge(%{sessionId: @id, cwd: ctx.project}, &1)) <> "\n")
+    picture = %{type: "image", source: %{data: String.duplicate("A", 300_000)}}
+    opened = row.(%{type: "user", message: %{content: [picture, %{type: "text", text: "Go"}]}})
+    reply = &row.(%{type: "assistant", cwd: &1, message: %{content: &2}})
+    moved = Path.join(ctx.project, "web")
+    queued = Jason.encode!(%{type: "queue-operation", sessionId: @id}) <> "\n"
+    later = List.duplicate(reply.(moved, String.duplicate("b", 1_000)), 100)
+
+    File.write!(ctx.transcript, [queued, opened, reply.(ctx.project, "On it"), later])
+    assert {:ok, %{cwd: cwd, read_bytes: n}} = Transcript.header(ctx.transcript)
+    assert cwd == ctx.project
+    assert n < File.stat!(ctx.transcript).size + 131_072
+
+    # Nothing after the picture says where the session opened yet.
+    File.write!(ctx.transcript, [queued, opened])
+    assert {:error, :partial} = Transcript.header(ctx.transcript)
+  end
+
   test "a scan whose Claude Code live list fails still lists the sessions and says why", ctx do
     File.write!(ctx.transcript, user(ctx))
     store = CodingStore.start!()
