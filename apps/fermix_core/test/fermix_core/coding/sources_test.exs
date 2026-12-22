@@ -303,6 +303,32 @@ defmodule FermixCore.Coding.SourcesTest do
     assert {:ok, %{native_turn: "second"}} = Transcript.header(ctx.transcript)
   end
 
+  # Claude Code writes undated records, and touches the file, when a session
+  # is only opened or closed.
+  test "a Claude session's time is its newest dated record's, or the file's where the end dates none",
+       ctx do
+    user = Jason.decode!(user(ctx))
+    dated = Map.put(user, "timestamp", "2026-03-04T05:06:07.890Z")
+    {:ok, worked, _} = DateTime.from_iso8601("2026-03-04T05:06:07Z")
+    worked = DateTime.to_unix(worked)
+    undated = [%{"type" => "last-prompt"}, %{"type" => "cost-state", "timestamp" => nil}]
+
+    header = fn rows, at ->
+      File.write!(ctx.transcript, Enum.map(rows, &[Jason.encode!(&1), "\n"]))
+      File.touch!(ctx.transcript, at)
+      assert {:ok, row} = Transcript.header(ctx.transcript)
+      {row.updated_at, row.written_at}
+    end
+
+    later = worked + 7_200
+    assert header.([dated], later) == {worked, later}
+    assert header.([dated | undated], later) == {worked, later}
+    assert header.([user | undated], later) == {later, later}
+    assert header.([%{dated | "timestamp" => "yesterday"}], later) == {later, later}
+    # A record dated past the file's own time says nothing better.
+    assert header.([dated], worked - 60) == {worked - 60, worked - 60}
+  end
+
   # A turn that wrote more than the last window hides its own prompt there.
   test "a Claude header names no turn when what it reads of the end holds no prompt", ctx do
     user = Jason.decode!(user(ctx))
@@ -319,6 +345,24 @@ defmodule FermixCore.Coding.SourcesTest do
     assert {:ok, %{native_turn: nil}} = Transcript.header(ctx.transcript)
     write.(prompts ++ [reply, Map.put(user, "uuid", "third")])
     assert {:ok, %{native_turn: "third"}} = Transcript.header(ctx.transcript)
+  end
+
+  # The opening is read for the folder and the first prompt; its dates are the
+  # session's oldest.
+  test "a Claude header takes no time from the opening when what it reads of the end holds none",
+       ctx do
+    user = Map.put(Jason.decode!(user(ctx)), "timestamp", "2026-03-04T05:06:07.890Z")
+    result = %{"type" => "tool_result", "content" => String.duplicate("a", 140_000)}
+    reply = Map.merge(user, %{"uuid" => "tool", "message" => %{"content" => [result]}})
+    title = %{"type" => "ai-title", "aiTitle" => "Apples", "sessionId" => @id}
+
+    for rows <- [[user, reply], [user, reply, title]] do
+      File.write!(ctx.transcript, Enum.map(rows, &[Jason.encode!(&1), "\n"]))
+      assert {:ok, %{updated_at: at, written_at: at}} = Transcript.header(ctx.transcript)
+    end
+
+    File.write!(ctx.transcript, Enum.map([user, reply, user], &[Jason.encode!(&1), "\n"]))
+    assert {:ok, %{updated_at: 1_772_600_767}} = Transcript.header(ctx.transcript)
   end
 
   test "only native file identity is trusted and title reads stay bounded", ctx do

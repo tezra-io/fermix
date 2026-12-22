@@ -37,6 +37,20 @@ defmodule FermixCore.Coding.BriefStoreTest do
     assert {:ok, []} = brief(c, {:list, 551 + 30 * 86_400, ""})
   end
 
+  # Opening a session, or its file changing in any other way that adds no
+  # work, is no news for a brief, which costs a paid call.
+  test "a look that finds no later work than the last queues no brief", c do
+    assert {:ok, :current} = brief(c, {:select, true, 200})
+    assert {:ok, 1} = observed(c, 2, "Use a server-side check.", 250)
+    assert {:ok, [job]} = brief(c, {:pending, 550})
+    assert {:ok, :saved} = brief(c, {:save, job, facts(job), 551})
+    assert {:ok, 0} = observed(c, 2, "Use a server-side check.", 250, %{written_at: 5_000})
+    assert {:ok, []} = brief(c, {:pending, 9_000})
+    assert {:ok, 0} = observed(c, 2, "Use a server-side check.", 251, %{written_at: 5_000})
+    assert {:ok, []} = brief(c, {:pending, 550})
+    assert {:ok, [%{"revision" => 2}]} = brief(c, {:pending, 551})
+  end
+
   test "a delayed summary cannot publish a new claim, reverse an owner correction, or resurrect a task",
        c do
     job = queued(c)
@@ -152,7 +166,7 @@ defmodule FermixCore.Coding.BriefStoreTest do
     job
   end
 
-  defp observed(c, id, title, at) do
+  defp observed(c, id, title, at, fields \\ %{}) do
     row = %{
       native_id: "session-#{id}",
       source: "cli",
@@ -164,7 +178,7 @@ defmodule FermixCore.Coding.BriefStoreTest do
       project_id: c.project
     }
 
-    catalog(c, {:page, c.source, [row], nil, :complete})
+    catalog(c, {:page, c.source, [Map.merge(row, fields)], nil, :complete})
   end
 
   defp catalog(c, op), do: MachineStore.operation({:catalog, op}, server: c.store)

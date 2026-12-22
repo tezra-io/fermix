@@ -1981,9 +1981,13 @@ that minute ends. A session that keeps growing changes its row when what
 the row shows changes (its activity, hold, model, title or turns), and
 otherwise at most once a minute, so `updated_at` can trail its last write
 by up to a minute until that minute ends and the row takes the time of the
-last write. A session another app keeps idle at its prompt writes
-nothing and works in nothing, so it reads `idle`, with `holder` `external`
-for a Claude session that app holds (below). An outcome
+last write. Opening or closing a Claude Code session in a terminal, with
+nothing asked in it, is no write and moves no time: that session's time is
+the newest dated record's at the end of its transcript, or the file's own
+where that end holds none, such as inside one very long reply. A session
+another app keeps idle at its prompt writes nothing and works in nothing, so
+it reads `idle`, with `holder` `external` for a Claude session that app
+holds (below). An outcome
 is never an activity: `last_result` reports it. A turn's outcome, in
 `last_result`, a `coding_details` entry's `status`, the `status` of a
 `coding_status` or `coding_cancel` answer and a result notice's `kind`, is

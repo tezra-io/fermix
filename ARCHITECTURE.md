@@ -1671,7 +1671,12 @@ group is gone. While a session's reservation is idle, releasing or fenced,
 a read, another app's list or the file of Fermix's own turn leaves the
 session's holder as it is, so it is not offered a turn it would refuse.
 Whether another app wrote to a session in the last minute is read against
-the store's clock (`MachineStore`'s `:clock`), never SQLite's.
+the store's clock (`MachineStore`'s `:clock`), never SQLite's. A Claude Code
+session's time is the newest dated record's at the end of its transcript
+(`Transcript`), or the file's own where that end holds none, since Claude
+Code also writes undated records as it opens and closes one. The file's own
+time says whose write a look saw (`Inventory`). A look that finds a session
+no later than the last one did queues no project brief.
 What the session's own process writes as it closes is Fermix's, not another
 app's: its owner records the time before it asks the worker to end the
 process (`coding_threads.closing_at`), and the store records when the process

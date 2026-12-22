@@ -6,8 +6,9 @@ defmodule FermixCore.Coding.Store.Pages do
   alias FermixCore.Coding.Store.ModelLabels
   alias FermixCore.StoreSql, as: DB
 
-  # Another app wrote to a session in the last minute: its native file
-  # grew more than a few seconds after Fermix's own last write there ended,
+  # Another app worked in a session in the last minute: the newest record of
+  # its native file (`observed_at`: the newest dated one of a Claude session)
+  # is more than a few seconds past the end of Fermix's own last write there,
   # a turn, a name its CLI took from Fermix or made for it (`renamed_at`), or
   # the records its process left as it ended, where only its end was seen
   # (`closed_at`; the records of a close recorded from its start never count

@@ -117,8 +117,16 @@ defmodule FermixCore.Coding.Executor.Transcript do
          :ok <- identity(path, rows),
          {:ok, folder, more} <- folder(fd, head, opening, stat.size),
          {:ok, meta} <- metadata(path, opening, rows, folder, stat) do
-      turn = last_user(Enum.reverse(ending), Path.basename(path, ".jsonl"))
-      {:ok, Map.merge(meta, %{native_turn: turn, read_bytes: n + more})}
+      last = Enum.reverse(ending)
+
+      seen = %{
+        native_turn: last_user(last, Path.basename(path, ".jsonl")),
+        updated_at: active_at(last, stat.mtime),
+        written_at: stat.mtime,
+        read_bytes: n + more
+      }
+
+      {:ok, Map.merge(meta, seen)}
     end
   end
 
@@ -274,7 +282,6 @@ defmodule FermixCore.Coding.Executor.Transcript do
          prompt_title: if(is_nil(title), do: first_prompt(opening)),
          source_path: path,
          model: model(last),
-         updated_at: stat.mtime,
          stamp: stamp(stat),
          source: origin(rows)
        }}
@@ -282,6 +289,21 @@ defmodule FermixCore.Coding.Executor.Transcript do
       {:error, :partial}
     end
   end
+
+  # When the session was last worked in: the time of its newest dated record.
+  # Claude Code also writes undated ones, and touches the file, when the
+  # session is only opened or closed. An end of the file that dates none,
+  # such as inside a long reply, says no more than the file does; a date from
+  # its opening would be the session's oldest.
+  defp active_at(last, written), do: min(Enum.find_value(last, written, &dated/1), written)
+
+  defp dated(%{"timestamp" => text}) when is_binary(text) do
+    with {:ok, at, _offset} <- DateTime.from_iso8601(text),
+         do: DateTime.to_unix(at),
+         else: (_ -> nil)
+  end
+
+  defp dated(_row), do: nil
 
   # The title of the first prompt that holds words of the owner's to show.
   defp first_prompt(rows) do

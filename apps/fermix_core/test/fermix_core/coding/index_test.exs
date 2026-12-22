@@ -15,7 +15,9 @@ defmodule FermixCore.Coding.IndexTest do
     project = Path.join(root, "checkout")
     File.mkdir_p!(Path.join(dir, "project"))
     File.mkdir_p!(Path.join(project, ".git"))
-    store = CodingStore.start!()
+    # The computer's one clock: the store reads the same one as the index.
+    clock = start_supervised!({Agent, fn -> System.os_time(:second) end})
+    store = CodingStore.start!(clock: fn -> Agent.get(clock, & &1) end)
     {:ok, id} = MachineStore.operation(:executor_id, server: store)
 
     source = %{
@@ -47,8 +49,6 @@ defmodule FermixCore.Coding.IndexTest do
         do: {:error, :rpc_rejected},
         else: Discovery.batch(s, server, &Sources.claude_page(s, &1, [], options))
     end
-
-    clock = start_supervised!({Agent, fn -> System.os_time(:second) end})
 
     index_opts = [
       name: nil,
@@ -203,6 +203,40 @@ defmodule FermixCore.Coding.IndexTest do
     assert_receive {:reported, ^scope, {:ok, %{changed: 1, outcomes: 0}}}
     assert [%{revision: next}] = list(ctx)
     assert next == revision + 1
+  end
+
+  test "a session another app only opened or closed keeps its place, and one it works in moves",
+       ctx do
+    s = ctx.source
+    now = Agent.get(ctx.clock, & &1)
+    worked = now - 7_200
+    assert :ok = Index.activate(signed_in(s), ctx.index)
+    assert_receive {:reported, ^s, {:ok, %{changed: 0}}}
+    File.write!(file(ctx), dated(ctx, worked))
+    Index.hint(ctx.index, s, file(ctx))
+    assert_receive {:reported, ^s, {:ok, %{changed: 1}}}, 10_000
+    assert [%{updated_at: ^worked, activity: "idle"}] = before = list(ctx)
+
+    File.write!(file(ctx), ~s({"type":"cost-state","sessionId":"#{@id}"}\n), [:append])
+    Index.hint(ctx.index, s, file(ctx))
+    assert_receive {:reported, ^s, {:ok, %{changed: 0}}}, 10_000
+    assert list(ctx) == before
+
+    File.write!(file(ctx), dated(ctx, now), [:append])
+    Index.hint(ctx.index, s, file(ctx))
+    assert_receive {:reported, ^s, {:ok, %{changed: 1}}}, 10_000
+    assert [%{updated_at: ^now, activity: "open_elsewhere"}] = list(ctx)
+  end
+
+  defp dated(ctx, at) do
+    at = at |> DateTime.from_unix!() |> DateTime.to_iso8601()
+
+    ctx
+    |> initial()
+    |> Jason.decode!()
+    |> Map.put("timestamp", at)
+    |> Jason.encode!()
+    |> Kernel.<>("\n")
   end
 
   test "a minute's end the store could not take stays for the next end to cover", ctx do

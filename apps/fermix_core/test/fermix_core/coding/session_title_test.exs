@@ -357,7 +357,9 @@ defmodule FermixCore.Coding.SessionTitleTest do
   # names that process where it read the live list while it was there. After
   # a long turn the end of the file no longer holds its prompt, and a look
   # names none. A terminal may have used the session in those ten minutes:
-  # its prompt is then the last one, and no more was asked since.
+  # its prompt is then the last one, and no more was asked since. Most of
+  # those records carry no date, so the file is newer than its last dated one.
+  # Only a full scan says when it read the list.
   for {look, holder, order} <- [
         {"the watcher", nil, :seen_first},
         {"the watcher", nil, :closed_first},
@@ -365,8 +367,9 @@ defmodule FermixCore.Coding.SessionTitleTest do
         {"a full scan", "external", :closed_first}
       ],
       last <- ["prompt-1", "prompt-9"],
-      named <- [true, false] do
-    test "what Claude Code writes as Fermix closes it is no other app's write through #{look}, #{order}, after #{last}, named: #{named}",
+      named <- [true, false],
+      dated <- [true, false] do
+    test "what Claude Code writes as Fermix closes it is no other app's write through #{look}, #{order}, after #{last}, named: #{named}, dated: #{dated}",
          ctx do
       id = rested(ctx)
       last = unquote(last)
@@ -375,8 +378,10 @@ defmodule FermixCore.Coding.SessionTitleTest do
       before = shown(ctx)
       closing(ctx, id)
       at = System.os_time(:second)
-      fields = %{native_turn: if(unquote(named), do: last), updated_at: at}
-      row = entry(ctx, Map.merge(fields, %{holder: unquote(holder), listed_at: at}))
+      fields = %{native_turn: if(unquote(named), do: last), updated_at: at, written_at: at}
+      fields = if unquote(dated), do: fields, else: %{fields | updated_at: 7}
+      listed = if unquote(holder), do: at
+      row = entry(ctx, Map.merge(fields, %{holder: unquote(holder), listed_at: listed}))
       steps = [fn -> assert({:ok, 0} = seen(ctx, row)) end, fn -> closed(ctx, id) end]
       steps = if unquote(order) == :seen_first, do: steps, else: Enum.reverse(steps)
       Enum.each(steps, & &1.())
@@ -384,6 +389,63 @@ defmodule FermixCore.Coding.SessionTitleTest do
       assert {:ok, nil} = catalog(ctx, {:writes, at})
       assert {:ok, []} = catalog(ctx, {:lapse, at, at + 60})
       assert shown(ctx) == before
+    end
+  end
+
+  # The file's time says whose write a look saw, and its newest dated record
+  # how late the session was worked in: opened or closed in a terminal, with
+  # nothing asked, it has a new file time and an old last record.
+  test "a terminal that only opened a session Fermix ran leaves its row as it is", ctx do
+    unloaded(ctx)
+    before = shown(ctx)
+    assert %{activity: "idle"} = before
+    opened = %{native_turn: "prompt-1", holder: nil, updated_at: 7, written_at: ctx.now}
+    assert {:ok, 0} = seen(ctx, entry(ctx, opened))
+    assert shown(ctx) == before
+    assert {:ok, nil} = catalog(ctx, {:writes, ctx.now})
+
+    assert {:ok, _} = seen(ctx, entry(ctx, %{opened | updated_at: ctx.now}))
+    assert %{activity: "open_elsewhere"} = shown(ctx)
+  end
+
+  test "a terminal that only opened a free session leaves its time and starts no minute", ctx do
+    {id, _cursor} = listed(ctx, entry(ctx, %{title: "Count the apples"}))
+    before = shown(ctx)
+    assert %{updated_at: 5, activity: "idle"} = before
+    opened = %{title: "Count the apples", holder: nil, updated_at: 5, written_at: ctx.now}
+    assert {:ok, 1} = seen(ctx, entry(ctx, opened))
+    # The terminal may still have it, which the next list of live ones tells.
+    assert {:ok, %{holder: "unknown"}} = catalog(ctx, {:open, ctx.source, id})
+    assert shown(ctx) == %{before | revision: before.revision + 1}
+    assert {:ok, nil} = catalog(ctx, {:writes, ctx.now})
+  end
+
+  test "a title Claude Code writes long after its last dated record is Fermix's until the file's time",
+       ctx do
+    kept(ctx)
+    before = shown(ctx)
+    late = titled(ctx, 7, %{holder: nil, written_at: ctx.now})
+    assert {:ok, 1} = seen(ctx, late)
+    assert {:ok, 0} = seen(ctx, %{late | updated_at: ctx.now + 5, written_at: ctx.now + 5})
+    assert shown(ctx) == %{before | title: "Apple totals"}
+    assert {:ok, nil} = catalog(ctx, {:writes, ctx.now + 5})
+  end
+
+  # Records the CLI adds as it takes the name end a few seconds after it; a
+  # file written later than that has been in another app since.
+  for {written, holder, moved} <- [{5, "idle", false}, {6, "unknown", true}] do
+    test "a file written #{written} s after Fermix named a free session leaves it #{holder}",
+         ctx do
+      {id, _cursor} = listed(ctx, entry(ctx, %{title: "Count the apples"}))
+      name = %{"task_id" => id, "expected_rev" => shown(ctx).revision, "title" => "Orchard"}
+      assert {:ok, _} = catalog(ctx, {:renamed, ctx.source, name})
+      %{updated_at: at} = shown(ctx)
+
+      row = %{title: "Orchard", holder: nil, updated_at: ctx.now + 2}
+      row = entry(ctx, Map.put(row, :written_at, ctx.now + unquote(written)))
+      assert {:ok, _} = seen(ctx, row)
+      assert {:ok, %{holder: unquote(holder)}} = catalog(ctx, {:open, ctx.source, id})
+      assert shown(ctx).updated_at == if(unquote(moved), do: ctx.now + 2, else: at)
     end
   end
 

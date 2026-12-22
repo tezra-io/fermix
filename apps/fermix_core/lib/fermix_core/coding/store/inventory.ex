@@ -316,11 +316,13 @@ defmodule FermixCore.Coding.Store.Inventory do
 
   defp observed(conn, row, task, thread, role, now) do
     with {:ok, 0} <- own_observation(conn, row, thread),
-         {:ok, before} <- shown(conn, task, thread, now),
+         {:ok, {last, before}} <- shown(conn, task, thread, now),
          :ok <- update_thread(conn, row, thread),
          :ok <- Segments.observe(conn, task, thread, row),
-         {:ok, current} <- shown(conn, task, thread, now) do
-      update_task(conn, row, task, role, before != current)
+         {:ok, {_at, current}} <- shown(conn, task, thread, now),
+         {:ok, n} <- update_task(conn, row, task, role, before != current),
+         :ok <- worked(conn, row, task, role, last) do
+      {:ok, n}
     else
       {:ok, 1} -> released(conn, row, task, thread)
       {:error, why} -> {:error, why}
@@ -390,7 +392,7 @@ defmodule FermixCore.Coding.Store.Inventory do
     DB.execute_changes(conn, sql, [
       title,
       bool(row[:generated]),
-      row.updated_at,
+      written_at(row),
       task,
       thread,
       row[:native_turn],
@@ -408,20 +410,26 @@ defmodule FermixCore.Coding.Store.Inventory do
   defp own_observation(conn, row, thread) do
     sql = """
     UPDATE coding_threads SET source_path=COALESCE(?1,source_path),fingerprint=?2,
-      observed_at=CASE WHEN #{closing("?3")} THEN observed_at ELSE MAX(COALESCE(observed_at,0),?3) END
+      observed_at=CASE WHEN #{closing("?3")} THEN observed_at ELSE MAX(COALESCE(observed_at,0),?8) END
     WHERE thread_id=?4 AND #{own_write("?6", "?5", "?3", "?7")}
     """
 
     DB.execute_changes(conn, sql, [
       row[:source_path],
       fingerprint(row),
-      row.updated_at,
+      written_at(row),
       thread,
       row[:holder] || "unknown",
       row[:native_turn],
-      row[:listed_at]
+      row[:listed_at],
+      row.updated_at
     ])
   end
+
+  # When the file was last written, which says whose write a look saw. A
+  # Claude Code session's own time (`updated_at`) is its newest dated
+  # record's: it also writes undated ones as it opens and closes one.
+  defp written_at(row), do: Map.get(row, :written_at, row.updated_at)
 
   # Whether a look at a thread saw what Fermix's own turn or process wrote,
   # as SQL over the parameters that hold the look's latest native turn, its
@@ -468,7 +476,7 @@ defmodule FermixCore.Coding.Store.Inventory do
   defp update_thread(conn, row, thread) do
     named = """
     SELECT 1 FROM coding_tasks n WHERE n.task_id=coding_threads.task_id
-      AND ?1<=n.renamed_at+#{Pages.own_tail_s()}
+      AND ?9<=n.renamed_at+#{Pages.own_tail_s()}
     """
 
     unsaid = "?2 IS NULL AND (holder='external' OR (holder='idle' AND EXISTS (#{named})))"
@@ -490,23 +498,25 @@ defmodule FermixCore.Coding.Store.Inventory do
       fingerprint(row),
       row[:model],
       thread,
-      row[:listed_at]
+      row[:listed_at],
+      written_at(row)
     ])
   end
 
-  # What a row shows of a session besides its title, archive and time: its
-  # hold, model, the minute of another app's writes and its turns. A growth
-  # that changes none of these keeps the thread current and no revision.
+  # When a session was last worked in, as the last look had it, and what its
+  # row shows besides its title, archive and time: its hold, model, the minute
+  # of another app's writes and its turns. A growth that changes none of these
+  # keeps the thread current and no revision.
   defp shown(conn, task, thread, now) do
     sql = """
-    SELECT h.holder,h.quiet,h.model,#{Pages.written()},
+    SELECT h.observed_at,h.holder,h.quiet,h.model,#{Pages.written()},
       (SELECT MAX(seq) FROM coding_turns WHERE task_id=t.task_id),
       (SELECT native_turn IS NOT NULL FROM coding_turns WHERE task_id=t.task_id ORDER BY seq DESC LIMIT 1)
     FROM coding_tasks t JOIN coding_threads h ON h.thread_id=?3 WHERE t.task_id=?2
     """
 
     case DB.query_all(conn, sql, [now, task, thread]) do
-      {:ok, [values]} -> {:ok, values}
+      {:ok, [[at | values]]} -> {:ok, {at, values}}
       {:ok, []} -> {:error, :invalid_session}
       {:error, reason} -> {:error, reason}
     end
@@ -519,7 +529,7 @@ defmodule FermixCore.Coding.Store.Inventory do
   # gave it, or of a title it made for a session Fermix runs (`renamed_at`),
   # moves no time.
   defp update_task(conn, row, task, "primary", moved) do
-    renamed = "(renamed_at IS NOT NULL AND ?2<=renamed_at+#{Pages.own_tail_s()})"
+    renamed = "(renamed_at IS NOT NULL AND ?6<=renamed_at+#{Pages.own_tail_s()})"
 
     sql = """
     UPDATE coding_tasks SET title=#{@title},revision=revision+1,
@@ -529,15 +539,28 @@ defmodule FermixCore.Coding.Store.Inventory do
       OR title IS NOT #{@title} OR archived IS NOT #{@archived})
     """
 
-    params = [row[:title], row.updated_at, bool(row[:archived]), task, bool(moved)]
+    params = [
+      row[:title],
+      row.updated_at,
+      bool(row[:archived]),
+      task,
+      bool(moved),
+      written_at(row)
+    ]
 
-    with {:ok, n} <- DB.execute_changes(conn, sql, params),
-         :ok <- capture(conn, task, row),
-         do: {:ok, n}
+    DB.execute_changes(conn, sql, params)
   end
 
   defp update_task(conn, _row, task, _role, true), do: bump(conn, task)
   defp update_task(_conn, _row, _task, _role, false), do: {:ok, 0}
+
+  # A project brief waits for new work. A look that found the session no later
+  # than the last one, such as after a terminal only opened it, brings none.
+  defp worked(conn, %{updated_at: at} = row, task, "primary", last)
+       when is_nil(last) or at > last,
+       do: capture(conn, task, row)
+
+  defp worked(_conn, _row, _task, _role, _last), do: :ok
 
   defp capture(conn, task, row) do
     event = %{observed: "The provider saved new session activity.", agent: row[:title]}
