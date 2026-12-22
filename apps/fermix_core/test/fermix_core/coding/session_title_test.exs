@@ -3,19 +3,22 @@ defmodule FermixCore.Coding.SessionTitleTest do
   The title a session's row shows as the computer reads the session again:
   its CLI's own, its first prompt's when the CLI gave none, a stand-in when
   there is no prompt either, and the title Claude Code makes for a session
-  Fermix runs, however late it lands.
+  Fermix runs, however late it lands. What Claude Code writes as Fermix
+  closes it changes nothing the row shows.
   """
   use ExUnit.Case, async: true
 
+  alias Exqlite.Sqlite3
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.Workspace
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
 
-  setup do
+  setup context do
     # A turn ends by the computer's clock. The store reads an hour later, so
-    # what is written then is long after any turn here.
-    now = System.os_time(:second) + 3600
+    # what is written then is long after any turn here. A test of the minute
+    # a close falls in reads at the clock the close is recorded by.
+    now = System.os_time(:second) + Map.get(context, :ahead_s, 3600)
     store = CodingStore.start!(clock: fn -> now end)
     {:ok, executor} = MachineStore.operation(:executor_id, server: store)
     folder = SafeRm.make_tmp_dir!("code-titles")
@@ -140,8 +143,38 @@ defmodule FermixCore.Coding.SessionTitleTest do
   # A session Fermix ran and has unloaded since.
   defp unloaded(ctx) do
     {id, _cursor} = kept(ctx)
+    closed(ctx, id)
+  end
+
+  defp closed(ctx, id) do
+    assert {:ok, :released} = machine(ctx, {:reaped, thread(ctx, id), "lease", "worker", 4242})
+  end
+
+  defp closing(ctx, id),
+    do: assert({:ok, :closing} = machine(ctx, {:closing, thread(ctx, id), "lease"}))
+
+  defp thread(ctx, id) do
     assert {:ok, %{thread_id: thread}} = catalog(ctx, {:open, ctx.source, id})
-    assert {:ok, _} = machine(ctx, {:reaped, thread, "lease", "worker", 4242})
+    thread
+  end
+
+  # A kept session whose turn ended ten minutes ago.
+  defp rested(ctx) do
+    {id, _cursor} = kept(ctx)
+
+    write(ctx, """
+    UPDATE coding_turns SET ended_at=ended_at-600;
+    UPDATE coding_tasks SET updated_at=updated_at-600;
+    UPDATE coding_threads SET observed_at=observed_at-600;
+    """)
+
+    id
+  end
+
+  defp write(ctx, sql) do
+    {:ok, conn} = Sqlite3.open(:sys.get_state(ctx.store).path, mode: :readwrite)
+    :ok = Sqlite3.execute(conn, sql)
+    :ok = Sqlite3.close(conn)
   end
 
   # What a look reads once Claude Code wrote its own title at `at`.
@@ -316,6 +349,250 @@ defmodule FermixCore.Coding.SessionTitleTest do
     named = titled(ctx, ctx.now, %{title: "Orchard", generated: false, holder: nil})
     assert {:ok, 1} = seen(ctx, named)
     assert %{title: "Orchard", activity: "open_elsewhere"} = shown(ctx)
+  end
+
+  # Fermix closes a session it kept ten minutes, and Claude Code writes its
+  # last records there as it goes. The watcher's look names no holder and can
+  # come before the store learns the process is gone or after; a full scan's
+  # names that process where it read the live list while it was there. After
+  # a long turn the end of the file no longer holds its prompt, and a look
+  # names none. A terminal may have used the session in those ten minutes:
+  # its prompt is then the last one, and no more was asked since.
+  for {look, holder, order} <- [
+        {"the watcher", nil, :seen_first},
+        {"the watcher", nil, :closed_first},
+        {"a full scan", "external", :seen_first},
+        {"a full scan", "external", :closed_first}
+      ],
+      last <- ["prompt-1", "prompt-9"],
+      named <- [true, false] do
+    test "what Claude Code writes as Fermix closes it is no other app's write through #{look}, #{order}, after #{last}, named: #{named}",
+         ctx do
+      id = rested(ctx)
+      last = unquote(last)
+      earlier = entry(ctx, %{native_turn: last, updated_at: 7, holder: nil})
+      if last == "prompt-9", do: assert({:ok, 1} = seen(ctx, earlier))
+      before = shown(ctx)
+      closing(ctx, id)
+      at = System.os_time(:second)
+      fields = %{native_turn: if(unquote(named), do: last), updated_at: at}
+      row = entry(ctx, Map.merge(fields, %{holder: unquote(holder), listed_at: at}))
+      steps = [fn -> assert({:ok, 0} = seen(ctx, row)) end, fn -> closed(ctx, id) end]
+      steps = if unquote(order) == :seen_first, do: steps, else: Enum.reverse(steps)
+      Enum.each(steps, & &1.())
+
+      assert {:ok, nil} = catalog(ctx, {:writes, at})
+      assert {:ok, []} = catalog(ctx, {:lapse, at, at + 60})
+      assert shown(ctx) == before
+    end
+  end
+
+  test "a prompt another app sends as Fermix closes the session is that app's write", ctx do
+    id = rested(ctx)
+    before = shown(ctx)
+    closing(ctx, id)
+    at = System.os_time(:second)
+    row = entry(ctx, %{native_turn: "prompt-9", updated_at: at, holder: nil})
+    assert {:ok, 1} = seen(ctx, row)
+    closed(ctx, id)
+    assert %{updated_at: ^at, revision: rev} = shown(ctx)
+    assert rev == before.revision + 1
+    assert {:ok, due} = catalog(ctx, {:writes, at})
+    assert due == at + 60
+  end
+
+  # The list says another app works in the session until that app's minute
+  # ends. A close in that minute, recorded first or only seen done, neither
+  # ends it early, which no row change would tell, nor starts another.
+  for recorded <- [true, false] do
+    @tag ahead_s: 0
+    test "a close leaves another app's minute to end as any does, recorded: #{recorded}", ctx do
+      id = rested(ctx)
+      wrote = ctx.now - 20
+
+      assert {:ok, 1} =
+               seen(ctx, entry(ctx, %{native_turn: "prompt-9", updated_at: wrote, holder: nil}))
+
+      before = shown(ctx)
+      assert %{activity: "open_elsewhere", updated_at: ^wrote} = before
+
+      if unquote(recorded) do
+        closing(ctx, id)
+        at = System.os_time(:second)
+        assert {:ok, 0} = seen(ctx, entry(ctx, %{native_turn: nil, updated_at: at, holder: nil}))
+      end
+
+      closed(ctx, id)
+      assert shown(ctx) == before
+      assert {:ok, due} = catalog(ctx, {:writes, ctx.now})
+      assert due == wrote + 60
+      assert {:ok, [%{changed: 1}]} = catalog(ctx, {:lapse, ctx.now, due})
+      assert %{updated_at: ^wrote, revision: rev} = shown(ctx)
+      assert rev == before.revision + 1
+    end
+  end
+
+  @tag ahead_s: 0
+  test "a process seen gone as another app's minute runs out leaves that minute its end", ctx do
+    id = rested(ctx)
+    wrote = ctx.now - 60
+    row = entry(ctx, %{native_turn: "prompt-9", updated_at: wrote, holder: nil})
+    assert {:ok, 1} = seen(ctx, row)
+    before = shown(ctx)
+    closed(ctx, id)
+    assert {:ok, [%{changed: 1}]} = catalog(ctx, {:lapse, ctx.now - 1, ctx.now})
+    assert shown(ctx).revision == before.revision + 1
+  end
+
+  # The exact seconds: a turn that ended at 1000, a close recorded at 2000
+  # and seen done at 2010.
+  for {at, moved} <- [{1005, 0}, {1006, 1}, {1999, 1}, {2000, 0}, {2015, 0}, {2016, 1}] do
+    test "a write at #{at} that names no prompt moves the row #{moved} times", ctx do
+      kept(ctx)
+      write(ctx, "UPDATE coding_turns SET ended_at=1000; UPDATE coding_tasks SET updated_at=900;")
+      write(ctx, "UPDATE coding_threads SET closing_at=2000,closed_at=2010;")
+      row = entry(ctx, %{native_turn: nil, updated_at: unquote(at), holder: nil})
+      assert {:ok, unquote(moved)} = seen(ctx, row)
+    end
+  end
+
+  # A close whose process was never seen gone, or only at the next start,
+  # still ends: Fermix waits half a minute for a process to go.
+  for closed <- ["NULL", "90000"], {at, moved} <- [{2035, 0}, {2036, 1}] do
+    test "a close recorded at 2000 and seen done at #{closed} moves the row #{moved} times by a write at #{at}",
+         ctx do
+      kept(ctx)
+      write(ctx, "UPDATE coding_turns SET ended_at=1000; UPDATE coding_tasks SET updated_at=900;")
+      write(ctx, "UPDATE coding_threads SET closing_at=2000,closed_at=#{unquote(closed)};")
+      row = entry(ctx, %{native_turn: nil, updated_at: unquote(at), holder: nil})
+      assert {:ok, unquote(moved)} = seen(ctx, row)
+    end
+  end
+
+  test "what the CLI wrote as it ended by itself opens no minute, seen before its process is",
+       ctx do
+    id = rested(ctx)
+    before = shown(ctx)
+    at = System.os_time(:second)
+    row = entry(ctx, %{native_turn: "prompt-1", updated_at: at, holder: nil})
+    assert {:ok, 0} = seen(ctx, row)
+    closed(ctx, id)
+    assert {:ok, nil} = catalog(ctx, {:writes, at})
+    assert {:ok, []} = catalog(ctx, {:lapse, at, at + 60})
+    assert shown(ctx) == before
+  end
+
+  # Fermix's own prompt is the last, so only the time says who wrote. A
+  # process that ended by itself is only seen gone, at `closed`.
+  for {closed, after_s, minute} <- [
+        {false, 5, false},
+        {false, 6, true},
+        {true, 5, false},
+        {true, 6, true}
+      ] do
+    test "a write #{after_s} s after Fermix's last opens a minute: #{minute}, its process seen gone: #{closed}",
+         ctx do
+      kept(ctx)
+      at = ctx.now - 30
+
+      last =
+        if unquote(closed), do: "coding_threads SET closed_at", else: "coding_turns SET ended_at"
+
+      write(ctx, "UPDATE #{last}=#{at - unquote(after_s)};")
+      row = entry(ctx, %{native_turn: "prompt-1", updated_at: at, holder: nil})
+      assert {:ok, 0} = seen(ctx, row)
+      assert {:ok, due} = catalog(ctx, {:writes, ctx.now})
+      assert is_integer(due) == unquote(minute)
+    end
+  end
+
+  test "a live list read before Fermix closed a session names Fermix's own process, a later one another app's",
+       ctx do
+    id = rested(ctx)
+    read_at = System.os_time(:second)
+    closed(ctx, id)
+    live = %{"native-1" => :working}
+    assert {:ok, []} = catalog(ctx, {:holders, ctx.source, live, read_at})
+    assert %{activity: "idle"} = shown(ctx)
+    assert {:ok, [^id]} = catalog(ctx, {:holders, ctx.source, live, ctx.now})
+    assert %{activity: "open_elsewhere"} = shown(ctx)
+  end
+
+  test "a full scan that read the live list after Fermix closed a session names another app's hold",
+       ctx do
+    id = rested(ctx)
+    closing(ctx, id)
+    at = System.os_time(:second)
+    closed(ctx, id)
+    row = entry(ctx, %{native_turn: nil, updated_at: at, holder: "external", listed_at: ctx.now})
+    assert {:ok, 1} = seen(ctx, row)
+    assert %{activity: "open_elsewhere"} = shown(ctx)
+  end
+
+  # The file grew more than a look reads of its end while Fermix kept the
+  # session: a prompt may be in what the look did not read, and is not
+  # Fermix's.
+  test "a write that names no prompt before Fermix closes the session is another app's", ctx do
+    id = rested(ctx)
+    at = System.os_time(:second)
+    before = shown(ctx)
+    look = &entry(ctx, %{native_turn: &1, updated_at: at, holder: nil})
+    assert {:ok, 0} = seen(ctx, look.("prompt-1"))
+    assert shown(ctx) == before
+    assert {:ok, 1} = seen(ctx, look.(nil))
+    assert shown(ctx).revision == before.revision + 1
+    assert {:error, :stale_generation} = machine(ctx, {:closing, thread(ctx, id), "other"})
+  end
+
+  # What a long turn wrote last can be looked at once the turn has ended.
+  test "the end of a long turn, which names no prompt, is Fermix's own", ctx do
+    kept(ctx)
+    before = shown(ctx)
+    ended = before.updated_at
+    assert {:ok, 0} = seen(ctx, entry(ctx, %{native_turn: nil, updated_at: ended, holder: nil}))
+    assert shown(ctx) == before
+  end
+
+  # A computer that stopped learns only at its next start that the process is
+  # gone, after another app may have used the session, in a turn long enough
+  # that the end of the file names no prompt.
+  for prompt <- ["prompt-9", nil] do
+    test "a write by another app before the store learned of the close moves the session's time, prompt #{inspect(prompt)}",
+         ctx do
+      id = rested(ctx)
+      at = System.os_time(:second)
+      before = shown(ctx)
+      closed(ctx, id)
+      row = entry(ctx, %{native_turn: unquote(prompt), updated_at: at, holder: nil})
+      assert {:ok, 1} = seen(ctx, row)
+      assert %{updated_at: ^at, revision: rev} = shown(ctx)
+      assert rev == before.revision + 1
+    end
+  end
+
+  test "a write that names no prompt is another app's after that app's prompt or well after the close",
+       ctx do
+    id = rested(ctx)
+    at = System.os_time(:second)
+    unnamed = &entry(ctx, %{native_turn: nil, updated_at: &1, holder: nil})
+
+    assert {:ok, 1} =
+             seen(ctx, entry(ctx, %{native_turn: "prompt-9", updated_at: 7, holder: nil}))
+
+    assert {:ok, 1} = seen(ctx, unnamed.(at))
+    assert %{updated_at: ^at} = shown(ctx)
+    closed(ctx, id)
+    assert {:ok, 1} = seen(ctx, unnamed.(ctx.now))
+    assert %{updated_at: last, activity: "open_elsewhere"} = shown(ctx)
+    assert last == ctx.now
+  end
+
+  test "a write that names no prompt well after Fermix closed the session is another app's",
+       ctx do
+    unloaded(ctx)
+    assert {:ok, 1} = seen(ctx, entry(ctx, %{native_turn: nil, updated_at: ctx.now, holder: nil}))
+    assert %{updated_at: last, activity: "open_elsewhere"} = shown(ctx)
+    assert last == ctx.now
   end
 
   test "a title that lands after the owner named the session changes nothing", ctx do

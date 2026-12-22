@@ -1,5 +1,6 @@
 defmodule FermixCore.Coding.SourcesTest do
   use ExUnit.Case, async: true
+  alias Exqlite.Sqlite3
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Sources
   alias FermixCore.Coding.Executor.Transcript
@@ -302,6 +303,24 @@ defmodule FermixCore.Coding.SourcesTest do
     assert {:ok, %{native_turn: "second"}} = Transcript.header(ctx.transcript)
   end
 
+  # A turn that wrote more than the last window hides its own prompt there.
+  test "a Claude header names no turn when what it reads of the end holds no prompt", ctx do
+    user = Jason.decode!(user(ctx))
+    result = %{"type" => "tool_result", "content" => String.duplicate("a", 140_000)}
+    reply = Map.merge(user, %{"uuid" => "tool", "message" => %{"content" => [result]}})
+    title = %{"type" => "ai-title", "aiTitle" => "Apples", "sessionId" => @id}
+    prompts = [Map.put(user, "uuid", "first"), Map.put(user, "uuid", "second")]
+    write = &File.write!(ctx.transcript, Enum.map(&1, fn row -> [Jason.encode!(row), "\n"] end))
+
+    write.(prompts ++ [reply, title])
+    assert {:ok, %{native_turn: nil, title: "Apples"}} = Transcript.header(ctx.transcript)
+    # The end is inside one record.
+    write.(prompts ++ [reply])
+    assert {:ok, %{native_turn: nil}} = Transcript.header(ctx.transcript)
+    write.(prompts ++ [reply, Map.put(user, "uuid", "third")])
+    assert {:ok, %{native_turn: "third"}} = Transcript.header(ctx.transcript)
+  end
+
   test "only native file identity is trusted and title reads stay bounded", ctx do
     File.write!(ctx.transcript, user(ctx) <> String.duplicate("x", 2_000_000) <> "\n")
     assert {:ok, %{native_id: @id, read_bytes: n}} = Transcript.header(ctx.transcript)
@@ -496,6 +515,27 @@ defmodule FermixCore.Coding.SourcesTest do
 
     assert %{"First" => %{holder: "external"}, "Second, renamed" => %{holder: "idle"}} =
              rows(store, ctx)
+  end
+
+  # The scan reads the list once and then every transcript, so a session can
+  # close in between: the list still names the process Fermix closed.
+  test "a full scan whose list was read before Fermix closed a session leaves its hold alone",
+       ctx do
+    File.write!(ctx.transcript, titled(ctx, @id, "First"))
+    {store, list, opts} = scanning(ctx)
+    assert {:ok, %{changed: 1}} = Sources.scan(ctx.source, store, opts)
+
+    File.write!(ctx.transcript, custom_title(@id, "Second"), [:append])
+    File.write!(list, Jason.encode!([%{"sessionId" => @id, "pid" => 321, "status" => "busy"}]))
+    {:ok, conn} = Sqlite3.open(:sys.get_state(store).path, mode: :readwrite)
+    :ok = Sqlite3.execute(conn, "UPDATE coding_threads SET closed_at=4102444800")
+    :ok = Sqlite3.close(conn)
+
+    read_at = &Keyword.put(opts, :clock, fn -> &1 end)
+    assert {:ok, _} = Sources.scan(ctx.source, store, read_at.(4_102_444_800))
+    assert %{"Second" => %{holder: "idle"}} = rows(store, ctx)
+    assert {:ok, %{changed: 1}} = Sources.scan(ctx.source, store, read_at.(4_102_444_801))
+    assert %{"Second" => %{holder: "external"}} = rows(store, ctx)
   end
 
   test "a session whose folder could not be found is looked at again by each full scan until it is",

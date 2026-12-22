@@ -14,6 +14,8 @@ defmodule FermixCore.Coding.Store.Inventory do
   @gone [:folder_unavailable, :protected_root, :invalid_folder]
   # A session that keeps growing moves its row's time at most this often.
   @heartbeat_s 60
+  # The longest Fermix waits for a process it closes to end (`Execution`).
+  @close_s 30
   # A session Fermix keeps loaded after its turn is Fermix's until it
   # unloads, its next turn's start included, and one whose writer is fenced
   # until the fence check proves its process gone: its own process is what
@@ -28,6 +30,11 @@ defmodule FermixCore.Coding.Store.Inventory do
   SELECT native_turn FROM coding_turns WHERE task_id=coding_threads.task_id
     AND thread_id=coding_threads.thread_id AND intent!='external' AND native_turn IS NOT NULL
     ORDER BY seq DESC LIMIT 1
+  """
+  # The latest native turn known on a thread, whoever ran it.
+  @last_turn """
+  SELECT native_turn FROM coding_turns WHERE task_id=coding_threads.task_id
+    AND thread_id=coding_threads.thread_id AND native_turn IS NOT NULL ORDER BY seq DESC LIMIT 1
   """
   @title "CASE WHEN named=1 THEN title ELSE COALESCE(?1,title) END"
   @archived "CASE WHEN membership='discovered' THEN ?3 ELSE archived END"
@@ -302,8 +309,10 @@ defmodule FermixCore.Coding.Store.Inventory do
     end
   end
 
-  # What makes a row news of its session: where its title came from does not.
-  defp fingerprint(row), do: Protocol.digest(Map.drop(row, [:prompt_title, :generated]))
+  # What makes a row news of its session: where its title came from and when
+  # the list that names its holder was read do not.
+  defp fingerprint(row),
+    do: Protocol.digest(Map.drop(row, [:prompt_title, :generated, :listed_at]))
 
   defp observed(conn, row, task, thread, role, now) do
     with {:ok, 0} <- own_observation(conn, row, thread),
@@ -369,16 +378,13 @@ defmodule FermixCore.Coding.Store.Inventory do
   # the session keeps its revision. One Claude Code made (`generated`) is the
   # agent answering Fermix, so its write, the first time one is seen or
   # whenever it says something new, is Fermix's own (`renamed_at`). In a
-  # session another app holds, the title is that app's write. A look that
-  # names a holder where Fermix's own process has the session (`@held`) saw
-  # that process, as `update_thread/3` reads it too.
+  # session another app holds, the title is that app's write (`own_write/3`).
   defp own_title(conn, %{title: title} = row, task, thread, "primary") when is_binary(title) do
     sql = """
     UPDATE coding_tasks SET title=?1,
       renamed_at=CASE WHEN ?2 THEN MAX(COALESCE(renamed_at,0),?3) ELSE renamed_at END
     WHERE task_id=?4 AND named=0 AND (title!=?1 OR (?2 AND renamed_at IS NULL))
-      AND EXISTS (SELECT 1 FROM coding_threads WHERE thread_id=?5 AND (holder='managed' OR
-        (holder!='external' AND ?6=(#{@own_turn}) AND (?7!='external' OR EXISTS (#{@held})))))
+      AND EXISTS (SELECT 1 FROM coding_threads WHERE thread_id=?5 AND #{own_write("?6", "?7", "?3", "?8")})
     """
 
     DB.execute_changes(conn, sql, [
@@ -388,21 +394,22 @@ defmodule FermixCore.Coding.Store.Inventory do
       task,
       thread,
       row[:native_turn],
-      row[:holder] || "unknown"
+      row[:holder] || "unknown",
+      row[:listed_at]
     ])
   end
 
   defp own_title(_conn, _row, _task, _thread, _role), do: {:ok, 0}
 
   # A watcher can see a provider's file before or after the driver's
-  # terminal event. Only the driver owns its turn, policy and model.
-  # A late observation is correlated by native turn ID, never by time.
+  # terminal event. Only the driver owns its turn, policy and model. What a
+  # close wrote leaves the time of the last write before it, so a minute of
+  # another app's writes the row shows ends as any does.
   defp own_observation(conn, row, thread) do
     sql = """
     UPDATE coding_threads SET source_path=COALESCE(?1,source_path),fingerprint=?2,
-      observed_at=MAX(COALESCE(observed_at,0),?3)
-    WHERE thread_id=?4 AND (holder='managed' OR
-      (holder!='external' AND ?5!='external' AND ?6=(#{@own_turn})))
+      observed_at=CASE WHEN #{closing("?3")} THEN observed_at ELSE MAX(COALESCE(observed_at,0),?3) END
+    WHERE thread_id=?4 AND #{own_write("?6", "?5", "?3", "?7")}
     """
 
     DB.execute_changes(conn, sql, [
@@ -411,14 +418,53 @@ defmodule FermixCore.Coding.Store.Inventory do
       row.updated_at,
       thread,
       row[:holder] || "unknown",
-      row[:native_turn]
+      row[:native_turn],
+      row[:listed_at]
     ])
+  end
+
+  # Whether a look at a thread saw what Fermix's own turn or process wrote,
+  # as SQL over the parameters that hold the look's latest native turn, its
+  # holder, the file's time and when the list naming the holder was read.
+  # The turn says so, however late the write. A look that names none, the end
+  # of a long turn, says nothing of a new one: where the newest turn known is
+  # Fermix's, the write is Fermix's as that turn ends. As Fermix closes its
+  # process, a look that names no turn or only the last one known, whoever's,
+  # saw no one ask for more, so the write is that close's. A look that names
+  # a holder where Fermix's own process has or had the session saw that
+  # process, as `update_thread/3` reads it too.
+  defp own_write(turn, holder, at, listed) do
+    tail = """
+    SELECT 1 FROM coding_turns v WHERE v.task_id=coding_threads.task_id
+      AND v.thread_id=coding_threads.thread_id AND v.intent!='external'
+      AND v.seq=(SELECT MAX(seq) FROM coding_turns WHERE task_id=v.task_id AND thread_id=v.thread_id)
+      AND (v.ended_at IS NULL OR #{at}<=v.ended_at+#{Pages.own_tail_s()})
+    """
+
+    """
+    (holder='managed' OR (holder!='external' AND (#{holder}!='external' OR #{own_process(listed)})
+      AND (#{turn}=(#{@own_turn}) OR (#{turn} IS NULL AND EXISTS (#{tail}))
+        OR (#{closing(at)} AND (#{turn} IS NULL OR #{turn}=(#{@last_turn}))))))
+    """
+  end
+
+  # Whether Fermix's own process is the holder a list read at `listed`
+  # names: it has the session, or had it when the list was read.
+  defp own_process(listed), do: "(EXISTS (#{@held}) OR coding_threads.closed_at>=#{listed})"
+
+  # Whether a file's time falls in the last close Fermix recorded, from its
+  # start to a few seconds after the process was seen gone. That can be much
+  # later than it went, at the next start or once a lost worker's group is
+  # checked, so a close ends by itself.
+  defp closing(at) do
+    gone = "MIN(COALESCE(coding_threads.closed_at,#{at}),coding_threads.closing_at+#{@close_s})"
+    "(#{at}>=coding_threads.closing_at AND #{at}<=#{gone}+#{Pages.own_tail_s()})"
   end
 
   # A read that names who holds the session moves the hold and whether the
   # other app works in it together; one that cannot tell keeps both.
   defp update_thread(conn, row, thread) do
-    kept = "holder='managed' OR (holder='external' AND ?2 IS NULL) OR EXISTS (#{@held})"
+    kept = "holder='managed' OR (holder='external' AND ?2 IS NULL) OR #{own_process("?8")}"
 
     sql = """
     UPDATE coding_threads SET observed_at=?1,
@@ -435,7 +481,8 @@ defmodule FermixCore.Coding.Store.Inventory do
       row[:source_path],
       fingerprint(row),
       row[:model],
-      thread
+      thread,
+      row[:listed_at]
     ])
   end
 
@@ -532,8 +579,8 @@ defmodule FermixCore.Coding.Store.Inventory do
   process holding it sits at its prompt (`ClaudeHost.live/1`), and any
   other is free, including one another app wrote to since the last read. A
   session with a turn or a rename at its CLI in flight, or one that ended
-  since the list was read, keeps its hold until the next read: the list
-  names Fermix's own process. Returns the tasks it moved.
+  or that Fermix closed since the list was read, keeps its hold until the
+  next read: the list names Fermix's own process. Returns the tasks it moved.
   """
   @spec holders(term(), map(), %{String.t() => :working | :quiet}, integer()) ::
           {:ok, [String.t()]} | {:error, term()}
@@ -547,6 +594,7 @@ defmodule FermixCore.Coding.Store.Inventory do
     UPDATE coding_threads SET holder=#{held},quiet=#{quiet}
     WHERE vendor='claude' AND role='primary' AND native_id IS NOT NULL
       AND holder IN ('idle','external','unknown') AND (holder!=#{held} OR quiet!=#{quiet})
+      AND (closed_at IS NULL OR closed_at<?4)
       AND task_id IN (SELECT task_id FROM coding_tasks WHERE home=?1 AND owner=?2
         AND (renamed_at IS NULL OR renamed_at<?4))
       AND NOT EXISTS (SELECT 1 FROM coding_turns v WHERE v.task_id=coding_threads.task_id

@@ -46,7 +46,10 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   # the rows a session had under two accounts; an engine without it asks
   # for the account column it dropped: floor 26. 27 keeps the Ultracode
   # position a turn ran with, a column with no default that an engine
-  # without it never reads: floor 0.
+  # without it never reads: floor 0. 28 marks when Fermix last closed the
+  # process it ran a session on, two columns with no default that an engine
+  # without them never reads, which reads what that process wrote last as
+  # another app's as before: floor 0.
   @migrations [
     {2, 2, &Schema.device/0},
     {3, 0, &Schema.catalog/0},
@@ -73,7 +76,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     {24, 0, &Schema.rename_marks/0},
     {25, 0, &Schema.git_state/0},
     {26, 26, &Schema.any_account/0},
-    {27, 0, &Schema.ultracode/0}
+    {27, 0, &Schema.ultracode/0},
+    {28, 0, &Schema.closing_marks/0}
   ]
   @schema_version elem(List.last(@migrations), 0)
   @floors Map.new([{1, 0} | Enum.map(@migrations, fn {v, floor, _ddl} -> {v, floor} end)])

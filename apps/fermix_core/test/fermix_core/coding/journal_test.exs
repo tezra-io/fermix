@@ -304,7 +304,7 @@ defmodule FermixCore.Coding.JournalTest do
 
   # Claude Code writes Fermix's picture before the words, then more output
   # than either header window holds, so a rescan cannot read the prompt.
-  defp claude_transcript(ctx) do
+  defp claude_transcript(ctx, at) do
     path = Path.join(ctx.root, @session <> ".jsonl")
     row = &Jason.encode!(Map.merge(%{sessionId: @session, cwd: ctx.root}, &1))
     data = String.duplicate("A", 100_000)
@@ -320,6 +320,7 @@ defmodule FermixCore.Coding.JournalTest do
     ]
 
     File.write!(path, Enum.map(rows, &[&1, "\n"]))
+    File.touch!(path, at)
     path
   end
 
@@ -327,16 +328,18 @@ defmodule FermixCore.Coding.JournalTest do
 
   test "a Claude session Fermix drove takes its next turn after a rescan that cannot read its prompt",
        ctx do
+    began = System.os_time(:second)
     {source, open} = claude_turn(ctx)
     assert {:ok, %{holder: "idle", revision: ended}} = open.()
-    path = claude_transcript(ctx)
+    path = claude_transcript(ctx, began)
     assert {:ok, %{native_turn: nil}} = Transcript.header(path)
     scan = &Sources.claude_entry(path, source, &1, [])
 
+    # What Fermix's own process wrote as it ended moves nothing.
     assert {:ok, released} = scan.([%{"sessionId" => @session, "status" => "stopped"}])
-    assert {:ok, 1} = machine(ctx, {:catalog, {:page, source, [released], nil, :complete}})
-    assert {:ok, %{holder: "idle", revision: revision} = task} = state = open.()
-    assert can_continue?(state) and revision > ended
+    assert {:ok, 0} = machine(ctx, {:catalog, {:page, source, [released], nil, :complete}})
+    assert {:ok, %{holder: "idle", revision: ^ended} = task} = state = open.()
+    assert can_continue?(state)
 
     assert {:ok, %{turns: [%{intent: "start"}]}} =
              machine(ctx, {:catalog, {:details, task, 0, 10}})
@@ -358,10 +361,12 @@ defmodule FermixCore.Coding.JournalTest do
   test "a passive notice leaves a driven Claude session unverified until a rescan sees no process",
        ctx do
     {source, open} = claude_turn(ctx)
+    # Well after Fermix's process left it.
+    later = System.os_time(:second) + 3600
 
     seen = %{
       native_id: @session,
-      updated_at: 200,
+      updated_at: later,
       source_path: Path.join(ctx.root, @session <> ".jsonl"),
       source: "automation",
       cwd: ctx.root,
@@ -374,7 +379,7 @@ defmodule FermixCore.Coding.JournalTest do
     refute can_continue?(state)
     assert {:ok, %{revision: unverified}} = state
 
-    verified = Map.merge(seen, %{native_turn: @prompt, holder: "idle", updated_at: 201})
+    verified = Map.merge(seen, %{native_turn: @prompt, holder: "idle", updated_at: later + 1})
     assert {:ok, 1} = machine(ctx, {:catalog, {:page, source, [verified], nil, :complete}})
     assert {:ok, %{holder: "idle", revision: revision}} = state = open.()
     assert can_continue?(state) and revision > unverified

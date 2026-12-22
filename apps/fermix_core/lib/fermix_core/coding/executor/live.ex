@@ -1281,6 +1281,8 @@ defmodule FermixCore.Coding.Executor.Live do
     {_, _} =
       Registry.update_value(registry(s.scope), key(s.scope, s.r.task_id), fn _ -> :unloading end)
 
+    :ok = closing(s)
+
     case WorkerManager.cancel(s.stream) do
       :ok ->
         {:noreply, %{s | rest: :unloading}}
@@ -1291,6 +1293,20 @@ defmodule FermixCore.Coding.Executor.Live do
       {:error, reason} ->
         Logger.warning("Coding session #{s.r.thread_id}: could not unload (#{inspect(reason)})")
         {:stop, :normal, s}
+    end
+  end
+
+  # The CLI writes to its session as it closes. Without this mark, those
+  # records read as another app's until the store learns the process is gone.
+  defp closing(%{r: r, scope: scope}) do
+    case MachineStore.operation({:closing, r.thread_id, r.generation}, server: scope.store) do
+      {:ok, :closing} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning(
+          "Coding session #{r.thread_id}: its close was not recorded (#{inspect(reason)}); what its CLI writes as it ends may read as another app's"
+        )
     end
   end
 

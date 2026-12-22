@@ -1666,6 +1666,12 @@ a read, another app's list or the file of Fermix's own turn leaves the
 session's holder as it is, so it is not offered a turn it would refuse.
 Whether another app wrote to a session in the last minute is read against
 the store's clock (`MachineStore`'s `:clock`), never SQLite's.
+What the session's own process writes as it closes is Fermix's, not another
+app's: its owner records the time before it asks the worker to end the
+process (`coding_threads.closing_at`), and the store records when the process
+was seen gone (`closed_at`). A look in between that names no prompt newer
+than the last one known, or none because the end of the file no longer holds
+it, moves neither the row nor its times (`Inventory`).
 `tla/specs/coding_capacity` models the slots, kept sessions and
 displacement.
 

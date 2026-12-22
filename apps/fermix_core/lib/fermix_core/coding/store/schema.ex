@@ -501,6 +501,19 @@ defmodule FermixCore.Coding.Store.Schema do
   @spec ultracode() :: String.t()
   def ultracode, do: "ALTER TABLE coding_turns ADD COLUMN ultracode INTEGER;"
 
+  @doc """
+  The last close of the process Fermix ran a session on, in seconds:
+  `closing_at` when it began, NULL when nothing recorded that, and
+  `closed_at` when the process was seen gone, NULL until it is.
+  """
+  @spec closing_marks() :: String.t()
+  def closing_marks do
+    """
+    ALTER TABLE coding_threads ADD COLUMN closing_at INTEGER;
+    ALTER TABLE coding_threads ADD COLUMN closed_at INTEGER;
+    """
+  end
+
   @spec login_status() :: String.t()
   def login_status do
     """

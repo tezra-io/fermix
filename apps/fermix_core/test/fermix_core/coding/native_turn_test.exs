@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
   the real live owner, fed by a script of the vendor's own frames.
   """
   use ExUnit.Case, async: true
+  alias Exqlite.Sqlite3
   alias FermixCoding.Items
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.Index
@@ -1194,6 +1195,38 @@ defmodule FermixCore.Coding.NativeTurnTest do
     next
   end
 
+  # A CLI writes to its session as it closes, and a look can read that before
+  # the store learns the process is gone.
+  test "a kept session's close is on record before its worker is asked to end it", ctx do
+    {_id, pid} = retained(ctx, resident())
+    %{rest: {:idle, token}, stream: %{ref: ref}} = :sys.get_state(pid)
+    begun = fn -> closing(ctx.s.store) end
+    assert begun.() == [[nil]]
+    test = self()
+    :sys.replace_state(pid, &put_in(&1.stream.host, test))
+    ended = Process.monitor(pid)
+    send(pid, {:expire, token})
+    assert_receive {:"$gen_call", from, {:cancel, ^ref}}, 15_000
+    assert [[at]] = begun.()
+    assert is_integer(at)
+    GenServer.reply(from, :ok)
+    send(ctx.s.opts[:worker], {:"$gen_call", {pid, make_ref()}, {:cancel, ref}})
+    assert_receive {:DOWN, ^ended, :process, ^pid, :normal}, 15_000
+  end
+
+  defp closing(store) do
+    {:ok, conn} = Sqlite3.open(:sys.get_state(store).path, mode: :readonly)
+
+    try do
+      {:ok, query} = Sqlite3.prepare(conn, "SELECT closing_at FROM coding_threads")
+      {:ok, rows} = Sqlite3.fetch_all(conn, query)
+      :ok = Sqlite3.release(conn, query)
+      rows
+    after
+      :ok = Sqlite3.close(conn)
+    end
+  end
+
   test "a Send at the limit waits for a kept session that is already unloading", ctx do
     {_id, pid} = retained(ctx, resident())
     %{rest: {:idle, token}, stream: %{ref: ref}} = :sys.get_state(pid)
@@ -1305,10 +1338,10 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert_receive {:coding_activity, _, ^id, :failed}, 15_000
 
     # A turn an engine recorded before the contract closed its words.
-    {:ok, db} = Exqlite.Sqlite3.open(ctx.db)
+    {:ok, db} = Sqlite3.open(ctx.db)
     sql = "UPDATE coding_turns SET failure='pool_backpressure' WHERE task_id='#{id}'"
-    :ok = Exqlite.Sqlite3.execute(db, sql)
-    :ok = Exqlite.Sqlite3.close(db)
+    :ok = Sqlite3.execute(db, sql)
+    :ok = Sqlite3.close(db)
     details = request(ctx.s, "details", %{"task_id" => id})
 
     log =

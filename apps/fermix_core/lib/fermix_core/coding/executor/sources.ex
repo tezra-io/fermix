@@ -65,7 +65,13 @@ defmodule FermixCore.Coding.Executor.Sources do
 
   defp claude_scan(source, store, {list, read_at}, opts) do
     known = &catalog(store, {:settled, source, &1})
-    fetch = &claude_page(source, &1, list, opts, known)
+
+    # A row's holder is as old as the list: a session Fermix closed since
+    # is named there for its own process (`Inventory`).
+    fetch = fn cursor ->
+      with {:ok, rows, next} <- claude_page(source, cursor, list, opts, known),
+           do: {:ok, Enum.map(rows, &Map.put(&1, :listed_at, read_at)), next}
+    end
 
     with {:ok, result} <- Discovery.batch(source, store, fetch, current(opts)),
          true <- current(opts).() or {:error, :profile_changed},

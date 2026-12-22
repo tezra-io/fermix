@@ -7,7 +7,9 @@ defmodule FermixCore.Coding.Executor.Transcript do
   prompt's (`Title`), never read from the last window, so a later prompt is
   never taken for the first. Its folder is the one its first record names, read
   on past the first window when a picture there is longer: a later record names
-  wherever a command's `cd` had moved to.
+  wherever a command's `cd` had moved to. Its latest turn is the last prompt of
+  the last window: a turn that wrote more than that hides its own prompt, and
+  then none is named, never an earlier one.
   """
   alias FermixCoding.Items
   alias FermixCore.Coding.Executor.Title
@@ -111,11 +113,12 @@ defmodule FermixCore.Coding.Executor.Transcript do
 
   defp read(fd, stat, path) do
     with {:ok, head, tail, n} <- windows(fd, stat.size),
-         {:ok, opening, rows} <- parse(head, tail),
+         {:ok, opening, rows, ending} <- parse(head, tail),
          :ok <- identity(path, rows),
          {:ok, folder, more} <- folder(fd, head, opening, stat.size),
          {:ok, meta} <- metadata(path, opening, rows, folder, stat) do
-      {:ok, Map.put(meta, :read_bytes, n + more)}
+      turn = last_user(Enum.reverse(ending), Path.basename(path, ".jsonl"))
+      {:ok, Map.merge(meta, %{native_turn: turn, read_bytes: n + more})}
     end
   end
 
@@ -149,7 +152,7 @@ defmodule FermixCore.Coding.Executor.Transcript do
   defp consumed(lines), do: Enum.sum_by(lines, &(byte_size(&1) + 1))
 
   defp windows(fd, n) when n <= 2 * @window do
-    with {:ok, data} <- read_at(fd, 0, n), do: {:ok, complete(data), [], n}
+    with {:ok, data} <- read_at(fd, 0, n), do: {:ok, complete(data), :whole, n}
   end
 
   defp windows(fd, n) do
@@ -170,13 +173,14 @@ defmodule FermixCore.Coding.Executor.Transcript do
   defp complete(bytes), do: bytes |> :binary.split("\n", [:global]) |> Enum.drop(-1)
 
   # The rows of the first window, or of a transcript read whole, then every
-  # row read.
-  defp parse([], []), do: {:error, :partial}
+  # row read, then the rows of the last window.
+  defp parse([], tail) when tail in [[], :whole], do: {:error, :partial}
 
   defp parse(head, tail) do
     opening = records(head)
-    rows = opening ++ records(tail)
-    if rows == [], do: {:error, :invalid_transcript}, else: {:ok, opening, rows}
+    ending = if tail == :whole, do: opening, else: records(tail)
+    rows = if tail == :whole, do: ending, else: opening ++ ending
+    if rows == [], do: {:error, :invalid_transcript}, else: {:ok, opening, rows, ending}
   end
 
   defp records(lines),
@@ -263,7 +267,6 @@ defmodule FermixCore.Coding.Executor.Transcript do
       {:ok,
        %{
          native_id: Path.basename(path, ".jsonl"),
-         native_turn: last_user(last, Path.basename(path, ".jsonl")),
          cwd: cwd,
          title: title,
          # Whether Claude Code made the title.

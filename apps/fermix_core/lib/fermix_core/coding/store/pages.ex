@@ -8,14 +8,18 @@ defmodule FermixCore.Coding.Store.Pages do
 
   # Another app wrote to a session in the last minute: its native file
   # grew more than a few seconds after Fermix's own last write there ended,
-  # a turn, or a name its CLI took from Fermix or made for it (`renamed_at`),
-  # since the agent itself writes a few rows after its result. `?1` is the
-  # time it is read at, the first parameter of every query that holds it.
+  # a turn, a name its CLI took from Fermix or made for it (`renamed_at`), or
+  # the records its process left as it ended, where only its end was seen
+  # (`closed_at`; the records of a close recorded from its start never count
+  # as a write, `Inventory`), since the agent itself writes a few rows after
+  # its result. `?1` is the time it is read at, the first parameter of every
+  # query that holds it.
   @written_s 60
   @own_tail_s 5
   @written """
     h.observed_at>?1-#{@written_s} AND h.observed_at>MAX(COALESCE((SELECT MAX(x.ended_at) FROM coding_turns x
-      WHERE x.task_id=t.task_id AND x.intent!='external'),0),COALESCE(t.renamed_at,0))+#{@own_tail_s}
+      WHERE x.task_id=t.task_id AND x.intent!='external'),0),COALESCE(t.renamed_at,0),
+      CASE WHEN h.closing_at IS NULL THEN COALESCE(h.closed_at,0) ELSE 0 END)+#{@own_tail_s}
   """
 
   # The last turn may be a review. Never present its model as the one

@@ -67,6 +67,24 @@ defmodule FermixCore.Coding.Store.Admission do
       when is_binary(holder) and is_binary(generation),
       do: DB.in_transaction(conn, fn -> releasing(conn, holder, generation) end)
 
+  # Fermix is about to close the process it kept a session loaded in. What
+  # its CLI writes there from now is Fermix's, whenever a look reads it.
+  def execute(conn, {:closing, holder, generation})
+      when is_binary(holder) and is_binary(generation) do
+    lease = "SELECT 1 FROM coding_reservations WHERE holder=?1 AND generation=?2"
+
+    sql = """
+    UPDATE coding_threads SET closing_at=unixepoch(),closed_at=NULL
+    WHERE thread_id=?1 AND EXISTS (#{lease})
+    """
+
+    case DB.execute_changes(conn, sql, [holder, generation]) do
+      {:ok, 1} -> {:ok, :closing}
+      {:ok, 0} -> {:error, :stale_generation}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   def execute(conn, {:finish_preset, holder, generation})
       when is_binary(holder) and is_binary(generation) do
     DB.in_transaction(conn, fn ->
@@ -433,6 +451,7 @@ defmodule FermixCore.Coding.Store.Admission do
     case DB.execute_changes(conn, sql, [holder, generation]) do
       {:ok, 0} -> {:error, :stale_generation}
       {:ok, 1} when op == :idle -> idle(conn, holder)
+      {:ok, 1} when op == :release -> closed(conn, holder)
       {:ok, 1} -> {:ok, result}
       {:error, reason} -> {:error, reason}
     end
@@ -448,5 +467,23 @@ defmodule FermixCore.Coding.Store.Admission do
   defp idle(conn, holder) do
     with :ok <- DB.execute(conn, "DELETE FROM coding_writes WHERE holder=?", [holder]),
          do: {:ok, :idle}
+  end
+
+  # The end of a close its owner recorded (`:closing`), or of a process that
+  # ended by itself or with the engine. When that one ended nobody knows, so
+  # all that was written so far is its own, unless the last turn known is
+  # another app's: the close then begins only here, and a minute of that
+  # app's writes ends as any does (`Pages.lapse/3`). A lease that is no
+  # session's marks none.
+  defp closed(conn, holder) do
+    sql = """
+    UPDATE coding_threads SET closed_at=unixepoch(),closing_at=CASE
+      WHEN closed_at IS NULL AND closing_at IS NOT NULL THEN closing_at
+      WHEN (SELECT v.intent FROM coding_turns v WHERE v.task_id=coding_threads.task_id
+        AND v.thread_id=coding_threads.thread_id ORDER BY v.seq DESC LIMIT 1)='external' THEN unixepoch() END
+    WHERE thread_id=?
+    """
+
+    with :ok <- DB.execute(conn, sql, [holder]), do: {:ok, :released}
   end
 end

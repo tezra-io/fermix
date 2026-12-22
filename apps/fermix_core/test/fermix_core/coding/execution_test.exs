@@ -1,5 +1,6 @@
 defmodule FermixCore.Coding.ExecutionTest do
   use ExUnit.Case, async: true
+  alias Exqlite.Sqlite3
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Files
@@ -739,6 +740,53 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert length(read_requests(ctx.project, "sent")) == 3
   end
 
+  # Its CLI writes to the session as it closes, and here that is looked at
+  # before the Send is admitted again. The look finds no prompt, as after a
+  # turn that wrote more than a look reads. A terminal may have run a turn of
+  # its own there while Fermix kept the session.
+  for terminal <- [false, true] do
+    test "a Send that changes a setting of a kept session outlives what its CLI writes as it closes, a terminal's turn before: #{terminal}",
+         ctx do
+      {s, %{"task_id" => id}} = ultracode_listed(ctx, false)
+      off = %{"intent" => "continue", "ultracode" => false}
+      assert {:ok, _} = ultracode_turn(s, id, off)
+      assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+      pid = loaded_owner(ctx, s, id)
+      rested(ctx)
+      now = System.os_time(:second)
+      asked = %{holder: nil, native_turn: "terminal-1", updated_at: now - 300}
+      if unquote(terminal), do: list_thread(ctx, asked)
+
+      # The owner's cancel comes to this test, which passes it to its worker
+      # after the look.
+      %{stream: %{ref: ref, host: worker}} = :sys.get_state(pid)
+      test = self()
+      :sys.replace_state(pid, &put_in(&1.stream.host, test))
+      next = Task.async(fn -> ultracode_turn(s, id, %{off | "ultracode" => true}) end)
+      assert_receive {:"$gen_call", from, {:cancel, ^ref}}, 15_000
+      list_thread(ctx, %{holder: nil, native_turn: nil, updated_at: System.os_time(:second)})
+      send(worker, {:"$gen_call", from, {:cancel, ref}})
+
+      assert {:ok, _} = Task.await(next, 60_000)
+      assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+      assert ~s({"ultracode":true}) in launched(ctx)
+    end
+  end
+
+  # Ten minutes pass for every turn that ended.
+  defp rested(ctx) do
+    {:ok, conn} = Sqlite3.open(:sys.get_state(ctx.store).path, mode: :readwrite)
+
+    :ok =
+      Sqlite3.execute(conn, """
+      UPDATE coding_turns SET ended_at=ended_at-600;
+      UPDATE coding_tasks SET updated_at=updated_at-600;
+      UPDATE coding_threads SET observed_at=observed_at-600;
+      """)
+
+    :ok = Sqlite3.close(conn)
+  end
+
   # Three rows, two of which run the same model.
   defp two_ways_to_run do
     row = fn model, resolved, default ->
@@ -1422,12 +1470,13 @@ defmodule FermixCore.Coding.ExecutionTest do
     write = fn time ->
       fields = %{native_id: "first-native", agent: "codex", source: "cli", updated_at: time}
       delta = {:catalog, {:delta, source, [Map.merge(folder, fields)]}}
-      assert {:ok, 1} = MachineStore.operation(delta, server: ctx.store)
-      detail(s, id)["activity"]
+      assert {:ok, moved} = MachineStore.operation(delta, server: ctx.store)
+      {moved, detail(s, id)["activity"]}
     end
 
-    assert write.(at + 2) == "idle"
-    assert write.(at + 6) == "open_elsewhere"
+    assert write.(at + 2) == {0, "idle"}
+    # Its process may close a moment after its turn ended.
+    assert write.(at + 3600) == {1, "open_elsewhere"}
   end
 
   # A start whose scripted Codex answers the opening with `opened`, then, once
