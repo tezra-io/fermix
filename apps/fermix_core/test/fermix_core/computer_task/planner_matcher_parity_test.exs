@@ -52,6 +52,9 @@ defmodule FermixCore.ComputerTask.PlannerMatcherParityTest do
     ]
   end
 
+  defp window(:layout), do: layout()
+  defp window(:shared), do: shared()
+
   defp choice(id, label, operation, path, parent \\ nil) do
     %Choice{
       id: id,
@@ -144,17 +147,22 @@ defmodule FermixCore.ComputerTask.PlannerMatcherParityTest do
   describe "every command the matcher plans" do
     # Every sequence of one to five words from each alphabet: the same reading
     # the matcher's own binding check sweeps, with the words lists and states
-    # are said with.
-    test "over a small alphabet, exhaustively" do
-      for {choices, alphabet} <- [
-            {layout(), ~w(Grid Guides on off the and turn)},
-            {layout(), ~w(Grid Layout show hide expand collapse , also)},
-            {shared(), ~w(Archive Personal Shared in on the turn)},
-            {shared(), ~w(Grid Layout Shared under off hide the)}
-          ],
-          words <- sequences(alphabet, 5) do
-        instruction = Enum.join(words, " ")
-        assert planner_passes_matcher(instruction, choices) in [true, nil], instruction
+    # are said with. One test per alphabet: each is 20,000 to 37,000 commands.
+    for {window, alphabet} <- [
+          layout: ~w(Grid Guides on off the and turn),
+          layout: ~w(Grid Layout show hide expand collapse , also),
+          shared: ~w(Archive Personal Shared in on the turn),
+          shared: ~w(Grid Layout Shared under off hide the)
+        ] do
+      @window window
+      @alphabet alphabet
+      test "over #{Enum.join(alphabet, " ")}, exhaustively" do
+        choices = window(@window)
+
+        for words <- sequences(@alphabet, 5) do
+          instruction = Enum.join(words, " ")
+          assert planner_passes_matcher(instruction, choices) in [true, nil], instruction
+        end
       end
     end
 
