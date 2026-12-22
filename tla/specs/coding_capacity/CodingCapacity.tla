@@ -66,6 +66,8 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ d950e329dcc4
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 2f94a32ed144
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ 7c8b302a7676
+\* SOURCE: apps/fermix_coding/lib/fermix_coding/bridge.ex#shutdown @ e93d45639064
+\* SOURCE: apps/fermix_coding/lib/fermix_coding/session.ex#terminate,end_group @ 05675922ec2c
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ a8da1240cb95
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/claude.ex @ f1b6b4c9f681
 EXTENDS Naturals, FiniteSets
