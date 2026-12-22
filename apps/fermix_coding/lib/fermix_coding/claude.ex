@@ -306,8 +306,9 @@ defmodule FermixCoding.Claude do
     do: Approvals.resolve(s, :id, id)
 
   # A helper's own calls and words are its own, read from its transcript
-  # on demand, never the main agent's. Its step's result still answers the
-  # approval the helper asked for, the one thing of it this turn shows.
+  # on demand, never the main agent's. Its step's result still settles a
+  # request of the helper's nobody answered, the one thing of it this turn
+  # shows.
   def native(s, %{
         "type" => "user",
         "parent_tool_use_id" => use,
@@ -414,7 +415,7 @@ defmodule FermixCoding.Claude do
     {:ok, %{started(s, shown) | failure: kept(s.failure, m)}, Enum.map(shown, &live/1)}
   end
 
-  # A step's result answers the approval it may have asked for. A helper's
+  # A step's result settles a request of its own nobody answered. A helper's
   # call answers twice: at once with `async_launched` when it runs in the
   # background, or with its end when the agent waited for it.
   def native(s, %{"type" => "user", "message" => %{"content" => items}} = m)

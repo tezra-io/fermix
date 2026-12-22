@@ -367,15 +367,16 @@ defmodule FermixCoding.Claude.Approvals do
   end
 
   @doc """
-  The owner's answer to a live request. A request Claude withdrew or that
-  is already answered no longer takes one; an answer the card never offered
-  ends the turn.
+  The owner's answer to a live request, which settles it as it goes: Claude
+  Code confirms no answer, and the step one allows can run for long. A
+  request Claude withdrew or that is already answered no longer takes one;
+  an answer the card never offered ends the turn.
   """
   @spec answer(map(), map()) :: Driver.reply()
   def answer(s, %{"ref" => ref, "choice" => choice, "answers" => answers}) when is_map(answers) do
     case s.pending[ref] do
-      %{answered: false} = h -> respond(s, ref, h, Map.fetch(h.replies, choice), answers)
-      _resolved -> Driver.rejected(s, "answer")
+      nil -> Driver.rejected(s, "answer")
+      h -> respond(s, ref, h, Map.fetch(h.replies, choice), answers)
     end
   end
 
@@ -397,7 +398,8 @@ defmodule FermixCoding.Claude.Approvals do
             mode: mode_after(s.mode, h.tool, value)
         }
 
-        {:ok, put_in(next.pending[ref].answered, true), [{:write, packet}]}
+        {settled, resolved} = settle(next, ref)
+        {:ok, settled, [{:write, packet} | resolved]}
 
       :invalid ->
         {:error, :invalid_choice}
@@ -435,15 +437,24 @@ defmodule FermixCoding.Claude.Approvals do
 
   defp allow(input), do: %{"behavior" => "allow", "updatedInput" => input}
 
+  @doc """
+  Settles the request `id` names, if nobody answered it here: Claude
+  withdrew it, or the step it gates went ahead without it.
+  """
   @spec resolve(map(), atom(), term()) :: Driver.reply()
   def resolve(s, key, id) when is_map(s) and key in [:id, :use_id] do
     case Enum.find(s.pending, fn {_, h} -> h[key] == id end) do
       {ref, _} ->
-        {:ok, %{s | pending: Map.delete(s.pending, ref)},
-         [{:event, %{"type" => "resolved", "ref" => ref}}]}
+        {settled, resolved} = settle(s, ref)
+        {:ok, settled, resolved}
 
       nil ->
         {:ok, s, []}
     end
   end
+
+  defp settle(s, ref),
+    do:
+      {%{s | pending: Map.delete(s.pending, ref)},
+       [{:event, %{"type" => "resolved", "ref" => ref}}]}
 end

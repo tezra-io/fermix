@@ -328,6 +328,35 @@ defmodule FermixCore.Coding.NativeTurnTest do
              lines(ctx, "answers")
   end
 
+  # The step an answer allows can run for minutes, and Claude Code says
+  # nothing of the answer itself.
+  test "a turn runs again as soon as its Claude question is answered", ctx do
+    asked = %{"tool_name" => "Bash", "tool_use_id" => "b1", "input" => %{"command" => "make"}}
+
+    ask = %{
+      "type" => "control_request",
+      "request_id" => "req-1",
+      "request" => Map.put(asked, "subtype", "can_use_tool")
+    }
+
+    receipt =
+      start(ctx, "claude", [
+        :handshake,
+        :started,
+        {:frame, ask},
+        {:read, "answers"},
+        {:read, "rest"}
+      ])
+
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert %{"activity" => "needs_answer"} = detail(ctx, id)
+    assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "allow_once")
+    assert_receive {:coding_activity, _, ^id, :resolved}, 15_000
+    assert %{"activity" => "running", "pending" => []} = detail(ctx, id)
+    stop(ctx, receipt)
+  end
+
   # Claude Code asks to run the unit tests as call `use`, offering, when
   # `offer` is true, to always allow them in this project's local settings.
   defp tests_asked(id, use, offer) do

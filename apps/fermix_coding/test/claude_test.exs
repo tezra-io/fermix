@@ -247,8 +247,13 @@ defmodule FermixCoding.ClaudeTest do
                %{
                  "type" => "control_response",
                  "response" => %{"request_id" => "request", "response" => payload}
-               }}
+               }},
+              {:event, %{"type" => "resolved", "ref" => ref}}
             ]} = Claude.control(s, req)
+
+    # Claude Code confirms no answer, and the step it allows can run for long:
+    # the question is settled as its answer goes, and only once.
+    assert ref == card["ref"] and s.pending == %{}
 
     assert payload == %{
              "behavior" => "allow",
@@ -268,7 +273,22 @@ defmodule FermixCoding.ClaudeTest do
       }
     }
 
-    assert {:ok, _, [{:event, %{"type" => "resolved"}}, _]} = Claude.native(s, result)
+    late = %{"type" => "control_cancel_request", "request_id" => "request"}
+    assert {:ok, ^s, []} = Claude.native(s, late)
+    assert {:ok, _, [{:event, %{"kind" => "tool_result"}}]} = Claude.native(s, result)
+  end
+
+  test "a step's result settles a question nobody answered" do
+    {s, id} = running()
+    ref = card(s, "Bash", %{"command" => "make"})["ref"]
+    block = %{"type" => "tool_result", "tool_use_id" => "use-Bash", "content" => "ok"}
+    result = %{"type" => "user", "session_id" => id, "message" => %{"content" => [block]}}
+    asked = put_in(s.pending[ref], %{ref: ref, id: "req", use_id: "use-Bash", answered: false})
+
+    assert {:ok, %{pending: open}, [{:event, %{"type" => "resolved", "ref" => ^ref}}, _]} =
+             Claude.native(asked, result)
+
+    assert open == %{}
   end
 
   test "a structured question needs the exact answer, and a terminal answer expires the handle" do
@@ -299,7 +319,7 @@ defmodule FermixCoding.ClaudeTest do
       "answers" => %{field => "Blue"}
     }
 
-    assert {:ok, _, [{:write, resp}]} = Claude.control(s, req)
+    assert {:ok, _, [{:write, resp}, _resolved]} = Claude.control(s, req)
     assert get_in(resp, ~w(response response updatedInput answers)) == %{"Which?" => "Blue"}
 
     assert {:ok, s, [{:event, %{"type" => "resolved"}}]} =
@@ -1104,14 +1124,14 @@ defmodule FermixCoding.ClaudeTest do
       "answers" => %{}
     }
 
-    assert {:ok, denied, [{:write, reply}]} = Claude.control(asking, answer)
+    assert {:ok, denied, [{:write, reply}, _resolved]} = Claude.control(asking, answer)
     assert get_in(reply, ~w(response response interrupt)) == true
     assert outcome.(denied, aborted) == "interrupted"
 
     # Claude Code records a denial as a person's only when it is told so.
     deny = Enum.find(card["choices"], &(&1["kind"] == "deny"))
 
-    assert {:ok, _, [{:write, alone}]} =
+    assert {:ok, _, [{:write, alone}, _resolved]} =
              Claude.control(asking, %{answer | "choice" => deny["id"]})
 
     for {sent, stops?} <- [{reply, true}, {alone, false}] do
@@ -1297,13 +1317,20 @@ defmodule FermixCoding.ClaudeTest do
       "answers" => %{}
     }
 
-    assert {:ok, s, [{:write, %{"type" => "control_response"}}]} = Claude.control(asking, answer)
-    ran = %{"type" => "tool_result", "tool_use_id" => "b9", "content" => "a.txt"}
-    own = %{"type" => "user", "parent_tool_use_id" => "use-h1", "session_id" => id}
     ref = card["ref"]
 
+    assert {:ok, s, [{:write, %{"type" => "control_response"}}, {:event, settled}]} =
+             Claude.control(asking, answer)
+
+    assert %{"type" => "resolved", "ref" => ^ref} = settled
+    ran = %{"type" => "tool_result", "tool_use_id" => "b9", "content" => "a.txt"}
+    own = %{"type" => "user", "parent_tool_use_id" => "use-h1", "session_id" => id}
+    own = Map.put(own, "message", %{"content" => [ran]})
+    assert {:ok, ^s, []} = Claude.native(s, own)
+
+    # A helper's step whose question was settled elsewhere settles it here.
     assert {:ok, s, [{:event, %{"type" => "resolved", "ref" => ^ref}}]} =
-             Claude.native(s, Map.put(own, "message", %{"content" => [ran]}))
+             Claude.native(asking, own)
 
     assert s.pending == %{}
   end
@@ -1331,7 +1358,7 @@ defmodule FermixCoding.ClaudeTest do
         "answers" => %{}
       }
 
-      assert {:ok, s, [{:write, _}]} = Claude.control(asking, answer)
+      assert {:ok, s, [{:write, _}, _resolved]} = Claude.control(asking, answer)
       assert {:ok, s, [{:after, _, _}]} = Claude.native(s, answered(id, 30))
       assert {:ok, s, []} = Claude.native(s, reported(id, "h1"))
       assert elem(Claude.native(s, follow_up(id)), 0) == outcome
