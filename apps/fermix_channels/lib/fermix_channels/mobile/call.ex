@@ -268,7 +268,8 @@ defmodule FermixChannels.Mobile.Call do
          calls: calls(opts),
          device_id: device_id,
          endpoint: endpoint,
-         call_id: call_id
+         call_id: call_id,
+         start_opts: opts
        )}
 
     case DynamicSupervisor.start_child(
@@ -330,6 +331,7 @@ defmodule FermixChannels.Mobile.Call do
        device_id: device_id,
        call_id: Keyword.fetch!(opts, :call_id),
        endpoint: endpoint,
+       start_opts: Keyword.fetch!(opts, :start_opts),
        config: nil,
        client: nil,
        attached: nil,
@@ -452,6 +454,7 @@ defmodule FermixChannels.Mobile.Call do
     :ok = give_up_name(state)
     send_control(session, line_event(call_id, CallClient.error_frame(reason)))
     send_control(session, close_event(call_id, "ended"))
+    :ok = hand_on(state)
     {:stop, :normal, state}
   end
 
@@ -1001,6 +1004,7 @@ defmodule FermixChannels.Mobile.Call do
   defp close(state, ending) do
     :ok = give_up_name(state)
     _state = control(state, close_event(state.call_id, ending))
+    :ok = hand_on(state)
     {:stop, :normal, state}
   end
 
@@ -1009,6 +1013,37 @@ defmodule FermixChannels.Mobile.Call do
   # this one on its way out. Its session has been stopped by then
   # (`stop_session/1`).
   defp give_up_name(state), do: Registry.unregister(state.calls, state.device_id)
+
+  # A device that did not wait for the close, because the app's bridge died
+  # and its next one called at once, opened its next call while this one was
+  # stopping its session. That open and the frames sent after it are waiting
+  # here: with the name given up, they go where the device meant them to, a
+  # new call. At most what is waiting now is handed on.
+  defp hand_on(state) do
+    {:message_queue_len, waiting} = Process.info(self(), :message_queue_len)
+    hand_on(state, waiting)
+  end
+
+  defp hand_on(_state, 0), do: :ok
+
+  defp hand_on(%{device_id: device_id, start_opts: opts} = state, left) do
+    receive do
+      {:call_open, session, call_id, resume?} ->
+        :ok = answered(open(state.endpoint, session, call_id, resume?, opts), session, call_id)
+        hand_on(state, left - 1)
+
+      {:call_frame, session, type, %{"call_id" => call_id} = header, bytes, _at} ->
+        :ok = answered(deliver(device_id, session, type, header, bytes, opts), session, call_id)
+        hand_on(state, left - 1)
+    after
+      0 -> :ok
+    end
+  end
+
+  defp answered(:ok, _session, _call_id), do: :ok
+
+  defp answered({:close, ending}, session, call_id),
+    do: send_control(session, close_event(call_id, ending))
 
   defp line_event(call_id, json) when is_binary(json),
     do: %{"t" => "call_line", "call_id" => call_id, "bytes" => json}

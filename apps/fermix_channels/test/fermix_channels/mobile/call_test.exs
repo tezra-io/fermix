@@ -498,6 +498,33 @@ defmodule FermixChannels.Mobile.CallTest do
       :ok = :sys.resume(partition)
     end
 
+    # An app whose bridge died calls again without waiting for the close: its
+    # open and first lines reach the call that is ending.
+    test "a call opened while the last one is ending starts, its first lines with it", ctx do
+      %{call: call, voice: voice, relay: relay} = call_alone!(ctx, "openai_live")
+      call_opts = [calls: ctx.calls, call_supervisor: ctx.call_supervisor]
+      open_opts = Keyword.put(call_opts, :call_options, call_options(ctx, []))
+      line = &Jason.encode!/1
+      next = %{"call_id" => "c-2"}
+
+      :ok = :sys.suspend(call)
+      closing = %{"call_id" => @call}
+      assert Call.deliver(@phone_id, relay, "call_close", closing, <<>>, call_opts) == :ok
+      assert Call.open({:phone, @phone_id}, relay, "c-2", false, open_opts) == :ok
+      hello = line.(%{type: "client_hello", protocol_version: 3})
+      assert Call.deliver(@phone_id, relay, "call_line", next, hello, call_opts) == :ok
+      start = line.(%{type: "call_start"})
+      numbered = Map.put(next, "control_seq", 1)
+      assert Call.deliver(@phone_id, relay, "call_line", numbered, start, call_opts) == :ok
+      :ok = :sys.resume(call)
+
+      assert_receive {:voice, ^voice, :call_stop}
+      assert %{"call_id" => @call, "reason" => "ended"} = List.last(controls_until_close())
+      assert_receive {:from_call, :control, %{"t" => "call_attached", "call_id" => "c-2"}}
+      assert_receive {:voice_started, second, _opts}
+      refute second == voice
+    end
+
     test "End pressed while away: the next session's first call frame closes the call", ctx do
       {driver, client} = ready_phone!(ctx)
       {_client, voice} = call_up!(driver, client, 2)
