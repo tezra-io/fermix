@@ -611,6 +611,48 @@ defmodule FermixCore.Coding.JournalTest do
     assert {:ok, {:new, _}} = machine(c, {:turn, {:begin, next}})
   end
 
+  # Its lost process is gone, so a later write by another app leaves only who
+  # holds the session now to be checked, whatever its last turn came to.
+  test "a freed session another app writes asks who holds it, not what became of its lost turn",
+       c do
+    assert {:ok, {:new, r}} = machine(c, {:turn, {:begin, c.claim}})
+    assert {:ok, :dispatching} = machine(c, {:dispatch, r.thread_id, r.generation, "lost", 222})
+    bound = {:bound, "session", "model", nil, %{}}
+    assert {:ok, :running} = machine(c, {:turn, {:transition, r, bound}})
+    assert {:ok, 1} = machine(c, {:turn, :recover})
+    prove(c, 222, {:error, :esrch})
+    assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
+
+    later = System.os_time(:second) + 600
+
+    row = %{
+      native_id: "session",
+      native_turn: nil,
+      title: nil,
+      prompt_title: nil,
+      generated: false,
+      cwd: c.root,
+      root: c.root,
+      agent: "codex",
+      source: "cli",
+      model: "model",
+      holder: nil,
+      updated_at: later,
+      written_at: later,
+      project_id: "project",
+      folder_id: "folder",
+      archived: false
+    }
+
+    s = %{home: c.claim.home, owner: "owner"}
+    source = Map.merge(s, %{vendor: "codex", account_id: "account", generation: "profile"})
+    assert {:ok, _} = machine(c, {:catalog, {:delta, source, [row]}})
+    assert {:ok, task} = machine(c, {:catalog, {:open, s, "task"}})
+    assert %{holder: "unknown", last_result: "unknown"} = task
+    assert task.restriction == "verification_required"
+    assert "options" in task.allowed_actions
+  end
+
   # A review of the settings cannot be read or approved while the lost turn's
   # process may still write, so the row names what it waits for first.
   test "a lost turn's session is unknown before its changed settings ask for a review", c do

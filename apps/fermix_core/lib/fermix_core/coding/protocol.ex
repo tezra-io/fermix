@@ -237,7 +237,7 @@ defmodule FermixCore.Coding.Protocol do
     "invalid_launch" =>
       "Fermix could not prepare the coding agent’s launch. Check the CLI and project on the execution computer.",
     "start_failed" =>
-      "The coding agent’s process did not start. Check the CLI on the execution computer.",
+      "The coding agent did not start, so nothing ran. Send it again. If it still does not start, check the CLI on the execution computer.",
     "unsupported_platform" =>
       "This computer’s system cannot run coding agents for Fermix. Use a Mac or a Linux computer.",
     "open_failed" =>

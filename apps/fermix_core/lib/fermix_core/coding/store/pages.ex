@@ -42,11 +42,12 @@ defmodule FermixCore.Coding.Store.Pages do
     #{@written},#{ModelLabels.sql("h.vendor", "h.model")},
     #{ModelLabels.sql("h.vendor", "COALESCE(vp.observed_model,h.model)")},
     #{ModelLabels.sql("h.vendor", "vp.requested_model")},h.quiet,t.git,
-    v.ended_at IS NULL AND v.intent='review_once'
+    v.ended_at IS NULL AND v.intent='review_once',
+    EXISTS (SELECT 1 FROM coding_reservations g WHERE g.holder=h.thread_id AND g.state='fenced')
   """
   @attribute_keys ~w(folder_revision observed_at selected_model effective_model model_state last_result review_id
     active_turn_id active_agent resumable children configuration_pending written model_label
-    effective_model_label selected_model_label quiet git reviewing)a
+    effective_model_label selected_model_label quiet git reviewing fenced)a
 
   @tables """
   FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
@@ -364,7 +365,7 @@ defmodule FermixCore.Coding.Store.Pages do
     # apps read `activity` and `last_result`, never it, and read a quiet
     # hold from `activity` and `allowed_actions`. The vendor's own word for
     # where a session came from stays on its helpers' rows.
-    |> Map.drop([:status, :source, :quiet, :reviewing])
+    |> Map.drop([:status, :source, :quiet, :reviewing, :fenced])
   end
 
   # Every row names its working folder, which can be below the project
@@ -417,6 +418,7 @@ defmodule FermixCore.Coding.Store.Pages do
       | configuration_pending: data.configuration_pending == 1,
         quiet: data.quiet == 1,
         reviewing: data.reviewing == 1,
+        fenced: data.fenced == 1,
         git: GitState.read(data.git)
     }
 
@@ -528,11 +530,11 @@ defmodule FermixCore.Coding.Store.Pages do
 
   defp actions(%{active_turn_id: id}, _) when is_binary(id), do: {nil, ~w(open history cancel)}
 
-  # Only while the process of the turn that got lost may still be at work.
-  # Once it is proven gone the session is free, its last result still
-  # unknown, and the owner's next message continues it. A review its settings
-  # wait for cannot be read or approved before that either.
-  defp actions(%{status: "unknown", last_result: "unknown", holder: "unknown"}, _),
+  # Only while the process of the turn that got lost may still be at work,
+  # which its fence says. Once it is proven gone the session is free, its last
+  # result still unknown, and the owner's next message continues it. A review
+  # its settings wait for cannot be read or approved before that either.
+  defp actions(%{last_result: "unknown", holder: "unknown", fenced: true}, _),
     do: {"outcome_unknown", ~w(open history)}
 
   # A pending review refuses every launch; reading the history launches nothing.

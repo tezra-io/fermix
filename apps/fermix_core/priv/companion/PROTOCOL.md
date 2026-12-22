@@ -2526,7 +2526,7 @@ also raises a sign-in notice.
 | `cli_unavailable` | Install the coding CLI on the selected computer and check again. |  |
 | `launch_failed` | The coding agent could not start. Check the CLI and project access. |  |
 | `invalid_launch` | Fermix could not prepare the coding agent’s launch. Check the CLI and project on the execution computer. |  |
-| `start_failed` | The coding agent’s process did not start. Check the CLI on the execution computer. |  |
+| `start_failed` | The coding agent did not start, so nothing ran. Send it again. If it still does not start, check the CLI on the execution computer. |  |
 | `unsupported_platform` | This computer’s system cannot run coding agents for Fermix. Use a Mac or a Linux computer. |  |
 | `open_failed` | Fermix could not ask the CLI to open the session. Check the native session before continuing. |  |
 | `handshake_timeout` | The CLI did not open its session in time, so the turn was stopped. Check the CLI on the execution computer. |  |
