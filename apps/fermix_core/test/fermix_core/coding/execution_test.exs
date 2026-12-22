@@ -1,11 +1,13 @@
 defmodule FermixCore.Coding.ExecutionTest do
   use ExUnit.Case, async: true
+  alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Files
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Live
+  alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Home.Service
@@ -1501,6 +1503,35 @@ defmodule FermixCore.Coding.ExecutionTest do
              Service.call(s, request(s, "details", %{"task_id" => id}))
 
     refute safe =~ "private details"
+  end
+
+  # OpenAI can end a sign-in with its file unchanged: the turn is what
+  # finds out, so the next read asks Codex again.
+  test "a Codex turn that ends signed out ends the kept answer about its account", ctx do
+    test = self()
+
+    check = fn v, _ ->
+      send(test, {:asked, v})
+      %{vendor: v, account_id: "userA", ready: true, state: :ready}
+    end
+
+    keeping = [
+      account_check: start_supervised!({AccountCheck, name: nil}),
+      check: check,
+      profile_mark: fn _ -> {:program, {1}, :file} end,
+      prepare: &renewing_driver/3
+    ]
+
+    s = %{ctx.phone | opts: Keyword.merge(ctx.opts, keeping)}
+    {draft, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    assert {:ok, %{"task_id" => id}} = Service.call(s, draft)
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+    assert_received {:asked, "codex"}
+    assert {:ok, _, _} = Options.account(s, %{agent: "codex"})
+    assert_received {:asked, "codex"}
+    assert {:ok, _, _} = Options.account(s, %{agent: "codex"})
+    refute_received {:asked, _}
   end
 
   test "after a native sign-out the same owner resumes the same thread only on an explicit next Send",

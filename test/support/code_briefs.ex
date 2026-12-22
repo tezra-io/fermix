@@ -60,6 +60,7 @@ defmodule FermixTestSupport.CodeBriefs do
       repo: repo,
       index: index,
       check: check,
+      profile_mark: fn _ -> :fixture end,
       passive: check,
       computer_name: "VM",
       always_on?: true,

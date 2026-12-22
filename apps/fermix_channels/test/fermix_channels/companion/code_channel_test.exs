@@ -120,6 +120,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       active: registry,
       passive: passive,
       check: check,
+      profile_mark: fn _ -> :fixture end,
       computer_name: "Studio Mac",
       always_on?: false,
       enabled?: fn -> ctx[:off] != true end

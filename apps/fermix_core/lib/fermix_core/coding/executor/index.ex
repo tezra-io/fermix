@@ -9,6 +9,7 @@ defmodule FermixCore.Coding.Executor.Index do
   use GenServer
   require Logger
 
+  alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Link
@@ -90,6 +91,7 @@ defmodule FermixCore.Coding.Executor.Index do
       scan: Keyword.get(opts, :scan, &Sources.scan/3),
       check: Keyword.get(opts, :check, &Host.check/2),
       mark: Keyword.get(opts, :profile_mark, &Host.mark/1),
+      account_check: Keyword.get(opts, :account_check, AccountCheck),
       task_supervisor: Keyword.get(opts, :task_supervisor, FermixCore.TaskSupervisor),
       report: Keyword.get(opts, :report, fn source, result -> announce(source, result, opts) end),
       opts: Keyword.get(opts, :source_opts, [])
@@ -295,12 +297,19 @@ defmodule FermixCore.Coding.Executor.Index do
   # Check the CLI's sign-in before the next file watch or scan. Code follows
   # whatever account it is signed in to, so nothing is paused meanwhile: the
   # sessions stay listed and open. The CLI status call runs off the
-  # observer, which can still serve a request.
+  # observer, which can still serve a request. The mark is taken before the
+  # check starts and stays the source's after it (`checked/4`), so a sign-in
+  # that changes meanwhile is checked again.
   defp verify(state, s) do
-    check = state.check
-    opts = state.opts
-    task = Task.Supervisor.async_nolink(state.task_supervisor, fn -> check.(s.vendor, opts) end)
     k = key(s)
+    mark = state.mark.(s)
+    opts = state.opts
+    asking = [account_check: state.account_check, check: state.check, profile_mark: state.mark]
+
+    task =
+      Task.Supervisor.async_nolink(state.task_supervisor, fn ->
+        AccountCheck.ask(k, opts, asking)
+      end)
 
     item = %{
       source: s,
@@ -311,7 +320,7 @@ defmodule FermixCore.Coding.Executor.Index do
       pending: nil,
       cursor: nil,
       status: :checking,
-      mark: state.mark.(s),
+      mark: mark,
       retry: nil,
       retries: 0,
       rewatch: nil,
@@ -325,27 +334,27 @@ defmodule FermixCore.Coding.Executor.Index do
 
   # Whatever account the CLI is signed in to now; the source goes on under
   # it, and the sign-in alert follows it (`Store.LoginStatus`).
-  defp checked(state, s, %{ready: true, account_id: id} = info) when is_binary(id) do
+  defp checked(state, s, mark, %{ready: true, account_id: id} = info) when is_binary(id) do
     verified = Map.merge(s, Map.take(info, [:account_id, :expires_at, :checked_at]))
 
     with true <- state.enabled?.(),
          {:ok, :active} <- catalog(state, {:activate, verified}) do
       :ok = signal(state, s)
-      observe(state, s)
+      observe(state, s, mark)
     else
       false -> state
-      {:error, why} -> reject(state, s, why)
+      {:error, why} -> reject(state, s, mark, why)
     end
   end
 
-  defp checked(state, s, %{state: reason}), do: reject(state, s, reason)
-  defp checked(state, s, {:error, reason}), do: reject(state, s, reason)
-  defp checked(state, s, _), do: reject(state, s, :unverified)
+  defp checked(state, s, mark, %{state: reason}), do: reject(state, s, mark, reason)
+  defp checked(state, s, mark, {:error, reason}), do: reject(state, s, mark, reason)
+  defp checked(state, s, mark, _), do: reject(state, s, mark, :unverified)
 
   # A report of a failed check reaches no log, so the observer names it
   # here. A source the check leaves is watched again, so the next sign-in
   # change is checked with no app asking.
-  defp reject(state, s, reason) do
+  defp reject(state, s, mark, reason) do
     result = unready(state, s, reason)
 
     Logger.warning(
@@ -362,11 +371,11 @@ defmodule FermixCore.Coding.Executor.Index do
 
       {:ok, _kept} ->
         state.report.(s, {:error, reason})
-        observe(state, s)
+        observe(state, s, mark)
 
       {:error, why} ->
         state.report.(s, {:error, why})
-        observe(state, s)
+        observe(state, s, mark)
     end
   end
 
@@ -405,7 +414,7 @@ defmodule FermixCore.Coding.Executor.Index do
         queue(put_in(state.sources[k], %{item | retries: 0}), k, :full)
 
       previous ->
-        state = observe(detach(state, k), source)
+        state = observe(detach(state, k), source, state.mark.(source))
         if match?(%{lost: true}, previous), do: refreshed(state, k), else: state
     end
   end
@@ -417,7 +426,7 @@ defmodule FermixCore.Coding.Executor.Index do
     put_in(state.sources[k], %{item | lost: item.watching != :native})
   end
 
-  defp observe(state, s) do
+  defp observe(state, s, mark) do
     {watching, ports} =
       case state.watch.(s) do
         {:ok, handles} -> {watch_state(handles), handles}
@@ -428,7 +437,7 @@ defmodule FermixCore.Coding.Executor.Index do
 
     item = %{
       source: s,
-      mark: state.mark.(s),
+      mark: mark,
       ports: ports,
       watching: watching,
       active: nil,
@@ -685,7 +694,7 @@ defmodule FermixCore.Coding.Executor.Index do
 
     cond do
       item.watching == :checking ->
-        checked(detach(state, k), item.source, result)
+        checked(detach(state, k), item.source, item.mark, result)
 
       item.mark != state.mark.(item.source) ->
         verify(detach(state, k), item.source)

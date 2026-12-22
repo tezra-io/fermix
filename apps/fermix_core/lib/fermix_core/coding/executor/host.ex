@@ -124,7 +124,7 @@ defmodule FermixCore.Coding.Executor.Host do
   defp verify("codex", program, opts, started) do
     Native.with_manager(opts, fn worker ->
       # Its one call after initialize: account/read.
-      session = Keyword.merge(opts, worker: worker, timeout_ms: CodexRPC.session_ms(1))
+      session = Keyword.merge(opts, worker: worker, timeout_ms: CodexRPC.session_ms(0, 1))
 
       case CodexRPC.open(program, session) do
         {:ok, conn} -> read_account(conn, opts, started)

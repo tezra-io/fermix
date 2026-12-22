@@ -49,6 +49,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     common = [
       enabled?: fn -> true end,
       passive: passive,
+      profile_mark: fn _ -> :fixture end,
       os_home: root,
       home: Path.join(root, "private"),
       protected: [],

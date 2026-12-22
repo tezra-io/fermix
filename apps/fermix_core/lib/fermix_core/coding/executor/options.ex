@@ -5,10 +5,10 @@ defmodule FermixCore.Coding.Executor.Options do
   signed in to. A preference is a local setting. A draft override never
   writes provider or Fermix configuration.
   """
+  alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Folders
-  alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.Permissions
   alias FermixCore.Coding.Executor.Provider
@@ -30,6 +30,17 @@ defmodule FermixCore.Coding.Executor.Options do
     "xhigh" => "Extra high",
     "max" => "Maximum"
   }
+
+  # A linked computer stops a request at its deadline (`Computers.Invocation`,
+  # 30 s unless the home names one). One that may ask the CLI covers a whole
+  # Send with each wait at its limit: the CLI's version (5 s), the account
+  # check (45 s), the settings probe with its model list on one page (75 s)
+  # and a kept session's unload (30 s), then the store.
+  @deadline_ms 180_000
+
+  @doc "The deadline a home gives a request that may ask the CLI on a linked computer."
+  @spec deadline_ms() :: pos_integer()
+  def deadline_ms, do: @deadline_ms
 
   @spec describe(map(), map()) :: {:ok, map()} | {:error, term()}
   def describe(s, req) when is_map(s) and is_map(req) do
@@ -246,26 +257,28 @@ defmodule FermixCore.Coding.Executor.Options do
   end
 
   @doc """
-  Check the CLI's login on the same worker and profile used to prepare the
-  launch: whatever account it is signed in to runs it. What the check found
-  is recorded as the Index records its own (`{:login, ...}`), so a switch no
-  sign-in file shows, such as Claude Code's in the macOS keychain, still
-  moves the sign-in alert to the account signed in now.
+  The CLI's login on the same worker and profile used to prepare the
+  launch: whatever account it is signed in to runs it. Codex's last ready
+  answer stands while its sign-in file is unchanged (`AccountCheck`); every
+  other login is checked now. What a check found is recorded as the Index
+  records its own (`{:login, ...}`), so a switch no sign-in file shows, such
+  as Claude Code's in the macOS keychain, still moves the sign-in alert to
+  the account signed in now. A kept answer was recorded by its own check and
+  is no new evidence, so it withdraws no alert.
   """
   @spec account(map(), map()) :: {:ok, map(), keyword()} | {:error, term()}
   def account(%{opts: options} = s, %{agent: agent}) when is_binary(agent) and is_list(options) do
-    check = Keyword.get(options, :check, &Host.check/2)
     opts = vendor_opts(s)
-    found = check.(agent, opts)
 
-    with :ok <- record_login(s, agent, found) do
-      case found do
-        %{ready: true} = login -> {:ok, login, opts}
-        %{ready: false, state: state} -> {:error, refusal(state)}
-        {:error, reason} -> {:error, reason}
-      end
+    case AccountCheck.current({s.home, s.owner, agent}, opts, options) do
+      {:kept, login} -> {:ok, login, opts}
+      {:asked, found} -> with :ok <- record_login(s, agent, found), do: signed_in(found, opts)
     end
   end
+
+  defp signed_in(%{ready: true} = login, opts), do: {:ok, login, opts}
+  defp signed_in(%{ready: false, state: state}, _opts), do: {:error, refusal(state)}
+  defp signed_in({:error, reason}, _opts), do: {:error, reason}
 
   defp record_login(s, agent, %{} = found) do
     case catalog(s, {:login, %{home: s.home, owner: s.owner, vendor: agent}, found}) do

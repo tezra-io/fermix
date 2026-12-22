@@ -146,11 +146,16 @@ defmodule FermixCore.Coding.ProfileTest do
        c do
     auth = start_supervised!({Agent, fn -> :ok end})
     state = fn -> Agent.get(auth, & &1) end
+    test = self()
 
+    # The check of the changed sign-in answers only once the test lets it.
     check = fn ->
-      if state.() == :ok,
-        do: %{ready: true, account_id: "work"},
-        else: %{ready: false, state: :signed_out}
+      if state.() == :ok do
+        %{ready: true, account_id: "work"}
+      else
+        send(test, {:asked, self()})
+        receive do: (:answer -> %{ready: false, state: :signed_out})
+      end
     end
 
     i = restore(c, check, state)
@@ -167,12 +172,41 @@ defmodule FermixCore.Coding.ProfileTest do
 
     Agent.update(auth, fn _ -> :expired end)
     Index.repair(i)
-    assert_receive :checked, 10_000
-    assert_receive {:reported, {:error, :signed_out}}
+    assert_receive {:asked, checker}, 10_000
+    # Work the Index began under the changed sign-in would have ended before
+    # this check began, so its messages would be here by now.
     refute_received :scanned
-    # A sign-out takes no session away: the watch goes on.
+    refute_received {:reported, _}
+    send(checker, :answer)
+    assert_receive {:reported, {:error, :signed_out}}
+    # A sign-out takes no session away: the watch goes on, with a full scan
+    # of its own once the check has answered.
+    assert_receive :scanned
     assert %{{"home", "main", "claude"} => _} = Index.status(i)
     assert {:ok, %{title: "Owner session"}} = call(c.store, {:open, c.s, c.entry.task_id})
+  end
+
+  # A sign-in that changes while the CLI answers for the one before it is
+  # that check's to miss, so the source keeps the mark it was asked under.
+  test "a sign-in that changes while its check runs is checked again", c do
+    {stamp, mark} = settable(:work)
+    test = self()
+
+    check = fn ->
+      send(test, {:asked, mark.(), self()})
+      receive do: (:answer -> %{ready: true, account_id: "work"})
+    end
+
+    restore(c, check, mark)
+    assert_receive {:asked, :work, first}
+    Agent.update(stamp, fn _ -> :home end)
+    send(first, :answer)
+    assert_receive {:asked, :home, second}
+    refute_received :scanned
+    send(second, :answer)
+    assert_receive :scanned
+    assert_receive {:reported, {:ok, _}}
+    refute_received {:asked, _, _}
   end
 
   defp restore(c, answer, stamp \\ fn -> :initial end) do

@@ -2,6 +2,7 @@ defmodule FermixCore.Coding.Executor do
   @moduledoc "Operations on one authorized execution computer, reached locally or through its home."
   require Logger
 
+  alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Capacity
   alias FermixCore.Coding.Executor.Challenge
@@ -11,7 +12,6 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Executor.Files
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.History
-  alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.NativeOutcomes
@@ -342,10 +342,16 @@ defmodule FermixCore.Coding.Executor do
     Map.merge(Capacity.facts(bytes), %{agents: agents, executor_id: scope.executor_id})
   end
 
+  # The owner's own check always asks the CLI, whatever answer is kept.
   defp activate(scope, vendors) do
-    check = Keyword.get(scope.opts, :check, &Host.check/2)
     opts = Keyword.get(scope.opts, :vendor_opts, [])
-    results = Enum.map(vendors, fn v -> Challenge.surface(check.(v, opts), scope.opts) end)
+
+    results =
+      for v <- vendors do
+        {scope.home, scope.owner, v}
+        |> AccountCheck.ask(opts, scope.opts)
+        |> Challenge.surface(scope.opts)
+      end
 
     if scope.authorized?.() do
       Enum.reduce_while(results, {:ok, []}, fn info, {:ok, all} ->

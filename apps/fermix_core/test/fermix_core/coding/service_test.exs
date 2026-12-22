@@ -65,6 +65,7 @@ defmodule FermixCore.Coding.ServiceTest do
       index: index,
       enabled?: fn -> true end,
       check: info,
+      profile_mark: fn _ -> :fixture end,
       passive: fn vendor, _ -> %{vendor: vendor, state: :unverified, ready: false} end,
       os_home: root,
       home: Path.join(root, "private"),

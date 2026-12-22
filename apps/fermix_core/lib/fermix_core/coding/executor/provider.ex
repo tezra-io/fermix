@@ -14,9 +14,10 @@ defmodule FermixCore.Coding.Executor.Provider do
   alias FermixCore.Harness.Vendors
 
   @model_pages 5
-  # The Codex probe's calls after initialize: two config reads, every model
-  # page, then the session check's thread/list and thread/read.
-  @codex_exchanges 2 + @model_pages + 2
+  # The Codex probe's local calls after initialize: two config reads, then
+  # the session check's thread/list and thread/read. Every model page may
+  # come from the network.
+  @codex_local 2 + 2
   # A version: one `-`-separated segment of a Codex model id that is digits
   # and dots, such as `6`, `6.2` or `5.6.1` (`codex_overflow/1`).
   @version_segment ~r/\A[0-9]+(?:\.[0-9]+)*\z/
@@ -74,7 +75,7 @@ defmodule FermixCore.Coding.Executor.Provider do
   defp probe(%{agent: "claude"} = task, exe, opts), do: ClaudeHost.probe(task, exe, opts)
 
   defp probe(%{agent: "codex"} = task, exe, opts) do
-    session = Keyword.put(opts, :timeout_ms, CodexRPC.session_ms(@codex_exchanges))
+    session = Keyword.put(opts, :timeout_ms, CodexRPC.session_ms(@codex_local, @model_pages))
 
     case CodexRPC.open(exe, session) do
       {:ok, conn} ->

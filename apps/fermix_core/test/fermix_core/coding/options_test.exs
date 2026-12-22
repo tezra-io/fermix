@@ -1,5 +1,6 @@
 defmodule FermixCore.Coding.OptionsTest do
   use ExUnit.Case, async: true
+  alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Options
@@ -25,6 +26,7 @@ defmodule FermixCore.Coding.OptionsTest do
       store: store,
       inspect_agent: &agent/2,
       check: check,
+      profile_mark: fn _ -> :fixture end,
       home: Path.join(root, "private"),
       os_home: root,
       protected: []
@@ -512,6 +514,70 @@ defmodule FermixCore.Coding.OptionsTest do
     signed_out = %{s | opts: Keyword.put(s.opts, :check, out)}
     assert {:error, :signed_out} = Options.describe(signed_out, ctx.req)
     assert kinds.() == ["login", "login_cleared", "login"]
+  end
+
+  # The scope with a Codex sign-in file whose mark is the first value kept in
+  # `sign_in`, and the account its check answers the second.
+  defp keeping(s, home) do
+    sign_in = start_supervised!({Agent, fn -> {1, "acct"} end}, id: :sign_in)
+    test = self()
+
+    check = fn vendor, _ ->
+      send(test, {:asked, vendor})
+      %{vendor: vendor, ready: true, account_id: Agent.get(sign_in, &elem(&1, 1))}
+    end
+
+    more = [
+      account_check: start_supervised!({AccountCheck, name: nil}),
+      check: check,
+      profile_mark: fn _ -> {:program, {Agent.get(sign_in, &elem(&1, 0))}, :file} end,
+      vendor_opts: [codex_home: Path.join(home, "codex-state")]
+    ]
+
+    {%{s | opts: Keyword.merge(s.opts, more)}, sign_in}
+  end
+
+  # Codex asks OpenAI for its account over the network, which can take many
+  # seconds: nothing an owner waits on asks again while the sign-in stands.
+  test "options, a Send and a review's options ask Codex for its account once per sign-in", ctx do
+    {s, sign_in} = keeping(ctx.scope, ctx.scope.opts[:os_home])
+    assert {:ok, view} = Options.describe(s, ctx.req)
+    assert_received {:asked, "codex"}
+
+    choice = %{
+      "policy_revision" => view.policy_revision,
+      "permission_id" => hd(view.permissions).id
+    }
+
+    assert {:ok, _, _, "acct"} = Options.prepare(ctx.task, choice, s)
+    task = Map.merge(ctx.task, %{task_id: "t1", revision: 1})
+    assert {:ok, %{login: "acct"}} = Options.reviewer(s, task, %{"agent" => "codex"})
+    refute_received {:asked, _}
+
+    Agent.update(sign_in, fn _ -> {2, "other"} end)
+    assert {:ok, _, _, "other"} = Options.prepare(ctx.task, choice, s)
+    assert_received {:asked, "codex"}
+  end
+
+  test "Claude Code is asked for its account on every read", ctx do
+    {s, _sign_in} = keeping(ctx.scope, ctx.scope.opts[:os_home])
+
+    for _ <- 1..2 do
+      assert {:ok, _, _} = Options.account(s, %{agent: "claude"})
+      assert_received {:asked, "claude"}
+    end
+  end
+
+  # The answer was recorded when it was new: reusing it proves nothing
+  # about a sign-out found since.
+  test "a kept answer withdraws no sign-in alert", ctx do
+    {s, _sign_in} = keeping(Map.put(ctx.scope, :vendor, "codex"), ctx.scope.opts[:os_home])
+    assert {:ok, _, _} = Options.account(s, ctx.task)
+    login = {:catalog, {:login, s, %{ready: false, state: :signed_out}}}
+    assert {:ok, :recorded} = MachineStore.operation(login, server: s.store)
+    assert {:ok, _, _} = Options.account(s, ctx.task)
+    {:ok, events} = MachineStore.operation({:journal, {:pending, "h"}}, server: s.store)
+    assert Enum.map(events, & &1.kind) == ["login"]
   end
 
   test "an allowed one-time model, effort and native permission leave future drafts untouched",

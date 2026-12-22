@@ -5,8 +5,10 @@ defmodule FermixCore.Coding.NativeTurnTest do
   """
   use ExUnit.Case, async: true
   alias FermixCoding.Items
+  alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Live
+  alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Segments
@@ -1084,6 +1086,51 @@ defmodule FermixCore.Coding.NativeTurnTest do
     other = fn v, _ -> %{vendor: v, account_id: "userB", ready: true, state: :ready} end
     prepare = CodingDriver.provider("codex", resident())
     s = %{ctx.s | opts: Keyword.merge(ctx.s.opts, check: other, prepare: prepare)}
+
+    fields = %{
+      "intent" => "continue",
+      "task_id" => id,
+      "text" => "Again, as the other account",
+      "expected_rev" => detail(ctx, id)["revision"]
+    }
+
+    assert {:ok, _} = Service.call(s, request(s, "turn", fields))
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert [_, _] = lines(ctx, "sessions")
+  end
+
+  test "a Codex sign-in is asked for once, by an explicit check always, and a switch reloads the kept session",
+       ctx do
+    sign_in = start_supervised!({Agent, fn -> {1, "userA"} end}, id: :sign_in)
+    test = self()
+
+    check = fn v, _ ->
+      send(test, {:asked, v})
+      account = Agent.get(sign_in, &elem(&1, 1))
+      %{vendor: v, account_id: account, ready: true, state: :ready}
+    end
+
+    keeping = [
+      account_check: start_supervised!({AccountCheck, name: nil}),
+      check: check,
+      profile_mark: fn _ -> {:program, {Agent.get(sign_in, &elem(&1, 0))}, :file} end
+    ]
+
+    ctx = %{ctx | s: %{ctx.s | opts: Keyword.merge(ctx.s.opts, keeping)}}
+    {id, pid} = retained(ctx, resident())
+    assert_received {:asked, "codex"}
+    assert {:ok, %{account_id: "userA"}, _} = Options.account(ctx.s, %{agent: "codex"})
+    refute_received {:asked, _}
+
+    checked = request(ctx.s, "check", %{"agent" => "codex"})
+    assert {:ok, %{"ready" => true}} = Service.call(ctx.s, checked)
+    assert_received {:asked, "codex"}
+
+    ref = Process.monitor(pid)
+    Agent.update(sign_in, fn _ -> {2, "userB"} end)
+    prepare = CodingDriver.provider("codex", resident())
+    s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, prepare)}
 
     fields = %{
       "intent" => "continue",

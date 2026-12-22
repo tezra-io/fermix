@@ -6,14 +6,17 @@ defmodule FermixCore.Coding.SessionLimitTest do
   alias FermixCore.Coding.Executor.CodexRPC
   alias FermixCore.Coding.Executor.History
   alias FermixCore.Coding.Executor.Host
+  alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Executor.Rename
   alias FermixCore.Coding.Executor.Sources
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixTestSupport.SafeRm
 
-  # Each reply in these sessions waits 10 s (CodexRPC, ClaudeHost).
+  # Each reply in these sessions waits 10 s (CodexRPC, ClaudeHost), and one
+  # Codex brings from OpenAI, its account or its models, 30 s.
   @reply_ms 10_000
+  @network_ms 30_000
   @id "1a2b3c4d-0001-4e5f-8a9b-0c1d2e3f4a01"
 
   setup do
@@ -72,18 +75,22 @@ defmodule FermixCore.Coding.SessionLimitTest do
     spec
   end
 
-  defp assert_covers(spec, budget, replies) do
+  defp assert_covers(spec, budget, replies, network \\ 0) do
     assert spec.timeout_ms == budget
-    assert budget > replies * @reply_ms
+    assert budget > replies * @reply_ms + network * @network_ms
   end
 
   test "a session's limit is its replies at their wait, then the close" do
     assert CodexRPC.session_ms(1) == 25_000
     assert CodexRPC.session_ms(9) == 105_000
+    assert CodexRPC.session_ms(0, 1) == 45_000
+    assert CodexRPC.session_ms(4, 5) == 205_000
 
     for bad <- [0, -1, 1.5, nil] do
       assert_raise FunctionClauseError, fn -> CodexRPC.session_ms(bad) end
     end
+
+    assert_raise FunctionClauseError, fn -> CodexRPC.session_ms(1, -1) end
   end
 
   test "a Codex session opens only with the limit its opener states", ctx do
@@ -94,7 +101,18 @@ defmodule FermixCore.Coding.SessionLimitTest do
   # initialize, then account/read.
   test "the Codex check covers its account read", ctx do
     assert %{state: :unverified} = Host.check("codex", ctx.opts)
-    assert_covers(launched("codex"), 25_000, 2)
+    assert_covers(launched("codex"), 45_000, 1, 1)
+  end
+
+  # A linked computer stops a request at the deadline its home gives it, so
+  # one that may ask Codex (`Options.deadline_ms/0`) covers each wait of a
+  # Send: the version (5 s), the account check's whole session, the settings
+  # probe's with its models on one page, and a kept session's unload (30 s).
+  test "a Send's deadline on a linked computer covers every wait before its launch", ctx do
+    Host.check("codex", ctx.opts)
+    account = launched("codex").timeout_ms
+    probe = CodexRPC.session_ms(4, 1)
+    assert Options.deadline_ms() > 5_000 + account + probe + 30_000
   end
 
   # initialize, two config reads, up to five model pages, then the session
@@ -102,7 +120,7 @@ defmodule FermixCore.Coding.SessionLimitTest do
   test "the Codex settings probe covers every page and the session check", ctx do
     task = %{agent: "codex", cli_version: "0.177.4", native_id: nil, cwd: ctx.home}
     assert {:error, :unverified_cli} = Provider.inspect_agent(task, ctx.opts)
-    assert_covers(launched("codex"), 105_000, 10)
+    assert_covers(launched("codex"), 205_000, 5, 5)
   end
 
   # initialize, then get_settings.

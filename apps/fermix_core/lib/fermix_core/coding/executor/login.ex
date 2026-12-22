@@ -112,7 +112,7 @@ defmodule FermixCore.Coding.Executor.Login do
     Process.flag(:sensitive, true)
 
     with {:ok, exe} <- Vendors.binary("codex", opts),
-         {:ok, conn} <- CodexRPC.open(exe, Keyword.put(opts, :timeout_ms, @lifetime + 30_000)) do
+         {:ok, conn} <- CodexRPC.open(exe, Keyword.put(opts, :timeout_ms, session_ms())) do
       try do
         start_login(conn, broker, id, opts)
       after
@@ -120,6 +120,10 @@ defmodule FermixCore.Coding.Executor.Login do
       end
     end
   end
+
+  # The wait for the owner to approve, beside every other reply of the
+  # session: the login's start and its cancel, then the account read.
+  defp session_ms, do: @lifetime + CodexRPC.session_ms(2, 1)
 
   defp start_login(conn, broker, id, opts) do
     with {:ok, response, next} <-

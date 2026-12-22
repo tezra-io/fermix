@@ -2377,11 +2377,25 @@ goes on with no app action. A sign-in check that cannot finish changes
 nothing and runs again at the next sign-in change or Check. Fermix never
 switches the CLI's account itself.
 
+Codex asks OpenAI for its account over the network, which can take many
+seconds. An options read, a Send and a review take its last ready answer
+while the sign-in file on that computer is unchanged, and ask again once
+it changed, once a turn or a check found Codex signed out, or when no
+file holds the sign-in. `coding_check` and `coding_refresh` always ask,
+and Claude Code is always asked. When Codex is asked, its account and
+each page of its models may take up to 30 seconds. A request that may ask
+an agent (`coding_continue`, `coding_check`, `coding_refresh`,
+`coding_options`, `coding_permission`, `coding_turn`,
+`coding_review_options`, `coding_review_preview`) can take up to 180
+seconds on a linked computer, so keep it pending that long before calling
+it lost.
+
 The executor compares known issuer deadlines during ordinary metadata
 repair. It emits one attention item in the final seven days or on confirmed
 sign-out, for the account the CLI is signed in to now; signing in to
-another account withdraws the old one's. Every check, options read, Send
-and review records what it found, so a switch no sign-in file shows, such
+another account withdraws the old one's. Every check that asks the CLI,
+an options read's, a Send's and a review's included, records what it
+found, so a switch no sign-in file shows, such
 as Claude Code's in the macOS keychain, moves the alert too. Every warning is tied to one
 current incident. A verified
 recovery withdraws that incident. A sign-in alert directs the owner to the

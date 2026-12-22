@@ -3,6 +3,7 @@ defmodule FermixCore.Coding.ProtocolTest do
 
   alias FermixCoding.Claude.Approvals
   alias FermixCore.Coding.Executor.Decision
+  alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Executor.Rename
   alias FermixCore.Coding.Home.Route
   alias FermixCore.Coding.Protocol
@@ -202,6 +203,19 @@ defmodule FermixCore.Coding.ProtocolTest do
 
     assert {:ok, %{}} = Route.call(scope, Map.put(update, "pinned", true))
     assert_received {:sent, "change", 30_000}
+
+    # Codex may take 30 s for its account and as long for its models, so a
+    # request that may ask it is given the time for both.
+    for {type, op} <- [
+          {"coding_options", "read"},
+          {"coding_review_options", "read"},
+          {"coding_turn", "start"},
+          {"coding_check", "change"}
+        ] do
+      assert {:ok, %{}} = Route.call(scope, Map.put(update, "type", type))
+      assert_received {:sent, ^op, deadline}
+      assert deadline == Options.deadline_ms() and deadline > 30_000
+    end
   end
 
   test "an unavailable executor has actionable copy distinct from an offline computer" do

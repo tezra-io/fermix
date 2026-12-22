@@ -32,6 +32,9 @@ defmodule FermixTestSupport.CodingDriver do
       tails: tails,
       worker: worker,
       prepare: &prepare/3,
+      # No file holds the sign-in, so no check's answer is kept and none
+      # reads the profile of the machine the test runs on.
+      profile_mark: fn _ -> :fixture end,
       total_memory_bytes: 2_147_483_648
     ]
   end

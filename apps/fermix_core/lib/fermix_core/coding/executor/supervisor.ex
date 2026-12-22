@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.Executor.Supervisor do
   """
   use Supervisor
 
+  alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Login
   alias FermixCore.Coding.Executor.RestartGuard
@@ -47,6 +48,7 @@ defmodule FermixCore.Coding.Executor.Supervisor do
        strategy: :one_for_one, name: FermixCore.Coding.Tails, max_children: 64},
       WorkerManager,
       Login,
+      AccountCheck,
       Supervisor.child_spec({RestartGuard, {__MODULE__, [:discovery]}}, id: Index)
     ]
 

@@ -1,6 +1,7 @@
 defmodule FermixCore.Coding.HostTest do
   use ExUnit.Case, async: true
 
+  alias FermixCore.Coding.Executor.CodexRPC
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Probe
   alias FermixCore.Coding.Executor.WorkerManager
@@ -275,6 +276,35 @@ exit 1
   test "an app-server that never answers reads unverified", ctx do
     stub(ctx, "codex", "while IFS= read -r _line; do :; done\n")
     assert %{state: :unverified, ready: false, recovery: nil} = Host.check("codex", ctx.opts)
+  end
+
+  # Codex brings its account and its models from OpenAI, which was measured
+  # past ten seconds: their replies have a wait of their own, longer than a
+  # local one's 10 s.
+  test "an account or a model list that takes longer than a local reply still answers", ctx do
+    stub(ctx, "codex", ~S"""
+    IFS= read -r _initialize
+    echo '{"id":1,"result":{"userAgent":"codex-cli/0.177.4"}}'
+    IFS= read -r _initialized
+    IFS= read -r _query
+    sleep 11
+    echo '{"id":2,"result":{"slow":true}}'
+    IFS= read -r _close
+    """)
+
+    exe = Path.join(ctx.home, "codex")
+    opts = Keyword.put(ctx.opts, :timeout_ms, CodexRPC.session_ms(0, 1))
+
+    ask = fn method ->
+      assert {:ok, conn} = CodexRPC.open(exe, opts)
+      answer = CodexRPC.call(conn, 2, method, %{})
+      assert :ok = CodexRPC.close(conn)
+      answer
+    end
+
+    asked = for method <- ~w(account/read model/list), do: Task.async(fn -> ask.(method) end)
+    assert [{:ok, slow, _}, {:ok, slow, _}] = Task.await_many(asked, 45_000)
+    assert slow == %{"slow" => true}
   end
 
   test "a worker lost during the app-server exchange still reads worker_unavailable", ctx do

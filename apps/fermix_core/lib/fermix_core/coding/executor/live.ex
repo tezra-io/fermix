@@ -14,6 +14,7 @@ defmodule FermixCore.Coding.Executor.Live do
   alias FermixCoding.Items
   alias FermixCoding.Wire
   alias FermixCore.Coding.BriefEvidence
+  alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Changes
@@ -1097,6 +1098,7 @@ defmodule FermixCore.Coding.Executor.Live do
 
     case operation(s, {:settle, record, outcome, release}) do
       {:ok, _} ->
+        :ok = forget_account(s, record.failure)
         :ok = Telemetry.finish(s.c.trace, outcome, reason)
         Activity.publish(s.scope, s.r, Map.fetch!(@outcomes, outcome))
         _asked = read_git(s)
@@ -1106,6 +1108,14 @@ defmodule FermixCore.Coding.Executor.Live do
     end
 
     s
+  end
+
+  # A turn that found its CLI signed out ends the answer kept for its
+  # account, whatever the sign-in file shows: the next Send asks the CLI.
+  defp forget_account(%{scope: scope, c: c}, failure) do
+    if failure in Protocol.account_failures(),
+      do: AccountCheck.forget({scope.home, scope.owner, c.agent}, scope.opts),
+      else: :ok
   end
 
   # Once the store has ended the turn, the session's reader reads its

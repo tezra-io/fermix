@@ -7,11 +7,17 @@ defmodule FermixCore.Computers.Capabilities.Coding do
   alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Executor.BriefLink
   alias FermixCore.Coding.Executor.Link
+  alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Executor.Rename
   alias FermixCore.Coding.Executor.Sync
   alias FermixCore.Coding.Protocol
 
   @fields ~w(home actor stream client device peer_id project_grant request)
+  # The requests that may ask the coding CLI for its account and settings.
+  @asking Protocol.subset!(
+            ~w(coding_continue coding_check coding_refresh coding_options coding_permission
+               coding_turn coding_review_options coding_review_preview)
+          )
   @labels %{
     "read" => "read Code sessions",
     "change" => "update a Code session",
@@ -43,12 +49,16 @@ defmodule FermixCore.Computers.Capabilities.Coding do
   def recorded?(op, _args), do: effect?(op)
 
   # A linked computer stops a request at its deadline. A rename runs the
-  # coding CLI there, so its deadline covers that run (`Executor.Rename`);
-  # every other op keeps the one a request gets unless named
+  # coding CLI there, so its deadline covers that run (`Executor.Rename`), and
+  # one that may ask the CLI for its account covers that (`Executor.Options`);
+  # every other request keeps the one a request gets unless named
   # (`Computers.Invocation`).
   @impl true
   def deadline_ms("change", %{"request" => %{"type" => "coding_update", "title" => _}}),
     do: Rename.deadline_ms()
+
+  def deadline_ms(_op, %{"request" => %{"type" => type}}) when type in @asking,
+    do: Options.deadline_ms()
 
   def deadline_ms(op, _args) when is_map_key(@labels, op), do: 30_000
 

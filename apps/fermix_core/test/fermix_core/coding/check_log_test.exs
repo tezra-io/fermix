@@ -69,8 +69,9 @@ defmodule FermixCore.Coding.CheckLogTest do
     assert log =~ ~r/check for codex failed at open: :cli_exited after \d+ ms/
   end
 
-  # The account read starts 2 s into the session. Its own 10 s reply limit
-  # ends it, inside the session's budget, so the log says the CLI timed out.
+  # The account read starts 2 s into the session. Its own reply limit, here
+  # shortened from its 30 s, ends it inside the session's budget, so the log
+  # says the CLI timed out.
   test "an account read that never answers stops at its own reply limit", ctx do
     codex(ctx, ~S"""
     IFS= read -r _initialize
@@ -79,8 +80,8 @@ defmodule FermixCore.Coding.CheckLogTest do
     while IFS= read -r _line; do :; done
     """)
 
-    log =
-      capture_log(fn -> assert %{state: :unverified} = Host.check("codex", ctx.opts) end)
+    opts = [network_ms: 200] ++ ctx.opts
+    log = capture_log(fn -> assert %{state: :unverified} = Host.check("codex", opts) end)
 
     assert log =~ ~r/check for codex failed at account read: :rpc_timeout after \d+ ms/
   end

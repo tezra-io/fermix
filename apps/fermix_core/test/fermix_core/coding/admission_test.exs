@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.AdmissionTest do
   import ExUnit.CaptureLog
 
   alias Exqlite.Sqlite3
+  alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.RestartGuard
   alias FermixCore.Coding.Executor.Supervisor, as: CodingSupervisor
   alias FermixCore.Coding.Store.Recovery
@@ -119,6 +120,8 @@ defmodule FermixCore.Coding.AdmissionTest do
     assert %{restart: :permanent} = Supervisor.child_spec(CodingSupervisor, [])
     index = Enum.find(rest, &(&1.id == FermixCore.Coding.Executor.Index))
     refute match?({FermixCore.Coding.Executor.Index, :start_link, _}, index.start)
+    # A Send takes a kept answer whether or not discovery runs.
+    assert AccountCheck in Enum.map(rest, & &1.id)
   end
 
   test "a supervised writer recovers a lost preset before the first admission", ctx do
