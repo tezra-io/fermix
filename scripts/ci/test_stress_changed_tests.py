@@ -60,6 +60,11 @@ RELEASE_RUN_SECONDS = {"fermix_channels": 125, "fermix_core": 150, "fermix_nif":
 # outlasted a 15-minute step.
 RELEASE_0_18_FILES = {"fermix_channels": 93, "fermix_core": 297, "fermix_opik": 3, "fermix_web": 6}
 RELEASE_0_18_RUN_SECONDS = {"fermix_channels": 270, "fermix_core": 237, "fermix_opik": 9, "fermix_web": 420}
+# The merge of coding sessions into dev (run 50997975155): one run of 30 of its
+# fermix_core files took 782 s, and fermix_nif and fermix_opik, one file each
+# and last by name, never started.
+MERGE_FILES = {"fermix_channels": 17, "fermix_coding": 7, "fermix_core": 121, "fermix_nif": 1, "fermix_opik": 1}
+MERGE_FILE_SECONDS = {"fermix_channels": 18, "fermix_coding": 1, "fermix_core": 26, "fermix_nif": 5, "fermix_opik": 5}
 CI_YML = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
 
 
@@ -168,16 +173,23 @@ class PlanTest(unittest.TestCase):
             },
         )
 
+    def test_the_app_with_the_fewest_files_runs_first(self):
+        core = [f"apps/fermix_core/test/f{n}_test.exs" for n in range(3)]
+
+        grouped = stress.by_app([*core, "apps/fermix_opik/test/a_test.exs", "apps/fermix_nif/test/a_test.exs"])
+
+        self.assertEqual(list(grouped), ["fermix_nif", "fermix_opik", "fermix_core"])
+
     def test_a_large_change_gets_fewer_repeats(self):
         self.assertEqual(stress.repeats_for(stress.MANY_FILES), stress.REPEATS)
         self.assertEqual(stress.repeats_for(stress.MANY_FILES + 1), stress.REPEATS_WHEN_MANY)
 
     def test_an_app_with_many_files_runs_them_in_chunks(self):
-        files = [f"apps/fermix_core/test/f{n}_test.exs" for n in range(2 * stress.MANY_FILES + 1)]
+        files = [f"apps/fermix_core/test/f{n}_test.exs" for n in range(2 * stress.RUN_FILES + 1)]
 
         chunks = stress.AppStress("fermix_core", files).chunks
 
-        self.assertEqual([len(chunk) for chunk in chunks], [stress.MANY_FILES, stress.MANY_FILES, 1])
+        self.assertEqual([len(chunk) for chunk in chunks], [stress.RUN_FILES, stress.RUN_FILES, 1])
         self.assertEqual([path for chunk in chunks for path in chunk], files)
 
     def test_counts_tests_across_every_repeat(self):
@@ -264,7 +276,7 @@ class RoundRobinTest(unittest.TestCase):
         self.assertEqual(states["a"].stopped, stress.NO_TESTS)
 
     def test_each_chunk_of_an_app_runs_the_repeats_of_a_whole_app(self):
-        states, order, _ = simulate({"a": 1, "b": 1}, 2, 100, files={"a": stress.MANY_FILES + 1})
+        states, order, _ = simulate({"a": 1, "b": 1}, 2, 100, files={"a": stress.RUN_FILES + 1})
 
         self.assertEqual(order, ["a", "b", "a", "b", "a", "a"])
         self.assertEqual((states["a"].runs, states["a"].stopped), (4, ""))
@@ -297,6 +309,20 @@ class RoundRobinTest(unittest.TestCase):
         self.assertLessEqual(used, stress_step_timeout_s() - 60)
         self.assertEqual(stress.exit_status(list(states.values())), 0)
 
+    def test_a_merge_with_one_slow_app_starts_every_app_and_ends_inside_the_step(self):
+        paths = [f"apps/{app}/test/f{n:03}_test.exs" for app, count in MERGE_FILES.items() for n in range(count)]
+        grouped = stress.by_app(paths)
+        seconds = {app: min(len(grouped[app]), stress.RUN_FILES) * MERGE_FILE_SECONDS[app] for app in grouped}
+
+        states, _, used = simulate(
+            seconds, stress.REPEATS_WHEN_MANY, 720, files={app: len(files) for app, files in grouped.items()}
+        )
+
+        self.assertEqual(stress.exit_status(list(states.values())), 0)
+        self.assertLessEqual(used, stress_step_timeout_s() - 60)
+        # So does the longest run when it is the last one the budget lets start.
+        self.assertLessEqual(720 + max(seconds.values()), stress_step_timeout_s() - 60)
+
 
 def app_state(runs, stopped, last_s=145.0, file_count=1):
     files = [f"apps/fermix_core/test/x{n}_test.exs" for n in range(file_count)]
@@ -311,14 +337,14 @@ class ReportTest(unittest.TestCase):
         self.assertIn("last run took 145 s", annotation)
 
     def test_a_budget_stop_before_every_chunk_ran_names_the_files_left_unstressed(self):
-        state = app_state(1, stress.BUDGET, file_count=2 * stress.MANY_FILES + 1)
+        state = app_state(1, stress.BUDGET, file_count=2 * stress.RUN_FILES + 1)
 
         annotation = stress.budget_annotation(state, 5, 720)
 
         self.assertTrue(annotation.startswith("::notice title=Stress budget reached::fermix_core: 1 of 15 runs"))
-        self.assertIn("31 of its 61 changed test files never ran under load", annotation)
-        self.assertEqual(stress.unstressed_files(state), state.files[stress.MANY_FILES :])
-        self.assertEqual(stress.unstressed_files(app_state(3, stress.BUDGET, file_count=61)), [])
+        self.assertIn("16 of its 31 changed test files never ran under load", annotation)
+        self.assertEqual(stress.unstressed_files(state), state.files[stress.RUN_FILES :])
+        self.assertEqual(stress.unstressed_files(app_state(3, stress.BUDGET, file_count=31)), [])
 
     def test_an_app_that_never_ran_is_an_error(self):
         annotation = stress.budget_annotation(app_state(0, stress.BUDGET, None), 5, 720)
@@ -349,7 +375,7 @@ class ReportTest(unittest.TestCase):
         )
         self.assertEqual(
             stress.describe(app_state(2, stress.BUDGET, file_count=61), 5),
-            "fermix_core: 2 of 15 runs passed, then the budget stopped it",
+            "fermix_core: 2 of 25 runs passed, then the budget stopped it",
         )
 
 
@@ -431,7 +457,7 @@ class RunOnceTest(unittest.TestCase):
         self.assertEqual(self.logs[0], self.log_dir / "stress-fermix_core-3.log")
 
     def test_each_run_takes_the_next_chunk_and_the_runs_cycle_through_them(self):
-        files = [f"apps/fermix_core/test/f{n}_test.exs" for n in range(stress.MANY_FILES + 1)]
+        files = [f"apps/fermix_core/test/f{n}_test.exs" for n in range(stress.RUN_FILES + 1)]
 
         def fake(command, log, _on_line):
             self.commands.append(command)
@@ -442,7 +468,7 @@ class RunOnceTest(unittest.TestCase):
             self.run_once(fake, runs_before, files)
 
         ran = [command[5:] for command in self.commands]
-        self.assertEqual(ran, [files[: stress.MANY_FILES], files[stress.MANY_FILES :], files[: stress.MANY_FILES]])
+        self.assertEqual(ran, [files[: stress.RUN_FILES], files[stress.RUN_FILES :], files[: stress.RUN_FILES]])
 
     def test_a_failure_points_at_the_test_and_the_seed_of_the_run_that_failed(self):
         outcome, out = self.run_app(2, FAILED_RUN, runs_before=1)

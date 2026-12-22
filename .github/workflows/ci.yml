@@ -273,7 +273,7 @@ jobs:
         # timeout leaves 8 minutes for uv's start, the burners' stop and the
         # overrun of the last run started, which the budget never cuts short:
         # one run of fermix_web's 6 files took 7 minutes under load (0.18.0's
-        # release pull request). A run takes at most 30 of an app's files, so
+        # release pull request). A run takes at most 15 of an app's files, so
         # that overrun stays one chunk long however large the change. Raise the
         # two together; test_stress_changed_tests.py reads this timeout.
         timeout-minutes: 20

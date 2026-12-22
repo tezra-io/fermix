@@ -16,21 +16,22 @@ disk. The load starts when a run's tests start and stops when the run ends:
 Mix's start and the app's boot, which every run repeats, take about a minute
 under load and a few seconds without it.
 
-An app with more than `MANY_FILES` changed files runs them `MANY_FILES` at a
+An app with more than `RUN_FILES` changed files runs them `RUN_FILES` at a
 time, its runs cycling through those chunks, and each chunk gets the repeats a
 whole app would. So no run outlasts the minutes the step timeout leaves past
 the budget, however large the change: one run of a release's 152 fermix_core
 files under load outlasted the whole step. The files of a chunk the budget
 never reached are named.
 
-Runs go round-robin, every app once per round, so a slow app cannot starve the
-rest of their first run under load. `--budget-s` bounds the wall clock from the
-first run: an app's next run starts only when its previous run's duration still
-fits what is left, and a first run, with nothing measured, starts while any
-budget is left. A run already going is never cut short, so the step timeout
-must leave room for one. An app the budget stopped short of its count passes
-with a notice naming how many runs it had. An app whose first run never started
-fails the step: its files were not stressed at all, and that is not a pass.
+Runs go round-robin, every app once per round and the app with the fewest files
+first, so a slow app cannot starve the rest of their first run under load.
+`--budget-s` bounds the wall clock from the first run: an app's next run starts
+only when its previous run's duration still fits what is left, and a first run,
+with nothing measured, starts while any budget is left. A run already going is
+never cut short, so the step timeout must leave room for one. An app the budget
+stopped short of its count passes with a notice naming how many runs it had. An
+app whose first run never started fails the step: its files were not stressed at
+all, and that is not a pass.
 
 The base is the commit to diff against: the PR's base SHA, or the push's
 `before`. A missing, all-zero or unreachable base skips with a notice, since
@@ -55,6 +56,7 @@ from mix_test_retry import Failure, clean, escape, is_seed_line, is_summary, par
 REPEATS = 20
 MANY_FILES = 30
 REPEATS_WHEN_MANY = 5
+RUN_FILES = 15
 PASSED = "passed"
 FAILED = "failed"
 NO_TESTS = "ran no tests"
@@ -73,8 +75,8 @@ class AppStress:
 
     @property
     def chunks(self) -> list[list[str]]:
-        """The files one run takes, in order: at most `MANY_FILES` each."""
-        return [self.files[i : i + MANY_FILES] for i in range(0, len(self.files), MANY_FILES)]
+        """The files one run takes, in order: at most `RUN_FILES` each."""
+        return [self.files[i : i + RUN_FILES] for i in range(0, len(self.files), RUN_FILES)]
 
 
 def planned_runs(state: AppStress, repeats: int) -> int:
@@ -109,12 +111,13 @@ def changed_test_files(base: str) -> tuple[list[str], str]:
 
 
 def by_app(paths: list[str]) -> dict[str, list[str]]:
+    """Each app's files, the app with the fewest first: one long first run never costs the others theirs."""
     grouped: dict[str, list[str]] = {}
     for path in sorted(paths):
         match = _TEST_FILE.match(path)
         assert match, f"not an app test file: {path}"
         grouped.setdefault(match.group(1), []).append(path)
-    return grouped
+    return dict(sorted(grouped.items(), key=lambda item: (len(item[1]), item[0])))
 
 
 def repeats_for(file_count: int) -> int:
