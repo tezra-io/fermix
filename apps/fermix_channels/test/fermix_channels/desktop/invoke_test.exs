@@ -257,6 +257,37 @@ defmodule FermixChannels.Desktop.InvokeTest do
     def target("hold", %{"name" => name}), do: "hold #{name}"
   end
 
+  # A page of `count` rows, as a Code read answers.
+  defmodule Page do
+    @moduledoc false
+    @behaviour FermixCore.Computers.Capability
+
+    @impl true
+    def id, do: :page
+    @impl true
+    def offer, do: :files
+    @impl true
+    def ops, do: ["read"]
+    @impl true
+    def effect?(_op), do: false
+    @impl true
+    def long_lived?(_op), do: false
+    @impl true
+    def validate("read", %{"count" => count}) when is_integer(count), do: :ok
+    def validate("read", _args), do: {:error, "A page needs a count."}
+    @impl true
+    def bounds(_op), do: %{result_bytes: 1_048_576, part_bytes: 0}
+    @impl true
+    def admit(_op, _args, _context), do: :ok
+
+    @impl true
+    def run("read", %{"count" => count}, nil, _context),
+      do: {:ok, %{"rows" => List.duplicate("Lantern notes", count)}, nil}
+
+    @impl true
+    def target("read", _args), do: "a page"
+  end
+
   setup do
     home = SafeRm.make_tmp_dir!("desktop_invoke")
     on_exit(fn -> SafeRm.rm_rf!(home) end)
@@ -285,7 +316,9 @@ defmodule FermixChannels.Desktop.InvokeTest do
         "touch" => Touch,
         "watch" => Watch,
         "probing" => Probing,
-        "stubborn" => Stubborn
+        "stubborn" => Stubborn,
+        "coding" => Page,
+        "page" => Page
       },
       clock: fn -> Agent.get(clock, & &1) end,
       relay: :no_relay,
@@ -793,6 +826,65 @@ defmodule FermixChannels.Desktop.InvokeTest do
       Process.exit(other, :kill)
 
       assert {%{"status" => "refused", "refusal" => "stopped_here"}, _p} = answer("inv-y")
+    end
+  end
+
+  # A home asks for `coding` only once this computer offered this Code
+  # version (`Coding.Executor.Link`), so it reads what is packed.
+  describe "a Code request" do
+    @code %{"origin" => "code", "turn" => nil}
+
+    test "is read packed, and its long answer goes packed, when asked again too", ctx do
+      header = %{
+        "id" => "inv-page",
+        "capability" => "coding",
+        "op" => "read",
+        "deadline_ms" => 30_000,
+        "epoch" => 3,
+        "origin" => "code",
+        "z" => "deflate"
+      }
+
+      Invoke.handle(ctx.admission, "invoke_open", header, :zlib.zip(~s({"count":400})))
+      assert {%{"status" => "ok", "z" => "deflate"} = event, payload} = answer("inv-page")
+      assert %{"rows" => rows} = payload |> :zlib.unzip() |> Jason.decode!()
+      assert length(rows) == 400
+
+      Invoke.handle(ctx.admission, "invoke_status", %{"id" => "inv-page"}, <<>>)
+      assert answer("inv-page") == {event, payload}
+
+      open(ctx, "inv-short", "coding", "read", %{"count" => 1}, @code)
+      assert {%{"status" => "ok"} = event, ~s({"rows":["Lantern notes"]})} = answer("inv-short")
+      refute Map.has_key?(event, "z")
+    end
+
+    test "whose words cannot be unpacked, or pass 1 MiB, fails", ctx do
+      long = ~s({"count":1,"text":") <> :binary.copy("a", 1_048_576) <> ~s("})
+
+      for {bytes, index} <- Enum.with_index(["not deflate", :zlib.zip(long)]) do
+        fields = Map.put(@code, "z", "deflate")
+        id = "inv-bad-#{index}"
+
+        header =
+          Map.merge(fields, %{
+            "id" => id,
+            "capability" => "coding",
+            "op" => "read",
+            "deadline_ms" => 30_000,
+            "epoch" => 3
+          })
+
+        Invoke.handle(ctx.admission, "invoke_open", header, bytes)
+        assert {%{"status" => "failed", "message" => message}, "{}"} = answer(id)
+        assert message == "The request's arguments are not a JSON object."
+      end
+    end
+
+    test "is the only one whose answer is packed", ctx do
+      open(ctx, "inv-plain", "page", "read", %{"count" => 400})
+      {event, payload} = answer("inv-plain")
+      refute Map.has_key?(event, "z")
+      assert %{"rows" => [_ | _]} = Jason.decode!(payload)
     end
   end
 

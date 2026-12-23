@@ -4,6 +4,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
 
   import ExUnit.CaptureLog
 
+  alias FermixChannels.Desktop.Peer
   alias FermixChannels.Test.TwoEngines
   alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Executor.Activity
@@ -198,6 +199,43 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
            ]
 
     refute_received {:native, _}
+  end
+
+  test "a computer that offers another Code version is no target, so it is never asked", ctx do
+    %{offers: offers} = c = TwoEngines.computer(ctx.e)
+
+    offers =
+      for offer <- offers,
+          do: if(offer.id == "coding", do: %{offer | detail: older(offer.detail)}, else: offer)
+
+    opts = Keyword.put(ctx.opts, :computers, fn -> {:ok, [%{c | offers: offers}]} end)
+    assert {:ok, _, %{targets: [_vm], unavailable: [miss]}} = Service.open(ctx.identity, opts)
+    assert miss.reason == :unsupported
+    refute_received {:native, _}
+  end
+
+  defp older("2." <> rest), do: "1." <> rest
+
+  test "a long Code answer crosses the link packed, and is read whole", ctx do
+    {scope, read, _source} = paired(ctx)
+
+    names = for n <- 1..20, do: "Lantern notes #{n}"
+    for name <- names, do: File.mkdir_p!(Path.join([ctx.root, name, ".git"]))
+
+    {:ok, peer, _value} = Peer.lookup(ctx.e.primary.peers, ctx.e.device_id)
+    session = :trace.session_create(__MODULE__, self(), [])
+    on_exit(fn -> :trace.session_destroy(session) end)
+    1 = :trace.process(session, peer, true, [:receive])
+
+    assert {:ok, %{"folders" => rows}} = Service.call(scope, %{read | "type" => "coding_folders"})
+    assert names -- Enum.map(rows, & &1["name"]) == []
+
+    assert_receive {:trace, ^peer, :receive,
+                    {:"$gen_call", _from, {:deliver, %{type: "invoke_result"} = answer}}},
+                   10_000
+
+    assert answer.payload["z"] == "deflate"
+    assert %{"result" => %{"folders" => ^rows}} = answer.bytes |> :zlib.unzip() |> Jason.decode!()
   end
 
   test "a normal tool or job invocation cannot enter the dedicated coding capability", ctx do

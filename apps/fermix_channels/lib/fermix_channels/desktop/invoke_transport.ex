@@ -10,6 +10,9 @@ defmodule FermixChannels.Desktop.InvokeTransport do
   `Mobile.Lanes`), and waits every #{16} frames for the session to have
   written them (`{:mobile_sync, from, ref}`, at most #{60} s), so a slow
   link slows the upload instead of filling the session's mailbox.
+  A Code request (`capability` `coding`) is packed
+  (`FermixCore.Coding.Deflate`): it goes only to a computer whose offer
+  names this Code version (`Coding.Executor.Link.parse/1`), which reads it.
   `cancel/3` and `status/3` name the request's capability and op beside its
   id, so each rides its request's lane.
 
@@ -20,6 +23,7 @@ defmodule FermixChannels.Desktop.InvokeTransport do
 
   alias FermixChannels.Desktop.Peer
   alias FermixChannels.Mobile.Chunks
+  alias FermixCore.Coding.Deflate
 
   @chunk_bytes 60 * 1_024
   @sync_every 16
@@ -29,9 +33,9 @@ defmodule FermixChannels.Desktop.InvokeTransport do
   def open(device_id, header, payload, part, opts)
       when is_binary(device_id) and is_map(header) and is_binary(payload) do
     registry = registry(opts)
-    event = Map.put(header, "t", "invoke_open")
+    {event, bytes} = packed(Map.put(header, "t", "invoke_open"), payload)
 
-    case Peer.send(device_id, event, payload, registry: registry) do
+    case Peer.send(device_id, event, bytes, registry: registry) do
       :ok -> send_part(device_id, header["id"], part, registry)
       {:error, _reason} = error -> error
     end
@@ -46,6 +50,9 @@ defmodule FermixChannels.Desktop.InvokeTransport do
     do: Peer.send(device_id, asking("invoke_status", about), <<>>, registry: registry(opts))
 
   defp registry(opts), do: Keyword.get(opts, :registry, FermixChannels.Desktop.Peers)
+
+  defp packed(%{"capability" => "coding"} = event, payload), do: Deflate.pack(event, payload)
+  defp packed(event, payload), do: {event, payload}
 
   # A cancel or a status ask names its request's capability and op, which
   # decide its lane: its request's own (`Mobile.Lanes`).

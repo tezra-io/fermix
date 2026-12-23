@@ -44,7 +44,10 @@ defmodule FermixChannels.Desktop.Invoke.Admission do
   rules refuse started, and has both. A request its capability says is no
   thing Fermix did here (`Capability.recorded?/3`, read once as it arrives:
   the renewal of a screen hold) has neither. Answers are sent by a task of
-  their own, so a slow link never holds this process.
+  their own, so a slow link never holds this process. A Code answer is
+  packed there (`FermixCore.Coding.Deflate`): only a home of this Code
+  version can ask this computer for one, since it takes this computer's
+  offer for nothing else (`Coding.Executor.Link.parse/1`).
 
   **Held**: each answer stays here #{10} minutes, at most #{32} answers and
   32 MiB, for `invoke_status` after a lost answer; past that, the journal's
@@ -105,6 +108,7 @@ defmodule FermixChannels.Desktop.Invoke.Admission do
   alias FermixChannels.Desktop.Relay
   alias FermixChannels.Desktop.ReminderUplink
   alias FermixChannels.Mobile.Chunks
+  alias FermixCore.Coding.Deflate
   alias FermixCore.Computers.Capability
   alias FermixCore.Computers.Journal
   alias FermixCore.Computers.Offers
@@ -352,7 +356,7 @@ defmodule FermixChannels.Desktop.Invoke.Admission do
     capability = fields["capability"]
     module = Map.get(state.capabilities, capability)
     {:ok, origin} = Origin.from_wire(fields["origin"])
-    args = args(payload)
+    args = args(fields, payload)
 
     %{
       id: fields["id"],
@@ -379,9 +383,13 @@ defmodule FermixChannels.Desktop.Invoke.Admission do
 
   defp recorded?(_module, _op, _args), do: true
 
-  defp args(payload) do
-    case Jason.decode(payload) do
-      {:ok, %{} = args} -> {:ok, args}
+  defp args(fields, payload) do
+    {:ok, bound} = Chunks.bound("invoke_open")
+
+    with {:ok, json} <- Deflate.unpack(fields, payload, bound),
+         {:ok, %{} = args} <- Jason.decode(json) do
+      {:ok, args}
+    else
       _other -> :error
     end
   end
@@ -921,8 +929,9 @@ defmodule FermixChannels.Desktop.Invoke.Admission do
 
     :ok = record_finished(entry, outcome, now, duration, bytes, state)
     :ok = Telemetry.finished(meta(entry), %{outcome | duration_ms: duration}, bytes)
-    held = %{fields: fields, payload: payload, part: part, at: now, bytes: bytes}
-    send_answer(fields, payload, part, state)
+    code? = entry.capability == "coding"
+    held = %{fields: fields, payload: payload, part: part, at: now, bytes: bytes, code?: code?}
+    send_answer(fields, payload, part, state, code?)
     # Let go only once recorded and on its way: a restart in between answers
     # it again, never not at all.
     :ok = forget_waiting(entry.id, state)
@@ -993,18 +1002,21 @@ defmodule FermixChannels.Desktop.Invoke.Admission do
   end
 
   defp resend(held, state) do
-    send_answer(held.fields, held.payload, held.part, state)
+    send_answer(held.fields, held.payload, held.part, state, held.code?)
     state
   end
 
   # Sent by a task of its own: a slow link never holds this process.
-  defp send_answer(fields, payload, part, state) do
+  defp send_answer(fields, payload, part, state, code? \\ false) do
     send = state.send
     relay = state.relay
     event = Map.put(fields, "t", "invoke_result")
 
     {:ok, _pid} =
-      Task.Supervisor.start_child(state.runs, fn -> deliver(send, relay, event, payload, part) end)
+      Task.Supervisor.start_child(state.runs, fn ->
+        {event, bytes} = if code?, do: Deflate.pack(event, payload), else: {event, payload}
+        deliver(send, relay, event, bytes, part)
+      end)
 
     :ok
   end

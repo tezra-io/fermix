@@ -148,6 +148,38 @@ defmodule FermixChannels.Desktop.InvokeFamilyTest do
     assert {:ok, %FermixCore.Computers.Outcome{status: :ok}} = Task.await(task)
   end
 
+  # A computer is asked for `coding` only once it offered this Code version
+  # (`Coding.Home.Route`), and for the rest whatever its version.
+  test "a long Code request goes packed, and any other capability's as it is", ctx do
+    alias FermixChannels.Desktop.InvokeTransport
+
+    header = %{
+      "id" => "inv-packed",
+      "capability" => "coding",
+      "op" => "start",
+      "deadline_ms" => 30_000,
+      "epoch" => 3,
+      "origin" => "code"
+    }
+
+    long = Jason.encode!(%{"text" => String.duplicate("lantern ", 900)})
+    send = &InvokeTransport.open(@device, &1, &2, nil, registry: ctx.peers)
+    whole = &Map.merge(&1, %{"t" => "invoke_open", "index" => 0, "last" => true, "bytes" => &2})
+
+    :ok = send.(header, long)
+    assert_received {:mobile_event, %{"bytes" => bytes} = frame}
+    assert frame == header |> whole.(bytes) |> Map.put("z", "deflate")
+    assert :zlib.unzip(bytes) == long
+
+    files = %{header | "capability" => "files", "op" => "write", "origin" => "chat"}
+
+    for {header, payload} <- [{header, "{}"}, {files, long}] do
+      :ok = send.(header, payload)
+      assert_received {:mobile_event, frame}
+      assert frame == whole.(header, payload)
+    end
+  end
+
   test "an answer goes to the one who waits on it", ctx do
     waited_on(ctx, "inv-r")
     state = init(ctx)
