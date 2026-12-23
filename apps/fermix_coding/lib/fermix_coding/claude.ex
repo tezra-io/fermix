@@ -436,10 +436,10 @@ defmodule FermixCoding.Claude do
         "type" => "stream_event",
         "event" => %{"delta" => %{"type" => "text_delta", "text" => text}}
       })
-      when is_binary(text),
-      do:
-        {:ok, s,
-         [Driver.item("reply", %{"phase" => "delta", "text" => Driver.text(text, 8_192)})]}
+      when is_binary(text) do
+    {shown, _cut} = Items.whole(text)
+    {:ok, s, [Driver.item("reply", %{"phase" => "delta", "text" => shown})]}
+  end
 
   def native(s, %{"type" => "system", "subtype" => "compact_boundary"} = m) do
     shown = Items.claude(Items.claude_row(m, DateTime.utc_now()), :desktop, %{dir: s.dir})

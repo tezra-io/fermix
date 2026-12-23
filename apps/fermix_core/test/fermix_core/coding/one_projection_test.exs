@@ -186,7 +186,12 @@ defmodule FermixCore.Coding.OneProjectionTest do
   # kind and ID, in the order history gives, with history's fields. A helper's
   # start and end are two history items under one ID and one live item.
   defp same!(stream, history) do
-    shown = for item <- Enum.reverse(stream.items), item["kind"] not in @live_kinds, do: item
+    # How a streamed text grew stays in the view: a snapshot takes it out.
+    shown =
+      for item <- Enum.reverse(stream.items),
+          item["kind"] not in @live_kinds,
+          do: Map.delete(item, "marks")
+
     heard = for item <- history, item.kind != "user", do: stringified(item)
     keys = heard |> Enum.map(&{&1["kind"], &1["item_id"]}) |> Enum.uniq()
     assert Enum.map(shown, &{&1["kind"], &1["item_id"]}) == keys

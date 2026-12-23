@@ -534,7 +534,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
     socket = :sys.get_state(connection).socket
 
-    assert {:ok, [high_watermark: 1_048_576, low_watermark: 131_072]} =
+    assert {:ok, [high_watermark: 4_194_304, low_watermark: 131_072]} =
              :inet.getopts(socket, [:high_watermark, :low_watermark])
 
     req = %{

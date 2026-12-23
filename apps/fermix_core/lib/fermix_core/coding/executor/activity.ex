@@ -6,7 +6,12 @@ defmodule FermixCore.Coding.Executor.Activity do
   alias FermixCore.Coding.Protocol
 
   @window 48
+  # A view stops at the item that takes it past the budget, which still comes
+  # whole, and never fills a line past its room.
   @budget 28_000
+  @room 1_000_000
+  # How many of a streamed text's last sizes are kept to continue it from.
+  @marks 64
   @empty %{seq: 0, floor: 0, items: []}
   @kinds ~w(progress plan checklist tool command files tool_result subagent reply warning usage summary
              compaction user gap)
@@ -16,7 +21,6 @@ defmodule FermixCore.Coding.Executor.Activity do
   # a question, its answer, a stop, and every outcome a turn settles with.
   @drained [:needs_input, :resolved, :stopping | Map.values(Protocol.outcome_statuses())]
   @turn_statuses Protocol.turn_status_atoms()
-  @max_partial 12_288
   @fields ~w(kind text item_id turn_ref phase status name files count total input output cached reasoning scope
               category summary server steps role started_at ended_at calls command reason truncated
               failure vendor_message attachments)
@@ -83,19 +87,40 @@ defmodule FermixCore.Coding.Executor.Activity do
 
   defp placed(items, at, item, seq), do: List.update_at(items, at, &settled(item, &1, seq))
 
-  # An item too large to keep is a gap in its place, as history shows one.
+  # A streamed text is within its bound as it grows. Any other item too large
+  # to keep is a gap in its place, as history shows one.
   defp settled(item, old, seq) do
     merged = coalesce(item, old) |> Map.put("seq", seq)
 
-    if byte_size(Jason.encode!(merged)) > 16_384 do
-      Map.merge(
-        %{"kind" => "gap", "reason" => "item_too_large", "seq" => seq},
-        Map.take(merged, ["item_id", "turn_ref"])
-      )
-    else
-      merged
-    end
+    if merged["phase"] == "partial" or byte_size(Jason.encode!(merged)) <= Protocol.item_bytes(),
+      do: marked(merged, old, seq),
+      else: gap(merged, seq)
   end
+
+  defp gap(item, seq) do
+    Map.merge(
+      %{"kind" => "gap", "reason" => "item_too_large", "seq" => seq},
+      Map.take(item, ["item_id", "turn_ref"])
+    )
+  end
+
+  # The size a streamed text had at each of its last changes, newest first, so
+  # a reader is sent only what came after the change it last read. The final
+  # form goes on from them while its text goes on from the streamed one.
+  defp marked(%{"text" => text} = item, old, seq) do
+    marks = marks(item, old)
+
+    if marks == [] and item["phase"] != "partial",
+      do: item,
+      else: Map.put(item, "marks", Enum.take([{seq, byte_size(text)} | marks], @marks))
+  end
+
+  defp marked(item, _old, _seq), do: item
+
+  defp marks(%{"text" => text}, %{"marks" => marks, "text" => before}),
+    do: if(String.starts_with?(text, before), do: marks, else: [])
+
+  defp marks(_item, _old), do: []
 
   # A result names its call, which history gives as two items: the result
   # keeps its own place and the call's line takes its status, as a Codex
@@ -138,7 +163,7 @@ defmodule FermixCore.Coding.Executor.Activity do
 
   defp streamed(_, _), do: nil
 
-  # A streamed reply keeps its first 12,288 bytes: once cut there, it keeps
+  # A streamed text past its bound keeps what fits: once cut there, it keeps
   # that text and `truncated` until its final form replaces it.
   defp coalesce(%{"phase" => "delta", "text" => _} = item, %{"phase" => "partial"} = old)
        when is_map_key(old, "truncated"),
@@ -146,9 +171,9 @@ defmodule FermixCore.Coding.Executor.Activity do
 
   defp coalesce(%{"phase" => "delta", "text" => text} = item, old) when is_binary(text) do
     prefix = if old && old["phase"] == "partial", do: old["text"], else: ""
-    merged = prefix <> text
-    item = %{item | "text" => cut(merged), "phase" => "partial"}
-    if byte_size(merged) > @max_partial, do: Map.put(item, "truncated", true), else: item
+    {shown, cut?} = Items.whole(prefix <> text)
+    item = %{item | "text" => shown, "phase" => "partial"}
+    if cut?, do: Map.put(item, "truncated", true), else: item
   end
 
   # History gives a helper's start and its end as two items under one ID,
@@ -159,15 +184,6 @@ defmodule FermixCore.Coding.Executor.Activity do
 
   defp coalesce(item, _old), do: item
 
-  defp cut(text) when byte_size(text) <= @max_partial, do: text
-
-  defp cut(text) do
-    case :unicode.characters_to_binary(binary_part(text, 0, @max_partial)) do
-      whole when is_binary(whole) -> whole
-      {_, whole, _} -> whole
-    end
-  end
-
   @spec position(map(), :phone | :desktop) :: non_neg_integer()
   def position(s, client) when is_map(s) and client in [:phone, :desktop],
     do: Map.get(s, client, @empty).seq
@@ -176,12 +192,12 @@ defmodule FermixCore.Coding.Executor.Activity do
   def snapshot(s, client, after_seq)
       when client in [:phone, :desktop] and is_integer(after_seq) and after_seq >= 0 do
     stream = Map.get(s, client, @empty)
-    rows = Enum.filter(stream.items, &(&1["seq"] > after_seq))
+    rows = for item <- stream.items, item["seq"] > after_seq, do: unread(item, after_seq)
     open = for {_, c} <- s.cards, not Map.get(c, :answered, false), do: c
     pending = open |> Enum.sort_by(& &1.asked) |> Enum.map(& &1.view) |> headers()
     first = for %{"seq" => seq} = item <- [stream[:opening]], seq > after_seq, do: item
     held = byte_size(Jason.encode!(pending)) + byte_size(Jason.encode!(first))
-    {visible, _} = Enum.reduce_while(rows, {[], held}, &add/2)
+    {visible, _} = Enum.reduce_while(rows, {[], 0}, &add(&1, &2, @room - held))
 
     %{
       turn_id: s.r.turn_id,
@@ -202,9 +218,26 @@ defmodule FermixCore.Coding.Executor.Activity do
     end
   end
 
-  defp add(item, {acc, bytes} = state) do
+  # What of a streamed text came after `after_seq`: the whole text, or its rest
+  # and where that starts in the text a reader at `after_seq` holds.
+  defp unread(item, after_seq) do
+    {marks, item} = Map.pop(item, "marks", [])
+
+    case Enum.find(marks, fn {seq, _size} -> seq <= after_seq end) do
+      {_seq, size} when size > 0 ->
+        rest = binary_part(item["text"], size, byte_size(item["text"]) - size)
+        Map.merge(item, %{"text" => rest, "text_offset" => size})
+
+      _ ->
+        item
+    end
+  end
+
+  defp add(_item, {_acc, bytes} = state, _room) when bytes > @budget, do: {:halt, state}
+
+  defp add(item, {acc, bytes} = state, room) do
     total = bytes + byte_size(Jason.encode!(item))
-    if total > @budget, do: {:halt, state}, else: {:cont, {[item | acc], total}}
+    if total > room, do: {:halt, state}, else: {:cont, {[item | acc], total}}
   end
 
   @spec progress(map(), map(), map()) :: :ok

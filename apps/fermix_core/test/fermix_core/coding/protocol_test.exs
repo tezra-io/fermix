@@ -324,15 +324,15 @@ defmodule FermixCore.Coding.ProtocolTest do
     frame = %{
       type: "coding_result",
       request_id: "r",
-      result: %{text: String.duplicate("\n", 16_341)}
+      result: %{text: String.duplicate("\n", 524_250)}
     }
 
     assert {:ok, line} = Protocol.encode_event(frame)
-    assert byte_size(line) <= 32_768 and String.ends_with?(line, "\n")
+    assert byte_size(line) == 1_048_576 and String.ends_with?(line, "\n")
     assert Jason.decode!(line)["coding_v"] == 1
 
     assert {:error, :frame_too_large} =
-             Protocol.encode_event(put_in(frame.result.text, String.duplicate("\n", 16_384)))
+             Protocol.encode_event(put_in(frame.result.text, String.duplicate("\n", 524_251)))
   end
 
   test "a restricted session grants its own folder and opens the same task without browsing" do

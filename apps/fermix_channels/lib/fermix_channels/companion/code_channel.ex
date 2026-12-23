@@ -16,10 +16,11 @@ defmodule FermixChannels.Companion.CodeChannel do
   alias FermixCore.Coding.Protocol
 
   @in_flight 8
-  @budget 1_048_576
-  # Leave space for every in-flight reply before handing more bytes to
-  # the socket. A stalled reader can resubscribe from its durable cursor.
-  @send_limit @budget - @in_flight * 32_768
+  @budget 4_194_304
+  # Leave space for the longest line before handing more bytes to the
+  # socket, so no write waits on the reader. A stalled reader can
+  # resubscribe from its durable cursor.
+  @send_limit @budget - Protocol.line_bytes()
 
   @doc "Capability discovery alone starts no store, watcher or provider."
   @spec advertise(map(), map(), pos_integer(), term()) :: map()

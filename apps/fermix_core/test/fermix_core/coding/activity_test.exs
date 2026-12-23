@@ -75,11 +75,12 @@ defmodule FermixCore.Coding.ActivityTest do
     end
   end
 
-  test "a message too large to carry leaves room for the turn's steps" do
-    said = %{"kind" => "user", "text" => String.duplicate(<<1>>, 8_192), "turn_ref" => "t1"}
+  test "the longest message a turn can start with comes whole, with the turn's steps" do
+    text = String.duplicate(<<1>>, 49_152)
+    said = %{"kind" => "user", "text" => text, "turn_ref" => "t1"}
     s = initial() |> Activity.opening(said) |> row("reply", %{"text" => "Done", "item_id" => "r"})
 
-    assert %{items: [%{"kind" => "gap", "turn_ref" => "t1"}, %{"text" => "Done"}]} =
+    assert %{items: [%{"text" => ^text, "turn_ref" => "t1"}, %{"text" => "Done"}], resync: false} =
              Activity.snapshot(s, :phone, 0)
   end
 
@@ -97,13 +98,13 @@ defmodule FermixCore.Coding.ActivityTest do
 
   test "a streamed reply past its bound keeps its text cut there and says so until it ends" do
     # One byte first, so the bound falls inside a two-byte character.
-    chunk = String.duplicate("é", 1_000)
+    chunk = String.duplicate("é", 40_000)
     s = row(initial(), "reply", %{"phase" => "delta", "text" => "a"})
 
     s =
-      Enum.reduce(1..7, s, fn _, s -> row(s, "reply", %{"phase" => "delta", "text" => chunk}) end)
+      Enum.reduce(1..4, s, fn _, s -> row(s, "reply", %{"phase" => "delta", "text" => chunk}) end)
 
-    cut = "a" <> String.duplicate("é", 6_143)
+    cut = "a" <> String.duplicate("é", 131_071)
 
     for client <- [:phone, :desktop] do
       assert [%{"text" => ^cut, "phase" => "partial", "truncated" => true}] =
@@ -121,6 +122,87 @@ defmodule FermixCore.Coding.ActivityTest do
              Activity.snapshot(final, :phone, 0).items
 
     refute Map.has_key?(ended, "truncated")
+  end
+
+  # Reads the view as an app does: what it holds of the one reply, with what
+  # came after the position it last read.
+  defp read(s, client, {held, position}) do
+    view = Activity.snapshot(s, client, position)
+
+    text =
+      case view.items do
+        [] -> held
+        [%{"text_offset" => at, "text" => rest}] when at == byte_size(held) -> held <> rest
+        [%{"text" => whole} = item] when not is_map_key(item, "text_offset") -> whole
+      end
+
+    {text, view.seq}
+  end
+
+  test "a reader of a streamed reply is sent only what came since it last read" do
+    streamed = fn s, text -> row(s, "reply", %{"phase" => "delta", "text" => text}) end
+    s = initial() |> streamed.("One é") |> streamed.(" two")
+
+    for client <- [:phone, :desktop] do
+      first = {_, position} = read(s, client, {"", 0})
+      assert first == {"One é two", 2}
+      later = s |> streamed.(" three") |> streamed.(" ☀")
+
+      assert [%{"text" => " three ☀", "text_offset" => 10, "phase" => "partial"} = part] =
+               Activity.snapshot(later, client, position).items
+
+      assert Map.keys(part) == ~w(kind phase seq text text_offset)
+      # A reader that has read nothing, or a later one, is sent its own part.
+      assert [%{"text" => "One é two three ☀"} = whole] =
+               Activity.snapshot(later, client, 0).items
+
+      refute Map.has_key?(whole, "text_offset")
+      assert [%{"text" => " ☀", "text_offset" => 16}] = Activity.snapshot(later, client, 3).items
+
+      done = %{"item_id" => "r1", "phase" => "final", "text" => "One é two three ☀!"}
+      ended = row(later, "reply", done)
+
+      assert [%{"text" => "!", "text_offset" => 20, "item_id" => "r1", "phase" => "final"}] =
+               Activity.snapshot(ended, client, 4).items
+
+      assert {"One é two three ☀!", 5} = read(ended, client, first)
+      # Said again as it is, it adds nothing to what the reader holds.
+      assert {"One é two three ☀!", 6} =
+               ended |> row("reply", done) |> read(client, read(ended, client, first))
+    end
+  end
+
+  test "a final reply that is not the streamed one's text comes whole" do
+    s = row(initial(), "reply", %{"phase" => "delta", "text" => "Draft"})
+    s = row(s, "reply", %{"item_id" => "r1", "phase" => "final", "text" => "Another answer"})
+    assert [%{"text" => "Another answer"} = whole] = Activity.snapshot(s, :phone, 1).items
+    refute Map.has_key?(whole, "text_offset")
+  end
+
+  test "a reader too far behind a long stream is sent the whole text again" do
+    s =
+      Enum.reduce(1..100, initial(), fn _, s ->
+        row(s, "reply", %{"phase" => "delta", "text" => "a"})
+      end)
+
+    all = String.duplicate("a", 100)
+    assert [%{"text" => ^all} = whole] = Activity.snapshot(s, :phone, 36).items
+    refute Map.has_key?(whole, "text_offset")
+    assert {^all, 100} = read(s, :phone, {String.duplicate("a", 37), 37})
+  end
+
+  test "a long reply comes whole beside the step after it, and an older one asks for history" do
+    long = String.duplicate("word ", 12_000)
+    s = row(initial(), "reply", %{"item_id" => "r1", "phase" => "final", "text" => long})
+    s = row(s, "command", %{"item_id" => "b1", "status" => "running", "phase" => "started"})
+
+    assert %{items: [%{"text" => ^long}, %{"kind" => "command"}], resync: false} =
+             Activity.snapshot(s, :phone, 0)
+
+    s = row(s, "reply", %{"item_id" => "r2", "phase" => "final", "text" => long})
+
+    assert %{items: [%{"item_id" => "r2", "text" => ^long}], resync: true} =
+             Activity.snapshot(s, :phone, 0)
   end
 
   test "a steering message keeps its place on both streams and the next answer follows it" do
@@ -257,8 +339,8 @@ defmodule FermixCore.Coding.ActivityTest do
   test "a gap reaches a live app in its place, as history shows one, and keeps the item's ID" do
     s = row(initial(), "reply", %{"item_id" => "r1", "phase" => "final", "text" => "Looking"})
     s = row(s, "gap", %{"item_id" => "g1", "reason" => "item_too_large"})
-    huge = String.duplicate("x", 17_000)
-    s = row(s, "plan", %{"item_id" => "p1", "turn_ref" => "turn-a", "text" => huge})
+    huge = String.duplicate("x", 700_001)
+    s = row(s, "command", %{"item_id" => "p1", "turn_ref" => "turn-a", "name" => huge})
 
     for client <- [:phone, :desktop] do
       assert [
@@ -268,7 +350,7 @@ defmodule FermixCore.Coding.ActivityTest do
              ] = Activity.snapshot(s, client, 0).items
 
       assert big["reason"] == "item_too_large"
-      refute Map.has_key?(big, "text")
+      refute Map.has_key?(big, "name")
     end
   end
 
@@ -317,7 +399,7 @@ defmodule FermixCore.Coding.ActivityTest do
 
     for client <- [:phone, :desktop] do
       page = Activity.snapshot(s, client, 0)
-      assert page.resync and byte_size(Jason.encode!(page)) < 30_000
+      assert page.resync and byte_size(Jason.encode!(page)) < 38_000
       assert %{items: [], resync: false} = Activity.snapshot(s, client, page.seq)
     end
   end

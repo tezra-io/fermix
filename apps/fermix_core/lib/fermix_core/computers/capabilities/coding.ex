@@ -42,7 +42,9 @@ defmodule FermixCore.Computers.Capabilities.Coding do
   @impl true
   def long_lived?(op) when is_map_key(@labels, op), do: false
   @impl true
-  def bounds(op) when is_map_key(@labels, op), do: %{result_bytes: 262_144, part_bytes: 0}
+  def bounds(op) when is_map_key(@labels, op),
+    do: %{result_bytes: Protocol.line_bytes(), part_bytes: 0}
+
   @impl true
   def target(_op, _args), do: "Code"
   @impl true

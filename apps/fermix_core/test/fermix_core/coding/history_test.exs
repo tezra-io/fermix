@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.HistoryTest do
   alias FermixCoding.Items
   alias FermixCore.Coding.Executor.History
   alias FermixCore.Coding.Executor.Transcript
+  alias FermixCore.Coding.Protocol
   alias FermixTestSupport.SafeRm
 
   @id "70000000-0000-4000-8000-000000000001"
@@ -1342,20 +1343,50 @@ defmodule FermixCore.Coding.HistoryTest do
     end
   end
 
-  test "invalid and over-budget entries leave visible gaps without losing later content", ctx do
-    invalid = "corrupt-transcript-entry\n"
-    bytes = invalid <> assistant(String.duplicate(<<1>>, 8_000)) <> assistant("Still here")
+  test "an invalid entry leaves a visible gap without losing later content", ctx do
+    bytes = "corrupt-transcript-entry\n" <> assistant("Still here")
     File.write!(ctx.task.source_path, bytes)
 
     assert {:ok,
             %{
               items: [
                 %{kind: "gap", reason: "invalid_record"},
-                %{kind: "gap", reason: "item_too_large"},
                 %{kind: "reply", text: "Still here"}
               ],
               next_cursor: nil
             }} = History.page(ctx.task, :phone, %{}, ctx.opts)
+  end
+
+  test "a reply longer than a page comes whole on a page of its own", ctx do
+    long = String.duplicate("word ", 40_000)
+    bytes = assistant("Before") <> assistant(long) <> assistant("After")
+    File.write!(ctx.task.source_path, bytes)
+    page = &History.page(ctx.task, :phone, %{"cursor" => &1}, ctx.opts)
+
+    assert {:ok, %{items: [%{text: "Before"}], next_cursor: first}} = page.(nil)
+    assert {:ok, %{items: [%{text: ^long} = reply], next_cursor: second}} = page.(first)
+    refute Map.has_key?(reply, :truncated)
+    assert {:ok, %{items: [%{text: "After"}], next_cursor: nil}} = page.(second)
+  end
+
+  test "a text past its bound is cut at a whole character and says so, however JSON writes it",
+       ctx do
+    File.write!(ctx.task.source_path, assistant("a" <> String.duplicate("é", 200_000)))
+    cut = "a" <> String.duplicate("é", 131_071)
+
+    assert {:ok, %{items: [%{text: ^cut, truncated: true}]}} =
+             History.page(ctx.task, :phone, %{}, ctx.opts)
+
+    # JSON writes each of these as six bytes, and the item still fits a line.
+    File.write!(ctx.task.source_path, assistant(String.duplicate(<<1>>, 250_000)))
+
+    assert {:ok, %{items: [%{text: text, truncated: true}]} = page} =
+             History.page(ctx.task, :phone, %{}, ctx.opts)
+
+    assert byte_size(text) == 100_000
+
+    assert {:ok, _line} =
+             Protocol.encode_event(%{type: "coding_result", request_id: "r", result: page})
   end
 
   # The worker computes a live item's ID without knowing the task, so an ID

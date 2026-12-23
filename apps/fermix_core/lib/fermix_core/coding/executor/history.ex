@@ -17,6 +17,7 @@ defmodule FermixCore.Coding.Executor.History do
   # How many older Codex pages a cursor looks through for its turn, after
   # newer turns pushed it off the page it was on.
   @codex_seek 3
+  # What a page holds, and what one item larger than that passes alone.
   @budget 28_000
   @anchor 4_194_304
   @type position :: {non_neg_integer(), String.t() | nil | :discard | map()}
@@ -719,7 +720,7 @@ defmodule FermixCore.Coding.Executor.History do
   defp take({position, item}, {acc, size, next}, limit) do
     {item, bytes} = fit(item)
 
-    if length(acc) >= limit or size + bytes > @budget,
+    if length(acc) >= limit or (acc != [] and size + bytes > @budget),
       do: {:halt, {acc, size, position}},
       else: {:cont, {[item | acc], size + bytes, next}}
   end
@@ -727,7 +728,7 @@ defmodule FermixCore.Coding.Executor.History do
   defp fit(item) do
     bytes = byte_size(Jason.encode!(item)) + 1
 
-    if bytes > @budget do
+    if bytes > Protocol.item_bytes() do
       gap =
         Map.merge(%{kind: "gap", reason: "item_too_large"}, Map.take(item, [:item_id, :turn_ref]))
 

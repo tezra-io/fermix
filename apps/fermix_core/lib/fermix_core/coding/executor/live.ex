@@ -35,7 +35,8 @@ defmodule FermixCore.Coding.Executor.Live do
   alias FermixCore.Harness.VendorConfig
   alias FermixCore.Management.Text
 
-  @limit 262_144
+  # The longest line one worker event has, which holds any item whole.
+  @limit 1_048_576
   # How long a CLI may take from launch to its native session identity. It
   # covers a cold worker boot, the launch and the CLI's own startup.
   @handshake_ms 90_000

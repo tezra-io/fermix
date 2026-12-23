@@ -2133,9 +2133,11 @@ or revoke access. The account home and protected folders cannot be granted.
 `coding_default` saves an explicit destination for this home or clears the
 preference. Its revision starts at zero. A suggestion never updates it.
 
-Every projected Code line is at most 32 KiB, including JSON escaping
-and the final newline. The reader has a 1 MiB outstanding budget
-including space for eight simultaneous replies. A stalled connection
+Every projected Code line is at most 1,048,576 bytes, including JSON
+escaping and the final newline. Most are far smaller: only a message
+longer than a page makes one longer than about 60,000 bytes. A reader
+takes a line of that size and leaves at most 4 MiB unread on the
+daemon's socket. A stalled connection
 can be closed without stopping the work. Recover using receipts, the
 last row cursor and the notice cursor. A `detached` reply means Close
 arrived while a detail request was in flight. It carries no content.
@@ -2614,9 +2616,19 @@ A `progress` item's `phase` says what the turn is doing instead:
 tries again, or `auth_recovery_started` and then `auth_recovery_completed`
 while Codex renews its sign-in. A reply Claude streams is a partial `reply` with no `item_id`, which
 the reply's final form, with its `item_id`, replaces; an item that comes
-after the owner's accepted steer is a new one. A partial reply keeps its
-first 12,288 bytes: past them it carries `truncated: true` and the same
-text until its final form replaces it. Items come in the order they first appeared: a step updated later
+after the owner's accepted steer is a new one.
+
+A streamed text is sent once. A `reply`, `plan` or `summary` item that
+grew since `after_seq` carries `text_offset`, how many bytes of its text,
+as UTF-8, the reader at that position already holds, and `text` is the
+rest: append it to the text held. Without `text_offset`, `text` is the
+whole text and replaces the one held. The final form can carry it too: it
+then goes on from the partial item it replaces, and its `text` is empty
+when nothing came after. A reader that does not hold exactly
+`text_offset` bytes of that item pulls again with `after_seq` 0. Only
+`coding_live` sends `text_offset`; history and `coding_open` never do.
+
+Items come in the order they first appeared: a step updated later
 keeps its place and takes a new `seq`, its latest change, so draw items in
 the order they come, never sorted by `seq`. `usage` and `progress` say how
 the turn stands now and move to the end when they change. On a gap, use
@@ -2660,9 +2672,13 @@ a name, then files by the name the app gave them, or `File 2` for one sent
 nameless. The block Fermix added after the words to name its copies is
 taken out of `text`, and no path is sent. A message of pictures alone is a
 `user` item with empty `text`.
-The `text` of a `user`, `reply`, `plan` or `summary` item is at most 8,192
-bytes: a longer one is cut at a whole character and carries
-`truncated: true`, live and in history, and no request returns the rest.
+The `text` of a `user`, `reply`, `plan` or `summary` item is the whole
+message, live and in history. Only one past 262,144 bytes is cut, at a
+whole character, and carries `truncated: true`; no request returns the
+rest. One made mostly of control characters, which JSON writes as six
+bytes each, is cut sooner, so an item always fits a line. A page of
+history holds at most 28,000 bytes of items, but one item longer than that
+comes whole on a page of its own.
 Every history item carries an `item_id`: a call keeps its own, a Codex
 item the ID Codex gave it, and any other item an opaque ID that is the
 same on every read. That opaque ID changed once with this engine for every
@@ -2695,8 +2711,7 @@ one sent the message. A row offers `history` while a Fermix turn runs, waits
 on an answer or stops, as it does at rest: an app that opens a session at
 work reads the earlier turns there. The running turn's own message is the
 first item of its live view, a `user` item with the turn's `turn_ref`, the
-`text` and `attachments` history gives it and, like a steer, no `item_id`
-(a `gap` when it is too large to carry).
+`text` and `attachments` history gives it and, like a steer, no `item_id`.
 It comes when the agent starts the turn, stays first however long the turn
 runs, and every `coding_open` of the turn carries it; a review's turn has
 none. History holds the same message, and each accepted steer, once the

@@ -164,11 +164,6 @@ defmodule FermixCoding.Driver do
       else: String.slice(line, 0, @rule_shown - 1) <> "…"
   end
 
-  @spec text(term(), pos_integer()) :: String.t()
-  def text(value, limit) when is_integer(limit) and limit > 0 do
-    if is_binary(value), do: String.slice(value, 0, limit), else: ""
-  end
-
   @doc """
   A card for a live request, and the handle its answer is read by. `info`
   names the item of the step the request gates (`item_id`), the ID the

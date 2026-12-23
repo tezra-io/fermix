@@ -13,7 +13,11 @@ defmodule FermixCoding.Items do
   alias FermixCoding.Codex
   alias FermixCoding.Wire
 
-  @max_bytes 8_192
+  # A message is shown whole. Its text is bounded only so that one item always
+  # fits one Code line: by its own size, and by the size JSON gives it, which
+  # writes a control character as six bytes.
+  @text_bytes 262_144
+  @json_bytes 600_000
   @tool_items ~w(mcpToolCall dynamicToolCall collabAgentToolCall webSearch imageView imageGeneration)
   @helper_calls ~w(Agent Task)
   @interrupts ["[Request interrupted by user]", "[Request interrupted by user for tool use]"]
@@ -466,11 +470,32 @@ defmodule FermixCoding.Items do
   end
 
   defp text_item(kind, text) when is_binary(text) and byte_size(text) > 0 do
-    item = %{kind: kind, text: limit(text, @max_bytes)}
-    if byte_size(text) > @max_bytes, do: [Map.put(item, :truncated, true)], else: [item]
+    case whole(text) do
+      {shown, false} -> [%{kind: kind, text: shown}]
+      {shown, true} -> [%{kind: kind, text: shown, truncated: true}]
+    end
   end
 
   defp text_item(_, _), do: []
+
+  @doc """
+  A message's text as every item carries it, and whether it was cut: whole up
+  to #{@text_bytes} bytes, cut at a whole character past them. A text whose
+  JSON would pass #{@json_bytes} bytes is cut to one that cannot.
+  """
+  @spec whole(String.t()) :: {String.t(), boolean()}
+  def whole(text) when is_binary(text) and byte_size(text) * 6 <= @json_bytes, do: {text, false}
+
+  def whole(text) when is_binary(text) do
+    shown = limit(text, @text_bytes)
+
+    shown =
+      if byte_size(Jason.encode!(shown)) <= @json_bytes,
+        do: shown,
+        else: limit(shown, div(@json_bytes, 6))
+
+    {shown, byte_size(shown) < byte_size(text)}
+  end
 
   defp limit(value, max) when byte_size(value) <= max, do: value
 

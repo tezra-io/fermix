@@ -951,7 +951,7 @@
             },
             "text": {
               "type": "string",
-              "x-max-bytes": 8192
+              "x-max-bytes": 262144
             },
             "truncated": {
               "const": true
@@ -986,7 +986,7 @@
             },
             "text": {
               "type": "string",
-              "x-max-bytes": 8192
+              "x-max-bytes": 262144
             },
             "truncated": {
               "const": true
@@ -1015,7 +1015,7 @@
             },
             "text": {
               "type": "string",
-              "x-max-bytes": 8192
+              "x-max-bytes": 262144
             },
             "truncated": {
               "const": true
@@ -1044,7 +1044,7 @@
             },
             "text": {
               "type": "string",
-              "x-max-bytes": 8192
+              "x-max-bytes": 262144
             },
             "truncated": {
               "const": true
@@ -1480,7 +1480,8 @@
               "$ref": "#/$defs/coding_item_phase"
             },
             "text": {
-              "type": "string"
+              "type": "string",
+              "x-max-bytes": 262144
             },
             "truncated": {
               "const": true
@@ -1522,7 +1523,12 @@
               "$ref": "#/$defs/coding_item_phase"
             },
             "text": {
-              "type": "string"
+              "type": "string",
+              "x-max-bytes": 262144
+            },
+            "text_offset": {
+              "type": "integer",
+              "minimum": 1
             },
             "truncated": {
               "const": true
@@ -1559,7 +1565,12 @@
               "$ref": "#/$defs/coding_item_phase"
             },
             "text": {
-              "type": "string"
+              "type": "string",
+              "x-max-bytes": 262144
+            },
+            "text_offset": {
+              "type": "integer",
+              "minimum": 1
             },
             "truncated": {
               "const": true
@@ -1596,7 +1607,12 @@
               "$ref": "#/$defs/coding_item_phase"
             },
             "text": {
-              "type": "string"
+              "type": "string",
+              "x-max-bytes": 262144
+            },
+            "text_offset": {
+              "type": "integer",
+              "minimum": 1
             },
             "truncated": {
               "const": true

@@ -13,6 +13,8 @@ defmodule FermixCore.Coding.Protocol do
   require Logger
 
   @version 1
+  @line_bytes 1_048_576
+  @item_bytes 700_000
   @attaching ~w(start build continue fork)
   @id ~r/\A[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}\z/
   @schema Path.expand("../../../priv/companion/coding.schema.json", __DIR__)
@@ -163,11 +165,22 @@ defmodule FermixCore.Coding.Protocol do
   @spec wire(map()) :: map()
   def wire(answer) when is_map(answer), do: answer |> Jason.encode!() |> Jason.decode!()
 
+  @doc "The most bytes one Code line has, its line terminator included."
+  @spec line_bytes() :: pos_integer()
+  def line_bytes, do: @line_bytes
+
+  @doc """
+  The most bytes one item has as JSON. A line that carries an item this large
+  still has room for its envelope, the turn's open cards and its message.
+  """
+  @spec item_bytes() :: pos_integer()
+  def item_bytes, do: @item_bytes
+
   @doc "The event budget includes the Code envelope, JSON escapes and line terminator."
   @spec encode_event(map()) :: {:ok, binary()} | {:error, :frame_too_large | :invalid_output}
   def encode_event(frame) when is_map(frame) do
     case Jason.encode(Map.put(frame, :coding_v, @version)) do
-      {:ok, json} when byte_size(json) < 32_768 -> {:ok, json <> "\n"}
+      {:ok, json} when byte_size(json) < @line_bytes -> {:ok, json <> "\n"}
       {:ok, _} -> {:error, :frame_too_large}
       {:error, _} -> {:error, :invalid_output}
     end

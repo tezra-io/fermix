@@ -626,14 +626,8 @@ defmodule FermixCoding.Codex do
         {item, _} -> item
       end
 
-    {:ok, s,
-     [
-       Driver.item(kind, %{
-         "item_id" => id,
-         "text" => Driver.text(text, 8_192),
-         "phase" => "delta"
-       })
-     ]}
+    {shown, _cut} = Items.whole(text)
+    {:ok, s, [Driver.item(kind, %{"item_id" => id, "text" => shown, "phase" => "delta"})]}
   end
 
   defp delta(s, _, _), do: {:ok, s, []}

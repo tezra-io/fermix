@@ -758,12 +758,42 @@ defmodule FermixCore.Coding.NativeTurnTest do
     stop(ctx, receipt)
   end
 
-  test "a long steer is cut in the live view as history cuts it", ctx do
+  test "a long steer comes whole in the live view, as history gives it", ctx do
     taken = %{"id" => 5, "result" => %{"turnId" => "turn-A"}}
     long = String.duplicate("é", 5_000)
     assert {receipt, {:ok, %{"accepted" => true}}} = steered(ctx, taken, long)
-    assert [_message, %{"text" => shown}] = live_items(ctx, receipt["task_id"])
-    assert shown == Items.message(long, []).text and shown != long
+    assert [_message, %{"text" => ^long} = shown] = live_items(ctx, receipt["task_id"])
+    assert Items.message(long, []).text == long
+    refute Map.has_key?(shown, "truncated")
+    stop(ctx, receipt)
+  end
+
+  test "a reply of a quarter million bytes reaches the live view whole, through its worker",
+       ctx do
+    text = String.duplicate("a\n", 125_000)
+    said = %{"type" => "agentMessage", "id" => "m1", "text" => text}
+
+    ask = %{
+      "id" => 7,
+      "method" => "item/commandExecution/requestApproval",
+      "params" => %{"threadId" => "thread-A", "turnId" => "turn-A", "command" => "make"}
+    }
+
+    steps = [
+      :handshake,
+      :started,
+      {:frame, codex("item/completed", %{"turnId" => "turn-A", "item" => said})},
+      {:frame, ask},
+      {:read, "rest"}
+    ]
+
+    receipt = start(ctx, "codex", steps)
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    live = request(ctx.s, "live", %{"task_id" => id, "after_seq" => 0})
+    assert {:ok, %{"items" => items}} = Service.call(ctx.s, live)
+    assert [%{"text" => ^text} = reply] = Enum.filter(items, &(&1["kind"] == "reply"))
+    refute Map.has_key?(reply, "truncated")
     stop(ctx, receipt)
   end
 
