@@ -1801,11 +1801,12 @@ needs an update) last until someone changes that.
 could not read its list of linked computers, so that frame names none of them
 and says nothing of any. Any other reason names a store the home or that
 computer could not read.
-A request to such a computer, or one whose answer comes just as it drops out,
-answers that same `reason`, or `executor_unavailable` where there is no one
-reason to give: it was offered again meanwhile, two computers go by that
-`executor_id`, or the home has yet to hear one computer's. None of these says
-anything of access. Nor does `wrong_executor`, for an `executor_id` that is no
+A request to such a computer answers that same `reason`, or
+`executor_unavailable` where there is no one reason to give: it was offered
+again meanwhile, two computers go by that `executor_id`, or the home has yet to
+hear one computer's. So does a read whose answer comes just as its computer
+drops out; a request that does work answers `outcome_unknown` then, since it
+may have run. None of these says anything of access. Nor does `wrong_executor`, for an `executor_id` that is no
 computer's of this home.
 The client suggests that target for an unbound draft only when ready.
 An explicit choice, a project destination or a saved preference wins.

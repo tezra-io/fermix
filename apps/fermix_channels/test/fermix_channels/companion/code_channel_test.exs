@@ -1027,11 +1027,11 @@ defmodule FermixChannels.Companion.CodeChannelTest do
   defp opened(ctx, connection, host, task),
     do: assert(%{"type" => "coding_result"} = answered(ctx, connection, host, task))
 
-  defp answered(ctx, connection, host, task) do
+  defp answered(ctx, connection, host, task, type \\ "coding_open") do
     ref = make_ref()
 
     pending = %{
-      "type" => "coding_open",
+      "type" => type,
       "request_id" => task,
       "executor_id" => host,
       "task_id" => task,
@@ -1060,12 +1060,18 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       link(ctx, change)
       answer = answered(ctx, app.connection, @studio, "t-" <> code)
       assert %{"type" => "coding_error", "code" => ^code} = answer
+      # The turn has started: an app told that it was refused would send it again.
+      started = answered(ctx, app.connection, @studio, "s-" <> code, "coding_turn")
+      assert %{"type" => "coding_error", "code" => "outcome_unknown"} = started
       Agent.update(ctx.linked, fn _away -> reached end)
     end
 
     assert {:ok, :revoked} = Repo.coding({:revoke_all, app.scope.device}, server: app.scope.repo)
-    answer = answered(ctx, app.connection, @studio, "t-revoked")
-    assert %{"type" => "coding_error", "code" => "not_authorized"} = answer
+
+    for type <- ~w(coding_open coding_turn) do
+      answer = answered(ctx, app.connection, @studio, type, type)
+      assert %{"type" => "coding_error", "code" => "not_authorized"} = answer
+    end
   end
 
   @tag linked: @linked

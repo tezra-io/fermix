@@ -22,6 +22,7 @@ defmodule FermixCore.Coding.Home.Service do
   alias FermixCore.Coding.Home.Sync
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Telemetry
+  alias FermixCore.Computers.Capabilities.Coding
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Home.AlwaysOn
@@ -551,7 +552,8 @@ defmodule FermixCore.Coding.Home.Service do
   @doc """
   Whether an answer of that computer may still go to this device. The error is
   the computer's own reason, or `:not_authorized` only when the device's access
-  is gone.
+  is gone. A request that does work has done it by now, so its error is
+  `:outcome_unknown`: told of a refusal, an app would send it again.
   """
   @spec permit(map(), String.t(), String.t()) :: :ok | {:error, term()}
   def permit(scope, id, op) when is_map(scope) and is_binary(id) and is_binary(op) do
@@ -560,8 +562,11 @@ defmodule FermixCore.Coding.Home.Service do
          {:ok, true} <- home(target, {:device, target}) do
       :ok
     else
-      {:ok, false} -> {:error, :not_authorized}
-      {:error, reason} -> {:error, reason}
+      {:ok, false} ->
+        {:error, :not_authorized}
+
+      {:error, reason} ->
+        {:error, if(Coding.effect?(Coding.operation(op)), do: :outcome_unknown, else: reason)}
     end
   end
 
