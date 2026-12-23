@@ -1763,6 +1763,13 @@ keeps the reservation until reconciliation proves the workspace is free.
 Only one-shot work and probes accept deadlines. Loss of the pipe ends the
 worker and requires reconciliation. No supervisor retries a paid turn.
 
+A session's agent is told the few facts its CLI cannot know (`SessionNote`),
+so that what the owner types is enough: Codex, that Claude Code is installed
+and must run outside its sandbox, and Claude Code, that commands left in the
+background end with its turn. Codex takes its note as `additionalContext` on
+every turn, since a resumed thread ignores new instructions; Claude Code as
+`--append-system-prompt`. Neither replaces the owner's own instructions.
+
 Both CLIs run each command in a process group of its own, which no signal to
 the CLI's group reaches, and end it only when asked to end themselves. So a
 CLI is asked (`SIGTERM`) and killed only after a short wait, however its

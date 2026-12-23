@@ -886,6 +886,31 @@ defmodule FermixCoding.CodexTest do
     assert {:ok, %{stage: :idle}, [_]} = completed(next, "turn-2")
   end
 
+  # Codex keeps the context it was last given, so a turn always sends the whole
+  # of it: the note, or none.
+  test "every turn carries the engine's note beside the owner's words, never among them" do
+    note = "The other agent is installed."
+
+    for {spec, context} <- [
+          {Map.put(@specimen, "note", note),
+           %{"fermix" => %{"kind" => "application", "value" => note}}},
+          {@specimen, %{}}
+        ] do
+      {s, _} = init(nil, spec)
+      assert {:ok, s, [_bound]} = Codex.native(s, %{"id" => 2, "result" => @opened})
+      send = %{"type" => "send", "text" => "brief"}
+      assert {:ok, s, [{:write, %{"params" => first}}]} = Codex.control(s, send)
+      assert first["additionalContext"] == context
+      assert [%{"text" => "brief"}] = first["input"]
+
+      turn = %{"id" => 3, "result" => %{"turn" => %{"id" => "turn-1"}}}
+      assert {:ok, s, [_started]} = Codex.native(s, turn)
+      assert {:ok, idle, _} = completed(s)
+      assert {:ok, _, [{:write, %{"params" => next}}]} = Codex.control(idle, send)
+      assert next["additionalContext"] == context
+    end
+  end
+
   # A new thread opened with the name `title`, its first turn started.
   defp named(open) do
     s = Codex.new(@specimen)

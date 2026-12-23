@@ -120,9 +120,16 @@ defmodule FermixCoding.Codex do
       starting: 3,
       counter: 4,
       controls: %{},
+      note: spec["note"],
       review: spec["review"] == true
     }
   end
+
+  # What Fermix tells the agent beside the owner's message. Codex keeps the
+  # set it was last given and records a text once, however often it is sent,
+  # so each turn sends the whole set, and an empty one clears it.
+  defp context(nil), do: %{}
+  defp context(note), do: %{"fermix" => %{"kind" => "application", "value" => note}}
 
   # The owner's home, from the CLI's environment, which a card writes as `~`.
   defp home(%{"env" => %{"HOME" => "/" <> _ = home}}), do: home
@@ -152,7 +159,8 @@ defmodule FermixCoding.Codex do
         "threadId" => s.thread,
         "input" => images ++ input(text),
         "model" => s.model,
-        "effort" => s.effort
+        "effort" => s.effort,
+        "additionalContext" => context(s.note)
       }
 
       {id, counter} = if stage == :idle, do: {s.counter, s.counter + 1}, else: {3, s.counter}

@@ -29,6 +29,20 @@ defmodule FermixCore.Coding.ClaudeHostTest do
     refute "--resume" in rest
   end
 
+  # Added to Claude Code's own instructions and the owner's, never in their
+  # place (`--system-prompt`), and to a session a terminal started too.
+  test "a session is told that its background commands end with its turn" do
+    for task <- [%{native_id: nil, cwd: "/work"}, %{native_id: "source-id", cwd: "/work"}] do
+      {argv, _} = plan(task)
+
+      assert ["--append-system-prompt", note | _] =
+               Enum.drop_while(argv, &(&1 != "--append-system-prompt"))
+
+      assert note =~ "background"
+      refute "--system-prompt" in argv
+    end
+  end
+
   # Claude Code's own menu puts its pinned older models under More models:
   # its initialize rows say so in `overflow`, true there and null or absent
   # on the rest. Only a true goes under More models.

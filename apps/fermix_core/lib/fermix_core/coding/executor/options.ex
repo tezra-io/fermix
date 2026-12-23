@@ -135,7 +135,7 @@ defmodule FermixCore.Coding.Executor.Options do
 
       with {:ok, plan} <- Provider.plan(info.target, info.host, fields, vendor_opts(s)) do
         flags = ReviewPolicy.launch_flags(info.policy, info.host[:ultracode])
-        {:ok, Map.merge(plan, %{argv: plan.argv ++ flags, review: true, steer: false})}
+        {:ok, Map.merge(plan, %{argv: plan.argv ++ flags, review: true, steer: false, note: nil})}
       end
     end
   end

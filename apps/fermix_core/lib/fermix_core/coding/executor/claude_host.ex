@@ -9,6 +9,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.Probe
   alias FermixCore.Coding.Executor.ReviewPolicy
+  alias FermixCore.Coding.Executor.SessionNote
   alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Protocol
@@ -294,7 +295,8 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
         flag("--model", selected.model) ++
         flag("--effort", selected.effort) ++
         flag("--permission-mode", selected.permissions["mode"]) ++
-        flag("--settings", switched(selected[:ultracode]))
+        flag("--settings", switched(selected[:ultracode])) ++
+        flag("--append-system-prompt", SessionNote.claude())
 
     with {:ok, cli} <- Native.plan("claude", host.binary, args, opts) do
       attrs =

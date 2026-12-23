@@ -10,6 +10,7 @@ defmodule FermixCore.Coding.Executor.Provider do
   alias FermixCore.Coding.Executor.CodexRPC
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Native
+  alias FermixCore.Coding.Executor.SessionNote
   alias FermixCore.Coding.Executor.Sources
   alias FermixCore.Harness.Vendors
 
@@ -259,6 +260,7 @@ defmodule FermixCore.Coding.Executor.Provider do
         Map.merge(selected, %{
           driver: "codex",
           steer: true,
+          note: SessionNote.codex(opts),
           cwd: task.cwd,
           model_provider: task[:model_provider]
         })
