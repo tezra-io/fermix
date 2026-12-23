@@ -37,8 +37,8 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
 
   @coding "apps/fermix_core/lib/fermix_core/coding"
   @roles ["home", "executor", "store"]
-  @root ["brief_evidence.ex", "executor.ex", "protocol.ex", "telemetry.ex"]
-  @shared ["brief_evidence.ex", "protocol.ex", "telemetry.ex"]
+  @root ["brief_evidence.ex", "deflate.ex", "executor.ex", "protocol.ex", "telemetry.ex"]
+  @shared ["brief_evidence.ex", "deflate.ex", "protocol.ex", "telemetry.ex"]
   @store_processes ["FermixCore.Harness.MachineStore", "FermixCore.Memory.Repo"]
   @lib "apps/fermix_core/lib/fermix_core"
   # The store processes' own code, which runs in their writers too:
