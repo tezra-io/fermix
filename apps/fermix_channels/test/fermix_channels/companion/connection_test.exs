@@ -1651,7 +1651,7 @@ defmodule FermixChannels.Companion.ConnectionTest do
                  "commands" => CommandRegistry.catalog()
                }
 
-        :ok = :gen_tcp.close(client)
+        leave(ctx, client)
       end
     end
 
@@ -1692,7 +1692,7 @@ defmodule FermixChannels.Companion.ConnectionTest do
                  "commands" => CommandRegistry.catalog()
                }
 
-        :ok = :gen_tcp.close(client)
+        leave(ctx, client)
       end
     end
 
@@ -1781,6 +1781,20 @@ defmodule FermixChannels.Companion.ConnectionTest do
 
     assert %{"type" => "server_hello"} = recv(client)
     client
+  end
+
+  # The only client leaves, and the next finds its place free: the endpoint
+  # counts a connection until that has read the close. The connection lists this
+  # test among its watchers first: a monitor still on its way when the close
+  # ends the connection answers `:noproc`.
+  defp leave(ctx, client) do
+    supervisor = Keyword.fetch!(ctx.endpoint_opts, :connection_supervisor)
+    [{_id, connection, _type, _modules}] = DynamicSupervisor.which_children(supervisor)
+    ref = Process.monitor(connection)
+    assert {:monitored_by, watchers} = Process.info(connection, :monitored_by)
+    assert self() in watchers
+    :ok = :gen_tcp.close(client)
+    assert_receive {:DOWN, ^ref, :process, ^connection, :normal}, @arrival_ms
   end
 
   # The endpoint again, taking `clients` connections at once.
