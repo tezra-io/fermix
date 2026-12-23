@@ -14,6 +14,7 @@ defmodule FermixCoding.Session do
 
   @chunk 16_384
   @window 32
+  # What a CLI may write ahead of its reader, where its launch names no `max_backlog_bytes`.
   @backlog 2_097_152
   @gate ~S(IFS= read -r gate && [ "$gate" = run ] || exit 125; exec "$@")
   # An interactive CLI's stderr goes to a private file named by the first
@@ -50,6 +51,7 @@ defmodule FermixCoding.Session do
       outstanding: 0,
       total: 0,
       limit: spec["max_output_bytes"],
+      backlog: spec["max_backlog_bytes"] || @backlog,
       result: nil,
       timeout: spec["timeout_ms"],
       timer: nil,
@@ -360,7 +362,7 @@ defmodule FermixCoding.Session do
       state.limit && total > state.limit ->
         stop_group(state, "output_limit")
 
-      state.bytes + byte_size(data) > @backlog ->
+      state.bytes + byte_size(data) > state.backlog ->
         stop_group(%{state | bytes: state.bytes + byte_size(data)}, "subscriber_stalled")
 
       true ->
@@ -369,7 +371,7 @@ defmodule FermixCoding.Session do
     end
   end
 
-  # The backlog bound limits this to at most 128 pieces.
+  # The backlog bound limits this to 128 pieces for each 2 MB of it.
   defp enqueue(queue, <<chunk::binary-size(@chunk), more::binary>>) when byte_size(more) > 0,
     do: enqueue(:queue.in(chunk, queue), more)
 

@@ -1647,6 +1647,12 @@ listed few that reach no store; and every call across the Home and Executor
 split is listed by module, function and store operation. Both lists only
 shrink.
 
+Codex's own threads are read back over one kept app-server per home
+(`Executor.CodexReader`): starting one opens Codex's history, which takes
+longer the more there is, and every page after that a few milliseconds. It
+ends after five minutes without a read, at any fault, and when the CLI, its
+sign-in or its settings change.
+
 A Code session whose turn completed with nothing running and no card
 stays loaded for ten minutes (`Executor.Live`): its reservation turns
 `idle`, keeps its slot and gives up its write roots, and a follow-up Send

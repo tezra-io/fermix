@@ -8,7 +8,7 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
   alias FermixCore.Coding.Executor.WorkerManager
 
   @client %{name: "fermix", title: "Fermix", version: "1"}
-  @methods ~w(account/read account/login/start account/login/cancel thread/list thread/read thread/turns/list thread/name/set model/list config/read configRequirements/read)
+  @methods ~w(account/read account/login/start account/login/cancel thread/list thread/name/set model/list config/read configRequirements/read)
   # How long each reply Codex gives from this computer may take,
   # initialize's included.
   @reply_ms 10_000
@@ -39,6 +39,14 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
              local + network > 0,
       do: (local + 1) * @reply_ms + network * @network_ms + @close_ms
 
+  @doc "How Codex's app-server is started, with no limit on how long it may run."
+  @spec spec(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def spec(exe, opts) when is_binary(exe) and is_list(opts) do
+    with {:ok, spec} <- Native.setup("codex", exe, ["app-server", "--listen", "stdio://"], opts),
+         do:
+           {:ok, spec |> Map.drop([:max_output_bytes, :timeout_ms]) |> Map.put(:mode, "account")}
+  end
+
   @doc """
   Every opener states its session's limit as `timeout_ms` (`session_ms/2`).
   A test may shorten the wait for a reply from this computer (`:reply_ms`)
@@ -49,13 +57,9 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
     worker = Keyword.get(opts, :worker, WorkerManager)
     limit = Keyword.fetch!(opts, :timeout_ms)
 
-    with {:ok, spec} <-
-           Native.setup("codex", exe, ["app-server", "--listen", "stdio://"], opts),
-         {:ok, stream} <-
-           WorkerManager.start(
-             %{spec | mode: "account", max_output_bytes: 16_777_216, timeout_ms: limit},
-             worker
-           ) do
+    with {:ok, spec} <- spec(exe, opts),
+         limits = %{max_output_bytes: 16_777_216, timeout_ms: limit},
+         {:ok, stream} <- WorkerManager.start(Map.merge(spec, limits), worker) do
       init(%{
         stream: stream,
         rest: "",

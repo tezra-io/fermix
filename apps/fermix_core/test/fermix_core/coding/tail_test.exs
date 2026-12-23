@@ -2,6 +2,7 @@ defmodule FermixCore.Coding.TailTest do
   use ExUnit.Case, async: true
   alias FermixCore.Coding.Executor.History
   alias FermixCore.Coding.Executor.Tail
+  alias FermixTestSupport.CodexReaders
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.WireSchema
 
@@ -347,15 +348,16 @@ defmodule FermixCore.Coding.TailTest do
     IFS= read -r initialized
     while IFS= read -r line; do
       echo "$line" >> "$HOME/requests"
+      id=${line#*'"id":'}; id=${id%%[!0-9]*}
       case "$line" in
-        *'"thread/read"'*) echo '{"id":2,"result":{"thread":{"id":"thread-1"}}}' ;;
+        *'"thread/read"'*) printf '{"id":%s,"result":{"thread":{"id":"thread-1"}}}\\n' "$id" ;;
         *'"thread/turns/list"'*)
           i=0
           while [ -e "$HOME/hold" ] && [ ! -e "$HOME/go" ] && [ $i -lt 1500 ]; do
             sleep 0.01
             i=$((i + 1))
           done
-          printf '{"id":3,"result":%s}\\n' "$(cat "$HOME/turns.json")" ;;
+          printf '{"id":%s,"result":%s}\\n' "$id" "$(cat "$HOME/turns.json")" ;;
         *) exit 1 ;;
       esac
     done
@@ -370,8 +372,9 @@ defmodule FermixCore.Coding.TailTest do
           home: home,
           user: "owner",
           path: "/bin:/usr/bin",
+          system_root: home,
           find_executable: fn name -> if name == "codex", do: stub end
-        ]
+        ] ++ CodexReaders.start!()
 
     # Another app-server reads a turn still running elsewhere as interrupted.
     turns = fn items ->

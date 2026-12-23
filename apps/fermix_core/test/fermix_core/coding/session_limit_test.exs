@@ -4,7 +4,6 @@ defmodule FermixCore.Coding.SessionLimitTest do
   use ExUnit.Case, async: true
 
   alias FermixCore.Coding.Executor.CodexRPC
-  alias FermixCore.Coding.Executor.History
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Executor.Provider
@@ -188,20 +187,5 @@ defmodule FermixCore.Coding.SessionLimitTest do
              Sources.codex_changes(%{vendor: "codex", dir: dir}, files, ctx.opts)
 
     assert_covers(launched("codex"), 35_000, 3)
-  end
-
-  # initialize, thread/read, then up to three turn pages.
-  test "a Codex history read covers its thread read and every page it seeks", ctx do
-    task = %{task_id: "t", native_id: "session", agent: "codex", cwd: nil}
-    assert {:error, _} = History.page(task, :phone, %{}, ctx.opts)
-    assert_covers(launched("codex"), 55_000, 5)
-  end
-
-  # initialize, up to four helper pages, then up to three turn pages.
-  test "a Codex helper's history read covers its lookup and every page it seeks", ctx do
-    task = %{task_id: "t", native_id: "parent", agent: "codex", cwd: nil}
-    helper = %{"subagent" => FermixCoding.Codex.helper_id("child-1")}
-    assert {:error, _} = History.page(task, :desktop, helper, ctx.opts)
-    assert_covers(launched("codex"), 85_000, 8)
   end
 end

@@ -405,6 +405,8 @@ exit 1
     assert {:error, :cli_exited} = Probe.ended(conn)
     send(self(), {:command_host_exit, ref, {:error, :worker_lost}})
     assert {:error, :worker_lost} = Probe.ended(conn)
+    send(self(), {:command_host_exit, ref, {:error, {:subscriber_stalled, 2_100_000}}})
+    assert {:error, :rpc_limit} = Probe.ended(conn)
     assert {:error, :stale_operation} = Probe.ended(conn)
   end
 end

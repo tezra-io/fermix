@@ -9,6 +9,7 @@ defmodule FermixCore.Coding.OneProjectionTest do
   alias FermixCoding.Codex
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.History
+  alias FermixTestSupport.CodexReaders
   alias FermixTestSupport.SafeRm
 
   @id "70000000-0000-4000-8000-000000000001"
@@ -332,7 +333,8 @@ defmodule FermixCore.Coding.OneProjectionTest do
       path: "/bin:/usr/bin",
       find_executable: fn name -> if name == "codex", do: stub end,
       codex_home: Path.join(home, "codex-state"),
+      system_root: home,
       reference: key()
-    ]
+    ] ++ CodexReaders.start!()
   end
 end

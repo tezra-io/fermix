@@ -57,10 +57,15 @@ defmodule FermixCore.Coding.Executor.Probe do
     end
   end
 
-  # A worker the manager lost, or one that missed its own bound, is not the
-  # CLI's end: every other exit is.
-  defp exited({:error, reason}) when reason in [:worker_lost, :transport_timeout], do: reason
-  defp exited(_result), do: :cli_exited
+  @doc """
+  Why an operation ended. A worker the manager lost, one that missed its own
+  bound, or one that held more output than it may is not the CLI's end: every
+  other exit is.
+  """
+  @spec exited(term()) :: atom()
+  def exited({:error, reason}) when reason in [:worker_lost, :transport_timeout], do: reason
+  def exited({:error, {:subscriber_stalled, _bytes}}), do: :rpc_limit
+  def exited(_result), do: :cli_exited
 
   defp consume(conn, line, pick, deadline, left) do
     with {:ok, %{} = msg} <- Jason.decode(line) do

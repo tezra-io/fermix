@@ -11,6 +11,7 @@ defmodule FermixCore.Coding.OpenHistoryTest do
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
+  alias FermixTestSupport.CodexReaders
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
@@ -95,15 +96,17 @@ defmodule FermixCore.Coding.OpenHistoryTest do
     check = fn v, _ -> %{vendor: v, account_id: "userA", ready: true, state: :ready} end
 
     # The tick is the test's to deliver.
-    vendor = [
-      claude_config_dir: profile,
-      home: profile,
-      user: "owner",
-      path: "/bin:/usr/bin",
-      worker: runtime[:worker],
-      every_ms: 3_600_000,
-      find_executable: fn name -> if name == "codex", do: Path.join(profile, "codex") end
-    ]
+    vendor =
+      [
+        claude_config_dir: profile,
+        home: profile,
+        user: "owner",
+        path: "/bin:/usr/bin",
+        system_root: profile,
+        worker: runtime[:worker],
+        every_ms: 3_600_000,
+        find_executable: fn name -> if name == "codex", do: Path.join(profile, "codex") end
+      ] ++ CodexReaders.start!()
 
     opts =
       runtime ++

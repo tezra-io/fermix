@@ -48,6 +48,10 @@ defmodule FermixCore.Coding.Executor.Supervisor do
       {DynamicSupervisor,
        strategy: :one_for_one, name: FermixCore.Coding.Tails, max_children: 64},
       WorkerManager,
+      # One Codex reader per home, and beside it one from before the CLI, its
+      # sign-in or its settings changed while that finishes its last read.
+      {DynamicSupervisor,
+       strategy: :one_for_one, name: FermixCore.Coding.Readers, max_children: 8},
       Login,
       AccountCheck,
       AgentFacts,

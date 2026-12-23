@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.HistoryTest do
   alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
+  alias FermixTestSupport.CodexReaders
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
 
@@ -490,16 +491,17 @@ defmodule FermixCore.Coding.HistoryTest do
     IFS= read -r initialized
     while IFS= read -r line; do
       printf '%s\\n' "$line" >> "$HOME/requests"
+      id=${line#*'"id":'}; id=${id%%[!0-9]*}
       case "$line" in
         *'"thread/list"'*)
           # Codex answers this filter only to a client that asked for its
           # experimental API.
           case "$initialize" in
-            *'"experimentalApi":true'*) echo '{"id":4,"result":#{list}}' ;;
-            *) echo '{"id":4,"error":{"code":-32600,"message":"thread/list.parentThreadId requires experimentalApi capability"}}' ;;
+            *'"experimentalApi":true'*) printf '{"id":%s,"result":%s}\\n' "$id" '#{list}' ;;
+            *) printf '{"id":%s,"error":{"code":-32600,"message":"thread/list.parentThreadId requires experimentalApi capability"}}\\n' "$id" ;;
           esac
           ;;
-        *'"thread/turns/list"'*) echo '{"id":3,"result":#{newest}}' ;;
+        *'"thread/turns/list"'*) printf '{"id":%s,"result":%s}\\n' "$id" '#{newest}' ;;
         *) exit 1 ;;
       esac
     done
@@ -507,15 +509,17 @@ defmodule FermixCore.Coding.HistoryTest do
 
     File.chmod!(stub, 0o700)
 
-    opts = [
-      worker: start_supervised!({FermixCore.Coding.Executor.WorkerManager, name: nil}),
-      home: home,
-      user: "owner",
-      path: "/bin:/usr/bin",
-      find_executable: fn name -> if name == "codex", do: stub end,
-      codex_home: Path.join(home, "codex-state"),
-      reference: %{key: :crypto.strong_rand_bytes(32), aad: "one-owner"}
-    ]
+    opts =
+      [
+        worker: start_supervised!({FermixCore.Coding.Executor.WorkerManager, name: nil}),
+        home: home,
+        user: "owner",
+        path: "/bin:/usr/bin",
+        find_executable: fn name -> if name == "codex", do: stub end,
+        codex_home: Path.join(home, "codex-state"),
+        system_root: home,
+        reference: %{key: :crypto.strong_rand_bytes(32), aad: "one-owner"}
+      ] ++ CodexReaders.start!()
 
     task = %{task_id: "t", native_id: "parent-thread", agent: "codex", cwd: nil}
     helper = %{"subagent" => FermixCoding.Codex.helper_id("child-1")}
@@ -1509,15 +1513,17 @@ defmodule FermixCore.Coding.HistoryTest do
 
     File.chmod!(stub, 0o700)
 
-    opts = [
-      worker: start_supervised!({FermixCore.Coding.Executor.WorkerManager, name: nil}),
-      home: home,
-      user: "owner",
-      path: "/bin:/usr/bin",
-      find_executable: fn name -> if name == "codex", do: stub end,
-      codex_home: Path.join(home, "codex-state"),
-      reference: %{key: :crypto.strong_rand_bytes(32), aad: "one-owner"}
-    ]
+    opts =
+      [
+        worker: start_supervised!({FermixCore.Coding.Executor.WorkerManager, name: nil}),
+        home: home,
+        user: "owner",
+        path: "/bin:/usr/bin",
+        find_executable: fn name -> if name == "codex", do: stub end,
+        codex_home: Path.join(home, "codex-state"),
+        system_root: home,
+        reference: %{key: :crypto.strong_rand_bytes(32), aad: "one-owner"}
+      ] ++ CodexReaders.start!()
 
     task = %{task_id: "t", native_id: "session", agent: "codex", cwd: nil}
 
@@ -1968,15 +1974,16 @@ defmodule FermixCore.Coding.HistoryTest do
     IFS= read -r initialized
     while IFS= read -r line; do
       printf '%s\\n' "$line" >> "$HOME/requests"
+      id=${line#*'"id":'}; id=${id%%[!0-9]*}
       case "$line" in
         *'"thread/read"'*)
           if [ -f "$HOME/written" ]; then
-            echo '{"id":2,"result":{"thread":{"id":"thread-new"}}}'
+            printf '{"id":%s,"result":{"thread":{"id":"thread-new"}}}\\n' "$id"
           else
-            echo '{"id":2,"error":{"code":-32600,"message":"no rollout found for thread id thread-new"}}'
+            printf '{"id":%s,"error":{"code":-32600,"message":"no rollout found for thread id thread-new"}}\\n' "$id"
           fi
           ;;
-        *'"thread/turns/list"'*) echo '{"id":3,"result":#{turns}}' ;;
+        *'"thread/turns/list"'*) printf '{"id":%s,"result":%s}\\n' "$id" '#{turns}' ;;
         *) exit 1 ;;
       esac
     done
@@ -1984,15 +1991,17 @@ defmodule FermixCore.Coding.HistoryTest do
 
     File.chmod!(stub, 0o700)
 
-    opts = [
-      worker: start_supervised!({FermixCore.Coding.Executor.WorkerManager, name: nil}),
-      home: home,
-      user: "owner",
-      path: "/bin:/usr/bin",
-      find_executable: fn name -> if name == "codex", do: stub end,
-      codex_home: Path.join(home, "codex-state"),
-      reference: %{key: :crypto.strong_rand_bytes(32), aad: "one-owner"}
-    ]
+    opts =
+      [
+        worker: start_supervised!({FermixCore.Coding.Executor.WorkerManager, name: nil}),
+        home: home,
+        user: "owner",
+        path: "/bin:/usr/bin",
+        find_executable: fn name -> if name == "codex", do: stub end,
+        codex_home: Path.join(home, "codex-state"),
+        system_root: home,
+        reference: %{key: :crypto.strong_rand_bytes(32), aad: "one-owner"}
+      ] ++ CodexReaders.start!()
 
     task =
       first_turn(%{task_id: "t", native_id: "thread-new", agent: "codex"}, nil)
