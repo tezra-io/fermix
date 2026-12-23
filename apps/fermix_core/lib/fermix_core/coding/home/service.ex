@@ -546,10 +546,22 @@ defmodule FermixCore.Coding.Home.Service do
     do: enabled(opts) == :ok and home(s, {:device, s}) == {:ok, true}
 
   @spec permitted?(map(), String.t(), String.t()) :: boolean()
-  def permitted?(scope, id, op) when is_map(scope) and is_binary(id) and is_binary(op) do
-    case Route.select(scope, id, authority(op)) do
-      {:ok, target} -> permitted?(target)
-      {:error, _} -> false
+  def permitted?(scope, id, op), do: permit(scope, id, op) == :ok
+
+  @doc """
+  Whether an answer of that computer may still go to this device. The error is
+  the computer's own reason, or `:not_authorized` only when the device's access
+  is gone.
+  """
+  @spec permit(map(), String.t(), String.t()) :: :ok | {:error, term()}
+  def permit(scope, id, op) when is_map(scope) and is_binary(id) and is_binary(op) do
+    with {:ok, target} <- Route.select(scope, id, authority(op)),
+         :ok <- enabled(target.opts),
+         {:ok, true} <- home(target, {:device, target}) do
+      :ok
+    else
+      {:ok, false} -> {:error, :not_authorized}
+      {:error, reason} -> {:error, reason}
     end
   end
 

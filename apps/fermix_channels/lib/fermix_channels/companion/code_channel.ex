@@ -295,21 +295,17 @@ defmodule FermixChannels.Companion.CodeChannel do
   defp finish(state, request, result) do
     id = request["request_id"]
 
-    case result do
-      {:ok, view} ->
-        if Service.permitted?(state.code.scope, request["executor_id"], request["type"]) and
-             state.move_in_progress.() == :none,
-           do:
-             emit(track(state, request, view), %{
-               type: "coding_result",
-               request_id: id,
-               result: view
-             }),
-           else: emit(state, Protocol.error(id, :not_authorized))
-
-      {:error, reason} ->
-        emit(state, Protocol.error(id, reason))
+    with {:ok, view} <- result, :ok <- answerable(state, request) do
+      emit(track(state, request, view), %{type: "coding_result", request_id: id, result: view})
+    else
+      {:error, reason} -> emit(state, Protocol.error(id, reason))
     end
+  end
+
+  defp answerable(state, request) do
+    if state.move_in_progress.() == :none,
+      do: Service.permit(state.code.scope, request["executor_id"], request["type"]),
+      else: {:error, :executor_unavailable}
   end
 
   defp track(state, %{"type" => "coding_open", "task_id" => task, "executor_id" => host} = r, _) do

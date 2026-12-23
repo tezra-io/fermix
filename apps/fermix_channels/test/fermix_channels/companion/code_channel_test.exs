@@ -1024,7 +1024,10 @@ defmodule FermixChannels.Companion.CodeChannelTest do
   defp link(ctx, change), do: Agent.update(ctx.linked, fn [c] -> [Map.merge(c, change)] end)
 
   # The app's open of a session, its answer delivered by hand.
-  defp opened(ctx, connection, host, task) do
+  defp opened(ctx, connection, host, task),
+    do: assert(%{"type" => "coding_result"} = answered(ctx, connection, host, task))
+
+  defp answered(ctx, connection, host, task) do
     ref = make_ref()
 
     pending = %{
@@ -1037,7 +1040,32 @@ defmodule FermixChannels.Companion.CodeChannelTest do
 
     :sys.replace_state(connection, &put_in(&1, [:code, :pending, ref], pending))
     send(connection, {ref, {:ok, %{task_id: task}}})
-    assert %{"type" => "coding_result", "request_id" => ^task} = frame!(ctx)
+    assert %{"request_id" => ^task} = answer = frame!(ctx)
+    answer
+  end
+
+  # `not_authorized` ends the app's access there, so only access that ended says it.
+  @tag linked: @linked
+  test "an answer whose computer dropped out as it came is withheld with that computer's reason",
+       ctx do
+    app = reading(ctx, @studio)
+    off = %{id: "coding", state: :off, detail: nil}
+
+    for {change, code} <- [
+          {%{connected: false}, "executor_offline"},
+          {%{offers: []}, "executor_unavailable"},
+          {%{offers: [off]}, "link_denied"}
+        ] do
+      reached = Agent.get(ctx.linked, & &1)
+      link(ctx, change)
+      answer = answered(ctx, app.connection, @studio, "t-" <> code)
+      assert %{"type" => "coding_error", "code" => ^code} = answer
+      Agent.update(ctx.linked, fn _away -> reached end)
+    end
+
+    assert {:ok, :revoked} = Repo.coding({:revoke_all, app.scope.device}, server: app.scope.repo)
+    answer = answered(ctx, app.connection, @studio, "t-revoked")
+    assert %{"type" => "coding_error", "code" => "not_authorized"} = answer
   end
 
   @tag linked: @linked
