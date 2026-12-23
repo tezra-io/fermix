@@ -122,7 +122,7 @@ defmodule FermixCore.Coding.RowChangesTest do
   end
 
   # A turn Fermix runs on the session, whose CLI said which session it is.
-  defp running(ctx) do
+  defp running(ctx, settings \\ %{}) do
     task = task(ctx)
 
     claim = %{
@@ -139,7 +139,7 @@ defmodule FermixCore.Coding.RowChangesTest do
       action: "continue",
       expected_rev: task.revision,
       folder_revision: 2,
-      vendor_config: %{},
+      vendor_config: settings,
       profile: ctx.source.generation,
       task_id: task.task_id,
       turn_id: "turn",
@@ -161,11 +161,15 @@ defmodule FermixCore.Coding.RowChangesTest do
   defp kept(ctx, ended_at) do
     r = running(ctx)
     machine(ctx, {:turn, {:settle, r, "completed", :idle}})
-    {:ok, conn} = Sqlite3.open(ctx.path, mode: :readwrite)
-    :ok = Sqlite3.execute(conn, "UPDATE coding_turns SET ended_at=#{ended_at};")
-    :ok = Sqlite3.execute(conn, "UPDATE coding_threads SET observed_at=#{ended_at};")
-    :ok = Sqlite3.close(conn)
+    stored(ctx, "UPDATE coding_turns SET ended_at=#{ended_at};")
+    stored(ctx, "UPDATE coding_threads SET observed_at=#{ended_at};")
     r
+  end
+
+  defp stored(ctx, sql) do
+    {:ok, conn} = Sqlite3.open(ctx.path, mode: :readwrite)
+    :ok = Sqlite3.execute(conn, sql)
+    :ok = Sqlite3.close(conn)
   end
 
   # A chat run of an agent in the session's folder, which changed its settings.
@@ -206,6 +210,18 @@ defmodule FermixCore.Coding.RowChangesTest do
     assert %{restriction: nil} = only(ctx)
   end
 
+  test "settings a turn changed, for the other sessions in its folder", ctx do
+    settings = &%{ctx.dir => %{".claude/settings.json" => &1}}
+    r = running(ctx, settings.("before"))
+    assert 1 = seen(ctx, %{native_id: "native-2"})
+    r = Map.put(r, :after_config, settings.("after"))
+    learns(ctx, :named, fn -> machine(ctx, {:turn, {:settle, r, "completed", :idle}}) end)
+    {rows, _} = page(ctx)
+    assert ["vendor_config_changed", "vendor_config_changed"] = restrictions(rows)
+  end
+
+  defp restrictions(rows), do: for({_id, row} <- rows, do: row.restriction)
+
   test "the end of a minute of another app's writes", ctx do
     assert 1 = seen(ctx, %{updated_at: @now - 10})
     assert %{activity: "open_elsewhere"} = only(ctx)
@@ -222,6 +238,26 @@ defmodule FermixCore.Coding.RowChangesTest do
     {now, _} = page(ctx)
     assert now != elem(before, 0)
     assert {:named, ^now, _} = caught_up(ctx, before)
+  end
+
+  test "a session that changed as its minute ended comes once", ctx do
+    assert 1 = seen(ctx, %{updated_at: @now - 10})
+    {_held, cursor} = page(ctx)
+    later(ctx, 50)
+    assert 1 = seen(ctx, %{updated_at: @now - 10, title: "Count the pears"})
+    read = {:changes, ctx.source, cursor, 50}
+    assert %{rows: [%{title: "Count the pears"}], more: false} = catalog(ctx, read)
+  end
+
+  test "what the agent writes while Fermix runs its turn", ctx do
+    running(ctx)
+    stored(ctx, "UPDATE coding_threads SET observed_at=#{@now - 100};")
+    before = page(ctx)
+    assert 0 = seen(ctx, %{updated_at: @now, quiet: true})
+    {now, _} = page(ctx)
+    assert now == elem(before, 0)
+    assert {:named, ^now, cursor} = caught_up(ctx, before)
+    assert cursor == elem(before, 1)
   end
 
   test "ended minutes follow the recorded changes, each session once", ctx do

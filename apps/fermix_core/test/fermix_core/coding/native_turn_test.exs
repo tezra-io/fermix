@@ -827,6 +827,12 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert held == Enum.join(first)
     assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "allow_once")
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    # Another connection of the same app reads the reply in between.
+    anew = %{ctx.s | stream: "another-connection"}
+    all = request(anew, "live", %{"task_id" => id, "after_seq" => 0})
+    assert {:ok, view_all} = Service.call(anew, all)
+    assert [%{"text" => whole}] = reply.(view_all)
+    assert whole == Enum.join(words)
     assert {:ok, view_2} = view.(seq)
     assert [%{"text" => rest, "text_offset" => at}] = reply.(view_2)
     assert {at, rest} == {byte_size(held), Enum.join(second)}

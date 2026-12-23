@@ -160,14 +160,18 @@ defmodule FermixCore.Coding.ServiceTest do
   test "a refresh asks both agents at once, and what one answers waits for no other", ctx do
     test = self()
 
-    waits = fn ->
-      send(test, {:asked, self()})
-      receive do: (:answer -> Map.put(@ready, :vendor, "codex"))
+    waits = fn vendor ->
+      fn ->
+        send(test, {:asked, vendor, self()})
+        receive do: (:answer -> Map.put(@ready, :vendor, vendor))
+      end
     end
 
-    refresh = refreshed(ctx, %{"codex" => waits, "claude" => @ready})
-    assert_receive {:asked, codex}
+    refresh = refreshed(ctx, Map.new(~w(codex claude), &{&1, waits.(&1)}))
+    assert_receive {:asked, "codex", codex}
+    assert_receive {:asked, "claude", claude}
     # Claude Code's sessions are read while Codex has yet to answer.
+    send(claude, :answer)
     assert_receive {:discovery, %{vendor: "claude"}}
     assert Process.alive?(refresh.pid)
     send(codex, :answer)
