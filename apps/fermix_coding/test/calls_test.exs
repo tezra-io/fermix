@@ -161,8 +161,27 @@ defmodule FermixCoding.CallsTest do
              "summary" => "decimal"
            }
 
-    assert %{"category" => "subagent"} =
-             Calls.codex(%{"type" => "collabAgentToolCall", "prompt" => "Check\nmore"}, @dir)
+    helper = %{"type" => "collabAgentToolCall", "tool" => "spawnAgent"}
+
+    assert Calls.codex(Map.put(helper, "prompt", "Check\nmore"), @dir) == %{
+             "category" => "subagent",
+             "summary" => "Check"
+           }
+
+    # A step on a helper with nothing said to it is named by what it does,
+    # and one Codex adds later by its category alone.
+    for {tool, words} <- [
+          {"wait", "Waited for helpers"},
+          {"closeAgent", "Closed a helper"},
+          {"sendInput", "Messaged a helper"}
+        ] do
+      for prompt <- [nil, ""] do
+        call = Map.merge(helper, %{"tool" => tool, "prompt" => prompt})
+        assert Calls.codex(call, @dir) == %{"category" => "subagent", "summary" => words}
+      end
+    end
+
+    assert Calls.codex(%{helper | "tool" => "promoteAgent"}, @dir) == %{"category" => "subagent"}
 
     assert Calls.codex(%{"type" => "imageGeneration"}, @dir) == %{"category" => "other"}
   end

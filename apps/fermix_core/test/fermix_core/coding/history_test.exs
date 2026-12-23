@@ -482,7 +482,14 @@ defmodule FermixCore.Coding.HistoryTest do
     while IFS= read -r line; do
       printf '%s\\n' "$line" >> "$HOME/requests"
       case "$line" in
-        *'"thread/list"'*) echo '{"id":4,"result":#{list}}' ;;
+        *'"thread/list"'*)
+          # Codex answers this filter only to a client that asked for its
+          # experimental API.
+          case "$initialize" in
+            *'"experimentalApi":true'*) echo '{"id":4,"result":#{list}}' ;;
+            *) echo '{"id":4,"error":{"code":-32600,"message":"thread/list.parentThreadId requires experimentalApi capability"}}' ;;
+          esac
+          ;;
         *'"thread/turns/list"'*)
           case "$line" in
             *'"sortDirection":"asc"'*) echo '{"id":3,"result":#{oldest}}' ;;

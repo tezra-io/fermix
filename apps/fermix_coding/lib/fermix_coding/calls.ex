@@ -10,6 +10,18 @@ defmodule FermixCoding.Calls do
 
   @max_bytes 160
   @categories ~w(run edit read search web mcp plan subagent other)
+  # What a Codex step on its helpers did, where it carries no prompt.
+  @helper_steps %{
+    "spawnAgent" => "Started a helper",
+    "sendInput" => "Messaged a helper",
+    "sendMessage" => "Messaged a helper",
+    "followupTask" => "Messaged a helper",
+    "resumeAgent" => "Resumed a helper",
+    "interruptAgent" => "Interrupted a helper",
+    "closeAgent" => "Closed a helper",
+    "listAgents" => "Listed helpers",
+    "wait" => "Waited for helpers"
+  }
 
   @doc "Every `category` a call is counted under."
   @spec categories() :: [String.t(), ...]
@@ -80,7 +92,8 @@ defmodule FermixCoding.Calls do
   def codex(%{"type" => "imageView"} = item, dir), do: words("read", named(item["path"], dir))
 
   def codex(%{"type" => "collabAgentToolCall"} = item, _),
-    do: words("subagent", first_line(item["prompt"]))
+    do:
+      words("subagent", limit(first_line(item["prompt"])) || Map.get(@helper_steps, item["tool"]))
 
   def codex(%{"type" => "subAgentActivity"}, _), do: words("subagent", nil)
   def codex(%{"type" => "dynamicToolCall"} = item, _), do: words("other", item["tool"])

@@ -66,8 +66,13 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
     end
   end
 
+  # Codex lists a thread's helpers only for a client that asks for its
+  # experimental API, as the worker's own turns do (`FermixCoding.Codex`).
   @spec initialize() :: map()
-  def initialize, do: %{id: 1, method: "initialize", params: %{clientInfo: @client}}
+  def initialize do
+    params = %{clientInfo: @client, capabilities: %{experimentalApi: true}}
+    %{id: 1, method: "initialize", params: params}
+  end
 
   defp init(conn) do
     with :ok <- send_line(conn, initialize()),

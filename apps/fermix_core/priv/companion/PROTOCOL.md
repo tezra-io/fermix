@@ -2760,7 +2760,9 @@ Count by `category`, not by `name`. An MCP call carries
 `server`, the tool's server. The desktop also receives `summary`, at most
 160 bytes: the agent's own short phrase for the step where it gave one,
 otherwise the step's subject (a search pattern or query, a web host, a
-command's first line, or the files it touched). A file is named relative
+command's first line, or the files it touched), or Fermix's words for a
+step with neither (`Proposed a plan`, `Waited for helpers`). A file is
+named relative
 to the session's folder, or by its name alone when it lies outside, so no
 folder above the session's is named for it. The phone receives no
 `summary`. A compaction of the agent's context is a `compaction` item,
