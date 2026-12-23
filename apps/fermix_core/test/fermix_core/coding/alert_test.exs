@@ -107,19 +107,24 @@ defmodule FermixCore.Coding.AlertTest do
     refute_received {:push, _}
   end
 
+  @away %Computer{device_id: "studio", name: "studio", offers: [], executor_id: nil}
+
   test "an alert of a computer that dropped out waits for it, and one no computer goes by ends",
        %{p: p, c: c} do
     publish(p, 1)
     assert {:ok, [d]} = delivery(p, {:claim, 100, 20})
-    away = %Computer{device_id: "studio", name: "studio", offers: [], executor_id: nil}
-    linked = &Keyword.put(c.opts, :computers, fn -> {:ok, [struct!(away, &1)]} end)
+    linked = &Keyword.put(c.opts, :computers, fn -> {:ok, [struct!(@away, &1)]} end)
 
     assert :ok = Alert.deliver(%{d | executor_id: "studio"}, linked.(executor_id: "studio"))
     assert {:ok, [d]} = delivery(p, {:claim, 1_000_000, 20})
     assert :ok = Alert.deliver(%{d | executor_id: "studio"}, linked.([]))
+    assert {:ok, [_]} = delivery(p, {:claim, 2_000_000, 20})
+
+    publish(p, 2)
     assert {:ok, [d]} = delivery(p, {:claim, 2_000_000, 20})
     assert :ok = Alert.deliver(%{d | executor_id: "studio"}, linked.(executor_id: "another"))
-    assert {:ok, []} = delivery(p, {:claim, 3_000_000, 20})
+    assert {:ok, again} = delivery(p, {:claim, 3_000_000, 20})
+    refute d.notice_id in Enum.map(again, & &1.notice_id)
     refute_received {:push, _}
   end
 
