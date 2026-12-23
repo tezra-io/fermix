@@ -24,6 +24,7 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
   alias FermixChannels.Mobile.Protocol
   alias FermixChannels.Test.SessionDriver, as: Driver
   alias FermixCore.Checklists.Registry, as: ChecklistRegistry
+  alias FermixCore.Coding.Home.Service, as: CodeService
   alias FermixCore.Memory.Repo
   alias FermixCore.Trips.Registry, as: TripRegistry
 
@@ -75,6 +76,7 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
 
   test "the authenticated hello records Code notice support and hands that binding to the Code channel",
        ctx do
+    code_ready!(ctx)
     parent = self()
 
     update = fn :store, id, attrs ->
@@ -141,6 +143,8 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
   end
 
   test "one explicitly negotiated Code channel runs beside the unchanged list channel", ctx do
+    code_ready!(ctx)
+
     {driver, client, ack} =
       ready_phone_with_ack!(ctx,
         hello_ack_builder: nil,
@@ -195,6 +199,8 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
   # The wire's own bytes, both ways: what `Desktop.CodeDeflateTest` holds
   # with the test as the session.
   test "a phone that asks for packed Code lines sends and is sent them", ctx do
+    code_ready!(ctx)
+
     {driver, client, _ack} =
       ready_phone_with_ack!(ctx,
         hello_ack_builder: nil,
@@ -438,6 +444,21 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
 
   # -- the phone's session ------------------------------------------------------------
 
+  # A home's first Code connection makes this computer's store. The test makes
+  # that one itself, so a phone's hello waits for its own answer alone.
+  defp code_ready!(ctx) do
+    identity = %{
+      device: "first",
+      client: :desktop,
+      role: :primary,
+      owner: "main",
+      caller: :independent
+    }
+
+    opts = Keyword.put(ctx.companion.coding_opts, :epoch, 4)
+    assert {:ok, _scope, %{targets: [_this_computer]}} = CodeService.open(identity, opts)
+  end
+
   defp open!(driver, client, channel, seq) do
     Driver.client_send(driver, client, "companion_open", %{"channel" => channel}, seq)
   end
@@ -656,6 +677,15 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
 
     checklist_opts = [repo: repo, notifier: &ChecklistNotifier.changed(&1, registry)]
 
+    coding_opts = [
+      repo: repo,
+      registry: registry,
+      computer_name: "Garden VM",
+      always_on?: true,
+      enabled?: fn -> true end,
+      passive: fn vendor, _ -> %{vendor: vendor, state: :missing, ready: false} end
+    ]
+
     start_supervised!(
       {Endpoint,
        name: endpoint,
@@ -668,14 +698,7 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
          trip_opts: checklist_opts,
          request_opts: [engine_role: %{role: :primary, primary: nil}],
          move_in_progress: fn -> :none end,
-         coding: [
-           repo: repo,
-           registry: registry,
-           computer_name: "Garden VM",
-           always_on?: true,
-           enabled?: fn -> true end,
-           passive: fn vendor, _ -> %{vendor: vendor, state: :missing, ready: false} end
-         ],
+         coding: coding_opts,
          primary_epoch: fn -> {:ok, 4} end,
          status_watch: nil
        ]},
@@ -686,7 +709,8 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
       endpoint: endpoint,
       socket_dir: socket_dir,
       checklist_opts: checklist_opts,
-      trip_opts: checklist_opts
+      trip_opts: checklist_opts,
+      coding_opts: coding_opts
     }
   end
 end
