@@ -34,8 +34,8 @@ a holder that was loaded again.
 - `IdleOnly`: a displacement names only an idle Code row
   (`admission.ex` `displace/2`).
 - `RetainOnlyQuiet`: only a completed turn with nothing running and no card is
-  kept (`live.ex` the idle result clause and `keeps?/1`; the drivers'
-  `quiet?/1` in `codex.ex` and `claude.ex`).
+  kept (`live.ex` the idle result clause; the drivers' `quiet?/1` in
+  `codex.ex` and `claude.ex`).
 - `AckMatchesGeneration`: the worker's confirmed exit releases a row only for
   its own lease, worker generation and group (`admission.ex` `reaped/5`).
 - `ReleaseByProof`: an unload or a lost owner never deletes a row; the
