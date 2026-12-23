@@ -325,6 +325,7 @@ defmodule FermixCore.SocketPeerTest do
     assert {:ok, _placed} = Task.await(task, 10_000)
     ref = :erlang.trace_delivered(task.pid)
     assert_receive {:trace_delivered, _pid, ^ref}
+    :erlang.trace_pattern({SocketPeer, :classify_pid, 3}, false, [:local])
     traced = task.pid
 
     receive do

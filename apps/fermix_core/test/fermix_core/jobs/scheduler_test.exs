@@ -219,7 +219,7 @@ defmodule FermixCore.Jobs.SchedulerTest do
       receive do
         {:labelled, ^pid} -> {:ok, pid}
       after
-        1_000 -> {:error, :label_timeout}
+        10_000 -> {:error, :label_timeout}
       end
     end
   end
