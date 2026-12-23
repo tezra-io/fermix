@@ -68,7 +68,7 @@ defmodule FermixCoding.Items do
   defp codex_items(%{"type" => "plan", "text" => text}, _), do: text_item("plan", text)
 
   defp codex_items(%{"type" => "commandExecution"} = item, place) do
-    step = described(status(%{kind: "command"}, item["status"]), item, place)
+    step = described(status(%{kind: "command"}, Codex.ended(item)), item, place)
 
     if is_binary(item["command"]),
       do: [Map.put(step, :command, limit(Codex.shown_command(item["command"]), 2048))],

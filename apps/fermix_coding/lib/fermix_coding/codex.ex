@@ -26,6 +26,18 @@ defmodule FermixCoding.Codex do
   @spec step_status(term()) :: String.t() | nil
   def step_status(status), do: Map.get(@steps, status)
 
+  @doc """
+  How Codex says a command ended. It calls one with no exit code of its own
+  failed, with -1: one it ended itself, as a stop makes it, was interrupted,
+  and one that never started, which has no process, failed.
+  """
+  @spec ended(map()) :: term()
+  def ended(%{"status" => "failed", "exitCode" => -1, "processId" => process})
+      when is_binary(process),
+      do: "interrupted"
+
+  def ended(item) when is_map(item), do: item["status"]
+
   @doc "A helper's item ID: a digest of its thread, so no thread ID reaches an app."
   @spec helper_id(String.t()) :: String.t()
   def helper_id(thread) when is_binary(thread),

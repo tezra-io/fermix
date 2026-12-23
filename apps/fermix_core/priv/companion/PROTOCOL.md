@@ -3063,7 +3063,9 @@ back. An interrupted engine cannot use a previously saved process ID to stop
 a process. Check group presence without signalling it. If the old group
 could still exist, the workspace remains reserved. Once it is gone the
 outcome can still be `unknown`. Only a matching current sign-in, session,
-checkout and positive native terminal record can correct that result.
+checkout and positive native terminal record can correct that result. A turn
+the agent itself recorded as interrupted is then `stopped`, and its `failure`
+stays `worker_lost`, which is why it ended.
 A correction advances the existing notice revision. A truncated log
 or ambiguous turn leaves the result uncertain. Continuing requires a
 fresh instruction from the owner.

@@ -702,6 +702,30 @@ defmodule FermixCoding.CodexTest do
     assert final.(nil) == nil
   end
 
+  # Codex gives a command that has no exit code of its own -1 and calls it
+  # failed: one it ended itself, known by its process, and one that never
+  # started, which has none.
+  test "a command Codex ended itself reads stopped, and one that never started reads failed" do
+    status = fn facts ->
+      item = %{
+        "id" => "run",
+        "type" => "commandExecution",
+        "command" => "make",
+        "status" => "failed"
+      }
+
+      [%{kind: "command", status: status}] =
+        FermixCoding.Items.codex(Map.merge(item, facts), :desktop)
+
+      status
+    end
+
+    assert status.(%{"processId" => "65045", "exitCode" => -1}) == "stopped"
+    assert status.(%{"processId" => nil, "exitCode" => -1}) == "failed"
+    assert status.(%{"processId" => "65045", "exitCode" => 1}) == "failed"
+    assert status.(%{"processId" => "65045", "exitCode" => 143}) == "failed"
+  end
+
   test "a live call carries its category and subject, and an MCP call its server" do
     s = ready()
 

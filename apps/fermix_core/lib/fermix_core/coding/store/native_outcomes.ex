@@ -132,13 +132,18 @@ defmodule FermixCore.Coding.Store.NativeOutcomes do
     end
   end
 
+  # The agent's record says how the turn ended. What it recorded as
+  # interrupted has no reason of its own there, so a loss of the worker, which
+  # interrupted it, stays the reason. Any other reason was a doubt about the
+  # end, which the record settles.
   defp settle(conn, r, status) do
     sql = """
-    UPDATE coding_turns SET status=?,outcome=?,failure=NULL,vendor_message=NULL,last_activity=unixepoch()
-    WHERE turn_id=? AND native_turn=? AND status='unknown'
+    UPDATE coding_turns SET status=?1,outcome=?1,vendor_message=NULL,last_activity=unixepoch(),
+      failure=CASE WHEN ?1='interrupted' AND failure IN ('worker_lost','transport_timeout') THEN failure END
+    WHERE turn_id=?2 AND native_turn=?3 AND status='unknown'
     """
 
-    with :ok <- DB.execute(conn, sql, [status, status, r.turn_id, r.native_turn]),
+    with :ok <- DB.execute(conn, sql, [status, r.turn_id, r.native_turn]),
          do: {:ok, r.turn_id}
   end
 

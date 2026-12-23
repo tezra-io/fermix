@@ -787,7 +787,9 @@ defmodule FermixCore.Coding.JournalTest do
     refute_received {:coding_activity, _, _, _}, "a session is told free that always was"
   end
 
-  test "native completion can correct an unknown outcome only after its writer is gone", c do
+  # A turn that ended without Fermix knowing how, for the reason `why`, and
+  # Codex's own record of how it ended.
+  defp lost(c, ended, why \\ "worker_lost") do
     assert {:ok, {:new, r}} = machine(c, {:turn, {:begin, c.claim}})
     assert {:ok, :dispatching} = machine(c, {:dispatch, r.thread_id, r.generation, "lost", 222})
 
@@ -795,17 +797,15 @@ defmodule FermixCore.Coding.JournalTest do
              machine(c, {:turn, {:transition, r, {:bound, "session", "model", nil, %{}}}})
 
     assert {:ok, :observed} = machine(c, {:turn, {:transition, r, {:observed, "target", nil}}})
-    assert {:ok, 1} = machine(c, {:turn, :recover})
-    assert {:ok, 1} = Sync.flush(c.context, server: c.repo)
-    inbox = fn -> Repo.coding({:notices, c.context.home, "owner", 0}, server: c.repo) end
-    assert {:ok, [%{kind: "unknown"} = before]} = inbox.()
+    settled = {:turn, {:settle, Map.put(r, :failure, why), "unknown", :fence}}
+    assert {:ok, %{outcome: "unknown"}} = machine(c, settled)
     File.mkdir_p!(Path.join(c.root, "sessions"))
     file = Path.join(c.root, "sessions/rollout-test.jsonl")
 
     rows = [
       %{type: "session_meta", payload: %{id: "session", cwd: c.root}},
       %{type: "event_msg", payload: %{type: "task_started", turn_id: "target"}},
-      %{type: "event_msg", payload: %{type: "task_complete", turn_id: "target", completed_at: 8}}
+      %{type: "event_msg", payload: Map.put(ended, :turn_id, "target")}
     ]
 
     File.write!(file, Enum.map(rows, &[Jason.encode!(&1), "\n"]))
@@ -831,6 +831,21 @@ defmodule FermixCore.Coding.JournalTest do
 
     # The turn's own write changes nothing the row shows.
     assert {:ok, 0} = machine(c, {:catalog, {:delta, s, [row]}})
+    {r, s}
+  end
+
+  # What the session's row says of its last turn: how it ended and why.
+  defp ending(c) do
+    s = %{home: c.claim.home, owner: "owner"}
+    assert {:ok, row} = machine(c, {:catalog, {:open, s, "task"}})
+    {row.last_result, row.failure}
+  end
+
+  test "native completion can correct an unknown outcome only after its writer is gone", c do
+    {r, s} = lost(c, %{type: "task_complete", completed_at: 8})
+    assert {:ok, 1} = Sync.flush(c.context, server: c.repo)
+    inbox = fn -> Repo.coding({:notices, c.context.home, "owner", 0}, server: c.repo) end
+    assert {:ok, [%{kind: "unknown"} = before]} = inbox.()
     assert {:ok, 0} = NativeOutcomes.refresh(s, c.store)
     prove(c, 222, {:error, :esrch})
     assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
@@ -840,6 +855,28 @@ defmodule FermixCore.Coding.JournalTest do
     assert {:ok, [%{kind: "completed"} = finished]} = inbox.()
     assert finished.notice_id == before.notice_id and finished.revision > before.revision
     assert {:ok, "completed"} = machine(c, {:turn, {:state, r}})
+    assert {"completed", nil} = ending(c)
+  end
+
+  # Codex writes "interrupted" as it is made to end, which says how the turn
+  # ended and never why: Fermix's own reason stays, or the page has none.
+  test "a lost turn Codex recorded as interrupted keeps the reason it was", c do
+    {_r, s} = lost(c, %{type: "turn_aborted", reason: "interrupted", completed_at: 8})
+    prove(c, 222, {:error, :esrch})
+    assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
+    assert {"unknown", "worker_lost"} = ending(c)
+    assert {:ok, 1} = NativeOutcomes.refresh(s, c.store)
+    assert {"stopped", "worker_lost"} = ending(c)
+  end
+
+  # The record proves the stop, so a doubt about the stop is over.
+  test "a stop Fermix could not confirm loses that doubt once Codex recorded it", c do
+    aborted = %{type: "turn_aborted", reason: "interrupted", completed_at: 8}
+    {_r, s} = lost(c, aborted, "stop_unconfirmed")
+    prove(c, 222, {:error, :esrch})
+    assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
+    assert {:ok, 1} = NativeOutcomes.refresh(s, c.store)
+    assert {"stopped", nil} = ending(c)
   end
 
   # The owner of a begun turn dies before its CLI was dispatched: nothing
