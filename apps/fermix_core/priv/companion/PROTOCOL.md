@@ -2771,11 +2771,12 @@ same message, and each accepted steer, once the agent has written it
 down, and what else it has written of the turn, each item with the
 `item_id` the live view gives it. Pair the owner's messages within one
 `turn_ref` by `text`, from the last one back: each live `user` item is the
-last of history's not yet paired with the same `text`. Pair the turn's first
-message, the live view's first item, only once an item of an older turn is
-held or history has no `next_cursor`: until then the oldest one held can be
-a later message to the same turn. It is then history's first `user` item of
-that turn. While the turn runs draw the live one of each pair; a steer in one of the
+last of history's not yet paired with the same `text`. The turn's first
+message, the live view's first item, pairs with history's first `user` item of
+that turn: once an item of an older turn is held, once history has no
+`next_cursor`, or when the oldest `user` item held of that turn is not yet
+paired and has the same `text`. Until then the oldest one held can be a later
+message to the same turn. While the turn runs draw the live one of each pair; a steer in one of the
 two only is drawn too, since the agent may not have written a new one down
 and a long turn's view can have dropped an old one. Once the turn has ended
 draw only history's. Any other live item takes
@@ -3069,6 +3070,9 @@ alone. The inbox stays readable while the computer is away.
 - `kind` is `request`, a question that waits, `login`, a sign-in the computer
   needs, or `result`. A question shows before a sign-in and both before a
   result. Once it is settled, the session's next one shows, with its own `at`.
+  A sign-in that stopped no session's turn is an entry of its own, one for
+  each agent on that computer: its `task_id` is `login.claude` or
+  `login.codex`, which names no session, and its `title` is null.
 - `status` is `needs_input` for the first two, and `completed`, `failed`,
   `stopped` or `unknown` for a result.
 - `at`, in Unix seconds, and `agent` come from the computer that ran the turn:
