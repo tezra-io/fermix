@@ -24,13 +24,14 @@ defmodule FermixCore.Coding.Executor.CodexReader do
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Harness.Vendors
 
-  @methods ~w(thread/list thread/read thread/turns/list)
+  @methods ~w(thread/list thread/read thread/turns/list thread/items/list)
   @reply_ms 10_000
   # The launch within WorkerManager's own bounds, initialize, then the reply.
   @call_ms 30_000 + 2 * @reply_ms + 5_000
   # As long as the worker it runs in waits (`WorkerManager`).
   @idle_ms 300_000
-  # One answer: a few whole turns, pictures included.
+  # One answer. A step of items is far smaller, but a legacy thread gives whole
+  # turns, and a Codex that cannot leave pictures out sends them whole.
   @max_line 16_777_216
   @greeting 1
 

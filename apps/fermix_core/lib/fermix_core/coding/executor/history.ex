@@ -8,7 +8,7 @@ defmodule FermixCore.Coding.Executor.History do
   actions.
   """
   alias FermixCoding.Items
-  alias FermixCore.Coding.Executor.CodexTurns
+  alias FermixCore.Coding.Executor.CodexItems
   alias FermixCore.Coding.Executor.Files
   alias FermixCore.Coding.Executor.HistoryPage
   alias FermixCore.Coding.Executor.LineReader
@@ -20,23 +20,28 @@ defmodule FermixCore.Coding.Executor.History do
 
   # What a page reads of a transcript to fill itself.
   @page_bytes 2_097_152
+  # How many steps of a Codex thread a page reads to fill itself: most of what
+  # an agent does shows something, but nothing says that any of a step does.
+  @page_steps 8
   # How long a line the agent is still writing can be when a tail starts.
   @unfinished 16_777_216
 
   @typedoc """
   Where a tail reads on from: how far the file it watches was read, with what
-  Codex's newest turns held then, or with the turn that place in a transcript
-  is in (`turn`), a command after it nobody answered yet (`asked`) and whether
-  it is inside a line past the longest a read takes (`line`).
+  the Codex thread ended at then (`t:CodexItems.mark/0`), or with the turn that
+  place in a transcript is in (`turn`), a command after it nobody answered yet
+  (`asked`) and whether it is inside a line past the longest a read takes
+  (`line`).
   """
-  @type position :: {non_neg_integer(), map()}
+  @type position :: {non_neg_integer(), map() | CodexItems.mark()}
   @typedoc """
   What an anchor read that the page after it need not read again: a place in
-  a transcript with the place it holds for and its turn, or Codex's turns.
+  a transcript with the place it holds for and its turn, or a Codex thread
+  with its newest step.
   """
   @type read ::
           {:turn, {LineReader.place(), LineReader.place(), String.t() | nil}}
-          | {:codex, map()}
+          | {:codex, {CodexItems.thread(), CodexItems.step()}}
   @type page :: %{
           task_id: String.t(),
           items: [map()],
@@ -127,7 +132,7 @@ defmodule FermixCore.Coding.Executor.History do
   end
 
   # A transcript only grows, so a record stays where it was read; a Codex
-  # item keeps its place in its turn.
+  # item keeps its turn and its ID.
   defp native_row(%{agent: "claude", native_id: id} = task, [start, length], opts) do
     transcript(task, opts, fn fd, _size, _path ->
       with {:ok, line} <- :file.pread(fd, start, length),
@@ -136,18 +141,21 @@ defmodule FermixCore.Coding.Executor.History do
     end)
   end
 
-  defp native_row(%{agent: "codex"} = task, [cursor, [turn, n]], opts) do
-    with {:ok, %{turns: [%{"items" => items} | _]}} <- CodexTurns.read(task, cursor, turn, opts),
-         do: Enum.fetch(items, n)
+  defp native_row(%{agent: "codex"} = task, [_cursor, _turn, _id] = place, opts) do
+    with {:ok, thread} <- CodexItems.open(task, opts),
+         {:ok, %{items: [{_place, item} | _]}} <- CodexItems.from(thread, place),
+         do: {:ok, item}
   end
+
+  defp native_row(_task, _place, _opts), do: {:error, :stale_page}
 
   @doc """
   Where a tail on a session starts, the checked path of the file it watches
   from then on, and what was read to find it, which a page read after it
   takes as `read`. A Claude tail starts after the last whole line of the
   transcript, in the turn that place is in. A Codex tail starts at the end
-  of the rollout, the file Codex appends to as each step finishes, having
-  seen what its newest turns hold for this client.
+  of the rollout, the file Codex appends to as each step finishes, and after
+  the thread's newest item.
   """
   @spec anchor(map(), :phone | :desktop, keyword()) ::
           {:ok, position(), String.t(), read() | nil} | {:error, term()}
@@ -161,8 +169,10 @@ defmodule FermixCore.Coding.Executor.History do
       when is_binary(path) and client in [:phone, :desktop] and is_list(opts) do
     with {:ok, rollout} <- rollout(path, opts),
          {:ok, %{size: size}} <- File.lstat(rollout),
-         {:ok, read} <- recent(task, client, opts) do
-      {:ok, {size, seen(ran(read))}, rollout, {:codex, read}}
+         {:ok, task} <- reader(task, client, nil, opts),
+         {:ok, thread} <- CodexItems.open(task, opts),
+         {:ok, step} <- CodexItems.newest(thread) do
+      {:ok, {size, CodexItems.mark(thread, step)}, rollout, {:codex, {thread, step}}}
     end
   end
 
@@ -199,8 +209,7 @@ defmodule FermixCore.Coding.Executor.History do
   history page shows it, and the position to read on from, which
   `anchor/3` or an earlier read gave. A Claude read is one bounded read to
   the last whole line, and a line still being written waits for the next
-  read. A Codex read takes the newest turns again and keeps the items
-  that changed since the last one.
+  read. A Codex read goes back from the newest item to the last one read.
   """
   @spec since(map(), :phone | :desktop, position(), keyword()) ::
           {:ok, [map()], position()} | {:error, term()}
@@ -212,12 +221,13 @@ defmodule FermixCore.Coding.Executor.History do
 
   # Another app-server reads a turn still running elsewhere as
   # interrupted, so a Codex read keeps a turn's items, never its status.
-  def since(%{agent: "codex", source_path: path} = task, client, {offset, seen}, opts)
-      when client in [:phone, :desktop] and is_integer(offset) and is_map(seen) and is_list(opts) do
+  def since(%{agent: "codex", source_path: path} = task, client, {offset, mark}, opts)
+      when client in [:phone, :desktop] and is_integer(offset) and is_list(opts) do
     with {:ok, %{size: size}} <- File.lstat(path),
-         {:ok, read} <- recent(task, client, opts) do
-      items = ran(read)
-      {:ok, Enum.reject(items, &shown?(seen, &1)), {size, seen(items)}}
+         {:ok, task} <- reader(task, client, nil, opts),
+         {:ok, thread} <- CodexItems.open(task, opts),
+         {:ok, new, mark} <- CodexItems.since(thread, mark) do
+      {:ok, new |> Enum.reverse() |> Enum.flat_map(&codex_shown(task, &1)), {size, mark}}
     end
   end
 
@@ -229,21 +239,6 @@ defmodule FermixCore.Coding.Executor.History do
       _ -> {:error, :history_unavailable}
     end
   end
-
-  # A Codex session's newest turns, as this client's history page shows them.
-  defp recent(task, client, opts) do
-    with {:ok, task} <- reader(task, client, nil, opts), do: codex(task, nil, nil, opts)
-  end
-
-  defp ran(%{entries: entries}), do: entries |> Enum.reverse() |> Enum.flat_map(&elem(&1, 1))
-
-  # A helper's start and end share a kind and ID, so each key keeps every
-  # form it was shown in. An output handle is sealed anew on every read,
-  # so it never counts as a change.
-  defp seen(items), do: Enum.group_by(items, &shown_key/1, &shown_digest/1)
-  defp shown?(seen, item), do: shown_digest(item) in Map.get(seen, shown_key(item), [])
-  defp shown_key(item), do: {item[:kind], item[:item_id]}
-  defp shown_digest(item), do: :erlang.phash2(Map.delete(item, :output_id))
 
   defp tail(_fd, _task, {offset, _}, size) when offset > size, do: {:error, :stale_page}
 
@@ -365,7 +360,7 @@ defmodule FermixCore.Coding.Executor.History do
 
   # A cursor names the place its page ends at: in the transcript it was read
   # from (`file`), a byte offset, which writing on leaves where it is; in a
-  # Codex thread, an item by its turn and its place in that turn. `part` is
+  # Codex thread, an item's place, or the cursor of the step to go on with. `part` is
   # how many of the last record's items are still to come, `answered` whether a
   # reply follows that place, and `turn` the turn it is in, once that was looked
   # for, with how far back it holds.
@@ -389,11 +384,8 @@ defmodule FermixCore.Coding.Executor.History do
   defp cursor(_, _), do: {:error, :stale_page}
 
   defp place?("claude", at), do: is_integer(at) and at >= 0
-  defp place?("codex", [page, nil]), do: is_binary(page)
-
-  defp place?("codex", [page, [turn, n]]),
-    do: (is_binary(page) or is_nil(page)) and is_binary(turn) and is_integer(n)
-
+  defp place?("codex", [cursor]), do: is_binary(cursor)
+  defp place?("codex", [_cursor, turn, id]), do: is_binary(turn) and is_binary(id)
   defp place?(_, _), do: false
 
   defp turn([from, ref], at) when is_integer(from), do: {from, at, ref}
@@ -432,10 +424,10 @@ defmodule FermixCore.Coding.Executor.History do
   end
 
   defp filled(%{agent: "codex"} = task, from, limit, opts) do
-    with {:ok, %{entries: entries, older: older}} <- codex_read(task, from, opts) do
-      {next, page} = entries |> since_part(from) |> codex_page(limit)
-      shaped(task, page, next || (older && {[older, nil], nil, false}), nil)
-    end
+    with {:ok, thread, step} <- codex_from(task, from.at, opts),
+         {:ok, page, next} <-
+           codex_page(thread, step, task, {HistoryPage.new(), from.part}, limit),
+         do: shaped(task, page, next, nil)
   end
 
   defp filled(_, _, _, _), do: {:error, :history_unavailable}
@@ -568,55 +560,63 @@ defmodule FermixCore.Coding.Executor.History do
          do: {:ok, {from, low, Segments.reference(task.task_id, id)}}
   end
 
-  defp codex_read(task, %{at: nil}, opts) do
-    case opts[:read] do
-      {:codex, read} -> {:ok, read}
-      nil -> codex(task, nil, nil, opts)
+  defp codex_from(task, at, opts) do
+    case {at, opts[:read]} do
+      {nil, {:codex, {thread, step}}} -> {:ok, thread, step}
+      _ -> codex_at(task, at, opts)
     end
   end
 
-  defp codex_read(task, %{at: [cursor, nil]}, opts), do: codex(task, cursor, nil, opts)
-  defp codex_read(task, %{at: [cursor, [turn, _]]}, opts), do: codex(task, cursor, turn, opts)
+  defp codex_at(task, at, opts) do
+    with {:ok, thread} <- CodexItems.open(task, opts),
+         {:ok, step} <- codex_step(thread, at),
+         do: {:ok, thread, step}
+  end
 
-  # A few turns' items, newest first, each native item with its place: its
-  # turn and its index in that turn, which a turn that grows keeps.
-  defp codex(task, cursor, turn, opts) do
-    with {:ok, %{cursor: cursor, turns: turns, older: older}} <-
-           CodexTurns.read(task, cursor, turn, opts) do
-      entries =
-        for %{"id" => turn, "items" => items} <- turns,
-            {item, n} <- items |> Enum.with_index() |> Enum.reverse(),
-            shown = project(task, item, [cursor, [turn, n]]),
-            shown != [],
-            do: {[cursor, [turn, n]], HistoryPage.in_turn(shown, codex_turn(task, turn))}
+  defp codex_step(thread, nil), do: CodexItems.newest(thread)
+  defp codex_step(thread, [cursor]), do: CodexItems.older(thread, cursor)
+  defp codex_step(thread, place), do: CodexItems.from(thread, place)
 
-      {:ok, %{entries: entries, older: older}}
+  # The way back through a Codex thread: a step at a time until the page is
+  # full, the thread starts or `@page_steps` were read. Of the first item only
+  # its first `part` items are still to come.
+  defp codex_page(thread, step, task, filled, limit, steps \\ 1) do
+    {next, page} = codex_take(step.items, task, filled, limit)
+
+    cond do
+      next ->
+        {:ok, page, next}
+
+      is_nil(step.older) ->
+        {:ok, page, nil}
+
+      steps == @page_steps or page.count >= limit ->
+        {:ok, page, {[step.older], nil, false}}
+
+      true ->
+        with {:ok, step} <- CodexItems.older(thread, step.older),
+             do: codex_page(thread, step, task, {page, nil}, limit, steps + 1)
     end
   end
+
+  defp codex_take([], _task, {page, _part}, _limit), do: {nil, page}
+
+  defp codex_take([{place, _item} = entry | older], task, {page, part}, limit) do
+    shown = codex_shown(task, entry)
+    shown = if part, do: Enum.take(shown, part), else: shown
+
+    case HistoryPage.take(page, shown, nil, limit) do
+      {0, page} -> codex_take(older, task, {page, nil}, limit)
+      {left, page} -> {{place, left, false}, page}
+    end
+  end
+
+  # One Codex item as this client's history page shows it, in its turn.
+  defp codex_shown(task, {[_cursor, turn, _id] = place, item}),
+    do: task |> project(item, place) |> HistoryPage.in_turn(codex_turn(task, turn))
 
   defp codex_turn(%{helper: use}, _) when is_binary(use), do: nil
   defp codex_turn(task, turn), do: Segments.reference(task.task_id, turn)
-
-  # From the item the cursor names on, and of it only what is still to come.
-  defp since_part(entries, %{at: [_, [turn, n]], part: part}) do
-    entries
-    |> Enum.drop_while(fn {[_, [t, i]], _} -> t == turn and i > n end)
-    |> Enum.map(fn
-      {[_, [^turn, ^n]] = place, items} -> {place, Enum.take(items, part)}
-      entry -> entry
-    end)
-  end
-
-  defp since_part(entries, _first), do: entries
-
-  defp codex_page(entries, limit) do
-    Enum.reduce_while(entries, {nil, HistoryPage.new()}, fn {place, items}, {nil, page} ->
-      case HistoryPage.take(page, items, nil, limit) do
-        {0, page} -> {:cont, {nil, page}}
-        {left, page} -> {:halt, {{place, left, false}, page}}
-      end
-    end)
-  end
 
   defp shaped(task, page, next, turn) do
     {items, turns} = HistoryPage.shown(page)

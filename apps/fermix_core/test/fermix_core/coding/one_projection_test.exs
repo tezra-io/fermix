@@ -10,6 +10,7 @@ defmodule FermixCore.Coding.OneProjectionTest do
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.History
   alias FermixTestSupport.CodexReaders
+  alias FermixTestSupport.PagedCodex
   alias FermixTestSupport.SafeRm
 
   @id "70000000-0000-4000-8000-000000000001"
@@ -303,28 +304,8 @@ defmodule FermixCore.Coding.OneProjectionTest do
     }
 
   defp codex_history(home, turn) do
-    turns = Path.join(home, "turns.json")
-    File.write!(turns, Jason.encode!(%{"data" => [turn], "nextCursor" => nil}))
-    stub = Path.join(home, "codex")
-
-    File.write!(stub, """
-    #!/bin/sh
-    set -eu
-    if [ "$1" = --version ]; then echo 'codex-cli 0.178.0'; exit 0; fi
-    IFS= read -r initialize
-    echo '{"id":1,"result":{"userAgent":"codex-cli/0.178.0"}}'
-    IFS= read -r initialized
-    while IFS= read -r line; do
-      id=$(printf '%s' "$line" | sed -E 's/^[{]"id":([0-9]+).*/\\1/')
-      case "$line" in
-        *'"thread/read"'*) echo "{\\"id\\":$id,\\"result\\":{\\"thread\\":{\\"id\\":\\"session\\"}}}" ;;
-        *'"thread/turns/list"'*) printf '{"id":%s,"result":%s}\\n' "$id" "$(cat #{turns})" ;;
-        *) exit 1 ;;
-      esac
-    done
-    """)
-
-    File.chmod!(stub, 0o700)
+    stub = PagedCodex.install!(home, "session")
+    PagedCodex.write!(home, for(item <- turn["items"], do: {turn["id"], item}))
 
     [
       worker: start_supervised!({FermixCore.Coding.Executor.WorkerManager, name: nil}),

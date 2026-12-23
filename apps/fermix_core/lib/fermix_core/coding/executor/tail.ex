@@ -6,8 +6,8 @@ defmodule FermixCore.Coding.Executor.Tail do
   Claude transcript, a Codex rollout) when the app opens the session, and
   each second the file has grown it reads on, shaping every item as that
   app's history page does, under the same item ID and turn. A Claude tail
-  reads the lines added; a Codex tail reads the newest turns again and
-  keeps the items that changed. `coding_live` serves them. While Fermix
+  reads the lines added; a Codex tail reads the items written after the
+  last one it read. `coding_live` serves them. While Fermix
   runs a turn there, that turn's own view serves the session; once it ends
   the tail starts again after the file's end. Close, or ten minutes
   without a read from that app, ends it. A read runs in a process of its

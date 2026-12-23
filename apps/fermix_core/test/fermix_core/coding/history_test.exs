@@ -1428,14 +1428,20 @@ defmodule FermixCore.Coding.HistoryTest do
       "content" => [
         %{"type" => "text", "text" => text},
         %{"type" => "localImage", "path" => "/copies/p1.png"},
-        %{"type" => "image", "url" => "data:image/png;base64,AAAA"}
+        %{"type" => "image", "url" => "data:image/png;base64,AAAA"},
+        # As Codex gives one it was asked to leave out (`deferImages`).
+        %{
+          "type" => "image",
+          "imageRef" => %{"turnId" => "t1", "itemId" => "u1", "index" => 3}
+        }
       ]
     }
 
     assert [%{kind: "user", text: "Check these", attachments: chips}] =
              Items.codex(message, :desktop, %{copies: copies})
 
-    assert chips == [%{kind: "picture"}, %{kind: "picture"}, %{kind: "file", name: "notes.txt"}]
+    picture = %{kind: "picture"}
+    assert chips == [picture, picture, picture, %{kind: "file", name: "notes.txt"}]
     refute inspect(chips) =~ "/copies"
   end
 

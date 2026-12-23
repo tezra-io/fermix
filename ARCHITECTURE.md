@@ -1649,9 +1649,12 @@ shrink.
 
 Codex's own threads are read back over one kept app-server per home
 (`Executor.CodexReader`): starting one opens Codex's history, which takes
-longer the more there is, and every page after that a few milliseconds. It
-ends after five minutes without a read, at any fault, and when the CLI, its
-sign-in or its settings change.
+longer the more there is, and every read after that a few milliseconds. It
+has one read at a time, and ends after five minutes without one, at any fault,
+and when the CLI, its sign-in or its settings change. A thread is read a few
+items at a time (`Executor.CodexItems`), never a turn at a time: one turn can
+hold thousands of items and tens of megabytes. Only a thread from before Codex
+kept items, which says so itself, is read in whole turns.
 
 A Code session whose turn completed with nothing running and no card
 stays loaded for ten minutes (`Executor.Live`): its reservation turns

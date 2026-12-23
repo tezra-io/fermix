@@ -14,6 +14,7 @@ defmodule FermixCore.Coding.OpenHistoryTest do
   alias FermixTestSupport.CodexReaders
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.PagedCodex
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.WireSchema
   import FermixTestSupport.CodingDriver, only: [request: 3]
@@ -236,11 +237,13 @@ defmodule FermixCore.Coding.OpenHistoryTest do
     assert texts([asked, reply]) == ["Count the crates", "Twelve"]
     assert turn["turn_ref"] == reply["turn_ref"]
 
-    requests =
-      ctx.profile |> Path.join("requests") |> File.read!() |> String.split("\n", trim: true)
+    # The tail's place and the page's newest item are one read of it.
+    assert [{"initialize", _}, {"initialized", _}, {"thread/read", _}, newest, older] =
+             PagedCodex.asked(ctx.profile)
 
-    methods = for request <- requests, do: Jason.decode!(request)["method"]
-    assert methods == ~w(initialize initialized thread/read thread/turns/list)
+    assert {"thread/items/list", %{"limit" => 1, "cursor" => nil}} = newest
+    assert {"thread/items/list", %{"cursor" => cursor}} = older
+    assert is_binary(cursor)
   end
 
   test "an open's page takes the request's limit, and its cursor reads on as any page's", ctx do
@@ -417,8 +420,7 @@ defmodule FermixCore.Coding.OpenHistoryTest do
     File.write!(ctx.transcript, lines, [:append])
   end
 
-  # A Codex rollout, and a stand-in app-server that reads its one turn back
-  # and keeps every request it was sent.
+  # A Codex rollout, and a stand-in app-server that gives its one turn's items.
   defp codex(ctx) do
     rollout = Path.join(ctx.profile, ".codex/sessions/2026/12/18/rollout-x.jsonl")
     File.mkdir_p!(Path.dirname(rollout))
@@ -430,29 +432,8 @@ defmodule FermixCore.Coding.OpenHistoryTest do
       %{"type" => "agentMessage", "id" => "m1", "text" => "Twelve"}
     ]
 
-    turns = %{"data" => [%{"id" => "turn-1", "status" => "completed", "items" => items}]}
-
-    script = """
-    #!/bin/sh
-    set -eu
-    while IFS= read -r line; do
-      printf '%s\\n' "$line" >> "$HOME/requests"
-      id=$(printf '%s\\n' "$line" | sed -n 's/^.*"id":\\([0-9][0-9]*\\).*$/\\1/p')
-      case "$line" in
-        *'"initialized"'*) ;;
-        *'"initialize"'*) echo '{"id":1,"result":{"userAgent":"codex-cli/0.178.0"}}' ;;
-        *'"thread/read"'*)
-          printf '{"id":%s,"result":{"thread":{"id":"#{@session}"}}}\\n' "$id" ;;
-        *'"thread/turns/list"'*)
-          printf '{"id":%s,"result":%s}\\n' "$id" '#{Jason.encode!(turns)}' ;;
-        *) exit 1 ;;
-      esac
-    done
-    """
-
-    stub = Path.join(ctx.profile, "codex")
-    File.write!(stub, script)
-    File.chmod!(stub, 0o700)
+    PagedCodex.install!(ctx.profile, @session)
+    PagedCodex.write!(ctx.profile, for(item <- items, do: {"turn-1", item}))
     rollout
   end
 end
