@@ -7,6 +7,10 @@
 //     sweep must not allocate an OS process (spawning `kill` fails precisely
 //     under the fd/process-table exhaustion the sweep exists to contain), so
 //     the signal is delivered by a direct syscall.
+//   * the same for a group and every group its processes started. A coding CLI
+//     runs each command in a group of its own and ends it only if it gets to,
+//     so ending the CLI's group alone can leave its command at work. The
+//     process table is read directly: `ps` is slowest exactly when it matters.
 //   * the terminal driver's ECHO flag on stdin, used by the CLI's hidden
 //     secret entry. The ERTS a shipped binary runs is built without termcap,
 //     so OTP's own no-echo mode (`shell:start_interactive({noshell, raw})`)
@@ -32,10 +36,15 @@
 #include <limits.h>
 #include <signal.h>
 #include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
 #include <termios.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 
 static ERL_NIF_TERM mk_atom(ErlNifEnv *env, const char *name)
 {
@@ -45,6 +54,24 @@ static ERL_NIF_TERM mk_atom(ErlNifEnv *env, const char *name)
 static ERL_NIF_TERM mk_error(ErlNifEnv *env, ERL_NIF_TERM reason)
 {
     return enif_make_tuple2(env, mk_atom(env, "error"), reason);
+}
+
+// What kill(2) answered, as an Elixir term.
+static ERL_NIF_TERM signal_result(ErlNifEnv *env, int answered)
+{
+    if (answered == 0) return mk_atom(env, "ok");
+
+    switch (errno) {
+    case ESRCH:
+        return mk_error(env, mk_atom(env, "esrch"));
+    case EPERM:
+        return mk_error(env, mk_atom(env, "eperm"));
+    case EINVAL:
+        return mk_error(env, mk_atom(env, "einval"));
+    default:
+        return mk_error(env, enif_make_tuple2(env, mk_atom(env, "errno"),
+                                              enif_make_int(env, errno)));
+    }
 }
 
 // kill_pgid_nif(pgid, signal) -> :ok | {:error, reason}
@@ -83,21 +110,176 @@ static ERL_NIF_TERM kill_pgid_nif(ErlNifEnv *env, int argc,
         return enif_make_badarg(env);
     }
 
-    if (kill(-(pid_t)pgid, sig) == 0) {
-        return mk_atom(env, "ok");
+    return signal_result(env, kill(-(pid_t)pgid, sig));
+}
+
+// One row of the process table.
+struct proc {
+    pid_t pid;
+    pid_t parent;
+    pid_t group;
+};
+
+#define PROC_READS 5
+
+#ifdef __APPLE__
+// Every process, in one read of the kernel's table. The table can grow between
+// asking its size and reading it, so it is read into a little more room, a few
+// times at most.
+static int process_table(struct proc **table, size_t *count)
+{
+    int name[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
+    for (int left = PROC_READS; left > 0; --left) {
+        size_t size = 0;
+        if (sysctl(name, 4, NULL, &size, NULL, 0)) return errno;
+        size += size / 4;
+        struct kinfo_proc *rows = enif_alloc(size);
+        if (!rows) return ENOMEM;
+        if (sysctl(name, 4, rows, &size, NULL, 0)) {
+            int reason = errno;
+            enif_free(rows);
+            if (reason == ENOMEM) continue;
+            return reason;
+        }
+        size_t n = size / sizeof(*rows);
+        struct proc *procs = enif_alloc((n + 1) * sizeof(*procs));
+        if (procs) {
+            for (size_t i = 0; i < n; ++i) {
+                procs[i].pid = rows[i].kp_proc.p_pid;
+                procs[i].parent = rows[i].kp_eproc.e_ppid;
+                procs[i].group = rows[i].kp_eproc.e_pgid;
+            }
+        }
+        enif_free(rows);
+        if (!procs) return ENOMEM;
+        *table = procs;
+        *count = n;
+        return 0;
+    }
+    return ENOMEM;
+}
+#else
+// The parent and group of one process, from the numbers after its name, which
+// may itself hold spaces and parentheses. One that ended meanwhile is no row.
+static int process_row(const char *pid, struct proc *row)
+{
+    char path[64], text[512];
+    int written = snprintf(path, sizeof(path), "/proc/%.20s/stat", pid);
+    if (written < 0 || (size_t)written >= sizeof(path)) return 0;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t size = read(fd, text, sizeof(text) - 1);
+    close(fd);
+    if (size <= 0) return 0;
+    text[size] = 0;
+    const char *rest = strrchr(text, ')');
+    int parent, group;
+    if (!rest || sscanf(rest + 1, " %*c %d %d", &parent, &group) != 2) return 0;
+    row->pid = (pid_t)strtol(pid, NULL, 10);
+    row->parent = (pid_t)parent;
+    row->group = (pid_t)group;
+    return 1;
+}
+
+static int process_table(struct proc **table, size_t *count)
+{
+    size_t room = 1024, n = 0;
+    struct proc *procs = enif_alloc(room * sizeof(*procs));
+    if (!procs) return ENOMEM;
+    DIR *dir = opendir("/proc");
+    if (!dir) {
+        int reason = errno;
+        enif_free(procs);
+        return reason;
+    }
+    int reason = 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) {
+            reason = errno;
+            break;
+        }
+        if (entry->d_name[0] < '1' || entry->d_name[0] > '9') continue;
+        if (n == room) {
+            struct proc *more = enif_realloc(procs, 2 * room * sizeof(*procs));
+            if (!more) {
+                reason = ENOMEM;
+                break;
+            }
+            procs = more;
+            room *= 2;
+        }
+        n += (size_t)process_row(entry->d_name, &procs[n]);
+    }
+    closedir(dir);
+    if (reason) {
+        enif_free(procs);
+        return reason;
+    }
+    *table = procs;
+    *count = n;
+    return 0;
+}
+#endif
+
+static int by_pid(const void *a, const void *b)
+{
+    pid_t left = ((const struct proc *)a)->pid;
+    pid_t right = ((const struct proc *)b)->pid;
+    return (left > right) - (left < right);
+}
+
+// Whether a member of `group` started this process, directly or through
+// others: its parents are followed up, at most once through the table, which
+// is ordered by process ID.
+static int started_by(pid_t group, const struct proc *row, const struct proc *procs, size_t n)
+{
+    for (size_t left = n; row && row->pid > 1 && left > 0; --left) {
+        struct proc parent = {.pid = row->parent};
+        if (row->group == group) return 1;
+        row = bsearch(&parent, procs, n, sizeof(*procs), by_pid);
+    }
+    return 0;
+}
+
+// kill_tree_nif(pgid) -> :ok | {:error, reason}
+//
+// Kills the group `pgid` and every other group a process of it started,
+// directly or through another. The group is frozen first, so nothing starts
+// between reading the process table and the kill, and the table is read while
+// the parents are alive: once they end, nothing says who started whom. The
+// group is killed whether or not the table could be read. The answer is the
+// kill's own for `pgid`, as kill_pgid_nif gives it, or else why the table
+// could not be read.
+static ERL_NIF_TERM kill_tree_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
+{
+    int pgid;
+    struct proc *procs = NULL;
+    size_t n = 0;
+
+    if (argc != 1 || !enif_get_int(env, argv[0], &pgid) || pgid <= 1 || pgid == getpgrp())
+        return enif_make_badarg(env);
+
+    if (kill(-(pid_t)pgid, SIGSTOP) && errno == ESRCH)
+        return mk_error(env, mk_atom(env, "esrch"));
+
+    int unread = process_table(&procs, &n);
+    if (!unread) qsort(procs, n, sizeof(*procs), by_pid);
+    ERL_NIF_TERM result = signal_result(env, kill(-(pid_t)pgid, SIGKILL));
+
+    for (size_t i = 0; !unread && i < n; ++i) {
+        pid_t group = procs[i].group;
+        if (group > 1 && group != pgid && group != getpgrp() &&
+            started_by((pid_t)pgid, &procs[i], procs, n))
+            (void)kill(-group, SIGKILL);
     }
 
-    switch (errno) {
-    case ESRCH:
-        return mk_error(env, mk_atom(env, "esrch"));
-    case EPERM:
-        return mk_error(env, mk_atom(env, "eperm"));
-    case EINVAL:
-        return mk_error(env, mk_atom(env, "einval"));
-    default:
-        return mk_error(env, enif_make_tuple2(env, mk_atom(env, "errno"),
-                                              enif_make_int(env, errno)));
-    }
+    if (procs) enif_free(procs);
+    if (unread && enif_is_atom(env, result))
+        return mk_error(env, enif_make_tuple2(env, mk_atom(env, "process_table"),
+                                              enif_make_int(env, unread)));
+    return result;
 }
 
 static ERL_NIF_TERM errno_error(ErlNifEnv *env, int err)
@@ -223,6 +405,7 @@ static ERL_NIF_TERM directory_names_nif(ErlNifEnv *env, int argc, const ERL_NIF_
 static ErlNifFunc nif_funcs[] = {
     {"directory_names_nif", 2, directory_names_nif, ERL_NIF_DIRTY_JOB_IO_BOUND},
     {"kill_pgid_nif", 2, kill_pgid_nif, 0},
+    {"kill_tree_nif", 1, kill_tree_nif, ERL_NIF_DIRTY_JOB_IO_BOUND},
     {"set_stdin_echo_nif", 1, set_stdin_echo_nif, 0},
 };
 

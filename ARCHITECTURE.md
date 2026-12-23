@@ -1771,13 +1771,15 @@ every turn, since a resumed thread ignores new instructions; Claude Code as
 `--append-system-prompt`. Neither replaces the owner's own instructions.
 
 Both CLIs run each command in a process group of its own, which no signal to
-the CLI's group reaches, and end it only when asked to end themselves. So a
-CLI is asked (`SIGTERM`) and killed only after a short wait, however its
-turn ends: a stop, a failure of its own session in the worker (`Session`),
-the worker losing the engine (`Bridge`), the engine losing the worker, or
-the manager's own end (`WorkerManager`). A CLI that is killed outright, such
-as by a system that kills every process at once, can leave a command running
-that no reservation accounts for.
+the CLI's group reaches. A CLI that is asked to end (`SIGTERM`) ends its
+command and records that it did, but it can need longer than the short wait
+it is given: Claude Code asks `ps` first, which can take seconds on a busy
+computer. So one still there is killed with every group its processes
+started (`FermixNif.kill_tree/1`, which reads the process table itself),
+however its turn ends: a stop, a failure of its own session in the worker
+(`Session`), the worker losing the engine (`Bridge`), the engine losing the
+worker, or the manager's own end (`WorkerManager`). A CLI that something else
+kills outright can leave a command running that no reservation accounts for.
 
 The primary owns app consent, request receipts, project destinations and
 the notification inbox. It records consent only after the selected executor

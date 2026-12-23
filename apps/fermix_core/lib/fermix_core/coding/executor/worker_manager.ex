@@ -21,8 +21,8 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
   @prepare_ms 10_000
   @cancel_ms 10_000
   @exit_ms 5_000
-  # How long a CLI asked to end has to end the commands it runs, which are in
-  # process groups of their own, before its own group is killed.
+  # How long a CLI asked to end has to end the commands it runs and record that
+  # it did, before it and every group it started are killed.
   @grace_ms 500
   @grace_check_ms 20
   # How long a store may take to acknowledge a reaped process group.
@@ -254,7 +254,7 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
 
   def handle_info({:group_exit, token}, state) do
     {group, exiting} = Map.pop(state.exiting, token)
-    if group, do: ProcessGroup.signal(group, :sigkill)
+    if group, do: ProcessGroup.kill_tree(group)
     {:noreply, %{state | exiting: exiting}}
   end
 
@@ -269,7 +269,7 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
     ending = groups ++ Map.values(state.exiting)
     await_gone(ending, div(@grace_ms, @grace_check_ms))
     if is_port(state.port), do: kill_worker(state.port)
-    Enum.each(ending, &ProcessGroup.signal(&1, :sigkill))
+    Enum.each(ending, &ProcessGroup.kill_tree/1)
     shutdown(state)
     :ok
   end

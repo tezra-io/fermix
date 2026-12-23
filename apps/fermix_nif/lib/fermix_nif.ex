@@ -11,6 +11,8 @@ defmodule FermixNif do
       (rather than spawning `kill`) is deliberate: the sweep runs precisely
       during fd/process-table exhaustion, where spawning a helper process
       would itself fail.
+    * `kill_tree/1`, the same for a group and every group its processes
+      started: a coding CLI runs each command in a group of its own.
     * `set_stdin_echo/1`, the terminal driver's ECHO flag on stdin, used by
       the CLI's hidden secret entry. The ERTS a shipped binary runs is built
       without termcap, so OTP's own no-echo mode answers `:enotsup` on every
@@ -54,6 +56,26 @@ defmodule FermixNif do
       when is_integer(pgid) and pgid > 0 and signal in [:sigterm, :sigkill] do
     kill_pgid_nif(pgid, signal)
   end
+
+  @doc """
+  Kills the process group `pgid` and every other group a process of it
+  started, directly or through another. One call freezes the group, reads the
+  process table and kills, so nothing the group starts meanwhile is missed.
+
+  The answer is the kill's own for `pgid`, as `kill_pgid/2` gives it.
+  `{:process_table, errno}` means the group was killed and what it started
+  could not be read. A process whose parent had already ended is not found.
+  """
+  @spec kill_tree(pos_integer()) ::
+          :ok
+          | {:error,
+             :esrch | :eperm | :einval | {:errno, integer()} | {:process_table, integer()}}
+  def kill_tree(pgid) when is_integer(pgid) and pgid > 1 and pgid < 2_147_483_648,
+    do: kill_tree_nif(pgid)
+
+  @doc false
+  @spec kill_tree_nif(pos_integer()) :: :ok | {:error, term()}
+  def kill_tree_nif(_pgid), do: :erlang.nif_error(:nif_not_loaded)
 
   @doc "Check group presence without sending a signal. Only ESRCH proves absence."
   @spec check_pgid(pos_integer()) ::

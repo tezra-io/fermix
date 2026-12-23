@@ -3,6 +3,9 @@ defmodule FermixCoding.Session do
   Owns one CLI process group. Output credit is per operation so a stopped
   reader cannot pin the worker's other sessions. Interactive work has no
   wall-clock or silence timer. The engine records the group before dispatch.
+  A CLI runs each command in a process group of its own and is asked to end
+  before it is killed, so it can end the command and record that it did. One
+  killed takes with it every group it started (`FermixNif.kill_tree/1`).
   """
   use GenServer, restart: :temporary
   alias FermixCoding.Driver
@@ -51,7 +54,8 @@ defmodule FermixCoding.Session do
       timeout: spec["timeout_ms"],
       timer: nil,
       stopping: nil,
-      signal: &FermixNif.kill_pgid/2,
+      ask: &FermixNif.kill_pgid(&1, :sigterm),
+      kill: &FermixNif.kill_tree/1,
       probe: &FermixNif.check_pgid/1,
       check: nil,
       checks_left: 3,
@@ -266,10 +270,9 @@ defmodule FermixCoding.Session do
     end
   end
 
-  # A CLI ends the command it runs only when it is asked to end itself, so one
-  # no stop has asked yet is asked here, and killed only when it stays.
+  # A CLI no stop has asked yet to end is asked here, and killed when it stays.
   defp end_group(%{stopping: nil} = state) do
-    case state.signal.(state.pgid, :sigterm) do
+    case state.ask.(state.pgid) do
       :ok -> if gone?(state, @asked_checks), do: {:error, :esrch}, else: kill(state)
       {:error, _reason} -> kill(state)
     end
@@ -277,7 +280,7 @@ defmodule FermixCoding.Session do
 
   defp end_group(state), do: kill(state)
 
-  defp kill(state), do: state.signal.(state.pgid, :sigkill)
+  defp kill(state), do: state.kill.(state.pgid)
 
   defp gone?(_state, 0), do: false
 
@@ -392,7 +395,7 @@ defmodule FermixCoding.Session do
 
   defp stop_group(state, reason) do
     # A failed graceful stop still requires the same final sweep.
-    case state.signal.(state.pgid, :sigterm) do
+    case state.ask.(state.pgid) do
       :ok -> Process.send_after(self(), :kill, 500)
       {:error, _reason} -> send(self(), :kill)
     end
@@ -469,7 +472,7 @@ defmodule FermixCoding.Session do
   end
 
   defp sweep(state, result) do
-    outcome = state.signal.(state.pgid, :sigkill)
+    outcome = kill(state)
     close(state.port)
     if is_reference(state.timer), do: Process.cancel_timer(state.timer)
     state = %{state | port: nil, result: result}

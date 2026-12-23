@@ -91,10 +91,8 @@ defmodule FermixCoding.Bridge do
 
   defp retire(state, _id, _message), do: state
 
-  # The engine is gone, or no longer reads this pipe. A CLI runs each command
-  # in a process group of its own and ends it only when asked to end itself,
-  # so every session is stopped as a cancel stops it. One that has not ended
-  # within the bound is killed.
+  # The engine is gone, or no longer reads this pipe. Every session is stopped
+  # as a cancel stops it. One that has not ended within the bound is killed.
   @spec shutdown(map()) :: no_return()
   defp shutdown(state) do
     sessions = Map.values(state.sessions)

@@ -43,6 +43,54 @@ defmodule FermixNifTest do
     end
   end
 
+  # A coding CLI runs each command in a process group of its own, so the CLI's
+  # group says nothing of it.
+  describe "kill_tree/1" do
+    # A leader whose child leads a group of its own, whose child leads another:
+    # each prints its process ID once it has its group.
+    @tree ~S"""
+    $| = 1;
+    sub nested {
+      my $left = shift;
+      print "$$\n";
+      if ($left and !fork) { setpgrp(0, 0); nested($left - 1) }
+      sleep 600;
+    }
+    nested(2);
+    """
+
+    test "ends a group and every group its processes started" do
+      port = Port.open({:spawn_executable, "/usr/bin/perl"}, [:binary, args: ["-e", @tree]])
+      {:os_pid, leader} = Port.info(port, :os_pid)
+      groups = printed(port, 3)
+      on_exit(fn -> Enum.each(groups, &FermixNif.kill_pgid(&1, :sigkill)) end)
+      assert [^leader, command, nested] = groups
+
+      for group <- [command, nested], do: assert(FermixNif.check_pgid(group) == :ok)
+      assert FermixNif.kill_tree(leader) == :ok
+      for group <- groups, do: assert(await_death(group) == :dead)
+    end
+
+    test "leaves every process it did not start alone" do
+      {_port, other} = spawn_sleeper()
+      {_port, target} = spawn_sleeper()
+      on_exit(fn -> Enum.each([other, target], &liveness_gated_kill/1) end)
+      for group <- [other, target], do: assert(await_group(group) == :present)
+      assert FermixNif.kill_tree(target) == :ok
+      assert await_death(target) == :dead
+      assert FermixNif.check_pgid(other) == :ok
+    end
+
+    test "answers :esrch for a group that is gone" do
+      assert FermixNif.kill_tree(@absent_pgid) == {:error, :esrch}
+    end
+
+    test "rejects a group no kill may name" do
+      for bad <- [0, 1, -5, 2_147_483_648, :group],
+          do: assert_raise(FunctionClauseError, fn -> FermixNif.kill_tree(bad) end)
+    end
+  end
+
   describe "kill_pgid/2 guards" do
     test "rejects a zero pgid" do
       assert_raise FunctionClauseError, fn -> FermixNif.kill_pgid(0, :sigkill) end
@@ -152,6 +200,18 @@ defmodule FermixNifTest do
 
   # A child that fails to boot writes no crash dump into the working tree.
   defp pty_cmd_opts, do: [stderr_to_stdout: true, env: [{"ERL_CRASH_DUMP_SECONDS", "0"}]]
+
+  # The first `count` numbers the port prints, one a line.
+  defp printed(port, count, text \\ "") do
+    case String.split(text, "\n", trim: true) do
+      lines when length(lines) == count and binary_part(text, byte_size(text), -1) == "\n" ->
+        Enum.map(lines, &String.to_integer/1)
+
+      _more ->
+        assert_receive {^port, {:data, data}}, 10_000
+        printed(port, count, text <> data)
+    end
+  end
 
   defp spawn_sleeper do
     port =

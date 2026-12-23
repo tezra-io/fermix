@@ -12,7 +12,7 @@ defmodule FermixCoding.SessionTest do
       port: nil,
       stopping: "subscriber_stalled",
       bytes: 2_100_000,
-      signal: fn _, _ -> {:error, :eperm} end
+      kill: fn _ -> {:error, :eperm} end
     })
   end
 
@@ -26,8 +26,8 @@ defmodule FermixCoding.SessionTest do
                     %{"type" => "exit", "error" => "subscriber_stalled", "bytes" => 2_100_000}}
   end
 
-  # A session over a real process group that is up, which reports each signal
-  # it sends and whether the CLI's input was still open then.
+  # A session over a real process group that is up, which reports each time it
+  # asks or kills it and whether the CLI's input was still open then.
   defp grouped(script) do
     test = self()
     args = ["-c", script]
@@ -36,22 +36,26 @@ defmodule FermixCoding.SessionTest do
     on_exit(fn -> FermixNif.kill_pgid(pgid, :sigkill) end)
     assert_receive {^port, {:data, "ready\n"}}, 10_000
 
-    signal = fn group, sig ->
-      send(test, {:signalled, sig, Port.info(port) != nil})
-      FermixNif.kill_pgid(group, sig)
+    {:ok, initial, _} = Session.init({self(), "stream", %{}})
+
+    told = fn name, act ->
+      fn group ->
+        send(test, {:told, name, Port.info(port) != nil})
+        act.(group)
+      end
     end
 
-    {:ok, initial, _} = Session.init({self(), "stream", %{}})
-    %{initial | port: port, pgid: pgid, signal: signal}
+    ends = %{ask: told.(:ask, initial.ask), kill: told.(:kill, initial.kill)}
+    Map.merge(initial, Map.merge(ends, %{port: port, pgid: pgid}))
   end
 
-  # A CLI ends the command it runs only when it is asked to end itself, so one
-  # whose session crashed or lost its supervisor is asked too.
+  # A CLI that is asked to end can record what it ended, so one whose session
+  # crashed or lost its supervisor is asked too.
   test "a session that ends on its own asks the CLI to end before it closes its input" do
     state = grouped("echo ready; read -r never")
     assert :ok = Session.terminate({:shutdown, :crashed}, state)
-    assert_received {:signalled, :sigterm, true}
-    refute_received {:signalled, _, _}
+    assert_received {:told, :ask, true}
+    refute_received {:told, _, _}
     assert FermixNif.check_pgid(state.pgid) == {:error, :esrch}
     refute Port.info(state.port)
   end
@@ -59,16 +63,16 @@ defmodule FermixCoding.SessionTest do
   test "a CLI that will not end when its session does is killed before its input closes" do
     state = grouped("trap '' TERM; echo ready; while :; do sleep 1; done")
     assert :ok = Session.terminate(:shutdown, state)
-    assert_received {:signalled, :sigterm, true}
-    assert_received {:signalled, :sigkill, true}
+    assert_received {:told, :ask, true}
+    assert_received {:told, :kill, true}
     refute Port.info(state.port)
   end
 
   test "a session already stopping its CLI kills it at once when it ends first" do
     state = %{grouped("echo ready; read -r never") | stopping: "cancelled"}
     assert :ok = Session.terminate(:shutdown, state)
-    assert_received {:signalled, :sigkill, true}
-    refute_received {:signalled, _, _}
+    assert_received {:told, :kill, true}
+    refute_received {:told, _, _}
   end
 
   test "the setup reads are two of the worker's launch modes" do

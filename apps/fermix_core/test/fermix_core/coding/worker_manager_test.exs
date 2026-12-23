@@ -453,17 +453,27 @@ defmodule FermixCore.Coding.WorkerManagerTest do
     command = line |> String.trim() |> String.to_integer()
     on_exit(fn -> for group <- [cli, command], do: FermixNif.kill_pgid(group, :sigkill) end)
     assert FermixNif.check_pgid(command) == :ok
-    %{ref: stream.ref, cli: cli, command: command}
+    %{ref: stream.ref, stream: stream, cli: cli, command: command}
   end
 
-  # Killed outright, the CLI would leave the command at work in a checkout
-  # that reads as free once the CLI's own group is gone.
+  # A command left at work would write in a checkout that reads as free once
+  # the CLI's own group is gone.
+  # Claude asks `ps` which processes its command has before it ends them, so on
+  # a busy computer it is as good as deaf within the time it is given.
   test "an engine killed outright takes the running command of every CLI with it" do
     child = Supervisor.child_spec({WorkerManager, name: nil}, restart: :temporary)
     target = start_supervised!(child)
-    running = for id <- ["first", "second"], do: commanding(target, id)
+    running = for how <- ["listening", "deaf"], do: commanding(target, how, how)
     Process.exit(target, :kill)
     for %{cli: cli, command: command} <- running, do: assert(gone?(cli) and gone?(command))
+  end
+
+  test "a cancelled CLI that will not end when asked is killed, its command with it" do
+    target = start_worker()
+    %{ref: ref, stream: stream, cli: cli, command: command} = commanding(target, "deaf", "deaf")
+    assert :ok = WorkerManager.cancel(stream)
+    assert_receive {:command_host_exit, ^ref, {:error, :cancelled}}, 10_000
+    assert gone?(cli) and gone?(command)
   end
 
   test "a lost worker's CLIs are asked to end, so their commands end too" do
@@ -476,24 +486,23 @@ defmodule FermixCore.Coding.WorkerManagerTest do
     assert gone?(cli) and gone?(command)
   end
 
-  test "a lost worker's CLI that will not end when asked is killed" do
+  test "a lost worker's CLI that will not end when asked is killed, its command with it" do
     target = start_worker(restart_budget: 2)
-    %{ref: ref, cli: cli} = commanding(target, "deaf", "deaf")
+    %{ref: ref, cli: cli, command: command} = commanding(target, "deaf", "deaf")
     freeze_worker(target)
     %{port: port} = :sys.get_state(target)
     send(target, {port, {:data, "invalid envelope"}})
     assert_receive {:command_host_exit, ^ref, {:error, :worker_lost}}, 10_000
-    assert gone?(cli)
+    assert gone?(cli) and gone?(command)
   end
 
   for how <- ["listening", "deaf"] do
-    test "a stopped manager leaves neither a #{how} CLI nor its worker behind" do
+    test "a stopped manager leaves neither a #{how} CLI, its command nor its worker behind" do
       target = start_worker()
       %{cli: cli, command: command} = commanding(target, "stopped", unquote(how))
       worker = freeze_worker(target)
       :ok = stop_supervised(WorkerManager)
-      assert gone?(cli) and gone?(worker)
-      if unquote(how) == "listening", do: assert(gone?(command))
+      assert gone?(cli) and gone?(worker) and gone?(command)
     end
   end
 
