@@ -8,9 +8,9 @@ defmodule FermixCoding.OwnerWords do
   owner's.
   """
   # Around the owner's words, which come after it.
-  @before ~r/\A\s*<(system-reminder|ide_opened_file|ide_selection)(?:\s[^>]*)?>.*?<\/\1>\s*/s
+  @before ~r/\A\s*<(system-reminder|ide_opened_file|ide_selection)(?:\s[^>]*)?>/
   # A message holding only these is a command, or what one printed.
-  @part ~r/\A\s*<(command-name|command-message|command-args|bash-input|bash-stdout|bash-stderr|local-command-stdout|local-command-stderr|local-command-caveat)(?:\s[^>]*)?>(.*?)<\/\1>\s*/s
+  @part ~r/\A\s*<(command-name|command-message|command-args|bash-input|bash-stdout|bash-stderr|local-command-stdout|local-command-stderr|local-command-caveat)(?:\s[^>]*)?>/
 
   @doc """
   The words of `text` the owner typed: a command as it is typed, `/name` with
@@ -27,8 +27,8 @@ defmodule FermixCoding.OwnerWords do
 
   # Each step takes one element off the text, so the text's length bounds it.
   defp after_blocks(text) do
-    case Regex.run(@before, text, return: :index) do
-      [{0, size} | _] -> text |> past(size) |> after_blocks()
+    case element(text, @before) do
+      {_name, _inner, rest} -> after_blocks(rest)
       nil -> text
     end
   end
@@ -36,13 +36,22 @@ defmodule FermixCoding.OwnerWords do
   defp parts("", found), do: found
 
   defp parts(text, found) do
-    with [{0, size} | captured] <- Regex.run(@part, text, return: :index) do
-      [name, inner] = for {at, length} <- captured, do: binary_part(text, at, length)
-      text |> past(size) |> parts(Map.put_new(found, name, String.trim(inner)))
-    end
+    with {name, inner, rest} <- element(text, @part),
+         do: parts(rest, Map.put_new(found, name, String.trim(inner)))
   end
 
-  defp past(text, size), do: binary_part(text, size, byte_size(text) - size)
+  # The element that opens `text` and what follows it. Its end is looked for
+  # outside the pattern, which gives up on a long one.
+  defp element(text, opening) do
+    with [{0, size}, {at, length}] <- Regex.run(opening, text, return: :index),
+         name = binary_part(text, at, length),
+         [inner, rest] <-
+           :binary.split(binary_part(text, size, byte_size(text) - size), "</#{name}>") do
+      {name, inner, Regex.replace(~r/\A\s+/, rest, "")}
+    else
+      _none_or_open -> nil
+    end
+  end
 
   defp typed(nil, said), do: {:words, said}
   defp typed(%{"command-name" => name, "command-args" => ""}, _said), do: {:command, name}

@@ -59,6 +59,14 @@ defmodule FermixCoding.OwnerWordsTest do
         do: assert(OwnerWords.read(text) == {:words, text})
   end
 
+  test "what a command printed stays hidden however much it is" do
+    printed = String.duplicate("A crate of apples. ", 900_000)
+    assert OwnerWords.read("<local-command-stdout>#{printed}</local-command-stdout>") == :none
+
+    assert OwnerWords.read("<system-reminder>#{printed}</system-reminder>\nCount them") ==
+             {:words, "Count them"}
+  end
+
   test "a transcript's rows show the owner's words, on every app" do
     row = &%{"type" => "user", "uuid" => "u-1", "message" => %{"content" => &1}}
     block = &%{"type" => "text", "text" => &1}
