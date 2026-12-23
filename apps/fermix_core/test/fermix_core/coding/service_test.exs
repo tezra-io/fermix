@@ -23,33 +23,7 @@ defmodule FermixCore.Coding.ServiceTest do
     project = Path.join(root, "source")
     File.mkdir_p!(Path.join(project, ".git"))
     machine = CodingStore.start!()
-
-    repo =
-      start_supervised!(
-        {Repo,
-         name: nil,
-         enabled: true,
-         coding_store: machine,
-         database_path: Path.join(root, "memory.db")}
-      )
-
-    test = self()
-
-    scan = fn s, _, _ ->
-      send(test, {:discovery, s})
-      {:ok, %{changed: 0, cursor: nil}}
-    end
-
-    index =
-      start_supervised!(
-        {Index,
-         name: nil,
-         store: machine,
-         profile_mark: fn _ -> :fixture end,
-         scan: scan,
-         enabled?: fn -> true end,
-         watch: fn _ -> {:ok, []} end}
-      )
+    {repo, index} = home(root, machine)
 
     info = fn
       "codex", _ -> %{vendor: "codex", ready: true, state: :ready, account_id: "account"}
@@ -84,6 +58,37 @@ defmodule FermixCore.Coding.ServiceTest do
     }
 
     %{opts: opts, identity: identity, store: machine, project: project}
+  end
+
+  defp home(root, machine) do
+    path = Path.join(root, "memory.db")
+    repo = {Repo, name: nil, enabled: true, coding_store: machine, database_path: path}
+    repo = start_supervised!(repo)
+    test = self()
+
+    scan = fn s, _, _ ->
+      send(test, {:discovery, s})
+      {:ok, %{changed: 0, cursor: nil}}
+    end
+
+    index =
+      {Index,
+       name: nil,
+       store: machine,
+       profile_mark: fn _ -> :fixture end,
+       scan: scan,
+       enabled?: fn -> true end,
+       watch: fn _ -> {:ok, []} end}
+
+    {repo, start_supervised!(index)}
+  end
+
+  # The engine started anew on the files the last one left.
+  defp restarted(ctx) do
+    for child <- [Index, Repo], do: :ok = stop_supervised(child)
+    machine = CodingStore.restart!(ctx.store)
+    {repo, index} = home(ctx.opts[:os_home], machine)
+    %{ctx | store: machine, opts: Keyword.merge(ctx.opts, repo: repo, index: index)}
   end
 
   test "discovery distinguishes a missing committed ledger from an unavailable machine", ctx do
@@ -615,6 +620,89 @@ defmodule FermixCore.Coding.ServiceTest do
              Service.call(scope, request(scope, "coding_list"))
 
     {scope, s, id}
+  end
+
+  defp changes(scope, cursor),
+    do: Service.call(scope, request(scope, "coding_changes", %{"cursor" => cursor}))
+
+  defp retitled(ctx, s, title, natives) do
+    {:ok, folder} = Folders.folder(ctx.project, s, ctx.opts)
+    fields = %{agent: "codex", source: "cli", updated_at: 100, holder: "idle", title: title}
+    rows = for native <- natives, do: Map.merge(folder, Map.put(fields, :native_id, native))
+    assert {:ok, _} = MachineStore.operation({:catalog, {:delta, s, rows}}, server: ctx.store)
+  end
+
+  test "a list's page and its changes go on over a restart of the engine", ctx do
+    {scope, s, id} = session(ctx, "Feature")
+    retitled(ctx, s, "Feature", ["thread2", "thread3"])
+    page = request(scope, "coding_list", %{"limit" => 1})
+
+    assert {:ok, %{"rows" => [first], "next_cursor" => next, "change_cursor" => cursor}} =
+             Service.call(scope, page)
+
+    ctx = restarted(ctx)
+    {anew, _} = open(ctx, ctx.identity)
+    assert {:ok, %{ids: rest}} = listed(anew, next, [])
+    assert length(rest) == 2 and first["task_id"] not in rest and id in [first["task_id"] | rest]
+
+    assert {:ok, %{"rows" => [], "removed" => [], "more" => false}} = changes(anew, cursor)
+    retitled(ctx, s, "Orchard", ["thread"])
+
+    assert {:ok, %{"rows" => [%{"task_id" => ^id, "title" => "Orchard"}]} = moved} =
+             changes(anew, cursor)
+
+    assert {:ok, %{"rows" => []}} = changes(anew, moved["change_cursor"])
+
+    # Twenty-one moves of fifty rows are more than the 1,024 places kept.
+    natives = for n <- 1..50, do: "thread#{n}"
+    for n <- 1..21, do: retitled(ctx, s, "Pear #{n}", natives)
+    assert {:error, :stale_page} = changes(anew, cursor)
+    {last, _} = open(restarted(ctx), ctx.identity)
+    assert {:error, :stale_page} = changes(last, cursor)
+  end
+
+  test "a reconnect goes on from the page and the changes the last connection read", ctx do
+    {scope, s, id} = session(ctx, "Feature")
+    retitled(ctx, s, "Feature", ["thread2"])
+    page = request(scope, "coding_list", %{"limit" => 1})
+    assert {:ok, %{"next_cursor" => next} = read} = Service.call(scope, page)
+    {again, _} = open(ctx, ctx.identity)
+    assert {:ok, %{ids: [_]}} = listed(again, next, [])
+    retitled(ctx, s, "Orchard", ["thread"])
+    assert {:ok, %{"rows" => [%{"task_id" => ^id}]}} = changes(again, read["change_cursor"])
+
+    # Another device's cursor is a place in no list of this one.
+    {mac, hello} = open(ctx, %{ctx.identity | client: :desktop, device: "mac"})
+    first(mac, hello)
+    assert {:error, :stale_page} = changes(mac, read["change_cursor"])
+  end
+
+  test "changes hold only while the projects the held rows name are what they were", ctx do
+    {scope, s, id} = session(ctx, "Feature")
+    page = fn -> Service.call(scope, request(scope, "coding_list")) end
+    assert {:ok, %{"rows" => [row]}} = page.()
+    folder = %{"folder_id" => row["folder_id"], "expected_rev" => row["folder_revision"]}
+    grant = request(scope, "coding_grant", Map.put(folder, "action_window", scope.window))
+    assert {:ok, %{"approved" => true, "project_id" => project}} = Service.call(scope, grant)
+    assert {:ok, %{"rows" => [row], "change_cursor" => cursor}} = page.()
+    assert {:ok, %{"rows" => []}} = changes(scope, cursor)
+
+    # A row change is told with the project as it is named now, and the place
+    # after it holds the same projects.
+    retitled(ctx, s, "Orchard", ["thread"])
+    assert {:ok, %{"rows" => [moved], "change_cursor" => cursor}} = changes(scope, cursor)
+    assert moved == %{row | "title" => "Orchard", "revision" => row["revision"] + 1}
+    assert {:ok, %{"rows" => []}} = changes(scope, cursor)
+
+    # No row of the computer's changes with a name the home gives.
+    name = %{"project_id" => project, "expected_rev" => 1, "label" => "Storefront"}
+    rename = request(scope, "coding_project_rename", Map.put(name, "action_window", scope.window))
+    assert {:ok, _} = Service.call(scope, rename)
+    assert {:error, :stale_page} = changes(scope, cursor)
+    assert {:ok, %{"rows" => [renamed], "change_cursor" => cursor}} = page.()
+    assert renamed["project_label"] == "Storefront" and moved["project_label"] != "Storefront"
+    assert {:ok, %{"rows" => []}} = changes(scope, cursor)
+    assert id == renamed["task_id"]
   end
 
   # The copies folder is the computer's own, so the owner's words read the
