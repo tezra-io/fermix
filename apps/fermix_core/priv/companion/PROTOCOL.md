@@ -3136,7 +3136,10 @@ negotiated version. A phone also negotiates it on the mobile transport. A
 device for one alert. A connected app alerts for that frame alone, once for
 each `notice_id` and `revision`, however often it comes, a push included, and
 never for a `coding_inbox_changed`. After a start or a reconnect it alerts for
-each entry that is not yet `presented`, except one whose `alert` is `held`.
+each entry that is not yet `presented`, except one whose `alert` is `held`. It
+can show the first few of them only, what waits before the newest results, and
+send `coding_presented` for the others once its list and its count show them,
+so a device that was away for long is not met by one alert for each session.
 
 While an app has a session open (`coding_open`), the alerts of that session
 wait five seconds on every device, the push too, and `alert` is `held` for each
@@ -3144,9 +3147,9 @@ of them. A read, an answer or a withdrawal in that time ends them; otherwise
 they come then, also when the engine restarted meanwhile. Every other alert
 comes at once.
 
-`coding_presented` says that this device showed this exact `expected_rev`, as
-an alert or because the question's own card was in front of the owner, for
-which an app posts no alert. It counts for this device alone, settles no
+`coding_presented` says that this device showed this exact `expected_rev`: as
+an alert, in its inbox among the others after a start (above), or because the
+question's own card was in front of the owner, for which an app posts no alert. It counts for this device alone, settles no
 question and marks no result as seen. Its reply is `presented: true` with the
 notice's `notice_id` and `revision` (`coding_presented_result`). The exchange
 in `fixtures/coding_notices.jsonl` shows an alert, its receipt, the read and
