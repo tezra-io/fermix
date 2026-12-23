@@ -305,11 +305,11 @@ defmodule FermixCore.Coding.AgentFactsTest do
     ref = Process.monitor(reader)
     send(reader, {:answer, {:error, :unverified_cli}})
     assert_receive {:DOWN, ^ref, :process, ^reader, _}
-    refute_received {:coding_options, _, _, _}
 
     # Still old, so whoever asks next has the CLI asked again.
     assert {:ok, ^given} = current(ctx, ctx.codex)
     settled(ctx)
+    refute_received {:coding_options, _, _, _}
   end
 
   # The computer's clock was set back: how old the answer is cannot be told.

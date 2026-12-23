@@ -1650,7 +1650,7 @@ defmodule FermixCore.Coding.HistoryTest do
 
     # The gap comes once, and no item after it has a turn: the line can have
     # been the owner's next message.
-    assert [first, [gap], [last]] = ctx |> pages(%{}) |> Enum.reject(&(&1 == []))
+    assert [first, [gap], [last]] = pages(ctx, %{})
     assert [%{kind: "user", text: "Go on", turn_ref: _}] = first
     assert %{kind: "gap", reason: "item_too_large", item_id: id} = gap
     assert %{text: "Still visible"} = last
