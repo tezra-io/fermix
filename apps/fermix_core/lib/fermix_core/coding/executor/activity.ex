@@ -6,8 +6,9 @@ defmodule FermixCore.Coding.Executor.Activity do
   alias FermixCore.Coding.Protocol
 
   @window 48
-  # A view stops at the item that takes it past the budget, which still comes
-  # whole, and never fills a line past its room.
+  # A view stops at the settled item that takes it past the budget, which still
+  # comes whole. A text still being written, or one a reader holds the start of,
+  # is always in it, and nothing fills a line past its room.
   @budget 28_000
   @room 1_000_000
   # How many of a streamed text's last sizes are kept to continue it from.
@@ -197,7 +198,7 @@ defmodule FermixCore.Coding.Executor.Activity do
     pending = open |> Enum.sort_by(& &1.asked) |> Enum.map(& &1.view) |> headers()
     first = for %{"seq" => seq} = item <- [stream[:opening]], seq > after_seq, do: item
     held = byte_size(Jason.encode!(pending)) + byte_size(Jason.encode!(first))
-    {visible, _} = Enum.reduce_while(rows, {[], 0}, &add(&1, &2, @room - held))
+    visible = visible(rows, @room - held)
 
     %{
       turn_id: s.r.turn_id,
@@ -233,11 +234,29 @@ defmodule FermixCore.Coding.Executor.Activity do
     end
   end
 
-  defp add(_item, {_acc, bytes} = state, _room) when bytes > @budget, do: {:halt, state}
+  # The rows a view has room for, in the order they were placed. One left out
+  # is in history, unless its text is still being written: that one has only
+  # this view, and a reader sent the rest of a text must have been sent its
+  # start.
+  defp visible(rows, room) do
+    {written, settled} =
+      rows |> Enum.with_index() |> Enum.split_with(fn {row, _at} -> written?(row) end)
 
-  defp add(item, {acc, bytes} = state, room) do
-    total = bytes + byte_size(Jason.encode!(item))
-    if total > room, do: {:halt, state}, else: {:cont, {[item | acc], total}}
+    {written, bytes} = fit(written, room, room)
+    {settled, _bytes} = fit(settled, @budget, room - bytes)
+    for {row, _at} <- Enum.sort_by(written ++ settled, &elem(&1, 1), :desc), do: row
+  end
+
+  defp written?(row), do: row["phase"] == "partial" or is_map_key(row, "text_offset")
+
+  defp fit(rows, budget, room) do
+    Enum.reduce_while(rows, {[], 0}, fn {row, _at} = placed, {kept, bytes} = state ->
+      total = bytes + byte_size(Jason.encode!(row))
+
+      if bytes > budget or total > room,
+        do: {:halt, state},
+        else: {:cont, {[placed | kept], total}}
+    end)
   end
 
   @spec progress(map(), map(), map()) :: :ok

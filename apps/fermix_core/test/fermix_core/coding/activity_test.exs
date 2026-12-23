@@ -205,6 +205,81 @@ defmodule FermixCore.Coding.ActivityTest do
              Activity.snapshot(s, :phone, 0)
   end
 
+  # Follows the view as an app does, pulling after every change, and gives what
+  # it holds of each text it was sent, in the order it was placed.
+  defp follow(s, client, {held, position}) do
+    view = Activity.snapshot(s, client, position)
+
+    held =
+      Enum.reduce(view.items, held, fn %{"kind" => kind, "text" => text} = item, held ->
+        at = item["text_offset"] || 0
+        before = held[kind] || ""
+        assert at <= byte_size(before), "#{kind} goes on from text this reader was never sent"
+        Map.put(held, kind, binary_part(before, 0, at) <> text)
+      end)
+
+    {held, view.seq}
+  end
+
+  test "a text still being written reaches every reader, however long what came after it is" do
+    steer = String.duplicate("also ", 6_120)
+
+    for kind <- ~w(reply plan), client <- [:phone, :desktop] do
+      write = &row(&1, kind, %{"item_id" => "w1", "phase" => &2, "text" => &3})
+      s = write.(initial(), "delta", "One")
+      slow = reader = follow(s, client, {%{}, 0})
+      s = row(s, "user", %{"text" => steer})
+      reader = follow(s, client, reader)
+      s = write.(s, "delta", " two")
+
+      # In its place before the message, for a reader that has read nothing too.
+      assert %{items: [%{"kind" => ^kind, "text" => "One two"}, %{"kind" => "user"}]} =
+               view = Activity.snapshot(s, client, 0)
+
+      refute view.resync
+      reader = follow(s, client, reader)
+      s = write.(s, "delta", " three")
+      late = follow(s, client, {%{}, 0})
+      s = write.(s, "final", "One two three.")
+
+      for reader <- [reader, late, slow],
+          do:
+            assert(
+              {%{^kind => "One two three.", "user" => ^steer}, _} = follow(s, client, reader)
+            )
+    end
+  end
+
+  test "texts still being written fill no line past its room, and say what is missing" do
+    long = String.duplicate("\u0001", 90_000)
+
+    s =
+      Enum.reduce(1..3, initial(), fn i, s ->
+        row(s, "reply", %{"item_id" => "w#{i}", "phase" => "delta", "text" => long})
+      end)
+
+    view = Activity.snapshot(s, :phone, 0)
+    assert view.resync and byte_size(Jason.encode!(view)) < Protocol.line_bytes()
+    assert ["w3"] = Enum.map(view.items, & &1["item_id"])
+
+    # A settled text beside one still being written has only the room it left.
+    s = row(s, "reply", %{"item_id" => "r4", "phase" => "final", "text" => long})
+    view = Activity.snapshot(s, :phone, 0)
+    assert view.resync and byte_size(Jason.encode!(view)) < Protocol.line_bytes()
+    assert ["w3"] = Enum.map(view.items, & &1["item_id"])
+  end
+
+  test "a text still being written keeps its place between the steps around it" do
+    s = row(initial(), "command", %{"item_id" => "c1", "phase" => "final"})
+    s = row(s, "reply", %{"item_id" => "w1", "phase" => "delta", "text" => "One"})
+    s = row(s, "command", %{"item_id" => "c2", "phase" => "started"})
+
+    for client <- [:phone, :desktop] do
+      assert ~w(c1 w1 c2) ==
+               Enum.map(Activity.snapshot(s, client, 0).items, & &1["item_id"])
+    end
+  end
+
   test "a steering message keeps its place on both streams and the next answer follows it" do
     s = row(initial(), "reply", %{"text" => "Looking", "phase" => "delta"})
     s = row(s, "user", %{"text" => "also test"})
