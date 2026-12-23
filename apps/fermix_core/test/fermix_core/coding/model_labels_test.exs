@@ -137,7 +137,7 @@ defmodule FermixCore.Coding.ModelLabelsTest do
              observed_model_label: "claude-sonnet-5"
            }
 
-    assert {:ok, %{turns: [turn]}} = catalog(store, {:details, opened, 0, 10})
+    assert {:ok, %{turns: [turn]}} = catalog(store, {:details, opened, nil, 10})
     assert turn.requested_model_label == "Sonnet 5"
     assert turn.observed_model_label == "claude-sonnet-5"
 

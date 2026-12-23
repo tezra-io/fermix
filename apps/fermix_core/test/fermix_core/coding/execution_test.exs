@@ -1654,7 +1654,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
     assert Process.alive?(manager) and WorkerManager.status(manager).active == 0
 
-    assert {:ok, %{"turns" => [a, b]}} =
+    assert {:ok, %{"turns" => [b, a]}} =
              Service.call(s, request(s, "details", %{"task_id" => id}))
 
     assert a["status"] == "failed" and a["failure"] == "signed_out" and is_binary(a["turn_ref"])

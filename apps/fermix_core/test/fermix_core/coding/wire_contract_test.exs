@@ -700,7 +700,7 @@ defmodule FermixCore.Coding.WireContractTest do
     assert {:ok, 1} = catalog.({:delta, s, [observed]})
     assert {:ok, %{rows: rows}} = catalog.({:list, s, %{}})
     task = Enum.find(rows, &(&1.title == "Session 6"))
-    assert {:ok, %{turns: [_]} = details} = catalog.({:details, task, 0, 10})
+    assert {:ok, %{turns: [_]} = details} = catalog.({:details, task, nil, 10})
     assert errors(wire(details), "coding_details_result") == []
   end
 
@@ -743,7 +743,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
     log =
       ExUnit.CaptureLog.capture_log(fn ->
-        send(self(), {:details, catalog.({:details, task, 0, 10})})
+        send(self(), {:details, catalog.({:details, task, nil, 10})})
       end)
 
     assert_received {:details, {:ok, %{turns: [_, _]} = details}}

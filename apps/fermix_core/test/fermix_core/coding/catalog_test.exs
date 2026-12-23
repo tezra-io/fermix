@@ -75,7 +75,7 @@ defmodule FermixCore.Coding.CatalogTest do
     # The store's own word never reaches an app.
     refute Map.has_key?(task, :status)
     refute task.active_turn_id
-    assert {:ok, %{turns: [first]}} = catalog(ctx, {:details, task, 0, 10})
+    assert {:ok, %{turns: [first]}} = catalog(ctx, {:details, task, nil, 10})
     assert first.intent == "external" and first.source == "cli" and first.status == "observed"
     assert is_binary(first.turn_ref) and first.previous_ref == nil
     refute inspect(first) =~ row.native_turn
@@ -83,7 +83,7 @@ defmodule FermixCore.Coding.CatalogTest do
     next = %{row | native_turn: "prompt-private-2", source: "vscode", updated_at: 4}
     assert {:ok, 1} = catalog(ctx, {:delta, s, [next]})
     assert {:ok, 0} = catalog(ctx, {:delta, s, [next]})
-    assert {:ok, %{turns: [^first, second]}} = catalog(ctx, {:details, task, 0, 10})
+    assert {:ok, %{turns: [second, ^first]}} = catalog(ctx, {:details, task, nil, 10})
     assert second.seq == 2 and second.source == "ide"
     assert second.turn_ref != first.turn_ref and second.previous_ref == first.turn_ref
     assert {:ok, []} = MachineStore.operation({:journal, {:pending, s.home}}, server: ctx.store)
@@ -187,7 +187,7 @@ defmodule FermixCore.Coding.CatalogTest do
     assert observe.(1) == "prompt-1"
     assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
     assert {:ok, %{rows: [task]}} = catalog(ctx, {:list, s, %{}})
-    assert {:ok, %{turns: [%{turn_id: turn}]}} = catalog(ctx, {:details, task, 0, 10})
+    assert {:ok, %{turns: [%{turn_id: turn}]}} = catalog(ctx, {:details, task, nil, 10})
 
     tool_stop = [%{type: "text", text: "[Request interrupted by user for tool use]"}]
 
@@ -198,7 +198,7 @@ defmodule FermixCore.Coding.CatalogTest do
     )
 
     seen = observe.(2)
-    assert {:ok, %{turns: [%{turn_id: ^turn}]}} = catalog(ctx, {:details, task, 0, 10})
+    assert {:ok, %{turns: [%{turn_id: ^turn}]}} = catalog(ctx, {:details, task, nil, 10})
     assert seen == "prompt-1"
   end
 
@@ -603,11 +603,11 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, 1} = catalog(ctx, {:delta, s, [row]})
     assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
     assert {:ok, %{rows: [task]}} = catalog(ctx, {:list, s, %{}})
-    assert {:ok, %{turns: [initial]}} = catalog(ctx, {:details, task, 0, 10})
+    assert {:ok, %{turns: [initial]}} = catalog(ctx, {:details, task, nil, 10})
 
     more = %{row | stamp: "123:103:11", updated_at: 13}
     assert {:ok, 0} = catalog(ctx, {:delta, s, [more]})
-    assert {:ok, %{turns: [current]}} = catalog(ctx, {:details, task, 0, 10})
+    assert {:ok, %{turns: [current]}} = catalog(ctx, {:details, task, nil, 10})
     assert current.turn_id == initial.turn_id
     assert current.turn_ref == nil and current.status == "observed"
 
@@ -617,7 +617,7 @@ defmodule FermixCore.Coding.CatalogTest do
     refute inspect(current) =~ "123:103"
     proof = Map.put(more, :native_turn, "verified-now")
     assert {:ok, 1} = catalog(ctx, {:delta, s, [proof]})
-    assert {:ok, %{turns: [verified]}} = catalog(ctx, {:details, task, 0, 10})
+    assert {:ok, %{turns: [verified]}} = catalog(ctx, {:details, task, nil, 10})
     assert verified.turn_id == initial.turn_id and is_binary(verified.turn_ref)
   end
 

@@ -715,6 +715,20 @@ defmodule FermixCore.Coding.ProtocolTest do
 
     assert {:error, :invalid_field} =
              Protocol.validate(Map.put(history, "cursor", String.duplicate("a", 1025)))
+
+    asked = Map.delete(history, "cursor")
+
+    for {type, key, good, bad} <- [
+          {"coding_details", "before_seq", 1, 0},
+          {"coding_details", "before_seq", 9, "9"}
+        ] do
+      request = Map.put(asked, "type", type)
+      assert :ok = Protocol.validate(Map.put(request, key, good))
+      assert {:error, :invalid_field} = Protocol.validate(Map.put(request, key, bad))
+    end
+
+    details = Map.merge(asked, %{"type" => "coding_details", "after_seq" => 0})
+    assert {:error, :unknown_field} = Protocol.validate(details)
   end
 
   test "a continuation carries an exact task, no provider or folder choice" do

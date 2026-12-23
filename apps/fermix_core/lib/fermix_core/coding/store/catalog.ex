@@ -378,7 +378,10 @@ defmodule FermixCore.Coding.Store.Catalog do
     DB.in_transaction(conn, fn -> grant(conn, s, id, rev) end)
   end
 
-  def execute(conn, {:details, task, after_seq, limit}) when is_map(task) and limit in 1..50 do
+  # Newest first, before the turn `before_seq` names, the newest of all
+  # without one.
+  def execute(conn, {:details, task, before_seq, limit})
+      when is_map(task) and (is_nil(before_seq) or is_integer(before_seq)) and limit in 1..50 do
     sql = """
     SELECT v.seq,v.turn_id,v.intent,h.role,h.vendor,v.status,v.requested_model,
       #{ModelLabels.sql("h.vendor", "v.requested_model")},v.observed_model,
@@ -387,10 +390,11 @@ defmodule FermixCore.Coding.Store.Catalog do
       CASE WHEN v.intent='external' THEN v.actor ELSE 'code' END,v.cursor_start,
       CASE WHEN v.native_turn IS NOT NULL THEN v.cursor_end END
       FROM coding_turns v JOIN coding_threads h ON h.thread_id=v.thread_id
-    WHERE v.task_id=? AND v.seq>? AND v.ended_at IS NOT NULL ORDER BY v.seq LIMIT ?
+    WHERE v.task_id=?1 AND (?2 IS NULL OR v.seq<?2) AND v.ended_at IS NOT NULL
+    ORDER BY v.seq DESC LIMIT ?3
     """
 
-    with {:ok, rows} <- DB.query_all(conn, sql, [task.task_id, after_seq, min(limit, 25)]) do
+    with {:ok, rows} <- DB.query_all(conn, sql, [task.task_id, before_seq, min(limit, 25)]) do
       turns =
         for [
               seq,

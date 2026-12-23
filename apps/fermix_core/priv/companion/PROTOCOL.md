@@ -2622,8 +2622,11 @@ the current view and an explicit history page. Only
 the desktop receives public summaries or live usage. No raw reasoning
 content or signature is forwarded.
 
-`coding_details` returns up to 25 settled turns and observed intervals
-in increasing sequence after `after_seq`. It includes the source,
+`coding_details` returns up to 25 settled turns and observed intervals,
+newest first. Its first page holds the newest, and `before_seq`, the lowest
+`seq` of a page, reads the ones before. A turn that ends, or an entry that
+changes, after a page was read is on the first page read again, in its place
+by `seq`. An entry includes the source,
 requested and observed models, outcome, timestamps and the last reported
 usage snapshot, where available. Group `coding_history` items with the
 matching opaque `turn_ref`. An entry can carry `previous_ref` for the

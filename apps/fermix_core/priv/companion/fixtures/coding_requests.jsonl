@@ -35,7 +35,7 @@
 {"type":"coding_project_detach","coding_v":1,"request_id":"request_34","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","project_id":"project_id_01","folder_id":"folder_id_01"}
 {"type":"coding_project_remove","coding_v":1,"request_id":"request_35","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","project_id":"project_id_01"}
 {"type":"coding_update","coding_v":1,"request_id":"request_36","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","task_id":"task_id_01","title":"title_01","pinned":true,"archived":false,"project_id":"project_id_01","project_revision":1}
-{"type":"coding_details","coding_v":1,"request_id":"request_37","executor_id":"studio_02","binding_revision":1,"task_id":"task_id_01","after_seq":0,"limit":50}
+{"type":"coding_details","coding_v":1,"request_id":"request_37","executor_id":"studio_02","binding_revision":1,"task_id":"task_id_01","before_seq":1,"limit":50}
 {"type":"coding_dictation_begin","coding_v":1,"request_id":"request_38","executor_id":"studio_02","binding_revision":1,"expected_rev":0,"action_window":"action_window_01","draft_id":"draft_id_01","draft_revision":1,"size":8192,"mime":"audio/wav","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
 {"type":"coding_dictation_chunk","coding_v":1,"request_id":"request_39","executor_id":"studio_02","binding_revision":1,"upload_id":"upload_id_01","offset":0,"data":"AAEC","action_window":"action_window_01"}
 {"type":"coding_dictation_finish","coding_v":1,"request_id":"request_40","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","upload_id":"upload_id_01"}

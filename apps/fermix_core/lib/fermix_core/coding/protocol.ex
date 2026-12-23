@@ -688,6 +688,8 @@ defmodule FermixCore.Coding.Protocol do
   defp valid?({key, n}) when key in ["after_seq", "through_seq"],
     do: n in 0..9_007_199_254_740_991
 
+  defp valid?({"before_seq", n}), do: n in 1..9_007_199_254_740_991
+
   defp valid?({"answers", answers}) when is_list(answers) and length(answers) in 1..12 do
     Enum.all?(answers, &answer?/1) and
       length(Enum.uniq_by(answers, & &1["field_id"])) == length(answers)

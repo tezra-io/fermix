@@ -295,14 +295,54 @@ defmodule FermixCore.Coding.JournalTest do
     assert {:ok, 1} = machine(ctx, {:catalog, {:delta, source, [other]}})
     assert {:ok, %{holder: "external", revision: external} = state} = open.()
 
-    assert {:ok, %{turns: [managed, outside]}} =
-             machine(ctx, {:catalog, {:details, state, 0, 10}})
+    assert {:ok, %{turns: [outside, managed]}} =
+             machine(ctx, {:catalog, {:details, state, nil, 10}})
 
     assert managed.source == "code" and managed.status == "completed"
     assert outside.source == "cli" and outside.intent == "external"
     assert outside.previous_ref == managed.turn_ref and is_binary(managed.turn_ref)
     refute inspect([managed, outside]) =~ "owned-turn"
     assert external > completed
+  end
+
+  # One turn of the session `claim` names, which its CLI calls `native`.
+  defp native_turn(ctx, claim, native, model) do
+    assert {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, claim}})
+    generation = r.generation
+    assert {:ok, :dispatching} = machine(ctx, {:dispatch, r.thread_id, generation, "worker", 123})
+    change = &machine(ctx, {:turn, {:transition, r, &1}})
+    assert {:ok, :running} = change.({:bound, "native", nil, nil, %{}})
+    assert {:ok, :observed} = change.({:observed, native, model})
+    r
+  end
+
+  defp settled(ctx, r, outcome) do
+    assert {:ok, :reaped} = machine(ctx, {:reaped, r.thread_id, r.generation, "worker", 123})
+    assert {:ok, _} = machine(ctx, {:turn, {:settle, r, outcome, :release}})
+  end
+
+  test "turn history reads newest first, and a turn that ends later is on its first page", ctx do
+    details = fn before, limit ->
+      page = {:details, %{task_id: "task", revision: 1}, before, limit}
+      assert {:ok, %{turns: turns}} = machine(ctx, {:catalog, page})
+      Enum.map(turns, &{&1.seq, &1.status})
+    end
+
+    settled(ctx, native_turn(ctx, ctx.claim, "one", nil), "completed")
+    source = Map.merge(ctx.claim, %{vendor: "codex", generation: "profile"})
+    assert {:ok, %{revision: rev}} = machine(ctx, {:catalog, {:open, source, "task"}})
+    next = %{turn_id: "turn2", request_id: "req2", generation: "lease_2", expected_rev: rev}
+
+    second =
+      native_turn(ctx, Map.merge(ctx.claim, Map.put(next, :action, "continue")), "two", nil)
+
+    # A turn that runs has no entry yet.
+    assert details.(nil, 10) == [{1, "completed"}]
+    settled(ctx, second, "failed")
+    assert details.(nil, 10) == [{2, "failed"}, {1, "completed"}]
+    assert details.(nil, 1) == [{2, "failed"}]
+    assert details.(2, 10) == [{1, "completed"}]
+    assert details.(1, 10) == []
   end
 
   @session "5f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f"
@@ -370,7 +410,7 @@ defmodule FermixCore.Coding.JournalTest do
     assert can_continue?(state)
 
     assert {:ok, %{turns: [%{intent: "start"}]}} =
-             machine(ctx, {:catalog, {:details, task, 0, 10}})
+             machine(ctx, {:catalog, {:details, task, nil, 10}})
 
     # A terminal at its prompt holds the session and works in none of it;
     # once it works there, the session waits for it.
