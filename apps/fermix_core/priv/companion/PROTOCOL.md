@@ -2462,7 +2462,15 @@ seconds. An options read and a Send take its last ready answer
 while the sign-in file and the Codex program on that computer are unchanged,
 and ask again once either changed, once a turn or a check found Codex signed
 out, or when no file holds the sign-in. `coding_check`, `coding_refresh`
-and `coding_continue` always ask, and Claude Code is always asked. When Codex is asked, its account and
+and `coding_continue` always ask, and Claude Code is always asked.
+`coding_refresh` and `coding_continue` ask both agents at the same time.
+What one finds counts at once, whatever the other does: its sessions reach
+the list as row changes while the other is still asked. The reply names
+both. An agent whose check did not finish, or whose answer the computer
+could not take in, reads `worker_unavailable` there, which says nothing of
+its sign-in, and only a request that took in no answer at all is an error.
+So send `coding_list` beside `coding_refresh`, never after it.
+When Codex is asked, its account and
 each page of its models may take up to 30 seconds. A request that may ask
 an agent (`coding_continue`, `coding_check`, `coding_refresh`,
 `coding_options`, `coding_permission`, `coding_turn`) can take up to 330

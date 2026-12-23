@@ -132,6 +132,106 @@ defmodule FermixCore.Coding.ServiceTest do
     assert {:ok, %{"continued" => true}} = Service.call(scope, op)
   end
 
+  # What each agent's check does in a refresh: an answer, or a function run in
+  # the check's own process.
+  defp refreshed(ctx, checks, opts \\ []) do
+    {scope, hello} = open(ctx, ctx.identity)
+    first(scope, hello)
+    assert_receive {:discovery, %{vendor: "codex"}}
+
+    check = fn vendor, _ ->
+      case Map.fetch!(checks, vendor) do
+        found when is_map(found) -> Map.put(found, :vendor, vendor)
+        run when is_function(run, 0) -> run.()
+      end
+    end
+
+    scope = %{scope | opts: Keyword.merge(scope.opts, [check: check] ++ opts)}
+    Task.async(fn -> Service.call(scope, request(scope, "coding_refresh")) end)
+  end
+
+  @ready %{ready: true, state: :ready, account_id: "account"}
+
+  test "a refresh asks both agents at once, and what one answers waits for no other", ctx do
+    test = self()
+
+    waits = fn ->
+      send(test, {:asked, self()})
+      receive do: (:answer -> Map.put(@ready, :vendor, "codex"))
+    end
+
+    refresh = refreshed(ctx, %{"codex" => waits, "claude" => @ready})
+    assert_receive {:asked, codex}
+    # Claude Code's sessions are read while Codex has yet to answer.
+    assert_receive {:discovery, %{vendor: "claude"}}
+    assert Process.alive?(refresh.pid)
+    send(codex, :answer)
+    assert {:ok, %{"agents" => agents}} = Task.await(refresh, 10_000)
+
+    assert for(a <- agents, do: {a["vendor"], a["state"], a["ready"]}) ==
+             [{"claude", "ready", true}, {"codex", "ready", true}]
+  end
+
+  @tag :capture_log
+  test "an agent whose check fails or passes its bound is unread; the other's answer stands",
+       ctx do
+    checks = [
+      {fn -> exit(:lost) end, []},
+      {fn -> receive do: (:never -> :ok) end, [agent_check_ms: 50]}
+    ]
+
+    for {codex, opts} <- checks do
+      refresh = refreshed(ctx, %{"codex" => codex, "claude" => @ready}, opts)
+      assert {:ok, %{"agents" => [claude, codex]}} = Task.await(refresh, 10_000)
+      assert_receive {:discovery, %{vendor: "claude"}}
+      assert %{"vendor" => "claude", "ready" => true, "state" => "ready"} = claude
+      refute Map.has_key?(claude, "account_id")
+
+      assert codex == %{
+               "vendor" => "codex",
+               "ready" => false,
+               "state" => "worker_unavailable",
+               "recovery" => nil
+             }
+
+      # An unfinished check proves nothing: Codex's sessions stay watched.
+      assert %{status: _} = Index.status(ctx.opts[:index])[{home(ctx), "main", "codex"}]
+    end
+  end
+
+  defp home(ctx) do
+    assert {:ok, home} = Repo.coding(:home_id, server: ctx.opts[:repo])
+    home
+  end
+
+  defmodule RefusingIndex do
+    # An index whose store takes in the agents `refused` does not name.
+    use GenServer
+    def start_link(refused), do: GenServer.start_link(__MODULE__, refused)
+    def init(refused), do: {:ok, refused}
+
+    def handle_call({:activate, %{vendor: vendor}}, _from, refused) do
+      answer = if vendor in refused, do: {:error, {:store_unavailable, :full}}, else: :ok
+      {:reply, answer, refused}
+    end
+  end
+
+  @tag :capture_log
+  test "an agent Code cannot take in is unread, and only a refresh none came of is an error",
+       ctx do
+    both = %{"codex" => @ready, "claude" => @ready}
+    index = start_supervised!({RefusingIndex, ["codex"]}, id: :one)
+    assert {:ok, %{"agents" => agents}} = Task.await(refreshed(ctx, both, index: index), 10_000)
+
+    assert for(a <- agents, do: {a["vendor"], a["state"]}) ==
+             [{"claude", "ready"}, {"codex", "worker_unavailable"}]
+
+    index = start_supervised!({RefusingIndex, ["codex", "claude"]}, id: :both)
+
+    assert {:error, {:store_unavailable, :full}} =
+             Task.await(refreshed(ctx, both, index: index), 10_000)
+  end
+
   test "status cannot manufacture a receipt for a missing or rejected route", ctx do
     {scope, hello} = open(ctx, ctx.identity)
     first(scope, hello)

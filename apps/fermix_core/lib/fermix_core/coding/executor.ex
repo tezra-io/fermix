@@ -77,12 +77,15 @@ defmodule FermixCore.Coding.Executor do
     :activity,
     :git
   ]
+  @agents ~w(claude codex)
+  # Past every limit an agent's check has of its own (`Host.check/2`).
+  @agent_check_ms 90_000
   # What a line keeps for the envelope and the home's own facts about a row.
   @envelope_bytes 16_384
 
   @spec call(map(), map()) :: {:ok, map()} | {:error, term()}
   def call(scope, %{"type" => "coding_continue"}) do
-    with {:ok, agents} <- activate(scope, ~w(codex claude)) do
+    with {:ok, agents} <- activate(scope, @agents) do
       {:ok, Map.put(facts(scope, agents), :continued, true)}
     end
   end
@@ -97,7 +100,7 @@ defmodule FermixCore.Coding.Executor do
 
   def call(scope, %{"type" => "coding_refresh"}) do
     with {:ok, _} <- MachineStore.operation(:recheck_fences, server: scope.store),
-         {:ok, agents} <- activate(scope, ~w(codex claude)),
+         {:ok, agents} <- activate(scope, @agents),
          do: {:ok, facts(scope, agents)}
   end
 
@@ -336,42 +339,65 @@ defmodule FermixCore.Coding.Executor do
     Map.merge(Capacity.facts(bytes), %{agents: agents, executor_id: scope.executor_id})
   end
 
-  # The owner's own check always asks the CLI, whatever answer is kept.
+  # Each agent is asked in a process of its own, which takes in what that agent
+  # answers, so neither waits for the other or loses to its fault. The reply
+  # says every agent asked; it is an error only once no answer was taken in.
   defp activate(scope, vendors) do
-    opts = Keyword.get(scope.opts, :vendor_opts, [])
+    supervisor = Keyword.get(scope.opts, :task_supervisor, FermixCore.TaskSupervisor)
 
-    results =
-      for v <- vendors do
-        {scope.home, scope.owner, v}
-        |> AccountCheck.ask(opts, scope.opts)
-        |> Challenge.surface(scope.opts)
-      end
+    opts = [
+      timeout: Keyword.get(scope.opts, :agent_check_ms, @agent_check_ms),
+      on_timeout: :kill_task,
+      max_concurrency: length(vendors)
+    ]
 
-    if scope.authorized?.() do
-      Enum.reduce_while(results, {:ok, []}, fn info, {:ok, all} ->
-        activate_profile(scope, info, all)
-      end)
-    else
-      {:error, :not_authorized}
+    taken =
+      supervisor
+      |> Task.Supervisor.async_stream_nolink(vendors, &taken_in(scope, &1), opts)
+      |> Enum.zip_with(vendors, &answer/2)
+
+    faults = for {:error, reason, _unread} <- taken, do: reason
+
+    cond do
+      not scope.authorized?.() -> {:error, :not_authorized}
+      faults != [] and length(faults) == length(taken) -> {:error, hd(faults)}
+      true -> {:ok, Enum.map(taken, &elem(&1, tuple_size(&1) - 1))}
     end
+  end
+
+  # The owner's own check always asks the CLI, whatever answer is kept.
+  defp taken_in(scope, vendor) do
+    info =
+      {scope.home, scope.owner, vendor}
+      |> AccountCheck.ask(Keyword.get(scope.opts, :vendor_opts, []), scope.opts)
+      |> Challenge.surface(scope.opts)
+
+    if scope.authorized?.(),
+      do: {record(scope, info), Map.delete(info, :account_id)},
+      else: {{:error, :not_authorized}, info}
+  end
+
+  defp answer({:ok, {:ok, info}}, _vendor), do: {:ok, info}
+
+  defp answer({:ok, {{:error, reason}, _info}}, vendor),
+    do: {:error, reason, unread(vendor, reason)}
+
+  defp answer({:exit, reason}, vendor), do: {:ok, unread(vendor, reason)}
+
+  # A check that ended without an answer, or one whose answer Code could not
+  # take in, says nothing of the sign-in.
+  defp unread(vendor, reason) do
+    Logger.warning("Code could not take in its check of #{vendor}: #{inspect(reason)}")
+    %{vendor: vendor, state: :worker_unavailable, ready: false, recovery: nil}
   end
 
   # Code follows whatever account the CLI is signed in to; which one stays
   # on this computer, for its sign-in alerts (`Store.LoginStatus`).
-  defp activate_profile(scope, %{ready: true, account_id: _} = info, all) do
-    case accept(scope, info) do
-      :ok -> {:cont, {:ok, [Map.delete(info, :account_id) | all]}}
-      {:error, why} -> {:halt, {:error, why}}
-    end
-  end
+  defp record(scope, %{ready: true, account_id: _} = info), do: accept(scope, info)
 
-  defp activate_profile(scope, info, all) do
+  defp record(scope, info) do
     key = {scope.home, scope.owner, info.vendor}
-
-    case Index.not_ready(key, info.state, Keyword.get(scope.opts, :index, Index)) do
-      :ok -> {:cont, {:ok, [info | all]}}
-      {:error, reason} -> {:halt, {:error, reason}}
-    end
+    Index.not_ready(key, info.state, Keyword.get(scope.opts, :index, Index))
   end
 
   defp accept(scope, info) do
