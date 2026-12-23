@@ -135,7 +135,20 @@ defmodule FermixCore.Coding.ClaudeHostTest do
     assert probed(%{}) == nil
   end
 
-  defp probed(applied) do
+  # The facts are kept in memory for as long as they hold, and an owner's
+  # settings may name a key: that they changed is all that is kept of them.
+  test "the settings probe tells one set of settings from another without holding them" do
+    env = &%{"env" => %{"SOME_API_KEY" => &1}}
+    [first, again, other] = for key <- ~w(key-one key-one key-two), do: probe(%{}, env.(key))
+    assert first == again
+    assert first.config != other.config
+    assert Map.delete(first, :config) == Map.delete(other, :config)
+    for facts <- [first, other], do: refute(inspect(facts) =~ "key-")
+  end
+
+  defp probed(applied), do: Map.fetch!(probe(applied, %{}), :ultracode)
+
+  defp probe(applied, effective) do
     home = SafeRm.make_tmp_dir!("code-claude-probe")
     on_exit(fn -> SafeRm.rm_rf!(home) end)
     cli = Path.join(home, "claude")
@@ -143,11 +156,12 @@ defmodule FermixCore.Coding.ClaudeHostTest do
     File.chmod!(cli, 0o700)
     applied = Map.merge(%{"model" => "meadow-5-2", "effort" => "low"}, applied)
     File.write!(Path.join(home, "applied"), Jason.encode!(applied))
+    File.write!(Path.join(home, "effective"), Jason.encode!(effective))
     worker = start_supervised!({WorkerManager, name: nil}, id: make_ref())
     opts = [worker: worker, home: home, user: "fixture", path: "/bin:/usr/bin"]
     opts = Keyword.put(opts, :claude_config_dir, Path.join(home, "claude-state"))
-    assert {:ok, facts} = ClaudeHost.probe(%{native_id: nil, cwd: home}, cli, opts)
-    Map.fetch!(facts, :ultracode)
+    assert {:ok, facts} = ClaudeHost.probe(%{cwd: home}, cli, opts)
+    facts
   end
 
   defp settings_script do
@@ -158,7 +172,7 @@ defmodule FermixCore.Coding.ClaudeHostTest do
       id=$(printf '%s' "$line" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
       case "$line" in
         *'"subtype":"initialize"'*) body='{"models":[],"current_permission_mode":"default"}' ;;
-        *'"subtype":"get_settings"'*) body=$(printf '{"applied":%s,"effective":{}}' "$(cat "$HOME/applied")") ;;
+        *'"subtype":"get_settings"'*) body=$(printf '{"applied":%s,"effective":%s}' "$(cat "$HOME/applied")" "$(cat "$HOME/effective")") ;;
       esac
       printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":%s}}\n' "$id" "$body"
     done

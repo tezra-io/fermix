@@ -7,11 +7,13 @@ defmodule FermixCore.Coding.Executor.Options do
   """
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.Activity
+  alias FermixCore.Coding.Executor.AgentFacts
   alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.Permissions
   alias FermixCore.Coding.Executor.Provider
+  alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.ModelLabels
   alias FermixCore.Harness.MachineStore
@@ -32,10 +34,10 @@ defmodule FermixCore.Coding.Executor.Options do
 
   # A linked computer stops a request at its deadline (`Computers.Invocation`,
   # 30 s unless the home names one). One that may ask the CLI covers a whole
-  # Send with each wait at its limit: the CLI's version (5 s), the account
-  # check (45 s) and the settings probe with its model list on one page
-  # (85 s), all twice when a kept session must unload in between (30 s),
-  # then the store.
+  # Send with nothing kept and each wait at its limit: the account check
+  # (45 s), its version asked beside it, and the settings probe with its model
+  # list on one page (65 s), both twice when a kept session must unload in
+  # between (30 s), then the store.
   @deadline_ms 330_000
 
   @doc "The deadline a home gives a request that may ask the CLI on a linked computer."
@@ -98,7 +100,8 @@ defmodule FermixCore.Coding.Executor.Options do
   @spec prepare(map(), map(), map()) ::
           {:ok, map(), map(), String.t() | nil} | {:error, term()}
   def prepare(t, req, s) when is_map(t) and is_map(req) and is_map(s) do
-    with {:ok, info} <- look(s, t),
+    with :ok <- resumable(s, t),
+         {:ok, info} <- look(s, t),
          :ok <- fresh(info.view, req),
          {:ok, p} <- permission(info.view, req["permission_id"]),
          {:ok, model, effort} <- selection(info, req),
@@ -116,6 +119,17 @@ defmodule FermixCore.Coding.Executor.Options do
            do: {:ok, plan, info.host, info.login}
     end
   end
+
+  # Claude Code resumes a session from its transcript: with none this computer
+  # can confirm, nothing starts. Codex confirms a thread as it resumes it.
+  defp resumable(s, %{agent: "claude", native_id: id} = t) when is_binary(id) do
+    case Transcript.resolve(t, vendor_opts(s)) do
+      {:ok, _path} -> :ok
+      {:error, _reason} -> {:error, :resume_unconfirmed}
+    end
+  end
+
+  defp resumable(_s, _t), do: :ok
 
   @doc "The options a vendor CLI of scope `s` runs with: its vendor settings and the scope's worker."
   @spec vendor_opts(map()) :: keyword()
@@ -272,10 +286,10 @@ defmodule FermixCore.Coding.Executor.Options do
   defp renamed(s, _sessions), do: Activity.announce(s, {:coding_index, s.executor_id})
 
   # A session Fermix keeps loaded runs its next turn in the process these
-  # facts describe, so no settings probe starts another one, but only while
-  # the project's settings and the CLI's account are the ones it loaded
-  # with: a Send on any other unloads it and loads afresh (`Execution`), so
-  # the facts that key the options are the ones that load reads.
+  # facts describe, so they are that process's own, but only while the
+  # project's settings and the CLI's account are the ones it loaded with: a
+  # Send on any other unloads it and loads afresh (`Execution`), so the facts
+  # that key the options are the ones that load reads.
   defp agent_facts(s, t, {login, fingerprint}, opts) do
     account = login[:account_id]
 
@@ -284,8 +298,8 @@ defmodule FermixCore.Coding.Executor.Options do
         {:ok, host}
 
       _ ->
-        inspect_agent = Keyword.get(s.opts, :inspect_agent, &Provider.inspect_agent/2)
-        inspect_agent.(Map.put(t, :cli_version, login[:version]), opts)
+        now = %{account_id: account, cli_version: login[:version], fingerprint: fingerprint}
+        AgentFacts.current(s, Map.merge(t, now), opts)
     end
   end
 

@@ -1,0 +1,209 @@
+defmodule FermixCore.Coding.Executor.AgentFacts do
+  @moduledoc """
+  The one owner of what each coding CLI last said of itself in a folder: its
+  models, the permissions and settings in effect there and the policy over
+  them (`Provider.inspect_agent/2`). Asking starts the CLI, so an options read
+  and a Send take the last answer for as long as everything it was read from is
+  unchanged: the program and its version, the account it is signed in to, the
+  owner's and the administrator's settings files, the project's settings and
+  the folder (`key/3`). The key is taken before the CLI is asked, so what
+  changes meanwhile never reads as this answer's.
+
+  Some of what an answer rests on shows in no file, such as the models OpenAI
+  or Anthropic offers the account. An answer older than ten minutes is still
+  given, and asked for again behind it; when the CLI then says something else,
+  the owner's connections hear `coding_options`. Nothing is read with nobody
+  asking.
+
+  The process never waits for a CLI: each read is a task, one per key however
+  many ask, and only an answer is kept, never a failure. Answers live in memory
+  alone, at most `@most` of them, the one asked for longest ago going first.
+  A turn the CLI refused for what an answer said drops them (`forget/2`).
+
+  `opts` takes `:agent_facts` (this process), `:inspect_agent`
+  (`Provider.inspect_agent/2`) and `:profile_mark` (`Host.mark/2` of the program asked).
+  """
+  use GenServer
+  require Logger
+
+  alias FermixCore.Coding.Executor.Activity
+  alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.Host
+  alias FermixCore.Coding.Executor.Provider
+  alias FermixCore.Coding.Executor.Watcher
+  alias FermixCore.Harness.Vendors
+
+  @fresh_s 600
+  @most 32
+
+  @spec start_link(keyword()) :: GenServer.on_start()
+  def start_link(opts) when is_list(opts),
+    do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
+
+  @doc """
+  What the CLI of `t` says of itself in its folder: the kept answer, or a new
+  one. `t` carries the account it is signed in to and the version found with it
+  (`:account_id`, `:cli_version`), and the digest of its project's settings
+  (`:fingerprint`). The CLI is asked about the folder alone, so no session's own
+  state is ever kept with the answer.
+  """
+  @spec current(map(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def current(%{opts: opts} = s, %{agent: agent} = t, vendor_opts)
+      when agent in ["codex", "claude"] and is_list(opts) and is_list(vendor_opts) do
+    key = key(s, t, vendor_opts)
+    inspect_agent = Keyword.get(opts, :inspect_agent, &Provider.inspect_agent/2)
+    task = Map.take(t, [:agent, :folder_id, :root, :cwd, :cli_version])
+    read = fn -> inspect_agent.(task, vendor_opts) end
+    GenServer.call(server(opts), {:current, key, read, opts[:registry]}, :infinity)
+  end
+
+  @doc "Drops every answer of `{home, owner, agent}`: the CLI no longer runs what one of them offered."
+  @spec forget({String.t(), String.t(), String.t()}, keyword()) :: :ok
+  def forget({home, owner, agent} = whose, opts)
+      when is_binary(home) and is_binary(owner) and is_binary(agent) and is_list(opts),
+      do: GenServer.cast(server(opts), {:forget, whose})
+
+  defp server(opts), do: Keyword.get(opts, :agent_facts, __MODULE__)
+
+  # Everything the CLI reads for its answer that shows a change here. The
+  # profile's mark holds the program, the sign-in file and, for Claude Code,
+  # the owner's settings.
+  defp key(s, t, vendor_opts) do
+    source = Watcher.source(%{vendor: t.agent}, vendor_opts)
+    mark = Keyword.get(s.opts, :profile_mark, &Host.mark(&1, vendor_opts))
+    files = Vendors.settings_files(t.agent, vendor_opts) ++ shared(t)
+
+    %{
+      whose: {s.home, s.owner, t.agent},
+      executor_id: s.executor_id,
+      folder_id: t.folder_id,
+      folder: {t.root, t.cwd},
+      profile: {source.dir, mark.(source)},
+      version: t.cli_version,
+      account: t.account_id,
+      project: t.fingerprint,
+      settings: for(file <- files, do: {file, Host.stamp(file)})
+    }
+  end
+
+  # A linked worktree's personal project settings are its main checkout's,
+  # which no fingerprint of the worktree's own files covers.
+  defp shared(%{agent: "claude", root: root}) do
+    case Folders.main_checkout(root) do
+      nil -> []
+      main -> [Path.join(main, ".claude/settings.local.json")]
+    end
+  end
+
+  defp shared(_codex), do: []
+
+  @impl true
+  def init(opts) do
+    {:ok,
+     %{
+       kept: %{},
+       reads: %{},
+       asked: 0,
+       now: Keyword.get(opts, :now, fn -> System.os_time(:second) end),
+       task_supervisor: Keyword.get(opts, :task_supervisor, FermixCore.TaskSupervisor)
+     }}
+  end
+
+  @impl true
+  def handle_call({:current, key, read, registry}, from, state) do
+    case state.kept do
+      %{^key => answer} ->
+        state = %{state | asked: state.asked + 1}
+        state = put_in(state.kept[key].asked, state.asked)
+
+        state =
+          if fresh?(answer, state.now.()), do: state, else: reading(state, key, read, registry)
+
+        {:reply, {:ok, answer.facts}, state}
+
+      _ ->
+        {:noreply, state |> reading(key, read, registry) |> waiting(key, from)}
+    end
+  end
+
+  @impl true
+  def handle_cast({:forget, whose}, state) do
+    kept = Map.reject(state.kept, fn {key, _} -> key.whose == whose end)
+
+    reads =
+      Map.new(state.reads, fn
+        {ref, %{key: %{whose: ^whose}} = read} -> {ref, %{read | key: nil}}
+        other -> other
+      end)
+
+    {:noreply, %{state | kept: kept, reads: reads}}
+  end
+
+  @impl true
+  def handle_info({ref, result}, state) when is_map_key(state.reads, ref) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, finished(state, ref, result)}
+  end
+
+  def handle_info({:DOWN, ref, :process, _, reason}, state) when is_map_key(state.reads, ref) do
+    Logger.warning("Coding agent facts were not read, their reader stopped: #{word(reason)}")
+    {:noreply, finished(state, ref, {:error, :operation_failed})}
+  end
+
+  def handle_info(_other, state), do: {:noreply, state}
+
+  # A crash's own report names what it was; its terms may hold the CLI's output.
+  defp word(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp word(_crash), do: "it crashed"
+
+  # A clock set back leaves an answer from the future, which is no fresher.
+  defp fresh?(%{read_at: at}, now), do: (now - at) in 0..@fresh_s
+
+  # One read per key: whoever asks while one is under way waits for that one.
+  defp reading(state, key, read, registry) do
+    if Enum.any?(state.reads, fn {_, under_way} -> under_way.key == key end) do
+      state
+    else
+      task = Task.Supervisor.async_nolink(state.task_supervisor, read)
+      put_in(state.reads[task.ref], %{key: key, registry: registry, waiting: []})
+    end
+  end
+
+  defp waiting(state, key, from) do
+    {ref, read} = Enum.find(state.reads, fn {_, read} -> read.key == key end)
+    put_in(state.reads[ref], %{read | waiting: [from | read.waiting]})
+  end
+
+  defp finished(state, ref, result) do
+    {read, reads} = Map.pop(state.reads, ref)
+    Enum.each(read.waiting, &GenServer.reply(&1, result))
+    settled(%{state | reads: reads}, read, result)
+  end
+
+  # Forgotten while it was read, so it may be what the CLI just refused.
+  defp settled(state, %{key: nil}, _result), do: state
+  defp settled(state, _read, {:error, _reason}), do: state
+
+  defp settled(state, %{key: key} = read, {:ok, facts}) do
+    :ok = tell(state.kept[key], facts, read)
+    asked = state.asked + 1
+    answer = %{facts: facts, read_at: state.now.(), asked: asked}
+    %{state | asked: asked, kept: state.kept |> Map.put(key, answer) |> bounded()}
+  end
+
+  defp tell(nil, _facts, _read), do: :ok
+  defp tell(%{facts: facts}, facts, _read), do: :ok
+
+  defp tell(_given, _facts, %{key: key, registry: registry}) do
+    {home, owner, agent} = key.whose
+    scope = %{home: home, owner: owner, opts: if(registry, do: [registry: registry], else: [])}
+    Activity.announce(scope, {:coding_options, key.executor_id, agent, key.folder_id})
+  end
+
+  defp bounded(kept) when map_size(kept) <= @most, do: kept
+
+  defp bounded(kept) do
+    {oldest, _} = Enum.min_by(kept, fn {_, answer} -> answer.asked end)
+    Map.delete(kept, oldest)
+  end
+end

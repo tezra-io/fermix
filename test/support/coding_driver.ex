@@ -1,6 +1,7 @@
 defmodule FermixTestSupport.CodingDriver do
   @moduledoc "Disposable execution computer with a real worker and a deterministic native event stream."
   import ExUnit.Callbacks, only: [start_supervised!: 1]
+  alias FermixCore.Coding.Executor.AgentFacts
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Protocol
@@ -25,6 +26,7 @@ defmodule FermixTestSupport.CodingDriver do
       )
 
     worker = start_supervised!({WorkerManager, name: nil})
+    agent_facts = start_supervised!({AgentFacts, name: nil})
 
     [
       registry: registry,
@@ -32,6 +34,7 @@ defmodule FermixTestSupport.CodingDriver do
       sessions: sessions,
       tails: tails,
       worker: worker,
+      agent_facts: agent_facts,
       prepare: &prepare/3,
       # No file holds the sign-in, so no check's answer is kept and none
       # reads the profile of the machine the test runs on.

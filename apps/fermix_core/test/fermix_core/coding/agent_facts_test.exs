@@ -1,0 +1,364 @@
+defmodule FermixCore.Coding.AgentFactsTest do
+  # The profile, the program and the administrator's files below are real
+  # files of a throwaway machine, so each change is noticed as in use.
+  use ExUnit.Case, async: true
+
+  alias FermixCore.Coding.Executor.AgentFacts
+  alias FermixCore.Sandbox.PathPolicy
+  alias FermixTestSupport.SafeRm
+
+  @fresh_s 600
+
+  setup do
+    tmp = SafeRm.make_tmp_dir!("agent-facts")
+    on_exit(fn -> SafeRm.rm_rf!(tmp) end)
+    {:ok, root} = PathPolicy.resolve_links(tmp)
+    for vendor <- ~w(codex claude), do: write(root, "bin/#{vendor}", "the first program")
+    registry = :"agent_facts_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    {:ok, _} = Registry.register(registry, {:index, "home", "main"}, :desktop)
+    clock = :atomics.new(1, [])
+    :atomics.put(clock, 1, 1_000)
+
+    server =
+      start_supervised!({AgentFacts, name: nil, now: fn -> :atomics.get(clock, 1) end})
+
+    said = start_supervised!({Agent, fn -> {:ok, facts("alpha")} end})
+    test = self()
+
+    inspect_agent = fn task, _opts ->
+      send(test, {:read, self(), task})
+      Agent.get(said, & &1)
+    end
+
+    scope = %{
+      home: "home",
+      owner: "main",
+      executor_id: "lab",
+      opts: [agent_facts: server, registry: registry, inspect_agent: inspect_agent]
+    }
+
+    vendor = [
+      find_executable: &Path.join([root, "bin", &1]),
+      codex_home: Path.join(root, "codex"),
+      claude_config_dir: Path.join(root, "claude"),
+      system_root: Path.join(root, "system"),
+      user: "wren"
+    ]
+
+    work = Path.join(root, "work")
+    File.mkdir_p!(Path.join(work, ".git"))
+    ctx = %{root: root, scope: scope, vendor: vendor, server: server, said: said, clock: clock}
+    Map.merge(ctx, %{codex: task("codex", work), claude: task("claude", work)})
+  end
+
+  defp facts(model), do: %{version: "1.2.3", models: [%{model: model}], config: %{}}
+
+  defp task(agent, dir) do
+    %{
+      agent: agent,
+      folder_id: "folder",
+      root: dir,
+      cwd: dir,
+      account_id: "wren@example.test",
+      cli_version: "1.2.3",
+      fingerprint: "project-1"
+    }
+  end
+
+  defp write(root, path, text) do
+    file = Path.join(root, path)
+    File.mkdir_p!(Path.dirname(file))
+    File.write!(file, text)
+  end
+
+  defp current(ctx, task), do: AgentFacts.current(ctx.scope, task, ctx.vendor)
+  defp say(ctx, answer), do: Agent.update(ctx.said, fn _ -> answer end)
+  defp later(ctx, seconds), do: :atomics.add(ctx.clock, 1, seconds)
+  defp reads(ctx), do: map_size(:sys.get_state(ctx.server).reads)
+
+  # The read a stale answer starts behind it has ended, its answer taken.
+  defp settled(ctx) do
+    assert_receive {:read, reader, _task}
+    ref = Process.monitor(reader)
+    assert_receive {:DOWN, ^ref, :process, ^reader, _}
+    assert reads(ctx) == 0
+  end
+
+  # A CLI that answers each read only once the test lets it.
+  defp held(ctx) do
+    test = self()
+
+    inspect_agent = fn task, _opts ->
+      send(test, {:read, self(), task})
+
+      receive do
+        {:answer, answer} -> answer
+      after
+        10_000 -> raise "the test never answered the read"
+      end
+    end
+
+    put_in(ctx.scope.opts[:inspect_agent], inspect_agent)
+  end
+
+  test "an answer is given again without asking the CLI", ctx do
+    for task <- [ctx.codex, ctx.claude] do
+      agent = task.agent
+      assert {:ok, %{models: [%{model: "alpha"}]}} = current(ctx, task)
+      assert_received {:read, _, %{agent: ^agent}}
+      say(ctx, {:ok, facts("beta")})
+      assert {:ok, %{models: [%{model: "alpha"}]}} = current(ctx, task)
+      refute_received {:read, _, _}
+      say(ctx, {:ok, facts("alpha")})
+    end
+  end
+
+  # One answer serves every session of its folder, so nothing of a session
+  # may reach the CLI that gives it.
+  test "the CLI is asked of the folder alone, whichever session asks", ctx do
+    session = Map.merge(ctx.codex, %{task_id: "t1", native_id: "native-1", model: "gamma"})
+    assert {:ok, _} = current(ctx, session)
+    assert_received {:read, _, asked}
+    assert Enum.sort(Map.keys(asked)) == ~w(agent cli_version cwd folder_id root)a
+    assert {:ok, _} = current(ctx, %{session | task_id: "t2", native_id: "native-2"})
+    refute_received {:read, _, _}
+  end
+
+  for {what, agent, path} <- [
+        {"the Codex program", :codex, "bin/codex"},
+        {"the Codex sign-in file", :codex, "codex/auth.json"},
+        {"the owner's Codex settings", :codex, "codex/config.toml"},
+        {"the machine's Codex settings", :codex, "system/etc/codex/config.toml"},
+        {"the managed Codex settings", :codex, "system/etc/codex/managed_config.toml"},
+        {"the Codex requirements", :codex, "system/etc/codex/requirements.toml"},
+        {"a Codex configuration profile", :codex,
+         "system/Library/Managed Preferences/com.openai.codex.plist"},
+        {"the user's Codex configuration profile", :codex,
+         "system/Library/Managed Preferences/wren/com.openai.codex.plist"},
+        {"the Claude Code program", :claude, "bin/claude"},
+        {"the Claude Code sign-in file", :claude, "claude/.credentials.json"},
+        {"the owner's Claude Code settings", :claude, "claude/settings.json"},
+        {"the settings Claude Code fetched", :claude, "claude/remote-settings.json"},
+        {"the managed Claude Code settings on a Mac", :claude,
+         "system/Library/Application Support/ClaudeCode/managed-settings.json"},
+        {"a managed Claude Code drop-in on a Mac", :claude,
+         "system/Library/Application Support/ClaudeCode/managed-settings.d/20-modes.json"},
+        {"the managed Claude Code settings on Linux", :claude,
+         "system/etc/claude-code/managed-settings.json"},
+        {"a managed Claude Code drop-in on Linux", :claude,
+         "system/etc/claude-code/managed-settings.d/20-modes.json"},
+        {"a Claude Code configuration profile", :claude,
+         "system/Library/Managed Preferences/com.anthropic.claudecode.plist"},
+        {"the user's Claude Code configuration profile", :claude,
+         "system/Library/Managed Preferences/wren/com.anthropic.claudecode.plist"}
+      ] do
+    test "a change of #{what} asks the CLI again, once", ctx do
+      task = ctx[unquote(agent)]
+      assert {:ok, _} = current(ctx, task)
+      assert_received {:read, _, _}
+      write(ctx.root, unquote(path), "something the first answer was not read from")
+      say(ctx, {:ok, facts("beta")})
+      assert {:ok, %{models: [%{model: "beta"}]}} = current(ctx, task)
+      assert_received {:read, _, _}
+      assert {:ok, _} = current(ctx, task)
+      refute_received {:read, _, _}
+    end
+  end
+
+  test "another account, version, project settings or folder asks the CLI again", ctx do
+    assert {:ok, _} = current(ctx, ctx.claude)
+    assert_received {:read, _, _}
+
+    for change <- [
+          %{account_id: "lark@example.test"},
+          %{cli_version: "1.2.4"},
+          %{fingerprint: "project-2"},
+          %{folder_id: "inner", cwd: Path.join(ctx.claude.cwd, "inner")}
+        ] do
+      assert {:ok, _} = current(ctx, Map.merge(ctx.claude, change))
+      assert_received {:read, _, _}
+    end
+
+    # The other owner's CLI is not this one's.
+    other = put_in(ctx.scope.owner, "guest")
+    assert {:ok, _} = current(other, ctx.claude)
+    assert_received {:read, _, _}
+
+    # Each is kept beside the first, which none of them replaced.
+    assert {:ok, _} = current(ctx, ctx.claude)
+    refute_received {:read, _, _}
+  end
+
+  # Claude Code keeps an "Always allow" given in a linked worktree in its main
+  # checkout, which no fingerprint of the worktree's own files covers.
+  test "a change of the main checkout's personal settings asks Claude Code again", ctx do
+    tree = Path.join(ctx.root, "tree")
+    metadata = Path.join(ctx.claude.root, ".git/worktrees/tree")
+    write(ctx.root, "tree/.git", "gitdir: #{metadata}\n")
+    write(metadata, "commondir", "../..\n")
+    write(metadata, "gitdir", "#{Path.join(tree, ".git")}\n")
+    task = %{ctx.claude | root: tree, cwd: tree}
+    assert {:ok, _} = current(ctx, task)
+    assert_received {:read, _, _}
+    write(ctx.root, "work/.claude/settings.local.json", ~s({"model":"other"}))
+    assert {:ok, _} = current(ctx, task)
+    assert_received {:read, _, _}
+    assert {:ok, _} = current(ctx, task)
+    refute_received {:read, _, _}
+  end
+
+  test "a failure is given and never kept", ctx do
+    for reason <- [:unverified_cli, :worker_unavailable] do
+      say(ctx, {:error, reason})
+      assert {:error, ^reason} = current(ctx, ctx.codex)
+      assert_received {:read, _, _}
+    end
+
+    say(ctx, {:ok, facts("alpha")})
+    assert {:ok, _} = current(ctx, ctx.codex)
+    assert_received {:read, _, _}
+  end
+
+  test "a read that crashes fails its askers and the next one asks again", ctx do
+    crashing = put_in(ctx.scope.opts[:inspect_agent], fn _, _ -> raise "no answer" end)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, :operation_failed} = current(crashing, ctx.codex)
+      end)
+
+    assert log =~ "Coding agent facts were not read, their reader stopped: it crashed"
+    assert {:ok, _} = current(ctx, ctx.codex)
+    assert_received {:read, _, _}
+  end
+
+  test "everyone who asks at once waits for one read, which outlives the first asker", ctx do
+    slow = held(ctx)
+    first = start_supervised!({Task, fn -> current(slow, ctx.codex) end}, id: :first)
+    assert_receive {:read, reader, _}
+    others = for _ <- 1..3, do: Task.async(fn -> current(slow, ctx.codex) end)
+    waiting(ctx, 4)
+    ref = Process.monitor(first)
+    :ok = stop_supervised(:first)
+    assert_receive {:DOWN, ^ref, :process, ^first, _}
+    send(reader, {:answer, {:ok, facts("alpha")}})
+    for asker <- others, do: assert({:ok, %{version: "1.2.3"}} = Task.await(asker, 10_000))
+    refute_received {:read, _, _}
+  end
+
+  # Until `n` askers wait for the one read under way.
+  defp waiting(ctx, n, left \\ 1_000)
+  defp waiting(_ctx, n, 0), do: flunk("#{n} askers never waited for one read")
+
+  defp waiting(ctx, n, left) do
+    case Map.values(:sys.get_state(ctx.server).reads) do
+      [%{waiting: askers}] when length(askers) == n ->
+        :ok
+
+      _ ->
+        Process.sleep(10)
+        waiting(ctx, n, left - 1)
+    end
+  end
+
+  test "an answer past ten minutes is given, and one that differs behind it is told once", ctx do
+    assert {:ok, given} = current(ctx, ctx.codex)
+    assert_received {:read, _, _}
+    say(ctx, {:ok, facts("beta")})
+
+    later(ctx, @fresh_s)
+    assert {:ok, ^given} = current(ctx, ctx.codex)
+    assert reads(ctx) == 0
+
+    later(ctx, 1)
+    assert {:ok, ^given} = current(ctx, ctx.codex)
+    settled(ctx)
+    assert_received {:coding_options, "lab", "codex", "folder"}
+
+    # It is what the next one is given, as new as any.
+    assert {:ok, %{models: [%{model: "beta"}]}} = current(ctx, ctx.codex)
+    assert reads(ctx) == 0
+    refute_received {:coding_options, _, _, _}
+  end
+
+  test "an old answer the CLI gives again tells no one, and is new again", ctx do
+    assert {:ok, given} = current(ctx, ctx.codex)
+    assert_received {:read, _, _}
+    later(ctx, @fresh_s + 1)
+    assert {:ok, ^given} = current(ctx, ctx.codex)
+    settled(ctx)
+    assert {:ok, ^given} = current(ctx, ctx.codex)
+    assert reads(ctx) == 0
+    refute_received {:coding_options, _, _, _}
+  end
+
+  test "an old answer is read again by one read however many ask, and stands when it fails",
+       ctx do
+    assert {:ok, given} = current(ctx, ctx.codex)
+    assert_received {:read, _, _}
+    later(ctx, @fresh_s + 1)
+    slow = held(ctx)
+    for _ <- 1..3, do: assert({:ok, ^given} = current(slow, ctx.codex))
+    assert reads(ctx) == 1
+    assert_receive {:read, reader, _}
+    ref = Process.monitor(reader)
+    send(reader, {:answer, {:error, :unverified_cli}})
+    assert_receive {:DOWN, ^ref, :process, ^reader, _}
+    refute_received {:coding_options, _, _, _}
+
+    # Still old, so whoever asks next has the CLI asked again.
+    assert {:ok, ^given} = current(ctx, ctx.codex)
+    settled(ctx)
+  end
+
+  # The computer's clock was set back: how old the answer is cannot be told.
+  test "an answer from the future is read again", ctx do
+    assert {:ok, given} = current(ctx, ctx.codex)
+    assert_received {:read, _, _}
+    later(ctx, -1)
+    assert {:ok, ^given} = current(ctx, ctx.codex)
+    settled(ctx)
+  end
+
+  test "answers of a CLI a turn proved wrong are dropped, one being read among them", ctx do
+    inner = %{ctx.codex | folder_id: "inner"}
+    assert {:ok, _} = current(ctx, ctx.codex)
+    assert {:ok, _} = current(ctx, ctx.claude)
+    assert_received {:read, _, _}
+    assert_received {:read, _, _}
+    slow = held(ctx)
+    asker = Task.async(fn -> current(slow, inner) end)
+    assert_receive {:read, reader, %{folder_id: "inner"}}
+
+    :ok = AgentFacts.forget({"home", "main", "codex"}, ctx.scope.opts)
+    # Its asker is still answered.
+    send(reader, {:answer, {:ok, facts("alpha")}})
+    assert {:ok, _} = Task.await(asker, 10_000)
+
+    for task <- [ctx.codex, inner] do
+      assert {:ok, _} = current(ctx, task)
+      assert_received {:read, _, _}
+    end
+
+    assert {:ok, _} = current(ctx, ctx.claude)
+    refute_received {:read, _, _}
+  end
+
+  test "at most 32 answers are kept, the one asked for longest ago going first", ctx do
+    folder = &%{ctx.codex | folder_id: "folder-#{&1}"}
+    for n <- 1..32, do: assert({:ok, _} = current(ctx, folder.(n)))
+    # The first is asked for again, so the second is the oldest.
+    assert {:ok, _} = current(ctx, folder.(1))
+    for _ <- 1..32, do: assert_received({:read, _, _})
+    refute_received {:read, _, _}
+
+    assert {:ok, _} = current(ctx, folder.(33))
+    assert_received {:read, _, _}
+    assert map_size(:sys.get_state(ctx.server).kept) == 32
+    assert {:ok, _} = current(ctx, folder.(1))
+    refute_received {:read, _, _}
+    assert {:ok, _} = current(ctx, folder.(2))
+    assert_received {:read, _, _}
+  end
+end

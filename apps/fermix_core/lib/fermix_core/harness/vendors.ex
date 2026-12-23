@@ -27,6 +27,9 @@ defmodule FermixCore.Harness.Vendors do
 
   @vendors ~w(codex claude)
   @version_timeout_ms 5_000
+  # Where an administrator's files for each CLI are, from the system's root.
+  @claude_managed ["Library/Application Support/ClaudeCode", "etc/claude-code"]
+  @codex_machine ~w(config.toml managed_config.toml requirements.toml)
 
   @type auth_state :: :authenticated | :unverified | :absent
 
@@ -249,6 +252,56 @@ defmodule FermixCore.Harness.Vendors do
 
     if File.regular?(file), do: file
   end
+
+  @doc """
+  The files `vendor`'s CLI reads its models, permission modes, effort and policy
+  from, besides its sign-in and the project's own (`Harness.VendorConfig`): the
+  owner's settings in its config dir, and what the machine's administrator set.
+  The paths of both macOS and Linux are named, whether or not a file is there,
+  so one that appears is a change; every `.json` in Claude Code's drop-in folder
+  is named too. Files the CLI rewrites in ordinary use (`.claude.json`, Codex's
+  model list) are not: they change with nothing chosen. Reads one directory.
+  Tests inject `:system_root`, the folder the machine's paths are under.
+  """
+  @spec settings_files(String.t(), keyword()) :: [Path.t()]
+  def settings_files("claude", opts) when is_list(opts) do
+    dir = claude_config_dir(opts)
+    machine = for at <- @claude_managed, do: system_path(at, opts)
+
+    [Path.join(dir, "settings.json"), Path.join(dir, "remote-settings.json")] ++
+      Enum.flat_map(machine, &[Path.join(&1, "managed-settings.json") | drop_ins(&1)]) ++
+      preferences("com.anthropic.claudecode.plist", opts)
+  end
+
+  def settings_files("codex", opts) when is_list(opts) do
+    [Path.join(codex_home(opts), "config.toml")] ++
+      for(name <- @codex_machine, do: system_path(Path.join("etc/codex", name), opts)) ++
+      preferences("com.openai.codex.plist", opts)
+  end
+
+  defp drop_ins(dir) do
+    folder = Path.join(dir, "managed-settings.d")
+
+    case File.ls(folder) do
+      {:ok, names} ->
+        for n <- Enum.sort(names), Path.extname(n) == ".json", do: Path.join(folder, n)
+
+      {:error, _none} ->
+        []
+    end
+  end
+
+  # A macOS configuration profile's settings, for every account and for this one.
+  defp preferences(name, opts) do
+    all = system_path("Library/Managed Preferences", opts)
+
+    case Keyword.get_lazy(opts, :user, &Identity.username/0) do
+      nil -> [Path.join(all, name)]
+      user -> [Path.join(all, name), Path.join([all, user, name])]
+    end
+  end
+
+  defp system_path(path, opts), do: Path.join(Keyword.get(opts, :system_root, "/"), path)
 
   @doc """
   The models the signed-in Codex account offers, read from the list Codex itself

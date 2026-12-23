@@ -11,18 +11,22 @@ defmodule FermixCore.Coding.Executor.Provider do
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.SessionNote
-  alias FermixCore.Coding.Executor.Sources
   alias FermixCore.Harness.Vendors
 
   @model_pages 5
-  # The Codex probe's local calls after initialize: two config reads, then
-  # the session check's thread/list and thread/read. Every model page may
-  # come from the network.
-  @codex_local 2 + 2
+  # The Codex probe's local calls after initialize: its two config reads.
+  # Every model page may come from the network.
+  @codex_local 2
   # A version: one `-`-separated segment of a Codex model id that is digits
   # and dots, such as `6`, `6.2` or `5.6.1` (`codex_overflow/1`).
   @version_segment ~r/\A[0-9]+(?:\.[0-9]+)*\z/
 
+  @doc """
+  What the CLI of `task` says of itself in the task's folder: its models, the
+  permissions and settings in effect there and the policy over them. It starts
+  the CLI and says nothing of any session: the native resume decides whether
+  one can be opened.
+  """
   @spec inspect_agent(map(), keyword()) :: {:ok, map()} | {:error, term()}
   def inspect_agent(%{agent: agent, cli_version: version} = task, opts)
       when agent in ~w(codex claude) and is_binary(version) and is_list(opts) do
@@ -100,8 +104,7 @@ defmodule FermixCore.Coding.Executor.Provider do
          {:ok, %{"requirements" => requirements}, conn}
          when is_nil(requirements) or is_map(requirements) <-
            step("requirements read", CodexRPC.call(conn, 3, "configRequirements/read", %{})),
-         {:ok, models, conn} <- models(conn, nil, @model_pages, []),
-         :ok <- session(conn, task) do
+         {:ok, models} <- models(conn, nil, @model_pages, []) do
       values =
         Map.take(
           config,
@@ -148,7 +151,7 @@ defmodule FermixCore.Coding.Executor.Provider do
 
         if page["nextCursor"],
           do: models(next, page["nextCursor"], left - 1, all),
-          else: {:ok, all, next}
+          else: {:ok, all}
 
       _ ->
         {:error, :models_unavailable}
@@ -228,23 +231,6 @@ defmodule FermixCore.Coding.Executor.Provider do
     |> Enum.reverse()
     |> Enum.drop_while(&(&1 == 0))
     |> Enum.reverse()
-  end
-
-  defp session(_, %{native_id: nil}), do: :ok
-
-  defp session(conn, %{native_id: id, cwd: cwd} = task) when is_binary(id) do
-    query = Sources.codex_params(nil) |> Map.merge(%{"limit" => 1, "includedThreadIds" => [id]})
-
-    with {:ok, %{"data" => [%{"id" => ^id, "cwd" => ^cwd} = matched]}, next} <-
-           CodexRPC.call(conn, 21, "thread/list", query),
-         true <- is_nil(task[:model_provider]) or task.model_provider == matched["modelProvider"],
-         {:ok, %{"thread" => %{"id" => ^id, "status" => %{"type" => state}}}, _}
-         when state in ["idle", "notLoaded"] <-
-           CodexRPC.call(next, 22, "thread/read", %{threadId: id, includeTurns: false}) do
-      :ok
-    else
-      _ -> {:error, :resume_unconfirmed}
-    end
   end
 
   @spec plan(map(), map(), map(), keyword()) :: {:ok, map()} | {:error, term()}

@@ -129,41 +129,19 @@ defmodule FermixCore.Coding.RepairTest do
     assert %{native_turn: nil} = page.(row(ctx))
   end
 
-  test "a named resume uses the same source kinds as discovery and checks the thread again",
-       ctx do
-    row = Map.merge(row(ctx), %{"source" => "exec", "modelProvider" => "provider"})
-
-    target = %{
-      agent: "codex",
-      native_id: @id,
-      cwd: ctx.project,
-      cli_version: "0.177.4",
-      model_provider: "provider"
-    }
-
-    reply = fn item, state ->
-      data = %{
-        config: %{},
-        requirements: %{},
-        data: [item],
-        thread: %{id: @id, status: %{type: state}}
-      }
-
-      File.write!(Path.join(ctx.source.dir, "reply"), Jason.encode!(data))
-      Provider.inspect_agent(target, ctx.opts)
-    end
-
-    assert {:ok, _} = reply.(row, "idle")
+  # Whether a thread can be resumed is what the native resume answers. An
+  # answer about one session, kept, would stand for every other in its folder.
+  test "the settings probe asks Codex of the folder alone, never of a session", ctx do
+    task = %{agent: "codex", native_id: @id, cwd: ctx.project, cli_version: "0.177.4"}
+    said = %{config: %{}, requirements: %{}, data: [], thread: nil}
+    File.write!(Path.join(ctx.source.dir, "reply"), Jason.encode!(said))
+    assert {:ok, %{models: []}} = Provider.inspect_agent(task, ctx.opts)
     requests = File.stream!(Path.join(ctx.source.dir, "requests")) |> Enum.map(&Jason.decode!/1)
-    assert [%{"params" => params}] = Enum.filter(requests, &(&1["method"] == "thread/list"))
 
-    assert params ==
-             Map.merge(Sources.codex_params(nil), %{"limit" => 1, "includedThreadIds" => [@id]})
+    assert Enum.map(requests, & &1["method"]) ==
+             ~w(config/read configRequirements/read model/list)
 
-    assert {:error, :resume_unconfirmed} = reply.(row, "active")
-    assert {:error, :resume_unconfirmed} = reply.(%{row | "modelProvider" => "different"}, "idle")
-    assert {:error, :resume_unconfirmed} = reply.(%{row | "id" => @other}, "idle")
-    assert {:error, :resume_unconfirmed} = reply.(%{row | "cwd" => "/unrelated"}, "idle")
+    refute Jason.encode!(requests) =~ @id
   end
 
   test "one changed file uses one ID-filtered native lookup and leaves the backfill cursor alone",

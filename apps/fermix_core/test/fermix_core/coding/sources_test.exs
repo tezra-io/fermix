@@ -7,6 +7,7 @@ defmodule FermixCore.Coding.SourcesTest do
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Store.Inventory
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
   import ExUnit.CaptureLog
@@ -506,6 +507,29 @@ defmodule FermixCore.Coding.SourcesTest do
     assert a.project_id == b.project_id
     refute a.folder_id == b.folder_id
     refute a.root == b.root
+  end
+
+  # Claude Code keeps a worktree's personal project settings in the main
+  # checkout.
+  test "a linked worktree names its main checkout, and no other folder has one", ctx do
+    {:ok, main} = PathPolicy.resolve_links(ctx.project)
+    extra = Path.join(Path.dirname(main), "other")
+    name = Path.join(main, ".git/worktrees/other")
+    File.mkdir_p!(Path.join(extra, "inner"))
+    File.mkdir_p!(name)
+    File.write!(Path.join(extra, ".git"), "gitdir: " <> name <> "\n")
+    File.write!(Path.join(name, "commondir"), "../..\n")
+    File.write!(Path.join(name, "gitdir"), Path.join(extra, ".git"))
+    assert Folders.main_checkout(extra) == main
+
+    sub = Path.join(main, "vendor/lib")
+    modules = Path.join(main, ".git/modules/lib")
+    for dir <- [sub, modules], do: File.mkdir_p!(dir)
+    File.write!(Path.join(modules, "HEAD"), "ref: refs/heads/main\n")
+    File.write!(Path.join(sub, ".git"), "gitdir: ../../.git/modules/lib\n")
+
+    for other <- [main, sub, Path.dirname(main), Path.join(main, "gone")],
+        do: assert(Folders.main_checkout(other) == nil, other)
   end
 
   test "a folder inside a git submodule is a repository of its own", ctx do

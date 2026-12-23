@@ -1,9 +1,11 @@
 defmodule FermixCore.Coding.OptionsTest do
   use ExUnit.Case, async: true
   alias FermixCore.Coding.Executor.AccountCheck
+  alias FermixCore.Coding.Executor.AgentFacts
   alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Options
+  alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig
@@ -24,9 +26,11 @@ defmodule FermixCore.Coding.OptionsTest do
     opts = [
       active: active,
       store: store,
+      agent_facts: agent_facts(),
       inspect_agent: &agent/2,
       check: check,
       profile_mark: fn _ -> :fixture end,
+      vendor_opts: for(k <- ~w(codex_home claude_config_dir system_root)a, do: {k, root}),
       home: Path.join(root, "private"),
       os_home: root,
       protected: []
@@ -151,6 +155,10 @@ defmodule FermixCore.Coding.OptionsTest do
     t = Map.merge(ctx.task, %{task_id: "task-1", thread_id: "thread-1", native_id: "native-1"})
     stale = %{"policy_revision" => "elsewhere"}
 
+    # No kept answer stands in for the CLI below: whether it was asked says
+    # whether the loaded facts were taken.
+    forget = fn -> :ok = AgentFacts.forget({s.home, s.owner, "codex"}, s.opts) end
+
     assert {:error, :stale_options} = Options.prepare(t, stale, s)
     assert_received :probed
 
@@ -160,6 +168,7 @@ defmodule FermixCore.Coding.OptionsTest do
     loaded = Map.put(loaded, :fingerprint, Protocol.digest(files))
     key = {s.home, s.executor_id, s.owner, "task-1"}
     {:ok, _} = Registry.register(active, key, {:idle, loaded})
+    forget.()
     assert {:error, :stale_options} = Options.prepare(t, stale, s)
     refute_received :probed
 
@@ -175,6 +184,8 @@ defmodule FermixCore.Coding.OptionsTest do
     assert_received :probed
 
     # Project settings changed since it loaded: the next Send loads afresh.
+    forget.()
+
     {_, _} =
       Registry.update_value(active, key, fn _ -> {:idle, %{loaded | fingerprint: "old"}} end)
 
@@ -344,8 +355,13 @@ defmodule FermixCore.Coding.OptionsTest do
       {:ok, Map.merge(host, fields)}
     end
 
-    %{scope | opts: Keyword.put(scope.opts, :inspect_agent, inspect_agent)}
+    said = [inspect_agent: inspect_agent, agent_facts: agent_facts()]
+    %{scope | opts: Keyword.merge(scope.opts, said)}
   end
+
+  # What a CLI said is kept by its own process: a CLI that says something
+  # else here is another computer's.
+  defp agent_facts, do: start_supervised!({AgentFacts, name: nil}, id: make_ref())
 
   test "a large native model catalog pages by revision, even across non-ASCII names", ctx do
     rows =
@@ -555,6 +571,208 @@ defmodule FermixCore.Coding.OptionsTest do
     Agent.update(sign_in, fn _ -> {2, "other"} end)
     assert {:ok, _, _, "other"} = Options.prepare(ctx.task, choice, s)
     assert_received {:asked, "codex"}
+  end
+
+  # The scope whose CLIs are the scripts below, found, checked and probed as
+  # installed ones are. Each start of one adds its arguments to `starts`.
+  defp installed(s, home) do
+    for {name, script} <- [{"codex", codex_cli()}, {"claude", claude_cli()}] do
+      file = Path.join(home, name)
+      File.write!(file, script)
+      File.chmod!(file, 0o700)
+    end
+
+    File.mkdir_p!(Path.join(home, "codex-state"))
+    File.write!(Path.join(home, "codex-state/auth.json"), "{}")
+
+    vendor = [
+      home: home,
+      user: "fixture",
+      path: "/bin:/usr/bin",
+      find_executable: &Path.join(home, &1),
+      codex_home: Path.join(home, "codex-state"),
+      claude_config_dir: Path.join(home, "claude-state"),
+      system_root: Path.join(home, "system")
+    ]
+
+    more = [
+      worker: start_supervised!({WorkerManager, name: nil}),
+      account_check: start_supervised!({AccountCheck, name: nil}),
+      vendor_opts: vendor
+    ]
+
+    opts = s.opts |> Keyword.drop([:inspect_agent, :check, :profile_mark]) |> Keyword.merge(more)
+    %{s | opts: opts}
+  end
+
+  defp codex_cli do
+    ~S"""
+    #!/bin/sh
+    set -eu
+    if [ "$1" = --version ]; then echo version >> "$HOME/starts"; echo 'codex-cli 0.177.4'; exit 0; fi
+    asked=
+    while IFS= read -r line; do
+      id=$(printf '%s\n' "$line" | sed -n 's/^.*"id":\([0-9][0-9]*\).*$/\1/p')
+      case "$line" in
+        *'"method":"initialized"'*) continue ;;
+        *'"method":"initialize"'*) body='{"userAgent":"fermix/0.177.4"}' ;;
+        *'"method":"account/read"'*) asked=account; body='{"account":{"type":"chatgpt","email":"wren@example.test"}}' ;;
+        *'"method":"config/read"'*) asked=settings; body='{"config":{}}' ;;
+        *'"method":"configRequirements/read"'*) body='{"requirements":null}' ;;
+        *'"method":"model/list"'*) body='{"data":[{"model":"alpha","displayName":"Model A","supportedReasoningEfforts":[],"isDefault":true}],"nextCursor":null}' ;;
+      esac
+      case "$line" in *account/read*|*config/read*) echo "$asked" >> "$HOME/starts" ;; esac
+      printf '{"id":%s,"result":%s}\n' "$id" "$body"
+    done
+    """
+  end
+
+  defp claude_cli do
+    ~S"""
+    #!/bin/sh
+    set -eu
+    case "$*" in
+      --version) echo version >> "$HOME/starts"; echo '2.1.348 (Claude Code)'; exit 0 ;;
+      'auth status --json') echo account >> "$HOME/starts"; echo '{"loggedIn":true,"authMethod":"api_key"}'; exit 0 ;;
+      agents*) echo agents >> "$HOME/starts"; echo '[]'; exit 0 ;;
+    esac
+    echo settings >> "$HOME/starts"
+    while IFS= read -r line; do
+      id=$(printf '%s' "$line" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
+      case "$line" in
+        *'"subtype":"initialize"'*) body='{"models":[{"value":"alpha","displayName":"Model A"}],"current_permission_mode":"default"}' ;;
+        *'"subtype":"get_settings"'*) body='{"applied":{"model":"alpha"},"effective":{}}' ;;
+        *) continue ;;
+      esac
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":%s}}\n' "$id" "$body"
+    done
+    """
+  end
+
+  # What was started since this was last read, a version and an account asked
+  # for at once in either order.
+  defp starts(home) do
+    file = Path.join(home, "starts")
+    lines = file |> File.read!() |> String.split()
+    File.write!(file, "")
+    Enum.sort(lines)
+  end
+
+  # Asking a CLI for its models and permissions starts it, which took over
+  # two seconds: only the first read after a change does. Claude Code answers
+  # for its account from this computer, and nothing here shows a change of it.
+  test "a second options read and a Send start no CLI but Claude Code's own account check", ctx do
+    home = ctx.scope.opts[:os_home]
+    s = installed(ctx.scope, home)
+
+    for {agent, account} <- [{"codex", []}, {"claude", ["account"]}] do
+      req = %{ctx.req | "agent" => agent}
+      task = %{ctx.task | agent: agent}
+      assert {:ok, view} = Options.describe(s, req)
+      assert starts(home) == ~w(account settings version)
+      assert {:ok, ^view} = Options.describe(s, req)
+      assert starts(home) == account
+      assert {:ok, %{argv: [_ | _]}, _facts, _login} = Options.prepare(task, first(view), s)
+      assert starts(home) == account
+    end
+
+    # The owner's own settings changed, so the CLI is asked for them once.
+    File.write!(Path.join(home, "codex-state/config.toml"), "sandbox_mode = 'read-only'")
+    for asked <- [["settings"], []], do: assert(described(s, ctx.req, home) == asked)
+  end
+
+  defp first(view),
+    do: %{
+      "policy_revision" => view.policy_revision,
+      "permission_id" => hd(view.permissions).id
+    }
+
+  defp described(s, req, home) do
+    assert {:ok, _view} = Options.describe(s, req)
+    starts(home)
+  end
+
+  # Claude Code would start, find no such session and end the turn: it is
+  # refused while there is still nothing to undo.
+  test "a Claude session with no transcript on this computer is refused before the CLI is asked",
+       ctx do
+    home = ctx.scope.opts[:os_home]
+    s = installed(ctx.scope, home)
+    id = "0b5c6a2e-4d8f-4a1b-9c3d-2e7f6a5b4c3d"
+    catalog = fn op -> MachineStore.operation({:catalog, op}, server: s.store) end
+    source = Map.merge(s, %{vendor: "claude", account_id: "acct", generation: "profile"})
+    seen = %{agent: "claude", native_id: id, source: "cli", holder: "idle", updated_at: 10}
+    assert {:ok, :active} = catalog.({:activate, source})
+
+    assert {:ok, 1} =
+             catalog.({:page, source, [Map.merge(ctx.task, seen)], nil, :complete})
+
+    assert {:ok, %{rows: [row]}} = catalog.({:list, source, %{}})
+    assert {:ok, task} = catalog.({:open, source, row.task_id})
+    task = Map.put(task, :folder_revision, ctx.task.folder_revision)
+    req = Map.merge(ctx.req, %{"agent" => "claude", "task_id" => row.task_id})
+    assert {:ok, view} = Options.describe(s, req)
+    assert starts(home) == ~w(account settings version)
+    assert {:error, :resume_unconfirmed} = Options.prepare(task, first(view), s)
+    assert starts(home) == []
+
+    transcript = Path.join(home, "claude-state/projects/work/#{id}.jsonl")
+    File.mkdir_p!(Path.dirname(transcript))
+
+    line = %{
+      type: "user",
+      sessionId: id,
+      cwd: ctx.task.cwd,
+      uuid: "u1",
+      message: %{content: "Go"}
+    }
+
+    File.write!(transcript, Jason.encode!(line) <> "\n")
+    assert {:ok, %{argv: argv}, _, _} = Options.prepare(task, first(view), s)
+    assert [_, ^id | _] = Enum.drop_while(argv, &(&1 != "--resume"))
+    # Who else works in the session is asked once Fermix's own CLI holds it.
+    assert starts(home) == ["account"]
+  end
+
+  # A phone and a desktop open the same menu at once.
+  test "two options reads at once start one settings probe", ctx do
+    test = self()
+
+    held = fn task, opts ->
+      send(test, {:probed, self()})
+
+      receive do
+        :answer -> agent(task, opts)
+      after
+        10_000 -> raise "the test never let the probe answer"
+      end
+    end
+
+    s = %{ctx.scope | opts: Keyword.put(ctx.scope.opts, :inspect_agent, held)}
+    phone = Task.async(fn -> Options.describe(s, ctx.req) end)
+    assert_receive {:probed, probe}
+    desktop = Task.async(fn -> Options.describe(s, ctx.req) end)
+    both_waiting(s.opts[:agent_facts])
+    send(probe, :answer)
+    assert {:ok, view} = Task.await(phone, 10_000)
+    assert {:ok, ^view} = Task.await(desktop, 10_000)
+    refute_received {:probed, _}
+  end
+
+  defp both_waiting(facts, left \\ 1_000)
+
+  defp both_waiting(_facts, 0),
+    do: flunk("the second read never waited for the first one's probe")
+
+  defp both_waiting(facts, left) do
+    case Map.values(:sys.get_state(facts).reads) do
+      [%{waiting: [_, _]}] ->
+        :ok
+
+      _ ->
+        Process.sleep(10)
+        both_waiting(facts, left - 1)
+    end
   end
 
   test "Claude Code is asked for its account on every read", ctx do

@@ -2,6 +2,7 @@ defmodule FermixCore.Coding.ExecutionTest do
   use ExUnit.Case, async: true
   alias Exqlite.Sqlite3
   alias FermixCore.Coding.Executor.AccountCheck
+  alias FermixCore.Coding.Executor.AgentFacts
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Files
   alias FermixCore.Coding.Executor.Folders
@@ -609,6 +610,11 @@ defmodule FermixCore.Coding.ExecutionTest do
     settings = Path.join(ctx.project, ".claude/settings.local.json")
     File.mkdir_p!(Path.dirname(settings))
     File.write!(settings, ~s({"model":"first"}))
+    # What the terminal's own turn left there.
+    row = %{type: "user", uuid: "terminal-turn", sessionId: @claude_id, cwd: ctx.project}
+    history = Path.join([host, "projects", "work", @claude_id <> ".jsonl"])
+    File.mkdir_p!(Path.dirname(history))
+    File.write!(history, Jason.encode!(Map.put(row, :message, %{content: "asked"})) <> "\n")
 
     facts = fn _task, _opts ->
       {:ok,
@@ -1610,6 +1616,60 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert_received {:asked, "codex"}
     assert {:ok, _, _} = Options.account(s, %{agent: "codex"})
     refute_received {:asked, _}
+  end
+
+  # A menu read before the vendor took a model away still offers it, and no
+  # file shows the change: the turn is what finds out, in the vendor's words.
+  test "a turn refused for its model or its permissions has the CLI's choices read again", ctx do
+    gone = {"unauthorized", "modelNotFound"}
+
+    for {said, plan, failure, asked_again?} <- [
+          {gone, %{}, "model_unavailable", true},
+          {{"", ""}, %{model: "other"}, "incompatible", true},
+          {{"unauthorized", "usageLimitExceeded"}, %{}, "quota", false}
+        ] do
+      s = refusing(ctx, said, plan)
+      {draft, grant} = draft(s)
+      assert {:ok, _} = Service.call(s, grant)
+      req = %{"agent" => "codex", "folder_id" => draft["folder_id"]}
+      assert {:ok, view} = Options.describe(s, req)
+      assert_received {:probed, "codex"}
+      assert {:ok, %{"task_id" => id}} = Service.call(s, draft)
+      assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+      assert %{"failure" => ^failure} = detail = detail(s, id)
+      if said == gone, do: assert(detail["vendor_message"] == "private details")
+
+      assert {:ok, ^view} = Options.describe(s, req)
+      if asked_again?, do: assert_received({:probed, "codex"})
+      refute_received {:probed, _}
+    end
+  end
+
+  # A scope whose Codex answers a probe and then fails its turn: its error
+  # reads `with` in place of `word`, and its launch asked for `plan` too.
+  defp refusing(ctx, {word, with}, plan) do
+    test = self()
+    failing = System.unique_integer([:positive])
+
+    inspect_agent = fn %{agent: agent}, _opts ->
+      send(test, {:probed, agent})
+      model = %{model: "gpt", label: "Model A", efforts: [], default: true, overflow: false}
+      facts = %{version: "0.177.4", binary: "/bin/cat", config: %{}, default_model: "gpt"}
+      {:ok, Map.put(facts, :models, [model])}
+    end
+
+    prepare = fn task, req, opts ->
+      {:ok, %{argv: ["-c", script]} = built} = renewing_driver(task, req, opts)
+      script = String.replace(script, "same-native", "native-#{failing}")
+      {:ok, Map.merge(%{built | argv: ["-c", String.replace(script, word, with)]}, plan)}
+    end
+
+    facts = start_supervised!(Supervisor.child_spec({AgentFacts, name: nil}, id: make_ref()))
+    # Nothing of the machine the test runs on is part of what the CLI read.
+    vendor = for key <- ~w(codex_home system_root)a, do: {key, ctx.project}
+    more = [agent_facts: facts, inspect_agent: inspect_agent, prepare: prepare]
+    more = Keyword.put(more, :vendor_opts, vendor)
+    %{ctx.phone | opts: Keyword.merge(ctx.opts, more)}
   end
 
   test "after a native sign-out the same owner resumes the same thread only on an explicit next Send",

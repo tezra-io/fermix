@@ -106,22 +106,22 @@ defmodule FermixCore.Coding.SessionLimitTest do
 
   # A linked computer stops a request at the deadline its home gives it, so
   # one that may ask Codex (`Options.deadline_ms/0`) covers each wait of a
-  # Send: the version (5 s), the account check's whole session, the settings
-  # probe's with its models on one page, then all three again once a kept
-  # session unloaded (30 s).
+  # Send with nothing kept: the account check's whole session, which the
+  # version (5 s) is asked for beside, the settings probe's with its models on
+  # one page, then both again once a kept session unloaded (30 s).
   test "a Send's deadline on a linked computer covers every wait before its launch", ctx do
     Host.check("codex", ctx.opts)
     account = launched("codex").timeout_ms
-    probe = CodexRPC.session_ms(4, 1)
-    assert Options.deadline_ms() > 2 * (5_000 + account + probe) + 30_000
+    probe = CodexRPC.session_ms(2, 1)
+    assert account > 5_000
+    assert Options.deadline_ms() > 2 * (account + probe) + 30_000
   end
 
-  # initialize, two config reads, up to five model pages, then the session
-  # check's thread/list and thread/read.
-  test "the Codex settings probe covers every page and the session check", ctx do
+  # initialize, two config reads, then up to five model pages.
+  test "the Codex settings probe covers every page", ctx do
     task = %{agent: "codex", cli_version: "0.177.4", native_id: nil, cwd: ctx.home}
     assert {:error, :unverified_cli} = Provider.inspect_agent(task, ctx.opts)
-    assert_covers(launched("codex"), 205_000, 5, 5)
+    assert_covers(launched("codex"), 185_000, 3, 5)
   end
 
   # initialize, then get_settings.

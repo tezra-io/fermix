@@ -145,6 +145,44 @@ defmodule FermixCore.Harness.VendorsTest do
     end
   end
 
+  describe "settings_files/2" do
+    # Named whether or not they are there, so one that appears is a change.
+    test "names the owner's and the administrator's settings files of each agent" do
+      root = FermixTestSupport.SafeRm.make_tmp_dir!("vendors-settings")
+      on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(root) end)
+      managed = Path.join(root, "etc/claude-code/managed-settings.d")
+      File.mkdir_p!(managed)
+      for name <- ~w(20-b.json 10-a.json notes.txt), do: File.write!(Path.join(managed, name), "")
+      opts = [system_root: root, user: "wren", codex_home: "/state", claude_config_dir: "/config"]
+      under = fn files -> Enum.map(files, &Path.join(root, &1)) end
+
+      assert Vendors.settings_files("codex", opts) ==
+               ["/state/config.toml"] ++
+                 under.([
+                   "etc/codex/config.toml",
+                   "etc/codex/managed_config.toml",
+                   "etc/codex/requirements.toml",
+                   "Library/Managed Preferences/com.openai.codex.plist",
+                   "Library/Managed Preferences/wren/com.openai.codex.plist"
+                 ])
+
+      assert Vendors.settings_files("claude", opts) ==
+               ["/config/settings.json", "/config/remote-settings.json"] ++
+                 under.([
+                   "Library/Application Support/ClaudeCode/managed-settings.json",
+                   "etc/claude-code/managed-settings.json",
+                   "etc/claude-code/managed-settings.d/10-a.json",
+                   "etc/claude-code/managed-settings.d/20-b.json",
+                   "Library/Managed Preferences/com.anthropic.claudecode.plist",
+                   "Library/Managed Preferences/wren/com.anthropic.claudecode.plist"
+                 ])
+
+      assert "/etc/codex/requirements.toml" in Vendors.settings_files("codex",
+               codex_home: "/state"
+             )
+    end
+  end
+
   # M98 G1b: the file a sign-in mark compares against, never its contents.
   describe "sign_in_file/2" do
     test "names each agent's sign-in file where it is there, and nil where it is not" do

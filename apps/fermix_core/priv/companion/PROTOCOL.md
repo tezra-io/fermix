@@ -2391,8 +2391,24 @@ settings, the read answers `unverified_cli` for a fault of the CLI's own,
 such as an exit, a refusal or no answer, and the worker's own word, such
 as `worker_unavailable`, only for the coding worker; the computer's log
 names the step and the reason.
-A stale option requires a fresh preview. Saving
-`coding_permission` updates only that agent's future default on that host.
+A stale option requires a fresh preview.
+
+The computer keeps what an agent said of its models, permissions and
+settings in a folder, so neither reading the options again nor a Send waits
+for the agent to say it again; only its account is checked each time. It asks
+again once anything that answer came from has changed: the program, the
+settings of the owner, the project or an administrator, the folder or the
+account. An answer more than ten minutes old is still given, and the agent is
+asked again behind it. When the agent then says something
+else, `coding_options_changed` names the `executor_id`, the `agent` and the
+`folder_id`: read `coding_options` again for that agent in that folder, for a
+session there too, before the menu is used. Missing the frame is safe: a
+choice from the old menu answers `stale_options`. A turn that fails with
+`model_unavailable` or `incompatible` shows the answer was wrong, so the
+computer drops it: read the options again after one.
+
+Saving `coding_permission` updates only that agent's future default on that
+host.
 An existing session keeps its effective policy. A question that permits
 multiple selections accepts an array of unique option IDs.
 
@@ -2404,7 +2420,8 @@ session). Unknown values are null. Show the Bash sandbox and network
 state as reports only. Each choice names the `permission_ids` of complete
 compatible combinations. Intersect them with the selected model's
 `permission_ids`. Send one offered combination, never field text or flags.
-The host checks managed requirements and the active model again at Send.
+At Send the host checks the choice against the options as they are then, and
+the agent holds the turn to its own policy and models when it starts.
 A null `selected_permission_id` requires a deliberate choice. This can
 happen when the earlier session policy is unavailable or a restriction
 invalidated an existing preference. Never assume a terminal's mode from

@@ -30,8 +30,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
     worker = Keyword.get(opts, :worker, WorkerManager)
     argv = @argv ++ ["--no-session-persistence"]
 
-    with :ok <- exclusive(task, exe, opts),
-         {:ok, spec} <- Native.setup("claude", exe, argv, opts),
+    with {:ok, spec} <- Native.setup("claude", exe, argv, opts),
          inspect = %{
            spec
            | cwd: task.cwd,
@@ -194,7 +193,8 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
         "bash_sandbox" => init["sandbox_enabled"],
         "model" => applied["model"],
         "effort" => applied["effort"],
-        "settings" => settings["effective"]
+        # Only whether they change is asked of these, and they may hold secrets.
+        "settings" => Protocol.digest(settings["effective"])
       }
 
       {:ok,

@@ -16,6 +16,7 @@ defmodule FermixCore.Coding.Executor.Live do
   alias FermixCore.Coding.BriefEvidence
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.Activity
+  alias FermixCore.Coding.Executor.AgentFacts
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Changes
   alias FermixCore.Coding.Executor.ClaudeHost
@@ -44,6 +45,9 @@ defmodule FermixCore.Coding.Executor.Live do
   # session from.
   @title_from 1_000
   @outcomes Protocol.outcome_statuses()
+  # Failures that prove wrong what the CLI was last known to offer: it no
+  # longer has the model, or runs with other permissions than were asked.
+  @refuted ~w(model_unavailable incompatible)
   # What the access check (`authorized/1`) finds changed: the folder moved,
   # went or became one Code never opens, or its grant was forgotten.
   @access_changes [:folder_changed, :folder_unavailable, :protected_root, :unknown_folder]
@@ -1099,6 +1103,7 @@ defmodule FermixCore.Coding.Executor.Live do
     case operation(s, {:settle, record, outcome, release}) do
       {:ok, _} ->
         :ok = forget_account(s, record.failure)
+        :ok = forget_facts(s, record.failure)
         :ok = Telemetry.finish(s.c.trace, outcome, reason)
         Activity.publish(s.scope, s.r, Map.fetch!(@outcomes, outcome))
         _asked = read_git(s)
@@ -1115,6 +1120,12 @@ defmodule FermixCore.Coding.Executor.Live do
   defp forget_account(%{scope: scope, c: c}, failure) do
     if failure in Protocol.account_failures(),
       do: AccountCheck.forget({scope.home, scope.owner, c.agent}, scope.opts),
+      else: :ok
+  end
+
+  defp forget_facts(%{scope: scope, c: c}, failure) do
+    if failure in @refuted,
+      do: AgentFacts.forget({scope.home, scope.owner, c.agent}, scope.opts),
       else: :ok
   end
 

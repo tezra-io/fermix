@@ -122,6 +122,21 @@ defmodule FermixCore.Coding.Executor.Folders do
 
   def folder(_, _, _), do: {:error, :invalid_folder}
 
+  @doc """
+  The main checkout of the repository a linked worktree at `root` belongs to:
+  nil for any other folder, a submodule among them. Reads git's own files.
+  """
+  @spec main_checkout(String.t()) :: String.t() | nil
+  def main_checkout("/" <> _ = root) do
+    with {:ok, ^root, common} when is_binary(common) <- worktree_root(root),
+         ".git" <- Path.basename(common),
+         main when main != root <- Path.dirname(common) do
+      main
+    else
+      _ -> nil
+    end
+  end
+
   @spec recheck(map(), map(), keyword()) :: :ok | {:error, term()}
   def recheck(%{root: root, cwd: cwd, folder_id: id}, scope, opts)
       when is_map(scope) and is_list(opts) do
