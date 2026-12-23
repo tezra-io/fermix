@@ -54,7 +54,9 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   # table; an engine without it asks for the table it dropped: floor 29. 30
   # adds a session's agent and time to each change the home is told, columns
   # with no default that an engine without it never reads, and first ships
-  # with 29, so no released engine writes a change without them: floor 0.
+  # with 29, so no released engine writes a change without them: floor 0. 31
+  # adds two indexes, which an engine without it keeps up and never names:
+  # floor 0.
   @migrations [
     {2, 2, &Schema.device/0},
     {3, 0, &Schema.catalog/0},
@@ -84,7 +86,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     {27, 0, &Schema.ultracode/0},
     {28, 0, &Schema.closing_marks/0},
     {29, 29, &Schema.drop_reviews/0},
-    {30, 0, &Schema.change_facts/0}
+    {30, 0, &Schema.change_facts/0},
+    {31, 0, &Schema.read_indexes/0}
   ]
   @schema_version elem(List.last(@migrations), 0)
   @floors Map.new([{1, 0} | Enum.map(@migrations, fn {v, floor, _ddl} -> {v, floor} end)])

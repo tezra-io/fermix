@@ -52,6 +52,7 @@ defmodule FermixCore.Coding.RowChangesTest do
   end
 
   defp catalog(ctx, op), do: machine(ctx, {:catalog, op})
+  defp operation(ctx, op), do: MachineStore.operation({:catalog, op}, server: ctx.store)
   defp later(ctx, seconds), do: Agent.update(ctx.clock, &(&1 + seconds))
 
   # A look at the session's file, idle for ten minutes but for `fields`.
@@ -93,7 +94,7 @@ defmodule FermixCore.Coding.RowChangesTest do
   # What the app holds once it asked for the changes: `how` is whether they
   # named the row or the list is to be read again.
   defp caught_up(ctx, {held, cursor}) do
-    case MachineStore.operation({:catalog, {:changes, ctx.source, cursor, 50}}, server: ctx.store) do
+    case operation(ctx, {:changes, ctx.source, cursor, 50}) do
       {:ok, %{more: false} = page} ->
         gone = for %{task_id: id} <- page.removed, do: id
         {:named, held |> Map.drop(gone) |> Map.merge(shown(page.rows)), page.change_cursor}
@@ -238,6 +239,20 @@ defmodule FermixCore.Coding.RowChangesTest do
     {now, _} = page(ctx)
     assert now != elem(before, 0)
     assert {:named, ^now, _} = caught_up(ctx, before)
+  end
+
+  # `INDEXED BY` holds each to its index: without it the read fails instead
+  # of walking every session, or every turn of one.
+  test "no answer to an app that is current walks the list, and no page a session's turns", ctx do
+    task = task(ctx)
+    {_held, cursor} = page(ctx)
+    turns = {:turns, Map.put(task, :agent, "claude"), [%{turn_ref: "prompt-1", model: nil}]}
+    changes = {:changes, ctx.source, cursor, 50}
+    lapse = {:lapse, @now, @now + 60}
+    for read <- [turns, changes, lapse], do: assert({:ok, _} = operation(ctx, read))
+
+    stored(ctx, "DROP INDEX coding_written; DROP INDEX coding_turn_ends;")
+    for read <- [turns, changes, lapse], do: assert({:error, _} = operation(ctx, read))
   end
 
   test "a session that changed as its minute ended comes once", ctx do

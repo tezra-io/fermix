@@ -935,6 +935,19 @@ defmodule FermixCore.Coding.Store.Schema do
     """
   end
 
+  @doc """
+  What keeps two reads from growing with the list and with a session: the
+  sessions last written to in a stretch of time (`Pages.lapse/3`), and a
+  session's turns by the place each ended at (`Segments.turns/3`).
+  """
+  @spec read_indexes() :: String.t()
+  def read_indexes do
+    """
+    CREATE INDEX coding_written ON coding_threads(observed_at);
+    CREATE INDEX coding_turn_ends ON coding_turns(task_id,cursor_end) WHERE native_turn IS NOT NULL;
+    """
+  end
+
   @spec stop_routes() :: String.t()
   def stop_routes do
     invalidate = """

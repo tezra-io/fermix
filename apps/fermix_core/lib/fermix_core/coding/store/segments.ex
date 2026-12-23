@@ -124,7 +124,7 @@ defmodule FermixCore.Coding.Store.Segments do
       FROM json_each(?2)),
     held AS MATERIALIZED (
       SELECT cursor_end AS ref,max(seq),observed_model,requested_model,status,failure,started_at,ended_at
-      FROM coding_turns WHERE task_id=?1 AND native_turn IS NOT NULL
+      FROM coding_turns INDEXED BY coding_turn_ends WHERE task_id=?1 AND native_turn IS NOT NULL
         AND cursor_end IN (SELECT ref FROM asked) GROUP BY cursor_end),
     named AS (
       SELECT a.n,a.ref,COALESCE(h.observed_model,a.model,h.requested_model) AS model,

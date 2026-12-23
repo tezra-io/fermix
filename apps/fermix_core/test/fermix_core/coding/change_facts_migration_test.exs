@@ -45,7 +45,9 @@ defmodule FermixCore.Coding.ChangeFactsMigrationTest do
         Sqlite3.execute(conn, """
         ALTER TABLE coding_changes DROP COLUMN agent;
         ALTER TABLE coding_changes DROP COLUMN at;
-        DELETE FROM schema_migrations WHERE version=30;
+        DROP INDEX coding_written;
+        DROP INDEX coding_turn_ends;
+        DELETE FROM schema_migrations WHERE version>=30;
         #{@waiting}
         """)
     end)

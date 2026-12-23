@@ -36,7 +36,12 @@ defmodule FermixCore.Coding.Store.Pages do
   """
   @written "h.observed_at>?1-#{@written_s} AND #{@outside}"
   # A minute of another app's writes open at `?1` and over by `?2`.
+  # Read from the sessions last written to in that time, whatever their number.
   @lapsed "#{@written} AND h.observed_at<=?2-#{@written_s}"
+  @lately """
+  FROM coding_threads h INDEXED BY coding_written
+  CROSS JOIN coding_tasks t ON t.task_id=h.task_id AND t.primary_thread=h.thread_id
+  """
 
   @attributes """
     r.revision,h.observed_at,v.requested_model,COALESCE(v.observed_model,h.model),
@@ -194,7 +199,9 @@ defmodule FermixCore.Coding.Store.Pages do
 
   defp lapsed(conn, s, {at, now}, events, limit) do
     sql = """
-    SELECT 0,t.task_id,t.revision,0 #{@tables} WHERE #{@lapsed} AND t.home=?3 AND t.owner=?4
+    SELECT 0,t.task_id,t.revision,0 #{@lately}
+    JOIN coding_sources s ON s.home=t.home AND s.owner=t.owner AND s.vendor=h.vendor
+    WHERE #{@lapsed} AND t.home=?3 AND t.owner=?4
       AND t.task_id NOT IN (SELECT value FROM json_each(?5)) ORDER BY t.task_id LIMIT ?6
     """
 
@@ -579,8 +586,7 @@ defmodule FermixCore.Coding.Store.Pages do
     sql = """
     UPDATE coding_tasks SET revision=revision+1,updated_at=MAX(updated_at,COALESCE((SELECT observed_at
       FROM coding_threads WHERE thread_id=coding_tasks.primary_thread),0)) WHERE task_id IN (
-      SELECT t.task_id FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
-      WHERE #{@lapsed}
+      SELECT t.task_id #{@lately} WHERE #{@lapsed}
         AND NOT EXISTS (SELECT 1 FROM coding_turns v WHERE v.task_id=t.task_id AND v.ended_at IS NULL))
     RETURNING home,owner
     """
