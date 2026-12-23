@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.SyncTest do
   alias FermixCore.Computers.Outcome
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
+  alias FermixTestSupport.CodeNotices
   alias FermixTestSupport.SafeRm
 
   setup do
@@ -55,15 +56,24 @@ defmodule FermixCore.Coding.SyncTest do
 
   # The linked computer answers the home's watch with no events and one
   # signal, which the home passes on to the owner's apps.
-  defp pulled(ctx, signals) do
-    answer = %Outcome{
-      status: :ok,
-      computer: "computer",
-      result: %{"result" => %{"events" => [], "signals" => signals, "index_rev" => 1}}
-    }
+  defp pulled(ctx, signals),
+    do:
+      Home.Sync.follow(
+        linked(ctx, %{"events" => [], "signals" => signals, "index_rev" => 1}),
+        nil
+      )
 
-    s = %{
-      peer: %{device_id: "computer"},
+  # The home's scope of a computer that answers every request with `reply`.
+  defp linked(ctx, reply) do
+    test = self()
+
+    invoke = fn _, _, op, %{"request" => request}, _, opts ->
+      send(test, {:asked, op, request, opts[:deadline_ms]})
+      answered(reply)
+    end
+
+    %{
+      peer: %{device_id: "computer", connected: true},
       home: "home",
       owner: "main",
       actor: "owner",
@@ -75,36 +85,99 @@ defmodule FermixCore.Coding.SyncTest do
       executor_id: "lab",
       repo: ctx.repo,
       authorized?: fn -> true end,
-      opts: [invoke: fn _, _, _, _, _, _ -> {:ok, answer} end, registry: ctx.registry]
+      opts: [invoke: invoke, registry: ctx.registry]
+    }
+  end
+
+  defp answered(%Outcome{} = refused), do: {:error, refused}
+
+  defp answered(reply),
+    do: {:ok, %Outcome{status: :ok, computer: "computer", result: %{"result" => reply}}}
+
+  test "a linked computer's change is taken only as it was recorded, with an agent and a time",
+       ctx do
+    followed = fn event ->
+      event = event |> Jason.encode!() |> Jason.decode!()
+      answer = %{"events" => [event], "signals" => [], "index_rev" => 1, "through" => 1}
+      Home.Sync.follow(linked(ctx, answer), nil)
+    end
+
+    s = %{home: "home", owner: "main"}
+    recorded = CodeNotices.event(s, 1, agent: "codex", at: 100)
+
+    for wrong <- [
+          %{recorded | agent: "claude"},
+          %{recorded | at: 101},
+          CodeNotices.event(s, 1, agent: "gemini"),
+          CodeNotices.event(s, 1, at: nil),
+          CodeNotices.event(s, 1, at: -1)
+        ],
+        do: assert({:error, :invalid_change} == followed.(wrong))
+
+    assert {:ok, 1, 1} = followed.(recorded)
+  end
+
+  test "a linked computer is asked once, briefly, what a page's sessions are called", ctx do
+    names = %{
+      "t1" => %{"title" => "Count the crates", "folder_name" => "orchard", "project_id" => "p1"},
+      "t2" => %{"title" => String.duplicate("a", 641), "folder_name" => 7},
+      "t9" => %{"title" => "Never asked for"}
     }
 
-    Home.Sync.pull(s)
+    s = linked(ctx, %{"names" => names})
+    assert {:ok, known} = Home.Sync.names(s, ["t1", "t2", "t3"])
+    assert known["t1"] == %{title: "Count the crates", folder_name: "orchard", project_id: "p1"}
+    assert known["t2"] == %{title: nil, folder_name: nil, project_id: nil}
+    assert known["t3"] == %{} and not is_map_key(known, "t9")
+    # An owner waits for this answer, so it has 2 s where any other has 30.
+    assert_received {:asked, "watch", %{"names" => ["t1", "t2", "t3"]}, 2_000}
+    refute_received {:asked, _, _, _}
+  end
+
+  test "a linked computer that is away, slow or answers otherwise leaves its sessions unnamed",
+       ctx do
+    away = put_in(linked(ctx, %{"names" => %{}}).peer.connected, false)
+    assert {:ok, %{}} == Home.Sync.names(away, ["t1"])
+    refute_received {:asked, _, _, _}
+    slow = linked(ctx, %Outcome{status: :timed_out, computer: "computer", deadline_ms: 2_000})
+    assert {:ok, %{}} == Home.Sync.names(slow, ["t1"])
+    assert {:ok, %{}} == Home.Sync.names(linked(ctx, %{"names" => "none"}), ["t1"])
+  end
+
+  test "a computer refuses to name more sessions than an inbox page holds, or none" do
+    ask = %{"type" => "coding_watch", "executor_id" => "lab", "binding_revision" => 1}
+    ids = &Enum.map(1..&1, fn n -> "t#{n}" end)
+    assert Sync.valid?(Map.put(ask, "names", ids.(50)))
+    for bad <- [[], ids.(51), [7], "t1"], do: refute(Sync.valid?(Map.put(ask, "names", bad)))
+    refute Sync.valid?(ask)
   end
 
   test "a linked computer's turn words reach the owner's apps, and a tail's only its connection",
        ctx do
     signal = %{"kind" => "activity", "task" => "t1", "status" => "completed"}
-    assert {:ok, 0} = pulled(ctx, [signal])
+    assert {:ok, 0, 1} = pulled(ctx, [signal])
     assert_received {:coding_activity, "lab", "t1", "completed"}
 
     for status <- ~w(unheard tail_ended) do
-      assert {:ok, 0} = pulled(ctx, [%{"kind" => "activity", "task" => "t1", "status" => status}])
+      assert {:ok, 0, 1} =
+               pulled(ctx, [%{"kind" => "activity", "task" => "t1", "status" => status}])
+
       refute_received {:coding_activity, _, _, _}
     end
 
     fed = %{"kind" => "tail", "task" => "t1", "stream" => "conn-1", "seq" => 4}
     ended = %{"kind" => "tail", "task" => "t1", "stream" => "conn-1", "status" => "tail_ended"}
-    assert {:ok, 0} = pulled(ctx, [fed, ended])
+    assert {:ok, 0, 1} = pulled(ctx, [fed, ended])
     assert_received {:coding_tail, "lab", "t1", "conn-1", 4}
     assert_received {:coding_tail, "lab", "t1", "conn-1", :ended}
-    assert {:ok, 0} = pulled(ctx, [%{fed | "seq" => 0}, %{fed | "stream" => 7}])
+    assert {:ok, 0, 1} = pulled(ctx, [%{fed | "seq" => 0}, %{fed | "stream" => 7}])
     refute_received {:coding_tail, _, _, _, _}
   end
 
   test "every signal one watch answer carries reaches the owner's apps", ctx do
     done = %{"kind" => "activity", "task" => "t1", "status" => "completed"}
     feed = %{"kind" => "progress", "task" => "t2", "positions" => %{"desktop" => 4}}
-    assert {:ok, 0} = pulled(ctx, [done, %{"kind" => "index"}, feed])
+    assert {:ok, 0, 1} = pulled(ctx, [done, %{"kind" => "index"}, feed])
     assert_received {:coding_activity, "lab", "t1", "completed"}
     assert_received {:coding_index, "lab"}
     assert_received {:coding_progress, "lab", "t2", 4}

@@ -18,6 +18,9 @@ defmodule FermixCore.Computers.Capabilities.Coding do
             ~w(coding_continue coding_check coding_refresh coding_options coding_permission
                coding_turn)
           )
+  # What a page of the inbox calls its sessions is asked while an app waits
+  # for that page, so a computer that is slow to say goes without.
+  @names_ms 2_000
   @labels %{
     "read" => "read Code sessions",
     "change" => "update a Code session",
@@ -52,9 +55,9 @@ defmodule FermixCore.Computers.Capabilities.Coding do
 
   # A linked computer stops a request at its deadline. A rename runs the
   # coding CLI there, so its deadline covers that run (`Executor.Rename`), and
-  # one that may ask the CLI for its account covers that (`Executor.Options`);
-  # every other request keeps the one a request gets unless named
-  # (`Computers.Invocation`).
+  # one that may ask the CLI for its account covers that (`Executor.Options`).
+  # The names of an inbox page have a short one; every other request keeps the
+  # one a request gets unless named (`Computers.Invocation`).
   @impl true
   def deadline_ms("change", %{"request" => %{"type" => "coding_update", "title" => _}}),
     do: Rename.deadline_ms()
@@ -62,6 +65,7 @@ defmodule FermixCore.Computers.Capabilities.Coding do
   def deadline_ms(_op, %{"request" => %{"type" => type}}) when type in @asking,
     do: Options.deadline_ms()
 
+  def deadline_ms("watch", %{"request" => %{"names" => _}}), do: @names_ms
   def deadline_ms(op, _args) when is_map_key(@labels, op), do: 30_000
 
   @spec operation(String.t()) :: String.t()

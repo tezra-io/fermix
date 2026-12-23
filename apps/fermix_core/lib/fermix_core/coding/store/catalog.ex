@@ -457,10 +457,10 @@ defmodule FermixCore.Coding.Store.Catalog do
   # filing (`membership` manual), which leaves the title to the agent.
   def execute(conn, {:update, s, req}) when is_map(req), do: update(conn, s, req, nil)
 
-  def execute(conn, {:titles, s, ids}) when is_list(ids) and length(ids) <= 100,
-    do: Pages.titles(conn, s, ids)
+  def execute(conn, {:names, s, ids}) when is_list(ids) and length(ids) <= 50,
+    do: Pages.names(conn, s, ids)
 
-  def execute(_conn, {:titles, _s, ids}) when is_list(ids), do: {:error, :invalid_field}
+  def execute(_conn, {:names, _s, ids}) when is_list(ids), do: {:error, :invalid_field}
   def execute(_conn, _op), do: {:error, :invalid_catalog_operation}
 
   defp update(conn, s, req, renamed) do

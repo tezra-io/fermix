@@ -223,7 +223,13 @@ defmodule FermixCore.Coding.Store.Lifecycle do
   defp named_row(conn, r, _model), do: running_row(conn, r)
 
   defp change(conn, r, id, kind) do
-    sql = "UPDATE coding_tasks SET revision=revision+1 WHERE task_id=? RETURNING owner,revision"
+    sql = """
+    UPDATE coding_tasks SET revision=revision+1 WHERE task_id=?1 RETURNING owner,revision,
+      CASE WHEN ?2 THEN (SELECT vendor FROM coding_threads WHERE thread_id=primary_thread) END,
+      CASE WHEN ?2 THEN (SELECT opened_at FROM coding_questions WHERE decision_id=?3) END
+    """
+
+    asked = if kind == "request", do: 1, else: 0
 
     message =
       if kind == "request",
@@ -232,7 +238,7 @@ defmodule FermixCore.Coding.Store.Lifecycle do
 
     event = %{turn_id: r.turn_id, observed: message}
 
-    with {:ok, [[owner, rev]]} <- DB.query_all(conn, sql, [r.task_id]),
+    with {:ok, [[owner, rev, agent, at]]} <- DB.query_all(conn, sql, [r.task_id, asked, id]),
          :ok <- BriefStore.observe(conn, r.task_id, System.system_time(:second), event) do
       Journal.append(conn, %{
         home: r.home,
@@ -242,7 +248,9 @@ defmodule FermixCore.Coding.Store.Lifecycle do
         turn_id: r.turn_id,
         subject: id,
         revision: rev,
-        outcome: nil
+        outcome: nil,
+        agent: agent,
+        at: at
       })
     else
       {:ok, _} -> {:error, :not_found}

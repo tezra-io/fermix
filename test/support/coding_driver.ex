@@ -3,6 +3,7 @@ defmodule FermixTestSupport.CodingDriver do
   import ExUnit.Callbacks, only: [start_supervised!: 1]
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Protocol
 
   @spec options() :: keyword()
   def options do
@@ -297,13 +298,13 @@ defmodule FermixTestSupport.CodingDriver do
   def request(scope, op, attrs \\ %{}) do
     base = %{
       "type" => "coding_" <> op,
-      "coding_v" => 2,
+      "coding_v" => Protocol.version(),
       "request_id" => "r_#{System.unique_integer([:positive])}",
       "executor_id" => scope.executor_id,
       "binding_revision" => scope.binding_revision
     }
 
-    if Map.has_key?(attrs, "expected_rev") do
+    if op == "read" or Map.has_key?(attrs, "expected_rev") do
       Map.merge(Map.put(base, "action_window", scope.window), attrs)
     else
       Map.merge(base, attrs)

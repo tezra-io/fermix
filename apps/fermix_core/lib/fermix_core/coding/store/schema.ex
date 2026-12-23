@@ -849,6 +849,92 @@ defmodule FermixCore.Coding.Store.Schema do
     """
   end
 
+  @spec inbox_columns() :: map()
+  def inbox_columns do
+    prior =
+      ~w(cursor notice_id owner home executor_id task_id turn_id subject kind revision
+         read_revision withdrawn updated_at)
+
+    %{before: prior, after: prior ++ ~w(agent at), sql: inbox()}
+  end
+
+  @doc """
+  What "Since you left" answers from: each notice's agent and time, the
+  unseen notices under an index of their own, and for each computer `head`,
+  the last change of its inbox, and `floor`, the last one whose notice is
+  deleted. An app that applied less than the floor cannot be told what it
+  missed.
+
+  The notices from before hold no agent and no time and go, so the floor
+  passes every place an app can hold. An alert `held` for an open session
+  ends as its other deliveries do.
+  """
+  @spec inbox() :: String.t()
+  def inbox do
+    """
+    ALTER TABLE coding_notices ADD COLUMN agent TEXT;
+    ALTER TABLE coding_notices ADD COLUMN at INTEGER;
+    CREATE TABLE coding_inbox (
+      home TEXT NOT NULL, owner TEXT NOT NULL, executor_id TEXT NOT NULL,
+      head INTEGER NOT NULL, floor INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(home,owner,executor_id)
+    );
+    UPDATE sqlite_sequence SET seq=seq+1 WHERE name='coding_notice_heads' AND seq>0;
+    INSERT INTO coding_inbox SELECT DISTINCT n.home,n.owner,n.executor_id,s.seq,s.seq
+      FROM coding_notices n JOIN sqlite_sequence s ON s.name='coding_notice_heads';
+    DELETE FROM coding_notice_delivery;
+    DELETE FROM coding_notice_heads;
+    DELETE FROM coding_notices;
+    CREATE INDEX coding_unseen ON coding_notices(home,owner,executor_id,task_id,kind,at,cursor)
+      WHERE withdrawn=0 AND read_revision<revision;
+    CREATE INDEX coding_notices_by_age ON coding_notices(updated_at);
+    DROP INDEX coding_notices_by_host;
+    CREATE TRIGGER coding_inbox_head AFTER INSERT ON coding_notice_heads BEGIN
+      INSERT INTO coding_inbox(home,owner,executor_id,head)
+        SELECT home,owner,executor_id,new.seq FROM coding_notices WHERE notice_id=new.notice_id
+        ON CONFLICT(home,owner,executor_id) DO UPDATE SET head=excluded.head;
+    END;
+    CREATE TRIGGER coding_inbox_floor BEFORE DELETE ON coding_notices BEGIN
+      UPDATE coding_inbox SET floor=MAX(floor,
+          (SELECT seq FROM coding_notice_heads WHERE notice_id=old.notice_id))
+        WHERE home=old.home AND owner=old.owner AND executor_id=old.executor_id;
+    END;
+    DROP TRIGGER coding_notice_changed;
+    CREATE TRIGGER coding_notice_changed AFTER UPDATE OF revision,read_revision,withdrawn ON coding_notices
+      WHEN new.revision!=old.revision OR new.read_revision!=old.read_revision OR new.withdrawn!=old.withdrawn
+    BEGIN
+      DELETE FROM coding_notice_heads WHERE notice_id=new.notice_id;
+      INSERT INTO coding_notice_heads(notice_id) VALUES(new.notice_id);
+      UPDATE coding_notice_delivery SET next_attempt=NULL,lease=NULL,lease_until=NULL,
+          error=NULLIF(error,'held')
+        WHERE notice_id=old.notice_id AND revision=old.revision;
+    END;
+    """
+  end
+
+  @doc """
+  The agent and the time each change of a session carries home. A change
+  that still waits for its home gets both from its session, its turn, its
+  question or its sign-in; one of a forgotten session, which is gone and whose
+  own withdrawal waits behind it, takes any. Its ID follows its fields
+  (`Store.Journal.identify/1`).
+  """
+  @spec change_facts() :: String.t()
+  def change_facts do
+    """
+    ALTER TABLE coding_changes ADD COLUMN agent TEXT;
+    ALTER TABLE coding_changes ADD COLUMN at INTEGER;
+    UPDATE coding_changes SET agent=COALESCE(CASE WHEN kind='login' THEN substr(subject,7) END,
+        (SELECT h.vendor FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
+          WHERE t.task_id=coding_changes.task_id),'codex'),
+      at=COALESCE(CASE kind
+          WHEN 'result' THEN (SELECT ended_at FROM coding_turns WHERE turn_id=coding_changes.turn_id)
+          WHEN 'request' THEN (SELECT opened_at FROM coding_questions
+            WHERE decision_id=coding_changes.subject) END,created_at)
+      WHERE kind IN ('result','request','login');
+    """
+  end
+
   @spec stop_routes() :: String.t()
   def stop_routes do
     invalidate = """

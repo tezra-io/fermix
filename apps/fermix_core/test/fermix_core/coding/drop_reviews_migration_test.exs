@@ -242,7 +242,7 @@ defmodule FermixCore.Coding.DropReviewsMigrationTest do
   end
 
   # The home checks an event's id against its fields and reads events with no
-  # gap, so one it has yet to read stays as it was written.
+  # gap, so one it has yet to read stays, and says the same of the review.
   test "an event of a review the home has not read yet stays", ctx do
     change = %{
       home: "h",
@@ -264,9 +264,13 @@ defmodule FermixCore.Coding.DropReviewsMigrationTest do
           'completed',210);
       """)
 
-    before = rows(ctx.path, "SELECT * FROM coding_changes")
+    said = "SELECT home,seq,owner,kind,task_id,turn_id,subject,revision,outcome,created_at"
+    before = rows(ctx.path, said <> " FROM coding_changes")
     migrate!(ctx.path)
-    assert rows(ctx.path, "SELECT * FROM coding_changes") == before
+    assert rows(ctx.path, said <> " FROM coding_changes") == before
+
+    now = Map.merge(change, %{agent: "claude", at: 210})
+    assert rows(ctx.path, "SELECT event_id FROM coding_changes") == [[Protocol.digest(now)]]
   end
 
   # An engine from before 29 reads `coding_reviews`, so it must not open the
@@ -304,7 +308,7 @@ defmodule FermixCore.Coding.DropReviewsMigrationTest do
     :ok = Sqlite3.close(conn)
 
     assert rows(path, "SELECT version FROM schema_migrations ORDER BY version") ==
-             Enum.map(1..29, &[&1])
+             Enum.map(1..30, &[&1])
 
     assert rows(path, "PRAGMA foreign_key_check") == []
   end

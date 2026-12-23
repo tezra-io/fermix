@@ -32,8 +32,6 @@ defmodule FermixCore.Coding.Home.Service do
 
   @window_s 86_400
   @agents ~w(codex claude)
-  # Notices take their sessions' titles while the list stays within this.
-  @notice_budget 28_000
 
   # Picked out of the contract's request types (`Protocol.types/0`), which
   # `Protocol.subset!/1` checks as this module compiles: the requests that
@@ -49,8 +47,8 @@ defmodule FermixCore.Coding.Home.Service do
              )
   @enriched Protocol.subset!(~w(coding_list coding_changes coding_open))
   @home_answers Protocol.subset!(
-                  ~w(coding_inbox coding_events coding_notice coding_read coding_presented
-                     coding_status coding_cancel)
+                  ~w(coding_inbox coding_notice coding_read coding_presented coding_status
+                     coding_cancel)
                 )
   @project_requests Protocol.subset!(
                       ~w(coding_grant coding_projects coding_project_create coding_project_rename
@@ -65,8 +63,7 @@ defmodule FermixCore.Coding.Home.Service do
                  ) ++
                    @project_requests ++
                    Protocol.subset!(
-                     ~w(coding_inbox coding_events coding_notice coding_presented coding_read
-                        coding_default)
+                     ~w(coding_inbox coding_notice coding_presented coding_read coding_default)
                    )
 
   @spec open(map(), keyword()) :: {:ok, map(), map()} | {:error, term()}
@@ -297,7 +294,7 @@ defmodule FermixCore.Coding.Home.Service do
          {:ok, current} <- Route.select(s, s.executor_id),
          :ok <- target(current, request),
          {:ok, :granted} <- home(current, {:grant_device, current, token}) do
-      :ok = Activity.signal(s.opts, :code_follow, :reconcile)
+      :ok = Follow.reconcile(s.opts)
       {:ok, view}
     else
       false -> {:error, :invalid_receipt}
@@ -324,20 +321,16 @@ defmodule FermixCore.Coding.Home.Service do
 
   defp authority(_), do: :executor
 
-  defp refresh_notices(%{peer: %{connected: false}}), do: {:ok, true}
+  # Whether the inbox may miss something its computer has. A linked one is
+  # never asked here, where an app waits: its standing watch brings what it
+  # has and says when the home holds all of it (`Follow`).
+  defp delayed(%{peer: %{connected: connected}} = s),
+    do: {:ok, not (connected and Follow.caught_up?(s))}
 
-  defp refresh_notices(s) do
-    if Follow.following?(s), do: {:ok, false}, else: sync_now(s)
-  end
-
-  defp sync_now(s) do
-    case Sync.pull(s) do
-      {:ok, n} ->
-        {:ok, n >= 100}
-
-      {:error, why} = error ->
-        if Protocol.uncertain?(why), do: {:ok, true}, else: error
-    end
+  defp delayed(s) do
+    with {:ok, n} <- Sync.flush(s, server: s.repo),
+         :ok <- if(n > 0, do: Sync.committed(s), else: :ok),
+         do: {:ok, n >= 100}
   end
 
   # Every answer has the wire shape. A computer's comes in it from
@@ -374,25 +367,21 @@ defmodule FermixCore.Coding.Home.Service do
   end
 
   defp answer(scope, %{"type" => "coding_inbox"} = req) do
-    op = {:inbox, scope, Map.get(req, "after_seq", 0), Map.get(req, "limit", 50)}
+    limit = Map.get(req, "limit", 50)
 
-    with {:ok, delayed} <- refresh_notices(scope),
-         {:ok, rows} <- home(scope, op),
-         {:ok, rows} <- titled(scope, rows),
-         {:ok, cursor} <- home(scope, {:head, scope}),
-         {:ok, unread} <- home(scope, {:delivery, {:unread, scope}}),
-         do: {:ok, %{notices: rows, notice_cursor: cursor, delayed: delayed, unread: unread}}
-  end
+    op =
+      if from = req["after"],
+        do: {:inbox_changes, scope, from, limit},
+        else: {:inbox, scope, req["before"], limit}
 
-  defp answer(scope, %{"type" => "coding_events"} = req) do
-    with {:ok, page} <- home(scope, {:events, scope, req}),
-         {:ok, changes} <- titled(scope, page.changes),
-         do: {:ok, %{page | changes: changes}}
+    with {:ok, delayed} <- delayed(scope),
+         {:ok, page} <- home(scope, op),
+         do: inbox(scope, page, delayed)
   end
 
   defp answer(scope, %{"type" => "coding_notice", "notice_id" => id}) do
     with {:ok, notice} <- home(scope, {:notice, scope, id}),
-         {:ok, [named]} <- titled(scope, [notice]),
+         {:ok, [named]} <- named(scope, [notice]),
          do: {:ok, named}
   end
 
@@ -408,15 +397,10 @@ defmodule FermixCore.Coding.Home.Service do
          do: {:ok, row}
   end
 
-  defp answer(scope, %{"type" => "coding_read", "notice_id" => id, "expected_rev" => rev}) do
-    with {:ok, row} <- home(scope, {:read, scope, id, rev}),
-         :ok <-
-           Telemetry.notice(
-             %{notice_id: id, revision: rev, executor_id: scope.executor_id},
-             :read
-           ),
-         :ok <- Sync.committed(scope),
-         do: {:ok, row}
+  defp answer(scope, %{"type" => "coding_read", "through" => through} = req) do
+    with {:ok, read} <- home(scope, {:read, scope, through, req["task_id"]}),
+         :ok <- told(scope, read),
+         do: {:ok, %{through: through, read: length(read)}}
   end
 
   defp answer(scope, %{"type" => "coding_default", "expected_rev" => rev, "clear" => clear}),
@@ -447,33 +431,40 @@ defmodule FermixCore.Coding.Home.Service do
     end)
   end
 
-  # A notice names its session only when that session is this computer's
-  # own and its list would show it. A linked computer's titles never come
-  # to the home. Titles fill the page in order while it fits its budget.
-  defp titled(_s, []), do: {:ok, []}
+  defp inbox(_s, :reload, delayed), do: {:ok, %{reload: true, delayed: delayed}}
 
-  defp titled(%{local_id: id, executor_id: id, store: store} = s, notices)
-       when is_binary(id) and not is_map_key(s, :peer) do
-    ids = notices |> Enum.map(& &1.task_id) |> Enum.uniq()
+  defp inbox(s, page, delayed) do
+    with {:ok, entries} <- named(s, page.entries),
+         do: {:ok, Map.merge(page, %{entries: entries, delayed: delayed})}
+  end
 
-    with {:ok, titles} <- MachineStore.operation({:catalog, {:titles, s, ids}}, server: store) do
-      base = byte_size(Jason.encode!(notices))
-      {named, _} = Enum.map_reduce(notices, base, &name_notice(&1, titles[&1.task_id], &2))
-      {:ok, named}
+  defp told(_s, []), do: :ok
+
+  defp told(s, read) do
+    Enum.each(read, fn notice -> :ok = Telemetry.notice(notice, :read) end)
+    Sync.committed(s)
+  end
+
+  # A session's title and folder name are its computer's to say, for each
+  # answer, and its project's name follows from them. The home keeps none.
+  defp named(_s, []), do: {:ok, []}
+
+  defp named(s, items) do
+    ids = items |> Enum.map(& &1.task_id) |> Enum.uniq()
+
+    with {:ok, names} <- Sync.names(s, ids),
+         pairs = for(id <- ids, do: [id, names[id][:project_id]]),
+         {:ok, info} <- home(s, {:row_info, s, pairs}) do
+      {:ok, Enum.map(items, &Map.merge(&1, name(names[&1.task_id], info[&1.task_id])))}
     end
   end
 
-  defp titled(_s, notices), do: {:ok, notices}
-
-  defp name_notice(notice, nil, bytes), do: {notice, bytes}
-
-  defp name_notice(notice, title, bytes) do
-    # `{"title":…}` is one byte longer than the `,"title":…` it adds.
-    total = bytes + byte_size(Jason.encode!(%{title: title})) - 1
-
-    if total <= @notice_budget,
-      do: {Map.put(notice, :title, title), total},
-      else: {notice, bytes}
+  defp name(known, info) do
+    %{
+      title: known[:title],
+      folder_name: known[:folder_name],
+      project_label: info.project_label
+    }
   end
 
   @doc "Withdraw the pairing at its home. The trust store has already removed the device."

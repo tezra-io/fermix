@@ -130,6 +130,7 @@ defmodule FermixCore.Memory.Repo do
   @coding_stop_routes_version 84
   @coding_deferral_version 85
   @store_floor_migration_version 86
+  @coding_inbox_version 87
 
   # Every migration's floor (`StoreFloor`): the migration an engine must know
   # to read this store once it ran, or 0 when an older engine reads past it.
@@ -139,8 +140,10 @@ defmodule FermixCore.Memory.Repo do
   # engine. 79-85 (M61) add Code's home tables, with their own indexes and
   # triggers, and columns on those same tables; no engine from before them
   # reads a coding_ table, so it reads past them all. 86 makes the floor table
-  # itself, which no older engine reads.
-  @migration_floors Map.new(Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..86), &{&1, 0})
+  # itself, which no older engine reads. 87 (M61, "Since you left") adds two
+  # columns, indexes and triggers to 79's notices and a table of its own; it
+  # first ships with 79, so no released engine writes a notice without them.
+  @migration_floors Map.new(Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..87), &{&1, 0})
   @known_migrations @migration_floors |> Map.keys() |> Enum.sort()
   @sqlite_open_intent :readwritecreate
 
@@ -5952,7 +5955,8 @@ defmodule FermixCore.Memory.Repo do
          :ok <- apply_coding_migration(conn, versions, @coding_recall_version),
          :ok <- apply_coding_migration(conn, versions, @coding_notifications_version),
          :ok <- apply_coding_migration(conn, versions, @coding_stop_routes_version),
-         :ok <- apply_coding_migration(conn, versions, @coding_deferral_version) do
+         :ok <- apply_coding_migration(conn, versions, @coding_deferral_version),
+         :ok <- apply_coding_migration(conn, versions, @coding_inbox_version) do
       :ok
     end
   end
@@ -6034,6 +6038,9 @@ defmodule FermixCore.Memory.Repo do
       {:error, reason} -> {:error, reason}
     end
   end
+
+  defp coding_step(conn, @coding_inbox_version),
+    do: add_columns(conn, "coding_notices", CodingSchema.inbox_columns())
 
   defp install_coding_delivery(conn, columns) do
     case {rebuild_state(conn, CodingSchema.delivery_rebuild()), "pairing" in columns} do

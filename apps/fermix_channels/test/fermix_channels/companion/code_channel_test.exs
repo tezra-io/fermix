@@ -13,6 +13,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
   alias FermixCore.Coding.Executor.Execution
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Home.Alert
+  alias FermixCore.Coding.Home.Route
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Harness.Continuation
   alias FermixCore.Harness.MachineStore
@@ -125,6 +126,26 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       always_on?: false,
       enabled?: fn -> ctx[:off] != true end
     ]
+
+    # A linked computer answers nothing, at once or when the test lets it.
+    invoke = fn _, _, _, _, _, _ ->
+      if ctx[:asked] do
+        send(test, {:asked, self()})
+
+        receive do
+          :answer -> :ok
+        after
+          10_000 -> raise "the test never let the computer answer"
+        end
+      end
+
+      {:error, :not_connected}
+    end
+
+    coding =
+      if ctx[:linked],
+        do: Keyword.merge(coding, computers: fn -> {:ok, [ctx.linked]} end, invoke: invoke),
+        else: coding
 
     tasks = start_supervised!({Task.Supervisor, []})
     coding = if ctx[:driven], do: execution(home, coding, test, ctx[:misroute]), else: coding
@@ -346,7 +367,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     assert %{"accepted" => true} = invoke(ctx, scope, "answer", answer)
     assert_receive {:coding_activity, _, ^task, :completed}, 15_000
 
-    assert %{"notices" => [%{"turn_id" => ^turn, "kind" => "completed"}]} =
+    assert %{"entries" => [%{"turn_id" => ^turn, "status" => "completed"}]} =
              invoke(ctx, scope, "inbox")
 
     assert File.read!(Path.join(ctx.home, "project/starts")) == "opened\n"
@@ -396,8 +417,18 @@ defmodule FermixChannels.Companion.CodeChannelTest do
 
   defp send_request(ctx, event) do
     :ok = :gen_tcp.send(ctx.socket, Jason.encode!(event) <> "\n")
+    frame!(ctx)
+  end
+
+  # The next frame the app is sent, a pushed one held to its schema.
+  defp frame!(ctx) do
     {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
-    Jason.decode!(line)
+    frame = Jason.decode!(line)
+
+    if frame["type"] in ~w(coding_inbox_changed coding_notice),
+      do: assert(WireSchema.errors(frame, WireSchema.ref(frame["type"]), @schema) == [])
+
+    frame
   end
 
   # A `coding_changed` as the app decodes it, held to the shape the apps
@@ -468,17 +499,22 @@ defmodule FermixChannels.Companion.CodeChannelTest do
 
     assert missing == "Fermix no longer has a file this message names. Attach it again."
 
-    assert %{"notices" => []} = invoke(ctx, scope, "inbox")
+    assert %{"entries" => []} = invoke(ctx, scope, "inbox")
     refute File.exists?(Path.join(ctx.home, "project/starts"))
   end
 
+  # The computer's own frames can come before the refusal.
   defp refusal(ctx, scope, op, data) do
     request = CodingDriver.request(scope, op, data)
     :ok = :gen_tcp.send(ctx.socket, [Jason.encode!(request), "\n"])
-    {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 15_000)
     id = request["request_id"]
-    assert %{"type" => "coding_error", "request_id" => ^id} = error = Jason.decode!(line)
-    error
+
+    Enum.find_value(1..8, fn _ ->
+      case frame!(ctx) do
+        %{"type" => "coding_error", "request_id" => ^id} = error -> error
+        %{"type" => type} when type != "coding_result" -> nil
+      end
+    end)
   end
 
   test "a current desktop can discover Code over its owner hello without opening a source", ctx do
@@ -762,28 +798,178 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     assert %{"result" => %{"presented" => true}} =
              ctx |> send_request(mark) |> result("coding_presented_result")
 
-    assert %{"result" => %{"unread" => 1, "notice_cursor" => 1}} =
+    assert %{"result" => %{"entries" => [shown], "sessions" => 1, "notice_cursor" => 1}} =
              ctx
              |> send_request(Map.merge(base, %{request_id: "recover", type: "coding_inbox"}))
              |> result("coding_inbox_result")
 
-    :ok =
-      :gen_tcp.send(
-        ctx.socket,
-        Jason.encode!(%{mark | request_id: "read", type: "coding_read"}) <> "\n"
-      )
+    assert %{"presented" => true, "alert" => nil, "unread" => 1, "task_id" => "task1"} = shown
 
-    events =
-      for _ <- 1..2 do
-        assert {:ok, data} = :gen_tcp.recv(ctx.socket, 0, 10_000)
-        Jason.decode!(data)
-      end
+    read =
+      Map.merge(base, %{
+        action_window: hello["action_window"],
+        through: 1,
+        task_id: "task1",
+        request_id: "read",
+        type: "coding_read"
+      })
 
-    assert [%{"notice_cursor" => 2}] =
-             for(%{"type" => "coding_inbox_changed"} = e <- events, do: golden_frame(e))
+    :ok = :gen_tcp.send(ctx.socket, Jason.encode!(read) <> "\n")
+    events = for _ <- 1..2, do: frame!(ctx)
 
-    assert [%{"result" => %{"read_revision" => 1}}] =
+    assert [%{"from_cursor" => 1, "notice_cursor" => 2, "removed" => ["task1"], "sessions" => 0}] =
+             for(%{"type" => "coding_inbox_changed"} = e <- events, do: e)
+
+    assert [%{"result" => %{"read" => 1, "through" => 1}}] =
              for(%{"result" => _} = e <- events, do: result(e, "coding_read_result"))
+  end
+
+  @studio "ex_" <> String.duplicate("b2", 16)
+  @linked %{
+    device_id: "studio",
+    name: "Studio Two",
+    connected: true,
+    since: 1,
+    offers: [%{id: "coding", state: :on, detail: "2.#{@studio}.1.11"}]
+  }
+
+  # An app connected with the inbox of `host`, or of this computer, read.
+  defp reading(ctx, host \\ nil) do
+    hello = hello(ctx)
+    [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
+    host = host || hd(hello["targets"])["executor_id"]
+    scope = granted(ctx, connection, host)
+    base = %{coding_v: 2, executor_id: host, binding_revision: scope.binding_revision}
+    page = send_request(ctx, Map.merge(base, %{type: "coding_inbox", request_id: "page"}))
+
+    assert %{"notice_cursor" => 0, "entries" => []} =
+             result(page, "coding_inbox_result")["result"]
+
+    settled(ctx, connection)
+    %{connection: connection, scope: scope, base: base, host: host}
+  end
+
+  # Every look the connection has started is over and in its state.
+  defp settled(ctx, connection, left \\ 8) when left > 0 do
+    for pid <- Task.Supervisor.children(ctx.tasks) do
+      ref = Process.monitor(pid)
+      assert_receive {:DOWN, ^ref, :process, ^pid, _}, 10_000
+    end
+
+    %{code: %{looks: looks}} = :sys.get_state(connection)
+    if looks == %{}, do: :ok, else: settled(ctx, connection, left - 1)
+  end
+
+  # The device's grant, written as Continue writes it.
+  defp granted(ctx, connection, host) do
+    assert {:ok, scope} = Route.select(:sys.get_state(connection).code.scope, host)
+    repo = [server: ctx.opts[:repo]]
+    assert {:ok, :pending} = Repo.coding({:begin_continue, scope, "w"}, repo)
+    assert {:ok, :granted} = Repo.coding({:grant_device, scope, "w"}, repo)
+    scope
+  end
+
+  # What `Home.Sync` tells the apps once a change is committed.
+  defp committed(app, seqs) do
+    for seq <- seqs, do: :ok = CodeNotices.publish(app.scope, seq)
+    announce(app, List.last(seqs))
+  end
+
+  defp announce(app, cursor),
+    do: Activity.announce(app.scope, {:coding_cursor, app.host, cursor})
+
+  test "what changes comes whole and from the app's own place, and only once it read the inbox",
+       ctx do
+    app = reading(ctx)
+    committed(app, [1])
+
+    assert %{"from_cursor" => 0, "notice_cursor" => 1, "removed" => [], "sessions" => 1} =
+             first = frame!(ctx)
+
+    assert [%{"task_id" => "task1", "status" => "completed", "unread" => 1}] = first["entries"]
+
+    # An older page moves no place: the next frame still starts where the last ended.
+    :ok = CodeNotices.publish(app.scope, 2, task: "task2")
+    :ok = CodeNotices.publish(app.scope, 3, task: "task3")
+    ask = Map.merge(app.base, %{type: "coding_inbox", request_id: "newest", limit: 1})
+    {:ok, page} = Service.call(app.scope, Jason.decode!(Jason.encode!(ask)))
+    older = Map.merge(ask, %{request_id: "older", before: page["next_before"]})
+    assert %{"notice_cursor" => 3, "entries" => [_]} = send_request(ctx, older)["result"]
+    announce(app, 3)
+    assert %{"from_cursor" => 1, "notice_cursor" => 3, "entries" => [_, _]} = frame!(ctx)
+
+    seen = Map.merge(app.base, %{through: 3, action_window: app.scope.window})
+    :ok = send_line(ctx, Map.merge(seen, %{type: "coding_read", request_id: "all"}))
+    frames = Enum.sort_by([frame!(ctx), frame!(ctx)], & &1["type"])
+    assert [%{"removed" => gone, "sessions" => 0}, %{"result" => %{"read" => 3}}] = frames
+    assert Enum.sort(gone) == ~w(task1 task2 task3)
+  end
+
+  defp send_line(ctx, event), do: :gen_tcp.send(ctx.socket, Jason.encode!(event) <> "\n")
+
+  test "one look runs at a time, and what changes during it is in it or in one more", ctx do
+    app = reading(ctx)
+    for seq <- 1..3, do: :ok = CodeNotices.publish(app.scope, seq)
+    :ok = :sys.suspend(ctx.opts[:repo])
+    for cursor <- 1..3, do: announce(app, cursor)
+    %{code: code} = :sys.get_state(app.connection)
+    assert map_size(code.looks) == 1 and code.inboxes[app.host].stale
+    :ok = :sys.resume(ctx.opts[:repo])
+    assert %{"from_cursor" => 0, "notice_cursor" => 3, "entries" => [_, _, _]} = frame!(ctx)
+    committed(app, [4])
+    assert %{"from_cursor" => 3, "notice_cursor" => 4, "entries" => [_]} = frame!(ctx)
+  end
+
+  @tag linked: @linked, asked: true
+  test "what changes while a look waits for its computer comes in the next one", ctx do
+    app = reading(ctx, @studio)
+    committed(app, [1])
+    assert_receive {:asked, first}, 10_000
+    committed(app, [2])
+    assert %{code: %{looks: looks}} = :sys.get_state(app.connection)
+    assert map_size(looks) == 1
+    send(first, :answer)
+    assert %{"from_cursor" => 0, "notice_cursor" => 1, "entries" => [_]} = frame!(ctx)
+    assert_receive {:asked, second}, 10_000
+    send(second, :answer)
+    assert %{"from_cursor" => 1, "notice_cursor" => 2, "entries" => [entry]} = frame!(ctx)
+    assert entry["task_id"] == "task2"
+  end
+
+  test "more than a page of changes asks for the first page again, and nothing follows until it is read",
+       ctx do
+    app = reading(ctx)
+    committed(app, Enum.to_list(1..51))
+    assert %{"reload" => true, "delayed" => false} = again = frame!(ctx)
+    refute Map.has_key?(again, "entries")
+    committed(app, [52])
+    ask = Map.merge(app.base, %{type: "coding_inbox", request_id: "again"})
+    assert %{"notice_cursor" => 52, "sessions" => 52} = send_request(ctx, ask)["result"]
+    settled(ctx, app.connection)
+    committed(app, [53])
+    assert %{"from_cursor" => 52, "notice_cursor" => 53, "entries" => [_]} = frame!(ctx)
+  end
+
+  @tag linked: @linked
+  test "an app hears when a linked computer's inbox falls behind and catches up, with nothing else changed",
+       ctx do
+    app = reading(ctx, @studio)
+    late = {:coding_delayed, @studio}
+    {:ok, _} = Registry.register(ctx.registry, {:caught_up, @studio}, nil)
+    :ok = Activity.announce(app.scope, late)
+    assert %{"delayed" => false, "from_cursor" => 0, "notice_cursor" => 0} = said = frame!(ctx)
+    assert said["entries"] == [] and said["removed"] == []
+    :ok = Activity.announce(app.scope, late)
+    :ok = Registry.unregister(ctx.registry, {:caught_up, @studio})
+    :ok = Activity.announce(app.scope, late)
+    assert %{"delayed" => true, "notice_cursor" => 0} = frame!(ctx)
+
+    # Its computer does not say what the session is called: the entry stands without a name.
+    committed(app, [1])
+    assert %{"entries" => [entry], "delayed" => true} = frame!(ctx)
+
+    assert %{"agent" => "codex", "at" => 1_750_000_001, "title" => nil, "folder_name" => nil} =
+             entry
   end
 
   test "a real Code socket reads no chat, subscribes before scanning and stays read only until Continue",

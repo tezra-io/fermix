@@ -1618,12 +1618,13 @@ computer that runs the CLI: discovery, sessions, turns, the worker and its
 CLIs, which reach `device/coding.db` through `Harness.MachineStore`;
 `Coding.Executor` itself is the entry both routes reach. The home computer
 runs its own executor in the same VM, and there the two halves meet
-directly: `Home.Service` opens that executor's store and names its own
-sessions in a notice, `Home.Sync` drains its journal into `memory.db`,
+directly: `Home.Service` opens that executor's store, `Home.Sync` names its
+sessions in an inbox and drains its journal into `memory.db`,
 `Home.Cutover` moves the old ledger into `device/coding.db` once, and
 `Executor.Activity`, `Executor.Index` and `Executor.Preset` reach the home
 back on that same local path. Each of these serves this computer only,
-never a linked one: `Service.titled/2` takes no scope with a `:peer`, and
+never a linked one: `Sync.names/2` asks the computer of a scope with a
+`:peer`, and
 `Activity.publish/3` drains to the home only for a scope that carries the
 home's `:repo`. `Coding.Store.*` is the in-store code a store runs in its
 own writer: the `execute(conn, op)` operations `MachineStore` and

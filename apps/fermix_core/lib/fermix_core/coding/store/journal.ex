@@ -11,6 +11,14 @@ defmodule FermixCore.Coding.Store.Journal do
 
   @page 100
   @account Protocol.account_failures()
+  @keys ~w(home seq event_id owner kind task_id turn_id subject revision outcome agent at)a
+  @columns Enum.join(@keys, ",")
+
+  @doc """
+  Record `change` as the next one its home is told. `agent` and `at` are the
+  session's agent and when its turn ended, its question was asked or its
+  sign-in was found missing, and nil for a change that only withdraws.
+  """
   @spec append(term(), map()) :: {:ok, map()} | {:error, term()}
   def append(conn, %{home: home, kind: kind} = change)
       when is_binary(home) and kind in ~w(result request resolved forgotten login login_cleared) do
@@ -49,8 +57,8 @@ defmodule FermixCore.Coding.Store.Journal do
 
   defp save(conn, event) do
     sql = """
-    INSERT INTO coding_changes(home,seq,event_id,owner,kind,task_id,turn_id,subject,revision,outcome,created_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,unixepoch())
+    INSERT INTO coding_changes(home,seq,event_id,owner,kind,task_id,turn_id,subject,revision,outcome,agent,at,created_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,unixepoch())
     """
 
     params = [
@@ -63,7 +71,9 @@ defmodule FermixCore.Coding.Store.Journal do
       event.turn_id,
       event.subject,
       event.revision,
-      event.outcome
+      event.outcome,
+      event.agent,
+      event.at
     ]
 
     with :ok <- DB.execute(conn, sql, params), do: {:ok, event}
@@ -71,30 +81,10 @@ defmodule FermixCore.Coding.Store.Journal do
 
   @spec execute(term(), tuple()) :: {:ok, term()} | {:error, term()}
   def execute(conn, {:pending, home}) when is_binary(home) do
-    sql = """
-    SELECT seq,event_id,owner,kind,task_id,turn_id,subject,revision,outcome
-    FROM coding_changes WHERE home=? ORDER BY seq LIMIT ?
-    """
+    sql = "SELECT #{@columns} FROM coding_changes WHERE home=? ORDER BY seq LIMIT ?"
 
-    with {:ok, rows} <- DB.query_all(conn, sql, [home, @page]) do
-      changes =
-        for [seq, id, owner, kind, task, turn, subject, rev, outcome] <- rows do
-          %{
-            home: home,
-            seq: seq,
-            event_id: id,
-            owner: owner,
-            kind: kind,
-            task_id: task,
-            turn_id: turn,
-            subject: subject,
-            revision: rev,
-            outcome: outcome
-          }
-        end
-
-      {:ok, changes}
-    end
+    with {:ok, rows} <- DB.query_all(conn, sql, [home, @page]),
+         do: {:ok, Enum.map(rows, &event/1)}
   end
 
   def execute(conn, {:ack, %{home: home, seq: seq, event_id: id}})
@@ -108,6 +98,28 @@ defmodule FermixCore.Coding.Store.Journal do
   end
 
   def execute(_conn, _op), do: {:error, :invalid_change}
+
+  @doc """
+  Give every waiting change the ID its fields have, once a migration added
+  to them: the home checks a linked computer's change against them.
+  """
+  @spec identify(term()) :: :ok | {:error, term()}
+  def identify(conn) do
+    with {:ok, rows} <- DB.query_all(conn, "SELECT #{@columns} FROM coding_changes", []),
+         do: Enum.reduce_while(rows, :ok, &identify(conn, event(&1), &2))
+  end
+
+  defp identify(conn, e, :ok) do
+    id = e |> Map.drop([:seq, :event_id]) |> Protocol.digest()
+    sql = "UPDATE coding_changes SET event_id=? WHERE home=? AND seq=?"
+
+    case DB.execute(conn, sql, [id, e.home, e.seq]) do
+      :ok -> {:cont, :ok}
+      {:error, reason} -> {:halt, {:error, reason}}
+    end
+  end
+
+  defp event(row), do: Map.new(Enum.zip(@keys, row))
 
   # The primary advances only across a contiguous committed page. Its last
   # event id proves that it received this exact page on this link.

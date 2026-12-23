@@ -2,8 +2,8 @@ defmodule FermixCore.Coding.Executor.Sync do
   @moduledoc """
   The executor's side of the exchange with its primary: check a watch,
   answer it with one bounded page of the journal and the signals queued
-  behind it, and advance the cursor the home acknowledges. The home's side
-  is `Coding.Home.Sync`.
+  behind it, advance the cursor the home acknowledges, and say what a page
+  of sessions is called here. The home's side is `Coding.Home.Sync`.
   """
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Harness.MachineStore
@@ -12,6 +12,8 @@ defmodule FermixCore.Coding.Executor.Sync do
   # queued behind the first it drains into the same answer.
   @wait_ms 20_000
   @drained 32
+  # The most sessions one question names: a page of the inbox.
+  @named 50
 
   @doc "The most signals one watch answer carries: the first and those drained behind it."
   @spec max_signals() :: pos_integer()
@@ -41,11 +43,13 @@ defmodule FermixCore.Coding.Executor.Sync do
 
   def valid?(_), do: false
 
-  defp valid_watch?(m) when map_size(m) == 0, do: true
   defp valid_watch?(%{"after_seq" => seq} = m) when map_size(m) == 1, do: seq?(seq)
 
   defp valid_watch?(%{"after_seq" => seq, "index_rev" => rev} = m) when map_size(m) == 2,
     do: seq?(seq) and seq?(rev)
+
+  defp valid_watch?(%{"names" => ids} = m) when map_size(m) == 1 and is_list(ids),
+    do: length(ids) in 1..@named and Enum.all?(ids, &(is_binary(&1) and byte_size(&1) in 1..128))
 
   defp valid_watch?(%{"event_id" => id, "through" => through} = m) when map_size(m) == 2,
     do: is_binary(id) and is_integer(through) and through > 0
@@ -88,6 +92,11 @@ defmodule FermixCore.Coding.Executor.Sync do
          do: {:ok, %{"active" => active}}
   end
 
+  def watch(s, %{"names" => ids}) do
+    with {:ok, names} <- MachineStore.operation({:catalog, {:names, s, ids}}, server: s.store),
+         do: {:ok, %{names: names}}
+  end
+
   def watch(s, %{"through" => seq, "event_id" => id}) do
     with {:ok, :acknowledged} <- journal(s, {:through, s.home, seq, id}),
          do: {:ok, %{through: seq}}
@@ -104,11 +113,6 @@ defmodule FermixCore.Coding.Executor.Sync do
         Registry.unregister(registry, topic)
       end
     end
-  end
-
-  def watch(s, %{"type" => "coding_watch"}) do
-    with {:ok, events} <- journal(s, {:pending, s.home}),
-         do: {:ok, %{events: events, signals: []}}
   end
 
   # This is the isolated M97 invocation process, never an owner or

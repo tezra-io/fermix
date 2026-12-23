@@ -398,20 +398,20 @@ defmodule FermixCore.Coding.ServiceTest do
 
     assert {:ok, _} = Service.call(login.("account", now + 86_400), check)
     assert {:ok, :changed} = MachineStore.operation({:login_due, source, now}, server: ctx.store)
-    assert {:ok, %{"notices" => [%{"subject" => "login.codex"}]}} = Service.call(scope, inbox)
+    assert {:ok, %{"entries" => [%{"subject" => "login.codex"}]}} = Service.call(scope, inbox)
 
     # Another account in the CLI clears the old account's alert and is ready at once.
     assert {:ok, %{"ready" => true, "state" => "ready"} = agent} =
              Service.call(login.("new", now + 30 * 86_400), check)
 
     refute Map.has_key?(agent, "account_id")
-    assert {:ok, %{"notices" => []}} = Service.call(scope, inbox)
+    assert {:ok, %{"entries" => []}} = Service.call(scope, inbox)
     assert {:ok, :quiet} = MachineStore.operation({:login_due, source, now}, server: ctx.store)
 
     # The 7-day warning watches the account the CLI is signed in to now.
     assert {:ok, _} = Service.call(login.("new", now + 86_400), check)
     assert {:ok, :changed} = MachineStore.operation({:login_due, source, now}, server: ctx.store)
-    assert {:ok, %{"notices" => [%{"subject" => "login.codex"}]}} = Service.call(scope, inbox)
+    assert {:ok, %{"entries" => [%{"subject" => "login.codex"}]}} = Service.call(scope, inbox)
   end
 
   test "a confirmed sign-out is withdrawn only on a verified check", ctx do
@@ -431,13 +431,13 @@ defmodule FermixCore.Coding.ServiceTest do
                request(scope, "coding_check", %{"agent" => "codex"})
              )
 
-    assert {:ok, %{"notices" => [%{"subject" => "login.codex"}]}} =
+    assert {:ok, %{"entries" => [%{"subject" => "login.codex"}]}} =
              Service.call(scope, request(scope, "coding_inbox"))
 
     assert {:ok, %{"ready" => true}} =
              Service.call(scope, request(scope, "coding_check", %{"agent" => "codex"}))
 
-    assert {:ok, %{"notices" => []}} = Service.call(scope, request(scope, "coding_inbox"))
+    assert {:ok, %{"entries" => []}} = Service.call(scope, request(scope, "coding_inbox"))
   end
 
   test "one known deadline creates one advisory and a verified recovery removes it", ctx do
@@ -458,7 +458,7 @@ defmodule FermixCore.Coding.ServiceTest do
     assert {:ok, _} = Service.call(with_expiry.(now + 8 * 86_400), check)
     assert {:ok, :quiet} = MachineStore.operation({:login_due, source, now}, server: ctx.store)
     inbox = request(scope, "coding_inbox")
-    assert {:ok, %{"notices" => []}} = Service.call(scope, inbox)
+    assert {:ok, %{"entries" => []}} = Service.call(scope, inbox)
 
     assert {:ok, :changed} =
              MachineStore.operation({:login_due, source, now + 86_400}, server: ctx.store)
@@ -466,12 +466,12 @@ defmodule FermixCore.Coding.ServiceTest do
     assert {:ok, :quiet} =
              MachineStore.operation({:login_due, source, now + 86_401}, server: ctx.store)
 
-    assert {:ok, %{"notices" => [%{"kind" => "login", "subject" => "login.codex"} = notice]}} =
+    assert {:ok, %{"entries" => [%{"kind" => "login", "subject" => "login.codex"} = notice]}} =
              Service.call(scope, inbox)
 
     refute inspect(notice) =~ "account"
     assert {:ok, _} = Service.call(with_expiry.(now + 90 * 86_400), check)
-    assert {:ok, %{"notices" => []}} = Service.call(scope, inbox)
+    assert {:ok, %{"entries" => []}} = Service.call(scope, inbox)
   end
 
   # A sign-out is often the moment between two accounts: the app's check
@@ -566,39 +566,50 @@ defmodule FermixCore.Coding.ServiceTest do
            } = said
   end
 
-  test "a session's title is known for a notice exactly while its list shows the session", ctx do
+  test "a session has a name for a notice exactly while its list shows the session", ctx do
     {scope, s, id} = session(ctx, "Feature")
-    titles = {:catalog, {:titles, s, [id, "unknown"]}}
-    assert {:ok, %{^id => "Feature"} = known} = MachineStore.operation(titles, server: ctx.store)
-    assert map_size(known) == 1
-    many = {:catalog, {:titles, s, Enum.map(1..101, &"task-#{&1}")}}
+    names = {:catalog, {:names, s, [id, "unknown"]}}
+    assert {:ok, known} = MachineStore.operation(names, server: ctx.store)
+    assert %{^id => %{title: "Feature", folder_name: "source", project_id: project}} = known
+    assert is_binary(project) and map_size(known) == 1
+    many = {:catalog, {:names, s, Enum.map(1..51, &"task-#{&1}")}}
     assert {:error, :invalid_field} = MachineStore.operation(many, server: ctx.store)
 
     revoked = {:catalog, {:revoke, s}}
     assert {:ok, :revoked} = MachineStore.operation(revoked, server: ctx.store)
     assert {:ok, %{"rows" => []}} = Service.call(scope, request(scope, "coding_list"))
-    assert {:ok, %{}} == MachineStore.operation(titles, server: ctx.store)
+    assert {:ok, %{}} == MachineStore.operation(names, server: ctx.store)
   end
 
-  test "titles fill an inbox page in order and never push it past one Code line", ctx do
+  test "a full inbox page names each session, and the longest names fit one Code line", ctx do
     long = String.duplicate("🌿", 160)
-    {scope, _, id} = session(ctx, long)
+    {scope, s, first} = session(ctx, long)
+    {:ok, folder} = Folders.folder(ctx.project, s, ctx.opts)
+    listed = %{agent: "codex", source: "cli", updated_at: 100, holder: "idle", title: long}
+    more = for n <- 2..50, do: Map.merge(folder, Map.put(listed, :native_id, "thread#{n}"))
+    assert {:ok, 49} = MachineStore.operation({:catalog, {:delta, s, more}}, server: ctx.store)
+    assert {:ok, %{ids: ids}} = listed(scope, nil, [])
+    assert first in ids and length(ids) == 50
 
-    for seq <- 1..50 do
-      change = CodeNotices.event(scope, seq, task: id, turn: "turn#{seq}")
+    for {id, seq} <- Enum.with_index(ids, 1) do
+      change = CodeNotices.event(scope, seq, task: id)
 
       assert {:ok, :accepted} =
-               Repo.coding({:change, scope.executor_id, change}, server: scope.repo)
+               Repo.coding({:change, scope.executor_id, change, nil}, server: scope.repo)
     end
 
-    inbox = request(scope, "coding_inbox", %{"limit" => 50})
-    assert {:ok, %{"notices" => notices} = page} = Service.call(scope, inbox)
-    assert length(notices) == 50
-    {named, rest} = Enum.split_while(notices, &Map.has_key?(&1, "title"))
-    assert named != [] and rest != []
-    assert Enum.all?(named, &(&1["title"] == long))
-    refute Enum.any?(rest, &Map.has_key?(&1, "title"))
+    inbox = request(scope, "coding_inbox")
+    assert {:ok, %{"entries" => entries} = page} = Service.call(scope, inbox)
+    assert Enum.map(entries, & &1["task_id"]) == Enum.reverse(ids)
+    assert Enum.all?(entries, &(&1["title"] == long and &1["folder_name"] == "source"))
     assert {:ok, _} = Protocol.encode_event(%{type: "coding_result", result: page})
+  end
+
+  defp listed(scope, cursor, ids) do
+    fields = if cursor, do: %{"cursor" => cursor}, else: %{}
+    assert {:ok, page} = Service.call(scope, request(scope, "coding_list", fields))
+    ids = ids ++ Enum.map(page["rows"], & &1["task_id"])
+    if page["next_cursor"], do: listed(scope, page["next_cursor"], ids), else: {:ok, %{ids: ids}}
   end
 
   test "first use belongs to one device and one target and metadata cannot authorize content",

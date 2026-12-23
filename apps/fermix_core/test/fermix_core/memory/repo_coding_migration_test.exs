@@ -1,7 +1,9 @@
 defmodule FermixCore.Memory.RepoCodingMigrationTest do
   use ExUnit.Case, async: true
   alias Exqlite.Sqlite3
+  alias FermixCore.Coding.Store.Schema
   alias FermixCore.Memory.Repo
+  alias FermixCore.Memory.Repo.CodingInbox
   alias FermixCore.StoreSql, as: DB
   import FermixTestSupport.CodeNotices
 
@@ -24,8 +26,8 @@ defmodule FermixCore.Memory.RepoCodingMigrationTest do
 
       assert 85 in all
 
-      for key <- Enum.to_list(79..85) ++ [:all] do
-        filter = if key == :all, do: "BETWEEN 79 AND 85", else: "=#{key}"
+      for key <- Enum.to_list(79..85) ++ [87, :all] do
+        filter = if key == :all, do: "IN (79,80,81,82,83,84,85,87)", else: "=#{key}"
         :ok = Sqlite3.execute(conn, "DELETE FROM schema_migrations WHERE version #{filter}")
         assert :ok = Repo.migrate(server: c.repo)
         assert {:ok, ^all} = Repo.migration_versions(server: c.repo)
@@ -60,6 +62,42 @@ defmodule FermixCore.Memory.RepoCodingMigrationTest do
 
       assert {:ok, [[1, 1]]} =
                DB.query_all(conn, "SELECT attempts,deferrals FROM coding_notice_delivery", [])
+    end)
+  end
+
+  # The notices from before name no agent and no time. They go, and an app
+  # that holds a place among them is told to read its inbox anew.
+  test "the inbox migration drops the notices it cannot show and ends every older place" do
+    with_db(":memory:", fn conn ->
+      deferrals = Schema.deferral_columns().sql
+
+      before = [
+        "PRAGMA foreign_keys=ON",
+        Schema.home(),
+        Schema.routing(),
+        Schema.sharing(),
+        Schema.recall(),
+        Schema.notifications(),
+        Schema.stop_routes(),
+        deferrals,
+        """
+        INSERT INTO coding_notices(notice_id,owner,home,executor_id,task_id,turn_id,subject,kind,revision,updated_at)
+          VALUES('n1','main','h','lab','orchard','t1','result','completed',1,1),
+            ('n2','main','h','lab','cellar','t2','result','failed',1,1);
+        INSERT INTO coding_notice_delivery(notice_id,revision,device) VALUES('n1',1,'phone')
+        """
+      ]
+
+      :ok = Sqlite3.execute(conn, Enum.join(before, ";\n"))
+      assert :ok = Sqlite3.execute(conn, Schema.inbox())
+
+      for table <- ~w(coding_notices coding_notice_heads coding_notice_delivery),
+          do: assert({:ok, []} = DB.query_all(conn, "SELECT * FROM #{table}", []))
+
+      s = %{home: "h", owner: "main", executor_id: "lab", device: "phone"}
+      for place <- 0..2, do: assert({:ok, :reload} = CodingInbox.changes(conn, s, place, 50))
+      assert {:ok, %{entries: [], notice_cursor: 3}} = CodingInbox.page(conn, s, nil, 50)
+      assert {:ok, %{entries: [], removed: []}} = CodingInbox.changes(conn, s, 3, 50)
     end)
   end
 

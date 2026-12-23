@@ -95,6 +95,7 @@ defmodule FermixCore.Coding.Store.NativeOutcomes do
 
     with {:ok, turn} <- settle(conn, r, outcome),
          :ok <- DB.execute(conn, sql, [if(r.turn_id, do: 0, else: 1), r.thread_id]),
+         {:ok, at} <- ended(conn, turn),
          {:ok, rev} <- advance(conn, r.task_id),
          :ok <-
            BriefStore.observe(conn, r.task_id, System.system_time(:second), %{
@@ -110,7 +111,9 @@ defmodule FermixCore.Coding.Store.NativeOutcomes do
              turn_id: turn,
              revision: rev,
              subject: "result",
-             outcome: outcome
+             outcome: outcome,
+             agent: r.agent,
+             at: at
            }),
          do: {:ok, 1}
   end
@@ -145,6 +148,13 @@ defmodule FermixCore.Coding.Store.NativeOutcomes do
 
     with :ok <- DB.execute(conn, sql, [status, r.turn_id, r.native_turn]),
          do: {:ok, r.turn_id}
+  end
+
+  # A result settled again keeps the time its turn ended.
+  defp ended(conn, turn) do
+    with {:ok, [[at]]} <-
+           DB.query_all(conn, "SELECT ended_at FROM coding_turns WHERE turn_id=?", [turn]),
+         do: {:ok, at}
   end
 
   defp advance(conn, id) do

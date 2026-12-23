@@ -11,6 +11,7 @@ defmodule FermixCore.Memory.Repo.CodingSql do
   alias FermixCore.Coding.Store.Schema
   alias FermixCore.Coding.Store.Stops
   alias FermixCore.Memory.Repo.CodingDelivery
+  alias FermixCore.Memory.Repo.CodingInbox
   alias FermixCore.Memory.Repo.CodingNotices
   alias FermixCore.StoreSql, as: DB
 
@@ -97,8 +98,8 @@ defmodule FermixCore.Memory.Repo.CodingSql do
       FROM page
       LEFT JOIN coding_projects p ON p.home=?2 AND p.owner=?3 AND p.project_id=page.project
         AND EXISTS(SELECT 1 FROM json_each(p.destinations) WHERE json_extract(value,'$.executor_id')=?4)
-      LEFT JOIN coding_notices n ON n.home=?2 AND n.owner=?3 AND n.executor_id=?4 AND n.task_id=page.id
-        AND n.withdrawn=0 AND n.read_revision<n.revision
+      LEFT JOIN coding_notices n INDEXED BY coding_unseen ON n.home=?2 AND n.owner=?3 AND n.executor_id=?4 AND n.task_id=page.id
+        AND n.kind NOT IN ('request','login') AND n.withdrawn=0 AND n.read_revision<n.revision
       GROUP BY page.id
     """
 
@@ -222,18 +223,23 @@ defmodule FermixCore.Memory.Repo.CodingSql do
   end
 
   def execute(conn, {:delivery, op}, _file), do: CodingDelivery.execute(conn, op)
-  def execute(conn, {:events, s, req}, _file), do: CodingNotices.events(conn, s, req)
   def execute(conn, {:notice, s, id}, _file), do: CodingNotices.fetch(conn, s, id)
-  def execute(conn, {:head, s}, _file), do: CodingNotices.head(conn, s)
-  def execute(conn, {:change, id, change}, _file), do: CodingNotices.accept(conn, id, change)
 
-  def execute(conn, {:inbox, s, cursor, limit}, _file),
-    do: CodingNotices.page(conn, s.home, s.owner, cursor, s.executor_id, limit, s.device)
+  def execute(conn, {:change, id, change, held}, _file),
+    do: CodingNotices.accept(conn, id, change, held)
 
-  def execute(conn, {:read, s, id, rev}, _file), do: CodingNotices.read(conn, s, id, rev)
+  def execute(conn, {:head, s}, _file), do: CodingInbox.head(conn, s)
 
-  def execute(conn, {:notices, home, owner, after_seq}, _file),
-    do: CodingNotices.page(conn, home, owner, after_seq)
+  def execute(conn, {:inbox, s, before, limit}, _file),
+    do: CodingInbox.page(conn, s, before, limit)
+
+  def execute(conn, {:inbox_changes, s, from, limit}, _file),
+    do: CodingInbox.changes(conn, s, from, limit)
+
+  def execute(conn, {:read, s, through, task}, _file),
+    do: CodingInbox.read(conn, s, through, task)
+
+  def execute(conn, {:sweep, now}, _file), do: CodingInbox.sweep(conn, now)
 
   # A pending check must not appear in device grants or subscriptions. One
   # ticket per device and target, invalidated by revocation or a Repo restart.

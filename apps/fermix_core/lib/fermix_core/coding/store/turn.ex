@@ -369,11 +369,13 @@ defmodule FermixCore.Coding.Store.Turn do
   defp change(conn, r, result) do
     sql = """
     UPDATE coding_tasks SET revision=revision+1,updated_at=unixepoch()
-    WHERE task_id=? AND home=? RETURNING owner,revision
+    WHERE task_id=? AND home=? RETURNING owner,revision,
+      (SELECT vendor FROM coding_threads WHERE thread_id=primary_thread),
+      (SELECT ended_at FROM coding_turns WHERE turn_id=?)
     """
 
-    case DB.query_all(conn, sql, [r.task_id, r.home]) do
-      {:ok, [[owner, rev]]} ->
+    case DB.query_all(conn, sql, [r.task_id, r.home, r.turn_id]) do
+      {:ok, [[owner, rev, agent, at]]} ->
         {:ok,
          %{
            home: r.home,
@@ -383,7 +385,9 @@ defmodule FermixCore.Coding.Store.Turn do
            turn_id: r.turn_id,
            subject: "result",
            revision: rev,
-           outcome: result
+           outcome: result,
+           agent: agent,
+           at: at
          }}
 
       {:ok, []} ->

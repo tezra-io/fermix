@@ -120,6 +120,9 @@ defmodule FermixCore.Coding.Store.LoginStatus do
   end
 
   defp append(conn, s, task, turn, kind) do
+    {agent, at} =
+      if kind == "login", do: {s.vendor, System.system_time(:second)}, else: {nil, nil}
+
     change = %{
       home: s.home,
       owner: s.owner,
@@ -128,7 +131,9 @@ defmodule FermixCore.Coding.Store.LoginStatus do
       turn_id: turn,
       kind: kind,
       outcome: nil,
-      revision: 1
+      revision: 1,
+      agent: agent,
+      at: at
     }
 
     with {:ok, _} <- Journal.append(conn, change), do: :ok

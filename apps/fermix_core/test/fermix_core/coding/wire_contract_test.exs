@@ -78,7 +78,7 @@ defmodule FermixCore.Coding.WireContractTest do
     "r61" => "coding_brief_correct_result",
     "r62" => "coding_brief_forget_result",
     "r63" => "coding_brief_backfill_result",
-    "r64" => "coding_events_result",
+    "r64" => "coding_inbox_result",
     "r65" => "coding_notify_result",
     "r66" => "coding_configuration_result",
     "r67" => "coding_acknowledge_result",
@@ -87,7 +87,8 @@ defmodule FermixCore.Coding.WireContractTest do
     "r70" => "coding_live_result",
     "r71" => "coding_open_result",
     "r72" => "coding_open_result",
-    "r73" => "coding_open_result"
+    "r73" => "coding_open_result",
+    "r74" => "coding_inbox_result"
   }
   @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
   @companion @priv |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
@@ -173,7 +174,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 73
+    assert length(replies) == 74
 
     for frame <- replies do
       case frame do
@@ -826,8 +827,8 @@ defmodule FermixCore.Coding.WireRepliesTest do
   # recurs, never by its value.
   @minted ~w(action_window blob_id change_cursor choice_id closed confirmation_id decision_id
              digest executor_id expires_at field_id file_id folder_id forgotten id item_id login_id
-             next_cursor notice_id permission_ids policy_revision project_id route_id selected
-             selected_permission_id spec_id task_id thread_id turn_id turn_ref upload_id)
+             next_cursor notice_id permission_ids policy_revision project_id removed route_id
+             selected selected_permission_id spec_id task_id thread_id turn_id turn_ref upload_id)
 
   defmodule Transcriber do
     @moduledoc "A dictation backend the home finds configured, which hears one sentence."
@@ -995,8 +996,10 @@ defmodule FermixCore.Coding.WireRepliesTest do
   defp minted(list, acc) when is_list(list), do: Enum.reduce(list, acc, &minted/2)
   defp minted(_scalar, acc), do: acc
 
-  # Two names are a handle in one reply and a plain value in another: an
-  # options reply's `selected` choices, and the `forgotten` of a brief.
+  # Three names are a handle in one reply and a plain value in another: an
+  # options reply's `selected` choices, the `forgotten` of a brief and the
+  # `removed` rows of a list.
+  defp handle?([first | _]), do: handle?(first)
   defp handle?(value), do: not is_map(value) and not is_boolean(value)
 
   defp rename(map, names) when is_map(map),
@@ -1202,20 +1205,34 @@ defmodule FermixCore.Coding.WireRepliesTest do
 
     exact(twice(ctx.s, "answer", answer), "coding_answer_result", "r68")
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
-    inbox = held(call(ctx.s, "inbox", %{}), "coding_inbox_result", "r16")
-    retyped = put_in(inbox, ["notices", Access.at(0), "kind"], "interrupted")
-    refute errors(retyped, "coding_inbox_result") == []
-    [%{"notice_id" => notice, "revision" => shown}] = inbox["notices"]
-    exact(call(ctx.s, "notice", %{"notice_id" => notice}), "coding_notice_row", "r69", ["title"])
+    inbox = call(ctx.s, "inbox", %{})
+    assert %{"entries" => [%{"at" => at, "notice_id" => notice} = entry]} = inbox
+    assert is_integer(at)
 
-    # The card's own notice, withdrawn by its answer, names the card.
-    events = call(ctx.s, "events", %{})
-    assert %{"changes" => [%{"kind" => "request", "subject" => ^decision}, _]} = events
-    named = put_in(events, ["changes", Access.at(0), "subject"], "decision_01")
-    exact(named, "coding_events_result", "r64", ["title"])
-    seen = %{"notice_id" => notice, "expected_rev" => shown}
+    held(
+      put_in(inbox, ["entries", Access.at(0), "at"], 1_797_400_100),
+      "coding_inbox_result",
+      "r16"
+    )
+
+    for {key, bad} <- [{"status", "interrupted"}, {"kind", "completed"}, {"title", ""}] do
+      refute errors(%{inbox | "entries" => [%{entry | key => bad}]}, "coding_inbox_result") == []
+    end
+
+    strict(inbox, "coding_inbox_result", [])
+    exact(call(ctx.s, "notice", %{"notice_id" => notice}), "coding_notice_row", "r69", ["title"])
+    seen = %{"notice_id" => notice, "expected_rev" => entry["revision"]}
     held(call(ctx.s, "presented", seen), "coding_presented_result", "r22")
-    held(call(ctx.s, "read", seen), "coding_read_result", "r23")
+    cursor = inbox["notice_cursor"]
+
+    held(
+      call(ctx.s, "read", %{"through" => cursor, "task_id" => id}),
+      "coding_read_result",
+      "r23"
+    )
+
+    exact(call(ctx.s, "inbox", %{"after" => cursor}), "coding_inbox_result", "r64")
+    exact(call(ctx.s, "inbox", %{"after" => cursor + 99}), "coding_inbox_result", "r74")
   end
 
   # A rule preview carries the words the driver gives the rule it offers:

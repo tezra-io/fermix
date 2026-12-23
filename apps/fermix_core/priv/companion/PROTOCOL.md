@@ -1762,8 +1762,8 @@ provider. Retrying an identical request that carries `action_window` and
 first reply's fields: `upload_id`, `login_id`, `cancelled`, `executor_id`,
 `revision`, `task_id`, `thread_id`, `turn_id`, `status`, `accepted`,
 `folder_id`, `approved`, `armed`, `forgotten`, `notice_id`, `presented`,
-`read_revision`, `project_id`, `spec_digest`, `decision_id`,
-`source_revision`, `spec_id`, `pinned` and `archived`.
+`project_id`, `spec_digest`, `decision_id`, `source_revision`, `spec_id`,
+`pinned` and `archived`.
 Any other is missing, one the reply's schema requires included, such as a
 grant's `name`. `coding_continue`,
 `coding_read`, `coding_presented` and `coding_rule_preview` run again and
@@ -1927,9 +1927,10 @@ the history reply is the page the engine gives for a Claude Code
 transcript, and the open reply has one more for each way it answers
 `history: true`. The same file has a golden, each the engine's own reply with
 its handles renamed, for the `coding_hello`, `coding_notice` and
-`coding_inbox_changed` frames and for the status, children, options (one
-for each agent), files,
-changed files, preview, blob, projects, folders, inbox, continue, grant, Send
+`coding_inbox_changed` frames and for the status,
+children, options (one for each agent), files, changed files, preview, blob,
+projects, folders, inbox (a page, the changes after a cursor and one to
+reload), continue, grant, Send
 (`coding_turn`), Stop (`coding_cancel`), presented, read and rule preview
 replies and the decision card, and for the reply to every other request
 (`coding_login_status` has two, its code and
@@ -2282,8 +2283,8 @@ A card with `blocked_reason = "action_too_large"` cannot offer approval.
 Show the provider's available denial or cancellation choices and Stop.
 A request with no usable answer ends visibly as unsupported.
 
-`coding_inbox` reads committed results and questions on one target.
-`coding_read` names an exact notice revision. Pull again on reconnect.
+`coding_inbox` reads what the owner has not seen on one target and
+`coding_read` marks its results as seen (*Code inbox and delivery receipts*).
 The primary acknowledges linked changes only after committing the whole
 contiguous prefix. An app cannot acknowledge that internal exchange.
 
@@ -2436,10 +2437,8 @@ an agent (`coding_continue`, `coding_check`, `coding_refresh`,
 `coding_options`, `coding_permission`, `coding_turn`) can take up to 330
 seconds on a linked computer. A rename there can take up to 60 (*Projects*)
 and any other request 30. The home waits two seconds beyond each, so keep a
-request pending that long before calling it lost. Two take longer:
-`coding_dictation_finish`, up to 15 minutes for the transcript, and
-`coding_inbox`, which first delivers any Stop the home still holds for that
-computer.
+request pending that long before calling it lost. One takes longer:
+`coding_dictation_finish`, up to 15 minutes for the transcript.
 
 The executor compares known issuer deadlines during ordinary metadata
 repair. It emits one attention item in the final seven days or on confirmed
@@ -3035,64 +3034,119 @@ cannot start follow-up actions.
 
 ### Code inbox and delivery receipts
 
-Advertise `notices_v = 1` in the Code hello. The server echoes the
-negotiated version. A phone also negotiates it on the mobile transport.
-A live `coding_notice` gives an executor, opaque ID and revision; its shape
-is `coding_notice`, and a notice a request returns is a `coding_notice_row`.
-Present once across live, replay and push. A `coding_inbox_changed` frame
-(its shape named the same) carries its executor and the current
-`notice_cursor`, including when another client read or
-resolved the item. Fetch changes if the local cursor differs. The
-exchange in `fixtures/coding_notices.jsonl` shows both receipts.
+The inbox is what the owner has not seen, one entry a session: a session with
+three finished turns, or a question and a result, stands once. A reply is
+complete, so an app draws its list and its badge from it alone. Each request
+names one computer, and each inbox has a cursor of its own that no other
+computer's changes move. An app shows the entries of all its computers as
+one list, newest `at` first, and the sum of their `sessions` as the badge.
 
-`coding_inbox` includes the latest committed notices, `unread` and
-`notice_cursor` for that execution computer. `delayed` means the home has
-a verified view but the source has more to sync or is offline. The inbox
-remains available while that computer has an active grant in the home.
-A notice from `coding_inbox`, `coding_events` or `coding_notice` can carry
-`title`, its session's current title as the list shows it. Only a session
-on the home's own computer has one, and a page leaves out the titles that
-would not fit in its line. Each also carries `unread_count`, the number of
-its session's notices still unread when the reply was made. That is the
-`unread_count` of the session's row. The home counts it, so a new, read or
-withdrawn notice sends no `coding_rows` frame: after
-`coding_inbox_changed`, set a held row's count from the changed notice that
-names its `task_id`.
+`coding_inbox` returns up to 50 `entries` (`coding_inbox_entry`), or as many
+as its `limit`, newest `at` first. `next_before`, null on the last page, is a
+place in that order, not a revision: send it back as `before` for the next
+page, which stays right while entries change above it. The reply also carries
+`sessions`, how many entries there are, `waiting`, how many of them wait for
+an answer or a sign-in, `notice_cursor`, and `delayed`, true while the
+computer is away or has more than the home holds yet, all for that computer
+alone. The inbox stays readable while the computer is away.
 
-Subscribe before the first pull. Read `coding_events` with `after_seq` and
-`limit`. Hold `through_seq` from its first page until `more` is false, using
-`cursor` for the next request. Then read any changes beyond that boundary.
-Merge by home, executor and `notice_id`. Each page contains the newest
-version of a changed notice. It can skip superseded positions. A marker
-with `withdrawn` removes that alert. A newer result for the same unknown
-turn has the same ID and a higher revision. Repeated pages are idempotent.
-Reconcile even if the last indication of a change was missed. A cursor
-past the end of the inbox answers `invalid_cursor`: load `coding_inbox`
-again. A notice since withdrawn answers `stale_notice` to `coding_read`
-and `coding_presented`, and one the home does not hold answers
-`notice_unavailable`.
+- `kind` is `request`, a question that waits, `login`, a sign-in the computer
+  needs, or `result`. A question shows before a sign-in and both before a
+  result. Once it is settled, the session's next one shows, with its own `at`.
+- `status` is `needs_input` for the first two, and `completed`, `failed`,
+  `stopped` or `unknown` for a result.
+- `at`, in Unix seconds, and `agent` come from the computer that ran the turn:
+  when the turn ended, the question came or the sign-in was found missing. A
+  result that is corrected later is unseen again under a higher `revision`,
+  and keeps its turn's end.
+- `unread` counts the session's results the owner has not seen, zero while
+  only a question or a sign-in waits. It equals the `unread_count` of the
+  session's row.
+- `title`, `folder_name` and `project_label` are read as the reply is made.
+  The home asks a linked computer for them once, waits four seconds at most
+  and keeps none of them, so all three are null while it cannot reach that
+  computer: show the computer's name then. Each can also be null alone.
+- `turn_id`, `notice_id`, `revision` and `subject` name what the entry shows:
+  the decision ID of a `request`, the agent a `login` is for (`login.codex`).
+- `presented` and `alert` are this device's own (*alerts*, below).
 
-`coding_notice` resolves the opaque reference after authentication. A
-`request` names its decision ID in `subject`. Check the current decision
-before showing its controls. A `login` names the affected provider in
-`subject`, with no challenge data. A result names the task, turn and
-outcome. Discard a withdrawn request or a stale control. Only delivery
-receipts and notice changes use this cursor. The Code transcript and the
-ordinary conversation keep their own positions.
+Once an app has read a first page, each change of that inbox comes as
+`coding_inbox_changed`: `from_cursor`, the cursor the app held, the new
+`notice_cursor`, `entries`, those that changed, `removed`, the `task_id` of
+each session with nothing left, and the new `sessions`, `waiting` and
+`delayed`. One also comes, without entries, when only `delayed` changed. Apply
+it in one step: put each entry in its session's place, drop the removed
+sessions, and sort. The same step sets a held row's `unread_count`, to the
+entry's `unread` or, for a removed session, to zero: a notice sends no
+`coding_rows` frame.
 
-`coding_presented` confirms that this app displayed or posted this exact
-`expected_rev`. `coding_read` records a deliberate owner read of that revision
-across devices. `coding_presented` answers `presented: true` with the
-notice's `notice_id` and `revision` (`coding_presented_result`), and
-`coding_read` its `notice_id` and `read_revision` (`coding_read_result`).
-Neither answers a question. Reading or resolving a notice
-cancels outstanding delivery. An updated result can become unread again.
+The cursor holds over a restart of the app and of the engine. Keep it on disk
+with the hello's `primary_epoch`, and after a start or a reconnect send
+`coding_inbox` with it as `after`: the reply has the fields of the frame, and
+frames follow from there. Under another epoch, read the first page. A frame or
+reply with `reload: true` names no changes, because more than a page of them
+came or the home cannot say what changed since that cursor: read the first
+page again, and no frame comes for that inbox until then. Only a first page,
+an `after` reply and a frame move the cursor, never a page read with `before`.
+One request takes `before` or `after`, not both (`invalid_field`).
+
+`coding_read` marks results as seen, on every device: all up to `through`, the
+`notice_cursor` of what the app shows, in the session `task_id` names or,
+without one, in the whole inbox. It answers `through` and `read`, how many
+results it marked. A result that came later stays unseen, a question and a
+sign-in wait until they are settled, and the same read again marks none. A
+`through` past the inbox's own cursor answers `invalid_cursor` and marks
+nothing. Send it for a session once its newest messages are drawn, while its
+page is in front in a window in use, the screen is unlocked and the owner used
+the device in the last two minutes; on a phone, open, unlocked and with its
+screen on is enough. Send it again for each new result while that holds, and
+leave that session's entry out of the app's own list and count meanwhile.
+"Mark as read" sends an entry's session, "Mark all as read" no `task_id`.
+Nothing else marks a result as seen: not a list, an alert or a tap on one.
+
+An unseen result leaves the inbox 14 days after the home recorded it, which
+for a computer that was away is later than its `at`, and is announced in
+`removed`. What was seen, settled or left that way is deleted 14 days later, so
+an alert tapped late still finds its session. A question or a sign-in that
+still waits never ages out.
+
+For alerts, advertise `notices_v = 1` in the Code hello. The server echoes the
+negotiated version. A phone also negotiates it on the mobile transport. A
+`coding_notice` frame, an executor, an opaque ID and a revision, asks this
+device for one alert. A connected app alerts for that frame alone, once for
+each `notice_id` and `revision`, however often it comes, a push included, and
+never for a `coding_inbox_changed`. After a start or a reconnect it alerts for
+each entry that is not yet `presented`, except one whose `alert` is `held`.
+
+While an app has a session open (`coding_open`), the alerts of that session
+wait five seconds on every device, the push too, and `alert` is `held` for each
+of them. A read, an answer or a withdrawal in that time ends them; otherwise
+they come then, also when the engine restarted meanwhile. Every other alert
+comes at once.
+
+`coding_presented` says that this device showed this exact `expected_rev`, as
+an alert or because the question's own card was in front of the owner, for
+which an app posts no alert. It counts for this device alone, settles no
+question and marks no result as seen. Its reply is `presented: true` with the
+notice's `notice_id` and `revision` (`coding_presented_result`). The exchange
+in `fixtures/coding_notices.jsonl` shows an alert, its receipt, the read and
+what each sends.
+
+`coding_notice` resolves an alert's opaque reference after authentication, also
+once it was seen or settled (`withdrawn`): its reply is a `coding_notice_row`
+with the same three names as an entry and `unread_count`, its session's
+`unread`. A `request` names its decision ID in `subject`: check the current
+decision before showing its controls. A `login` carries no challenge data. A
+result names the task, turn and outcome. A notice since withdrawn answers
+`stale_notice` to `coding_presented`, and one the home does not hold any more
+answers `notice_unavailable`. The Code transcript and the ordinary conversation
+keep cursors of their own.
+
 `accepted` says only that a transport accepted a send. `presented` is the
-device's receipt. `alert` names where the alert's delivery stands:
+device's receipt. `alert` names where the alert's delivery stands: `held`,
 `sending`, `retrying`, `delayed`, `exhausted` once retries ran out, or why it
 was not sent (`disabled`, `offline`, `revoked`, `rejected`, `unavailable`,
-`withdrawn`).
-An exhausted push leaves the owner’s unread notice intact.
+`withdrawn`). An exhausted push leaves the result unseen in the inbox.
 
 ### External turn notifications and recovery
 

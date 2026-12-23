@@ -337,7 +337,8 @@ statements belong in trace previews or Opik.
 The `[:fermix, :code, :notice]` event is a delivery point recorded after
 the corresponding database commit. Its phase, opaque notice and executor
 IDs, revision and attempt count correlate an outcome, an alert, local
-presentation and an owner read. Each is a self-closing Opik point. A
+presentation, an owner read, with one point for each result it marked, and an
+unseen result that aged out. Each is a self-closing Opik point. A
 late read cannot reopen the run. No device, pairing, address, payload or
 project information belongs in telemetry.
 

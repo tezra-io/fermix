@@ -3,6 +3,7 @@ defmodule FermixCore.Coding.AlertTest do
   alias FermixCore.Coding.Home.Alert
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Home.Sync
+  alias FermixCore.Computers.Outcome
   alias FermixCore.Harness.MachineStore
   import FermixTestSupport.CodeNotices
   import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
@@ -52,9 +53,57 @@ defmodule FermixCore.Coding.AlertTest do
     refute Map.has_key?(pushed, :turn_id)
     refute Map.has_key?(pushed, :executor_id)
 
-    assert {:ok,
-            %{"notices" => [%{"accepted" => true, "presented" => false, "read_revision" => 0}]}} =
-             Service.call(ctx.p, request(ctx.p, "inbox"))
+    assert {:ok, %{"accepted" => true, "presented" => false, "read_revision" => 0}} =
+             Service.call(ctx.p, request(ctx.p, "notice", %{"notice_id" => id}))
+  end
+
+  # A linked computer's change, brought and committed as a watch brings it.
+  defp brought(s, events) do
+    events = for e <- events, do: e |> Jason.encode!() |> Jason.decode!()
+
+    invoke = fn _, _, _, %{"request" => request}, _, _ ->
+      answer =
+        if through = request["through"],
+          do: %{"through" => through},
+          else: %{"events" => events, "signals" => [], "index_rev" => 1}
+
+      {:ok, %Outcome{status: :ok, computer: "studio", result: %{"result" => answer}}}
+    end
+
+    peer = %{device_id: "studio", connected: true}
+    linked = Map.merge(s, %{peer: peer, opts: Keyword.put(s.opts, :invoke, invoke)})
+    count = length(events)
+    assert {:ok, ^count, 1} = Sync.follow(linked, nil)
+  end
+
+  test "the alerts of a session some app has open wait five seconds on every device, then come once",
+       %{p: p, c: c, reg: reg} do
+    mac = client(c, :desktop, "mac", "local")
+    :ok = Alert.subscribe(mac)
+    {:ok, _} = Registry.register(reg, {:open, p.home, p.owner, p.executor_id, "orchard"}, nil)
+    brought(p, [event(p, 1, task: "orchard", at: 200), event(p, 2, task: "barn", at: 100)])
+
+    # The app is told of both at once; what waits is the alert alone.
+    inbox = fn s -> elem(Service.call(s, request(s, "inbox")), 1)["entries"] end
+    held = [{"orchard", "held"}, {"barn", nil}]
+    for s <- [p, mac], do: assert(Enum.map(inbox.(s), &{&1["task_id"], &1["alert"]}) == held)
+    assert {:ok, now} = delivery(p, {:claim, 100, 20})
+    assert [%{device: "iphone"}, %{device: "mac"}] = Enum.sort_by(now, & &1.device)
+    for d <- now, do: assert(:ok = Alert.deliver(d, c.opts))
+    [orchard, barn] = Enum.map(inbox.(p), & &1["notice_id"])
+    assert_received {:coding_notice, %{notice_id: ^barn}}
+    assert_received {:push, %{notice_id: ^barn}}
+
+    assert {:ok, 5_100} = delivery(p, :next)
+    later = Keyword.put(c.opts, :clock, fn -> 5_100 end)
+    assert {:ok, due} = delivery(p, {:claim, 5_100, 20})
+    for d <- due, do: Alert.deliver(d, later)
+    assert_received {:coding_notice, %{notice_id: ^orchard}}
+    assert_received {:push, %{notice_id: ^orchard}}
+    assert {:ok, rest} = delivery(p, {:claim, 900_000, 20})
+    for d <- rest, do: Alert.deliver(d, Keyword.put(c.opts, :clock, fn -> 900_000 end))
+    refute_received {:coding_notice, _}
+    refute_received {:push, _}
   end
 
   test "a silent connected socket gets one push only after its grace settles", %{p: p} do
@@ -77,11 +126,8 @@ defmodule FermixCore.Coding.AlertTest do
     assert {:ok, [a, b]} = delivery(p, {:claim, 100, 8})
     mac = client(c, :desktop, "mac", "local")
 
-    assert {:ok, _} =
-             Service.call(
-               mac,
-               request(mac, "read", %{"expected_rev" => 1, "notice_id" => a.notice_id})
-             )
+    seen = %{"through" => 2, "task_id" => "task1"}
+    assert {:ok, %{"read" => 1}} = Service.call(mac, request(mac, "read", seen))
 
     assert :stale = Alert.deliver(a, p.opts)
     :ok = Service.revoke(p.device, p.opts)
@@ -96,7 +142,7 @@ defmodule FermixCore.Coding.AlertTest do
     assert {:ok, rows} = delivery(p, {:claim, 100, 8})
     assert length(rows) == 2
     for item <- rows, do: assert(:stale == Alert.deliver(item, opts))
-    assert {:ok, %{"notices" => []}} = Service.call(p, request(p, "inbox"))
+    assert {:ok, %{"entries" => []}} = Service.call(p, request(p, "inbox"))
     refute_received {:push, _}
   end
 
@@ -126,8 +172,7 @@ defmodule FermixCore.Coding.AlertTest do
     assert {:ok, [d]} = delivery(p, {:claim, 100, 1})
     assert :ok = Alert.deliver(d, opts)
 
-    assert {:ok,
-            %{"notices" => [%{"alert" => "disabled", "kind" => "login", "read_revision" => 0}]}} =
+    assert {:ok, %{"entries" => [%{"alert" => "disabled", "kind" => "login"}]}} =
              Service.call(p, request(p, "inbox"))
   end
 end

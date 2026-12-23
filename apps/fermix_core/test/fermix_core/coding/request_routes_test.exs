@@ -79,7 +79,6 @@ defmodule FermixCore.Coding.RequestRoutesTest do
     "coding_dictation_cancel" => {:home, []},
     "coding_dictation_chunk" => {:home, []},
     "coding_dictation_finish" => {:home, []},
-    "coding_events" => {:home, [:home]},
     "coding_files" => {:executor, []},
     "coding_folders" => {:executor, []},
     "coding_forget" => {:executor, [:index]},

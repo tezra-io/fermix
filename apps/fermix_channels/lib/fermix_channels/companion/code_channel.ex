@@ -6,7 +6,13 @@ defmodule FermixChannels.Companion.CodeChannel do
 
   The sessions the app has open are kept with the binding they were opened
   under, so a connection that ends, however it ends, closes each one: no
-  tail or live-list read outlives the app that asked for it.
+  tail or live-list read outlives the app that asked for it. While one is
+  open it is named in the Code registry, which makes its alerts wait
+  (`Home.Sync`).
+
+  The app's place in each inbox it read is kept too. A signal starts one
+  look, and one more when another came during it, and a frame goes out only
+  for a difference.
   """
   require Logger
 
@@ -62,7 +68,7 @@ defmodule FermixChannels.Companion.CodeChannel do
          :ok <- :inet.setopts(state.socket, high_watermark: @budget, low_watermark: 131_072),
          :ok <- subscribe(scope, state),
          :ok <- send_frame(state, Map.merge(hello, %{type: "coding_hello", primary_epoch: epoch})) do
-      code = %{scope: scope, pending: %{}, opened: %{}, watches: %{}}
+      code = %{scope: scope, pending: %{}, opened: %{}, watches: %{}, inboxes: %{}, looks: %{}}
       {:ok, %{state | version: version, scope: :code, code: code}}
     else
       false -> {:error, :unavailable}
@@ -98,8 +104,11 @@ defmodule FermixChannels.Companion.CodeChannel do
 
   defp pairing(_, _), do: {:error, :unsupported_notice_version}
 
+  defp registry(state),
+    do: Keyword.get(state.coding_opts, :registry, FermixCore.Coding.Registry)
+
   defp subscribe(scope, state) do
-    registry = Keyword.get(state.coding_opts, :registry, FermixCore.Coding.Registry)
+    registry = registry(state)
 
     with :ok <- Alert.subscribe(scope),
          {:ok, _} <- Registry.register(state.registry, {:code, scope.owner}, scope.actor),
@@ -155,8 +164,8 @@ defmodule FermixChannels.Companion.CodeChannel do
           entry
       end)
 
-    code = %{code | opened: Map.delete(code.opened, {host, id}), pending: pending}
-    task(code, %{state | code: code}, msg)
+    state = shut(%{state | code: %{code | pending: pending}}, [{host, id}])
+    task(state.code, state, msg)
   end
 
   defp dispatch(code, state, msg), do: task(code, state, msg)
@@ -171,7 +180,7 @@ defmodule FermixChannels.Companion.CodeChannel do
   defp task(code, state, msg) do
     scope = code.scope
     task = Task.Supervisor.async_nolink(state.task_supervisor, fn -> Service.call(scope, msg) end)
-    info = Map.take(msg, ~w(type executor_id task_id request_id binding_revision))
+    info = Map.take(msg, ~w(type executor_id task_id request_id binding_revision before))
     {:cont, put_in(state.code.pending[task.ref], info)}
   end
 
@@ -185,14 +194,23 @@ defmodule FermixChannels.Companion.CodeChannel do
       when is_map_key(code.pending, ref),
       do: complete(state, ref, {:error, :operation_failed})
 
-  def handle_info({:coding_cursor, host, cursor}, %{code: %{scope: s}} = state)
-      when is_binary(s.pairing) do
-    if Service.permitted?(s, host, "coding_events") and state.move_in_progress.() == :none do
-      emit(state, %{type: "coding_inbox_changed", executor_id: host, notice_cursor: cursor})
-    else
-      {:noreply, state}
+  def handle_info({ref, result}, %{code: code} = state) when is_map_key(code.looks, ref) do
+    Process.demonitor(ref, [:flush])
+    looked(state, ref, result)
+  end
+
+  def handle_info({:DOWN, ref, :process, _, _}, %{code: code} = state)
+      when is_map_key(code.looks, ref),
+      do: looked(state, ref, {:error, :operation_failed})
+
+  def handle_info({:coding_cursor, host, cursor}, %{code: code} = state) do
+    case code.inboxes[host] do
+      %{cursor: seen} when cursor > seen -> {:noreply, look(state, host)}
+      _ -> {:noreply, state}
     end
   end
+
+  def handle_info({:coding_delayed, host}, state), do: {:noreply, look(state, host)}
 
   def handle_info({:coding_notice, %{executor_id: host} = event}, %{code: %{scope: s}} = state)
       when is_binary(s.pairing) do
@@ -279,8 +297,32 @@ defmodule FermixChannels.Companion.CodeChannel do
     end
   end
 
-  defp track(state, %{"type" => "coding_open", "task_id" => task, "executor_id" => host} = r, _),
-    do: put_in(state.code.opened[{host, task}], r["binding_revision"])
+  defp track(state, %{"type" => "coding_open", "task_id" => task, "executor_id" => host} = r, _) do
+    key = {host, task}
+
+    if not is_map_key(state.code.opened, key),
+      do: {:ok, _} = Registry.register(registry(state), open_key(state, key), nil)
+
+    put_in(state.code.opened[key], r["binding_revision"])
+  end
+
+  # An older page is no place of its own. After any other the inbox is
+  # looked at once more, for what changed while its reply was made.
+  defp track(state, %{"type" => "coding_inbox", "before" => _}, _), do: state
+
+  defp track(state, %{"type" => "coding_inbox", "executor_id" => host}, %{"reload" => true}),
+    do: update_in(state.code.inboxes, &Map.delete(&1, host))
+
+  defp track(state, %{"type" => "coding_inbox", "executor_id" => host} = r, view) do
+    inbox = %{
+      binding: r["binding_revision"],
+      cursor: view["notice_cursor"],
+      delayed: view["delayed"],
+      stale: false
+    }
+
+    look(put_in(state.code.inboxes[host], inbox), host)
+  end
 
   defp track(state, %{"type" => type, "executor_id" => host, "binding_revision" => binding}, view)
        when type in ["coding_list", "coding_changes"] do
@@ -360,6 +402,109 @@ defmodule FermixChannels.Companion.CodeChannel do
   defp resync(state, host) do
     state = update_in(state.code.watches, &Map.delete(&1, host))
     emit(state, %{type: "coding_changed", executor_id: host, resync: true})
+  end
+
+  # One look at a time at each inbox: what comes meanwhile makes it one more.
+  defp look(%{code: code} = state, host) do
+    inbox = code.inboxes[host]
+
+    cond do
+      is_nil(inbox) -> state
+      looking?(code, host) -> put_in(state.code.inboxes[host].stale, true)
+      true -> start_look(state, host, inbox)
+    end
+  end
+
+  defp looking?(code, host), do: Enum.any?(code.looks, fn {_ref, {h, _}} -> h == host end)
+
+  defp start_look(%{code: %{scope: scope}} = state, host, inbox) do
+    run = fn -> Service.call(scope, since(host, inbox)) end
+    task = Task.Supervisor.async_nolink(state.task_supervisor, run)
+    put_in(state.code.looks[task.ref], {host, inbox})
+  end
+
+  defp since(host, inbox) do
+    %{
+      "type" => "coding_inbox",
+      "coding_v" => Protocol.version(),
+      "request_id" => "subscription",
+      "executor_id" => host,
+      "binding_revision" => inbox.binding,
+      "after" => inbox.cursor
+    }
+  end
+
+  defp looked(state, ref, result) do
+    {{host, from}, looks} = Map.pop(state.code.looks, ref)
+    state = put_in(state.code.looks, looks)
+
+    if state.move_in_progress.() == :none,
+      do: answered(state, host, from, result),
+      else: {:noreply, state}
+  end
+
+  # A place that moved meanwhile answers another read of the app's own; its
+  # look starts anew from there.
+  defp answered(state, host, from, result) do
+    case state.code.inboxes[host] do
+      nil ->
+        {:noreply, state}
+
+      %{cursor: cursor, stale: stale} = inbox when cursor == from.cursor ->
+        state = put_in(state.code.inboxes[host].stale, false)
+
+        with {:noreply, state} <- moved(state, host, inbox, result),
+             do: {:noreply, if(stale, do: look(state, host), else: state)}
+
+      _moved ->
+        {:noreply, look(put_in(state.code.inboxes[host].stale, false), host)}
+    end
+  end
+
+  defp moved(state, host, inbox, result) do
+    case result do
+      {:ok, %{"reload" => true} = view} ->
+        restart(state, host, view["delayed"])
+
+      {:ok, %{"notice_cursor" => cursor, "delayed" => delayed}}
+      when cursor == inbox.cursor and delayed == inbox.delayed ->
+        {:noreply, state}
+
+      {:ok, view} ->
+        place = Map.merge(inbox, %{cursor: view["notice_cursor"], delayed: view["delayed"]})
+        state = put_in(state.code.inboxes[host], %{place | stale: false})
+        emit(state, Map.merge(view, %{"type" => "coding_inbox_changed", "executor_id" => host}))
+
+      {:error, reason} ->
+        Logger.info("Code inbox of #{host} is read anew: #{inspect(reason)}")
+        restart(state, host, inbox.delayed)
+    end
+  end
+
+  # The app reads the first page again, and is told of changes from there.
+  defp restart(state, host, delayed) do
+    state = update_in(state.code.inboxes, &Map.delete(&1, host))
+
+    if Service.permitted?(state.code.scope, host, "coding_inbox") do
+      emit(state, %{
+        type: "coding_inbox_changed",
+        executor_id: host,
+        reload: true,
+        delayed: delayed
+      })
+    else
+      {:noreply, state}
+    end
+  end
+
+  defp open_key(%{code: %{scope: s}}, {host, task}), do: {:open, s.home, s.owner, host, task}
+
+  defp shut(state, keys) do
+    for key <- keys,
+        is_map_key(state.code.opened, key),
+        do: :ok = Registry.unregister(registry(state), open_key(state, key))
+
+    update_in(state.code.opened, &Map.drop(&1, keys))
   end
 
   @doc """

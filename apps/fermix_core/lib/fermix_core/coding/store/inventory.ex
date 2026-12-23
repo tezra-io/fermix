@@ -697,7 +697,9 @@ defmodule FermixCore.Coding.Store.Inventory do
              subject: "forgotten",
              kind: "forgotten",
              outcome: nil,
-             revision: revision + 1
+             revision: revision + 1,
+             agent: nil,
+             at: nil
            }) do
       {:ok, :forgotten}
     else

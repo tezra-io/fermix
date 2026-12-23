@@ -1,9 +1,14 @@
 {"type":"client_hello","protocol_version":8,"scope":"code","coding_v":2,"notices_v":1}
+{"coding_v":2,"executor_id":"studio_02","binding_revision":7,"type":"coding_inbox","request_id":"inbox"}
+{"type":"coding_result","coding_v":2,"request_id":"inbox","result":{"delayed":false,"entries":[],"next_before":null,"notice_cursor":2,"sessions":0,"waiting":0}}
 {"type":"coding_notice","coding_v":2,"executor_id":"studio_02","notice_id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","revision":8}
-{"coding_v":2,"executor_id":"studio_02","notice_id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","binding_revision":7,"type":"coding_notice","request_id":"inspect"}
-{"type":"coding_result","coding_v":2,"request_id":"inspect","result":{"notice_id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","revision":8,"cursor":3,"executor_id":"studio_02","task_id":"task1","turn_id":"turn17","kind":"completed","subject":"result","read_revision":0,"unread_count":1,"withdrawn":false,"accepted":false,"presented":false,"alert":null}}
-{"coding_v":2,"executor_id":"studio_02","notice_id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","binding_revision":7,"expected_rev":8,"action_window":"w8","type":"coding_presented","request_id":"present"}
+{"type":"coding_inbox_changed","coding_v":2,"executor_id":"studio_02","delayed":false,"entries":[{"agent":"codex","alert":null,"at":1797400600,"executor_id":"studio_02","folder_name":"orchard","kind":"result","notice_id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","presented":false,"project_label":"orchard","revision":8,"status":"completed","subject":"result","task_id":"task1","title":"Check the harvest totals","turn_id":"turn17","unread":1}],"from_cursor":2,"notice_cursor":3,"removed":[],"sessions":1,"waiting":0}
+{"coding_v":2,"executor_id":"studio_02","binding_revision":7,"notice_id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","expected_rev":8,"action_window":"w8","type":"coding_presented","request_id":"present"}
 {"type":"coding_result","coding_v":2,"request_id":"present","result":{"notice_id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","revision":8,"presented":true}}
-{"coding_v":2,"executor_id":"studio_02","notice_id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","binding_revision":7,"expected_rev":8,"action_window":"w8","type":"coding_read","request_id":"read"}
-{"type":"coding_inbox_changed","coding_v":2,"executor_id":"studio_02","notice_cursor":4}
-{"type":"coding_result","coding_v":2,"request_id":"read","result":{"notice_id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","read_revision":8}}
+{"coding_v":2,"executor_id":"studio_02","binding_revision":7,"notice_id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","type":"coding_notice","request_id":"inspect"}
+{"type":"coding_result","coding_v":2,"request_id":"inspect","result":{"accepted":false,"alert":null,"cursor":3,"executor_id":"studio_02","folder_name":"orchard","kind":"completed","notice_id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","presented":true,"project_label":"orchard","read_revision":0,"revision":8,"subject":"result","task_id":"task1","title":"Check the harvest totals","turn_id":"turn17","unread_count":1,"withdrawn":false}}
+{"coding_v":2,"executor_id":"studio_02","binding_revision":7,"through":3,"task_id":"task1","action_window":"w8","type":"coding_read","request_id":"read"}
+{"type":"coding_result","coding_v":2,"request_id":"read","result":{"read":1,"through":3}}
+{"type":"coding_inbox_changed","coding_v":2,"executor_id":"studio_02","delayed":false,"entries":[],"from_cursor":3,"notice_cursor":4,"removed":["task1"],"sessions":0,"waiting":0}
+{"coding_v":2,"executor_id":"studio_02","binding_revision":7,"after":4,"type":"coding_inbox","request_id":"later"}
+{"type":"coding_result","coding_v":2,"request_id":"later","result":{"delayed":false,"entries":[],"from_cursor":4,"notice_cursor":4,"removed":[],"sessions":0,"waiting":0}}

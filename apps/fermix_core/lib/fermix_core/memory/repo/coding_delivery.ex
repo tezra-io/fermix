@@ -28,26 +28,27 @@ defmodule FermixCore.Memory.Repo.CodingDelivery do
     AND accepted_at IS NULL
   """
 
-  @spec enqueue(term(), String.t()) :: :ok | {:error, term()}
-  def enqueue(conn, id) when is_binary(id) do
+  @doc """
+  Queue a notice for every paired device, at once, or a presentation time
+  after `held`, when an app had its session open: a read, an answer or a
+  withdrawal in that time ends it. The wait is a row, so it outlives the
+  engine.
+  """
+  @spec enqueue(term(), String.t(), integer() | nil) :: :ok | {:error, term()}
+  def enqueue(conn, id, held) when is_binary(id) and (is_integer(held) or is_nil(held)) do
+    {due, state} = if held, do: {held + @present_ms, "held"}, else: {0, nil}
+
     sql = """
-    INSERT INTO coding_notice_delivery(notice_id,revision,device,pairing,generation,next_attempt)
-    SELECT n.notice_id,n.revision,d.device,d.pairing,d.generation,0
+    INSERT INTO coding_notice_delivery(notice_id,revision,device,pairing,generation,next_attempt,error)
+    SELECT n.notice_id,n.revision,d.device,d.pairing,d.generation,?,?
     FROM coding_notices n JOIN coding_devices d USING(home,owner,executor_id)
     WHERE n.notice_id=? AND d.pairing IS NOT NULL AND n.read_revision<n.revision AND n.withdrawn=0
     """
 
-    DB.execute(conn, sql, [id])
+    DB.execute(conn, sql, [due, state, id])
   end
 
   @spec execute(term(), tuple()) :: {:ok, term()} | {:error, term()}
-  def execute(conn, {:unread, s}) do
-    sql =
-      "SELECT count(*) FROM coding_notices WHERE home=? AND owner=? AND executor_id=? AND withdrawn=0 AND read_revision<revision"
-
-    with {:ok, [[n]]} <- DB.query_all(conn, sql, [s.home, s.owner, s.executor_id]), do: {:ok, n}
-  end
-
   def execute(conn, {:withdraw_exact, s, %{notice_id: id, revision: rev}})
       when is_binary(id) and is_integer(rev) do
     sql = """
@@ -62,8 +63,9 @@ defmodule FermixCore.Memory.Repo.CodingDelivery do
 
   def execute(conn, {:withdraw, s, subject}) when is_binary(subject) do
     sql = """
-    UPDATE coding_notices SET withdrawn=1,updated_at=unixepoch()
-    WHERE home=? AND owner=? AND executor_id=? AND subject=? AND kind IN ('login','request') AND withdrawn=0
+    UPDATE coding_notices INDEXED BY coding_unseen SET withdrawn=1,updated_at=unixepoch()
+    WHERE home=? AND owner=? AND executor_id=? AND subject=? AND kind IN ('login','request')
+      AND withdrawn=0 AND read_revision<revision
     """
 
     with :ok <- DB.execute(conn, sql, [s.home, s.owner, s.executor_id, subject]),
@@ -151,8 +153,11 @@ defmodule FermixCore.Memory.Repo.CodingDelivery do
   defp lease(conn, row, now, {:ok, claimed}) do
     d = decode(row)
 
+    # From here an app that reads the inbox alerts by itself: this delivery
+    # may already have looked for its connection.
     sql = """
-    UPDATE coding_notice_delivery SET lease=?,lease_until=? WHERE notice_id=? AND revision=? AND device=?
+    UPDATE coding_notice_delivery SET lease=?,lease_until=?,error=NULLIF(error,'held')
+    WHERE notice_id=? AND revision=? AND device=?
     """
 
     args = [d.lease, now + @lease_ms, d.notice_id, d.revision, d.device]

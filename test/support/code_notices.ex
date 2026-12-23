@@ -43,6 +43,7 @@ defmodule FermixTestSupport.CodeNotices do
   @spec event(map(), pos_integer(), keyword()) :: map()
   def event(s, seq, opts \\ []) do
     kind = Keyword.get(opts, :kind, "result")
+    shown = kind in ~w(result request login)
 
     record = %{
       kind: kind,
@@ -52,15 +53,19 @@ defmodule FermixTestSupport.CodeNotices do
       revision: Keyword.get(opts, :rev, 1),
       home: s.home,
       owner: s.owner,
-      outcome: Keyword.get(opts, :outcome, if(kind == "result", do: "completed"))
+      outcome: Keyword.get(opts, :outcome, if(kind == "result", do: "completed")),
+      agent: if(shown, do: Keyword.get(opts, :agent, "codex")),
+      at: if(shown, do: Keyword.get(opts, :at, 1_750_000_000 + seq))
     }
 
     Map.merge(record, %{seq: seq, event_id: Protocol.digest(record)})
   end
 
+  @doc "Commit one change; `held: ms` is when its alerts start to wait, for an open session."
   @spec publish(map(), pos_integer(), keyword()) :: :ok
   def publish(s, seq, opts \\ []) do
-    assert {:ok, :accepted} = home(s, {:change, s.executor_id, event(s, seq, opts)})
+    op = {:change, s.executor_id, event(s, seq, opts), opts[:held]}
+    assert {:ok, :accepted} = home(s, op)
     :ok
   end
 

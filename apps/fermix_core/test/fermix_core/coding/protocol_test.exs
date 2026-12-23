@@ -49,7 +49,7 @@ defmodule FermixCore.Coding.ProtocolTest do
 
   test "pure discovery and evidence reads do not enter the linked change journal" do
     for read <- ~w(files preview blob details options decision spec_files spec_read configuration
-                    destination projects brief_options brief_list events notice inbox list history
+                    destination projects brief_options brief_list notice inbox list history
                     live folders children changes) do
       op = Coding.operation("coding_" <> read)
       assert op == "read", read
@@ -402,25 +402,26 @@ defmodule FermixCore.Coding.ProtocolTest do
     end
   end
 
-  test "the notice exchange distinguishes a display from a read and advances the committed cursor" do
+  test "the notice exchange tells a display from a read, and each change goes on from the last" do
     path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_notices.jsonl")
+    frames = File.stream!(path) |> Enum.map(&Jason.decode!/1)
+    requests = for %{"request_id" => _} = f <- frames, not is_map_key(f, "result"), do: f
+    replies = for %{"result" => result} = f <- frames, into: %{}, do: {f["request_id"], result}
+    [event] = for %{"type" => "coding_notice", "revision" => _} = f <- frames, do: f
+    [ended, seen] = for %{"type" => "coding_inbox_changed"} = f <- frames, do: f
 
-    [hello, event, fetch, view, display, presented, read, changed, mark] =
-      File.stream!(path) |> Enum.map(&Jason.decode!/1)
-
-    assert hello["notices_v"] == 1
-    assert event["type"] == "coding_notice"
-
-    for req <- [fetch, display, read] do
-      assert :ok = Protocol.validate(req)
-      assert event["notice_id"] == req["notice_id"]
-      assert event["executor_id"] == req["executor_id"]
-    end
-
-    assert view["result"]["revision"] == display["expected_rev"]
-    assert presented["result"]["presented"] == true
-    assert changed["notice_cursor"] > view["result"]["cursor"]
-    assert mark["result"]["read_revision"] == read["expected_rev"]
+    assert hd(frames)["notices_v"] == 1
+    for req <- requests, do: assert(:ok = Protocol.validate(req), req["type"])
+    [_page, display, fetch, read, later] = requests
+    assert [display["notice_id"], fetch["notice_id"]] == List.duplicate(event["notice_id"], 2)
+    assert display["expected_rev"] == event["revision"]
+    assert replies["present"]["presented"]
+    assert [%{"unread" => 1, "task_id" => id}] = ended["entries"]
+    assert read["through"] == ended["notice_cursor"] and read["task_id"] == id
+    assert seen["removed"] == [id]
+    assert ended["from_cursor"] == replies["inbox"]["notice_cursor"]
+    assert seen["from_cursor"] == ended["notice_cursor"]
+    assert later["after"] == seen["notice_cursor"]
   end
 
   test "every advertised operation has a validated example and a closed schema" do
@@ -712,6 +713,11 @@ defmodule FermixCore.Coding.ProtocolTest do
     assert :ok = Protocol.validate(history)
     assert :ok = Protocol.validate(Map.put(history, "subagent", "toolu_01FjfUsCvcWJdYC7VzPPMJJN"))
     assert {:error, :invalid_field} = Protocol.validate(Map.put(history, "subagent", "../a"))
+    # An inbox is read from a place in its order or for what changed, not both.
+    inbox = base |> Map.put("type", "coding_inbox") |> Map.merge(%{"after" => 3, "limit" => 5})
+    assert :ok = Protocol.validate(inbox)
+    assert :ok = Protocol.validate(inbox |> Map.delete("after") |> Map.put("before", "MS4x"))
+    assert {:error, :invalid_field} = Protocol.validate(Map.put(inbox, "before", "MS4x"))
 
     assert {:error, :invalid_field} =
              Protocol.validate(Map.put(history, "cursor", String.duplicate("a", 1025)))

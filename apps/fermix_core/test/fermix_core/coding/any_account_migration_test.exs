@@ -146,10 +146,12 @@ defmodule FermixCore.Coding.AnyAccountMigrationTest do
 
     migrate!(ctx.path)
 
-    sql =
-      "SELECT home,owner,kind,task_id,turn_id,subject,revision,outcome,event_id FROM coding_changes"
+    sql = """
+    SELECT home,owner,kind,task_id,turn_id,subject,revision,outcome,agent,at,event_id
+    FROM coding_changes
+    """
 
-    assert [[h, o, kind, task, turn, subject, rev, outcome, id]] = rows(ctx.path, sql)
+    assert [[h, o, kind, task, turn, subject, rev, outcome, agent, at, id]] = rows(ctx.path, sql)
 
     fields = %{
       home: h,
@@ -159,7 +161,9 @@ defmodule FermixCore.Coding.AnyAccountMigrationTest do
       turn_id: turn,
       subject: subject,
       revision: rev,
-      outcome: outcome
+      outcome: outcome,
+      agent: agent,
+      at: at
     }
 
     assert task == "tb"
@@ -450,7 +454,7 @@ defmodule FermixCore.Coding.AnyAccountMigrationTest do
   defp migrate!(path) do
     assert {:ok, conn} = MachineStore.open(path)
     :ok = Sqlite3.close(conn)
-    assert versions(path) == Enum.to_list(1..29)
+    assert versions(path) == Enum.to_list(1..30)
   end
 
   defp raw(path, sql) do

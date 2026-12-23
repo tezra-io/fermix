@@ -333,6 +333,15 @@ defmodule FermixCore.Coding.Executor.Activity do
     :ok
   end
 
+  @doc "Whether any process listens under `key`."
+  @spec heard?(keyword(), term()) :: boolean()
+  def heard?(opts, key) when is_list(opts) do
+    registry = Keyword.get(opts, :registry, FermixCore.Coding.Registry)
+
+    not is_nil(registry) and is_pid(Process.whereis(registry)) and
+      Registry.lookup(registry, key) != []
+  end
+
   defp notify_entries(entries, event), do: Enum.each(entries, fn {pid, _} -> send(pid, event) end)
 
   defp flush(scope) do

@@ -12,7 +12,9 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
   alias FermixCore.Coding.Home.BriefBatch
   alias FermixCore.Coding.Home.Cutover
   alias FermixCore.Coding.Home.Follow
+  alias FermixCore.Coding.Home.Route
   alias FermixCore.Coding.Home.Service
+  alias FermixCore.Coding.Home.Sync
   alias FermixCore.Computers
   alias FermixCore.Computers.Capabilities.Coding
   alias FermixCore.Computers.Switches
@@ -385,24 +387,28 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     offline = %{scope | opts: opts}
     assert {:error, :executor_offline} = Service.call(offline, req)
 
-    assert {:ok, %{"delayed" => true, "notices" => [row]}} =
-             Service.call(offline, %{req | "type" => "coding_inbox"})
+    inbox = %{req | "type" => "coding_inbox"}
 
-    assert row["executor_id"] == ctx.id
+    assert {:ok, %{"delayed" => true, "entries" => [row], "notice_cursor" => cursor}} =
+             Service.call(offline, inbox)
+
+    assert row["executor_id"] == ctx.id and row["agent"] == "codex" and row["title"] == nil
 
     read =
       Map.merge(req, %{
         "type" => "coding_read",
         "request_id" => "seen",
-        "notice_id" => row["notice_id"],
-        "expected_rev" => row["revision"],
+        "through" => cursor,
+        "task_id" => row["task_id"],
         "action_window" => scope.window
       })
 
-    assert {:ok, %{"read_revision" => 1}} = Service.call(offline, read)
+    assert {:ok, %{"read" => 1}} = Service.call(offline, read)
 
-    assert {:ok, %{"changes" => [%{"read_revision" => 1}]}} =
-             Service.call(offline, %{req | "type" => "coding_events"})
+    assert {:ok, %{"removed" => [gone], "entries" => []}} =
+             Service.call(offline, Map.put(inbox, "after", cursor))
+
+    assert gone == row["task_id"]
   end
 
   test "the VM routes only the named link, on the original executor and without a CLI", ctx do
@@ -732,7 +738,11 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
        ctx do
     {scope, read, r, project} = start_linked(ctx)
     inbox = %{read | "type" => "coding_inbox", "request_id" => "inbox"}
-    assert {:ok, %{"notices" => [%{"kind" => "request"}]}} = Service.call(scope, inbox)
+
+    assert %{"entries" => [%{"kind" => "request", "agent" => "claude"} = asked]} =
+             caught_up(scope, inbox)
+
+    assert asked["title"] == "Please check it" and asked["folder_name"] == "project"
     :ok = TwoEngines.drop_session!(ctx.e)
     :ok = reconnect_executor(ctx.e)
 
@@ -761,12 +771,21 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
 
     assert {:ok, %{"accepted" => true}} = Service.call(scope, answer)
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
-    assert {:ok, %{"notices" => [%{"kind" => "completed"}]}} = Service.call(scope, inbox)
-    assert {:ok, %{"notices" => [%{"kind" => "completed"}]}} = Service.call(scope, inbox)
+    assert %{"entries" => [%{"status" => "completed"}]} = caught_up(scope, inbox)
+    assert %{"entries" => [%{"status" => "completed"}]} = caught_up(scope, inbox)
     assert File.read!(Path.join(project, "starts")) == "opened\n"
 
     assert {:ok, []} =
              MachineStore.operation({:journal, {:pending, scope.home}}, server: ctx.target)
+  end
+
+  # The inbox once the home's standing watch has brought what the computer
+  # holds, the watch taken here by hand: an inbox itself never waits for it.
+  defp caught_up(scope, inbox) do
+    assert {:ok, target} = Route.select(scope, inbox["executor_id"])
+    assert {:ok, _, _} = Sync.follow(target, nil)
+    assert {:ok, page} = Service.call(scope, inbox)
+    page
   end
 
   defp stop_linked(ctx) do
@@ -841,13 +860,13 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     assert {:ok, next, _} = Service.open(ctx.identity, ctx.opts)
     assert next.window != s.window
     watched = track_calls(next)
-    assert {:ok, _} = Service.call(watched, inbox)
+    _ = caught_up(watched, inbox)
     assert_receive {:sent_to_link, first, actor}
     assert first == "cancel" and actor == s.actor
     assert_receive {:coding_activity, _, ^task, :interrupted}, 15_000
 
-    assert {:ok, %{"notices" => [%{"kind" => "stopped", "turn_id" => ^turn}]}} =
-             Service.call(watched, inbox)
+    assert %{"entries" => [%{"status" => "stopped", "turn_id" => ^turn}]} =
+             caught_up(watched, inbox)
 
     assert {:ok, %{"status" => "stopped", "turn_id" => ^turn}} = Service.call(watched, lookup)
     refute_received {:sent_to_link, "cancel", _}
@@ -877,7 +896,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
 
     assert_receive {:stop_sent, sender}, 10_000
     assert_receive {:coding_activity, _, _, :interrupted}, 15_000
-    assert {:ok, %{"notices" => [%{"kind" => "stopped"}]}} = Service.call(s, inbox)
+    assert %{"entries" => [%{"status" => "stopped"}]} = caught_up(s, inbox)
     send(sender, :release_stop_reply)
     assert {:ok, %{"status" => "stopped"} = receipt} = Task.await(slow, 10_000)
     assert {:ok, ^receipt} = Service.call(s, stop)
@@ -967,10 +986,9 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     assert op == "cancel" and actor == phone.actor
     assert_receive {:following, 3, _}, 15_000
 
-    assert {:ok, [%{kind: "stopped", turn_id: turn}]} =
-             Repo.coding({:notices, phone.home, "main", 0}, server: repo)
-
-    assert turn == stop["turn_id"]
+    s = %{phone | executor_id: ctx.id}
+    assert {:ok, %{entries: [shown]}} = Repo.coding({:inbox, s, nil, 50}, server: repo)
+    assert shown.status == "stopped" and shown.turn_id == stop["turn_id"]
     refute_received {:sent_to_link, "cancel", _}
   end
 
@@ -986,7 +1004,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     drop_reply = %{s | opts: Keyword.put(s.opts, :invoke, invoke)}
     assert {:ok, %{"status" => "stop_pending"}} = Service.call(drop_reply, stop)
     assert_receive {:coding_activity, _, _, :interrupted}, 15_000
-    assert {:ok, %{"notices" => [%{"kind" => "stopped"}]}} = Service.call(s, inbox)
+    assert %{"entries" => [%{"status" => "stopped"}]} = caught_up(s, inbox)
     assert {:ok, %{"status" => "stopped"}} = Service.call(s, lookup)
     assert File.read!(Path.join(project, "starts")) == "opened\n"
   end
@@ -1034,18 +1052,17 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
 
     log =
       capture_log(fn ->
-        assert {:ok, %{"notices" => notices}} = Service.call(stuck, inbox)
-        assert [%{"kind" => "completed"}] = Enum.filter(notices, &(&1["kind"] != "request"))
+        assert %{"entries" => [%{"status" => "completed"}]} = caught_up(stuck, inbox)
       end)
 
     assert_received :stop_unanswered
     assert log =~ "a queued Stop for #{inbox["executor_id"]} is not delivered yet"
 
     # Logged when it starts failing and when it ends, not at every exchange.
-    again = capture_log(fn -> assert {:ok, _} = Service.call(stuck, inbox) end)
+    again = capture_log(fn -> caught_up(stuck, inbox) end)
     assert_received :stop_unanswered
     refute again =~ "queued Stop"
-    ended = capture_log(fn -> assert {:ok, _} = Service.call(next, inbox) end)
+    ended = capture_log(fn -> caught_up(next, inbox) end)
 
     assert ended =~
              "the queued Stop for #{inbox["executor_id"]} that was not delivered is answered"
@@ -1069,7 +1086,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
 
     assert {:ok, _} = Service.call(s, consent)
     monitored = track_calls(s)
-    assert {:ok, %{"notices" => [%{"kind" => "request"}]}} = Service.call(monitored, inbox)
+    assert %{"entries" => [%{"kind" => "request"}]} = caught_up(monitored, inbox)
     assert {:error, :previously_rejected} = Service.call(monitored, lookup)
     refute_received {:sent_to_link, "cancel", _}
   end
@@ -1081,7 +1098,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     stale = %{stop | "expected_rev" => stop["expected_rev"] - 1}
     assert {:ok, %{"status" => "stop_pending"}} = Service.call(offline, stale)
     :ok = reconnect_executor(ctx.e)
-    assert {:ok, %{"notices" => [%{"kind" => "request"}]}} = Service.call(s, inbox)
+    assert %{"entries" => [%{"kind" => "request"}]} = caught_up(s, inbox)
     assert {:error, :previously_rejected} = Service.call(s, lookup)
     assert {:ok, _} = Service.call(s, %{stop | "request_id" => "verified_stop"})
     assert_receive {:coding_activity, _, _, :interrupted}, 15_000
@@ -1146,7 +1163,16 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     assert_receive {:coding_cursor, host, 1}, 15_000
     assert host == ctx.id
     assert_receive {:following, 1, _}, 10_000
-    assert {:ok, [question]} = Repo.coding({:notices, scope.home, "main", 0}, server: scope.repo)
+    # Its last answer held all it had, so an inbox is not told to wait for it.
+    linked = %{scope | executor_id: host, opts: Keyword.put(ctx.opts, :registry, registry)}
+    assert_receive {:coding_delayed, ^host}, 10_000
+    assert Follow.caught_up?(linked)
+
+    inbox = fn ->
+      Repo.coding({:inbox, %{scope | executor_id: host}, nil, 50}, server: scope.repo)
+    end
+
+    assert {:ok, %{entries: [question]}} = inbox.()
     assert question.kind == "request" and question.task_id == task
 
     assert length(
@@ -1177,13 +1203,14 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
 
     assert {:ok, _} = Service.call(scope, cancel)
     assert_receive {:coding_cursor, ^host, 3}, 15_000
-    assert {:ok, [result]} = Repo.coding({:notices, scope.home, "main", 0}, server: scope.repo)
-    assert result.kind == "stopped" and result.turn_id == r["turn_id"]
+    assert {:ok, %{entries: [result]}} = inbox.()
+    assert result.status == "stopped" and result.turn_id == r["turn_id"]
     assert_receive {:following, 3, _}, 10_000
 
     assert {:ok, []} =
              MachineStore.operation({:journal, {:pending, scope.home}}, server: ctx.target)
 
+    refute_received {:coding_delayed, _}
     assert Process.alive?(follow)
   end
 

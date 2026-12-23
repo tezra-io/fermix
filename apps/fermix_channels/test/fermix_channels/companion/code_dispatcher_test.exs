@@ -79,7 +79,7 @@ defmodule FermixChannels.Companion.CodeDispatcherTest do
     assert_receive {:telemetry, [:fermix, :code, :notice], _, %{phase: :accepted}}
     assert {:ok, nil} = delivery(p, :next)
     refute_received {:alert, _, _}
-    assert {:ok, 2} = delivery(p, {:unread, p})
+    assert {:ok, %{sessions: 2}} = home(p, {:inbox, p, nil, 50})
   end
 
   test "the same primary resumes a missed presentation on the due tick and honors a read before retry",
@@ -105,12 +105,12 @@ defmodule FermixChannels.Companion.CodeDispatcherTest do
     send(dispatcher, :drain)
     assert_receive {:alert, %{notice_id: ^second, attempts: 1}, worker}
 
-    assert {:ok, _} =
-             Service.call(p, request(p, "read", %{"notice_id" => second, "expected_rev" => 1}))
+    assert {:ok, %{"read" => 1}} =
+             Service.call(p, request(p, "read", %{"through" => 2, "task_id" => "task2"}))
 
     send(worker, {:transport, {:retry, 5000}})
     assert {:ok, nil} = delivery(p, :next)
-    assert {:ok, 1} = delivery(p, {:unread, p})
+    assert {:ok, %{entries: [%{task_id: "task1"}]}} = home(p, {:inbox, p, nil, 50})
     refute_received {:alert, _, _}
   end
 end

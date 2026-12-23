@@ -55,8 +55,8 @@ defmodule FermixCore.Coding.NoticeDeliveryTest do
     _old = client(c, :phone, "old", nil)
     publish(p, 1)
     publish(p, 2)
-    assert {:ok, :duplicate} = home(p, {:change, p.executor_id, event(p, 1)})
-    assert {:error, {:change_gap, 3}} = home(p, {:change, p.executor_id, event(p, 4)})
+    assert {:ok, :duplicate} = home(p, {:change, p.executor_id, event(p, 1), nil})
+    assert {:error, {:change_gap, 3}} = home(p, {:change, p.executor_id, event(p, 4), nil})
     assert {:ok, [a, b]} = delivery(p, {:claim, 1000, 20})
     assert {a.device, a.turn_id, a.attempts, a.pairing} == {"phone", "turn1", 0, "paired-key"}
     assert b.device == "phone" and b.turn_id == "turn2"
@@ -67,8 +67,8 @@ defmodule FermixCore.Coding.NoticeDeliveryTest do
     assert retry.notice_id == a.notice_id and retry.lease != a.lease
     assert second.notice_id == b.notice_id
     assert {:error, :stale_delivery} = delivery(new, {:attempt, a, 100_001})
-    assert {:ok, %{"notices" => rows}} = Service.call(new, request(new, "inbox"))
-    assert Enum.map(rows, & &1["turn_id"]) == ["turn1", "turn2"]
+    assert {:ok, %{"entries" => rows}} = Service.call(new, request(new, "inbox"))
+    assert Enum.map(rows, & &1["turn_id"]) == ["turn2", "turn1"]
   end
 
   test "a live device has five seconds to present, never an implicit read", %{p: p, c: c} do
@@ -82,55 +82,32 @@ defmodule FermixCore.Coding.NoticeDeliveryTest do
     attrs = %{"expected_rev" => d.revision, "notice_id" => d.notice_id}
     assert {:ok, %{"presented" => true}} = Service.call(p, request(p, "presented", attrs))
 
-    assert {:ok, %{"notices" => [%{"read_revision" => 0}]}} =
+    # `presented` is each device's own, and reads nothing for either.
+    assert {:ok, %{"entries" => [%{"presented" => false, "unread" => 1}]}} =
              Service.call(mac, request(mac, "inbox"))
 
+    assert {:ok, %{"entries" => [%{"presented" => true, "unread" => 1}]}} =
+             Service.call(p, request(p, "inbox"))
+
     assert {:ok, []} = delivery(p, {:claim, 6_000, 20})
-    assert {:ok, %{"read_revision" => 1}} = Service.call(mac, request(mac, "read", attrs))
-
-    assert {:ok, %{"changes" => [%{"read_revision" => 1}], "cursor" => cursor}} =
-             Service.call(p, request(p, "events"))
-
-    assert {:ok, %{"changes" => []}} =
-             Service.call(p, request(p, "events", %{"after_seq" => cursor}))
-  end
-
-  # The home counts a row's unread notices, so a read moves no row. The
-  # changed notice brings the session's new count, the one its row has.
-  test "a changed notice carries its session's unread count, the count of its row", %{p: p} do
-    publish(p, 1, task: "orchard", turn: "turn1")
-    publish(p, 2, task: "orchard", turn: "turn2")
-    publish(p, 3, task: "cellar", turn: "turn3")
-
-    assert {:ok, %{"notices" => [first, _, _] = notices}} = Service.call(p, request(p, "inbox"))
-    assert Enum.map(notices, & &1["unread_count"]) == [2, 2, 1]
-    assert unread(p, "orchard") == 2 and unread(p, "cellar") == 1
-
-    assert {:ok, %{"cursor" => seen}} = Service.call(p, request(p, "events"))
-    attrs = %{"expected_rev" => 1, "notice_id" => first["notice_id"]}
-    assert {:ok, %{"read_revision" => 1}} = Service.call(p, request(p, "read", attrs))
-
-    assert {:ok, %{"changes" => [%{"task_id" => "orchard", "unread_count" => 1}]}} =
-             Service.call(p, request(p, "events", %{"after_seq" => seen}))
-
-    assert unread(p, "orchard") == 1 and unread(p, "cellar") == 1
   end
 
   test "a withdrawn notice, an unknown one and a cursor past the end each have a word", %{p: p} do
     publish(p, 1, kind: "login", subject: "login.codex")
-    assert {:ok, %{"notices" => [login]}} = Service.call(p, request(p, "inbox"))
+    assert {:ok, %{"entries" => [login]}} = Service.call(p, request(p, "inbox"))
     assert {:ok, :withdrawn} = home(p, {:delivery, {:withdraw, p, "login.codex"}})
     attrs = %{"expected_rev" => 1, "notice_id" => login["notice_id"]}
     unknown = %{attrs | "notice_id" => String.duplicate("A", 43)}
 
     answers = [
-      Service.call(p, request(p, "read", attrs)),
-      Service.call(p, request(p, "read", unknown)),
-      Service.call(p, request(p, "events", %{"after_seq" => 900}))
+      Service.call(p, request(p, "presented", attrs)),
+      Service.call(p, request(p, "presented", unknown)),
+      Service.call(p, request(p, "read", %{"through" => 900})),
+      Service.call(p, request(p, "inbox", %{"before" => "not-a-place"}))
     ]
 
     codes = for {:error, reason} <- answers, do: Protocol.error("r", reason).code
-    assert codes == ["stale_notice", "notice_unavailable", "invalid_cursor"]
+    assert codes == ["stale_notice", "notice_unavailable", "invalid_cursor", "invalid_cursor"]
   end
 
   test "deferred authorization checks are bounded separately and never mark a notice read", %{
@@ -145,7 +122,7 @@ defmodule FermixCore.Coding.NoticeDeliveryTest do
 
     assert {:ok, []} = delivery(p, {:claim, 500_000, 20})
 
-    assert {:ok, %{"notices" => [%{"read_revision" => 0, "alert" => "exhausted"}]}} =
+    assert {:ok, %{"entries" => [%{"unread" => 1, "alert" => "exhausted"}]}} =
              Service.call(p, request(p, "inbox"))
   end
 
@@ -168,7 +145,7 @@ defmodule FermixCore.Coding.NoticeDeliveryTest do
     assert {:ok, :recorded} = delivery(p, {:finish, three, {:retry, 0}, 160_004})
     assert {:ok, []} = delivery(p, {:claim, 500_000, 20})
 
-    assert {:ok, %{"notices" => [%{"alert" => "exhausted", "read_revision" => 0}]}} =
+    assert {:ok, %{"entries" => [%{"alert" => "exhausted", "unread" => 1}]}} =
              Service.call(p, request(p, "inbox"))
   end
 
@@ -187,26 +164,6 @@ defmodule FermixCore.Coding.NoticeDeliveryTest do
     assert {:error, :stale_delivery} = delivery(p, {:attempt, next, 100_001})
   end
 
-  test "a verified correction advances the same stable notice beyond a late owner read", %{p: p} do
-    publish(p, 1, outcome: "unknown")
-
-    assert {:ok, %{"changes" => [first], "cursor" => before}} =
-             Service.call(p, request(p, "events"))
-
-    attrs = %{"expected_rev" => 1, "notice_id" => first["notice_id"]}
-    assert {:ok, %{"read_revision" => 1}} = Service.call(p, request(p, "read", attrs))
-    publish(p, 2, task: "task1", turn: "turn1", rev: 3, outcome: "failed")
-    assert {:error, {:stale_revision, 3}} = Service.call(p, request(p, "read", attrs))
-
-    assert {:ok, %{"changes" => [corrected]}} =
-             Service.call(p, request(p, "events", %{"after_seq" => before}))
-
-    assert corrected["notice_id"] == first["notice_id"]
-    assert corrected["kind"] == "failed" and corrected["read_revision"] == 1
-    assert {:ok, [d]} = delivery(p, {:claim, 100, 20})
-    assert d.revision == 3
-  end
-
   test "a delayed sign-in check cannot withdraw the next incident on the same account", %{p: p} do
     publish(p, 1, kind: "login", subject: "login.codex")
     assert {:ok, [old]} = delivery(p, {:claim, 1, 1})
@@ -222,44 +179,25 @@ defmodule FermixCore.Coding.NoticeDeliveryTest do
   } do
     publish(p, 1, outcome: "failed")
     publish(p, 2, task: "task1", turn: "turn1", kind: "login", subject: "login.claude")
-    assert {:ok, 2} = delivery(p, {:unread, p})
+    assert {:ok, %{entries: [%{kind: "login", unread: 1}]}} = home(p, {:inbox, p, nil, 50})
     assert {:ok, :withdrawn} = delivery(p, {:withdraw, p, "login.claude"})
-    assert {:ok, 1} = delivery(p, {:unread, p})
+    assert {:ok, %{entries: [%{kind: "result", unread: 1}]}} = home(p, {:inbox, p, nil, 50})
     assert {:ok, [d]} = delivery(p, {:claim, 1, 20})
     assert d.kind == "failed"
   end
 
-  test "a resolution withdraws the live card across pages and cancels an outstanding delivery", %{
-    p: p
-  } do
+  test "a resolution withdraws the live card and cancels an outstanding delivery", %{p: p} do
     publish(p, 1, kind: "request", subject: "choice")
     publish(p, 2)
-
-    assert {:ok, %{"changes" => [card], "cursor" => cursor, "through_seq" => high}} =
-             Service.call(p, request(p, "events", %{"limit" => 1}))
-
-    assert card["subject"] == "choice" and cursor < high
     assert {:ok, [question]} = delivery(p, {:claim, 1, 1})
+    assert question.subject == "choice"
     publish(p, 3, kind: "resolved", subject: "choice", turn: "turn1", task: "task1", rev: 2)
     assert {:error, :stale_delivery} = delivery(p, {:attempt, question, 2})
 
-    assert {:ok, %{"changes" => [finished]}} =
-             Service.call(
-               p,
-               request(p, "events", %{"after_seq" => cursor, "through_seq" => high})
-             )
+    assert {:ok, %{"withdrawn" => true}} =
+             Service.call(p, request(p, "notice", %{"notice_id" => question.notice_id}))
 
-    assert finished["turn_id"] == "turn2"
-
-    assert {:ok, %{"changes" => [withdrawn]}} =
-             Service.call(p, request(p, "events", %{"after_seq" => high}))
-
-    assert withdrawn["notice_id"] == card["notice_id"] and withdrawn["withdrawn"]
-    assert {:ok, %{"notices" => [_]}} = Service.call(p, request(p, "inbox"))
-  end
-
-  defp unread(s, task) do
-    assert {:ok, %{^task => row}} = home(s, {:row_info, s, [[task, nil]]})
-    row.unread_count
+    assert {:ok, %{"entries" => [%{"task_id" => "task2"}]}} =
+             Service.call(p, request(p, "inbox"))
   end
 end

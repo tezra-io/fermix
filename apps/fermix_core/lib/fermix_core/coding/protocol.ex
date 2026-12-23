@@ -130,7 +130,7 @@ defmodule FermixCore.Coding.Protocol do
   # the contract. Probes, consumed login results and uploads also change state.
   @reads for {{type, _}, {fields, _}} <- @commands,
              "expected_rev" not in fields,
-             type not in ~w(coding_check coding_refresh coding_login_status coding_dictation_chunk coding_release),
+             type not in ~w(coding_check coding_refresh coding_login_status coding_dictation_chunk coding_release coding_read),
              into: MapSet.new(),
              do: type
 
@@ -639,6 +639,9 @@ defmodule FermixCore.Coding.Protocol do
   defp validate_revision(%{"type" => "coding_update", "project_id" => _, "ungrouped" => _}),
     do: {:error, :invalid_field}
 
+  defp validate_revision(%{"type" => "coding_inbox", "before" => _, "after" => _}),
+    do: {:error, :invalid_field}
+
   defp validate_revision(%{"type" => "coding_login_begin", "expected_rev" => n}) when n != 0,
     do: {:error, :invalid_revision}
 
@@ -685,7 +688,7 @@ defmodule FermixCore.Coding.Protocol do
       is_binary(value) and byte_size(value) in 4..24_576 and
         Regex.match?(~r/\A[A-Za-z0-9+\/]+={0,2}\z/, value)
 
-  defp valid?({key, n}) when key in ["after_seq", "through_seq"],
+  defp valid?({key, n}) when key in ["after_seq", "after", "through"],
     do: n in 0..9_007_199_254_740_991
 
   defp valid?({"before_seq", n}), do: n in 1..9_007_199_254_740_991
@@ -733,7 +736,7 @@ defmodule FermixCore.Coding.Protocol do
       is_binary(value) and byte_size(value) in 1..2048 and
         Regex.match?(~r/\A[A-Za-z0-9_-]+\z/, value)
 
-  defp valid?({"cursor", value}),
+  defp valid?({key, value}) when key in ["cursor", "before"],
     do:
       is_binary(value) and byte_size(value) in 1..1024 and
         Regex.match?(~r/\A[A-Za-z0-9_-]+\z/, value)

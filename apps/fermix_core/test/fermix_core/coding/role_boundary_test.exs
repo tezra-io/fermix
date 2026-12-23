@@ -66,12 +66,12 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
   # fails, and so does an entry no module makes.
   @cross_role [
     # The home computer runs its own executor in the same VM, and the home
-    # reaches it directly: `Service` opens the local store, names its own
-    # sessions in a notice (never a linked computer's: `titled/2` takes no
-    # scope with a `:peer`), answers for its files, capacity, sign-in and
-    # host, and stops its turns when the feature is turned off; `Sync`
-    # drains the local journal into `memory.db`; `Cutover` moves the old
-    # ledger into `device/coding.db` once.
+    # reaches it directly: `Service` opens the local store, answers for its
+    # files, capacity, sign-in and host, and stops its turns when the
+    # feature is turned off; `Sync` drains the local journal into
+    # `memory.db` and names its own sessions for an inbox (`names/2` asks a
+    # linked computer over its link); `Cutover` moves the old ledger into
+    # `device/coding.db` once.
     {"home/cutover.ex", "FermixCore.Harness.MachineStore", {:operation, :import_ledger}},
     {"home/cutover.ex", "FermixCore.Harness.MachineStore", {:operation, :placement}},
     {"home/service.ex", "FermixCore.Coding.Executor.Attachments", :admit},
@@ -83,7 +83,7 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
     {"home/service.ex", "FermixCore.Coding.Executor.Index", nil},
     {"home/service.ex", "FermixCore.Coding.Executor.Live", :revoke},
     {"home/service.ex", "FermixCore.Harness.MachineStore", {:operation, :activate_store}},
-    {"home/service.ex", "FermixCore.Harness.MachineStore", {:operation, {:catalog, :titles}}},
+    {"home/sync.ex", "FermixCore.Harness.MachineStore", {:operation, {:catalog, :names}}},
     {"home/sync.ex", "FermixCore.Harness.MachineStore", {:operation, {:journal, :ack}}},
     {"home/sync.ex", "FermixCore.Harness.MachineStore", {:operation, {:journal, :pending}}},
     # The executor's half of that same local path: a turn status the home
@@ -97,11 +97,13 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
     {"executor/index.ex", "FermixCore.Coding.Home.Follow", :reconcile},
     {"executor/preset.ex", "FermixCore.Coding.Home.Cutover", :ensure},
     {"executor/preset.ex", "FermixCore.Memory.Repo", nil},
-    # Signals through `Coding.Registry`, which reach no store.
+    # Signals through `Coding.Registry`, and who listens there: no store.
+    {"home/follow.ex", "FermixCore.Coding.Executor.Activity", :announce},
+    {"home/follow.ex", "FermixCore.Coding.Executor.Activity", :heard?},
     {"home/follow.ex", "FermixCore.Coding.Executor.Activity", :signal},
     {"home/service.ex", "FermixCore.Coding.Executor.Activity", :announce},
-    {"home/service.ex", "FermixCore.Coding.Executor.Activity", :signal},
     {"home/sync.ex", "FermixCore.Coding.Executor.Activity", :announce},
+    {"home/sync.ex", "FermixCore.Coding.Executor.Activity", :heard?},
     {"home/sync.ex", "FermixCore.Coding.Executor.Activity", :progress},
     {"home/sync.ex", "FermixCore.Coding.Executor.Activity", :signal},
     {"home/sync.ex", "FermixCore.Coding.Executor.Activity", :tail},
@@ -236,10 +238,10 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
       alias Harness.MachineStore
       alias FermixCore.Memory.Repo
 
-      def a(s), do: MachineStore.operation({:catalog, {:titles, s, []}}, server: s.store)
+      def a(s), do: MachineStore.operation({:catalog, {:names, s, []}}, server: s.store)
       def b(s, plan), do: MachineStore.operation({:import_ledger, plan}, server: s.store)
       def c(s, op), do: {MachineStore.operation(:placement), MachineStore.operation(op)}
-      def d(s, e), do: {Repo.coding({:journal, {:ack, e}}), Repo.coding({:change, s, e})}
+      def d(s, e), do: {Repo.coding({:journal, {:ack, e}}), Repo.coding({:change, s, e, nil})}
       def e(s), do: {MachineStore.operation({:binding, :revoke}), Repo.revoke(s), Repo}
     end
     """
@@ -256,7 +258,7 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
              {"FermixCore.Harness.MachineStore", {:operation, nil}},
              {"FermixCore.Harness.MachineStore", {:operation, :placement}},
              {"FermixCore.Harness.MachineStore", {:operation, {:binding, :revoke}}},
-             {"FermixCore.Harness.MachineStore", {:operation, {:catalog, :titles}}},
+             {"FermixCore.Harness.MachineStore", {:operation, {:catalog, :names}}},
              {"FermixCore.Memory.Repo", nil},
              {"FermixCore.Memory.Repo", :revoke},
              {"FermixCore.Memory.Repo", {:coding, :change}},
@@ -458,7 +460,7 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
 
   # One function of a store process carries every operation, so a call to
   # it is named by its operation as well: `MachineStore.operation({:catalog,
-  # {:titles, s, ids}}, ...)` is `{:operation, {:catalog, :titles}}`, and an
+  # {:names, s, ids}}, ...)` is `{:operation, {:catalog, :names}}`, and an
   # operation held in a variable is `{:operation, nil}`.
   defp called(module, function, [op | _])
        when module in @store_processes and function in [:operation, :coding],

@@ -15,11 +15,15 @@ defmodule FermixCore.Coding.Home.Sync do
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
 
-  @fields ~w(home owner kind task_id turn_id subject revision outcome seq event_id)a
+  @fields ~w(home owner kind task_id turn_id subject revision outcome agent at seq event_id)a
   @max_signals Executor.Sync.max_signals()
   @outcomes Protocol.outcomes()
+  # The changes an app is shown, which name their agent and their time.
+  @shown ~w(result request login)
   # A turn's words: its live statuses, then the outcomes it settles with.
   @relayed Protocol.turn_statuses()
+  # The longest name a computer gives a session: 160 characters of four bytes.
+  @name_bytes 640
 
   @spec actionable(map(), map()) :: {:ok, boolean()} | {:error, term()}
   def actionable(%{peer: %{connected: false}}, %{kind: kind}) when kind in ~w(request login),
@@ -43,6 +47,40 @@ defmodule FermixCore.Coding.Home.Sync do
     do: {:ok, true}
 
   @doc """
+  What the scope's computer calls the sessions `ids`: each one's title,
+  folder name and project. The home keeps none of them, so each answer asks.
+  A linked computer that is away, or does not say in time, names none.
+  """
+  @spec names(map(), [String.t(), ...]) :: {:ok, %{String.t() => map()}} | {:error, term()}
+  def names(%{peer: %{connected: false}}, [_ | _]), do: {:ok, %{}}
+
+  def names(%{peer: _} = s, [_ | _] = ids) do
+    case Route.call(s, Map.put(message(s), "names", ids)) do
+      {:ok, %{"names" => names}} when is_map(names) ->
+        {:ok, Map.new(ids, &{&1, called(names[&1])})}
+
+      other ->
+        Logger.info("Code sessions of #{s.executor_id} go without names: #{unnamed(other)}")
+        {:ok, %{}}
+    end
+  end
+
+  def names(%{store: store} = s, [_ | _] = ids),
+    do: MachineStore.operation({:catalog, {:names, s, ids}}, server: store)
+
+  defp called(%{} = row) do
+    for key <- ~w(title folder_name project_id)a, into: %{} do
+      value = row[Atom.to_string(key)]
+      {key, if(is_binary(value) and byte_size(value) <= @name_bytes, do: value)}
+    end
+  end
+
+  defp called(_unknown), do: %{}
+
+  defp unnamed({:error, reason}), do: inspect(reason)
+  defp unnamed({:ok, _}), do: "an answer of another shape"
+
+  @doc """
   One standing watch on a linked computer. `seen` is the list revision the
   last answer carried, nil for none; the answer's comes back to be passed
   to the next watch.
@@ -60,10 +98,6 @@ defmodule FermixCore.Coding.Home.Sync do
       {:error, reason} -> {:error, reason}
     end
   end
-
-  @spec pull(map()) :: {:ok, non_neg_integer()} | {:error, term()}
-  def pull(%{peer: _} = s), do: with({:ok, n, _} <- exchange(s, message(s)), do: {:ok, n})
-  def pull(%{repo: repo} = s), do: flush(s, server: repo)
 
   defp message(s),
     do: %{
@@ -159,7 +193,7 @@ defmodule FermixCore.Coding.Home.Sync do
 
     if change.home == s.home and change.owner == s.owner and change.event_id == digest and
          valid_event?(change),
-       do: Repo.coding({:change, s.executor_id, change}, server: s.repo),
+       do: Repo.coding(delivered(s.executor_id, change, s.opts), server: s.repo),
        else: {:error, :invalid_change}
   end
 
@@ -169,7 +203,17 @@ defmodule FermixCore.Coding.Home.Sync do
     e.seq in 1..9_007_199_254_740_991 and e.revision in 1..9_007_199_254_740_991 and
       e.kind in ~w(request resolved result forgotten login login_cleared) and
       (e.kind == "forgotten" or is_binary(e.turn_id)) and
-      Enum.all?([e.task_id, e.subject], &is_binary/1)
+      Enum.all?([e.task_id, e.subject], &is_binary/1) and
+      (e.kind not in @shown or
+         (e.agent in ~w(codex claude) and e.at in 0..9_007_199_254_740_991))
+  end
+
+  # An app that has the session open can show the owner this change at once,
+  # so its alerts wait for that read (`CodingDelivery.enqueue/3`).
+  defp delivered(executor, change, opts) do
+    key = {:open, change.home, change.owner, executor, change.task_id}
+    clock = Keyword.get(opts, :clock, fn -> System.system_time(:millisecond) end)
+    {:change, executor, change, if(Activity.heard?(opts, key), do: clock.())}
   end
 
   defp ack(_, _, nil), do: :ok
@@ -182,18 +226,18 @@ defmodule FermixCore.Coding.Home.Sync do
 
   @doc "Drain at most one page. Schedule another page when there is more work."
   @spec flush(map(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
-  def flush(%{store: store, home: home, executor_id: id}, opts \\ []) when is_list(opts) do
+  def flush(%{store: store, home: home} = s, opts \\ []) when is_list(opts) do
     with {:ok, pending} <- MachineStore.operation({:journal, {:pending, home}}, server: store) do
-      Enum.reduce_while(pending, {:ok, 0}, fn event, {:ok, n} ->
-        deliver(store, id, event, n, opts)
-      end)
+      Enum.reduce_while(pending, {:ok, 0}, fn event, {:ok, n} -> deliver(s, event, n, opts) end)
     end
   end
 
-  defp deliver(store, id, event, n, opts) do
-    with {:ok, status} when status in [:accepted, :duplicate] <-
-           Repo.coding({:change, id, event}, opts),
-         {:ok, :acknowledged} <- MachineStore.operation({:journal, {:ack, event}}, server: store) do
+  defp deliver(s, event, n, opts) do
+    op = delivered(s.executor_id, event, Map.get(s, :opts, []))
+
+    with {:ok, status} when status in [:accepted, :duplicate] <- Repo.coding(op, opts),
+         {:ok, :acknowledged} <-
+           MachineStore.operation({:journal, {:ack, event}}, server: s.store) do
       {:cont, {:ok, n + 1}}
     else
       {:error, reason} -> {:halt, {:error, reason}}

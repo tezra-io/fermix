@@ -274,8 +274,8 @@ defmodule Fermix.CodingRollback do
     {:ok, 0} = Sync.flush(base, server: repo)
     {:ok, true} = Repo.coding({:device, scope}, server: repo)
 
-    {:ok, [%{kind: "completed", read_revision: 0, notice_id: id}]} =
-      Repo.coding({:inbox, scope, 0, 50}, server: repo)
+    {:ok, %{entries: [%{kind: "result", status: "completed", unread: 1, notice_id: id}]}} =
+      Repo.coding({:inbox, scope, nil, 50}, server: repo)
 
     {:ok, {:duplicate, %{turn_id: "turn", thread_id: "thread"}}} =
       machine(store, {:turn, {:begin, turn}})

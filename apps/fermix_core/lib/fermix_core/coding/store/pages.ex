@@ -195,18 +195,22 @@ defmodule FermixCore.Coding.Store.Pages do
     end
   end
 
-  @doc "The titles the owner's list shows for these tasks. A task the list hides has none."
-  @spec titles(term(), map(), [String.t()]) ::
-          {:ok, %{String.t() => String.t()}} | {:error, term()}
-  def titles(conn, s, ids) when is_map(s) and is_list(ids) and length(ids) <= 100 do
+  @doc """
+  What the owner's list calls these tasks: each one's title, folder name and
+  project. A task the list hides is not in the answer.
+  """
+  @spec names(term(), map(), [String.t()]) :: {:ok, %{String.t() => map()}} | {:error, term()}
+  def names(conn, s, ids) when is_map(s) and is_list(ids) and length(ids) <= 50 do
     sql = """
-    SELECT t.task_id,t.title #{@tables}
-    WHERE t.home=? AND t.owner=? AND t.title IS NOT NULL
-      AND t.task_id IN (SELECT value FROM json_each(?))
+    SELECT t.task_id,t.title,r.root,t.project_id #{@tables}
+    WHERE t.home=? AND t.owner=? AND t.task_id IN (SELECT value FROM json_each(?))
     """
 
     with {:ok, rows} <- DB.query_all(conn, sql, [s.home, s.owner, Jason.encode!(ids)]) do
-      {:ok, Map.new(rows, fn [id, title] -> {id, title} end)}
+      {:ok,
+       Map.new(rows, fn [id, title, cwd, project] ->
+         {id, %{title: title, folder_name: folder_name(cwd), project_id: project}}
+       end)}
     end
   end
 

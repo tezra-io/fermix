@@ -173,7 +173,10 @@ defmodule FermixCore.Home.ReadableTest do
     # engine at this format never reads. It holds none until a migration
     # declares one, and a migration that does is one an older engine cannot
     # read: it raises the format as well (`@floors_by_format`).
-    @migrations Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..86)
+    # 87 (M61, "Since you left") adds two columns, indexes and triggers to
+    # 79's notice tables and one table beside them, and empties the notices.
+    # It first ships with 79, and an engine from before 79 reads none of them.
+    @migrations Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..87)
     # Each home format with the memory.db floors (`StoreFloor`) its homes may
     # hold. A floor is a migration an older engine cannot read, so a home
     # whose store holds one that engine lacks is a home it cannot read either:

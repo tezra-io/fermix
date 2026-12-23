@@ -57,7 +57,7 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
     })
 
     assert {:ok, 0} = NativeOutcomes.refresh(c.source, c.store)
-    assert {:ok, %{"notices" => []}} = Service.call(c.s, request(c.s, "inbox"))
+    assert {:ok, %{"entries" => []}} = Service.call(c.s, request(c.s, "inbox"))
 
     observe_change(c, %{
       type: "event_msg",
@@ -67,7 +67,7 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
     assert {:ok, 1} = NativeOutcomes.refresh(c.source, c.store)
     assert {:ok, 0} = NativeOutcomes.refresh(c.source, c.store)
 
-    assert {:ok, %{"notices" => [%{"kind" => "completed"} = n]}} =
+    assert {:ok, %{"entries" => [%{"status" => "completed"} = n]}} =
              Service.call(c.s, request(c.s, "inbox"))
 
     assert n["task_id"] == c.task["task_id"]
@@ -75,7 +75,7 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
     assert {:ok, %{"revision" => latest, "turns" => [r]}} =
              Service.call(c.s, request(c.s, "details", %{"task_id" => n["task_id"]}))
 
-    assert r["turn_id"] == key and r["status"] == "completed"
+    assert r["turn_id"] == key and r["status"] == "completed" and r["ended_at"] == n["at"]
     assert r["intent"] == "external" and r["turn_id"] == n["turn_id"] and latest > rev
     assert {:error, :no_live_external_turn} = notify(c, latest, true)
     assert {:ok, %{"rows" => [_]}} = Service.call(c.s, request(c.s, "list"))
@@ -112,7 +112,7 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
 
     assert {:ok, 1} = NativeOutcomes.refresh(view.source, view.store)
 
-    assert {:ok, %{"notices" => [%{"kind" => "failed"} = result]}} =
+    assert {:ok, %{"entries" => [%{"status" => "failed"} = result]}} =
              Service.call(view.s, request(view.s, "inbox"))
 
     refute inspect(result) =~ "private"
@@ -130,7 +130,7 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
     })
 
     assert {:ok, 0} = NativeOutcomes.refresh(c.source, c.store)
-    assert {:ok, %{"notices" => []}} = Service.call(c.s, request(c.s, "inbox"))
+    assert {:ok, %{"entries" => []}} = Service.call(c.s, request(c.s, "inbox"))
   end
 
   test "folder revocation fences a previously armed notification", c do
@@ -148,7 +148,7 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
     })
 
     assert {:ok, 0} = NativeOutcomes.refresh(c.source, c.store)
-    assert {:ok, %{"notices" => []}} = Service.call(c.s, request(c.s, "inbox"))
+    assert {:ok, %{"entries" => []}} = Service.call(c.s, request(c.s, "inbox"))
   end
 
   defp observe_change(c, event) do

@@ -2431,11 +2431,15 @@ encrypted Web Push subscription carry the same private object shown
 in `fixtures/coding_push.json` with `kind`, `version`, `notice_id` and
 `revision`. The outer alert never identifies a task, action or agent. The
 receiving app binds the reference to the authenticated home that decrypted
-it. Resolve `notice_id` against that home's current Code inbox after unlock.
-Use the executor in that record. Never open a URL or submit a decision from
-a push. Treat read, withdrawn or superseded notices as obsolete.
+it. Resolve `notice_id` with `coding_notice` after unlock, on each of that
+home's executors until one knows it, and use the executor and session in that
+record: a notice that was read or settled still names its session for 14 days,
+and its question or result can be obsolete. Never open a URL or submit a
+decision from a push.
 
-No Code socket means immediate push. With a live subscription, acknowledge
+No Code socket means immediate push, except for a session some app has open,
+whose alerts wait five seconds on every device (the companion protocol's *Code
+inbox and delivery receipts*). With a live subscription, acknowledge
 presentation after posting or displaying the exact revision within five
 seconds. A missing receipt allows a push. The home leases each pending
 device delivery and records up to three total attempts across restarts.

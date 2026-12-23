@@ -16,6 +16,7 @@ defmodule FermixCore.Coding.JournalTest do
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.Workspace
   alias FermixCore.Memory.Repo
+  alias FermixCore.StoreSql
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
 
@@ -146,6 +147,9 @@ defmodule FermixCore.Coding.JournalTest do
     assert {:ok, :stopping} = change.({:stopping, rev})
     assert {:ok, events} = machine(ctx, {:journal, {:pending, ctx.claim.home}})
     assert Enum.map(events, & &1.kind) == ~w(request request resolved resolved)
+    # One that only withdraws names neither an agent nor a time.
+    assert Enum.map(events, & &1.agent) == ["codex", "codex", nil, nil]
+    assert [_, _, nil, nil] = Enum.map(events, & &1.at)
     assert for(e <- events, e.kind == "resolved", do: e.subject) |> Enum.sort() == ~w(a b)
     assert {:error, :already_resolved} = change.({:resolve, "b"})
     assert {:ok, "stopping"} = machine(ctx, {:turn, {:state, r}})
@@ -172,20 +176,62 @@ defmodule FermixCore.Coding.JournalTest do
     refute inspect(events) =~ "targeted"
   end
 
+  defp inbox(c, owner \\ "owner") do
+    s = %{home: c.context.home, owner: owner, executor_id: c.context.executor_id, device: "mac"}
+    assert {:ok, %{entries: entries}} = Repo.coding({:inbox, s, nil, 50}, server: c.repo)
+    entries
+  end
+
   test "vendor expiry creates a separate sign-in notice, while Forget withdraws every result",
        ctx do
     assert {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, ctx.claim}})
     r = Map.put(r, :failure, "authentication_required")
     assert {:ok, _} = machine(ctx, {:turn, {:settle, r, "failed", :release}})
     assert {:ok, 2} = Sync.flush(ctx.context, server: ctx.repo)
-    inbox = fn -> Repo.coding({:notices, ctx.context.home, "owner", 0}, server: ctx.repo) end
-    assert {:ok, [result, auth]} = inbox.()
-    assert result.kind == "failed" and auth.kind == "login" and auth.subject == "login.codex"
-    assert auth.task_id == result.task_id and auth.turn_id == result.turn_id
+    assert [auth] = inbox(ctx)
+    assert auth.kind == "login" and auth.subject == "login.codex" and auth.unread == 1
+    assert auth.task_id == "task" and auth.turn_id == ctx.claim.turn_id
     refute inspect(auth) =~ "authentication_required"
     assert {:ok, :forgotten} = machine(ctx, {:catalog, {:forget, ctx.claim, "task", 2}})
     assert {:ok, 1} = Sync.flush(ctx.context, server: ctx.repo)
-    assert {:ok, []} = inbox.()
+    assert [] = inbox(ctx)
+  end
+
+  test "a change names its session's agent, and when its question came or its turn ended", ctx do
+    source = ctx.claim |> Map.take([:home, :owner]) |> Map.put(:vendor, "claude")
+    source = Map.merge(source, %{account_id: "account", generation: "profile"})
+    assert {:ok, :active} = machine(ctx, {:catalog, {:activate, source}})
+    assert {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, %{ctx.claim | agent: "claude"}}})
+    assert {:ok, :dispatching} = machine(ctx, {:dispatch, r.thread_id, r.generation, "w", 123})
+    change = fn op -> machine(ctx, {:turn, {:transition, r, op}}) end
+    assert {:ok, :running} = change.({:bound, "native", nil, nil, %{}})
+    assert {:ok, _} = change.({:question, "a", "digest1", "w"})
+    assert {:ok, :reaped} = machine(ctx, {:reaped, r.thread_id, r.generation, "w", 123})
+    r = Map.put(r, :failure, "authentication_required")
+    assert {:ok, _} = machine(ctx, {:turn, {:settle, r, "failed", :release}})
+    assert {:ok, events} = machine(ctx, {:journal, {:pending, ctx.claim.home}})
+    said = Map.new(events, &{&1.kind, {&1.agent, &1.at}})
+
+    sql = """
+    SELECT (SELECT opened_at FROM coding_questions WHERE decision_id='a'),
+      (SELECT ended_at FROM coding_turns WHERE turn_id='turn')
+    """
+
+    assert [[asked, ended]] = stored(ctx, sql)
+    assert %{"request" => {"claude", ^asked}, "result" => {"claude", ^ended}} = said
+    assert {"claude", missing} = said["login"]
+    assert missing >= ended
+  end
+
+  defp stored(ctx, sql) do
+    {:ok, conn} = Sqlite3.open(:sys.get_state(ctx.store).path, mode: :readonly)
+
+    try do
+      {:ok, rows} = StoreSql.query_all(conn, sql, [])
+      rows
+    after
+      :ok = Sqlite3.close(conn)
+    end
   end
 
   test "requested and confirmed models stay separate and resume keeps the last real model", ctx do
@@ -571,20 +617,16 @@ defmodule FermixCore.Coding.JournalTest do
     refute inspect(change) =~ "synthetic prompt"
 
     assert {:ok, :accepted} =
-             Repo.coding({:change, ctx.context.executor_id, change}, server: ctx.repo)
+             Repo.coding({:change, ctx.context.executor_id, change, nil}, server: ctx.repo)
 
     assert {:ok, :duplicate} =
-             Repo.coding({:change, ctx.context.executor_id, change}, server: ctx.repo)
+             Repo.coding({:change, ctx.context.executor_id, change, nil}, server: ctx.repo)
 
     assert {:ok, 1} = Sync.flush(ctx.context, server: ctx.repo)
     assert {:ok, 0} = Sync.flush(ctx.context, server: ctx.repo)
 
-    assert {:ok, [notice]} =
-             Repo.coding({:notices, ctx.context.home, "owner", 0}, server: ctx.repo)
-
-    assert notice.turn_id == "turn"
-    assert notice.kind == "stopped"
-    assert {:ok, []} = Repo.coding({:notices, ctx.context.home, "other", 0}, server: ctx.repo)
+    assert [%{turn_id: "turn", kind: "result", status: "stopped"}] = inbox(ctx)
+    assert [] = inbox(ctx, "other")
 
     assert {:error, :already_terminal} =
              machine(ctx, {:turn, {:settle, receipt, "completed", :release}})
@@ -925,15 +967,14 @@ defmodule FermixCore.Coding.JournalTest do
   test "native completion can correct an unknown outcome only after its writer is gone", c do
     {r, s} = lost(c, %{type: "task_complete", completed_at: 8})
     assert {:ok, 1} = Sync.flush(c.context, server: c.repo)
-    inbox = fn -> Repo.coding({:notices, c.context.home, "owner", 0}, server: c.repo) end
-    assert {:ok, [%{kind: "unknown"} = before]} = inbox.()
+    assert [%{status: "unknown"} = before] = inbox(c)
     assert {:ok, 0} = NativeOutcomes.refresh(s, c.store)
     prove(c, 222, {:error, :esrch})
     assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
     assert {:ok, 1} = NativeOutcomes.refresh(s, c.store)
     assert {:ok, 0} = NativeOutcomes.refresh(s, c.store)
     assert {:ok, 1} = Sync.flush(c.context, server: c.repo)
-    assert {:ok, [%{kind: "completed"} = finished]} = inbox.()
+    assert [%{status: "completed"} = finished] = inbox(c)
     assert finished.notice_id == before.notice_id and finished.revision > before.revision
     assert {:ok, "completed"} = machine(c, {:turn, {:state, r}})
     assert {"completed", nil} = ending(c)
@@ -1037,8 +1078,7 @@ defmodule FermixCore.Coding.JournalTest do
     assert_receive :reconcile
     assert {:ok, 1} = Sync.flush(ctx.context, server: ctx.repo)
 
-    assert {:ok, [%{kind: "stopped"}]} =
-             Repo.coding({:notices, ctx.context.home, "owner", 0}, server: ctx.repo)
+    assert [%{status: "stopped"}] = inbox(ctx)
   end
 
   # The owner stopped waiting for its settle (a store call that timed out)
@@ -1128,8 +1168,7 @@ defmodule FermixCore.Coding.JournalTest do
     assert {:ok, %{count: 0}} = machine(ctx, :restart_snapshot)
     assert {:ok, 1} = Sync.flush(ctx.context, server: ctx.repo)
 
-    assert {:ok, [%{kind: "stopped"}]} =
-             Repo.coding({:notices, ctx.context.home, "owner", 0}, server: ctx.repo)
+    assert [%{status: "stopped"}] = inbox(ctx)
   end
 
   test "missing change, foreign generation and stale task revision cannot release or signal a result",
@@ -1144,10 +1183,10 @@ defmodule FermixCore.Coding.JournalTest do
     later = %{change | seq: change.seq + 1}
 
     assert {:error, {:change_gap, 1}} =
-             Repo.coding({:change, ctx.context.executor_id, later}, server: ctx.repo)
+             Repo.coding({:change, ctx.context.executor_id, later, nil}, server: ctx.repo)
 
     assert {:error, :unconfirmed_change} = machine(ctx, {:journal, {:ack, later}})
-    assert {:ok, []} = Repo.coding({:notices, ctx.context.home, "owner", 0}, server: ctx.repo)
+    assert [] = inbox(ctx)
     next = %{ctx.claim | request_id: "req2", turn_id: "next", expected_rev: 1, action: "continue"}
     assert {:error, {:stale_revision, 2}} = machine(ctx, {:turn, {:begin, next}})
     assert {:ok, {:new, second}} = machine(ctx, {:turn, {:begin, %{next | expected_rev: 2}}})

@@ -290,14 +290,16 @@ defmodule FermixCore.Coding.NativeTurnTest do
              Service.call(ctx.s, request(ctx.s, "details", %{"task_id" => id}))
 
     assert turn["vendor_message"] == words
-    assert {:ok, %{"notices" => rows}} = Service.call(ctx.s, request(ctx.s, "inbox"))
-    assert Enum.sort(Enum.map(rows, & &1["kind"])) == ["failed", "login"]
-    refute inspect(rows) =~ "OAuth"
+
+    assert {:ok, %{"entries" => [%{"kind" => "login", "unread" => 1} = entry]}} =
+             Service.call(ctx.s, request(ctx.s, "inbox"))
+
+    refute inspect(entry) =~ "OAuth"
     assert length(lines(ctx, "sent")) == 1
     check = request(ctx.s, "check", %{"agent" => "claude"})
     assert {:ok, %{"ready" => true}} = Service.call(ctx.s, check)
 
-    assert {:ok, %{"notices" => [%{"kind" => "failed"}]}} =
+    assert {:ok, %{"entries" => [%{"status" => "failed"}]}} =
              Service.call(ctx.s, request(ctx.s, "inbox"))
   end
 
