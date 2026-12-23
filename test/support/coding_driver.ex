@@ -73,6 +73,8 @@ defmodule FermixTestSupport.CodingDriver do
 
   @session "0b5c6a2e-4d8f-4a1b-9c3d-2e7f6a5b4c3d"
   @fill "@@FILL@@"
+  # Linux starts no program with an argument longer than this.
+  @longest_argument 131_071
 
   @typedoc """
   One step of a scripted provider CLI: print a provider frame, print one
@@ -143,6 +145,10 @@ defmodule FermixTestSupport.CodingDriver do
       named? = Live.cli_name(claim, request["text"] || "") != %{}
       lines = Enum.map(steps, &line(vendor, &1, task.cwd, named?))
       script = Enum.join(["set -eu", history(history, task.cwd) | lines], "\n")
+
+      if byte_size(script) > @longest_argument,
+        do: raise(ArgumentError, "Linux cannot start this script; print long text with :long")
+
       base = %{program: "/bin/sh", argv: ["-c", script], env: %{}, cwd: task.cwd}
       {:ok, base |> Map.merge(native(vendor)) |> Map.merge(extra)}
     end

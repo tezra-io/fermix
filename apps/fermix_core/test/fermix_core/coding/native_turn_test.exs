@@ -770,8 +770,8 @@ defmodule FermixCore.Coding.NativeTurnTest do
 
   test "a reply of a quarter million bytes reaches the live view whole, through its worker",
        ctx do
-    text = String.duplicate("a\n", 125_000)
-    said = %{"type" => "agentMessage", "id" => "m1", "text" => text}
+    text = String.duplicate("a", 262_144)
+    said = %{"type" => "agentMessage", "id" => "m1", "text" => CodingDriver.fill()}
 
     ask = %{
       "id" => 7,
@@ -782,7 +782,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
     steps = [
       :handshake,
       :started,
-      {:frame, codex("item/completed", %{"turnId" => "turn-A", "item" => said})},
+      {:long, codex("item/completed", %{"turnId" => "turn-A", "item" => said}), byte_size(text)},
       {:frame, ask},
       {:read, "rest"}
     ]
