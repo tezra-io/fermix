@@ -12,6 +12,7 @@ defmodule Fermix.CLI.HomeCommandTest do
   alias FermixCore.Memory.Repo.ComputerHistorySql
   alias FermixTestSupport.PipedTerminal
   alias FermixTestSupport.SafeRm
+  alias FermixTestSupport.SecretWriterStub
   alias FermixTestSupport.TtyTerminal
 
   @passphrase "invented-harbour-lantern"
@@ -304,6 +305,30 @@ defmodule Fermix.CLI.HomeCommandTest do
     assert String.ends_with?(out, @moved <> "\n")
   end
 
+  # The command has none of the engine's processes, so a supervised question
+  # would end it with a crash instead of an answer.
+  test "import asks this host's keyring by itself, not through the engine's supervisor", ctx do
+    on_exit(fn -> SecretWriterStub.clear_verdict(:keyring) end)
+
+    :ok =
+      SecretWriterStub.set_verdict(
+        %{store: :keyring, state: :available, sentence: "it answers"},
+        tell: self()
+      )
+
+    file = ["--passphrase-file", ctx.passphrase_file]
+    assert {0, _out, ""} = run(["export", ctx.archive | file], home: ctx.home)
+
+    assert {0, _out, ""} =
+             run(["import", ctx.archive, "--into", ctx.into | file],
+               host: "linux-x86_64",
+               keyring_usable?: nil
+             )
+
+    assert_received {:probed, opts}
+    assert opts[:supervised] == false
+  end
+
   test "usage errors exit 2 and print no result", ctx do
     for argv <- [
           [],
@@ -364,7 +389,10 @@ defmodule Fermix.CLI.HomeCommandTest do
       keyring_usable?: fn -> true end
     ]
 
-    deps = Keyword.merge(defaults, deps)
+    # A `nil` leaves the command to find that fact itself.
+    deps =
+      defaults |> Keyword.merge(deps) |> Keyword.reject(fn {_fact, value} -> is_nil(value) end)
+
     parent = self()
 
     err =

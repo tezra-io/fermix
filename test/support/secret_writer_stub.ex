@@ -42,6 +42,7 @@ defmodule FermixTestSupport.SecretWriterStub do
   @table __MODULE__
   @verdict_row :__probe_verdict__
   @unlock_row :__unlock_on_prompt__
+  @tell_row :__tell_of_probe__
 
   @impl true
   def available?(_opts \\ []), do: true
@@ -53,6 +54,8 @@ defmodule FermixTestSupport.SecretWriterStub do
   def probe(opts \\ []) do
     ensure_table()
     store = SecretWriter.store(opts)
+
+    for {_row, pid} <- :ets.lookup(@table, {@tell_row, store}), do: send(pid, {:probed, opts})
 
     case :ets.lookup(@table, {@verdict_row, store}) do
       [{_row, verdict}] -> verdict
@@ -67,12 +70,14 @@ defmodule FermixTestSupport.SecretWriterStub do
   write or a read fails the way a cancelled unlock prompt fails. With
   `unlock_on_prompt: true` the first write instead succeeds and clears the
   verdict, the way a keyring the operator just unlocked answers from then on.
+  `tell: pid` sends that process `{:probed, opts}` at each probe of the store.
   """
   @spec set_verdict(SecretWriter.verdict(), keyword()) :: :ok
   def set_verdict(%{store: store} = verdict, opts \\ []) do
     ensure_table()
     :ets.insert(@table, {{@verdict_row, store}, verdict})
     :ets.insert(@table, {{@unlock_row, store}, Keyword.get(opts, :unlock_on_prompt, false)})
+    if opts[:tell], do: :ets.insert(@table, {{@tell_row, store}, opts[:tell]})
     :ok
   end
 
@@ -81,6 +86,7 @@ defmodule FermixTestSupport.SecretWriterStub do
     ensure_table()
     :ets.delete(@table, {@verdict_row, store})
     :ets.delete(@table, {@unlock_row, store})
+    :ets.delete(@table, {@tell_row, store})
     :ok
   end
 
