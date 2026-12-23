@@ -33,6 +33,9 @@ defmodule FermixCoding.Items do
   # by how the call ended or, where that is not said, by its kind.
   @stopped ~w(stopped_before_run stopped_during_run task_stopped)
   @stopped_kinds ~w(user-rejected interrupted cancelled)
+  # A command cut off by Claude Code's own end has no such mark, only this
+  # sentence of Claude Code's as the last line of its result.
+  @cut_off "This command was cut off: it was killed while Claude Code was shutting down"
   @phone_hidden ~w(summary usage)
   @phone_dropped ~w(summary command files)
   @helper_fields %{
@@ -358,12 +361,12 @@ defmodule FermixCoding.Items do
 
   defp block(_, _, _), do: []
 
-  # Why a step's result is an error, from what Claude Code records of it and
-  # never from its words. The owner declined it when their answer said so
-  # (`FermixCoding.Claude.Approvals`); one declined in a terminal, or before
-  # that mark, names them as who decided and gives no reason. A rule in their
-  # own settings names them too, with its reason: a rule, a hook or auto mode
-  # that refused the step made it fail.
+  # Why a step's result is an error, from what Claude Code records of it, and
+  # from its words only where they are all it records (`@cut_off`). The owner
+  # declined it when their answer said so (`FermixCoding.Claude.Approvals`);
+  # one declined in a terminal, or before that mark, names them as who decided
+  # and gives no reason. A rule in their own settings names them too, with its
+  # reason: a rule, a hook or auto mode that refused the step made it fail.
   defp unfinished(%{"toolCallEnded" => "refused"}), do: "declined"
 
   defp unfinished(%{"permissionDecision" => %{"decision" => "reject"} = decision}) do
@@ -374,6 +377,12 @@ defmodule FermixCoding.Items do
 
   defp unfinished(%{"toolCallEnded" => ended}) when ended in @stopped, do: "stopped"
   defp unfinished(%{"toolDenialKind" => kind}) when kind in @stopped_kinds, do: "stopped"
+
+  defp unfinished(%{"toolUseResult" => said}) when is_binary(said) do
+    last = said |> String.split("\n") |> List.last()
+    if String.starts_with?(last, @cut_off), do: "stopped", else: "failed"
+  end
+
   defp unfinished(_), do: "failed"
 
   defp answered(id, result, answer, row) do

@@ -587,6 +587,11 @@ defmodule FermixCore.Coding.HistoryTest do
     owner = by.("user_reject")
     own_rule = &put_in(owner, ["permissionDecision", "reasonType"], &1)
     marked = &Map.merge(&3, %{"toolDenialKind" => &1, "toolCallEnded" => &2})
+    said = &%{"toolUseResult" => "Error: Exit code 137\n" <> &1}
+
+    cut_off =
+      "This command was cut off: it was killed while Claude Code was shutting down, " <>
+        "so any exit code comes from the kill, not from the command."
 
     for {said, status} <- [
           {marked.("permission-rule", "refused", owner), "declined"},
@@ -605,6 +610,10 @@ defmodule FermixCore.Coding.HistoryTest do
           {marked.("user-rejected", nil, by.("config")), "failed"},
           {marked.("automode-blocked", nil, by.("config")), "failed"},
           {marked.(nil, "target_unavailable", %{}), "failed"},
+          {said.("\n\n" <> cut_off), "stopped"},
+          {said.("one line of output\n\n" <> cut_off), "stopped"},
+          {said.(cut_off <> "\n1 test failed"), "failed"},
+          {said.("killed"), "failed"},
           {marked.(7, 7, %{"permissionDecision" => "no"}), "failed"},
           {%{}, "failed"}
         ],
