@@ -489,7 +489,8 @@
       "indexes": {
         "coding_child_task": "CREATE INDEX coding_child_task ON coding_threads(task_id,role)",
         "coding_primary": "CREATE UNIQUE INDEX coding_primary ON coding_threads(task_id) WHERE role='primary'",
-        "coding_watched_turns": "CREATE INDEX coding_watched_turns ON coding_threads(notify_turn) WHERE notify_turn IS NOT NULL"
+        "coding_watched_turns": "CREATE INDEX coding_watched_turns ON coding_threads(notify_turn) WHERE notify_turn IS NOT NULL",
+        "coding_written": "CREATE INDEX coding_written ON coding_threads(observed_at)"
       },
       "triggers": {}
     },
@@ -498,6 +499,7 @@
       "indexes": {
         "coding_live": "CREATE UNIQUE INDEX coding_live ON coding_turns(task_id)\n  WHERE ended_at IS NULL AND intent != 'external'",
         "coding_lookup_turn": "CREATE INDEX coding_lookup_turn ON coding_turns(task_id,seq DESC)",
+        "coding_turn_ends": "CREATE INDEX coding_turn_ends ON coding_turns(task_id,cursor_end) WHERE native_turn IS NOT NULL",
         "coding_uncertain": "CREATE INDEX coding_uncertain ON coding_turns(thread_id,native_turn) WHERE status='unknown'"
       },
       "triggers": {}
