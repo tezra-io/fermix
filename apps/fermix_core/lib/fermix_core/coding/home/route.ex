@@ -4,15 +4,25 @@ defmodule FermixCore.Coding.Home.Route do
   A transport invocation is replaceable. The caller, executor, grant and
   request ID are fixed. A missing link never selects a different computer.
   """
+  alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Link
   alias FermixCore.Coding.Protocol
   alias FermixCore.Computers
   alias FermixCore.Computers.Capabilities.Coding
   alias FermixCore.Computers.Outcome
+  alias FermixCore.Computers.Registry
   alias FermixCore.Memory.Repo
 
   @enforce_keys [:actor]
   defstruct [:actor]
+
+  @doc """
+  Tell every Code connection that what it can run on may have changed: a
+  computer that came or went, its name, its grant or its projects.
+  """
+  @spec changed(keyword()) :: :ok
+  def changed(opts \\ []) when is_list(opts),
+    do: Activity.signal(opts, :code_targets, :coding_targets)
 
   @spec targets(map()) :: {map(), list(), list()}
   def targets(%{local_id: local} = scope) do
@@ -29,7 +39,17 @@ defmodule FermixCore.Coding.Home.Route do
     end
   end
 
-  defp computers(scope), do: Keyword.get(scope.opts, :computers, &Computers.fetch/0).()
+  defp computers(scope), do: Keyword.get(scope.opts, :computers, &reachable/0).()
+
+  # The link lists a session until its peer is gone, which is after the
+  # registry let it go and said so.
+  defp reachable do
+    live = Registry.live()
+
+    with {:ok, all} <- Computers.fetch(live: live) do
+      {:ok, Enum.map(all, &%{&1 | connected: &1.connected and is_map_key(live, &1.device_id)})}
+    end
+  end
 
   defp id(computer) do
     case advertised(computer) do
@@ -64,9 +84,13 @@ defmodule FermixCore.Coding.Home.Route do
     with {:ok, t} <- advertised(c),
          true <- t.executor_id != local and length(matching) == 1,
          target = bind(scope, c, t),
-         {:ok, accepted} <- Repo.coding({:device, target}, server: scope.repo) do
-      view = Map.merge(t, %{online: c.connected, name: c.name, continued: accepted})
-      route = {c.device_id, t.binding_revision}
+         {:ok, accepted} <- Repo.coding({:device, target}, server: scope.repo),
+         {:ok, rev} <- Repo.coding({:projects, {:rev, target}}, server: scope.repo) do
+      facts = %{online: c.connected, name: c.name, continued: accepted, projects_rev: rev}
+      view = Map.merge(t, facts)
+      # The last part changes with the link itself, so a computer that went
+      # and came back between two looks still reads as changed.
+      route = {c.device_id, t.binding_revision, if(c.connected, do: Map.get(c, :since))}
       {Map.put(routes, t.executor_id, route), [view | targets], other}
     else
       error ->
@@ -86,7 +110,7 @@ defmodule FermixCore.Coding.Home.Route do
 
   def select(%{routes: routes} = scope, id, authority)
       when is_binary(id) and authority in [:executor, :home] do
-    with {:ok, {device, rev}} <- Map.fetch(routes, id),
+    with {:ok, {device, rev, _since}} <- Map.fetch(routes, id),
          {:ok, peers} <- computers(scope),
          {:ok, peer} <- resolve(peers, id, device, authority),
          {:ok, %{binding_revision: ^rev, executor_id: ^id} = t} <- advertised(peer) do

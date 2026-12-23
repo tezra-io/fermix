@@ -142,9 +142,16 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       {:error, :not_connected}
     end
 
+    # The computers linked to this home, which a test moves as it goes.
+    linked = start_supervised!({Agent, fn -> List.wrap(ctx[:linked]) end})
+
     coding =
       if ctx[:linked],
-        do: Keyword.merge(coding, computers: fn -> {:ok, [ctx.linked]} end, invoke: invoke),
+        do:
+          Keyword.merge(coding,
+            computers: fn -> {:ok, Agent.get(linked, & &1)} end,
+            invoke: invoke
+          ),
         else: coding
 
     tasks = start_supervised!({Task.Supervisor, []})
@@ -196,7 +203,8 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       store: store,
       home: home,
       tasks: tasks,
-      connections: connections
+      connections: connections,
+      linked: linked
     }
   end
 
@@ -425,10 +433,21 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
     frame = Jason.decode!(line)
 
-    if frame["type"] in ~w(coding_inbox_changed coding_notice),
+    if frame["type"] in ~w(coding_targets coding_inbox_changed coding_notice),
       do: assert(WireSchema.errors(frame, WireSchema.ref(frame["type"]), @schema) == [])
 
     frame
+  end
+
+  # A Continue as its app sees it: the receipt, and the computer as it now
+  # stands, in whichever order the two come.
+  defp continue(ctx, request) do
+    :ok = :gen_tcp.send(ctx.socket, Jason.encode!(request) <> "\n")
+    frames = for _ <- 1..2, do: frame!(ctx)
+    assert [%{"targets" => [now | _]}] = for(%{"type" => "coding_targets"} = f <- frames, do: f)
+    assert now["continued"]
+    assert [reply] = for(%{"type" => "coding_result"} = f <- frames, do: f)
+    result(reply, "coding_continue_result")
   end
 
   # A `coding_changed` as the app decodes it, held to the shape the apps
@@ -503,7 +522,8 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     refute File.exists?(Path.join(ctx.home, "project/starts"))
   end
 
-  # The computer's own frames can come before the refusal.
+  # The computer's own frames, such as a grant's `coding_targets`, can come
+  # before the refusal.
   defp refusal(ctx, scope, op, data) do
     request = CodingDriver.request(scope, op, data)
     :ok = :gen_tcp.send(ctx.socket, [Jason.encode!(request), "\n"])
@@ -588,7 +608,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       binding_revision: target["binding_revision"]
     }
 
-    assert %{"type" => "coding_result"} = send_request(ctx, req)
+    continue(ctx, req)
     [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
     slow = make_ref()
     # Deliver the task result ourselves after the close, in the opposite
@@ -634,7 +654,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       binding_revision: binding
     }
 
-    assert %{"type" => "coding_result"} = send_request(ctx, req)
+    continue(ctx, req)
     [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
     opened = make_ref()
 
@@ -677,7 +697,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       binding_revision: binding
     }
 
-    assert %{"type" => "coding_result"} = send_request(ctx, req)
+    continue(ctx, req)
     [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
     opened = make_ref()
 
@@ -730,7 +750,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       binding_revision: target["binding_revision"]
     }
 
-    assert %{"type" => "coding_result"} = send_request(ctx, req)
+    continue(ctx, req)
     [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
 
     # The owner on this computer announces an atom; a linked computer's
@@ -770,10 +790,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
 
     action = Map.merge(base, %{expected_rev: 0, action_window: hello["action_window"]})
 
-    assert %{"type" => "coding_result"} =
-             ctx
-             |> send_request(Map.merge(action, %{type: "coding_continue", request_id: "connect"}))
-             |> result("coding_continue_result")
+    continue(ctx, Map.merge(action, %{type: "coding_continue", request_id: "connect"}))
 
     repo = ctx.opts[:repo]
     assert {:ok, home} = Repo.coding(:home_id, server: repo)
@@ -972,6 +989,72 @@ defmodule FermixChannels.Companion.CodeChannelTest do
              entry
   end
 
+  defp link(ctx, change), do: Agent.update(ctx.linked, fn [c] -> [Map.merge(c, change)] end)
+
+  # The app's open of a session, its answer delivered by hand.
+  defp opened(ctx, connection, host, task) do
+    ref = make_ref()
+
+    pending = %{
+      "type" => "coding_open",
+      "request_id" => task,
+      "executor_id" => host,
+      "task_id" => task,
+      "binding_revision" => 1
+    }
+
+    :sys.replace_state(connection, &put_in(&1, [:code, :pending, ref], pending))
+    send(connection, {ref, {:ok, %{task_id: task}}})
+    assert %{"type" => "coding_result", "request_id" => ^task} = frame!(ctx)
+  end
+
+  @tag linked: @linked
+  test "a computer that comes or goes is told once, its routes follow and what was open there ended",
+       ctx do
+    app = reading(ctx, @studio)
+    changed = fn change -> link(ctx, change) && Route.changed(ctx.opts) end
+    :ok = Route.changed(ctx.opts)
+    assert %{"targets" => [here, %{"online" => true, "continued" => true}]} = frame!(ctx)
+    granted(ctx, app.connection, here["executor_id"])
+    :ok = Route.changed(ctx.opts)
+    assert %{"targets" => [%{"continued" => true}, _]} = frame!(ctx)
+
+    for {host, task} <- [{@studio, "t1"}, {here["executor_id"], "t2"}],
+        do: opened(ctx, app.connection, host, task)
+
+    held = &Registry.lookup(ctx.registry, {:open, app.scope.home, "main", &1, &2})
+    assert [_] = held.(@studio, "t1")
+
+    changed.(%{connected: false})
+    assert %{"targets" => [_, %{"online" => false, "name" => "Studio Two"}]} = frame!(ctx)
+    # The app's own look at the inbox there: a computer that is away is behind.
+    assert held.(@studio, "t1") == []
+    assert [_] = held.(here["executor_id"], "t2")
+
+    # Nothing differs, so nothing is sent: the next frame is the computer back.
+    for _ <- 1..3, do: :ok = Route.changed(ctx.opts)
+    settled(ctx, app.connection)
+    changed.(%{connected: true, since: 2})
+    assert %{"targets" => [_, %{"online" => true}]} = frame!(ctx)
+    # Gone and back between two looks: the frame still says so.
+    opened(ctx, app.connection, @studio, "t3")
+    changed.(%{since: 3})
+    assert %{"targets" => [_, %{"online" => true}]} = frame!(ctx)
+    assert held.(@studio, "t3") == []
+
+    offers = [%{id: "coding", state: :on, detail: "2.#{@studio}.2.11"}]
+    changed.(%{offers: offers})
+    assert %{"targets" => [_, %{"binding_revision" => 2, "continued" => false}]} = frame!(ctx)
+    # The app's inbox there was read under the old binding.
+    assert %{"type" => "coding_error"} = ask(ctx, app.base, 1)
+    assert %{"type" => "coding_error", "code" => "continue_required"} = ask(ctx, app.base, 2)
+  end
+
+  defp ask(ctx, base, binding) do
+    list = %{type: "coding_projects", request_id: "bound#{binding}", binding_revision: binding}
+    send_request(ctx, Map.merge(base, list))
+  end
+
   test "a real Code socket reads no chat, subscribes before scanning and stays read only until Continue",
        ctx do
     assert %{"type" => "coding_hello", "targets" => [target], "action_window" => window} =
@@ -1000,8 +1083,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
         action_window: window
       })
 
-    assert %{"type" => "coding_result", "result" => %{"continued" => true}} =
-             send_request(ctx, first)
+    assert %{"result" => %{"continued" => true}} = continue(ctx, first)
 
     assert_receive {:scan, "codex"}
     assert_receive {:scan, "claude"}
@@ -1026,7 +1108,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
         action_window: window
       })
 
-    assert %{"type" => "coding_result"} = send_request(ctx, grant)
+    continue(ctx, grant)
     assert_receive {:observed, %{vendor: "codex"} = source}
 
     assert %{"result" => %{"change_cursor" => start, "rows" => []}} =

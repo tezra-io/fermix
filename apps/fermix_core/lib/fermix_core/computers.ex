@@ -31,7 +31,8 @@ defmodule FermixCore.Computers do
   Seams in `opts`: `:role` (the engine role, `Home.Role.booted/0`'s), `:rows`
   (0-arity, in place of the link's), `:live` (the Registry's live map),
   `:home`, `:records` (the records map), `:server_name`, `:link` (the link
-  module), `:host_facts`, `:personalization`, `:version` (this engine's,
+  module), `:renamed` (0-arity, in place of telling the Code connections),
+  `:host_facts`, `:personalization`, `:version` (this engine's,
   `BuildInfo.product_version/0`).
   """
 
@@ -39,6 +40,7 @@ defmodule FermixCore.Computers do
 
   alias FermixCore.BuildInfo
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
+  alias FermixCore.Coding.Home.Route
   alias FermixCore.Computers.Computer
   alias FermixCore.Computers.Invocation
   alias FermixCore.Computers.Prompt
@@ -120,6 +122,7 @@ defmodule FermixCore.Computers do
          :ok <- not_the_server(trimmed, opts),
          {:ok, _row} <- renamed(device_id, trimmed, opts),
          {:ok, computer} <- get(device_id, opts) do
+      :ok = Keyword.get(opts, :renamed, &Route.changed/0).()
       {:ok, computer}
     else
       {:error, :not_found} -> {:error, {:not_found, not_found_sentence()}}

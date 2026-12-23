@@ -3353,7 +3353,8 @@
         "name",
         "online",
         "continued",
-        "agents"
+        "agents",
+        "projects_rev"
       ],
       "properties": {
         "executor_id": {
@@ -3408,6 +3409,10 @@
               "minimum": 1
             }
           }
+        },
+        "projects_rev": {
+          "type": "string",
+          "minLength": 1
         }
       }
     },
@@ -3594,6 +3599,36 @@
         "always_on_executor_id": {
           "type": "string",
           "minLength": 1
+        }
+      }
+    },
+    "coding_targets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "coding_v",
+        "targets",
+        "unavailable"
+      ],
+      "properties": {
+        "type": {
+          "const": "coding_targets"
+        },
+        "coding_v": {
+          "const": 2
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/coding_hello_target"
+          }
+        },
+        "unavailable": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/coding_unavailable"
+          }
         }
       }
     },
@@ -4461,7 +4496,8 @@
       "additionalProperties": false,
       "required": [
         "projects",
-        "next_cursor"
+        "next_cursor",
+        "projects_rev"
       ],
       "properties": {
         "projects": {
@@ -4539,6 +4575,10 @@
               ]
             }
           ]
+        },
+        "projects_rev": {
+          "type": "string",
+          "minLength": 1
         }
       }
     },

@@ -101,6 +101,7 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
     {"home/follow.ex", "FermixCore.Coding.Executor.Activity", :announce},
     {"home/follow.ex", "FermixCore.Coding.Executor.Activity", :heard?},
     {"home/follow.ex", "FermixCore.Coding.Executor.Activity", :signal},
+    {"home/route.ex", "FermixCore.Coding.Executor.Activity", :signal},
     {"home/service.ex", "FermixCore.Coding.Executor.Activity", :announce},
     {"home/sync.ex", "FermixCore.Coding.Executor.Activity", :announce},
     {"home/sync.ex", "FermixCore.Coding.Executor.Activity", :heard?},

@@ -36,15 +36,19 @@ defmodule FermixCore.Coding.Home.Service do
   # Picked out of the contract's request types (`Protocol.types/0`), which
   # `Protocol.subset!/1` checks as this module compiles: the requests that
   # change a session's place in the list, the ones that change which
-  # folders, grants or projects the list shows, the ones whose rows the
-  # home adds its own facts to, the ones the home answers itself, and the
-  # project requests the home records. `Coding.RequestRoutesTest` holds
+  # folders, grants or projects the list shows, the ones that change what a
+  # hello says of a computer, the ones whose rows the home adds its own
+  # facts to, the ones the home answers itself, and the project requests
+  # the home records. `Coding.RequestRoutesTest` holds
   # every contract type to one route and each list to its stated types.
   @index_changes Protocol.subset!(~w(coding_update coding_notify coding_forget))
   @refreshes Protocol.subset!(
                ~w(coding_grant coding_ungrant coding_acknowledge coding_project_attach
                   coding_project_detach coding_project_rename coding_project_remove)
              )
+  @offering Protocol.subset!(~w(coding_check coding_refresh coding_login_status coding_grant
+                 coding_project_create coding_project_rename coding_project_attach
+                 coding_project_detach coding_project_remove))
   @enriched Protocol.subset!(~w(coding_list coding_changes coding_open))
   @home_answers Protocol.subset!(
                   ~w(coding_inbox coding_notice coding_read coding_presented coding_status
@@ -82,8 +86,7 @@ defmodule FermixCore.Coding.Home.Service do
          {:ok, home} <- Repo.coding(:home_id, server: repo),
          {:ok, name} <- name(opts) do
       local = local_executor(home, repo, opts)
-      scope = new_scope(local, identity, repo, opts)
-      hello(scope, name)
+      local |> new_scope(identity, repo, opts) |> Map.put(:name, name) |> hello()
     end
   end
 
@@ -152,7 +155,7 @@ defmodule FermixCore.Coding.Home.Service do
     end
   end
 
-  defp local_offer(%{local_id: nil, local_error: reason}, name) do
+  defp local_offer(%{local_id: nil, local_error: reason, name: name}) do
     # A raw SQLite or filesystem reason can contain private host paths.
     safe =
       case reason do
@@ -174,9 +177,11 @@ defmodule FermixCore.Coding.Home.Service do
     {:ok, [], [%{name: name, reason: safe}]}
   end
 
-  defp local_offer(scope, name) do
-    with {:ok, continued} <- home(scope, {:device, scope}) do
-      target = Map.put(offer(scope, name), :continued, continued)
+  defp local_offer(scope) do
+    with {:ok, continued} <- home(scope, {:device, scope}),
+         {:ok, rev} <- home(scope, {:projects, {:rev, scope}}) do
+      target =
+        scope |> offer(scope.name) |> Map.merge(%{continued: continued, projects_rev: rev})
 
       case Attachments.offer(scope.opts) do
         nil -> {:ok, [target], []}
@@ -213,24 +218,38 @@ defmodule FermixCore.Coding.Home.Service do
     })
   end
 
-  defp hello(scope, name) do
+  @doc """
+  What Code can run on now, in the hello's shape: the computers it reaches,
+  and each one it cannot with the reason. The scope answered routes to them.
+  """
+  @spec targets(map()) :: {:ok, map(), map()} | {:error, term()}
+  def targets(%{name: _} = scope) do
+    with {:ok, local, errors} <- local_offer(scope) do
+      {routes, linked, unavailable} = Route.targets(scope)
+
+      view = %{
+        targets: local ++ Enum.reverse(linked),
+        unavailable: errors ++ Enum.reverse(unavailable)
+      }
+
+      {:ok, Map.put(scope, :routes, routes), view}
+    end
+  end
+
+  defp hello(scope) do
     always_on = Keyword.get_lazy(scope.opts, :always_on?, &AlwaysOn.here?/0)
 
     with {:ok, preference} <- home(scope, {:preference, scope}),
-         {:ok, local, errors} <- local_offer(scope, name) do
-      {routes, linked, unavailable} = Route.targets(scope)
-      scope = Map.put(scope, :routes, routes)
-
-      view = %{
-        coding_v: Protocol.version(),
-        action_window: scope.window,
-        expires_at: scope.expires_at,
-        targets: local ++ Enum.reverse(linked),
-        unavailable: errors ++ Enum.reverse(unavailable),
-        preference: preference,
-        dictation: Dictation.capability(scope.opts),
-        default_agent: Config.default_vendor()
-      }
+         {:ok, scope, reached} <- targets(scope) do
+      view =
+        Map.merge(reached, %{
+          coding_v: Protocol.version(),
+          action_window: scope.window,
+          expires_at: scope.expires_at,
+          preference: preference,
+          dictation: Dictation.capability(scope.opts),
+          default_agent: Config.default_vendor()
+        })
 
       hello =
         if always_on and is_binary(scope.local_id),
@@ -295,6 +314,7 @@ defmodule FermixCore.Coding.Home.Service do
          :ok <- target(current, request),
          {:ok, :granted} <- home(current, {:grant_device, current, token}) do
       :ok = Follow.reconcile(s.opts)
+      :ok = Route.changed(s.opts)
       {:ok, view}
     else
       false -> {:error, :invalid_receipt}
@@ -305,6 +325,7 @@ defmodule FermixCore.Coding.Home.Service do
   defp perform(s, request) do
     with {:ok, view} <- route(s, request) do
       :ok = announce(s, request["type"])
+      if request["type"] in @offering, do: :ok = Route.changed(s.opts)
       {:ok, view}
     end
   end
@@ -471,7 +492,9 @@ defmodule FermixCore.Coding.Home.Service do
   @spec revoke(String.t(), keyword()) :: :ok
   def revoke(device, opts \\ []) when is_binary(device) and device != "" and is_list(opts) do
     :ok = Repo.revoke_coding_device(Keyword.get(opts, :repo, Repo), device)
-    disconnect(Keyword.get(opts, :registry, FermixCore.Coding.Registry), device)
+    :ok = disconnect(Keyword.get(opts, :registry, FermixCore.Coding.Registry), device)
+    # The device can be one of the home's computers.
+    Route.changed(opts)
   end
 
   @doc "Disabling the feature also stops managed turns while session discovery is unavailable."

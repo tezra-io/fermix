@@ -22,11 +22,27 @@ defmodule FermixCore.Coding.Store.Projects do
 
     with {:ok, rows} <-
            DB.query_all(conn, sql, [s.home, s.owner, cursor || "", s.executor_id, limit + 1]),
-         {:ok, projects} <- decode(Enum.take(rows, limit)) do
+         {:ok, projects} <- decode(Enum.take(rows, limit)),
+         {:ok, rev} <- execute(conn, {:rev, s}) do
       projects = page(projects, s.executor_id)
       after_id = if length(rows) > length(projects), do: List.last(projects).project_id
-      {:ok, %{projects: projects, next_cursor: after_id}}
+      {:ok, %{projects: projects, next_cursor: after_id, projects_rev: rev}}
     end
+  end
+
+  # The same word exactly while every page above reads the same for this
+  # computer: the digest of what those pages hold.
+  def execute(conn, {:rev, s}) do
+    sql = """
+    SELECT project_id,label,revision,destinations FROM coding_projects
+    WHERE home=? AND owner=? AND EXISTS (
+      SELECT 1 FROM json_each(destinations) WHERE json_extract(value,'$.executor_id')=?
+    ) ORDER BY project_id
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [s.home, s.owner, s.executor_id]),
+         {:ok, projects} <- decode(rows),
+         do: {:ok, Protocol.digest(%{projects: Enum.map(projects, &item(&1, s.executor_id))})}
   end
 
   def execute(_conn, {:discover, _, %{project_id: nil}}), do: {:ok, :ungrouped}
@@ -52,14 +68,16 @@ defmodule FermixCore.Coding.Store.Projects do
   defp page(projects, id) do
     {rows, _} =
       Enum.reduce_while(projects, {[], 0}, fn p, {acc, n} ->
-        folders = Enum.filter(p.destinations, &(&1["executor_id"] == id))
-        item = %{p | destinations: folders}
+        item = item(p, id)
         size = byte_size(Jason.encode!(item))
         if n + size > 28_000, do: {:halt, {acc, n}}, else: {:cont, {[item | acc], n + size}}
       end)
 
     Enum.reverse(rows)
   end
+
+  defp item(p, id),
+    do: %{p | destinations: Enum.filter(p.destinations, &(&1["executor_id"] == id))}
 
   defp decode(rows) do
     projects =

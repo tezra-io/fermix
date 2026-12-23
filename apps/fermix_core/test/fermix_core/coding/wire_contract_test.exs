@@ -95,7 +95,7 @@ defmodule FermixCore.Coding.WireContractTest do
   # The server frames the contract names after their type, and the replies
   # whose schema is not named after their request.
   @frame_defs ~w(coding_hello coding_changed coding_error coding_rows coding_notice
-                 coding_inbox_changed)
+                 coding_inbox_changed coding_targets)
   @reply_defs %{
     "coding_decision" => "coding_decision_card",
     "coding_destination" => "coding_grant_result",
@@ -174,7 +174,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 74
+    assert length(replies) == 75
 
     for frame <- replies do
       case frame do
@@ -827,8 +827,9 @@ defmodule FermixCore.Coding.WireRepliesTest do
   # recurs, never by its value.
   @minted ~w(action_window blob_id change_cursor choice_id closed confirmation_id decision_id
              digest executor_id expires_at field_id file_id folder_id forgotten id item_id login_id
-             next_cursor notice_id permission_ids policy_revision project_id removed route_id
-             selected selected_permission_id spec_id task_id thread_id turn_id turn_ref upload_id)
+             next_cursor notice_id permission_ids policy_revision project_id projects_rev removed
+             route_id selected selected_permission_id spec_id task_id thread_id turn_id turn_ref
+             upload_id)
 
   defmodule Transcriber do
     @moduledoc "A dictation backend the home finds configured, which hears one sentence."
@@ -1121,6 +1122,12 @@ defmodule FermixCore.Coding.WireRepliesTest do
     held(frame, "coding_hello", "coding_hello")
     refute errors(Map.put(frame, "title", "Studio"), "coding_hello") == []
     refute errors(put_in(frame, ["targets", Access.at(0), "source"], "cli"), "coding_hello") == []
+    assert {:ok, _scope, view} = Service.targets(ctx.s)
+
+    targets =
+      Protocol.wire(Map.merge(view, %{type: "coding_targets", coding_v: Protocol.version()}))
+
+    held(targets, "coding_targets", "coding_targets")
     unheard = %{"available" => false, "reason" => "transcription_unavailable"}
     assert errors(%{frame | "dictation" => unheard}, "coding_hello") == []
   end

@@ -1785,6 +1785,17 @@ The client suggests that target for an unbound draft only when ready.
 An explicit choice, a project destination or a saved preference wins.
 Never retarget work automatically.
 
+What Code can reach changes while an app is connected. Each change comes as
+one `coding_targets` frame, which carries `targets` and `unavailable` as the
+hello does and replaces both: a computer that came or went, its name, its
+binding, whether this device may use Code there (`continued`, so an app's
+own first `coding_continue` brings one too), or its `projects_rev`. No frame
+comes while nothing changed. What was open on a linked computer ended with its
+link, and a request that was running there is answered as for any computer
+that cannot be reached: once the computer is online again, open its sessions
+again. A frame that repeats the last one says that a linked computer went
+and came back between the two: open again what is open on linked computers.
+
 Use `coding_continue` after the first-use disclosure for that computer.
 It authorizes discovery for this pairing, separately from any folder
 approval. Its reply (`coding_continue_result`) carries `continued: true`,
@@ -1926,8 +1937,8 @@ reply for each in `fixtures/coding_replies.jsonl`;
 the history reply is the page the engine gives for a Claude Code
 transcript, and the open reply has one more for each way it answers
 `history: true`. The same file has a golden, each the engine's own reply with
-its handles renamed, for the `coding_hello`, `coding_notice` and
-`coding_inbox_changed` frames and for the status,
+its handles renamed, for the `coding_hello`, `coding_targets`,
+`coding_notice` and `coding_inbox_changed` frames and for the status,
 children, options (one for each agent), files, changed files, preview, blob,
 projects, folders, inbox (a page, the changes after a cursor and one to
 reload), continue, grant, Send
@@ -2570,6 +2581,11 @@ folder and creating its project makes one. Attach or detach additional destinati
 one as default, rename or remove a project at its current revision.
 Changing a name preserves its identity. Project membership grants no
 folder access.
+
+`projects_rev` is in each `coding_projects` reply and in each target of
+`coding_hello` and `coding_targets`. It is opaque, and the same exactly while
+every page of the projects for that computer reads the same: page them again
+when it changes, and only then.
 
 Pass the project ID and `project_revision` on first Send from the
 project. The home checks the destination and the executor checks the

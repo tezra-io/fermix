@@ -10,9 +10,9 @@ defmodule FermixChannels.Companion.CodeChannel do
   open it is named in the Code registry, which makes its alerts wait
   (`Home.Sync`).
 
-  The app's place in each inbox it read is kept too. A signal starts one
-  look, and one more when another came during it, and a frame goes out only
-  for a difference.
+  What the app was last told is kept too: the computers Code can run on, and
+  its place in each inbox it read. A signal starts one look, and one more
+  when another came during it, and a frame goes out only for a difference.
   """
   require Logger
 
@@ -60,7 +60,9 @@ defmodule FermixChannels.Companion.CodeChannel do
     identity = %{device: id, client: client, role: :primary, owner: "main", caller: :independent}
     opts = state.coding_opts |> Keyword.put(:epoch, epoch) |> attachments(state)
 
+    # A computer that comes or goes while the hello is made is looked at after.
     with true <- Protocol.available?(opts),
+         {:ok, _} <- Registry.register(registry(state), :code_targets, nil),
          {:ok, pairing} <- pairing(state, notices),
          {:ok, scope, hello} <-
            Service.open(identity, Keyword.put(opts, :notice_pairing, pairing)),
@@ -68,7 +70,9 @@ defmodule FermixChannels.Companion.CodeChannel do
          :ok <- :inet.setopts(state.socket, high_watermark: @budget, low_watermark: 131_072),
          :ok <- subscribe(scope, state),
          :ok <- send_frame(state, Map.merge(hello, %{type: "coding_hello", primary_epoch: epoch})) do
-      code = %{scope: scope, pending: %{}, opened: %{}, watches: %{}, inboxes: %{}, looks: %{}}
+      told = %{routes: scope.routes, view: Map.take(hello, [:targets, :unavailable])}
+      code = %{scope: scope, pending: %{}, opened: %{}, watches: %{}, inboxes: %{}}
+      code = Map.merge(code, %{told: told, stale: false, looks: %{}})
       {:ok, %{state | version: version, scope: :code, code: code}}
     else
       false -> {:error, :unavailable}
@@ -202,6 +206,8 @@ defmodule FermixChannels.Companion.CodeChannel do
   def handle_info({:DOWN, ref, :process, _, _}, %{code: code} = state)
       when is_map_key(code.looks, ref),
       do: looked(state, ref, {:error, :operation_failed})
+
+  def handle_info(:coding_targets, state), do: {:noreply, look(state, :targets)}
 
   def handle_info({:coding_cursor, host, cursor}, %{code: code} = state) do
     case code.inboxes[host] do
@@ -404,23 +410,29 @@ defmodule FermixChannels.Companion.CodeChannel do
     emit(state, %{type: "coding_changed", executor_id: host, resync: true})
   end
 
-  # One look at a time at each inbox: what comes meanwhile makes it one more.
+  # One look at a time at the computers and at each inbox: what comes
+  # meanwhile makes it one more.
+  defp look(%{code: code} = state, :targets) do
+    if looking?(code, :targets),
+      do: put_in(state.code.stale, true),
+      else: start_look(state, :targets, fn -> Service.targets(code.scope) end)
+  end
+
   defp look(%{code: code} = state, host) do
     inbox = code.inboxes[host]
 
     cond do
       is_nil(inbox) -> state
       looking?(code, host) -> put_in(state.code.inboxes[host].stale, true)
-      true -> start_look(state, host, inbox)
+      true -> start_look(state, host, fn -> Service.call(code.scope, since(host, inbox)) end)
     end
   end
 
-  defp looking?(code, host), do: Enum.any?(code.looks, fn {_ref, {h, _}} -> h == host end)
+  defp looking?(code, subject), do: Enum.any?(code.looks, fn {_ref, {s, _}} -> s == subject end)
 
-  defp start_look(%{code: %{scope: scope}} = state, host, inbox) do
-    run = fn -> Service.call(scope, since(host, inbox)) end
+  defp start_look(state, subject, run) do
     task = Task.Supervisor.async_nolink(state.task_supervisor, run)
-    put_in(state.code.looks[task.ref], {host, inbox})
+    put_in(state.code.looks[task.ref], {subject, state.code.inboxes[subject]})
   end
 
   defp since(host, inbox) do
@@ -435,12 +447,17 @@ defmodule FermixChannels.Companion.CodeChannel do
   end
 
   defp looked(state, ref, result) do
-    {{host, from}, looks} = Map.pop(state.code.looks, ref)
+    {{subject, from}, looks} = Map.pop(state.code.looks, ref)
     state = put_in(state.code.looks, looks)
 
     if state.move_in_progress.() == :none,
-      do: answered(state, host, from, result),
+      do: answered(state, subject, from, result),
       else: {:noreply, state}
+  end
+
+  defp answered(%{code: %{stale: stale}} = state, :targets, _, result) do
+    with {:noreply, state} <- reached(put_in(state.code.stale, false), result),
+         do: {:noreply, if(stale, do: look(state, :targets), else: state)}
   end
 
   # A place that moved meanwhile answers another read of the app's own; its
@@ -459,6 +476,28 @@ defmodule FermixChannels.Companion.CodeChannel do
       _moved ->
         {:noreply, look(put_in(state.code.inboxes[host].stale, false), host)}
     end
+  end
+
+  defp reached(state, {:ok, %{routes: routes}, view}) do
+    %{told: told, scope: %{local_id: local}, opened: opened} = state.code
+
+    if told == %{routes: routes, view: view} do
+      {:noreply, state}
+    else
+      # What was open on a computer ended with its link.
+      gone? = fn {host, _} -> host != local and routes[host] != told.routes[host] end
+      state = shut(state, Enum.filter(Map.keys(opened), gone?))
+      state = put_in(state.code.scope.routes, routes)
+      state = put_in(state.code.told, %{routes: routes, view: view})
+
+      with {:noreply, state} <- emit(state, Map.put(view, :type, "coding_targets")),
+           do: {:noreply, Enum.reduce(Map.keys(state.code.inboxes), state, &look(&2, &1))}
+    end
+  end
+
+  defp reached(state, {:error, reason}) do
+    Logger.warning("Code could not look at its computers again: #{inspect(reason)}")
+    {:noreply, state}
   end
 
   defp moved(state, host, inbox, result) do

@@ -26,6 +26,9 @@ defmodule FermixCore.Computers.RegistryTest do
        coding_offered: fn ->
          send(test, {:coding_offered, Registry.live(name)[@studio]}) && :ok
        end,
+       targets_changed: fn ->
+         send(test, {:targets_changed, Registry.live(name)[@studio]}) && :ok
+       end,
        places_offered: fn device_id -> send(test, {:places_offered, device_id}) && :ok end,
        announce: fn registry -> send(test, {:announce, registry}) && :ok end}
     )
@@ -101,6 +104,30 @@ defmodule FermixCore.Computers.RegistryTest do
                      %{session: ^current, offers: ^on, offers_rev: "3123456789abcdef"}}
 
     refute_received {:coding_offered, _}
+  end
+
+  test "the Code apps are told once a computer has said what it offers, and once it is gone",
+       %{name: name} do
+    session = session()
+    here = %{since: @since, session: session, standing: :current}
+    :ok = Registry.connected(name, @studio, here)
+    :ok = Registry.path(name, @studio, session, :relay)
+    settled(name)
+    refute_received {:targets_changed, _}
+
+    :ok = Registry.offers(name, @studio, session, @offers, "0123456789abcdef")
+    settled(name)
+    assert_received {:targets_changed, %{offers: @offers}}
+    :ok = Registry.disconnected(name, @studio, session)
+    settled(name)
+    assert_received {:targets_changed, nil}
+
+    # One too old to be served offers nothing more, so its hello is the news.
+    old = session()
+    :ok = Registry.connected(name, @studio, %{here | session: old, standing: :settings_only})
+    settled(name)
+    assert_received {:targets_changed, %{standing: :settings_only}}
+    refute_received {:targets_changed, _}
   end
 
   # M89 D13 B: a computer saying it offers Apple Maps is what wakes the trip

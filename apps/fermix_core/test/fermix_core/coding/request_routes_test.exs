@@ -25,6 +25,7 @@ defmodule FermixCore.Coding.RequestRoutesTest do
     "home/service.ex" => %{
       index_changes: :index,
       refreshes: :refresh,
+      offering: :offer,
       enriched: :enrich,
       home_answers: :home,
       project_requests: :project,
@@ -45,6 +46,8 @@ defmodule FermixCore.Coding.RequestRoutesTest do
   #   index    the session list changed: every app is told (`@index_changes`)
   #   refresh  the folders, grants or projects changed: every app reads them
   #            again (`@refreshes`)
+  #   offer    what a computer offers may read otherwise after it: every app
+  #            is sent the computers again if so (`@offering`)
   #   enrich   the home adds its own facts to each row (`@enriched`)
   #   home     the home is its authority, whichever computer it names
   #            (`@home_answers`)
@@ -66,7 +69,7 @@ defmodule FermixCore.Coding.RequestRoutesTest do
     "coding_cancel" => {:executor, [:home]},
     "coding_changed_files" => {:executor, []},
     "coding_changes" => {:executor, [:enrich]},
-    "coding_check" => {:executor, []},
+    "coding_check" => {:executor, [:offer]},
     "coding_children" => {:executor, []},
     "coding_close" => {:executor, []},
     "coding_configuration" => {:executor, []},
@@ -82,14 +85,14 @@ defmodule FermixCore.Coding.RequestRoutesTest do
     "coding_files" => {:executor, []},
     "coding_folders" => {:executor, []},
     "coding_forget" => {:executor, [:index]},
-    "coding_grant" => {:home, [:refresh, :project]},
+    "coding_grant" => {:home, [:refresh, :project, :offer]},
     "coding_history" => {:executor, []},
     "coding_inbox" => {:home, [:home]},
     "coding_list" => {:executor, [:enrich]},
     "coding_live" => {:executor, []},
     "coding_login_begin" => {:executor, []},
     "coding_login_cancel" => {:executor, []},
-    "coding_login_status" => {:executor, []},
+    "coding_login_status" => {:executor, [:offer]},
     "coding_notice" => {:home, [:home]},
     "coding_notify" => {:executor, [:index]},
     "coding_open" => {:executor, [:enrich]},
@@ -97,14 +100,14 @@ defmodule FermixCore.Coding.RequestRoutesTest do
     "coding_permission" => {:executor, []},
     "coding_presented" => {:home, [:home, :repeat]},
     "coding_preview" => {:executor, []},
-    "coding_project_attach" => {:home, [:refresh, :project]},
-    "coding_project_create" => {:home, [:project]},
-    "coding_project_detach" => {:home, [:refresh, :project]},
-    "coding_project_remove" => {:home, [:refresh, :project]},
-    "coding_project_rename" => {:home, [:refresh, :project]},
+    "coding_project_attach" => {:home, [:refresh, :project, :offer]},
+    "coding_project_create" => {:home, [:project, :offer]},
+    "coding_project_detach" => {:home, [:refresh, :project, :offer]},
+    "coding_project_remove" => {:home, [:refresh, :project, :offer]},
+    "coding_project_rename" => {:home, [:refresh, :project, :offer]},
     "coding_projects" => {:home, [:project]},
     "coding_read" => {:home, [:home, :repeat]},
-    "coding_refresh" => {:executor, []},
+    "coding_refresh" => {:executor, [:offer]},
     "coding_release" => {:executor, []},
     "coding_rule_preview" => {:executor, [:repeat]},
     "coding_spec_files" => {:executor, []},

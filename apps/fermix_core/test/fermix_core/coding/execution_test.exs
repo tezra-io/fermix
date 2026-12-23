@@ -2839,6 +2839,52 @@ defmodule FermixCore.Coding.ExecutionTest do
              %{first => "Website", second => "Blog"}
   end
 
+  test "a computer's projects revision moves with its projects reply, and with nothing else",
+       ctx do
+    s = ctx.phone
+
+    read = fn ->
+      assert {:ok, reply} = Service.call(s, request(s, "projects"))
+      {:ok, _, %{targets: targets}} = Service.targets(s)
+      assert [own] = Enum.filter(targets, &(&1.executor_id == s.executor_id))
+      assert own.projects_rev == reply["projects_rev"]
+      reply
+    end
+
+    bare = read.()
+    {:ok, _} = Registry.register(s.opts[:registry], :code_targets, nil)
+    {_turn, id} = project(ctx)
+    # Every app is told to look once the grant and once the name is kept.
+    for _ <- 1..2, do: assert_received(:coding_targets)
+    named = read.()
+    refute named["projects_rev"] == bare["projects_rev"]
+    assert read.() == named
+
+    # What another computer holds is no news here, and has a word of its own.
+    other = %{s | executor_id: "studio"}
+    at = &Repo.coding({:projects, {:rev, &1}}, server: s.repo)
+    assert {:ok, empty} = at.(other)
+
+    folder = %{
+      folder_id: "f1",
+      folder_revision: 1,
+      project_id: "elsewhere",
+      name: "orchard",
+      worktree_name: nil
+    }
+
+    assert {:ok, _} = Repo.coding({:projects, {:discover, other, folder}}, server: s.repo)
+    assert {:ok, rev} = at.(other)
+    refute rev == empty
+    assert read.() == named
+
+    rename = %{"project_id" => id, "expected_rev" => 2, "label" => "Storefront"}
+    assert {:ok, _} = Service.call(s, request(s, "project_rename", rename))
+    assert_received :coding_targets
+    refute read.()["projects_rev"] == named["projects_rev"]
+    assert {:ok, ^rev} = at.(other)
+  end
+
   test "project labels, actionable state and unread counts travel with the task on both apps",
        ctx do
     {turn, project} = project(ctx)
