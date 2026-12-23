@@ -2160,9 +2160,13 @@ another app and is told only with a change to something else: never show it
 as the time of the last activity, which `updated_at` is.
 A change cursor holds over a reconnect of the same device and a restart of
 the engine. Keep it as it came, with the rows it belongs to.
-On `stale_page` or `coding_changed` with `resync: true`, discard the
-affected executor's cached rows and cursors. Recheck access before
-loading a fresh list. A change to folder access, to the agents set up or
+On `stale_page`, or a `coding_changed` with `resync: true`, that computer's
+cursors are at an end: drop them, read `coding_list` again and put its rows in
+place of the old ones once they are there. Keep the old ones on show until then
+and ask no agent again, since neither says that access was lost: that is
+`not_authorized`, a target that is no longer `continued`, or an ended
+connection. `resync: true` comes when a folder's access or a project
+changed, or when the row changes could not be sent. A change to folder access, to the agents set up or
 found on the computer, or to the projects the home keeps answers
 `stale_page` on purpose, since it can move any row. So does a cursor more
 than 1,024 row changes old, the most the executor keeps, or one read before
@@ -2244,7 +2248,7 @@ live view shows no `user` item for it.
 
 A `coding_changed` (its shape is `coding_changed` in coding.schema.json)
 takes one of four forms. With only `executor_id`, that computer's list
-changed. With `resync: true`, read that list again. With `task_id` and
+changed. With `resync: true`, read that list again (*List changes*). With `task_id` and
 `status`, the session changed: `running`; `needs_input` when a question
 waits, sent again as each of several is settled except the last;
 `resolved` when it no longer waits on one; `stopping` while a Stop
