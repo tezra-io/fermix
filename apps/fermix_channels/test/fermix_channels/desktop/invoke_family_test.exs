@@ -183,6 +183,7 @@ defmodule FermixChannels.Desktop.InvokeFamilyTest do
   # Its computer would refuse what it unpacks to only once it crossed.
   test "a Code request past its bound is refused here, however small it packs", ctx do
     alias FermixChannels.Desktop.InvokeTransport
+    alias FermixChannels.Mobile.Chunks
 
     header = %{
       "id" => "inv-long",
@@ -193,7 +194,7 @@ defmodule FermixChannels.Desktop.InvokeFamilyTest do
       "origin" => "code"
     }
 
-    {:ok, bound} = FermixChannels.Mobile.Chunks.bound("invoke_open")
+    {:ok, bound} = Chunks.bound("invoke_open")
     long = Jason.encode!(%{"text" => String.duplicate("lantern ", div(bound, 8))})
 
     assert {:error, _reason} =
