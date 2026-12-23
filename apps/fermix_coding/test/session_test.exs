@@ -99,14 +99,23 @@ defmodule FermixCoding.SessionTest do
 
   # The port goes with the refused write and no exit status follows, so
   # nothing else would ever end the turn.
-  test "a CLI that closes its input and runs on is stopped" do
+  test "a CLI that closes its input and runs on is stopped, and what it said is handed over" do
     %{port: port} = state = grouped("exec 0<&-; echo ready; sleep 60")
+    # The engine has yet to take what it was sent, so "words" waits its turn.
+    state = %{state | outstanding: 32, bytes: 5, pending: :queue.from_list(["words"])}
     assert {:noreply, state} = Session.handle_info(input("go\n"), state)
     assert_receive {:EXIT, ^port, :epipe} = closed, 10_000
     assert {:noreply, state} = Session.handle_info(closed, state)
     assert state.stopping == "port_closed"
     assert_received {:told, :ask, false}
     refute_received {^port, {:exit_status, _}}
+
+    assert {:noreply, state} = Session.handle_info({:control, %{"type" => "ack"}}, state)
+    assert_received {:out, "stream", %{"type" => "data", "data" => words}}
+    assert Base.decode64!(words) == "words"
+    state = %{state | kill: fn _ -> {:error, :esrch} end}
+    assert {:stop, :normal, _} = Session.handle_info(:kill, state)
+    assert_received {:out, "stream", %{"type" => "exit", "error" => "port_closed"}}
   end
 
   test "the setup reads are two of the worker's launch modes" do

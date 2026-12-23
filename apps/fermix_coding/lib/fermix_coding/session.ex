@@ -224,8 +224,11 @@ defmodule FermixCoding.Session do
 
   # A CLI that closed its input and runs on: the port goes with the write it
   # refused, and no exit status follows. An exit status already swept the port.
-  def handle_info({:EXIT, port, _reason}, %{port: port} = state) when is_port(port),
-    do: stop_group(state, "port_closed")
+  # What it said before that is still handed over.
+  def handle_info({:EXIT, port, _reason}, %{port: port} = state) when is_port(port) do
+    {:noreply, asked} = stop_group(state, "port_closed")
+    {:noreply, %{asked | pending: state.pending}}
+  end
 
   def handle_info({:confirm_exit, ref}, %{check: ref} = state) when is_reference(ref) do
     case state.probe.(state.pgid) do
