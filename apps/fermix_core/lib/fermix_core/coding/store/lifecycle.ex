@@ -86,6 +86,7 @@ defmodule FermixCore.Coding.Store.Lifecycle do
     with :ok <- one(conn, sql, [turn, cursor, model, r.turn_id], :wrong_turn),
          :ok <- Segments.advance(conn, r.thread_id, cursor),
          :ok <- one(conn, thread, [model, r.thread_id, r.task_id], :binding_mismatch),
+         :ok <- named_row(conn, r, model),
          do: {:ok, :observed}
   end
 
@@ -216,6 +217,10 @@ defmodule FermixCore.Coding.Store.Lifecycle do
     sql = "UPDATE coding_tasks SET revision=revision WHERE task_id=?"
     one(conn, sql, [r.task_id], :not_found)
   end
+
+  # A list names the model a turn runs from the moment its CLI says so.
+  defp named_row(_conn, _r, nil), do: :ok
+  defp named_row(conn, r, _model), do: running_row(conn, r)
 
   defp change(conn, r, id, kind) do
     sql = "UPDATE coding_tasks SET revision=revision+1 WHERE task_id=? RETURNING owner,revision"

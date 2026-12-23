@@ -727,6 +727,7 @@ defmodule FermixCore.Coding.Executor.Live do
   # that started the turn waits for that name.
   defp event(%{bound: true} = s, %{"type" => "started", "native_turn" => id} = ev) do
     with {:ok, :observed} <- transition(s, {:observed, id, ev["model"]}) do
+      if ev["model"], do: Activity.publish(s.scope, s.r, :running)
       ref = Segments.reference(s.r.task_id, id)
       opened(%{s | started: true, seen: ev["model"], turn_ref: ref})
     end

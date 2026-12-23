@@ -33,6 +33,8 @@ defmodule FermixCore.Coding.ExecutionTest do
           |> Jason.decode!()
   # The listed Claude session of these tests, `SID` in a stand-in's script.
   @claude_id "0b5c6a2e-4d8f-4a1b-9c3d-2e7f6a5b4c3d"
+  # What Claude Code opens every turn with.
+  @opens ~S(printf '{"type":"system","subtype":"init","session_id":"SID","cwd":"%s","permissionMode":"default","model":"m"}\n' "$PWD")
 
   setup do
     root = SafeRm.make_tmp_dir!("coding-live")
@@ -583,7 +585,10 @@ defmodule FermixCore.Coding.ExecutionTest do
   end
 
   test "the confirmed Claude process can receive the new instruction exactly once", ctx do
-    {_, id} = claude_resume(ctx, "sole")
+    {_, id} = claude_resume(ctx, "sole", [], %{}, claude_script("", @opens))
+    # Told as the turn starts, and again as Claude names the model it runs.
+    assert_receive {:coding_activity, _, ^id, :running}, 15_000
+    assert_receive {:coding_activity, _, ^id, :running}, 15_000
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
 
     assert [%{"message" => %{"content" => [%{"text" => "Private follow-up"}]}}] =
@@ -678,9 +683,6 @@ defmodule FermixCore.Coding.ExecutionTest do
       IFS= read -r next || exit 0
       """
   end
-
-  # What Claude Code opens every turn with.
-  @opens ~S(printf '{"type":"system","subtype":"init","session_id":"SID","cwd":"%s","permissionMode":"default","model":"m"}\n' "$PWD")
 
   # A listed Claude session whose CLI offers Ultracode, in effect or not as
   # `reported` says, its launches' arguments kept in `launched`.

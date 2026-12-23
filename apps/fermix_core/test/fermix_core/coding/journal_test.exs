@@ -216,6 +216,34 @@ defmodule FermixCore.Coding.JournalTest do
              machine(ctx, {:catalog, {:open, claim, claim.task_id}})
   end
 
+  # A list shows the last turn's model until then, so it is told.
+  test "a list learns the model a turn runs as soon as its CLI names it", ctx do
+    s = %{home: ctx.claim.home, owner: "owner"}
+    assert {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, Map.put(ctx.claim, :model, "alias")}})
+
+    assert {:ok, :dispatching} =
+             machine(ctx, {:dispatch, r.thread_id, r.generation, "worker", 123})
+
+    bound = {:bound, "native", nil, nil, %{}}
+    assert {:ok, :running} = machine(ctx, {:turn, {:transition, r, bound}})
+
+    assert {:ok, %{rows: [row], change_cursor: cursor}} =
+             machine(ctx, {:catalog, {:list, s, %{}}})
+
+    assert %{model_state: "pending"} = row
+
+    observed = {:turn, {:transition, r, {:observed, "native-turn", nil}}}
+    assert {:ok, :observed} = machine(ctx, observed)
+    assert {:ok, %{rows: []}} = machine(ctx, {:catalog, {:changes, s, cursor, 50}})
+
+    observed = {:turn, {:transition, r, {:observed, "native-turn", "resolved-model"}}}
+    assert {:ok, :observed} = machine(ctx, observed)
+    assert {:ok, %{rows: [named]}} = machine(ctx, {:catalog, {:changes, s, cursor, 50}})
+    assert %{model_state: "confirmed", effective_model: "resolved-model"} = named
+    # Starting work changes no revision: Stop names the one the owner saw.
+    assert named.revision == row.revision
+  end
+
   test "rediscovering the worker's own transcript cannot change a decision or invalidate a review",
        ctx do
     c = ctx.claim
