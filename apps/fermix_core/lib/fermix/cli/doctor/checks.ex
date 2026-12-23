@@ -3765,7 +3765,9 @@ defmodule Fermix.CLI.Doctor.Checks do
 
   defp secret_store_result(snapshot, opts) do
     store = Keyword.get(opts, :store) || SecretWriter.store()
-    verdict = Keyword.get(opts, :verdict) || SecretWriter.probe(store: store)
+    # The command starts no supervision tree, so its question runs unsupervised.
+    asked = [store: store, supervised: false] ++ Keyword.take(opts, [:impl])
+    verdict = Keyword.get(opts, :verdict) || SecretWriter.probe(asked)
     counts = sentinel_counts(snapshot)
     waiting = Map.get(counts, verdict.store, 0)
     where = secret_store_summary(store, counts)

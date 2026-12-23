@@ -3438,6 +3438,21 @@ defmodule Fermix.CLI.Doctor.ChecksTest do
 
     defp verdict(store, state, sentence), do: %{store: store, state: state, sentence: sentence}
 
+    defmodule AskedWriter do
+      def probe(opts) do
+        send(self(), {:asked, opts})
+        %{store: :keyring, state: :available, sentence: "the keyring answers"}
+      end
+    end
+
+    # The packaged command starts no supervision tree, so a question to the
+    # keyring that asked for a supervised command would end the whole report.
+    test "asks the keyring without the supervisor the command does not have" do
+      assert %{status: :ok} = Checks.secret_store(store: :keyring, impl: AskedWriter)
+      assert_received {:asked, opts}
+      assert opts[:supervised] == false and opts[:store] == :keyring
+    end
+
     test "an unlocked keyring passes and says where the secrets are", %{home: home} do
       File.write!(Path.join(home, "config.toml"), """
       [fermix_core.providers.openai]
