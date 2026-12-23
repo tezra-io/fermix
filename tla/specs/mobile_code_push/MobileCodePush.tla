@@ -17,12 +17,20 @@
 (* Provider login incidents are separate from per-turn deliveries. An     *)
 (* incident's recovery and a delayed alert check withdraw only the exact   *)
 (* notice they verified. Account changes are exercised in engine tests.    *)
+(* While an app has the session open, a new alert first waits five        *)
+(* seconds as a row that is already due later (enqueue/3). That is a       *)
+(* delay before Claim, which nothing here promises to be prompt. A read,   *)
+(* an answer or a presentation in that time ends it as it ends any other.  *)
+(* CodingInbox.sweep/2 withdraws a result nobody read for fourteen days,   *)
+(* and deletes a notice that long after it was read or withdrawn. Neither  *)
+(* starts a send, and both are left out.                                   *)
 (* Multiple devices, lock screens and provider outcomes are outside this   *)
 (* model. The execution journal, protocol and relay have separate tests.   *)
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_delivery.ex @ 4a70dd62e82c
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_notices.ex @ 47c45c6d882b
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/schema.ex#notifications,deferral_columns @ 95472554b7af
+\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_inbox.ex @ 000000000000
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/schema.ex#notifications,deferral_columns,inbox @ 95472554b7af
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/home/alert.ex @ 2c48f2ce7384
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/code_dispatcher.ex @ 44c62a898f21
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push.ex#notify_code,pairing,deliver_code,code_apns,routes @ 3a10a3546959
@@ -58,8 +66,8 @@ Init ==
   /\ deferrals = 0 /\ attempts = 0 /\ sends = 0 /\ crashes = 0
   /\ replaced = FALSE /\ wrongKey = FALSE /\ staleRead = FALSE /\ lostAfterPost = FALSE
 
-\* CodingNotices.accept/3, advance/3 and insert/4 (coding_notices.ex:13-115)
-\* write one result and CodingDelivery.enqueue/2 in one Repo operation.
+\* CodingNotices.accept/4, advance/4 and insert/5 (coding_notices.ex:19-141)
+\* write one result and CodingDelivery.enqueue/3 in one Repo operation.
 Commit ==
   /\ head < MaxTurns
   /\ head' = head + 1 /\ retained' = retained \cup {head'}
@@ -75,8 +83,9 @@ Correct ==
   /\ revision' = 2 /\ state' = "due" /\ sends' = 0 /\ attempts' = 0
   /\ UNCHANGED <<head, retained, focus, readAt, flags>>
 
-\* CodingNotices.read/4 (coding_notices.ex:117). A late read for the first
-\* result must never clear a newer revision.
+\* CodingInbox.read/4 (coding_inbox.ex:92) marks what was last changed at or
+\* before the place the app shows. A correction moves the notice to a new
+\* place, so a late read for the first result never clears a newer revision.
 Read(r) ==
   /\ focus \in retained /\ r \in 1..revision /\ readAt < revision
   /\ ExactReads => r = revision
@@ -91,7 +100,7 @@ Replace ==
   /\ UNCHANGED <<deferrals, records, state, attempts, sends, wrongKey, staleRead, lostAfterPost, crashes>>
 
 \* Alert.publish and CodingDelivery.execute({:finish,...,:live,...})
-\* (alert.ex:59, coding_delivery.ex:103). A socket can accept the event
+\* (alert.ex:61, coding_delivery.ex:105). A socket can accept the event
 \* without the phone displaying it. Only the app can send Presented.
 Live ==
   /\ state = "leased" /\ attempts = 0
@@ -103,7 +112,7 @@ Presented ==
   /\ state' = "presented"
   /\ UNCHANGED <<deferrals, records, attempts, sends, flags>>
 
-\* Dispatcher.drain/1 (code_dispatcher.ex:85), then its task's live
+\* Dispatcher.drain/1 (code_dispatcher.ex:87), then its task's live
 \* checks and the five-second timer. Each step below that changes a
 \* durable field is one call to the home writer.
 Claim ==
@@ -111,8 +120,8 @@ Claim ==
   /\ state' = IF state = "due" THEN "leased" ELSE "ready"
   /\ UNCHANGED <<deferrals, records, attempts, sends, flags>>
 
-\* Alert.deliver/2 and check/3 (alert.ex:22-44), then the :deferred
-\* receipt (coding_delivery.ex:103-112,234-237). A failed verification
+\* Alert.deliver/2 and check/3 (alert.ex:20-43), then the :deferred
+\* receipt (coding_delivery.ex:105-116,239-242). A failed verification
 \* spends no transport attempt. The next lease observes the same live
 \* presentation state. Without the bound, repeated deferral can cycle.
 Defer ==
@@ -122,8 +131,8 @@ Defer ==
               ELSE IF state = "ready" THEN "held" ELSE "due"
   /\ UNCHANGED <<records, attempts, sends, flags>>
 
-\* Alert.offline/2 (alert.ex:75), CodingDelivery.execute/2
-\* (coding_delivery.ex:95). A reservation counts before the socket write.
+\* Alert.offline/2 (alert.ex:74), CodingDelivery.execute/2
+\* (coding_delivery.ex:96). A reservation counts before the socket write.
 Charge ==
   /\ state \in {"ready","leased"} /\ attempts < Cap
   /\ state' = "charged"
