@@ -3214,7 +3214,8 @@ defmodule FermixCore.Coding.ExecutionTest do
     s = ctx.phone
     attrs = %{"task_id" => task}
     file = Path.join(ctx.project, "notes.txt")
-    data = String.duplicate("private result", 3200)
+    # Two steps of a phone's.
+    data = String.duplicate("private result", 3300)
     File.write!(file, data)
     File.write!(Path.join(ctx.project, ".env"), "sensitive")
     File.write!(Path.join(ctx.project, "credential.pem"), "private")
@@ -3231,8 +3232,11 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:error, _} =
              Service.call(s, request(s, "preview", %{preview | "file_id" => "../../escape"}))
 
-    assert {:ok, %{"blob_id" => blob, "mime" => "text/plain", "sha256" => hash, "size" => n}} =
+    assert {:ok,
+            %{"blob_id" => blob, "mime" => "text/plain", "sha256" => hash, "size" => n} = open} =
              Service.call(s, request(s, "preview", preview))
+
+    assert open["chunk_bytes"] == 45_000
 
     assert n == byte_size(data) and
              hash == Base.encode16(:crypto.hash(:sha256, data), case: :lower)
@@ -3242,9 +3246,11 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:ok, %{"data" => part, "next_offset" => next}} =
              Service.call(s, request(s, "blob", fetch))
 
-    assert binary_part(data, 0, next) == Base.decode64!(part)
-    assert byte_size(part) < 32_768
-    assert {:error, :invalid_offset} = Service.call(s, request(s, "blob", fetch))
+    assert next == 45_000 and binary_part(data, 0, next) == Base.decode64!(part)
+
+    assert {:error, :invalid_offset} =
+             Service.call(s, request(s, "blob", %{fetch | "offset" => next - 1}))
+
     File.write!(file, String.duplicate("x", byte_size(data)))
 
     assert {:error, :file_changed} =

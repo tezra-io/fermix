@@ -4474,7 +4474,8 @@
           ]
         },
         "chunk_bytes": {
-          "const": 18432
+          "type": "integer",
+          "minimum": 1
         }
       }
     },

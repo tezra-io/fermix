@@ -276,6 +276,14 @@ defmodule FermixCore.Coding.Executor.Files do
   defp bytes(_, 0), do: {:ok, ""}
   defp bytes(fd, n), do: :file.pread(fd, 0, n)
 
+  @doc """
+  How many seconds must lie between a file's times and a read of it for its
+  stamp to show every later edit: a file changed closer to the read can
+  change again within its stamp's second (Git's racy-file rule).
+  """
+  @spec racy_s() :: pos_integer()
+  def racy_s, do: 2
+
   @doc "What a handle keeps of a file to know it again: device, inode, size and both times."
   @spec stamp(File.Stat.t()) :: [integer()]
   def stamp(stat), do: [stat.major_device, stat.inode, stat.size, stat.mtime, stat.ctime]

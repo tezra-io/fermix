@@ -2,6 +2,13 @@ defmodule FermixChannels.Mobile.ChunksTest do
   use ExUnit.Case, async: true
 
   alias FermixChannels.Mobile.Chunks
+  alias FermixChannels.Mobile.Protocol, as: Wire
+  alias FermixCore.Coding.Executor.Files
+  alias FermixCore.Coding.Executor.Preview
+  alias FermixCore.Coding.Protocol
+  alias FermixCore.Sandbox.PathPolicy
+  alias FermixTestSupport.CatalogStub
+  alias FermixTestSupport.SafeRm
 
   @chunk 60 * 1_024
 
@@ -84,6 +91,62 @@ defmodule FermixChannels.Mobile.ChunksTest do
     assert Chunks.key_field("companion_line") == {:ok, "channel"}
     refute Chunks.chunked?("snapshot_chunk")
     assert Chunks.bound("snapshot_chunk") == :error
+  end
+
+  # Live text and a call's audio pass between two parts, so a Code file's step
+  # to a phone is one part, envelope and all, wherever in the file it lies.
+  test "a phone's step of a Code file fits one part of its connection" do
+    root = SafeRm.make_tmp_dir!("code-step")
+    on_exit(fn -> SafeRm.rm_rf!(root) end)
+    {:ok, dir} = PathPolicy.resolve_links(root)
+    File.write!(Path.join(dir, "atlas.txt"), String.duplicate("Row.\n", 800_000))
+    {s, task} = code_scope(dir)
+    assert {:ok, %{files: [%{file_id: id}]}} = Files.page(s, task, %{})
+    assert {:ok, open} = Preview.open(s, task, %{"file_id" => id, "view" => "file"})
+    late = 80 * open.chunk_bytes
+    ask = %{"blob_id" => open.blob_id, "sha256" => open.sha256, "offset" => late}
+    assert {:ok, %{next_offset: next} = step} = Preview.fetch(s, task, ask)
+    assert next - late == open.chunk_bytes
+
+    # The longest request ID an app may send.
+    frame = %{type: "coding_result", request_id: String.duplicate("r", 128), result: step}
+    assert {:ok, line} = Protocol.encode_event(frame)
+    assert [{0, true, ^line}] = Chunks.split(line)
+    header = %{"channel" => 64, "index" => 0, "last" => true}
+    assert {:ok, wire} = Wire.encode_server_frame("companion_line", header, 1, line)
+    assert is_binary(wire)
+  end
+
+  defp code_scope(dir) do
+    n = System.unique_integer([:positive])
+    active = :"code_step_active_#{n}"
+    clients = :"code_step_clients_#{n}"
+    start_supervised!({Registry, keys: :unique, name: active})
+    start_supervised!({Registry, keys: :duplicate, name: clients})
+    sessions = start_supervised!({DynamicSupervisor, strategy: :one_for_one})
+
+    store =
+      CatalogStub.start!(fn
+        :seal_key -> {:ok, "seal"}
+        {:folder, _, "f1"} -> {:ok, %{approved: true, revision: 1, cwd: dir}}
+      end)
+
+    opts = [protected: [], home: "/elsewhere", active: active, registry: clients]
+
+    s = %{
+      store: store,
+      opts: [sessions: sessions] ++ opts,
+      home: "home",
+      owner: "main",
+      actor: "owner",
+      executor_id: "lab",
+      binding_revision: 1,
+      device: "phone",
+      client: :phone,
+      authorized?: fn -> true end
+    }
+
+    {s, %{task_id: "t1", root: dir, cwd: dir, folder_id: "f1", generation: "g"}}
   end
 
   defp reassemble(pieces, bound) do

@@ -42,10 +42,6 @@ defmodule FermixCore.Coding.Executor.Changes do
   @chunk 1_048_576
   # Folders `Files` never lists, which Git need not walk for untracked files.
   @excluded ~w(node_modules _build .*)
-  # A file changed this close to a read can change again within its stamp's
-  # second, so its blob ID is kept only once its times are older (Git's
-  # racy-file rule).
-  @racy_s 2
 
   @type entry :: %{
           name: String.t(),
@@ -380,7 +376,7 @@ defmodule FermixCore.Coding.Executor.Changes do
       files: %{},
       cached: hashes,
       kept: %{},
-      settled: now_s(opts) - @racy_s,
+      settled: now_s(opts) - Files.racy_s(),
       deadline: opts[:deadline],
       hashing: opts[:hashing]
     }
@@ -731,7 +727,7 @@ defmodule FermixCore.Coding.Executor.Changes do
   # as they are (`kept`); the new ones are `fresh`.
   defp counts(t, entries, kept, opts) do
     start = {:ok, %{}, %{}, caps(opts).counted_bytes}
-    settled = now_s(opts) - @racy_s
+    settled = now_s(opts) - Files.racy_s()
 
     result =
       Enum.reduce_while(entries, start, fn entry, {:ok, acc, fresh, left} ->

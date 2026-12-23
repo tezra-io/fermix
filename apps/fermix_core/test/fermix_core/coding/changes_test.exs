@@ -69,6 +69,7 @@ defmodule FermixCore.Coding.ChangesTest do
       executor_id: "lab",
       binding_revision: 1,
       device: "phone",
+      client: :phone,
       authorized?: fn -> true end
     }
 

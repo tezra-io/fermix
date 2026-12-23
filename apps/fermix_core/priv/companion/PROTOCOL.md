@@ -2999,19 +2999,33 @@ until it changes, so a later page or a page read again does not count them
 again (a new file written in the last two seconds aside). Each `file_id`
 opens in `coding_preview`. A deleted file's diff
 removes every line of the committed file the list named, even once HEAD
-moved on; it has no `file` view (`invalid_reference`), and its chunks end
+moved on; it has no `file` view (`invalid_reference`), and its steps end
 as `file_changed` once a file is back at its name; a rename's diff
 compares the committed bytes it was renamed from.
 
-Validate the returned MIME, size and SHA-256. Pull `coding_blob` starting
-at offset zero, with its blob ID and digest, one chunk at a time. Use
-`next_offset` until `done`. Bytes are Base64. A mismatch, revoked grant
-or expiry discards the entire partial preview. Each chunk comes only from
-the file the preview opened: once that file changed, `coding_blob`
-answers `file_changed`; when the computer could not check it, the fault's
-own code (`store_unavailable`, `invalid_git_directory`,
-`folder_unreadable` for a folder it may not read, or `operation_failed`
-for any other file fault), and the file may be unchanged. Either ends the preview. A viewer can release early
+A `coding_preview` reply names the file's `sha256` and `size`, so an app that
+still holds that file sends `coding_release` and pulls nothing. Otherwise
+pull it with `coding_blob`, its blob ID and digest, in steps of
+`chunk_bytes`: each holds that many bytes, the last one what is left. Take
+the number from each reply: a phone's step is smaller than a computer's, so
+that it fits one part of the phone's connection and live text and a call's
+audio pass between two of them. Every multiple of `chunk_bytes` below `size`
+is an `offset`, zero alone for an empty file, and any other answers
+`invalid_offset`. Up to four steps of one preview may be asked at once, in
+any order, and one may be asked again. `next_offset` is the offset after
+this step, null on the step that ends the file, which carries `done`. Bytes
+are Base64. The preview ends with the reply that serves the last step not
+served yet.
+
+Put the steps together by offset, show nothing before all are there, and
+validate the MIME, size and SHA-256. A mismatch, revoked grant or expiry
+discards the entire partial preview. Each step comes only from the file the
+preview opened: once that file changed, `coding_blob` answers
+`file_changed`, at the latest with the last step asked; when the computer
+could not check it, the fault's own code (`store_unavailable`,
+`invalid_git_directory`, `folder_unreadable` for a folder it may not read,
+or `operation_failed` for any other file fault), and the file may be
+unchanged. Either ends the preview. A viewer can release early
 with `coding_release`. Opening another preview on this device and executor
 or closing the task releases the prior snapshot. Fetching never changes
 the worktree or drives the agent.
