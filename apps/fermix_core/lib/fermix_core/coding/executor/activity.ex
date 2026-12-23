@@ -11,7 +11,8 @@ defmodule FermixCore.Coding.Executor.Activity do
   # is always in it, and nothing fills a line past its room.
   @budget 28_000
   @room 1_000_000
-  # How many of a streamed text's last sizes are kept to continue it from.
+  # The marks a streamed text keeps (`serve/4`). A reader has two: where it last
+  # asked from, and where the answer took it.
   @marks 64
   @empty %{seq: 0, floor: 0, items: []}
   @kinds ~w(progress plan checklist tool command files tool_result subagent reply warning usage summary
@@ -94,7 +95,7 @@ defmodule FermixCore.Coding.Executor.Activity do
     merged = coalesce(item, old) |> Map.put("seq", seq)
 
     if merged["phase"] == "partial" or byte_size(Jason.encode!(merged)) <= Protocol.item_bytes(),
-      do: marked(merged, old, seq),
+      do: marked(merged, old),
       else: gap(merged, seq)
   end
 
@@ -105,23 +106,16 @@ defmodule FermixCore.Coding.Executor.Activity do
     )
   end
 
-  # The size a streamed text had at each of its last changes, newest first, so
-  # a reader is sent only what came after the change it last read. The final
-  # form goes on from them while its text goes on from the streamed one.
-  defp marked(%{"text" => text} = item, old, seq) do
-    marks = marks(item, old)
-
-    if marks == [] and item["phase"] != "partial",
-      do: item,
-      else: Map.put(item, "marks", Enum.take([{seq, byte_size(text)} | marks], @marks))
+  # How much of a streamed text its last readers hold (`serve/4`) stays true as
+  # it grows, and of its final form while that goes on from it. A cut can take
+  # back what a reader holds.
+  defp marked(%{"text" => text} = item, %{"marks" => marks, "text" => before}) do
+    if item["phase"] == "partial" or String.starts_with?(text, before),
+      do: Map.put(item, "marks", for({_, _, size} = m <- marks, size <= byte_size(text), do: m)),
+      else: item
   end
 
-  defp marked(item, _old, _seq), do: item
-
-  defp marks(%{"text" => text}, %{"marks" => marks, "text" => before}),
-    do: if(String.starts_with?(text, before), do: marks, else: [])
-
-  defp marks(_item, _old), do: []
+  defp marked(item, _old), do: item
 
   # A result names its call, which history gives as two items: the result
   # keeps its own place and the call's line takes its status, as a Codex
@@ -171,9 +165,11 @@ defmodule FermixCore.Coding.Executor.Activity do
        do: Map.merge(item, %{"text" => old["text"], "phase" => "partial", "truncated" => true})
 
   defp coalesce(%{"phase" => "delta", "text" => text} = item, old) when is_binary(text) do
-    prefix = if old && old["phase"] == "partial", do: old["text"], else: ""
-    {shown, cut?} = Items.whole(prefix <> text)
-    item = %{item | "text" => shown, "phase" => "partial"}
+    {before, json} =
+      if old && old["phase"] == "partial", do: {old["text"], old["json"]}, else: {"", 0}
+
+    {shown, json, cut?} = Items.grown(before, json, text)
+    item = Map.merge(item, %{"text" => shown, "json" => json, "phase" => "partial"})
     if cut?, do: Map.put(item, "truncated", true), else: item
   end
 
@@ -188,6 +184,37 @@ defmodule FermixCore.Coding.Executor.Activity do
   @spec position(map(), :phone | :desktop) :: non_neg_integer()
   def position(s, client) when is_map(s) and client in [:phone, :desktop],
     do: Map.get(s, client, @empty).seq
+
+  @doc """
+  The view after `after_seq` for one reader, a connection of an app, and the
+  state that remembers how much of each streamed text it now holds. That
+  reader's next view goes on from there, however much came since.
+  """
+  @spec serve(map(), :phone | :desktop, String.t(), non_neg_integer()) :: {map(), map()}
+  def serve(s, client, reader, after_seq) when is_binary(reader) do
+    view = snapshot(s, client, after_seq)
+    stream = Map.get(s, client, @empty)
+    sent = for item <- view.items, do: item["seq"]
+    items = Enum.map(stream.items, &served(&1, reader, after_seq, stream.seq, sent))
+    {view, Map.put(s, client, %{stream | items: items})}
+  end
+
+  # The reader holds a text this view sent it, and one unchanged since a view
+  # that did. It lacks one the view had no room for.
+  defp served(%{"text" => text, "seq" => changed} = item, reader, from, seq, sent) do
+    marks = Map.get(item, "marks", [])
+    streamed? = item["phase"] == "partial" or marks != []
+    held? = changed in sent or (changed <= from and List.keymember?(marks, from, 1))
+
+    if streamed? and held? do
+      kept = Enum.reject(marks, fn {of, at, _} -> of == reader and (at != from or at == seq) end)
+      Map.put(item, "marks", Enum.take([{reader, seq, byte_size(text)} | kept], @marks))
+    else
+      item
+    end
+  end
+
+  defp served(item, _reader, _from, _seq, _sent), do: item
 
   @spec snapshot(map(), atom(), non_neg_integer()) :: map()
   def snapshot(s, client, after_seq)
@@ -219,13 +246,13 @@ defmodule FermixCore.Coding.Executor.Activity do
     end
   end
 
-  # What of a streamed text came after `after_seq`: the whole text, or its rest
-  # and where that starts in the text a reader at `after_seq` holds.
+  # What of a streamed text came after `after_seq`: its rest, and where that
+  # starts in the text a reader served up to there holds, else the whole text.
   defp unread(item, after_seq) do
-    {marks, item} = Map.pop(item, "marks", [])
+    {marks, item} = item |> Map.delete("json") |> Map.pop("marks", [])
 
-    case Enum.find(marks, fn {seq, _size} -> seq <= after_seq end) do
-      {_seq, size} when size > 0 ->
+    case List.keyfind(marks, after_seq, 1) do
+      {_reader, _seq, size} when size > 0 ->
         rest = binary_part(item["text"], size, byte_size(item["text"]) - size)
         Map.merge(item, %{"text" => rest, "text_offset" => size})
 

@@ -19,6 +19,8 @@ defmodule FermixCoding.Items do
   # writes a control character as six bytes.
   @text_bytes 262_144
   @json_bytes 600_000
+  # The two around a text's JSON.
+  @quotes 2
   @tool_items ~w(mcpToolCall dynamicToolCall collabAgentToolCall webSearch imageView imageGeneration)
   @helper_calls ~w(Agent Task)
   @interrupts ["[Request interrupted by user]", "[Request interrupted by user for tool use]"]
@@ -502,6 +504,25 @@ defmodule FermixCoding.Items do
         else: limit(shown, div(@json_bytes, 6))
 
     {shown, byte_size(shown) < byte_size(text)}
+  end
+
+  @doc """
+  `text`, whose JSON is `json` bytes long, with `more` written after it, as
+  `whole/1` bounds it: the text, its JSON's length and whether it was cut. Only
+  `more` is measured, so a text that arrives in parts is measured once in all.
+  """
+  @spec grown(String.t(), non_neg_integer(), String.t()) ::
+          {String.t(), non_neg_integer(), boolean()}
+  def grown(text, json, more) when is_binary(text) and is_integer(json) and is_binary(more) do
+    text = text <> more
+    json = json + byte_size(Jason.encode!(more)) - @quotes
+
+    if byte_size(text) <= @text_bytes and json + @quotes <= @json_bytes do
+      {text, json, false}
+    else
+      {shown, cut?} = whole(text)
+      {shown, json, cut?}
+    end
   end
 
   defp limit(value, max) when byte_size(value) <= max, do: value

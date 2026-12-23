@@ -799,6 +799,40 @@ defmodule FermixCore.Coding.NativeTurnTest do
     stop(ctx, receipt)
   end
 
+  test "a running turn sends a reader far behind only what came since its last view", ctx do
+    write = &codex("item/agentMessage/delta", %{"itemId" => "m1", "delta" => &1})
+    words = for n <- 1..200, do: "word#{n} "
+    {first, second} = Enum.split(words, 100)
+
+    ask = fn n ->
+      params = %{"threadId" => "thread-A", "turnId" => "turn-A", "command" => "make part#{n}"}
+      %{"id" => n, "method" => "item/commandExecution/requestApproval", "params" => params}
+    end
+
+    steps =
+      [:handshake, :started] ++
+        Enum.map(first, &{:frame, write.(&1)}) ++
+        [{:frame, ask.(7)}, {:read, "answers"}] ++
+        [{:frame, codex("serverRequest/resolved", %{"requestId" => 7})}] ++
+        Enum.map(second, &{:frame, write.(&1)}) ++ [{:frame, ask.(8)}, {:read, "rest"}]
+
+    receipt = start(ctx, "codex", steps)
+    id = receipt["task_id"]
+    view = &Service.call(ctx.s, request(ctx.s, "live", %{"task_id" => id, "after_seq" => &1}))
+    reply = fn view -> Enum.filter(view["items"], &(&1["kind"] == "reply")) end
+
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:ok, %{"seq" => seq} = view_1} = view.(0)
+    assert [%{"text" => held}] = reply.(view_1)
+    assert held == Enum.join(first)
+    assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "allow_once")
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:ok, view_2} = view.(seq)
+    assert [%{"text" => rest, "text_offset" => at}] = reply.(view_2)
+    assert {at, rest} == {byte_size(held), Enum.join(second)}
+    stop(ctx, receipt)
+  end
+
   test "a steer Codex refuses while its turn runs is refused and never shown", ctx do
     refused = %{"id" => 5, "error" => %{"code" => -32_600, "message" => "turn mismatch"}}
     assert {receipt, {:error, :steering_unavailable}} = steered(ctx, refused)

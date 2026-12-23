@@ -97,7 +97,7 @@ defmodule FermixCore.Coding.Executor.Live do
 
   @spec view(map(), String.t(), non_neg_integer()) :: {:ok, map()} | {:error, term()}
   def view(s, id, cursor) when is_binary(id) and is_integer(cursor) do
-    case call(s, id, {:view, s.client, cursor}) do
+    case call(s, id, {:view, s.client, s.stream, cursor}) do
       {:error, :inactive} -> {:ok, %{pending: [], items: [], seq: 0, resync: cursor > 0}}
       result -> result
     end
@@ -467,10 +467,10 @@ defmodule FermixCore.Coding.Executor.Live do
     end
   end
 
-  def handle_call({:view, client, cursor}, _, s),
-    do:
-      {:reply, {:ok, Map.put(Activity.snapshot(s, client, cursor), :observed_at, s.observed_at)},
-       s}
+  def handle_call({:view, client, reader, cursor}, _, s) do
+    {view, s} = Activity.serve(s, client, reader, cursor)
+    {:reply, {:ok, Map.put(view, :observed_at, s.observed_at)}, s}
+  end
 
   def handle_call({:control, _, turn, _}, _, s) when turn != s.r.turn_id,
     do: {:reply, {:error, :wrong_turn}, s}

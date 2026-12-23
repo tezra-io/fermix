@@ -124,19 +124,25 @@ defmodule FermixCore.Coding.ActivityTest do
     refute Map.has_key?(ended, "truncated")
   end
 
-  # Reads the view as an app does: what it holds of the one reply, with what
-  # came after the position it last read.
-  defp read(s, client, {held, position}) do
-    view = Activity.snapshot(s, client, position)
+  # Reads the view as the app of connection `reader` does: what it holds of
+  # the one reply, with what came after the position it last read, and the
+  # bytes of text it was sent.
+  defp read(s, client, {held, position}, reader \\ "conn-1") do
+    {view, s} = Activity.serve(s, client, reader, position)
 
-    text =
+    {text, sent} =
       case view.items do
-        [] -> held
-        [%{"text_offset" => at, "text" => rest}] when at == byte_size(held) -> held <> rest
-        [%{"text" => whole} = item] when not is_map_key(item, "text_offset") -> whole
+        [] ->
+          {held, 0}
+
+        [%{"text_offset" => at, "text" => rest}] when at == byte_size(held) ->
+          {held <> rest, byte_size(rest)}
+
+        [%{"text" => whole} = item] when not is_map_key(item, "text_offset") ->
+          {whole, byte_size(whole)}
       end
 
-    {text, view.seq}
+    {s, {text, view.seq}, sent}
   end
 
   test "a reader of a streamed reply is sent only what came since it last read" do
@@ -144,20 +150,20 @@ defmodule FermixCore.Coding.ActivityTest do
     s = initial() |> streamed.("One é") |> streamed.(" two")
 
     for client <- [:phone, :desktop] do
-      first = {_, position} = read(s, client, {"", 0})
+      {s, first, 10} = read(s, client, {"", 0})
       assert first == {"One é two", 2}
       later = s |> streamed.(" three") |> streamed.(" ☀")
 
       assert [%{"text" => " three ☀", "text_offset" => 10, "phase" => "partial"} = part] =
-               Activity.snapshot(later, client, position).items
+               Activity.snapshot(later, client, 2).items
 
       assert Map.keys(part) == ~w(kind phase seq text text_offset)
-      # A reader that has read nothing, or a later one, is sent its own part.
+      # A reader that has read nothing is sent the whole text.
       assert [%{"text" => "One é two three ☀"} = whole] =
                Activity.snapshot(later, client, 0).items
 
       refute Map.has_key?(whole, "text_offset")
-      assert [%{"text" => " ☀", "text_offset" => 16}] = Activity.snapshot(later, client, 3).items
+      {later, {"One é two three ☀", 4} = second, 10} = read(later, client, first)
 
       done = %{"item_id" => "r1", "phase" => "final", "text" => "One é two three ☀!"}
       ended = row(later, "reply", done)
@@ -165,10 +171,151 @@ defmodule FermixCore.Coding.ActivityTest do
       assert [%{"text" => "!", "text_offset" => 20, "item_id" => "r1", "phase" => "final"}] =
                Activity.snapshot(ended, client, 4).items
 
-      assert {"One é two three ☀!", 5} = read(ended, client, first)
+      # The answer to its last read was lost, so it asks after the one before.
+      assert {_, {"One é two three ☀!", 5}, 11} = read(ended, client, first)
+      {ended, held, 1} = read(ended, client, second)
       # Said again as it is, it adds nothing to what the reader holds.
-      assert {"One é two three ☀!", 6} =
-               ended |> row("reply", done) |> read(client, read(ended, client, first))
+      assert {_, {"One é two three ☀!", 6}, 0} = ended |> row("reply", done) |> read(client, held)
+    end
+  end
+
+  test "a long reply is sent to each reader once, however far behind it falls" do
+    parts = for i <- 1..2_620, do: String.pad_leading("#{i}", 99) <> "\n"
+    all = Enum.join(parts)
+    none = {{"", 0}, 0}
+
+    for client <- [:phone, :desktop] do
+      {s, readers} =
+        for {part, i} <- Enum.with_index(parts, 1),
+            reduce: {initial(), %{"slow" => none, "quick" => none, "other" => none}} do
+          {s, readers} ->
+            s = row(s, "reply", %{"phase" => "delta", "text" => part})
+            due = if rem(i, 70) == 0, do: ~w(quick slow), else: ~w(quick)
+            Enum.reduce(due, {s, readers}, &pull(&2, client, &1))
+        end
+
+      done = %{"item_id" => "r1", "phase" => "final", "text" => all}
+      s = row(s, "reply", done)
+      {_, readers} = Enum.reduce(~w(quick slow other), {s, readers}, &pull(&2, client, &1))
+
+      for {reader, {{held, _}, sent}} <- readers do
+        assert held == all, reader
+        assert sent == byte_size(all), "#{reader} was sent #{sent} of #{byte_size(all)} bytes"
+      end
+    end
+  end
+
+  defp pull({s, readers}, client, reader) do
+    {held, bytes} = readers[reader]
+    {s, held, sent} = read(s, client, held, reader)
+    {s, %{readers | reader => {held, bytes + sent}}}
+  end
+
+  test "an app that came back on a new connection is sent the rest of a long reply" do
+    delta = &row(&1, "reply", %{"phase" => "delta", "text" => &2})
+    {s, held, _} = initial() |> delta.("One") |> read(:phone, {"", 0}, "conn-1")
+    s = Enum.reduce(1..100, s, fn _, s -> delta.(s, "a") end)
+    assert {_, {text, 101}, 100} = read(s, :phone, held, "conn-2")
+    assert text == "One" <> String.duplicate("a", 100)
+  end
+
+  test "a reader past the ones a text has room to remember is sent it whole" do
+    delta = &row(&1, "reply", %{"phase" => "delta", "text" => &2})
+    {s, held, 3} = initial() |> delta.("One") |> read(:phone, {"", 0}, "conn-0")
+
+    s =
+      Enum.reduce(1..64, s, fn i, s ->
+        {s, _, _} = s |> delta.("a") |> read(:phone, {"", 0}, "conn-#{i}")
+        s
+      end)
+
+    assert {s, {text, 65}, 67} = read(s, :phone, held, "conn-0")
+    assert text == "One" <> String.duplicate("a", 64)
+    [reply] = s.phone.items
+    assert length(reply["marks"]) == 64
+  end
+
+  test "a reader that asks again with nothing new keeps no more than its own place" do
+    s = row(initial(), "reply", %{"phase" => "delta", "text" => "One"})
+    {s, held, 3} = read(s, :phone, {"", 0}, "conn-1")
+    {s, _, 3} = read(s, :phone, {"", 0}, "conn-2")
+
+    s =
+      Enum.reduce(1..100, s, fn _, s ->
+        assert {s, ^held, 0} = read(s, :phone, held, "conn-2")
+        s
+      end)
+
+    [reply] = s.phone.items
+    assert Enum.sort(reply["marks"]) == [{"conn-1", 1, 3}, {"conn-2", 1, 3}]
+  end
+
+  test "a text cut to less than a reader holds is sent to it whole" do
+    delta = &row(&1, "reply", %{"phase" => "delta", "text" => &2})
+    # Each of these is six bytes of JSON, so the bound on it falls first.
+    {s, held, 99_000} =
+      initial() |> delta.(String.duplicate(<<1>>, 99_000)) |> read(:phone, {"", 0}, "early")
+
+    {s, long, _} = s |> delta.(String.duplicate("a", 5_000)) |> read(:phone, {"", 0}, "late")
+    s = delta.(s, String.duplicate(<<1>>, 2_000))
+    cut = String.duplicate(<<1>>, 99_000) <> String.duplicate("a", 1_000)
+    assert {s, {^cut, 3}, 100_000} = read(s, :phone, long, "late")
+    assert {_, {^cut, 3}, 1_000} = read(s, :phone, held, "early")
+  end
+
+  test "an addition to a long reply measures itself, never the text before it" do
+    part = String.duplicate("word ", 20)
+
+    bytes =
+      measured(fn ->
+        Enum.reduce(1..2_600, initial(), fn _, s ->
+          row(s, "reply", %{"phase" => "delta", "text" => part})
+        end)
+      end)
+
+    assert bytes in (2 * 260_000)..(3 * 260_000)
+  end
+
+  test "a streamed text a view had no room for is sent whole once there is room" do
+    long = String.duplicate("\u0001", 90_000)
+    grow = &row(&1, "reply", %{"item_id" => &2, "phase" => "delta", "text" => &3})
+    s = initial() |> grow.("w1", "One") |> grow.("w2", "Two")
+    {_, s} = Activity.serve(s, :phone, "conn-1", 0)
+    s = s |> grow.("w1", long) |> grow.("w2", long)
+
+    {view, s} = Activity.serve(s, :phone, "conn-1", 2)
+    assert %{resync: true, items: [%{"item_id" => "w2", "text_offset" => 3}]} = view
+    {view, _} = s |> grow.("w1", "!") |> Activity.serve(:phone, "conn-1", 4)
+    assert [%{"item_id" => "w1", "text" => whole} = item] = view.items
+    assert whole == "One" <> long <> "!"
+    refute Map.has_key?(item, "text_offset")
+  end
+
+  # The bytes this process hands over to be encoded or compared while `run`
+  # runs, as a tracer of the test's own counts them.
+  defp measured(run) do
+    tracer = start_supervised!({Task, fn -> count(0) end})
+    session = :trace.session_create(:activity_bytes, tracer, [])
+
+    for {module, _, _} = call <- [{Jason, :encode!, 1}, {String, :starts_with?, 2}] do
+      Code.ensure_loaded!(module)
+      1 = :trace.function(session, call, true, [])
+    end
+
+    1 = :trace.process(session, self(), true, [:call])
+    run.()
+    delivered = :trace.delivered(session, self())
+    assert_receive {:trace_delivered, _, ^delivered}
+    true = :trace.session_destroy(session)
+    send(tracer, {:total, self()})
+    assert_receive {:total, bytes}
+    bytes
+  end
+
+  defp count(bytes) do
+    receive do
+      {:trace, _, :call, {_, _, args}} -> count(bytes + :erlang.external_size(args))
+      {:total, test} -> send(test, {:total, bytes})
     end
   end
 
@@ -177,18 +324,6 @@ defmodule FermixCore.Coding.ActivityTest do
     s = row(s, "reply", %{"item_id" => "r1", "phase" => "final", "text" => "Another answer"})
     assert [%{"text" => "Another answer"} = whole] = Activity.snapshot(s, :phone, 1).items
     refute Map.has_key?(whole, "text_offset")
-  end
-
-  test "a reader too far behind a long stream is sent the whole text again" do
-    s =
-      Enum.reduce(1..100, initial(), fn _, s ->
-        row(s, "reply", %{"phase" => "delta", "text" => "a"})
-      end)
-
-    all = String.duplicate("a", 100)
-    assert [%{"text" => ^all} = whole] = Activity.snapshot(s, :phone, 36).items
-    refute Map.has_key?(whole, "text_offset")
-    assert {^all, 100} = read(s, :phone, {String.duplicate("a", 37), 37})
   end
 
   test "a long reply comes whole beside the step after it, and an older one asks for history" do
@@ -207,8 +342,8 @@ defmodule FermixCore.Coding.ActivityTest do
 
   # Follows the view as an app does, pulling after every change, and gives what
   # it holds of each text it was sent, in the order it was placed.
-  defp follow(s, client, {held, position}) do
-    view = Activity.snapshot(s, client, position)
+  defp follow(s, client, reader, {held, position}) do
+    {view, s} = Activity.serve(s, client, reader, position)
 
     held =
       Enum.reduce(view.items, held, fn %{"kind" => kind, "text" => text} = item, held ->
@@ -218,7 +353,7 @@ defmodule FermixCore.Coding.ActivityTest do
         Map.put(held, kind, binary_part(before, 0, at) <> text)
       end)
 
-    {held, view.seq}
+    {s, {held, view.seq}}
   end
 
   test "a text still being written reaches every reader, however long what came after it is" do
@@ -227,9 +362,10 @@ defmodule FermixCore.Coding.ActivityTest do
     for kind <- ~w(reply plan), client <- [:phone, :desktop] do
       write = &row(&1, kind, %{"item_id" => "w1", "phase" => &2, "text" => &3})
       s = write.(initial(), "delta", "One")
-      slow = reader = follow(s, client, {%{}, 0})
+      {s, slow} = follow(s, client, "slow", {%{}, 0})
+      {s, reader} = follow(s, client, "quick", {%{}, 0})
       s = row(s, "user", %{"text" => steer})
-      reader = follow(s, client, reader)
+      {s, reader} = follow(s, client, "quick", reader)
       s = write.(s, "delta", " two")
 
       # In its place before the message, for a reader that has read nothing too.
@@ -237,16 +373,15 @@ defmodule FermixCore.Coding.ActivityTest do
                view = Activity.snapshot(s, client, 0)
 
       refute view.resync
-      reader = follow(s, client, reader)
+      {s, reader} = follow(s, client, "quick", reader)
       s = write.(s, "delta", " three")
-      late = follow(s, client, {%{}, 0})
+      {s, late} = follow(s, client, "late", {%{}, 0})
       s = write.(s, "final", "One two three.")
 
-      for reader <- [reader, late, slow],
-          do:
-            assert(
-              {%{^kind => "One two three.", "user" => ^steer}, _} = follow(s, client, reader)
-            )
+      for {id, held} <- [{"quick", reader}, {"late", late}, {"slow", slow}] do
+        assert {_, {%{^kind => "One two three.", "user" => ^steer}, _}} =
+                 follow(s, client, id, held)
+      end
     end
   end
 

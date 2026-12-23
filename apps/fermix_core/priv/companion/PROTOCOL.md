@@ -2670,7 +2670,9 @@ A streamed text is sent once. A `reply`, `plan` or `summary` item that
 grew since `after_seq` carries `text_offset`, how many bytes of its text,
 as UTF-8, the reader at that position already holds, and `text` is the
 rest: append it to the text held. Without `text_offset`, `text` is the
-whole text and replaces the one held. The final form can carry it too: it
+whole text and replaces the one held. Pull after the `seq` of the last view
+applied, not the `seq` of an item or of a wake: a text goes on from where a
+view left it, however much came since, and from anywhere else it comes whole. The final form can carry it too: it
 then goes on from the partial item it replaces, and its `text` is empty
 when nothing came after. A reader that does not hold exactly
 `text_offset` bytes of that item pulls again with `after_seq` 0. Only
