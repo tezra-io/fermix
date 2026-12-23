@@ -132,7 +132,16 @@ defmodule FermixCore.Coding.Store.Catalog do
     end
   end
 
+  # An agent set up again brings back every session its removal hid, more than
+  # row changes could name.
   def execute(conn, {:activate, s}) when is_map(s) do
+    returning = """
+    UPDATE coding_index SET revision=revision+1
+    WHERE NOT EXISTS (SELECT 1 FROM coding_sources WHERE home=?1 AND owner=?2 AND vendor=?3)
+      AND EXISTS (SELECT 1 FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
+        WHERE t.home=?1 AND t.owner=?2 AND h.vendor=?3)
+    """
+
     sql = """
     INSERT INTO coding_sources(home,owner,vendor,generation,coverage)
     VALUES(?,?,?,?,'indexing')
@@ -144,6 +153,7 @@ defmodule FermixCore.Coding.Store.Catalog do
 
     DB.in_transaction(conn, fn ->
       with :ok <- LoginStatus.accept(conn, s),
+           :ok <- DB.execute(conn, returning, key(s)),
            :ok <- DB.execute(conn, sql, binding_key(s)),
            :ok <- DB.execute(conn, "UPDATE coding_executor SET adopted=1", []),
            do: {:ok, :active}

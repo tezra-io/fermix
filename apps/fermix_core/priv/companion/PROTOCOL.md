@@ -1812,7 +1812,8 @@ Keep the filters while paging. A page's `next_cursor` names its last
 row's place in the list's order, not a revision, so paging goes on while
 sessions change: a row that moved since comes in the changes from the
 first page's `change_cursor`, and a row that comes twice keeps its higher
-revision. On `stale_page`, which a cursor from another list or filter
+revision. Both cursors hold over a reconnect of this device and a restart
+of the engine. On `stale_page`, which a cursor from another list or filter
 gets, restart the list.
 `coding_changed` invalidates the named executor. Open a row with
 `history: true`, which answers its newest page of history with it, and
@@ -1890,9 +1891,11 @@ every request made while a read runs shares the next one. A changed value
 reaches `coding_rows` and `coding_changes` as a row change. Show it as
 `fix/x · 2 changed`.
 A row change keeps the session's `revision` when only what the row shows
-changed: its `git`, a model's label (`model_label` and the others), the
-title the agent gives a session whose latest turn is Fermix's, or a first
-prompt's title in place of a stand-in (below).
+changed: its `git`, a model's label (`model_label` and the others), its
+`activity`, `restriction` or `allowed_actions` a minute after another app's
+last write, as a Stop reaches the turn or while a settings change waits for
+its review, the title the agent gives a session whose latest turn is
+Fermix's, or a first prompt's title in place of a stand-in (below).
 Adopt its fields as any row change's. The revision is what an action
 carries and the computer checks (a Send, a Stop, an answer or a steer),
 and only what such an action depends on moves it, so a revision read
@@ -2139,20 +2142,32 @@ observed list receives `coding_rows` with `executor_id`, `from_cursor`,
 `change_cursor`, `revision`, `rows`, `removed`, `coverage` and `more`.
 Apply a frame only at its starting cursor. Merge by executor and task
 ID and revision, reapplying local filters: a row at the revision already
-held replaces it too, since a change to `git` or a model label alone
-keeps the revision. A removal (`coding_removed`) contains the task ID, a
-later revision and `removed: true`. A metadata change can update more than one
-view of a task. No command output travels on this stream.
+held replaces it too, since a change to what the row only shows, such as
+`git` or a model label, keeps the revision. A removal (`coding_removed`)
+contains the task ID, a later revision and `removed: true`. A metadata
+change can update more than one view of a task. No command output travels
+on this stream.
 
 Use `coding_changes` with the last applied change cursor on reconnect,
 a missed frame or `more`. Its reply has the fields of a `coding_rows` frame
 without `type`, `coding_v` and `from_cursor`. Continue until `more` is false.
+Once it is, every row held that no answer named is what a page of
+`coding_list` would show now, so an app that kept its rows and its change
+cursor shows them and reads no page. Two fields stand outside that rule.
+`unread_count` follows the inbox (*Code inbox and delivery receipts*).
+`observed_at`, the time of the last write seen, moves with each write of
+another app and is told only with a change to something else: never show it
+as the time of the last activity, which `updated_at` is.
+A change cursor holds over a reconnect of the same device and a restart of
+the engine. Keep it as it came, with the rows it belongs to.
 On `stale_page` or `coding_changed` with `resync: true`, discard the
 affected executor's cached rows and cursors. Recheck access before
-loading a fresh list. Access changes break continuity on purpose. The
-executor keeps at most 1,024 positions containing opaque identifiers
-and revisions. A slow reader may need a fresh page. Read and withdrawal
-changes have their own durable notice cursor.
+loading a fresh list. A change to folder access, to the agents set up or
+found on the computer, or to the projects the home keeps answers
+`stale_page` on purpose, since it can move any row. So does a cursor more
+than 1,024 row changes old, the most the executor keeps, or one read before
+the computer's clock was set back. Read and withdrawal changes have their
+own durable notice cursor.
 
 ### Owner turns and recovery
 

@@ -347,7 +347,8 @@ defmodule FermixCore.Coding.SessionTitleTest do
   test "a name given in the CLI shows on a session Fermix ran, and is another app's write", ctx do
     kept(ctx)
     named = titled(ctx, ctx.now, %{title: "Orchard", generated: false, holder: nil})
-    assert {:ok, 1} = seen(ctx, named)
+    # Its title, and then whose write it was.
+    assert {:ok, 2} = seen(ctx, named)
     assert %{title: "Orchard", activity: "open_elsewhere"} = shown(ctx)
   end
 
@@ -562,9 +563,9 @@ defmodule FermixCore.Coding.SessionTitleTest do
 
       write(ctx, "UPDATE #{last}=#{at - unquote(after_s)};")
       row = entry(ctx, %{native_turn: "prompt-1", updated_at: at, holder: nil})
-      assert {:ok, 0} = seen(ctx, row)
+      assert {:ok, moved} = seen(ctx, row)
       assert {:ok, due} = catalog(ctx, {:writes, ctx.now})
-      assert is_integer(due) == unquote(minute)
+      assert {moved, is_integer(due)} == if(unquote(minute), do: {1, true}, else: {0, false})
     end
   end
 

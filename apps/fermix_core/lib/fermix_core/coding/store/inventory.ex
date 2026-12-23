@@ -36,6 +36,7 @@ defmodule FermixCore.Coding.Store.Inventory do
   SELECT native_turn FROM coding_turns WHERE task_id=coding_threads.task_id
     AND thread_id=coding_threads.thread_id AND native_turn IS NOT NULL ORDER BY seq DESC LIMIT 1
   """
+  @at_rest "NOT EXISTS (SELECT 1 FROM coding_turns r WHERE r.task_id=t.task_id AND r.ended_at IS NULL)"
   @title "CASE WHEN named=1 THEN title ELSE COALESCE(?1,title) END"
   @archived "CASE WHEN membership='discovered' THEN ?3 ELSE archived END"
 
@@ -315,19 +316,39 @@ defmodule FermixCore.Coding.Store.Inventory do
     do: Protocol.digest(Map.drop(row, [:prompt_title, :generated, :listed_at]))
 
   defp observed(conn, row, task, thread, role, now) do
-    with {:ok, 0} <- own_observation(conn, row, thread),
-         {:ok, {last, before}} <- shown(conn, task, thread, now),
-         :ok <- update_thread(conn, row, thread),
-         :ok <- Segments.observe(conn, task, thread, row),
-         {:ok, {_at, current}} <- shown(conn, task, thread, now),
-         {:ok, n} <- update_task(conn, row, task, role, before != current),
-         :ok <- worked(conn, row, task, role, last) do
-      {:ok, n}
-    else
-      {:ok, 1} -> released(conn, row, task, thread)
-      {:error, why} -> {:error, why}
+    with {:ok, before} <- shown(conn, task, thread, now),
+         {:ok, own} <- own_observation(conn, row, thread) do
+      if own == 1,
+        do: ours(conn, row, {task, thread, role}, before, now),
+        else: theirs(conn, row, {task, thread, role}, before, now)
     end
   end
+
+  # Fermix's own write changes nothing its turn did not, but for one long
+  # after the turn, which reads as another app's.
+  defp ours(conn, row, {task, thread, role}, before, now) do
+    with {:ok, freed} <- released(conn, row, task, thread),
+         {:ok, current} <- shown(conn, task, thread, now) do
+      if freed == 0 and role == "primary" and moved?(before, current),
+        do: Pages.touch(conn, [task]),
+        else: {:ok, freed}
+    end
+  end
+
+  defp theirs(conn, row, {task, thread, role}, before, now) do
+    with :ok <- update_thread(conn, row, thread),
+         :ok <- Segments.observe(conn, task, thread, row),
+         {:ok, current} <- shown(conn, task, thread, now),
+         {:ok, n} <- update_task(conn, row, task, role, moved?(before, current)),
+         :ok <- worked(conn, row, task, role, before.at),
+         do: {:ok, n}
+  end
+
+  # A row that read open elsewhere can outlive its minute until the lapse is
+  # told (`Pages.lapse/3`), so a write that is no longer another app's moves it
+  # whether or not its minute is over.
+  defp moved?(before, current),
+    do: before.values != current.values or (before.outside and not current.outside)
 
   # A session first seen where its folder was refused, such as on a volume
   # not mounted yet or behind a permission error, takes the folder a later
@@ -505,18 +526,20 @@ defmodule FermixCore.Coding.Store.Inventory do
 
   # When a session was last worked in, as the last look had it, and what its
   # row shows besides its title, archive and time: its hold, model, the minute
-  # of another app's writes and its turns. A growth that changes none of these
-  # keeps the thread current and no revision.
+  # of another app's writes, unless a turn Fermix runs stands before it, and
+  # its turns. A growth that changes none of these keeps the thread current and
+  # no revision.
   defp shown(conn, task, thread, now) do
     sql = """
-    SELECT h.observed_at,h.holder,h.quiet,h.model,#{Pages.written()},
+    SELECT h.observed_at,#{@at_rest} AND (#{Pages.outside()}),
+      #{@at_rest} AND (#{Pages.written()}),h.holder,h.quiet,h.model,
       (SELECT MAX(seq) FROM coding_turns WHERE task_id=t.task_id),
       (SELECT native_turn IS NOT NULL FROM coding_turns WHERE task_id=t.task_id ORDER BY seq DESC LIMIT 1)
     FROM coding_tasks t JOIN coding_threads h ON h.thread_id=?3 WHERE t.task_id=?2
     """
 
     case DB.query_all(conn, sql, [now, task, thread]) do
-      {:ok, [[at | values]]} -> {:ok, {at, values}}
+      {:ok, [[at, outside | values]]} -> {:ok, %{at: at, outside: outside == 1, values: values}}
       {:ok, []} -> {:error, :invalid_session}
       {:error, reason} -> {:error, reason}
     end

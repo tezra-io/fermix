@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.Store.Lifecycle do
   """
   alias FermixCore.Coding.Store.BriefStore
   alias FermixCore.Coding.Store.Journal
+  alias FermixCore.Coding.Store.Pages
   alias FermixCore.Coding.Store.Segments
   alias FermixCore.StoreSql, as: DB
 
@@ -65,7 +66,7 @@ defmodule FermixCore.Coding.Store.Lifecycle do
              [effective, model, r.turn_id]
            ),
          :ok <- phase(conn, r, ["dispatching"], "running", "running"),
-         :ok <- running_row(conn, r) do
+         :ok <- same_row(conn, r) do
       {:ok, :running}
     else
       {:error, reason} -> {:error, reason}
@@ -143,6 +144,7 @@ defmodule FermixCore.Coding.Store.Lifecycle do
              "stopping",
              "stopping"
            ),
+         :ok <- same_row(conn, r),
          :ok <- expire_requests(conn, r),
          do: {:ok, :stopping}
   end
@@ -210,17 +212,20 @@ defmodule FermixCore.Coding.Store.Lifecycle do
     end
   end
 
-  # A list learns of the running status from the row change this write
+  # A list learns that a turn runs, or stops, from the row change this write
   # records. The revision stays: Stop and Steer name the revision of the
-  # row or receipt the owner saw, and starting work changes neither.
-  defp running_row(conn, r) do
-    sql = "UPDATE coding_tasks SET revision=revision WHERE task_id=?"
-    one(conn, sql, [r.task_id], :not_found)
+  # row or receipt the owner saw, and neither changes it.
+  defp same_row(conn, r) do
+    case Pages.touch(conn, [r.task_id]) do
+      {:ok, 1} -> :ok
+      {:ok, 0} -> {:error, :not_found}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   # A list names the model a turn runs from the moment its CLI says so.
   defp named_row(_conn, _r, nil), do: :ok
-  defp named_row(conn, r, _model), do: running_row(conn, r)
+  defp named_row(conn, r, _model), do: same_row(conn, r)
 
   defp change(conn, r, id, kind) do
     sql = """

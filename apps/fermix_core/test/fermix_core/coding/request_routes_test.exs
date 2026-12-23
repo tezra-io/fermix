@@ -26,7 +26,7 @@ defmodule FermixCore.Coding.RequestRoutesTest do
       index_changes: :index,
       refreshes: :refresh,
       offering: :offer,
-      enriched: :enrich,
+      followed: :follow,
       home_answers: :home,
       project_requests: :project,
       answered_here: nil
@@ -48,7 +48,8 @@ defmodule FermixCore.Coding.RequestRoutesTest do
   #            again (`@refreshes`)
   #   offer    what a computer offers may read otherwise after it: every app
   #            is sent the computers again if so (`@offering`)
-  #   enrich   the home adds its own facts to each row (`@enriched`)
+  #   follow   an app follows the list from its reply, whose cursor also holds
+  #            what the home's projects were (`@followed`)
   #   home     the home is its authority, whichever computer it names
   #            (`@home_answers`)
   #   project  a project request the home records (`@project_requests`)
@@ -68,7 +69,7 @@ defmodule FermixCore.Coding.RequestRoutesTest do
     "coding_brief_select" => {:home, []},
     "coding_cancel" => {:executor, [:home]},
     "coding_changed_files" => {:executor, []},
-    "coding_changes" => {:executor, [:enrich]},
+    "coding_changes" => {:executor, [:follow]},
     "coding_check" => {:executor, [:offer]},
     "coding_children" => {:executor, []},
     "coding_close" => {:executor, []},
@@ -88,20 +89,20 @@ defmodule FermixCore.Coding.RequestRoutesTest do
     "coding_grant" => {:home, [:refresh, :project, :offer]},
     "coding_history" => {:executor, []},
     "coding_inbox" => {:home, [:home]},
-    "coding_list" => {:executor, [:enrich]},
+    "coding_list" => {:executor, [:follow]},
     "coding_live" => {:executor, []},
     "coding_login_begin" => {:executor, []},
     "coding_login_cancel" => {:executor, []},
     "coding_login_status" => {:executor, [:offer]},
     "coding_notice" => {:home, [:home]},
     "coding_notify" => {:executor, [:index]},
-    "coding_open" => {:executor, [:enrich]},
+    "coding_open" => {:executor, []},
     "coding_options" => {:executor, []},
     "coding_permission" => {:executor, []},
     "coding_presented" => {:home, [:home, :repeat]},
     "coding_preview" => {:executor, []},
     "coding_project_attach" => {:home, [:refresh, :project, :offer]},
-    "coding_project_create" => {:home, [:project, :offer]},
+    "coding_project_create" => {:home, [:refresh, :project, :offer]},
     "coding_project_detach" => {:home, [:refresh, :project, :offer]},
     "coding_project_remove" => {:home, [:refresh, :project, :offer]},
     "coding_project_rename" => {:home, [:refresh, :project, :offer]},

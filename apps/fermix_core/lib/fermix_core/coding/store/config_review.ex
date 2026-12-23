@@ -13,6 +13,7 @@ defmodule FermixCore.Coding.Store.ConfigReview do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Admission
   alias FermixCore.Coding.Store.Catalog
+  alias FermixCore.Coding.Store.Pages
   alias FermixCore.Harness.Workspace
   alias FermixCore.StoreSql, as: DB
 
@@ -99,13 +100,28 @@ defmodule FermixCore.Coding.Store.ConfigReview do
     )
   end
 
-  defp record(conn, args, _, after_files) do
+  defp record(conn, [_id, dir] = args, _, after_files) do
     digest = if is_map(after_files), do: Protocol.digest(after_files)
 
     sql =
       "UPDATE coding_config_reviews SET state='pending',observed=? WHERE source='code' AND operation=? AND directory=?"
 
-    DB.execute(conn, sql, [digest | args])
+    with :ok <- DB.execute(conn, sql, [digest | args]),
+         do: held_rows(conn, [dir])
+  end
+
+  # The row of a session whose folder is or holds one of these directories
+  # says that its settings wait for a review, so it moves as one begins to
+  # wait or stops.
+  defp held_rows(conn, dirs) do
+    sql = """
+    SELECT DISTINCT t.task_id FROM coding_tasks t JOIN json_each(?) d ON d.value=t.worktree_root
+      OR substr(d.value,1,length(t.worktree_root)+1)=t.worktree_root||'/'
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [Jason.encode!(dirs)]),
+         {:ok, _} <- Pages.touch(conn, List.flatten(rows)),
+         do: :ok
   end
 
   @spec one_shot(term(), String.t(), map() | nil) :: :ok | {:error, term()}
@@ -117,7 +133,9 @@ defmodule FermixCore.Coding.Store.ConfigReview do
     SELECT 'one_shot',?,key,value,'pending' FROM json_each(?)
     """
 
-    with {:ok, data} <- Jason.encode(changes), do: DB.execute(conn, sql, [id, data])
+    with {:ok, data} <- Jason.encode(changes),
+         :ok <- DB.execute(conn, sql, [id, data]),
+         do: held_rows(conn, Map.keys(changes))
   end
 
   @spec execute(term(), tuple()) :: {:ok, term()} | {:error, term()}
@@ -156,9 +174,14 @@ defmodule FermixCore.Coding.Store.ConfigReview do
     sql = """
     UPDATE coding_config_reviews SET state=?,baseline=NULL,actor='main',decision='harness',
       resolved_at=unixepoch() WHERE source='one_shot' AND operation=? AND state='pending'
+      RETURNING directory
     """
 
-    DB.execute_changes(conn, sql, [Atom.to_string(state), id])
+    DB.in_transaction(conn, fn ->
+      with {:ok, rows} <- DB.query_all(conn, sql, [Atom.to_string(state), id]),
+           :ok <- held_rows(conn, List.flatten(rows)),
+           do: {:ok, length(rows)}
+    end)
   end
 
   def execute(conn, {:resolved_runs, ids}) when is_list(ids) do

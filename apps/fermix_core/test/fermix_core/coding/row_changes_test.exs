@@ -1,0 +1,333 @@
+defmodule FermixCore.Coding.RowChangesTest do
+  @moduledoc """
+  An app that kept its rows asks for what changed since: an answer with no row
+  says that each of them is still what a page of the list would show. Each fact
+  a row shows is moved here, and the rows held are compared with a new page.
+  """
+  use ExUnit.Case, async: true
+
+  alias Exqlite.Sqlite3
+  alias FermixCore.Coding.Store.OneShot
+  alias FermixCore.Harness.MachineStore
+  alias FermixCore.Harness.Workspace
+  alias FermixTestSupport.SafeRm
+
+  # Earlier than any time SQLite's own clock gives a turn or a close here.
+  @now 1_765_432_100
+
+  setup do
+    home = SafeRm.make_tmp_dir!("code-row-changes")
+    on_exit(fn -> SafeRm.rm_rf!(home) end)
+    folder = Path.join(home, "orchard")
+    File.mkdir_p!(Path.join(folder, ".git"))
+    {:ok, [dir]} = Workspace.physical_roots([folder])
+    clock = start_supervised!({Agent, fn -> @now end})
+    ctx = started(%{path: MachineStore.path(home), clock: clock, dir: dir})
+
+    s = %{
+      home: "home1",
+      owner: "owner",
+      account_id: "account",
+      vendor: "claude",
+      generation: "binding1",
+      executor_id: machine(ctx, :executor_id)
+    }
+
+    ctx = Map.put(ctx, :source, s)
+    catalog(ctx, {:activate, s})
+    assert 1 = seen(ctx, %{})
+    :approved = catalog(ctx, {:grant, s, "folder", 1})
+    ctx
+  end
+
+  defp started(ctx) do
+    clock = fn -> Agent.get(ctx.clock, & &1) end
+    child = {MachineStore, name: nil, path: ctx.path, open?: true, clock: clock}
+    Map.put(ctx, :store, start_supervised!(Supervisor.child_spec(child, id: :store)))
+  end
+
+  defp machine(ctx, op) do
+    assert {:ok, result} = MachineStore.operation(op, server: ctx.store)
+    result
+  end
+
+  defp catalog(ctx, op), do: machine(ctx, {:catalog, op})
+  defp later(ctx, seconds), do: Agent.update(ctx.clock, &(&1 + seconds))
+
+  # A look at the session's file, idle for ten minutes but for `fields`.
+  defp seen(ctx, fields) do
+    row = %{
+      native_id: "native-1",
+      native_turn: nil,
+      title: "Count the apples",
+      cwd: ctx.dir,
+      root: ctx.dir,
+      agent: "claude",
+      source: "cli",
+      model: "native_model",
+      holder: "idle",
+      quiet: false,
+      updated_at: @now - 600,
+      project_id: "checkout",
+      folder_id: "folder",
+      archived: false
+    }
+
+    catalog(ctx, {:delta, ctx.source, [Map.merge(row, fields)]})
+  end
+
+  defp page(ctx) do
+    page = catalog(ctx, {:list, ctx.source, %{}})
+    {shown(page.rows), page.change_cursor}
+  end
+
+  # A row's `observed_at` alone can trail (PROTOCOL.md, *List changes*).
+  defp shown(rows), do: Map.new(rows, &{&1.task_id, Map.delete(&1, :observed_at)})
+
+  defp task(ctx) do
+    assert {rows, _cursor} = page(ctx)
+    assert [id] = Map.keys(rows)
+    catalog(ctx, {:open, ctx.source, id})
+  end
+
+  # What the app holds once it asked for the changes: `how` is whether they
+  # named the row or the list is to be read again.
+  defp caught_up(ctx, {held, cursor}) do
+    case MachineStore.operation({:catalog, {:changes, ctx.source, cursor, 50}}, server: ctx.store) do
+      {:ok, %{more: false} = page} ->
+        gone = for %{task_id: id} <- page.removed, do: id
+        {:named, held |> Map.drop(gone) |> Map.merge(shown(page.rows)), page.change_cursor}
+
+      {:error, :stale_page} ->
+        {rows, cursor} = page(ctx)
+        {:read_again, rows, cursor}
+    end
+  end
+
+  # `change` moves what the page shows, and the app that asks learns of it.
+  defp learns(ctx, how, change) do
+    {held, cursor} = before = page(ctx)
+    change.()
+    {now, _} = page(ctx)
+    assert now != held, "the page shows nothing new"
+    assert {^how, ^now, next} = caught_up(ctx, before)
+    assert next != cursor
+    assert {:named, ^now, ^next} = caught_up(ctx, {now, next})
+  end
+
+  defp only(ctx) do
+    {rows, _} = page(ctx)
+    [row] = Map.values(rows)
+    row
+  end
+
+  # A turn Fermix runs on the session, whose CLI said which session it is.
+  defp running(ctx) do
+    task = task(ctx)
+
+    claim = %{
+      holder: task.thread_id,
+      source: :code,
+      roots: [ctx.dir],
+      cwd: ctx.dir,
+      generation: "lease",
+      actor: "phone",
+      home: "home1",
+      owner: "owner",
+      request_id: "request",
+      digest: "digest",
+      action: "continue",
+      expected_rev: task.revision,
+      folder_revision: 2,
+      vendor_config: %{},
+      profile: ctx.source.generation,
+      task_id: task.task_id,
+      turn_id: "turn",
+      agent: "claude",
+      folder_id: "folder",
+      limit: 1
+    }
+
+    {:new, r} = machine(ctx, {:turn, {:begin, claim}})
+    :dispatching = machine(ctx, {:dispatch, r.thread_id, "lease", "worker", 4242})
+    :running = transition(ctx, r, {:bound, "native-1", nil, nil, nil})
+    :observed = transition(ctx, r, {:observed, "prompt-1", nil})
+    r
+  end
+
+  defp transition(ctx, r, step), do: machine(ctx, {:turn, {:transition, r, step}})
+
+  # A session whose turn Fermix ran ended at `ended_at`, its process kept.
+  defp kept(ctx, ended_at) do
+    r = running(ctx)
+    machine(ctx, {:turn, {:settle, r, "completed", :idle}})
+    {:ok, conn} = Sqlite3.open(ctx.path, mode: :readwrite)
+    :ok = Sqlite3.execute(conn, "UPDATE coding_turns SET ended_at=#{ended_at};")
+    :ok = Sqlite3.execute(conn, "UPDATE coding_threads SET observed_at=#{ended_at};")
+    :ok = Sqlite3.close(conn)
+    r
+  end
+
+  # A chat run of an agent in the session's folder, which changed its settings.
+  defp chat_run(ctx) do
+    run = %{
+      id: "hr_0a1b2c3d4e5f",
+      vendor: "claude",
+      status: "starting",
+      worktree_root: ctx.dir,
+      lock_roots: [ctx.dir]
+    }
+
+    claim = OneShot.claim(run, "home1", 2)
+    one_shot = &machine(ctx, {:one_shot, ctx.source.executor_id, &1})
+    :reserved = one_shot.({:start, run, claim})
+    changes = %{Path.join(ctx.dir, "tools") => %{".claude/settings.json" => "before"}}
+    File.mkdir_p!(Path.join(ctx.dir, "tools"))
+    fn -> one_shot.({:finish, run.id, "completed", nil, changes}) end
+  end
+
+  test "an app with nothing new to learn keeps its place", ctx do
+    {held, cursor} = page(ctx)
+    later(ctx, 3_600)
+    assert {:named, ^held, ^cursor} = caught_up(ctx, {held, cursor})
+  end
+
+  test "a stop the owner asked for", ctx do
+    r = running(ctx)
+    learns(ctx, :named, fn -> transition(ctx, r, {:stopping, task(ctx).revision}) end)
+    assert %{activity: "stopping", restriction: "stopping"} = only(ctx)
+  end
+
+  test "settings a chat's run changed, and their review", ctx do
+    learns(ctx, :named, chat_run(ctx))
+    assert %{restriction: "vendor_config_changed"} = only(ctx)
+    accept = {:config_review, {:resolve_run, "hr_0a1b2c3d4e5f", :accepted}}
+    learns(ctx, :named, fn -> assert machine(ctx, accept) == 1 end)
+    assert %{restriction: nil} = only(ctx)
+  end
+
+  test "the end of a minute of another app's writes", ctx do
+    assert 1 = seen(ctx, %{updated_at: @now - 10})
+    assert %{activity: "open_elsewhere"} = only(ctx)
+    learns(ctx, :named, fn -> later(ctx, 50) end)
+    assert %{activity: "idle"} = only(ctx)
+  end
+
+  test "the end of such a minute while the engine was off", ctx do
+    assert 1 = seen(ctx, %{updated_at: @now - 10})
+    before = page(ctx)
+    :ok = stop_supervised(:store)
+    later(ctx, 50)
+    ctx = started(ctx)
+    {now, _} = page(ctx)
+    assert now != elem(before, 0)
+    assert {:named, ^now, _} = caught_up(ctx, before)
+  end
+
+  test "ended minutes follow the recorded changes, each session once", ctx do
+    for n <- 2..4, do: assert(1 = seen(ctx, %{native_id: "native-#{n}", updated_at: @now - 10}))
+    {held, cursor} = page(ctx)
+    later(ctx, 50)
+    assert 1 = seen(ctx, %{native_id: "native-1", title: "Count the pears"})
+    {now, _} = page(ctx)
+
+    read = fn cursor -> catalog(ctx, {:changes, ctx.source, cursor, 3}) end
+    assert %{rows: [first, _, _], more: true, change_cursor: middle} = read.(cursor)
+    assert first.title == "Count the pears"
+    assert %{rows: rows, more: false, change_cursor: last} = read.(middle)
+    assert Map.merge(held, shown([first | rows])) == now
+    assert length(rows) == 3
+    assert %{rows: [], more: false, change_cursor: ^last} = read.(last)
+
+    # More than one page holds is a new list, never the same page again.
+    one = {:catalog, {:changes, ctx.source, middle, 1}}
+    assert {:error, :stale_page} = MachineStore.operation(one, server: ctx.store)
+  end
+
+  test "a clock set back since the page was read", ctx do
+    {_rows, cursor} = page(ctx)
+    later(ctx, -1)
+    changes = {:catalog, {:changes, ctx.source, cursor, 50}}
+    assert {:error, :stale_page} = MachineStore.operation(changes, server: ctx.store)
+  end
+
+  test "a write of Fermix's own long after its turn, and the end of its process", ctx do
+    kept(ctx, @now - 100)
+    late = %{native_turn: "prompt-1", holder: nil, updated_at: @now - 10}
+    learns(ctx, :named, fn -> assert seen(ctx, late) == 1 end)
+    assert %{activity: "open_elsewhere"} = only(ctx)
+
+    learns(ctx, :named, fn ->
+      :released = machine(ctx, {:reaped, task(ctx).thread_id, "lease", "worker", 4242})
+    end)
+
+    assert %{activity: "idle"} = only(ctx)
+  end
+
+  test "a process seen gone after the minute its write opened", ctx do
+    kept(ctx, @now - 100)
+    assert 1 = seen(ctx, %{native_turn: "prompt-1", holder: nil, updated_at: @now - 10})
+
+    learns(ctx, :named, fn ->
+      later(ctx, 60)
+      :released = machine(ctx, {:reaped, task(ctx).thread_id, "lease", "worker", 4242})
+    end)
+  end
+
+  test "a file put back as it was after the minute its last write opened", ctx do
+    assert 1 = seen(ctx, %{updated_at: @now - 10})
+
+    learns(ctx, :named, fn ->
+      later(ctx, 60)
+      assert seen(ctx, %{updated_at: 5}) == 1
+    end)
+  end
+
+  test "a model's name, and the name no longer kept", ctx do
+    name = {:model_labels, "claude", %{"native_model" => "Opus"}}
+    learns(ctx, :named, fn -> assert catalog(ctx, name) == 1 end)
+    assert %{model_label: "Opus"} = only(ctx)
+    later(ctx, 1)
+    others = Map.new(1..1_000, &{"other-#{&1}", "Other #{&1}"})
+    learns(ctx, :named, fn -> assert catalog(ctx, {:model_labels, "claude", others}) == 1 end)
+    assert %{model_label: "native_model"} = only(ctx)
+  end
+
+  test "an agent taken away here, and set up again", ctx do
+    learns(ctx, :read_again, fn -> catalog(ctx, {:revoke, ctx.source}) end)
+    assert {rows, _} = page(ctx)
+    assert rows == %{}
+    learns(ctx, :read_again, fn -> catalog(ctx, {:activate, ctx.source}) end)
+    assert %{title: "Count the apples"} = only(ctx)
+  end
+
+  test "an agent's program gone, and found again", ctx do
+    learns(ctx, :read_again, fn -> catalog(ctx, {:pause, ctx.source, :missing}) end)
+    assert %{restriction: "missing_cli"} = only(ctx)
+    learns(ctx, :read_again, fn -> catalog(ctx, {:activate, ctx.source}) end)
+  end
+
+  test "a folder's access", ctx do
+    learns(ctx, :read_again, fn -> catalog(ctx, {:ungrant, ctx.source, "folder", 2}) end)
+    learns(ctx, :read_again, fn -> catalog(ctx, {:grant, ctx.source, "folder", 3}) end)
+  end
+
+  test "a turn that begins and ends, a hold, a name, a pin and what Git says", ctx do
+    s = ctx.source
+    git = %{branch: "main", commit: "0a1b2c3", changed: 1, worktree: nil}
+    learns(ctx, :named, fn -> send(self(), {:turn, running(ctx)}) end)
+    assert_received {:turn, %{task_id: id} = r}
+    learns(ctx, :named, fn -> machine(ctx, {:turn, {:settle, r, "completed", :release}}) end)
+    gone = {:reaped, r.thread_id, "lease", "worker", 4242}
+    learns(ctx, :named, fn -> :freed = machine(ctx, gone) end)
+
+    learns(ctx, :named, fn -> catalog(ctx, {:holders, s, %{"native-1" => :working}, @now * 2}) end)
+
+    learns(ctx, :named, fn -> catalog(ctx, {:holders, s, %{"native-1" => :quiet}, @now * 2}) end)
+    change = &%{"task_id" => id, "expected_rev" => task(ctx).revision, &1 => &2}
+    learns(ctx, :named, fn -> catalog(ctx, {:update, s, change.("title", "Orchard")}) end)
+    learns(ctx, :named, fn -> catalog(ctx, {:update, s, change.("pinned", true)}) end)
+    learns(ctx, :named, fn -> catalog(ctx, {:git, s, id, git}) end)
+    learns(ctx, :named, fn -> catalog(ctx, {:forget, s, id, task(ctx).revision}) end)
+  end
+end

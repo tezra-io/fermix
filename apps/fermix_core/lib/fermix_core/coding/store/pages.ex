@@ -1,5 +1,12 @@
 defmodule FermixCore.Coding.Store.Pages do
-  @moduledoc "Owner and profile scoped list pages. A change invalidates an old cursor explicitly."
+  @moduledoc """
+  Owner and profile scoped list pages, and the row changes since one. A
+  change cursor holds the place in the journal of row changes and the time it
+  was read at: every write that moves what a row shows records a row change
+  (`touch/2` where the session's revision stays), and the end of a minute of
+  another app's writes, which no write marks, is told from that time. A change
+  the journal cannot name leaves a gap in it, which is `stale_page`.
+  """
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.GitState
   alias FermixCore.Coding.Store.Inventory
@@ -22,11 +29,14 @@ defmodule FermixCore.Coding.Store.Pages do
   # query that holds it.
   @written_s 60
   @own_tail_s 5
-  @written """
-    h.observed_at>?1-#{@written_s} AND h.observed_at>MAX(COALESCE((SELECT MAX(x.ended_at) FROM coding_turns x
+  @outside """
+    h.observed_at>MAX(COALESCE((SELECT MAX(x.ended_at) FROM coding_turns x
       WHERE x.task_id=t.task_id AND x.intent!='external'),0),COALESCE(t.renamed_at,0),
       CASE WHEN h.closing_at IS NULL THEN COALESCE(h.closed_at,0) ELSE 0 END)+#{@own_tail_s}
   """
+  @written "h.observed_at>?1-#{@written_s} AND #{@outside}"
+  # A minute of another app's writes open at `?1` and over by `?2`.
+  @lapsed "#{@written} AND h.observed_at<=?2-#{@written_s}"
 
   @attributes """
     r.revision,h.observed_at,v.requested_model,COALESCE(v.observed_model,h.model),
@@ -100,7 +110,7 @@ defmodule FermixCore.Coding.Store.Pages do
         if length(rows) > length(page),
           do: place_token(Enum.at(rows, length(page) - 1), secret, key)
 
-      cursor = token(0, rev, secret, change_key(scope))
+      cursor = change_cursor({rev, now}, secret, change_key(scope))
 
       {:ok,
        %{revision: rev, rows: page, next_cursor: next, coverage: sources, change_cursor: cursor}}
@@ -119,24 +129,24 @@ defmodule FermixCore.Coding.Store.Pages do
 
     with {:ok, [[rev, secret]]} <-
            DB.query_all(conn, "SELECT revision,secret FROM coding_index", []),
-         {:ok, seq} <- offset(cursor, 0, secret, key),
+         {:ok, {seq, at}} <- change_place(cursor, secret, key),
          :ok <- contiguous(conn, seq, rev),
          {:ok, sources} <- coverage(conn, s),
          {:ok, events} <- latest(conn, s, seq, limit),
-         {:ok, entries} <- changed_rows(conn, s, events, now),
-         {:ok, page} <- pack(entries, limit, & &1) do
-      more = length(events) > length(page)
-      through = if more, do: hd(Enum.at(events, length(page) - 1)), else: rev
+         {:ok, lapsed} <- lapsed(conn, s, {at, now}, events, limit),
+         {:ok, entries} <- changed_rows(conn, s, events ++ lapsed, now),
+         {:ok, page} <- pack(entries, limit, & &1),
+         {:ok, next} <- through(events, lapsed, length(page), {rev, at, now}) do
       {removed, rows} = Enum.split_with(page, &Map.has_key?(&1, :removed))
 
       {:ok,
        %{
          rows: rows,
          removed: removed,
-         more: more,
+         more: length(entries) > length(page),
          revision: rev,
          coverage: sources,
-         change_cursor: token(0, through, secret, key)
+         change_cursor: change_cursor(next, secret, key)
        }}
     else
       {:ok, _} -> {:error, :invalid_index}
@@ -173,6 +183,37 @@ defmodule FermixCore.Coding.Store.Pages do
     """
 
     DB.query_all(conn, sql, [s.home, s.owner, seq, limit + 1])
+  end
+
+  # The rows whose minute of another app's writes ended since the cursor's
+  # time with no row change of its own yet, such as while the engine was off.
+  # They follow the last recorded change. A clock set back since the cursor
+  # was read says nothing of what a row shows now.
+  defp lapsed(_conn, _s, {at, now}, _events, _limit) when now < at, do: {:error, :stale_page}
+  defp lapsed(_conn, _s, _time, events, limit) when length(events) > limit, do: {:ok, []}
+
+  defp lapsed(conn, s, {at, now}, events, limit) do
+    sql = """
+    SELECT 0,t.task_id,t.revision,0 #{@tables} WHERE #{@lapsed} AND t.home=?3 AND t.owner=?4
+      AND t.task_id NOT IN (SELECT value FROM json_each(?5)) ORDER BY t.task_id LIMIT ?6
+    """
+
+    ids = for [_, id | _] <- events, do: id
+    DB.query_all(conn, sql, [at, now, s.home, s.owner, Jason.encode!(ids), limit + 1])
+  end
+
+  # Where the next read goes on. A page that holds no row leaves its reader's
+  # time. The rows of ended minutes come whole after the recorded changes, or
+  # with none left before them; more of them than one page holds is a new list.
+  defp through([], [], 0, {rev, at, _now}), do: {:ok, {rev, at}}
+
+  defp through(events, lapsed, read, {rev, at, now}) do
+    cond do
+      read == length(events) + length(lapsed) -> {:ok, {rev, now}}
+      read < length(events) -> {:ok, {hd(Enum.at(events, read - 1)), at}}
+      events != [] -> {:ok, {rev, at}}
+      true -> {:error, :stale_page}
+    end
   end
 
   defp changed_rows(_conn, _s, [], _now), do: {:ok, []}
@@ -480,6 +521,49 @@ defmodule FermixCore.Coding.Store.Pages do
   @spec written() :: String.t()
   def written, do: @written
 
+  @doc """
+  Whether a session's last write is another app's, whenever it was, as SQL
+  over `t` and `h`: what a time says of `written/0` can end by itself, this
+  only with a write to the store.
+  """
+  @spec outside() :: String.t()
+  def outside, do: @outside
+
+  @doc """
+  Record a row change of these tasks at the revision each has, for a write
+  that moves what their rows show and nothing an owner's request names.
+  SQLite runs the `coding_tasks` update trigger for each row an UPDATE
+  matches, changed or not.
+  """
+  @spec touch(term(), [String.t()]) :: {:ok, non_neg_integer()} | {:error, term()}
+  def touch(_conn, []), do: {:ok, 0}
+
+  def touch(conn, ids) when is_list(ids) do
+    sql =
+      "UPDATE coding_tasks SET revision=revision WHERE task_id IN (SELECT value FROM json_each(?))"
+
+    DB.execute_changes(conn, sql, [Jason.encode!(ids)])
+  end
+
+  @doc """
+  Run `change`, which can make a session's last write Fermix's own, and record
+  a row change of the session `thread` leads where it did.
+  """
+  @spec owning(term(), String.t(), (-> {:ok, term()} | {:error, term()})) ::
+          {:ok, term()} | {:error, term()}
+  def owning(conn, thread, change) when is_binary(thread) and is_function(change, 0) do
+    sql = """
+    SELECT t.task_id FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
+    WHERE h.thread_id=? AND #{@outside}
+    """
+
+    with {:ok, before} <- DB.query_all(conn, sql, [thread]),
+         {:ok, result} <- change.(),
+         {:ok, left} <- DB.query_all(conn, sql, [thread]),
+         {:ok, _} <- touch(conn, List.flatten(before -- left)),
+         do: {:ok, result}
+  end
+
   @doc "How long after Fermix's own write to a session the agent's rows are still Fermix's, in seconds."
   @spec own_tail_s() :: pos_integer()
   def own_tail_s, do: @own_tail_s
@@ -496,7 +580,7 @@ defmodule FermixCore.Coding.Store.Pages do
     UPDATE coding_tasks SET revision=revision+1,updated_at=MAX(updated_at,COALESCE((SELECT observed_at
       FROM coding_threads WHERE thread_id=coding_tasks.primary_thread),0)) WHERE task_id IN (
       SELECT t.task_id FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
-      WHERE #{@written} AND h.observed_at<=?-#{@written_s}
+      WHERE #{@lapsed}
         AND NOT EXISTS (SELECT 1 FROM coding_turns v WHERE v.task_id=t.task_id AND v.ended_at IS NULL))
     RETURNING home,owner
     """
@@ -656,24 +740,13 @@ defmodule FermixCore.Coding.Store.Pages do
     end
   end
 
-  defp token(rev, offset, secret, scope) do
-    page = <<rev::64, offset::64>>
-    mac = :crypto.mac(:hmac, :sha256, secret, [scope, page])
-    Base.url_encode64(page <> mac, padding: false)
-  end
+  defp change_cursor({seq, at}, secret, key),
+    do: seal(<<seq::64, at::signed-64>>, secret, key)
 
-  defp offset(nil, _, _, _), do: {:ok, 0}
-
-  defp offset(encoded, rev, secret, scope)
-       when is_binary(encoded) and byte_size(encoded) <= 128 do
-    with {:ok, <<^rev::64, n::64, _mac::binary-size(32)>>} <-
-           Base.url_decode64(encoded, padding: false),
-         true <- :crypto.hash_equals(encoded, token(rev, n, secret, scope)) do
-      {:ok, n}
-    else
+  defp change_place(cursor, secret, key) do
+    case unseal(cursor, secret, key) do
+      {:ok, <<seq::64, at::signed-64>>} -> {:ok, {seq, at}}
       _ -> {:error, :stale_page}
     end
   end
-
-  defp offset(_bad, _, _, _), do: {:error, :stale_page}
 end

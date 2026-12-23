@@ -37,19 +37,20 @@ defmodule FermixCore.Coding.Home.Service do
   # `Protocol.subset!/1` checks as this module compiles: the requests that
   # change a session's place in the list, the ones that change which
   # folders, grants or projects the list shows, the ones that change what a
-  # hello says of a computer, the ones whose rows the home adds its own
-  # facts to, the ones the home answers itself, and the project requests
+  # hello says of a computer, the ones whose reply an app follows the list
+  # from, the ones the home answers itself, and the project requests
   # the home records. `Coding.RequestRoutesTest` holds
   # every contract type to one route and each list to its stated types.
   @index_changes Protocol.subset!(~w(coding_update coding_notify coding_forget))
   @refreshes Protocol.subset!(
-               ~w(coding_grant coding_ungrant coding_acknowledge coding_project_attach
-                  coding_project_detach coding_project_rename coding_project_remove)
+               ~w(coding_grant coding_ungrant coding_acknowledge coding_project_create
+                  coding_project_attach coding_project_detach coding_project_rename
+                  coding_project_remove)
              )
   @offering Protocol.subset!(~w(coding_check coding_refresh coding_login_status coding_grant
                  coding_project_create coding_project_rename coding_project_attach
                  coding_project_detach coding_project_remove))
-  @enriched Protocol.subset!(~w(coding_list coding_changes coding_open))
+  @followed Protocol.subset!(~w(coding_list coding_changes))
   @home_answers Protocol.subset!(
                   ~w(coding_inbox coding_notice coding_read coding_presented coding_status
                      coding_cancel)
@@ -362,15 +363,37 @@ defmodule FermixCore.Coding.Home.Service do
     with {:ok, view} <- answer(scope, request), do: {:ok, Protocol.wire(view)}
   end
 
-  defp route(scope, %{"type" => type} = request) when type in @enriched do
-    with {:ok, view} <-
-           Route.call(Map.put(scope, :authorized?, fn -> permitted?(scope) end), request) do
-      enrich(scope, view)
+  # A row's project label and revision are the home's own, and no computer's
+  # row change tells of them. So the change cursor an app gets also holds what
+  # the projects were, read before the computer is asked, and under any other
+  # projects it is a place in another list.
+  defp route(scope, %{"type" => type} = request) when type in @followed do
+    with {:ok, projects} <- home(scope, {:projects, {:rev, scope}}),
+         {:ok, request} <- under(request, projects),
+         {:ok, view} <- ask(scope, request),
+         {:ok, page} <- enrich(scope, view),
+         do: {:ok, Map.update!(page, "change_cursor", &(projects <> &1))}
+  end
+
+  defp route(scope, %{"type" => "coding_open"} = request) do
+    with {:ok, view} <- ask(scope, request), do: enrich(scope, view)
+  end
+
+  defp route(scope, request), do: ask(scope, request)
+
+  defp ask(scope, request),
+    do: Route.call(Map.put(scope, :authorized?, fn -> permitted?(scope) end), request)
+
+  defp under(%{"type" => "coding_changes", "cursor" => cursor} = request, projects) do
+    size = byte_size(projects)
+
+    case cursor do
+      <<^projects::binary-size(size), place::binary>> -> {:ok, %{request | "cursor" => place}}
+      _ -> {:error, :stale_page}
     end
   end
 
-  defp route(scope, request),
-    do: Route.call(Map.put(scope, :authorized?, fn -> permitted?(scope) end), request)
+  defp under(request, _projects), do: {:ok, request}
 
   defp answer(scope, %{"type" => "coding_brief_" <> _} = req) do
     Briefs.call(Map.put(scope, :authorized?, fn -> permitted?(scope) end), req)

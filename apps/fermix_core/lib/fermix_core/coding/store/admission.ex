@@ -10,6 +10,7 @@ defmodule FermixCore.Coding.Store.Admission do
   """
 
   alias FermixCore.Coding.Store.ConfigReview
+  alias FermixCore.Coding.Store.Pages
   alias FermixCore.StoreSql, as: DB
 
   @type claim :: %{
@@ -505,7 +506,8 @@ defmodule FermixCore.Coding.Store.Admission do
   # ended by itself or with the engine. When that one ended nobody knows, so
   # all that was written so far is its own, unless the last turn known is
   # another app's: the close then begins only here, and a minute of that
-  # app's writes ends as any does (`Pages.lapse/3`). A lease that is no
+  # app's writes ends as any does (`Pages.lapse/3`). What was so far another
+  # app's write can be its own now, which the row shows. A lease that is no
   # session's marks none.
   defp closed(conn, holder, ending) do
     sql = """
@@ -516,6 +518,7 @@ defmodule FermixCore.Coding.Store.Admission do
     WHERE thread_id=?
     """
 
-    with :ok <- DB.execute(conn, sql, [holder]), do: {:ok, ending}
+    close = fn -> with :ok <- DB.execute(conn, sql, [holder]), do: {:ok, ending} end
+    Pages.owning(conn, holder, close)
   end
 end
