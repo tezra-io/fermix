@@ -123,6 +123,15 @@ defmodule FermixCore.SocketPeerTest do
       end)
     end
 
+    # Every channel of a phone, and of a linked computer's app, is the engine
+    # connecting to itself, and on macOS the table is a `ps` of the whole machine.
+    test "the process table is read to place another process, never the daemon's own" do
+      with_connected_socket(fn accepted ->
+        assert placed_from_table?(fn -> SocketPeer.classify(accepted, ParentProcess.os_pid()) end)
+        refute placed_from_table?(fn -> SocketPeer.classify(accepted, own_os_pid()) end)
+      end)
+    end
+
     test "a client started by the given daemon process is a daemon descendant" do
       # This VM is a child of whatever launched it, so with that process standing
       # in for the daemon the real kernel peer pid and the real process table
@@ -297,6 +306,31 @@ defmodule FermixCore.SocketPeerTest do
       fun.(listener, path)
     after
       :gen_tcp.close(listener)
+    end
+  end
+
+  # Whether `classify` came to a table, which is what `classify_pid/3` is handed.
+  # It runs in a task, as no process can trace itself.
+  defp placed_from_table?(classify) do
+    Code.ensure_loaded!(SocketPeer)
+    assert :erlang.trace_pattern({SocketPeer, :classify_pid, 3}, true, [:local]) == 1
+
+    task =
+      Task.async(fn ->
+        receive do: (:traced -> classify.())
+      end)
+
+    :erlang.trace(task.pid, true, [:call])
+    send(task.pid, :traced)
+    assert {:ok, _placed} = Task.await(task, 10_000)
+    ref = :erlang.trace_delivered(task.pid)
+    assert_receive {:trace_delivered, _pid, ^ref}
+    traced = task.pid
+
+    receive do
+      {:trace, ^traced, :call, {SocketPeer, :classify_pid, _args}} -> true
+    after
+      0 -> false
     end
   end
 

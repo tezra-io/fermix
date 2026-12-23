@@ -71,10 +71,15 @@ defmodule FermixCore.SocketPeer do
           {:ok, caller()} | {:error, term()}
   def classify(socket, daemon_os_pid, os \\ :os.type())
       when is_integer(daemon_os_pid) and daemon_os_pid > 0 and is_tuple(os) do
-    with {:ok, peer} <- peer_os_pid(socket, os),
-         {:ok, table} <- process_table(os) do
-      classify_pid(peer, daemon_os_pid, table)
-    end
+    with {:ok, peer} <- peer_os_pid(socket, os), do: classify_peer(peer, daemon_os_pid, os)
+  end
+
+  # The daemon connected to itself, as it does for each channel of a phone or of
+  # a linked computer's app. No process is beneath itself, so no table is read.
+  defp classify_peer(daemon_os_pid, daemon_os_pid, _os), do: {:ok, :independent}
+
+  defp classify_peer(peer, daemon_os_pid, os) do
+    with {:ok, table} <- process_table(os), do: classify_pid(peer, daemon_os_pid, table)
   end
 
   @doc """
