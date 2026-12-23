@@ -30,9 +30,13 @@ defmodule FermixCore.Coding.Home.Route do
       {:ok, all} ->
         chosen = Enum.group_by(all, &id/1)
 
-        Enum.reduce(all, {%{}, [], []}, fn computer, acc ->
-          offer(scope, computer, local, chosen[id(computer)], acc)
-        end)
+        {routes, targets, other} =
+          Enum.reduce(all, {%{}, [], []}, fn computer, acc ->
+            offer(scope, computer, local, chosen[id(computer)], acc)
+          end)
+
+        reached = [local | Map.keys(routes)]
+        {routes, targets, Enum.map(other, &unclaimed(&1, reached))}
 
       {:error, _} ->
         {%{}, [], [%{reason: :computers_unavailable}]}
@@ -109,6 +113,13 @@ defmodule FermixCore.Coding.Home.Route do
     do: %{name: c.name, online: c.connected, reason: reason, executor_id: id}
 
   defp unreached(c, reason), do: %{name: c.name, online: c.connected, reason: reason}
+
+  # An executor `targets` names is reached. An entry that says the same one is
+  # an older pairing of that computer or a false claim, and is told by its name.
+  defp unclaimed(%{executor_id: id} = entry, reached),
+    do: if(id in reached, do: Map.delete(entry, :executor_id), else: entry)
+
+  defp unclaimed(entry, _reached), do: entry
 
   @spec select(map(), String.t(), :executor | :home) :: {:ok, map()} | {:error, term()}
   def select(scope, id, authority \\ :executor)

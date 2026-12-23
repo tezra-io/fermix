@@ -592,6 +592,17 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     assert {:ok, _, %{unavailable: [entry]}} = Service.open(ctx.identity, unheard)
     refute is_map_key(entry, :executor_id)
 
+    # An older pairing of that computer, and one that claims the home's own.
+    off = %{id: "coding", state: :off, detail: nil}
+    old = %{peer | device_id: "old", name: "old", offers: [off]}
+    claim = %{old | device_id: "claim", name: "claim", executor_id: scope.local_id}
+    claimed = Keyword.put(ctx.opts, :computers, fn -> {:ok, [peer, old, claim]} end)
+    assert {:ok, _, %{targets: targets, unavailable: told}} = Service.open(ctx.identity, claimed)
+    assert id in Enum.map(targets, & &1.executor_id)
+
+    assert told ==
+             for(name <- ~w(old claim), do: %{name: name, online: true, reason: :link_denied})
+
     refute_received {:sent_to_link, _, _}
 
     assert {:ok, %{"rows" => []}} = Service.call(scope, read)
