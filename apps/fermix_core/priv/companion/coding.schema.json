@@ -4210,6 +4210,39 @@
         }
       }
     },
+    "coding_options_changed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "coding_v",
+        "executor_id",
+        "agent",
+        "folder_id"
+      ],
+      "properties": {
+        "type": {
+          "const": "coding_options_changed"
+        },
+        "coding_v": {
+          "const": 2
+        },
+        "executor_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "agent": {
+          "enum": [
+            "claude",
+            "codex"
+          ]
+        },
+        "folder_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
     "coding_files_result": {
       "type": "object",
       "additionalProperties": false,

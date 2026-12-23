@@ -211,6 +211,9 @@ defmodule FermixCore.Coding.Executor.Sync do
 
       {:coding_tail, ^id, task, stream, seq} ->
         %{kind: "tail", task: task, stream: stream, seq: seq}
+
+      {:coding_options, ^id, agent, folder} ->
+        %{kind: "options", agent: agent, folder: folder}
     after
       timeout -> nil
     end

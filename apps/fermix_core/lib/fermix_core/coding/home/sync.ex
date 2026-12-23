@@ -175,6 +175,11 @@ defmodule FermixCore.Coding.Home.Sync do
     Activity.announce(s, {:coding_activity, s.executor_id, task, status})
   end
 
+  defp relay(s, %{"kind" => "options", "agent" => agent, "folder" => folder})
+       when agent in ["codex", "claude"] and is_binary(folder) and byte_size(folder) in 1..128 do
+    Activity.announce(s, {:coding_options, s.executor_id, agent, folder})
+  end
+
   defp relay(s, %{"kind" => "index"}), do: Activity.announce(s, {:coding_index, s.executor_id})
   defp relay(_, _), do: :quiet
 

@@ -95,7 +95,7 @@ defmodule FermixCore.Coding.WireContractTest do
   # The server frames the contract names after their type, and the replies
   # whose schema is not named after their request.
   @frame_defs ~w(coding_hello coding_changed coding_error coding_rows coding_notice
-                 coding_inbox_changed coding_targets)
+                 coding_inbox_changed coding_options_changed coding_targets)
   @reply_defs %{
     "coding_decision" => "coding_decision_card",
     "coding_destination" => "coding_grant_result",
@@ -174,7 +174,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 75
+    assert length(replies) == 76
 
     for frame <- replies do
       case frame do

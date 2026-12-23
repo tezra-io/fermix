@@ -768,6 +768,40 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     end
   end
 
+  # The engine answered a menu from what it kept, then read the CLI again and
+  # found another: the app that shows it is told, asked or not.
+  test "choices that changed behind an answer reach the app, but not while the engine moves",
+       ctx do
+    %{"targets" => [target], "action_window" => window} = hello(ctx)
+    host = target["executor_id"]
+
+    req = %{
+      type: "coding_continue",
+      request_id: "go",
+      action_window: window,
+      expected_rev: 0,
+      coding_v: 1,
+      executor_id: host,
+      binding_revision: target["binding_revision"]
+    }
+
+    assert %{"type" => "coding_result"} = send_request(ctx, req)
+    [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
+    {:ok, scope} = Map.fetch(:sys.get_state(connection).code, :scope)
+    changed = {:coding_options, host, "codex", "folder_01"}
+    :ok = Activity.announce(scope, changed)
+    assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+    assert %{"executor_id" => ^host} = golden_frame(Jason.decode!(line))
+
+    settled = :sys.replace_state(connection, &%{&1 | move_in_progress: fn -> :moving end})
+    assert settled.move_in_progress.() == :moving
+    :ok = Activity.announce(scope, changed)
+    :sys.replace_state(connection, &%{&1 | move_in_progress: fn -> :none end})
+    :ok = Activity.announce(scope, {:coding_options, host, "claude", "folder_02"})
+    assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+    assert %{"agent" => "claude", "folder_id" => "folder_02"} = Jason.decode!(line)
+  end
+
   test "negotiated alerts reach a desktop socket and one presentation does not drain the inbox",
        ctx do
     hello =

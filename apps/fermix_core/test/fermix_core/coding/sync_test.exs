@@ -183,6 +183,25 @@ defmodule FermixCore.Coding.SyncTest do
     assert_received {:coding_progress, "lab", "t2", 4}
   end
 
+  test "choices that changed on a linked computer reach the owner's apps, and nothing else does",
+       ctx do
+    changed = %{"kind" => "options", "agent" => "claude", "folder" => "folder-1"}
+    assert {:ok, 0} = pulled(ctx, [changed])
+    assert_received {:coding_options, "lab", "claude", "folder-1"}
+
+    for wrong <- [
+          %{"agent" => "another"},
+          %{"folder" => ""},
+          %{"folder" => String.duplicate("f", 129)},
+          %{"folder" => 7}
+        ] do
+      assert {:ok, 0} = pulled(ctx, [Map.merge(changed, wrong)])
+    end
+
+    assert {:ok, 0} = pulled(ctx, [Map.delete(changed, "folder")])
+    refute_received {:coding_options, _, _, _}
+  end
+
   test "signals that arrive while a watch answers all go back in its answer", ctx do
     watch = watching(ctx, 1)
     assert_receive {:waiting, pid}
@@ -195,6 +214,7 @@ defmodule FermixCore.Coding.SyncTest do
     send(pid, {:coding_tail, "lab", "t2", "conn-1", 3})
     send(pid, {:coding_tail, "lab", "t2", "conn-1", 4})
     send(pid, {:coding_tail, "lab", "t2", "conn-2", :ended})
+    for folder <- ~w(f1 f2 f1), do: send(pid, {:coding_options, "lab", "codex", folder})
     send(pid, :go)
 
     assert {:ok, %{signals: signals, index_rev: 1}} = Task.await(watch, 10_000)
@@ -204,7 +224,9 @@ defmodule FermixCore.Coding.SyncTest do
              %{kind: "index"},
              %{kind: "progress", task: "t2", positions: %{desktop: 4}},
              %{kind: "tail", task: "t2", stream: "conn-1", seq: 4},
-             %{kind: "tail", task: "t2", stream: "conn-2", status: "tail_ended"}
+             %{kind: "tail", task: "t2", stream: "conn-2", status: "tail_ended"},
+             %{kind: "options", agent: "codex", folder: "f2"},
+             %{kind: "options", agent: "codex", folder: "f1"}
            ]
   end
 

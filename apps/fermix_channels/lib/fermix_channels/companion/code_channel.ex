@@ -258,6 +258,15 @@ defmodule FermixChannels.Companion.CodeChannel do
     end
   end
 
+  def handle_info({:coding_options, host, agent, folder}, state) do
+    if permitted?(state, host) do
+      frame = %{type: "coding_options_changed", executor_id: host}
+      emit(state, Map.merge(frame, %{agent: agent, folder_id: folder}))
+    else
+      {:noreply, state}
+    end
+  end
+
   def handle_info({:coding_refresh, host}, %{code: code} = state) do
     if Map.has_key?(code.watches, host) and permitted?(state, host),
       do: resync(state, host),

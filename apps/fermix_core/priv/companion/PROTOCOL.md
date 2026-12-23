@@ -1938,10 +1938,10 @@ the history reply is the page the engine gives for a Claude Code
 transcript, and the open reply has one more for each way it answers
 `history: true`. The same file has a golden, each the engine's own reply with
 its handles renamed, for the `coding_hello`, `coding_targets`,
-`coding_notice` and `coding_inbox_changed` frames and for the status,
-children, options (one for each agent), files, changed files, preview, blob,
-projects, folders, inbox (a page, the changes after a cursor and one to
-reload), continue, grant, Send
+`coding_notice`, `coding_inbox_changed` and `coding_options_changed` frames and
+for the status, children, options (one for each agent), files, changed files,
+preview, blob, projects, folders, inbox (a page, the changes after a cursor and
+one to reload), continue, grant, Send
 (`coding_turn`), Stop (`coding_cancel`), presented, read and rule preview
 replies and the decision card, and for the reply to every other request
 (`coding_login_status` has two, its code and
