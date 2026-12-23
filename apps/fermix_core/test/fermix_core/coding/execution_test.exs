@@ -2845,10 +2845,25 @@ defmodule FermixCore.Coding.ExecutionTest do
         "folder_id" => grant["folder_id"]
       })
 
-    assert {:ok, %{"project_id" => project, "revision" => 1}} = Service.call(s, create)
-    refute automatic == project
-    assert {:ok, %{"project_id" => ^project, "revision" => 1}} = Service.call(s, create)
-    {Map.merge(turn, %{"project_id" => project, "project_revision" => 1}), project}
+    # Approving the folder made its project, which the owner names here.
+    assert {:ok, %{"project_id" => ^automatic, "revision" => 2}} = Service.call(s, create)
+    assert {:ok, %{"project_id" => ^automatic, "revision" => 2}} = Service.call(s, create)
+    {Map.merge(turn, %{"project_id" => automatic, "project_revision" => 2}), automatic}
+  end
+
+  test "a new project on a folder the owner has made theirs is a second one", ctx do
+    s = ctx.phone
+    {turn, first} = project(ctx)
+    create = %{"expected_rev" => 0, "label" => "Blog", "folder_id" => turn["folder_id"]}
+
+    assert {:ok, %{"project_id" => second, "revision" => 1}} =
+             Service.call(s, request(s, "project_create", create))
+
+    refute second == first
+    assert {:ok, %{"projects" => projects}} = Service.call(s, request(s, "projects"))
+
+    assert Map.new(projects, &{&1["project_id"], &1["label"]}) ==
+             %{first => "Website", second => "Blog"}
   end
 
   test "project labels, actionable state and unread counts travel with the task on both apps",
@@ -3056,22 +3071,22 @@ defmodule FermixCore.Coding.ExecutionTest do
     rename =
       request(s, "project_rename", %{
         "project_id" => project,
-        "expected_rev" => 1,
+        "expected_rev" => 2,
         "label" => "Storefront"
       })
 
-    assert {:ok, %{"project_id" => ^project, "revision" => 2}} = Service.call(s, rename)
-    assert {:error, {:stale_revision, 2}} = Service.call(s, turn)
+    assert {:ok, %{"project_id" => ^project, "revision" => 3}} = Service.call(s, rename)
+    assert {:error, {:stale_revision, 3}} = Service.call(s, turn)
 
     assert {:ok, %{"projects" => projects}} =
              Service.call(ctx.desktop, request(ctx.desktop, "projects"))
 
     assert %{"label" => "Storefront"} = Enum.find(projects, &(&1["project_id"] == project))
-    remove = request(s, "project_remove", %{"project_id" => project, "expected_rev" => 2})
+    remove = request(s, "project_remove", %{"project_id" => project, "expected_rev" => 3})
     assert {:ok, _} = Service.call(s, remove)
 
     assert {:error, :project_unavailable} =
-             Service.call(s, %{turn | "request_id" => "again", "project_revision" => 2})
+             Service.call(s, %{turn | "request_id" => "again", "project_revision" => 3})
 
     assert {:ok, %{"rows" => []}} = Service.call(s, request(s, "list"))
     refute File.exists?(Path.join(ctx.project, "starts"))

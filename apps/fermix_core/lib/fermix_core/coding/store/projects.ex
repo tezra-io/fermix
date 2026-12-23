@@ -35,7 +35,7 @@ defmodule FermixCore.Coding.Store.Projects do
     DB.in_transaction(conn, fn ->
       case project(conn, s, id) do
         {:error, :project_unavailable} ->
-          insert(conn, s, id, folder.worktree_name || folder.name, folder)
+          insert(conn, s, id, own_name(folder), folder)
 
         {:ok, p} ->
           attach(conn, s, p, folder, false)
@@ -83,8 +83,13 @@ defmodule FermixCore.Coding.Store.Projects do
     end
   end
 
-  defp write(conn, s, %{"type" => "coding_project_create", "label" => label}, folder),
-    do: insert(conn, s, Protocol.id(), label, folder)
+  defp write(conn, s, %{"type" => "coding_project_create", "label" => label}, folder) do
+    case unnamed(conn, s, folder) do
+      {:ok, nil} -> insert(conn, s, Protocol.id(), label, folder)
+      {:ok, own} -> update(conn, s, %{own | label: label})
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   defp write(conn, s, req, folder) do
     with {:ok, p} <- project(conn, s, req["project_id"]),
@@ -92,6 +97,28 @@ defmodule FermixCore.Coding.Store.Projects do
       change(conn, s, p, req, folder)
     end
   end
+
+  # The project a checkout got by itself as its folder was approved, while it
+  # still has the checkout's own name and that folder alone. The owner has not
+  # made it theirs, so a project they create there names it: approving a folder
+  # and creating its project makes one, never two.
+  defp unnamed(_conn, _s, %{project_id: nil}), do: {:ok, nil}
+
+  defp unnamed(conn, s, folder) do
+    case project(conn, s, folder.project_id) do
+      {:ok, %{destinations: [only]} = p} -> {:ok, if(untouched?(p, only, s, folder), do: p)}
+      {:ok, _changed} -> {:ok, nil}
+      {:error, :project_unavailable} -> {:ok, nil}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp untouched?(p, only, s, folder) do
+    p.label == own_name(folder) and same?(only, s.executor_id, folder.folder_id) and
+      not only["default"]
+  end
+
+  defp own_name(folder), do: folder.worktree_name || folder.name
 
   defp change(conn, s, p, %{"type" => "coding_project_rename", "label" => label}, _),
     do: update(conn, s, %{p | label: label})

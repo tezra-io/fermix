@@ -1673,7 +1673,9 @@ defmodule FermixCore.Coding.WireRepliesTest do
   end
 
   test "each change to a project holds to its schema and golden", ctx do
-    {folder, _, _} = granted(ctx.s)
+    {folder, _, %{"project_id" => first}} = granted(ctx.s)
+    theirs = %{"project_id" => first, "expected_rev" => 1, "label" => "Orchard"}
+    assert %{"revision" => 2} = call(ctx.s, "project_rename", theirs)
     named = %{"label" => "Harvest", "folder_id" => folder, "expected_rev" => 0}
     made = twice(ctx.s, "project_create", named)
     exact(made, "coding_project_create_result", "r42")

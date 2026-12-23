@@ -2557,7 +2557,10 @@ also raises a sign-in notice.
 
 Page `coding_projects` separately for each authorized executor. Merge rows
 by project ID inside the home. `coding_project_create` requires a name,
-its `label`, and an approved folder. Attach or detach additional destinations, select
+its `label`, and an approved folder. Approving a folder of a Git checkout
+makes a project named after it; creating one there while the owner has
+changed nothing of it names that project and answers its ID, so approving a
+folder and creating its project makes one. Attach or detach additional destinations, select
 one as default, rename or remove a project at its current revision.
 Changing a name preserves its identity. Project membership grants no
 folder access.
