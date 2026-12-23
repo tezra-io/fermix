@@ -70,6 +70,8 @@ defmodule FermixChannels.Mobile.PeerEvents do
            {"sha256", :sha256},
            {"mime", :mime}
          ]}
+  # A payload packed with raw Deflate (`FermixCore.Coding.Deflate`).
+  @packed {"z", {:optional, {:enum, ["deflate"]}}}
   @invoke %{
     "invoke_open" =>
       {[
@@ -81,6 +83,7 @@ defmodule FermixChannels.Mobile.PeerEvents do
          {"origin", {:enum, @origins}},
          {"turn", {:optional, {:object, [{"session_id", :name}, {"tool_call_id", :name}]}}},
          {"part", {:optional, @part}},
+         @packed,
          {"index", :count},
          {"last", :boolean}
        ], :required},
@@ -104,6 +107,7 @@ defmodule FermixChannels.Mobile.PeerEvents do
          {"receipt", {:optional, {:object, [{"at", :instant}, {"target", :target_text}]}}},
          {"part", {:optional, @part}},
          {"duration_ms", :count},
+         @packed,
          {"index", :count},
          {"last", :boolean}
        ], :required}
@@ -112,9 +116,19 @@ defmodule FermixChannels.Mobile.PeerEvents do
 
   @client %{
     "companion_open" =>
-      {[{"channel", :channel}, {"scope", {:optional, {:enum, ["code"]}}}], :none},
+      {[
+         {"channel", :channel},
+         {"scope", {:optional, {:enum, ["code"]}}},
+         {"deflate", {:optional, :boolean}}
+       ], :none},
     "companion_line" =>
-      {[{"channel", :channel}, {"index", :count}, {"last", :boolean}], :required},
+      {[
+         {"channel", :channel},
+         {"deflate", {:optional, :boolean}},
+         @packed,
+         {"index", :count},
+         {"last", :boolean}
+       ], :required},
     "companion_close" => {[{"channel", :channel}], :none},
     "manage" =>
       {[
@@ -200,7 +214,7 @@ defmodule FermixChannels.Mobile.PeerEvents do
 
   @server %{
     "companion_line" =>
-      {[{"channel", :channel}, {"index", :count}, {"last", :boolean}], :required},
+      {[{"channel", :channel}, @packed, {"index", :count}, {"last", :boolean}], :required},
     "companion_close" => {[{"channel", :channel}, {"reason", {:optional, :text}}], :none},
     "manage_result" => {[{"call_id", :id}, {"index", :count}, {"last", :boolean}], :required},
     "loopback_open" =>

@@ -13,6 +13,7 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
   alias FermixChannels.Mobile.PushRelay
   alias FermixChannels.Mobile.Router
   alias FermixChannels.Mobile.Session
+  alias FermixCore.Coding.Deflate
   alias FermixCore.Computers.Offers
   alias FermixCore.Computers.Offers.Files, as: FilesOffer
   alias FermixCore.Computers.Origin
@@ -30,6 +31,8 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
   @client_binary_fixtures Path.join(@priv_dir, "fixtures/client_binary_frames.jsonl")
   @server_binary_fixtures Path.join(@priv_dir, "fixtures/server_binary_frames.jsonl")
   @pairing_links Path.join(@priv_dir, "fixtures/pairing_links.jsonl")
+  @packed_line Path.join(@priv_dir, "fixtures/coding_packed_line.json")
+  @coding_schema_path Application.app_dir(:fermix_core, "priv/companion/coding.schema.json")
   @companion_schema_path Application.app_dir(:fermix_core, "priv/companion/protocol.schema.json")
   @attestation_roots Path.join(@priv_dir, "attestation_roots.json")
   @android_signers Path.join(@priv_dir, "android_signers.json")
@@ -1198,10 +1201,12 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
       open |> Map.drop(~w(turn part)) |> Map.put("origin", "computer"),
       put_in(open, ["part", "size_bytes"], largest),
       Map.put(open, "capability", "a" <> String.duplicate("b", 31)),
-      Map.put(part, "size_bytes", largest)
+      Map.put(part, "size_bytes", largest),
+      Map.put(open, "z", "deflate")
     ]
 
     drifted = [
+      Map.put(open, "z", "gzip"),
       Map.put(open, "capability", "Files"),
       Map.put(open, "capability", "a" <> String.duplicate("b", 32)),
       Map.put(open, "op", "Write"),
@@ -1251,7 +1256,13 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
       Map.put(result, "status", "timed_out")
     ]
 
+    packed = Map.put(result, "z", "deflate")
+    assert invoke_read?(packed, schema)
+
+    assert {:ok, _outcome} = Outcome.from_wire(Map.drop(packed, ~w(v t seq)), :zlib.zip("{}"))
+
     drifted = [
+      Map.put(result, "z", "gzip"),
       Map.put(result, "status", "lost"),
       Map.put(refused, "refusal", "asleep"),
       Map.put(result, "duration_ms", -1),
@@ -1933,6 +1944,71 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
         assert WireSchema.errors(Jason.decode!(line), WireSchema.ref(ref), companion) == [], line
       end
     end
+  end
+
+  test "the schema publishes a packed line's words as the codec reads them", %{schema: schema} do
+    envelope = %{"v" => 3, "seq" => 2, "channel" => 2}
+    open = Map.merge(envelope, %{"t" => "companion_open", "scope" => "code"})
+    line = Map.merge(envelope, %{"t" => "companion_line", "index" => 0, "last" => true})
+
+    for {header, bytes, read?} <- [
+          {Map.put(open, "deflate", true), <<>>, true},
+          {Map.put(open, "deflate", false), <<>>, true},
+          {Map.put(open, "deflate", "yes"), <<>>, false},
+          {Map.merge(line, %{"z" => "deflate", "deflate" => true}), "x", true},
+          {Map.put(line, "z", "gzip"), "x", false},
+          {Map.put(line, "deflate", 1), "x", false}
+        ] do
+      decoded = Protocol.decode_client_frame(frame(header, bytes))
+      assert match?({:ok, _event}, decoded) == read?, inspect(header)
+      assert client_errors(header, schema) == [] == read?, inspect(header)
+    end
+
+    for {z, read?} <- [{"deflate", true}, {"gzip", false}] do
+      header = Map.put(line, "z", z)
+
+      encoded =
+        Protocol.encode_server_frame("companion_line", Map.drop(header, ~w(v t seq)), 2, "x")
+
+      assert match?({:ok, _frame}, encoded) == read?
+      assert server_errors(header, schema) == [] == read?
+    end
+  end
+
+  # The line is read from its bytes; the engine's own packing may give other
+  # bytes for it on another release of zlib.
+  test "the packed line's golden unpacks to the line it names, which the Code schema takes", %{
+    schema: schema,
+    protocol: protocol
+  } do
+    %{"header" => header, "bytes_b64" => bytes, "line" => line} =
+      @packed_line |> File.read!() |> Jason.decode!()
+
+    bytes = Base.decode64!(bytes)
+    assert server_errors(header, schema) == []
+    fields = Map.drop(header, ~w(v t seq))
+    assert {:ok, _frame} = Protocol.encode_server_frame(header["t"], fields, header["seq"], bytes)
+
+    assert byte_size(line) >= 1_400 and byte_size(bytes) < byte_size(line)
+    {:ok, bound} = Chunks.bound("companion_line")
+    assert Deflate.unpack(header, bytes, bound) == {:ok, line}
+
+    coding = @coding_schema_path |> File.read!() |> Jason.decode!()
+    assert %{"type" => "coding_result", "coding_v" => 2, "result" => result} = Jason.decode!(line)
+    assert WireSchema.errors(result, WireSchema.ref("coding_options_result"), coding) == []
+
+    [_before, section] = String.split(protocol, "### Packed lines", parts: 2)
+    [section, _after] = String.split(section, "\n### ", parts: 2)
+
+    for word <- [
+          ~s("deflate":true),
+          ~s("z": "deflate"),
+          "RFC 1951",
+          "1,400 bytes",
+          "at most 1 MiB packed and at most 1 MiB unpacked",
+          "coding_packed_line.json"
+        ],
+        do: assert(section =~ word, word)
   end
 
   test "every chunked run in the binary fixtures reassembles within its bound" do

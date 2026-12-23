@@ -45,6 +45,25 @@ defmodule FermixChannels.Mobile.PeerEventsTest do
                decode("companion_open", %{"channel" => 2}, "x")
     end
 
+    test "a line names the one packing there is, and who reads it is a yes or a no" do
+      line = %{"channel" => 1, "index" => 0, "last" => true}
+      packed = Map.merge(line, %{"z" => "deflate", "deflate" => true})
+      assert {:ok, %{payload: %{"z" => "deflate"}}} = decode("companion_line", packed, "x")
+      assert {:ok, _frame} = encode("companion_line", Map.put(line, "z", "deflate"), "x")
+
+      asked = %{"channel" => 1, "scope" => "code", "deflate" => true}
+      assert {:ok, %{payload: ^asked}} = decode("companion_open", asked)
+
+      assert {:error, {:invalid_field, "z"}} =
+               decode("companion_line", %{packed | "z" => "gzip"}, "x")
+
+      assert {:error, {:invalid_field, "deflate"}} =
+               decode("companion_line", %{packed | "deflate" => "yes"}, "x")
+
+      assert {:error, {:invalid_field, "deflate"}} =
+               decode("companion_open", %{asked | "deflate" => 1})
+    end
+
     test "a loopback request's body may be empty" do
       request = %{
         "loopback_id" => "lb-1",

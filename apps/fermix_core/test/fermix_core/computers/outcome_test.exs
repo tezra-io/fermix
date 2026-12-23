@@ -127,6 +127,23 @@ defmodule FermixCore.Computers.OutcomeTest do
     end
   end
 
+  describe "a packed result" do
+    @ok %{"id" => "inv-1", "status" => "ok", "duration_ms" => 0, "z" => "deflate"}
+
+    test "is read as the result it holds" do
+      packed = :zlib.zip(~s({"rows":["Lantern notes"]}))
+      assert {:ok, %Outcome{result: %{"rows" => [_]}}} = Outcome.from_wire(@ok, packed)
+    end
+
+    test "is refused when it cannot be unpacked, or unpacks past a result's bound" do
+      assert Outcome.from_wire(@ok, "{}") == {:error, :not_deflate}
+
+      bound = Outcome.max_result_bytes()
+      long = :zlib.zip(~s({"text":") <> :binary.copy("a", bound) <> ~s("}))
+      assert {:error, {:unpacks_past, ^bound, _held}} = Outcome.from_wire(@ok, long)
+    end
+  end
+
   describe "what the model is told" do
     test "each status and refusal has a sentence of its own, naming the computer" do
       sentences = Outcome.sentences()

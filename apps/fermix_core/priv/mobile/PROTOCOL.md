@@ -11,6 +11,7 @@ vendors this directory pinned by checksum; it does not hand-copy event shapes.
 | `protocol.schema.json` | every frame header, and the pairing link (`$defs/pairingLink`) |
 | `fixtures/client_events.jsonl`, `fixtures/server_events.jsonl` | one golden header per event, and more for the shapes that matter |
 | `fixtures/client_binary_frames.jsonl`, `fixtures/server_binary_frames.jsonl` | frames with a raw tail, as `{header, bytes_b64}`, including one whole `event_part` run and whole chunked runs (see *Chunked payloads*) |
+| `fixtures/coding_packed_line.json` | one packed Code line: its frame's `header`, its `bytes_b64` and the `line` they unpack to (see *Packed lines*) |
 | `fixtures/pairing_links.jsonl` | a pairing link and its decoded fields, as the daemon builds it |
 | `noise_vectors.json`, `push_vectors.json` | the Noise handshakes and the push encryption, byte for byte |
 | `webpush_vectors.json` | the sealing of an Android phone's push, byte for byte: the Web Push standard's own example (RFC 8291) and one Fermix message with the phone's private key so an app can open it (see *Android, through Fermix's push relay*) |
@@ -262,6 +263,9 @@ bytes, so a full tail still fits one plaintext.
 | `offers` | `rev` | 64 KiB |
 | `invoke_open` | `id` | 1 MiB |
 | `invoke_result` | `id` | 4 MiB |
+
+A payload whose header says `z` is packed (see *Packed lines*). Its frames cut
+the packed bytes, and its bound holds for those and for what they unpack to.
 
 `snapshot_chunk` and `move_chunk` are streams, not chunked payloads: `index`
 alone, contiguous from 0, ended by `snapshot_end` or `move_end`, and bounded
@@ -1672,8 +1676,8 @@ see *Lists on a phone*):
 
 | `t` | Required payload | Rules |
 |---|---|---|
-| `companion_open` | `channel` | a connection to the desktop's companion socket opened; `channel` is 1 to 64, at most 4 open at once; the primary runs an ordinary companion connection for it, with owner trust |
-| `companion_line` | `channel`, `index`, `last` + raw bytes | one line of that connection without its newline, chunked, at most 1 MiB; both directions |
+| `companion_open` | `channel`; `scope?`, `deflate?` | a connection to the desktop's companion socket opened; `channel` is 1 to 64, at most 4 open at once; the primary runs an ordinary companion connection for it, with owner trust; `scope` and `deflate` are a phone's (see *First-party Code channel*) |
+| `companion_line` | `channel`, `index`, `last` + raw bytes; `z?`, `deflate?` | one line of that connection without its newline, chunked, at most 1 MiB; both directions; `z` marks a packed line, and `deflate` is a desktop's word that it reads them (see *Packed lines*) |
 | `companion_close` | `channel`; `reason?` | the connection ended; both directions, `reason` (the primary's, at most 512 bytes) for logs |
 | `manage` | `call_id`, `method`, `protocol_version`, `index`, `last` + raw bytes | one management call the desktop forwards, its params JSON chunked, at most 1 MiB; at most 8 in flight; `method` as the management protocol names it |
 | `loopback_request` | `loopback_id`, `request_id`, `method`, `target`, `headers[]` + raw bytes | one request a browser made to a forwarded sign-in loopback, its body as the raw tail, at most 16 KiB and empty for none; at most 8 per loopback; `target` is the request's path and query |
@@ -1841,11 +1845,11 @@ on.
 
 | `t` | Required payload | Rules |
 |---|---|---|
-| `invoke_open` | `id`, `capability`, `op`, `deadline_ms`, `epoch`, `origin`, `index`, `last` + raw bytes; `turn?`, `part?` | the request: its arguments, a JSON object, chunked, at most 1 MiB |
+| `invoke_open` | `id`, `capability`, `op`, `deadline_ms`, `epoch`, `origin`, `index`, `last` + raw bytes; `turn?`, `part?`, `z?` | the request: its arguments, a JSON object, chunked, at most 1 MiB; `z` for Code alone (see *Linked execution*) |
 | `invoke_part` | `id`, `index`, `last`, `size_bytes` + raw bytes | the one part a request or its answer announced, a stream (see *The part*) |
 | `invoke_cancel` | `id`, `capability`, `op` | the caller cancels its request, naming the request's `capability` and `op` (its lane); answered with exactly one `invoke_result` |
 | `invoke_status` | `id`, `capability`, `op` | the caller asks for the answer again, naming the request's `capability` and `op` (its lane; see *After a reconnect*) |
-| `invoke_result` | `id`, `status`, `duration_ms`, `index`, `last` + raw bytes; `refusal?`, `message?`, `receipt?`, `part?` | how the request ended: its result, a JSON object, chunked, at most 4 MiB (each operation's own bound is tighter), `{}` for none |
+| `invoke_result` | `id`, `status`, `duration_ms`, `index`, `last` + raw bytes; `refusal?`, `message?`, `receipt?`, `part?`, `z?` | how the request ended: its result, a JSON object, chunked, at most 4 MiB (each operation's own bound is tighter), `{}` for none; `z` for Code alone |
 
 **The request.**
 
@@ -2395,6 +2399,44 @@ are those of the paired list channel. Only one channel of each scope may
 be open. A new connection negotiates again. Never send Code operations
 through `msg`, the list channel, or a third-party route.
 
+### Packed lines
+
+A Code line repeats its own field names and paths, so it shrinks to a fraction
+of its size. A phone asks for that with `deflate: true` beside
+`scope = "code"` in its `companion_open`:
+
+```json
+{"v":3,"t":"companion_open","seq":2,"channel":2,"scope":"code","deflate":true}
+```
+
+- A line is packed when its header says `"z": "deflate"`, on each of its
+  frames, and is itself when it says nothing. Read each line by its own header:
+  the engine packs a line of 1,400 bytes or more, and only when that makes it
+  smaller.
+- The payload is the line as one raw Deflate stream (RFC 1951), with no zlib or
+  gzip header and no checksum: on Android, `Inflater(true)` and
+  `Deflater(level, true)`. Join the frames up to `last`, then unpack.
+- Each line is packed alone. Use a new stream for each, finish it, and put
+  nothing after its end.
+- A phone that asked may pack its own lines under the same rule, from its first
+  line on. It waits for no answer: every engine that negotiates
+  `caps.coding.version = 2` reads them.
+- A line is at most 1 MiB packed and at most 1 MiB unpacked. Stop unpacking as
+  soon as more comes out, rather than after.
+- A line that unpacks past 1 MiB, one whose bytes are not one whole stream or go
+  on after its end, and a packed line on a channel that did not ask each end the
+  channel with `companion_close` and its `reason`. A phone closes the channel on
+  the first two as well. The session stays open, and the phone may open Code
+  again.
+
+Without `deflate: true` no line of the channel is packed, either way. A list
+channel's lines never are, whatever its `companion_open` says, and no other
+event of a phone's session is.
+
+Hold a reader to `fixtures/coding_packed_line.json` by unpacking its bytes and
+comparing the line. Two Deflate writers may give different bytes for the same
+line, so never compare what a writer of your own gives with those bytes.
+
 ### Linked execution
 
 An M97 computer with local consent advertises `coding`. Its on-state
@@ -2417,6 +2459,20 @@ A reconnected computer offers nothing until the home receives its current
 permissions. On `executor_unavailable`, keep the draft and any pending
 receipt. Once the offer returns, check the original request by ID.
 Do not automatically repeat a start or answer.
+
+A long Code request and its answer cross packed, by the rule of *Packed lines*:
+`z` in the header of an `invoke_open` whose `capability` is `coding`, or of its
+`invoke_result`, says so. The offer's leading `2` is what both ends go by. The
+home asks only a computer that offers it, and a computer offers it only to be
+asked by a home that reads it. No other capability's payload is packed.
+
+The tunnel a linked computer's own app talks through learns it on its channel.
+Once the primary answered the app's Code hello with a `coding_hello` whose
+`coding_v` is 2, the computer packs that channel's lines and says
+`deflate: true` in the header of each, and the primary packs its own lines there
+from the first that says so. Before that, and to an engine that answers
+otherwise, neither field is sent. The app's own socket never carries a packed
+line.
 
 ### Code alerts
 

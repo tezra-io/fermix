@@ -591,6 +591,7 @@
     },
     "wireId": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$", "description": "An id one side mints for a call, a request, a stream or a session: 1 to 128 of letters, digits, '.', '_', ':' and '-', starting with a letter or digit."},
     "chunkIndex": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+    "packing": {"const": "deflate", "description": "The payload is packed: one raw Deflate stream (RFC 1951, no zlib or gzip header), alone and whole. Chunks and bounds count the packed bytes, and the payload bound holds for what they unpack to as well."},
     "companionChannel": {"type": "integer", "minimum": 1, "maximum": 64, "description": "One tunneled connection to the desktop's companion socket, at most 4 open at once; or a phone's list channel, one open at once."},
     "peerName": {"type": "string", "minLength": 1, "maxLength": 128, "x-max-bytes": 128, "description": "Text a person reads: valid UTF-8 without control characters."},
     "sha256Hex": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"},
@@ -601,14 +602,14 @@
     },
     "companion_open": {
       "allOf": [{"$ref": "#/$defs/envelope"}], "required": ["v", "t", "seq", "channel"],
-      "description": "Desktop to primary: the desktop's companion socket took a connection; the primary runs an ordinary companion connection for it, with owner trust. Phone to primary: the phone opens its list channel (caps.lists), a companion connection in the lists scope; a second is answered companion_close.",
-      "properties": {"t": {"const": "companion_open"}, "channel": {"$ref": "#/$defs/companionChannel"}, "scope": {"const": "code"}}
+      "description": "Desktop to primary: the desktop's companion socket took a connection; the primary runs an ordinary companion connection for it, with owner trust. Phone to primary: the phone opens its list channel (caps.lists), a companion connection in the lists scope; a second is answered companion_close. With scope code, deflate true asks for the channel's long lines packed and says the phone may pack its own.",
+      "properties": {"t": {"const": "companion_open"}, "channel": {"$ref": "#/$defs/companionChannel"}, "scope": {"const": "code"}, "deflate": {"type": "boolean"}}
     },
     "companion_line": {
       "allOf": [{"$ref": "#/$defs/envelope"}], "x-raw-bytes": true, "x-chunked": true, "x-chunk-key": "channel", "x-max-payload-bytes": 1048576,
       "required": ["v", "t", "seq", "channel", "index", "last"],
-      "description": "Both directions: one line of a tunneled companion connection, chunked: the raw tails of one channel's frames from index 0 to the one marked last are the line.",
-      "properties": {"t": {"const": "companion_line"}, "channel": {"$ref": "#/$defs/companionChannel"}, "index": {"$ref": "#/$defs/chunkIndex"}, "last": {"type": "boolean"}}
+      "description": "Both directions: one line of a tunneled companion connection, chunked: the raw tails of one channel's frames from index 0 to the one marked last are the line, packed when z says so. deflate is a desktop's: it reads packed lines on this channel.",
+      "properties": {"t": {"const": "companion_line"}, "channel": {"$ref": "#/$defs/companionChannel"}, "z": {"$ref": "#/$defs/packing"}, "deflate": {"type": "boolean"}, "index": {"$ref": "#/$defs/chunkIndex"}, "last": {"type": "boolean"}}
     },
     "companion_close": {
       "allOf": [{"$ref": "#/$defs/envelope"}], "required": ["v", "t", "seq", "channel"],
@@ -698,7 +699,7 @@
     "invoke_open": {
       "allOf": [{"$ref": "#/$defs/envelope"}], "x-raw-bytes": true, "x-chunked": true, "x-chunk-key": "id", "x-max-payload-bytes": 1048576,
       "required": ["v", "t", "seq", "id", "capability", "op", "deadline_ms", "epoch", "origin", "index", "last"],
-      "description": "Either direction on a desktop's session (M97): the caller asks the other end to run one operation, the primary one of the computer's capabilities, the computer one of the home's services; a computer sends it only when the hello_ack's caps.computer.invoke is true. The chunked payload is the operation's arguments, a UTF-8 JSON object, at most 1 MiB. id is the caller's and never reused (this primary mints inv- and 26 lowercase base32 characters). deadline_ms counts from the request's arrival, its wait included; 0 means until cancelled and is taken only for a long-lived op. epoch is the caller's primary epoch: a computer that has seen a newer one refuses the request stale_epoch. origin is the kind of turn that asked, or computer for a computer's own request; turn names that turn, and a turn's request without one is refused unavailable. part announces the one upload that follows as invoke_part frames under the same id. An operation the receiver does not have is refused unavailable. Answered with invoke_result.",
+      "description": "Either direction on a desktop's session (M97): the caller asks the other end to run one operation, the primary one of the computer's capabilities, the computer one of the home's services; a computer sends it only when the hello_ack's caps.computer.invoke is true. The chunked payload is the operation's arguments, a UTF-8 JSON object, at most 1 MiB. id is the caller's and never reused (this primary mints inv- and 26 lowercase base32 characters). deadline_ms counts from the request's arrival, its wait included; 0 means until cancelled and is taken only for a long-lived op. epoch is the caller's primary epoch: a computer that has seen a newer one refuses the request stale_epoch. origin is the kind of turn that asked, or computer for a computer's own request; turn names that turn, and a turn's request without one is refused unavailable. part announces the one upload that follows as invoke_part frames under the same id. An operation the receiver does not have is refused unavailable. z marks packed arguments, of capability coding alone. Answered with invoke_result.",
       "properties": {
         "t": {"const": "invoke_open"},
         "id": {"$ref": "#/$defs/wireId"},
@@ -709,6 +710,7 @@
         "origin": {"enum": ["chat", "voice", "scheduled", "cue", "worker", "background", "computer", "code"]},
         "turn": {"type": "object", "required": ["session_id", "tool_call_id"], "properties": {"session_id": {"$ref": "#/$defs/peerName"}, "tool_call_id": {"$ref": "#/$defs/peerName"}}},
         "part": {"$ref": "#/$defs/invokePart"},
+        "z": {"$ref": "#/$defs/packing"},
         "index": {"$ref": "#/$defs/chunkIndex"}, "last": {"type": "boolean"}
       }
     },
@@ -738,7 +740,7 @@
       ],
       "x-raw-bytes": true, "x-chunked": true, "x-chunk-key": "id", "x-max-payload-bytes": 4194304,
       "required": ["v", "t", "seq", "id", "status", "duration_ms", "index", "last"],
-      "description": "Either direction (M97): how an invocation ended, under its id. The chunked payload is its result, a UTF-8 JSON object of at most 4 MiB (each operation's own bound is tighter): {} for none, and {\"receipt_only\":true} for an answer that holds only the journal's receipt. status: ok (it ran), failed (it ran and failed, message its own words), refused (it never ran), timed_out (not finished within its deadline), cancelled, unknown (whether it ran is not known). refusal, present for refused alone: off (switched off there), unavailable (it cannot run there), outside_sandbox, not_attended (it runs only while the owner is in the conversation), stopped_here (the person at the computer stopped it), busy, stale_epoch (asked by an older copy of the home). message is required for failed and refused, optional for unknown and absent otherwise. receipt is the answering side's record that it took the request: when, in UTC, and what it acted on (a path, a host or an action, never content). part announces the one part that follows as invoke_part frames: the caller is done once both have arrived, in either order, since they may ride different lanes. duration_ms counts from the request's arrival.",
+      "description": "Either direction (M97): how an invocation ended, under its id. The chunked payload is its result, a UTF-8 JSON object of at most 4 MiB (each operation's own bound is tighter): {} for none, and {\"receipt_only\":true} for an answer that holds only the journal's receipt. status: ok (it ran), failed (it ran and failed, message its own words), refused (it never ran), timed_out (not finished within its deadline), cancelled, unknown (whether it ran is not known). refusal, present for refused alone: off (switched off there), unavailable (it cannot run there), outside_sandbox, not_attended (it runs only while the owner is in the conversation), stopped_here (the person at the computer stopped it), busy, stale_epoch (asked by an older copy of the home). message is required for failed and refused, optional for unknown and absent otherwise. receipt is the answering side's record that it took the request: when, in UTC, and what it acted on (a path, a host or an action, never content). part announces the one part that follows as invoke_part frames: the caller is done once both have arrived, in either order, since they may ride different lanes. z marks a packed result, of capability coding alone. duration_ms counts from the request's arrival.",
       "properties": {
         "t": {"const": "invoke_result"},
         "id": {"$ref": "#/$defs/wireId"},
@@ -754,6 +756,7 @@
         },
         "part": {"$ref": "#/$defs/invokePart"},
         "duration_ms": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615},
+        "z": {"$ref": "#/$defs/packing"},
         "index": {"$ref": "#/$defs/chunkIndex"}, "last": {"type": "boolean"}
       }
     },
