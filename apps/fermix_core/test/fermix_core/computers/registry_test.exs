@@ -80,7 +80,7 @@ defmodule FermixCore.Computers.RegistryTest do
 
   test "only a current Code offer wakes recovery and the offer is already readable", %{name: name} do
     current = session()
-    detail = "1.ex_" <> String.duplicate("a", 32) <> ".17.00"
+    detail = "2.ex_" <> String.duplicate("a", 32) <> ".17.00"
     on = [%{id: "coding", state: :on, sentence: nil, detail: detail}]
     off = [%{id: "coding", state: :off, sentence: "Access is off.", detail: nil}]
 

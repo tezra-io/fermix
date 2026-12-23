@@ -340,7 +340,7 @@
           "const": "coding_error"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "anyOf": [
@@ -395,7 +395,7 @@
           "const": "coding_changed"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "executor_id": {
           "type": "string",
@@ -2288,7 +2288,7 @@
           "const": "coding_rows"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "executor_id": {
           "type": "string"
@@ -3431,7 +3431,7 @@
           "const": "coding_hello"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "primary_epoch": {
           "type": "integer",
@@ -4989,7 +4989,7 @@
           "const": "coding_notice"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "executor_id": {
           "type": "string",
@@ -5019,7 +5019,7 @@
           "const": "coding_inbox_changed"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "executor_id": {
           "type": "string",
@@ -6575,7 +6575,7 @@
           "const": "coding_turn"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -6651,7 +6651,7 @@
           "const": "coding_turn"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -6741,7 +6741,7 @@
           "const": "coding_turn"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -6807,7 +6807,7 @@
           "const": "coding_turn"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -6873,7 +6873,7 @@
           "const": "coding_status"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -6905,7 +6905,7 @@
           "const": "coding_list"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -6951,7 +6951,7 @@
           "const": "coding_open"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -6992,7 +6992,7 @@
           "const": "coding_close"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -7024,7 +7024,7 @@
           "const": "coding_cancel"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -7068,7 +7068,7 @@
           "const": "coding_steer"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -7116,7 +7116,7 @@
           "const": "coding_continue"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -7152,7 +7152,7 @@
           "const": "coding_grant"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -7192,7 +7192,7 @@
           "const": "coding_forget"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -7232,7 +7232,7 @@
           "const": "coding_check"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -7264,7 +7264,7 @@
           "const": "coding_history"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -7305,7 +7305,7 @@
           "const": "coding_refresh"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -7333,7 +7333,7 @@
           "const": "coding_default"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -7373,7 +7373,7 @@
           "const": "coding_folders"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -7410,7 +7410,7 @@
           "const": "coding_ungrant"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -7450,7 +7450,7 @@
           "const": "coding_live"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -7485,7 +7485,7 @@
           "const": "coding_answer"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -7547,7 +7547,7 @@
           "const": "coding_inbox"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -7581,7 +7581,7 @@
           "const": "coding_read"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -7621,7 +7621,7 @@
           "const": "coding_decision"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -7657,7 +7657,7 @@
           "const": "coding_options"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -7699,7 +7699,7 @@
           "const": "coding_permission"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -7751,7 +7751,7 @@
           "const": "coding_login_begin"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -7791,7 +7791,7 @@
           "const": "coding_login_status"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -7827,7 +7827,7 @@
           "const": "coding_login_cancel"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -7867,7 +7867,7 @@
           "const": "coding_projects"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -7901,7 +7901,7 @@
           "const": "coding_destination"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -7933,7 +7933,7 @@
           "const": "coding_project_create"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -7977,7 +7977,7 @@
           "const": "coding_project_rename"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -8021,7 +8021,7 @@
           "const": "coding_project_attach"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -8069,7 +8069,7 @@
           "const": "coding_project_detach"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -8113,7 +8113,7 @@
           "const": "coding_project_remove"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -8153,7 +8153,7 @@
           "const": "coding_update"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -8211,7 +8211,7 @@
           "const": "coding_details"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -8249,7 +8249,7 @@
           "const": "coding_dictation_begin"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -8308,7 +8308,7 @@
           "const": "coding_dictation_chunk"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -8352,7 +8352,7 @@
           "const": "coding_dictation_finish"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -8392,7 +8392,7 @@
           "const": "coding_dictation_cancel"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -8432,7 +8432,7 @@
           "const": "coding_files"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -8473,7 +8473,7 @@
           "const": "coding_changed_files"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -8508,7 +8508,7 @@
           "const": "coding_preview"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -8548,7 +8548,7 @@
           "const": "coding_blob"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -8592,7 +8592,7 @@
           "const": "coding_release"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -8628,7 +8628,7 @@
           "const": "coding_spec_files"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -8669,7 +8669,7 @@
           "const": "coding_spec_read"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -8709,7 +8709,7 @@
           "const": "coding_approve_spec"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -8768,7 +8768,7 @@
           "const": "coding_brief_options"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -8800,7 +8800,7 @@
           "const": "coding_brief_select"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -8844,7 +8844,7 @@
           "const": "coding_brief_exclude"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -8884,7 +8884,7 @@
           "const": "coding_brief_list"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -8919,7 +8919,7 @@
           "const": "coding_brief_correct"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -8967,7 +8967,7 @@
           "const": "coding_brief_forget"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -9011,7 +9011,7 @@
           "const": "coding_brief_backfill"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -9055,7 +9055,7 @@
           "const": "coding_events"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -9092,7 +9092,7 @@
           "const": "coding_presented"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -9132,7 +9132,7 @@
           "const": "coding_notice"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -9164,7 +9164,7 @@
           "const": "coding_notify"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -9208,7 +9208,7 @@
           "const": "coding_children"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -9246,7 +9246,7 @@
           "const": "coding_changes"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -9281,7 +9281,7 @@
           "const": "coding_rule_preview"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -9337,7 +9337,7 @@
           "const": "coding_configuration"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"
@@ -9369,7 +9369,7 @@
           "const": "coding_acknowledge"
         },
         "coding_v": {
-          "const": 1
+          "const": 2
         },
         "request_id": {
           "$ref": "#/$defs/id"

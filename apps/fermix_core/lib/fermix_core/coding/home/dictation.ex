@@ -213,7 +213,7 @@ defmodule FermixCore.Coding.Home.Dictation do
     check = %{
       "type" => "coding_open",
       "request_id" => Protocol.id(),
-      "coding_v" => 1,
+      "coding_v" => Protocol.version(),
       "task_id" => id,
       "executor_id" => s.executor_id,
       "binding_revision" => s.binding_revision

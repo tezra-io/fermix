@@ -34,7 +34,7 @@ defmodule FermixCore.Coding.Executor.Link do
          {:ok, id} <- MachineStore.operation(:executor_id, server: store),
          {:ok, rev} <-
            MachineStore.operation({:binding, {:offer, peer, link.epoch}}, server: store) do
-      "1.#{id}.#{rev}.#{flags(opts)}"
+      "#{Protocol.version()}.#{id}.#{rev}.#{flags(opts)}"
     else
       _ -> nil
     end
@@ -52,9 +52,13 @@ defmodule FermixCore.Coding.Executor.Link do
     end
   end
 
+  @doc "What a computer of this Code version offers; any other version is `:invalid`."
   @spec parse(term()) :: {:ok, map()} | :invalid
   def parse(data) when is_binary(data) do
-    case Regex.run(~r/\A1\.(ex_[a-f0-9]{32})\.([1-9][0-9]{0,14})\.([012])([012])\z/, data) do
+    case Regex.run(
+           ~r/\A#{Protocol.version()}\.(ex_[a-f0-9]{32})\.([1-9][0-9]{0,14})\.([012])([012])\z/,
+           data
+         ) do
       [_, id, rev, a, b] ->
         {:ok,
          %{

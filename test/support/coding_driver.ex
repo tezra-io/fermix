@@ -297,7 +297,7 @@ defmodule FermixTestSupport.CodingDriver do
   def request(scope, op, attrs \\ %{}) do
     base = %{
       "type" => "coding_" <> op,
-      "coding_v" => 1,
+      "coding_v" => 2,
       "request_id" => "r_#{System.unique_integer([:positive])}",
       "executor_id" => scope.executor_id,
       "binding_revision" => scope.binding_revision

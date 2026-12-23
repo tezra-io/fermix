@@ -2383,7 +2383,7 @@ A connection past its memory bound is dropped with no close frame.
 Code uses an explicitly negotiated companion scope. The mobile outer
 protocol stays at 2–3, with Code available only at 3 and companion 8.
 The existing unscoped phone channel remains restricted to Lists and Trips.
-Both ends must opt in to `caps.coding.version = 1` before opening Code.
+Both ends must opt in to `caps.coding.version = 2` before opening Code.
 A session that did not negotiate it receives no Code frames. Enrollment,
 joining and move messages retain their released versions. The capability
 remains unpublished until the engine can serve it.
@@ -2398,7 +2398,7 @@ through `msg`, the list channel, or a third-party route.
 ### Linked execution
 
 An M97 computer with local consent advertises `coding`. Its on-state
-`detail` is `1.<executor_id>.<binding_revision>.<codex><claude>`. The
+`detail` is `2.<executor_id>.<binding_revision>.<codex><claude>`. The
 last two digits describe passive discovery. Zero means missing, one
 means unverified, and two means login files were found. Confirm readiness
 on the selected computer before Send. Use a fresh authenticated link after
@@ -2421,7 +2421,7 @@ Do not automatically repeat a start or answer.
 ### Code alerts
 
 On mobile 3, a phone supporting the Code inbox includes `notices_v = 1`
-alongside `version = 1` under `caps.coding`. Read the negotiated value on
+alongside `version = 2` under `caps.coding`. Read the negotiated value on
 `hello_ack` and repeat `notices_v = 1` on the Code companion hello.
 Omitting that offer on a later phone hello disables Code push. A new
 pairing cannot inherit deliveries. Normal chat push is unchanged.

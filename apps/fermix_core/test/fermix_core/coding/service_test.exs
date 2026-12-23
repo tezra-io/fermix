@@ -113,7 +113,7 @@ defmodule FermixCore.Coding.ServiceTest do
     Map.merge(
       %{
         "type" => type,
-        "coding_v" => 1,
+        "coding_v" => 2,
         "executor_id" => scope.executor_id,
         "binding_revision" => 1,
         "request_id" => "r_" <> type
@@ -273,7 +273,7 @@ defmodule FermixCore.Coding.ServiceTest do
   # executor does, and its answer crosses the link as JSON, the way
   # `Computers.call/6` brings one back.
   defp studio do
-    offer = %{id: "coding", state: :on, detail: "1.#{@linked}.1.11"}
+    offer = %{id: "coding", state: :on, detail: "2.#{@linked}.1.11"}
     %{device_id: "studio", name: "Studio", connected: true, offers: [offer]}
   end
 

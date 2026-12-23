@@ -1742,9 +1742,9 @@ daemon -> companion:  proposal_resolved { profile_id: "main", proposal_id: "cpr_
 
 ## First-party Code scope
 
-Both apps use the same companion 8 scope and Code revision 1, negotiated
+Both apps use the same companion 8 scope and Code revision 2, negotiated
 separately from the chat and list vocabularies. On the normal desktop
-`client_hello` offer `caps.coding.version = 1` and optionally
+`client_hello` offer `caps.coding.version = 2` and optionally
 `caps.coding.notices_v = 1`. A primary that can serve Code echoes the
 supported selection on `server_hello`. A phone offers the same capability
 on the paired mobile 3 hello and reads its `hello_ack`. Omission means
@@ -1773,7 +1773,8 @@ Reuse with different input is a conflict. On an uncertain reply the app
 queries the original ID. Closing the scope detaches the reader.
 
 Begin a fresh stream with `client_hello`, `protocol_version = 8`,
-`scope = "code"` and `coding_v = 1`. A successful `coding_hello` carries
+`scope = "code"` and `coding_v = 2`, which every Code request and frame on
+the stream repeats; no other revision is served. A successful `coding_hello` carries
 the primary epoch, an expiring action window, the default agent and the
 targets. Only a home on Always On includes `always_on_executor_id`.
 It also carries `unavailable`, each computer Code cannot reach now with its

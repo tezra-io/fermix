@@ -279,7 +279,7 @@
           "type": "object",
           "required": ["version"],
           "properties": {
-            "version": { "const": 1 },
+            "version": { "const": 2 },
             "notices_v": { "const": 1 }
           }
         }
@@ -293,7 +293,7 @@
         "caps": { "$ref": "#/$defs/coding_capability" },
         "scope": { "const": "code" },
         "notices_v": { "const": 1 },
-        "coding_v": { "const": 1 },
+        "coding_v": { "const": 2 },
         "protocol_version": { "type": "integer", "minimum": 1 },
         "min_protocol_version": {
           "type": "integer",

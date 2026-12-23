@@ -12,7 +12,7 @@ defmodule FermixCore.Coding.ProtocolTest do
 
   @start %{
     "type" => "coding_turn",
-    "coding_v" => 1,
+    "coding_v" => 2,
     "intent" => "start",
     "executor_id" => "studio_02",
     "binding_revision" => 4,
@@ -152,7 +152,7 @@ defmodule FermixCore.Coding.ProtocolTest do
 
     req = %{
       "type" => "coding_live",
-      "coding_v" => 1,
+      "coding_v" => 2,
       "request_id" => "r",
       "executor_id" => "lab",
       "binding_revision" => 1,
@@ -191,7 +191,7 @@ defmodule FermixCore.Coding.ProtocolTest do
 
     update = %{
       "type" => "coding_update",
-      "coding_v" => 1,
+      "coding_v" => 2,
       "request_id" => "r",
       "executor_id" => "lab",
       "binding_revision" => 1,
@@ -327,7 +327,7 @@ defmodule FermixCore.Coding.ProtocolTest do
 
     assert {:ok, line} = Protocol.encode_event(frame)
     assert byte_size(line) == 1_048_576 and String.ends_with?(line, "\n")
-    assert Jason.decode!(line)["coding_v"] == 1
+    assert Jason.decode!(line)["coding_v"] == 2
 
     assert {:error, :frame_too_large} =
              Protocol.encode_event(put_in(frame.result.text, String.duplicate("\n", 524_251)))
@@ -494,13 +494,13 @@ defmodule FermixCore.Coding.ProtocolTest do
   end
 
   test "one explicit Code scope, never inferred from a chat or list channel" do
-    caps = %{"coding" => %{"version" => 1}}
+    caps = %{"coding" => %{"version" => 2}}
     assert Protocol.offered?(caps, :mobile, 3)
     assert Protocol.offered?(caps, :companion, 8)
     refute Protocol.offered?(%{}, :companion, 8)
     refute Protocol.offered?(caps, :companion, 7)
     refute Protocol.offered?(caps, :mobile, 2)
-    refute Protocol.offered?(%{"coding" => %{"version" => 2}}, :mobile, 3)
+    refute Protocol.offered?(%{"coding" => %{"version" => 1}}, :mobile, 3)
   end
 
   test "validate the same operation on local and linked routes with stable replay identity" do
@@ -530,7 +530,7 @@ defmodule FermixCore.Coding.ProtocolTest do
           {"type", "msg"},
           {"intent", "fork"},
           {"text", " "},
-          {"coding_v", 2},
+          {"coding_v", 1},
           {"agent", "unknown"},
           {"text", String.duplicate("x", 65_536)},
           {"expected_rev", -1},
@@ -614,7 +614,7 @@ defmodule FermixCore.Coding.ProtocolTest do
 
     steer = %{
       "type" => "coding_steer",
-      "coding_v" => 1,
+      "coding_v" => 2,
       "request_id" => "r9",
       "executor_id" => "studio_02",
       "binding_revision" => 4,

@@ -127,7 +127,7 @@ defmodule SeedCodeBriefs do
 
   defp call(s, name, fields \\ %{}) do
     base = %{
-      "coding_v" => 1,
+      "coding_v" => FermixCore.Coding.Protocol.version(),
       "type" => "coding_brief_" <> name,
       "executor_id" => s.executor_id,
       "binding_revision" => s.binding_revision,

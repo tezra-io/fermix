@@ -227,6 +227,7 @@ defmodule FermixChannels.Companion.Connection do
   alias FermixChannels.Companion.Turns
   alias FermixChannels.Gateway.Commands.Registry, as: CommandRegistry
   alias FermixChannels.Mobile.Identity
+  alias FermixCore.Coding.Protocol, as: CodingProtocol
   alias FermixCore.Companion.Protocol
   alias FermixCore.Companion.Timeline
   alias FermixCore.Home.Move
@@ -238,6 +239,7 @@ defmodule FermixChannels.Companion.Connection do
   alias FermixCore.Text
 
   @profile "main"
+  @code_version CodingProtocol.version()
   @max_pending_requests 32
   @max_tracked_streams 8
   # One `history_page` is one line; the rows are cut to fit under the 64 KiB
@@ -628,7 +630,8 @@ defmodule FermixChannels.Companion.Connection do
     do: refuse(:unexpected_client_hello, state)
 
   defp hello(
-         %{"scope" => "code", "coding_v" => 1, "protocol_version" => version} = payload,
+         %{"scope" => "code", "coding_v" => @code_version, "protocol_version" => version} =
+           payload,
          state
        )
        when state.scope in [:all, :code] do

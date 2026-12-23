@@ -36,7 +36,7 @@ defmodule FermixCore.Computers.OffersTest do
   end
 
   test "coding requires a local permission and an identified executor, never files or chat access" do
-    detail = "1.ex_" <> String.duplicate("a", 32) <> ".17.00"
+    detail = "2.ex_" <> String.duplicate("a", 32) <> ".17.00"
     gear = Keyword.put(@mac, :coding, detail)
     assert {:on, ^detail} = states(gear)["coding"]
     assert {:off, _} = states(gear, Switches.only([:files_and_shell]))["coding"]

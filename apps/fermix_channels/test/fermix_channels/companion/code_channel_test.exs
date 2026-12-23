@@ -413,7 +413,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       send_request(ctx, %{
         type: "client_hello",
         scope: "code",
-        coding_v: 1,
+        coding_v: 2,
         protocol_version: version
       })
 
@@ -485,12 +485,12 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     msg = %{
       type: "client_hello",
       protocol_version: 8,
-      caps: %{coding: %{version: 1, notices_v: 1}}
+      caps: %{coding: %{version: 2, notices_v: 1}}
     }
 
     assert %{
              "type" => "server_hello",
-             "caps" => %{"coding" => %{"version" => 1, "notices_v" => 1}}
+             "caps" => %{"coding" => %{"version" => 2, "notices_v" => 1}}
            } = send_request(ctx, msg)
 
     refute_received {:scan, _}
@@ -498,8 +498,8 @@ defmodule FermixChannels.Companion.CodeChannelTest do
 
   for {flag, payload} <- [
         {:ordinary, %{protocol_version: 8}},
-        {:older, %{protocol_version: 7, caps: %{coding: %{version: 1}}}},
-        {:off, %{protocol_version: 8, caps: %{coding: %{version: 1}}}},
+        {:older, %{protocol_version: 7, caps: %{coding: %{version: 2}}}},
+        {:off, %{protocol_version: 8, caps: %{coding: %{version: 2}}}},
         {:unknown, %{protocol_version: 8, caps: %{coding: %{version: 9}}}}
       ] do
     @tag off: flag == :off
@@ -527,7 +527,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
 
     req = %{
       type: "coding_list",
-      coding_v: 1,
+      coding_v: 2,
       request_id: "restricted",
       executor_id: target["executor_id"],
       binding_revision: target["binding_revision"]
@@ -547,7 +547,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       request_id: "go",
       action_window: window,
       expected_rev: 0,
-      coding_v: 1,
+      coding_v: 2,
       executor_id: host,
       binding_revision: target["binding_revision"]
     }
@@ -593,7 +593,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       request_id: "go",
       action_window: window,
       expected_rev: 0,
-      coding_v: 1,
+      coding_v: 2,
       executor_id: host,
       binding_revision: binding
     }
@@ -636,7 +636,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       request_id: "go",
       action_window: window,
       expected_rev: 0,
-      coding_v: 1,
+      coding_v: 2,
       executor_id: host,
       binding_revision: binding
     }
@@ -689,7 +689,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       request_id: "go",
       action_window: window,
       expected_rev: 0,
-      coding_v: 1,
+      coding_v: 2,
       executor_id: host,
       binding_revision: target["binding_revision"]
     }
@@ -719,7 +719,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
         type: "client_hello",
         scope: "code",
         protocol_version: 8,
-        coding_v: 1,
+        coding_v: 2,
         notices_v: 1
       })
 
@@ -727,7 +727,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     [target] = hello["targets"]
 
     base = %{
-      coding_v: 1,
+      coding_v: 2,
       executor_id: target["executor_id"],
       binding_revision: target["binding_revision"]
     }
@@ -797,7 +797,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
 
     read = %{
       type: "coding_list",
-      coding_v: 1,
+      coding_v: 2,
       request_id: "r1",
       executor_id: target["executor_id"],
       binding_revision: target["binding_revision"]
@@ -830,7 +830,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
   test "an active list receives only changed rows and resumes with the same cursor", ctx do
     assert %{"targets" => [target], "action_window" => window} = hello(ctx)
     host = target["executor_id"]
-    base = %{coding_v: 1, executor_id: host, binding_revision: target["binding_revision"]}
+    base = %{coding_v: 2, executor_id: host, binding_revision: target["binding_revision"]}
 
     grant =
       Map.merge(base, %{
@@ -911,7 +911,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
 
     msg = %{
       type: "coding_continue",
-      coding_v: 1,
+      coding_v: 2,
       request_id: "slow",
       executor_id: target["executor_id"],
       binding_revision: 3,

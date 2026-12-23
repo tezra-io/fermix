@@ -290,11 +290,11 @@ defmodule FermixCore.Coding.WireContractTest do
     assert enum("coding_error_code") -- Protocol.error_codes() == []
 
     for code <- Protocol.error_codes() do
-      frame = wire(Map.put(Protocol.error("r1", String.to_atom(code)), :coding_v, 1))
+      frame = wire(Map.put(Protocol.error("r1", String.to_atom(code)), :coding_v, 2))
       assert errors(frame, "coding_error") == [], code
     end
 
-    stale = wire(Map.put(Protocol.error(nil, {:stale_revision, 4}), :coding_v, 1))
+    stale = wire(Map.put(Protocol.error(nil, {:stale_revision, 4}), :coding_v, 2))
     assert errors(stale, "coding_error") == []
     refute errors(%{stale | "code" => "busy_elsewhere"}, "coding_error") == []
     refute errors(Map.put(stale, "detail", "/Users/a"), "coding_error") == []
@@ -312,7 +312,7 @@ defmodule FermixCore.Coding.WireContractTest do
     for status <- Protocol.turn_statuses() do
       said = %{
         "type" => "coding_changed",
-        "coding_v" => 1,
+        "coding_v" => 2,
         "executor_id" => "studio_02",
         "task_id" => "task_01",
         "status" => Protocol.changed_status(status)
@@ -328,7 +328,7 @@ defmodule FermixCore.Coding.WireContractTest do
     for %{"type" => "coding_changed"} = frame <- frames("coding_session.jsonl"),
         do: assert(errors(frame, "coding_changed") == [])
 
-    base = %{"type" => "coding_changed", "coding_v" => 1, "executor_id" => "studio_02"}
+    base = %{"type" => "coding_changed", "coding_v" => 2, "executor_id" => "studio_02"}
     assert errors(Map.put(base, "resync", true), "coding_changed") == []
 
     refute errors(Map.merge(base, %{"task_id" => "t", "status" => "busy"}), "coding_changed") ==

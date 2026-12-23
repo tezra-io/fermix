@@ -156,7 +156,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     assert Enum.any?(hello.unavailable, &(&1.name == "Garden VM"))
 
     first = %{
-      "coding_v" => 1,
+      "coding_v" => 2,
       "type" => "coding_continue",
       "binding_revision" => mac.binding_revision,
       "executor_id" => mac.executor_id,
@@ -258,7 +258,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     disconnected = %{scope | opts: Keyword.put(scope.opts, :invoke, lost)}
 
     read = %{
-      "coding_v" => 1,
+      "coding_v" => 2,
       "executor_id" => ctx.id,
       "binding_revision" => target.binding_revision,
       "type" => "coding_list",
@@ -291,7 +291,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
       "request_id" => "list",
       "executor_id" => ctx.id,
       "binding_revision" => target.binding_revision,
-      "coding_v" => 1
+      "coding_v" => 2
     }
 
     first =

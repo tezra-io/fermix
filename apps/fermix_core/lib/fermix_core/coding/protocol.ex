@@ -12,7 +12,7 @@ defmodule FermixCore.Coding.Protocol do
   alias FermixCore.Harness.Config
   require Logger
 
-  @version 1
+  @version 2
   @line_bytes 1_048_576
   @item_bytes 700_000
   @id ~r/\A[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}\z/

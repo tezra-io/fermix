@@ -3026,6 +3026,8 @@ or a bound moves. The daemon ships first; see *Rollout / rollback order*.
 
 On management 2 a client that negotiated Code can include `coding_v: 1` in
 `settings.get` and `settings.apply` for `harness` and `harness_machine`.
+This `coding_v`, here and in every management method, is this protocol's own
+number: the Code connection counts its revisions apart.
 The original keys still name chat delegation and the preferred agent.
 The machine section also exposes `harness_code_briefs`. It allows summaries
 only for projects selected separately. Omit the revision to keep the

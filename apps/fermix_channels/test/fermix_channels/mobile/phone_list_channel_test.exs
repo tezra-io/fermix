@@ -100,7 +100,7 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
       ready_phone_with_ack!(ctx,
         hello_ack_builder: nil,
         update_device: update,
-        test_hello_fields: %{"caps" => %{"coding" => %{"version" => 1, "notices_v" => 1}}}
+        test_hello_fields: %{"caps" => %{"coding" => %{"version" => 2, "notices_v" => 1}}}
       )
 
     assert_received {:device_update, %{code_notices: 1}}
@@ -120,7 +120,7 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
         type: "client_hello",
         protocol_version: 8,
         scope: "code",
-        coding_v: 1,
+        coding_v: 2,
         notices_v: 1
       })
 
@@ -143,10 +143,10 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
     {driver, client, ack} =
       ready_phone_with_ack!(ctx,
         hello_ack_builder: nil,
-        test_hello_fields: %{"caps" => %{"coding" => %{"version" => 1}}}
+        test_hello_fields: %{"caps" => %{"coding" => %{"version" => 2}}}
       )
 
-    assert %{"version" => 1} = ack["caps"]["coding"]
+    assert %{"version" => 2} = ack["caps"]["coding"]
     client = open!(driver, client, 1, 2)
 
     {[list], client} =
@@ -166,7 +166,7 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
     fields = %{"channel" => 2, "index" => 0, "last" => true}
 
     hello =
-      Jason.encode!(%{type: "client_hello", protocol_version: 8, scope: "code", coding_v: 1})
+      Jason.encode!(%{type: "client_hello", protocol_version: 8, scope: "code", coding_v: 2})
 
     client = Driver.client_send(driver, client, "companion_line", fields, 5, hello)
     {frames, client} = Driver.client_receive(driver, client)
