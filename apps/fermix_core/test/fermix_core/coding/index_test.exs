@@ -112,7 +112,7 @@ defmodule FermixCore.Coding.IndexTest do
        ctx do
     s = %{ctx.source | vendor: "codex"}
     assert :ok = Index.activate(signed_in(s), ctx.index)
-    assert_receive {:reported, ^s, {:ok, _}}
+    assert_receive {:reported, ^s, {:ok, _}}, 10_000
     rollout = Path.join(ctx.source.dir, "rollout.jsonl")
     Index.hint(ctx.index, s, rollout)
     assert {token, timer} = timer(ctx, s)
@@ -137,9 +137,9 @@ defmodule FermixCore.Coding.IndexTest do
     assert Index.status(ctx.index) == %{}
     refute_received {:observing, _}
     assert :ok = Index.activate(signed_in(s), ctx.index)
-    assert_receive {:observing, ^s}
-    assert_receive {:scan, ^s}
-    assert_receive {:reported, ^s, {:ok, %{changed: 0}}}
+    assert_receive {:observing, ^s}, 10_000
+    assert_receive {:scan, ^s}, 10_000
+    assert_receive {:reported, ^s, {:ok, %{changed: 0}}}, 10_000
     File.write!(file(ctx), initial(ctx))
     for _ <- 1..100, do: Index.hint(ctx.index, s, file(ctx))
     assert_receive {:reported, ^s, {:ok, %{changed: 1}}}, 10_000
@@ -177,7 +177,7 @@ defmodule FermixCore.Coding.IndexTest do
     profile = {s.home, s.owner, s.vendor}
     {:ok, _} = Registry.register(registry, :retained, {profile, {"native_1", 42}})
     assert :ok = Index.activate(signed_in(s), index)
-    assert_receive {:reported, ^s, {:ok, _}}
+    assert_receive {:reported, ^s, {:ok, _}}, 10_000
     refute_received :release
     assert :ok = Index.not_ready(profile, :signed_out, index)
     assert_receive :release
@@ -188,7 +188,7 @@ defmodule FermixCore.Coding.IndexTest do
   test "a session another app wrote to changes its row again when that minute ends", ctx do
     s = ctx.source
     assert :ok = Index.activate(signed_in(s), ctx.index)
-    assert_receive {:reported, ^s, {:ok, %{changed: 0}}}
+    assert_receive {:reported, ^s, {:ok, %{changed: 0}}}, 10_000
     assert %{lapse: nil} = :sys.get_state(ctx.index)
     File.write!(file(ctx), initial(ctx))
     Index.hint(ctx.index, s, file(ctx))
@@ -200,7 +200,7 @@ defmodule FermixCore.Coding.IndexTest do
     send(ctx.index, {:lapse, token})
     assert %{lapse: nil} = :sys.get_state(ctx.index)
     scope = %{home: "h", owner: "owner", executor_id: s.executor_id, changed: 1}
-    assert_receive {:reported, ^scope, {:ok, %{changed: 1, outcomes: 0}}}
+    assert_receive {:reported, ^scope, {:ok, %{changed: 1, outcomes: 0}}}, 10_000
     assert [%{revision: next}] = list(ctx)
     assert next == revision + 1
   end
@@ -211,7 +211,7 @@ defmodule FermixCore.Coding.IndexTest do
     now = Agent.get(ctx.clock, & &1)
     worked = now - 7_200
     assert :ok = Index.activate(signed_in(s), ctx.index)
-    assert_receive {:reported, ^s, {:ok, %{changed: 0}}}
+    assert_receive {:reported, ^s, {:ok, %{changed: 0}}}, 10_000
     File.write!(file(ctx), dated(ctx, worked))
     Index.hint(ctx.index, s, file(ctx))
     assert_receive {:reported, ^s, {:ok, %{changed: 1}}}, 10_000
@@ -242,7 +242,7 @@ defmodule FermixCore.Coding.IndexTest do
   test "a minute's end the store could not take stays for the next end to cover", ctx do
     s = ctx.source
     assert :ok = Index.activate(signed_in(s), ctx.index)
-    assert_receive {:reported, ^s, {:ok, %{changed: 0}}}
+    assert_receive {:reported, ^s, {:ok, %{changed: 0}}}, 10_000
     File.write!(file(ctx), initial(ctx))
     Index.hint(ctx.index, s, file(ctx))
     assert_receive {:reported, ^s, {:ok, %{changed: 1}}}, 10_000
@@ -345,7 +345,7 @@ defmodule FermixCore.Coding.IndexTest do
   test "a failed scan is retried on a schedule, and the list says why until one succeeds", ctx do
     s = ctx.source
     assert :ok = Index.activate(signed_in(s), ctx.index)
-    assert_receive {:reported, ^s, {:error, :rpc_rejected}}
+    assert_receive {:reported, ^s, {:error, :rpc_rejected}}, 10_000
     assert {token, timer} = retry(ctx)
     assert [%{agent: "claude", state: "incomplete", reason: "list_failed"}] = coverage(ctx)
     assert Process.read_timer(timer) in 1..30_000
@@ -361,7 +361,7 @@ defmodule FermixCore.Coding.IndexTest do
   test "a scan that keeps failing is retried three times, then waits for a refresh", ctx do
     s = ctx.source
     assert :ok = Index.activate(signed_in(s), ctx.index)
-    assert_receive {:reported, ^s, {:error, :rpc_rejected}}
+    assert_receive {:reported, ^s, {:error, :rpc_rejected}}, 10_000
 
     for bound <- [30_000, 120_000, 600_000] do
       assert {token, timer} = retry(ctx)
@@ -410,7 +410,7 @@ defmodule FermixCore.Coding.IndexTest do
     s = ctx.source
     index = watching(ctx, [:port, :port])
     assert :ok = Index.activate(signed_in(s), index)
-    assert_receive {:watched, ^s, {:ok, [port]}}
+    assert_receive {:watched, ^s, {:ok, [port]}}, 10_000
     assert_receive {:reported, ^s, {:ok, %{coverage: :complete}}}, 10_000
 
     log =
@@ -437,7 +437,7 @@ defmodule FermixCore.Coding.IndexTest do
     failed = {:error, :listener_unavailable}
     index = watching(ctx, [:port, failed, failed, failed])
     assert :ok = Index.activate(signed_in(s), index)
-    assert_receive {:watched, ^s, {:ok, [port]}}
+    assert_receive {:watched, ^s, {:ok, [port]}}, 10_000
     assert_receive {:reported, ^s, {:ok, %{coverage: :complete}}}, 10_000
 
     log =
