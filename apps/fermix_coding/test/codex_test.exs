@@ -286,7 +286,9 @@ defmodule FermixCoding.CodexTest do
              Codex.native(s, frame)
 
     changed = put_in(frame, ["error", "message"], "thread thread-B already has an active writer")
-    assert {:ok, _, [{:event, %{"code" => "native_error"}}]} = Codex.native(s, changed)
+    assert {:ok, _, [{:event, %{"code" => "resume_unconfirmed"}}]} = Codex.native(s, changed)
+    missing = put_in(frame, ["error", "message"], "no rollout found for thread id thread-A")
+    assert {:ok, _, [{:event, %{"code" => "resume_unconfirmed"}}]} = Codex.native(s, missing)
     wrong_code = put_in(frame, ["error", "code"], -1)
     assert {:ok, _, [{:event, %{"code" => "native_error"}}]} = Codex.native(s, wrong_code)
   end

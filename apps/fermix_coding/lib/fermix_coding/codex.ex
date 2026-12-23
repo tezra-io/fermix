@@ -321,7 +321,7 @@ defmodule FermixCoding.Codex do
       when is_binary(id) do
     if text == "thread #{id} already has an active writer",
       do: Driver.failed(s, :external_writer),
-      else: Driver.failed(s, :native_error)
+      else: Driver.failed(s, :resume_unconfirmed)
   end
 
   def native(s, %{"id" => _, "error" => %{"data" => data}}), do: failure(s, data)
