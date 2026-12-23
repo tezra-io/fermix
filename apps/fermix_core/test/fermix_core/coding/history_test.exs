@@ -1270,18 +1270,25 @@ defmodule FermixCore.Coding.HistoryTest do
   # Each page's items in the order they ran, each page before the one read
   # before it: the whole session, whatever the pages' size. Records that give
   # several items, long ones, a broken one and rows that give none among them.
+  # The long session is past what one read takes; each page asks the system
+  # for every folder above the file, so the smallest pages are of a short one.
   test "pages read back from the newest item give each item once, in its place and its turn",
        ctx do
-    File.write!(ctx.task.source_path, transcript(60))
+    for {turns, limits} <- [{8, [1, 2, 3]}, {60, [7, 50]}], do: read_back(ctx, turns, limits)
+  end
+
+  defp read_back(ctx, turns, limits) do
+    broken = div(turns, 2)
+    File.write!(ctx.task.source_path, transcript(turns, broken))
     whole = ctx |> pages(%{}) |> Enum.concat()
     keys = Enum.map(whole, &{&1.kind, &1.item_id})
-    assert length(keys) > 200 and keys == Enum.uniq(keys)
+    assert length(keys) > 7 * turns and keys == Enum.uniq(keys)
     said = for %{text: "prompt " <> n, turn_ref: turn} <- whole, do: {String.to_integer(n), turn}
-    assert Enum.map(said, &elem(&1, 0)) == Enum.to_list(1..60)
-    assert said |> Enum.uniq_by(&elem(&1, 1)) |> length() == 60
+    assert Enum.map(said, &elem(&1, 0)) == Enum.to_list(1..turns)
+    assert said |> Enum.uniq_by(&elem(&1, 1)) |> length() == turns
 
-    for limit <- [1, 2, 3, 7, 50] do
-      pages = pages(ctx, %{"limit" => limit}, [], 600)
+    for limit <- limits do
+      pages = pages(ctx, %{"limit" => limit})
       assert unsealed(Enum.concat(pages)) == unsealed(whole), "limit #{limit}"
       assert Enum.all?(pages, &(length(&1) <= limit))
     end
@@ -1289,18 +1296,19 @@ defmodule FermixCore.Coding.HistoryTest do
     # The first turn's name, wherever its items are read.
     refs = for %{text: text, turn_ref: turn} <- whole, String.ends_with?(text, "of 1."), do: turn
     assert Enum.uniq(refs) == [elem(hd(said), 1)] and length(refs) == 3
-    # After the broken line of turn 30 no item has a turn, until the next prompt.
+    # After the broken line no item has a turn, until the next prompt.
     after_gap = whole |> Enum.drop_while(&(&1.kind != "gap")) |> Enum.take(3)
-    assert [%{kind: "gap"}, lost, %{text: "prompt 31", turn_ref: _}] = after_gap
+    prompt = "prompt #{broken + 1}"
+    assert [%{kind: "gap"}, lost, %{text: ^prompt, turn_ref: _}] = after_gap
     refute Map.has_key?(lost, :turn_ref)
   end
 
   # An output's handle is sealed anew on every read.
   defp unsealed(items), do: Enum.map(items, &Map.replace(&1, :output_id, "sealed"))
 
-  defp transcript(turns), do: Enum.map_join(1..turns, "", &turn_rows/1)
+  defp transcript(turns, broken \\ nil), do: Enum.map_join(1..turns, "", &turn_rows(&1, broken))
 
-  defp turn_rows(n) do
+  defp turn_rows(n, broken) do
     call = %{type: "tool_use", id: "call-#{n}", name: "Bash", input: %{command: "ls #{n}"}}
     result = %{type: "tool_result", tool_use_id: "result-#{n}", content: "#{n}"}
     long = String.duplicate("x", rem(n * 7_919, 40_000))
@@ -1312,7 +1320,7 @@ defmodule FermixCore.Coding.HistoryTest do
       row("a#{n}", %{type: "assistant", message: %{content: texts}}),
       row("c#{n}", %{type: "assistant", message: %{content: [call]}}),
       row("r#{n}", %{type: "user", message: %{content: [result]}}),
-      if(n == 30, do: ~s({"type":"assistant"\n), else: ""),
+      if(n == broken, do: ~s({"type":"assistant"\n), else: ""),
       row("d#{n}", assistant_body("done " <> long))
     ]
     |> Enum.join()

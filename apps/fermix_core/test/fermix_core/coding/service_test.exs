@@ -182,30 +182,37 @@ defmodule FermixCore.Coding.ServiceTest do
   end
 
   @tag :capture_log
-  test "an agent whose check fails or passes its bound is unread; the other's answer stands",
-       ctx do
-    checks = [
-      {fn -> exit(:lost) end, []},
-      {fn -> receive do: (:never -> :ok) end, [agent_check_ms: 50]}
-    ]
+  test "an agent whose check fails is unread, and the other's answer stands", ctx do
+    checks = %{"codex" => fn -> exit(:lost) end, "claude" => @ready}
+    refresh = refreshed(ctx, checks)
+    assert {:ok, %{"agents" => [claude, codex]}} = Task.await(refresh, 10_000)
+    assert_receive {:discovery, %{vendor: "claude"}}
+    assert %{"vendor" => "claude", "ready" => true, "state" => "ready"} = claude
+    refute Map.has_key?(claude, "account_id")
+    assert codex == unread("codex")
+    # An unfinished check proves nothing: Codex's sessions stay watched.
+    assert %{status: _} = Index.status(ctx.opts[:index])[{home(ctx), "main", "codex"}]
+  end
 
-    for {codex, opts} <- checks do
-      refresh = refreshed(ctx, %{"codex" => codex, "claude" => @ready}, opts)
-      assert {:ok, %{"agents" => [claude, codex]}} = Task.await(refresh, 10_000)
-      assert_receive {:discovery, %{vendor: "claude"}}
-      assert %{"vendor" => "claude", "ready" => true, "state" => "ready"} = claude
-      refute Map.has_key?(claude, "account_id")
+  # Neither check ever answers, so only the bound can end them, however slow the
+  # computer: an agent that did answer would race it.
+  @tag :capture_log
+  test "a check that passes its bound leaves its agent unread, and the refresh answers", ctx do
+    never = fn -> receive do: (:never -> :ok) end
+    checks = %{"codex" => never, "claude" => never}
+    refresh = refreshed(ctx, checks, agent_check_ms: 50)
+    assert {:ok, %{"agents" => agents}} = Task.await(refresh, 10_000)
+    assert agents == [unread("claude"), unread("codex")]
+    assert %{status: _} = Index.status(ctx.opts[:index])[{home(ctx), "main", "codex"}]
+  end
 
-      assert codex == %{
-               "vendor" => "codex",
-               "ready" => false,
-               "state" => "worker_unavailable",
-               "recovery" => nil
-             }
-
-      # An unfinished check proves nothing: Codex's sessions stay watched.
-      assert %{status: _} = Index.status(ctx.opts[:index])[{home(ctx), "main", "codex"}]
-    end
+  defp unread(vendor) do
+    %{
+      "vendor" => vendor,
+      "ready" => false,
+      "state" => "worker_unavailable",
+      "recovery" => nil
+    }
   end
 
   defp home(ctx) do
