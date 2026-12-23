@@ -655,6 +655,9 @@ defmodule FermixCore.Coding.Protocol do
        when action in ["start", "build"] and n != 0,
        do: {:error, :invalid_revision}
 
+  defp validate_revision(%{"type" => "coding_presented", "expected_rev" => 0}),
+    do: {:error, :invalid_revision}
+
   defp validate_revision(%{"task_id" => _, "expected_rev" => 0}), do: {:error, :invalid_revision}
   defp validate_revision(_), do: :ok
 

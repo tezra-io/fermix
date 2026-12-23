@@ -47,6 +47,14 @@ defmodule FermixCore.Coding.DeflateTest do
     assert Deflate.unpack(@header, packed("hello"), @bound) == {:ok, packed("hello")}
   end
 
+  test "a mark this version does not know is refused, never read as a plain line" do
+    for mark <- ["gzip", "DEFLATE", "", true, nil],
+        do:
+          assert(
+            Deflate.unpack(%{"z" => mark}, packed("hello"), @bound) == {:error, :not_deflate}
+          )
+  end
+
   test "a line of exactly the bound is read, and one byte more is refused" do
     assert {:ok, whole} = unpack(packed(line(@bound)))
     assert byte_size(whole) == @bound

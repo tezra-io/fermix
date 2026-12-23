@@ -46,6 +46,7 @@ defmodule FermixCore.Coding.Deflate do
     end
   end
 
+  def unpack(%{"z" => _unknown}, bytes, _bound) when is_binary(bytes), do: {:error, :not_deflate}
   def unpack(header, line, _bound) when is_map(header) and is_binary(line), do: {:ok, line}
 
   # Each step reads up to 8 KiB or gives up to 16, so the steps are as

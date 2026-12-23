@@ -180,6 +180,28 @@ defmodule FermixChannels.Desktop.InvokeFamilyTest do
     end
   end
 
+  # Its computer would refuse what it unpacks to only once it crossed.
+  test "a Code request past its bound is refused here, however small it packs", ctx do
+    alias FermixChannels.Desktop.InvokeTransport
+
+    header = %{
+      "id" => "inv-long",
+      "capability" => "coding",
+      "op" => "start",
+      "deadline_ms" => 30_000,
+      "epoch" => 3,
+      "origin" => "code"
+    }
+
+    {:ok, bound} = FermixChannels.Mobile.Chunks.bound("invoke_open")
+    long = Jason.encode!(%{"text" => String.duplicate("lantern ", div(bound, 8))})
+
+    assert {:error, _reason} =
+             InvokeTransport.open(@device, header, long, nil, registry: ctx.peers)
+
+    refute_received {:mobile_event, _frame}
+  end
+
   test "an answer goes to the one who waits on it", ctx do
     waited_on(ctx, "inv-r")
     state = init(ctx)

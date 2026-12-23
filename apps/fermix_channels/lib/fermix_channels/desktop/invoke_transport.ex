@@ -51,7 +51,13 @@ defmodule FermixChannels.Desktop.InvokeTransport do
 
   defp registry(opts), do: Keyword.get(opts, :registry, FermixChannels.Desktop.Peers)
 
-  defp packed(%{"capability" => "coding"} = event, payload), do: Deflate.pack(event, payload)
+  # A request past the wire's bound stays as it is, and `Peer.send/4` refuses
+  # it: packed under the bound it would cross, for its computer to refuse.
+  defp packed(%{"capability" => "coding"} = event, payload) do
+    {:ok, bound} = Chunks.bound("invoke_open")
+    if byte_size(payload) <= bound, do: Deflate.pack(event, payload), else: {event, payload}
+  end
+
   defp packed(event, payload), do: {event, payload}
 
   # A cancel or a status ask names its request's capability and op, which

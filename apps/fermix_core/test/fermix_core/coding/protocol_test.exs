@@ -415,6 +415,7 @@ defmodule FermixCore.Coding.ProtocolTest do
     [_page, display, fetch, read, later] = requests
     assert [display["notice_id"], fetch["notice_id"]] == List.duplicate(event["notice_id"], 2)
     assert display["expected_rev"] == event["revision"]
+    assert {:error, :invalid_revision} = Protocol.validate(%{display | "expected_rev" => 0})
     assert replies["present"]["presented"]
     assert [%{"unread" => 1, "task_id" => id}] = ended["entries"]
     assert read["through"] == ended["notice_cursor"] and read["task_id"] == id
