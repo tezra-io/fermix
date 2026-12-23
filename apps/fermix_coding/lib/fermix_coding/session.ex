@@ -222,6 +222,11 @@ defmodule FermixCoding.Session do
     sweep(state, result)
   end
 
+  # A CLI that closed its input and runs on: the port goes with the write it
+  # refused, and no exit status follows. An exit status already swept the port.
+  def handle_info({:EXIT, port, _reason}, %{port: port} = state) when is_port(port),
+    do: stop_group(state, "port_closed")
+
   def handle_info({:confirm_exit, ref}, %{check: ref} = state) when is_reference(ref) do
     case state.probe.(state.pgid) do
       {:error, :esrch} -> drained(state)
@@ -334,12 +339,15 @@ defmodule FermixCoding.Session do
     end
   end
 
+  # A closed port has said so in the mailbox, as an exit status or the port's
+  # own exit, behind all the CLI said before it: the session ends there, never
+  # here, where the reason the CLI gave would be lost.
   defp input(state, data) do
     if :erlang.port_command(state.port, data, [:nosuspend]),
       do: {:noreply, state},
       else: stop_group(state, "input_stalled")
   rescue
-    ArgumentError -> stop_group(state, "port_closed")
+    ArgumentError -> {:noreply, state}
   end
 
   defp output(state, data) do

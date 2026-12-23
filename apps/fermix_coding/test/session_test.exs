@@ -75,6 +75,40 @@ defmodule FermixCoding.SessionTest do
     refute_received {:told, _, _}
   end
 
+  defp input(line),
+    do: {:control, %{"type" => "input", "data" => Base.encode64(line)}}
+
+  # A turn that fails at once can have its CLI gone before the worker's next
+  # write, the thread's name for one. The refusal it said is in the mailbox.
+  test "a write the CLI has ended before never costs what it said" do
+    %{port: port} = state = grouped("echo ready; read -r go; echo refused; exit 3")
+    monitor = Port.monitor(port)
+    Port.command(port, "go\n")
+    assert_receive {:DOWN, ^monitor, :port, ^port, _}, 10_000
+
+    state = %{state | kill: fn _ -> {:error, :esrch} end}
+    assert {:noreply, state} = Session.handle_info(input("name\n"), state)
+    assert_received {^port, {:data, _}} = said
+    assert {:noreply, state} = Session.handle_info(said, state)
+    assert_received {:out, "stream", %{"type" => "data", "data" => words}}
+    assert Base.decode64!(words) == "refused\n"
+    assert_received {^port, {:exit_status, 3}} = ended
+    assert {:stop, :normal, _} = Session.handle_info(ended, state)
+    assert_received {:out, "stream", %{"type" => "exit", "exit" => 3}}
+  end
+
+  # The port goes with the refused write and no exit status follows, so
+  # nothing else would ever end the turn.
+  test "a CLI that closes its input and runs on is stopped" do
+    %{port: port} = state = grouped("exec 0<&-; echo ready; sleep 60")
+    assert {:noreply, state} = Session.handle_info(input("go\n"), state)
+    assert_receive {:EXIT, ^port, :epipe} = closed, 10_000
+    assert {:noreply, state} = Session.handle_info(closed, state)
+    assert state.stopping == "port_closed"
+    assert_received {:told, :ask, false}
+    refute_received {^port, {:exit_status, _}}
+  end
+
   test "the setup reads are two of the worker's launch modes" do
     assert FermixCoding.Wire.modes() == ~w(interactive one_shot probe account)
     assert FermixCoding.Wire.setup_modes() == ~w(probe account)
