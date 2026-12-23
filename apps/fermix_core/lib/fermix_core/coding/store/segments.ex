@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.Store.Segments do
   a turn outcome. Adjacent unlabelled observations share one segment.
   """
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.ModelLabels
   alias FermixCore.StoreSql, as: DB
 
   @spec reference(String.t(), term()) :: String.t() | nil
@@ -104,6 +105,51 @@ defmodule FermixCore.Coding.Store.Segments do
   defp source(_, kind) when kind in ~w(automation exec), do: "automation"
   defp source(_, "cli"), do: "cli"
   defp source(_, _), do: "unknown"
+
+  @doc """
+  What this computer knows of the turns `turns` names by `turn_ref`, in that
+  order. A turn that runs has no outcome and no end yet. A session's turns
+  outside Fermix are recorded only as a scan finds one the latest, so an
+  earlier one can be unknown here; `model`, what the transcript itself names,
+  then says its model.
+  """
+  @spec turns(term(), map(), [map()]) :: {:ok, [map()]} | {:error, term()}
+  def turns(_conn, _task, []), do: {:ok, []}
+
+  def turns(conn, %{task_id: task, agent: agent}, turns)
+      when is_binary(task) and is_binary(agent) and is_list(turns) do
+    sql = """
+    WITH asked AS (
+      SELECT key AS n,json_extract(value,'$.turn_ref') AS ref,json_extract(value,'$.model') AS model
+      FROM json_each(?2)),
+    held AS MATERIALIZED (
+      SELECT cursor_end AS ref,max(seq),observed_model,requested_model,status,failure,started_at,ended_at
+      FROM coding_turns WHERE task_id=?1 AND native_turn IS NOT NULL
+        AND cursor_end IN (SELECT ref FROM asked) GROUP BY cursor_end),
+    named AS (
+      SELECT a.n,a.ref,COALESCE(h.observed_model,a.model,h.requested_model) AS model,
+        h.status,h.failure,h.started_at,h.ended_at
+      FROM asked a LEFT JOIN held h ON h.ref=a.ref)
+    SELECT ref,#{ModelLabels.sql("?3", "named.model")},
+      CASE WHEN ended_at IS NOT NULL THEN status END,failure,started_at,ended_at
+    FROM named ORDER BY n
+    """
+
+    with {:ok, asked} <- Jason.encode(turns),
+         {:ok, rows} <- DB.query_all(conn, sql, [task, asked, agent]),
+         do: {:ok, Enum.map(rows, &turn/1)}
+  end
+
+  defp turn([ref, model, status, failure, started, ended]) do
+    %{
+      turn_ref: ref,
+      model_label: model,
+      status: Protocol.outcome(status),
+      failure: failure,
+      started_at: started,
+      ended_at: ended
+    }
+  end
 
   @spec advance(term(), String.t(), String.t()) :: :ok | {:error, term()}
   def advance(conn, thread, cursor) when is_binary(thread) and is_binary(cursor),

@@ -4,7 +4,7 @@
 {"type":"coding_turn","coding_v":1,"request_id":"request_2f","executor_id":"studio_02","binding_revision":1,"expected_rev":3,"action_window":"action_window_01","intent":"fork","task_id":"task_id_01","text":"Try the other approach.","model_id":"model_id_01","effort_id":"effort_id_01","ultracode":true,"permission_id":"permission_id_01","policy_revision":"policy_revision_01"}
 {"type":"coding_status","coding_v":1,"request_id":"request_4","executor_id":"studio_02","binding_revision":1,"original_request_id":"original_request_id_01"}
 {"type":"coding_list","coding_v":1,"request_id":"request_5","executor_id":"studio_02","binding_revision":1,"cursor":"cursor_01","limit":50,"project_id":"project_id_01","archived":false,"filter":"active","search":"search_01"}
-{"type":"coding_open","coding_v":1,"request_id":"request_6","executor_id":"studio_02","binding_revision":1,"task_id":"task_id_01","cursor":"cursor_01","limit":50}
+{"type":"coding_open","coding_v":1,"request_id":"request_6","executor_id":"studio_02","binding_revision":1,"task_id":"task_id_01","cursor":"cursor_01","limit":50,"history":true}
 {"type":"coding_close","coding_v":1,"request_id":"request_7","executor_id":"studio_02","binding_revision":1,"task_id":"task_id_01"}
 {"type":"coding_cancel","coding_v":1,"request_id":"request_8","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","task_id":"task_id_01","turn_id":"turn_id_01"}
 {"type":"coding_steer","coding_v":1,"request_id":"request_9","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","task_id":"task_id_01","turn_id":"turn_id_01","text":"Run the checkout tests."}

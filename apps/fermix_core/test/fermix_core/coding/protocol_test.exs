@@ -720,7 +720,8 @@ defmodule FermixCore.Coding.ProtocolTest do
 
     for {type, key, good, bad} <- [
           {"coding_details", "before_seq", 1, 0},
-          {"coding_details", "before_seq", 9, "9"}
+          {"coding_details", "before_seq", 9, "9"},
+          {"coding_open", "history", true, "yes"}
         ] do
       request = Map.put(asked, "type", type)
       assert :ok = Protocol.validate(Map.put(request, key, good))

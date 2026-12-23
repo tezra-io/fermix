@@ -31,20 +31,39 @@ defmodule FermixCore.Coding.Executor.Tail do
   @empty %{seq: 0, floor: 0, items: []}
 
   @doc """
-  Start the app's tail on this session, or keep the one it has. `opts`
-  are the history options: the vendor's, `reference` and `copies`.
+  Start the app's tail on this session, or keep the one it has. `opts` are
+  the history options: the vendor's, `reference` and `copies`. What was read
+  to find where the tail starts (`t:History.read/0`) is for the history page
+  read after it, nil when nothing was.
   """
-  @spec open(map(), map(), keyword()) :: :ok | {:error, term()}
+  @spec open(map(), map(), keyword()) :: {:ok, History.read() | nil} | {:error, term()}
   def open(scope, %{agent: agent, task_id: id} = task, opts)
       when agent in ["claude", "codex"] and is_binary(id) and is_list(opts) do
-    case Registry.lookup(active(scope), key(scope, id)) do
-      [{pid, _}] -> with :gone <- keep(pid), do: start(scope, task, opts)
-      [] -> start(scope, task, opts)
-    end
+    with :none <- resume(scope, task, opts), do: start(scope, task, opts)
   end
 
   def open(scope, task, opts) when is_map(scope) and is_map(task) and is_list(opts),
     do: {:error, :unsupported}
+
+  @doc """
+  The app reads the session's newest page, which keeps its tail. A tail that
+  waited on a Fermix turn now over starts again here, before the page is
+  read, so what is written after the page reaches the app. `:none` without
+  a tail, else as `open/3`.
+  """
+  @spec resume(map(), map(), keyword()) :: {:ok, History.read() | nil} | {:error, term()} | :none
+  def resume(scope, %{task_id: id} = task, opts) when is_binary(id) and is_list(opts) do
+    with [{pid, _}] <- Registry.lookup(active(scope), key(scope, id)),
+         :waited <- keep(pid),
+         {:ok, position, _path, read} <- History.anchor(task, scope.client, opts),
+         :ok <- call(pid, {:start, position}) do
+      {:ok, read}
+    else
+      :ok -> {:ok, nil}
+      {:error, reason} -> {:error, reason}
+      gone when gone in [[], :gone] -> :none
+    end
+  end
 
   @doc "The app read the session again, which keeps its tail."
   @spec renew(map(), String.t()) :: :ok
@@ -54,7 +73,7 @@ defmodule FermixCore.Coding.Executor.Tail do
   @spec kept?(map(), String.t()) :: boolean()
   def kept?(scope, id) when is_binary(id) do
     case Registry.lookup(active(scope), key(scope, id)) do
-      [{pid, _}] -> keep(pid) == :ok
+      [{pid, _}] -> keep(pid) != :gone
       [] -> false
     end
   end
@@ -79,11 +98,17 @@ defmodule FermixCore.Coding.Executor.Tail do
     do: GenServer.start_link(__MODULE__, args, name: via(scope, task.task_id))
 
   defp start(scope, task, opts) do
-    with {:ok, position, path} <- History.anchor(task, scope.client, opts),
-         {:error, {:already_started, pid}} <- child(scope, {scope, task, opts, position, path}),
-         :gone <- keep(pid),
-         do: {:error, :tail_ending}
+    with {:ok, position, path, read} <- History.anchor(task, scope.client, opts) do
+      case child(scope, {scope, task, opts, position, path}) do
+        :ok -> {:ok, read}
+        {:error, {:already_started, pid}} -> kept(pid)
+        {:error, reason} -> {:error, reason}
+      end
+    end
   end
+
+  # A tail another request started meanwhile can start after this read.
+  defp kept(pid), do: if(keep(pid) == :gone, do: {:error, :tail_ending}, else: {:ok, nil})
 
   defp child(scope, args) do
     case DynamicSupervisor.start_child(tails(scope), {__MODULE__, args}) do
@@ -92,9 +117,12 @@ defmodule FermixCore.Coding.Executor.Tail do
     end
   end
 
-  # A tail still listed can be on its way out, and then answers no renewal.
-  defp keep(pid) do
-    GenServer.call(pid, :renew)
+  # `:waited` from a tail that has yet to start again after a Fermix turn.
+  defp keep(pid), do: call(pid, :renew)
+
+  # A tail still listed can be on its way out, and then answers nothing.
+  defp call(pid, message) do
+    GenServer.call(pid, message)
   catch
     :exit, {_, {GenServer, :call, _}} -> :gone
   end
@@ -136,8 +164,16 @@ defmodule FermixCore.Coding.Executor.Tail do
   def handle_cast(:close, state), do: {:stop, :normal, state}
 
   @impl true
-  def handle_call(:renew, _from, state),
-    do: {:reply, :ok, %{state | until: state.now.() + @lease_ms}}
+  def handle_call(:renew, _from, state) do
+    waited? = state.paused and not Live.active?(state.scope, state.task.task_id)
+    reply = if waited?, do: :waited, else: :ok
+    {:reply, reply, %{state | until: state.now.() + @lease_ms}}
+  end
+
+  def handle_call({:start, position}, _from, state) do
+    {:ok, next} = took(state, :resume, {:ok, position})
+    {:reply, :ok, next}
+  end
 
   def handle_call({:view, after_seq}, _from, state) do
     view = %{state.scope.client => state.stream, cards: %{}, r: %{turn_id: nil}}
@@ -199,7 +235,10 @@ defmodule FermixCore.Coding.Executor.Tail do
     %{state | reading: {pid, monitor, kind}}
   end
 
-  defp fetch(:resume, task, client, _position, opts), do: History.anchor(task, client, opts)
+  defp fetch(:resume, task, client, _position, opts) do
+    with {:ok, position, _path, _read} <- History.anchor(task, client, opts), do: {:ok, position}
+  end
+
   defp fetch(:read, task, client, position, opts), do: History.since(task, client, position, opts)
 
   defp hand(tail, kind, result) do
@@ -209,9 +248,13 @@ defmodule FermixCore.Coding.Executor.Tail do
     :exit, {_, {GenServer, :call, _}} -> :ok
   end
 
+  # Started again already, before the page its app then read: a place found
+  # since can be past what that page holds.
+  defp took(%{paused: false} = state, :resume, _found), do: {:ok, state}
+
   # A Fermix turn wrote the session meanwhile and the app reads its
   # history again: start after the end, and send any older position to it.
-  defp took(state, :resume, {:ok, position, _path}) do
+  defp took(state, :resume, {:ok, position}) do
     stream = %{state.stream | floor: state.stream.seq, items: []}
     {:ok, %{state | position: position, stream: stream, paused: false}}
   end

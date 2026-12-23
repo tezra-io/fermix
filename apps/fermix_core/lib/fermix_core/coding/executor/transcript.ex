@@ -12,6 +12,7 @@ defmodule FermixCore.Coding.Executor.Transcript do
   its own prompt, and then none is named, never an earlier one.
   """
   alias FermixCoding.Items
+  alias FermixCore.Coding.Executor.LineReader
   alias FermixCore.Coding.Executor.Title
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Sandbox.PathPolicy
@@ -20,6 +21,9 @@ defmodule FermixCore.Coding.Executor.Transcript do
   # more than the pictures of one message.
   @opening_windows 512
   @filename ~r/\A[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\.jsonl\z/
+  # How far back the prompt that opened a turn is looked for: a turn longer
+  # than 64 MiB is one in hundreds of the longest sessions'.
+  @turn_bytes 67_108_864
   @helper_meta ~r/\Aagent-(a[0-9a-f]{16})\.meta\.json\z/
   @spec name?(String.t()) :: boolean()
   def name?(name) when is_binary(name), do: Regex.match?(@filename, name)
@@ -267,6 +271,75 @@ defmodule FermixCore.Coding.Executor.Transcript do
     |> then(&if is_binary(&1), do: &1)
   end
 
+  @typedoc """
+  The turn a place is in: the ID of the prompt that opened it, and `from`,
+  how far back that holds. `asked` is a command after it, the last thing the
+  transcript holds before the place, which a reply can still answer.
+  """
+  @type turn :: %{from: LineReader.place(), id: String.t() | nil, asked: LineReader.line() | nil}
+
+  @doc """
+  The turn a place in session `id`'s transcript is in. `answered?` is what
+  `opens/2` said of the row after it, false at the end. The turn has no ID
+  past a line no read can take, which can have opened one, at the start of the
+  file and after 64 MiB.
+  """
+  @spec turn_before(:file.fd(), LineReader.place(), String.t(), boolean()) ::
+          {:ok, turn()} | {:error, :history_unavailable}
+  def turn_before(fd, at, id, answered?)
+      when is_integer(at) and at >= 0 and is_binary(id) and is_boolean(answered?) do
+    seen = %{answered?: answered?, asked: nil, open?: not answered?}
+
+    case LineReader.back(fd, at, @turn_bytes, seen, &look(&1, &2, id)) do
+      {:halt, turn} -> {:ok, turn}
+      {:start, seen} -> {:ok, %{from: 0, id: nil, asked: seen.asked}}
+      {:more, place, seen} -> {:ok, %{from: place, id: nil, asked: seen.asked}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp look({:long, stop}, seen, _id), do: {:halt, %{from: stop, id: nil, asked: seen.asked}}
+
+  # Only a line that can open a turn, or answer a command, is decoded. The
+  # rest of a long turn, its results above all, is told by its bytes, and need
+  # only look like a record.
+  defp look({start, _stop, line} = place, seen, id) do
+    cond do
+      said?(line) or (not seen.answered? and answer?(line)) ->
+        looked(Jason.decode(line), place, seen, id)
+
+      record?(line) ->
+        {:cont, seen}
+
+      true ->
+        {:halt, %{from: start, id: nil, asked: seen.asked}}
+    end
+  end
+
+  defp looked({:ok, %{"sessionId" => id} = row}, {start, _stop, _line} = place, seen, id) do
+    {opens?, answered?} = opens(row, seen.answered?)
+    asked = if seen.open? and prompt?(row) and not opens?, do: place, else: seen.asked
+    met? = prompt?(row) or reply?(row) or report?(row)
+
+    if opens?,
+      do: {:halt, %{from: start, id: row["uuid"], asked: seen.asked}},
+      else: {:cont, %{answered?: answered?, asked: asked, open?: seen.open? and not met?}}
+  end
+
+  defp looked({:ok, _row}, _place, seen, _id), do: {:cont, seen}
+
+  defp looked({:error, _reason}, {start, _stop, _line}, seen, _id),
+    do: {:halt, %{from: start, id: nil, asked: seen.asked}}
+
+  defp said?(line) do
+    has?(line, ~s("user")) and
+      (has?(line, ~s("text")) or not has?(line, ~s("type":"tool_result")))
+  end
+
+  defp answer?(line), do: has?(line, ~s("assistant"))
+  defp has?(line, text), do: :binary.match(line, text) != :nomatch
+  defp record?(line), do: String.starts_with?(line, "{") and String.ends_with?(line, "}")
+
   @doc """
   A helper's own transcript beside its session's. Claude Code keeps each in
   `<session>/subagents/agent-<id>.jsonl`, with a meta file naming the call
@@ -364,7 +437,9 @@ defmodule FermixCore.Coding.Executor.Transcript do
     end
   end
 
-  defp model(rows) do
+  @doc "The model that wrote the first of `rows` that a model wrote."
+  @spec model([map()]) :: String.t() | nil
+  def model(rows) when is_list(rows) do
     Enum.find_value(rows, fn
       %{"message" => %{"model" => value}} = row when is_binary(value) ->
         if not Items.synthetic?(row), do: label(value)

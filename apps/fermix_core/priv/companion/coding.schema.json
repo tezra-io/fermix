@@ -2329,7 +2329,8 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "items"
+        "items",
+        "turns"
       ],
       "properties": {
         "items": {
@@ -2352,6 +2353,95 @@
         },
         "task_id": {
           "type": "string"
+        },
+        "turns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/coding_history_turn"
+          }
+        }
+      }
+    },
+    "coding_history_turn": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "turn_ref",
+        "model_label",
+        "status",
+        "failure",
+        "started_at",
+        "ended_at"
+      ],
+      "properties": {
+        "turn_ref": {
+          "type": "string"
+        },
+        "model_label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "status": {
+          "anyOf": [
+            {
+              "enum": [
+                "completed",
+                "failed",
+                "stopped",
+                "unknown",
+                "observed"
+              ]
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/coding_failure"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "ended_at": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
         }
       }
     },
@@ -3114,6 +3204,21 @@
         },
         "git": {
           "$ref": "#/$defs/coding_git"
+        },
+        "history": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/coding_history_result"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "history_error": {
+          "$ref": "#/$defs/coding_error_code"
         }
       }
     },
@@ -6865,6 +6970,9 @@
         },
         "limit": {
           "$ref": "#/$defs/limit"
+        },
+        "history": {
+          "type": "boolean"
         }
       },
       "required": [

@@ -14,6 +14,7 @@ defmodule FermixCore.Coding.Store.Catalog do
   alias FermixCore.Coding.Store.ModelLabels
   alias FermixCore.Coding.Store.NativeOutcomes
   alias FermixCore.Coding.Store.Pages
+  alias FermixCore.Coding.Store.Segments
   alias FermixCore.Coding.Store.Spec
   alias FermixCore.StoreSql, as: DB
 
@@ -441,6 +442,13 @@ defmodule FermixCore.Coding.Store.Catalog do
 
       {:ok, %{turns: worded(turns), task_id: task.task_id, revision: task.revision}}
     end
+  end
+
+  # What a history page says of the turns its items ran in.
+  def execute(conn, {:turns, task, turns})
+      when is_map(task) and is_list(turns) and length(turns) <= 50 do
+    with {:ok, found} <- Segments.turns(conn, task, turns),
+         do: {:ok, found |> worded() |> Enum.map(&Map.delete(&1, :failure_message))}
   end
 
   # A session's time is when it last did something. A pin, a name, an

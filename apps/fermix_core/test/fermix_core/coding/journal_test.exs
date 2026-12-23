@@ -11,6 +11,7 @@ defmodule FermixCore.Coding.JournalTest do
   alias FermixCore.Coding.Home.Cutover
   alias FermixCore.Coding.Home.Sync
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.Segments
   alias FermixCore.Coding.Telemetry
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.Workspace
@@ -343,6 +344,46 @@ defmodule FermixCore.Coding.JournalTest do
     assert details.(nil, 1) == [{2, "failed"}]
     assert details.(2, 10) == [{1, "completed"}]
     assert details.(1, 10) == []
+  end
+
+  test "a page's turns say what this computer knows of each, in the page's order", ctx do
+    ref = &Segments.reference("task", &1)
+    task = %{task_id: "task", agent: "codex"}
+
+    turns = fn asked ->
+      asked = for {native, model} <- asked, do: %{turn_ref: ref.(native), model: model}
+      assert {:ok, turns} = machine(ctx, {:catalog, {:turns, task, asked}})
+      turns
+    end
+
+    labels = %{"orchard-large" => "Orchard Large", "orchard-small" => "Orchard Small"}
+    assert {:ok, _} = machine(ctx, {:catalog, {:model_labels, "codex", labels}})
+    running = native_turn(ctx, ctx.claim, "one", "orchard-large")
+
+    # A running turn has begun and has no outcome; of a turn outside Fermix
+    # that no scan saw, only the transcript's own model is known.
+    assert [unseen, silent, began] =
+             turns.([{"none", "orchard-small"}, {"nobody", nil}, {"one", "orchard-small"}])
+
+    unknown = %{status: nil, failure: nil, started_at: nil, ended_at: nil}
+    assert unseen == Map.merge(unknown, %{turn_ref: ref.("none"), model_label: "Orchard Small"})
+    assert silent == Map.merge(unknown, %{turn_ref: ref.("nobody"), model_label: nil})
+    one = ref.("one")
+
+    assert %{turn_ref: ^one, model_label: "Orchard Large", status: nil, ended_at: nil} = began
+    assert is_integer(began.started_at) and began.failure == nil
+
+    settled(ctx, Map.put(running, :failure, "signed_out"), "failed")
+
+    assert {:ok, %{turns: [entry]}} =
+             machine(ctx, {:catalog, {:details, Map.put(task, :revision, 1), nil, 10}})
+
+    assert [ended] = turns.([{"one", nil}])
+    assert ended.status == "failed" and ended.failure == "signed_out"
+    shared = [:turn_ref, :status, :failure, :started_at, :ended_at]
+    assert Map.take(ended, shared) == Map.take(entry, shared)
+    assert ended.model_label == entry.observed_model_label
+    assert turns.([]) == []
   end
 
   @session "5f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f"

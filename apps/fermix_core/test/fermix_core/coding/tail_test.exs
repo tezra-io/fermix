@@ -49,7 +49,7 @@ defmodule FermixCore.Coding.TailTest do
 
   test "an open session's new lines reach its live view as history shows them, and wake the app",
        ctx do
-    assert :ok = Tail.open(ctx.scope, ctx.task, ctx.opts)
+    assert {:ok, _} = Tail.open(ctx.scope, ctx.task, ctx.opts)
     tail = tail(ctx)
     assert {:ok, %{items: [], seq: 0, resync: false}} = Tail.view(ctx.scope, "t1", 0)
 
@@ -67,12 +67,12 @@ defmodule FermixCore.Coding.TailTest do
 
     tick(tail)
     refute_received {:coding_tail, _, _, _, _}
-    assert :ok = Tail.open(ctx.scope, ctx.task, ctx.opts)
+    assert {:ok, _} = Tail.open(ctx.scope, ctx.task, ctx.opts)
     assert tail(ctx) == tail
   end
 
   test "a message typed in the other app reaches the live view as history names it", ctx do
-    assert :ok = Tail.open(ctx.scope, ctx.task, ctx.opts)
+    assert {:ok, _} = Tail.open(ctx.scope, ctx.task, ctx.opts)
     tail = tail(ctx)
 
     File.write!(ctx.path, row("u2", %{type: "user", message: %{content: "Now the tax column"}}), [
@@ -89,7 +89,7 @@ defmodule FermixCore.Coding.TailTest do
   end
 
   test "while Fermix runs a turn the tail waits, then starts again after the turn's lines", ctx do
-    assert :ok = Tail.open(ctx.scope, ctx.task, ctx.opts)
+    assert {:ok, _} = Tail.open(ctx.scope, ctx.task, ctx.opts)
     tail = tail(ctx)
     File.write!(ctx.path, row("a1", reply("Before")), [:append])
     tick(tail)
@@ -115,9 +115,41 @@ defmodule FermixCore.Coding.TailTest do
     assert {:ok, %{items: [%{"text" => "After"}], seq: 2}} = Tail.view(ctx.scope, "t1", 1)
   end
 
+  # The app reads its history again after a Fermix turn. The tail starts before
+  # that page is read, so a place it was finding meanwhile is past what the page
+  # holds.
+  test "a tail its app starts again keeps that place, whatever it finds later", ctx do
+    assert :none = Tail.resume(ctx.scope, ctx.task, ctx.opts)
+    assert {:ok, _} = Tail.open(ctx.scope, ctx.task, ctx.opts)
+    assert {:ok, nil} = Tail.resume(ctx.scope, ctx.task, ctx.opts)
+    tail = tail(ctx)
+
+    turn = start_supervised!(Supervisor.child_spec({Agent, fn -> :ok end}, id: :turn))
+    key = {"home", "lab", "main", "t1"}
+    Agent.get(turn, fn _ -> Registry.register(ctx.active, key, nil) end)
+    tick(tail)
+    # The turn still runs: what it writes is in its own live view.
+    assert {:ok, nil} = Tail.resume(ctx.scope, ctx.task, ctx.opts)
+    File.write!(ctx.path, row("a1", reply("Fermix's own turn")), [:append])
+    Agent.get(turn, fn _ -> Registry.unregister(ctx.active, key) end)
+
+    assert {:ok, {:turn, _} = read} = Tail.resume(ctx.scope, ctx.task, ctx.opts)
+    opts = Keyword.put(ctx.opts, :read, read)
+    assert {:ok, %{items: page}} = History.page(ctx.task, :desktop, %{}, opts)
+    assert List.last(page).text == "Fermix's own turn"
+
+    File.write!(ctx.path, row("a2", reply("After the page")), [:append])
+    assert {:ok, later, _path, _read} = History.anchor(ctx.task, :desktop, ctx.opts)
+    late = {self(), Process.monitor(self()), :resume}
+    :sys.replace_state(tail, &%{&1 | reading: late})
+    assert :ok = GenServer.call(tail, {:read, :resume, {:ok, later}})
+    tick(tail)
+    assert {:ok, %{items: [%{"text" => "After the page"}]}} = Tail.view(ctx.scope, "t1", 0)
+  end
+
   test "Close or ten minutes without a read end the tail, and only the lapse tells the app",
        ctx do
-    assert :ok = Tail.open(ctx.scope, ctx.task, ctx.opts)
+    assert {:ok, _} = Tail.open(ctx.scope, ctx.task, ctx.opts)
     tail = tail(ctx)
     ref = Process.monitor(tail)
     assert Tail.kept?(ctx.scope, "t1")
@@ -139,7 +171,7 @@ defmodule FermixCore.Coding.TailTest do
     refute Tail.kept?(ctx.scope, "t1")
     assert {:ok, %{items: [], seq: 0, resync: true}} = Tail.view(ctx.scope, "t1", 3)
 
-    assert :ok = Tail.open(ctx.scope, ctx.task, ctx.opts)
+    assert {:ok, _} = Tail.open(ctx.scope, ctx.task, ctx.opts)
     again = tail(ctx)
     ref = Process.monitor(again)
     :ok = Tail.close(ctx.scope, "t1")
@@ -149,8 +181,8 @@ defmodule FermixCore.Coding.TailTest do
 
   test "each connection of one app follows its own tail, and hears only of its own", ctx do
     other = %{ctx.scope | stream: "conn-2"}
-    assert :ok = Tail.open(ctx.scope, ctx.task, ctx.opts)
-    assert :ok = Tail.open(other, ctx.task, ctx.opts)
+    assert {:ok, _} = Tail.open(ctx.scope, ctx.task, ctx.opts)
+    assert {:ok, _} = Tail.open(other, ctx.task, ctx.opts)
     tail = tail(ctx)
 
     [{second, _}] =
@@ -180,7 +212,7 @@ defmodule FermixCore.Coding.TailTest do
 
   @tag :capture_log
   test "a tail that can no longer read its session ends and tells the app", ctx do
-    assert :ok = Tail.open(ctx.scope, ctx.task, ctx.opts)
+    assert {:ok, _} = Tail.open(ctx.scope, ctx.task, ctx.opts)
     tail = tail(ctx)
     ref = Process.monitor(tail)
     File.rename!(ctx.path, ctx.path <> ".moved")
@@ -212,7 +244,7 @@ defmodule FermixCore.Coding.TailTest do
     }
 
     turns.([asked, said])
-    assert :ok = Tail.open(ctx.scope, task, opts)
+    assert {:ok, _} = Tail.open(ctx.scope, task, opts)
     tail = tail(ctx)
     tick(tail)
     assert {:ok, %{items: [], seq: 0}} = Tail.view(ctx.scope, "t1", 0)
@@ -242,7 +274,7 @@ defmodule FermixCore.Coding.TailTest do
     said = %{"type" => "agentMessage", "id" => "m1", "text" => "Counted"}
 
     turns.([asked])
-    assert :ok = Tail.open(ctx.scope, task, opts)
+    assert {:ok, _} = Tail.open(ctx.scope, task, opts)
     tail = tail(ctx)
 
     turns.([asked, started])
@@ -274,7 +306,7 @@ defmodule FermixCore.Coding.TailTest do
     asked = asked()
     said = %{"type" => "agentMessage", "id" => "m1", "text" => "Counting"}
     turns.([asked])
-    assert :ok = Tail.open(ctx.scope, task, opts)
+    assert {:ok, _} = Tail.open(ctx.scope, task, opts)
     tail = tail(ctx)
     turns.([asked, said])
     tick(tail)
@@ -287,7 +319,7 @@ defmodule FermixCore.Coding.TailTest do
     send(tail, {:tick, token})
 
     assert {:ok, %{items: [%{"kind" => "reply"}], seq: 1}} = Tail.view(ctx.scope, "t1", 0)
-    assert :ok = Tail.open(ctx.scope, task, opts)
+    assert {:ok, _} = Tail.open(ctx.scope, task, opts)
     assert tail(ctx) == tail
     assert {reader, _monitor, :read} = :sys.get_state(tail).reading
 

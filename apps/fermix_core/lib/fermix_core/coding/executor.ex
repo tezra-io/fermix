@@ -32,6 +32,54 @@ defmodule FermixCore.Coding.Executor do
   @spec_requests Protocol.subset!(~w(coding_spec_files coding_spec_read coding_approve_spec))
   @controls Protocol.subset!(~w(coding_steer coding_rule_preview coding_answer))
 
+  # What a session's reply says of its row.
+  @opened [
+    :task_id,
+    :revision,
+    :title,
+    :folder_id,
+    :folder_revision,
+    :folder_name,
+    :project_id,
+    :selected_model,
+    :selected_model_label,
+    :model_state,
+    :effective_model,
+    :effective_model_label,
+    :active_turn_id,
+    :active_agent,
+    :observed_at,
+    :updated_at,
+    :last_result,
+    :children,
+    :configuration_pending,
+    :restriction,
+    :allowed_actions,
+    :needs_input,
+    :agent,
+    :model,
+    :model_label,
+    :mode,
+    :effective,
+    :failure,
+    :vendor_message,
+    :observed_model,
+    :observed_model_label,
+    :started_at,
+    :last_activity,
+    :ended_at,
+    :notify_when_finished,
+    :source_task,
+    :source_revision,
+    :spec_id,
+    :purpose,
+    :holder,
+    :activity,
+    :git
+  ]
+  # What a line keeps for the envelope and the home's own facts about a row.
+  @envelope_bytes 16_384
+
   @spec call(map(), map()) :: {:ok, map()} | {:error, term()}
   def call(scope, %{"type" => "coding_continue"}) do
     with {:ok, agents} <- activate(scope, ~w(codex claude)) do
@@ -124,8 +172,8 @@ defmodule FermixCore.Coding.Executor do
   def call(scope, %{"type" => "coding_history", "task_id" => id} = request) do
     with {:ok, task} <- task(scope, id), {:ok, context} <- Reference.context(scope, task) do
       :ok = shown(scope, task, &Shown.renew/3)
-      :ok = Tail.renew(scope, id)
-      History.page(task, scope.client, request, history_opts(scope, context))
+      opts = history_opts(scope, context)
+      page(scope, task, request, Keyword.put(opts, :read, followed(scope, task, request, opts)))
     end
   end
 
@@ -133,68 +181,20 @@ defmodule FermixCore.Coding.Executor do
     with {:ok, t} <- task(scope, id), do: NativeOutcomes.notify(scope, t, req)
   end
 
-  def call(scope, %{"type" => "coding_open", "task_id" => id}) do
+  # The live view or the tail begins before the history page is read, so what
+  # is written meanwhile is on the page, in what follows it, or in both.
+  def call(scope, %{"type" => "coding_open", "task_id" => id} = req) do
     with {:ok, task} <- task(scope, id),
          {:ok, activity} <- live(scope, id, 0) do
       # The open shows the kept Git state and asks for a new read, whose
       # change, if any, reaches the row; it never waits on Git.
       _asked = Changes.refresh(scope, task)
-
-      view =
-        Map.take(task, [
-          :task_id,
-          :revision,
-          :title,
-          :folder_id,
-          :folder_revision,
-          :folder_name,
-          :project_id,
-          :selected_model,
-          :selected_model_label,
-          :model_state,
-          :effective_model,
-          :effective_model_label,
-          :active_turn_id,
-          :active_agent,
-          :observed_at,
-          :updated_at,
-          :last_result,
-          :children,
-          :configuration_pending,
-          :restriction,
-          :allowed_actions,
-          :needs_input,
-          :agent,
-          :model,
-          :model_label,
-          :mode,
-          :effective,
-          :failure,
-          :vendor_message,
-          :observed_model,
-          :observed_model_label,
-          :started_at,
-          :last_activity,
-          :ended_at,
-          :notify_when_finished,
-          :source_task,
-          :source_revision,
-          :spec_id,
-          :purpose,
-          :holder,
-          :activity,
-          :git
-        ])
-
       :ok = shown(scope, task, &Shown.open/3)
-      failure = Protocol.failure(view.failure)
-
-      view =
-        Map.merge(view, %{failure: failure, failure_message: Protocol.failure_message(failure)})
-
-      view = if tailed(scope, task), do: Map.put(view, :tail, true), else: view
+      {tail, read} = tailed(scope, task)
+      view = if tail, do: Map.put(opened(task), :tail, true), else: opened(task)
       activity = Map.reject(activity, fn {_, v} -> is_nil(v) end)
-      {:ok, Map.merge(view, activity) |> Map.put(:executor_id, scope.executor_id)}
+      view = view |> Map.merge(activity) |> Map.put(:executor_id, scope.executor_id)
+      {:ok, if(req["history"], do: with_history(view, scope, task, req, read), else: view)}
     end
   end
 
@@ -283,6 +283,12 @@ defmodule FermixCore.Coding.Executor do
     with {:ok, task} <- catalog(scope, {:open, scope, id}),
          :ok <- Folders.recheck(task, scope, scope.opts),
          do: {:ok, task}
+  end
+
+  defp opened(task) do
+    view = Map.take(task, @opened)
+    failure = Protocol.failure(view.failure)
+    Map.merge(view, %{failure: failure, failure_message: Protocol.failure_message(failure)})
   end
 
   defp observation(scope, %{coverage: []} = page),
@@ -399,19 +405,67 @@ defmodule FermixCore.Coding.Executor do
   end
 
   # New items of a session reach the app on coding_live while it has the
-  # session open. Without a tail, the app reads history again instead.
+  # session open. Without a tail, the app reads history again instead. What
+  # the tail read to start is for the page read after it.
   defp tailed(scope, %{agent: agent} = task) when agent in ["claude", "codex"] do
     with {:ok, context} <- Reference.context(scope, task),
-         :ok <- Tail.open(scope, task, history_opts(scope, context)) do
-      true
+         {:ok, read} <- Tail.open(scope, task, history_opts(scope, context)) do
+      {true, read}
     else
       {:error, reason} ->
         Logger.debug("Code does not follow this session's new items: #{inspect(reason)}")
-        false
+        {false, nil}
     end
   end
 
-  defp tailed(_scope, _task), do: false
+  defp tailed(_scope, _task), do: {false, nil}
+
+  # The newest page of a session follows its tail; any other keeps the tail.
+  defp followed(scope, task, request, opts) do
+    with nil <- request["cursor"] || request["subagent"],
+         {:ok, read} <- Tail.resume(scope, task, opts) do
+      read
+    else
+      {:error, reason} ->
+        Logger.debug("Code's tail of this session has yet to start again: #{inspect(reason)}")
+        nil
+
+      _older_or_none ->
+        :ok = Tail.renew(scope, task.task_id)
+        nil
+    end
+  end
+
+  defp page(scope, task, request, opts) do
+    with {:ok, page} <- History.page(task, scope.client, request, opts),
+         {:ok, turns} <- catalog(scope, {:turns, task, page.turns}),
+         do: {:ok, %{page | turns: turns}}
+  end
+
+  # A page that cannot be read never refuses the open.
+  defp with_history(view, scope, task, req, read) do
+    if "history" in task.allowed_actions do
+      with {:ok, context} <- Reference.context(scope, task),
+           opts = Keyword.put(history_opts(scope, context), :read, read),
+           {:ok, page} <- page(scope, task, Map.take(req, ["limit"]), opts),
+           {:ok, view} <- fitting(Map.put(view, :history, page)) do
+        view
+      else
+        {:error, reason} ->
+          Map.merge(view, %{history: nil, history_error: Protocol.error(nil, reason).code})
+      end
+    else
+      Map.put(view, :history, nil)
+    end
+  end
+
+  # A long turn's live view and a long item on the page can pass one line
+  # together. The app then asks for the page alone.
+  defp fitting(view) do
+    if byte_size(Jason.encode!(view)) <= Protocol.line_bytes() - @envelope_bytes,
+      do: {:ok, view},
+      else: {:error, :frame_too_large}
+  end
 
   defp history_opts(scope, context) do
     scope.opts

@@ -5,6 +5,8 @@ defmodule FermixCore.Coding.HistoryTest do
   alias FermixCore.Coding.Executor.History
   alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Harness.MachineStore
+  alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
 
   @id "70000000-0000-4000-8000-000000000001"
@@ -432,9 +434,18 @@ defmodule FermixCore.Coding.HistoryTest do
              History.page(ctx.task, :desktop, %{}, ctx.opts)
 
     first = Map.put(helper, "limit", 1)
-    assert {:ok, %{next_cursor: cursor}} = History.page(ctx.task, :phone, first, ctx.opts)
-    next = Map.put(first, "cursor", cursor)
-    assert {:ok, %{items: [%{kind: "command"}]}} = History.page(ctx.task, :phone, next, ctx.opts)
+
+    assert {:ok, %{items: [%{kind: "reply"}], next_cursor: cursor, turns: []}} =
+             History.page(ctx.task, :phone, first, ctx.opts)
+
+    # No turn is looked for.
+    assert {[_one], {:ok, _}} = reads(ctx, first)
+    next = %{"subagent" => "toolu_helper", "cursor" => cursor}
+
+    assert {:ok, %{items: before, next_cursor: nil, turns: []}} =
+             History.page(ctx.task, :phone, next, ctx.opts)
+
+    assert ["user", "command", "tool_result"] = Enum.map(before, & &1.kind)
     assert {:error, :stale_page} = History.page(ctx.task, :phone, %{"cursor" => cursor}, ctx.opts)
 
     assert {:error, :stale_page} =
@@ -447,7 +458,7 @@ defmodule FermixCore.Coding.HistoryTest do
              History.page(ctx.task, :phone, %{"subagent" => "toolu_missing"}, ctx.opts)
   end
 
-  test "a Codex helper's history is its own thread among its session's, read from its ask" do
+  test "a Codex helper's history is its own thread among its session's, newest turns first" do
     home = SafeRm.make_tmp_dir!("code-helper")
     on_exit(fn -> SafeRm.rm_rf!(home) end)
     child = %{"id" => "child-1", "parentThreadId" => "parent-thread"}
@@ -467,8 +478,6 @@ defmodule FermixCore.Coding.HistoryTest do
 
     later = %{"id" => "turn-2", "items" => [said.("u2", "Now the folders")]}
     list = Jason.encode!(%{"data" => [elsewhere, child], "nextCursor" => nil})
-    # Codex lists turns in the direction asked, newest first by default.
-    oldest = Jason.encode!(%{"data" => [first, later], "nextCursor" => nil})
     newest = Jason.encode!(%{"data" => [later, first], "nextCursor" => nil})
     stub = Path.join(home, "codex")
 
@@ -490,12 +499,7 @@ defmodule FermixCore.Coding.HistoryTest do
             *) echo '{"id":4,"error":{"code":-32600,"message":"thread/list.parentThreadId requires experimentalApi capability"}}' ;;
           esac
           ;;
-        *'"thread/turns/list"'*)
-          case "$line" in
-            *'"sortDirection":"asc"'*) echo '{"id":3,"result":#{oldest}}' ;;
-            *) echo '{"id":3,"result":#{newest}}' ;;
-          esac
-          ;;
+        *'"thread/turns/list"'*) echo '{"id":3,"result":#{newest}}' ;;
         *) exit 1 ;;
       esac
     done
@@ -536,7 +540,16 @@ defmodule FermixCore.Coding.HistoryTest do
     assert %{"method" => "thread/turns/list", "params" => %{"threadId" => "child-1"} = params} =
              read
 
-    assert params["sortDirection"] == "asc"
+    assert params["sortDirection"] == "desc"
+
+    # The newest of its items, then the ones before.
+    newest = Map.put(helper, "limit", 2)
+
+    assert {:ok, %{items: [%{item_id: "c1"}, %{text: "Now the folders"}], next_cursor: cursor}} =
+             History.page(task, :desktop, newest, opts)
+
+    assert {:ok, %{items: [%{text: "Count the files"}, %{text: "Counting"}], next_cursor: nil}} =
+             History.page(task, :desktop, Map.put(helper, "cursor", cursor), opts)
 
     assert {:error, :history_unavailable} =
              History.page(
@@ -731,7 +744,8 @@ defmodule FermixCore.Coding.HistoryTest do
     rows = [
       %{type: "user", uuid: "user-1", message: %{content: "Question"}},
       %{type: "assistant", uuid: "reply-1", parentUuid: "user-1", message: %{content: "Answer"}},
-      %{type: "user", uuid: "user-2", parentUuid: "reply-1", message: %{content: "Follow-up"}}
+      %{type: "user", uuid: "user-2", parentUuid: "reply-1", message: %{content: "Follow-up"}},
+      %{type: "assistant", uuid: "reply-2", parentUuid: "user-2", message: %{content: "Sure"}}
     ]
 
     body =
@@ -740,11 +754,14 @@ defmodule FermixCore.Coding.HistoryTest do
     File.write!(ctx.task.source_path, body)
     opts = ctx.opts
 
-    assert {:ok, %{items: [%{turn_ref: key}], next_cursor: cursor}} =
+    # The reply names its turn before the page with the turn's message is read.
+    assert {:ok, %{items: [%{text: "Sure", turn_ref: next}], next_cursor: cursor}} =
              History.page(ctx.task, :phone, %{"limit" => 1}, opts)
 
-    assert {:ok, %{items: [%{turn_ref: ^key}, %{turn_ref: next}]}} =
+    assert {:ok, %{items: older, next_cursor: nil}} =
              History.page(ctx.task, :phone, %{"cursor" => cursor}, opts)
+
+    assert [%{turn_ref: key}, %{turn_ref: key}, %{text: "Follow-up", turn_ref: ^next}] = older
 
     refute key == next
     refute inspect([key, next]) =~ "user-"
@@ -1094,6 +1111,15 @@ defmodule FermixCore.Coding.HistoryTest do
       }
     ]
 
+    # Claude Code names the model on each of its rows.
+    written_by = fn
+      %{type: "assistant", message: message} = row ->
+        %{row | message: Map.put_new(message, :model, "meadow-4-9")}
+
+      row ->
+        row
+    end
+
     # A second turn: the owner denies a command and a helper, then stops the
     # command that runs.
     asks = fn row, call -> %{type: "assistant", uuid: row, message: %{content: [call]}} end
@@ -1125,11 +1151,260 @@ defmodule FermixCore.Coding.HistoryTest do
     ]
 
     line = &(Jason.encode!(Map.merge(&1, %{sessionId: @id, cwd: "/project"})) <> "\n")
-    lines = &Enum.map_join(&1, "", line)
+    lines = &Enum.map_join(&1, "", fn row -> line.(written_by.(row)) end)
     File.write!(task.source_path, lines.(rows) <> "{broken\n" <> lines.(second))
     opts = Keyword.put(ctx.opts, :copies, "/copies")
-    assert {:ok, %{items: items}} = History.page(task, :desktop, %{}, opts)
+    assert {:ok, %{items: items, turns: turns}} = History.page(task, :desktop, %{}, opts)
     assert golden["result"]["items"] == items |> Jason.encode!() |> Jason.decode!()
+
+    # Two turns a terminal ran, which this computer has no record of.
+    store = CodingStore.start!()
+    catalog = &MachineStore.operation({:catalog, &1}, server: store)
+    assert {:ok, 0} = catalog.({:model_labels, "claude", %{"meadow-4-9" => "Meadow 4.9"}})
+    assert {:ok, named} = catalog.({:turns, task, turns})
+    assert golden["result"]["turns"] == named |> Jason.encode!() |> Jason.decode!()
+  end
+
+  # The rows Claude Code writes for a command it runs itself, one its shell
+  # runs, and one Claude answers, between turns of the owner's.
+  test "a command is the owner's message, and a turn only when Claude answers it", ctx do
+    user = &row(&1, %{type: "user", message: %{content: &2}})
+    tag = &"<#{&1}>#{&2}</#{&1}>"
+
+    ask = fn id, name, args ->
+      parts = [{"command-name", name}, {"command-message", "x"}, {"command-args", args}]
+      user.(id, Enum.map_join(parts, "\n   ", fn {part, text} -> tag.(part, text) end))
+    end
+
+    File.write!(ctx.task.source_path, [
+      user.("u1", "Count the crates"),
+      row("a1", assistant_body("Twelve")),
+      ask.("c1", "/shelf", " "),
+      user.("o1", tag.("local-command-stdout", "Shelf set")),
+      user.("u2", "And the baskets"),
+      row("a2", assistant_body("Six")),
+      user.("b1", tag.("bash-input", "ls")),
+      user.("b2", tag.("bash-stdout", "crates") <> tag.("bash-stderr", "")),
+      ask.("c2", "/orchard", "north side"),
+      row("a3", assistant_body("Two rows"))
+    ])
+
+    assert {:ok, %{items: items, turns: turns}} = History.page(ctx.task, :phone, %{}, ctx.opts)
+
+    assert Enum.map(items, & &1.text) ==
+             ["Count the crates", "Twelve", "/shelf", "And the baskets", "Six", "! ls"] ++
+               ["/orchard north side", "Two rows"]
+
+    [first, first, nil, second, second, nil, third, third] = Enum.map(items, & &1[:turn_ref])
+    assert Enum.map(turns, & &1.turn_ref) == [first, second, third]
+    refute Enum.any?(items, &(is_map_key(&1, :turn_ref) and is_nil(&1.turn_ref)))
+
+    # Whatever row a page ends at, the cursor says whether an answer follows.
+    for limit <- 1..4,
+        do: assert(ctx |> pages(%{"limit" => limit}) |> Enum.concat() == items, "limit #{limit}")
+  end
+
+  # The app follows a session its owner uses in a terminal: a command shows as
+  # it is run, outside any turn, and again as the message of its turn once
+  # Claude answers it, whether a tail read it or the page did.
+  test "a command a tail read or started after joins its turn as Claude answers it", ctx do
+    path = ctx.task.source_path
+    ask = row("c1", %{type: "user", message: %{content: "<command-name>/orchard</command-name>"}})
+    answer = row("a2", assistant_body("Two rows"))
+    File.write!(path, row("u1", %{type: "user", message: %{content: "Count the crates"}}))
+    {:ok, at, _, _} = History.anchor(ctx.task, :phone, ctx.opts)
+
+    File.write!(path, ask, [:append])
+    assert {:ok, [waiting], next} = History.since(ctx.task, :phone, at, ctx.opts)
+    assert %{kind: "user", text: "/orchard", item_id: id} = waiting
+    refute Map.has_key?(waiting, :turn_ref)
+    {:ok, started_after, _, read} = History.anchor(ctx.task, :phone, ctx.opts)
+
+    File.write!(path, answer, [:append])
+
+    for from <- [next, started_after] do
+      assert {:ok, [asked, reply], {_, %{turn: turn, asked: nil}}} =
+               History.since(ctx.task, :phone, from, ctx.opts)
+
+      assert %{item_id: ^id, turn_ref: ^turn} = asked
+      assert %{text: "Two rows", turn_ref: ^turn} = reply
+    end
+
+    # The page after that anchor holds the answer, in the command's turn too.
+    assert {:ok, %{items: [_, %{turn_ref: turn}, %{turn_ref: turn}]}} =
+             History.page(ctx.task, :phone, %{}, Keyword.put(ctx.opts, :read, read))
+
+    assert {:ok, %{items: [%{text: "Two rows", turn_ref: ^turn}]}} =
+             History.page(ctx.task, :phone, %{"limit" => 1}, Keyword.put(ctx.opts, :read, read))
+
+    # So does a page that has no read left for so long a command.
+    args = "<command-args>" <> String.duplicate("a", 2_100_000) <> "</command-args>"
+    named = "<command-name>/orchard</command-name>" <> args
+    long = row("c1", %{type: "user", message: %{content: named}})
+    File.write!(path, [row("u1", %{type: "user", message: %{content: "Count"}}), long])
+    {:ok, _, _, read} = History.anchor(ctx.task, :phone, ctx.opts)
+    File.write!(path, answer, [:append])
+
+    assert {:ok, %{items: [%{text: "Two rows", turn_ref: ^turn}], next_cursor: cursor}} =
+             History.page(ctx.task, :phone, %{}, Keyword.put(ctx.opts, :read, read))
+
+    assert {:ok, %{items: [%{text: "/orchard " <> _, turn_ref: ^turn}]}} =
+             History.page(ctx.task, :phone, %{"cursor" => cursor}, ctx.opts)
+
+    # A local command's own output or the next message answers nothing.
+    File.write!(
+      path,
+      row("c2", %{type: "user", message: %{content: "<bash-input>ls</bash-input>"}})
+    )
+
+    {:ok, at, _, _} = History.anchor(ctx.task, :phone, ctx.opts)
+
+    File.write!(path, [row("u3", %{type: "user", message: %{content: "Go on"}}), answer], [
+      :append
+    ])
+
+    assert {:ok, [%{text: "Go on", turn_ref: turn}, %{turn_ref: turn}], _} =
+             History.since(ctx.task, :phone, at, ctx.opts)
+  end
+
+  # Each page's items in the order they ran, each page before the one read
+  # before it: the whole session, whatever the pages' size. Records that give
+  # several items, long ones, a broken one and rows that give none among them.
+  test "pages read back from the newest item give each item once, in its place and its turn",
+       ctx do
+    File.write!(ctx.task.source_path, transcript(60))
+    whole = ctx |> pages(%{}) |> Enum.concat()
+    keys = Enum.map(whole, &{&1.kind, &1.item_id})
+    assert length(keys) > 200 and keys == Enum.uniq(keys)
+    said = for %{text: "prompt " <> n, turn_ref: turn} <- whole, do: {String.to_integer(n), turn}
+    assert Enum.map(said, &elem(&1, 0)) == Enum.to_list(1..60)
+    assert said |> Enum.uniq_by(&elem(&1, 1)) |> length() == 60
+
+    for limit <- [1, 2, 3, 7, 50] do
+      pages = pages(ctx, %{"limit" => limit}, [], 600)
+      assert unsealed(Enum.concat(pages)) == unsealed(whole), "limit #{limit}"
+      assert Enum.all?(pages, &(length(&1) <= limit))
+    end
+
+    # The first turn's name, wherever its items are read.
+    refs = for %{text: text, turn_ref: turn} <- whole, String.ends_with?(text, "of 1."), do: turn
+    assert Enum.uniq(refs) == [elem(hd(said), 1)] and length(refs) == 3
+    # After the broken line of turn 30 no item has a turn, until the next prompt.
+    after_gap = whole |> Enum.drop_while(&(&1.kind != "gap")) |> Enum.take(3)
+    assert [%{kind: "gap"}, lost, %{text: "prompt 31", turn_ref: _}] = after_gap
+    refute Map.has_key?(lost, :turn_ref)
+  end
+
+  # An output's handle is sealed anew on every read.
+  defp unsealed(items), do: Enum.map(items, &Map.replace(&1, :output_id, "sealed"))
+
+  defp transcript(turns), do: Enum.map_join(1..turns, "", &turn_rows/1)
+
+  defp turn_rows(n) do
+    call = %{type: "tool_use", id: "call-#{n}", name: "Bash", input: %{command: "ls #{n}"}}
+    result = %{type: "tool_result", tool_use_id: "result-#{n}", content: "#{n}"}
+    long = String.duplicate("x", rem(n * 7_919, 40_000))
+    texts = for part <- 1..3, do: %{type: "text", text: "part #{part} of #{n}."}
+
+    [
+      row("u#{n}", %{type: "user", message: %{content: "prompt #{n}"}}),
+      row("s#{n}", %{type: "system", subtype: "turn_duration", padding: long}),
+      row("a#{n}", %{type: "assistant", message: %{content: texts}}),
+      row("c#{n}", %{type: "assistant", message: %{content: [call]}}),
+      row("r#{n}", %{type: "user", message: %{content: [result]}}),
+      if(n == 30, do: ~s({"type":"assistant"\n), else: ""),
+      row("d#{n}", assistant_body("done " <> long))
+    ]
+    |> Enum.join()
+  end
+
+  # One search finds a long turn's message; the pages after it take what the
+  # cursor holds, and read only what fills them.
+  test "a page costs the same in a short session and a long one, and a long turn is searched once",
+       ctx do
+    step = fn n -> row("a#{n}", assistant_body("step #{n} " <> String.duplicate("s", 900))) end
+    prompt = row("u1", %{type: "user", message: %{content: "Go on"}})
+    File.write!(ctx.task.source_path, [prompt, Enum.map(1..6_000, step)])
+    size = File.stat!(ctx.task.source_path).size
+    assert size > 5_000_000
+
+    {lengths, {:ok, first}} = reads(ctx, %{})
+    assert %{items: [%{turn_ref: turn} | _], next_cursor: cursor} = first
+    assert Enum.sum(lengths) in size..(size + 1_048_576)
+
+    {lengths, {:ok, second}} = reads(ctx, %{"cursor" => cursor})
+    assert lengths == [524_288]
+    assert Enum.all?(second.items, &(&1.turn_ref == turn))
+
+    # A turn whose message is on the page is looked for nowhere.
+    File.write!(ctx.task.source_path, row("u2", %{type: "user", message: %{content: "Next"}}), [
+      :append
+    ])
+
+    assert {[524_288], {:ok, %{items: items}}} = reads(ctx, %{"limit" => 1})
+    assert [%{text: "Next"}] = items
+  end
+
+  test "a page names the turns its items ran in, each with the model of its last reply on it",
+       ctx do
+    said = fn uuid, model, text ->
+      row(uuid, %{type: "assistant", message: %{model: model, content: text}})
+    end
+
+    prompt = &row(&1, %{type: "user", message: %{content: &2}})
+
+    File.write!(ctx.task.source_path, [
+      prompt.("u1", "First"),
+      said.("a1", "meadow-4-9", "One"),
+      said.("a2", "meadow-5-2", "Two"),
+      said.("a3", "<synthetic>", "Three"),
+      prompt.("u2", "Second"),
+      prompt.("u3", "Third"),
+      said.("a4", "meadow-4-9", "Four")
+    ])
+
+    assert {:ok, %{items: items, turns: turns}} =
+             History.page(ctx.task, :desktop, %{}, ctx.opts)
+
+    assert Enum.map(turns, & &1.model) == ["meadow-5-2", nil, "meadow-4-9"]
+    assert Enum.map(turns, & &1.turn_ref) == items |> Enum.map(& &1.turn_ref) |> Enum.uniq()
+
+    # The model is one a row of the page names, so the page before can have none.
+    assert {:ok, %{turns: [%{model: "meadow-4-9"}], next_cursor: cursor}} =
+             History.page(ctx.task, :desktop, %{"limit" => 1}, ctx.opts)
+
+    before = %{"limit" => 1, "cursor" => cursor}
+
+    assert {:ok, %{turns: [%{model: nil} = turn]}} =
+             History.page(ctx.task, :desktop, before, ctx.opts)
+
+    assert turn.turn_ref == List.last(turns).turn_ref
+
+    # An anchor and the page read after it can both name the page's first turn.
+    File.write!(ctx.task.source_path, [prompt.("u1", "First"), said.("a1", "meadow-4-9", "One")])
+    assert {:ok, _, _, read} = History.anchor(ctx.task, :desktop, ctx.opts)
+
+    assert {:ok, %{turns: [%{model: "meadow-4-9"}], next_cursor: nil}} =
+             History.page(ctx.task, :desktop, %{}, [read: read] ++ ctx.opts)
+  end
+
+  # An output names its own record, so neither a transcript that grew nor the
+  # size of the page it was named on changes what it opens.
+  test "an output opens from a page of any size after the session went on", ctx do
+    File.write!(ctx.task.source_path, transcript(12))
+    small = outputs(ctx, %{"limit" => 1})
+    large = outputs(ctx, %{"limit" => 50})
+    File.write!(ctx.task.source_path, transcript(12), [:append])
+    key = ctx.opts[:reference]
+    assert length(small) == 12 and length(large) == 12
+
+    for {"result-" <> n, id} <- small ++ large,
+        do: assert({:ok, %{bytes: ^n}} = History.output(ctx.task, key, id, ctx.opts))
+  end
+
+  defp outputs(ctx, request) do
+    for %{output_id: id, item_id: item} <- ctx |> pages(request, [], 600) |> Enum.concat(),
+        do: {item, id}
   end
 
   test "a Codex message lists its pictures and the files Fermix named after it" do
@@ -1157,7 +1432,7 @@ defmodule FermixCore.Coding.HistoryTest do
     path = ctx.task.source_path
     File.write!(path, assistant("First") <> assistant("Second"))
 
-    assert {:ok, %{next_cursor: token}} =
+    assert {:ok, %{items: [%{text: "Second"}], next_cursor: token}} =
              History.page(ctx.task, :desktop, %{"limit" => 1}, ctx.opts)
 
     req = %{"cursor" => token}
@@ -1170,8 +1445,12 @@ defmodule FermixCore.Coding.HistoryTest do
     File.write!(path, assistant("Third"), [:append])
     grown = Map.put(ctx.task, :revision, 3)
 
-    assert {:ok, %{items: [%{text: "Second"}, %{text: "Third"}]}} =
+    assert {:ok, %{items: [%{text: "First"}], next_cursor: nil}} =
              History.page(grown, :desktop, req, ctx.opts)
+
+    # Cut shorter than that place, it is not the transcript the page was of.
+    File.write!(path, "")
+    assert {:error, :stale_page} = History.page(grown, :desktop, req, ctx.opts)
 
     # A transcript written anew is another file: its places are not this one's.
     fresh = path <> ".new"
@@ -1196,7 +1475,9 @@ defmodule FermixCore.Coding.HistoryTest do
     }
 
     second = %{"id" => "turn-2", "items" => [said.("u2", "Again")]}
-    put = &File.write!(turns, Jason.encode!(%{"data" => &1, "nextCursor" => nil}))
+    older = Path.join(home, "older.json")
+    page_of = &Jason.encode!(%{"data" => &1, "nextCursor" => &2})
+    put = &File.write!(turns, page_of.(&1, nil))
     put.([second, first])
     stub = Path.join(home, "codex")
 
@@ -1211,6 +1492,7 @@ defmodule FermixCore.Coding.HistoryTest do
       id=$(printf '%s' "$line" | sed -E 's/^[{]"id":([0-9]+).*/\\1/')
       case "$line" in
         *'"thread/read"'*) echo "{\\"id\\":$id,\\"result\\":{\\"thread\\":{\\"id\\":\\"session\\"}}}" ;;
+        *'"cursor":"older"'*) printf '{"id":%s,"result":%s}\\n' "$id" "$(cat #{older})" ;;
         *'"thread/turns/list"'*) printf '{"id":%s,"result":%s}\\n' "$id" "$(cat #{turns})" ;;
         *) exit 1 ;;
       esac
@@ -1231,8 +1513,12 @@ defmodule FermixCore.Coding.HistoryTest do
 
     task = %{task_id: "t", native_id: "session", agent: "codex", cwd: nil}
 
-    assert {:ok, %{items: [%{text: "Again"}, %{text: "Count"}], next_cursor: cursor}} =
+    assert {:ok, %{items: [%{text: "Two"}, %{text: "Again"}] = page, next_cursor: cursor} = read} =
              History.page(task, :phone, %{"limit" => 2}, opts)
+
+    [one, two] = Enum.map(page, & &1.turn_ref)
+    assert one != two
+    assert read.turns == [%{turn_ref: one, model: nil}, %{turn_ref: two, model: nil}]
 
     # The newest turn grows and a new one starts before the next page.
     put.([
@@ -1241,8 +1527,25 @@ defmodule FermixCore.Coding.HistoryTest do
       first
     ])
 
-    assert {:ok, %{items: [%{text: "One"}, %{text: "Two"}], next_cursor: nil}} =
+    assert {:ok, %{items: [%{text: "Count"}, %{text: "One"}] = rest, next_cursor: nil}} =
              History.page(task, :phone, %{"cursor" => cursor}, opts)
+
+    assert [^one, ^one] = Enum.map(rest, & &1.turn_ref)
+
+    # Newer turns can push the turn to an older page, and only a few are read for it.
+    newest = for n <- 5..3//-1, do: %{"id" => "turn-#{n}", "items" => [said.("u#{n}", "Later")]}
+    File.write!(turns, page_of.(newest, "older"))
+    File.write!(older, page_of.([second, first], nil))
+
+    assert {:ok, %{items: ^rest, next_cursor: nil}} =
+             History.page(task, :phone, %{"cursor" => cursor}, opts)
+
+    File.write!(older, page_of.([second], "older"))
+    assert {:error, :stale_page} = History.page(task, :phone, %{"cursor" => cursor}, opts)
+
+    # A turn whose items were taken back holds no place to read on from.
+    put.([%{"id" => "turn-3", "items" => [said.("u3", "Later")]}])
+    assert {:error, :stale_page} = History.page(task, :phone, %{"cursor" => cursor}, opts)
   end
 
   test "one native block spanning multiple pages cannot hide the final reply", ctx do
@@ -1263,7 +1566,7 @@ defmodule FermixCore.Coding.HistoryTest do
     assert {:ok, %{items: c, next_cursor: nil}} =
              History.page(ctx.task, :phone, %{"cursor" => two, "limit" => 2}, opts)
 
-    assert Enum.map(a ++ b ++ c, &String.first(&1.text)) == ~w(1 2 3 4 5 L)
+    assert Enum.map(c ++ b ++ a, &String.first(&1.text)) == ~w(1 2 3 4 5 L)
   end
 
   test "a message longer than one read, such as one carrying a picture, is read whole", ctx do
@@ -1275,12 +1578,8 @@ defmodule FermixCore.Coding.HistoryTest do
     assert byte_size(asked) > 524_288
     File.write!(ctx.task.source_path, asked <> assistant("A chart"))
 
-    # The long line takes a page of its own; the reply comes on the next.
-    assert {:ok, %{items: [user], next_cursor: token}} =
+    assert {:ok, %{items: [user, reply], next_cursor: nil}} =
              History.page(ctx.task, :phone, %{}, ctx.opts)
-
-    assert {:ok, %{items: [reply], next_cursor: nil}} =
-             History.page(ctx.task, :phone, %{"cursor" => token}, ctx.opts)
 
     assert %{kind: "user", text: "What is this?", attachments: [%{kind: "picture"}]} = user
     assert %{kind: "reply", text: "A chart"} = reply
@@ -1290,33 +1589,14 @@ defmodule FermixCore.Coding.HistoryTest do
     data = Base.encode64(:crypto.strong_rand_bytes(450_000))
     asked = user_line(data)
 
-    later =
+    earlier =
       String.duplicate(assistant("A chart"), div(3_000_000, byte_size(assistant("A chart"))))
 
-    File.write!(ctx.task.source_path, asked <> later)
+    File.write!(ctx.task.source_path, earlier <> asked)
 
-    # A process does not see its own calls traced, so a reader of the test's
-    # own reads the page.
-    test = self()
-
-    reader =
-      spawn_link(fn ->
-        receive do
-          :read -> send(test, {:page, History.page(ctx.task, :phone, %{}, ctx.opts)})
-        end
-      end)
-
-    session = :trace.session_create(:history_long_line_reads, self(), [])
-    on_exit(fn -> :trace.session_destroy(session) end)
-    assert :trace.function(session, {:file, :pread, 3}, true, [:local]) == 1
-    assert :trace.process(session, reader, true, [:call]) == 1
-    send(reader, :read)
-
-    assert_receive {:page, {:ok, %{items: [%{kind: "user"}], next_cursor: token}}}, 10_000
+    {lengths, {:ok, %{items: items, next_cursor: token}}} = reads(ctx, %{"limit" => 1})
+    assert [%{kind: "user", text: "What is this?"}] = items
     assert is_binary(token)
-    ref = :trace.delivered(session, :all)
-    assert_receive {:trace_delivered, :all, ^ref}, 10_000
-    lengths = read_lengths([])
 
     # The bytes read stay near the line's own length, not the file's rest.
     assert Enum.sum(lengths) < 2 * byte_size(asked)
@@ -1328,6 +1608,29 @@ defmodule FermixCore.Coding.HistoryTest do
     content = [picture, %{type: "text", text: "What is this?"}]
     row = %{sessionId: @id, type: "user", uuid: "user-1", message: %{content: content}}
     Jason.encode!(row) <> "\n"
+  end
+
+  # The sizes of the reads one page takes, and the page. A process does not
+  # see its own calls traced, so a reader of the test's own reads the page.
+  defp reads(ctx, request) do
+    test = self()
+
+    reader =
+      spawn_link(fn ->
+        receive do
+          :read -> send(test, {:page, History.page(ctx.task, :phone, request, ctx.opts)})
+        end
+      end)
+
+    session = :trace.session_create(:history_reads, self(), [])
+    assert :trace.function(session, {:file, :pread, 3}, true, [:local]) == 1
+    assert :trace.process(session, reader, true, [:call]) == 1
+    send(reader, :read)
+    assert_receive {:page, page}, 10_000
+    ref = :trace.delivered(session, :all)
+    assert_receive {:trace_delivered, :all, ^ref}, 10_000
+    :trace.session_destroy(session)
+    {read_lengths([]), page}
   end
 
   defp read_lengths(acc) do
@@ -1342,21 +1645,46 @@ defmodule FermixCore.Coding.HistoryTest do
        ctx do
     huge = assistant(String.duplicate(@secret, 1_200_000))
     assert byte_size(huge) > 16_777_216
-    File.write!(ctx.task.source_path, huge <> assistant("Still visible"))
+    prompt = row("u1", %{type: "user", message: %{content: "Go on"}})
+    File.write!(ctx.task.source_path, prompt <> huge <> assistant("Still visible"))
 
-    assert {:ok, %{items: [%{kind: "gap", reason: "item_too_large"}], next_cursor: token}} =
-             History.page(ctx.task, :phone, %{}, ctx.opts)
+    # The gap comes once, and no item after it has a turn: the line can have
+    # been the owner's next message.
+    assert [first, [gap], [last]] = ctx |> pages(%{}) |> Enum.reject(&(&1 == []))
+    assert [%{kind: "user", text: "Go on", turn_ref: _}] = first
+    assert %{kind: "gap", reason: "item_too_large", item_id: id} = gap
+    assert %{text: "Still visible"} = last
+    refute Map.has_key?(last, :turn_ref) or Map.has_key?(gap, :turn_ref)
 
-    # The rest of the line is skipped one read at a time, on empty pages.
-    assert [%{text: "Still visible"}] = follow(ctx, token, 10)
+    # A tail names the same gap, once the line it met has its end.
+    all = File.read!(ctx.task.source_path)
+    File.write!(ctx.task.source_path, prompt)
+    {:ok, at, _, _} = History.anchor(ctx.task, :phone, ctx.opts)
+    File.write!(ctx.task.source_path, all)
+
+    assert [%{kind: "gap", item_id: ^id}, %{text: "Still visible"} = shown] =
+             followed(ctx, at, 10)
+
+    refute Map.has_key?(shown, :turn_ref)
   end
 
-  # An app's paging: on through empty pages while a cursor is present.
-  defp follow(ctx, token, pages) when is_binary(token) and pages > 0 do
-    case History.page(ctx.task, :phone, %{"cursor" => token}, ctx.opts) do
-      {:ok, %{items: [], next_cursor: next}} when is_binary(next) -> follow(ctx, next, pages - 1)
-      {:ok, %{items: items, next_cursor: nil}} -> items
+  # What a tail reads from `at` until it gives items.
+  defp followed(ctx, at, reads) when reads > 0 do
+    case History.since(ctx.task, :phone, at, ctx.opts) do
+      {:ok, [], next} -> followed(ctx, next, reads - 1)
+      {:ok, items, _next} -> items
     end
+  end
+
+  # An app's paging, on through empty pages while a cursor is present: every
+  # page, the oldest first.
+  defp pages(ctx, request, held \\ [], most \\ 100) when length(held) < most do
+    {:ok, page} = History.page(ctx.task, :phone, request, ctx.opts)
+    held = [page.items | held]
+
+    if page.next_cursor,
+      do: pages(ctx, Map.put(request, "cursor", page.next_cursor), held, most),
+      else: held
   end
 
   test "an invalid entry leaves a visible gap without losing later content", ctx do
@@ -1379,10 +1707,10 @@ defmodule FermixCore.Coding.HistoryTest do
     File.write!(ctx.task.source_path, bytes)
     page = &History.page(ctx.task, :phone, %{"cursor" => &1}, ctx.opts)
 
-    assert {:ok, %{items: [%{text: "Before"}], next_cursor: first}} = page.(nil)
+    assert {:ok, %{items: [%{text: "After"}], next_cursor: first}} = page.(nil)
     assert {:ok, %{items: [%{text: ^long} = reply], next_cursor: second}} = page.(first)
     refute Map.has_key?(reply, :truncated)
-    assert {:ok, %{items: [%{text: "After"}], next_cursor: nil}} = page.(second)
+    assert {:ok, %{items: [%{text: "Before"}], next_cursor: nil}} = page.(second)
   end
 
   test "a text past its bound is cut at a whole character and says so, however JSON writes it",
@@ -1436,20 +1764,22 @@ defmodule FermixCore.Coding.HistoryTest do
     )
 
     whole = byte_size(prompt) + byte_size(row("a1", assistant_body("Looking")))
-    assert {:ok, {^whole, turn}, path} = History.anchor(ctx.task, :desktop, ctx.opts)
+
+    assert {:ok, {^whole, %{turn: turn}} = at, path, _} =
+             History.anchor(ctx.task, :desktop, ctx.opts)
+
     assert Path.basename(path) == @id <> ".jsonl"
     assert is_binary(turn)
 
     File.write!(ctx.task.source_path, prompt <> row("a1", assistant_body("Looking")))
     File.write!(ctx.task.source_path, row("a2", assistant_body("Done")) <> ~s({"half), [:append])
 
-    assert {:ok, [done], {after_done, ^turn}} =
-             History.since(ctx.task, :desktop, {whole, turn}, ctx.opts)
+    assert {:ok, [done], {_, %{turn: ^turn}} = after_done} =
+             History.since(ctx.task, :desktop, at, ctx.opts)
 
     assert %{kind: "reply", text: "Done", turn_ref: ^turn, item_id: id} = done
 
-    assert {:ok, [], {^after_done, ^turn}} =
-             History.since(ctx.task, :desktop, {after_done, turn}, ctx.opts)
+    assert {:ok, [], ^after_done} = History.since(ctx.task, :desktop, after_done, ctx.opts)
 
     File.write!(
       ctx.task.source_path,
@@ -1458,7 +1788,7 @@ defmodule FermixCore.Coding.HistoryTest do
     )
 
     assert {:ok, [%{kind: "user", turn_ref: next}], _} =
-             History.since(ctx.task, :phone, {after_done, turn}, ctx.opts)
+             History.since(ctx.task, :phone, after_done, ctx.opts)
 
     refute next == turn
     assert {:ok, %{items: page}} = History.page(ctx.task, :desktop, %{}, ctx.opts)
@@ -1475,18 +1805,15 @@ defmodule FermixCore.Coding.HistoryTest do
              History.page(ctx.task, :desktop, %{}, ctx.opts)
 
     File.write!(ctx.task.source_path, prompt <> ~s({"half))
-    assert {:ok, {at, turn}, _} = History.anchor(ctx.task, :desktop, ctx.opts)
+    assert {:ok, at, _, _} = History.anchor(ctx.task, :desktop, ctx.opts)
 
-    assert {:ok, %{items: [%{kind: "user"}], next_cursor: cursor}} =
+    assert {:ok, %{items: [%{kind: "user"}], next_cursor: nil}} =
              History.page(ctx.task, :desktop, %{}, ctx.opts)
-
-    assert {:ok, %{items: [], next_cursor: nil}} =
-             History.page(ctx.task, :desktop, %{"cursor" => cursor}, ctx.opts)
 
     File.write!(ctx.task.source_path, prompt <> row("a1", assistant_body("Done")))
 
     assert {:ok, [%{kind: "reply", text: "Done"}], _} =
-             History.since(ctx.task, :desktop, {at, turn}, ctx.opts)
+             History.since(ctx.task, :desktop, at, ctx.opts)
   end
 
   defp row(uuid, body),
@@ -1534,13 +1861,15 @@ defmodule FermixCore.Coding.HistoryTest do
     assert {:ok, %{items: first, next_cursor: cursor}} =
              History.page(ctx.task, :phone, %{"limit" => 2}, opts)
 
-    assert [%{kind: "user", text: "Show the changes"}, %{kind: "reply", text: "Done."}] = first
+    assert [%{kind: "tool_result"}, %{kind: "reply", text: "Final message"}] = first
     assert is_binary(cursor)
 
     assert {:ok, %{items: next, next_cursor: nil}} =
              History.page(ctx.task, :phone, %{"cursor" => cursor}, opts)
 
-    assert List.last(next).text == "Final message"
+    assert [%{kind: "user", text: "Show the changes"}, %{text: "Done."}, %{kind: "command"}] =
+             next
+
     refute inspect(first ++ next) =~ @secret
     refute inspect(first ++ next) =~ "usage"
     assert {:error, :stale_page} = History.page(ctx.task, :phone, %{"cursor" => "forged"}, opts)

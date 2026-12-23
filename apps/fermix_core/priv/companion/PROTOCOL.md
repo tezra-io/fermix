@@ -1800,8 +1800,9 @@ sessions change: a row that moved since comes in the changes from the
 first page's `change_cursor`, and a row that comes twice keeps its higher
 revision. On `stale_page`, which a cursor from another list or filter
 gets, restart the list.
-`coding_changed` invalidates the named executor. Open a row and fetch
-`coding_history` pages separately. A restricted row requires its folder's
+`coding_changed` invalidates the named executor. Open a row with
+`history: true`, which answers its newest page of history with it, and
+fetch older pages with `coding_history`. A restricted row requires its folder's
 current revision on `coding_grant`. A terminal-owned session is watch-only.
 A malformed frame closes the stream. An operation error carries the
 original `request_id`. Limit each stream to eight outstanding calls: a
@@ -1922,7 +1923,8 @@ others), coverage and the list, rows, open, history, live and details
 replies, each closed at its top as at every level below it, with a golden
 reply for each in `fixtures/coding_replies.jsonl`;
 the history reply is the page the engine gives for a Claude Code
-transcript. The same file has a golden, each the engine's own reply with
+transcript, and the open reply has one more for each way it answers
+`history: true`. The same file has a golden, each the engine's own reply with
 its handles renamed, for the `coding_hello`, `coding_notice` and
 `coding_inbox_changed` frames and for the status, children, options (one
 for each agent), files,
@@ -1952,6 +1954,20 @@ intent that started it (`start`, `build` or `fork`); and the live view's
 runs. A `coding_live` reply carries `turn_id`, null when no Fermix turn
 runs, and, while one does, `observed_at`, when it last reported, in Unix
 seconds.
+Asked with `history: true`, the open answers in one request what an app
+draws first: `history` is the session's newest page, shaped as a
+`coding_history` reply, and holds at most the request's `limit` items. The
+engine finds where the live view or the tail begins before it reads the page,
+so what is written meanwhile is on the page, in what follows it, or in both:
+join the two by `item_id`. A page that cannot be read never refuses the
+open. `history` is then null and `history_error` holds the code a
+`coding_history` request would have been refused with. A row that does not
+offer `history` answers it null without `history_error`. A session, its live
+view and its page can be longer together than one line holds, when a very
+long message is in both: `history` is null then too, with `history_error`
+`frame_too_large`, and `coding_history` answers the page on its own. Leave
+`history` out to open a session again only to learn its state: the reply then
+has neither field.
 Unknown observations and handles are null. Pages carry `coverage` for
 each source with its agent, state and last observation in Unix seconds. An
 `incomplete` source also carries `reason`: `agent_unavailable` when its
@@ -2041,7 +2057,9 @@ with the same `item_id` and `turn_ref`; a progress signal wakes the
 reader. Codex writes a step once it has finished, so a Codex step comes
 when it ends, and again whole when it changes. An item can come both from
 history and on `coding_live` near the moment of opening: keep the one
-history gave, and lay a `subagent` end over its start as in history.
+history gave, and lay a `subagent` end over its start as in history. A
+command typed in Claude Code comes as it is run, without a `turn_ref`, and
+comes again with one once Claude answers it: the later form replaces it.
 With `tail`, take a row
 change for the open session as a row update and a `coding_live` pull, and
 read history again on `resync` or when a Fermix turn starts or ends, after
@@ -2626,7 +2644,8 @@ content or signature is forwarded.
 newest first. Its first page holds the newest, and `before_seq`, the lowest
 `seq` of a page, reads the ones before. A turn that ends, or an entry that
 changes, after a page was read is on the first page read again, in its place
-by `seq`. An entry includes the source,
+by `seq`. It is for a session's turn history: a `coding_history` page names
+the turns of its own items (below). An entry includes the source,
 requested and observed models, outcome, timestamps and the last reported
 usage snapshot, where available. Group `coding_history` items with the
 matching opaque `turn_ref`. An entry can carry `previous_ref` for the
@@ -2637,20 +2656,49 @@ to answer. A file-only interval has no known turn reference. Preserve
 observation order even if a vendor clock moves backward. A later verified
 outcome updates the matching entry. Keep gaps visible when history is
 missing.
-Use `coding_history` with `next_cursor` from the same device, display
+The first page of `coding_history` holds the session's newest items, and
+each `next_cursor` reads the ones before, so an app puts each page above
+the one it holds. Items inside a page are in the order they ran. The rule
+is the same for Claude Code, for Codex and for a helper's own history. A page
+costs the same however long the session is, and it can be short, or empty,
+and still have a `next_cursor`: read on when the view is not filled. The
+oldest page has none.
+A page carries `turns`, one entry for each turn with an item on it, in the
+order they ran: `turn_ref`, `model_label`, `status`, `failure`, `started_at`
+and `ended_at`, as `coding_details` gives them, which is all an answer's
+heading and a turn's end need. `status` and `ended_at` are null for a turn
+that runs. A turn worked in a terminal that this computer never saw as the
+latest has no record: every field but `turn_ref` and `model_label` is null,
+`started_at` too, which a running turn has. `model_label` is null when
+nothing read so far names the model, such as on a page that ends before a
+Claude turn's first reply: keep what another page of the same turn gave. A
+helper's page has no turns.
+An item has its `turn_ref` also when its turn's message is on an older page.
+An item without one is in no turn, or in one that cannot be told: a `gap`,
+what follows a `gap` until the next message, or an item more than 64 MiB of
+transcript after its turn's message.
+A result can come before its call. Hold a `tool_result`, or a `subagent`
+end, whose start is not held yet, and join them by `item_id` when an older
+page brings it. Never draw it as a step of its own, and drop it when the
+last page came without its call.
+Read one more page when the owner scrolls near the top. Only after a turn's
+end, a reconnect or `tail_ended` read on without being asked: from the newest
+page back until a page holds an item already held, at most 8 pages, and past
+that replace what is held.
+Use `next_cursor` from the same device, display
 class and folder grant. A cursor names a place in the session's history,
 not a revision: a session another app is writing pages on from where it
-was, and its new items come at the end. A page can contain a `gap` for
-a damaged or oversized record, with `reason` `invalid_record` or
+was, and its new items are on the first page read again. A page can contain a
+`gap` for a damaged or oversized record, with `reason` `invalid_record` or
 `item_too_large`. Continue while a cursor is present,
 including after a gap or an empty page. Reload on `stale_page`, which a
 cursor gets once its history is no longer the one it was read from: a
-Claude transcript written anew, or a Codex turn newer turns have pushed
-past reach.
+Claude transcript written anew or cut shorter, or a Codex turn newer turns
+have pushed past reach.
 `history_unavailable` means the original history cannot be verified.
-A page that reaches a line the agent is still writing ends before it,
-with no `next_cursor`, and the live tail shows that line once it is
-whole; a session Fermix started whose agent has yet to write its history
+The first page ends before a line the agent is still writing, and the live
+tail shows that line once it is whole; a session Fermix started whose agent
+has yet to write its history
 likewise answers an empty page with no `next_cursor`, and its running
 turn's live view shows what follows. An earlier engine answered
 `partial_history` for a line still being written instead, which
@@ -2664,7 +2712,8 @@ taken out of `text`, and no path is sent. A message of pictures alone is a
 A command the owner typed in Claude Code is a `user` item as it was typed,
 `/name` with its arguments or `! ` with a shell command; what the command
 printed, and what Claude Code itself puts before the owner's words, are not
-shown.
+shown. A command Claude answers opens a turn as any message does. One it does
+not answer, such as `/model`, is in no turn: it carries no `turn_ref`.
 The `text` of a `user`, `reply`, `plan` or `summary` item is the whole
 message, live and in history. Only one past 262,144 bytes is cut, at a
 whole character, and carries `truncated: true`; no request returns the
@@ -2692,12 +2741,7 @@ steer as one, without an `item_id` (*Reading a session at work*), and a tail sho
 typed in the other app as history does, with history's `item_id`. A line
 the agent wrote too long to read at
 all is a live `gap` with an `item_id` of its own, which history names by
-its place in the transcript. A session's history comes oldest first for
-Claude Code and newest turn first for Codex, each turn's items in the
-order they ran, and a helper's own history oldest first: each agent's
-history is read the one way it can be, a Claude transcript from its start
-and a Codex thread a few turns at a time from its newest. Group by
-`turn_ref` in either order.
+its place in the transcript.
 
 **Reading a session at work.** Every app shows the same session, whichever
 one sent the message. A row offers `history` while a Fermix turn runs, waits
@@ -2708,16 +2752,21 @@ first item of its live view, a `user` item with the turn's `turn_ref`, the
 It comes when the agent starts the turn, stays first however long the turn
 runs, and every `coding_open` of the turn carries it. History holds the
 same message, and each accepted steer, once the agent has written it
-down. Within one `turn_ref`, history's first `user`
-item is the live view's first item. Each other live `user` item, from the
-last one back, is the last of history's not yet paired with the same `text`.
-While the turn runs draw the live one of each pair; a steer in one of the
+down, and what else it has written of the turn, each item with the
+`item_id` the live view gives it. Pair the owner's messages within one
+`turn_ref` by `text`, from the last one back: each live `user` item is the
+last of history's not yet paired with the same `text`. Pair the turn's first
+message, the live view's first item, only once an item of an older turn is
+held or history has no `next_cursor`: until then the oldest one held can be
+a later message to the same turn. It is then history's first `user` item of
+that turn. While the turn runs draw the live one of each pair; a steer in one of the
 two only is drawn too, since the agent may not have written a new one down
 and a long turn's view can have dropped an old one. Once the turn has ended
 draw only history's. Any other live item takes
 the place of history's with the same `kind` and `item_id`. The app that sent
 the message shows its own copy until the live one comes. Merge a history
-page read during a turn into the pages already held, never in place of them.
+page read during a turn into the pages already held, by `kind` and `item_id`,
+never in place of them.
 Earlier engines offered no `history` while a turn ran and left its message
 out of the live view: when a running row offers no `history`, the live
 view's first `user` item is a steer.
@@ -2813,7 +2862,8 @@ which can fall in different turns: its start, without `status`, where the
 agent called it, and its end, with `status`, `ended_at` and, where known,
 `calls` and `role`, where its result or report came. Key them by
 `item_id`, draw them as one at the start's place with the end's fields
-over the start's, and show a start with no end without a status. Codex
+over the start's, and show a start with no end without a status. The end can
+come first, on a newer page: hold it until the start comes. Codex
 reports a helper's end only as completed or interrupted, so a Codex helper
 never ends `failed`, and its own steps only while it runs, so in history
 it has no `calls`.
@@ -2821,9 +2871,9 @@ it has no `calls`.
 `coding_history` with `subagent`, the `item_id` of a `subagent` item,
 reads that helper's own steps and words, from either agent and in the
 same items: a Claude Code helper's own transcript, a Codex helper's own
-thread. They carry no `turn_ref` and come in the order the helper ran, so
-its first `user` item is what its agent asked of it. Its `next_cursor`
-reads on only in that helper's history. A helper this computer cannot find, such as one whose
+thread. They carry no `turn_ref` and page as a session's do, its newest
+items first, so the first `user` item of the last page is what its agent
+asked of it. Its `next_cursor` reads on only in that helper's history. A helper this computer cannot find, such as one whose
 agent kept no history for it, is `history_unavailable`.
 
 A `usage` item, which only the desktop receives, carries `scope`, which

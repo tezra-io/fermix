@@ -84,7 +84,10 @@ defmodule FermixCore.Coding.WireContractTest do
     "r67" => "coding_acknowledge_result",
     "r68" => "coding_answer_result",
     "r69" => "coding_notice_row",
-    "r70" => "coding_live_result"
+    "r70" => "coding_live_result",
+    "r71" => "coding_open_result",
+    "r72" => "coding_open_result",
+    "r73" => "coding_open_result"
   }
   @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
   @companion @priv |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
@@ -170,7 +173,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 70
+    assert length(replies) == 73
 
     for frame <- replies do
       case frame do
@@ -822,9 +825,9 @@ defmodule FermixCore.Coding.WireRepliesTest do
   # names them with fictitious values, so each is compared by where it
   # recurs, never by its value.
   @minted ~w(action_window blob_id change_cursor choice_id closed confirmation_id decision_id
-             digest executor_id expires_at field_id file_id folder_id forgotten id login_id
+             digest executor_id expires_at field_id file_id folder_id forgotten id item_id login_id
              next_cursor notice_id permission_ids policy_revision project_id route_id selected
-             selected_permission_id spec_id task_id thread_id turn_id upload_id)
+             selected_permission_id spec_id task_id thread_id turn_id turn_ref upload_id)
 
   defmodule Transcriber do
     @moduledoc "A dictation backend the home finds configured, which hears one sentence."
@@ -1314,6 +1317,90 @@ defmodule FermixCore.Coding.WireRepliesTest do
 
     assert %{"kind" => "reply", "text" => "They add up"} = reply
   end
+
+  # A session opened with its newest page after its turn ended, then with
+  # its transcript gone. The clock and the folder's Git state, read off the
+  # request, are left out of the comparison.
+  test "a session opened with its newest page, or without one that cannot be read, holds to its golden",
+       ctx do
+    profile = SafeRm.make_tmp_dir!("coding-wire-open-profile")
+    on_exit(fn -> SafeRm.rm_rf!(profile) end)
+    said = %{model: "meadow-4-9", content: [%{type: "text", text: "They add up"}]}
+    session = CodingDriver.claude_session()
+    ended = %{type: "result", subtype: "success", is_error: false, session_id: session}
+    scripted = CodingDriver.provider("claude", [:handshake, :started, {:frame, ended}])
+
+    prepare = fn task, request, opts ->
+      {:ok, %{argv: ["-c", script]} = launch} = scripted.(task, request, opts)
+      {:ok, %{launch | argv: ["-c", String.replace(script, "fixture-model", "meadow-4-9")]}}
+    end
+
+    s = with_cli(ctx.s, prepare, home: profile, claude_config_dir: profile)
+    {folder, _, _} = granted(s)
+    # The list the owner picks a model from names it.
+    assert %{"models" => _} = call(s, "options", %{"agent" => "claude", "folder_id" => folder})
+    sent = request(s, "turn", %{turn(folder) | "agent" => "claude"})
+    assert %{"task_id" => id} = send!(s, sent)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+
+    assert %{"uuid" => prompt} =
+             ctx.project |> Path.join("sent") |> File.read!() |> Jason.decode!()
+
+    rows = [
+      %{type: "user", uuid: prompt, message: %{content: "Check the harvest totals"}},
+      %{type: "assistant", uuid: "a-1", message: said}
+    ]
+
+    transcript = Path.join([profile, "projects", "orchard", session <> ".jsonl"])
+    File.mkdir_p!(Path.dirname(transcript))
+    line = &(Jason.encode!(Map.merge(&1, %{sessionId: session, cwd: ctx.project})) <> "\n")
+    File.write!(transcript, Enum.map_join(rows, line))
+    asked = %{"task_id" => id, "history" => true}
+    opened = held_timeless(call(s, "open", asked), "coding_open_result", "r71")
+    refute errors(put_in(opened, ["history", "path"], "/orchard"), "coding_open_result") == []
+    refute errors(%{opened | "history" => "none"}, "coding_open_result") == []
+
+    assert %{"closed" => ^id} = call(s, "close", %{"task_id" => id})
+    SafeRm.rm!(transcript)
+    unread = held_timeless(call(s, "open", asked), "coding_open_result", "r72")
+    refute errors(%{unread | "history_error" => "no_file"}, "coding_open_result") == []
+  end
+
+  # Its CLI ended before it opened a session, so there is no history to offer.
+  test "a session that never began opens with no page, as its golden says", ctx do
+    prepare = CodingDriver.provider("claude", [{:read, "init"}, {:exit, 3}])
+    s = with_cli(ctx.s, prepare, [])
+    {folder, _, _} = granted(s)
+    sent = request(s, "turn", %{turn(folder) | "agent" => "claude"})
+    assert %{"task_id" => id} = send!(s, sent)
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+    opened = call(s, "open", %{"task_id" => id, "history" => true})
+    refute "history" in opened["allowed_actions"]
+    held_timeless(opened, "coding_open_result", "r73")
+  end
+
+  defp with_cli(s, prepare, vendor) do
+    opts = Keyword.merge(s.opts, prepare: prepare, vendor_opts: vendor)
+    %{s | opts: opts}
+  end
+
+  @clocks ~w(started_at ended_at updated_at last_activity observed_at)
+
+  # `reply` held to golden `id`, its times and its folder's Git state aside.
+  defp held_timeless(reply, name, id) do
+    assert errors(reply, name) == [], name
+    expected = golden(id)["result"]
+    assert canonical(timeless(reply)) == canonical(timeless(expected)), id
+    reply
+  end
+
+  defp timeless(map) when is_map(map), do: Map.new(map, &timed/1)
+  defp timeless(list) when is_list(list), do: Enum.map(list, &timeless/1)
+  defp timeless(value), do: value
+
+  defp timed({"git", _state}), do: {"git", nil}
+  defp timed({key, at}) when key in @clocks and is_integer(at), do: {key, 0}
+  defp timed({key, value}), do: {key, timeless(value)}
 
   # The app read the options, whose list names `orchard-large`, before its
   # Send, and the CLI bound the session to that model: the open reply names

@@ -1,48 +1,76 @@
 defmodule FermixCore.Coding.Executor.History do
-  @moduledoc "Read a bounded native page on demand. This interface has no launch or approval actions."
-  alias FermixCoding.Codex
+  @moduledoc """
+  A session's native history, a page at a time from its newest item back.
+  Without a cursor a page ends at the session's last item; inside a page
+  items are in the order they ran. Claude Code's is read from the end of its
+  transcript, so a page costs the same however long the session is; Codex
+  reads its own thread back. This interface has no launch or approval
+  actions.
+  """
   alias FermixCoding.Items
-  alias FermixCore.Coding.Executor.CodexRPC
+  alias FermixCore.Coding.Executor.CodexTurns
   alias FermixCore.Coding.Executor.Files
+  alias FermixCore.Coding.Executor.HistoryPage
+  alias FermixCore.Coding.Executor.LineReader
   alias FermixCore.Coding.Executor.Reference
   alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Segments
-  alias FermixCore.Harness.Vendors
 
-  @window 524_288
-  @line_cap 16_777_216
-  @helper_pages 4
-  # How many older Codex pages a cursor looks through for its turn, after
-  # newer turns pushed it off the page it was on.
-  @codex_seek 3
-  # What a page holds, and what one item larger than that passes alone.
-  @budget 28_000
-  @anchor 4_194_304
-  @type position :: {non_neg_integer(), String.t() | nil | :discard | map()}
-  @spec page(map(), :phone | :desktop, map(), keyword()) :: {:ok, map()} | {:error, term()}
+  # What a page reads of a transcript to fill itself.
+  @page_bytes 2_097_152
+  # How long a line the agent is still writing can be when a tail starts.
+  @unfinished 16_777_216
+
+  @typedoc """
+  Where a tail reads on from: how far the file it watches was read, with what
+  Codex's newest turns held then, or with the turn that place in a transcript
+  is in (`turn`), a command after it nobody answered yet (`asked`) and whether
+  it is inside a line past the longest a read takes (`line`).
+  """
+  @type position :: {non_neg_integer(), map()}
+  @typedoc """
+  What an anchor read that the page after it need not read again: a place in
+  a transcript with the place it holds for and its turn, or Codex's turns.
+  """
+  @type read ::
+          {:turn, {LineReader.place(), LineReader.place(), String.t() | nil}}
+          | {:codex, map()}
+  @type page :: %{
+          task_id: String.t(),
+          items: [map()],
+          next_cursor: String.t() | nil,
+          turns: [%{turn_ref: String.t(), model: String.t() | nil}]
+        }
+
+  @doc """
+  One page of `task`'s history. `turns` names the turns its items ran in, in
+  their order, each with the model that wrote the last of its replies read
+  here, which only a transcript says. `opts` holds the vendor's options,
+  `reference`, `copies` and, for the first page after an anchor, `read`.
+  """
+  @spec page(map(), :phone | :desktop, map(), keyword()) :: {:ok, page()} | {:error, term()}
   def page(task, client, request, opts)
       when is_map(task) and client in [:phone, :desktop] and is_map(request) and is_list(opts) do
-    with {:ok, ref} when is_map(ref) <- Keyword.fetch(opts, :reference),
-         task =
-           Map.merge(task, %{
-             reference: ref,
-             audience: client,
-             copies: opts[:copies],
-             helper: request["subagent"]
-           }),
-         {:ok, offset, part, file} <- cursor(task, request["cursor"]) do
-      case read(task, client, offset, opts, file) do
-        {:ok, items, file} ->
-          slice(items, Map.put(task, :file, file), Map.get(request, "limit", 50), part)
-
-        {:error, reason} ->
-          unwritten(task, reason, opts)
+    with {:ok, task} <- reader(task, client, request["subagent"], opts),
+         {:ok, from} <- cursor(task, request["cursor"]) do
+      case filled(task, from, Map.get(request, "limit", 50), opts) do
+        {:ok, page} -> {:ok, page}
+        {:error, reason} -> unwritten(task, reason, opts)
       end
-    else
-      {:error, reason} -> {:error, reason}
-      _ -> {:error, :invalid_reference}
+    end
+  end
+
+  # What a read needs of its session: who reads, and a helper's own ID.
+  defp reader(task, client, helper, opts) do
+    case Keyword.fetch(opts, :reference) do
+      {:ok, ref} when is_map(ref) ->
+        reader = %{reference: ref, audience: client, copies: opts[:copies], helper: helper}
+        {:ok, Map.merge(task, reader)}
+
+      _ ->
+        {:error, :invalid_reference}
     end
   end
 
@@ -50,13 +78,13 @@ defmodule FermixCore.Coding.Executor.History do
   # runs: Fermix learns a Claude session's ID only once Claude Code opened
   # it, Claude Code writes the transcript once it reads the prompt, and
   # Codex reads a new thread back only once it wrote the thread's rollout.
-  # Until then the page is empty with no cursor, as a page that meets a
-  # line still being written is, and the turn's live view shows what
-  # follows. History there to read and not verifiable, or missing anywhere
-  # else, is `history_unavailable`.
+  # Until then the page is empty with no cursor, as the page of a transcript
+  # whose first line is still being written is, and the turn's live view shows
+  # what follows. History there to read and not verifiable, or missing
+  # anywhere else, is `history_unavailable`.
   defp unwritten(task, reason, opts) when reason in [:history_unavailable, :unwritten] do
     if pending?(task) and absent?(task, reason, opts),
-      do: {:ok, %{task_id: task.task_id, items: [], next_cursor: nil}},
+      do: {:ok, %{task_id: task.task_id, items: [], next_cursor: nil, turns: []}},
       else: {:error, :history_unavailable}
   end
 
@@ -76,16 +104,15 @@ defmodule FermixCore.Coding.Executor.History do
 
   defp absent?(_task, _reason, _opts), do: false
 
-  @doc "Re-read only the native page that advertised this output. Never splice a revised item."
+  @doc "Read again only the native record that advertised this output. Never splice a revised item."
   @spec output(map(), map(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def output(task, ctx, id, opts)
       when is_map(task) and is_map(ctx) and is_binary(id) and is_list(opts) do
-    with {:ok, %{"position" => source, "item" => item, "sha" => hash} = ref} <-
+    with {:ok, %{"position" => place, "item" => item, "sha" => hash} = ref} <-
            Reference.open(ctx, id),
-         task = Map.put(task, :helper, ref["helper"]),
-         {:ok, offset} <- position(task.agent, source),
-         {:ok, {entries, _}, _file} <- read(task, {:output, item, hash}, offset, opts, nil),
-         [{_, [bytes]} | _] when is_binary(bytes) <- entries do
+         {:ok, row} <- native_row(Map.put(task, :helper, ref["helper"]), place, opts),
+         {^item, bytes} <- output_bytes(row),
+         ^hash <- Files.sha256(bytes) do
       {:ok,
        %{
          bytes: bytes,
@@ -99,43 +126,73 @@ defmodule FermixCore.Coding.Executor.History do
     end
   end
 
+  # A transcript only grows, so a record stays where it was read; a Codex
+  # item keeps its place in its turn.
+  defp native_row(%{agent: "claude", native_id: id} = task, [start, length], opts) do
+    transcript(task, opts, fn fd, _size, _path ->
+      with {:ok, line} <- :file.pread(fd, start, length),
+           {:ok, %{"sessionId" => ^id} = row} <- Jason.decode(line),
+           do: {:ok, own_row(row, task)}
+    end)
+  end
+
+  defp native_row(%{agent: "codex"} = task, [cursor, [turn, n]], opts) do
+    with {:ok, %{turns: [%{"items" => items} | _]}} <- CodexTurns.read(task, cursor, turn, opts),
+         do: Enum.fetch(items, n)
+  end
+
   @doc """
-  Where a tail on a session starts, and the checked path of the file it
-  watches from then on. A Claude tail starts after the last whole line of
-  the transcript, in the turn its last prompt opened; the prompt is looked
-  for in the last 4 MiB only, and past that the tail starts outside any
-  turn. A Codex tail starts at the end of the rollout, the file Codex
-  appends to as each step finishes, having seen what its newest turns
-  hold for this client.
+  Where a tail on a session starts, the checked path of the file it watches
+  from then on, and what was read to find it, which a page read after it
+  takes as `read`. A Claude tail starts after the last whole line of the
+  transcript, in the turn that place is in. A Codex tail starts at the end
+  of the rollout, the file Codex appends to as each step finishes, having
+  seen what its newest turns hold for this client.
   """
   @spec anchor(map(), :phone | :desktop, keyword()) ::
-          {:ok, position(), String.t()} | {:error, term()}
+          {:ok, position(), String.t(), read() | nil} | {:error, term()}
   def anchor(%{agent: "claude", task_id: id} = task, client, opts)
       when is_binary(id) and client in [:phone, :desktop] and is_list(opts) do
-    transcript(task, opts, &ending(&1, &2, &3, task))
+    with {:ok, task} <- reader(task, client, nil, opts),
+         do: transcript(task, opts, &anchored(&1, task, &2, &3))
   end
 
   def anchor(%{agent: "codex", source_path: path} = task, client, opts)
       when is_binary(path) and client in [:phone, :desktop] and is_list(opts) do
     with {:ok, rollout} <- rollout(path, opts),
          {:ok, %{size: size}} <- File.lstat(rollout),
-         {:ok, items} <- recent(task, client, opts) do
-      {:ok, {size, seen(items)}, rollout}
+         {:ok, read} <- recent(task, client, opts) do
+      {:ok, {size, seen(ran(read))}, rollout, {:codex, read}}
     end
   end
 
   def anchor(task, client, opts) when is_map(task) and is_atom(client) and is_list(opts),
     do: {:error, :history_unavailable}
 
-  defp ending(_io, 0, path, _task), do: {:ok, {0, nil}, path}
-
-  defp ending(io, size, path, task) do
-    start = max(size - @anchor, 0)
-
-    with {:ok, data} <- pread(io, start, size - start),
-         {:ok, position} <- last_turn(data, start, task),
-         do: {:ok, position, path}
+  defp anchored(fd, task, size, path) do
+    with {:ok, ending} <- ending(fd, size),
+         {:ok, found} <- Transcript.turn_before(fd, ending, task.native_id, false) do
+      turn = Segments.reference(task.task_id, found.id)
+      asked = if found.asked, do: asked(record(found.asked, task), task)
+      # What is read after a command nobody answered yet can answer it, so the
+      # turn found holds for a later page only without one.
+      read = if is_nil(asked), do: {:turn, {found.from, ending, turn}}
+      {:ok, {ending, %{turn: turn, asked: asked, line: :line}}, path, read}
+    end
   end
+
+  # After the last newline.
+  defp ending(fd, size) do
+    case LineReader.back(fd, size, @unfinished, 0, fn line, _ -> {:halt, stop(line)} end) do
+      {:halt, stop} -> {:ok, stop}
+      {:start, _} -> {:ok, 0}
+      {:more, _, _} -> {:error, :item_too_large}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp stop({:long, stop}), do: stop
+  defp stop({_start, stop, _line}), do: stop
 
   @doc """
   What a session wrote after `position`, each item as this client's
@@ -149,12 +206,8 @@ defmodule FermixCore.Coding.Executor.History do
           {:ok, [map()], position()} | {:error, term()}
   def since(%{agent: "claude"} = task, client, {offset, _} = position, opts)
       when client in [:phone, :desktop] and is_integer(offset) and offset >= 0 and is_list(opts) do
-    with {:ok, ref} when is_map(ref) <- Keyword.fetch(opts, :reference) do
-      task = Map.merge(task, %{reference: ref, audience: client, copies: opts[:copies]})
-      transcript(task, opts, fn io, size, _ -> tail(io, task, client, position, size) end)
-    else
-      _ -> {:error, :invalid_reference}
-    end
+    with {:ok, task} <- reader(task, client, nil, opts),
+         do: transcript(task, opts, fn fd, size, _path -> tail(fd, task, position, size) end)
   end
 
   # Another app-server reads a turn still running elsewhere as
@@ -162,7 +215,8 @@ defmodule FermixCore.Coding.Executor.History do
   def since(%{agent: "codex", source_path: path} = task, client, {offset, seen}, opts)
       when client in [:phone, :desktop] and is_integer(offset) and is_map(seen) and is_list(opts) do
     with {:ok, %{size: size}} <- File.lstat(path),
-         {:ok, items} <- recent(task, client, opts) do
+         {:ok, read} <- recent(task, client, opts) do
+      items = ran(read)
       {:ok, Enum.reject(items, &shown?(seen, &1)), {size, seen(items)}}
     end
   end
@@ -176,19 +230,12 @@ defmodule FermixCore.Coding.Executor.History do
     end
   end
 
-  # A Codex session's newest turns, oldest first, each item as this
-  # client's history page shows it.
+  # A Codex session's newest turns, as this client's history page shows them.
   defp recent(task, client, opts) do
-    with {:ok, ref} when is_map(ref) <- Keyword.fetch(opts, :reference),
-         task = Map.merge(task, %{reference: ref, audience: client, copies: opts[:copies]}),
-         {:ok, {entries, _}, nil} <- read(task, client, {nil, nil}, opts, nil) do
-      turns = entries |> Enum.flat_map(&elem(&1, 1)) |> Enum.chunk_by(& &1[:turn_ref])
-      {:ok, turns |> Enum.reverse() |> Enum.concat()}
-    else
-      {:error, reason} -> {:error, reason}
-      _ -> {:error, :invalid_reference}
-    end
+    with {:ok, task} <- reader(task, client, nil, opts), do: codex(task, nil, nil, opts)
   end
+
+  defp ran(%{entries: entries}), do: entries |> Enum.reverse() |> Enum.flat_map(&elem(&1, 1))
 
   # A helper's start and end share a kind and ID, so each key keeps every
   # form it was shown in. An output handle is sealed anew on every read,
@@ -198,66 +245,92 @@ defmodule FermixCore.Coding.Executor.History do
   defp shown_key(item), do: {item[:kind], item[:item_id]}
   defp shown_digest(item), do: :erlang.phash2(Map.delete(item, :output_id))
 
-  defp tail(_fd, _, _, {offset, _}, size) when offset > size, do: {:error, :stale_page}
-  defp tail(_fd, _, _, {offset, _} = position, size) when offset == size, do: {:ok, [], position}
+  defp tail(_fd, _task, {offset, _}, size) when offset > size, do: {:error, :stale_page}
 
-  defp tail(fd, task, client, {offset, group} = position, size) do
-    with {:ok, data} <- pread(fd, offset, min(size - offset, @window)) do
-      case data |> window(offset, size, task, client, group) |> whole(fd, size, task, client) do
-        {:ok, {entries, next}} ->
-          {:ok, next_position} = position("claude", next)
-          {:ok, Enum.flat_map(entries, &elem(&1, 1)), next_position}
-
-        {:error, :partial_history} ->
-          {:ok, [], position}
-
-        {:error, reason} ->
-          {:error, reason}
-      end
+  defp tail(fd, task, {offset, at}, size) do
+    with {:ok, lines, {next, line}} <- LineReader.ahead(fd, {offset, at.line}, size) do
+      {items, at} = Enum.flat_map_reduce(lines, at, &follow(record(&1, task), &2, task))
+      {:ok, items, {next, %{at | line: line}}}
     end
   end
 
-  # The end is after the last newline. Lines are read back from there to
-  # the last prompt; the first line of a cut read is not whole.
-  defp last_turn(data, start, task) do
-    lines = :binary.split(data, "\n", [:global])
-    ending = start + byte_size(data) - byte_size(List.last(lines))
-    whole = if start > 0, do: lines |> Enum.drop(1) |> Enum.drop(-1), else: Enum.drop(lines, -1)
+  # One line's items in the turn it stands in, and the turn after it. A
+  # command opens its turn once Claude answers it, and comes again with it.
+  defp follow({:lost, items, _}, at, _task), do: {items, %{at | turn: nil, asked: nil}}
+  defp follow({nil, items, _}, at, _task), do: {HistoryPage.in_turn(items, at.turn), at}
 
-    if start > 0 and length(lines) == 1,
-      do: {:error, :item_too_large},
-      else: {:ok, {ending, whole |> Enum.reverse() |> Enum.find_value(&prompt(&1, task))}}
+  defp follow({row, items, _} = record, at, task) do
+    cond do
+      Transcript.reply?(row) and at.asked != nil ->
+        {turn, command} = at.asked
+        {HistoryPage.in_turn(command ++ items, turn), %{at | turn: turn, asked: nil}}
+
+      Transcript.report?(row) ->
+        {HistoryPage.in_turn(items, at.turn), %{at | asked: nil}}
+
+      not Transcript.prompt?(row) ->
+        {HistoryPage.in_turn(items, at.turn), at}
+
+      Transcript.command?(row) ->
+        {items, %{at | asked: asked(record, task)}}
+
+      true ->
+        turn = turn_ref(row, task)
+        {HistoryPage.in_turn(items, turn), %{at | turn: turn, asked: nil}}
+    end
   end
 
-  defp prompt(line, task) do
+  defp asked({row, items, _}, task), do: {turn_ref(row, task), items}
+  defp turn_ref(row, task), do: Segments.reference(task.task_id, row["uuid"])
+
+  # What one line of a transcript says: its row, or `:lost` when no read can
+  # take it, and nil for one that is not the session's or has no turn; its
+  # items; and the model that wrote it.
+  defp record({:long, stop}, task), do: {:lost, [gap(task, stop, "item_too_large")], nil}
+
+  defp record({start, stop, line}, %{native_id: id} = task) do
     case Jason.decode(line) do
-      {:ok, %{"sessionId" => id} = row} when id == task.native_id ->
-        if Transcript.prompt?(row), do: Segments.reference(task.task_id, row["uuid"])
+      {:ok, %{"sessionId" => ^id} = row} ->
+        native(own_row(row, task), [start, stop - start], task)
 
-      _ ->
-        nil
+      {:ok, _row} ->
+        {nil, [], nil}
+
+      {:error, _reason} ->
+        {:lost, [gap(task, stop, "invalid_record")], nil}
     end
   end
 
-  defp project(_, {:output, id, hash}, row, _) do
-    case output_bytes(row) do
-      {^id, bytes} -> if Files.sha256(bytes) == hash, do: [bytes], else: []
-      _ -> []
-    end
-  end
+  # A gap is an item like any other: its ID names where its line ends in the
+  # session's transcript, the same on every read.
+  defp gap(task, stop, reason),
+    do: %{
+      kind: "gap",
+      reason: reason,
+      item_id: Protocol.digest(%{task: task.task_id, gap: stop})
+    }
 
-  defp project(task, client, row, position) do
+  # A helper's rows are its own line, outside its session's turns.
+  defp native(row, place, %{helper: use} = task) when is_binary(use),
+    do: {nil, project(task, row, place), nil}
+
+  defp native(row, place, task), do: {row, project(task, row, place), Transcript.model([row])}
+
+  defp own_row(row, %{helper: use}) when is_binary(use), do: Map.delete(row, "isSidechain")
+  defp own_row(row, _task), do: row
+
+  defp project(task, row, position) do
     place = %{copies: task.copies, dir: task.cwd}
 
     items =
       if task.agent == "claude",
-        do: Items.claude(row, client, place),
-        else: Items.codex(row, client, place)
+        do: Items.claude(row, task.audience, place),
+        else: Items.codex(row, task.audience, place)
 
-    case {task.reference, items, output_bytes(row)} do
-      {%{} = ctx, [entry], {item, bytes}} ->
-        shown = %{position: position, item: item, sha: Files.sha256(bytes), helper: task[:helper]}
-        id = Reference.issue(ctx, shown)
+    case {items, output_bytes(row)} do
+      {[entry], {item, bytes}} ->
+        shown = %{position: position, item: item, sha: Files.sha256(bytes), helper: task.helper}
+        id = Reference.issue(task.reference, shown)
         if byte_size(id) <= 2048, do: [Map.put(entry, :output_id, id)], else: [entry]
 
       _ ->
@@ -290,20 +363,24 @@ defmodule FermixCore.Coding.Executor.History do
 
   defp text(_, _), do: nil
 
-  # A cursor names a place in the history: a byte offset in the Claude
-  # transcript it was read from (`file`), which writing on leaves where it
-  # is, or a Codex item by its turn and its place in that turn.
-  defp cursor(%{agent: "claude"}, nil), do: {:ok, {0, nil}, 0, nil}
-  defp cursor(%{agent: "codex"}, nil), do: {:ok, {nil, nil}, 0, nil}
+  # A cursor names the place its page ends at: in the transcript it was read
+  # from (`file`), a byte offset, which writing on leaves where it is; in a
+  # Codex thread, an item by its turn and its place in that turn. `part` is
+  # how many of the last record's items are still to come, `answered` whether a
+  # reply follows that place, and `turn` the turn it is in, once that was looked
+  # for, with how far back it holds.
+  defp cursor(_task, nil),
+    do: {:ok, %{at: nil, part: nil, answered?: false, turn: nil, file: nil}}
 
   defp cursor(task, token) when is_binary(token) and byte_size(token) <= 1024 do
     scope = page_scope(task)
 
-    with {:ok, %{"history" => index, "part" => n, "scope" => ^scope} = place}
-         when is_integer(n) and n >= 0 <-
+    with {:ok, %{"at" => at, "part" => part, "scope" => ^scope} = place} <-
            Reference.open(task.reference, token),
-         {:ok, offset} <- position(task.agent, index) do
-      {:ok, offset, n, place["file"]}
+         true <- place?(task.agent, at) and (is_nil(part) or is_integer(part)) do
+      turn = turn(place["turn"], at)
+      answered? = place["answered"] == true
+      {:ok, %{at: at, part: part, answered?: answered?, turn: turn, file: place["file"]}}
     else
       _ -> {:error, :stale_page}
     end
@@ -311,28 +388,24 @@ defmodule FermixCore.Coding.Executor.History do
 
   defp cursor(_, _), do: {:error, :stale_page}
 
-  defp position("claude", [n, "discard"]) when is_integer(n) and n >= 0, do: {:ok, {n, :discard}}
-  defp position("claude", n) when is_integer(n) and n >= 0, do: {:ok, {n, nil}}
+  defp place?("claude", at), do: is_integer(at) and at >= 0
+  defp place?("codex", [page, nil]), do: is_binary(page)
 
-  defp position("claude", [n, group])
-       when is_integer(n) and n >= 0 and
-              (is_nil(group) or (is_binary(group) and byte_size(group) == 43)),
-       do: {:ok, {n, group}}
+  defp place?("codex", [page, [turn, n]]),
+    do: (is_binary(page) or is_nil(page)) and is_binary(turn) and is_integer(n)
 
-  defp position("codex", [cursor, nil]) when is_binary(cursor) or is_nil(cursor),
-    do: {:ok, {cursor, nil}}
+  defp place?(_, _), do: false
 
-  defp position("codex", [cursor, [turn, n]])
-       when (is_binary(cursor) or is_nil(cursor)) and is_binary(turn) and is_integer(n) and n >= 0,
-       do: {:ok, {cursor, {turn, n}}}
+  defp turn([from, ref], at) when is_integer(from), do: {from, at, ref}
+  defp turn(_, _), do: nil
 
-  defp position(_, _), do: {:error, :stale_page}
+  defp token(_task, nil, _turn), do: {:ok, nil}
 
-  defp token(_task, {nil, _}), do: {:ok, nil}
-
-  defp token(task, {position, n}) do
-    place = %{history: position, part: n, scope: page_scope(task), file: task[:file]}
-    handle = Reference.issue(task.reference, place)
+  defp token(task, {at, part, answered?}, turn) do
+    turn = with {from, _until, ref} <- turn, do: [from, ref]
+    place = %{at: at, part: part, answered: answered?, turn: turn}
+    of = %{scope: page_scope(task), file: task[:file]}
+    handle = Reference.issue(task.reference, Map.merge(place, of))
 
     if byte_size(handle) <= 1024, do: {:ok, handle}, else: {:error, :invalid_native_cursor}
   end
@@ -342,35 +415,37 @@ defmodule FermixCore.Coding.Executor.History do
       id: task.native_id,
       task: task.task_id,
       client: task.audience,
-      helper: task[:helper]
+      helper: task.helper
     })
   end
 
-  # A Claude read names the transcript it read, so a cursor from another
+  # A Claude page names the transcript it read, so a cursor from another
   # file at the same path, one written anew, is `stale_page`.
-  defp read(%{agent: "claude"} = task, client, offset, opts, file) do
-    transcript(task, opts, fn io, size, path ->
-      with {:ok, id} <- same_file(path, file),
-           {:ok, page} <- read_file(io, task, client, offset, size),
-           do: {:ok, page, id}
+  defp filled(%{agent: "claude"} = task, from, limit, opts) do
+    transcript(task, opts, fn fd, size, path ->
+      with {:ok, file} <- same_file(path, from.file),
+           {:ok, at} <- within(from.at, size),
+           from = %{from | at: at, turn: from.turn || known(opts[:read])},
+           {:ok, page, next, turn} <- walked(fd, task, from, limit),
+           do: shaped(Map.put(task, :file, file), page, next, turn)
     end)
   end
 
-  defp read(%{agent: "codex", native_id: id} = task, client, {cursor, mark}, opts, nil)
-       when is_binary(id) do
-    session = Keyword.put(opts, :timeout_ms, CodexRPC.session_ms(codex_exchanges(task)))
-
-    with {:ok, exe} <- Vendors.binary("codex", opts),
-         {:ok, conn} <- CodexRPC.open(exe, session) do
-      try do
-        with {:ok, page} <- read_codex(conn, task, client, cursor, mark), do: {:ok, page, nil}
-      after
-        CodexRPC.close(conn)
-      end
+  defp filled(%{agent: "codex"} = task, from, limit, opts) do
+    with {:ok, %{entries: entries, older: older}} <- codex_read(task, from, opts) do
+      {next, page} = entries |> since_part(from) |> codex_page(limit)
+      shaped(task, page, next || (older && {[older, nil], nil, false}), nil)
     end
   end
 
-  defp read(_, _, _, _, _), do: {:error, :history_unavailable}
+  defp filled(_, _, _, _), do: {:error, :history_unavailable}
+
+  defp within(nil, size), do: {:ok, size}
+  defp within(at, size) when at <= size, do: {:ok, at}
+  defp within(_, _), do: {:error, :stale_page}
+
+  defp known({:turn, turn}), do: turn
+  defp known(nil), do: nil
 
   defp same_file(path, file) do
     case File.lstat(path) do
@@ -428,313 +503,125 @@ defmodule FermixCore.Coding.Executor.History do
   defp path(%{source_path: path}, _) when is_binary(path), do: {:ok, path}
   defp path(_, _), do: {:error, :history_unavailable}
 
-  defp read_file(_fd, _, _, {offset, _}, size) when offset > size, do: {:error, :stale_page}
-  defp read_file(_fd, _, _, {offset, _}, size) when offset == size, do: {:ok, {[], nil}}
+  # The way back through a transcript: the page it fills, where the last line
+  # taken starts (`low`), whether a reply follows it that could answer a command
+  # there, and how many of the first line's items are still to come (`part`).
+  defp walked(fd, task, from, limit) do
+    way = %{page: HistoryPage.new(), low: from.at, answered?: from.answered?, part: from.part}
 
-  defp read_file(fd, task, client, {offset, group}, size) do
-    with {:ok, data} <- pread(fd, offset, min(size - offset, @window)) do
-      data
-      |> window(offset, size, task, client, group)
-      |> whole(fd, size, task, client)
-      |> ended(size)
+    case LineReader.back(fd, from.at, @page_bytes, way, &take_line(&1, &2, task, limit)) do
+      {:halt, {way, next}} -> closed(fd, task, way, next, from.turn)
+      {:start, way} -> closed(fd, task, %{way | low: 0}, nil, from.turn)
+      {:more, at, way} -> closed(fd, task, %{way | low: at}, {at, nil, way.answered?}, from.turn)
+      {:error, reason} -> {:error, reason}
     end
   end
 
-  # A line longer than one read, such as a message carrying pictures, is
-  # read whole up to a bound. Past it, the line is a gap and the next read
-  # starts after it.
-  defp whole({:long, offset, group, held}, fd, size, task, client) do
-    case long_line(fd, offset, size, {held, byte_size(held)}) do
-      {:ok, line} ->
-        native_page([{offset, line}], task, client, group, offset + byte_size(line) + 1)
+  # A record's last items can fill the page: its first ones open the next.
+  defp take_line(line, %{answered?: after?} = way, task, limit) do
+    {row, items, model} = record(line, task)
+    items = if way.part, do: Enum.take(items, way.part), else: items
+    {turn, answered?} = opens(row, after?, task)
+    items = if turn == :none, do: HistoryPage.outside(items), else: items
+    {left, page} = HistoryPage.take(way.page, items, model, limit)
+    page = with {:turn, ref} <- turn, do: HistoryPage.met(page, ref), else: (_ -> page)
+    way = %{way | page: page, low: start(line), answered?: answered?, part: nil}
+    if left == 0, do: {:cont, way}, else: {:halt, {way, {stop(line), left, after?}}}
+  end
 
-      :partial ->
-        {:error, :partial_history}
+  # The turn a row opens, nil for one inside a turn and `:none` for a command
+  # nobody answered, which is in no turn and ends none.
+  defp opens(:lost, _answered?, _task), do: {{:turn, nil}, false}
+  defp opens(nil, answered?, _task), do: {nil, answered?}
 
-      :too_long ->
-        gap = gap(task, offset, "item_too_large")
-        {:ok, {[{[offset, group], [gap]}], [offset + @line_cap, "discard"]}}
-
-      {:error, reason} ->
-        {:error, reason}
+  defp opens(row, answered?, task) do
+    case Transcript.opens(row, answered?) do
+      {true, answered?} -> {{:turn, turn_ref(row, task)}, answered?}
+      {false, answered?} -> {if(Transcript.prompt?(row), do: :none), answered?}
     end
   end
 
-  defp whole(result, _fd, _size, _task, _client), do: result
+  defp start({:long, stop}), do: stop
+  defp start({start, _stop, _line}), do: start
 
-  # Each read doubles what is held, up to the bound, and only its own bytes
-  # are searched for the line's end: a line costs reads near its own length,
-  # never one read of the longest line. At most log2(@line_cap / @window)
-  # reads.
-  defp long_line(_fd, _offset, _size, {_held, length}) when length >= @line_cap, do: :too_long
-
-  defp long_line(fd, offset, size, {held, length}) do
-    start = offset + length
-
-    with {:ok, data} <- pread(fd, start, min(size - start, min(length, @line_cap - length))) do
-      case :binary.split(data, "\n") do
-        [rest, _] -> {:ok, IO.iodata_to_binary([held, rest])}
-        [_] when start + byte_size(data) == size -> :partial
-        [_] -> long_line(fd, offset, size, {[held, data], length + byte_size(data)})
-      end
+  defp closed(fd, task, way, next, known) do
+    with {:ok, turn} <- turn_at(fd, task, way, known) do
+      ref = with {_from, _until, ref} <- turn, do: ref
+      {:ok, HistoryPage.met(way.page, ref), next, turn}
     end
   end
 
-  # A page that read to the end has no next page; a tail reads on from there.
-  # So has a page that met only a line the agent is still writing: the
-  # tail starts after the last whole line and shows it once it is whole.
-  defp ended({:ok, {entries, [size, _]}}, size), do: {:ok, {entries, nil}}
-  defp ended({:error, :partial_history}, _size), do: {:ok, {[], nil}}
-  defp ended(result, _size), do: result
+  # The turn the page's oldest line is in: the one an earlier search found,
+  # while no line it did not cover lies between, or a new search's. A page
+  # whose items all have theirs looks for none, and a helper has none.
+  defp turn_at(_fd, %{helper: use}, _page, _known) when is_binary(use), do: {:ok, nil}
 
-  defp pread(fd, offset, length) do
-    case :file.pread(fd, offset, length) do
-      {:ok, data} -> {:ok, data}
-      _ -> {:error, :history_unavailable}
+  defp turn_at(_fd, _task, %{low: low}, {from, until, _ref} = known)
+       when from <= low and low <= until,
+       do: {:ok, known}
+
+  defp turn_at(_fd, _task, %{page: %{open: []}}, _known), do: {:ok, nil}
+
+  defp turn_at(fd, task, %{low: low, answered?: answered?}, _known) do
+    with {:ok, %{from: from, id: id}} <-
+           Transcript.turn_before(fd, low, task.native_id, answered?),
+         do: {:ok, {from, low, Segments.reference(task.task_id, id)}}
+  end
+
+  defp codex_read(task, %{at: nil}, opts) do
+    case opts[:read] do
+      {:codex, read} -> {:ok, read}
+      nil -> codex(task, nil, nil, opts)
     end
   end
 
-  # One bounded read per page, and growing ones for a line longer than it.
-  # Never decode the middle of a record or skip later replies because one
-  # JSON line exceeded the read budget.
-  defp window(data, offset, size, task, client, :discard) do
-    case :binary.split(data, "\n") do
-      [prefix, rest] ->
-        window(rest, offset + byte_size(prefix) + 1, size, task, client, nil)
+  defp codex_read(task, %{at: [cursor, nil]}, opts), do: codex(task, cursor, nil, opts)
+  defp codex_read(task, %{at: [cursor, [turn, _]]}, opts), do: codex(task, cursor, turn, opts)
 
-      [_] ->
-        {:ok, {[], [offset + byte_size(data), "discard"]}}
+  # A few turns' items, newest first, each native item with its place: its
+  # turn and its index in that turn, which a turn that grows keeps.
+  defp codex(task, cursor, turn, opts) do
+    with {:ok, %{cursor: cursor, turns: turns, older: older}} <-
+           CodexTurns.read(task, cursor, turn, opts) do
+      entries =
+        for %{"id" => turn, "items" => items} <- turns,
+            {item, n} <- items |> Enum.with_index() |> Enum.reverse(),
+            shown = project(task, item, [cursor, [turn, n]]),
+            shown != [],
+            do: {[cursor, [turn, n]], HistoryPage.in_turn(shown, codex_turn(task, turn))}
+
+      {:ok, %{entries: entries, older: older}}
     end
   end
-
-  defp window(data, offset, size, task, client, group) do
-    complete = data |> :binary.split("\n", [:global]) |> Enum.drop(-1)
-
-    {records, after_line} =
-      Enum.map_reduce(complete, offset, fn line, pos ->
-        {{pos, line}, pos + byte_size(line) + 1}
-      end)
-
-    cond do
-      records != [] ->
-        native_page(records, task, client, group, after_line)
-
-      offset == size ->
-        {:ok, {[], [offset, group]}}
-
-      offset + byte_size(data) == size ->
-        {:error, :partial_history}
-
-      byte_size(data) < @window ->
-        {:ok, {[], [offset, group]}}
-
-      true ->
-        {:long, offset, group, data}
-    end
-  end
-
-  defp native_page(records, task, client, group, after_line) do
-    {entries, last} =
-      Enum.reduce(records, {[], group}, fn {position, line}, acc ->
-        case Jason.decode(line) do
-          {:ok, %{"sessionId" => id} = row} when id == task.native_id ->
-            native_entry(task, client, position, row, acc)
-
-          {:error, _reason} when client in [:phone, :desktop] ->
-            invalid(task, position, acc)
-
-          _ ->
-            acc
-        end
-      end)
-
-    {:ok, {Enum.reverse(entries), [after_line, last]}}
-  end
-
-  defp invalid(task, position, {entries, group}) do
-    {[{[position, group], [gap(task, position, "invalid_record")]} | entries], nil}
-  end
-
-  # A gap is an item like any other: its ID names its place in the
-  # session's transcript, the same on every read.
-  defp gap(task, offset, reason),
-    do: %{
-      kind: "gap",
-      reason: reason,
-      item_id: Protocol.digest(%{task: task.task_id, gap: offset})
-    }
-
-  # A helper's rows are its own line, outside its session's turns.
-  defp native_entry(task, client, position, row, {entries, group}) do
-    {row, current} =
-      cond do
-        is_binary(task[:helper]) -> {Map.delete(row, "isSidechain"), nil}
-        Transcript.prompt?(row) -> {row, Segments.reference(task.task_id, row["uuid"])}
-        true -> {row, group}
-      end
-
-    case project(task, client, row, position) do
-      [] -> {entries, current}
-      items -> {[{[position, current], attribute(items, client, current)} | entries], current}
-    end
-  end
-
-  defp attribute(items, _, nil), do: items
-  defp attribute(items, {:output, _, _}, _), do: items
-  defp attribute(items, _, ref), do: Enum.map(items, &Map.put(&1, :turn_ref, ref))
-
-  # Each item's place is its turn and its index in that turn, which a turn
-  # that grows keeps; a page resumes at the place its cursor names, looking
-  # through a few older pages when newer turns pushed that turn down.
-  defp read_codex(conn, task, client, cursor, mark) do
-    with {:ok, thread, next} <- codex_thread(conn, task),
-         do: codex_pages(next, task, client, {thread, cursor}, mark, 0)
-  end
-
-  # A read's calls after initialize: the thread's own read, or its helper's
-  # lookup a page at a time, then every page it seeks.
-  defp codex_exchanges(%{helper: use}) when is_binary(use), do: @helper_pages + @codex_seek
-  defp codex_exchanges(_task), do: 1 + @codex_seek
-
-  defp codex_pages(_conn, _task, _client, _at, _mark, @codex_seek), do: {:error, :stale_page}
-
-  defp codex_pages(conn, task, client, {thread, cursor}, mark, n) do
-    params = %{
-      "threadId" => thread,
-      "limit" => 3,
-      "sortDirection" => direction(task),
-      "itemsView" => "full",
-      "cursor" => cursor
-    }
-
-    with {:ok, %{"data" => turns} = page, next} when is_list(turns) <-
-           CodexRPC.call(conn, 3 + 10 * n, "thread/turns/list", params) do
-      older = page["nextCursor"]
-
-      case resume(codex_entries(task, client, turns, cursor), mark) do
-        {:ok, entries} ->
-          {:ok, {entries, if(older, do: [older, nil])}}
-
-        :missing when is_binary(older) ->
-          codex_pages(next, task, client, {thread, older}, mark, n + 1)
-
-        :missing ->
-          {:error, :stale_page}
-      end
-    else
-      _ -> {:error, :history_unavailable}
-    end
-  end
-
-  defp codex_entries(task, client, turns, cursor) do
-    for %{"items" => items, "id" => turn} = native <- turns,
-        is_list(items) and is_binary(turn),
-        {item, i} <- Enum.with_index(items),
-        projected = project(task, client, item, [cursor, nil]),
-        projected != [],
-        do: {[cursor, [turn, i]], attribute(projected, client, codex_turn(task, native["id"]))}
-  end
-
-  defp resume(entries, nil), do: {:ok, entries}
-
-  defp resume(entries, {turn, n}) do
-    case Enum.drop_while(entries, fn {[_, [t, i]], _} -> t != turn or i < n end) do
-      [] ->
-        if Enum.any?(entries, &match?({[_, [^turn, _]], _}, &1)), do: {:ok, []}, else: :missing
-
-      rest ->
-        {:ok, rest}
-    end
-  end
-
-  # A session's turns come newest first and the app groups them by
-  # `turn_ref`. A helper's carry none, so they come in the order they ran,
-  # as a Claude helper's transcript reads, its ask first.
-  defp direction(%{helper: use}) when is_binary(use), do: "asc"
-  defp direction(_task), do: "desc"
-
-  defp codex_thread(conn, %{helper: use, native_id: id}) when is_binary(use),
-    do: helper_thread(conn, id, use, nil, 0)
-
-  # Codex refuses to read a thread it has yet to write a rollout for; a
-  # thread whose rollout this computer has seen is there to be read.
-  defp codex_thread(conn, %{native_id: id} = task) do
-    case CodexRPC.call(conn, 2, "thread/read", %{threadId: id, includeTurns: false}) do
-      {:ok, %{"thread" => %{"id" => ^id}}, next} -> {:ok, id, next}
-      {:error, :rpc_rejected} -> refused(task)
-      _ -> {:error, :history_unavailable}
-    end
-  end
-
-  defp refused(%{source_path: nil}), do: {:error, :unwritten}
-  defp refused(_task), do: {:error, :history_unavailable}
-
-  # A Codex helper is a thread its session spawned, named by a digest of
-  # its ID, looked for among the session's helpers a page at a time.
-  defp helper_thread(_conn, _id, _use, _cursor, @helper_pages), do: {:error, :history_unavailable}
-
-  defp helper_thread(conn, id, use, cursor, n) do
-    params = %{parentThreadId: id, limit: 100, cursor: cursor}
-
-    with {:ok, %{"data" => threads} = page, next} when is_list(threads) <-
-           CodexRPC.call(conn, 4 + n, "thread/list", params) do
-      found = Enum.find(threads, &helper?(&1, id, use))
-      more = page["nextCursor"]
-
-      cond do
-        found -> {:ok, found["id"], next}
-        is_binary(more) -> helper_thread(next, id, use, more, n + 1)
-        true -> {:error, :history_unavailable}
-      end
-    else
-      _ -> {:error, :history_unavailable}
-    end
-  end
-
-  defp helper?(%{"id" => thread, "parentThreadId" => id}, id, use) when is_binary(thread),
-    do: Codex.helper_id(thread) == use
-
-  defp helper?(_, _, _), do: false
 
   defp codex_turn(%{helper: use}, _) when is_binary(use), do: nil
   defp codex_turn(task, turn), do: Segments.reference(task.task_id, turn)
 
-  defp slice({entries, next}, task, limit, part) do
-    {items, _, cursor} =
-      entries
-      |> Stream.flat_map(&numbered/1)
-      |> Stream.drop(part)
-      |> Enum.reduce_while({[], 0, {next, 0}}, &take(&1, &2, limit))
-
-    with {:ok, token} <- token(task, cursor) do
-      {:ok, %{task_id: task.task_id, items: Enum.reverse(items), next_cursor: token}}
-    end
+  # From the item the cursor names on, and of it only what is still to come.
+  defp since_part(entries, %{at: [_, [turn, n]], part: part}) do
+    entries
+    |> Enum.drop_while(fn {[_, [t, i]], _} -> t == turn and i > n end)
+    |> Enum.map(fn
+      {[_, [^turn, ^n]] = place, items} -> {place, Enum.take(items, part)}
+      entry -> entry
+    end)
   end
 
-  defp numbered({position, items}) do
-    items
-    |> Stream.with_index()
-    |> Stream.map(fn {item, n} -> {{position, n}, item} end)
+  defp since_part(entries, _first), do: entries
+
+  defp codex_page(entries, limit) do
+    Enum.reduce_while(entries, {nil, HistoryPage.new()}, fn {place, items}, {nil, page} ->
+      case HistoryPage.take(page, items, nil, limit) do
+        {0, page} -> {:cont, {nil, page}}
+        {left, page} -> {:halt, {{place, left, false}, page}}
+      end
+    end)
   end
 
-  defp take({position, item}, {acc, size, next}, limit) do
-    {item, bytes} = fit(item)
+  defp shaped(task, page, next, turn) do
+    {items, turns} = HistoryPage.shown(page)
 
-    if length(acc) >= limit or (acc != [] and size + bytes > @budget),
-      do: {:halt, {acc, size, position}},
-      else: {:cont, {[item | acc], size + bytes, next}}
-  end
-
-  defp fit(item) do
-    bytes = byte_size(Jason.encode!(item)) + 1
-
-    if bytes > Protocol.item_bytes() do
-      gap =
-        Map.merge(%{kind: "gap", reason: "item_too_large"}, Map.take(item, [:item_id, :turn_ref]))
-
-      {gap, byte_size(Jason.encode!(gap)) + 1}
-    else
-      {item, bytes}
-    end
+    with {:ok, token} <- token(task, next, turn),
+         do: {:ok, %{task_id: task.task_id, items: items, next_cursor: token, turns: turns}}
   end
 end
