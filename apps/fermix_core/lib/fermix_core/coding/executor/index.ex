@@ -569,6 +569,7 @@ defmodule FermixCore.Coding.Executor.Index do
     case catalog(state, {:incomplete, item.source, "events_missed"}) do
       {:ok, :updated} ->
         :ok = signal(state, item.source)
+        state = put_in(state.sources[k].status, {:incomplete, "events_missed"})
         queue(state, k, :full)
 
       {:error, why} ->
@@ -714,9 +715,9 @@ defmodule FermixCore.Coding.Executor.Index do
   # An app that asked while a list was being read, or before a failure ended,
   # hears that it no longer is, though no row changed. A changed row says so
   # by itself (`announce/3`).
-  defp covered(state, %{status: before, source: s}, {:ok, %{changed: 0, coverage: now}})
-       when now != before,
-       do: signal(state, s)
+  defp covered(state, item, {:ok, %{changed: 0, coverage: now} = read}) do
+    if now != item.status or read[:paged], do: signal(state, item.source), else: :ok
+  end
 
   defp covered(_state, _item, _result), do: :ok
 

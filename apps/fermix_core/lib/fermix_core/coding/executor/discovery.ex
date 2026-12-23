@@ -4,6 +4,8 @@ defmodule FermixCore.Coding.Executor.Discovery do
   engine boundaries. A scan that could list every session but not all it
   knows of them (`incomplete`, a reason from coding.schema.json) ends its
   last page incomplete for that reason; a failed page is the caller's.
+  `paged` says whether a page left the list "indexing" on the way, which
+  whoever asked meanwhile was told.
   """
 
   alias FermixCore.Harness.MachineStore
@@ -33,7 +35,7 @@ defmodule FermixCore.Coding.Executor.Discovery do
   end
 
   defp scan(_, cursor, _seen, changed, 0),
-    do: {:ok, %{cursor: cursor, changed: changed, coverage: :indexing}}
+    do: {:ok, %{cursor: cursor, changed: changed, coverage: :indexing, paged: true}}
 
   defp scan(job, cursor, seen, changed, left) do
     seen = [cursor | seen]
@@ -55,7 +57,7 @@ defmodule FermixCore.Coding.Executor.Discovery do
     with true <- job.current.() or {:error, :profile_changed},
          {:ok, n} <- catalog(job.store, {:page, job.source, rows, next, coverage}) do
       if is_nil(next),
-        do: finish(job, coverage, changed + n),
+        do: finish(job, coverage, changed + n, left < @pages),
         else: scan(job, next, seen, changed + n, left - 1)
     end
   end
@@ -63,16 +65,16 @@ defmodule FermixCore.Coding.Executor.Discovery do
   # A complete pass saw every session the agent keeps, each at its current
   # transcript. A session it knows of whose transcript is gone from disk
   # was deleted by the agent and leaves the list.
-  defp finish(job, :complete, changed) do
+  defp finish(job, :complete, changed, paged) do
     with {:ok, known} <- catalog(job.store, {:transcripts, job.source}),
          gone = for([id, revision, path] <- known, deleted?(path), do: [id, revision]),
          {:ok, n} <- catalog(job.store, {:vanished, job.source, gone}) do
-      {:ok, %{changed: changed + n, cursor: nil, coverage: :complete}}
+      {:ok, %{changed: changed + n, cursor: nil, coverage: :complete, paged: paged}}
     end
   end
 
-  defp finish(_job, coverage, changed),
-    do: {:ok, %{changed: changed, cursor: nil, coverage: coverage}}
+  defp finish(_job, coverage, changed, paged),
+    do: {:ok, %{changed: changed, cursor: nil, coverage: coverage, paged: paged}}
 
   defp deleted?(path), do: match?({:error, :enoent}, File.lstat(path))
 

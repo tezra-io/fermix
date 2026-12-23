@@ -276,13 +276,7 @@ defmodule FermixCore.Coding.IndexTest do
   # An app that asked while the list was being read holds that it is, until it
   # hears of a change: the end of the reading is one, with no row changed.
   test "a list that has been read whole tells the apps, though it has no row to change", ctx do
-    registry = :"code_index_#{System.unique_integer([:positive])}"
-    start_supervised!({Registry, keys: :duplicate, name: registry})
-    {:ok, _} = Registry.register(registry, {:index, "h", "owner"}, :watch)
-    opts = Keyword.put(ctx.index_opts, :registry, registry)
-    index = start_supervised!({Index, opts}, id: :told)
-    id = ctx.source.executor_id
-
+    {index, id} = told(ctx, [])
     assert :ok = Index.activate(signed_in(ctx.source), index)
     assert_receive {:reported, _, {:ok, %{changed: 0, coverage: :complete}}}, 10_000
     assert [%{state: "complete"}] = coverage(ctx)
@@ -293,6 +287,58 @@ defmodule FermixCore.Coding.IndexTest do
     assert_receive {:reported, _, {:ok, %{changed: 0, coverage: :complete}}}, 10_000
     :sys.get_state(index)
     refute_received {:coding_index, _}
+  end
+
+  # Each page but the last leaves the list "indexing", which an app that asks
+  # meanwhile is told, however complete the list was before.
+  test "a list of several pages read whole again tells the apps each time", ctx do
+    page = fn
+      nil -> {:ok, [], "second"}
+      "second" -> {:ok, [], nil}
+    end
+
+    {index, id} = told(ctx, scan: fn s, store, _opts -> Discovery.batch(s, store, page) end)
+
+    for _again <- 1..2 do
+      assert :ok = Index.activate(signed_in(ctx.source), index)
+      assert_receive {:reported, _, {:ok, %{changed: 0, coverage: :complete}}}, 10_000
+      assert_receive {:coding_index, ^id}, 10_000
+      :sys.get_state(index)
+      refute_received {:coding_index, _}
+    end
+  end
+
+  test "a list that missed events and was read again tells the apps both times", ctx do
+    test = self()
+
+    watch = fn _source ->
+      port = listener()
+      send(test, {:listening, port})
+      {:ok, [port]}
+    end
+
+    {index, id} = told(ctx, watch: watch)
+    assert :ok = Index.activate(signed_in(ctx.source), index)
+    assert_receive {:listening, port}, 10_000
+    assert_receive {:reported, _, {:ok, %{coverage: :complete}}}, 10_000
+    assert_receive {:coding_index, ^id}, 10_000
+    :sys.get_state(index)
+    refute_received {:coding_index, _}
+
+    send(index, {port, {:data, {:eol, "!overflow"}}})
+    assert_receive {:coding_index, ^id}, 10_000
+    assert_receive {:reported, _, {:ok, %{changed: 0, coverage: :complete}}}, 10_000
+    assert_receive {:coding_index, ^id}, 10_000
+    assert [%{state: "complete"}] = coverage(ctx)
+  end
+
+  # An index whose changes this test hears, as an app does.
+  defp told(ctx, opts) do
+    registry = :"code_index_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    {:ok, _} = Registry.register(registry, {:index, "h", "owner"}, :watch)
+    opts = ctx.index_opts |> Keyword.merge(opts) |> Keyword.put(:registry, registry)
+    {start_supervised!({Index, opts}, id: :told), ctx.source.executor_id}
   end
 
   @tag failing: 1
