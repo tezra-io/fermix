@@ -2501,7 +2501,7 @@ also raises a sign-in notice.
 | `model_unavailable` | The model is unavailable. Review the choices for this session. |  |
 | `sandbox_unavailable` | The provider reported a sandbox error. Check its setup on the execution computer. |  |
 | `incompatible` | The CLI did not confirm the chosen model or settings. Refresh the session options. |  |
-| `unexpected_turn` | The CLI did something Fermix did not expect, so the turn was stopped. Check the native session before continuing. |  |
+| `unexpected_turn` | The CLI did something Fermix did not expect, so the turn was stopped. Check for partial changes before continuing. |  |
 | `external_writer` | This session is active elsewhere. Follow it here and answer where it started. |  |
 | `unsupported_decision` | This request needs attention in the provider’s own interface. |  |
 | `input_failed` | The coding agent could not receive the prompt. Check the session before retrying. |  |
@@ -2518,7 +2518,7 @@ also raises a sign-in notice.
 | `invalid_launch` | Fermix could not prepare the coding agent’s launch. Check the CLI and project on the execution computer. |  |
 | `start_failed` | The coding agent did not start, so nothing ran. Send it again. If it still does not start, check the CLI on the execution computer. |  |
 | `unsupported_platform` | This computer’s system cannot run coding agents for Fermix. Use a Mac or a Linux computer. |  |
-| `open_failed` | Fermix could not ask the CLI to open the session. Check the native session before continuing. |  |
+| `open_failed` | Fermix could not ask the CLI to open the session, so your message was not sent. Send it again. |  |
 | `handshake_timeout` | The CLI did not open its session in time, so the turn was stopped. Check the CLI on the execution computer. |  |
 | `resume_unconfirmed` | The CLI could not verify this saved session. Check its account, folder and active terminal. |  |
 | `invalid_event` | The CLI returned an unreadable event. Check its version on the execution computer. |  |
@@ -2530,15 +2530,15 @@ also raises a sign-in notice.
 | `invalid_input` | Fermix could not pass its input to the CLI and stopped the turn. Check for partial changes. |  |
 | `timeout` | The coding agent ran past its time limit, so it was stopped. Check for partial changes. |  |
 | `cancelled` | The work was cancelled before it finished. Check the execution computer before trying again. |  |
-| `worker_lost` | Fermix lost contact with the coding worker. Check the native session before continuing. |  |
-| `worker_unavailable` | The coding worker is unavailable on this computer. Check the engine installation. |  |
+| `worker_lost` | Fermix was interrupted while this ran. Check for partial changes before continuing. |  |
+| `worker_unavailable` | Fermix cannot run coding agents on this computer right now. Restart Fermix there and try again. |  |
 | `store_unavailable` | The coding database is unavailable on this computer. Check the engine before continuing. |  |
-| `transport_timeout` | The coding worker stopped answering, so Fermix stopped it. Check the native session before continuing. |  |
+| `transport_timeout` | Fermix lost contact with the coding agent and stopped it. Check for partial changes before continuing. |  |
 | `cleanup_unconfirmed` | Fermix could not confirm that the coding agent stopped. Check the execution computer before continuing. |  |
 | `stop_unconfirmed` | Fermix could not confirm the stop. Check the original computer. |  |
-| `answer_unconfirmed` | Fermix could not confirm the answer. Reopen the native session. |  |
-| `pending_decision` | The provider stopped with an unanswered request. Check the native history. |  |
-| `too_many_decisions` | Too many requests are waiting for an answer. Check the native session. |  |
+| `answer_unconfirmed` | Fermix could not confirm that the agent got your answer, so the turn was stopped. Check for partial changes before continuing. |  |
+| `pending_decision` | The agent stopped with a request still unanswered. Check for partial changes before continuing. |  |
+| `too_many_decisions` | The agent asked for too many answers at once, so the turn was stopped. Check for partial changes before continuing. |  |
 | `operation_failed` | Code could not complete this request. Check the session status. |  |
 
 ### Projects

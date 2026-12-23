@@ -223,11 +223,11 @@ defmodule FermixCore.Coding.Protocol do
     "binding_mismatch" =>
       "The CLI opened a different session. Check the original session before resuming.",
     "too_many_decisions" =>
-      "Too many requests are waiting for an answer. Check the native session.",
+      "The agent asked for too many answers at once, so the turn was stopped. Check for partial changes before continuing.",
     "input_failed" =>
       "The coding agent could not receive the prompt. Check the session before retrying.",
     "worker_lost" =>
-      "Fermix lost contact with the coding worker. Check the native session before continuing.",
+      "Fermix was interrupted while this ran. Check for partial changes before continuing.",
     "stop_unconfirmed" => "Fermix could not confirm the stop. Check the original computer.",
     "incomplete_result" => "The CLI closed without a final result. Check for partial changes.",
     "subscriber_stalled" =>
@@ -240,7 +240,7 @@ defmodule FermixCore.Coding.Protocol do
     "output_limit" =>
       "The coding agent’s output passed its limit, so the turn was stopped. Check for partial changes.",
     "transport_timeout" =>
-      "The coding worker stopped answering, so Fermix stopped it. Check the native session before continuing.",
+      "Fermix lost contact with the coding agent and stopped it. Check for partial changes before continuing.",
     "cleanup_unconfirmed" =>
       "Fermix could not confirm that the coding agent stopped. Check the execution computer before continuing.",
     "launch_failed" => "The coding agent could not start. Check the CLI and project access.",
@@ -251,23 +251,24 @@ defmodule FermixCore.Coding.Protocol do
     "unsupported_platform" =>
       "This computer’s system cannot run coding agents for Fermix. Use a Mac or a Linux computer.",
     "open_failed" =>
-      "Fermix could not ask the CLI to open the session. Check the native session before continuing.",
+      "Fermix could not ask the CLI to open the session, so your message was not sent. Send it again.",
     "cancelled" =>
       "The work was cancelled before it finished. Check the execution computer before trying again.",
     "timeout" =>
       "The coding agent ran past its time limit, so it was stopped. Check for partial changes.",
     "handshake_timeout" =>
       "The CLI did not open its session in time, so the turn was stopped. Check the CLI on the execution computer.",
-    "answer_unconfirmed" => "Fermix could not confirm the answer. Reopen the native session.",
+    "answer_unconfirmed" =>
+      "Fermix could not confirm that the agent got your answer, so the turn was stopped. Check for partial changes before continuing.",
     "invalid_event" =>
       "The CLI returned an unreadable event. Check its version on the execution computer.",
     "unsupported_decision" => "This request needs attention in the provider’s own interface.",
     "pending_decision" =>
-      "The provider stopped with an unanswered request. Check the native history.",
+      "The agent stopped with a request still unanswered. Check for partial changes before continuing.",
     "incompatible" =>
       "The CLI did not confirm the chosen model or settings. Refresh the session options.",
     "unexpected_turn" =>
-      "The CLI did something Fermix did not expect, so the turn was stopped. Check the native session before continuing.",
+      "The CLI did something Fermix did not expect, so the turn was stopped. Check for partial changes before continuing.",
     "native_error" =>
       "The coding agent reported an error. Check its history on the execution computer.",
     "signed_out" => "Sign in to the coding CLI on the selected computer, then check again.",
@@ -321,7 +322,7 @@ defmodule FermixCore.Coding.Protocol do
     "driver_unavailable" =>
       "The coding session could not start on this computer. Check the engine.",
     "worker_unavailable" =>
-      "The coding worker is unavailable on this computer. Check the engine installation.",
+      "Fermix cannot run coding agents on this computer right now. Restart Fermix there and try again.",
     "previously_rejected" =>
       "This request was rejected. Refresh the session before choosing what to do next.",
     "stop_backlog" =>
