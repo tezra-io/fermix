@@ -32,7 +32,7 @@ defmodule FermixCore.Coding.Home.Service do
 
   @window_s 86_400
   @agents ~w(codex claude)
-  # A Code line is at most 32 KiB; leave the envelope its room.
+  # Notices take their sessions' titles while the list stays within this.
   @notice_budget 28_000
 
   # Picked out of the contract's request types (`Protocol.types/0`), which

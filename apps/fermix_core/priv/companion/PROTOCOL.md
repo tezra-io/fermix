@@ -2533,7 +2533,7 @@ also raises a sign-in notice.
 | `worker_lost` | Fermix was interrupted while this ran. Check for partial changes before continuing. |  |
 | `worker_unavailable` | Fermix cannot run coding agents on this computer right now. Restart Fermix there and try again. |  |
 | `store_unavailable` | The coding database is unavailable on this computer. Check the engine before continuing. |  |
-| `transport_timeout` | Fermix lost contact with the coding agent and stopped it. Check for partial changes before continuing. |  |
+| `transport_timeout` | Fermix lost contact with the coding agent. Check for partial changes before continuing. |  |
 | `cleanup_unconfirmed` | Fermix could not confirm that the coding agent stopped. Check the execution computer before continuing. |  |
 | `stop_unconfirmed` | Fermix could not confirm the stop. Check the original computer. |  |
 | `answer_unconfirmed` | Fermix could not confirm that the agent got your answer, so the turn was stopped. Check for partial changes before continuing. |  |

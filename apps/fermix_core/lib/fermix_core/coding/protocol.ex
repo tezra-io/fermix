@@ -240,7 +240,7 @@ defmodule FermixCore.Coding.Protocol do
     "output_limit" =>
       "The coding agent’s output passed its limit, so the turn was stopped. Check for partial changes.",
     "transport_timeout" =>
-      "Fermix lost contact with the coding agent and stopped it. Check for partial changes before continuing.",
+      "Fermix lost contact with the coding agent. Check for partial changes before continuing.",
     "cleanup_unconfirmed" =>
       "Fermix could not confirm that the coding agent stopped. Check the execution computer before continuing.",
     "launch_failed" => "The coding agent could not start. Check the CLI and project access.",
