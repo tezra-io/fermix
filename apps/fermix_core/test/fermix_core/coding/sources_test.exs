@@ -301,6 +301,15 @@ defmodule FermixCore.Coding.SourcesTest do
 
     File.write!(ctx.transcript, Enum.map(rows, &[Jason.encode!(&1), "\n"]))
     assert {:ok, %{native_turn: "second"}} = Transcript.header(ctx.transcript)
+
+    # A command is a turn once Claude answers it.
+    command = %{"message" => %{"content" => "<command-name>/shelf</command-name>"}}
+    command = user |> Map.put("uuid", "command") |> Map.merge(command)
+    File.write!(ctx.transcript, [Jason.encode!(command), "\n"], [:append])
+    assert {:ok, %{native_turn: "second"}} = Transcript.header(ctx.transcript)
+    answer = Map.merge(user, %{"type" => "assistant", "uuid" => "answer"})
+    File.write!(ctx.transcript, [Jason.encode!(answer), "\n"], [:append])
+    assert {:ok, %{native_turn: "command"}} = Transcript.header(ctx.transcript)
   end
 
   # Claude Code writes undated records, and touches the file, when a session

@@ -161,7 +161,7 @@ defmodule FermixCore.Coding.Executor.NativeEvidence do
           Transcript.prompt?(entry),
           do: uuid
 
-    turn = wanted || List.last(users)
+    turn = wanted || chain |> Enum.reverse() |> Transcript.latest_turn()
 
     if valid_id?(turn) and turn in users and Path.basename(path, ".jsonl") == id,
       do: {:ok, %{native_turn: turn, outcome: claude_outcome(chain, turn)}},

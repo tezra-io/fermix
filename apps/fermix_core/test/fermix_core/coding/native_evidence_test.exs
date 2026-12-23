@@ -99,6 +99,18 @@ defmodule FermixCore.Coding.NativeEvidenceTest do
         do: assert(outcome(t, c, [user, invalid]) == :running)
   end
 
+  test "a command Claude has not answered is not the session's latest turn", c do
+    t = claude(c)
+    command = %{message: %{content: "<command-name>/shelf</command-name>"}}
+    command = Map.merge(asked(t, "c1", "a1"), command)
+    rows = [asked(t, "u1", nil), said(t, "a1", "u1"), command]
+    latest = fn -> NativeEvidence.read(t, nil, dir: c.root) end
+    save(t, rows)
+    assert {:ok, %{native_turn: "u1", outcome: "completed"}} = latest.()
+    save(t, rows ++ [said(t, "a2", "c1", "tool_use")])
+    assert {:ok, %{native_turn: "c1", outcome: :running}} = latest.()
+  end
+
   # In a terminal that stays open Claude Code writes `last-prompt` as each
   # request starts, so it never names the reply that ended the turn.
   test "a Claude turn ends with its agent's own word, whatever record Claude Code writes after it",

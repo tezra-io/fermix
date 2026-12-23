@@ -1,0 +1,88 @@
+defmodule FermixCoding.OwnerWordsTest do
+  use ExUnit.Case, async: true
+  alias FermixCoding.Items
+  alias FermixCoding.OwnerWords
+
+  test "a command reads as the owner typed it, whatever the order of its parts" do
+    for {recorded, typed} <- [
+          {"<command-name>/orchard</command-name>\n   <command-message>orchard</command-message>\n" <>
+             "   <command-args></command-args>", "/orchard"},
+          {"<command-message>orchard</command-message>\n<command-name>/orchard</command-name>",
+           "/orchard"},
+          {"<command-args>\n  count the crates \n</command-args><command-name>/orchard</command-name>",
+           "/orchard count the crates"},
+          {"<command-name>/orchard</command-name><command-args>  </command-args>\n", "/orchard"},
+          {"<bash-input>ls crates</bash-input>", "! ls crates"},
+          {"<bash-input>ls</bash-input><bash-stdout>twelve</bash-stdout><bash-stderr></bash-stderr>",
+           "! ls"}
+        ],
+        do: assert(OwnerWords.read(recorded) == {:command, typed})
+  end
+
+  test "what a command printed, and a message that is only its surroundings, hold no words" do
+    for recorded <- [
+          "<local-command-stdout>Twelve crates</local-command-stdout>",
+          "<local-command-stderr>No crates</local-command-stderr>",
+          "<local-command-caveat>Written by a command</local-command-caveat>",
+          "<bash-stdout>twelve</bash-stdout><bash-stderr></bash-stderr>",
+          "<command-message>orchard</command-message>",
+          "<system-reminder>A note</system-reminder>\n",
+          "<ide_opened_file>notes.txt is open</ide_opened_file>",
+          "<ide_selection>a line</ide_selection> <system-reminder>A note</system-reminder>"
+        ],
+        do: assert(OwnerWords.read(recorded) == :none, recorded)
+  end
+
+  test "words after a reminder or an editor's block are the owner's, and all of them" do
+    for {recorded, words} <- [
+          {"<system-reminder>\nA note\n</system-reminder>\nCount them", "Count them"},
+          {"<ide_selection>a line</ide_selection>\n<ide_opened_file>b</ide_opened_file>\n\nFix\nit",
+           "Fix\nit"},
+          {"<system-reminder>A</system-reminder><command-name>/orchard</command-name>",
+           "/orchard"}
+        ],
+        do: assert({_kind, ^words} = OwnerWords.read(recorded))
+  end
+
+  # The owner writes about markup too, and nothing they typed is ever dropped.
+  test "any other text in angle brackets is the owner's, as it stands" do
+    for text <- [
+          "<b>bold</b> shows as text",
+          "<command-name> is not closed",
+          "<command-name>/orchard</command-name> is what it writes",
+          "<bash-stdout>a</bash-stdout> and then <bash-stdout>b</bash-stdout> again",
+          "<crate-list>twelve</crate-list> renders empty",
+          "<crate-list>twelve</crate-list>",
+          "Why <system-reminder>this</system-reminder>?",
+          "  Leading space stays\n"
+        ],
+        do: assert(OwnerWords.read(text) == {:words, text})
+  end
+
+  test "a transcript's rows show the owner's words, on every app" do
+    row = &%{"type" => "user", "uuid" => "u-1", "message" => %{"content" => &1}}
+    block = &%{"type" => "text", "text" => &1}
+    command = "<command-name>/orchard</command-name><command-args>north</command-args>"
+
+    for client <- [:phone, :desktop] do
+      assert [%{kind: "user", text: "/orchard north", item_id: _}] =
+               Items.claude(row.(command), client)
+
+      assert [%{kind: "user", text: "Count them"}] =
+               Items.claude(
+                 row.([block.("<ide_selection>a</ide_selection>"), block.("Count them")]),
+                 client
+               )
+
+      for hidden <- [
+            "<local-command-stdout>Twelve</local-command-stdout>",
+            [block.("<ide_opened_file>notes.txt</ide_opened_file>")]
+          ],
+          do: assert(Items.claude(row.(hidden), client) == [])
+    end
+
+    # Codex records the owner's message as it was sent.
+    sent = %{"type" => "userMessage", "id" => "u1", "content" => [block.(command)]}
+    assert [%{text: ^command}] = Items.codex(sent, :desktop)
+  end
+end

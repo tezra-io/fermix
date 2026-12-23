@@ -7,9 +7,9 @@ defmodule FermixCore.Coding.Executor.Transcript do
   prompt's (`Title`), never read from the last window, so a later prompt is
   never taken for the first. Its folder is the one its first record names, read
   on past the first window when a picture there is longer: a later record names
-  wherever a command's `cd` had moved to. Its latest turn is the last prompt of
-  the last window: a turn that wrote more than that hides its own prompt, and
-  then none is named, never an earlier one.
+  wherever a command's `cd` had moved to. Its latest turn is the last one
+  opened in the last window (`opens/2`): a turn that wrote more than that hides
+  its own prompt, and then none is named, never an earlier one.
   """
   alias FermixCoding.Items
   alias FermixCore.Coding.Executor.Title
@@ -20,10 +20,6 @@ defmodule FermixCore.Coding.Executor.Transcript do
   # more than the pictures of one message.
   @opening_windows 512
   @filename ~r/\A[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\.jsonl\z/
-  # What Claude Code puts before the owner's own words in a prompt: a command
-  # and its output, an editor's context, a reminder. Each is an element whose
-  # name has a hyphen or an underscore, as no HTML the owner writes about has.
-  @added ~r/\A(?:\s*<([a-z]+(?:[-_][a-z]+)+)(?:\s[^>]*)?>.*?<\/\1>)+/s
   @helper_meta ~r/\Aagent-(a[0-9a-f]{16})\.meta\.json\z/
   @spec name?(String.t()) :: boolean()
   def name?(name) when is_binary(name), do: Regex.match?(@filename, name)
@@ -120,7 +116,7 @@ defmodule FermixCore.Coding.Executor.Transcript do
       last = Enum.reverse(ending)
 
       seen = %{
-        native_turn: last_user(last, Path.basename(path, ".jsonl")),
+        native_turn: last_turn(last, Path.basename(path, ".jsonl")),
         updated_at: active_at(last, stat.mtime),
         written_at: stat.mtime,
         read_bytes: n + more
@@ -204,7 +200,7 @@ defmodule FermixCore.Coding.Executor.Transcript do
     end
   end
 
-  @doc "A user instruction, excluding tool replies and internal records."
+  @doc "A message of the owner's, a command among them, never a tool's reply or an internal record."
   @spec prompt?(term()) :: boolean()
   def prompt?(%{"isMeta" => true}), do: false
   def prompt?(%{"isSidechain" => true}), do: false
@@ -212,10 +208,10 @@ defmodule FermixCore.Coding.Executor.Transcript do
   def prompt?(%{"origin" => %{"kind" => "task-notification"}}), do: false
 
   def prompt?(%{"type" => "user", "message" => %{"content" => text}}) when is_binary(text),
-    do: not Items.interrupt?(text)
+    do: Items.typed(text) != nil
 
   def prompt?(%{"type" => "user", "message" => %{"content" => [%{"type" => "text"} | _] = body}}),
-    do: not Enum.all?(body, &Items.interrupt?/1)
+    do: Enum.any?(body, &(Items.typed(&1) != nil))
 
   # Fermix's driver sends a turn's pictures before its words.
   def prompt?(%{"type" => "user", "message" => %{"content" => [%{"type" => "image"} | _]}} = row) do
@@ -224,6 +220,52 @@ defmodule FermixCore.Coding.Executor.Transcript do
   end
 
   def prompt?(_), do: false
+
+  @doc """
+  Whether `row` opens a turn, met on the way back through a transcript, and
+  whether a command met before it was answered. A prompt opens one. A command
+  opens one only when Claude answered it: `answered?` says that a reply was
+  met since the last row one could answer. A command nobody answered, such as
+  one that only sets a model, leaves the turn it was run in as it was.
+  """
+  @spec opens(map(), boolean()) :: {boolean(), boolean()}
+  def opens(row, answered?) when is_map(row) and is_boolean(answered?) do
+    cond do
+      reply?(row) -> {false, true}
+      report?(row) -> {false, false}
+      not prompt?(row) -> {false, answered?}
+      command?(row) -> {answered?, false}
+      true -> {true, false}
+    end
+  end
+
+  @doc "Whether Claude answers in `row`, with an error of the API's too, never Claude Code itself."
+  @spec reply?(map()) :: boolean()
+  def reply?(%{"isSidechain" => true}), do: false
+  def reply?(%{"type" => "assistant", "isApiErrorMessage" => true}), do: true
+  def reply?(%{"type" => "assistant"} = row), do: not Items.synthetic?(row)
+  def reply?(_row), do: false
+
+  @doc "Whether `row` is a helper's report, which Claude answers in the turn that started it."
+  @spec report?(map()) :: boolean()
+  def report?(row), do: match?(%{"origin" => %{"kind" => "task-notification"}}, row)
+
+  @doc "Whether `row`, a prompt, is a command."
+  @spec command?(map()) :: boolean()
+  def command?(%{"message" => %{"content" => body}}),
+    do: body |> List.wrap() |> Enum.any?(&Items.command?/1)
+
+  @doc "The ID of the newest turn opened in `rows`, newest first, nil when none of them opens one."
+  @spec latest_turn([map()]) :: String.t() | nil
+  def latest_turn(rows) when is_list(rows) do
+    Enum.reduce_while(rows, false, fn row, answered? ->
+      case opens(row, answered?) do
+        {true, _} when is_map_key(row, "uuid") -> {:halt, row["uuid"]}
+        {_, answered?} -> {:cont, answered?}
+      end
+    end)
+    |> then(&if is_binary(&1), do: &1)
+  end
 
   @doc """
   A helper's own transcript beside its session's. Claude Code keeps each in
@@ -259,11 +301,7 @@ defmodule FermixCore.Coding.Executor.Transcript do
     end
   end
 
-  defp last_user(rows, id) do
-    Enum.find_value(rows, fn row ->
-      if row["sessionId"] == id and prompt?(row) and is_binary(row["uuid"]), do: row["uuid"]
-    end)
-  end
+  defp last_turn(rows, id), do: rows |> Enum.filter(&(&1["sessionId"] == id)) |> latest_turn()
 
   defp metadata(path, opening, rows, folder, stat) do
     last = Enum.reverse(rows)
@@ -310,18 +348,21 @@ defmodule FermixCore.Coding.Executor.Transcript do
     Enum.find_value(rows, fn row -> if prompt?(row), do: Title.from_prompt(said(row)) end)
   end
 
-  defp said(%{"message" => %{"content" => text}}) when is_binary(text), do: own(text)
-
-  defp said(%{"message" => %{"content" => blocks}}) do
+  # A command is no title.
+  defp said(%{"message" => %{"content" => body}}) do
     words =
-      for %{"type" => "text", "text" => text} when is_binary(text) <- blocks,
-          not Items.interrupt?(text),
-          do: own(text)
+      for part <- List.wrap(body), not Items.command?(part), text = text(part), do: text
 
     Enum.join(words, "\n")
   end
 
-  defp own(text), do: Regex.replace(@added, text, "")
+  defp text(part) do
+    case Items.typed(part) do
+      %{"type" => "text", "text" => text} -> text
+      text when is_binary(text) -> text
+      _ -> nil
+    end
+  end
 
   defp model(rows) do
     Enum.find_value(rows, fn

@@ -2658,6 +2658,10 @@ a name, then files by the name the app gave them, or `File 2` for one sent
 nameless. The block Fermix added after the words to name its copies is
 taken out of `text`, and no path is sent. A message of pictures alone is a
 `user` item with empty `text`.
+A command the owner typed in Claude Code is a `user` item as it was typed,
+`/name` with its arguments or `! ` with a shell command; what the command
+printed, and what Claude Code itself puts before the owner's words, are not
+shown.
 The `text` of a `user`, `reply`, `plan` or `summary` item is the whole
 message, live and in history. Only one past 262,144 bytes is cut, at a
 whole character, and carries `truncated: true`; no request returns the

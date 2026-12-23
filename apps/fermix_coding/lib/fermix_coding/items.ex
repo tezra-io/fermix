@@ -11,6 +11,7 @@ defmodule FermixCoding.Items do
   alias FermixCoding.Checklist
   alias FermixCoding.Claude
   alias FermixCoding.Codex
+  alias FermixCoding.OwnerWords
   alias FermixCoding.Wire
 
   # A message is shown whole. Its text is bounded only so that one item always
@@ -284,11 +285,8 @@ defmodule FermixCoding.Items do
 
   defp content(body, "assistant", place), do: parts(body, "reply", place)
 
-  defp content(body, "user", place) when is_list(body),
-    do: owner(Enum.reject(body, &interrupt?/1), place)
-
   defp content(body, "user", place),
-    do: if(interrupt?(body), do: [], else: owner([body], place))
+    do: body |> List.wrap() |> Enum.map(&typed/1) |> Enum.reject(&is_nil/1) |> owner(place)
 
   # The owner's words, then the files the message carried as chips on its
   # last words: each picture by kind, since the agent keeps no name for it,
@@ -517,6 +515,30 @@ defmodule FermixCoding.Items do
       {:error, valid, _} -> :binary.copy(valid)
     end
   end
+
+  @doc """
+  A part of a message Claude Code records in the owner's voice, with only
+  their own words in it: nil when it holds none (`FermixCoding.OwnerWords`).
+  """
+  @spec typed(term()) :: term() | nil
+  def typed(%{"type" => "text", "text" => text} = block) when is_binary(text),
+    do: with(words when is_binary(words) <- typed(text), do: %{block | "text" => words})
+
+  def typed(text) when is_binary(text) do
+    with false <- interrupt?(text), {_kind, words} <- OwnerWords.read(text) do
+      words
+    else
+      _ -> nil
+    end
+  end
+
+  def typed(block), do: block
+
+  @doc "Whether a part of a message is a command the owner ran in Claude Code."
+  @spec command?(term()) :: boolean()
+  def command?(%{"type" => "text", "text" => text}), do: command?(text)
+  def command?(text) when is_binary(text), do: match?({:command, _}, OwnerWords.read(text))
+  def command?(_block), do: false
 
   @doc """
   The line Claude Code writes after an interrupt, in the owner's voice
