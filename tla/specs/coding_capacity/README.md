@@ -111,8 +111,8 @@ and the roots check runs before a displacement in the same transaction;
 same rule that a fenced row counts, `admission_test`); the launch's own steps; a
 follow-up's begin racing its process's exit; process-group id reuse; the
 commands a CLI runs, each in a process group of its own that no row records (a
-CLI is asked to end, which ends them, before its group is killed: `bridge.ex`
-`shutdown/1`, `worker_manager.ex` `lost/2`, `worker_manager_test`); setup CLIs
+CLI is asked to end, which ends them, and one still there is killed with every
+group it started: `FermixNif.kill_tree/1`, `worker_manager_test`); setup CLIs
 (the worker's `@setup_modes`: the account check, the settings probe, history and
 listing reads, and the owner's rename of a session at its CLI), each one
 exchange bounded by its own limit that runs no turn and records no process

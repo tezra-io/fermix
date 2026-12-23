@@ -32,9 +32,9 @@
 (*  - process-group id reuse: the fence check then holds a row longer,     *)
 (*    which is safe;                                                       *)
 (*  - the commands a CLI runs, each in a process group of its own that no  *)
-(*    row records: a CLI is asked to end, which ends them, before its group*)
-(*    is killed (session.ex terminate/2, bridge.ex shutdown/1,             *)
-(*    worker_manager.ex lost/2);                                           *)
+(*    row records: a CLI is asked to end, which ends them, and one still   *)
+(*    there is killed with every group it started (FermixNif.kill_tree/1:  *)
+(*    session.ex terminate/2, worker_manager.ex lost/2);                   *)
 (*  - setup CLIs (worker_manager.ex @setup_modes: the account check, the   *)
 (*    settings probe, history and listing reads, and the owner's rename of *)
 (*    a session at its CLI, rename.ex): each is one exchange bounded by    *)
@@ -65,10 +65,10 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ ad6f80a4eed2
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ 13e1dc2f653e
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 2f94a32ed144
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ 7c8b302a7676
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ 806f87998dd6
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/bridge.ex#shutdown @ e93d45639064
-\* SOURCE: apps/fermix_coding/lib/fermix_coding/session.ex#terminate,end_group @ 05675922ec2c
-\* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ 5961e6f25384
+\* SOURCE: apps/fermix_coding/lib/fermix_coding/session.ex#terminate,end_group @ 8bd1b00262b9
+\* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ 07cf86a8eadf
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/claude.ex @ 8948b688bf45
 EXTENDS Naturals, FiniteSets
 
