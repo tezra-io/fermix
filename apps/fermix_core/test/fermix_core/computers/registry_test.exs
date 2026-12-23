@@ -106,6 +106,22 @@ defmodule FermixCore.Computers.RegistryTest do
     refute_received {:coding_offered, _}
   end
 
+  test "a computer's executor outlasts the offer that named it", %{name: name, home: home} do
+    session = session()
+    code = "ex_" <> String.duplicate("a", 32)
+    on = [%{id: "coding", state: :on, sentence: nil, detail: "2.#{code}.17.00"}]
+    off = [%{id: "coding", state: :off, sentence: "Access is off.", detail: nil}]
+    here = %{since: @since, session: session, standing: :current}
+    :ok = Registry.connected(name, @studio, here)
+
+    for {offers, rev} <- [{on, "0123456789abcdef"}, {off, "1123456789abcdef"}, {[], nil}] do
+      :ok = Registry.offers(name, @studio, session, offers, rev)
+      settled(name)
+
+      assert {:ok, %{@studio => %{offers: ^offers, executor_id: ^code}}} = Store.read_all(home)
+    end
+  end
+
   test "the Code apps are told once a computer has said what it offers, and once it is gone",
        %{name: name} do
     session = session()

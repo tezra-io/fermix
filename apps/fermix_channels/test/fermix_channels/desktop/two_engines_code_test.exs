@@ -579,8 +579,18 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
 
     assert {:error, :executor_unavailable} = Service.call(waiting, read)
 
-    assert {:ok, _, %{unavailable: [%{reason: :executor_unavailable}]}} =
+    # It is still told by the executor its last offer named, under any name.
+    id = ctx.id
+    assert peer.executor_id == id
+
+    assert {:ok, _, %{unavailable: [%{reason: :executor_unavailable, executor_id: ^id}]}} =
              Service.open(ctx.identity, opts)
+
+    unheard =
+      Keyword.put(ctx.opts, :computers, fn -> {:ok, [%{peer | offers: [], executor_id: nil}]} end)
+
+    assert {:ok, _, %{unavailable: [entry]}} = Service.open(ctx.identity, unheard)
+    refute is_map_key(entry, :executor_id)
 
     refute_received {:sent_to_link, _, _}
 

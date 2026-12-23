@@ -238,6 +238,7 @@ defmodule FermixCore.Computers do
       last_seen: latest(row.last_seen, Map.get(record, :seen_at)),
       path: if(connected, do: live.path),
       offers: if(Versions.served?(standing), do: offers(row.connected, live, record), else: []),
+      executor_id: Map.get(record, :executor_id),
       backups: row.backups != false
     }
   end

@@ -1781,6 +1781,22 @@ It also carries `unavailable`, each computer Code cannot reach now with its
 `reason`, the saved `preference`, `dictation` and `coding_v`; `default_agent`
 is null when no default agent is set. Its shape is `coding_hello` in
 `coding.schema.json`.
+An `unavailable` entry is a computer that is still there. Match it with one
+held by `executor_id`, which the entry has once the home heard an offer of
+Code from that computer, and by `name` only where it has none. It is the same
+computer under a new `name`; a new `binding_revision` in `targets` still ends
+what was open. Keep its drafts, rows, cursors and open session through every
+`reason`, ask nothing of it meanwhile, and open its sessions again once
+`targets` names it. Only a computer in neither list is gone.
+`executor_unavailable` comes at each reconnect, before the computer said what
+it offers, and passes. `ambiguous_binding`, two computers under one executor
+or a store of the home that did not answer, can pass. `link_denied` (coding
+agents are switched off there), `update_required` (its Fermix is too old) and
+`unsupported` (it offers no Code) last until someone changes that.
+`computers_unavailable` is one entry with neither `name` nor `online`: the home
+could not read its list of linked computers, so that frame names none of them
+and says nothing of any. Any other reason names a store the home or that
+computer could not read.
 The client suggests that target for an unbound draft only when ready.
 An explicit choice, a project destination or a saved preference wins.
 Never retarget work automatically.

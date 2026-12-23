@@ -28,6 +28,7 @@ defmodule FermixCore.Computers.Computer do
     last_seen: nil,
     path: nil,
     offers: [],
+    executor_id: nil,
     backups: true
   ]
 
@@ -42,6 +43,7 @@ defmodule FermixCore.Computers.Computer do
           last_seen: DateTime.t() | nil,
           path: :direct | :relay | nil,
           offers: [Offers.offer()],
+          executor_id: String.t() | nil,
           backups: boolean()
         }
 

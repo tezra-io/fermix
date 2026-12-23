@@ -100,9 +100,15 @@ defmodule FermixCore.Coding.Home.Route do
             _ -> :ambiguous_binding
           end
 
-        {routes, targets, [%{name: c.name, online: c.connected, reason: reason} | other]}
+        {routes, targets, [unreached(c, reason) | other]}
     end
   end
+
+  # An app holds a computer by its executor, which its last offer of Code said.
+  defp unreached(%{executor_id: id} = c, reason) when is_binary(id),
+    do: %{name: c.name, online: c.connected, reason: reason, executor_id: id}
+
+  defp unreached(c, reason), do: %{name: c.name, online: c.connected, reason: reason}
 
   @spec select(map(), String.t(), :executor | :home) :: {:ok, map()} | {:error, term()}
   def select(scope, id, authority \\ :executor)

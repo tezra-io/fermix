@@ -34,7 +34,8 @@ defmodule FermixCore.Computers.StoreTest do
              engine_version: "0.19.0",
              seen_at: @at,
              offers_rev: "0123456789abcdef",
-             offers: @offers
+             offers: @offers,
+             executor_id: nil
            }
 
     file = Path.join(Store.dir(home), "#{@studio}.json")
@@ -63,6 +64,22 @@ defmodule FermixCore.Computers.StoreTest do
 
     assert :ok = Store.record(home, @studio, %{offers: [screen], offers_rev: "0123456789abcdef"})
     assert {:ok, %{@studio => %{offers: [^screen]}}} = Store.read_all(home)
+  end
+
+  test "the ID a computer's Code runs under stays until another is said", %{home: home} do
+    code = "ex_" <> String.duplicate("a", 32)
+    assert :ok = Store.record(home, @studio, %{offers: @offers, executor_id: code})
+    assert :ok = Store.record(home, @studio, %{offers: [], offers_rev: nil, seen_at: @at})
+    assert {:ok, %{@studio => %{offers: [], executor_id: ^code}}} = Store.read_all(home)
+
+    assert {:error, {:invalid_field, :executor_id, "studio"}} =
+             Store.record(home, @studio, %{executor_id: "studio"})
+
+    # An engine from before the field wrote its records without it.
+    file = Path.join(Store.dir(home), "#{@studio}.json")
+    old = file |> File.read!() |> Jason.decode!() |> Map.delete("executor_id")
+    File.write!(file, Jason.encode!(old))
+    assert {:ok, %{@studio => %{executor_id: nil, seen_at: @at}}} = Store.read_all(home)
   end
 
   test "a field or an id that is not one is refused, and nothing is written", %{home: home} do

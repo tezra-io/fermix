@@ -6,13 +6,15 @@ defmodule FermixCore.Computers.Store do
   `<home>/device/computers/`, named by its device id:
 
       {"v": 1, "engine_version": "0.19.0", "seen_at": "2031-06-01T09:00:00Z",
-       "offers_rev": "0f1e2d3c4b5a6978", "offers": [{"id": "files", "state": "on"}]}
+       "offers_rev": "0f1e2d3c4b5a6978", "offers": [{"id": "files", "state": "on"}],
+       "executor_id": "ex_41ddaec2517295f673bea58ee2752bb9"}
 
   Each field is written by the one place that hears it: the engine version
   and when it was seen by the session's `hello` (`FermixChannels.Mobile.Session`),
   the offers and their revision by `Computers.Registry` when an `offers`
-  event arrives, and `seen_at` again by the Registry when the session ends,
-  so an away computer's last-seen time is when the home last heard it. A
+  event arrives, with the ID its Code runs under when they offer Code, and
+  `seen_at` again by the Registry when the session ends, so an away
+  computer's last-seen time is when the home last heard it. A
   record merges its fields into the file and keeps the rest.
 
   `device/` stays on this machine and through a move back
@@ -34,14 +36,16 @@ defmodule FermixCore.Computers.Store do
   @file_mode 0o600
   @max_entries 64
   @device_id ~r/\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i
-  @fields [:engine_version, :seen_at, :offers_rev, :offers]
+  @executor_id ~r/\Aex_[0-9a-f]{32}\z/
+  @fields [:engine_version, :seen_at, :offers_rev, :offers, :executor_id]
 
   @typedoc "One computer's record."
   @type entry :: %{
           engine_version: String.t() | nil,
           seen_at: DateTime.t() | nil,
           offers_rev: String.t() | nil,
-          offers: [Offers.offer()]
+          offers: [Offers.offer()],
+          executor_id: String.t() | nil
         }
 
   @type error ::
@@ -56,8 +60,9 @@ defmodule FermixCore.Computers.Store do
   def dir(home) when is_binary(home) and home != "", do: Path.join([home, "device", @dir])
 
   @doc """
-  Merges `fields` (`engine_version`, `seen_at`, `offers_rev`, `offers`) into
-  the record of computer `device_id`, keeping every field it does not name.
+  Merges `fields` (`engine_version`, `seen_at`, `offers_rev`, `offers`,
+  `executor_id`) into the record of computer `device_id`, keeping every field
+  it does not name.
   """
   @spec record(Path.t(), String.t(), map()) :: :ok | {:error, error()}
   def record(home, device_id, fields)
@@ -121,7 +126,8 @@ defmodule FermixCore.Computers.Store do
     end
   end
 
-  defp empty, do: %{engine_version: nil, seen_at: nil, offers_rev: nil, offers: []}
+  defp empty,
+    do: %{engine_version: nil, seen_at: nil, offers_rev: nil, offers: [], executor_id: nil}
 
   # A temporary file a write left behind is no entry.
   defp read_entries(dir, names) do
@@ -148,8 +154,16 @@ defmodule FermixCore.Computers.Store do
          {:ok, version} <- optional_version(map["engine_version"]),
          {:ok, seen_at} <- optional_time(map["seen_at"]),
          {:ok, rev} <- optional_rev(map["offers_rev"]),
-         {:ok, offers} <- stored_offers(Map.get(map, "offers", [])) do
-      {:ok, %{engine_version: version, seen_at: seen_at, offers_rev: rev, offers: offers}}
+         {:ok, offers} <- stored_offers(Map.get(map, "offers", [])),
+         {:ok, id} <- optional_executor(map["executor_id"]) do
+      {:ok,
+       %{
+         engine_version: version,
+         seen_at: seen_at,
+         offers_rev: rev,
+         offers: offers,
+         executor_id: id
+       }}
     else
       _not_ours -> {:error, {:invalid_entry, file}}
     end
@@ -175,6 +189,12 @@ defmodule FermixCore.Computers.Store do
   defp optional_rev(nil), do: {:ok, nil}
   defp optional_rev(rev), do: if(Offers.rev?(rev), do: {:ok, rev}, else: :error)
 
+  # Absent in a record an earlier engine wrote.
+  defp optional_executor(nil), do: {:ok, nil}
+  defp optional_executor(id), do: if(executor_id?(id), do: {:ok, id}, else: :error)
+
+  defp executor_id?(id), do: is_binary(id) and Regex.match?(@executor_id, id)
+
   defp stored_offers(list) when is_list(list),
     do: Offers.decode(Jason.encode!(%{"v" => 1, "offers" => list}))
 
@@ -190,7 +210,8 @@ defmodule FermixCore.Computers.Store do
         "engine_version" => entry.engine_version,
         "seen_at" => entry.seen_at && iso(entry.seen_at),
         "offers_rev" => entry.offers_rev,
-        "offers" => Enum.map(entry.offers, &Offers.to_wire/1)
+        "offers" => Enum.map(entry.offers, &Offers.to_wire/1),
+        "executor_id" => entry.executor_id
       })
 
     with :ok <- file_op(File.write(tmp, contents), tmp),
@@ -230,6 +251,7 @@ defmodule FermixCore.Computers.Store do
   defp valid_field?(:offers, offers),
     do: is_list(offers) and length(offers) <= Offers.max_offers()
 
+  defp valid_field?(:executor_id, id), do: executor_id?(id)
   defp valid_field?(_key, _value), do: false
 
   defp valid_version?(version) when is_binary(version),

@@ -34,6 +34,7 @@ defmodule FermixChannels.Test.TwoEngines do
   alias FermixCore.Computers.Computer
   alias FermixCore.Computers.Facts
   alias FermixCore.Computers.Registry
+  alias FermixCore.Computers.Store
   alias FermixCore.Computers.Switches
   alias FermixCore.Sandbox.Config, as: SandboxConfig
   alias FermixCore.Setup.ConfigStore
@@ -221,7 +222,7 @@ defmodule FermixChannels.Test.TwoEngines do
     root = DesktopRail.desktop_home!(primary)
     :persistent_term.put({Probe, root}, self())
     on_exit(fn -> :persistent_term.erase({Probe, root}) end)
-    computer!(primary, root, names, opts)
+    primary |> computer!(root, names, opts) |> Map.put(:server_home, server_home)
   end
 
   @doc "The computer's sandbox config for `opts`' `:sandbox` (the moduledoc of `start!/1`)."
@@ -336,6 +337,7 @@ defmodule FermixChannels.Test.TwoEngines do
   @spec computer(map()) :: Computer.t()
   def computer(engines) do
     live = Registry.live(engines.registry)[engines.device_id]
+    {:ok, records} = Store.read_all(engines.server_home)
 
     %Computer{
       device_id: engines.device_id,
@@ -343,7 +345,8 @@ defmodule FermixChannels.Test.TwoEngines do
       platform: :macos,
       connected: live != nil,
       last_seen: ~U[2026-11-09 22:40:00Z],
-      offers: if(live, do: live.offers, else: [])
+      offers: if(live, do: live.offers, else: []),
+      executor_id: records[engines.device_id][:executor_id]
     }
   end
 

@@ -50,6 +50,7 @@ defmodule FermixCore.Computers.Registry do
 
   require Logger
 
+  alias FermixCore.Coding.Executor.Link, as: CodeLink
   alias FermixCore.Coding.Home.Follow
   alias FermixCore.Coding.Home.Route
   alias FermixCore.Computers.Capabilities.Coding
@@ -196,7 +197,10 @@ defmodule FermixCore.Computers.Registry do
     case current(device_id, session, state) do
       {:ok, live} ->
         true = :ets.insert(state.table, {device_id, %{live | offers: offers, offers_rev: rev}})
-        :ok = keep(state, device_id, %{offers: offers, offers_rev: rev})
+
+        :ok =
+          keep(state, device_id, Map.merge(executor(offers), %{offers: offers, offers_rev: rev}))
+
         :ok = tell_coding(state, offers)
         :ok = state.targets_changed.()
         :ok = tell_places(state, device_id, offers)
@@ -259,6 +263,20 @@ defmodule FermixCore.Computers.Registry do
 
       {:error, reason} ->
         Logger.error("computer #{device_id}: its record was not kept: #{inspect(reason)}")
+    end
+  end
+
+  # The ID its Code runs under outlasts the offer that said it: a computer
+  # that switched Code off, or is yet to say what it offers, is still told by
+  # it.
+  defp executor(offers) do
+    wanted = Atom.to_string(Coding.offer())
+
+    with %{state: :on, detail: detail} <- Enum.find(offers, &(&1.id == wanted)),
+         {:ok, %{executor_id: id}} <- CodeLink.parse(detail) do
+      %{executor_id: id}
+    else
+      _no_code -> %{}
     end
   end
 
