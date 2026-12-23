@@ -2456,8 +2456,8 @@ switches the CLI's account itself.
 
 Codex asks OpenAI for its account over the network, which can take many
 seconds. An options read and a Send take its last ready answer
-while the sign-in file on that computer is unchanged, and ask again once
-or the Codex program changed, once a turn or a check found Codex signed
+while the sign-in file and the Codex program on that computer are unchanged,
+and ask again once either changed, once a turn or a check found Codex signed
 out, or when no file holds the sign-in. `coding_check`, `coding_refresh`
 and `coding_continue` always ask, and Claude Code is always asked. When Codex is asked, its account and
 each page of its models may take up to 30 seconds. A request that may ask

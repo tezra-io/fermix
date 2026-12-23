@@ -186,7 +186,7 @@ defmodule FermixCore.Coding.SyncTest do
   test "choices that changed on a linked computer reach the owner's apps, and nothing else does",
        ctx do
     changed = %{"kind" => "options", "agent" => "claude", "folder" => "folder-1"}
-    assert {:ok, 0} = pulled(ctx, [changed])
+    assert {:ok, 0, 1} = pulled(ctx, [changed])
     assert_received {:coding_options, "lab", "claude", "folder-1"}
 
     for wrong <- [
@@ -195,10 +195,10 @@ defmodule FermixCore.Coding.SyncTest do
           %{"folder" => String.duplicate("f", 129)},
           %{"folder" => 7}
         ] do
-      assert {:ok, 0} = pulled(ctx, [Map.merge(changed, wrong)])
+      assert {:ok, 0, 1} = pulled(ctx, [Map.merge(changed, wrong)])
     end
 
-    assert {:ok, 0} = pulled(ctx, [Map.delete(changed, "folder")])
+    assert {:ok, 0, 1} = pulled(ctx, [Map.delete(changed, "folder")])
     refute_received {:coding_options, _, _, _}
   end
 
