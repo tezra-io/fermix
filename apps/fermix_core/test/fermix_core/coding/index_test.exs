@@ -273,6 +273,28 @@ defmodule FermixCore.Coding.IndexTest do
     assert [%{agent: "claude", state: "complete"}] = coverage(ctx)
   end
 
+  # An app that asked while the list was being read holds that it is, until it
+  # hears of a change: the end of the reading is one, with no row changed.
+  test "a list that has been read whole tells the apps, though it has no row to change", ctx do
+    registry = :"code_index_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    {:ok, _} = Registry.register(registry, {:index, "h", "owner"}, :watch)
+    opts = Keyword.put(ctx.index_opts, :registry, registry)
+    index = start_supervised!({Index, opts}, id: :told)
+    id = ctx.source.executor_id
+
+    assert :ok = Index.activate(signed_in(ctx.source), index)
+    assert_receive {:reported, _, {:ok, %{changed: 0, coverage: :complete}}}, 10_000
+    assert [%{state: "complete"}] = coverage(ctx)
+    assert_receive {:coding_index, ^id}, 10_000
+
+    # Read whole again with nothing new, it says nothing.
+    assert :ok = Index.activate(signed_in(ctx.source), index)
+    assert_receive {:reported, _, {:ok, %{changed: 0, coverage: :complete}}}, 10_000
+    :sys.get_state(index)
+    refute_received {:coding_index, _}
+  end
+
   @tag failing: 1
   test "a failed scan is retried on a schedule, and the list says why until one succeeds", ctx do
     s = ctx.source

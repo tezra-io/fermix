@@ -706,9 +706,19 @@ defmodule FermixCore.Coding.Executor.Index do
 
       true ->
         state.report.(item.source, result)
+        :ok = covered(state, item, result)
         state |> schedule(k, progress(item, result)) |> written(result) |> settle(k, result)
     end
   end
+
+  # An app that asked while a list was being read, or before a failure ended,
+  # hears that it no longer is, though no row changed. A changed row says so
+  # by itself (`announce/3`).
+  defp covered(state, %{status: before, source: s}, {:ok, %{changed: 0, coverage: now}})
+       when now != before,
+       do: signal(state, s)
+
+  defp covered(_state, _item, _result), do: :ok
 
   # The mark a check's answer stands under, with its place in a run of them:
   # the mark taken before it, so a sign-in that changed meanwhile is checked
