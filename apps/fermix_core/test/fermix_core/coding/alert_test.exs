@@ -3,6 +3,7 @@ defmodule FermixCore.Coding.AlertTest do
   alias FermixCore.Coding.Home.Alert
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Home.Sync
+  alias FermixCore.Computers.Computer
   alias FermixCore.Computers.Outcome
   alias FermixCore.Harness.MachineStore
   import FermixTestSupport.CodeNotices
@@ -103,6 +104,22 @@ defmodule FermixCore.Coding.AlertTest do
     assert {:ok, rest} = delivery(p, {:claim, 900_000, 20})
     for d <- rest, do: Alert.deliver(d, Keyword.put(c.opts, :clock, fn -> 900_000 end))
     refute_received {:coding_notice, _}
+    refute_received {:push, _}
+  end
+
+  test "an alert of a computer that dropped out waits for it, and one no computer goes by ends",
+       %{p: p, c: c} do
+    publish(p, 1)
+    assert {:ok, [d]} = delivery(p, {:claim, 100, 20})
+    away = %Computer{device_id: "studio", name: "studio", offers: [], executor_id: nil}
+    linked = &Keyword.put(c.opts, :computers, fn -> {:ok, [struct!(away, &1)]} end)
+
+    assert :ok = Alert.deliver(%{d | executor_id: "studio"}, linked.(executor_id: "studio"))
+    assert {:ok, [d]} = delivery(p, {:claim, 1_000_000, 20})
+    assert :ok = Alert.deliver(%{d | executor_id: "studio"}, linked.([]))
+    assert {:ok, [d]} = delivery(p, {:claim, 2_000_000, 20})
+    assert :ok = Alert.deliver(%{d | executor_id: "studio"}, linked.(executor_id: "another"))
+    assert {:ok, []} = delivery(p, {:claim, 3_000_000, 20})
     refute_received {:push, _}
   end
 

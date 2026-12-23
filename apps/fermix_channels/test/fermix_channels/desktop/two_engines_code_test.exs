@@ -586,24 +586,32 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     assert {:ok, _, %{unavailable: [%{reason: :executor_unavailable, executor_id: ^id}]}} =
              Service.open(ctx.identity, opts)
 
-    # A connection opened meanwhile has no way to it, and is told why, never
-    # that its sessions are another computer's.
+    # A connection opened meanwhile has no way to it, and is told why. That its
+    # sessions are another computer's is said only when the home has heard the
+    # executor of every computer, and none is the one asked for.
     off = %{id: "coding", state: :off, detail: nil}
-    away = &Keyword.put(ctx.opts, :computers, fn -> {:ok, [Map.merge(peer, &1)]} end)
+    linked = &Keyword.put(ctx.opts, :computers, fn -> {:ok, &1} end)
+    earlier = %{peer | device_id: "earlier", name: "earlier", offers: [off]}
+    unheard = %{peer | offers: [], executor_id: nil}
 
-    for {now, why} <- [
-          {%{offers: []}, :executor_unavailable},
-          {%{offers: [off]}, :link_denied},
-          {%{standing: :settings_only}, :update_required},
-          {%{offers: [], executor_id: nil}, :wrong_executor}
+    for {computers, why} <- [
+          {[%{peer | offers: []}], :executor_unavailable},
+          {[%{peer | offers: [off]}], :link_denied},
+          {[%{peer | standing: :settings_only}], :update_required},
+          {[unheard], :executor_unavailable},
+          {[%{peer | offers: []}, earlier], :executor_unavailable},
+          {[earlier, %{peer | offers: []}], :executor_unavailable},
+          {[peer, %{peer | device_id: "twin", name: "twin"}], :executor_unavailable},
+          {[%{peer | executor_id: "another", offers: []}], :wrong_executor}
         ] do
-      assert {:ok, blind, _} = Service.open(ctx.identity, away.(now))
+      assert {:ok, blind, _} = Service.open(ctx.identity, linked.(computers))
       assert {:error, ^why} = Service.call(blind, read)
+      # A home that could not read its own store does not know its own executor.
+      assert {:error, own} = Service.call(%{blind | local_id: nil}, read)
+      assert own == if(why == :wrong_executor, do: :executor_unavailable, else: why)
     end
 
-    unheard = away.(%{offers: [], executor_id: nil})
-
-    assert {:ok, _, %{unavailable: [entry]}} = Service.open(ctx.identity, unheard)
+    assert {:ok, _, %{unavailable: [entry]}} = Service.open(ctx.identity, linked.([unheard]))
     refute is_map_key(entry, :executor_id)
 
     # An older pairing of that computer, and one that claims the home's own.

@@ -142,19 +142,29 @@ defmodule FermixCore.Coding.Home.Route do
   # An app can ask a computer it holds while that one has no route, between a
   # reconnect and its first offer for one: it is told why, as `unavailable` does.
   defp unrouted(scope, id) do
-    case computers(scope) do
-      {:ok, all} -> away(Enum.find(all, &(&1.executor_id == id)))
+    with {:ok, all} <- computers(scope),
+         [] <- Enum.filter(all, &(&1.executor_id == id)) do
+      unnamed(scope, all)
+    else
       {:error, _reason} -> :executor_unavailable
+      named -> away(named)
     end
   end
 
-  defp away(nil), do: :wrong_executor
+  # Another computer's only when each one's executor is known. The home learns a
+  # linked one's from its first offer of Code, and its own from its own store.
+  defp unnamed(%{local_id: local}, all) do
+    if is_nil(local) or Enum.any?(all, &is_nil(&1.executor_id)),
+      do: :executor_unavailable,
+      else: :wrong_executor
+  end
 
-  defp away(computer) do
-    case advertised(computer) do
-      {:error, reason} -> reason
-      # Offered since this connection last looked, or by two computers.
-      {:ok, _offer} -> :stale_binding
+  # Offered since this connection last looked, or by two computers, it has no
+  # one reason to give, and that passes.
+  defp away(named) do
+    case named |> Enum.map(&advertised/1) |> Enum.uniq() do
+      [{:error, reason}] -> reason
+      _ -> :executor_unavailable
     end
   end
 
