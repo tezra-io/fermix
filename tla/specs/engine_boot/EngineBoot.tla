@@ -92,6 +92,9 @@
 (*  - Coding.Executor.AgentFacts starts empty, in memory only, and         *)
 (*    settles nothing: it holds what each coding CLI last said it can run  *)
 (*    on, and a restart asks the CLI again.                                *)
+(*  - Coding.Readers starts empty and holds nothing over a restart. A read  *)
+(*    of a Codex session starts one, which owns only the CLI process it     *)
+(*    reads through and writes no record.                                   *)
 (*  - Coding.Tails starts empty and holds nothing over a restart. A tail   *)
 (*    only reads a session an app opened (a Claude transcript, a Codex     *)
 (*    rollout and its turns) and writes nothing; a restart ends it, and    *)
@@ -126,7 +129,7 @@
 (* engine's worker, or the end of a process.                               *)
 (***************************************************************************)
 
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/supervisor.ex @ b04c68b7274b
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/supervisor.ex @ e64be7bae4d0
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/restart_guard.ex @ 5b2b93ad02df
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex#init,handle_continue @ 117cb149d2d0
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/turn.ex#recover,recover_row @ 9e36724211e6
