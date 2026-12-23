@@ -34,7 +34,16 @@ defmodule FermixChannels.Desktop.CompanionPump do
   Each line the connection writes goes to the desktop as one `companion_line`
   of this channel, without its newline; a line over the wire's 1 MiB cannot
   be carried, and ends the channel with its reason. Each line from the
-  desktop is written to the connection. When the connection ends, however it
+  desktop is written to the connection.
+
+  The lines of a Code channel are packed (`FermixCore.Coding.Deflate`) both
+  ways once the other end said it takes that (`deflate: true`): a phone in
+  its `companion_open` (`:deflate`), a linked computer in the header of a
+  line, which its tunnel says only to a server whose Code hello it read. A
+  channel whose other end did not is sent every line as it is, and a packed
+  line on it ends it, as one that cannot be unpacked does.
+
+  When the connection ends, however it
   ends (its socket reads closed after its last line, so a refusal it wrote
   reaches the desktop first), the desktop is sent `companion_close`; when the desktop closes the
   channel, or its session ends, the pump stops and the connection reads its
@@ -49,6 +58,7 @@ defmodule FermixChannels.Desktop.CompanionPump do
   alias FermixChannels.Companion.Endpoint
   alias FermixChannels.Desktop.Peer
   alias FermixChannels.Mobile.Chunks
+  alias FermixCore.Coding.Deflate
   alias FermixCore.SocketPath
   alias FermixCore.SocketPeer
 
@@ -57,10 +67,10 @@ defmodule FermixChannels.Desktop.CompanionPump do
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) when is_list(opts), do: GenServer.start_link(__MODULE__, opts)
 
-  @doc "Writes one line from the desktop to the channel's connection."
-  @spec line(pid(), binary()) :: :ok
-  def line(pump, line) when is_pid(pump) and is_binary(line) do
-    send(pump, {:pump_line, line})
+  @doc "Writes one line from the desktop, under its `companion_line` header, to the connection."
+  @spec line(pid(), map(), binary()) :: :ok
+  def line(pump, header, line) when is_pid(pump) and is_map(header) and is_binary(line) do
+    send(pump, {:pump_line, header, line})
     :ok
   end
 
@@ -80,6 +90,7 @@ defmodule FermixChannels.Desktop.CompanionPump do
       kind: Keyword.get(opts, :kind, :desktop),
       code_pairing: Keyword.get(opts, :code_pairing),
       scope: Keyword.get(opts, :scope, :all),
+      deflate: Keyword.get(opts, :deflate, false),
       session: Keyword.get(opts, :session),
       line_bound: line_bound,
       client: nil,
@@ -118,10 +129,13 @@ defmodule FermixChannels.Desktop.CompanionPump do
   def handle_info({:tcp_error, client, _reason}, %{client: client} = state),
     do: {:stop, :normal, %{state | closed_by: :connection}}
 
-  def handle_info({:pump_line, line}, %{client: client} = state) when not is_nil(client) do
-    case :gen_tcp.send(client, [line, "\n"]) do
-      :ok -> {:noreply, state}
-      {:error, _reason} -> {:stop, :normal, %{state | closed_by: :connection}}
+  def handle_info({:pump_line, header, bytes}, %{client: client} = state)
+      when not is_nil(client) do
+    state = heard(header, state)
+
+    case unpacked(header, bytes, state) do
+      {:ok, line} -> hand_on(line, state)
+      {:error, reason} -> {:stop, :normal, %{state | closed_by: unreadable(reason, state)}}
     end
   end
 
@@ -130,6 +144,13 @@ defmodule FermixChannels.Desktop.CompanionPump do
   def handle_info(message, state) do
     Logger.debug("desktop companion pump ignored #{inspect(message)}")
     {:noreply, state}
+  end
+
+  defp hand_on(line, state) do
+    case :gen_tcp.send(state.client, [line, "\n"]) do
+      :ok -> {:noreply, state}
+      {:error, _reason} -> {:stop, :normal, %{state | closed_by: :connection}}
+    end
   end
 
   # The desktop is told the channel ended when this side ended it; the
@@ -302,8 +323,9 @@ defmodule FermixChannels.Desktop.CompanionPump do
 
   defp carry(state, line) do
     event = %{"t" => "companion_line", "channel" => state.channel}
+    {event, bytes} = if state.deflate, do: Deflate.pack(event, line), else: {event, line}
 
-    case Peer.send(state.device_id, event, line, registry: state.registry) do
+    case Peer.send(state.device_id, event, bytes, registry: state.registry) do
       :ok ->
         lines(state)
 
@@ -320,4 +342,22 @@ defmodule FermixChannels.Desktop.CompanionPump do
   end
 
   defp too_long(state), do: "A line from the server was too long to carry to this #{state.kind}."
+
+  # A linked computer says so on the channel; a phone said it opening it.
+  defp heard(%{"deflate" => true}, %{kind: :desktop} = state), do: %{state | deflate: true}
+  defp heard(_header, state), do: state
+
+  defp unpacked(%{"z" => _packed}, _bytes, %{deflate: false}), do: {:error, :not_agreed}
+  defp unpacked(header, bytes, state), do: Deflate.unpack(header, bytes, state.line_bound)
+
+  defp unreadable(reason, state) do
+    Logger.warning("desktop companion pump: a packed line was refused: #{inspect(reason)}")
+    unreadable_sentence(reason, state.kind)
+  end
+
+  defp unreadable_sentence({:unpacks_past, _bound, _held}, kind),
+    do: "A packed line from this #{kind} was too long."
+
+  defp unreadable_sentence(_reason, kind),
+    do: "A packed line from this #{kind} could not be read."
 end

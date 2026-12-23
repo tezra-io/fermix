@@ -87,7 +87,7 @@ defmodule FermixChannels.Desktop.RelayLanesTest do
     call = Task.async(fn -> Relay.forward(relay, request("r-held")) end)
     to_desktop(ctx, %{"t" => "companion_line", "channel" => channel}, "a chat line")
 
-    assert_receive {:relay_line, ^channel, "a chat line"}, @arrival_ms
+    assert_receive {:relay_line, ^channel, _header, "a chat line"}, @arrival_ms
     assert {:ok, %{"answered" => _id}} = Task.await(call, @arrival_ms)
 
     send(store, :release)
@@ -209,7 +209,7 @@ defmodule FermixChannels.Desktop.RelayLanesTest do
         :ok = close(gate)
         # 16 MiB of a chat's lines fill the lane behind the frame held in the
         # writer; the seventeenth line does not fit, and its chat ends.
-        for _n <- 1..17, do: Relay.send_line(relay, channel, line)
+        for _n <- 1..17, do: Relay.send_line(relay, channel, %{}, line)
         assert_receive {:relay_down, ^channel, sentence}, @arrival_ms
         assert sentence =~ "too busy"
 
@@ -486,7 +486,7 @@ defmodule FermixChannels.Desktop.RelayLanesTest do
     {:ok, _peer, %{session: session}} = Peer.lookup(ctx.primary.peers, DesktopRail.device_id())
     :ok = SnapshotTarget.sync_session(session)
     to_desktop(ctx, %{"t" => "companion_line", "channel" => channel}, "probe")
-    assert_receive {:relay_line, ^channel, "probe"}, @arrival_ms
+    assert_receive {:relay_line, ^channel, _header, "probe"}, @arrival_ms
   end
 
   defp snapshot_begin(id),

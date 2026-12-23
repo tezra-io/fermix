@@ -20,6 +20,16 @@ defmodule FermixChannels.Desktop.Tunnel do
   `error: unattended_client`, and one that cannot be placed with
   `error: unidentified_client`. Neither reaches the primary.
 
+  ## Code's lines are packed
+
+  Once the primary answered the app's Code hello with a `coding_hello` of
+  this Code version, it reads packed lines (`FermixCore.Coding.Deflate`): a
+  long line of the app goes packed, and each says that this computer reads
+  them too (`deflate: true`), so the primary packs its own. The app sees
+  none of it. A primary that says no such hello is sent every line as it is,
+  and a packed line that cannot be unpacked ends the connection as an
+  unreachable primary does.
+
   ## The primary unreachable, or this desktop revoked
 
   A connection that arrives while the relay has no session, or whose channel
@@ -75,6 +85,9 @@ defmodule FermixChannels.Desktop.Tunnel do
   alias FermixChannels.Desktop.Relay
   alias FermixChannels.Desktop.Relay.Media
   alias FermixChannels.Desktop.Uploads
+  alias FermixChannels.Mobile.Chunks
+  alias FermixCore.Coding.Deflate
+  alias FermixCore.Coding.Protocol, as: CodingProtocol
   alias FermixCore.Companion.Protocol
   alias FermixCore.Home.StatusWatch
   alias FermixCore.SocketPeer
@@ -83,6 +96,8 @@ defmodule FermixChannels.Desktop.Tunnel do
   @handover_timeout_ms 5_000
   @media_events ~w(media_fetch media_release)
   @local_events @media_events ++ ~w(attach_file)
+  @code_version CodingProtocol.version()
+  @unreadable "Fermix could not read what the server sent. Try again."
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) when is_list(opts), do: GenServer.start_link(__MODULE__, opts)
@@ -113,7 +128,9 @@ defmodule FermixChannels.Desktop.Tunnel do
       channel: nil,
       relay_monitor: nil,
       buffer: "",
-      version: nil
+      version: nil,
+      # Whether the primary reads packed lines on this channel (moduledoc).
+      deflate: false
     }
 
     {:ok, state, @handover_timeout_ms}
@@ -146,11 +163,17 @@ defmodule FermixChannels.Desktop.Tunnel do
   def handle_info({:tcp_error, socket, _reason}, %{socket: socket} = state),
     do: {:stop, :normal, close(state)}
 
-  def handle_info({:relay_line, channel, line}, %{channel: channel} = state) do
-    case from_primary(line, state) do
-      {:pass, state} -> relay_line(line, state)
-      {:rewrite, rewritten, state} -> relay_line(rewritten, state)
-      {:drop, state} -> {:noreply, state}
+  def handle_info({:relay_line, channel, header, bytes}, %{channel: channel} = state) do
+    # The wire's bound: the primary's lines pass the app's own 64 KiB.
+    {:ok, bound} = Chunks.bound("companion_line")
+
+    case Deflate.unpack(header, bytes, bound) do
+      {:ok, line} ->
+        primary_line(line, state)
+
+      {:error, reason} ->
+        Logger.warning("desktop tunnel: a packed line was refused: #{inspect(reason)}")
+        refuse("primary_unreachable", @unreadable, state)
     end
   end
 
@@ -290,7 +313,10 @@ defmodule FermixChannels.Desktop.Tunnel do
   defp local(_line, _state), do: :primary
 
   defp forward(line, state) do
-    :ok = Relay.send_line(state.relay, state.channel, line)
+    {header, bytes} =
+      if state.deflate, do: Deflate.pack(%{"deflate" => true}, line), else: {%{}, line}
+
+    :ok = Relay.send_line(state.relay, state.channel, header, bytes)
     {:cont, hello_version(line, state)}
   end
 
@@ -310,6 +336,14 @@ defmodule FermixChannels.Desktop.Tunnel do
 
   # -- the primary's lines ---------------------------------------------------------
 
+  defp primary_line(line, state) do
+    case from_primary(line, state) do
+      {:pass, state} -> relay_line(line, state)
+      {:rewrite, rewritten, state} -> relay_line(rewritten, state)
+      {:drop, state} -> {:noreply, state}
+    end
+  end
+
   defp relay_line(line, state) do
     case :gen_tcp.send(state.socket, [line, "\n"]) do
       :ok -> {:noreply, state}
@@ -317,7 +351,12 @@ defmodule FermixChannels.Desktop.Tunnel do
     end
   end
 
-  # Only two of the primary's lines are this tunnel's to read (moduledoc):
+  # The answer to a Code hello says whether the primary reads packed lines
+  # (moduledoc).
+  defp from_primary(line, %{coding?: true, deflate: false} = state),
+    do: {:pass, %{state | deflate: code_hello?(line)}}
+
+  # Two more of the primary's lines are this tunnel's to read (moduledoc):
   # its own Always On notice, dropped, and its hello to a version 6 app,
   # which gains this computer's inbox for a version 7 one.
   defp from_primary(line, state) do
@@ -327,6 +366,10 @@ defmodule FermixChannels.Desktop.Tunnel do
       _other -> {:pass, state}
     end
   end
+
+  defp code_hello?(line),
+    do:
+      match?({:ok, %{"type" => "coding_hello", "coding_v" => @code_version}}, Jason.decode(line))
 
   defp offer_attachments(line, %{uploads: uploads, version: version} = state)
        when uploads != nil and is_integer(version) do

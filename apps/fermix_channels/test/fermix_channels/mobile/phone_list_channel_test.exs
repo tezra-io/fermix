@@ -13,6 +13,7 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
 
   alias FermixChannels.Companion.Approvals
   alias FermixChannels.Companion.ChecklistNotifier
+  alias FermixChannels.Companion.Connection
   alias FermixChannels.Companion.Endpoint
   alias FermixChannels.Desktop.Companion
   alias FermixChannels.Desktop.Supervisor, as: DesktopSupervisor
@@ -189,6 +190,34 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
       line!(driver, client, %{"type" => "checklists_pull", "profile_id" => "main"}, 7)
 
     assert index["type"] == "checklists"
+  end
+
+  # The wire's own bytes, both ways: what `Desktop.CodeDeflateTest` holds
+  # with the test as the session.
+  test "a phone that asks for packed Code lines sends and is sent them", ctx do
+    {driver, client, _ack} =
+      ready_phone_with_ack!(ctx,
+        hello_ack_builder: nil,
+        test_hello_fields: %{"caps" => %{"coding" => %{"version" => 2}}}
+      )
+
+    asked = %{"channel" => 2, "scope" => "code", "deflate" => true}
+    client = Driver.client_send(driver, client, "companion_open", asked, 2)
+    hello = %{type: "client_hello", protocol_version: 8, scope: "code", coding_v: 2}
+    packed = %{"channel" => 2, "index" => 0, "last" => true, "z" => "deflate"}
+    bytes = hello |> Jason.encode!() |> :zlib.zip()
+    client = Driver.client_send(driver, client, "companion_line", packed, 3, bytes)
+    {frames, client} = Driver.client_receive(driver, client)
+    assert [%{"type" => "coding_hello"}] = lines(frames)
+
+    [connection] =
+      for {_, pid, _, [Connection]} <- DynamicSupervisor.which_children(ctx.tunnels), do: pid
+
+    line = Jason.encode!(%{"type" => "coding_page", "text" => String.duplicate("lantern ", 900)})
+    :ok = :gen_tcp.send(:sys.get_state(connection).socket, [line, "\n"])
+    {[{header, bytes}], _client} = Driver.client_receive(driver, client)
+    assert %{"t" => "companion_line", "channel" => 2, "z" => "deflate", "last" => true} = header
+    assert :zlib.unzip(bytes) == line
   end
 
   test "a phone without the capability cannot open Code", ctx do

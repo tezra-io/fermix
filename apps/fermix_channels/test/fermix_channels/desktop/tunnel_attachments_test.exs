@@ -46,7 +46,7 @@ defmodule FermixChannels.Desktop.TunnelAttachmentsTest do
     end
 
     @impl true
-    def handle_cast({:line, 1, _tunnel, line}, state) do
+    def handle_cast({:line, 1, _tunnel, %{}, line}, state) do
       send(state.test, {:to_server, Jason.decode!(line)})
       {:noreply, state}
     end
@@ -69,7 +69,7 @@ defmodule FermixChannels.Desktop.TunnelAttachmentsTest do
     send_line(client, %{"type" => "client_hello", "protocol_version" => 7})
     assert_receive {:tunnel, tunnel}, @arrival_ms
     assert_receive {:to_server, %{"type" => "client_hello"}}, @arrival_ms
-    send(tunnel, {:relay_line, 1, @server_hello})
+    send(tunnel, {:relay_line, 1, %{"channel" => 1}, @server_hello})
 
     assert %{"type" => "server_hello", "role" => "primary", "attachments" => offer} = recv(client)
     assert offer == %{"dir" => ctx.inbox, "max_bytes" => 4_096}
@@ -131,7 +131,7 @@ defmodule FermixChannels.Desktop.TunnelAttachmentsTest do
       send_line(client, %{"type" => "client_hello", "protocol_version" => version})
       assert_receive {:tunnel, tunnel}, @arrival_ms
       assert_receive {:to_server, %{"type" => "client_hello"}}, @arrival_ms
-      send(tunnel, {:relay_line, 1, @server_hello})
+      send(tunnel, {:relay_line, 1, %{"channel" => 1}, @server_hello})
       hello = recv(client)
       refute Map.has_key?(hello, "attachments")
 
@@ -180,7 +180,7 @@ defmodule FermixChannels.Desktop.TunnelAttachmentsTest do
     assert_receive {:tunnel, tunnel}, @arrival_ms
     # The server answers the hello it was sent.
     assert_receive {:to_server, %{"type" => "client_hello"}}, @arrival_ms
-    send(tunnel, {:relay_line, 1, @server_hello})
+    send(tunnel, {:relay_line, 1, %{"channel" => 1}, @server_hello})
     assert %{"type" => "server_hello", "attachments" => _offer} = recv(client)
     client
   end

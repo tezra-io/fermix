@@ -24,7 +24,9 @@ defmodule FermixChannels.Desktop.Companion do
   (`kind: :phone`): one channel, a second answered `companion_close` with
   "One list channel is open from this phone.", and its connection started in
   the lists scope, its edits made via the phone, and the phone's session told
-  when it draws lists (`Desktop.CompanionPump`).
+  when it draws lists (`Desktop.CompanionPump`). The phone's Code channel
+  (scope `code`) packs its long lines when its `companion_open` says
+  `deflate: true`.
 
   A test names its seams as the family's options (`Desktop.Peer`'s
   `{module, options}`): `:endpoint` (the companion
@@ -84,13 +86,13 @@ defmodule FermixChannels.Desktop.Companion do
   @impl true
   def handle_event("companion_open", %{"channel" => channel} = header, _payload, state) do
     if Versions.served?(state.standing),
-      do: {:ok, open(channel, header["scope"], prune(state))},
+      do: {:ok, open(channel, header["scope"], header["deflate"] == true, prune(state))},
       else: {:ok, close(state, channel, @settings_only_sentence)}
   end
 
-  def handle_event("companion_line", %{"channel" => channel}, line, state) do
+  def handle_event("companion_line", %{"channel" => channel} = header, line, state) do
     case Map.fetch(state.channels, channel) do
-      {:ok, pump} -> :ok = CompanionPump.line(pump, line)
+      {:ok, pump} -> :ok = CompanionPump.line(pump, header, line)
       :error -> close(state, channel, "That channel is not open.")
     end
 
@@ -122,30 +124,32 @@ defmodule FermixChannels.Desktop.Companion do
     Enum.each(state.channels, fn {_channel, pump} -> stop_pump(state, pump) end)
   end
 
-  defp open(channel, _scope, %{channels: channels} = state) when is_map_key(channels, channel),
-    do: close(state, channel, "That channel is already open.")
+  defp open(channel, _scope, _deflate, %{channels: channels} = state)
+       when is_map_key(channels, channel),
+       do: close(state, channel, "That channel is already open.")
 
-  defp open(channel, "code", %{kind: :phone, coding?: true, code_channel: nil} = state),
-    do: start_pump(channel, :code, state)
+  defp open(channel, "code", deflate, %{kind: :phone, coding?: true, code_channel: nil} = state),
+    do: start_pump(channel, :code, deflate, state)
 
-  defp open(channel, "code", %{kind: :phone} = state),
+  defp open(channel, "code", _deflate, %{kind: :phone} = state),
     do: close(state, channel, "This phone cannot open another coding channel.")
 
-  defp open(channel, nil, %{kind: :phone} = state) do
+  defp open(channel, nil, _deflate, %{kind: :phone} = state) do
     if Enum.any?(Map.keys(state.channels), &(&1 != state.code_channel)),
       do: close(state, channel, "One list channel is open from this phone."),
-      else: start_pump(channel, :lists, state)
+      else: start_pump(channel, :lists, false, state)
   end
 
-  defp open(channel, scope, %{kind: :desktop} = state) when scope in [nil, "code"] do
+  defp open(channel, scope, _deflate, %{kind: :desktop} = state) when scope in [nil, "code"] do
     if map_size(state.channels) >= @max_channels,
       do: close(state, channel, "Four chats are already open from this desktop."),
-      else: start_pump(channel, if(scope == "code", do: :code, else: :all), state)
+      else: start_pump(channel, if(scope == "code", do: :code, else: :all), false, state)
   end
 
-  defp open(channel, _other, state), do: close(state, channel, "This channel is unavailable.")
+  defp open(channel, _other, _deflate, state),
+    do: close(state, channel, "This channel is unavailable.")
 
-  defp start_pump(channel, scope, state) do
+  defp start_pump(channel, scope, deflate, state) do
     opts = [
       device_id: state.device_id,
       channel: channel,
@@ -157,6 +161,7 @@ defmodule FermixChannels.Desktop.Companion do
       kind: state.kind,
       code_pairing: state.code_pairing,
       scope: scope,
+      deflate: deflate,
       session: state.session
     ]
 

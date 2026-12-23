@@ -2805,7 +2805,8 @@ Current channels:
   `companion.sock` connection to a `Desktop.Tunnel` instead of a
   `Connection`: it places the client with `SocketPeer` and carries only the
   owner's app (`unattended_client` otherwise), sends each line as one
-  `companion_line` of its channel (at most 4), answers `media_fetch` locally
+  `companion_line` of its channel (at most 4; Code's long ones packed),
+  answers `media_fetch` locally
   (the relay stages the blob, `Desktop.Relay.Media`, and the same
   `Companion.MediaGrants` grants it), answers Always On locally on a version 6
   connection (it subscribes to this engine's `Home.StatusWatch` when the
