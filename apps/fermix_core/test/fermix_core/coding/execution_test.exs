@@ -2622,7 +2622,9 @@ defmodule FermixCore.Coding.ExecutionTest do
     record = Map.merge(folder, Map.merge(fields, %{updated_at: 1, source_path: path}))
     page = {:catalog, {:page, source, [record], nil, :complete}}
     assert {:ok, 1} = MachineStore.operation(page, server: ctx.store)
-    s = %{s | opts: Keyword.put(s.opts, :vendor_opts, claude_config_dir: profile)}
+    # The tail's timer never fires: its tick is delivered here.
+    opts = [vendor_opts: [claude_config_dir: profile], every_ms: :timer.hours(1)]
+    s = %{s | opts: Keyword.merge(s.opts, opts)}
     assert {:ok, %{"rows" => [%{"task_id" => id}]}} = Service.call(s, request(s, "list"))
     assert %{"tail" => true} = detail(s, id)
     key = {:tail, s.home, s.executor_id, s.owner, s.actor, s.stream, id}
@@ -2632,7 +2634,13 @@ defmodule FermixCore.Coding.ExecutionTest do
     File.write!(path, line.("a1", done), [:append])
     {token, _} = :sys.get_state(tail).tick
     send(tail, {:tick, token})
-    :sys.get_state(tail)
+
+    # The read it starts hands the tail what it found, then ends.
+    with {reader, _monitor, _kind} <- :sys.get_state(tail).reading do
+      ref = Process.monitor(reader)
+      assert_receive {:DOWN, ^ref, :process, ^reader, _}, 10_000
+    end
+
     live = request(s, "live", %{"task_id" => id, "after_seq" => 0})
 
     assert {:ok,

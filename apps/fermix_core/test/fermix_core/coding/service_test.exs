@@ -23,12 +23,13 @@ defmodule FermixCore.Coding.ServiceTest do
     project = Path.join(root, "source")
     File.mkdir_p!(Path.join(project, ".git"))
     machine = CodingStore.start!()
-    {repo, index} = home(root, machine)
 
     info = fn
       "codex", _ -> %{vendor: "codex", ready: true, state: :ready, account_id: "account"}
       "claude", _ -> %{vendor: "claude", ready: false, state: :missing}
     end
+
+    {repo, index} = home(root, machine, info)
 
     active = :"code_service_active_#{System.unique_integer([:positive])}"
     start_supervised!({Registry, keys: :unique, name: active})
@@ -60,7 +61,7 @@ defmodule FermixCore.Coding.ServiceTest do
     %{opts: opts, identity: identity, store: machine, project: project}
   end
 
-  defp home(root, machine) do
+  defp home(root, machine, check) do
     path = Path.join(root, "memory.db")
     repo = {Repo, name: nil, enabled: true, coding_store: machine, database_path: path}
     repo = start_supervised!(repo)
@@ -77,6 +78,7 @@ defmodule FermixCore.Coding.ServiceTest do
        store: machine,
        profile_mark: fn _ -> :fixture end,
        scan: scan,
+       check: check,
        enabled?: fn -> true end,
        watch: fn _ -> {:ok, []} end}
 
@@ -87,7 +89,7 @@ defmodule FermixCore.Coding.ServiceTest do
   defp restarted(ctx) do
     for child <- [Index, Repo], do: :ok = stop_supervised(child)
     machine = CodingStore.restart!(ctx.store)
-    {repo, index} = home(ctx.opts[:os_home], machine)
+    {repo, index} = home(ctx.opts[:os_home], machine, ctx.opts[:check])
     %{ctx | store: machine, opts: Keyword.merge(ctx.opts, repo: repo, index: index)}
   end
 
