@@ -6,6 +6,11 @@ defmodule FermixCore.Coding.Store.Pages do
   alias FermixCore.Coding.Store.ModelLabels
   alias FermixCore.StoreSql, as: DB
 
+  # The most bytes a page's rows take of a Code line (`Protocol.line_bytes/0`).
+  # The rest is the envelope's and what the home adds to each of fifty rows:
+  # a project's label, its revision and an unread count.
+  @page_bytes 900_000
+
   # Another app worked in a session in the last minute: the newest record of
   # its native file (`observed_at`: the newest dated one of a Claude session)
   # is more than a few seconds past the end of Fermix's own last write there,
@@ -285,18 +290,14 @@ defmodule FermixCore.Coding.Store.Pages do
 
   defp unseal(_bad, _secret, _key), do: {:error, :stale_page}
 
-  # Reserve room for the home to add the largest project label and
-  # unread count to each row, plus the Code envelope. Continue after the
-  # last row actually returned, even for multi-byte names and models.
+  # A page goes on after the last row it returned, so a row that does not
+  # fit opens the next one.
   defp pack(rows, limit, convert) do
-    budget = 28_000
-
     {page, _} =
       Enum.reduce_while(Enum.take(rows, limit), {[], 0}, fn data, {acc, size} = state ->
         row = convert.(data)
-        reserve = if row[:project_id], do: 640, else: 96
-        n = size + byte_size(Jason.encode!(row)) + reserve
-        if n > budget, do: {:halt, state}, else: {:cont, {[row | acc], n}}
+        n = size + byte_size(Jason.encode!(row)) + 1
+        if n > @page_bytes, do: {:halt, state}, else: {:cont, {[row | acc], n}}
       end)
 
     if rows != [] and page == [],

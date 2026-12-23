@@ -158,17 +158,17 @@ defmodule FermixCore.Coding.ChangesTest do
   end
 
   # Every handle a page gives fits a Code line beside the others.
-  test "a page of the longest names fits one Code line", ctx do
+  test "a page of the longest names holds its fifty files in one Code line", ctx do
     write(ctx.repo, %{"README.md" => "Orchard.\n"})
     commit(ctx.repo)
     deep = Enum.map_join(1..3, "/", &String.duplicate("#{&1}", 200))
-    write(ctx.repo, Map.new(1..40, &{"#{deep}/#{String.pad_leading("#{&1}", 200, "p")}", "x\n"}))
+    write(ctx.repo, Map.new(1..51, &{"#{deep}/#{String.pad_leading("#{&1}", 200, "p")}", "x\n"}))
 
     assert {:ok, %{files: files, next_cursor: cursor} = page} = Changes.page(ctx.s, ctx.task, %{})
-    assert is_binary(cursor) and length(files) < 40
+    assert is_binary(cursor) and length(files) == 50
     frame = %{type: "coding_result", request_id: "r1", result: page}
     assert {:ok, line} = Protocol.encode_event(frame)
-    assert byte_size(line) < 32_768
+    assert byte_size(line) < Protocol.line_bytes()
   end
 
   test "counts stop at their limit and leave the total unknown", ctx do

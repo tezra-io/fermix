@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.FilesTest do
   use ExUnit.Case, async: true
 
   alias FermixCore.Coding.Executor.Files
+  alias FermixCore.Coding.Protocol
   alias FermixCore.CommandRunner
   alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.CatalogStub
@@ -125,6 +126,39 @@ defmodule FermixCore.Coding.FilesTest do
     assert seen == ~w(a1.txt A10.txt B2.txt b10.txt c.txt Docs)
   end
 
+  # The handle of a file deep in the folder is the longest a page gives, and
+  # names a quoted character lengthens are the longest names.
+  test "a page holds the fifty entries asked for, each compared with the commit", ctx do
+    deep = Enum.map_join(1..3, "/", &String.duplicate("#{&1}", 240))
+    folder = Path.join(ctx.dir, deep)
+    File.mkdir_p!(folder)
+    for n <- 1..51, do: File.write!(Path.join(folder, long_name(n)), "Row.\n")
+    git(ctx.dir, ~w(init -q))
+    git(ctx.dir, ~w(add .))
+    git(ctx.dir, ~w(-c user.name=Fixture -c user.email=fixture@example.test commit -q -m init))
+    File.write!(Path.join(folder, long_name(1)), "Row, edited.\n")
+
+    page =
+      Enum.reduce(1..3, %{}, fn _, req ->
+        assert {:ok, %{files: [inner]}} = Files.page(ctx.s, ctx.task, req)
+        %{"directory_id" => inner.file_id}
+      end)
+
+    assert {:ok, %{files: files, next_cursor: next} = shown} = Files.page(ctx.s, ctx.task, page)
+    assert length(files) == 50 and is_binary(next)
+    assert for(%{changed: true, name: name} <- files, do: name) == [long_name(1)]
+
+    assert {:ok, line} =
+             Protocol.encode_event(%{type: "coding_result", request_id: "r1", result: shown})
+
+    assert byte_size(line) < Protocol.line_bytes()
+
+    assert {:ok, %{files: [_], next_cursor: nil}} =
+             Files.page(ctx.s, ctx.task, Map.put(page, "cursor", next))
+  end
+
+  defp long_name(n), do: String.pad_leading("#{n}", 100, "\"")
+
   # An approved file read again is changed only when its bytes moved or it
   # is gone; a file the computer cannot read keeps its own fault, and one
   # inside a folder it may not read is that folder's.
@@ -204,7 +238,7 @@ defmodule FermixCore.Coding.FilesTest do
     for n <- 1..10, do: File.write!(Path.join(ctx.dir, "note#{n}.txt"), "Note #{n}.\n")
 
     assert {:ok, %{files: [folder, note | _], next_cursor: cursor}} =
-             Files.page(ctx.s, ctx.task, %{})
+             Files.page(ctx.s, ctx.task, %{"limit" => 10})
 
     assert {folder.name, note.name} == {"docs", "note1.txt"}
     page = %{"directory_id" => folder.file_id}
@@ -224,7 +258,10 @@ defmodule FermixCore.Coding.FilesTest do
 
   test "opening a file names a store fault as the store's, and a page cursor as no file", ctx do
     for n <- 1..11, do: File.write!(Path.join(ctx.dir, "note#{n}.txt"), "Note #{n}.\n")
-    assert {:ok, %{files: [first | _], next_cursor: cursor}} = Files.page(ctx.s, ctx.task, %{})
+
+    assert {:ok, %{files: [first | _], next_cursor: cursor}} =
+             Files.page(ctx.s, ctx.task, %{"limit" => 10})
+
     assert {:ok, %{relative: "note1.txt"}} = Files.get(ctx.s, ctx.task, first.file_id)
     assert Files.get(ctx.s, ctx.task, cursor) == {:error, :invalid_reference}
 

@@ -1090,30 +1090,64 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, %{rows: [], removed: []}} = catalog(ctx, {:changes, s, fresh, 50})
   end
 
-  test "large row metadata still fits an app frame and every row remains reachable", ctx do
+  # Long names in several bytes a character are the largest rows a computer
+  # with ordinary models has.
+  test "a page of the list and of its changes holds the fifty rows asked for", ctx do
     s = ctx.source
     assert {:ok, :active} = catalog(ctx, {:activate, s})
+    assert {:ok, %{change_cursor: cursor}} = catalog(ctx, {:list, s, %{}})
+    wide = %{title: String.duplicate("👋", 160), model: String.duplicate("💡", 160)}
+    rows = for n <- 1..50, do: Map.merge(entry(n, ctx), wide)
+    assert {:ok, 50} = catalog(ctx, {:page, s, rows, nil, :complete})
+    assert {:ok, 1} = catalog(ctx, {:page, s, [entry(51, ctx)], nil, :complete})
 
-    rows =
-      for n <- 1..50,
-          do: %{
-            entry(n, ctx)
-            | title: String.duplicate("👋", 160),
-              model: String.duplicate("💡", 160)
-          }
+    assert {:ok, %{rows: listed, next_cursor: next} = page} = catalog(ctx, {:list, s, %{}})
+    assert length(listed) == 50 and is_binary(next)
+    assert {:ok, %{rows: [_], next_cursor: nil}} = catalog(ctx, {:list, s, %{cursor: next}})
 
+    assert {:ok, %{rows: moved, more: true, change_cursor: rest} = changes} =
+             catalog(ctx, {:changes, s, cursor, 50})
+
+    assert length(moved) == 50
+    assert {:ok, %{rows: [_], more: false}} = catalog(ctx, {:changes, s, rest, 50})
+    for held <- [page, changes], do: assert(byte_size(Jason.encode!(held)) > 150_000)
+  end
+
+  test "rows too large for one Code line go on in the next page, each read once", ctx do
+    s = ctx.source
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    assert {:ok, %{change_cursor: cursor}} = catalog(ctx, {:list, s, %{}})
+    # A row carries its model four times, so forty of these pass a line.
+    model = String.duplicate("m", 7_000)
+    rows = for n <- 1..50, do: %{entry(n, ctx) | model: model}
     assert {:ok, 50} = catalog(ctx, {:page, s, rows, nil, :complete})
 
-    {ids, nil} =
-      Enum.reduce_while(1..10, {[], nil}, fn _, {ids, cursor} ->
-        assert {:ok, %{rows: [_ | _] = page, next_cursor: next} = result} =
-                 catalog(ctx, {:list, s, %{cursor: cursor}})
+    listed = pages(&catalog(ctx, {:list, s, %{cursor: &1}}), nil, & &1.next_cursor)
 
-        assert byte_size(Jason.encode!(result)) < 32_000
-        {if(next, do: :cont, else: :halt), {ids ++ Enum.map(page, & &1.task_id), next}}
-      end)
+    changed =
+      pages(&catalog(ctx, {:changes, s, &1, 50}), cursor, &if(&1.more, do: &1.change_cursor))
 
-    assert length(Enum.uniq(ids)) == 50
+    for pages <- [listed, changed] do
+      ids = Enum.map(pages, fn page -> Enum.map(page.rows, & &1.task_id) end)
+      assert [first, second] = ids
+      assert length(first) > 25 and length(Enum.uniq(first ++ second)) == 50
+
+      # What the home adds to a page, and the line's own envelope, fit too.
+      for page <- pages do
+        added = 50 * (2 * 128 + 200)
+        assert byte_size(Jason.encode!(page)) + added < Protocol.line_bytes()
+      end
+    end
+  end
+
+  defp pages(read, cursor, next, left \\ 5) do
+    assert left > 0
+    assert {:ok, page} = read.(cursor)
+
+    case next.(page) do
+      nil -> [page]
+      after_page -> [page | pages(read, after_page, next, left - 1)]
+    end
   end
 
   test "folder evidence cannot be forged by a client or swapped through a symlink", ctx do

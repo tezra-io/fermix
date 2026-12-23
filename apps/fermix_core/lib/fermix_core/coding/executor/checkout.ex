@@ -135,7 +135,7 @@ defmodule FermixCore.Coding.Executor.Checkout do
   @spec changed(map(), [String.t()]) :: {:ok, MapSet.t()} | {:error, term()}
   def changed(_t, []), do: {:ok, MapSet.new()}
 
-  def changed(t, relatives) when is_map(t) and is_list(relatives) and length(relatives) <= 10 do
+  def changed(t, relatives) when is_map(t) and is_list(relatives) and length(relatives) <= 50 do
     names = Enum.map(relatives, &Path.relative_to(Path.join(t.cwd, &1), t.root))
 
     with {:ok, base} <- head(t.root),

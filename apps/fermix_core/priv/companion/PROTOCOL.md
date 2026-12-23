@@ -1805,7 +1805,9 @@ the computer's `executor_id`, its `total_memory_bytes` and
 `vendor`, `state` (one of `coding_agent_state`), `ready`, `recovery` and
 `checked_at` in Unix seconds, with, when known, `version`, and once signed
 in `billing` and, when known, `account_label` and `expires_at`.
-`coding_list` returns up to 50 rows and an opaque cursor.
+`coding_list` returns the rows asked for, 50 unless `limit` says fewer, and
+an opaque cursor. Only rows too long for one Code line end a page early:
+page while `next_cursor` is there, never by a count.
 Keep the filters while paging. A page's `next_cursor` names its last
 row's place in the list's order, not a revision, so paging goes on while
 sessions change: a row that moved since comes in the changes from the
@@ -2161,8 +2163,9 @@ or revoke access. The account home and protected folders cannot be granted.
 preference. Its revision starts at zero. A suggestion never updates it.
 
 Every projected Code line is at most 1,048,576 bytes, including JSON
-escaping and the final newline. Most are far smaller: only a message
-longer than a page makes one longer than about 60,000 bytes. A reader
+escaping and the final newline. Most are far smaller: only a long message,
+a page of entries with very long names or a step of a file on a computer
+(*Scoped previews*) makes one longer than about 60,000 bytes. A reader
 takes a line of that size and leaves at most 4 MiB unread on the
 daemon's socket. A stalled connection
 can be closed without stopping the work. Recover using receipts, the
@@ -2937,7 +2940,8 @@ An expired or consumed transfer needs a new deliberate recording request.
 ### Scoped previews
 
 `coding_files` lists one directory of an approved task. Descend using a
-returned handle. Entries come in Finder's order, case and accents aside
+returned handle. A page holds the entries asked for, 50 unless `limit` says
+fewer. Entries come in Finder's order, case and accents aside
 and a run of digits by its value ("file2" before "file10"), a folder in
 its place by name; draw them as sent, since `next_cursor` follows that
 order. A file carries `changed`, true when its bytes differ
@@ -2973,9 +2977,8 @@ as `node_modules`, links, and a name HEAD has as a link or submodule) and
 the files Git ignores, which `coding_files` still marks `changed`. `total`
 has the list's `files` and, once the computer counted every file in the
 read (at most 100 files and 32 MiB compared), their `added` and `removed`,
-null otherwise; a binary file adds none. A page holds at most 50 files,
-fewer when long names fill its line: follow `next_cursor`, and on
-`stale_page` start again from the first page. A folder outside Git or with
+null otherwise; a binary file adds none. A page holds 50 files: follow
+`next_cursor`, and on `stale_page` start again from the first page. A folder outside Git or with
 no commit answers `no_commit`; one with more than 10,000 files to compare
 or 256 MiB to read answers `directory_too_large`, and a committed file the
 computer may not read `folder_unreadable`, since it may or may not have

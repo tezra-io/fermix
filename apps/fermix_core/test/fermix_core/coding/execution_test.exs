@@ -3295,7 +3295,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     dirs = List.duplicate(String.duplicate("z", 180), 4)
     path = Path.join([ctx.project | dirs])
     File.mkdir_p!(path)
-    names = for n <- 1..25, do: "record-#{n}-" <> String.duplicate("y", 160)
+    names = for n <- 1..60, do: "record-#{n}-" <> String.duplicate("y", 160)
     for name <- names, do: File.write!(Path.join(path, name), "sample")
 
     folder =
@@ -3317,7 +3317,8 @@ defmodule FermixCore.Coding.ExecutionTest do
         assert {:ok, %{"files" => files, "next_cursor" => next} = page} =
                  Service.call(ctx.phone, request(ctx.phone, "files", req))
 
-        assert byte_size(Jason.encode!(page)) < 32_000
+        assert length(files) == if(next, do: 50, else: 10)
+        assert byte_size(Jason.encode!(page)) < Protocol.line_bytes()
         {if(next, do: :cont, else: :halt), {seen ++ Enum.map(files, & &1["name"]), next}}
       end)
 

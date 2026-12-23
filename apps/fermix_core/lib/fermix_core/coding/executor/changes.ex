@@ -37,9 +37,8 @@ defmodule FermixCore.Coding.Executor.Changes do
   # files, otherwise for its own files, until `counted_bytes` are compared;
   # the total's lines are known once every listed file was counted.
   @caps %{files: 10_000, bytes: 268_435_456, counted: 100, counted_bytes: 33_554_432}
-  # Fifty files, or fewer within the budget a Code line leaves them.
+  # Fifty of the longest names and handles fit a Code line.
   @page 50
-  @budget 24_000
   @chunk 1_048_576
   # Folders `Files` never lists, which Git need not walk for untracked files.
   @excluded ~w(node_modules _build .*)
@@ -72,7 +71,11 @@ defmodule FermixCore.Coding.Executor.Changes do
          {:ok, index} <- offset(ctx, digest, req["cursor"]),
          {:ok, counts, fresh} <- counts(task, counted(list, index, opts), kept, opts) do
       :ok = ChangeReader.counted(s, task, fresh)
-      files = pack(ctx, Enum.slice(list, index, @page), counts)
+
+      files =
+        for entry <- Enum.slice(list, index, @page),
+            do: item(ctx, entry, Map.get(counts, entry.name))
+
       next = index + length(files)
       cursor = if next < length(list), do: Reference.issue(ctx, %{changes: digest, index: next})
       {:ok, %{files: files, total: total(list, counts), next_cursor: cursor}}
@@ -866,20 +869,8 @@ defmodule FermixCore.Coding.Executor.Changes do
     }
   end
 
-  # The page's files, as many as fit its budget. A deleted file's handle
-  # names it and the committed blob it was; a working file's is `Files`'
-  # own, with the committed blob a rename compares with.
-  defp pack(ctx, slice, counts) do
-    slice
-    |> Enum.reduce_while({[], 0}, fn entry, {acc, size} ->
-      item = item(ctx, entry, Map.get(counts, entry.name))
-      n = size + byte_size(Jason.encode!(item)) + 1
-      if n > @budget, do: {:halt, {acc, size}}, else: {:cont, {[item | acc], n}}
-    end)
-    |> elem(0)
-    |> Enum.reverse()
-  end
-
+  # A deleted file's handle names it and the committed blob it was; a working
+  # file's is `Files`' own, with the committed blob a rename compares with.
   defp item(ctx, entry, counts) do
     {added, removed} = counts || {nil, nil}
 
