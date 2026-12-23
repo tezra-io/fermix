@@ -688,6 +688,23 @@ defmodule FermixCore.Coding.ServiceTest do
     assert {:error, :stale_page} = changes(mac, read["change_cursor"])
   end
 
+  # The exchange `fixtures/coding_grant.jsonl` shows.
+  test "a folder allowed ends the list's cursor, and no changed row tells of it", ctx do
+    {scope, _s, id} = session(ctx, "Feature")
+    page = fn -> Service.call(scope, request(scope, "coding_list")) end
+    assert {:ok, %{"rows" => [locked], "change_cursor" => cursor}} = page.()
+    assert locked["restriction"] == "access_required" and "grant" in locked["allowed_actions"]
+    folder = %{"folder_id" => locked["folder_id"], "expected_rev" => locked["folder_revision"]}
+    grant = request(scope, "coding_grant", Map.put(folder, "action_window", scope.window))
+    assert {:ok, %{"approved" => true}} = Service.call(scope, grant)
+
+    assert {:error, :stale_page} = changes(scope, cursor)
+    assert {:ok, %{"rows" => [row], "change_cursor" => cursor}} = page.()
+    assert row["task_id"] == id and row["revision"] == locked["revision"]
+    refute row["restricted"] or "grant" in row["allowed_actions"]
+    assert {:ok, %{"rows" => []}} = changes(scope, cursor)
+  end
+
   test "changes hold only while the projects the held rows name are what they were", ctx do
     {scope, s, id} = session(ctx, "Feature")
     page = fn -> Service.call(scope, request(scope, "coding_list")) end

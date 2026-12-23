@@ -1862,7 +1862,9 @@ around it answers `access_inherited`: remove access on that folder instead. Only
 `coding_grant` with that row's `folder_id` and `folder_revision` as
 `expected_rev`. The executor rechecks the directory and revision. Only
 after a matching approved reply with the next revision may the app open
-the still-selected task on the same binding. Never replay an uncertain
+the still-selected task on the same binding. Open it at once: the grant ends
+the list's cursors, and no changed row tells of it (*List changes*). Never
+replay an uncertain
 grant, create a new task or send a turn. A stale grant requires fresh
 metadata and a new decision. In both `coding_grant` and `coding_destination`
 replies (`coding_grant_result`), `approved` is true, `folder_id` and
@@ -2178,15 +2180,21 @@ A change cursor holds over a reconnect of the same device and a restart of
 the engine. Keep it as it came, with the rows it belongs to.
 On `stale_page`, or a `coding_changed` with `resync: true`, that computer's
 cursors are at an end: drop them, read `coding_list` again and put its rows in
-place of the old ones once they are there. Keep the old ones on show until then
-and ask no agent again, since neither says that access was lost: that is
+place of the old ones once they are there. No `coding_rows` of that computer
+comes until that read. Keep the old ones on show until then and ask no agent
+again, since neither says that access was lost: that is
 `not_authorized`, a target that is no longer `continued`, or an ended
 connection. `resync: true` comes when a folder's access or a project
-changed, or when the row changes could not be sent. A change to folder access, to the agents set up or
-found on the computer, or to the projects the home keeps answers
-`stale_page` on purpose, since it can move any row. So does a cursor more
-than 1,024 row changes old, the most the executor keeps, or one read before
-the computer's clock was set back. Read and withdrawal changes have their
+changed, when changed startup settings were accepted, or when the row changes
+could not be sent, on every connection of the owner that reads that list.
+A `coding_grant`, a `coding_ungrant`, a `coding_acknowledge`, an agent set up,
+removed, gone or found again on the computer, or a change to the projects the
+home keeps answers `stale_page` on purpose, since it can move any row. No
+changed row follows one of them, so never wait for a row to go on: open the
+session from the reply (`fixtures/coding_grant.jsonl`). `coding_forget` differs:
+it comes as that session's removal, and the cursor goes on. `stale_page` also
+answers a cursor more than 1,024 row changes old, the most the executor keeps,
+or one read before the computer's clock was set back. Read and withdrawal changes have their
 own durable notice cursor.
 
 ### Owner turns and recovery
