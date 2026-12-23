@@ -474,7 +474,7 @@ defmodule FermixCore.Coding.Protocol do
     "consent_required" => "This needs your consent first. Review it in Code settings.",
     "route_changed" => "The way to that computer changed. Refresh and try again.",
     "link_denied" =>
-      "That computer's link to your home is off. Turn it on in that computer's settings.",
+      "Coding agents are off on that computer. Turn them on in its settings, under This computer.",
     "update_required" =>
       "That computer needs a Fermix update before it can run Code. Update it and check again.",
     "unsupported" => "That computer cannot do this yet. Update Fermix on it.",
