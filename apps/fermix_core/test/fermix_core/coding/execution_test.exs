@@ -3555,6 +3555,6 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert_receive {:coding_activity, _, _, :interrupted}, 15_000
     assert %{"last_result" => "stopped", "pending" => []} = detail(s, r["task_id"])
     assert {:ok, %{count: 0}} = MachineStore.operation(:restart_snapshot, server: ctx.store)
-    assert %{status: :stopped} = WorkerManager.status(ctx.opts[:worker])
+    assert %{active: 0} = WorkerManager.status(ctx.opts[:worker])
   end
 end

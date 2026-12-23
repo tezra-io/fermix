@@ -1750,6 +1750,8 @@ The private `WorkerManager` opens the packaged `erlexec` on demand with
 `fermix_coding` and its small dependency set start in that VM. Distribution
 is off. The worker has no listener or database. It uses the engine account
 and the vendor’s own permissions. Separate VM memory gives no OS isolation.
+Starting it takes longer than most reads it is started for, so once its last
+operation ended it waits five minutes for another before it ends.
 
 The one-shot tools, the two built-in coding command presets, local cloud
 submit and status invocations and vendor probes share this worker. The

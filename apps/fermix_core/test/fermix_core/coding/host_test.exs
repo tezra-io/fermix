@@ -241,7 +241,7 @@ exit 1
              account_label: "Example"
            } = Host.check("codex", ctx.opts)
 
-    assert %{active: 0, status: :stopped} = WorkerManager.status(ctx.opts[:worker])
+    assert %{active: 0} = WorkerManager.status(ctx.opts[:worker])
     refute_received {:command_host_exit, _, _}
     refute id =~ "user-a"
 

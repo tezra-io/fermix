@@ -4,6 +4,9 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
   waits for a provider in a callback. Each launch monitors its caller (a
   host run or a driven task, never the subscriber's socket). The manager
   drops launch arguments immediately after dispatching the frame.
+
+  Starting the VM takes longer than most reads it is started for, so one with
+  nothing left to do waits `@idle_ms` for the next operation before it ends.
   """
   use GenServer
   require Logger
@@ -31,6 +34,9 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
   @call_ms 5_000
   @launch_ms @boot_ms + @prepare_ms + @call_ms
   @budget_window_ms 60_000
+  # Long enough to read one session and open the next. An idle worker takes
+  # memory and no processor time.
+  @idle_ms 300_000
   @setup_modes Wire.setup_modes()
   @type stream :: %{host: pid(), ref: reference(), generation: String.t(), pgid: pos_integer()}
   @type server :: GenServer.server()
@@ -150,6 +156,7 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
        budget_max: Keyword.get(opts, :restart_budget, 3),
        budget_timer: nil,
        timer: nil,
+       idle: nil,
        build: Keyword.get(opts, :expected_build, BuildInfo.identity().build_id),
        operations: %{},
        refs: %{},
@@ -251,6 +258,9 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
       _ -> {:noreply, state}
     end
   end
+
+  def handle_info({:idle, token}, %{idle: {_timer, token}} = state),
+    do: {:noreply, shutdown(state)}
 
   def handle_info({:group_exit, token}, state) do
     {group, exiting} = Map.pop(state.exiting, token)
@@ -359,7 +369,7 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
     }
 
     state = %{
-      state
+      used(state)
       | operations: Map.put(state.operations, spec.id, entry),
         refs: Map.put(state.refs, ref, spec.id)
     }
@@ -524,9 +534,23 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
     {op, rest} = Map.pop(disarm(state, id).operations, id)
     Process.demonitor(op.ref, [:flush])
     state = %{state | operations: rest, refs: Map.delete(state.refs, op.ref)}
-    next = if rest == %{}, do: shutdown(state), else: state
     deliver(op, result)
-    next
+    if rest == %{}, do: idle(state), else: state
+  end
+
+  # A worker with nothing left to do waits here; the next operation ends the wait.
+  defp idle(%{port: nil} = state), do: state
+
+  defp idle(state) do
+    token = make_ref()
+    %{state | idle: {Process.send_after(self(), {:idle, token}, @idle_ms), token}}
+  end
+
+  defp used(%{idle: nil} = state), do: state
+
+  defp used(%{idle: {timer, _token}} = state) do
+    Process.cancel_timer(timer)
+    %{state | idle: nil}
   end
 
   defp deliver(%{from: nil} = op, result),
@@ -618,6 +642,7 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
   end
 
   defp shutdown(state) do
+    state = used(state)
     if state.timer, do: Process.cancel_timer(state.timer)
     if is_pid(state.writer), do: Process.exit(state.writer, :shutdown)
     exiting = close_worker(state.port, state.exiting)

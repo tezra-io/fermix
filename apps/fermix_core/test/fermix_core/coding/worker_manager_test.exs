@@ -136,7 +136,7 @@ defmodule FermixCore.Coding.WorkerManagerTest do
     assert :ok = WorkerManager.cancel(b)
   end
 
-  test "a real second BEAM starts on demand, coalesces callers and exits after the last client" do
+  test "a real second BEAM starts on demand and coalesces callers" do
     target = start_worker()
     assert %{status: :stopped} = WorkerManager.status(target)
     assert {:ok, a} = WorkerManager.start(command("a"), target)
@@ -160,7 +160,99 @@ defmodule FermixCore.Coding.WorkerManagerTest do
     assert :ok = WorkerManager.cancel(b)
     ref_b = b.ref
     assert_receive {:command_host_exit, ^ref_b, {:error, :cancelled}}, 10_000
+    assert %{pid: ^pid, active: 0} = WorkerManager.status(target)
+  end
+
+  test "an idle worker takes the next operation, and ends once nothing used it for its wait" do
+    target = start_worker()
+    assert {:ok, first} = WorkerManager.start(command("first"), target)
+    %{pid: pid} = WorkerManager.status(target)
+    ended(first)
+    assert %{status: :ready, active: 0, pid: ^pid} = WorkerManager.status(target)
+    first_wait = idle_wait(target)
+
+    assert {:ok, second} = WorkerManager.start(command("second"), target)
+    assert second.generation == first.generation
+    assert %{active: 1, pid: ^pid} = WorkerManager.status(target)
+    assert %{idle: nil} = :sys.get_state(target)
+
+    # A wait that ended as the next operation came is no reason to stop.
+    send(target, {:idle, first_wait})
+    assert %{status: :ready, active: 1, pid: ^pid} = WorkerManager.status(target)
+
+    ended(second)
+    send(target, {:idle, first_wait})
+    assert %{status: :ready, pid: ^pid} = WorkerManager.status(target)
+
+    send(target, {:idle, idle_wait(target)})
+    assert %{status: :stopped, active: 0, pid: nil} = WorkerManager.status(target)
+    assert gone?(String.to_integer(pid))
+
+    assert {:ok, third} = WorkerManager.start(command("third"), target)
+    assert third.generation != first.generation
+    ended(third)
+  end
+
+  test "a worker still starting as its only caller goes is kept for the next one" do
+    target = start_worker()
+    test = self()
+    spec = command("left")
+
+    leave = fn ->
+      WorkerManager.request(spec, target)
+      send(test, :requested)
+    end
+
+    # The caller is gone before the manager takes its launch, so the manager
+    # hears of it as it starts the VM and well before that VM can answer.
+    :ok = :sys.suspend(target)
+    {caller, watch} = spawn_monitor(leave)
+    assert_receive :requested, 10_000
+    assert_receive {:DOWN, ^watch, :process, ^caller, :normal}, 10_000
+    :ok = :sys.resume(target)
+    assert %{active: _} = WorkerManager.status(target)
+    assert %{operations: left, port: port, idle: {_, _}} = :sys.get_state(target)
+    assert left == %{} and is_port(port)
+    assert {:ok, next} = WorkerManager.start(command("next"), target)
+    assert %{port: ^port, idle: nil} = :sys.get_state(target)
+    ended(next)
+  end
+
+  test "stopping the manager ends its idle worker" do
+    target = start_worker()
+    assert {:ok, only} = WorkerManager.start(command("only"), target)
+    ended(only)
+    assert %{active: 0, pid: pid} = WorkerManager.status(target)
+    assert :ok = stop_supervised(WorkerManager)
+    assert gone?(String.to_integer(pid))
+  end
+
+  test "an idle worker that is lost waits for nothing and the next operation starts a new one" do
+    target = start_worker()
+    assert {:ok, first} = WorkerManager.start(command("first"), target)
+    ended(first)
+    wait = idle_wait(target)
+    %{port: port} = :sys.get_state(target)
+    send(target, {port, {:data, "invalid envelope"}})
     assert %{status: :stopped, active: 0} = WorkerManager.status(target)
+    assert %{idle: nil} = :sys.get_state(target)
+
+    assert {:ok, next} = WorkerManager.start(command("next"), target)
+    assert next.generation != first.generation
+    send(target, {:idle, wait})
+    assert %{status: :ready, active: 1} = WorkerManager.status(target)
+    ended(next)
+  end
+
+  defp ended(%{ref: ref} = stream) do
+    assert :ok = WorkerManager.cancel(stream)
+    assert_receive {:command_host_exit, ^ref, {:error, :cancelled}}, 10_000
+  end
+
+  defp idle_wait(target) do
+    assert %{idle: {timer, token}} = :sys.get_state(target)
+    assert Process.read_timer(timer) in 60_001..300_000
+    token
   end
 
   test "the real execution VM speaks Codex RPC and only sends projected events back" do
@@ -355,7 +447,7 @@ defmodule FermixCore.Coding.WorkerManagerTest do
   end
 
   test "a lost worker leaves an exit it already reported to its reap acknowledgement" do
-    target = start_worker(restart_budget: 2)
+    target = start_worker(restart_budget: 1)
     spec = %{command("reported") | program: "/bin/sh", argv: ["-c", "read line"]}
     store = spec.lease.store
     session = :trace.session_create(:worker_lost_reported, self(), [])
@@ -368,11 +460,12 @@ defmodule FermixCore.Coding.WorkerManagerTest do
 
     %{port: port} = :sys.get_state(target)
     send(target, {port, {:data, "invalid envelope"}})
-    assert %{status: :stopped} = WorkerManager.status(target)
+    assert %{status: :suspended} = WorkerManager.status(target)
     refute_received {:command_host_exit, ^ref, _}
 
     :ok = :sys.resume(store)
     assert_receive {:command_host_exit, ^ref, {:ok, %{exit: 0}}}, 10_000
+    assert %{status: :suspended, active: 0} = WorkerManager.status(target)
   end
 
   # Freezes the worker VM: it keeps its pipes and answers nothing.
@@ -611,6 +704,6 @@ defmodule FermixCore.Coding.WorkerManagerTest do
     refute chunk =~ "FERMIX_HOME"
     refute chunk =~ "CODEX_HOME"
     assert_receive {:command_host_exit, ^ref, {:ok, %{exit: 0}}}, 10_000
-    assert %{status: :stopped} = WorkerManager.status(target)
+    assert %{active: 0} = WorkerManager.status(target)
   end
 end
