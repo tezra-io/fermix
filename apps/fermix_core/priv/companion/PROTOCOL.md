@@ -1788,11 +1788,15 @@ computer under a new `name`; a new `binding_revision` in `targets` still ends
 what was open. Keep its drafts, rows, cursors and open session through every
 `reason`, ask nothing of it meanwhile, and open its sessions again once
 `targets` names it. Only a computer in neither list is gone.
+A computer `targets` names is reached, whatever an entry here says of it, and
+no entry carries the `executor_id` of one.
 `executor_unavailable` comes at each reconnect, before the computer said what
-it offers, and passes. `ambiguous_binding`, two computers under one executor
+it offers, and passes, or stays while that computer cannot read its own store
+of Code. `ambiguous_binding`, two computers under one executor
 or a store of the home that did not answer, can pass. `link_denied` (coding
 agents are switched off there), `update_required` (its Fermix is too old) and
-`unsupported` (it offers no Code) last until someone changes that.
+`unsupported` (it offers no Code, or Code of another `coding_v`: one of the two
+needs an update) last until someone changes that.
 `computers_unavailable` is one entry with neither `name` nor `online`: the home
 could not read its list of linked computers, so that frame names none of them
 and says nothing of any. Any other reason names a store the home or that
@@ -2191,7 +2195,9 @@ A `coding_grant`, a `coding_ungrant`, a `coding_acknowledge`, an agent set up,
 removed, gone or found again on the computer, or a change to the projects the
 home keeps answers `stale_page` on purpose, since it can move any row. No
 changed row follows one of them, so never wait for a row to go on: open the
-session from the reply (`fixtures/coding_grant.jsonl`). `coding_forget` differs:
+session from the reply (`fixtures/coding_grant.jsonl`). The connection that
+asked can have the `resync` before the reply or after it, and a
+`coding_changes` on its way meanwhile answers `stale_page`. `coding_forget` differs:
 it comes as that session's removal, and the cursor goes on. `stale_page` also
 answers a cursor more than 1,024 row changes old, the most the executor keeps,
 or one read before the computer's clock was set back. Read and withdrawal changes have their

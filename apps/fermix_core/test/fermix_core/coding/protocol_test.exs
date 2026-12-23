@@ -359,6 +359,26 @@ defmodule FermixCore.Coding.ProtocolTest do
     end
   end
 
+  test "a folder allowed ends the list's cursor under a request on its way" do
+    path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_grant.jsonl")
+    frames = File.stream!(path) |> Enum.map(&Jason.decode!/1)
+    [list, page, grant, changes, told, reply, open, stale, again, fresh] = frames
+    for req <- [list, grant, changes, open, again], do: assert(:ok = Protocol.validate(req))
+    assert [%{"allowed_actions" => ~w(grant forget)} = locked] = page["result"]["rows"]
+    assert grant["folder_id"] == locked["folder_id"]
+    assert grant["expected_rev"] == locked["folder_revision"]
+    assert changes["cursor"] == page["result"]["change_cursor"]
+    assert told["type"] == "coding_changed" and told["resync"]
+    assert reply["request_id"] == grant["request_id"] and reply["result"]["approved"]
+    assert open["task_id"] == locked["task_id"] and open["history"]
+    assert stale["code"] == "stale_page" and stale["request_id"] == changes["request_id"]
+    assert [row] = fresh["result"]["rows"]
+    assert fresh["request_id"] == again["request_id"]
+    assert row["task_id"] == locked["task_id"] and row["revision"] == locked["revision"]
+    refute row["restricted"] or "grant" in row["allowed_actions"]
+    refute fresh["result"]["change_cursor"] == changes["cursor"]
+  end
+
   test "a plan to approve reads as the plan Claude sent, with approve and deny only" do
     path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_plan.jsonl")
     [fetch, reply] = File.stream!(path) |> Enum.map(&Jason.decode!/1)
