@@ -5,8 +5,10 @@ defmodule FermixCore.ProcessGroup do
   Wraps `FermixNif.kill_pgid/2` — a `kill(-pgid, signal)` syscall shim — and
   `FermixNif.kill_tree/1` with the one policy the sweep needs: `:esrch` (no
   such group) is the expected, silent success of a sweep over an empty group;
-  any other errno is logged at error level. The sweep must never crash its host (`CommandHost` or the
-  one-shot `CommandRunner` caller), so this always returns `:ok`.
+  any other errno is logged at error level. A sweep must never crash its host
+  (`CommandHost`, the one-shot `CommandRunner` caller or the coding worker's
+  manager) for what the system answers, so it always returns `:ok`. Naming a
+  group no sweep may touch, such as the engine's own, raises.
 
   The NIF stays policy-free (it maps errno to atoms and nothing more); the
   ESRCH-silent rule lives here.

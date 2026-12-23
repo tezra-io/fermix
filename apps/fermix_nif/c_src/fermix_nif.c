@@ -113,14 +113,17 @@ static ERL_NIF_TERM kill_pgid_nif(ErlNifEnv *env, int argc,
     return signal_result(env, kill(-(pid_t)pgid, sig));
 }
 
-// One row of the process table.
+// One row of the process table. `still` says it is stopped, or has ended and
+// waits for its parent to read that.
 struct proc {
     pid_t pid;
     pid_t parent;
     pid_t group;
+    int still;
 };
 
 #define PROC_READS 5
+#define TREE_READS 10
 
 #ifdef __APPLE__
 // Every process, in one read of the kernel's table. The table can grow between
@@ -148,6 +151,8 @@ static int process_table(struct proc **table, size_t *count)
                 procs[i].pid = rows[i].kp_proc.p_pid;
                 procs[i].parent = rows[i].kp_eproc.e_ppid;
                 procs[i].group = rows[i].kp_eproc.e_pgid;
+                procs[i].still = rows[i].kp_proc.p_stat == SSTOP ||
+                                 rows[i].kp_proc.p_stat == SZOMB;
             }
         }
         enif_free(rows);
@@ -159,7 +164,7 @@ static int process_table(struct proc **table, size_t *count)
     return ENOMEM;
 }
 #else
-// The parent and group of one process, from the numbers after its name, which
+// The state, parent and group of one process, from what follows its name, which
 // may itself hold spaces and parentheses. One that ended meanwhile is no row.
 static int process_row(const char *pid, struct proc *row)
 {
@@ -173,11 +178,13 @@ static int process_row(const char *pid, struct proc *row)
     if (size <= 0) return 0;
     text[size] = 0;
     const char *rest = strrchr(text, ')');
+    char state;
     int parent, group;
-    if (!rest || sscanf(rest + 1, " %*c %d %d", &parent, &group) != 2) return 0;
+    if (!rest || sscanf(rest + 1, " %c %d %d", &state, &parent, &group) != 3) return 0;
     row->pid = (pid_t)strtol(pid, NULL, 10);
     row->parent = (pid_t)parent;
     row->group = (pid_t)group;
+    row->still = strchr("TtZX", state) != NULL;
     return 1;
 }
 
@@ -243,20 +250,63 @@ static int started_by(pid_t group, const struct proc *row, const struct proc *pr
     return 0;
 }
 
+// The groups a tree kill has stopped, its own first.
+struct groups {
+    pid_t *ids;
+    size_t count;
+};
+
+static int holds(const struct groups *groups, pid_t group)
+{
+    for (size_t i = 0; i < groups->count; ++i)
+        if (groups->ids[i] == group) return 1;
+    return 0;
+}
+
+// Reads the process table once and stops the group of every process that the
+// first of `groups` started, or that is in it, and that still runs, adding the
+// groups not among them yet. `running` says whether there was one. Answers why
+// the table could not be read, or 0.
+static int stop_running(struct groups *groups, int *running)
+{
+    struct proc *procs = NULL;
+    size_t n = 0;
+    *running = 0;
+    int reason = process_table(&procs, &n);
+    if (reason) return reason;
+
+    pid_t *ids = enif_realloc(groups->ids, (groups->count + n + 1) * sizeof(*ids));
+    if (!ids) {
+        enif_free(procs);
+        return ENOMEM;
+    }
+    groups->ids = ids;
+    qsort(procs, n, sizeof(*procs), by_pid);
+    for (size_t i = 0; i < n; ++i) {
+        pid_t group = procs[i].group;
+        if (group <= 1 || group == getpgrp() || !started_by(ids[0], &procs[i], procs, n))
+            continue;
+        if (!holds(groups, group)) ids[groups->count++] = group;
+        if (procs[i].still) continue;
+        (void)kill(-group, SIGSTOP);
+        *running = 1;
+    }
+    enif_free(procs);
+    return 0;
+}
+
 // kill_tree_nif(pgid) -> :ok | {:error, reason}
 //
 // Kills the group `pgid` and every other group a process of it started,
-// directly or through another. The group is frozen first, so nothing starts
-// between reading the process table and the kill, and the table is read while
-// the parents are alive: once they end, nothing says who started whom. The
-// group is killed whether or not the table could be read. The answer is the
-// kill's own for `pgid`, as kill_pgid_nif gives it, or else why the table
-// could not be read.
+// directly or through another. Each group is stopped as it is found and the
+// process table read again until all of them stand still, at most TREE_READS
+// times: one that still ran may have started another. Nothing is killed before
+// that, as nothing says who started whom once the parents end. What was found
+// is killed whether or not every read worked. The answer is the kill's own for
+// `pgid`, as kill_pgid_nif gives it, or else why a table could not be read.
 static ERL_NIF_TERM kill_tree_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
 {
-    int pgid;
-    struct proc *procs = NULL;
-    size_t n = 0;
+    int pgid, unread = 0, running = 1;
 
     if (argc != 1 || !enif_get_int(env, argv[0], &pgid) || pgid <= 1 || pgid == getpgrp())
         return enif_make_badarg(env);
@@ -264,18 +314,17 @@ static ERL_NIF_TERM kill_tree_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM a
     if (kill(-(pid_t)pgid, SIGSTOP) && errno == ESRCH)
         return mk_error(env, mk_atom(env, "esrch"));
 
-    int unread = process_table(&procs, &n);
-    if (!unread) qsort(procs, n, sizeof(*procs), by_pid);
+    struct groups groups = {.ids = enif_alloc(sizeof(pid_t)), .count = 1};
+    if (groups.ids) groups.ids[0] = (pid_t)pgid;
+    else unread = ENOMEM;
+
+    for (int left = TREE_READS; running && !unread && left > 0; --left)
+        unread = stop_running(&groups, &running);
+
     ERL_NIF_TERM result = signal_result(env, kill(-(pid_t)pgid, SIGKILL));
+    for (size_t i = 1; groups.ids && i < groups.count; ++i) (void)kill(-groups.ids[i], SIGKILL);
+    if (groups.ids) enif_free(groups.ids);
 
-    for (size_t i = 0; !unread && i < n; ++i) {
-        pid_t group = procs[i].group;
-        if (group > 1 && group != pgid && group != getpgrp() &&
-            started_by((pid_t)pgid, &procs[i], procs, n))
-            (void)kill(-group, SIGKILL);
-    }
-
-    if (procs) enif_free(procs);
     if (unread && enif_is_atom(env, result))
         return mk_error(env, enif_make_tuple2(env, mk_atom(env, "process_table"),
                                               enif_make_int(env, unread)));

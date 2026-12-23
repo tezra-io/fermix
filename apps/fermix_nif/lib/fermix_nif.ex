@@ -59,12 +59,13 @@ defmodule FermixNif do
 
   @doc """
   Kills the process group `pgid` and every other group a process of it
-  started, directly or through another. One call freezes the group, reads the
-  process table and kills, so nothing the group starts meanwhile is missed.
+  started, directly or through another. One call stops each group it finds and
+  reads the process table again until a read finds no more, a few times at
+  most, and only then kills.
 
   The answer is the kill's own for `pgid`, as `kill_pgid/2` gives it.
   `{:process_table, errno}` means the group was killed and what it started
-  could not be read. A process whose parent had already ended is not found.
+  could not all be read. A process whose parent had already ended is not found.
   """
   @spec kill_tree(pos_integer()) ::
           :ok
