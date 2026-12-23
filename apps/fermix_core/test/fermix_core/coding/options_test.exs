@@ -530,7 +530,7 @@ defmodule FermixCore.Coding.OptionsTest do
     more = [
       account_check: start_supervised!({AccountCheck, name: nil}),
       check: check,
-      profile_mark: fn _ -> {:program, {Agent.get(sign_in, &elem(&1, 0))}, :file} end,
+      profile_mark: fn _ -> {{1}, {Agent.get(sign_in, &elem(&1, 0))}, :file} end,
       vendor_opts: [codex_home: Path.join(home, "codex-state")]
     ]
 

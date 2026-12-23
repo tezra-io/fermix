@@ -24,10 +24,17 @@ defmodule FermixCore.Coding.Executor.Host do
                  unexpected_request invalid_vendor_frame rpc_limit output_limit
                  cli_unavailable input_stalled port_closed)a
 
-  @doc "A passive hint only. Credential contents never enter the observer or its database."
-  @spec mark(map()) :: tuple()
-  def mark(%{vendor: v, dir: dir}) when v in @agents and is_binary(dir) do
-    opts = if v == "codex", do: [codex_home: dir], else: [claude_config_dir: Path.dirname(dir)]
+  @doc """
+  A passive hint only. Credential contents never enter the observer or its
+  database. The program is the one `opts` find (`Vendors.binary/2`).
+  """
+  @spec mark(map(), keyword()) :: tuple()
+  def mark(%{vendor: v, dir: dir}, opts \\ [])
+      when v in @agents and is_binary(dir) and is_list(opts) do
+    opts =
+      if v == "codex",
+        do: Keyword.put(opts, :codex_home, dir),
+        else: Keyword.put(opts, :claude_config_dir, Path.dirname(dir))
 
     program =
       case Vendors.binary(v, opts) do
@@ -46,15 +53,23 @@ defmodule FermixCore.Coding.Executor.Host do
   # checked by the CLI on account verification and before a new turn.
   defp profile_mark("claude", dir), do: stamp(Path.join(Path.dirname(dir), "settings.json"))
 
-  defp stamp(nil), do: :absent
+  @doc "What a file's stat says of it, or why there is none: `:absent` for no file named."
+  @spec stamp(Path.t() | nil) :: tuple() | atom()
+  def stamp(nil), do: :absent
 
-  defp stamp(file) do
+  def stamp(file) when is_binary(file) do
     case File.stat(file, time: :posix) do
       {:ok, s} -> {s.inode, s.mtime, s.ctime, s.size}
       {:error, why} -> why
     end
   end
 
+  @doc """
+  The CLI's version and the account it is signed in to. `opts[:version]` is the
+  version already known of the program as it is now (`AccountCheck`), and then
+  only the account is asked for; otherwise both are asked at once, each with its
+  own bound.
+  """
   @spec check(String.t(), keyword()) :: map()
   def check(vendor, opts \\ []) when vendor in @agents and is_list(opts) do
     result =
@@ -96,13 +111,29 @@ defmodule FermixCore.Coding.Executor.Host do
   defp checked(v, program, opts) do
     started = System.monotonic_time(:millisecond)
 
-    case Provider.release(v, program, opts) do
-      {:ok, version} -> Map.put(verify(v, program, opts, started), :version, version)
-      {:error, reason} -> failed(v, "version", reason, started)
+    case answers(v, program, opts) do
+      {{:error, reason}, _account} -> failed(v, "version", reason, started)
+      {{:ok, version}, %{} = found} -> Map.put(found, :version, version)
+      {{:ok, version}, {step, why}} -> Map.put(failed(v, step, why, started), :version, version)
     end
   end
 
-  defp verify("claude", program, opts, started) do
+  # The version and the sign-in are two questions of the same program, and
+  # neither needs the other's answer.
+  defp answers(v, program, opts) do
+    case Keyword.fetch(opts, :version) do
+      {:ok, version} when is_binary(version) ->
+        {{:ok, version}, verify(v, program, opts)}
+
+      :error ->
+        release = Task.async(fn -> Provider.release(v, program, opts) end)
+        account = verify(v, program, opts)
+        {Task.await(release, :infinity), account}
+    end
+  end
+
+  # The account's record, or the step that failed and why.
+  defp verify("claude", program, opts) do
     with {:ok, spec} <- Native.setup("claude", program, ["auth", "status", "--json"], opts),
          {:ok, %{exit: exit, stdout: data, truncated?: false}} when exit in [0, 1] <-
            Native.run(spec, opts),
@@ -110,37 +141,32 @@ defmodule FermixCore.Coding.Executor.Host do
       claude(info, exit, opts)
     else
       # A decode error holds the CLI's output, which never reaches the log.
-      {:error, %Jason.DecodeError{}} ->
-        failed("claude", "auth status", :unreadable_answer, started)
-
-      {:error, reason} ->
-        failed("claude", "auth status", reason, started)
-
-      _ ->
-        failed("claude", "auth status", :unreadable_answer, started)
+      {:error, %Jason.DecodeError{}} -> {"auth status", :unreadable_answer}
+      {:error, reason} -> {"auth status", reason}
+      _ -> {"auth status", :unreadable_answer}
     end
   end
 
-  defp verify("codex", program, opts, started) do
+  defp verify("codex", program, opts) do
     Native.with_manager(opts, fn worker ->
       # Its one call after initialize: account/read.
       session = Keyword.merge(opts, worker: worker, timeout_ms: CodexRPC.session_ms(0, 1))
 
       case CodexRPC.open(program, session) do
-        {:ok, conn} -> read_account(conn, opts, started)
-        {:error, reason} -> failed("codex", "open", reason, started)
+        {:ok, conn} -> read_account(conn, opts)
+        {:error, reason} -> {"open", reason}
       end
     end)
   end
 
   # As at open, a failed exchange decides the check before its close does.
-  defp read_account(conn, opts, started) do
+  defp read_account(conn, opts) do
     result = CodexRPC.call(conn, 2, "account/read", %{refreshToken: false})
 
     case {result, CodexRPC.close(conn)} do
       {{:ok, _, _}, :ok} -> codex(result, opts)
-      {{:error, reason}, _closed} -> failed("codex", "account read", reason, started)
-      {_read, {:error, reason}} -> failed("codex", "close", reason, started)
+      {{:error, reason}, _closed} -> {"account read", reason}
+      {_read, {:error, reason}} -> {"close", reason}
     end
   end
 

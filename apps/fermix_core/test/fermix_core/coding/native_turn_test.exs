@@ -1264,7 +1264,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
     keeping = [
       account_check: start_supervised!({AccountCheck, name: nil}),
       check: check,
-      profile_mark: fn _ -> {:program, {Agent.get(sign_in, &elem(&1, 0))}, :file} end
+      profile_mark: fn _ -> {{1}, {Agent.get(sign_in, &elem(&1, 0))}, :file} end
     ]
 
     ctx = %{ctx | s: %{ctx.s | opts: Keyword.merge(ctx.s.opts, keeping)}}

@@ -1596,7 +1596,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     keeping = [
       account_check: start_supervised!({AccountCheck, name: nil}),
       check: check,
-      profile_mark: fn _ -> {:program, {1}, :file} end,
+      profile_mark: fn _ -> {{1}, {1}, :file} end,
       prepare: &renewing_driver/3
     ]
 

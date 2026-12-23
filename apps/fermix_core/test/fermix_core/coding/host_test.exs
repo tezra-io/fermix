@@ -261,6 +261,70 @@ exit 1
     end
   end
 
+  # Each question starts the program and ends only once the other has started
+  # it too, so asked one after the other neither would.
+  test "the version and the account are asked for at once", ctx do
+    meet = ~S"""
+    #!/bin/sh
+    meet() {
+      : > "$HOME/$1"
+      n=0
+      while [ ! -e "$HOME/$2" ] && [ "$n" -lt 600 ]; do sleep 0.05; n=$((n + 1)); done
+      [ -e "$HOME/$2" ]
+    }
+    """
+
+    codex = ~S"""
+    if [ "$1" = --version ]; then meet codex-v codex-a && echo 'codex-cli 0.177.4'; exit; fi
+    meet codex-a codex-v || exit 1
+    IFS= read -r _init
+    echo '{"id":1,"result":{"userAgent":"codex-cli/0.177.4"}}'
+    IFS= read -r _ready
+    IFS= read -r _query
+    echo '{"id":2,"result":{"account":null}}'
+    IFS= read -r _close
+    """
+
+    claude = ~S"""
+    if [ "$1" = --version ]; then meet claude-v claude-a && echo '2.1.346 (Claude Code)'; exit; fi
+    meet claude-a claude-v || exit 1
+    echo '{"loggedIn":true,"authMethod":"api_key"}'
+    """
+
+    for {agent, script, version, state} <- [
+          {"codex", codex, "0.177.4", :signed_out},
+          {"claude", claude, "2.1.346", :ready}
+        ] do
+      exe = Path.join(ctx.home, agent)
+      File.write!(exe, meet <> script)
+      File.chmod!(exe, 0o700)
+      opts = [version_timeout_ms: 40_000] ++ ctx.opts
+      assert %{version: ^version, state: ^state} = Host.check(agent, opts)
+    end
+  end
+
+  test "a version already known starts the CLI for the account alone", ctx do
+    exe = Path.join(ctx.home, "claude")
+
+    File.write!(exe, ~S"""
+    #!/bin/sh
+    echo "$*" >> "$HOME/log"
+    echo '{"loggedIn":true,"authMethod":"api_key"}'
+    """)
+
+    File.chmod!(exe, 0o700)
+    known = [version: "2.1.346"] ++ ctx.opts
+    assert %{ready: true, version: "2.1.346"} = Host.check("claude", known)
+    assert File.read!(Path.join(ctx.home, "log")) == "auth status --json
+"
+
+    # A failed account check still names the program it asked.
+    File.write!(exe, "#!/bin/sh
+exit 1
+")
+    assert %{state: :unverified, version: "2.1.346"} = Host.check("claude", known)
+  end
+
   # The second app-server exits before Fermix writes to it or after: either
   # way the CLI ended, and the worker that reported it is sound.
   test "an app-server that exits before it answers initialize reads unverified", ctx do
