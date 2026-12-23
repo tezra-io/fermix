@@ -127,40 +127,6 @@ defmodule FermixCore.Coding.Executor.Checkout do
       else: {:error, :invalid_reference}
   end
 
-  @doc "Report the base, index and working state for the exact selected file."
-  @spec evidence(map(), map(), String.t()) :: {:ok, map()} | {:error, term()}
-  def evidence(t, file, base) when is_map(t) and is_map(file) and is_binary(base) do
-    rel = Path.relative_to(Path.join(t.cwd, file.relative), t.root)
-
-    with {:ok, tree} <- git(t.root, ["ls-tree", "-z", base, "--", rel]),
-         {:ok, stage} <- git(t.root, ["ls-files", "--stage", "-z", "--", rel]),
-         {:ok, original} <- object(t.root, tree),
-         {:ok, index} <- staged(t.root, stage),
-         true <- String.valid?(original) and String.valid?(index),
-         true <- byte_size(original) + byte_size(index) <= 393_216,
-         {:ok, left} <- compare(original, index, file.relative),
-         {:ok, right} <- compare(index, file.bytes, file.relative) do
-      {:ok,
-       %{
-         name: file.relative,
-         untracked: stage == "",
-         staged: tree == "" != (stage == "") or original != index,
-         unstaged: stage != "" and index != file.bytes,
-         base_digest: Files.sha256(original),
-         index_digest: Files.sha256(index),
-         staged_diff: left,
-         unstaged_diff: right,
-         sha256: file.sha256,
-         bytes: file.size
-       }}
-    else
-      # A file whose committed or staged bytes are not text, or too many to
-      # review, has no evidence; a Git or comparison fault keeps its code.
-      false -> {:error, :evidence_unavailable}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
   @doc """
   Which of these files, relative to the task's folder, differ from the
   commit as `diff/2` compares them: the raw working bytes against the
@@ -194,18 +160,6 @@ defmodule FermixCore.Coding.Executor.Checkout do
         [_mode, "blob", oid] <- [String.split(meta)],
         into: %{},
         do: {name, oid}
-  end
-
-  defp staged(_, ""), do: {:ok, ""}
-
-  defp staged(root, data) do
-    with [meta, _] <- :binary.split(data, "\t"),
-         [mode, hash, "0"] when mode in ["100644", "100755"] <- String.split(meta),
-         true <- Regex.match?(@oid, hash) do
-      git(root, ["cat-file", "blob", hash])
-    else
-      _ -> {:error, :evidence_unavailable}
-    end
   end
 
   @doc """
@@ -258,7 +212,6 @@ defmodule FermixCore.Coding.Executor.Checkout do
     end
   end
 
-  defp object(root, entry, opts \\ [])
   defp object(_root, "", _opts), do: {:ok, ""}
 
   defp object(root, entry, opts) do

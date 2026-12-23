@@ -14,12 +14,11 @@ defmodule FermixCoding.Driver do
   @typedoc """
   The words a refused provider frame ends a turn on (`refused/2`): the CLI
   did not confirm the model or permissions asked (`incompatible`), opened
-  another session than the one asked for (`binding_mismatch`), could not
-  show a review's read-only scope (`review_not_isolated`), or did what no
-  turn here expects (`unexpected_turn`).
+  another session than the one asked for (`binding_mismatch`), or did what
+  no turn here expects (`unexpected_turn`).
   """
-  @type refusal :: :incompatible | :binding_mismatch | :review_not_isolated | :unexpected_turn
-  @refusals [:incompatible, :binding_mismatch, :review_not_isolated, :unexpected_turn]
+  @type refusal :: :incompatible | :binding_mismatch | :unexpected_turn
+  @refusals [:incompatible, :binding_mismatch, :unexpected_turn]
   # The most characters of a saved rule a label shows, "…" included.
   @rule_shown 80
   @typedoc """

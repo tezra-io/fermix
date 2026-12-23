@@ -101,14 +101,6 @@ defmodule FermixCoding.ClaudeTest do
 
     assert {:ok, %{stage: :running}, [{:event, %{"type" => "started"}}]} =
              Claude.native(sent, ours)
-
-    {s, id, init} = opened("manual", %{"review" => true})
-    assert {:ok, s, _} = Claude.native(s, init)
-    assert {:ok, sent, _} = Claude.control(s, %{"type" => "send", "text" => "Go"})
-    offered = Map.merge(follow_up(id), %{"tools" => ["Bash"], "mcp_servers" => []})
-
-    assert {:error, {:review_not_isolated, "tools offered in a review"}} =
-             Claude.native(sent, offered)
   end
 
   test "pictures go to Claude as Base64 blocks before the text, and only as read pictures" do

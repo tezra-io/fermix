@@ -242,24 +242,6 @@ defmodule FermixCore.Coding.CatalogTest do
     assert Pages.activity(Map.merge(turn, %{status: "running", written: true})) == "running"
   end
 
-  test "a child thread's status is a step's, never the store's own word" do
-    for {status, word} <- [
-          {"reserved", "running"},
-          {"dispatching", "running"},
-          {"running", "running"},
-          {"needs_input", "running"},
-          {"stopping", "running"},
-          {"completed", "completed"},
-          {"failed", "failed"},
-          {"interrupted", "stopped"},
-          {"unknown", nil},
-          {"observed", nil},
-          {nil, nil}
-        ] do
-      assert Pages.child_status(status) == word
-    end
-  end
-
   test "a session another app wrote to in the last minute reads open elsewhere until a row change ends the minute",
        ctx do
     s = ctx.source
@@ -587,6 +569,33 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, %{activity: "open_elsewhere"}} = catalog(ctx, {:open, c, by["claude"].task_id})
   end
 
+  test "a running turn takes steering from Codex alone, and a stop from either", ctx do
+    home = SafeRm.make_tmp_dir!("code-steering")
+    on_exit(fn -> SafeRm.rm_rf!(home) end)
+    path = MachineStore.path(home)
+    child = {MachineStore, name: nil, path: path, open?: true}
+    ctx = %{ctx | store: start_supervised!(Supervisor.child_spec(child, id: :steering))}
+    c = %{ctx.source | vendor: "claude"}
+    claude = %{entry(2, ctx) | agent: "claude"}
+    assert {:ok, :active} = catalog(ctx, {:activate, ctx.source})
+    assert {:ok, :active} = catalog(ctx, {:activate, c})
+    assert {:ok, 1} = catalog(ctx, {:page, ctx.source, [entry(1, ctx)], nil, :complete})
+    assert {:ok, 1} = catalog(ctx, {:page, c, [claude], nil, :complete})
+    assert {:ok, :approved} = catalog(ctx, {:grant, ctx.source, "folder", 1})
+    {:ok, db} = Exqlite.Sqlite3.open(path)
+
+    :ok =
+      Exqlite.Sqlite3.execute(db, """
+      INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,status,started_at)
+      SELECT 'turn-'||vendor,task_id,1,thread_id,'owner','start','running',1 FROM coding_threads
+      """)
+
+    :ok = Exqlite.Sqlite3.close(db)
+    by = Map.new(list(ctx, ctx.source), &{&1.agent, {&1.activity, &1.allowed_actions}})
+    assert by["codex"] == {"running", ~w(open history cancel steer)}
+    assert by["claude"] == {"running", ~w(open history cancel)}
+  end
+
   test "file-only observations coalesce without claiming a known native turn or writer", ctx do
     s = ctx.source
     assert {:ok, :active} = catalog(ctx, {:activate, s})
@@ -892,8 +901,6 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, %{children: [%{role: "helper", agent: "codex"} = link]}} =
              catalog(ctx, {:children, s, task.task_id, nil, 5})
 
-    # Fermix ran no turn there, so nothing says how the thread stands.
-    refute Map.has_key?(link, :status)
     refute inspect(link) =~ "native_20"
     refute inspect(link) =~ ctx.folder
     assert {:ok, :forgotten} = catalog(ctx, {:forget, s, task.task_id, task.revision})
@@ -902,11 +909,6 @@ defmodule FermixCore.Coding.CatalogTest do
   end
 
   test "a session's helpers list once each and page on while the session changes", ctx do
-    home = SafeRm.make_tmp_dir!("code-children")
-    on_exit(fn -> SafeRm.rm_rf!(home) end)
-    path = MachineStore.path(home)
-    child = {MachineStore, name: nil, path: path, open?: true}
-    ctx = %{ctx | store: start_supervised!(Supervisor.child_spec(child, id: :children))}
     s = ctx.source
     parent = entry(42, ctx)
     helper = &Map.put(entry(&1, ctx), :parent_id, parent.native_id)
@@ -914,26 +916,11 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, _} = catalog(ctx, {:page, s, [parent | Enum.map(1..3, helper)], nil, :complete})
     assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
     assert {:ok, %{rows: [task]}} = catalog(ctx, {:list, s, %{}})
-    assert {:ok, %{children: [first | _]}} = catalog(ctx, {:children, s, task.task_id, nil, 5})
-
-    # Two turns ran on the first helper: it is still one helper, as its last turn left it.
-    {:ok, db} = Exqlite.Sqlite3.open(path)
-
-    for {seq, status} <- [{1, "completed"}, {2, "failed"}] do
-      sql = """
-      INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,status,started_at,ended_at)
-      VALUES('turn#{seq}','#{task.task_id}',#{seq},'#{first.thread_id}','owner','turn','#{status}',1,2)
-      """
-
-      :ok = Exqlite.Sqlite3.execute(db, sql)
-    end
-
-    :ok = Exqlite.Sqlite3.close(db)
 
     assert {:ok, %{children: listed, next_cursor: cursor}} =
              catalog(ctx, {:children, s, task.task_id, nil, 2})
 
-    assert [%{status: "failed"}, _] = listed
+    assert length(listed) == 2
     assert {:ok, _} = catalog(ctx, {:page, s, [helper.(4)], nil, :complete})
     assert {:ok, %{children: rest}} = catalog(ctx, {:children, s, task.task_id, cursor, 5})
     ids = Enum.map(listed ++ rest, & &1.thread_id)
@@ -941,45 +928,38 @@ defmodule FermixCore.Coding.CatalogTest do
   end
 
   # The Ultracode position a session shows is its own latest Fermix turn's:
-  # a review of it runs apart, and a turn another app ran says nothing.
-  test "what a session's latest turn was sent passes over its reviews and other apps' turns",
-       ctx do
+  # a turn another app ran says nothing.
+  test "what a session's latest turn was sent passes over other apps' turns", ctx do
     home = SafeRm.make_tmp_dir!("code-ultracode")
     on_exit(fn -> SafeRm.rm_rf!(home) end)
     path = MachineStore.path(home)
     child = {MachineStore, name: nil, path: path, open?: true}
     ctx = %{ctx | store: start_supervised!(Supervisor.child_spec(child, id: :ultracode))}
     s = ctx.source
-    parent = entry(42, ctx)
-    review = Map.put(entry(1, ctx), :parent_id, parent.native_id)
     assert {:ok, :active} = catalog(ctx, {:activate, s})
-    assert {:ok, _} = catalog(ctx, {:page, s, [parent, review], nil, :complete})
+    assert {:ok, _} = catalog(ctx, {:page, s, [entry(42, ctx)], nil, :complete})
     assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
     [%{task_id: id} = row] = list(ctx, s)
     for sent <- [:sent_model, :sent_effort, :ultracode], do: refute(Map.has_key?(row, sent))
     assert {:ok, %{thread_id: thread} = task} = catalog(ctx, {:open, s, id})
     assert %{sent_model: nil, sent_effort: nil, ultracode: nil} = task
 
-    assert {:ok, %{children: [%{thread_id: other}]}} =
-             catalog(ctx, {:children, s, id, nil, 5})
-
     turns = [
-      {thread, "start", "'one','low',0", {"one", "low", false}},
-      {thread, "continue", "'two','high',1", {"two", "high", true}},
-      {other, "review_once", "'three','max',NULL", {"two", "high", true}},
-      {thread, "external", "NULL,NULL,NULL", {"two", "high", true}},
-      {thread, "continue", "'two',NULL,0", {"two", nil, false}},
-      {thread, "continue", "NULL,NULL,NULL", {nil, nil, nil}}
+      {"start", "'one','low',0", {"one", "low", false}},
+      {"continue", "'two','high',1", {"two", "high", true}},
+      {"external", "NULL,NULL,NULL", {"two", "high", true}},
+      {"continue", "'two',NULL,0", {"two", nil, false}},
+      {"continue", "NULL,NULL,NULL", {nil, nil, nil}}
     ]
 
     {:ok, db} = Exqlite.Sqlite3.open(path)
 
     shown =
-      for {{on, intent, sent, _shown}, seq} <- Enum.with_index(turns, 1) do
+      for {{intent, sent, _shown}, seq} <- Enum.with_index(turns, 1) do
         :ok =
           Exqlite.Sqlite3.execute(db, """
           INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,requested_model,effort,ultracode,status,started_at,ended_at)
-          VALUES('turn#{seq}','#{id}',#{seq},'#{on}','owner','#{intent}',#{sent},'completed',1,2)
+          VALUES('turn#{seq}','#{id}',#{seq},'#{thread}','owner','#{intent}',#{sent},'completed',1,2)
           """)
 
         assert {:ok, task} = catalog(ctx, {:open, s, id})
@@ -987,7 +967,7 @@ defmodule FermixCore.Coding.CatalogTest do
       end
 
     :ok = Exqlite.Sqlite3.close(db)
-    assert shown == for({_, _, _, expected} <- turns, do: expected)
+    assert shown == for({_, _, expected} <- turns, do: expected)
   end
 
   test "a session whose transcript the agent deleted leaves the list after a complete scan",

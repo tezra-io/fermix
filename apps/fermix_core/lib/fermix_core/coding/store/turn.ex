@@ -12,14 +12,13 @@ defmodule FermixCore.Coding.Store.Turn do
   alias FermixCore.Coding.Store.ConfigReview
   alias FermixCore.Coding.Store.Journal
   alias FermixCore.Coding.Store.Lifecycle
-  alias FermixCore.Coding.Store.ReviewStore
   alias FermixCore.StoreSql, as: DB
 
   @outcomes Protocol.outcomes()
 
   @spec execute(term(), tuple() | :recover) :: {:ok, term()} | {:error, term()}
   def execute(conn, {:begin, %{source: :code, roots: [root | _], action: action} = claim})
-      when action in ~w(start build continue fork review_once) and is_binary(root) do
+      when action in ~w(start build continue fork) and is_binary(root) do
     fields = ~w(home owner actor request_id generation holder digest task_id turn_id
                 folder_id cwd profile agent)a
 
@@ -89,7 +88,7 @@ defmodule FermixCore.Coding.Store.Turn do
   def execute(_conn, _op), do: {:error, :invalid_turn}
 
   defp transaction(conn, receipt, operation) do
-    fields = ~w(home actor request_id task_id thread_id turn_id generation action)a
+    fields = ~w(home actor request_id task_id thread_id turn_id generation)a
 
     if Enum.all?(fields, &is_binary(receipt[&1])),
       do: DB.in_transaction(conn, operation),
@@ -174,12 +173,12 @@ defmodule FermixCore.Coding.Store.Turn do
 
   defp receipt(conn, home, actor, id) do
     sql = """
-    SELECT r.digest,r.task_id,r.holder,r.turn_id,r.generation,r.expected_rev,r.project_id,r.action
+    SELECT r.digest,r.task_id,r.holder,r.turn_id,r.generation,r.expected_rev,r.project_id
     FROM coding_requests r WHERE home=? AND actor=? AND request_id=? AND turn_id IS NOT NULL
     """
 
     case DB.query_all(conn, sql, [home, actor, id]) do
-      {:ok, [[digest, task, thread, turn, gen, rev, project, action]]} ->
+      {:ok, [[digest, task, thread, turn, gen, rev, project]]} ->
         {:ok,
          %{
            home: home,
@@ -191,7 +190,6 @@ defmodule FermixCore.Coding.Store.Turn do
            turn_id: turn,
            generation: gen,
            project_id: project,
-           action: action,
            revision: rev + 1
          }}
 
@@ -218,8 +216,6 @@ defmodule FermixCore.Coding.Store.Turn do
   defp check_task(_conn, %{action: action, expected_rev: 0})
        when action in ["start", "build", "fork"],
        do: :ok
-
-  defp check_task(conn, %{action: "review_once"} = c), do: ReviewStore.check(conn, c)
 
   defp check_task(conn, %{roots: [root | _]} = c) do
     sql = """
@@ -278,45 +274,26 @@ defmodule FermixCore.Coding.Store.Turn do
       c.action
     ]
 
-    with :ok <- DB.execute(conn, sql, params), do: add_thread(conn, c, "primary")
+    with :ok <- DB.execute(conn, sql, params), do: add_thread(conn, c)
   end
 
-  defp bind_task(conn, %{action: "review_once"} = c) do
-    with :ok <- add_thread(conn, c, "review"),
-         :ok <- ReviewStore.begin(conn, c) do
-      advance(conn, c)
-    end
-  end
-
-  defp bind_task(conn, c), do: advance(conn, c)
-
-  defp advance(conn, c) do
+  defp bind_task(conn, c) do
     sql = "UPDATE coding_tasks SET revision=revision+1,updated_at=unixepoch() WHERE task_id=?"
     DB.execute(conn, sql, [c.task_id])
   end
 
-  defp add_thread(conn, c, role) do
-    sql = """
-    INSERT INTO coding_threads(thread_id,task_id,vendor,role,model,mode,source,parent_turn)
-    VALUES(?,?,?,?,?,?,'code',?)
-    """
+  defp add_thread(conn, c) do
+    sql =
+      "INSERT INTO coding_threads(thread_id,task_id,vendor,role,source) VALUES(?,?,?,'primary','code')"
 
-    DB.execute(conn, sql, [
-      c.holder,
-      c.task_id,
-      c.agent,
-      role,
-      nil,
-      nil,
-      c[:source_turn_id]
-    ])
+    DB.execute(conn, sql, [c.holder, c.task_id, c.agent])
   end
 
   defp add_turn(conn, c) do
     sql = """
-    INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,requested_model,parent_turn,
+    INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,requested_model,
       base,fingerprint,requested_policy,effort,ultracode,status,started_at,cursor_start)
-    SELECT ?,?,COALESCE(MAX(seq),0)+1,?,?,?,?,?,?,?,?,?,?,'reserved',unixepoch(),
+    SELECT ?,?,COALESCE(MAX(seq),0)+1,?,?,?,?,?,?,?,?,?,'reserved',unixepoch(),
       (SELECT cursor FROM coding_threads WHERE thread_id=?)
     FROM coding_turns WHERE task_id=?
     """
@@ -328,7 +305,6 @@ defmodule FermixCore.Coding.Store.Turn do
       c.actor,
       c.action,
       c[:model],
-      c[:source_turn_id],
       c[:base],
       c[:fingerprint],
       c.requested_policy,
@@ -345,7 +321,6 @@ defmodule FermixCore.Coding.Store.Turn do
 
   defp settle(conn, r, result, release) do
     with :ok <- ConfigReview.finish(conn, r),
-         :ok <- ReviewStore.finish(conn, r, result),
          :ok <- Lifecycle.end_turn(conn, r),
          :ok <- finish(conn, r, result),
          {:ok, ending} <- Admission.retire(conn, release, r.thread_id, r.generation),
@@ -358,11 +333,9 @@ defmodule FermixCore.Coding.Store.Turn do
   end
 
   defp record_brief(conn, r, result) do
-    kind = if r.action == "review_once", do: "Review", else: "Turn"
-
     event =
       Map.merge(r[:brief] || %{}, %{
-        observed: "#{kind} outcome was #{result}.",
+        observed: "Turn outcome was #{result}.",
         turn_id: r.turn_id
       })
 

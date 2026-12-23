@@ -14,7 +14,6 @@ defmodule FermixCore.Coding.Executor.Execution do
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.NativeEvidence
   alias FermixCore.Coding.Executor.Options
-  alias FermixCore.Coding.Executor.Review
   alias FermixCore.Coding.Executor.Spec
   alias FermixCore.Coding.Executor.Title
   alias FermixCore.Coding.Executor.Transcript
@@ -103,13 +102,13 @@ defmodule FermixCore.Coding.Executor.Execution do
      }}
   end
 
-  defp target(s, %{"intent" => "continue", "task_id" => id} = req) do
+  defp target(s, %{"intent" => "continue", "task_id" => id}) do
     with {:ok, task} <- catalog(s, {:open, s, id}) do
       cond do
         Pages.elsewhere?(task) and task.agent != "codex" -> {:error, :external_writer}
         task.holder == "managed" -> {:error, :turn_active}
         is_nil(task.native_id) -> {:error, :missing_native_session}
-        true -> Review.selection_for_send(s, task, req)
+        true -> {:ok, task}
       end
     end
   end
@@ -126,8 +125,6 @@ defmodule FermixCore.Coding.Executor.Execution do
       end
     end
   end
-
-  defp target(s, %{"intent" => "review_once"} = req), do: Review.confirm(s, req)
 
   defp target(_s, _), do: {:error, :unsupported_operation}
 
@@ -199,15 +196,6 @@ defmodule FermixCore.Coding.Executor.Execution do
 
       _ ->
         {:error, :wrong_project}
-    end
-  end
-
-  # The isolated reviewer already checked the sign-in and its tool-free
-  # profile. Running an ordinary probe here could start a user's MCP server.
-  defp prepare(s, %{review: %{program: program}} = task, req) do
-    case Keyword.fetch(s.opts, :prepare) do
-      {:ok, build} -> with {:ok, plan} <- build.(task, req, s.opts), do: {:ok, plan, nil, nil}
-      :error -> {:ok, program, nil, nil}
     end
   end
 
@@ -345,8 +333,8 @@ defmodule FermixCore.Coding.Executor.Execution do
     :exit, {_, {GenServer, :call, _}} -> discard(c, {:error, :outcome_unknown})
   end
 
-  # The task's owner runs a turn, or keeps another session of it loaded
-  # that must unload first (a review of the task, or other choices).
+  # The task's owner runs a turn, or keeps the session loaded with other
+  # choices and must unload it first.
   defp occupied(s, req, c, pid) do
     if Live.active?(s, c.task_id) do
       existing(s, req)
@@ -375,10 +363,6 @@ defmodule FermixCore.Coding.Executor.Execution do
     with {:ok, r} <- receipt(scope, id), {:ok, status} <- operation(scope, {:state, r}) do
       {:ok, Map.put(published(scope, r), :status, Protocol.outcome(status))}
     end
-  end
-
-  defp published(s, %{action: "review_once"} = r) do
-    published(s, Map.delete(r, :action)) |> Map.put(:review_id, r.thread_id)
   end
 
   defp published(s, r) do

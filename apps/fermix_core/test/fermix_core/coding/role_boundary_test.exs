@@ -56,7 +56,6 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
     {"harness/machine_store.ex", "FermixCore.Coding.Executor.Activity", :announce_status},
     {"harness/machine_store.ex", "FermixCore.Coding.Executor.Attachments", :release},
     {"harness/machine_store.ex", "FermixCore.Coding.Executor.BootIdentity", :read},
-    {"harness/machine_store.ex", "FermixCore.Coding.Executor.ReviewPolicy", :release},
     {"harness/machine_store.ex", "FermixCore.Coding.Home.Follow", :reconcile}
   ]
 

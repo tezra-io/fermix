@@ -4,11 +4,11 @@ defmodule FermixCore.Coding.Store.ModelLabels do
   listed it, kept per agent so a page names a session's models in the same
   words after a restart and for sessions Fermix did not start.
   `Coding.Executor.Options` records a list's names whenever it holds one;
-  every projection that shows a model id reads its name beside it (`sql/2`,
-  or `read/3` for one id outside a page). A name recorded for the first
-  time, or changed, changes the row of every session of that agent whose
-  thread or turn names that model, so a page read before the list catches
-  up. A name is only shown, so that row change keeps the session's revision.
+  every projection that shows a model id reads its name beside it (`sql/2`).
+  A name recorded for the first time, or changed, changes the row of every
+  session of that agent whose thread or turn names that model, so a page
+  read before the list catches up. A name is only shown, so that row change
+  keeps the session's revision.
   """
   alias FermixCore.StoreSql, as: DB
 
@@ -107,15 +107,6 @@ defmodule FermixCore.Coding.Store.ModelLabels do
   defp touch(conn, agent, models) do
     with {:ok, json} <- Jason.encode(models),
          do: DB.execute_changes(conn, @touch, [agent, json])
-  end
-
-  @doc "The name `model` goes by for `agent`, as `sql/2` reads it."
-  @spec read(term(), String.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
-  def read(conn, agent, model) when agent in @agents and is_binary(model) do
-    case DB.query_all(conn, "SELECT " <> sql("?1", "?2"), [agent, model]) do
-      {:ok, [[label]]} -> {:ok, label}
-      {:error, reason} -> {:error, reason}
-    end
   end
 
   @doc """

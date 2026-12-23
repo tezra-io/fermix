@@ -56,7 +56,6 @@ defmodule FermixCore.Harness.MachineStore do
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.BootIdentity
-  alias FermixCore.Coding.Executor.ReviewPolicy
   alias FermixCore.Coding.Home.Follow
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Admission
@@ -448,7 +447,6 @@ defmodule FermixCore.Harness.MachineStore do
            seen.turn_id == r.turn_id
          end) do
       {ref, {scope, _}} ->
-        ReviewPolicy.release(scope[:scratch])
         :ok = Attachments.release(scope[:attached])
         kept = {r.thread_id, r.generation, pid}
         loaded = Map.put(Map.get(state, :loaded, %{}), ref, kept)
@@ -574,7 +572,6 @@ defmodule FermixCore.Harness.MachineStore do
   defp notice({:DOWN, ref, :process, _, reason}, %{observers: observers} = state)
        when is_map_key(observers, ref) do
     {{scope, r}, rest} = Map.pop(observers, ref)
-    ReviewPolicy.release(scope[:scratch])
     :ok = Attachments.release(scope[:attached])
     :ok = abandoned(state.conn, scope, r, reason)
     {:noreply, committed(%{state | observers: rest})}

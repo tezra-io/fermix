@@ -19,7 +19,6 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Executor.Preview
   alias FermixCore.Coding.Executor.Reference
   alias FermixCore.Coding.Executor.Rename
-  alias FermixCore.Coding.Executor.Review
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.Spec
   alias FermixCore.Coding.Executor.Tail
@@ -29,10 +28,6 @@ defmodule FermixCore.Coding.Executor do
   # Families of the contract's request types (`Protocol.types/0`), each
   # answered by one module; `Protocol.subset!/1` checks them as this module
   # compiles.
-  @review_requests Protocol.subset!(
-                     ~w(coding_review_options coding_review_preview coding_review_evidence
-                        coding_findings)
-                   )
   @config_requests Protocol.subset!(~w(coding_configuration coding_acknowledge))
   @spec_requests Protocol.subset!(~w(coding_spec_files coding_spec_read coding_approve_spec))
   @controls Protocol.subset!(~w(coding_steer coding_rule_preview coding_answer))
@@ -76,11 +71,6 @@ defmodule FermixCore.Coding.Executor do
     with {:ok, page} <- catalog(scope, {:list, scope, opts}) do
       {:ok, observation(scope, page)}
     end
-  end
-
-  def call(scope, %{"type" => op, "task_id" => id} = req)
-      when op in @review_requests do
-    with {:ok, t} <- task(scope, id), do: Review.call(scope, t, req)
   end
 
   def call(s, %{"type" => op} = req) when op in @config_requests, do: ConfigReview.call(s, req)
@@ -165,7 +155,6 @@ defmodule FermixCore.Coding.Executor do
           :model_state,
           :effective_model,
           :effective_model_label,
-          :review_id,
           :active_turn_id,
           :active_agent,
           :observed_at,

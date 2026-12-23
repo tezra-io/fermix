@@ -288,7 +288,9 @@ defmodule FermixCore.Coding.AnyAccountMigrationTest do
     assert rows(ctx.path, "PRAGMA foreign_key_check") == []
   end
 
-  test "the dropped copy's helpers, reviews, questions and slot move to the kept row", ctx do
+  # The store goes on to the newest migration, which drops the review child
+  # the copy also had.
+  test "the dropped copy's helpers, questions and slot move to the kept row", ctx do
     :ok =
       raw(ctx.path, """
       #{@pair}
@@ -310,12 +312,11 @@ defmodule FermixCore.Coding.AnyAccountMigrationTest do
     migrate!(ctx.path)
 
     assert rows(ctx.path, "SELECT thread_id,task_id,role FROM coding_threads ORDER BY thread_id") ==
-             [["ha", "ta", "primary"], ["hh", "ta", "helper"], ["hr", "ta", "review"]]
+             [["ha", "ta", "primary"], ["hh", "ta", "helper"]]
 
     assert rows(ctx.path, "SELECT turn_id,task_id,thread_id FROM coding_turns ORDER BY seq") ==
-             [["ub", "ta", "ha"], ["ur", "ta", "hr"]]
+             [["ub", "ta", "ha"]]
 
-    assert rows(ctx.path, "SELECT review_id,source_turn FROM coding_reviews") == [["hr", "ub"]]
     assert rows(ctx.path, "SELECT decision_id,task_id FROM coding_questions") == [["q1", "ta"]]
     assert rows(ctx.path, "SELECT holder,state FROM coding_reservations") == [["ha", "idle"]]
     assert rows(ctx.path, "SELECT root,holder FROM coding_writes") == [["/w", "ha"]]
@@ -449,7 +450,7 @@ defmodule FermixCore.Coding.AnyAccountMigrationTest do
   defp migrate!(path) do
     assert {:ok, conn} = MachineStore.open(path)
     :ok = Sqlite3.close(conn)
-    assert versions(path) == Enum.to_list(1..28)
+    assert versions(path) == Enum.to_list(1..29)
   end
 
   defp raw(path, sql) do

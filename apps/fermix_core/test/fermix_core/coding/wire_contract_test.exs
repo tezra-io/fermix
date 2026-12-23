@@ -31,7 +31,6 @@ defmodule FermixCore.Coding.WireContractTest do
     "r10" => "coding_files_result",
     "r11" => "coding_preview_result",
     "r12" => "coding_blob_result",
-    "r13" => "coding_findings_result",
     "r14" => "coding_projects_result",
     "r15" => "coding_folders_result",
     "r16" => "coding_inbox_result",
@@ -43,8 +42,6 @@ defmodule FermixCore.Coding.WireContractTest do
     "r22" => "coding_presented_result",
     "r23" => "coding_read_result",
     "r24" => "coding_rule_preview_result",
-    "r25" => "coding_review_options_result",
-    "r26" => "coding_review_preview_result",
     "r27" => "coding_changed_files_result",
     "r28" => "coding_options_result",
     "r29" => "coding_changes_result",
@@ -74,7 +71,6 @@ defmodule FermixCore.Coding.WireContractTest do
     "r53" => "coding_spec_files_result",
     "r54" => "coding_spec_read_result",
     "r55" => "coding_approve_spec_result",
-    "r56" => "coding_review_evidence_result",
     "r57" => "coding_brief_options_result",
     "r58" => "coding_brief_select_result",
     "r59" => "coding_brief_exclude_result",
@@ -174,7 +170,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 74
+    assert length(replies) == 70
 
     for frame <- replies do
       case frame do
@@ -787,19 +783,16 @@ defmodule FermixCore.Coding.WireRepliesTest do
   # handles renamed.
   use ExUnit.Case, async: true
 
-  alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Login
   alias FermixCore.Coding.Executor.Provider
-  alias FermixCore.Coding.Executor.ReviewSnapshot
   alias FermixCore.Coding.Home.BriefBatch
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Requests
-  alias FermixCore.Coding.Store.ReviewStore
   alias FermixCore.CommandRunner
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
@@ -830,9 +823,8 @@ defmodule FermixCore.Coding.WireRepliesTest do
   # recurs, never by its value.
   @minted ~w(action_window blob_id change_cursor choice_id closed confirmation_id decision_id
              digest executor_id expires_at field_id file_id folder_id forgotten id login_id
-             next_cursor notice_id permission_ids policy_revision preview_digest preview_id
-             project_id route_id selected selected_permission_id source_turn_id spec_id task_id
-             thread_id turn_id upload_id)
+             next_cursor notice_id permission_ids policy_revision project_id route_id selected
+             selected_permission_id spec_id task_id thread_id turn_id upload_id)
 
   defmodule Transcriber do
     @moduledoc "A dictation backend the home finds configured, which hears one sentence."
@@ -1073,27 +1065,6 @@ defmodule FermixCore.Coding.WireRepliesTest do
     assert %{"task_id" => id} = receipt = send!(ctx.s, sent)
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
     {sent, receipt}
-  end
-
-  # A turn that asked once and finished once the owner allowed it.
-  defp settled(ctx) do
-    {_sent, %{"task_id" => id, "turn_id" => turn}} = waiting(ctx)
-    open = call(ctx.s, "open", %{"task_id" => id})
-    [card] = open["pending"]
-    choice = Enum.find(card["choices"], &(&1["kind"] == "allow_once"))
-
-    answer = %{
-      "task_id" => id,
-      "turn_id" => turn,
-      "expected_rev" => open["revision"],
-      "decision_id" => card["decision_id"],
-      "choice_id" => choice["id"],
-      "digest" => card["digest"]
-    }
-
-    assert %{"accepted" => true} = call(ctx.s, "answer", answer)
-    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
-    {id, turn}
   end
 
   defp call(s, op, attrs), do: send!(s, request(s, op, attrs))
@@ -1474,84 +1445,18 @@ defmodule FermixCore.Coding.WireRepliesTest do
     end
   end
 
-  test "a session's children and a review's findings hold to their schemas and goldens", ctx do
-    {_sent, %{"task_id" => id, "turn_id" => turn}} = waiting(ctx)
-    scope = Map.put(ctx.s, :authorized?, fn -> true end)
-    lib = Enum.find(call(ctx.s, "files", %{"task_id" => id})["files"], &(&1["name"] == "lib"))
-    listed = call(ctx.s, "files", %{"task_id" => id, "directory_id" => lib["file_id"]})
-    file = Enum.find(listed["files"], &(&1["name"] == "harvest.ex"))
-    assert {:ok, task} = Executor.task(scope, id)
-    selected = %{"files" => [file["file_id"]], "text" => "Check the retry."}
-    assert {:ok, snapshot} = ReviewSnapshot.capture(scope, task, selected)
-    reviewed(ctx.db, id, turn, snapshot)
+  test "a session's children hold to their schema and golden", ctx do
+    {_sent, %{"task_id" => id}} = waiting(ctx)
+
+    # A helper the agent started, as the store keeps it.
+    execute(ctx.db, """
+    INSERT INTO coding_threads(thread_id,task_id,vendor,native_id,role,source,observed_at,holder)
+    VALUES('helper-1','#{id}','codex','helper-native','helper','cli',1797400200,'idle')
+    """)
+
     children = held(call(ctx.s, "children", %{"task_id" => id}), "coding_children_result", "r8")
-
-    refute errors(
-             put_in(children, ["children", Access.at(0), "status"], "stopping"),
-             "coding_children_result"
-           ) == []
-
-    asked = %{"task_id" => id, "review_id" => "review-1"}
-    held(call(ctx.s, "findings", asked), "coding_findings_result", "r13")
-
-    # A review that was stopped reads as every other stopped turn does.
-    execute(ctx.db, "UPDATE coding_turns SET status='interrupted' WHERE turn_id='review-turn'")
-    assert %{"status" => "stopped"} = stopped = call(ctx.s, "findings", asked)
-    assert errors(stopped, "coding_findings_result") == []
-  end
-
-  # The computer's Codex reviews a settled turn, its profile an empty
-  # folder of this test's own, outside the folders Code lists.
-  test "a review's options, its preview and its evidence hold to their schemas and goldens",
-       ctx do
-    profile = SafeRm.make_tmp_dir!("coding-wire-review-profile")
-    on_exit(fn -> SafeRm.rm_rf!(profile) end)
-    vendor = [home: profile, codex_home: profile, claude_config_dir: profile]
-    opts = Keyword.merge(ctx.s.opts, vendor_opts: vendor, prepare: reporting("orchard-large"))
-    s = %{ctx.s | opts: opts}
-    {id, turn} = settled(%{ctx | s: s})
-    lib = Enum.find(call(s, "files", %{"task_id" => id})["files"], &(&1["name"] == "lib"))
-    listed = call(s, "files", %{"task_id" => id, "directory_id" => lib["file_id"]})
-    file = Enum.find(listed["files"], &(&1["name"] == "harvest.ex"))
-    asked = %{"task_id" => id, "agent" => "codex"}
-    options = held(call(s, "review_options", asked), "coding_review_options_result", "r25")
-    [%{"id" => model, "default" => true} | _] = options["models"]
-    assert Enum.map(options["models"], & &1["overflow"]) == [false, false, true]
-    # The session under review runs the first.
-    assert Enum.map(options["models"], & &1["session_model"]) == [true, false, false]
-    unmarked = update_in(options, ["models", Access.at(2)], &Map.delete(&1, "overflow"))
-    refute errors(unmarked, "coding_review_options_result") == []
-
-    preview = %{
-      "task_id" => id,
-      "expected_rev" => call(s, "open", %{"task_id" => id})["revision"],
-      "source_turn_id" => turn,
-      "agent" => "codex",
-      "model_id" => model,
-      "policy_revision" => options["policy_revision"],
-      "text" => "Check the retry.",
-      "files" => [file["file_id"]]
-    }
-
-    shown = held(call(s, "review_preview", preview), "coding_review_preview_result", "r26")
-    assert {shown["model"], shown["model_label"]} == {"orchard-large", "Orchard Large"}
-
-    asked = Map.merge(Map.take(shown, ~w(task_id preview_id preview_digest)), %{"offset" => 0})
-    evidence = call(s, "review_evidence", asked)
-    %{"result" => kept} = golden("r56")
-
-    # The evidence is JSON whose fields come in no promised order, so its
-    # bytes are compared by what they say.
-    [live, recorded] =
-      for %{"data" => data, "sha256" => sha, "size" => size} <- [evidence, kept] do
-        bytes = Base.decode64!(data)
-        assert {sha256(bytes), byte_size(bytes)} == {sha, size}
-        Jason.decode!(bytes)
-      end
-
-    assert live == recorded
-    ordered = Map.merge(evidence, Map.take(kept, ~w(data sha256)))
-    exact(ordered, "coding_review_evidence_result", "r56")
+    primary = put_in(children, ["children", Access.at(0), "role"], "primary")
+    refute errors(primary, "coding_children_result") == []
   end
 
   # The reply is its golden, and a drifted one does not hold.
@@ -2055,35 +1960,6 @@ defmodule FermixCore.Coding.WireRepliesTest do
 
     assert %{"pending" => false, "changes" => []} =
              call(ctx.s, "configuration", %{"folder_id" => folder})
-  end
-
-  # A helper the agent started and a finished review, as the store keeps
-  # them, with the findings the store reads out of the reviewer's reply.
-  defp reviewed(db, task, turn, snapshot) do
-    execute(db, """
-    INSERT INTO coding_threads(thread_id,task_id,vendor,native_id,role,model,source,
-      parent_turn,observed_at,holder)
-    VALUES('helper-1','#{task}','codex','helper-native','helper',NULL,'cli',NULL,1797400200,'idle'),
-      ('review-1','#{task}','claude',NULL,'review','orchard-review','code','#{turn}',1797400100,'idle')
-    """)
-
-    execute(db, """
-    INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,status,started_at,ended_at)
-    VALUES('review-turn','#{task}',2,'review-1','code','review_once','completed',1797400100,1797400160)
-    """)
-
-    {:ok, conn} = Exqlite.Sqlite3.open(db)
-    review = Map.take(snapshot, [:base, :files, :fingerprint])
-    began = %{review: review, holder: "review-1", source_turn_id: turn}
-    text = "- [P1] lib/harvest.ex:2 retries with no bound.\n- Add a test for the retry."
-    finished = %{action: "review_once", finding: text, thread_id: "review-1"}
-
-    try do
-      assert :ok = ReviewStore.begin(conn, began)
-      assert :ok = ReviewStore.finish(conn, finished, "completed")
-    after
-      :ok = Exqlite.Sqlite3.close(conn)
-    end
   end
 
   defp execute(db, sql) do

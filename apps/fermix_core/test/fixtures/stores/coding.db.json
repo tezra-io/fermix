@@ -2,7 +2,8 @@
   "store": "coding.db",
   "floors": [
     2,
-    26
+    26,
+    29
   ],
   "tables": {
     "coding_agent_marks": {
@@ -178,14 +179,6 @@
       "worker_generation": "TEXT",
       "updated_at": "INTEGER NOT NULL",
       "boot_id": "TEXT"
-    },
-    "coding_reviews": {
-      "review_id": "TEXT PRIMARY KEY 1",
-      "source_turn": "TEXT NOT NULL",
-      "base": "TEXT NOT NULL",
-      "manifest": "TEXT NOT NULL",
-      "fingerprint": "TEXT NOT NULL",
-      "findings": "TEXT"
     },
     "coding_row_changes": {
       "seq": "INTEGER PRIMARY KEY 1",
@@ -437,11 +430,6 @@
       "indexes": {
         "coding_capacity": "CREATE INDEX coding_capacity ON coding_reservations(source, state, updated_at)"
       },
-      "triggers": {}
-    },
-    "coding_reviews": {
-      "sql": "CREATE TABLE coding_reviews (\n  review_id TEXT PRIMARY KEY REFERENCES coding_threads ON DELETE CASCADE,\n  source_turn TEXT NOT NULL REFERENCES coding_turns ON DELETE CASCADE,\n  base TEXT NOT NULL, manifest TEXT NOT NULL, fingerprint TEXT NOT NULL,\n  findings TEXT\n)",
-      "indexes": {},
       "triggers": {}
     },
     "coding_row_changes": {

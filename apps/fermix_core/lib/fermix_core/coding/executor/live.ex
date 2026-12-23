@@ -22,8 +22,6 @@ defmodule FermixCore.Coding.Executor.Live do
   alias FermixCore.Coding.Executor.Decision
   alias FermixCore.Coding.Executor.Execution
   alias FermixCore.Coding.Executor.Folders
-  alias FermixCore.Coding.Executor.Review
-  alias FermixCore.Coding.Executor.ReviewPolicy
   alias FermixCore.Coding.Executor.Spec
   alias FermixCore.Coding.Executor.Title
   alias FermixCore.Coding.Executor.WorkerManager
@@ -218,22 +216,6 @@ defmodule FermixCore.Coding.Executor.Live do
     registry = Keyword.get(scope.opts, :registry, FermixCore.Coding.Registry)
     {:ok, _} = Registry.register(registry, :managed_turns, {scope.home, c.folder_id})
 
-    case environment(c, program) do
-      {:ok, c, program} -> own(scope, c, req, program, registry)
-      {:error, why} -> {:stop, :normal, {:error, why}, nil}
-    end
-  end
-
-  defp environment(%{review: review} = c, program) do
-    with {:ok, dir} <- ReviewPolicy.scratch() do
-      c = Map.put(%{c | review: Map.delete(review, :program)}, :scratch, dir)
-      {:ok, c, Map.put(program, :cwd, dir)}
-    end
-  end
-
-  defp environment(c, program), do: {:ok, c, program}
-
-  defp own(scope, c, req, program, registry) do
     case begin_turn(scope, c, registry) do
       {{:ok, {:new, r}}, c} -> initialized(scope, r, c, req, program)
       {{:ok, {:duplicate, r}}, c} -> refuse(c, {:ok, r})
@@ -248,7 +230,6 @@ defmodule FermixCore.Coding.Executor.Live do
       Map.take(scope, [:executor_id, :home, :owner])
       |> Map.put(:opts, registry: registry)
       |> Map.put(:trace, c.trace)
-      |> Map.put(:scratch, c[:scratch])
       |> Map.put(:attached, c[:attached])
 
     claim = Map.put(c, :observe, observation)
@@ -263,17 +244,9 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   defp refuse(c, reply) do
-    ReviewPolicy.release(c[:scratch])
     :ok = Attachments.release(c[:attached])
     {:stop, :normal, reply, nil}
   end
-
-  defp instruction(%{c: %{forward: _}} = s), do: Review.instruction(s.scope, s.c, s.prompt)
-
-  defp instruction(%{c: %{action: "review_once"}} = s),
-    do: Review.instruction(s.scope, s.c, s.prompt)
-
-  defp instruction(s), do: Spec.instruction(s.scope, s.c, s.prompt)
 
   defp initialized(scope, r, c, req, program) do
     :ok = Telemetry.start(c.trace)
@@ -298,7 +271,6 @@ defmodule FermixCore.Coding.Executor.Live do
       watch: nil,
       positions: %{},
       usage: nil,
-      finding: nil,
       observed_at: nil,
       activity_tick: nil,
       cards: %{},
@@ -714,10 +686,11 @@ defmodule FermixCore.Coding.Executor.Live do
     with {:ok, s} <- authorized(s),
          {:ok, :running} <-
            transition(s, {:bound, id, ev["model"], ev["model_provider"], ev["effective"]}),
-         {:ok, text} <- instruction(s),
+         {:ok, text} <- Spec.instruction(s.scope, s.c, s.prompt),
          :ok <- input(s, Attachments.send(text, s.c[:attached])) do
       Activity.publish(s.scope, s.r, :running)
-      {:ok, %{s | bound: true, prompt: nil, asked: asked(s, text), binding: ev}}
+      asked = said(text, s.c[:attached])
+      {:ok, %{s | bound: true, prompt: nil, asked: asked, binding: ev}}
     else
       {:error, reason} -> {:end_turn, s, "failed", bind_failure(s, reason)}
     end
@@ -750,25 +723,12 @@ defmodule FermixCore.Coding.Executor.Live do
     item(%{s | usage: counts}, usage)
   end
 
-  defp event(
-         %{c: %{action: "review_once"}} = s,
-         %{"type" => "item", "kind" => "reply", "phase" => "final", "text" => text} = ev
-       )
-       when is_binary(text) do
-    if byte_size(text) <= 16_384,
-      do: item(%{s | finding: text}, ev),
-      else: {:end_turn, s, "failed", "review_too_large"}
-  end
-
   # The owner's own words enter the live view as the message that started the
   # turn (`opened/1`) and through an accepted Steer, never as the CLI echoes
   # them.
   defp event(s, %{"type" => "item", "kind" => "user"}), do: {:ok, s}
 
   defp event(s, %{"type" => "item"} = ev), do: item(s, ev)
-
-  defp event(%{c: %{action: "review_once"}} = s, %{"type" => "decision"}),
-    do: {:end_turn, s, "failed", "review_not_isolated"}
 
   defp event(%{bound: true, cards: cards} = s, %{"type" => "decision"})
        when map_size(cards) >= 8,
@@ -800,10 +760,8 @@ defmodule FermixCore.Coding.Executor.Live do
          %{bound: true, cards: cards} = s,
          %{"type" => "result", "outcome" => "completed", "idle" => true}
        )
-       when cards == %{} do
-    s = %{s | reported: true}
-    if keeps?(s), do: {:rest, s}, else: {:end_turn, s, "completed", nil}
-  end
+       when cards == %{},
+       do: {:rest, %{s | reported: true}}
 
   defp event(%{bound: true} = s, %{"type" => "result", "outcome" => status})
        when is_map_key(@outcomes, status) do
@@ -853,14 +811,7 @@ defmodule FermixCore.Coding.Executor.Live do
   defp refused_steer(_s), do: {:error, :unexpected_event}
 
   defp bind_failure(_s, reason)
-       when reason in [
-              :access_changed,
-              :folder_unreadable,
-              :stale_spec,
-              :binding_mismatch,
-              :stale_preview,
-              :invalid_finding
-            ],
+       when reason in [:access_changed, :folder_unreadable, :stale_spec, :binding_mismatch],
        do: Atom.to_string(reason)
 
   defp bind_failure(_s, :invalid_transition), do: "invalid_event"
@@ -895,10 +846,6 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   defp capture_conclusion(s, _), do: s
-
-  # A review's request is Fermix's own words, not the owner's.
-  defp asked(%{c: %{action: "review_once"}}, _text), do: nil
-  defp asked(s, text), do: said(text, s.c[:attached])
 
   # What the agent was sent, as history will show it.
   defp said(text, attached) do
@@ -1145,7 +1092,6 @@ defmodule FermixCore.Coding.Executor.Live do
         failure: Protocol.failure(reason),
         # The provider's words travel only with the failure they explain.
         vendor_message: if(reason == s.reason, do: s.said),
-        finding: s.finding,
         brief: s.brief,
         after_config: current
       })
@@ -1174,20 +1120,11 @@ defmodule FermixCore.Coding.Executor.Live do
 
   # Once the store has ended the turn, the session's reader reads its
   # folder's Git state as the turn left it, while this process answers; a
-  # changed one is a row change. A review's scratch copy is not the
-  # session's folder.
+  # changed one is a row change.
   defp read_git(s) do
-    if keeps?(s) do
-      task = s.c |> Map.take([:folder_id, :root, :cwd]) |> Map.put(:task_id, s.r.task_id)
-      Changes.refresh(s.scope, task)
-    else
-      :ok
-    end
+    task = s.c |> Map.take([:folder_id, :root, :cwd]) |> Map.put(:task_id, s.r.task_id)
+    Changes.refresh(s.scope, task)
   end
-
-  # Only a session a Fermix turn loaded for the owner's own work is kept: a
-  # review runs in a scratch copy and ends with its finding.
-  defp keeps?(s), do: is_nil(s.c[:scratch]) and s.c.action != "review_once"
 
   # The outcome is recorded and nothing in the session runs: it stays loaded
   # and idle, holding its slot and no write roots, for the next Send.

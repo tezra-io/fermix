@@ -1,5 +1,5 @@
 defmodule FermixCore.Coding.Telemetry do
-  @moduledoc "One content-free harness trace per interactive turn, including a review."
+  @moduledoc "One content-free harness trace per interactive turn."
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.Telemetry, as: HarnessTelemetry
 
@@ -22,14 +22,14 @@ defmodule FermixCore.Coding.Telemetry do
   end
 
   @spec metadata(map()) :: map()
-  def metadata(%{turn_id: id, agent: vendor, action: intent})
+  def metadata(%{turn_id: id, agent: vendor})
       when is_binary(id) and vendor in ~w(codex claude) do
     %{
       id: "code_" <> id,
       vendor: vendor,
       rail: "code",
       started_at: DateTime.utc_now(),
-      origin_kind: if(intent == "review_once", do: "review", else: "interactive")
+      origin_kind: "interactive"
     }
   end
 

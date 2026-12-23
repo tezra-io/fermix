@@ -14,7 +14,6 @@ defmodule FermixCore.Coding.Store.Catalog do
   alias FermixCore.Coding.Store.ModelLabels
   alias FermixCore.Coding.Store.NativeOutcomes
   alias FermixCore.Coding.Store.Pages
-  alias FermixCore.Coding.Store.ReviewStore
   alias FermixCore.Coding.Store.Spec
   alias FermixCore.StoreSql, as: DB
 
@@ -101,11 +100,6 @@ defmodule FermixCore.Coding.Store.Catalog do
 
   @spec execute(term(), tuple() | :sources | :seal_key | :index_revision) ::
           {:ok, term()} | {:error, term()}
-  def execute(conn, {:review, op}), do: ReviewStore.execute(conn, op)
-
-  def execute(conn, {:model_label, agent, model}) when is_binary(agent) and is_binary(model),
-    do: ModelLabels.read(conn, agent, model)
-
   def execute(conn, {:spec, op}), do: Spec.execute(conn, op)
 
   def execute(conn, {:git, s, id, git}) when is_map(s) and is_binary(id),
@@ -177,7 +171,7 @@ defmodule FermixCore.Coding.Store.Catalog do
   end
 
   # What a check of the CLI's sign-in found, as the Index and every options
-  # read, Send and review read it: the account it is signed in to now, or a
+  # read and Send read it: the account it is signed in to now, or a
   # sign-out's alert. Nothing else of the source changes.
   def execute(conn, {:login, s, %{ready: true, account_id: id} = info}) when is_binary(id) do
     signed_in = Map.merge(s, Map.take(info, [:account_id, :expires_at, :checked_at]))
@@ -389,8 +383,7 @@ defmodule FermixCore.Coding.Store.Catalog do
     SELECT v.seq,v.turn_id,v.intent,h.role,h.vendor,v.status,v.requested_model,
       #{ModelLabels.sql("h.vendor", "v.requested_model")},v.observed_model,
       #{ModelLabels.sql("h.vendor", "v.observed_model")},
-      v.started_at,v.ended_at,v.failure,v.vendor_message,v.usage, v.parent_turn,
-      CASE WHEN h.role='review' THEN h.thread_id END,
+      v.started_at,v.ended_at,v.failure,v.vendor_message,v.usage,
       CASE WHEN v.intent='external' THEN v.actor ELSE 'code' END,v.cursor_start,
       CASE WHEN v.native_turn IS NOT NULL THEN v.cursor_end END
       FROM coding_turns v JOIN coding_threads h ON h.thread_id=v.thread_id
@@ -415,8 +408,6 @@ defmodule FermixCore.Coding.Store.Catalog do
               failure,
               said,
               usage,
-              parent,
-              review,
               source,
               previous,
               turn_ref
@@ -438,8 +429,6 @@ defmodule FermixCore.Coding.Store.Catalog do
             failure: failure,
             vendor_message: said,
             usage: counts(usage),
-            source_turn_id: parent,
-            review_id: review,
             source: source,
             previous_ref: previous,
             turn_ref: turn_ref

@@ -84,8 +84,7 @@ defmodule FermixCore.Coding.Home.Requests do
   # The original computer's status view, in the wire shape on either
   # route (`Route.call/2`).
   defp reconcile(s, id, {:ok, %{} = view} = result) do
-    receipt =
-      Map.take(view, ~w(executor_id task_id turn_id thread_id project_id revision review_id))
+    receipt = Map.take(view, ~w(executor_id task_id turn_id thread_id project_id revision))
 
     case receipt do
       %{"executor_id" => executor, "task_id" => task, "turn_id" => turn}

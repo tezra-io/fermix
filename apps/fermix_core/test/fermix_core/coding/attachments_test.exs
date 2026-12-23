@@ -38,8 +38,7 @@ defmodule FermixCore.Coding.AttachmentsTest do
   defp scope(dir, held),
     do: %{opts: [home: dir |> Path.dirname() |> Path.dirname(), attachments: source(dir, held)]}
 
-  defp turn(ids, intent \\ "start"),
-    do: %{"type" => "coding_turn", "intent" => intent, "attach_ids" => ids}
+  defp turn(ids), do: %{"type" => "coding_turn", "intent" => "start", "attach_ids" => ids}
 
   defp png(w, h, extra \\ <<>>),
     do:
@@ -65,7 +64,7 @@ defmodule FermixCore.Coding.AttachmentsTest do
            }
   end
 
-  test "the home refuses files for a linked computer, a missing store, a review, a ninth or a repeat",
+  test "the home refuses files for a linked computer, a missing store, a ninth or a repeat",
        ctx do
     s = scope(ctx.copies, %{})
     assert :ok = Attachments.admit(s, %{"type" => "coding_turn", "intent" => "start"})
@@ -73,8 +72,7 @@ defmodule FermixCore.Coding.AttachmentsTest do
 
     for {scope, req} <- [
           {Map.put(s, :peer, %{device_id: "studio"}), turn(["a"])},
-          {%{opts: []}, turn(["a"])},
-          {s, turn(["a"], "review_once")}
+          {%{opts: []}, turn(["a"])}
         ] do
       assert {:error, :attachments_unsupported} = Attachments.admit(scope, req)
     end

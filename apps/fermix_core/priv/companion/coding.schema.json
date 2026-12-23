@@ -82,7 +82,6 @@
         "input_failed",
         "input_stalled",
         "invalid_event",
-        "invalid_finding",
         "invalid_input",
         "invalid_launch",
         "launch_failed",
@@ -93,17 +92,13 @@
         "output_limit",
         "owner_stop",
         "pending_decision",
-        "permission_denied",
         "port_closed",
         "provider_busy",
         "quota",
         "rate_limited",
         "resume_unconfirmed",
-        "review_not_isolated",
-        "review_too_large",
         "sandbox_unavailable",
         "signed_out",
-        "stale_preview",
         "stale_spec",
         "start_failed",
         "stop_unconfirmed",
@@ -161,8 +156,6 @@
         "empty_prompt",
         "empty_update",
         "engine_stopped",
-        "evidence_too_large",
-        "evidence_unavailable",
         "executor_busy",
         "executor_changed",
         "executor_offline",
@@ -172,7 +165,6 @@
         "expired_action",
         "expired_blob",
         "expired_decision",
-        "expired_preview",
         "external_writer",
         "file_changed",
         "file_too_large",
@@ -202,7 +194,6 @@
         "invalid_event",
         "invalid_field",
         "invalid_fields",
-        "invalid_finding",
         "invalid_folder",
         "invalid_git_directory",
         "invalid_index",
@@ -250,11 +241,9 @@
         "owner_stop",
         "partial_history",
         "pending_decision",
-        "permission_denied",
         "permission_required",
         "permission_unavailable",
         "port_closed",
-        "preview_unavailable",
         "previously_rejected",
         "project_full",
         "project_unavailable",
@@ -270,12 +259,8 @@
         "restart_pending",
         "resume_not_owned",
         "resume_unconfirmed",
-        "review_not_isolated",
-        "review_too_large",
-        "review_unavailable",
         "route_changed",
         "sandbox_unavailable",
-        "sensitive_evidence",
         "signed_out",
         "spec_too_large",
         "stale_binding",
@@ -288,7 +273,6 @@
         "stale_options",
         "stale_or_active",
         "stale_page",
-        "stale_preview",
         "stale_revision",
         "stale_spec",
         "start_failed",
@@ -315,7 +299,6 @@
         "unknown_folder",
         "unknown_operation",
         "unknown_receipt",
-        "unknown_review",
         "unknown_thread",
         "unsafe_brief",
         "unsupported",
@@ -796,18 +779,6 @@
           ]
         },
         "last_result": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "enum": [
-                null
-              ]
-            }
-          ]
-        },
-        "review_id": {
           "anyOf": [
             {
               "type": "string"
@@ -2489,7 +2460,6 @@
         "role": {
           "enum": [
             "primary",
-            "review",
             "helper"
           ]
         },
@@ -2638,30 +2608,6 @@
                   "type": "integer"
                 }
               }
-            },
-            {
-              "enum": [
-                null
-              ]
-            }
-          ]
-        },
-        "source_turn_id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "enum": [
-                null
-              ]
-            }
-          ]
-        },
-        "review_id": {
-          "anyOf": [
-            {
-              "type": "string"
             },
             {
               "enum": [
@@ -2958,18 +2904,6 @@
           ]
         },
         "last_result": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "enum": [
-                null
-              ]
-            }
-          ]
-        },
-        "review_id": {
           "anyOf": [
             {
               "type": "string"
@@ -3581,10 +3515,6 @@
           "type": "string",
           "minLength": 1
         },
-        "review_id": {
-          "type": "string",
-          "minLength": 1
-        },
         "revision": {
           "type": "integer",
           "minimum": 1
@@ -3649,8 +3579,7 @@
               "holder",
               "observed_at",
               "model",
-              "model_label",
-              "source_turn_id"
+              "model_label"
             ],
             "properties": {
               "thread_id": {
@@ -3659,8 +3588,7 @@
               },
               "role": {
                 "enum": [
-                  "helper",
-                  "review"
+                  "helper"
                 ]
               },
               "agent": {
@@ -3713,27 +3641,6 @@
                       null
                     ]
                   }
-                ]
-              },
-              "source_turn_id": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  {
-                    "enum": [
-                      null
-                    ]
-                  }
-                ]
-              },
-              "status": {
-                "enum": [
-                  "running",
-                  "completed",
-                  "failed",
-                  "stopped"
                 ]
               }
             }
@@ -4441,531 +4348,6 @@
         }
       }
     },
-    "coding_findings_result": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "review_id",
-        "task_id",
-        "base",
-        "manifest",
-        "source_turn_id",
-        "agent",
-        "model",
-        "model_label",
-        "status",
-        "findings",
-        "stale"
-      ],
-      "properties": {
-        "review_id": {
-          "type": "string",
-          "minLength": 1
-        },
-        "task_id": {
-          "type": "string",
-          "minLength": 1
-        },
-        "base": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
-        },
-        "manifest": {
-          "type": "array",
-          "maxItems": 8,
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "name",
-              "untracked",
-              "staged",
-              "unstaged",
-              "base_digest",
-              "index_digest",
-              "sha256",
-              "bytes"
-            ],
-            "properties": {
-              "name": {
-                "type": "string",
-                "minLength": 1
-              },
-              "untracked": {
-                "type": "boolean"
-              },
-              "staged": {
-                "type": "boolean"
-              },
-              "unstaged": {
-                "type": "boolean"
-              },
-              "base_digest": {
-                "type": "string",
-                "pattern": "^[0-9a-f]{64}$"
-              },
-              "index_digest": {
-                "type": "string",
-                "pattern": "^[0-9a-f]{64}$"
-              },
-              "sha256": {
-                "type": "string",
-                "pattern": "^[0-9a-f]{64}$"
-              },
-              "bytes": {
-                "type": "integer",
-                "minimum": 0
-              }
-            }
-          }
-        },
-        "source_turn_id": {
-          "anyOf": [
-            {
-              "type": "string",
-              "minLength": 1
-            },
-            {
-              "enum": [
-                null
-              ]
-            }
-          ]
-        },
-        "agent": {
-          "enum": [
-            "claude",
-            "codex"
-          ]
-        },
-        "model": {
-          "anyOf": [
-            {
-              "type": "string",
-              "minLength": 1
-            },
-            {
-              "enum": [
-                null
-              ]
-            }
-          ]
-        },
-        "model_label": {
-          "anyOf": [
-            {
-              "type": "string",
-              "minLength": 1
-            },
-            {
-              "enum": [
-                null
-              ]
-            }
-          ]
-        },
-        "status": {
-          "enum": [
-            "reserved",
-            "dispatching",
-            "running",
-            "needs_input",
-            "stopping",
-            "completed",
-            "failed",
-            "stopped",
-            "unknown"
-          ]
-        },
-        "findings": {
-          "type": "array",
-          "maxItems": 32,
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "id",
-              "text",
-              "anchor",
-              "severity"
-            ],
-            "properties": {
-              "id": {
-                "type": "string",
-                "minLength": 1
-              },
-              "text": {
-                "type": "string",
-                "minLength": 1
-              },
-              "anchor": {
-                "anyOf": [
-                  {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": [
-                      "file",
-                      "line"
-                    ],
-                    "properties": {
-                      "file": {
-                        "type": "string",
-                        "minLength": 1
-                      },
-                      "line": {
-                        "type": "integer",
-                        "minimum": 1
-                      }
-                    }
-                  },
-                  {
-                    "enum": [
-                      null
-                    ]
-                  }
-                ]
-              },
-              "severity": {
-                "anyOf": [
-                  {
-                    "enum": [
-                      "P0",
-                      "P1",
-                      "P2",
-                      "P3"
-                    ]
-                  },
-                  {
-                    "enum": [
-                      null
-                    ]
-                  }
-                ]
-              }
-            }
-          }
-        },
-        "stale": {
-          "type": "boolean"
-        }
-      }
-    },
-    "coding_review_options_result": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "binding",
-        "policy_revision",
-        "version",
-        "permissions",
-        "models",
-        "next_cursor"
-      ],
-      "properties": {
-        "binding": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "executor_id",
-            "binding_revision",
-            "agent",
-            "folder_id",
-            "folder_revision",
-            "task_id",
-            "revision"
-          ],
-          "properties": {
-            "executor_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "binding_revision": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "agent": {
-              "enum": [
-                "claude",
-                "codex"
-              ]
-            },
-            "folder_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "folder_revision": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "task_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "revision": {
-              "type": "integer",
-              "minimum": 1
-            }
-          }
-        },
-        "policy_revision": {
-          "type": "string",
-          "minLength": 1
-        },
-        "version": {
-          "anyOf": [
-            {
-              "type": "string",
-              "minLength": 1
-            },
-            {
-              "enum": [
-                null
-              ]
-            }
-          ]
-        },
-        "permissions": {
-          "$ref": "#/$defs/coding_policy_values"
-        },
-        "models": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "id",
-              "label",
-              "default",
-              "overflow",
-              "session_model",
-              "efforts"
-            ],
-            "properties": {
-              "id": {
-                "type": "string",
-                "minLength": 1
-              },
-              "label": {
-                "type": "string",
-                "minLength": 1
-              },
-              "default": {
-                "type": "boolean"
-              },
-              "overflow": {
-                "type": "boolean"
-              },
-              "session_model": {
-                "type": "boolean"
-              },
-              "efforts": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "id",
-                    "name"
-                  ],
-                  "properties": {
-                    "id": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "name": {
-                      "type": "string",
-                      "minLength": 1
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "next_cursor": {
-          "anyOf": [
-            {
-              "type": "string",
-              "minLength": 1
-            },
-            {
-              "enum": [
-                null
-              ]
-            }
-          ]
-        }
-      }
-    },
-    "coding_review_preview_result": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "preview_id",
-        "preview_digest",
-        "task_id",
-        "base",
-        "files",
-        "instruction",
-        "model",
-        "model_label",
-        "agent",
-        "context",
-        "excluded"
-      ],
-      "properties": {
-        "preview_id": {
-          "type": "string",
-          "minLength": 1
-        },
-        "preview_digest": {
-          "type": "string",
-          "minLength": 1
-        },
-        "task_id": {
-          "type": "string",
-          "minLength": 1
-        },
-        "base": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
-        },
-        "files": {
-          "type": "array",
-          "maxItems": 8,
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "name",
-              "untracked",
-              "staged",
-              "unstaged",
-              "base_digest",
-              "index_digest",
-              "sha256",
-              "bytes"
-            ],
-            "properties": {
-              "name": {
-                "type": "string",
-                "minLength": 1
-              },
-              "untracked": {
-                "type": "boolean"
-              },
-              "staged": {
-                "type": "boolean"
-              },
-              "unstaged": {
-                "type": "boolean"
-              },
-              "base_digest": {
-                "type": "string",
-                "pattern": "^[0-9a-f]{64}$"
-              },
-              "index_digest": {
-                "type": "string",
-                "pattern": "^[0-9a-f]{64}$"
-              },
-              "sha256": {
-                "type": "string",
-                "pattern": "^[0-9a-f]{64}$"
-              },
-              "bytes": {
-                "type": "integer",
-                "minimum": 0
-              }
-            }
-          }
-        },
-        "instruction": {
-          "$ref": "#/$defs/text"
-        },
-        "model": {
-          "type": "string",
-          "minLength": 1
-        },
-        "model_label": {
-          "type": "string",
-          "minLength": 1
-        },
-        "agent": {
-          "enum": [
-            "claude",
-            "codex"
-          ]
-        },
-        "context": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "constraints",
-            "test_excerpt",
-            "spec"
-          ],
-          "properties": {
-            "constraints": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/constraints"
-                },
-                {
-                  "enum": [
-                    null
-                  ]
-                }
-              ]
-            },
-            "test_excerpt": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/test_excerpt"
-                },
-                {
-                  "enum": [
-                    null
-                  ]
-                }
-              ]
-            },
-            "spec": {
-              "anyOf": [
-                {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "text",
-                    "revision",
-                    "digest"
-                  ],
-                  "properties": {
-                    "text": {
-                      "type": "string"
-                    },
-                    "revision": {
-                      "$ref": "#/$defs/rev"
-                    },
-                    "digest": {
-                      "type": "string",
-                      "pattern": "^[0-9a-f]{64}$"
-                    }
-                  }
-                },
-                {
-                  "enum": [
-                    null
-                  ]
-                }
-              ]
-            }
-          }
-        },
-        "excluded": {
-          "const": "All other files, conversations, native tools and hooks"
-        }
-      }
-    },
     "coding_projects_result": {
       "type": "object",
       "additionalProperties": false,
@@ -5627,10 +5009,6 @@
               ]
             }
           ]
-        },
-        "review_id": {
-          "type": "string",
-          "minLength": 1
         }
       }
     },
@@ -6352,39 +5730,6 @@
         }
       }
     },
-    "coding_review_evidence_result": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "size",
-        "sha256",
-        "offset",
-        "data",
-        "done"
-      ],
-      "properties": {
-        "size": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 196608
-        },
-        "sha256": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
-        },
-        "offset": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "data": {
-          "type": "string",
-          "pattern": "^[A-Za-z0-9+/]*={0,2}$"
-        },
-        "done": {
-          "type": "boolean"
-        }
-      }
-    },
     "coding_brief_recipient": {
       "type": "object",
       "additionalProperties": false,
@@ -7022,22 +6367,6 @@
         "output"
       ]
     },
-    "finding_ids": {
-      "type": "array",
-      "minItems": 1,
-      "maxItems": 16,
-      "items": {
-        "$ref": "#/$defs/id"
-      }
-    },
-    "files": {
-      "type": "array",
-      "minItems": 1,
-      "maxItems": 8,
-      "items": {
-        "$ref": "#/$defs/file_id"
-      }
-    },
     "attach_id": {
       "type": "string",
       "pattern": "^[0-9A-Za-z_-]{1,64}$"
@@ -7049,16 +6378,6 @@
       "items": {
         "$ref": "#/$defs/attach_id"
       }
-    },
-    "constraints": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 4096
-    },
-    "test_excerpt": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 4096
     },
     "id": {
       "type": "string",
@@ -7341,12 +6660,6 @@
         "attach_ids": {
           "$ref": "#/$defs/attach_ids"
         },
-        "review_id": {
-          "$ref": "#/$defs/id"
-        },
-        "finding_ids": {
-          "$ref": "#/$defs/finding_ids"
-        },
         "model_id": {
           "$ref": "#/$defs/id"
         },
@@ -7440,66 +6753,6 @@
         "intent",
         "task_id",
         "text"
-      ]
-    },
-    {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "type": {
-          "const": "coding_turn"
-        },
-        "coding_v": {
-          "const": 1
-        },
-        "request_id": {
-          "$ref": "#/$defs/id"
-        },
-        "executor_id": {
-          "$ref": "#/$defs/id"
-        },
-        "binding_revision": {
-          "$ref": "#/$defs/rev"
-        },
-        "expected_rev": {
-          "$ref": "#/$defs/rev"
-        },
-        "action_window": {
-          "$ref": "#/$defs/id"
-        },
-        "intent": {
-          "const": "review_once"
-        },
-        "task_id": {
-          "$ref": "#/$defs/id"
-        },
-        "text": {
-          "$ref": "#/$defs/text"
-        },
-        "source_turn_id": {
-          "$ref": "#/$defs/id"
-        },
-        "preview_id": {
-          "$ref": "#/$defs/id"
-        },
-        "preview_digest": {
-          "$ref": "#/$defs/id"
-        }
-      },
-      "required": [
-        "type",
-        "coding_v",
-        "request_id",
-        "executor_id",
-        "binding_revision",
-        "expected_rev",
-        "action_window",
-        "intent",
-        "task_id",
-        "text",
-        "source_turn_id",
-        "preview_id",
-        "preview_digest"
       ]
     },
     {
@@ -9392,198 +8645,6 @@
         "project_id",
         "project_revision",
         "sha256"
-      ]
-    },
-    {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "type": {
-          "const": "coding_review_options"
-        },
-        "coding_v": {
-          "const": 1
-        },
-        "request_id": {
-          "$ref": "#/$defs/id"
-        },
-        "executor_id": {
-          "$ref": "#/$defs/id"
-        },
-        "binding_revision": {
-          "$ref": "#/$defs/rev"
-        },
-        "task_id": {
-          "$ref": "#/$defs/id"
-        },
-        "agent": {
-          "$ref": "#/$defs/agent"
-        },
-        "cursor": {
-          "$ref": "#/$defs/cursor"
-        }
-      },
-      "required": [
-        "type",
-        "coding_v",
-        "request_id",
-        "executor_id",
-        "binding_revision",
-        "task_id",
-        "agent"
-      ]
-    },
-    {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "type": {
-          "const": "coding_review_preview"
-        },
-        "coding_v": {
-          "const": 1
-        },
-        "request_id": {
-          "$ref": "#/$defs/id"
-        },
-        "executor_id": {
-          "$ref": "#/$defs/id"
-        },
-        "binding_revision": {
-          "$ref": "#/$defs/rev"
-        },
-        "expected_rev": {
-          "$ref": "#/$defs/rev"
-        },
-        "action_window": {
-          "$ref": "#/$defs/id"
-        },
-        "task_id": {
-          "$ref": "#/$defs/id"
-        },
-        "source_turn_id": {
-          "$ref": "#/$defs/id"
-        },
-        "agent": {
-          "$ref": "#/$defs/agent"
-        },
-        "model_id": {
-          "$ref": "#/$defs/id"
-        },
-        "policy_revision": {
-          "$ref": "#/$defs/id"
-        },
-        "text": {
-          "$ref": "#/$defs/text"
-        },
-        "files": {
-          "$ref": "#/$defs/files"
-        },
-        "constraints": {
-          "$ref": "#/$defs/constraints"
-        },
-        "test_excerpt": {
-          "$ref": "#/$defs/test_excerpt"
-        },
-        "spec_id": {
-          "$ref": "#/$defs/id"
-        }
-      },
-      "required": [
-        "type",
-        "coding_v",
-        "request_id",
-        "executor_id",
-        "binding_revision",
-        "expected_rev",
-        "action_window",
-        "task_id",
-        "source_turn_id",
-        "agent",
-        "model_id",
-        "policy_revision",
-        "text",
-        "files"
-      ]
-    },
-    {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "type": {
-          "const": "coding_findings"
-        },
-        "coding_v": {
-          "const": 1
-        },
-        "request_id": {
-          "$ref": "#/$defs/id"
-        },
-        "executor_id": {
-          "$ref": "#/$defs/id"
-        },
-        "binding_revision": {
-          "$ref": "#/$defs/rev"
-        },
-        "task_id": {
-          "$ref": "#/$defs/id"
-        },
-        "review_id": {
-          "$ref": "#/$defs/id"
-        }
-      },
-      "required": [
-        "type",
-        "coding_v",
-        "request_id",
-        "executor_id",
-        "binding_revision",
-        "task_id",
-        "review_id"
-      ]
-    },
-    {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "type": {
-          "const": "coding_review_evidence"
-        },
-        "coding_v": {
-          "const": 1
-        },
-        "request_id": {
-          "$ref": "#/$defs/id"
-        },
-        "executor_id": {
-          "$ref": "#/$defs/id"
-        },
-        "binding_revision": {
-          "$ref": "#/$defs/rev"
-        },
-        "task_id": {
-          "$ref": "#/$defs/id"
-        },
-        "preview_id": {
-          "$ref": "#/$defs/id"
-        },
-        "preview_digest": {
-          "$ref": "#/$defs/id"
-        },
-        "offset": {
-          "$ref": "#/$defs/offset"
-        }
-      },
-      "required": [
-        "type",
-        "coding_v",
-        "request_id",
-        "executor_id",
-        "binding_revision",
-        "task_id",
-        "preview_id",
-        "preview_digest",
-        "offset"
       ]
     },
     {

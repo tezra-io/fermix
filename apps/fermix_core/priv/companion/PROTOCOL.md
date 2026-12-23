@@ -1762,10 +1762,10 @@ provider. Retrying an identical request that carries `action_window` and
 first reply's fields: `upload_id`, `login_id`, `cancelled`, `executor_id`,
 `revision`, `task_id`, `thread_id`, `turn_id`, `status`, `accepted`,
 `folder_id`, `approved`, `armed`, `forgotten`, `notice_id`, `presented`,
-`read_revision`, `project_id`, `spec_digest`, `preview_id`,
-`preview_digest`, `decision_id`, `source_revision`, `spec_id`, `review_id`,
-`pinned` and `archived`. Any other is missing, one the reply's schema
-requires included, such as a grant's `name`. `coding_continue`,
+`read_revision`, `project_id`, `spec_digest`, `decision_id`,
+`source_revision`, `spec_id`, `pinned` and `archived`.
+Any other is missing, one the reply's schema requires included, such as a
+grant's `name`. `coding_continue`,
 `coding_read`, `coding_presented` and `coding_rule_preview` run again and
 answer in full, as a request without both fields does, and a repeated
 `coding_dictation_finish` is refused `already_consumed`.
@@ -1854,8 +1854,8 @@ List and open rows identify the execution `folder_id` and `folder_revision`,
 task `revision`, `project_id`, `project_label` and `project_revision`,
 `agent`, `holder`, `activity`, `observed_at`, `updated_at`,
 `selected_model`, `effective_model`, `active_turn_id`, `active_agent`,
-`needs_input`, `last_result`, `unread_count`, `children` and latest
-`review_id`. The home attaches the current project label and unread count.
+`needs_input`, `last_result`, `unread_count` and `children`. The home
+attaches the current project label and unread count.
 List and open rows, and the rows of `coding_rows`, carry `git`, the
 session folder's Git state as the computer that runs the session last read
 it: `branch` (null when HEAD is detached), `commit` (HEAD's short id, null
@@ -1879,9 +1879,9 @@ changed: its `git`, a model's label (`model_label` and the others), the
 title the agent gives a session whose latest turn is Fermix's, or a first
 prompt's title in place of a stand-in (below).
 Adopt its fields as any row change's. The revision is what an action
-carries and the computer checks (a Send, a Stop, an answer, a steer or a
-review), and only what such an action depends on moves it, so a revision
-read before a display change still holds, and pages read after it answer
+carries and the computer checks (a Send, a Stop, an answer or a steer),
+and only what such an action depends on moves it, so a revision read
+before a display change still holds, and pages read after it answer
 the same one.
 A session Fermix starts is titled from the first line of its first prompt
 until the agent's own title or the owner's rename replaces it. Claude Code
@@ -1926,10 +1926,10 @@ transcript. The same file has a golden, each the engine's own reply with
 its handles renamed, for the `coding_hello`, `coding_notice` and
 `coding_inbox_changed` frames and for the status, children, options (one
 for each agent), files,
-changed files, preview, blob, findings, projects, folders, inbox, continue, grant, Send
-(`coding_turn`), Stop (`coding_cancel`), presented, read, rule preview,
-review options and review preview replies and the decision card, and for
-the reply to every other request (`coding_login_status` has two, its code and
+changed files, preview, blob, projects, folders, inbox, continue, grant, Send
+(`coding_turn`), Stop (`coding_cancel`), presented, read and rule preview
+replies and the decision card, and for the reply to every other request
+(`coding_login_status` has two, its code and
 the agent once signed in), each held to a closed schema of its own
 (`coding_status_result` and so on, `coding_decision_card` for the card,
 `coding_notice_row` for a `coding_notice` reply and `coding_grant_result` for
@@ -1952,9 +1952,8 @@ intent that started it (`start`, `build` or `fork`); and the live view's
 runs. A `coding_live` reply carries `turn_id`, null when no Fermix turn
 runs, and, while one does, `observed_at`, when it last reported, in Unix
 seconds.
-The primary model stays attached to the task even during review. Unknown
-observations and handles are null. Pages carry `coverage` for each source
-with its agent, state and last observation in Unix seconds. An
+Unknown observations and handles are null. Pages carry `coverage` for
+each source with its agent, state and last observation in Unix seconds. An
 `incomplete` source also carries `reason`: `agent_unavailable` when its
 CLI could not run, `list_failed` when its list could not be read,
 `agent_list_unavailable` when Claude Code's list of running sessions could
@@ -2086,15 +2085,12 @@ session in that folder.
 A live request still requires its
 current card and exact allowed choice. `coding_children` uses the task ID
 and an optional cursor and limit to page opaque `thread_id` references with
-role, agent, source, model, holder, observation and latest state. A
-child's `status` reads as a step's: `running`, `completed`, `failed` or
-`stopped`, absent when Fermix ran no turn there or its end is unknown.
+role, agent, source, model, holder and observation.
 A thread a Codex session ran for itself with no parent named, such as its
 approval reviewer, is neither a row nor a child. Each child comes once,
-with its latest turn's state, and its `next_cursor` names the last child
-listed, so a change to the session does not end the paging. A review
-thread ID selects the corresponding `coding_findings`. Do not create
-sidebar sessions from these rows.
+and the page's `next_cursor` names the last child listed, so a change to
+the session does not end the paging. Do not create sidebar sessions from
+these rows.
 
 ### List changes
 
@@ -2151,8 +2147,8 @@ may not run there), which a Send to it answers too, or `upload_closed`. A
 session whose agent's CLI is signed out stays listed and readable; only
 what runs the CLI, such as a Send or an options read, answers
 `signed_out`.
-`stale_preview`, `stale_spec` and `invalid_finding` mean the selection
-changed. A store, git or file fault keeps its own code, such as
+`stale_spec` means the approved specification changed. A store, git or
+file fault keeps its own code, such as
 `store_unavailable` or `invalid_git_directory`; `no_commit` means only
 that the checkout has no commit to compare with (a repository with none,
 or a folder outside Git). A computer without Git answers
@@ -2169,8 +2165,8 @@ of its own; a failure the computer has no sentence for arrives as
 
 On Send use the `coding_turn` variant for the intent. Store the receipt's
 `executor_id`, `task_id`, `thread_id`, `turn_id` and `revision`. It also
-carries `project_id`, null outside a project, and for a review its
-`review_id`; its shape is `coding_turn_result`.
+carries `project_id`, null outside a project; its shape is
+`coding_turn_result`.
 `intent: "fork"` names a session whose `allowed_actions` include `fork`,
 with its `task_id` and current revision as `expected_rev`, and the
 settings `coding_options` gives for it, which it answers for a session
@@ -2284,8 +2280,8 @@ stays required. The attach IDs are part of the request's identity.
 Steering carries text only.
 
 The executor copies and checks every file before the turn starts, and a
-refusal starts nothing. `attachments_unsupported`: this target, its
-store or this intent cannot take files. `attachment_missing`: the home
+refusal starts nothing. `attachments_unsupported`: this target or its
+store cannot take files. `attachment_missing`: the home
 no longer holds a named file, so attach it again. `attachment_invalid`:
 too many files, a repeat, or a file the chosen agent cannot take, named
 in `message`. Send again with a new request ID.
@@ -2326,14 +2322,13 @@ task ID for a continuation. Return the exact `policy_revision`
 on a native Send. Use only the offered model, effort and permission IDs.
 An effort's `name` is the word to show, such as `Extra high`; its `id` is
 what to send.
-Every model row, in `coding_options` and in `coding_review_options`,
-carries `overflow`. A row whose `overflow` is true goes under a "More
-models" submenu and every other row stays on top, in the order given; an
-app reads every page before it decides, and leaves the submenu out when no
+Every model row in `coding_options` carries `overflow`. A row whose
+`overflow` is true goes under a "More models" submenu and every other row
+stays on top, in the order given; an app reads every page before it
+decides, and leaves the submenu out when no
 row has it. The default row, the model the CLI's own settings run and a
-session's model (`coding_options` only: a review has none) are never
-`overflow`. Claude Code's `overflow` is the CLI's own; for Codex, the
-newest version of each model line stays on top.
+session's model are never `overflow`. Claude Code's `overflow` is the
+CLI's own; for Codex, the newest version of each model line stays on top.
 For a session, `effective_model_id` is the `id` of the row it runs, absent
 when no row runs its model, and `effective_effort_id` the `id` of that
 row's effort its latest Fermix turn was sent, absent when it was sent none
@@ -2355,8 +2350,7 @@ effect, which the owner's own Claude settings can turn on. On a `start`,
 for it carried the field, with the position the owner chose. A Send without
 it runs at the position the options show; a fork starts from its source's.
 A Send that names it where it is not offered, on or off, starts nothing and
-answers `ultracode_unavailable`. A review (`coding_review_options`,
-`review_once`) has no such field and never runs with it on.
+answers `ultracode_unavailable`.
 A session Fermix keeps loaded after its turn answers from the settings it
 runs its next turn with, while its CLI stays signed in to the account it
 loaded under; after a switch the next Send loads it afresh, and so does one
@@ -2385,9 +2379,8 @@ happen when the earlier session policy is unavailable or a restriction
 invalidated an existing preference. Never assume a terminal's mode from
 the default for new drafts.
 
-`coding_options` and `coding_review_options` accept the last page's
-`next_cursor` as `cursor`. A changed policy or model list invalidates it.
-A review returns a fixed read-only policy. On a task, `model_state` is
+`coding_options` accepts the last page's `next_cursor` as `cursor`. A
+changed policy or model list invalidates it. On a task, `model_state` is
 `pending`, `confirmed` or `unknown`. A selected alias and a resolved model
 can differ. Only the provider's observed model establishes confirmation.
 Each model id an app may show comes with `<field>_label` beside it
@@ -2404,8 +2397,7 @@ known, a workspace or masked account label. Fermix sets no version
 limit: any installed release is offered, and a reply Fermix cannot take
 fails its turn on the word for what went wrong: `incompatible` when the
 CLI does not confirm the model or permissions asked, `binding_mismatch`
-when it opens another session or folder, `review_not_isolated` when it
-cannot show a review's read-only scope, and `unexpected_turn` when it does
+when it opens another session or folder, and `unexpected_turn` when it does
 anything else Fermix does not expect, such as a turn of its own. Code
 follows whatever account the CLI is signed in to; switching accounts
 never pauses Code or hides a session. A sign-out between two accounts
@@ -2415,15 +2407,14 @@ nothing and runs again at the next sign-in change or Check. Fermix never
 switches the CLI's account itself.
 
 Codex asks OpenAI for its account over the network, which can take many
-seconds. An options read, a Send and a review take its last ready answer
+seconds. An options read and a Send take its last ready answer
 while the sign-in file on that computer is unchanged, and ask again once
 or the Codex program changed, once a turn or a check found Codex signed
 out, or when no file holds the sign-in. `coding_check`, `coding_refresh`
 and `coding_continue` always ask, and Claude Code is always asked. When Codex is asked, its account and
 each page of its models may take up to 30 seconds. A request that may ask
 an agent (`coding_continue`, `coding_check`, `coding_refresh`,
-`coding_options`, `coding_permission`, `coding_turn`,
-`coding_review_options`, `coding_review_preview`) can take up to 330
+`coding_options`, `coding_permission`, `coding_turn`) can take up to 330
 seconds on a linked computer. A rename there can take up to 60 (*Projects*)
 and any other request 30. The home waits two seconds beyond each, so keep a
 request pending that long before calling it lost. Two take longer:
@@ -2435,7 +2426,7 @@ The executor compares known issuer deadlines during ordinary metadata
 repair. It emits one attention item in the final seven days or on confirmed
 sign-out, for the account the CLI is signed in to now; signing in to
 another account withdraws the old one's. Every check that asks the CLI,
-an options read's, a Send's and a review's included, records what it
+an options read's and a Send's included, records what it
 found, so a switch no sign-in file shows, such
 as Claude Code's in the macOS keychain, moves the alert too. Every warning is tied to one
 current incident. A verified
@@ -2509,7 +2500,6 @@ also raises a sign-in notice.
 | `context_full` | The provider’s context is full. Review the last result before continuing. |  |
 | `model_unavailable` | The model is unavailable. Review the choices for this session. |  |
 | `sandbox_unavailable` | The provider reported a sandbox error. Check its setup on the execution computer. |  |
-| `permission_denied` | The requested operation is outside this session’s permissions. |  |
 | `incompatible` | The CLI did not confirm the chosen model or settings. Refresh the session options. |  |
 | `unexpected_turn` | The CLI did something Fermix did not expect, so the turn was stopped. Check the native session before continuing. |  |
 | `external_writer` | This session is active elsewhere. Follow it here and answer where it started. |  |
@@ -2523,8 +2513,6 @@ also raises a sign-in notice.
 | `folder_unreadable` | That computer could not read this folder when it last looked. Refresh to check again. |  |
 | `stale_spec` | The approved specification changed. Review the current file before building. |  |
 | `binding_mismatch` | The CLI opened a different session. Check the original session before resuming. |  |
-| `stale_preview` | The changes moved since this preview. Open the preview again. |  |
-| `invalid_finding` | The selected review findings changed. Reopen the review before sending. |  |
 | `cli_unavailable` | Install the coding CLI on the selected computer and check again. |  |
 | `launch_failed` | The coding agent could not start. Check the CLI and project access. |  |
 | `invalid_launch` | Fermix could not prepare the coding agent’s launch. Check the CLI and project on the execution computer. |  |
@@ -2551,8 +2539,6 @@ also raises a sign-in notice.
 | `answer_unconfirmed` | Fermix could not confirm the answer. Reopen the native session. |  |
 | `pending_decision` | The provider stopped with an unanswered request. Check the native history. |  |
 | `too_many_decisions` | Too many requests are waiting for an answer. Check the native session. |  |
-| `review_too_large` | The review exceeded its output limit. Select a smaller set of changes. |  |
-| `review_not_isolated` | Review stopped because the requested read-only scope could not be verified. |  |
 | `operation_failed` | Code could not complete this request. Check the session status. |  |
 
 ### Projects
@@ -2713,9 +2699,9 @@ work reads the earlier turns there. The running turn's own message is the
 first item of its live view, a `user` item with the turn's `turn_ref`, the
 `text` and `attachments` history gives it and, like a steer, no `item_id`.
 It comes when the agent starts the turn, stays first however long the turn
-runs, and every `coding_open` of the turn carries it; a review's turn has
-none. History holds the same message, and each accepted steer, once the
-agent has written it down. Within one `turn_ref`, history's first `user`
+runs, and every `coding_open` of the turn carries it. History holds the
+same message, and each accepted steer, once the agent has written it
+down. Within one `turn_ref`, history's first `user`
 item is the live view's first item. Each other live `user` item, from the
 last one back, is the last of history's not yet paired with the same `text`.
 While the turn runs draw the live one of each pair; a steer in one of the
@@ -2943,45 +2929,6 @@ another project is refused `wrong_project`. The executor checks
 the approved bytes at admission and again before sending input. The new
 numbered task has a fresh provider conversation. The source stays in its
 original project and its conversation is never forwarded.
-
-### Independent review
-
-`coding_review_options` checks that a reviewer can run with an empty
-working directory, no checkout tools or hooks and a fresh, nonpersistent
-native thread. Disable review on profiles that fail this check. It does
-not reuse the primary thread's ID or permissions. A model row whose
-`session_model` is true runs the model the session itself runs, by whatever
-name: leave it out of the choices, so no model reviews its own work, and
-never compare model names for this. Another agent's rows are never marked,
-and a computer whose engine is older leaves the field out, which reads as
-false.
-
-`coding_review_preview` accepts a settled source turn, the reviewer’s
-agent and model handle, an explicit instruction and up to eight text
-files. Read `coding_review_evidence` to display the exact snapshot. It
-contains the base revision, selected working text, staged and unstaged
-diffs, untracked indicators and the additional context, limited to 8 KiB.
-Other project files and conversational context are excluded. A `spec_id`
-naming a specification approved in another project is refused
-`wrong_project`. The preview
-expires in fifteen minutes and belongs to that owner and device.
-
-Confirm its digest with `intent = "review_once"`. A review runs on exactly
-the instruction confirmed, so while it runs the row offers `cancel` and
-never `steer`, whichever agent reviews. One child under the
-original task owns the review's receipt, turn and outcome. Get its ID
-from `coding_details` after reconnect. `coding_findings` returns the
-reviewer, selected-file anchors where recognized, and a stale flag, with
-the commit (`base`) and the `manifest` of files the review read, and the
-review turn's `status`, which reads as every other turn's does: a stopped
-review is `stopped`.
-Each finding is one item of the reviewer's reply (a list item, a heading,
-or a paragraph opening with bold text or a severity tag) with the text
-under it, anchored when the review settled. A review keeps at most 32
-findings; the last holds any remaining text.
-Only a new, explicit continuation on the primary thread with a review
-ID, selected finding IDs and the owner’s instruction forwards current
-findings as quoted data.
 
 ### Optional project summaries
 

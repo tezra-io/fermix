@@ -468,18 +468,6 @@ defmodule FermixChannels.Companion.CodeChannelTest do
 
     assert missing == "Fermix no longer has a file this message names. Attach it again."
 
-    review = %{
-      "intent" => "review_once",
-      "task_id" => "task_01",
-      "text" => "Review it.",
-      "source_turn_id" => "turn_01",
-      "preview_id" => "preview_01",
-      "preview_digest" => "digest_01",
-      "expected_rev" => 1,
-      "attach_ids" => ["shot_01"]
-    }
-
-    assert %{"code" => "attachments_unsupported"} = refusal(ctx, scope, "turn", review)
     assert %{"notices" => []} = invoke(ctx, scope, "inbox")
     refute File.exists?(Path.join(ctx.home, "project/starts"))
   end

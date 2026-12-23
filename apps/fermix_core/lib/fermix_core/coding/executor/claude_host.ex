@@ -8,7 +8,6 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   alias FermixCoding.Driver
   alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.Probe
-  alias FermixCore.Coding.Executor.ReviewPolicy
   alias FermixCore.Coding.Executor.SessionNote
   alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Executor.WorkerManager
@@ -29,17 +28,13 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   @spec probe(map(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def probe(task, exe, opts) when is_map(task) and is_binary(exe) and is_list(opts) do
     worker = Keyword.get(opts, :worker, WorkerManager)
-
-    flags =
-      if Keyword.has_key?(opts, :review),
-        do: ReviewPolicy.flags(opts),
-        else: ["--no-session-persistence"]
+    argv = @argv ++ ["--no-session-persistence"]
 
     with :ok <- exclusive(task, exe, opts),
-         {:ok, spec} <- Native.setup("claude", exe, @argv ++ flags, opts),
+         {:ok, spec} <- Native.setup("claude", exe, argv, opts),
          inspect = %{
            spec
-           | cwd: Keyword.get(opts, :probe_dir, task.cwd),
+           | cwd: task.cwd,
              mode: "account",
              max_output_bytes: 8_388_608,
              timeout_ms: @probe_ms

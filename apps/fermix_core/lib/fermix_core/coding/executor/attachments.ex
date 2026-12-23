@@ -38,7 +38,6 @@ defmodule FermixCore.Coding.Executor.Attachments do
   alias FermixCore.Text
 
   @max_files 8
-  @attaching ~w(start build continue fork)
   @agents %{"claude" => "Claude", "codex" => "Codex"}
   # The names an agent reads each picture's type from, the first the one a
   # picture named otherwise is given.
@@ -83,15 +82,15 @@ defmodule FermixCore.Coding.Executor.Attachments do
 
   @doc """
   The home's checks before a request is claimed: a message names files only
-  for this computer, while its store runs, for a turn that sends a message,
-  at most #{@max_files} and each once.
+  for this computer, while its store runs, at most #{@max_files} and each
+  once.
   """
   @spec admit(map(), map()) :: :ok | {:error, term()}
   def admit(_scope, req) when not is_map_key(req, "attach_ids"), do: :ok
 
-  def admit(scope, %{"intent" => intent, "attach_ids" => ids}) do
+  def admit(scope, %{"attach_ids" => ids}) do
     cond do
-      intent not in @attaching or Map.has_key?(scope, :peer) or offer(scope.opts) == nil ->
+      Map.has_key?(scope, :peer) or offer(scope.opts) == nil ->
         {:error, :attachments_unsupported}
 
       length(ids) > @max_files ->

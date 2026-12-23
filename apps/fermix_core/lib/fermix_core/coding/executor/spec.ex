@@ -75,10 +75,9 @@ defmodule FermixCore.Coding.Executor.Spec do
 
   defp source(s, req), do: folder(s, req["folder_id"])
 
-  @doc "Whether `item`, a session or a specification, belongs to `project`."
-  @spec same_project(map(), term()) :: :ok | {:error, :wrong_project}
-  def same_project(%{project_id: project}, project), do: :ok
-  def same_project(item, _project) when is_map(item), do: {:error, :wrong_project}
+  # Whether `item`, a session or a specification, belongs to `project`.
+  defp same_project(%{project_id: project}, project), do: :ok
+  defp same_project(item, _project) when is_map(item), do: {:error, :wrong_project}
 
   # An unapproved folder, or a path that is no longer that folder, needs
   # access again; a store or filesystem fault is reported as itself.
@@ -131,12 +130,10 @@ defmodule FermixCore.Coding.Executor.Spec do
 
   def instruction(_, _, text) when is_binary(text), do: {:ok, text}
 
-  @spec lookup(map(), String.t()) :: {:ok, map()} | {:error, term()}
-  def lookup(s, id) when is_binary(id), do: catalog(s, {:spec, {:get, s, id}})
+  defp lookup(s, id) when is_binary(id), do: catalog(s, {:spec, {:get, s, id}})
 
-  @doc "The approved bytes; a changed folder grant or file is a stale specification."
-  @spec verify(map(), map()) :: {:ok, binary()} | {:error, term()}
-  def verify(s, spec) when is_map(s) and is_map(spec) do
+  # The approved bytes; a changed folder grant or file is a stale specification.
+  defp verify(s, spec) when is_map(s) and is_map(spec) do
     with {:ok, dir} <- folder(s, spec.folder_id),
          true <- dir.revision == spec.folder_revision,
          {:ok, bytes} <- Files.verified(s, dir, spec.relative, spec.digest) do

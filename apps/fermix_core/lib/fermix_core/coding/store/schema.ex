@@ -514,6 +514,44 @@ defmodule FermixCore.Coding.Store.Schema do
     """
   end
 
+  @doc """
+  The child threads with role `review`, their turns and `coding_reviews` go;
+  the session they hung on keeps its own threads and turns, and its row
+  changes at its revision, since nothing a Send depends on moved. Foreign
+  keys are off, so each table that names such a thread or turn is cleared by
+  hand.
+
+  A child that never settled may still have a process running: its slot is
+  fenced, and the fence check (`Store.Recovery`) releases it once that
+  process is gone. Its open check of the project's startup settings
+  (`watching`) goes, as nothing else would ever close it; one that found
+  them changed (`pending`) still waits for the owner. An event the home has
+  yet to read stays, since the home checks its id against its fields.
+  """
+  @spec drop_reviews() :: String.t()
+  def drop_reviews do
+    """
+    CREATE TEMP TABLE coding_drop_threads AS
+      SELECT thread_id, task_id FROM coding_threads WHERE role = 'review';
+    CREATE TEMP TABLE coding_drop_turns AS
+      SELECT turn_id FROM coding_turns WHERE intent = 'review_once'
+        OR thread_id IN (SELECT thread_id FROM coding_drop_threads);
+    UPDATE coding_reservations SET state = 'fenced'
+      WHERE holder IN (SELECT thread_id FROM coding_drop_threads);
+    DELETE FROM coding_config_reviews WHERE source = 'code' AND state != 'pending'
+      AND operation IN (SELECT turn_id FROM coding_drop_turns);
+    DELETE FROM coding_questions WHERE turn_id IN (SELECT turn_id FROM coding_drop_turns);
+    DELETE FROM coding_requests WHERE turn_id IN (SELECT turn_id FROM coding_drop_turns);
+    DROP TABLE coding_reviews;
+    DELETE FROM coding_turns WHERE turn_id IN (SELECT turn_id FROM coding_drop_turns);
+    DELETE FROM coding_threads WHERE thread_id IN (SELECT thread_id FROM coding_drop_threads);
+    UPDATE coding_tasks SET revision = revision
+      WHERE task_id IN (SELECT task_id FROM coding_drop_threads);
+    DROP TABLE temp.coding_drop_turns;
+    DROP TABLE temp.coding_drop_threads;
+    """
+  end
+
   @spec login_status() :: String.t()
   def login_status do
     """

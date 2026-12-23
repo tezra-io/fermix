@@ -40,7 +40,7 @@ defmodule FermixCore.Coding.Executor.Native do
          vendor: vendor,
          mode: "probe",
          source: "setup",
-         cwd: Keyword.get(opts, :probe_dir, cli.env["HOME"]),
+         cwd: cli.env["HOME"],
          max_output_bytes: 65_536,
          timeout_ms: Keyword.get(opts, :timeout_ms, 10_000)
        })}

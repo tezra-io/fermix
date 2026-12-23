@@ -119,7 +119,7 @@ defmodule FermixCore.Coding.PromptTitleTest do
     assert Live.cli_name(%{new | title: title, agent: "codex"}, prompt) == %{title: title}
   end
 
-  test "a stand-in, a prompt with nothing to show, a session the CLI holds or a review names none" do
+  test "a stand-in, a prompt with nothing to show or a session the CLI holds names none" do
     new = %{native_id: nil, action: "start", title: "Check the totals", agent: "codex"}
     claude = %{new | agent: "claude"}
 
@@ -129,8 +129,7 @@ defmodule FermixCore.Coding.PromptTitleTest do
           {%{claude | title: "Claude Code session", action: "fork"}, @prompt},
           {%{claude | title: "New session"}, "\u200B"},
           {%{new | native_id: "thread-A", action: "continue"}, @prompt},
-          {%{claude | native_id: "session-A", action: "continue"}, @prompt},
-          {%{claude | action: "review_once"}, @prompt}
+          {%{claude | native_id: "session-A", action: "continue"}, @prompt}
         ] do
       assert Live.cli_name(claim, prompt) == %{}, inspect(claim)
     end

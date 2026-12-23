@@ -48,9 +48,9 @@ defmodule FermixCore.Coding.ProtocolTest do
   end
 
   test "pure discovery and evidence reads do not enter the linked change journal" do
-    for read <- ~w(files preview blob details options decision review_options review_evidence
-                    findings spec_files spec_read configuration destination projects brief_options
-                    brief_list events notice inbox list history live folders children changes) do
+    for read <- ~w(files preview blob details options decision spec_files spec_read configuration
+                    destination projects brief_options brief_list events notice inbox list history
+                    live folders children changes) do
       op = Coding.operation("coding_" <> read)
       assert op == "read", read
       refute Coding.recorded?(op, %{})
@@ -76,8 +76,8 @@ defmodule FermixCore.Coding.ProtocolTest do
     assert length(Enum.uniq(messages)) == length(codes)
 
     for code <-
-          ~w(no_commit invalid_offset evidence_unavailable stale_preview folder_unreadable
-             busy invalid_cursor stale_notice notice_unavailable) do
+          ~w(no_commit invalid_offset folder_unreadable busy invalid_cursor stale_notice
+             notice_unavailable) do
       assert code in codes, code
     end
   end
@@ -210,8 +210,6 @@ defmodule FermixCore.Coding.ProtocolTest do
     # request that may ask it is given the time for both.
     for {type, op} <- [
           {"coding_options", "read"},
-          {"coding_review_options", "read"},
-          {"coding_review_preview", "change"},
           {"coding_turn", "start"},
           {"coding_continue", "change"},
           {"coding_check", "change"},
@@ -542,8 +540,8 @@ defmodule FermixCore.Coding.ProtocolTest do
     end
   end
 
-  test "every turn but a review can name the Ultracode switch, on or off" do
-    [start, build, continue, fork, review] =
+  test "every turn can name the Ultracode switch, on or off" do
+    [start, build, continue, fork] =
       :fermix_core
       |> Application.app_dir("priv/companion/fixtures/coding_requests.jsonl")
       |> File.read!()
@@ -559,8 +557,6 @@ defmodule FermixCore.Coding.ProtocolTest do
       assert {:error, :invalid_field} = Protocol.validate(Map.put(start, "ultracode", bad))
     end
 
-    assert review["intent"] == "review_once"
-    assert {:error, :unknown_field} = Protocol.validate(Map.put(review, "ultracode", false))
     refute Protocol.digest(Map.put(start, "ultracode", true)) == Protocol.digest(start)
   end
 
@@ -603,7 +599,7 @@ defmodule FermixCore.Coding.ProtocolTest do
     refute Map.has_key?(unnamed, "ultracode")
   end
 
-  test "a message names stored files by attach id, a turn that sends no message is answered" do
+  test "a message names stored files by attach id, and steering names none" do
     named = Map.put(@start, "attach_ids", ["shot_01", "notes_02"])
     assert :ok = Protocol.validate(named)
     assert Protocol.digest(named) != Protocol.digest(@start)
@@ -615,27 +611,6 @@ defmodule FermixCore.Coding.ProtocolTest do
     for bad <- [[], "shot_01", ["../shot"], [String.duplicate("a", 65)], List.duplicate("a", 65)] do
       assert {:error, :invalid_field} = Protocol.validate(%{named | "attach_ids" => bad})
     end
-
-    review = %{
-      @start
-      | "intent" => "review_once",
-        "expected_rev" => 2
-    }
-
-    review =
-      review
-      |> Map.drop(~w(agent folder_id project_id))
-      |> Map.merge(%{
-        "task_id" => "task_01",
-        "source_turn_id" => "turn_01",
-        "preview_id" => "preview_01",
-        "preview_digest" => "digest_01"
-      })
-
-    assert :ok = Protocol.validate(review)
-    assert :ok = Protocol.validate(Map.put(review, "attach_ids", ["shot_01"]))
-    assert {:error, :invalid_field} = Protocol.validate(Map.put(review, "attach_ids", ["../x"]))
-    assert {:error, :unknown_field} = Protocol.validate(Map.put(review, "actor", "guest"))
 
     steer = %{
       "type" => "coding_steer",

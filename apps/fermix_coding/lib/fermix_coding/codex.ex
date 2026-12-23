@@ -120,8 +120,7 @@ defmodule FermixCoding.Codex do
       starting: 3,
       counter: 4,
       controls: %{},
-      note: spec["note"],
-      review: spec["review"] == true
+      note: spec["note"]
     }
   end
 
@@ -252,9 +251,7 @@ defmodule FermixCoding.Codex do
 
   def native(%{stage: :idle} = s, %{"method" => _}), do: {:ok, s, []}
 
-  def native(s, %{"id" => _, "method" => _} = req) do
-    if s.review, do: {:error, :permission_denied}, else: Approvals.receive_request(s, req)
-  end
+  def native(s, %{"id" => _, "method" => _} = req), do: Approvals.receive_request(s, req)
 
   def native(%{stage: :init} = s, %{"id" => 1, "result" => %{"userAgent" => agent}})
       when is_binary(agent) do
@@ -376,9 +373,6 @@ defmodule FermixCoding.Codex do
           Map.merge(params, %{"threadId" => s.fork_of, "excludeTurns" => true})
         )
 
-      s.review ->
-        rpc(2, "thread/start", Map.put(params, "ephemeral", true))
-
       true ->
         rpc(2, "thread/start", params)
     end
@@ -404,16 +398,11 @@ defmodule FermixCoding.Codex do
     end
   end
 
-  # A review's thread keeps nothing and reads no instructions; every thread
-  # opens in the folder asked for, neither running nor broken.
+  # Every thread opens in the folder asked for, neither running nor broken.
   defp same_place(s, thread, result) do
     status = get_in(thread, ["status", "type"])
-    isolated? = thread["ephemeral"] == true and result["instructionSources"] in [nil, []]
 
     cond do
-      s.review and not isolated? ->
-        Driver.refused(:review_not_isolated, "review thread not isolated")
-
       result["cwd"] != s.cwd ->
         Driver.refused(:binding_mismatch, "folder differs")
 
@@ -465,8 +454,7 @@ defmodule FermixCoding.Codex do
     extra = Map.get(sandbox, "writableRoots", [])
 
     if Enum.all?(s.policy, fn {k, v} -> actual[k] == v end) and is_list(extra) and
-         Enum.all?(extra, &(&1 == s.cwd)) and
-         (not s.review or (kind == "readOnly" and sandbox["networkAccess"] == false)),
+         Enum.all?(extra, &(&1 == s.cwd)),
        do: {:ok, actual},
        else: {:error, :permission_mismatch}
   end
@@ -672,9 +660,7 @@ defmodule FermixCoding.Codex do
   # Nothing of the turn runs on: no command, helper, question or control.
   # The thread can take the next send as it is, so it may stay loaded.
   defp quiet?(s),
-    do:
-      s.commands == %{} and s.helpers == %{} and s.pending == %{} and s.controls == %{} and
-        not s.review
+    do: s.commands == %{} and s.helpers == %{} and s.pending == %{} and s.controls == %{}
 
   defp rest(s, result),
     do: {:ok, %{s | stage: :idle}, [{:event, Map.put(result, "idle", true)}]}

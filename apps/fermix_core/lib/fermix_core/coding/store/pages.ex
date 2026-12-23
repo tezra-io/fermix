@@ -23,31 +23,26 @@ defmodule FermixCore.Coding.Store.Pages do
       CASE WHEN h.closing_at IS NULL THEN COALESCE(h.closed_at,0) ELSE 0 END)+#{@own_tail_s}
   """
 
-  # The last turn may be a review. Never present its model as the one
-  # selected on the primary thread or let a nested review replace its owner.
   @attributes """
-    r.revision,h.observed_at,vp.requested_model,COALESCE(vp.observed_model,h.model),
-    CASE WHEN vp.observed_model IS NOT NULL THEN 'confirmed'
-         WHEN vp.ended_at IS NULL AND vp.turn_id IS NOT NULL THEN 'pending'
-         WHEN vp.turn_id IS NULL AND h.model IS NOT NULL THEN 'confirmed' ELSE 'unknown' END,
+    r.revision,h.observed_at,v.requested_model,COALESCE(v.observed_model,h.model),
+    CASE WHEN v.observed_model IS NOT NULL THEN 'confirmed'
+         WHEN v.ended_at IS NULL AND v.turn_id IS NOT NULL THEN 'pending'
+         WHEN v.turn_id IS NULL AND h.model IS NOT NULL THEN 'confirmed' ELSE 'unknown' END,
     (SELECT x.status FROM coding_turns x WHERE x.task_id=t.task_id AND x.ended_at IS NOT NULL AND x.status!='observed'
      ORDER BY x.seq DESC LIMIT 1),
-    (SELECT x.thread_id FROM coding_turns x WHERE x.task_id=t.task_id AND x.intent='review_once'
-     ORDER BY x.seq DESC LIMIT 1),
     CASE WHEN v.ended_at IS NULL THEN v.turn_id END,
-    CASE WHEN v.ended_at IS NULL THEN a.vendor END, h.native_id IS NOT NULL,
+    CASE WHEN v.ended_at IS NULL AND v.turn_id IS NOT NULL THEN h.vendor END, h.native_id IS NOT NULL,
     (SELECT COUNT(*) FROM coding_threads x WHERE x.task_id=t.task_id AND x.role!='primary'),
     EXISTS (SELECT 1 FROM coding_config_reviews g WHERE g.state='pending' AND
       (g.directory=t.worktree_root OR substr(g.directory,1,length(t.worktree_root)+1)=t.worktree_root||'/')),
     #{@written},#{ModelLabels.sql("h.vendor", "h.model")},
-    #{ModelLabels.sql("h.vendor", "COALESCE(vp.observed_model,h.model)")},
-    #{ModelLabels.sql("h.vendor", "vp.requested_model")},h.quiet,t.git,
-    v.ended_at IS NULL AND v.intent='review_once',
+    #{ModelLabels.sql("h.vendor", "COALESCE(v.observed_model,h.model)")},
+    #{ModelLabels.sql("h.vendor", "v.requested_model")},h.quiet,t.git,
     EXISTS (SELECT 1 FROM coding_reservations g WHERE g.holder=h.thread_id AND g.state='fenced')
   """
-  @attribute_keys ~w(folder_revision observed_at selected_model effective_model model_state last_result review_id
+  @attribute_keys ~w(folder_revision observed_at selected_model effective_model model_state last_result
     active_turn_id active_agent resumable children configuration_pending written model_label
-    effective_model_label selected_model_label quiet git reviewing fenced)a
+    effective_model_label selected_model_label quiet git fenced)a
 
   @tables """
   FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
@@ -55,17 +50,13 @@ defmodule FermixCore.Coding.Store.Pages do
   LEFT JOIN coding_project_roots r ON r.home=t.home AND r.owner=t.owner AND r.folder_id=t.folder_id
   LEFT JOIN coding_turns v ON v.task_id=t.task_id AND v.seq=(
     SELECT MAX(seq) FROM coding_turns WHERE task_id=t.task_id)
-  LEFT JOIN coding_threads a ON a.thread_id=v.thread_id
-  LEFT JOIN coding_turns vp ON vp.task_id=t.task_id AND vp.seq=(
-    SELECT MAX(seq) FROM coding_turns WHERE task_id=t.task_id AND thread_id=h.thread_id)
   """
 
-  # The session's own latest Fermix turn, whose model, effort and Ultracode
-  # position the next one keeps. A review of it runs apart, and a turn
-  # another app ran says nothing of them.
+  # The session's latest Fermix turn, whose model, effort and Ultracode
+  # position the next one keeps. A turn another app ran says nothing of them.
   @latest """
-    FROM coding_turns x WHERE x.task_id=t.task_id AND x.thread_id=h.thread_id
-    AND x.intent!='external' ORDER BY x.seq DESC LIMIT 1
+    FROM coding_turns x WHERE x.task_id=t.task_id AND x.intent!='external'
+    ORDER BY x.seq DESC LIMIT 1
   """
   @sent "(SELECT x.requested_model #{@latest}),(SELECT x.effort #{@latest}),(SELECT x.ultracode #{@latest})"
 
@@ -365,7 +356,7 @@ defmodule FermixCore.Coding.Store.Pages do
     # apps read `activity` and `last_result`, never it, and read a quiet
     # hold from `activity` and `allowed_actions`. The vendor's own word for
     # where a session came from stays on its helpers' rows.
-    |> Map.drop([:status, :source, :quiet, :reviewing, :fenced])
+    |> Map.drop([:status, :source, :quiet, :fenced])
   end
 
   # Every row names its working folder, which can be below the project
@@ -417,7 +408,6 @@ defmodule FermixCore.Coding.Store.Pages do
       data
       | configuration_pending: data.configuration_pending == 1,
         quiet: data.quiet == 1,
-        reviewing: data.reviewing == 1,
         fenced: data.fenced == 1,
         git: GitState.read(data.git)
     }
@@ -524,20 +514,21 @@ defmodule FermixCore.Coding.Store.Pages do
   defp actions(%{status: "stopping"}, _), do: {"stopping", ~w(open history)}
   defp actions(%{status: "needs_input"}, _), do: {nil, ~w(open history answer cancel)}
 
-  # A review runs on the exact instruction the owner confirmed.
-  defp actions(%{status: "running", active_agent: "codex", reviewing: false}, _),
+  # Codex takes more of the owner's words while its turn runs.
+  defp actions(%{status: "running", active_agent: "codex"}, _),
     do: {nil, ~w(open history cancel steer)}
 
   defp actions(%{active_turn_id: id}, _) when is_binary(id), do: {nil, ~w(open history cancel)}
 
   # Only while the process of the turn that got lost may still be at work,
   # which its fence says. Once it is proven gone the session is free, its last
-  # result still unknown, and the owner's next message continues it. A review
-  # its settings wait for cannot be read or approved before that either.
+  # result still unknown, and the owner's next message continues it. A settings
+  # review it waits for cannot be read or approved before that either.
   defp actions(%{last_result: "unknown", holder: "unknown", fenced: true}, _),
     do: {"outcome_unknown", ~w(open history)}
 
-  # A pending review refuses every launch; reading the history launches nothing.
+  # A pending settings review refuses every launch; reading the history
+  # launches nothing.
   defp actions(%{configuration_pending: true}, _),
     do: {"vendor_config_changed", ~w(open history configuration)}
 
@@ -559,18 +550,16 @@ defmodule FermixCore.Coding.Store.Pages do
 
   @spec children(term(), map(), String.t(), String.t() | nil, pos_integer(), integer()) ::
           {:ok, map()} | {:error, term()}
-  # One row per helper, with its latest turn's status, in thread order;
-  # `next_cursor` names the last helper, so a change to the session since
-  # does not end the paging.
+  # One row per helper, in thread order; `next_cursor` names the last
+  # helper, so a change to the session since does not end the paging.
   def children(conn, s, id, cursor, limit, now)
       when is_map(s) and is_binary(id) and limit in 1..50 and is_integer(now) do
     key = Protocol.digest(%{home: s.home, owner: s.owner, task: id, children: true})
 
     sql = """
     SELECT h.thread_id,h.role,h.vendor,h.source,h.holder,h.observed_at,h.model,
-      #{ModelLabels.sql("h.vendor", "h.model")},h.parent_turn,v.status
-    FROM coding_threads h LEFT JOIN coding_turns v ON v.turn_id=(
-      SELECT x.turn_id FROM coding_turns x WHERE x.thread_id=h.thread_id ORDER BY x.seq DESC LIMIT 1)
+      #{ModelLabels.sql("h.vendor", "h.model")}
+    FROM coding_threads h
     WHERE h.task_id=?1 AND h.role!='primary' AND (?2 IS NULL OR h.thread_id>?2)
     ORDER BY h.thread_id LIMIT ?3
     """
@@ -598,35 +587,9 @@ defmodule FermixCore.Coding.Store.Pages do
   end
 
   defp child(row) do
-    keys =
-      ~w(thread_id role agent source holder observed_at model model_label source_turn_id status)a
-
-    fields = Map.new(Enum.zip(keys, row))
-
-    case child_status(fields.status) do
-      nil -> Map.delete(fields, :status)
-      status -> %{fields | status: status}
-    end
+    keys = ~w(thread_id role agent source holder observed_at model model_label)a
+    Map.new(Enum.zip(keys, row))
   end
-
-  @child_status %{
-    "reserved" => "running",
-    "dispatching" => "running",
-    "running" => "running",
-    "needs_input" => "running",
-    "stopping" => "running",
-    "completed" => "completed",
-    "failed" => "failed",
-    "interrupted" => "stopped"
-  }
-
-  @doc """
-  A child thread's status, read as a step's: its turn while it goes is
-  running, and a turn with no known end, or no turn, has none.
-  """
-  @spec child_status(String.t() | nil) :: String.t() | nil
-  def child_status(status) when is_binary(status) or is_nil(status),
-    do: Map.get(@child_status, status)
 
   @doc "Local lookup only. Native IDs, paths and handles never form the companion response."
   @spec details(term(), map(), String.t(), integer()) :: {:ok, map()} | {:error, term()}
@@ -635,7 +598,7 @@ defmodule FermixCore.Coding.Store.Pages do
     SELECT s.coverage,r.approved,t.task_id,t.revision,t.title,t.folder_id,t.project_id,t.worktree_root,r.root,
       h.thread_id,h.vendor,h.native_id,h.model_provider,h.model,h.mode,h.source,h.holder,
       h.source_path,CASE WHEN v.status='observed' THEN h.holder ELSE v.status END,s.generation,h.effective,v.failure,v.vendor_message,v.observed_model,
-      #{ModelLabels.sql("a.vendor", "v.observed_model")},v.started_at,v.last_activity,v.ended_at,t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn,t.updated_at,#{@sent},#{@attributes}
+      #{ModelLabels.sql("h.vendor", "v.observed_model")},v.started_at,v.last_activity,v.ended_at,t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn,t.updated_at,#{@sent},#{@attributes}
     #{@tables}
     WHERE t.home=? AND t.owner=? AND t.task_id=?
     """

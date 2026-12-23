@@ -244,7 +244,7 @@ defmodule FermixCore.Coding.JournalTest do
     assert named.revision == row.revision
   end
 
-  test "rediscovering the worker's own transcript cannot change a decision or invalidate a review",
+  test "rediscovering the worker's own transcript cannot change a decision or the session's revision",
        ctx do
     c = ctx.claim
     {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, c}})
@@ -857,7 +857,6 @@ defmodule FermixCore.Coding.JournalTest do
         owner: "owner",
         opts: [registry: registry],
         trace: Telemetry.metadata(ctx.claim),
-        scratch: nil,
         attached: nil
       }
 
@@ -900,7 +899,6 @@ defmodule FermixCore.Coding.JournalTest do
       owner: "owner",
       opts: [registry: registry],
       trace: Telemetry.metadata(ctx.claim),
-      scratch: nil,
       attached: nil
     }
 
@@ -940,7 +938,6 @@ defmodule FermixCore.Coding.JournalTest do
       owner: "owner",
       opts: [registry: registry],
       trace: Telemetry.metadata(ctx.claim),
-      scratch: nil,
       attached: nil
     }
 
@@ -982,7 +979,6 @@ defmodule FermixCore.Coding.JournalTest do
       owner: "owner",
       opts: [registry: registry],
       trace: Telemetry.metadata(ctx.claim),
-      scratch: nil,
       attached: nil,
       store: self(),
       repo: self()

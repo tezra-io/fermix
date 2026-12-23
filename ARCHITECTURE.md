@@ -1792,9 +1792,8 @@ session, and only the sign-in alert (`Coding.Store.LoginStatus`) names the
 current account. A sign-out keeps the source and its sessions listed and
 watched and refuses only a turn; only `not_permitted` removes a source. A
 sign-in change re-checks the CLI without pausing anything, and every
-check, options read, Send and review records what it found
-(`{:login, ...}`), so a switch in Claude Code's macOS keychain moves the
-alert too. Private project
+check, options read and Send records what it found (`{:login, ...}`), so
+a switch in Claude Code's macOS keychain moves the alert too. Private project
 summaries recheck their recipients on each provider attempt. The capability's
 `private_result?` flag excludes that content from telemetry and compaction.
 

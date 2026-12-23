@@ -107,7 +107,7 @@ defmodule FermixCore.Harness.VendorConfig do
   end
 
   @doc """
-  A Code review must bind whole, readable files inside the approved checkout.
+  A settings review must bind whole, readable files inside the approved checkout.
   A size marker or a partial tree cannot identify the changes being accepted.
   """
   @spec project(String.t(), String.t() | [String.t()]) :: {:ok, fingerprint()} | {:error, atom()}

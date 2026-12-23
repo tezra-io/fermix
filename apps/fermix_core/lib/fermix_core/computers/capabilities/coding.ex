@@ -16,7 +16,7 @@ defmodule FermixCore.Computers.Capabilities.Coding do
   # The requests that may ask the coding CLI for its account and settings.
   @asking Protocol.subset!(
             ~w(coding_continue coding_check coding_refresh coding_options coding_permission
-               coding_turn coding_review_options coding_review_preview)
+               coding_turn)
           )
   @labels %{
     "read" => "read Code sessions",

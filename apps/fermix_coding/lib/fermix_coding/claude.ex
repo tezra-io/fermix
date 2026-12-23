@@ -68,7 +68,6 @@ defmodule FermixCoding.Claude do
       model: spec["expected_model"],
       pending: %{},
       stopped: false,
-      review: spec["review"] == true,
       helpers: %{},
       tasks: %{},
       agents: %{},
@@ -241,7 +240,7 @@ defmodule FermixCoding.Claude do
         %{"type" => "system", "subtype" => "init", "session_id" => id, "cwd" => dir} = m
       )
       when id == s.id and in_place(s, dir) do
-    case unfit(s, m) || unreviewed(s, m) do
+    case unfit(s, m) do
       nil ->
         event = %{"type" => "started", "native_turn" => s.turn, "model" => m["model"]}
         {:ok, %{s | stage: :running, placed: true}, [{:event, event}]}
@@ -296,9 +295,8 @@ defmodule FermixCoding.Claude do
     do: Driver.refused(:binding_mismatch, "init for another folder in stage #{stage}")
 
   def native(%{stage: stage} = s, %{"type" => "control_request"} = request)
-      when stage in [:running, :held] do
-    if s.review, do: {:error, :permission_denied}, else: Approvals.receive_request(s, request)
-  end
+      when stage in [:running, :held],
+      do: Approvals.receive_request(s, request)
 
   def native(_, %{"type" => "control_request"}), do: {:error, :unsupported_decision}
 
@@ -484,11 +482,6 @@ defmodule FermixCoding.Claude do
     end
   end
 
-  # A review's turn offers no tool and no MCP server.
-  defp unreviewed(%{review: false}, _m), do: nil
-  defp unreviewed(_s, %{"tools" => [], "mcp_servers" => []}), do: nil
-  defp unreviewed(_s, _m), do: {:review_not_isolated, "tools offered in a review"}
-
   # Both modes in Fermix's words, a mode it has no word for as reported.
   defp modes(asked, reported),
     do:
@@ -557,9 +550,7 @@ defmodule FermixCoding.Claude do
   # its own that can outlast a short turn and holds up no send, so the
   # session rests while it is made.
   defp quiet?(s),
-    do:
-      s.tasks == %{} and s.pending == %{} and not s.stopped and not s.review and
-        not unnamed?(s)
+    do: s.tasks == %{} and s.pending == %{} and not s.stopped and not unnamed?(s)
 
   defp rest(s, usage) do
     done = {:event, %{"type" => "result", "outcome" => "completed", "idle" => true}}

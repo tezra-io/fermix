@@ -115,7 +115,6 @@ defmodule FermixCore.Coding.SpecTest do
         {:folder, _, "f1"} -> {:error, @fault}
       end)
 
-    assert Spec.verify(s, @spec_row) == {:error, @fault}
     assert Spec.instruction(s, build(), "Implement this.") == {:error, @fault}
   end
 

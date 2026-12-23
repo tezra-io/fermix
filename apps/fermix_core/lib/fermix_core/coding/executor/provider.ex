@@ -81,7 +81,7 @@ defmodule FermixCore.Coding.Executor.Provider do
     case CodexRPC.open(exe, session) do
       {:ok, conn} ->
         try do
-          codex_info(conn, %{task | cwd: Keyword.get(opts, :probe_dir, task.cwd)})
+          codex_info(conn, task)
         after
           CodexRPC.close(conn)
         end

@@ -49,7 +49,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   # without it never reads: floor 0. 28 marks when Fermix last closed the
   # process it ran a session on, two columns with no default that an engine
   # without them never reads, which reads what that process wrote last as
-  # another app's as before: floor 0.
+  # another app's as before: floor 0. 29 drops the review children and their
+  # table; an engine without it asks for the table it dropped: floor 29.
   @migrations [
     {2, 2, &Schema.device/0},
     {3, 0, &Schema.catalog/0},
@@ -77,7 +78,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     {25, 0, &Schema.git_state/0},
     {26, 26, &Schema.any_account/0},
     {27, 0, &Schema.ultracode/0},
-    {28, 0, &Schema.closing_marks/0}
+    {28, 0, &Schema.closing_marks/0},
+    {29, 29, &Schema.drop_reviews/0}
   ]
   @schema_version elem(List.last(@migrations), 0)
   @floors Map.new([{1, 0} | Enum.map(@migrations, fn {v, floor, _ddl} -> {v, floor} end)])

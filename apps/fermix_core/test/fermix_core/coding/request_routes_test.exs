@@ -32,7 +32,6 @@ defmodule FermixCore.Coding.RequestRoutesTest do
     },
     "home/requests.ex" => %{repeated: :repeat, selecting: :select},
     "executor.ex" => %{
-      review_requests: nil,
       config_requests: nil,
       spec_requests: nil,
       controls: nil
@@ -82,7 +81,6 @@ defmodule FermixCore.Coding.RequestRoutesTest do
     "coding_dictation_finish" => {:home, []},
     "coding_events" => {:home, [:home]},
     "coding_files" => {:executor, []},
-    "coding_findings" => {:executor, []},
     "coding_folders" => {:executor, []},
     "coding_forget" => {:executor, [:index]},
     "coding_grant" => {:home, [:refresh, :project]},
@@ -109,9 +107,6 @@ defmodule FermixCore.Coding.RequestRoutesTest do
     "coding_read" => {:home, [:home, :repeat]},
     "coding_refresh" => {:executor, []},
     "coding_release" => {:executor, []},
-    "coding_review_evidence" => {:executor, []},
-    "coding_review_options" => {:executor, []},
-    "coding_review_preview" => {:executor, []},
     "coding_rule_preview" => {:executor, [:repeat]},
     "coding_spec_files" => {:executor, []},
     "coding_spec_read" => {:executor, []},

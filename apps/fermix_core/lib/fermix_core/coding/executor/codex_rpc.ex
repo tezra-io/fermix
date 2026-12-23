@@ -5,7 +5,6 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
   """
   alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.Probe
-  alias FermixCore.Coding.Executor.ReviewPolicy
   alias FermixCore.Coding.Executor.WorkerManager
 
   @client %{name: "fermix", title: "Fermix", version: "1"}
@@ -51,12 +50,7 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
     limit = Keyword.fetch!(opts, :timeout_ms)
 
     with {:ok, spec} <-
-           Native.setup(
-             "codex",
-             exe,
-             ["app-server", "--listen", "stdio://"] ++ ReviewPolicy.flags(opts),
-             opts
-           ),
+           Native.setup("codex", exe, ["app-server", "--listen", "stdio://"], opts),
          {:ok, stream} <-
            WorkerManager.start(
              %{spec | mode: "account", max_output_bytes: 16_777_216, timeout_ms: limit},

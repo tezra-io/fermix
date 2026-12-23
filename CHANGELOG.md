@@ -72,8 +72,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   must have, and an engine without it refuses the store by name and changes
   nothing in it. This is the first floor-aware release: rolling back below it
   is not supported.
-- **Code raises the coding store's floor to 2 and the settings generation to
-  2.** Code moves the one-shot runs into the machine ledger in
+- **Code raises the coding store's floor, and the settings generation to 2.**
+  Code moves the one-shot runs into the machine ledger in
   `device/coding.db`, and writes `code_briefs` in `[fermix_core.harness]` and
   `coding` in `[fermix_core.computer]` of `machine.toml`. The oldest release a
   home that ran Code can go back to is the first floor-aware release, which

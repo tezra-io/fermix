@@ -39,7 +39,6 @@ defmodule FermixCore.Coding.LiveLogTest do
     refusals = [
       {"incompatible", "model a asked, b reported"},
       {"binding_mismatch", "init for another folder in stage opening"},
-      {"review_not_isolated", "tools offered in a review"},
       {"unexpected_turn", "init in stage running"}
     ]
 

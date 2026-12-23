@@ -12,7 +12,6 @@ defmodule FermixCore.Coding.Executor.Options do
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.Permissions
   alias FermixCore.Coding.Executor.Provider
-  alias FermixCore.Coding.Executor.ReviewPolicy
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.ModelLabels
   alias FermixCore.Harness.MachineStore
@@ -51,9 +50,9 @@ defmodule FermixCore.Coding.Executor.Options do
     end
   end
 
-  @doc "Continue after an offered, policy-bound model handle. A different inventory invalidates the page."
-  @spec page(map(), String.t() | nil) :: {:ok, map()} | {:error, atom()}
-  def page(%{models: models} = view, cursor) when is_list(models) do
+  # Continue after an offered, policy-bound model handle. A different
+  # inventory invalidates the page.
+  defp page(%{models: models} = view, cursor) when is_list(models) do
     with {:ok, rest} <- start(models, cursor) do
       size = byte_size(Jason.encode!(%{view | models: []}))
       {rows, _} = Enum.reduce_while(Enum.take(rest, 50), {[], size}, &budget/2)
@@ -80,64 +79,6 @@ defmodule FermixCore.Coding.Executor.Options do
   defp finish_page(view, rest, rows) do
     next = if length(rest) > length(rows), do: hd(rows).id
     {:ok, Map.merge(view, %{models: Enum.reverse(rows), next_cursor: next})}
-  end
-
-  @spec reviewer(map(), map(), map()) :: {:ok, map()} | {:error, term()}
-  def reviewer(s, task, req) when is_map(s) and is_map(task) and is_map(req) do
-    opts = vendor_opts(s)
-
-    with {:ok, policy} <- ReviewPolicy.settings(req["agent"], opts),
-         {:ok, folder} <- catalog(s, {:folder, s, task.folder_id}) do
-      target =
-        Map.merge(task, %{
-          agent: req["agent"],
-          folder_revision: folder.revision,
-          native_id: nil,
-          model_provider: nil,
-          model: nil,
-          effective: nil,
-          review_policy: policy
-        })
-
-      with {:ok, info} <- ReviewPolicy.isolated(policy, opts, &inspect_reviewer(s, target, &1)),
-           do: {:ok, Map.put(info, :session_models, session_models(info, task, req["agent"]))}
-    end
-  end
-
-  # The rows that run the model the session itself runs, by their handles: it
-  # would review its own work. A session names a model whole, while a row can
-  # name it by an alias.
-  defp session_models(%{host: host, view: view}, %{agent: agent, model: model}, agent)
-       when is_binary(model) do
-    for row <- host.models, runs?(row, [model]), do: elem(model(view.policy_revision, row), 0)
-  end
-
-  defp session_models(_info, _task, _reviewer), do: []
-
-  defp inspect_reviewer(s, target, safe) do
-    scoped = %{s | opts: Keyword.put(s.opts, :vendor_opts, safe)}
-
-    with {:ok, info} <- look(scoped, target),
-         do: {:ok, Map.merge(info, %{policy: target.review_policy, target: target})}
-  end
-
-  @spec review_program(map(), map(), map()) :: {:ok, map()} | {:error, term()}
-  def review_program(s, info, req) when is_map(s) and is_map(info) and is_map(req) do
-    with :ok <- fresh(info.view, req),
-         {:ok, model, effort} <- selection(info, req),
-         :ok <- eligible(info.host, info.policy.permissions, model) do
-      fields = %{
-        permissions: info.policy.permissions,
-        model: model,
-        effort: effort,
-        mode_id: "review"
-      }
-
-      with {:ok, plan} <- Provider.plan(info.target, info.host, fields, vendor_opts(s)) do
-        flags = ReviewPolicy.launch_flags(info.policy, info.host[:ultracode])
-        {:ok, Map.merge(plan, %{argv: plan.argv ++ flags, review: true, steer: false, note: nil})}
-      end
-    end
   end
 
   @spec save(map(), map()) :: {:ok, map()} | {:error, term()}
@@ -311,10 +252,10 @@ defmodule FermixCore.Coding.Executor.Options do
   defp refusal(:missing), do: :cli_unavailable
   defp refusal(state), do: state
 
-  # The model list read here, for every options page, Send and review,
-  # records its names (`Store.ModelLabels`) before anything reads them, so
-  # every page after names those models in the CLI's own words. Sessions
-  # whose rows that changed are read again by the apps showing the list.
+  # The model list read here, for every options page and Send, records its
+  # names (`Store.ModelLabels`) before anything reads them, so every page
+  # after names those models in the CLI's own words. Sessions whose rows
+  # that changed are read again by the apps showing the list.
   defp look(s, t) do
     with :ok <- ConfigReview.before_launch(s, t),
          {:ok, files} <- VendorConfig.project(t.root, t.cwd),
@@ -362,7 +303,6 @@ defmodule FermixCore.Coding.Executor.Options do
         requirements: host[:requirements],
         models: host.models,
         ultracode: host[:ultracode],
-        review: get_in(t, [:review_policy, :digest]),
         preference: rev,
         session: t.native_id || t[:fork_of],
         task_revision: t[:revision],

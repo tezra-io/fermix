@@ -315,10 +315,10 @@ priced at the standard rate.
 
 The existing harness lifecycle brackets every accepted Code turn with
 `rail = "code"` and a unique `harness_code_<turn_id>` session. Its
-`origin_kind` is `interactive` or `review`. A review has its own root.
-A terminal owner failure closes the root with a safe failure class. A
-pending decision can span days. Opik closes these roots on a terminal
-bookend or shutdown, independently of the ordinary idle sweep.
+`origin_kind` is `interactive`. A terminal owner failure closes the root
+with a safe failure class. A pending decision can span days. Opik closes
+these roots on a terminal bookend or shutdown, independently of the
+ordinary idle sweep.
 
 Never attach prompts, replies, paths, decisions, sign-in challenges,
 credentials or native stream content, including when capture is on.

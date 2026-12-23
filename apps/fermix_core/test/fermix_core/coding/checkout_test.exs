@@ -1,11 +1,10 @@
 defmodule FermixCore.Coding.CheckoutTest do
   # A repository with no commit, or a folder outside Git, has no commit to
-  # compare with. A repository Git cannot read is that fault: never "no
-  # commit", and never evidence that is merely unavailable.
+  # compare with. A repository Git cannot read is that fault, never "no
+  # commit".
   use ExUnit.Case, async: true
 
   alias FermixCore.Coding.Executor.Checkout
-  alias FermixCore.Coding.Executor.Files
   alias FermixCore.CommandRunner
   alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.SafeRm
@@ -51,25 +50,6 @@ defmodule FermixCore.Coding.CheckoutTest do
     assert File.ls(marks) == {:ok, []}
     soon = [{:deadline, System.monotonic_time(:millisecond) + 300} | opts]
     assert Checkout.head(repo, soon) == {:error, :executor_timeout}
-  end
-
-  test "a file's evidence names a Git fault as Git's; only a file it cannot review is unavailable",
-       ctx do
-    repo = folder(ctx, "repo")
-    git(repo, ~w(init -q))
-    commit(repo, "notes.txt", "The retry waits.\n")
-    commit(repo, "sample.bin", <<0, 159, 146, 150>>)
-    {:ok, base} = Checkout.head(repo)
-    t = %{root: repo, cwd: repo}
-    notes = working(repo, "notes.txt", "The retry waits twice.\n")
-
-    assert {:ok, %{unstaged: true, staged: false}} = Checkout.evidence(t, notes, base)
-
-    assert Checkout.evidence(t, working(repo, "sample.bin", <<0, 1>>), base) ==
-             {:error, :evidence_unavailable}
-
-    unreadable(repo)
-    assert Checkout.evidence(t, notes, base) == {:error, :invalid_git_directory}
   end
 
   test "a committed version names a Git fault as Git's; only a name Git cannot take is not compared",
@@ -140,11 +120,6 @@ defmodule FermixCore.Coding.CheckoutTest do
     File.write!(Path.join(dir, name), bytes)
     git(dir, ["add", "--", name])
     git(dir, ~w(-c user.name=Fixture -c user.email=fixture@example.test commit -q -m) ++ [name])
-  end
-
-  defp working(dir, name, bytes) do
-    File.write!(Path.join(dir, name), bytes)
-    %{relative: name, bytes: bytes, sha256: Files.sha256(bytes), size: byte_size(bytes)}
   end
 
   # Git can no longer read the repository's metadata; the folder stays.

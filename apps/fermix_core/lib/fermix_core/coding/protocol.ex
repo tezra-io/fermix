@@ -15,7 +15,6 @@ defmodule FermixCore.Coding.Protocol do
   @version 1
   @line_bytes 1_048_576
   @item_bytes 700_000
-  @attaching ~w(start build continue fork)
   @id ~r/\A[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}\z/
   @schema Path.expand("../../../priv/companion/coding.schema.json", __DIR__)
   @external_resource @schema
@@ -94,10 +93,10 @@ defmodule FermixCore.Coding.Protocol do
   # worker's word for its own exit (`FermixCoding.Wire.reasons/0`), and the
   # engine's own words below. A reason outside them is `operation_failed`.
   @engine_failures ~w(owner_stop engine_stopped access_revoked access_changed folder_unreadable stale_spec binding_mismatch
-                      stale_preview invalid_finding open_failed handshake_timeout invalid_event
-                      answer_unconfirmed resume_unconfirmed review_too_large review_not_isolated
-                      too_many_decisions pending_decision stop_unconfirmed worker_lost
-                      transport_timeout worker_unavailable store_unavailable operation_failed)
+                      open_failed handshake_timeout invalid_event answer_unconfirmed
+                      resume_unconfirmed too_many_decisions pending_decision stop_unconfirmed
+                      worker_lost transport_timeout worker_unavailable store_unavailable
+                      operation_failed)
   @failures Enum.uniq(
               FermixCoding.Wire.failures() ++ FermixCoding.Wire.reasons() ++ @engine_failures
             )
@@ -227,8 +226,6 @@ defmodule FermixCore.Coding.Protocol do
       "Too many requests are waiting for an answer. Check the native session.",
     "input_failed" =>
       "The coding agent could not receive the prompt. Check the session before retrying.",
-    "invalid_finding" =>
-      "The selected review findings changed. Reopen the review before sending.",
     "worker_lost" =>
       "Fermix lost contact with the coding worker. Check the native session before continuing.",
     "stop_unconfirmed" => "Fermix could not confirm the stop. Check the original computer.",
@@ -267,11 +264,6 @@ defmodule FermixCore.Coding.Protocol do
     "unsupported_decision" => "This request needs attention in the provider’s own interface.",
     "pending_decision" =>
       "The provider stopped with an unanswered request. Check the native history.",
-    "review_not_isolated" =>
-      "Review stopped because the requested read-only scope could not be verified.",
-    "review_too_large" =>
-      "The review exceeded its output limit. Select a smaller set of changes.",
-    "permission_denied" => "The requested operation is outside this session’s permissions.",
     "incompatible" =>
       "The CLI did not confirm the chosen model or settings. Refresh the session options.",
     "unexpected_turn" =>
@@ -434,11 +426,6 @@ defmodule FermixCore.Coding.Protocol do
     "git_unavailable" => "Git is not available on that computer. Install it to see changes.",
     "diff_unavailable" =>
       "That computer could not compare these changes. Check the checkout there.",
-    "evidence_unavailable" =>
-      "That computer could not collect the changes to review. Check the checkout there.",
-    "evidence_too_large" => "These changes are too large to review here. Select fewer of them.",
-    "sensitive_evidence" =>
-      "These changes include files Code never sends for review, such as secrets. Leave them out.",
     "file_changed" => "This file changed since it was opened. Open it again.",
     "file_too_large" => "This file is too large to show here. Open it on that computer.",
     "unsupported_format" => "This file cannot be shown here. Open it on that computer.",
@@ -446,16 +433,9 @@ defmodule FermixCore.Coding.Protocol do
       "This change cannot be shown here, such as a submodule or a link. Check it on that computer.",
     "expired_blob" => "This preview expired. Open the file again.",
     "wrong_digest" => "This file is not the one the preview opened. Open it again.",
-    "stale_preview" => "The changes moved since this preview. Open the preview again.",
-    "expired_preview" => "This review preview expired. Open it again before sending.",
-    "preview_unavailable" =>
-      "That computer could not prepare this preview. Check the checkout there.",
     "output_changed" => "This output changed since it was opened. Open it again.",
     "item_too_large" =>
       "This history item is too large to show here. Open the session on that computer.",
-    "review_unavailable" =>
-      "Review is not available for this session now. Check the session and its agents.",
-    "unknown_review" => "That computer no longer knows this review. Start it again.",
     "spec_too_large" => "This specification is too large to approve here. Shorten it first.",
     "invalid_spec" => "This specification cannot be read. Check the file on that computer.",
     "invalid_model" => "This model is not one this session offers. Review the choices.",
@@ -613,19 +593,6 @@ defmodule FermixCore.Coding.Protocol do
 
   @doc "Check the closed vocabulary before looking up any handle or touching a store."
   @spec validate(term()) :: :ok | {:error, atom()}
-  # Files on a turn that sends no message are answered, not a broken
-  # request: the home refuses them (`Attachments.admit/2`).
-  def validate(%{"type" => "coding_turn", "intent" => intent, "attach_ids" => ids} = request)
-      when intent not in @attaching do
-    with :ok <- validate(Map.delete(request, "attach_ids")),
-         true <- valid?({"attach_ids", ids}) do
-      :ok
-    else
-      false -> {:error, :invalid_field}
-      error -> error
-    end
-  end
-
   def validate(%{"coding_v" => @version, "type" => type} = request) do
     case Map.fetch(@commands, {type, request["intent"]}) do
       :error -> {:error, :unknown_operation}
@@ -749,26 +716,11 @@ defmodule FermixCore.Coding.Protocol do
       is_binary(value) and byte_size(value) in 1..256 and String.valid?(value) and
         not String.contains?(value, <<0>>)
 
-  defp valid?({"finding_ids", ids}) when is_list(ids) and length(ids) in 1..16,
-    do: Enum.uniq(ids) == ids and Enum.all?(ids, &(is_binary(&1) and Regex.match?(@id, &1)))
-
-  defp valid?({"finding_ids", _}), do: false
-
-  defp valid?({"files", ids}) when is_list(ids) and length(ids) in 1..8,
-    do: Enum.uniq(ids) == ids and Enum.all?(ids, &valid?({"file_id", &1}))
-
-  defp valid?({"files", _}), do: false
-
   # Count and repeats are the home's checks, answered with a sentence.
   defp valid?({"attach_ids", ids}) when is_list(ids) and length(ids) in 1..64,
     do: Enum.all?(ids, &(is_binary(&1) and Companion.attach_id?(&1)))
 
   defp valid?({"attach_ids", _}), do: false
-
-  defp valid?({key, value}) when key in ["constraints", "test_excerpt"],
-    do:
-      is_binary(value) and byte_size(value) in 1..4096 and String.valid?(value) and
-        not String.contains?(value, <<0>>)
 
   defp valid?({"view", value}), do: value in ~w(file diff output)
 
