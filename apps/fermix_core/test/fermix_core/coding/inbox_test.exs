@@ -141,6 +141,13 @@ defmodule FermixCore.Coding.InboxTest do
     assert {:ok, []} = home(p, {:read, p, before + 1, nil})
   end
 
+  test "a computer whose clock runs ahead leads no list", %{p: p} do
+    before = now()
+    publish(p, 1, task: "cellar", turn: "t1", at: before + 9_000)
+    assert %{at: at} = only(p)
+    assert at in before..now()
+  end
+
   test "changes name each changed session once, and each that holds nothing", %{p: p} do
     publish(p, 1, task: "orchard", turn: "t1")
     publish(p, 2, task: "cellar", turn: "t2")

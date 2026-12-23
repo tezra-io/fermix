@@ -3141,7 +3141,8 @@ alone. The inbox stays readable while the computer is away.
 - `at`, in Unix seconds, and `agent` come from the computer that ran the turn:
   when the turn ended, the question came or the sign-in was found missing. A
   result that is corrected later is unseen again under a higher `revision`,
-  and keeps its turn's end.
+  and keeps its turn's end. A time ahead of the home's own clock counts as when
+  the home heard of it, so a computer whose clock runs ahead leads no list.
 - `unread` counts the session's results the owner has not seen, zero while
   only a question or a sign-in waits. It equals the `unread_count` of the
   session's row.

@@ -122,7 +122,7 @@ defmodule FermixCore.Memory.Repo.CodingNotices do
   defp insert(conn, id, e, outcome, held) do
     sql = """
     INSERT INTO coding_notices(notice_id,owner,home,executor_id,task_id,turn_id,subject,
-      kind,revision,agent,at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,unixepoch())
+      kind,revision,agent,at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,MIN(?,unixepoch()),unixepoch())
     ON CONFLICT(owner,home,executor_id,task_id,turn_id,subject) DO UPDATE SET
       kind=excluded.kind,revision=excluded.revision,updated_at=unixepoch()
     WHERE coding_notices.kind='unknown' AND excluded.revision>coding_notices.revision
