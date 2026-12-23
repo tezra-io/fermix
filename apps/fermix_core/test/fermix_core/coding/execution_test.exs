@@ -2623,8 +2623,8 @@ defmodule FermixCore.Coding.ExecutionTest do
     page = {:catalog, {:page, source, [record], nil, :complete}}
     assert {:ok, 1} = MachineStore.operation(page, server: ctx.store)
     # The tail's timer never fires: its tick is delivered here.
-    opts = [vendor_opts: [claude_config_dir: profile], every_ms: :timer.hours(1)]
-    s = %{s | opts: Keyword.merge(s.opts, opts)}
+    vendor = [claude_config_dir: profile, every_ms: :timer.hours(1)]
+    s = %{s | opts: Keyword.put(s.opts, :vendor_opts, vendor)}
     assert {:ok, %{"rows" => [%{"task_id" => id}]}} = Service.call(s, request(s, "list"))
     assert %{"tail" => true} = detail(s, id)
     key = {:tail, s.home, s.executor_id, s.owner, s.actor, s.stream, id}
