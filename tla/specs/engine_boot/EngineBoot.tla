@@ -126,7 +126,7 @@
 (* engine's worker, or the end of a process.                               *)
 (***************************************************************************)
 
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/supervisor.ex @ 96442c52115a
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/supervisor.ex @ b04c68b7274b
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/restart_guard.ex @ 5b2b93ad02df
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex#init,handle_continue @ 117cb149d2d0
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/turn.ex#recover,recover_row @ 9e36724211e6

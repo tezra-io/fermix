@@ -27,10 +27,10 @@
 (* Multiple devices, lock screens and provider outcomes are outside this   *)
 (* model. The execution journal, protocol and relay have separate tests.   *)
 (***************************************************************************)
-\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_delivery.ex @ 4a70dd62e82c
-\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_notices.ex @ 47c45c6d882b
-\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_inbox.ex @ 000000000000
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/schema.ex#notifications,deferral_columns,inbox @ 95472554b7af
+\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_delivery.ex @ 509861f778ed
+\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_notices.ex @ 78c6648bc32e
+\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_inbox.ex @ 5816d75e378f
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/schema.ex#notifications,deferral_columns,inbox @ 5bbdf44c0bbe
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/home/alert.ex @ 2c48f2ce7384
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/code_dispatcher.ex @ 44c62a898f21
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push.ex#notify_code,pairing,deliver_code,code_apns,routes @ 3a10a3546959
