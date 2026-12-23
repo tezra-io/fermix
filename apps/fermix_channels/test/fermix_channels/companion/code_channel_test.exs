@@ -61,7 +61,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       SafeRm.rm_rf!(home)
     end)
 
-    store = CodingStore.start!()
+    store = CodingStore.start!(if at = ctx[:clock], do: [clock: fn -> at end], else: [])
 
     repo =
       start_supervised!(
@@ -1161,6 +1161,8 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     assert {:error, :closed} = :gen_tcp.recv(ctx.socket, 0, 10_000)
   end
 
+  # A cursor holds the second it was read in, so two are the same only within one.
+  @tag clock: 1_800_000_000
   test "an active list receives only changed rows and resumes with the same cursor", ctx do
     assert %{"targets" => [target], "action_window" => window} = hello(ctx)
     host = target["executor_id"]
