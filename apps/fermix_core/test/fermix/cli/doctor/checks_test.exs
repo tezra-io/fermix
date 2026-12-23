@@ -4683,12 +4683,12 @@ defmodule Fermix.CLI.Doctor.ChecksTest do
   # M38 §9.3, §11.3: one answer to package ownership, shared with `fermix
   # upgrade`, so the row and the refusal can never name different managers.
   describe "package_origin/1" do
-    test "a packaged engine is named before any filesystem query" do
+    test "a packaged engine is named with no ownership tool on the host" do
       result =
         Checks.package_origin(
           build_info: PackagedBuildInfo,
-          resolve_self: fn -> raise "the path must not be resolved" end,
-          cmd: fn _executable, _args -> raise "no ownership tool may be run" end
+          binary_path: "/usr/bin/fermix",
+          find_executable: fn _tool -> nil end
         )
 
       assert result.name == "package origin"
@@ -4696,6 +4696,23 @@ defmodule Fermix.CLI.Doctor.ChecksTest do
       assert result.detail =~ "this machine's package manager"
       assert result.detail =~ "sudo apt update"
       refute result.detail =~ "linux_package"
+    end
+
+    test "an engine from the Linux app's package names the app's updates and no command" do
+      result =
+        Checks.package_origin(
+          build_info: PackagedBuildInfo,
+          binary_path: "/usr/bin/fermix",
+          find_executable: fn tool -> if tool == "dpkg", do: "/usr/bin/dpkg" end,
+          cmd: fn "/usr/bin/dpkg", ["-S", "/usr/bin/fermix"] ->
+            {"fermix-desktop: /usr/bin/fermix", 0}
+          end
+        )
+
+      assert result.status == :ok
+
+      assert result.detail ==
+               "the Fermix app's package owns this binary; update it in Settings > Updates in the Fermix app"
     end
 
     test "a host package database that owns the binary is reported with its command" do

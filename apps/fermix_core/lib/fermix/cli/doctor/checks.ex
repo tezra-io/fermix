@@ -280,6 +280,10 @@ defmodule Fermix.CLI.Doctor.Checks do
     |> package_origin_result()
   end
 
+  defp package_origin_result({:managed, :linux_app, hint}) do
+    ok("package origin", "the Fermix app's package owns this binary; update it in #{hint}")
+  end
+
   defp package_origin_result({:managed, name, hint}) do
     ok("package origin", "#{package_owner(name)} owns this binary; update it with #{hint}")
   end

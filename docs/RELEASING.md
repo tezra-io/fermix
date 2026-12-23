@@ -673,8 +673,9 @@ The release table names each release's format in a `home_format
 one needs its own, or the server refuses the table and installs nothing.
 
 **The version rule, and what it costs.** Neither package may carry a Debian
-revision or an rpm epoch, because `fermix-desktop` pins `Depends: fermix (= <v>)`
-and `Requires: fermix = <v>` and the two spellings must mean the same thing. The
+revision or an rpm epoch, because `fermix-desktop`, which carries the engine
+itself, declares `Provides: fermix (= <v>)` beside its conflict with `fermix`,
+and a version must mean the same thing in both package families. The
 build script refuses a version containing `-` or `:` before it builds anything,
 so **a prerelease tag produces no packages at all**. One consequence is worth
 stating: nFPM's rpm packager defaults an empty `release` to `1`, so the rpm is
