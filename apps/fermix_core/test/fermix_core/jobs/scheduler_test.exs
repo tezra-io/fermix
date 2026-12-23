@@ -2737,7 +2737,7 @@ defmodule FermixCore.Jobs.SchedulerTest do
     } do
       stalling =
         start_supervised!(
-          {FermixTestSupport.StalledRepo, forward_to: repo, stall: [:get_job_run]}
+          {FermixTestSupport.StalledRepo, forward_to: repo, stall: [:get_job_run], notify: self()}
         )
 
       assert {:ok, job} =
@@ -2746,32 +2746,33 @@ defmodule FermixCore.Jobs.SchedulerTest do
                    created_by_trust: "operator",
                    name: "Crashy Check",
                    schedule: "every 15 minutes",
-                   task_prompt: "Crash during the fake runner."
+                   task_prompt: "Wait for the fake runner to be killed."
                  },
                  repo: repo,
                  now: ~U[2026-05-02 14:00:00Z]
                )
 
-      {{scheduler, pid}, log} =
-        with_log(fn ->
-          # Forwarded requests share this budget, so it leaves room for a slow
-          # but answering Repo; only the stalled lookup spends all of it.
-          scheduler =
-            start_scheduler(stalling, runner_supervisor,
-              runner_module: CrashingRunner,
-              repo_timeout_ms: 1_000
-            )
+      scheduler = start_scheduler(stalling, runner_supervisor, runner_module: LiveRunner)
+      pid = Process.whereis(scheduler)
+      assert :ok = Scheduler.tick(scheduler, now: ~U[2026-05-02 14:15:00Z])
+      assert_receive {:job_runner, :started, run_id, job_id}
+      assert job_id == job.id
 
-          pid = Process.whereis(scheduler)
-          assert :ok = Scheduler.tick(scheduler, now: ~U[2026-05-02 14:15:00Z])
-          # The monitor leaves state only once the :DOWN handler has returned.
-          assert eventually(fn -> map_size(:sys.get_state(scheduler).run_monitors) == 0 end)
-          {scheduler, pid}
+      # The claim had the Repo's own budget, however slow the machine. Only the
+      # lookup that is never answered runs out of this one.
+      _state = :sys.replace_state(scheduler, &put_in(&1.repo_opts[:timeout], 50))
+      [{_id, runner, _type, _modules}] = DynamicSupervisor.which_children(runner_supervisor)
+
+      log =
+        capture_log(fn ->
+          Process.exit(runner, :kill)
+          assert_receive {:stalled, :get_job_run}
+          # Answered once the :DOWN handler that made the lookup has returned.
+          assert :sys.get_state(scheduler).run_monitors == %{}
         end)
 
       assert Process.whereis(scheduler) == pid
-      assert {:ok, [run]} = Repo.list_job_runs(%{job_id: job.id}, server: repo)
-      assert log =~ "Scheduled job #{job.id} run #{run.id} crash lookup failed: :repo_timeout"
+      assert log =~ "Scheduled job #{job.id} run #{run_id} crash lookup failed: :repo_timeout"
     end
   end
 end
