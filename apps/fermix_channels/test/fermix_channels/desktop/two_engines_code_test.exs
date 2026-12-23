@@ -586,14 +586,27 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     assert {:ok, _, %{unavailable: [%{reason: :executor_unavailable, executor_id: ^id}]}} =
              Service.open(ctx.identity, opts)
 
-    unheard =
-      Keyword.put(ctx.opts, :computers, fn -> {:ok, [%{peer | offers: [], executor_id: nil}]} end)
+    # A connection opened meanwhile has no way to it, and is told why, never
+    # that its sessions are another computer's.
+    off = %{id: "coding", state: :off, detail: nil}
+    away = &Keyword.put(ctx.opts, :computers, fn -> {:ok, [Map.merge(peer, &1)]} end)
+
+    for {now, why} <- [
+          {%{offers: []}, :executor_unavailable},
+          {%{offers: [off]}, :link_denied},
+          {%{standing: :settings_only}, :update_required},
+          {%{offers: [], executor_id: nil}, :wrong_executor}
+        ] do
+      assert {:ok, blind, _} = Service.open(ctx.identity, away.(now))
+      assert {:error, ^why} = Service.call(blind, read)
+    end
+
+    unheard = away.(%{offers: [], executor_id: nil})
 
     assert {:ok, _, %{unavailable: [entry]}} = Service.open(ctx.identity, unheard)
     refute is_map_key(entry, :executor_id)
 
     # An older pairing of that computer, and one that claims the home's own.
-    off = %{id: "coding", state: :off, detail: nil}
     old = %{peer | device_id: "old", name: "old", offers: [off]}
     claim = %{old | device_id: "claim", name: "claim", executor_id: scope.local_id}
     claimed = Keyword.put(ctx.opts, :computers, fn -> {:ok, [peer, old, claim]} end)

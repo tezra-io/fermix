@@ -133,9 +133,28 @@ defmodule FermixCore.Coding.Home.Route do
          {:ok, %{binding_revision: ^rev, executor_id: ^id} = t} <- advertised(peer) do
       {:ok, bind(scope, peer, t)}
     else
-      :error -> {:error, :wrong_executor}
+      :error -> {:error, unrouted(scope, id)}
       {:ok, _} -> {:error, :stale_binding}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # An app can ask a computer it holds while that one has no route, between a
+  # reconnect and its first offer for one: it is told why, as `unavailable` does.
+  defp unrouted(scope, id) do
+    case computers(scope) do
+      {:ok, all} -> away(Enum.find(all, &(&1.executor_id == id)))
+      {:error, _reason} -> :executor_unavailable
+    end
+  end
+
+  defp away(nil), do: :wrong_executor
+
+  defp away(computer) do
+    case advertised(computer) do
+      {:error, reason} -> reason
+      # Offered since this connection last looked, or by two computers.
+      {:ok, _offer} -> :stale_binding
     end
   end
 

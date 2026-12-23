@@ -1801,6 +1801,9 @@ needs an update) last until someone changes that.
 could not read its list of linked computers, so that frame names none of them
 and says nothing of any. Any other reason names a store the home or that
 computer could not read.
+A request to such a computer answers that same `reason`, or `stale_binding`
+when it was offered again meanwhile, and says nothing of access. So does
+`wrong_executor`, for an `executor_id` that no linked computer goes by.
 The client suggests that target for an unbound draft only when ready.
 An explicit choice, a project destination or a saved preference wins.
 Never retarget work automatically.

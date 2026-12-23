@@ -475,8 +475,11 @@ defmodule FermixCore.Coding.ServiceTest do
     assert {:error, :unknown_field} =
              Service.call(scope, request(scope, "coding_list", %{"actor" => "owner"}))
 
-    assert {:error, :wrong_executor} =
-             Service.call(scope, request(scope, "coding_list", %{"executor_id" => "different"}))
+    different = request(scope, "coding_list", %{"executor_id" => "different"})
+    # With no list of computers to read, nothing says whose it is.
+    assert {:error, :executor_unavailable} = Service.call(scope, different)
+    alone = %{scope | opts: Keyword.put(scope.opts, :computers, fn -> {:ok, []} end)}
+    assert {:error, :wrong_executor} = Service.call(alone, different)
 
     assert {:error, :continue_required} = Service.call(scope, request(scope, "coding_list"))
     refute_received {:discovery, _}
