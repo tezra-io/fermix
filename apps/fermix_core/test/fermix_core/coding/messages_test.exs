@@ -92,6 +92,28 @@ defmodule FermixCore.Coding.MessagesTest do
     assert text =~ "The coding agent could not start."
   end
 
+  # A stop or a restart of Fermix is no word of the owner's, so what waited is
+  # read after it. A turn that began takes no second message by the same ID.
+  test "a message whose turn the engine stopped before it was read waits for another", ctx do
+    r = running(ctx, ctx.apples)
+    %{message_id: id} = send!(ctx, r, ctx.boats, "Is the hull done?", reply: true)
+    reader = running(ctx, ctx.boats, id)
+    change = settled(ctx, reader, "interrupted", %{failure: "engine_stopped"})
+    assert [%{state: "waiting", kind: "message", message_id: again}] = change.messages
+    assert again != id
+    assert row(ctx, ctx.apples).waiting_for == [%{task_id: ctx.boats, title: "Paint the boats"}]
+
+    # The next one is stopped before it is dispatched, which the next start settles.
+    {:ok, {:new, _}} = begin(ctx, ctx.boats, again)
+    ctx = restart!(ctx)
+
+    assert %{message_id: last, text: "Is the hull done?", standing: :idle} =
+             next(ctx, ctx.boats)
+
+    assert last not in [id, again]
+    assert next(ctx, ctx.apples) == nil
+  end
+
   test "a session is found by its ID or by a title only one has, and named when several do",
        ctx do
     r = running(ctx, ctx.apples)

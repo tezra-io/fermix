@@ -188,10 +188,10 @@ defmodule FermixCore.Coding.Store.Messages do
 
   @doc """
   What the end of a turn does to the messages it was given, inside the
-  transaction that settles it. One it never read waits again, unless it was
-  the turn's own first words, which no other turn can be started with: that
-  one is returned, but for a turn its owner stopped, whose first words wait too,
-  under an ID of their own again. `r.answers` holds what the turn said since it
+  transaction that settles it. One it never read waits again, but for the turn's
+  own first words, which are returned: a turn that fails on them would fail
+  again. Where the owner stopped the turn, or Fermix itself stopped, they wait
+  too, under a new ID, since a turn starts only once by one. `r.answers` holds what the turn said since it
   read each message, by its ID, so one it names counts as read though the store
   has yet to hear so. Each session that wanted an answer gets one message: that,
   or what happened instead.
@@ -645,11 +645,13 @@ defmodule FermixCore.Coding.Store.Messages do
     again = """
     UPDATE coding_messages SET state='waiting',read_turn=NULL,refusal='turn_ended',
       message_id=CASE message_id WHEN ?2 THEN ?3 ELSE message_id END
-    WHERE read_turn=?1 AND state='reading' AND (message_id!=?2 OR
+    WHERE read_turn=?1 AND state='reading' AND (message_id!=?2 OR ?4 IS 'engine_stopped' OR
       EXISTS (SELECT 1 FROM coding_turns WHERE turn_id=?1 AND stopped=1)) RETURNING #{@point}
     """
 
-    with {:ok, waiting} <- DB.query_all(conn, again, [r.turn_id, r.request_id, Protocol.id()]),
+    given = [r.turn_id, r.request_id, Protocol.id(), r[:failure]]
+
+    with {:ok, waiting} <- DB.query_all(conn, again, given),
          own = "read_turn=? AND state='reading'",
          {:ok, rows} <- close(conn, own, [r.turn_id], "turn_ended", now),
          {:ok, returned} <- returned(conn, rows, ending(result, r[:failure]), now),
