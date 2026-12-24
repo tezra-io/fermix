@@ -3,7 +3,8 @@ defmodule FermixCore.Coding.Executor.SessionDoor do
   Where Codex calls the tools Fermix gives a session (`SessionTools`). Codex
   takes a tool server only as an address it calls itself, so this listens on
   `127.0.0.1` alone, at whatever port is free, and serves
-  `SessionDoorRouter` and nothing else.
+  `SessionDoorRouter` and nothing else. It listens from the first Codex session
+  on (`open/1`), so a computer that runs none has nothing listening for it.
 
   A session's live owner takes a key of its own as its CLI starts (`admit/1`)
   and passes it to the CLI over its private pipe. Only the key's digest stays
@@ -54,9 +55,39 @@ defmodule FermixCore.Coding.Executor.SessionDoor do
     end
   end
 
-  @doc "Whether a Codex session opened now would reach the tools."
-  @spec open?(keyword()) :: boolean()
-  def open?(opts) when is_list(opts), do: match?(%{open: true}, published(registry(opts)))
+  @doc """
+  Whether a Codex session opened now reaches the tools. The first to ask has the
+  listener started.
+  """
+  @spec open(keyword()) :: boolean()
+  def open(opts) when is_list(opts) do
+    registry = registry(opts)
+
+    case published(registry) do
+      %{open: open} -> open
+      nil -> first(door(registry))
+    end
+  end
+
+  defp first(nil), do: false
+
+  defp first(door) do
+    GenServer.call(door, :open)
+  catch
+    :exit, reason ->
+      Logger.error("A Codex session starts without Fermix's tools: #{inspect(reason)}")
+      false
+  end
+
+  # This process, by the registry of the sessions it serves.
+  defp door(registry) do
+    with true <- there?(registry),
+         [{door, nil}] <- Registry.lookup(registry, :session_door) do
+      door
+    else
+      _none -> nil
+    end
+  end
 
   @doc """
   The door for the session the calling process owns, with a key that opens it
@@ -93,7 +124,7 @@ defmodule FermixCore.Coding.Executor.SessionDoor do
   defp registry(opts), do: Keyword.get(opts, :registry, FermixCore.Coding.Registry)
 
   defp published(registry) do
-    with true <- not is_nil(registry) and is_pid(Process.whereis(registry)),
+    with true <- there?(registry),
          {:ok, door} <- Registry.meta(registry, :session_door) do
       door
     else
@@ -101,9 +132,12 @@ defmodule FermixCore.Coding.Executor.SessionDoor do
     end
   end
 
+  defp there?(registry), do: not is_nil(registry) and is_pid(Process.whereis(registry))
+
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
+    {:ok, _} = Registry.register(registry(opts), :session_door, nil)
     kept = published(registry(opts))
 
     state = %{
@@ -116,8 +150,16 @@ defmodule FermixCore.Coding.Executor.SessionDoor do
       left: @tries
     }
 
-    {:ok, listen(state)}
+    {:ok, if(kept, do: listen(state), else: state)}
   end
+
+  @impl true
+  def handle_call(:open, _from, %{listener: nil, left: @tries} = state) do
+    state = listen(state)
+    {:reply, is_pid(state.listener), state}
+  end
+
+  def handle_call(:open, _from, state), do: {:reply, is_pid(state.listener), state}
 
   @impl true
   def handle_info({:EXIT, listener, reason}, %{listener: listener} = state) do

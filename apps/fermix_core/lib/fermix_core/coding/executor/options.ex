@@ -145,7 +145,7 @@ defmodule FermixCore.Coding.Executor.Options do
   # and opened with them (`Live`): decided once, so neither is without the other.
   # Codex calls them at a listener of the engine's, which may be down.
   defp session_tools?(%{agent: "claude"}, _s), do: true
-  defp session_tools?(%{agent: "codex"}, s), do: SessionDoor.open?(s.opts)
+  defp session_tools?(%{agent: "codex"}, s), do: SessionDoor.open(s.opts)
 
   # Claude Code resumes a session from its transcript: with none this computer
   # can confirm, nothing starts. Codex confirms a thread as it resumes it.

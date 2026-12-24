@@ -56,6 +56,7 @@ defmodule FermixCore.Coding.SessionDoorTest do
   # The door open, and a session's owner with its key.
   defp open(ctx) do
     server = start_supervised!({SessionDoor, [name: nil] ++ ctx.opts})
+    assert SessionDoor.open(ctx.opts)
     owner = start_supervised!({Owner, {caller(ctx), ctx.opts}})
     {:ok, door} = GenServer.call(owner, :door)
     %{server: server, owner: owner, door: door, port: URI.parse(door.url).port}
@@ -202,30 +203,43 @@ defmodule FermixCore.Coding.SessionDoorTest do
     schedule = fn message, ms -> send(test, {:scheduled, message, ms}) end
     opts = [name: nil, schedule: schedule] ++ ctx.opts
     server = start_supervised!({SessionDoor, opts})
+    assert SessionDoor.open(ctx.opts)
     owner = start_supervised!({Owner, {caller(ctx), ctx.opts}})
     {:ok, door} = GenServer.call(owner, :door)
     open = %{door: door, port: URI.parse(door.url).port}
-    assert SessionDoor.open?(ctx.opts)
 
     log =
       capture_log(fn ->
         :ok = Supervisor.stop(:sys.get_state(server).listener)
         assert_receive {:scheduled, retry, 1_000}
-        refute SessionDoor.open?(ctx.opts)
+        refute SessionDoor.open(ctx.opts)
         assert :error = SessionDoor.admit(ctx.opts)
         send(server, retry)
         :sys.get_state(server)
       end)
 
     assert log =~ "127.0.0.1:#{open.port}"
-    assert SessionDoor.open?(ctx.opts)
+    assert SessionDoor.open(ctx.opts)
     assert %{"result" => _} = rpc(open, "ping")
+  end
+
+  # Most computers run no Codex session, and none of them listens for one.
+  test "nothing listens before a Codex session is to be opened", ctx do
+    refute SessionDoor.open(ctx.opts)
+    server = start_supervised!({SessionDoor, [name: nil] ++ ctx.opts})
+    assert %{listener: nil, port: 0} = :sys.get_state(server)
+    assert SessionDoor.admit(ctx.opts) == :error
+    assert SessionDoor.open(ctx.opts)
+    assert %{listener: listener, port: port} = :sys.get_state(server)
+    assert {:ok, {{127, 0, 0, 1}, ^port}} = ThousandIsland.listener_info(listener)
+    assert SessionDoor.open(ctx.opts)
+    assert %{listener: ^listener} = :sys.get_state(server)
   end
 
   test "a door that starts again has the address the open sessions were given", ctx do
     open = open(ctx)
     :ok = stop_supervised(SessionDoor)
-    refute SessionDoor.open?(ctx.opts)
+    refute SessionDoor.open(ctx.opts)
     start_supervised!({SessionDoor, [name: nil] ++ ctx.opts})
     assert %{"result" => _} = rpc(open, "ping")
   end
@@ -272,7 +286,7 @@ defmodule FermixCore.Coding.SessionDoorTest do
     refute inspect(:sys.get_state(open.server), limit: :infinity) =~ token
     every = [{{:"$1", :"$2", :"$3"}, [], [{{:"$1", :"$2", :"$3"}}]}]
     entries = Registry.select(ctx.opts[:registry], every)
-    assert length(entries) == 1
+    assert [_] = for({{:session_key, _}, _, _} = entry <- entries, do: entry)
     refute inspect(entries, limit: :infinity) =~ token
   end
 end

@@ -1660,9 +1660,9 @@ kept items, which says so itself, is read in whole turns.
 The agents of two sessions on one computer write to each other through the
 engine. Each session's CLI gets the two tools of `Executor.SessionTools`:
 Claude Code calls them through its driver, Codex at a listener on
-`127.0.0.1` (`Executor.SessionDoor`, a port of its own that a restart of the
-listener keeps) with a key made for that one CLI process, of which only a
-digest is held. A message waits in `device/coding.db` (`Store.Messages`) with
+`127.0.0.1` (`Executor.SessionDoor`, bound for the first Codex session, at a
+port of its own that a restart of the listener keeps) with a key made for that
+one CLI process, of which only a digest is held. A message waits in `device/coding.db` (`Store.Messages`) with
 the access its sender's turn ran under (`Executor.Grant`), checked again when
 `Executor.Delivery` hands it over: as a steer into the turn that runs there,
 or as the first words of a turn admitted as a Send is, whose request ID is the

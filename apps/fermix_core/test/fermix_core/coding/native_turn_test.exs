@@ -690,6 +690,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
   # got with its first turn is the one its next turn calls with.
   test "Codex calls the engine with one key through every turn of its process", ctx do
     start_supervised!({SessionDoor, name: nil, registry: ctx.s.opts[:registry]})
+    assert SessionDoor.open(registry: ctx.s.opts[:registry])
     over = Path.join(ctx.project, "over")
     {_out, 0} = System.cmd("mkfifo", [over])
 

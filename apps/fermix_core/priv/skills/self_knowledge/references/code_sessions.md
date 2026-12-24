@@ -68,7 +68,7 @@ Every session Fermix runs has two tools of Fermix's own: `list_sessions` shows t
 - **A session the owner stopped** stays stopped until they write in it. What it had not read and all that comes for it since waits, answers too, and goes into the turn of the owner's next message there. The session that writes to it is told so.
 - **Access:** a message carries the access of the device whose turn sent it, checked again as it is delivered. Unpair that device, unlink the computer or turn coding off and what still waits is dropped. The text of a message is kept only while it waits.
 
-Codex calls the tools at a port only this computer can reach, each session with a key of its own. A company policy that forbids Codex local tool servers takes them away without a word. Claude Code's own messaging still reaches its helpers and the sessions open in a terminal.
+Codex calls the tools at a port only this computer can reach, opened for the first Codex session, each session with a key of its own. A company policy that forbids Codex local tool servers takes them away without a word. Claude Code's own messaging still reaches its helpers and the sessions open in a terminal.
 
 ## Optional project context
 

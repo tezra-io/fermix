@@ -100,7 +100,7 @@ defmodule FermixCore.Coding.SessionExchangeTest do
         :ok = Agent.update(scripts, &Map.put(&1, name, rest))
         env = %{"LANG" => "C", "PATH" => "/usr/bin:/bin"}
         program = %{program: "/bin/sh", argv: ["-c", script], env: env, cwd: task.cwd}
-        tools = task.agent == "claude" or SessionDoor.open?(opts)
+        tools = task.agent == "claude" or SessionDoor.open(opts)
         {:ok, Map.merge(program, %{steer: true, interrupt: true, session_tools: tools})}
     end
   end
