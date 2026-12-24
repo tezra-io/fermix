@@ -3,6 +3,7 @@ defmodule FermixCoding.Codex do
   @behaviour FermixCoding.Driver
   alias FermixCoding.Checklist
   alias FermixCoding.Codex.Approvals
+  alias FermixCoding.Codex.Door
   alias FermixCoding.Driver
   alias FermixCoding.Items
 
@@ -132,6 +133,7 @@ defmodule FermixCoding.Codex do
       starting: 3,
       counter: 4,
       controls: %{},
+      door: nil,
       note: spec["note"]
     }
   end
@@ -154,12 +156,12 @@ defmodule FermixCoding.Codex do
         %{"type" => "open", "native_id" => nil, "fork_of" => source} = open
       )
       when is_binary(source),
-      do: initialize(%{s | name: open["title"]}, nil, source)
+      do: initialize(s, open, source)
 
   def control(%{stage: :cold} = s, %{"type" => "open", "native_id" => id} = open)
       when (is_nil(id) or is_binary(id)) and
              (not is_map_key(open, "fork_of") or :erlang.map_get("fork_of", open) == nil),
-      do: initialize(%{s | name: open["title"]}, id, nil)
+      do: initialize(s, open, nil)
 
   # The first turn starts with the request ID the opening leaves free; a
   # retained thread's next turn takes the next free ID.
@@ -217,14 +219,17 @@ defmodule FermixCoding.Codex do
     {:ok, next, writes ++ rename}
   end
 
-  defp initialize(s, id, source) do
-    call =
-      rpc(1, "initialize", %{
-        "clientInfo" => @client,
-        "capabilities" => %{"experimentalApi" => true}
-      })
+  defp initialize(s, open, source) do
+    with {:ok, door} <- Door.offer(open) do
+      call =
+        rpc(1, "initialize", %{
+          "clientInfo" => @client,
+          "capabilities" => %{"experimentalApi" => true}
+        })
 
-    {:ok, %{s | stage: :init, requested: id, fork_of: source}, [call]}
+      asked = %{requested: open["native_id"], fork_of: source, name: open["title"], door: door}
+      {:ok, Map.merge(%{s | stage: :init}, asked), [call]}
+    end
   end
 
   defp input(text), do: [%{"type" => "text", "text" => text, "text_elements" => []}]
@@ -290,7 +295,8 @@ defmodule FermixCoding.Codex do
         "effective" => policy
       }
 
-      {:ok, %{s | stage: :bound, thread: id, ran: result["model"]}, [{:event, bound}]}
+      open = %{s | stage: :bound, thread: id, ran: result["model"], door: Door.opened(s.door)}
+      {:ok, open, [{:event, bound}]}
     else
       {:error, :permission_mismatch} -> Driver.refused(:incompatible, "permissions differ")
       {:error, {_code, _detail}} = refused -> refused
@@ -332,6 +338,11 @@ defmodule FermixCoding.Codex do
   def native(s, %{"method" => "serverRequest/resolved", "params" => %{"requestId" => id}}),
     do: Approvals.resolve(s, id)
 
+  # The servers of a thread start as it opens, before its ID is known.
+  def native(s, %{"method" => "mcpServer/startupStatus/updated", "params" => params})
+      when is_map(params),
+      do: Door.heard(s, params)
+
   def native(s, %{"method" => method, "params" => %{"threadId" => thread} = params})
       when thread == s.thread,
       do: notification(s, method, params)
@@ -362,13 +373,14 @@ defmodule FermixCoding.Codex do
   def native(_, _), do: {:error, :invalid_native_frame}
 
   defp open(s) do
-    params = %{
-      "cwd" => s.cwd,
-      "model" => s.model,
-      "approvalPolicy" => s.policy["approval"],
-      "approvalsReviewer" => s.policy["reviewer"],
-      "sandbox" => s.policy["sandbox"]
-    }
+    params =
+      Map.merge(Door.opening(s.door), %{
+        "cwd" => s.cwd,
+        "model" => s.model,
+        "approvalPolicy" => s.policy["approval"],
+        "approvalsReviewer" => s.policy["reviewer"],
+        "sandbox" => s.policy["sandbox"]
+      })
 
     cond do
       s.requested ->
@@ -563,9 +575,11 @@ defmodule FermixCoding.Codex do
   # The type is Fermix's, from Codex's structured `codexErrorInfo` only; the
   # words are Codex's own, its error's `message`.
   defp failure(s, %{"codexErrorInfo" => info} = error),
-    do: Driver.failed(s, reason(info), error["message"])
+    do: Driver.failed(s, reason(info), Door.words(s.door, error["message"]))
 
-  defp failure(s, %{} = error), do: Driver.failed(s, :native_error, error["message"])
+  defp failure(s, %{} = error),
+    do: Driver.failed(s, :native_error, Door.words(s.door, error["message"]))
+
   defp failure(s, _), do: Driver.failed(s, :native_error)
 
   defp reason("unauthorized"), do: :signed_out
