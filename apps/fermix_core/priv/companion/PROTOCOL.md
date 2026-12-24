@@ -1832,6 +1832,13 @@ the computer's `executor_id`, its `total_memory_bytes` and
 `vendor`, `state` (one of `coding_agent_state`), `ready`, `recovery` and
 `checked_at` in Unix seconds, with, when known, `version`, and once signed
 in `billing` and, when known, `account_label` and `expires_at`.
+`recovery` says how an account is signed in on that computer, from the app
+(`device_code`) or there (`host`), and never that it has to be: a `ready`
+agent carries it too. Offer a sign-in by `state`: for `missing_login`,
+`signed_out`, `expired` and `expiring`. `coding_hello` and `coding_targets`
+only read whether a login is there, so on `login_found` nobody has asked the
+provider yet, and on `unverified` nobody can tell: offer `coding_check`.
+
 `coding_list` returns the rows asked for, 50 unless `limit` says fewer, and
 an opaque cursor. Only rows too long for one Code line end a page early:
 page while `next_cursor` is there, never by a count.
