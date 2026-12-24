@@ -256,42 +256,43 @@ defmodule FermixCore.Coding.Store.Messages do
   defp send_message(_conn, _s, _from, _ask, _now), do: {:error, :invalid_message}
 
   # A turn that took in a message at work answers it by what it tells that
-  # session without asking anything back. That session is looked for by its ID
-  # first: its answer reaches it whatever it is at now, as any answer does.
+  # session without asking anything back. Who asked is looked for before any
+  # bound or refusal: the turn's final reply would reach that session whatever
+  # it is at, so its answer does.
   defp addressed(conn, s, from, %{to: to, reply: reply}, now) do
     with {:ok, nil} <- asked(conn, from.turn_id, to, reply),
          {:ok, target} <- target(conn, s, from.task_id, to, now),
-         {:ok, nil} <- asked(conn, from.turn_id, target.task_id, reply),
          do: {:ok, {:session, target}}
   end
 
-  # The oldest message of session `by` that turn `turn` read at work and has yet
-  # to answer. The one that started the turn is not among them: its answer is
-  # the turn's final reply, and what goes before can be a word of how far it is.
+  # The oldest message that turn `turn` read at work and has yet to answer, of
+  # the one session `by` names by its ID or its title. The message that started
+  # the turn is not among them: its answer is the turn's final reply, and what
+  # goes before can be a word of how far it is.
   defp asked(_conn, _turn, _by, true), do: {:ok, nil}
 
   defp asked(conn, turn, by, false) do
     sql = """
     SELECT m.message_id,m.depth,m.binding,t.task_id,t.title,h.vendor FROM coding_messages m
     JOIN coding_tasks t ON t.task_id=m.from_task JOIN coding_threads h ON h.thread_id=t.primary_thread
-    WHERE m.read_turn=?1 AND m.from_task=?2 AND m.state='read' AND m.kind='message' AND m.reply=1
-      AND NOT EXISTS (
+    WHERE m.read_turn=?1 AND (t.task_id=?2 OR t.title=?2)
+      AND m.state='read' AND m.kind='message' AND m.reply=1 AND NOT EXISTS (
         SELECT 1 FROM coding_requests r WHERE r.turn_id=?1 AND r.request_id=m.message_id)
-    ORDER BY m.rowid LIMIT 1
+    ORDER BY m.rowid
     """
 
-    case DB.query_all(conn, sql, [turn, by]) do
-      {:ok, [[id, depth, binding, task, title, agent]]} ->
-        target = %{task_id: task, title: title, agent: agent}
-        {:ok, {:asked, %{message_id: id, depth: depth, binding: binding, target: target}}}
-
-      {:ok, []} ->
-        {:ok, nil}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
+    with {:ok, rows} <- DB.query_all(conn, sql, [turn, by]), do: {:ok, sole(rows)}
   end
+
+  # Of several that asked under one title none is meant.
+  defp sole([[id, depth, binding, task, title, agent] | more]) do
+    target = %{task_id: task, title: title, agent: agent}
+
+    if Enum.all?(more, &(Enum.at(&1, 3) == task)),
+      do: {:asked, %{message_id: id, depth: depth, binding: binding, target: target}}
+  end
+
+  defp sole([]), do: nil
 
   defp reply(conn, sender, asked, text, now) do
     done = """
@@ -368,8 +369,9 @@ defmodule FermixCore.Coding.Store.Messages do
 
   defp room(conn, turn, to) do
     sql = """
-    SELECT COUNT(*) FILTER (WHERE to_task=?1),COUNT(*) FILTER (WHERE from_turn=?2)
-    FROM coding_messages WHERE state='waiting'
+    SELECT COUNT(*) FILTER (WHERE to_task=?1),
+      COUNT(*) FILTER (WHERE from_turn=?2 AND state='waiting')
+    FROM coding_messages WHERE state IN ('waiting','reading')
     """
 
     case DB.query_all(conn, sql, [to, turn]) do

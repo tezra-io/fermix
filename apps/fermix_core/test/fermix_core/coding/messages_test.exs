@@ -134,6 +134,18 @@ defmodule FermixCore.Coding.MessagesTest do
     assert {:ok, []} = message(ctx, :due)
   end
 
+  test "a message being handed over counts among the twenty for its session", ctx do
+    r = running(ctx, ctx.apples)
+    reader = running(ctx, ctx.boats)
+    for n <- 1..10, do: send!(ctx, r, ctx.boats, "Hello #{n}.")
+    settled(ctx, r)
+    r = running(ctx, ctx.apples)
+    [%{message_id: id} | _] = for n <- 1..10, do: send!(ctx, r, ctx.boats, "Hello again #{n}.")
+    {:ok, :handed} = message(ctx, {:hand, id, reader.turn_id})
+    settled(ctx, r)
+    assert refused(ctx, running(ctx, ctx.apples), ctx.boats) == :too_many_waiting
+  end
+
   test "ten may wait of one turn, and twenty for one session", ctx do
     r = running(ctx, ctx.apples)
     for n <- 1..10, do: send!(ctx, r, ctx.boats, "Hello #{n}.")
@@ -334,14 +346,57 @@ defmodule FermixCore.Coding.MessagesTest do
       assert length(kept(ctx)) == 2
     end
 
+    # No bound stands between a session and an answer it waits for: the turn's
+    # final reply would go to it whatever that session is at.
     test "is answered wherever its session is now, and after any number in a row", ctx do
+      for n <- 1..10, do: send!(ctx, ctx.reader, ctx.ropes, "Hello #{n}.")
       settled(ctx, ctx.asker)
       here = %{title: "Count the apples", cwd: ctx.orchard, root: ctx.orchard}
       seen(ctx, "apples", Map.merge(here, %{folder_id: "orchard", holder: "external"}))
       stored(ctx, "UPDATE coding_turns SET depth=20 WHERE turn_id='#{ctx.reader.turn_id}'")
       assert refused(ctx, ctx.reader, ctx.ropes) == :exchange_limit
-      assert %{answered: true} = send!(ctx, ctx.reader, ctx.apples, "It is.")
+      # By its title too, which no other session that asked here has.
+      %{answered: true, message_id: answer} = send!(ctx, ctx.reader, "Count the apples", "It is.")
       assert refused(ctx, ctx.reader, ctx.apples) == :open_elsewhere
+
+      # One that never arrives ends there: no one waits to hear of it.
+      assert {:ok, [%{kind: "answer", state: "returned"}]} =
+               message(ctx, {:return, answer, "expired", "It waited a day."})
+
+      assert {:ok, [boats]} = message(ctx, :due)
+      assert boats == ctx.ropes
+    end
+
+    test "is answered by its ID alone when another that asked has its title", ctx do
+      seen(ctx, "ropes", in_dir(%{title: "Count the apples"}, ctx))
+
+      stored(
+        ctx,
+        "INSERT INTO coding_messages SELECT 'twin',home,owner,'#{ctx.ropes}'," <>
+          "from_turn,title,agent,project_id,to_task,kind,reply,answers,depth,binding,text,state," <>
+          "refusal,read_turn,created_at,read_at,closed_at FROM coding_messages"
+      )
+
+      assert {:several, [_, _]} = refused(ctx, ctx.reader, "Count the apples")
+
+      assert %{answered: true, target: %{task_id: ropes}} =
+               send!(ctx, ctx.reader, ctx.ropes, "Yes.")
+
+      assert ropes == ctx.ropes
+    end
+
+    test "that comes after the first was answered has the turn's last words", ctx do
+      assert %{answered: true} = send!(ctx, ctx.reader, ctx.apples, "It is.")
+      %{message_id: id} = send!(ctx, ctx.asker, ctx.boats, "And the mast?", reply: true)
+      reads(ctx, ctx.reader, id)
+      said = %{answers: %{ctx.asked => ["Both are."], id => ["The mast is too."]}}
+      settled(ctx, ctx.reader, "completed", said)
+      settled(ctx, ctx.asker)
+
+      texts =
+        stored(ctx, "SELECT text,answers FROM coding_messages WHERE kind='answer' ORDER BY rowid")
+
+      assert texts == [["It is.", ctx.asked], ["The mast is too.", id]]
     end
 
     test "is the oldest that waits, and one never answered has the turn's last words", ctx do
