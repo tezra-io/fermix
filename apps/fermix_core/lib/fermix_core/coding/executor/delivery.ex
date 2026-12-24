@@ -194,9 +194,12 @@ defmodule FermixCore.Coding.Executor.Delivery do
   defp wrapped(m, scope) do
     with {:ok, labels} <- SessionTools.labels(scope) do
       from =
-        Map.merge(Map.take(m.sender, [:task_id, :title, :agent]), Map.take(m, [:kind, :reply]))
+        m.sender
+        |> Map.take([:task_id, :title, :agent])
+        |> Map.merge(Map.take(m, [:kind, :reply]))
+        |> Map.merge(%{project: labels[m.sender.project_id], working: m.standing == :running})
 
-      {:ok, SessionMessage.wrap(Map.put(from, :project, labels[m.sender.project_id]), m.text)}
+      {:ok, SessionMessage.wrap(from, m.text)}
     end
   end
 

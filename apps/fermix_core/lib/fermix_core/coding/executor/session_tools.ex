@@ -142,10 +142,11 @@ defmodule FermixCore.Coding.Executor.SessionTools do
     with {:ok, ask} <- writing(arguments),
          from = Map.put(turn(caller), :binding, Grant.keep(caller.scope)),
          {:ok, sent} <- store(caller.scope, {:send, caller.scope, from, ask}) do
-      :ok = Telemetry.message(sent.point)
+      Enum.each(sent.points, &Telemetry.message/1)
       :ok = Activity.look(caller.scope.opts)
-      # The caller's row now names the session it waits for.
-      if ask.reply,
+      # The caller's row now names the session it waits for, or the other's no
+      # longer names this one.
+      if ask.reply or sent.answered,
         do: :ok = Activity.announce(caller.scope, {:coding_index, caller.scope.executor_id})
 
       {:ok, {:sent, sent, ask.reply}}
@@ -195,14 +196,17 @@ defmodule FermixCore.Coding.Executor.SessionTools do
     {Jason.encode!(more(%{sessions: rows}, found.more), pretty: true), false}
   end
 
+  defp worded(_name, {:ok, {:sent, %{answered: true} = sent, _reply}}),
+    do: {"Sent to #{whom(sent)} as the answer to the message it sent you.", false}
+
   defp worded(_name, {:ok, {:sent, sent, reply}}) do
     waits = if reply, do: " " <> answer_words(), else: ""
-
-    {"Sent to “#{sent.target.title}” (#{sent.target.task_id}). #{standing(sent.standing)}#{waits}",
-     false}
+    {"Sent to #{whom(sent)}. #{standing(sent.standing)}#{waits}", false}
   end
 
   defp worded(name, {:error, reason}), do: {refusal(name, reason), true}
+
+  defp whom(%{target: target}), do: "“#{target.title}” (#{target.task_id})"
 
   defp more(page, 0), do: page
 

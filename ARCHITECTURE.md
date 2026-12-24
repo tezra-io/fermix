@@ -1666,10 +1666,13 @@ digest is held. A message waits in `device/coding.db` (`Store.Messages`) with
 the access its sender's turn ran under (`Executor.Grant`), checked again when
 `Executor.Delivery` hands it over: as a steer into the turn that runs there,
 or as the first words of a turn admitted as a Send is, whose request ID is the
-message's own, so a crash starts no second one. The store records what became
-of a message, and the answer of the turn that read it, in the transaction that
-settles that turn. No process waits for an answer, and a message's text is
-deleted once it is read or returned.
+message's own, so a crash starts no second one. A turn that a message started
+answers it with its final reply, which the store records in the transaction
+that settles the turn. A turn at work ends on words for its owner, so its agent
+is told to answer a message it takes in with `message_session`: what it sends
+that session with no answer asked is the answer (`Store.Messages`), and only
+without one does the final reply go back. No process waits for an answer, and a
+message's text is deleted once it is read or returned.
 
 A Code session whose turn completed with nothing running and no card
 stays loaded for ten minutes (`Executor.Live`): its reservation turns

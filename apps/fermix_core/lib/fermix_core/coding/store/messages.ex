@@ -5,9 +5,10 @@ defmodule FermixCore.Coding.Store.Messages do
 
   A message is `waiting` until a turn takes it (`reading`) and its agent has it
   (`read`). One that wants an answer is `answered` in the transaction that
-  settles the turn that read it, which writes the answer as a message of its
-  own; one that never reaches its session is `returned`. Its text is kept only
-  while it waits: the statement that records it read or returned deletes it.
+  writes the answer, a message of its own: what a turn at work sends back with
+  the tool, or what the turn that read it ended on, as it is settled. One that
+  never reaches its session is `returned`. A message's text is kept only while
+  it waits: the statement that records it read or returned deletes it.
 
   Every step answers the points it made for the trace, which name the message
   and never hold its text. What a session waits for is on its row, so a step
@@ -240,12 +241,75 @@ defmodule FermixCore.Coding.Store.Messages do
 
   # --- sending --------------------------------------------------------------------
 
-  defp send_message(conn, s, from, %{to: to, text: text, reply: reply}, now)
+  defp send_message(conn, s, from, %{to: to, text: text, reply: reply} = ask, now)
        when is_binary(to) and is_binary(text) and is_boolean(reply) do
     with {:ok, sender} <- sender(conn, s, from),
          :ok <- worded(text),
-         :ok <- in_a_row(sender.depth),
+         {:ok, whom} <- addressed(conn, s, from, ask, now) do
+      case whom do
+        {:asked, asked} -> reply(conn, sender, asked, text, now)
+        {:session, target} -> tell(conn, from, {sender, target}, ask, now)
+      end
+    end
+  end
+
+  defp send_message(_conn, _s, _from, _ask, _now), do: {:error, :invalid_message}
+
+  # A turn that took in a message at work answers it by what it tells that
+  # session without asking anything back. That session is looked for by its ID
+  # first: its answer reaches it whatever it is at now, as any answer does.
+  defp addressed(conn, s, from, %{to: to, reply: reply}, now) do
+    with {:ok, nil} <- asked(conn, from.turn_id, to, reply),
          {:ok, target} <- target(conn, s, from.task_id, to, now),
+         {:ok, nil} <- asked(conn, from.turn_id, target.task_id, reply),
+         do: {:ok, {:session, target}}
+  end
+
+  # The oldest message of session `by` that turn `turn` read at work and has yet
+  # to answer. The one that started the turn is not among them: its answer is
+  # the turn's final reply, and what goes before can be a word of how far it is.
+  defp asked(_conn, _turn, _by, true), do: {:ok, nil}
+
+  defp asked(conn, turn, by, false) do
+    sql = """
+    SELECT m.message_id,m.depth,m.binding,t.task_id,t.title,h.vendor FROM coding_messages m
+    JOIN coding_tasks t ON t.task_id=m.from_task JOIN coding_threads h ON h.thread_id=t.primary_thread
+    WHERE m.read_turn=?1 AND m.from_task=?2 AND m.state='read' AND m.kind='message' AND m.reply=1
+      AND NOT EXISTS (
+        SELECT 1 FROM coding_requests r WHERE r.turn_id=?1 AND r.request_id=m.message_id)
+    ORDER BY m.rowid LIMIT 1
+    """
+
+    case DB.query_all(conn, sql, [turn, by]) do
+      {:ok, [[id, depth, binding, task, title, agent]]} ->
+        target = %{task_id: task, title: title, agent: agent}
+        {:ok, {:asked, %{message_id: id, depth: depth, binding: binding, target: target}}}
+
+      {:ok, []} ->
+        {:ok, nil}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp reply(conn, sender, asked, text, now) do
+    done = """
+    UPDATE coding_messages SET state='answered',closed_at=?
+    WHERE message_id=? AND state='read' RETURNING #{@point}
+    """
+
+    fields = %{to_task: asked.target.task_id, answers: asked.message_id, depth: asked.depth + 1}
+    fields = Map.merge(fields, %{kind: "answer", binding: asked.binding, text: text})
+
+    with {:ok, answered} <- one(conn, done, [now, asked.message_id], now),
+         {:ok, point} <- write(conn, Map.merge(sender, fields), now),
+         {:ok, _} <- Pages.touch(conn, [asked.target.task_id]),
+         do: {:ok, sent(point, [answered, point], %{answered: true, target: asked.target})}
+  end
+
+  defp tell(conn, from, {sender, target}, %{text: text, reply: reply}, now) do
+    with :ok <- in_a_row(sender.depth),
          :ok <- room(conn, from.turn_id, target.task_id),
          {:ok, binding} <- Jason.encode(from.binding),
          {:ok, standing} <- standing(conn, target),
@@ -260,14 +324,13 @@ defmodule FermixCore.Coding.Store.Messages do
            }),
          {:ok, point} <- write(conn, message, now),
          {:ok, _} <- Pages.touch(conn, if(reply, do: [from.task_id], else: [])) do
-      sent = %{message_id: point.message_id, depth: point.depth, point: point}
-
-      {:ok,
-       Map.merge(sent, %{target: Map.take(target, ~w(task_id title agent)a), standing: standing})}
+      told = %{target: Map.take(target, ~w(task_id title agent)a), standing: standing}
+      {:ok, sent(point, [point], Map.put(told, :answered, false))}
     end
   end
 
-  defp send_message(_conn, _s, _from, _ask, _now), do: {:error, :invalid_message}
+  defp sent(point, points, fields),
+    do: Map.merge(%{message_id: point.message_id, depth: point.depth, points: points}, fields)
 
   # Only the turn that runs now sends: a call that comes as it stops or after
   # its end is no one's.

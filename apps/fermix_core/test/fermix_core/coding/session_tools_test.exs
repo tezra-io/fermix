@@ -141,6 +141,24 @@ defmodule FermixCore.Coding.SessionToolsTest do
       assert text =~ "until the person answers"
     end
 
+    test "says that it went as the answer that session waits for", ctx do
+      r = running(ctx, ctx.boats)
+      ask = %{to: ctx.apples, text: "Are the apples counted?", reply: true}
+      {:ok, %{message_id: id}} = message(ctx, {:send, ctx.source, sender(r), ask})
+      {:ok, :handed} = message(ctx, {:hand, id, ctx.turn.turn_id})
+      {:ok, _} = message(ctx, {:read, id, ctx.turn.turn_id})
+      TelemetryCapture.attach([[:fermix, :code, :message]], :emitter)
+      assert {text, false} = write(ctx, ctx.boats, "All forty.")
+      assert text =~ "Paint the boats" and text =~ ctx.boats
+      assert text =~ "as the answer to the message it sent you"
+      refute text =~ "takes it in"
+      # That session's row no longer names this one.
+      assert_received :look
+      assert_received {:coding_index, _}
+      assert_received {:telemetry, _, _, %{message_id: ^id, state: "answered"}}
+      assert_received {:telemetry, _, _, %{kind: "answer", state: "waiting"}}
+    end
+
     test "says in one sentence why it sent nothing", ctx do
       seen(ctx, "gulls", %{title: "Count the gulls", cwd: "/x", root: "/x", folder_id: "beach"})
 

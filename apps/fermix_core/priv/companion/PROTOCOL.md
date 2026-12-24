@@ -2958,7 +2958,9 @@ of the same computer, whichever agent runs either, with two tools Fermix gives
 it (`list_sessions` and `message_session`). The message reaches the other
 session inside its running turn or as the first message of its next one, under
 that session's own model and permissions, and the answer comes back the same
-way. An app sends none: it shows them. Such a message is a `user` item with
+way: the final reply of a turn the message started, or what a turn at work
+sends back, which can come while that turn still runs. An app sends none: it
+shows them. Such a message is a `user` item with
 `from`, who sent it, and only the sender's words as `text`: draw it as that
 session's, never as the owner's. `from` holds the sender's `title` and `agent`,
 its `project` where it is in one, and `kind`: `message`; `answer`, the answer to

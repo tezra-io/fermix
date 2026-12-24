@@ -33,6 +33,22 @@ defmodule FermixCoding.SessionMessageTest do
     for text <- [wanted, told], do: assert(text =~ "The person did not type it")
   end
 
+  # The last words of a turn at work are for the person who started it.
+  test "one that comes in mid-work is answered with the tool, to the ID it names" do
+    came = SessionMessage.wrap(Map.put(@sender, :working, true), "Is it done?")
+    assert came =~ "coding sessions while you work. The person did not type it."
+    assert came =~ "send it with Fermix's message_session tool to session t_9, with reply false"
+    refute came =~ "goes back to that session by itself"
+    assert {:ok, %{text: "Is it done?"}} = SessionMessage.read(came)
+
+    for fields <- [%{reply: false}, %{kind: "answer"}, %{kind: "notice"}] do
+      sender = Map.merge(@sender, fields)
+
+      assert SessionMessage.wrap(Map.put(sender, :working, true), "x") ==
+               SessionMessage.wrap(sender, "x")
+    end
+  end
+
   test "an answer and a notice say what they are" do
     assert SessionMessage.wrap(%{@sender | kind: "answer"}, "Done.") =~
              "the answer to the message"

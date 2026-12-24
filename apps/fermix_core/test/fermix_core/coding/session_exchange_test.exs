@@ -356,6 +356,34 @@ defmodule FermixCore.Coding.SessionExchangeTest do
       items
     end
 
+    test "is answered with the tool, and the turn's last words stay its owner's", ctx do
+      %{apples: apples, boats: boats} = ctx
+
+      next_turn(
+        ctx,
+        "harbour",
+        [{:steer, "one"}, {:accepted, "one"}] ++
+          sends(apples, "The hull is done.", false) ++ ends("I painted on.")
+      )
+
+      next_turn(ctx, "orchard", sends("Look at the harbour", "Is the hull done?") ++ ends())
+      next_turn(ctx, "orchard", ends("Then I go on."))
+      working(ctx, boats)
+      continue(ctx, apples)
+
+      for id <- [apples, boats, apples],
+          do: assert_receive({:coding_activity, _, ^id, :completed}, @turn_ms)
+
+      assert [%{"text" => came}] = heard(ctx, "harbour", "steers")
+      assert came =~ "message_session tool to session #{apples}, with reply false"
+      assert [%{"error" => false, "text" => sent}] = heard(ctx, "harbour", "answers")
+      assert sent =~ "as the answer"
+
+      assert [_, _, {"answer", "The hull is done."}] = given(ctx, "orchard", "prompts")
+      assert next(ctx, apples) == nil and next(ctx, boats) == nil
+      refute Map.has_key?(listed(ctx, apples), "waiting_for")
+    end
+
     test "left unread as the turn ends is the first of its next turn", ctx do
       %{apples: apples, boats: boats} = ctx
       held = [{:steer, "one"}, {:queued, "one"}]

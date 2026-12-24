@@ -288,6 +288,111 @@ defmodule FermixCore.Coding.MessagesTest do
     end
   end
 
+  # The last words of a turn at work are for the person who started it, so its
+  # agent answers another session with the tool.
+  describe "a message read in mid-work" do
+    # Session `boats` works for its owner as it reads what `apples` asks.
+    setup ctx do
+      r = running(ctx, ctx.apples)
+      %{message_id: id} = send!(ctx, r, ctx.boats, "Is the hull done?", reply: true)
+      reader = running(ctx, ctx.boats)
+      reads(ctx, reader, id)
+      %{asker: r, asked: id, reader: reader}
+    end
+
+    defp reads(ctx, reader, id) do
+      {:ok, :handed} = message(ctx, {:hand, id, reader.turn_id})
+      {:ok, %{state: "read"}} = message(ctx, {:read, id, reader.turn_id})
+    end
+
+    defp kept(ctx),
+      do: stored(ctx, "SELECT kind,state,answers FROM coding_messages ORDER BY rowid")
+
+    test "is answered by what its turn tells that session, and by nothing after", ctx do
+      ask = %{to: ctx.apples, text: "It is.", reply: false}
+      from = sender(ctx.reader, %{"device" => "desktop"})
+      assert {:ok, sent} = message(ctx, {:send, ctx.source, from, ask})
+      assert %{answered: true, target: %{title: "Count the apples"}, depth: 2} = sent
+      asked = ctx.asked
+
+      assert [
+               %{state: "answered", message_id: ^asked},
+               %{state: "waiting", kind: "answer"}
+             ] = sent.points
+
+      refute Map.has_key?(row(ctx, ctx.apples), :waiting_for)
+      assert kept(ctx) == [["message", "answered", nil], ["answer", "waiting", asked]]
+
+      # It goes under the access the question came with, as every answer does.
+      settled(ctx, ctx.asker)
+
+      assert %{kind: "answer", text: "It is.", binding: %{"device" => "phone"}} =
+               next(ctx, ctx.apples)
+
+      said = %{answers: %{asked => ["I painted on."]}}
+      refute Map.has_key?(settled(ctx, ctx.reader, "completed", said), :messages)
+      assert length(kept(ctx)) == 2
+    end
+
+    test "is answered wherever its session is now, and after any number in a row", ctx do
+      settled(ctx, ctx.asker)
+      here = %{title: "Count the apples", cwd: ctx.orchard, root: ctx.orchard}
+      seen(ctx, "apples", Map.merge(here, %{folder_id: "orchard", holder: "external"}))
+      stored(ctx, "UPDATE coding_turns SET depth=20 WHERE turn_id='#{ctx.reader.turn_id}'")
+      assert refused(ctx, ctx.reader, ctx.ropes) == :exchange_limit
+      assert %{answered: true} = send!(ctx, ctx.reader, ctx.apples, "It is.")
+      assert refused(ctx, ctx.reader, ctx.apples) == :open_elsewhere
+    end
+
+    test "is the oldest that waits, and one never answered has the turn's last words", ctx do
+      [mast, sail] =
+        for text <- ["And the mast?", "And the sail?"] do
+          %{message_id: id} = send!(ctx, ctx.asker, ctx.boats, text, reply: true)
+          reads(ctx, ctx.reader, id)
+          id
+        end
+
+      assert %{answered: true} = send!(ctx, ctx.reader, "Count the apples", "The hull is.")
+      assert %{answered: true} = send!(ctx, ctx.reader, ctx.apples, "The mast is.")
+      asked = ctx.asked
+      done = ["message", "answered", nil]
+      told = [["answer", "waiting", asked], ["answer", "waiting", mast]]
+      assert kept(ctx) == [done, done, ["message", "read", nil] | told]
+
+      said = %{answers: Map.new([asked, mast, sail], &{&1, ["The sail is not."]})}
+      settled(ctx, ctx.reader, "completed", said)
+      assert kept(ctx) == [done, done, done | told] ++ [["answer", "waiting", sail]]
+    end
+
+    test "still waits when the turn asks something back or writes to another", ctx do
+      assert %{answered: false} = send!(ctx, ctx.reader, ctx.apples, "Which one?", reply: true)
+      assert %{answered: false} = send!(ctx, ctx.reader, ctx.ropes, "The hull is done.")
+      assert [["message", "read", nil], ["message", "waiting", nil], _] = kept(ctx)
+      settled(ctx, ctx.reader, "completed", %{answers: %{ctx.asked => ["It is."]}})
+      assert ["answer", "waiting", asked] = List.last(kept(ctx))
+      assert asked == ctx.asked
+    end
+
+    test "that wants no answer gets a message", ctx do
+      settled(ctx, ctx.reader, "completed", %{answers: %{ctx.asked => ["It is."]}})
+      reader = running(ctx, ctx.boats)
+      %{message_id: id} = send!(ctx, ctx.asker, ctx.boats, "The apples are counted.")
+      reads(ctx, reader, id)
+      assert %{answered: false} = send!(ctx, reader, ctx.apples, "Good.")
+    end
+  end
+
+  # What such a turn sends on its way can be a word of how far it is.
+  test "a turn a message started answers it with its final reply alone", ctx do
+    r = running(ctx, ctx.apples)
+    %{message_id: id} = send!(ctx, r, ctx.boats, "Is the hull done?", reply: true)
+    reader = running(ctx, ctx.boats, id)
+    {:ok, _} = message(ctx, {:read, id, reader.turn_id})
+    assert %{answered: false, depth: 2} = send!(ctx, reader, ctx.apples, "I look at it.")
+    change = settled(ctx, reader, "completed", %{answers: %{id => ["It is."]}})
+    assert ["answered", "waiting"] = Enum.map(change.messages, & &1.state)
+  end
+
   # The agent had the message, and the store could not be told: sending it
   # again would run it twice.
   test "a message its turn says was read is read, whatever the store had heard", ctx do
