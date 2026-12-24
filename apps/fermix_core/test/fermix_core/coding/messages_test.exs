@@ -685,6 +685,16 @@ defmodule FermixCore.Coding.MessagesTest do
     assert {:ok, []} = message(ctx, :due)
   end
 
+  test "messages are given in the order they came, also where the clock went back", ctx do
+    r = running(ctx, ctx.apples)
+    %{message_id: first} = send!(ctx, r, ctx.boats, "Is the hull done?")
+    later(ctx, -120)
+    send!(ctx, r, ctx.ropes, "Is the rope done?")
+    send!(ctx, r, ctx.boats, "And the mast?")
+    assert %{message_id: ^first} = next(ctx, ctx.boats)
+    assert message(ctx, :due) == {:ok, [ctx.boats, ctx.ropes]}
+  end
+
   # A message asks for work that is stale by then; what answers one is not, and
   # nobody would be told that it is gone.
   test "an answer and a notice wait past the day, until their session is archived", ctx do

@@ -87,13 +87,14 @@ defmodule FermixCore.Coding.Store.Messages do
     with {:ok, _sender} <- sender(conn, s, from), do: Pages.others(conn, s, id, ask, now)
   end
 
-  # The sessions a message waits for, the longest waiting first. One that is
-  # being handed a message is not among them: it takes one at a time.
+  # The sessions a message waits for, the longest waiting first: by the rows, as
+  # a computer's clock can go back between two of them. One that is being handed
+  # a message is not among them: it takes one at a time.
   def execute(conn, :due, _now) do
     sql = """
     SELECT to_task FROM coding_messages m WHERE state='waiting' AND NOT EXISTS (
       SELECT 1 FROM coding_messages r WHERE r.to_task=m.to_task AND r.state='reading')
-    GROUP BY to_task ORDER BY MIN(created_at),MIN(rowid)
+    GROUP BY to_task ORDER BY MIN(rowid)
     """
 
     with {:ok, rows} <- DB.query_all(conn, sql, []), do: {:ok, List.flatten(rows)}
@@ -566,7 +567,7 @@ defmodule FermixCore.Coding.Store.Messages do
     JOIN coding_tasks t ON t.task_id=m.to_task
     WHERE m.to_task=?1 AND m.state='waiting' AND NOT EXISTS (
       SELECT 1 FROM coding_messages r WHERE r.to_task=?1 AND r.state='reading')
-    ORDER BY m.kind='message' AND m.created_at<=?2 DESC,m.created_at,m.rowid LIMIT 1
+    ORDER BY m.kind='message' AND m.created_at<=?2 DESC,m.rowid LIMIT 1
     """
 
     case DB.query_all(conn, sql, [to, now - @waits_s]) do
