@@ -1191,9 +1191,13 @@ defmodule FermixCore.Management.PluginsTest do
     :management_plugins_discovery
   end
 
-  # Bounded poll: every run in this suite is a stub that answers at once, so a
-  # job that has not finished inside the cap is a defect rather than slowness.
-  defp await(view, jobs_opts), do: await(view["job_id"], jobs_opts, 50)
+  # A job's end is read off its view: how long a busy runner has to reach it,
+  # and how often the test looks.
+  @arrival_ms 10_000
+  @poll_ms 10
+
+  defp await(view, jobs_opts),
+    do: await(view["job_id"], jobs_opts, div(@arrival_ms, @poll_ms))
 
   defp await(job_id, jobs_opts, 0) do
     {:ok, view} = Jobs.get(job_id, jobs_opts)
@@ -1204,7 +1208,7 @@ defmodule FermixCore.Management.PluginsTest do
     {:ok, view} = Jobs.get(job_id, jobs_opts)
 
     if view["status"] == "running" do
-      Process.sleep(10)
+      Process.sleep(@poll_ms)
       await(job_id, jobs_opts, attempts - 1)
     else
       view

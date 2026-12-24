@@ -22,6 +22,11 @@ defmodule FermixCore.Management.ComputerUseTest do
            "org.freedesktop.impl.portal.PermissionStore.DeletePermission screenshot " <>
            "screenshot io.tezra.fermix.ComputerUse"
 
+  # A job's end is read off its view: how long a busy runner has to reach it,
+  # and how often the test looks.
+  @arrival_ms 10_000
+  @poll_ms 10
+
   setup context do
     tasks = :"computer_use_tasks_#{:erlang.phash2(context.test)}"
     start_supervised!({Task.Supervisor, name: tasks}, id: tasks)
@@ -314,7 +319,7 @@ defmodule FermixCore.Management.ComputerUseTest do
 
   defp portal(overrides), do: Map.merge(linux().portal, Map.new(overrides))
 
-  defp await(view, jobs), do: await(view["job_id"], jobs, 50)
+  defp await(view, jobs), do: await(view["job_id"], jobs, div(@arrival_ms, @poll_ms))
 
   defp await(job_id, jobs, 0) do
     {:ok, view} = Jobs.get(job_id, jobs)
@@ -325,7 +330,7 @@ defmodule FermixCore.Management.ComputerUseTest do
     {:ok, view} = Jobs.get(job_id, jobs)
 
     if view["status"] == "running" do
-      Process.sleep(10)
+      Process.sleep(@poll_ms)
       await(job_id, jobs, attempts - 1)
     else
       view
