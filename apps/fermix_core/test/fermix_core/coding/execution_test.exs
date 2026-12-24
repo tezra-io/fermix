@@ -552,6 +552,13 @@ defmodule FermixCore.Coding.ExecutionTest do
       printf '{"type":"user","uuid":"%s","sessionId":"SID","cwd":"%s","message":{"content":"asked"}}\n' \
         "$id" "$PWD" >> "$HOME/projects/work/SID.jsonl"
     }
+    # A change of its settings is answered whenever it comes, as a turn ends too.
+    changed() {
+      case "$1" in *'"subtype":"apply_flag_settings"'*)
+        id=$(printf '%s' "$1" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
+        printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s"}}\n' "$id";;
+      esac
+    }
     IFS= read -r control
     req=$(printf '%s' "$control" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
     REPORTED
@@ -682,7 +689,7 @@ defmodule FermixCore.Coding.ExecutionTest do
   # The CLI stays loaded after its result, as Claude Code does, until
   # Fermix unloads it.
   # A CLI at rest, which takes what it is told until its input closes.
-  @at_rest "while IFS= read -r next; do :; done\n"
+  @at_rest ~S(while IFS= read -r next; do changed "$next"; done) <> "\n"
 
   defp kept_claude_script, do: claude_script() <> @at_rest
 
@@ -698,6 +705,7 @@ defmodule FermixCore.Coding.ExecutionTest do
                asked "$line"
                TURN
                echo '{"type":"result","subtype":"success","session_id":"SID","is_error":false}' ;;
+             *) changed "$line" ;;
            esac
          done
          """)

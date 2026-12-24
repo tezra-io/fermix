@@ -146,7 +146,9 @@ defmodule FermixTestSupport.CodingDriver do
   or asks Claude Code for a title (`Live.cli_name/2`), which `:started`
   reads into `renamed` and accepts once the native turn has started.
   `{:stderr, text}` writes a line to the CLI's stderr and `{:exit, code}`
-  ends the CLI with that status. With `history: path` in `extra`, a
+  ends the CLI with that status. A scripted Claude Code answers a change of
+  its settings as it reads its next line, and `{:settings, n}` answers `n` of
+  them without one, as a script needs whose turn ends before it reads more. With `history: path` in `extra`, a
   scripted Claude Code writes each prompt it reads to its session's
   transcript there, as Claude Code does.
   """
@@ -188,18 +190,22 @@ defmodule FermixTestSupport.CodingDriver do
   end
 
   # How a scripted CLI reads the driver's next line. Claude Code takes a change
-  # of its session's settings at any time and says so, at rest too, so no
-  # script waits for one: each is kept in `settings` of the checkout.
+  # of its session's settings at any time and says so, as a turn ends above
+  # all, so no script has to name one: each is kept in `settings` of the
+  # checkout.
   defp take("codex"), do: "take() { IFS= read -r line; }"
 
   defp take("claude") do
     ~S"""
+    changed() {
+      printf '%s\n' "$1" >> settings
+      asked=$(printf '%s' "$1" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s"}}\n' "$asked"
+    }
     take() {
       IFS= read -r line
       while case "$line" in *'"subtype":"apply_flag_settings"'*) :;; *) false;; esac; do
-        printf '%s\n' "$line" >> settings
-        asked=$(printf '%s' "$line" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
-        printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s"}}\n' "$asked"
+        changed "$line"
         IFS= read -r line
       done
     }
@@ -228,6 +234,9 @@ defmodule FermixTestSupport.CodingDriver do
 
   defp step(_vendor, {:read, name}, _cwd),
     do: ~s(take; history "$line"; printf '%s\\n' "$line" >> #{name})
+
+  defp step("claude", {:settings, n}, _cwd) when is_integer(n) and n > 0,
+    do: List.duplicate(~S(IFS= read -r set; changed "$set"), n) |> Enum.join("\n")
 
   defp step("claude", {:lifecycle, state}, _cwd) when is_binary(state) do
     frame = %{type: "command_lifecycle", session_id: @session, command_uuid: "%s", state: state}
