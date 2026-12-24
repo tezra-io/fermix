@@ -49,7 +49,7 @@ defmodule FermixCore.Coding.Store.NativeOutcomes do
     with {:ok, ^task} <- Pages.details(conn, s, task.task_id, now),
          false <- task.holder == "managed",
          :ok <- DB.execute(conn, sql, [turn, task.thread_id]),
-         {:ok, rev} <- advance(conn, task.task_id) do
+         {:ok, rev} <- advance(conn, task.task_id, "revision=revision+1") do
       {:ok, %{task_id: task.task_id, revision: rev, armed: is_binary(turn)}}
     else
       {:ok, current} -> {:error, {:stale_revision, current.revision}}
@@ -96,7 +96,7 @@ defmodule FermixCore.Coding.Store.NativeOutcomes do
     with {:ok, turn} <- settle(conn, r, outcome),
          :ok <- DB.execute(conn, sql, [if(r.turn_id, do: 0, else: 1), r.thread_id]),
          {:ok, at} <- ended(conn, turn),
-         {:ok, rev} <- advance(conn, r.task_id),
+         {:ok, rev} <- advance(conn, r.task_id, "revision=revision+1,updated_at=unixepoch()"),
          :ok <-
            BriefStore.observe(conn, r.task_id, System.system_time(:second), %{
              observed: "Native turn outcome was #{outcome}.",
@@ -157,9 +157,10 @@ defmodule FermixCore.Coding.Store.NativeOutcomes do
          do: {:ok, at}
   end
 
-  defp advance(conn, id) do
-    sql =
-      "UPDATE coding_tasks SET revision=revision+1,updated_at=unixepoch() WHERE task_id=? RETURNING revision"
+  # A result ends work, which gives the row its time. A watch moves none: the
+  # session keeps its place in the list.
+  defp advance(conn, id, sets) do
+    sql = "UPDATE coding_tasks SET #{sets} WHERE task_id=? RETURNING revision"
 
     case DB.query_all(conn, sql, [id]) do
       {:ok, [[rev]]} -> {:ok, rev}

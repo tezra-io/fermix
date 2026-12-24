@@ -88,13 +88,19 @@ defmodule FermixCore.Coding.Store.Catalog do
   # deadline while its CLI runs, none once the CLI is done.
   def execute(conn, {:renaming, s, id, seconds}, now)
       when is_binary(id) and is_integer(seconds) and seconds >= 0 and is_integer(now) do
-    sql = "UPDATE coding_tasks SET renamed_at=? WHERE home=? AND owner=? AND task_id=?"
+    sql =
+      "UPDATE coding_tasks SET #{Pages.last_write()},renamed_at=? WHERE home=? AND owner=? AND task_id=?"
 
     case DB.execute_changes(conn, sql, [now + seconds, s.home, s.owner, id]) do
       {:ok, 1} -> :ok
       {:ok, 0} -> {:error, :not_found}
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  def execute(conn, {:holders, s, live, read_at}, now)
+      when is_map(live) and is_integer(read_at) and is_integer(now) do
+    DB.in_transaction(conn, fn -> Inventory.holders(conn, s, live, read_at, now) end)
   end
 
   def execute(conn, op, now) when is_integer(now), do: execute(conn, op)
@@ -282,9 +288,8 @@ defmodule FermixCore.Coding.Store.Catalog do
     DB.in_transaction(conn, fn -> Pages.lapse(conn, since, now) end)
   end
 
-  def execute(conn, {:holders, s, live, read_at}) when is_map(live) and is_integer(read_at) do
-    DB.in_transaction(conn, fn -> Inventory.holders(conn, s, live, read_at) end)
-  end
+  def execute(conn, {:settle, now}) when is_integer(now),
+    do: DB.in_transaction(conn, fn -> Pages.settle(conn, now) end)
 
   def execute(conn, {:forget, scope, id, revision}) when is_binary(id) and is_integer(revision) do
     DB.in_transaction(conn, fn -> Inventory.forget(conn, scope, id, revision) end)

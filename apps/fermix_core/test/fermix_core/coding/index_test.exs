@@ -205,6 +205,63 @@ defmodule FermixCore.Coding.IndexTest do
     assert next == revision + 1
   end
 
+  test "work another app ended while no index ran is over at the next one's start", ctx do
+    s = ctx.source
+    began = Agent.get(ctx.clock, & &1) - 7_200
+    assert :ok = Index.activate(signed_in(s), ctx.index)
+    assert_receive {:reported, ^s, {:ok, %{changed: 0}}}, 10_000
+
+    for {at, changed} <- [{began, 1}, {began + 30, 0}] do
+      Agent.update(ctx.clock, fn _ -> at end)
+      File.write!(file(ctx), dated(ctx, at), [:append])
+      Index.hint(ctx.index, s, file(ctx))
+      assert_receive {:reported, ^s, {:ok, %{changed: ^changed}}}, 10_000
+    end
+
+    assert [%{updated_at: ^began, activity: "open_elsewhere"}] = list(ctx)
+    :ok = stop_supervised(Index)
+    Agent.update(ctx.clock, fn _ -> began + 3_600 end)
+    start_supervised!({Index, ctx.index_opts})
+    scope = %{home: "h", owner: "owner", executor_id: s.executor_id, changed: 1}
+    assert_receive {:reported, ^scope, {:ok, %{changed: 1, outcomes: 0}}}, 10_000
+    ended = began + 30
+    assert [%{updated_at: ^ended, activity: "idle"}] = list(ctx)
+  end
+
+  # The clock moves between two reads of it: every end since the last look for
+  # one is told, whichever read it falls between.
+  test "a minute that ends while the index starts is told", ctx do
+    s = ctx.source
+    began = Agent.get(ctx.clock, & &1) - 7_200
+    assert :ok = Index.activate(signed_in(s), ctx.index)
+    assert_receive {:reported, ^s, {:ok, %{changed: 0}}}, 10_000
+
+    for {at, changed} <- [{began, 1}, {began + 30, 0}] do
+      Agent.update(ctx.clock, fn _ -> at end)
+      File.write!(file(ctx), dated(ctx, at), [:append])
+      Index.hint(ctx.index, s, file(ctx))
+      assert_receive {:reported, ^s, {:ok, %{changed: ^changed}}}, 10_000
+    end
+
+    :ok = stop_supervised(Index)
+    Agent.update(ctx.clock, fn _ -> began + 89 end)
+    reads = start_supervised!({Agent, fn -> 0 end}, id: :reads)
+
+    # The start and its settling read one second, all after them the next.
+    clock = fn ->
+      if Agent.get_and_update(reads, &{&1, &1 + 1}) >= 2,
+        do: Agent.update(ctx.clock, fn _ -> began + 90 end)
+
+      Agent.get(ctx.clock, & &1)
+    end
+
+    start_supervised!({Index, Keyword.put(ctx.index_opts, :clock, clock)})
+    scope = %{home: "h", owner: "owner", executor_id: s.executor_id, changed: 1}
+    assert_receive {:reported, ^scope, {:ok, %{changed: 1, outcomes: 0}}}, 10_000
+    ended = began + 30
+    assert [%{updated_at: ^ended, activity: "idle"}] = list(ctx)
+  end
+
   test "a session another app only opened or closed keeps its place, and one it works in moves",
        ctx do
     s = ctx.source
@@ -239,7 +296,7 @@ defmodule FermixCore.Coding.IndexTest do
     |> Kernel.<>("\n")
   end
 
-  test "a minute's end the store could not take stays for the next end to cover", ctx do
+  test "a minute's end the store could not take is told a minute later", ctx do
     s = ctx.source
     assert :ok = Index.activate(signed_in(s), ctx.index)
     assert_receive {:reported, ^s, {:ok, %{changed: 0}}}, 10_000
@@ -256,11 +313,20 @@ defmodule FermixCore.Coding.IndexTest do
     log =
       capture_log(fn ->
         send(ctx.index, {:lapse, token})
-        assert %{lapse: nil, lapsed_at: ^since} = :sys.get_state(ctx.index)
+        assert %{lapse: {_, timer}, lapsed_at: ^since} = :sys.get_state(ctx.index)
+        assert Process.read_timer(timer) > 30_000
       end)
 
     assert log =~ "outside writes"
     refute_received {:reported, _, _}
+
+    # The store is back, and the minute after that tells this one's end.
+    :sys.replace_state(ctx.index, &%{&1 | store: ctx.store})
+    %{lapse: {token, _}} = :sys.get_state(ctx.index)
+    Agent.update(ctx.clock, fn _ -> written + 120 end)
+    send(ctx.index, {:lapse, token})
+    assert_receive {:reported, _, {:ok, %{changed: 1}}}, 10_000
+    assert [%{activity: "idle"}] = list(ctx)
   end
 
   test "a corrupt header never hides a valid row, fabricates a new one or fails the agent", ctx do

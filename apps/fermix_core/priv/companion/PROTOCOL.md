@@ -2039,17 +2039,26 @@ while another app works in the session or wrote to it in the last minute,
 else `idle`. A write counts when the session's native file grew more than
 five seconds after Fermix's own last turn there ended, since the agent
 writes a few rows after its own result, and the row changes again when
-that minute ends. A session that keeps growing changes its row when what
-the row shows changes (its activity, hold, model, title or turns), and
-otherwise at most once a minute, so `updated_at` can trail its last write
-by up to a minute until that minute ends and the row takes the time of the
-last write. Opening or closing a Claude Code session in a terminal, with
-nothing asked in it, is no write and moves no time: that session's time is
-the newest dated record's at the end of its transcript, or the file's own
-where that end holds none, such as inside one very long reply. A session
-another app keeps idle at its prompt writes nothing and works in nothing, so
-it reads `idle`, with `holder` `external` for a Claude session that app
-holds (below). An outcome
+that minute ends. A session that keeps growing changes its row only when what
+the row shows changes: its activity, hold, model, title or turns. `updated_at`
+is when the session's work last started or ended, and the list's order:
+sessions with `needs_input` first, then pinned ones, then the latest
+`updated_at`, then the lowest `task_id`. It holds still while the work goes on,
+in Fermix or in another app, so sessions at work do not change places with each
+write. It moves to the start of new work, and as the work ends to the last
+write, or for a turn of Fermix's to that turn's end. With `activity` `idle` it
+is therefore the time of the last activity. With any other it is when the work
+was first seen: say it began then, or show no time. Claude Code says when
+another app stops working in a session. Codex does not, so a minute in which it
+writes nothing there ends that work and its next write starts more, while a
+session whose `holder` is `external` goes on reading `open_elsewhere`. A name
+Fermix gives a session ends and starts work the same way. Opening or
+closing a Claude Code session in a terminal, with nothing asked in it, is no
+write and moves no time: that session's time is the newest dated record's at
+the end of its transcript, or the file's own where that end holds none, such as
+inside one very long reply. A session another app keeps idle at its prompt
+writes nothing and works in nothing, so it reads `idle`, with `holder`
+`external` for a Claude session that app holds (below). An outcome
 is never an activity: `last_result` reports it. A turn's outcome, in
 `last_result`, a `coding_details` entry's `status`, the `status` of a
 `coding_status` or `coding_cancel` answer and a result notice's `kind`, is
@@ -2186,7 +2195,8 @@ cursor shows them and reads no page. Two fields stand outside that rule.
 `unread_count` follows the inbox (*Code inbox and delivery receipts*).
 `observed_at`, the time of the last write seen, moves with each write of
 another app and is told only with a change to something else: never show it
-as the time of the last activity, which `updated_at` is.
+as the time of the last activity, which `updated_at` is while a session is
+idle.
 A change cursor holds over a reconnect of the same device and a restart of
 the engine. Keep it as it came, with the rows it belongs to.
 On `stale_page`, or a `coding_changed` with `resync: true`, that computer's

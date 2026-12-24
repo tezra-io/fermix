@@ -38,6 +38,12 @@ defmodule FermixCore.Coding.Store.Pages do
   # A minute of another app's writes open at `?1` and over by `?2`.
   # Read from the sessions last written to in that time, whatever their number.
   @lapsed "#{@written} AND h.observed_at<=?2-#{@written_s}"
+  # Claude Code's live list names a process at work in the session, however
+  # long it writes nothing. Codex tells when another app takes a session and
+  # never when it lets go, so only its writes show that app at work.
+  @busy "h.vendor='claude' AND h.holder='external' AND h.quiet=0"
+  # No turn of Fermix's runs on the session, whose row that turn would move.
+  @at_rest "NOT EXISTS (SELECT 1 FROM coding_turns v WHERE v.task_id=t.task_id AND v.ended_at IS NULL)"
   @lately """
   FROM coding_threads h INDEXED BY coding_written
   CROSS JOIN coding_tasks t ON t.task_id=h.task_id AND t.primary_thread=h.thread_id
@@ -80,8 +86,10 @@ defmodule FermixCore.Coding.Store.Pages do
   """
   @sent "(SELECT x.requested_model #{@latest}),(SELECT x.effort #{@latest}),(SELECT x.ultracode #{@latest})"
 
-  # The list's order: a session waiting on the owner first, then pinned,
-  # then by last activity, the task ID breaking ties.
+  # The list's order: a session waiting on the owner first, then pinned, then
+  # by the time its work last started or ended (`updated_at`), the task ID
+  # breaking ties. A session keeps its place while the work goes on, so two at
+  # work do not swap with each write.
   @attention "CASE WHEN v.status='needs_input' THEN 0 ELSE 1 END"
 
   @select """
@@ -510,7 +518,7 @@ defmodule FermixCore.Coding.Store.Pages do
   def elsewhere?(%{holder: holder, quiet: quiet}) when is_binary(holder) and is_boolean(quiet),
     do: false
 
-  @doc "When the earliest minute of another app's writes now open ends, nil when none is open."
+  @doc "When the earliest minute of another app's writes open at `now` ends, nil when none is open."
   @spec writes(term(), integer()) :: {:ok, integer() | nil} | {:error, term()}
   def writes(conn, now) when is_integer(now) do
     sql = """
@@ -535,6 +543,71 @@ defmodule FermixCore.Coding.Store.Pages do
   """
   @spec outside() :: String.t()
   def outside, do: @outside
+
+  @doc """
+  Whether another app is at work in a session, as SQL over `t` and `h`, read
+  at the query's first parameter, `?1`: a session it is at work in keeps its
+  place in the list.
+  """
+  @spec working() :: String.t()
+  def working, do: "((#{@busy}) OR (#{@written}))"
+
+  @doc """
+  Record Claude Code's word on who works in these sessions, taken in at
+  `now`, as a row change. One that work starts in takes that time, and one it
+  ended in the time of its last write, as `lapse/3` gives it.
+  """
+  @spec held(term(), [String.t()], integer()) :: :ok | {:error, term()}
+  def held(conn, ids, now) when is_list(ids) and is_integer(now) do
+    sql = """
+    UPDATE coding_tasks AS t SET revision=revision+1,updated_at=CASE
+        WHEN #{@written} THEN updated_at
+        WHEN #{@busy} THEN MAX(updated_at,?1)
+        WHEN #{@outside} THEN MAX(updated_at,h.observed_at) ELSE updated_at END
+      FROM coding_threads h WHERE h.thread_id=t.primary_thread
+        AND t.task_id IN (SELECT value FROM json_each(?2))
+    """
+
+    DB.execute(conn, sql, [now, Jason.encode!(ids)])
+  end
+
+  @doc """
+  Give each session no one works in, whose last write is another app's, that
+  write's time, with a row change where its row had an earlier one: the end
+  of work no lapse was there to tell, such as while the engine was off. Never
+  on a session Fermix is running a turn on. Walks every session, so it runs
+  once as an engine starts, inside the caller's transaction.
+  """
+  @spec settle(term(), integer()) :: {:ok, [map()]} | {:error, term()}
+  def settle(conn, now) when is_integer(now) do
+    sql = """
+    UPDATE coding_tasks SET revision=revision+1,
+      updated_at=(SELECT observed_at FROM coding_threads WHERE thread_id=coding_tasks.primary_thread)
+    WHERE task_id IN (
+      SELECT t.task_id FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
+      WHERE h.observed_at>t.updated_at AND h.observed_at<=?1-#{@written_s} AND NOT (#{@busy}) AND #{@outside}
+        AND #{@at_rest})
+    RETURNING home,owner
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [now]), do: ended(conn, rows)
+  end
+
+  @doc """
+  Keep the end of another app's work in a session Fermix is about to name:
+  what is written next is no longer told from the CLI taking that name, so
+  the row's time is brought to the last write now, unless Claude Code still
+  works there or Fermix runs a turn, which moves the row itself. A SET term
+  over `coding_tasks`.
+  """
+  @spec last_write() :: String.t()
+  def last_write do
+    """
+    updated_at=MAX(updated_at,COALESCE((SELECT h.observed_at FROM coding_tasks t
+      JOIN coding_threads h ON h.thread_id=t.primary_thread
+      WHERE t.task_id=coding_tasks.task_id AND NOT (#{@busy}) AND #{@outside} AND #{@at_rest}),0))
+    """
+  end
 
   @doc """
   Record a row change of these tasks at the revision each has, for a write
@@ -577,22 +650,26 @@ defmodule FermixCore.Coding.Store.Pages do
 
   @doc """
   End the minutes that closed after `since` and by `now` with a row change
-  that brings the row's time to the last write, never on a session Fermix
-  is running a turn on, whose row that turn moves. Runs inside the caller's
-  transaction.
+  that brings the row's time to the last write, unless Claude Code still
+  works there, and never on a session Fermix is running a turn on, whose row
+  that turn moves. Runs inside the caller's transaction.
   """
   @spec lapse(term(), integer(), integer()) :: {:ok, [map()]} | {:error, term()}
   def lapse(conn, since, now) when is_integer(since) and is_integer(now) do
     sql = """
     UPDATE coding_tasks SET revision=revision+1,updated_at=MAX(updated_at,COALESCE((SELECT observed_at
-      FROM coding_threads WHERE thread_id=coding_tasks.primary_thread),0)) WHERE task_id IN (
+      FROM coding_threads h WHERE thread_id=coding_tasks.primary_thread AND NOT (#{@busy})),0)) WHERE task_id IN (
       SELECT t.task_id #{@lately} WHERE #{@lapsed}
-        AND NOT EXISTS (SELECT 1 FROM coding_turns v WHERE v.task_id=t.task_id AND v.ended_at IS NULL))
+        AND #{@at_rest})
     RETURNING home,owner
     """
 
-    with {:ok, rows} <- DB.query_all(conn, sql, [since, now]),
-         {:ok, [[executor]]} <- DB.query_all(conn, "SELECT executor_id FROM coding_executor", []) do
+    with {:ok, rows} <- DB.query_all(conn, sql, [since, now]), do: ended(conn, rows)
+  end
+
+  # How many rows moved in each home, as the index signal names it.
+  defp ended(conn, rows) do
+    with {:ok, [[executor]]} <- DB.query_all(conn, "SELECT executor_id FROM coding_executor", []) do
       scopes =
         for {[home, owner], n} <- Enum.frequencies(rows),
             do: %{home: home, owner: owner, executor_id: executor, changed: n}

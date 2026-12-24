@@ -230,6 +230,245 @@ defmodule FermixCore.Coding.RowChangesTest do
     assert %{activity: "idle"} = only(ctx)
   end
 
+  # The list's order, by title.
+  defp order(ctx), do: for(row <- catalog(ctx, {:list, ctx.source, %{}}).rows, do: row.title)
+
+  defp now(ctx), do: Agent.get(ctx.clock, & &1)
+  defp wrote(ctx, fields \\ %{}), do: seen(ctx, Map.put(fields, :updated_at, now(ctx)))
+  defp lapsed(ctx), do: catalog(ctx, {:lapse, now(ctx) - 1, now(ctx)})
+
+  test "two sessions at work in other apps keep their places until each one's work ends", ctx do
+    second = %{native_id: "native-2", title: "Prune the pears"}
+    assert 1 = wrote(ctx)
+    later(ctx, 1)
+    assert 1 = wrote(ctx, second)
+    began = now(ctx)
+    before = page(ctx)
+
+    # Ten minutes of both writing, in turns, none silent for a minute.
+    for _ <- 1..20 do
+      later(ctx, 15)
+      assert 0 = wrote(ctx)
+      later(ctx, 15)
+      assert 0 = wrote(ctx, second)
+      assert order(ctx) == ["Prune the pears", "Count the apples"]
+    end
+
+    assert {:named, held, _cursor} = caught_up(ctx, before)
+    assert held == elem(before, 0)
+
+    # The second one's work ends, then the first one's: each takes its last write.
+    later(ctx, 40)
+    assert 0 = wrote(ctx)
+    later(ctx, 20)
+    assert [%{changed: 1}] = lapsed(ctx)
+    {rows, _cursor} = page(ctx)
+    assert %{activity: "idle", updated_at: at} = titled(rows, "Prune the pears")
+    assert at == began + 600
+    assert %{activity: "open_elsewhere"} = titled(rows, "Count the apples")
+
+    later(ctx, 40)
+    assert [%{changed: 1}] = lapsed(ctx)
+    assert order(ctx) == ["Count the apples", "Prune the pears"]
+
+    # New work starts at the top again.
+    assert 1 = wrote(ctx, second)
+    assert order(ctx) == ["Prune the pears", "Count the apples"]
+  end
+
+  defp titled(rows, title), do: rows |> Map.values() |> Enum.find(&(&1.title == title))
+
+  test "a Claude session keeps its place through a long silence its live list calls work", ctx do
+    read = fn live -> catalog(ctx, {:holders, ctx.source, live, now(ctx)}) end
+    assert [_] = read.(%{"native-1" => :working})
+    assert %{updated_at: began, activity: "open_elsewhere"} = only(ctx)
+    assert began == now(ctx)
+
+    later(ctx, 5)
+    working = %{holder: "external"}
+    assert 1 = wrote(ctx, working)
+    assert %{updated_at: ^began} = only(ctx)
+
+    # Five minutes in one command, which writes nothing.
+    later(ctx, 60)
+    lapsed(ctx)
+    later(ctx, 240)
+    assert %{updated_at: ^began, activity: "open_elsewhere"} = only(ctx)
+    wrote(ctx, working)
+    last = now(ctx)
+    assert %{updated_at: ^began} = only(ctx)
+
+    # It returns to its prompt: the last write's minute ends, then the work has.
+    later(ctx, 5)
+    assert [_] = read.(%{"native-1" => :quiet})
+    assert %{updated_at: ^began, activity: "open_elsewhere"} = only(ctx)
+    later(ctx, 55)
+    assert [_] = lapsed(ctx)
+    assert %{updated_at: ^last, activity: "idle"} = only(ctx)
+  end
+
+  test "work the live list ends long after its last write takes that write's time", ctx do
+    assert 1 = wrote(ctx, %{holder: "external"})
+    later(ctx, 30)
+    wrote(ctx, %{holder: "external"})
+    last = now(ctx)
+    later(ctx, 60)
+    lapsed(ctx)
+    later(ctx, 60)
+    assert %{updated_at: began, activity: "open_elsewhere"} = only(ctx)
+    assert began == last - 30
+    assert [_] = catalog(ctx, {:holders, ctx.source, %{}, now(ctx)})
+    assert %{updated_at: ^last, activity: "idle"} = only(ctx)
+  end
+
+  # Ten minutes of another app's work, whose last write is the time returned.
+  defp worked(ctx, fields \\ %{}) do
+    assert 1 = wrote(ctx, fields)
+    began = now(ctx)
+
+    for _ <- 1..20 do
+      later(ctx, 30)
+      wrote(ctx, fields)
+    end
+
+    assert %{updated_at: ^began} = only(ctx)
+    now(ctx)
+  end
+
+  test "work that ended while the engine was off takes its last write as it starts", ctx do
+    last = worked(ctx)
+    :ok = stop_supervised(:store)
+    later(ctx, 3_600)
+    ctx = started(ctx)
+    before = page(ctx)
+    assert [%{changed: 1}] = catalog(ctx, {:settle, now(ctx)})
+    assert %{updated_at: ^last, activity: "idle"} = only(ctx)
+    assert {:named, held, _cursor} = caught_up(ctx, before)
+    assert held == elem(page(ctx), 0)
+    assert [] = catalog(ctx, {:settle, now(ctx)})
+  end
+
+  test "a start settles no session at work, nor one whose last minute is still open", ctx do
+    worked(ctx)
+    later(ctx, 59)
+    assert [] = catalog(ctx, {:settle, now(ctx)})
+    catalog(ctx, {:holders, ctx.source, %{"native-1" => :working}, now(ctx)})
+    later(ctx, 3_600)
+    assert [] = catalog(ctx, {:settle, now(ctx)})
+  end
+
+  test "a name the owner gives a session leaves the end of its work its last write", ctx do
+    last = worked(ctx)
+    later(ctx, 20)
+    learns(ctx, :named, fn -> named(ctx) end)
+    assert %{updated_at: ^last, activity: "idle"} = only(ctx)
+    later(ctx, 60)
+    assert [] = lapsed(ctx)
+    assert %{updated_at: ^last} = only(ctx)
+  end
+
+  test "a name the owner gives a session Claude Code works in moves it nowhere", ctx do
+    working = %{holder: "external"}
+    worked(ctx, working)
+    %{updated_at: began} = only(ctx)
+    named(ctx)
+    later(ctx, 30)
+    wrote(ctx, working)
+    assert %{updated_at: ^began, activity: "open_elsewhere"} = only(ctx)
+  end
+
+  defp named(ctx) do
+    task = task(ctx)
+    :ok = operation(ctx, {:renaming, ctx.source, task.task_id, 0})
+  end
+
+  test "work another app starts just after a name was given starts as it is found", ctx do
+    named(ctx)
+    later(ctx, 1)
+    began = now(ctx)
+    assert 1 = wrote(ctx, %{holder: "external", listed_at: began})
+    assert %{updated_at: ^began, activity: "open_elsewhere"} = only(ctx)
+    later(ctx, 30)
+    wrote(ctx, %{holder: "external", listed_at: now(ctx)})
+    assert %{updated_at: ^began} = only(ctx)
+  end
+
+  # The name's record has no date, and Claude Code's list can name the very
+  # process that writes it.
+  test "a name on its way to the CLI moves its session nowhere", ctx do
+    before = only(ctx)
+    :ok = operation(ctx, {:renaming, ctx.source, before.task_id, 30})
+    later(ctx, 2)
+    look = %{holder: "external", written_at: now(ctx), listed_at: now(ctx), source_path: "/named"}
+    seen(ctx, look)
+    assert %{updated_at: at, activity: "idle", holder: "idle"} = only(ctx)
+    assert at == before.updated_at
+    named(ctx)
+    later(ctx, 3)
+    assert [] = catalog(ctx, {:holders, ctx.source, %{}, now(ctx)})
+    assert %{updated_at: ^at, activity: "idle"} = only(ctx)
+  end
+
+  test "a name given as a turn begins leaves the row's time to that turn", ctx do
+    later(ctx, System.os_time(:second) - @now + 3_600)
+    worked(ctx)
+    running(ctx)
+    %{updated_at: at, activity: "running"} = only(ctx)
+    named(ctx)
+    assert %{updated_at: ^at, activity: "running"} = only(ctx)
+  end
+
+  test "a write first seen after its minute, however soon after the last one", ctx do
+    learns(ctx, :named, fn -> assert 1 = seen(ctx, %{updated_at: @now - 570}) end)
+    assert %{updated_at: at, activity: "idle"} = only(ctx)
+    assert at == @now - 570
+  end
+
+  # Opening a session writes records with no date, so its newest dated one
+  # can be from long before the work a look finds.
+  test "work a look at the file finds first starts as it is found", ctx do
+    assert 1 = seen(ctx, %{holder: "external", source_path: "/reopened"})
+    assert [] = catalog(ctx, {:holders, ctx.source, %{"native-1" => :working}, now(ctx)})
+    began = now(ctx)
+    assert %{updated_at: ^began, activity: "open_elsewhere"} = only(ctx)
+    later(ctx, 30)
+    wrote(ctx, %{holder: "external"})
+    assert %{updated_at: ^began} = only(ctx)
+  end
+
+  test "a list read before the last minute ended and taken in after it ends the work", ctx do
+    last = worked(ctx, %{holder: "external"})
+    later(ctx, 58)
+    read_at = now(ctx)
+    later(ctx, 2)
+    assert [%{changed: 1}] = lapsed(ctx)
+    later(ctx, 1)
+    assert [_] = catalog(ctx, {:holders, ctx.source, %{}, read_at})
+    assert %{updated_at: ^last, activity: "idle"} = only(ctx)
+  end
+
+  # Codex never says that another app let go of a session, so only its
+  # writes say when that app's work there starts and ends.
+  test "a Codex session another app was found to hold moves with each stretch of work", ctx do
+    s = %{ctx.source | vendor: "codex"}
+    catalog(ctx, {:activate, s})
+    codex = %{agent: "codex", native_id: "native-2", title: "Prune the pears", holder: "external"}
+    assert 1 = wrote(%{ctx | source: s}, codex)
+    began = now(ctx)
+    later(ctx, 30)
+    assert 0 = wrote(%{ctx | source: s}, %{codex | holder: nil})
+    {rows, _cursor} = page(ctx)
+    assert %{updated_at: ^began} = titled(rows, "Prune the pears")
+    later(ctx, 60)
+    assert [%{changed: 1}] = lapsed(ctx)
+    {rows, _cursor} = page(ctx)
+    assert titled(rows, "Prune the pears").updated_at == began + 30
+    later(ctx, 3_600)
+    assert 1 = wrote(%{ctx | source: s}, %{codex | holder: nil})
+    {rows, _cursor} = page(ctx)
+    assert titled(rows, "Prune the pears").updated_at == now(ctx)
+  end
+
   test "the end of such a minute while the engine was off", ctx do
     assert 1 = seen(ctx, %{updated_at: @now - 10})
     before = page(ctx)

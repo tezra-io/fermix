@@ -46,7 +46,7 @@ defmodule FermixCore.Coding.BriefStoreTest do
     assert {:ok, :saved} = brief(c, {:save, job, facts(job), 551})
     assert {:ok, 0} = observed(c, 2, "Use a server-side check.", 250, %{written_at: 5_000})
     assert {:ok, []} = brief(c, {:pending, 9_000})
-    assert {:ok, 0} = observed(c, 2, "Use a server-side check.", 251, %{written_at: 5_000})
+    assert {:ok, 1} = observed(c, 2, "Use a server-side check.", 251, %{written_at: 5_000})
     assert {:ok, []} = brief(c, {:pending, 550})
     assert {:ok, [%{"revision" => 2}]} = brief(c, {:pending, 551})
   end

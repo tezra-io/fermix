@@ -269,7 +269,7 @@ defmodule FermixCore.Coding.CatalogTest do
     assert changed.updated_at == now - 5
   end
 
-  test "a session's growth moves its row only when what the row shows changes, its time once a minute",
+  test "a session's growth moves its row only when what the row shows changes",
        ctx do
     s = ctx.source
     now = @now
@@ -307,12 +307,6 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, [_]} = catalog(ctx, {:lapse, due - 1, due})
     assert {:ok, %{rows: [ended]}} = catalog(ctx, {:changes, s, quiet, 50})
     assert ended.updated_at == now - 20
-
-    # A minute after the time a row shows, it moves even while writing goes on.
-    later = %{more | updated_at: now - 20 + 60, stamp: "1:40:4"}
-    assert {:ok, 1} = catalog(ctx, {:delta, s, [later]})
-    assert {:ok, %{updated_at: moved}} = catalog(ctx, {:open, s, task.task_id})
-    assert moved == now + 40
   end
 
   test "Claude's live list moves a hold both ways and settles a doubt, never Codex's or one just ended",
@@ -320,36 +314,42 @@ defmodule FermixCore.Coding.CatalogTest do
     s = %{ctx.source | vendor: "claude"}
     claude = &%{entry(&1, ctx) | agent: "claude", holder: &2}
     rows = [claude.(1, "external"), claude.(2, "idle"), claude.(3, "unknown")]
+    rows = for row <- rows, do: %{row | title: row.native_id}
     assert {:ok, :active} = catalog(ctx, {:activate, s})
     assert {:ok, :active} = catalog(ctx, {:activate, ctx.source})
     assert {:ok, 3} = catalog(ctx, {:page, s, rows, nil, :complete})
-    codex = %{entry(5, ctx) | holder: "external"}
+    codex = %{entry(5, ctx) | holder: "external", title: "native_5"}
     assert {:ok, 1} = catalog(ctx, {:page, ctx.source, [codex], nil, :complete})
     assert {:ok, %{change_cursor: cursor}} = catalog(ctx, {:list, s, %{}})
-    state = fn -> Map.new(list(ctx, s), &{&1.updated_at, {&1.holder, &1.activity}}) end
+    state = fn -> Map.new(list(ctx, s), &{&1.title, {&1.holder, &1.activity}}) end
     open = {"external", "open_elsewhere"}
     free = {"idle", "idle"}
     doubt = {"unknown", "idle"}
-    assert state.() == %{1 => open, 2 => free, 3 => doubt, 5 => open}
+    named = fn holds -> Map.new(holds, fn {n, hold} -> {"native_#{n}", hold} end) end
+    assert state.() == named.(%{1 => open, 2 => free, 3 => doubt, 5 => open})
 
     later = System.os_time(:second) + 60
     working = &Map.new(&1, fn id -> {id, :working} end)
     live = working.(~w(native_2 native_3 native_5))
     assert {:ok, moved} = catalog(ctx, {:holders, s, live, later})
     assert length(moved) == 3
-    assert state.() == %{1 => free, 2 => open, 3 => open, 5 => open}
+    assert state.() == named.(%{1 => free, 2 => open, 3 => open, 5 => open})
     assert {:ok, %{rows: changed}} = catalog(ctx, {:changes, s, cursor, 50})
-    assert changed |> Enum.map(& &1.updated_at) |> Enum.sort() == [1, 2, 3]
+    # Work takes its place as the list that first shows it is taken in.
+    assert Map.new(changed, &{&1.title, &1.updated_at}) ==
+             named.(%{1 => 1, 2 => 1_765_432_100, 3 => 1_765_432_100})
+
     assert {:ok, []} = catalog(ctx, {:holders, s, live, later})
     assert {:ok, [_]} = catalog(ctx, {:holders, s, working.(["native_2"]), later})
-    assert %{3 => ^free} = state.()
+    assert %{"native_3" => ^free} = state.()
 
-    seen = Map.merge(claude.(2, nil), %{native_turn: "outside-turn", updated_at: 4})
+    seen = %{claude.(2, nil) | title: "native_2", updated_at: 4}
+    seen = Map.put(seen, :native_turn, "outside-turn")
     assert {:ok, _} = catalog(ctx, {:delta, s, [seen]})
     now = System.os_time(:second)
     assert {:ok, []} = catalog(ctx, {:holders, s, %{}, now - 60})
     assert {:ok, [_]} = catalog(ctx, {:holders, s, %{}, now + 60})
-    assert %{4 => ^free} = state.()
+    assert %{"native_2" => ^free} = state.()
   end
 
   # The quiet hold: another app's process holds the session at its prompt
@@ -606,7 +606,8 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, %{turns: [initial]}} = catalog(ctx, {:details, task, nil, 10})
 
     more = %{row | stamp: "123:103:11", updated_at: 13}
-    assert {:ok, 0} = catalog(ctx, {:delta, s, [more]})
+    # Only its time moved.
+    assert {:ok, 1} = catalog(ctx, {:delta, s, [more]})
     assert {:ok, %{turns: [current]}} = catalog(ctx, {:details, task, nil, 10})
     assert current.turn_id == initial.turn_id
     assert current.turn_ref == nil and current.status == "observed"

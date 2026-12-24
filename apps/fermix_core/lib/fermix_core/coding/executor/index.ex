@@ -112,6 +112,7 @@ defmodule FermixCore.Coding.Executor.Index do
             do: Enum.filter(sources, &Link.eligible?(&1, state.store)),
             else: sources
 
+        :ok = settle(state)
         state = Enum.reduce(eligible, state, &verify(&2, source(&1, state.opts)))
         {:noreply, watch_writes(state)}
 
@@ -217,16 +218,17 @@ defmodule FermixCore.Coding.Executor.Index do
 
     case catalog(state, {:lapse, state.lapsed_at, now}) do
       {:ok, scopes} ->
-        Enum.each(scopes, &state.report.(&1, {:ok, %{changed: &1.changed, outcomes: 0}}))
+        :ok = tell(state, scopes)
         {:noreply, watch_writes(%{state | lapse: nil, lapsed_at: now})}
 
-      # The next end covers this one's minutes too.
+      # Tried again a minute later: `lapsed_at` stays, so that end covers this
+      # one's minutes too.
       {:error, reason} ->
         Logger.warning(
           "Cannot end the minute of a Code session's outside writes: #{inspect(reason)}"
         )
 
-        {:noreply, watch_writes(%{state | lapse: nil})}
+        {:noreply, lapse_at(%{state | lapse: nil}, now + 60)}
     end
   end
 
@@ -779,8 +781,23 @@ defmodule FermixCore.Coding.Executor.Index do
   defp written(state, {:ok, %{changed: n}}) when n > 0, do: watch_writes(state)
   defp written(state, _), do: state
 
+  # Work another app ended while no index ran, which no lapse was there for.
+  # One the store cannot take is left to the next start.
+  defp settle(state) do
+    case catalog(state, {:settle, state.clock.()}) do
+      {:ok, scopes} -> tell(state, scopes)
+      {:error, reason} -> Logger.warning("Cannot end Code sessions' work: #{inspect(reason)}")
+    end
+  end
+
+  defp tell(state, scopes),
+    do: Enum.each(scopes, &state.report.(&1, {:ok, %{changed: &1.changed, outcomes: 0}}))
+
+  # The next end is the first one after the last that was told, so one that
+  # passed since, between two reads of the clock, is told at once. A clock set
+  # back starts from where it is now.
   defp watch_writes(state) do
-    case catalog(state, {:writes, state.clock.()}) do
+    case catalog(state, {:writes, min(state.lapsed_at, state.clock.())}) do
       {:ok, nil} ->
         state
 

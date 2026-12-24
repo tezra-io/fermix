@@ -12,8 +12,6 @@ defmodule FermixCore.Coding.Store.Inventory do
   # permission error or a damaged repository, is the computer failing to
   # read it, and the next look tries again.
   @gone [:folder_unavailable, :protected_root, :invalid_folder]
-  # A session that keeps growing moves its row's time at most this often.
-  @heartbeat_s 60
   # The longest Fermix waits for a process it closes to end (`Execution`).
   @close_s 30
   # A session Fermix keeps loaded after its turn is Fermix's until it
@@ -329,7 +327,7 @@ defmodule FermixCore.Coding.Store.Inventory do
   defp ours(conn, row, {task, thread, role}, before, now) do
     with {:ok, freed} <- released(conn, row, task, thread),
          {:ok, current} <- shown(conn, task, thread, now) do
-      if freed == 0 and role == "primary" and moved?(before, current),
+      if freed == 0 and role == "primary" and shows?(before, current),
         do: Pages.touch(conn, [task]),
         else: {:ok, freed}
     end
@@ -339,15 +337,32 @@ defmodule FermixCore.Coding.Store.Inventory do
     with :ok <- update_thread(conn, row, thread),
          :ok <- Segments.observe(conn, task, thread, row),
          {:ok, current} <- shown(conn, task, thread, now),
-         {:ok, n} <- update_task(conn, row, task, role, moved?(before, current)),
+         change = {moved?(before, current, row), time(before, current, row, now)},
+         {:ok, n} <- update_task(conn, row, task, role, change),
          :ok <- worked(conn, row, task, role, before.at),
          do: {:ok, n}
   end
 
+  # The time a look gives the row, and which rule gave it: none while work
+  # goes on. Work only the agent's own list tells of starts as it is `found`,
+  # since what the session's file last says can be from long before; any other
+  # look, the last write.
+  defp time(%{working: true}, %{working: true}, _row, _now), do: nil
+  defp time(_before, %{working: true, written: false}, _row, now), do: {:found, now}
+  defp time(_before, _current, row, _now), do: {:written, row.updated_at}
+
+  # Another app's write first seen once its minute is over is the end of work
+  # no one saw: the row takes its time.
+  defp moved?(_before, %{outside: true, working: false, time: time}, %{updated_at: at})
+       when at > time,
+       do: true
+
+  defp moved?(before, current, _row), do: shows?(before, current)
+
   # A row that read open elsewhere can outlive its minute until the lapse is
   # told (`Pages.lapse/3`), so a write that is no longer another app's moves it
   # whether or not its minute is over.
-  defp moved?(before, current),
+  defp shows?(before, current),
     do: before.values != current.values or (before.outside and not current.outside)
 
   # A session first seen where its folder was refused, such as on a volume
@@ -478,8 +493,14 @@ defmodule FermixCore.Coding.Store.Inventory do
   end
 
   # Whether Fermix's own process is the holder a list read at `listed`
-  # names: it has the session, or had it when the list was read.
-  defp own_process(listed), do: "(EXISTS (#{@held}) OR coding_threads.closed_at>=#{listed})"
+  # names: it has the session, or had it when the list was read, a rename's
+  # CLI included (`renamed_at`).
+  defp own_process(listed) do
+    """
+    (EXISTS (#{@held}) OR coding_threads.closed_at>=#{listed} OR EXISTS (SELECT 1 FROM coding_tasks n
+      WHERE n.task_id=coding_threads.task_id AND n.renamed_at>=#{listed}))
+    """
+  end
 
   # Whether a file's time falls in the last close Fermix recorded, from its
   # start to a few seconds after the process was seen gone. That can be much
@@ -524,14 +545,15 @@ defmodule FermixCore.Coding.Store.Inventory do
     ])
   end
 
-  # When a session was last worked in, as the last look had it, and what its
-  # row shows besides its title, archive and time: its hold, model, the minute
-  # of another app's writes, unless a turn Fermix runs stands before it, and
-  # its turns. A growth that changes none of these keeps the thread current and
-  # no revision.
+  # When a session was last worked in, as the last look had it, its row's time
+  # and what that row shows besides its title and archive (`values`): its hold,
+  # model, the minute of another app's writes, unless a turn Fermix runs stands
+  # before it, and its turns. A growth that changes none of these keeps the
+  # thread current and no revision. `working` is whether another app is at work
+  # there.
   defp shown(conn, task, thread, now) do
     sql = """
-    SELECT h.observed_at,#{@at_rest} AND (#{Pages.outside()}),
+    SELECT h.observed_at,t.updated_at,#{@at_rest} AND (#{Pages.outside()}),#{Pages.working()},#{Pages.written()},
       #{@at_rest} AND (#{Pages.written()}),h.holder,h.quiet,h.model,
       (SELECT MAX(seq) FROM coding_turns WHERE task_id=t.task_id),
       (SELECT native_turn IS NOT NULL FROM coding_turns WHERE task_id=t.task_id ORDER BY seq DESC LIMIT 1)
@@ -539,43 +561,52 @@ defmodule FermixCore.Coding.Store.Inventory do
     """
 
     case DB.query_all(conn, sql, [now, task, thread]) do
-      {:ok, [[at, outside | values]]} -> {:ok, %{at: at, outside: outside == 1, values: values}}
-      {:ok, []} -> {:error, :invalid_session}
-      {:error, reason} -> {:error, reason}
+      {:ok, [[at, time, outside, working, written | values]]} ->
+        view = %{at: at, time: time, outside: outside == 1, working: working == 1}
+        {:ok, Map.merge(view, %{written: written == 1, values: values})}
+
+      {:ok, []} ->
+        {:error, :invalid_session}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
-  # The row moves when what it shows does, its title or archive included,
-  # or once its time is a minute behind: a session that keeps growing moves
-  # the list at most once a minute, and the end of its minute (`lapse`)
-  # brings the time to its last write. The CLI's own write of a name Fermix
-  # gave it, or of a title it made for a session Fermix runs (`renamed_at`),
-  # moves no time.
-  defp update_task(conn, row, task, "primary", moved) do
-    renamed = "(renamed_at IS NOT NULL AND ?6<=renamed_at+#{Pages.own_tail_s()})"
+  # The row moves when what it shows does, its title or archive included.
+  # Its time is when the work there last started or ended: `at` is nil for a
+  # session that was at work and still is, which keeps it however much it
+  # grows, and the end of that work (`Pages.lapse/3`, `Pages.held/3`) brings it
+  # to the last write. The CLI's own write of a name Fermix gave it, or of a
+  # title it made for a session Fermix runs (`renamed_at`), moves no time.
+  defp update_task(conn, row, task, "primary", {moved, time}) do
+    {rule, at} = time || {nil, nil}
+
+    kept =
+      "(?2 IS NULL OR (?7 AND renamed_at IS NOT NULL AND ?6<=renamed_at+#{Pages.own_tail_s()}))"
 
     sql = """
     UPDATE coding_tasks SET title=#{@title},revision=revision+1,
-      updated_at=CASE WHEN #{renamed} THEN updated_at ELSE MAX(updated_at,?2) END,
+      updated_at=CASE WHEN #{kept} THEN updated_at ELSE MAX(updated_at,?2) END,
       archived=#{@archived}
-    WHERE task_id=?4 AND (?5 OR (?2>=updated_at+#{@heartbeat_s} AND NOT #{renamed})
-      OR title IS NOT #{@title} OR archived IS NOT #{@archived})
+    WHERE task_id=?4 AND (?5 OR title IS NOT #{@title} OR archived IS NOT #{@archived})
     """
 
     params = [
       row[:title],
-      row.updated_at,
+      at,
       bool(row[:archived]),
       task,
       bool(moved),
-      written_at(row)
+      written_at(row),
+      bool(rule == :written)
     ]
 
     DB.execute_changes(conn, sql, params)
   end
 
-  defp update_task(conn, _row, task, _role, true), do: bump(conn, task)
-  defp update_task(_conn, _row, _task, _role, false), do: {:ok, 0}
+  defp update_task(conn, _row, task, _role, {true, _at}), do: bump(conn, task)
+  defp update_task(_conn, _row, _task, _role, {false, _at}), do: {:ok, 0}
 
   # A project brief waits for new work. A look that found the session no later
   # than the last one, such as after a terminal only opened it, brings none.
@@ -634,11 +665,13 @@ defmodule FermixCore.Coding.Store.Inventory do
   other is free, including one another app wrote to since the last read. A
   session with a turn or a rename at its CLI in flight, or one that ended
   or that Fermix closed since the list was read, keeps its hold until the
-  next read: the list names Fermix's own process. Returns the tasks it moved.
+  next read: the list names Fermix's own process. The list was read at
+  `read_at` and is taken in at `now`. Returns the tasks it moved.
   """
-  @spec holders(term(), map(), %{String.t() => :working | :quiet}, integer()) ::
+  @spec holders(term(), map(), %{String.t() => :working | :quiet}, integer(), integer()) ::
           {:ok, [String.t()]} | {:error, term()}
-  def holders(conn, s, live, read_at) when is_map(s) and is_map(live) and is_integer(read_at) do
+  def holders(conn, s, live, read_at, now)
+      when is_map(s) and is_map(live) and is_integer(read_at) and is_integer(now) do
     held =
       "CASE WHEN native_id IN (SELECT value FROM json_each(?3)) THEN 'external' ELSE 'idle' END"
 
@@ -657,15 +690,12 @@ defmodule FermixCore.Coding.Store.Inventory do
     RETURNING task_id
     """
 
-    bump =
-      "UPDATE coding_tasks SET revision=revision+1 WHERE task_id IN (SELECT value FROM json_each(?))"
-
     quiet_ids = for {id, :quiet} <- live, do: id
     params = [s.home, s.owner, Jason.encode!(Map.keys(live)), read_at, Jason.encode!(quiet_ids)]
 
     with {:ok, rows} <- DB.query_all(conn, sql, params),
          ids = Enum.map(rows, &hd/1),
-         :ok <- DB.execute(conn, bump, [Jason.encode!(ids)]) do
+         :ok <- Pages.held(conn, ids, now) do
       {:ok, ids}
     end
   end

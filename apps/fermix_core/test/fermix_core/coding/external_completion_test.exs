@@ -46,9 +46,11 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
 
     assert {:ok, %{"armed" => true, "revision" => rev}} = notify(c, c.task["revision"], true)
 
-    assert {:ok, %{"notify_when_finished" => true}} =
+    # Asking for word of its end leaves a session at work in its place.
+    assert {:ok, %{"notify_when_finished" => true, "updated_at" => at}} =
              Service.call(c.s, request(c.s, "open", %{"task_id" => c.task["task_id"]}))
 
+    assert at == c.task["updated_at"]
     assert {:ok, 0} = NativeOutcomes.refresh(c.source, c.store)
 
     observe_change(c, %{
