@@ -441,6 +441,24 @@ defmodule FermixOpik.Aggregation do
     {state, [%{trace: trace, spans: []}]}
   end
 
+  # A message between two Code sessions can wait longer than the turn that
+  # sent it runs, so each step it takes is a point of its own too.
+  def apply_event(state, [:fermix, :code, :message], meas, meta, at) do
+    trace = %{
+      id: Mapper.new_id(at.at),
+      project_name: state.project,
+      name: "code_message:#{stringify(meta.state)}",
+      start_time: Mapper.iso(at.at),
+      end_time: Mapper.iso(at.at),
+      metadata:
+        meta
+        |> Map.take([:message_id, :from_task, :to_task, :kind, :depth])
+        |> Map.put(:waited_ms, meas.waited_ms)
+    }
+
+    {state, [%{trace: trace, spans: []}]}
+  end
+
   # A coding-harness run (codex/claude, local/cloud) is its OWN root trace: the
   # spawning turn/cron rides as `origin_session_id` correlation metadata, NEVER a
   # parent_session (hard-coded nil below). A detached run finishing after its

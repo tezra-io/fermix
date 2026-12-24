@@ -1,5 +1,8 @@
 defmodule FermixCore.Coding.Telemetry do
-  @moduledoc "One content-free harness trace per interactive turn."
+  @moduledoc """
+  One content-free harness trace per interactive turn, and points for what
+  outlives one: a notice, and a message between two sessions.
+  """
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.Telemetry, as: HarnessTelemetry
 
@@ -19,6 +22,21 @@ defmodule FermixCore.Coding.Telemetry do
     }
 
     :telemetry.execute([:fermix, :code, :notice], %{count: 1}, meta)
+  end
+
+  @doc """
+  A point for each step of a message between two sessions, after the commit
+  that made it: its IDs, never its words or a title.
+  """
+  @spec message(map()) :: :ok
+  def message(%{message_id: id, state: state, waited_ms: waited} = point)
+      when is_binary(id) and is_binary(state) and is_integer(waited) do
+    meta =
+      point
+      |> Map.take([:message_id, :from_task, :to_task, :kind, :depth, :state])
+      |> Map.put(:agent, "code")
+
+    :telemetry.execute([:fermix, :code, :message], %{waited_ms: waited}, meta)
   end
 
   @spec metadata(map()) :: map()

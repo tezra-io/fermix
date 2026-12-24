@@ -322,9 +322,10 @@ ordinary idle sweep.
 
 Never attach prompts, replies, paths, decisions, sign-in challenges,
 credentials or native stream content, including when capture is on.
-The external CLI stream does not emit tool or provider calls. Actual
-project-summary calls and brief queries use the existing telemetry
-wrappers for those operations, with private content omitted.
+The external CLI stream does not emit tool or provider calls, but for the
+two tools Fermix itself answers (below). Actual project-summary calls and
+brief queries use the existing telemetry wrappers for those operations,
+with private content omitted.
 
 A primary summary call uses `code_brief` and one charged attempt ID, its
 session `code_brief_<attempt digest>`. A
@@ -341,6 +342,21 @@ presentation, an owner read, with one point for each result it marked, and an
 unseen result that aged out. Each is a self-closing Opik point. A
 late read cannot reopen the run. No device, pairing, address, payload or
 project information belongs in telemetry.
+
+The `[:fermix, :code, :message]` event is a point for each step of a message
+one Code session sends another, recorded after the database commit that made
+the step: `waiting`, `read`, `answered` or `returned`. It carries the opaque
+message ID, the two sessions' IDs, the kind (`message`, `answer` or `notice`),
+how many messages in a row led to it (`depth`) and, as its measurement,
+`waited_ms`, the time since it was written. Each is a self-closing Opik point,
+since a message can wait longer than the turn that sent it runs. Its words,
+the titles and the projects never leave the database.
+
+A Code session's agent can call two tools of Fermix's, `list_sessions` and
+`message_session`. Each call is one `[:fermix, :tool, :exec]` event under the
+tool's own name on the session of the turn that made it
+(`harness_code_<turn_id>`), with neither its arguments nor its answer, even
+with content capture enabled.
 
 Code dictation uses the configured file transcription service with agent
 `code_dictation` and its own session ID, `dictation_<id>`. Keep provider, status and timing,

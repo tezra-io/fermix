@@ -44,6 +44,36 @@ defmodule FermixOpik.AggregationTest do
     assert state == Aggregation.new(project: "fermix", ttl_ms: 120_000)
   end
 
+  test "a message between Code sessions is a point of its own, without its words" do
+    assert [:fermix, :code, :message] in FermixOpik.Reporter.events()
+
+    meta = %{
+      state: "read",
+      message_id: "opaque",
+      from_task: "asks",
+      to_task: "answers",
+      kind: "message",
+      depth: 2,
+      text: "private",
+      title: "private"
+    }
+
+    {state, closed} = run([{[:fermix, :code, :message], %{waited_ms: 4_000}, meta}])
+    assert [%{trace: %{name: "code_message:read", metadata: data}, spans: []}] = closed
+
+    assert data == %{
+             message_id: "opaque",
+             from_task: "asks",
+             to_task: "answers",
+             kind: "message",
+             depth: 2,
+             waited_ms: 4_000
+           }
+
+    refute inspect(closed) =~ "private"
+    assert state == Aggregation.new(project: "fermix", ttl_ms: 120_000)
+  end
+
   describe "spans arriving after their trace shipped" do
     test "a late draft-stream seal is dropped, not turned into an empty second root" do
       # Observed live: a fast turn closed at 21:50:55 and its `stream:open` /

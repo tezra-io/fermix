@@ -35,6 +35,7 @@ defmodule FermixOpik.Reporter do
     [:fermix, :job, :heal_run_complete],
     [:fermix, :job, :heal_run_error],
     [:fermix, :code, :notice],
+    [:fermix, :code, :message],
     [:fermix, :harness, :run_start],
     [:fermix, :harness, :run_complete],
     [:fermix, :harness, :run_error],
