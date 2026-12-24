@@ -120,6 +120,23 @@ defmodule FermixCore.Coding.Store.Messages do
   def execute(conn, {:refused, id, reason}, _now) when is_binary(id) and is_binary(reason),
     do: with(:ok <- refused(conn, id, reason), do: {:ok, :waiting})
 
+  # Answer or notice `id` waits for the person to clear its way. It stays the
+  # first for its session, and what is in its way is in that of all behind it,
+  # so each message there goes back now, for the same reason.
+  def execute(conn, {:hold, id, code, sentence}, now)
+      when is_binary(id) and is_binary(code) and is_binary(sentence) and is_integer(now) do
+    behind = """
+    to_task=(SELECT to_task FROM coding_messages WHERE message_id=? AND state='waiting')
+      AND state='waiting' AND kind='message'
+    """
+
+    DB.in_transaction(conn, fn ->
+      with :ok <- refused(conn, id, code),
+           {:ok, rows} <- close(conn, behind, [id], code, now),
+           do: returned(conn, rows, sentence, now)
+    end)
+  end
+
   def execute(conn, {:hand, id, turn}, _now) when is_binary(id) and is_binary(turn) do
     DB.in_transaction(conn, fn ->
       with {:ok, _running} <- running(conn, turn), do: hand(conn, id, turn)

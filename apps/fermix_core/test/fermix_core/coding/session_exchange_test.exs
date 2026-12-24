@@ -500,6 +500,28 @@ defmodule FermixCore.Coding.SessionExchangeTest do
       assert List.last(given(ctx, "orchard", "prompts")) == {"answer", "The hull is done."}
     end
 
+    test "goes back from behind an answer that only the person can let through", ctx do
+      %{apples: apples, boats: boats} = ctx
+      next_turn(ctx, "harbour", ends("The hull is done."))
+      next_turn(ctx, "harbour", sends("Look at the orchard", "Mind the rope.", false) ++ ends())
+      next_turn(ctx, "harbour", ends("I tell the person."))
+      next_turn(ctx, "orchard", sends("Look at the harbour", "Is the hull done?") ++ ends())
+      # The orchard's next turn finds no CLI, however often it is tried.
+      delivery = delivering(ctx, every_ms: 60_000_000)
+      continue(ctx, apples)
+
+      for id <- [apples, boats],
+          do: assert_receive({:coding_activity, _, ^id, :completed}, @turn_ms)
+
+      looks(delivery, :held)
+      continue(ctx, boats, "Tell the orchard")
+      for _turn <- 1..2, do: assert_receive({:coding_activity, _, ^boats, :completed}, @turn_ms)
+      assert {"notice", why} = List.last(given(ctx, "harbour", "prompts"))
+      assert why =~ "was not read"
+      assert %{kind: "answer", text: "The hull is done."} = next(ctx, apples)
+      looks(delivery, :held)
+    end
+
     # Its CLI ends at once, and would for another turn on the same words. The
     # owner's own next one brings the answer.
     test "is an answer whose turn failed, and comes inside the next one that runs", ctx do

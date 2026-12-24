@@ -79,29 +79,39 @@ defmodule FermixCore.Coding.DeliveryTest do
 
   # A store where the oldest message for one session is an answer, and that
   # session's folder is approved no more. Nothing waits as the delivery starts,
-  # and the test is told of each try after that.
-  defp refusing(test, due) do
+  # and the test is told of each try after that. `behind` is what goes back from
+  # behind that answer as it is first held.
+  defp refusing(test, due, behind) do
     receive do
       {:"$gen_call", from, {:sql, :operation, [{:message, op}]}} ->
-        GenServer.reply(from, {:ok, refusing(op, test, due)})
-        refusing(test, ["session"])
+        GenServer.reply(from, {:ok, refusing(op, test, due, behind)})
+        refusing(test, ["session"], if(match?({:hold, _, _, _}, op), do: [], else: behind))
     end
   end
 
-  defp refusing(:due, _test, due), do: due
-  defp refusing({:refused, _id, "access_required"}, _test, _due), do: :waiting
+  defp refusing(:due, _test, due, _behind), do: due
+  defp refusing({:hold, _id, "access_required", _why}, _test, _due, behind), do: behind
 
-  defp refusing({:next, "session"}, test, _due) do
+  defp refusing({:next, "session"}, test, _due, _behind) do
     send(test, :tried)
-    answer = %{message_id: "message", kind: "answer", expired: false, archived: false}
-    Map.put(answer, :standing, {:refused, :access_required})
+
+    %{
+      message_id: "message",
+      kind: "answer",
+      expired: false,
+      archived: false,
+      home: "home",
+      owner: "main",
+      binding: %{"executor_id" => "computer"},
+      standing: {:refused, :access_required}
+    }
   end
 
   # Each try can start a CLI to ask for its sign-in, and such an answer can wait
   # for weeks: it is tried as something happens, and by the timer now and then.
   test "an answer only the person can let through is tried less often than others", ctx do
     test = self()
-    store = start_supervised!({Task, fn -> refusing(test, []) end})
+    store = start_supervised!({Task, fn -> refusing(test, [], []) end})
     server = start_supervised!({Delivery, [store: store] ++ ctx.opts})
     1 = :erlang.trace(server, true, [:receive])
 
@@ -129,5 +139,36 @@ defmodule FermixCore.Coding.DeliveryTest do
     refute_received :tried
     send(server, :look)
     held.()
+  end
+
+  # Each of those went back to a sender, who is told now and not half a minute
+  # later. The answer itself is not tried again for that.
+  test "what goes back from behind such an answer has the delivery look at once", ctx do
+    test = self()
+
+    back = %{
+      message_id: "behind",
+      from_task: "sender",
+      to_task: "session",
+      kind: "message",
+      depth: 1,
+      state: "returned",
+      waited_ms: 5
+    }
+
+    store = start_supervised!({Task, fn -> refusing(test, [], [back]) end})
+    {:ok, _} = Registry.register(ctx.opts[:registry], {:index, "home", "main"}, nil)
+    server = start_supervised!({Delivery, [store: store] ++ ctx.opts})
+    1 = :erlang.trace(server, true, [:receive])
+    send(server, :look)
+    assert_receive :tried
+    assert_receive {:coding_index, "computer"}
+
+    for _look <- 1..2,
+        do: assert_receive({:trace, ^server, :receive, {_ref, {:ok, ["session"]}}})
+
+    assert %{jobs: none, held: %{"session" => _}} = :sys.get_state(server)
+    assert none == %{}
+    refute_received :tried
   end
 end

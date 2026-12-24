@@ -778,6 +778,41 @@ defmodule FermixCore.Coding.MessagesTest do
     end
   end
 
+  # Only the person can clear the way of an answer, which stays the first for
+  # its session, so a message behind it would wait for as long as it does.
+  test "what waits behind an answer that is held goes back with the same reason", ctx do
+    r = running(ctx, ctx.apples)
+    %{message_id: id} = send!(ctx, r, ctx.boats, "Is the hull done?", reply: true)
+    reader = running(ctx, ctx.boats, id)
+    {:ok, _} = message(ctx, {:read, id, reader.turn_id})
+    settled(ctx, reader, "completed", %{answers: %{id => ["It is."]}})
+    %{kind: "answer", message_id: answer} = next(ctx, ctx.apples)
+    other = running(ctx, ctx.ropes)
+    for text <- ["Mind the rope.", "And the knot."], do: send!(ctx, other, ctx.apples, text)
+    %{message_id: elsewhere} = send!(ctx, other, ctx.boats, "Mind the rope.")
+
+    hold = {:hold, answer, "signed_out", "Sign in there."}
+    assert {:ok, points} = message(ctx, hold)
+    back = %{kind: "message", state: "returned", to_task: ctx.apples}
+    told = %{kind: "notice", state: "waiting", to_task: ctx.ropes}
+    kinds = [:kind, :state, :to_task]
+    assert Enum.map(points, &Map.take(&1, kinds)) == [back, back, told, told]
+    notice = next(ctx, ctx.ropes)
+    assert notice.text == "Your message was not read. Sign in there."
+    assert %{message_id: ^answer, text: "It is."} = next(ctx, ctx.apples)
+    assert %{message_id: ^elsewhere} = next(ctx, ctx.boats)
+    why = "SELECT DISTINCT refusal FROM coding_messages WHERE to_task='#{ctx.apples}'"
+    assert stored(ctx, why) == [["signed_out"]]
+
+    # With none behind it, it is held and no more.
+    assert message(ctx, hold) == {:ok, []}
+    # Nor does an answer that has gone meanwhile hold up the others.
+    %{message_id: late} = send!(ctx, other, ctx.apples, "Mind the knot.")
+    {:ok, _} = message(ctx, {:return, answer, "archived", "It is archived."})
+    assert message(ctx, hold) == {:ok, []}
+    assert %{message_id: ^late} = next(ctx, ctx.apples)
+  end
+
   test "why a message waits is what its session is at", ctx do
     r = running(ctx, ctx.apples)
     assert %{standing: :idle} = send!(ctx, r, ctx.boats, "Hello.")
