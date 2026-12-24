@@ -950,8 +950,8 @@ defmodule FermixCore.Coding.Store.Schema do
 
   @doc """
   The messages one session sends another (`Store.Messages`), each row for one
-  message and its text only while it waits, and how many of them in a row led
-  to a turn without the owner's word (`depth`). The sender is named as it was
+  message and its text only while it waits, and how many of them led to a turn
+  or were sent by it since the owner's last word (`depth`). The sender is named as it was
   when it wrote, so a notice about a forgotten session still names it. A turn's
   `stopped` is the owner's Stop, which its outcome need not say: no message
   starts a session whose last turn has it.

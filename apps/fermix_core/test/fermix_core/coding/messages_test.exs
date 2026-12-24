@@ -173,6 +173,22 @@ defmodule FermixCore.Coding.MessagesTest do
     assert %{depth: 1} = send!(ctx, reader, ctx.apples, "Three.")
   end
 
+  # A session at work reads each message at once, so none waits and no bound on
+  # those that wait holds the one that writes them.
+  test "a turn that goes on writing is stopped after twenty as well", ctx do
+    r = running(ctx, ctx.apples)
+    reader = running(ctx, ctx.boats)
+
+    for n <- 1..20 do
+      assert %{message_id: id, depth: ^n} = send!(ctx, r, ctx.boats, "Hello #{n}.")
+      reads(ctx, reader, id)
+    end
+
+    assert refused(ctx, r, ctx.boats) == :exchange_limit
+    assert {:ok, :heard} = message(ctx, {:owner_word, r.turn_id})
+    assert %{depth: 1} = send!(ctx, r, ctx.boats, "Hello again.")
+  end
+
   describe "an answer" do
     # Session `boats` reads what `apples` asked and wants answered.
     setup ctx do

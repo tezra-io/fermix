@@ -24,8 +24,9 @@ defmodule FermixCore.Coding.Store.Messages do
 
   # The longest text one message or answer carries, in bytes.
   @text_bytes 32_768
-  # How many messages in a row may follow without a word from the owner, how
-  # many may wait for one session, and how many one turn may have waiting.
+  # How many messages may follow one another, or go out of one turn, without a
+  # word from the owner, how many may wait for one session, and how many one turn
+  # may have waiting.
   @in_a_row 20
   @for_one 20
   @of_one 10
@@ -54,7 +55,7 @@ defmodule FermixCore.Coding.Store.Messages do
   @spec text_bytes() :: pos_integer()
   def text_bytes, do: @text_bytes
 
-  @doc "How many messages in a row may follow without a word from the owner."
+  @doc "How many messages may be sent in a row without a word from the owner."
   @spec in_a_row() :: pos_integer()
   def in_a_row, do: @in_a_row
 
@@ -324,6 +325,7 @@ defmodule FermixCore.Coding.Store.Messages do
 
     with {:ok, answered} <- one(conn, done, [now, asked.message_id], now),
          {:ok, point} <- write(conn, Map.merge(sender, fields), now),
+         :ok <- counted(conn, sender),
          {:ok, _} <- Pages.touch(conn, [asked.target.task_id]),
          do: {:ok, sent(point, [answered, point], %{answered: true, target: asked.target})}
   end
@@ -343,6 +345,7 @@ defmodule FermixCore.Coding.Store.Messages do
              text: text
            }),
          {:ok, point} <- write(conn, message, now),
+         :ok <- counted(conn, sender),
          {:ok, _} <- Pages.touch(conn, if(reply, do: [from.task_id], else: [])) do
       told = %{target: Map.take(target, ~w(task_id title agent)a), standing: standing}
       {:ok, sent(point, [point], Map.put(told, :answered, false))}
@@ -382,6 +385,11 @@ defmodule FermixCore.Coding.Store.Messages do
       true -> :ok
     end
   end
+
+  # Each one its turn sends counts as each one it reads does, so that a session
+  # at work, which reads at once, cannot be written to without end.
+  defp counted(conn, %{from_turn: turn}),
+    do: DB.execute(conn, "UPDATE coding_turns SET depth=depth+1 WHERE turn_id=?", [turn])
 
   defp in_a_row(depth) when depth >= @in_a_row, do: {:error, :exchange_limit}
   defp in_a_row(_depth), do: :ok
