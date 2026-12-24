@@ -3,14 +3,21 @@ defmodule FermixCore.Coding.Executor.Delivery do
   Hands each message that waits (`Store.Messages`) to the session it is for:
   into the turn that runs there, as a steer (`Live.deliver/2`), or as the first
   words of a turn it starts (`Execution.message/2`), under the access of the
-  device whose turn sent it, checked again here (`Executor.Grant`). One that
-  can never arrive goes back to its sender with the reason.
+  device whose turn sent it, checked again here (`Executor.Grant`). A message
+  that waiting would not help, or that waited a day, goes back to its sender
+  with the reason. An answer or a notice is owed to its session, and nobody
+  waits to hear that it is lost, so it waits for as long as that session is there
+  and not archived.
 
   It looks when it is told to (`Activity.look/1`), once as the engine starts,
   and every thirty seconds while a message waits, since nothing tells of a
   folder another run leaves or a session another app closes. The store says
   what waits and for whom, so this holds the IDs of sessions and nothing of a
   message. The work runs in tasks, one at a time for a session.
+
+  A session that only the person can make way for is tried again when this is
+  told to look, and by the clock only every ten minutes: a try can start a CLI to
+  ask for its sign-in, and an answer can wait for weeks.
   """
   use GenServer
   require Logger
@@ -27,6 +34,8 @@ defmodule FermixCore.Coding.Executor.Delivery do
 
   @every_ms 30_000
   @at_once 4
+  # How many of those looks pass by a session only the person can make way for.
+  @held_looks 20
 
   # What only the person can put right, so waiting would not help: the folder,
   # the agent or its sign-in, or the session and its settings.
@@ -64,6 +73,8 @@ defmodule FermixCore.Coding.Executor.Delivery do
       queue: [],
       # The sessions at work whose message was asked after meanwhile.
       asked: MapSet.new(),
+      # Those only the person can make way for, by the ticks left to the next try.
+      held: %{},
       timer: nil
     }
 
@@ -74,10 +85,12 @@ defmodule FermixCore.Coding.Executor.Delivery do
   def handle_continue(:look, state), do: {:noreply, look(state)}
 
   @impl true
-  def handle_info(:look, state), do: {:noreply, look(state)}
+  def handle_info(:look, state), do: {:noreply, look(%{state | held: %{}})}
 
-  def handle_info({:tick, token}, %{timer: token} = state),
-    do: {:noreply, look(%{state | timer: nil})}
+  def handle_info({:tick, token}, %{timer: token} = state) do
+    held = for {to, left} <- state.held, left > 1, into: %{}, do: {to, left - 1}
+    {:noreply, look(%{state | timer: nil, held: held})}
+  end
 
   def handle_info({ref, found}, %{look: ref} = state) do
     Process.demonitor(ref, [:flush])
@@ -120,7 +133,8 @@ defmodule FermixCore.Coding.Executor.Delivery do
   end
 
   defp looked(state, {:ok, due}) do
-    {asked, queue} = Enum.split_with(due, &(&1 in Map.values(state.jobs)))
+    {asked, free} = Enum.split_with(due, &(&1 in Map.values(state.jobs)))
+    queue = Enum.reject(free, &is_map_key(state.held, &1))
     state = %{state | queue: queue, asked: MapSet.new(asked)} |> run() |> arm(due != [])
     if state.again, do: look(state), else: state
   end
@@ -136,7 +150,12 @@ defmodule FermixCore.Coding.Executor.Delivery do
   defp done(state, ref, came) do
     {to, jobs} = Map.pop(state.jobs, ref)
     again = came == :moved or MapSet.member?(state.asked, to)
-    state = run(%{state | jobs: jobs, asked: MapSet.delete(state.asked, to)})
+    # A look that was asked for since this try began is to try once more.
+    held =
+      if came == :held and not again and is_nil(state.look), do: %{to => @held_looks}, else: %{}
+
+    state = %{state | jobs: jobs, asked: MapSet.delete(state.asked, to)}
+    state = run(%{state | held: Map.merge(state.held, held)})
     if again, do: look(state), else: state
   end
 
@@ -160,7 +179,8 @@ defmodule FermixCore.Coding.Executor.Delivery do
   # --- one message ----------------------------------------------------------------
 
   # The session's oldest message, by what the store says of both now: `:moved`
-  # when it is closed and the next may go, `:waits` for all else.
+  # when it is closed and the next may go, `:held` when only the person can make
+  # way for it, `:waits` for all else.
   defp hand_over(opts, to) do
     Process.flag(:sensitive, true)
 
@@ -216,10 +236,13 @@ defmodule FermixCore.Coding.Executor.Delivery do
     end
   end
 
-  defp refused(m, reason, opts) when reason in @lasting,
+  defp refused(%{kind: "message"} = m, reason, opts) when reason in @lasting,
     do: returned(m, reason, sentence(reason), opts)
 
-  defp refused(m, reason, opts), do: waits(m, reason, opts)
+  defp refused(m, reason, opts) do
+    waits(m, reason, opts)
+    if reason in @lasting, do: :held, else: :waits
+  end
 
   # The store keeps why a message still waits, for whoever reads its rows.
   defp waits(m, reason, opts) do

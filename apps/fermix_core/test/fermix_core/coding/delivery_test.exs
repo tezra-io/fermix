@@ -76,4 +76,58 @@ defmodule FermixCore.Coding.DeliveryTest do
     assert log =~ ":invented"
     assert [_, _] = String.split(log, "are looked at again")
   end
+
+  # A store where the oldest message for one session is an answer, and that
+  # session's folder is approved no more. Nothing waits as the delivery starts,
+  # and the test is told of each try after that.
+  defp refusing(test, due) do
+    receive do
+      {:"$gen_call", from, {:sql, :operation, [{:message, op}]}} ->
+        GenServer.reply(from, {:ok, refusing(op, test, due)})
+        refusing(test, ["session"])
+    end
+  end
+
+  defp refusing(:due, _test, due), do: due
+  defp refusing({:refused, _id, "access_required"}, _test, _due), do: :waiting
+
+  defp refusing({:next, "session"}, test, _due) do
+    send(test, :tried)
+    answer = %{message_id: "message", kind: "answer", expired: false, archived: false}
+    Map.put(answer, :standing, {:refused, :access_required})
+  end
+
+  # Each try can start a CLI to ask for its sign-in, and such an answer can wait
+  # for weeks: it is tried as something happens, and by the timer now and then.
+  test "an answer only the person can let through is tried less often than others", ctx do
+    test = self()
+    store = start_supervised!({Task, fn -> refusing(test, []) end})
+    server = start_supervised!({Delivery, [store: store] ++ ctx.opts})
+    1 = :erlang.trace(server, true, [:receive])
+
+    held = fn ->
+      assert_receive :tried
+      assert_receive {:trace, ^server, :receive, {_job, :held}}
+      :sys.get_state(server)
+    end
+
+    tick = fn ->
+      %{timer: token} = :sys.get_state(server)
+      send(server, {:tick, token})
+      assert_receive {:trace, ^server, :receive, {_look, {:ok, ["session"]}}}
+      :sys.get_state(server)
+    end
+
+    send(server, :look)
+    held.()
+    assert_receive {:trace, ^server, :receive, {_look, {:ok, ["session"]}}}
+    for _tick <- 1..19, do: assert(%{jobs: none} = tick.()) && assert(none == %{})
+    tick.()
+    held.()
+    assert %{jobs: none} = tick.()
+    assert none == %{}
+    refute_received :tried
+    send(server, :look)
+    held.()
+  end
 end

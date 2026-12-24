@@ -30,6 +30,8 @@ defmodule FermixCore.Coding.Store.Messages do
   @in_a_row 20
   @for_one 20
   @of_one 10
+  # How long a message waits to be read. What it asks for is stale by then; an
+  # answer or a notice is not, and waits for as long as its session is there.
   @waits_s 86_400
   @kept_s 30 * 86_400
   @several 10
@@ -534,7 +536,8 @@ defmodule FermixCore.Coding.Store.Messages do
   end
 
   # The oldest message that waits for session `to`, or nil: none does, or one
-  # is being handed over.
+  # is being handed over. One that has waited too long goes before all others,
+  # so that its sender is told whatever waits ahead of it.
   defp next(conn, to, now) do
     sql = """
     SELECT m.message_id,m.text,m.kind,m.reply,m.depth,m.binding,m.from_task,m.title,m.agent,
@@ -542,10 +545,10 @@ defmodule FermixCore.Coding.Store.Messages do
     JOIN coding_tasks t ON t.task_id=m.to_task
     WHERE m.to_task=?1 AND m.state='waiting' AND NOT EXISTS (
       SELECT 1 FROM coding_messages r WHERE r.to_task=?1 AND r.state='reading')
-    ORDER BY m.created_at,m.rowid LIMIT 1
+    ORDER BY m.kind='message' AND m.created_at<=?2 DESC,m.created_at,m.rowid LIMIT 1
     """
 
-    case DB.query_all(conn, sql, [to]) do
+    case DB.query_all(conn, sql, [to, now - @waits_s]) do
       {:ok, []} -> {:ok, nil}
       {:ok, [row]} -> handing(conn, to, row, now)
       {:error, reason} -> {:error, reason}
@@ -569,7 +572,7 @@ defmodule FermixCore.Coding.Store.Messages do
          home: home,
          owner: owner,
          sender: %{task_id: from, title: title, agent: agent, project_id: project},
-         expired: now - at >= @waits_s,
+         expired: kind == "message" and now - at >= @waits_s,
          archived: archived == 1,
          standing: standing
        }}

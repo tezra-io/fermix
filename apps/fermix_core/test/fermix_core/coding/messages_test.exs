@@ -659,6 +659,35 @@ defmodule FermixCore.Coding.MessagesTest do
     assert {:ok, []} = message(ctx, :due)
   end
 
+  # A message asks for work that is stale by then; what answers one is not, and
+  # nobody would be told that it is gone.
+  test "an answer and a notice wait past the day, until their session is archived", ctx do
+    r = running(ctx, ctx.apples)
+    %{message_id: id} = send!(ctx, r, ctx.boats, "Is the hull done?", reply: true)
+    %{message_id: lost} = send!(ctx, r, ctx.boats, "And the mast?", reply: true)
+    reader = running(ctx, ctx.boats, id)
+    {:ok, _} = message(ctx, {:read, id, reader.turn_id})
+    settled(ctx, reader, "completed", %{answers: %{id => ["It is."]}})
+    {:ok, _} = message(ctx, {:return, lost, "folder_changed", "That folder changed."})
+    %{message_id: late} = send!(ctx, running(ctx, ctx.ropes), ctx.apples, "Mind the rope.")
+    later(ctx, 30 * @day)
+
+    # A message behind them goes back all the same, so its sender is told.
+    assert %{message_id: ^late, kind: "message", expired: true} = next(ctx, ctx.apples)
+    {:ok, _} = message(ctx, {:return, late, "expired", "It waited a day."})
+    assert %{kind: "answer", text: "It is.", expired: false} = next(ctx, ctx.apples)
+    answer = next(ctx, ctx.apples).message_id
+    settled(ctx, r)
+    asker = running(ctx, ctx.apples, answer)
+    {:ok, _} = message(ctx, {:read, answer, asker.turn_id})
+    assert %{kind: "notice", expired: false, archived: false} = next(ctx, ctx.apples)
+    settled(ctx, asker)
+    revision = open(ctx, ctx.apples).revision
+    filed = %{"task_id" => ctx.apples, "expected_rev" => revision, "archived" => true}
+    catalog(ctx, {:update, ctx.source, filed})
+    assert %{kind: "notice", expired: false, archived: true} = next(ctx, ctx.apples)
+  end
+
   test "a forgotten session's messages go back to their senders", ctx do
     r = running(ctx, ctx.apples)
     send!(ctx, r, ctx.boats, "Is the hull done?")

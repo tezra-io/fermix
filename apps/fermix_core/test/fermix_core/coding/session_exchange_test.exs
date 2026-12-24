@@ -471,6 +471,29 @@ defmodule FermixCore.Coding.SessionExchangeTest do
       assert next(ctx, boats) == nil
     end
 
+    # What it asked for was worked for, and only the person can clear its way.
+    test "waits as an answer whatever stands in its way, until its session can take it", ctx do
+      %{apples: apples, boats: boats} = ctx
+      next_turn(ctx, "harbour", ends("The hull is done."))
+      next_turn(ctx, "orchard", sends("Look at the harbour", "Is the hull done?") ++ ends())
+      # Whatever tries come after this one find no CLI there at all.
+      next_turn(ctx, "orchard", {:refuse, :signed_out})
+      delivery = delivering(ctx, every_ms: 60_000_000)
+      continue(ctx, apples)
+
+      for id <- [apples, boats],
+          do: assert_receive({:coding_activity, _, ^id, :completed}, @turn_ms)
+
+      assert_receive {:refused, :signed_out}, @turn_ms
+      looks(delivery, :held)
+      assert %{kind: "answer", text: "The hull is done.", standing: :idle} = next(ctx, apples)
+
+      next_turn(ctx, "orchard", ends("Then I go on."))
+      send(delivery, :look)
+      assert_receive {:coding_activity, _, ^apples, :completed}, @turn_ms
+      assert List.last(given(ctx, "orchard", "prompts")) == {"answer", "The hull is done."}
+    end
+
     test "waits while what stands in its way can pass", ctx do
       %{apples: apples, boats: boats} = ctx
       next_turn(ctx, "orchard", sends("Look at the harbour", "Is the hull done?") ++ ends())
