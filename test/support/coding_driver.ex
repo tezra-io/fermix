@@ -6,8 +6,14 @@ defmodule FermixTestSupport.CodingDriver do
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Protocol
 
-  @spec options() :: keyword()
-  def options do
+  @doc """
+  What an executor of the test's own takes. `worker:` is one the test's module
+  started in `setup_all`: a worker is a second VM, and a busy machine takes
+  seconds to boot one for each test. A test that watches, suspends or stops
+  its worker goes without, and gets its own.
+  """
+  @spec options(worker: pid()) :: keyword()
+  def options(given \\ []) do
     registry = :"code_streams_#{System.unique_integer([:positive])}"
     active = :"code_active_#{System.unique_integer([:positive])}"
     start_supervised!({Registry, keys: :duplicate, name: registry})
@@ -25,7 +31,9 @@ defmodule FermixTestSupport.CodingDriver do
         )
       )
 
-    worker = start_supervised!({WorkerManager, name: nil})
+    worker =
+      Keyword.get_lazy(given, :worker, fn -> start_supervised!({WorkerManager, name: nil}) end)
+
     agent_facts = start_supervised!({AgentFacts, name: nil})
 
     [

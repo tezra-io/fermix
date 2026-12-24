@@ -793,6 +793,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Login
   alias FermixCore.Coding.Executor.Provider
+  alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Home.BriefBatch
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
@@ -883,7 +884,10 @@ defmodule FermixCore.Coding.WireRepliesTest do
      }}
   end
 
-  setup do
+  # One worker for the file, as an engine has one.
+  setup_all do: %{worker: start_supervised!({WorkerManager, name: nil})}
+
+  setup %{worker: worker} do
     root = SafeRm.make_tmp_dir!("coding-wire-replies")
     on_exit(fn -> SafeRm.rm_rf!(root) end)
     project = Path.join(root, "orchard")
@@ -901,7 +905,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
         {Repo, name: nil, enabled: true, coding_store: store, database_path: database}
       )
 
-    runtime = CodingDriver.options()
+    runtime = CodingDriver.options(worker: worker)
 
     index =
       start_supervised!(

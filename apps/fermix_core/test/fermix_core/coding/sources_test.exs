@@ -13,6 +13,10 @@ defmodule FermixCore.Coding.SourcesTest do
   import ExUnit.CaptureLog
 
   @id "1a2b3c4d-0001-4e5f-8a9b-0c1d2e3f4a01"
+
+  # One worker for the file, as an engine has one.
+  setup_all do: %{worker: start_supervised!({WorkerManager, name: nil})}
+
   setup do
     home = SafeRm.make_tmp_dir!("code-sources")
     on_exit(fn -> SafeRm.rm_rf!(home) end)
@@ -137,7 +141,7 @@ defmodule FermixCore.Coding.SourcesTest do
     opts =
       ctx.opts ++
         [
-          worker: start_supervised!({WorkerManager, name: nil}),
+          worker: ctx.worker,
           find_executable: fn "claude" -> stub end,
           user: "fixture",
           path: "/bin:/usr/bin"
@@ -681,7 +685,7 @@ defmodule FermixCore.Coding.SourcesTest do
     opts =
       ctx.opts ++
         [
-          worker: start_supervised!({WorkerManager, name: nil}),
+          worker: ctx.worker,
           find_executable: fn "claude" -> stub end,
           user: "fixture",
           path: "/bin:/usr/bin"
