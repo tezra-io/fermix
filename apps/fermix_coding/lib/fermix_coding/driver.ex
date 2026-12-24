@@ -37,6 +37,11 @@ defmodule FermixCoding.Driver do
   @callback control(map(), map()) :: reply()
   @doc "The largest picture the provider takes inline, or nil when it takes a picture's path."
   @callback inline_picture_bytes() :: pos_integer() | nil
+  @doc """
+  What a native line too long to read shows: a gap (`gap/0`), or nothing where
+  the driver knows whose line it was.
+  """
+  @callback oversized(map()) :: reply()
 
   @spec token() :: String.t()
   def token, do: Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
@@ -93,6 +98,14 @@ defmodule FermixCoding.Driver do
   @spec queued(map(), String.t()) :: reply()
   def queued(state, "steer") when is_map(state),
     do: {:ok, state, [{:event, Wire.queued("steer")}]}
+
+  @doc """
+  A gap: an item like any other, kept by its kind and ID. The line it stands
+  for was never read, so its ID is its own: history names the same place by
+  where it lies in the transcript, which the stream cannot know.
+  """
+  @spec gap() :: action()
+  def gap, do: item("gap", %{"reason" => "item_too_large", "item_id" => token()})
 
   @spec http_error(term()) :: atom()
   def http_error(401), do: :signed_out

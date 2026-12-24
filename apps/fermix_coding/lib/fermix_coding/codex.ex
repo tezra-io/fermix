@@ -111,6 +111,9 @@ defmodule FermixCoding.Codex do
   def inline_picture_bytes, do: nil
 
   @impl true
+  def oversized(s), do: {:ok, s, [Driver.gap()]}
+
+  @impl true
   def new(%{"cwd" => dir} = spec) when is_binary(dir) do
     %{
       cwd: dir,

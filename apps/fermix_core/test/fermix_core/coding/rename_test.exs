@@ -268,6 +268,7 @@ defmodule FermixCore.Coding.RenameTest do
     assert [launch] = launches(ctx)
     assert launch =~ "--resume #{@session}"
     refute launch =~ "--no-session-persistence"
+    refute launch =~ "--replay-user-messages"
     assert %{"title" => "Apple count"} = detail(ctx, id)
   end
 

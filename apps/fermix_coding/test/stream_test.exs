@@ -73,6 +73,30 @@ defmodule FermixCoding.StreamTest do
     assert byte_size(IO.iodata_to_binary(s.tail)) == 0
   end
 
+  # Claude Code repeats each message it reads. One with pictures can pass the
+  # line bound, and what is not shown of it is no gap in the agent's work.
+  @tag :tmp_dir
+  test "a message of the owner's too long to read back is no gap, and the next long line is one",
+       %{tmp_dir: dir} do
+    bytes = :binary.copy(<<0>>, 7_000_000)
+    path = Path.join(dir, "wide.png")
+    File.write!(path, bytes)
+    picture = %{"path" => path, "media_type" => "image/png", "bytes" => byte_size(bytes)}
+
+    assert {:ok, s, [{:write, %{"uuid" => uuid} = user}]} =
+             send_message(bound(), [picture, picture])
+
+    repeated = Jason.encode!(Map.put(user, "isReplay", true)) <> "\n"
+    assert byte_size(repeated) > 16_777_216
+    assert {:ok, read, []} = feed(s, repeated)
+    assert {:ok, _, [{:event, %{"kind" => "gap"}}]} = feed(read, long_reply(17_000_000))
+
+    # One Claude Code repeated in a line that was read is waited for no more.
+    small = %{"type" => "user", "uuid" => uuid, "isReplay" => true, "message" => %{}}
+    assert {:ok, read, []} = feed(s, Jason.encode!(small) <> "\n")
+    assert {:ok, _, [{:event, %{"kind" => "gap"}}]} = feed(read, long_reply(17_000_000))
+  end
+
   @tag :tmp_dir
   test "the worker reads a picture's copy for Claude and refuses one it cannot trust", %{
     tmp_dir: dir

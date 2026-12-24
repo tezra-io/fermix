@@ -15,6 +15,10 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
 
   @argv ~w(-p --verbose --input-format stream-json --output-format stream-json --include-partial-messages
            --permission-prompt-tool stdio --permission-prompts host)
+  # Claude Code tells its stream of a message another Claude Code session sent
+  # only when it repeats every message it reads, which `FermixCoding.Claude`
+  # sorts. The probe and a rename read no turn, so neither asks for it.
+  @repeats "--replay-user-messages"
   # How long each control request's reply may take.
   @reply_ms 10_000
   # The probe's whole session: initialize and get_settings at their reply
@@ -286,7 +290,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
 
     args =
       @argv ++
-        session ++
+        [@repeats | session] ++
         flag("--model", selected.model) ++
         flag("--effort", selected.effort) ++
         flag("--permission-mode", selected.permissions["mode"]) ++

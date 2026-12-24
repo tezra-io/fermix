@@ -56,6 +56,13 @@ defmodule FermixCoding.Claude do
   @impl true
   def inline_picture_bytes, do: @image_bytes
 
+  # The owner's own message, repeated with its pictures (`native/2`), can be
+  # too long to read back, and what the owner sent is no gap in the agent's
+  # work.
+  @impl true
+  def oversized(%{pictured: true, prompt: nil} = s), do: {:ok, %{s | pictured: false}, []}
+  def oversized(s), do: {:ok, s, [Driver.gap()]}
+
   @impl true
   def new(%{"cwd" => dir, "session_id" => id} = spec) when is_binary(id) and is_binary(dir) do
     %{
@@ -86,6 +93,7 @@ defmodule FermixCoding.Claude do
       tells: false,
       steering: nil,
       queued: false,
+      pictured: false,
       tools: nil,
       calls: %{}
     }
@@ -114,7 +122,7 @@ defmodule FermixCoding.Claude do
   def control(%{stage: stage, prompt: nil} = s, %{"type" => "send", "text" => text} = cmd)
       when stage in [:bound, :idle] and is_binary(text) do
     with {:ok, images} <- images(Map.get(cmd, "images", [])) do
-      next = next_turn(s)
+      next = %{next_turn(s) | pictured: images != []}
       sent(next, message(next.turn, images ++ [%{"type" => "text", "text" => text}]))
     end
   end
@@ -250,6 +258,16 @@ defmodule FermixCoding.Claude do
 
   @impl true
   def native(%{stage: :done} = s, _frame), do: {:ok, s, []}
+
+  # Claude Code repeats each message the agent reads (`ClaudeHost.plan/4`), the
+  # one way another Claude Code session's reaches this stream: that is read as
+  # any message it shows. Every other one Fermix wrote itself, or Claude Code
+  # for the agent, and is no news of the turn.
+  def native(s, %{"isReplay" => true, "origin" => %{"kind" => "peer"}} = m),
+    do: native(s, Map.delete(m, "isReplay"))
+
+  def native(s, %{"isReplay" => true} = m),
+    do: {:ok, %{s | pictured: s.pictured and m["uuid"] != s.turn}, []}
 
   # The answer to a new session's name, whenever it comes, a session at rest
   # included: the engine hears of a refusal, and the turn runs on either way.

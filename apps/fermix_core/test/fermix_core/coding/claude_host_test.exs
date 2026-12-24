@@ -35,6 +35,20 @@ defmodule FermixCore.Coding.ClaudeHostTest do
     assert {:ok, %{steer: true}} = ClaudeHost.plan(task, @host, @selected, opts)
   end
 
+  # Another session's message is on the stream only when Claude Code repeats
+  # what it reads. The probe and a rename have no turn to show one in.
+  test "a session repeats the messages it reads, whichever way it is launched" do
+    for task <- [
+          %{native_id: nil, cwd: "/work"},
+          %{native_id: "source-id", cwd: "/work"},
+          %{native_id: nil, fork_of: "source-id", cwd: "/work"}
+        ] do
+      opts = [home: "/nonexistent-home", path: "/bin:/usr/bin", user: "fixture"]
+      assert {:ok, %{argv: argv}} = ClaudeHost.plan(task, @host, @selected, opts)
+      assert Enum.count(argv, &(&1 == "--replay-user-messages")) == 1
+    end
+  end
+
   # Added to Claude Code's own instructions and the owner's, never in their
   # place (`--system-prompt`), and to a session a terminal started too.
   test "a session is told that its background commands end with its turn" do

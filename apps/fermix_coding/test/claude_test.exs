@@ -1680,38 +1680,137 @@ defmodule FermixCoding.ClaudeTest do
     assert {:ok, %{stage: :done}, [{:event, %{"type" => "error"}}]} = Claude.native(s, failed)
   end
 
-  # Another Claude Code session's message, as the CLI's own messaging brings it.
-  defp peer(id, uuid),
+  # Another Claude Code session's message as Claude Code repeats it on its
+  # stream once it reads it: the words alone beside the ones it wrote for the
+  # agent, which start a turn with more around them than one read midway.
+  defp peer(id, uuid, around \\ :midway) do
+    wrapped =
+      ~s(<cross-session-message from="invented" from-name="Orchard">\nPears?\n</cross-session-message>)
+
+    content =
+      if around == :midway,
+        do: wrapped,
+        else: "Another Claude session sent a message:\n#{wrapped}\n\nThis came from another one."
+
+    %{
+      "type" => "user",
+      "session_id" => id,
+      "uuid" => uuid,
+      "parent_tool_use_id" => nil,
+      "timestamp" => "2026-02-03T04:05:06.000Z",
+      "isReplay" => true,
+      "isSynthetic" => true,
+      "origin" => %{
+        "kind" => "peer",
+        "from" => "invented",
+        "verifiedPeerPid" => 4242,
+        "verifiedLocal" => true,
+        "msg_id" => "m1",
+        "name" => "Orchard",
+        "fromMode" => "prompting",
+        "body" => "Pears?"
+      },
+      "message" => %{"role" => "user", "content" => content}
+    }
+  end
+
+  # A message Fermix wrote, as Claude Code repeats it once it reads it.
+  defp repeated(id, uuid, content),
     do: %{
       "type" => "user",
       "session_id" => id,
       "uuid" => uuid,
       "parent_tool_use_id" => nil,
-      "isMeta" => true,
-      "origin" => %{"kind" => "peer", "name" => "Orchard", "body" => "Pears?"},
-      "message" => %{"role" => "user", "content" => "<cross-session-message>Pears?</x>"}
+      "timestamp" => "2026-02-03T04:05:06.000Z",
+      "isReplay" => true,
+      "message" => %{"role" => "user", "content" => content}
     }
+
+  test "a message of the owner's that Claude Code repeats as it reads it is nobody's news" do
+    {opening, id, init} = opened("manual")
+    assert {:ok, bound, _} = Claude.native(opening, init)
+    assert {:ok, sent, _} = Claude.control(bound, %{"type" => "send", "text" => "Go"})
+    {running, other, _uuid} = steering()
+    assert {:ok, held, _} = Claude.native(running, answered(other, 30))
+    {quiet, last} = running()
+    assert {:ok, idle, _} = Claude.native(quiet, answered(last, 30))
+
+    picture = %{"type" => "image", "source" => %{"type" => "base64", "data" => "aW52ZW50ZWQ="}}
+
+    for {s, id} <- [
+          {opening, id},
+          {bound, id},
+          {sent, id},
+          {running, other},
+          {held, other},
+          {idle, last}
+        ],
+        uuid <- [s.turn, s.steering || Driver.uuid()],
+        content <- [
+          "Go",
+          [%{"type" => "text", "text" => "Go"}],
+          [picture, %{"type" => "text", "text" => "Go"}],
+          "<command-name>/compact</command-name>",
+          "<local-command-stdout>Invented</local-command-stdout>"
+        ],
+        extra <- [%{}, %{"origin" => %{"kind" => "human"}}, %{"isSynthetic" => true}] do
+      assert {:ok, ^s, []} = Claude.native(s, Map.merge(repeated(id, uuid, content), extra))
+    end
+  end
 
   test "another session's message shows as its sender's, in the turn that read it" do
     {s, id} = running()
     turn = s.turn
     uuid = Driver.uuid()
 
-    for text <- ["wrapped", [%{"type" => "text", "text" => "wrapped"}]] do
-      frame = put_in(peer(id, uuid), ["message", "content"], text)
+    for around <- [:midway, :opening] do
+      frame = peer(id, uuid, around)
       assert {:ok, %{turn: ^turn} = next, [{:event, shown}]} = Claude.native(s, frame)
 
       assert %{"type" => "item", "kind" => "user", "text" => "Pears?", "from" => from} = shown
       assert from == %{title: "Orchard", agent: "claude", kind: "message"}
-
-      # The item history gives for the same record.
-      [%{item_id: item}] = Items.claude(Map.put(frame, "sessionId", id), :desktop)
-      assert shown["item_id"] == item
       assert {:ok, %{stage: :idle}, _} = Claude.native(next, answered(id, 30))
+
+      # The item history gives: the message's own row when it opened a turn, or
+      # what the agent read while it worked, a row that names the message.
+      opened = %{"type" => "user", "uuid" => uuid, "isMeta" => true, "origin" => frame["origin"]}
+      read = %{"type" => "queued_command", "source_uuid" => uuid, "origin" => frame["origin"]}
+      midway = %{"type" => "attachment", "uuid" => Driver.uuid(), "attachment" => read}
+
+      for row <- [Map.put(opened, "message", frame["message"]), midway] do
+        assert [%{item_id: item}] = Items.claude(row, :desktop)
+        assert shown["item_id"] == item
+      end
     end
 
-    bare = Map.put(peer(id, uuid), "origin", %{"kind" => "peer", "name" => "Orchard"})
+    bare = put_in(peer(id, uuid), ["origin"], %{"kind" => "peer", "name" => "Orchard"})
     assert {:ok, ^s, []} = Claude.native(s, bare)
+  end
+
+  test "another session's message read with a steer changes neither the turn nor the steer" do
+    {s, id, uuid} = steering()
+    turn = s.turn
+    other = Driver.uuid()
+    content = [%{"type" => "text", "text" => "Also check the log"}]
+    assert {:ok, s, [@queued]} = Claude.native(s, lifecycle(id, uuid, "queued"))
+    assert {:ok, ^s, []} = Claude.native(s, repeated(id, uuid, content))
+    assert {:ok, s, [{:event, %{"from" => _}}]} = Claude.native(s, peer(id, other))
+    assert {:ok, s, [@accepted]} = Claude.native(s, lifecycle(id, uuid, "started"))
+
+    for {of, state} <- [{other, "started"}, {uuid, "completed"}, {other, "completed"}],
+        do: assert({:ok, ^s, []} = Claude.native(s, lifecycle(id, of, state)))
+
+    assert {:ok, %{stage: :idle, turn: ^turn}, _} = Claude.native(s, answered(id, 30))
+  end
+
+  test "another session's message that reaches a session at rest is refused with its turn" do
+    {s, id} = running()
+    assert {:ok, idle, _} = Claude.native(s, answered(id, 30))
+    uuid = Driver.uuid()
+    assert {:ok, ^idle, []} = Claude.native(idle, lifecycle(id, uuid, "started"))
+
+    for frame <- [follow_up(id), peer(id, uuid, :opening)],
+        do: assert({:error, {:unexpected_turn, _}} = Claude.native(idle, frame))
   end
 
   test "another session's message that Claude answers in a further turn names that turn" do
@@ -1726,7 +1825,7 @@ defmodule FermixCoding.ClaudeTest do
         case order do
           :message_first ->
             assert {:ok, s, [^opened, {:event, %{"from" => _}}]} =
-                     Claude.native(held, peer(id, uuid))
+                     Claude.native(held, peer(id, uuid, :opening))
 
             assert {:ok, s, []} = Claude.native(s, follow_up(id))
             s
@@ -1735,7 +1834,7 @@ defmodule FermixCoding.ClaudeTest do
             assert {:ok, s, []} = Claude.native(held, follow_up(id))
 
             assert {:ok, s, [^opened, {:event, %{"from" => _}}]} =
-                     Claude.native(s, peer(id, uuid))
+                     Claude.native(s, peer(id, uuid, :opening))
 
             # A second one is read in the turn the first opened.
             assert {:ok, s, [{:event, %{"from" => _}}]} =

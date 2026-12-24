@@ -8,7 +8,8 @@ defmodule FermixCoding.Stream do
   alias FermixCoding.Driver
 
   # One control from the engine, and one native line as the history reader
-  # bounds it. A longer native line is skipped and becomes a gap.
+  # bounds it. A longer native line is skipped, and the driver says what shows
+  # in its place.
   @frame 4_194_304
   @line_cap 16_777_216
   @type t :: %{
@@ -89,8 +90,9 @@ defmodule FermixCoding.Stream do
         {:ok, s, []}
 
       [_end, rest] ->
-        with {:ok, next, actions} <- output(%{s | skipping: false}, rest),
-             do: {:ok, next, [gap() | actions]}
+        with {:ok, state, shown} <- s.codec.oversized(s.state),
+             {:ok, next, actions} <- output(%{s | state: state, skipping: false}, rest),
+             do: {:ok, next, shown ++ actions}
     end
   end
 
@@ -116,11 +118,6 @@ defmodule FermixCoding.Stream do
 
   defp grow(s, data), do: %{s | tail: [s.tail, data], size: s.size + byte_size(data)}
 
-  # A gap is an item like any other, kept by its kind and ID. The line it
-  # stands for was never read, so its ID is its own: history names the same
-  # place by where it lies in the transcript, which the stream cannot know.
-  defp gap, do: Driver.item("gap", %{"reason" => "item_too_large", "item_id" => Driver.token()})
-
   defp decode(s, lines, partial) do
     batch =
       Enum.reduce_while(lines, {:ok, s.state, []}, fn line, acc -> step(s.codec, line, acc) end)
@@ -131,16 +128,17 @@ defmodule FermixCoding.Stream do
 
   defp step(_codec, "", acc), do: {:cont, acc}
 
-  defp step(_codec, line, {:ok, state, out}) when byte_size(line) > @line_cap,
-    do: {:cont, {:ok, state, [gap() | out]}}
-
   defp step(codec, line, {:ok, state, out}) do
-    with {:ok, msg} <- native_message(line),
-         {:ok, next, actions} <- codec.native(state, msg) do
-      {:cont, {:ok, next, Enum.reverse(actions, out)}}
-    else
+    case read(codec, line, state) do
+      {:ok, next, actions} -> {:cont, {:ok, next, Enum.reverse(actions, out)}}
       {:error, why} -> {:halt, {:error, why}}
     end
+  end
+
+  defp read(codec, line, state) when byte_size(line) > @line_cap, do: codec.oversized(state)
+
+  defp read(codec, line, state) do
+    with {:ok, msg} <- native_message(line), do: codec.native(state, msg)
   end
 
   defp message(bytes) when byte_size(bytes) <= @frame, do: native_message(bytes)

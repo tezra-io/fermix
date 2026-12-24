@@ -247,17 +247,19 @@ defmodule FermixCoding.Items do
 
   # What the agent read while it worked: another session's message, or the
   # owner's own, typed as the turn ran. One Claude Code queued for itself is
-  # no message.
+  # no message. The stream names another session's by the message's own ID,
+  # which this row keeps beside its own.
   defp claude_items(%{"isSidechain" => true, "type" => "attachment"}, _), do: []
 
   defp claude_items(
          %{
            "type" => "attachment",
-           "attachment" => %{"type" => "queued_command", "origin" => %{"kind" => "peer"} = origin}
+           "attachment" =>
+             %{"type" => "queued_command", "origin" => %{"kind" => "peer"} = origin} = read
          },
          _
        ),
-       do: carried(origin)
+       do: origin |> carried() |> claude_ids(%{"uuid" => read["source_uuid"]})
 
   defp claude_items(
          %{"type" => "attachment", "attachment" => %{"type" => "queued_command"} = read} = row,

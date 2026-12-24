@@ -129,6 +129,13 @@ defmodule FermixCore.Coding.SessionMessagesShownTest do
       assert Map.delete(read, :item_id) == %{kind: "user", text: "Pears?", from: @peer}
     end
 
+    # Claude Code's stream names a message by itself, so what the agent read
+    # while it worked is not named by the row that says so.
+    read = %{"origin" => peer("p2")["origin"], "source_uuid" => "p1"}
+    assert [%{item_id: id}] = Items.claude(queued("p3", "wrapped", read), :desktop)
+    assert [%{item_id: ^id}] = Items.claude(peer("p1"), :desktop)
+    refute match?([%{item_id: ^id}], Items.claude(peer("p3"), :desktop))
+
     for name <- [nil, "", " \n", 7] do
       assert [%{from: from}] = Items.claude(peer("p1", %{"name" => name}), :desktop)
       assert from == %{@peer | title: "Claude Code"}
