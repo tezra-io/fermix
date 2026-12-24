@@ -338,6 +338,7 @@ defmodule FermixCore.Coding.MessagesTest do
     test "is answered by what its turn tells that session, and by nothing after", ctx do
       ask = %{to: ctx.apples, text: "It is.", reply: false}
       from = sender(ctx.reader, %{"device" => "desktop"})
+      cursor = catalog(ctx, {:list, ctx.source, %{}}).change_cursor
       assert {:ok, sent} = message(ctx, {:send, ctx.source, from, ask})
       assert %{answered: true, target: %{title: "Count the apples"}, depth: 2} = sent
       asked = ctx.asked
@@ -347,7 +348,9 @@ defmodule FermixCore.Coding.MessagesTest do
                %{state: "waiting", kind: "answer"}
              ] = sent.points
 
-      refute Map.has_key?(row(ctx, ctx.apples), :waiting_for)
+      page = catalog(ctx, {:changes, ctx.source, cursor, 50})
+      asker = Enum.find(page.rows, &(&1.task_id == ctx.apples))
+      refute Map.has_key?(asker, :waiting_for)
       assert kept(ctx) == [["message", "answered", nil], ["answer", "waiting", asked]]
 
       # It goes under the access the question came with, as every answer does.
@@ -359,6 +362,11 @@ defmodule FermixCore.Coding.MessagesTest do
       said = %{answers: %{asked => ["I painted on."]}}
       refute Map.has_key?(settled(ctx, ctx.reader, "completed", said), :messages)
       assert length(kept(ctx)) == 2
+    end
+
+    test "counts, once answered, among what its turn has sent", ctx do
+      assert %{answered: true} = send!(ctx, ctx.reader, ctx.apples, "It is.")
+      assert %{depth: 3} = send!(ctx, ctx.reader, ctx.ropes, "The hull is done.")
     end
 
     # No bound stands between a session and an answer it waits for: the turn's
@@ -533,6 +541,20 @@ defmodule FermixCore.Coding.MessagesTest do
          ctx do
       held = ctx.held
       ctx = restart!(ctx)
+      assert %{message_id: ^held, standing: @stopped} = next(ctx, ctx.boats)
+    end
+
+    # A turn in a terminal is none that a message could go into.
+    test "stays stopped when its owner goes on in a terminal alone", ctx do
+      held = ctx.held
+      ended(ctx)
+      typed = in_dir(%{title: "Paint the boats", native_turn: "typed", updated_at: now(ctx)}, ctx)
+      seen(ctx, "boats", typed)
+
+      last =
+        "SELECT intent FROM coding_turns WHERE task_id='#{ctx.boats}' ORDER BY seq DESC LIMIT 1"
+
+      assert stored(ctx, last) == [["external"]]
       assert %{message_id: ^held, standing: @stopped} = next(ctx, ctx.boats)
     end
 
