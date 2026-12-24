@@ -1506,6 +1506,9 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
     assert sessions =~ "Allow coding from chat and jobs"
     assert sessions =~ "Share project summaries"
     assert sessions =~ "coding_brief"
+    assert body =~ "Code sessions on one computer can message each other"
+    for tool <- ~w(list_sessions message_session), do: assert(sessions =~ tool)
+    assert sessions =~ "Steer"
 
     for name <- ~w(config coding_harness),
         do: assert(File.read!(reference_path(name)) =~ "code_briefs")
