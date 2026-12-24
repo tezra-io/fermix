@@ -433,34 +433,9 @@ defmodule FermixCore.Coding.ServiceTest do
   # The linked computer does not know this home's phones, so the home takes
   # back a code it asked for on one's behalf.
   test "a revoked phone's waiting sign-in on a linked computer is cancelled there", ctx do
-    registry = :"code_service_clients_#{System.unique_integer([:positive])}"
-    start_supervised!({Registry, keys: :duplicate, name: registry})
-    sessions = start_supervised!({DynamicSupervisor, strategy: :one_for_one})
-    test = self()
-
-    invoke = fn %{device_id: device}, _capability, _op, %{"request" => req}, _actor, _opts ->
-      send(test, {:asked, req})
-      view = %{"continued" => true, "login_id" => "attempt1", "revision" => 1}
-      {:ok, %Outcome{status: :ok, computer: device, result: %{"result" => view}}}
-    end
-
-    more = [
-      computers: fn -> {:ok, [studio()]} end,
-      invoke: invoke,
-      registry: registry,
-      sessions: sessions
-    ]
-
-    {scope, _} = open(%{ctx | opts: Keyword.merge(ctx.opts, more)}, ctx.identity)
-
-    consent = %{
-      "executor_id" => @linked,
-      "binding_revision" => 1,
-      "action_window" => scope.window,
-      "expected_rev" => 0
-    }
-
-    assert {:ok, _} = Service.call(scope, request(scope, "coding_continue", consent))
+    ctx = signing_in_there(ctx)
+    registry = ctx.opts[:registry]
+    {scope, consent} = continued_there(ctx, ctx.identity)
     begin = Map.put(consent, "agent", "codex")
 
     assert {:ok, %{"login_id" => "attempt1"}} =
@@ -483,6 +458,96 @@ defmodule FermixCore.Coding.ServiceTest do
     assert %{"login_id" => "attempt1", "action_window" => ^window, "expected_rev" => 1} = cancel
     assert :ok = Protocol.validate(cancel)
     refute_received {:asked, %{"type" => "coding_login_cancel"}}
+  end
+
+  # A linked computer that signs its Codex in, and tells the test what it is asked.
+  defp signing_in_there(ctx) do
+    registry = :"code_service_clients_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    sessions = start_supervised!({DynamicSupervisor, strategy: :one_for_one})
+    test = self()
+
+    invoke = fn %{device_id: device}, _capability, _op, %{"request" => req}, _actor, _opts ->
+      send(test, {:asked, req})
+      view = %{"continued" => true, "login_id" => "attempt1", "revision" => 1}
+      {:ok, %Outcome{status: :ok, computer: device, result: %{"result" => view}}}
+    end
+
+    more = [
+      computers: fn -> {:ok, [studio()]} end,
+      invoke: invoke,
+      registry: registry,
+      sessions: sessions
+    ]
+
+    %{ctx | opts: Keyword.merge(ctx.opts, more)}
+  end
+
+  defp continued_there(ctx, identity) do
+    {scope, _} = open(ctx, identity)
+
+    consent = %{
+      "executor_id" => @linked,
+      "binding_revision" => 1,
+      "action_window" => scope.window,
+      "expected_rev" => 0
+    }
+
+    assert {:ok, _} = Service.call(scope, request(scope, "coding_continue", consent))
+    {scope, consent}
+  end
+
+  defp desktop(ctx, device), do: %{ctx.identity | client: :desktop, device: device}
+
+  test "a desktop app is told which computer it runs on, and a phone of none", ctx do
+    ctx = %{ctx | opts: Keyword.put(ctx.opts, :computers, fn -> {:ok, [studio()]} end)}
+
+    marked = fn identity ->
+      {scope, hello} = open(ctx, identity)
+      assert {:ok, _, %{targets: targets}} = Service.targets(scope)
+      assert targets == hello.targets
+      assert [_, _] = targets
+      for %{this_computer: true} = target <- targets, do: target.name
+    end
+
+    assert marked.(desktop(ctx, Service.local_desktop())) == ["Garden VM"]
+    assert marked.(desktop(ctx, "studio")) == ["Studio"]
+    assert marked.(desktop(ctx, "another")) == []
+    assert marked.(ctx.identity) == []
+    assert marked.(%{ctx.identity | device: "studio"}) == []
+  end
+
+  # The browser is sent back to its own computer, where Codex waits only when
+  # it runs there too.
+  test "the app catches the browser's answer for a Codex on another computer", ctx do
+    ctx = signing_in_there(ctx)
+
+    for {device, catches} <- [{Service.local_desktop(), "app"}, {"studio", "cli"}] do
+      {scope, consent} = continued_there(ctx, desktop(ctx, device))
+      begin = Map.merge(consent, %{"agent" => "codex", "method" => "browser"})
+      sent = request(scope, "coding_login_begin", begin)
+
+      assert {:ok, %{"login_id" => "attempt1", "callback" => ^catches}} =
+               Service.call(scope, sent)
+
+      # A repeat of the same request is answered from its receipt.
+      assert {:ok, %{"callback" => ^catches}} = Service.call(scope, sent)
+      assert_receive {:asked, %{"type" => "coding_login_begin", "method" => "browser"}}
+      refute_received {:asked, %{"type" => "coding_login_begin"}}
+
+      assert :ok = Service.revoke(device, scope.opts)
+      assert_receive {:asked, %{"type" => "coding_login_cancel"} = cancel}, 10_000
+      assert :ok = Protocol.validate(cancel)
+    end
+  end
+
+  test "a phone is offered no sign-in in the browser, which it could not finish", ctx do
+    ctx = signing_in_there(ctx)
+    {scope, consent} = continued_there(ctx, ctx.identity)
+    begin = Map.merge(consent, %{"agent" => "codex", "method" => "browser"})
+    sent = request(scope, "coding_login_begin", begin)
+    assert {:error, :login_unavailable} = Service.call(scope, sent)
+    refute_received {:asked, %{"type" => "coding_login_begin"}}
   end
 
   test "a suggested Always On VM is distinct from an explicitly saved destination", ctx do

@@ -214,6 +214,7 @@
         "launch_failed",
         "link_denied",
         "login_failed",
+        "login_mismatch",
         "login_pending",
         "login_unavailable",
         "max_active",
@@ -3373,6 +3374,9 @@
         "online": {
           "type": "boolean"
         },
+        "this_computer": {
+          "const": true
+        },
         "continued": {
           "type": "boolean"
         },
@@ -5974,6 +5978,12 @@
         "revision": {
           "type": "integer",
           "minimum": 1
+        },
+        "callback": {
+          "enum": [
+            "cli",
+            "app"
+          ]
         }
       }
     },
@@ -6003,15 +6013,58 @@
         }
       }
     },
+    "coding_login_browser_challenge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "method",
+        "url",
+        "expires_in_s"
+      ],
+      "properties": {
+        "state": {
+          "const": "challenge"
+        },
+        "method": {
+          "const": "browser"
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^https://auth\\.openai\\.com/oauth/authorize\\?",
+          "maxLength": 4096
+        },
+        "expires_in_s": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 600
+        }
+      }
+    },
     "coding_login_status_result": {
       "anyOf": [
         {
           "$ref": "#/$defs/coding_login_challenge"
         },
         {
+          "$ref": "#/$defs/coding_login_browser_challenge"
+        },
+        {
           "$ref": "#/$defs/coding_agent_status"
         }
       ]
+    },
+    "coding_login_callback_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "received"
+      ],
+      "properties": {
+        "received": {
+          "const": true
+        }
+      }
     },
     "coding_login_cancel_result": {
       "type": "object",
@@ -8138,6 +8191,9 @@
         },
         "agent": {
           "$ref": "#/$defs/agent"
+        },
+        "method": {
+          "const": "browser"
         }
       },
       "required": [
@@ -8185,6 +8241,53 @@
         "binding_revision",
         "login_id",
         "action_window"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "coding_login_callback"
+        },
+        "coding_v": {
+          "const": 2
+        },
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "executor_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "expected_rev": {
+          "$ref": "#/$defs/rev"
+        },
+        "action_window": {
+          "$ref": "#/$defs/id"
+        },
+        "login_id": {
+          "$ref": "#/$defs/id"
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192,
+          "pattern": "^[A-Za-z0-9._~%!$&'()*+,;=:@/?-]+$"
+        }
+      },
+      "required": [
+        "type",
+        "coding_v",
+        "request_id",
+        "executor_id",
+        "binding_revision",
+        "expected_rev",
+        "action_window",
+        "login_id",
+        "query"
       ]
     },
     {

@@ -43,6 +43,22 @@ defmodule FermixCore.Coding.Home.Route do
     end
   end
 
+  @doc """
+  Whether the app of `scope` runs on the computer of `device`: the connection
+  of a computer's own app has that computer's identity. A phone never does.
+  """
+  @spec this_computer?(map(), String.t()) :: boolean()
+  def this_computer?(%{client: :desktop, device: device}, device), do: true
+
+  def this_computer?(%{client: client}, device) when is_atom(client) and is_binary(device),
+    do: false
+
+  @doc "A target as this app is shown it: marked where it is the computer the app runs on."
+  @spec shown(map(), map(), String.t()) :: map()
+  def shown(target, scope, device) when is_map(target) do
+    if this_computer?(scope, device), do: Map.put(target, :this_computer, true), else: target
+  end
+
   defp computers(scope), do: Keyword.get(scope.opts, :computers, &reachable/0).()
 
   # The link lists a session until its peer is gone, which is after the
@@ -91,7 +107,7 @@ defmodule FermixCore.Coding.Home.Route do
          {:ok, accepted} <- Repo.coding({:device, target}, server: scope.repo),
          {:ok, rev} <- Repo.coding({:projects, {:rev, target}}, server: scope.repo) do
       facts = %{online: c.connected, name: c.name, continued: accepted, projects_rev: rev}
-      view = Map.merge(t, facts)
+      view = t |> Map.merge(facts) |> shown(scope, c.device_id)
       # The last part changes with the link itself, so a computer that went
       # and came back between two looks still reads as changed.
       route = {c.device_id, t.binding_revision, if(c.connected, do: Map.get(c, :since))}

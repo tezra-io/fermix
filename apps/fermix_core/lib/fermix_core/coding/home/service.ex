@@ -73,6 +73,13 @@ defmodule FermixCore.Coding.Home.Service do
                      ~w(coding_inbox coding_notice coding_presented coding_read coding_default)
                    )
 
+  # The device of an app that runs on the home's own computer.
+  @local_desktop "local_desktop"
+
+  @doc "What a connection from this computer's own app gives as its device."
+  @spec local_desktop() :: String.t()
+  def local_desktop, do: @local_desktop
+
   @spec open(map(), keyword()) :: {:ok, map(), map()} | {:error, term()}
   def open(identity, opts \\ [])
 
@@ -184,7 +191,10 @@ defmodule FermixCore.Coding.Home.Service do
     with {:ok, continued} <- home(scope, {:device, scope}),
          {:ok, rev} <- home(scope, {:projects, {:rev, scope}}) do
       target =
-        scope |> offer(scope.name) |> Map.merge(%{continued: continued, projects_rev: rev})
+        scope
+        |> offer(scope.name)
+        |> Map.merge(%{continued: continued, projects_rev: rev})
+        |> Route.shown(scope, @local_desktop)
 
       case Attachments.offer(scope.opts) do
         nil -> {:ok, [target], []}
@@ -381,15 +391,36 @@ defmodule FermixCore.Coding.Home.Service do
     with {:ok, view} <- ask(scope, request), do: enrich(scope, view)
   end
 
-  defp route(%{peer: _} = scope, %{"type" => "coding_login_begin"} = request) do
-    scope = checked(scope)
+  # A phone has nowhere to catch the browser's answer.
+  defp route(%{client: :phone}, %{"type" => "coding_login_begin", "method" => "browser"}),
+    do: {:error, :login_unavailable}
 
+  defp route(scope, %{"type" => "coding_login_begin"} = request) do
+    with {:ok, view} <- signing_in(checked(scope), request),
+         do: {:ok, Map.merge(view, catches(scope, request))}
+  end
+
+  defp route(scope, request), do: ask(scope, request)
+
+  defp signing_in(%{peer: _} = scope, request) do
     with {:ok, %{"login_id" => id} = view} <- Route.call(scope, request),
          :ok <- LinkedLogin.watch(scope, request, id),
          do: {:ok, view}
   end
 
-  defp route(scope, request), do: ask(scope, request)
+  defp signing_in(scope, request), do: Route.call(scope, request)
+
+  # Who catches the answer the vendor sends the browser back with: the CLI
+  # where the app runs on the same computer, else the app, which passes it on.
+  defp catches(scope, %{"method" => "browser"}) do
+    here? = Route.this_computer?(scope, computer(scope))
+    %{"callback" => if(here?, do: "cli", else: "app")}
+  end
+
+  defp catches(_scope, _request), do: %{}
+
+  defp computer(%{peer: %{device_id: id}}), do: id
+  defp computer(_scope), do: @local_desktop
 
   defp ask(scope, request), do: Route.call(checked(scope), request)
 

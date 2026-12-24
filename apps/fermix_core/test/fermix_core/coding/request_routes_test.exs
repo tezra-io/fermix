@@ -92,6 +92,7 @@ defmodule FermixCore.Coding.RequestRoutesTest do
     "coding_list" => {:executor, [:follow]},
     "coding_live" => {:executor, []},
     "coding_login_begin" => {:executor, []},
+    "coding_login_callback" => {:executor, []},
     "coding_login_cancel" => {:executor, []},
     "coding_login_status" => {:executor, [:offer]},
     "coding_notice" => {:home, [:home]},

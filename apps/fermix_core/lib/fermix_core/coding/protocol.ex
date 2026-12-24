@@ -458,6 +458,8 @@ defmodule FermixCore.Coding.Protocol do
     "login_pending" =>
       "A sign-in is already waiting on that computer. Finish or cancel it first.",
     "login_failed" => "The sign-in did not finish. Start it again.",
+    "login_mismatch" =>
+      "That answer belongs to another sign-in. Finish the one Fermix opened in your browser.",
     "login_unavailable" => "Sign-in is not offered for this CLI here. Sign in on that computer.",
     "host_sign_in_required" =>
       "This sign-in needs that computer itself. Sign in there to continue.",
@@ -646,8 +648,9 @@ defmodule FermixCore.Coding.Protocol do
   defp validate_revision(%{"type" => "coding_login_begin", "expected_rev" => n}) when n != 0,
     do: {:error, :invalid_revision}
 
-  defp validate_revision(%{"type" => "coding_login_cancel", "expected_rev" => n}) when n != 1,
-    do: {:error, :invalid_revision}
+  defp validate_revision(%{"type" => type, "expected_rev" => n})
+       when type in ["coding_login_cancel", "coding_login_callback"] and n != 1,
+       do: {:error, :invalid_revision}
 
   defp validate_revision(%{"type" => "coding_continue", "expected_rev" => n}) when n != 0,
     do: {:error, :invalid_revision}
@@ -751,6 +754,13 @@ defmodule FermixCore.Coding.Protocol do
     do: n in 1..9_007_199_254_740_991
 
   defp valid?({"agent", value}), do: value in ~w(codex claude)
+  defp valid?({"method", value}), do: value == "browser"
+
+  # What a browser was sent back with, as it stands in the address.
+  defp valid?({"query", value}),
+    do:
+      is_binary(value) and byte_size(value) in 1..8192 and
+        Regex.match?(~r/\A[A-Za-z0-9._~%!$&'()*+,;=:@\/?-]+\z/, value)
 
   defp valid?({"text", value}) do
     is_binary(value) and byte_size(value) in 1..49_152 and String.valid?(value) and

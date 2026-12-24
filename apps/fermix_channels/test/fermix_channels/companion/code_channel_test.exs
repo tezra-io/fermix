@@ -467,6 +467,10 @@ defmodule FermixChannels.Companion.CodeChannelTest do
         protocol_version: version
       })
 
+  test "an app on the home's own computer is told that Code runs on its computer", ctx do
+    assert %{"targets" => [%{"this_computer" => true}]} = hello(ctx)
+  end
+
   test "without the owner's media store the Code hello offers no files", ctx do
     assert %{"type" => "coding_hello", "targets" => [target]} = frame = hello(ctx)
     refute Map.has_key?(target, "attachments")

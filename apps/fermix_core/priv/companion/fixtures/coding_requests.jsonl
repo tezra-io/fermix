@@ -63,3 +63,4 @@
 {"type":"coding_configuration","coding_v":2,"request_id":"request_68","executor_id":"studio_02","binding_revision":1,"folder_id":"folder_id_01"}
 {"type":"coding_acknowledge","coding_v":2,"request_id":"request_69","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","folder_id":"folder_id_01","digest":"digest_01"}
 {"type":"coding_changed_files","coding_v":2,"request_id":"request_70","executor_id":"studio_02","binding_revision":1,"task_id":"task_id_01","cursor":"cursor_01"}
+{"type":"coding_login_callback","coding_v":2,"request_id":"request_71","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","login_id":"login_id_01","query":"code=invented_code_01&scope=openid&state=invented_state_0123456789"}

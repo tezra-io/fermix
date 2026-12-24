@@ -128,6 +128,15 @@ defmodule FermixChannels.Desktop.CodeDeflateTest do
     end
   end
 
+  # What tells its app which computer it runs on (`Coding.Home.Route`).
+  test "a linked computer's channel goes by that computer's id, whichever way it opens", ctx do
+    for header <- [%{"channel" => 3}, %{"channel" => 3, "scope" => "code"}] do
+      code = open!(ctx, :desktop, header)
+      assert %{code_device: {:desktop, @device}} = :sys.get_state(code.connection)
+      stop!(code)
+    end
+  end
+
   test "a linked computer's long lines are packed from its first line that says it reads them",
        ctx do
     code = open!(ctx, :desktop, %{"channel" => 3})

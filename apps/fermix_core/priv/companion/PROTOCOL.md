@@ -1759,7 +1759,8 @@ They cannot select an arbitrary path or vendor command.
 A new task uses revision zero. Continuing a task keeps its original
 provider. Retrying an identical request that carries `action_window` and
 `expected_rev` retrieves the recorded receipt, which keeps only these of the
-first reply's fields: `upload_id`, `login_id`, `cancelled`, `executor_id`,
+first reply's fields: `upload_id`, `login_id`, `callback`, `received`,
+`cancelled`, `executor_id`,
 `revision`, `task_id`, `thread_id`, `turn_id`, `status`, `accepted`,
 `folder_id`, `approved`, `armed`, `forgotten`, `notice_id`, `presented`,
 `project_id`, `spec_digest`, `decision_id`, `source_revision`, `spec_id`,
@@ -1781,6 +1782,8 @@ It also carries `unavailable`, each computer Code cannot reach now with its
 `reason`, the saved `preference`, `dictation` and `coding_v`; `default_agent`
 is null when no default agent is set. Its shape is `coding_hello` in
 `coding.schema.json`.
+A desktop app finds the computer it runs on as the target that says
+`this_computer: true`. No other target has the field, and a phone gets none.
 An `unavailable` entry is a computer that is still there. Match it with one
 held by `executor_id`, which the entry has once the home heard an offer of
 Code from that computer, and by `name` only where it has none. It is the same
@@ -1986,8 +1989,8 @@ preview, blob, projects, folders, inbox (a page, the changes after a cursor and
 one to reload), continue, grant, Send
 (`coding_turn`), Stop (`coding_cancel`), presented, read and rule preview
 replies and the decision card, and for the reply to every other request
-(`coding_login_status` has two, its code and
-the agent once signed in), each held to a closed schema of its own
+(`coding_login_begin` and `coding_login_status` have one more for a sign-in in
+the browser, and the status has another for the agent once signed in), each held to a closed schema of its own
 (`coding_status_result` and so on, `coding_decision_card` for the card,
 `coding_notice_row` for a `coding_notice` reply and `coding_grant_result` for
 a `coding_destination` one).
@@ -2597,27 +2600,62 @@ the turn failed. Show sign-in alerts only for
 the current incident. Checking the account never resends a prompt or
 changes the outcome of an earlier turn.
 
-Only `recovery = "device_code"` offers a device login, which a computer the
-owner runs does for Codex. It takes `coding_login_begin`, `coding_login_status`
-and `coding_login_cancel` in one action window. Only the status request
-returns a challenge. Keep it in volatile memory and cancel on revocation.
-The owner leaves the app to enter the code, which can end its connection: the
-sign-in waits on for the ten minutes the code lives. Back in the app, ask
+`recovery = "device_code"` says that the app can begin the agent's sign-in, by
+either method below, which a computer the owner runs does for Codex. It takes
+`coding_login_begin`, `coding_login_status` and `coding_login_cancel` in one
+action window. Only the status request returns a challenge. Keep it in
+volatile memory and cancel on revocation.
+
+- **With a code**: `coding_login_begin` without `method`. The status gives a
+  `url` and a `code` that the owner enters there, on any device.
+- **In the browser**: `method: "browser"`, for a desktop app. A phone is
+  refused `login_unavailable`. The status gives `method: "browser"` and a `url`
+  of `https://auth.openai.com/oauth/authorize`, with no code: check it and open
+  it in the owner's browser. OpenAI then sends the browser to the `redirect_uri`
+  in that `url`, an address on the browser's own computer
+  (`http://127.0.0.1:1455/auth/callback`; port 1457 and the host `localhost`
+  are the others it can be). The begin's `callback` says who listens there.
+  `cli`: Codex does, on this same computer, and the app only opens the page.
+  `app`: Codex runs on another computer, so the app listens at that port on
+  127.0.0.1 before it opens the page, and hands the answer over.
+
+`coding_login_callback` hands it over: `query` is the raw query string the
+browser asked for, without the `?`, with the `login_id` and the revision of the
+begin. Take only a `GET` of that path whose `state` begins with the `state` in
+the `url`, since any page can make a browser ask for it: answer another with an
+error and listen on. An answer that carries `error` goes the same way. It is
+`received: true` once it is on its way to Codex, which alone can redeem it; a
+second one is `received` too and goes nowhere. `login_mismatch` says that it
+answers another sign-in, and this one waits on. `not_found` says that the
+sign-in is over. On any other error, or none, send the same `query` again
+under a new `request_id`, after a reconnect once `coding_login_begin` has
+answered: the browser asks only once. What Codex makes of the answer comes by
+the status: `login_failed`, or the agent signed in. Where that port is taken on
+the app's computer, cancel the sign-in and say so before any page opens.
+`fixtures/coding_sign_in.jsonl` is such a sign-in.
+
+The owner leaves the app for the vendor's page, which can end its connection:
+the sign-in waits on for ten minutes. Back in the app, ask
 `coding_check` first: a ready agent needs no more. An answer of `unverified`
 or `worker_unavailable`, whose `recovery` is null, says nothing about the
 sign-in that waits: keep it and ask again. Otherwise `coding_login_begin` from
-the same device in a new window answers that same `login_id`, and the window
-before it no longer finds it. Its status gives the
-same code with the seconds it has left, or the signed-in agent if the owner
-finished meanwhile. A sign-in that failed, or whose end a status told, makes way
-for a new one. Another device is refused `login_pending` while the code waits,
-and so is the same one until the CLI has given its code or let go of one. A
+the same device by the same method in a new window answers that same `login_id`,
+and the window before it no longer finds it. Its status gives the
+same code or page with the seconds it has left, or the signed-in agent if the
+owner finished meanwhile. A sign-in that failed, or whose end a status told,
+makes way for a new one. Another device is refused `login_pending` while a
+sign-in waits, and so is the same one by the other method, and until the CLI has
+given its code or page or let go of one. A
 `coding_login_cancel` is answered once the CLI has let go, which can take
 seconds, with `not_found` where the sign-in ended by itself first. Revoking a
 device cancels the sign-in it began, also on a linked computer if that is
 reached then.
 When recovery is `host`, direct the owner to the named computer and
-the vendor CLI. Never ask for credentials in a draft or chat.
+the vendor CLI. Never ask for credentials in a draft or chat. On the target
+that says `this_computer`, a desktop app can open a terminal with Claude Code's
+own sign-in: it asks its own computer's engine for the command
+(`computer.sign_in_command` in the management protocol) and then
+`coding_check` until the agent is signed in.
 
 ### How a turn failed
 

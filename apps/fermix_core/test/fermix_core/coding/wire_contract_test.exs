@@ -88,7 +88,10 @@ defmodule FermixCore.Coding.WireContractTest do
     "r71" => "coding_open_result",
     "r72" => "coding_open_result",
     "r73" => "coding_open_result",
-    "r74" => "coding_inbox_result"
+    "r74" => "coding_inbox_result",
+    "r75" => "coding_login_begin_result",
+    "r76" => "coding_login_status_result",
+    "r77" => "coding_login_callback_result"
   }
   @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
   @companion @priv |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
@@ -174,7 +177,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 76
+    assert length(replies) == 79
 
     for frame <- replies do
       case frame do
@@ -1815,7 +1818,10 @@ defmodule FermixCore.Coding.WireRepliesTest do
 
   # The device sign-in Codex runs, spoken by a program of this test's own:
   # it gives the code to show, then runs `rest`.
-  defp signing_in(ctx, rest) do
+  @by_code ~s({"type":"chatgptDeviceCode","loginId":"native_login",) <>
+             ~s("verificationUrl":"https://auth.openai.com/codex/device","userCode":"PEAR-2468"})
+
+  defp signing_in(ctx, challenge \\ @by_code, rest) do
     home = SafeRm.make_tmp_dir!("coding-wire-login")
     on_exit(fn -> SafeRm.rm_rf!(home) end)
     program = Path.join(home, "codex")
@@ -1827,7 +1833,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
     echo '{"id":1,"result":{}}'
     IFS= read -r initialized
     IFS= read -r start
-    echo '{"id":2,"result":{"type":"chatgptDeviceCode","loginId":"native_login","verificationUrl":"https://auth.openai.com/codex/device","userCode":"PEAR-2468"}}'
+    echo '{"id":2,"result":#{challenge}}'
     #{rest}
     """)
 
@@ -1841,6 +1847,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
       path: "/bin:/usr/bin",
       codex_home: home,
       find_executable: fn _ -> program end,
+      req_options: [plug: &Plug.Conn.send_resp(&1, 200, "")],
       server: start_supervised!({Login, name: nil, task_supervisor: tasks})
     ]
 
@@ -1895,6 +1902,54 @@ defmodule FermixCore.Coding.WireRepliesTest do
     %{"login_id" => login} = call(s, "login_begin", %{"agent" => "codex", "expected_rev" => 0})
     stop = %{"login_id" => login, "expected_rev" => 1}
     exact(twice(s, "login_cancel", stop), "coding_login_cancel_result", "r41")
+  end
+
+  @sign_in_state "invented_state_0123456789"
+  @sign_in_page "https://auth.openai.com/oauth/authorize?response_type=code" <>
+                  "&client_id=app_orchard" <>
+                  "&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback" <>
+                  "&state=" <> @sign_in_state
+  @by_page ~s({"type":"chatgpt","loginId":"native_login","authUrl":"#{@sign_in_page}"})
+
+  # A desktop's app with Code on, by the identity its connection has.
+  defp desktop(ctx, device) do
+    who = %{device: device, client: :desktop, role: :primary, owner: "main", caller: :independent}
+    assert {:ok, desktop, hello} = Service.open(who, ctx.s.opts)
+    _ = send!(desktop, request(desktop, "continue", %{"expected_rev" => 0}))
+    {desktop, Protocol.wire(Map.merge(hello, %{type: "coding_hello", primary_epoch: 3}))}
+  end
+
+  # The app and Codex are on one computer, so Codex hears the browser itself.
+  # The answer an app catches for a Codex elsewhere has the same reply.
+  test "a browser sign-in's begin, status and callback hold to their schemas and goldens", ctx do
+    {desktop, frame} = desktop(ctx, Service.local_desktop())
+    assert [%{"this_computer" => true}] = frame["targets"]
+    assert errors(frame, "coding_hello") == []
+    said = put_in(frame, ["targets", Access.at(0), "this_computer"], false)
+    refute errors(said, "coding_hello") == []
+    {s, _home} = signing_in(%{ctx | s: desktop}, @by_page, "IFS= read -r unused")
+    begin = %{"agent" => "codex", "expected_rev" => 0, "method" => "browser"}
+    began = twice(s, "login_begin", begin)
+    %{"login_id" => login} = exact(began, "coding_login_begin_result", "r75", ["callback"])
+    page = call(s, "login_status", %{"login_id" => login, "action_window" => s.window})
+    assert page["expires_in_s"] in 1..600
+    exact(%{page | "expires_in_s" => 600}, "coding_login_status_result", "r76")
+    elsewhere = String.replace(@sign_in_page, "openai.com", "openai.com.invalid")
+    refute errors(%{page | "url" => elsewhere}, "coding_login_status_result") == []
+
+    query = "code=invented_code_01&scope=openid&state=" <> @sign_in_state
+    answer = %{"login_id" => login, "expected_rev" => 1, "query" => query}
+    exact(twice(s, "login_callback", answer), "coding_login_callback_result", "r77")
+  end
+
+  # With Always On, Codex runs on the server and the browser does not.
+  test "a linked computer's app catches the answer for the home's own Codex", ctx do
+    {desktop, frame} = desktop(ctx, "laptop")
+    assert [target] = frame["targets"]
+    refute Map.has_key?(target, "this_computer")
+    {s, _home} = signing_in(%{ctx | s: desktop}, @by_page, "IFS= read -r unused")
+    begin = %{"agent" => "codex", "expected_rev" => 0, "method" => "browser"}
+    assert %{"callback" => "app"} = call(s, "login_begin", begin)
   end
 
   defp sha256(bytes), do: Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)

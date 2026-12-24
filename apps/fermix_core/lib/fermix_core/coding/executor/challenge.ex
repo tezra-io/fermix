@@ -1,13 +1,14 @@
 defmodule FermixCore.Coding.Executor.Challenge do
   @moduledoc """
-  One short-lived owner for a native device login across independent
+  One short-lived owner for a native sign-in across independent
   requests. No challenge reaches a session subscriber or receipt. The
   window, pairing, issuing computer and current grant must all match.
 
   The owner leaves the app for the vendor's page, which can end the app's
   connection, and the code waits on. A device that asks again meanwhile, in
   whatever window it has by then, takes that same challenge up, or the
-  sign-in it ended in where the device has not been told of it.
+  sign-in it ended in where the device has not been told of it. One that waits
+  for a code is never taken up as one in the browser, nor the other way round.
   """
   use GenServer, restart: :temporary
   alias FermixCore.Coding.Executor.Login
@@ -29,17 +30,20 @@ defmodule FermixCore.Coding.Executor.Challenge do
   end
 
   def call(scope, %{"type" => type, "login_id" => id} = req)
-      when type in ~w(coding_login_status coding_login_cancel) do
+      when type in ~w(coding_login_status coding_login_cancel coding_login_callback) do
     # A sign-in this window cannot use is not found from here: the answer
     # is about that one handle, never this device's Code access.
     case Registry.lookup(active(scope), {:login, id}) do
-      [{pid, _}] -> GenServer.call(pid, {type, binding(scope, req)}, @cancel_ms)
+      [{pid, _}] -> GenServer.call(pid, asked(type, binding(scope, req), req), @cancel_ms)
       [] -> {:error, :not_found}
     end
   catch
     :exit, {:timeout, {GenServer, :call, _}} -> {:error, :cancellation_unconfirmed}
     :exit, {_, {GenServer, :call, _}} -> {:error, :not_found}
   end
+
+  defp asked("coding_login_callback" = type, bound, %{"query" => query}), do: {type, bound, query}
+  defp asked(type, bound, _req), do: {type, bound}
 
   @spec surface(map(), keyword()) :: map()
   def surface(%{vendor: "codex", recovery: :device_code} = info, opts) when is_list(opts) do
@@ -69,19 +73,22 @@ defmodule FermixCore.Coding.Executor.Challenge do
   # one that is over makes way for a new one.
   defp again(scope, req) do
     case Registry.lookup(active(scope), {:signing_in, holder(scope)}) do
-      [{pid, _}] -> GenServer.call(pid, {:again, binding(scope, req)})
+      [{pid, _}] -> GenServer.call(pid, {:again, binding(scope, req), method(req)})
       [] -> :none
     end
   catch
     :exit, {_, {GenServer, :call, _}} -> :none
   end
 
+  defp method(%{"method" => "browser"}), do: :browser
+  defp method(_req), do: :device_code
+
   defp start(scope, req) do
     id = Protocol.id()
     name = {:via, Registry, {active(scope), {:login, id}}}
     sup = Keyword.get(scope.opts, :sessions, FermixCore.Coding.Sessions)
 
-    opts = Keyword.get(scope.opts, :vendor_opts, [])
+    opts = scope.opts |> Keyword.get(:vendor_opts, []) |> Keyword.put(:method, method(req))
     registry = Keyword.get(scope.opts, :registry, FermixCore.Coding.Registry)
     place = {active(scope), {:signing_in, holder(scope)}}
     args = {name, id, scope.device, binding(scope, req), opts, registry, place}
@@ -111,36 +118,48 @@ defmodule FermixCore.Coding.Executor.Challenge do
     Process.send_after(self(), :expired, @lifetime_ms)
     until = now() + @lifetime_ms
     state = %{id: id, device: device, binding: bound, opts: opts, place: place, until: until}
-    {:ok, Map.merge(state, %{native: nil, caller: nil, view: nil, told: false, leaving: nil})}
+    none = %{native: nil, server: nil, caller: nil, view: nil, told: false, leaving: nil}
+    {:ok, Map.merge(state, none)}
   end
 
   @impl true
   def handle_call(:ready, from, %{place: {active, holder}} = s) do
     with {:ok, _} <- Registry.register(active, holder, nil),
          {:ok, ref} <- Login.begin("codex", s.device, s.opts) do
-      {:noreply, %{s | native: ref, caller: from}}
+      {:noreply, %{s | native: ref, caller: from, server: Login.monitor(s.opts)}}
     else
       {:error, {:already_registered, _}} -> {:stop, :normal, {:error, :login_pending}, s}
       {:error, why} -> {:stop, :normal, {:error, why}, s}
     end
   end
 
-  def handle_call({:again, _}, _, %{view: nil} = s), do: {:reply, {:error, :login_pending}, s}
-
-  def handle_call({:again, _}, _, %{leaving: from} = s) when from != nil,
+  def handle_call({:again, _, _}, _, %{view: nil} = s),
     do: {:reply, {:error, :login_pending}, s}
 
-  def handle_call({:again, bound}, _, %{view: {:ok, _}, told: false} = s),
-    do: {:reply, {:ok, begun(s)}, %{s | binding: bound}}
+  def handle_call({:again, _, _}, _, %{leaving: from} = s) when from != nil,
+    do: {:reply, {:error, :login_pending}, s}
+
+  def handle_call({:again, bound, method}, _, %{view: {:ok, view}, told: false} = s) do
+    if view.state == :challenge and s.opts[:method] != method,
+      do: {:reply, {:error, :login_pending}, s},
+      else: {:reply, {:ok, begun(s)}, %{s | binding: bound}}
+  end
 
   # One that failed, or whose end the device knows, makes way for the next.
-  def handle_call({:again, _}, _, s) do
+  def handle_call({:again, _, _}, _, s) do
     :ok = free(s)
     {:stop, :normal, :none, s}
   end
 
   def handle_call({"coding_login_status", bound}, _, %{binding: bound, leaving: nil} = s),
     do: {:reply, shown(s), %{s | told: not waiting?(s)}}
+
+  def handle_call({"coding_login_callback", bound, query}, _, %{binding: bound, leaving: nil} = s) do
+    case Login.callback(s.native, s.device, query, s.opts) do
+      :ok -> {:reply, {:ok, %{received: true}}, s}
+      {:error, why} -> {:reply, {:error, why}, s}
+    end
+  end
 
   # Answered as the CLI lets go of the code: until then it takes no other.
   def handle_call({"coding_login_cancel", bound}, from, %{binding: bound, leaving: nil} = s) do
@@ -171,6 +190,13 @@ defmodule FermixCore.Coding.Executor.Challenge do
   def handle_info({:coding_login, id, result}, %{native: id} = s) do
     GenServer.reply(s.caller, result)
     {:stop, :normal, s}
+  end
+
+  # The attempt went with the process that held it, unless it had ended.
+  def handle_info({:DOWN, ref, :process, _, _}, %{server: ref} = s) do
+    if waiting?(s),
+      do: handle_info({:coding_login, s.native, {:error, :login_failed}}, s),
+      else: {:noreply, s}
   end
 
   def handle_info(msg, s) when msg in [:expired, :coding_revoked, :revoked, :engine_stopping],

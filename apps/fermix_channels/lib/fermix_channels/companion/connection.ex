@@ -227,6 +227,7 @@ defmodule FermixChannels.Companion.Connection do
   alias FermixChannels.Companion.Turns
   alias FermixChannels.Gateway.Commands.Registry, as: CommandRegistry
   alias FermixChannels.Mobile.Identity
+  alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol, as: CodingProtocol
   alias FermixCore.Companion.Protocol
   alias FermixCore.Companion.Timeline
@@ -334,7 +335,7 @@ defmodule FermixChannels.Companion.Connection do
       scope: scope!(Keyword.get(opts, :scope, :all)),
       coding_opts: Keyword.get(opts, :coding, []),
       code_pairing: Keyword.get(opts, :code_pairing),
-      code_device: Keyword.get(opts, :code_device, {:desktop, "local_desktop"}),
+      code_device: Keyword.get(opts, :code_device, {:desktop, Service.local_desktop()}),
       code: nil,
       made_via: made_via!(Keyword.get(opts, :made_via, "mac")),
       draws_to: Keyword.get(opts, :draws_to),

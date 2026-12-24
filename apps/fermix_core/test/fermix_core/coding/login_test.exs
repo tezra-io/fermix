@@ -25,8 +25,10 @@ defmodule FermixCore.Coding.LoginTest do
       server: login
     ]
 
-    %{home: home, program: binary, opts: opts}
+    %{home: home, program: binary, opts: opts, tasks: tasks}
   end
+
+  @url "https://auth.openai.com/codex/device"
 
   defp vendor(ctx, url, finish) do
     File.write!(ctx.program, """
@@ -37,7 +39,7 @@ defmodule FermixCore.Coding.LoginTest do
     IFS= read -r done
     IFS= read -r start
     case "$start" in *account/login/start*) ;; *) exit 4;; esac
-    case "$start" in *chatgptDeviceCode*) ;; *) exit 5;; esac
+    case "$start" in *'"chatgptDeviceCode"'*) ;; *) exit 5;; esac
     echo '{"id":2,"result":{"type":"chatgptDeviceCode","loginId":"private_vendor_id","verificationUrl":"#{url}","userCode":"ABCD-1234"}}'
     #{finish}
     """)
@@ -45,7 +47,43 @@ defmodule FermixCore.Coding.LoginTest do
     File.chmod!(ctx.program, 0o700)
   end
 
-  @url "https://auth.openai.com/codex/device"
+  @state "pear_state_0123456789_abcdefghij"
+  @page "https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_pear" <>
+          "&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&state=" <> @state
+
+  # The same CLI, asked for a sign-in in the browser.
+  defp browser(ctx, url, finish) do
+    vendor(ctx, @url, finish)
+    challenge = ~s({"type":"chatgpt","loginId":"private_vendor_id","authUrl":"#{url}"})
+
+    program =
+      ctx.program
+      |> File.read!()
+      |> String.replace(~s('"chatgptDeviceCode"'), ~s('"chatgpt"'))
+      |> String.replace(~r/\{"type":"chatgptDeviceCode".*?\}/, fn _ -> challenge end)
+
+    File.write!(ctx.program, program)
+  end
+
+  @last "http://127.0.0.1:1455/success?id_token=pear_token"
+
+  # Codex's own pages on this computer, which tell the test what they were
+  # asked. The last one ends a sign-in, and another address ends it at once.
+  defp codex_page(opts, status \\ 302, last \\ @last) do
+    test = self()
+
+    plug = fn conn ->
+      send(test, {:visited, conn.port, conn.request_path, conn.query_string})
+      moved = Plug.Conn.put_resp_header(conn, "location", last)
+
+      if conn.request_path == "/success",
+        do: Plug.Conn.send_resp(conn, 200, ""),
+        else: Plug.Conn.send_resp(moved, status, "")
+    end
+
+    Keyword.put(opts, :req_options, plug: plug)
+  end
+
   @cancel """
     IFS= read -r cancel
     case "$cancel" in *account/login/cancel*) ;; *) exit 6;; esac
@@ -315,6 +353,220 @@ defmodule FermixCore.Coding.LoginTest do
     assert {:ok, id} = Login.begin("codex", "phone", ctx.opts)
     assert_receive {:coding_login, ^id, {:error, :invalid_challenge}}, 15_000
     refute_received {:coding_login, ^id, {:challenge, _}}
+  end
+
+  defp begin_browser(window), do: Map.put(begin(window), "method", "browser")
+
+  defp answer(id, window, query),
+    do: Map.merge(read(id, window), %{"type" => "coding_login_callback", "query" => query})
+
+  # The app is on another computer than Codex, so it catches the browser's
+  # answer there and the engine hands it to Codex here.
+  test "a browser sign-in's answer goes to the Codex that waits for it, once", ctx do
+    {_out, 0} = System.cmd("mkfifo", [Path.join(ctx.home, "gate")])
+    browser(ctx, @page, "IFS= read -r passed < \"$HOME/gate\"\n" <> @signed_in)
+    s = phone(%{ctx | opts: codex_page(ctx.opts)})
+    assert {:ok, %{login_id: id, revision: 1}} = ask(s, begin_browser("window1"))
+    assert {:ok, waiting} = ask(s, read(id, "window1"))
+    assert %{state: :challenge, method: :browser, url: @page, expires_in_s: left} = waiting
+    assert left in 1..600
+    refute Map.has_key?(waiting, :code)
+    [{pid, _}] = Registry.lookup(s.opts[:active], {:login, id})
+    :ok = :sys.install(pid, {&seen/3, self()})
+
+    # OpenAI may add to the state it was given.
+    query = "code=pear_code&state=#{@state}.more"
+    assert {:error, :not_found} = ask(%{s | device: "other"}, answer(id, "window1", query))
+    assert {:error, :not_found} = ask(s, answer(id, "window2", query))
+    assert {:ok, %{received: true}} = ask(s, answer(id, "window1", query))
+    assert_receive {:visited, 1455, "/auth/callback", ^query}, 15_000
+    assert_receive {:visited, 1455, "/success", ""}, 15_000
+    assert {:ok, %{received: true}} = ask(s, answer(id, "window1", query))
+
+    opened = CodingDriver.open_gate(Path.join(ctx.home, "gate"))
+    assert_receive {:seen, {:coding_login, _, {:ok, _}}}, 15_000
+    :ok = File.close(opened)
+    refute_received {:visited, _, _, _}
+    assert {:ok, %{state: :ready, account_label: "Example"}} = ask(s, read(id, "window1"))
+  end
+
+  # Any page can make a browser ask for an address on its own computer.
+  test "an answer to another sign-in is refused, and this one waits on for its own", ctx do
+    browser(ctx, @page, @cancel)
+    s = phone(%{ctx | opts: codex_page(ctx.opts, 200)})
+    assert {:ok, %{login_id: id}} = ask(s, begin_browser("window1"))
+
+    for query <- ["code=pear_code&state=another_state_0123456789", "code=pear_code", "%zz"],
+        do: assert({:error, :login_mismatch} = ask(s, answer(id, "window1", query)))
+
+    refute_received {:visited, _, _, _}
+    refused = "error=access_denied&state=#{@state}"
+    assert {:ok, %{received: true}} = ask(s, answer(id, "window1", refused))
+    assert_receive {:visited, 1455, "/auth/callback", ^refused}, 15_000
+    cancel = %{read(id, "window1") | "type" => "coding_login_cancel"}
+    assert {:ok, %{cancelled: true}} = ask(s, cancel)
+    assert {:error, :not_found} = ask(s, answer(id, "window1", refused))
+  end
+
+  # Codex says itself how a sign-in ended, also where it sent the browser on
+  # to a page of OpenAI's and shows none of its own.
+  test "a sign-in whose last page is OpenAI's asks Codex for nothing more", ctx do
+    {_out, 0} = System.cmd("mkfifo", [Path.join(ctx.home, "gate")])
+    browser(ctx, @page, "IFS= read -r passed < \"$HOME/gate\"\n" <> @signed_in)
+    opts = codex_page(ctx.opts, 302, "https://chatgpt.com/success?from=pear")
+    s = phone(%{ctx | opts: opts})
+    assert {:ok, %{login_id: id}} = ask(s, begin_browser("window1"))
+    [{pid, _}] = Registry.lookup(s.opts[:active], {:login, id})
+    :ok = :sys.install(pid, {&seen/3, self()})
+    query = "code=pear_code&state=#{@state}"
+    assert {:ok, %{received: true}} = ask(s, answer(id, "window1", query))
+    assert_receive {:visited, 1455, "/auth/callback", ^query}, 15_000
+    opened = CodingDriver.open_gate(Path.join(ctx.home, "gate"))
+    assert_receive {:seen, {:coding_login, _, {:ok, _}}}, 15_000
+    :ok = File.close(opened)
+    refute_received {:visited, _, _, _}
+  end
+
+  # The browser has already been answered, so nothing would come any more:
+  # Codex waits on after an answer it did not get, or that is not its own.
+  test "an answer Codex did not take ends the sign-in, which can start again", ctx do
+    lost = Keyword.put(ctx.opts, :req_options, plug: &Req.Test.transport_error(&1, :econnrefused))
+
+    phone = phone(ctx)
+
+    for {opts, word} <- [{lost, "not_sent"}, {codex_page(ctx.opts, 400), "HTTP 400"}] do
+      browser(ctx, @page, @cancel)
+      s = %{phone | opts: Keyword.put(phone.opts, :vendor_opts, opts)}
+      assert {:ok, %{login_id: id}} = ask(s, begin_browser("window1"))
+      [{pid, _}] = Registry.lookup(s.opts[:active], {:login, id})
+      :ok = :sys.install(pid, {&seen/3, self()})
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          query = "code=pear_code&state=#{@state}"
+          assert {:ok, %{received: true}} = ask(s, answer(id, "window1", query))
+          assert_receive {:seen, {:coding_login, _, {:error, :login_failed}}}, 15_000
+        end)
+
+      assert log =~ "Codex took no answer to its browser sign-in: #{word}\n"
+      assert {:error, :login_failed} = ask(s, read(id, "window1"))
+      assert {:ok, %{login_id: next}} = ask(s, begin_browser("window1"))
+      assert next != id
+      cancel = %{read(next, "window1") | "type" => "coding_login_cancel"}
+      assert {:ok, %{cancelled: true}} = ask(s, cancel)
+    end
+  end
+
+  # Ending Codex breaks the visit that waits for it, which says nothing new.
+  test "a sign-in cancelled while Codex redeems the answer is cancelled", ctx do
+    {_out, 0} = System.cmd("mkfifo", [Path.join(ctx.home, "gate")])
+
+    slow =
+      String.replace(
+        @cancel,
+        "echo '{\"id\":3",
+        "IFS= read -r go < \"$HOME/gate\"; echo '{\"id\":3"
+      )
+
+    browser(ctx, @page, slow)
+    test = self()
+
+    redeeming = fn conn ->
+      send(test, {:redeeming, self()})
+      receive do: (:broken -> Req.Test.transport_error(conn, :closed))
+    end
+
+    s = phone(%{ctx | opts: Keyword.put(ctx.opts, :req_options, plug: redeeming)})
+    assert {:ok, %{login_id: id}} = ask(s, begin_browser("window1"))
+    query = "code=pear_code&state=#{@state}"
+    assert {:ok, %{received: true}} = ask(s, answer(id, "window1", query))
+    assert_receive {:redeeming, visit}, 15_000
+    :ok = :sys.install(ctx.opts[:server], {&seen/3, test})
+    cancel = %{read(id, "window1") | "type" => "coding_login_cancel"}
+    asked = Task.async(fn -> Executor.call(s, cancel) end)
+    assert_receive {:seen, {:"$gen_call", _, {:cancel, _, _}}}, 15_000
+    send(visit, :broken)
+    assert_receive {:seen, {:undelivered, _, :unknown}}, 15_000
+    opened = CodingDriver.open_gate(Path.join(ctx.home, "gate"))
+    assert {:ok, %{cancelled: true}} = Task.await(asked, 15_000)
+    :ok = File.close(opened)
+  end
+
+  # Every coding process that starts after another restarts with it.
+  test "a sign-in whose process went away has failed, and the next one starts", ctx do
+    browser(ctx, @page, @cancel)
+    s = phone(ctx)
+    assert {:ok, %{login_id: id}} = ask(s, begin_browser("window1"))
+    [{pid, _}] = Registry.lookup(s.opts[:active], {:login, id})
+    :ok = :sys.install(pid, {&seen/3, self()})
+    gone = ctx.opts[:server]
+    :ok = stop_supervised(Login)
+    assert_receive {:seen, {:DOWN, _, :process, ^gone, _}}, 15_000
+    assert {:error, :login_failed} = ask(s, read(id, "window1"))
+    # An exit would name the answer it was asked with.
+    assert {:error, :login_failed} = Login.callback("any", "mac", "code=pear_code", server: gone)
+
+    login = start_supervised!({Login, name: nil, task_supervisor: ctx.tasks})
+    opts = Keyword.put(s.opts, :vendor_opts, Keyword.put(ctx.opts, :server, login))
+    assert {:ok, %{login_id: next}} = ask(%{s | opts: opts}, begin_browser("window1"))
+    assert next != id
+  end
+
+  # An app that asked for a page is never given a code, nor a phone a page.
+  test "a sign-in that waits by one method is not taken up by the other", ctx do
+    s = phone(ctx)
+
+    for {program, first, other} <- [
+          {&browser(ctx, @page, &1), begin_browser("window1"), begin("window2")},
+          {&vendor(ctx, @url, &1), begin("window1"), begin_browser("window2")}
+        ] do
+      program.(@cancel)
+      assert {:ok, %{login_id: id}} = ask(s, first)
+      assert {:error, :login_pending} = ask(s, other)
+      again = %{first | "action_window" => "window2"}
+      assert {:ok, %{login_id: ^id}} = ask(s, again)
+      cancel = %{read(id, "window2") | "type" => "coding_login_cancel"}
+      assert {:ok, %{cancelled: true}} = ask(s, cancel)
+    end
+  end
+
+  test "a sign-in by a code takes no browser's answer", ctx do
+    vendor(ctx, @url, @cancel)
+    s = phone(%{ctx | opts: codex_page(ctx.opts)})
+    assert {:ok, %{login_id: id}} = ask(s, begin("window1"))
+    query = "code=pear_code&state=#{@state}"
+    assert {:error, :not_found} = ask(s, answer(id, "window1", query))
+    refute_received {:visited, _, _, _}
+  end
+
+  test "a page that is not OpenAI's, or comes back elsewhere, reaches no browser", ctx do
+    changes = [
+      {"https://auth.openai.com/", "https://auth.openai.com.invalid/"},
+      {"https://auth", "http://auth"},
+      {"/oauth/authorize", "/oauth/other"},
+      {"127.0.0.1", "192.0.2.7"},
+      {"%3A1455", "%3A1460"},
+      {"%2Fauth%2Fcallback", "%2Fother"},
+      {@state, "short"}
+    ]
+
+    for {from, to} <- changes do
+      browser(ctx, String.replace(@page, from, to), @cancel)
+      opts = [method: :browser] ++ ctx.opts
+      assert {:ok, id} = Login.begin("codex", "mac", opts)
+      assert_receive {:coding_login, ^id, result}, 15_000
+      assert result == {:error, :invalid_challenge}, "#{to} was taken"
+    end
+  end
+
+  test "no status or crash report shows a browser's answer or what it must match", ctx do
+    browser(ctx, @page, @cancel)
+    s = phone(ctx)
+    assert {:ok, %{login_id: id}} = ask(s, begin_browser("window1"))
+    [{pid, _}] = Registry.lookup(s.opts[:active], {:login, id})
+
+    for server <- [pid, ctx.opts[:server]],
+        do: refute(inspect(:sys.get_status(server), limit: :infinity) =~ @state)
   end
 
   test "host-only Claude and managed Codex never initiate a device login", ctx do

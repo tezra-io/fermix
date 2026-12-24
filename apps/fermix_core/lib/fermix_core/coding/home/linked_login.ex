@@ -26,7 +26,7 @@ defmodule FermixCore.Coding.Home.LinkedLogin do
       "login_id" => id
     }
 
-    request = begin |> Map.delete("agent") |> Map.merge(cancel)
+    request = begin |> Map.drop(~w(agent method)) |> Map.merge(cancel)
     sup = Keyword.get(scope.opts, :sessions, FermixCore.Coding.Sessions)
 
     with {:ok, pid} <- DynamicSupervisor.start_child(sup, {__MODULE__, {scope, request}}) do

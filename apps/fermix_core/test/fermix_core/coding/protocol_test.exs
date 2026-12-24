@@ -422,6 +422,31 @@ defmodule FermixCore.Coding.ProtocolTest do
     end
   end
 
+  # The app is on the owner's Mac and Codex on the server.
+  test "the sign-in exchange catches the browser's answer and hands over the right one" do
+    path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_sign_in.jsonl")
+    [_client, hello | frames] = File.stream!(path) |> Enum.map(&Jason.decode!/1)
+    [begin, begun, status, page, other, refused, answer, received, again, ready] = frames
+    requests = [begin, status, other, answer, again]
+    for req <- requests, do: assert(:ok = Protocol.validate(req), req["type"])
+
+    assert [server] = Enum.reject(hello["targets"], & &1["this_computer"])
+    assert server["executor_id"] == begin["executor_id"]
+    assert begun["result"]["callback"] == "app"
+    for req <- tl(requests), do: assert(req["login_id"] == begun["result"]["login_id"])
+    for req <- [other, answer], do: assert(req["expected_rev"] == begun["result"]["revision"])
+
+    %{"state" => state} =
+      page["result"]["url"] |> URI.parse() |> Map.get(:query) |> URI.decode_query()
+
+    assert URI.decode_query(answer["query"])["state"] == state
+    refute String.starts_with?(URI.decode_query(other["query"])["state"], state)
+    assert refused["message"] == Protocol.error(nil, :login_mismatch).message
+    assert refused["code"] == "login_mismatch"
+    assert received["result"] == %{"received" => true}
+    assert ready["result"]["ready"]
+  end
+
   test "the notice exchange tells a display from a read, and each change goes on from the last" do
     path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_notices.jsonl")
     frames = File.stream!(path) |> Enum.map(&Jason.decode!/1)
