@@ -1180,7 +1180,7 @@ defmodule FermixCore.PhoneCalls.CallTest do
          ctx do
       call = live!(ctx)
       quiet!(ctx, call)
-      frame = {Fakes.Sideband, :handle_frame, ["It ends 4417"], [line: 1]}
+      frame = {Fakes.Sideband, :handle_frame, ["It ends in heron"], [line: 1]}
 
       log =
         capture_log(fn ->
@@ -1191,7 +1191,7 @@ defmodule FermixCore.PhoneCalls.CallTest do
       assert ended!(call).failure_reason == "sideband_lost"
       assert log =~ "connection lost: {:exited, {:function_clause, [{"
       assert log =~ ":handle_frame, 1,"
-      refute log =~ "4417"
+      refute log =~ "heron"
     end
   end
 
