@@ -277,6 +277,8 @@ defmodule FermixCore.Coding.SessionExchangeTest do
     assert sent =~ boats
 
     assert %{"text" => asked} = List.last(heard(ctx, "harbour", "prompts"))
+    # A turn it starts has no one else's work to end on, so its last words answer.
+    assert asked =~ "Your final answer of this turn goes back to that session"
     assert {:ok, %{from: from, text: "Is the hull done?"}} = SessionMessage.read(asked)
     assert %{task_id: ^apples, title: "Look at the orchard", agent: "codex"} = from
     assert from.kind == "message"
