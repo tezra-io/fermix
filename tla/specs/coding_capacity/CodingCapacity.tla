@@ -64,7 +64,10 @@
 (*    result is in, and the CLI is asked to take no more messages of       *)
 (*    other Claude Code sessions before the session rests. The row stays   *)
 (*    busy until the CLI has answered, and a message that was already in   *)
-(*    runs on as part of the same turn (claude.ex run_on/2);               *)
+(*    runs on as part of the same turn (claude.ex run_on/2). What the CLI  *)
+(*    still holds of the words sent to it as a turn ends otherwise is      *)
+(*    taken back (claude.ex withdrawn/1), so that it starts no turn of     *)
+(*    its own with them before it is gone;                                 *)
 (*  - why a kept session is not reused: other choices, another account or a*)
 (*    turn another app ran in it (execution.ex current/3). The Send unloads*)
 (*    it as a revoke does and is then an Admit like any other.             *)
@@ -81,7 +84,7 @@
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/bridge.ex#shutdown @ e93d45639064
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/session.ex#terminate,end_group @ 8bd1b00262b9
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ 8c7af5f13fd9
-\* SOURCE: apps/fermix_coding/lib/fermix_coding/claude.ex @ 5fbc0148a76c
+\* SOURCE: apps/fermix_coding/lib/fermix_coding/claude.ex @ 38be48e5a493
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
