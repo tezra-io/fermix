@@ -1043,11 +1043,64 @@ defmodule FermixCore.Coding.NativeTurnTest do
     turn = Segments.reference(id, sent["uuid"])
     assert [%{"text" => "And the tax", "turn_ref" => ^turn}] = live_items(ctx, id)
 
-    # At rest it refused the messages of other Claude Code sessions, and said
-    # so with no word that woke it.
-    told = for line <- lines(ctx, "settings"), do: line["request"]["settings"]
-    assert told == [%{"crossSessionInbound" => "refuse"}, %{"crossSessionInbound" => "accept"}]
+    # The turn ended once it had refused the messages of other Claude Code
+    # sessions, and the next one takes them again.
+    assert inbound(ctx) == ~w(refuse refuse accept)
     stop(ctx, receipt)
+  end
+
+  # What the CLI was told of other sessions' messages, in order.
+  defp inbound(ctx),
+    do: for(l <- lines(ctx, "settings"), do: l["request"]["settings"]["crossSessionInbound"])
+
+  test "a message another Claude session sent as a turn ended is answered in it, and it rests after",
+       ctx do
+    uuid = "90000000-0000-4000-8000-0000000000d1"
+    waiting = %{"type" => "command_lifecycle", "command_uuid" => uuid, "state" => "started"}
+
+    read = %{
+      "type" => "user",
+      "uuid" => uuid,
+      "isReplay" => true,
+      "origin" => %{"kind" => "peer", "name" => "Orchard", "body" => "Pears?"},
+      "message" => %{"role" => "user", "content" => "wrapped"}
+    }
+
+    steps = [
+      :handshake,
+      :started,
+      {:frame, claude_result()},
+      {:settings, 1},
+      {:frame, claude(waiting)},
+      {:settings, 1},
+      {:frame, claude_opened(ctx)},
+      {:frame, claude(read)},
+      claude_said("reply-2", "Two crates."),
+      {:frame, claude_result()},
+      {:read, "next"},
+      {:frame, claude_opened(ctx)},
+      {:read, "stop"}
+    ]
+
+    {id, pid} = retained(ctx, steps, "claude")
+    # One end, after the answer, and the turn history will show it in.
+    refute_received {:coding_activity, _, ^id, :completed}
+    assert %{turn_ref: turn} = :sys.get_state(pid)
+    assert turn == Segments.reference(id, uuid)
+    assert inbound(ctx) == ~w(refuse refuse accept refuse refuse)
+
+    # The session it left loaded takes the next Send.
+    assert {:ok, receipt} = again(ctx, id, steps)
+    assert {^pid, _} = owner(ctx, id)
+    stop(ctx, receipt)
+  end
+
+  test "a Claude session whose CLI ends right after its result completed its turn", ctx do
+    id = start(ctx, "claude", [:handshake, :started, {:frame, claude_result()}, {:exit, 3}])
+    id = id["task_id"]
+    assert_receive {:coding_activity, _, ^id, status} when status in [:completed, :failed], 15_000
+    assert status == :completed
+    assert %{"last_result" => "completed", "failure" => nil} = detail(ctx, id)
   end
 
   # A Claude turn that runs, whose CLI says when it takes a message.
@@ -1191,6 +1244,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
       :handshake,
       {:started, :unanswered},
       {:frame, claude_result()},
+      {:settings, 2},
       {:gate, "gate"},
       {:named, :refused},
       {:read, "next"},

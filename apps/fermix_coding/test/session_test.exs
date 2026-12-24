@@ -251,6 +251,58 @@ defmodule FermixCoding.SessionTest do
     GenServer.stop(pid)
   end
 
+  # A new session whose turn has its result, and a CLI that has yet to answer
+  # what it is told as the turn closes; `rest` is what it does then.
+  defp closing(dir, rest) do
+    script =
+      ~S"""
+      IFS= read -r init
+      req=$(printf '%s' "$init" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"current_permission_mode":"default","claude_code_version":"2.1.400"}}}\n' "$req"
+      IFS= read -r prompt
+      printf '{"type":"system","subtype":"init","session_id":"SESSION","cwd":"%s","permissionMode":"default","model":"m"}\n' "$PWD"
+      """ <> rest
+
+    {pid, id} = scripted(dir, script)
+    control(pid, %{"type" => "open", "native_id" => nil})
+    assert %{"type" => "bound", "native_id" => ^id} = event(pid)
+    control(pid, %{"type" => "send", "text" => "Go"})
+    assert %{"type" => "started"} = event(pid)
+    pid
+  end
+
+  @result ~S(printf '{"type":"result","subtype":"success","is_error":false,"session_id":"SESSION"}\n')
+
+  @tag :tmp_dir
+  test "a CLI that never answers as its turn closes leaves it to a stop, which ends it completed",
+       %{tmp_dir: dir} do
+    # The frame after the refusal it read says the turn is closing.
+    waits =
+      ~S(IFS= read -r refusal; printf '{"type":"system","subtype":"api_retry"}\n'; read -r never)
+
+    pid = closing(dir, @result <> "\n" <> waits)
+    assert %{"kind" => "progress"} = event(pid)
+    control(pid, %{"type" => "interrupt"})
+    assert %{"type" => "result", "outcome" => "completed"} = ended = event(pid)
+    refute Map.has_key?(ended, "idle")
+    GenServer.stop(pid)
+  end
+
+  @tag :tmp_dir
+  test "a CLI that ends as its turn closes, by its exit or its closed input, ended it completed",
+       %{tmp_dir: dir} do
+    for {rest, left} <- [
+          {@result <> "; IFS= read -r refusal; exit 3", %{"exit" => 3}},
+          {"exec 0<&-; " <> @result <> "; sleep 60", %{"error" => "port_closed"}}
+        ] do
+      pid = closing(dir, rest)
+      assert %{"type" => "result", "outcome" => "completed"} = ended = event(pid)
+      refute Map.has_key?(ended, "idle")
+      assert_receive {:out, "turn", %{"type" => "exit"} = exit}, 10_000
+      assert Map.take(exit, Map.keys(left)) == left
+    end
+  end
+
   @tag :tmp_dir
   test "a frame the driver refuses ends the turn naming the check, apart from the vendor's words",
        %{tmp_dir: dir} do

@@ -45,6 +45,12 @@ defmodule FermixCoding.Stream do
          do: {:ok, %{s | state: next}, actions}
   end
 
+  @doc "What the driver still had to say of the turn when its CLI ended."
+  @spec exited(t()) :: {:ok, t(), [Driver.action()]} | {:error, Driver.error()}
+  def exited(%{codec: codec} = s) do
+    with {:ok, next, actions} <- codec.exited(s.state), do: {:ok, %{s | state: next}, actions}
+  end
+
   # A provider that takes a picture's bytes inline gets them read here, next
   # to the agent: a picture is larger than the engine's frame bound, so the
   # engine names its stored copy.

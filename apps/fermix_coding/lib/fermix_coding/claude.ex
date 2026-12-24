@@ -63,6 +63,11 @@ defmodule FermixCoding.Claude do
   def oversized(%{pictured: true, prompt: nil} = s), do: {:ok, %{s | pictured: false}, []}
   def oversized(s), do: {:ok, s, [Driver.gap()]}
 
+  # A turn that was over when its CLI left ended as its result says.
+  @impl true
+  def exited(%{stage: :closing} = s), do: finish(s, "completed", nil)
+  def exited(s), do: {:ok, s, []}
+
   @impl true
   def new(%{"cwd" => dir, "session_id" => id} = spec) when is_binary(id) and is_binary(dir) do
     %{
@@ -82,6 +87,7 @@ defmodule FermixCoding.Claude do
       agents: %{},
       helper_calls: %{},
       held: 0,
+      closing: nil,
       usage: nil,
       failure: nil,
       own_turn: nil,
@@ -153,6 +159,10 @@ defmodule FermixCoding.Claude do
 
   def control(s, %{"type" => "hold_expired"}), do: {:ok, s, []}
 
+  # A turn that is over has nothing left to stop, and ends as it is.
+  def control(%{stage: :closing} = s, %{"type" => "interrupt"}),
+    do: finish(s, "completed", nil)
+
   def control(s, %{"type" => "interrupt"}),
     do: {:ok, %{s | stopped: true, calls: %{}}, [request(Driver.token(), "interrupt")]}
 
@@ -160,7 +170,8 @@ defmodule FermixCoding.Claude do
     do: Approvals.answer(s, msg)
 
   # Once the turn ends no request waits on an answer.
-  def control(%{stage: :done} = s, %{"type" => "answer"}), do: Driver.rejected(s, "answer")
+  def control(%{stage: stage} = s, %{"type" => "answer"}) when stage in [:closing, :done],
+    do: Driver.rejected(s, "answer")
 
   # What the engine found for a call of its own tools, in whatever stage it
   # comes: the call it answers says whether it still waits.
@@ -209,19 +220,18 @@ defmodule FermixCoding.Claude do
   defp sent(%{own_turn: :running} = s, user), do: {:ok, %{s | prompt: user}, []}
 
   defp sent(%{stage: :idle} = s, user),
-    do: named(%{s | stage: :sent}, [inbound("accept"), {:write, user}])
+    do: named(%{s | stage: :sent}, [inbound(Driver.token(), "accept"), {:write, user}])
 
   defp sent(s, user), do: named(%{s | stage: :sent}, [{:write, user}])
 
   # Whether Claude Code lets the owner's other Claude Code sessions message
   # this one, as its own setting has it. At rest one would start a turn Fermix
-  # has not admitted, so the CLI refuses it and tells its sender. A launch says
-  # `accept` (`ClaudeHost.plan/4`). The answer is nobody's to wait for: a CLI
-  # that refuses the change is as it was, and a turn that starts at rest is
-  # refused all the same.
-  defp inbound(policy) do
+  # has not admitted, so the CLI refuses it and tells its sender, and the turn
+  # ends once it does (`refuse/2`). A launch says `accept` (`ClaudeHost.plan/4`),
+  # and the answer to a later one is nobody's to wait for.
+  defp inbound(key, policy) do
     settings = %{"settings" => %{"crossSessionInbound" => policy}}
-    request(Driver.token(), "apply_flag_settings", settings)
+    request(key, "apply_flag_settings", settings)
   end
 
   # A name the engine gives (`title`) becomes the session's own. Words to
@@ -308,11 +318,20 @@ defmodule FermixCoding.Claude do
       when s.stage != :idle and offered?(s, tool, server, source),
       do: SessionTools.allow(s, request)
 
+  # Any answer counts: a CLI that does not know the setting says so, and has no
+  # message to hold back.
+  def native(%{closing: {key, left}} = s, %{
+        "type" => "control_response",
+        "response" => %{"request_id" => key}
+      }),
+      do: if(left > 0, do: refuse(s, left - 1), else: rest(s))
+
   # A retained session waits for its next send. A turn it starts on its
-  # own is not Fermix's, and the engine unloads it.
-  def native(%{stage: :idle}, %{"type" => type})
-      when type in ~w(assistant user result stream_event),
-      do: Driver.refused(:unexpected_turn, "#{type} in stage idle")
+  # own is not Fermix's, and the engine unloads it. One that starts as the
+  # turn closes says so first (`run_on/2`).
+  def native(%{stage: stage}, %{"type" => type})
+      when stage in [:closing, :idle] and type in ~w(assistant user result stream_event),
+      do: Driver.refused(:unexpected_turn, "#{type} in stage #{stage}")
 
   def native(s, %{"session_id" => id}) when is_binary(id) and id != s.id,
     do: Driver.refused(:binding_mismatch, "session id differs")
@@ -362,6 +381,9 @@ defmodule FermixCoding.Claude do
     end
   end
 
+  def native(%{stage: :closing} = s, %{"type" => "system", "subtype" => "init"} = m),
+    do: run_on(s, m)
+
   # A reopened session can start a turn of its own before the owner's
   # message reaches it: Claude Code reporting what it had queued, such as
   # a helper the stop of the last turn took with it. That turn, one at
@@ -410,6 +432,9 @@ defmodule FermixCoding.Claude do
   def native(%{steering: id} = s, %{"type" => "command_lifecycle", "command_uuid" => id} = m)
       when is_binary(id),
       do: heard(s, m["state"])
+
+  def native(%{stage: :closing} = s, %{"type" => "command_lifecycle", "state" => "started"} = m),
+    do: run_on(s, m)
 
   # A helper's own calls and words are its own, read from its transcript
   # on demand, never the main agent's. Its step's result still settles a
@@ -663,8 +688,28 @@ defmodule FermixCoding.Claude do
     cond do
       waiting and not s.stopped and s.held < @follow_ups -> hold(s, m["usage"])
       waiting or not quiet?(s) -> finish(s, "completed", m["usage"])
-      true -> rest(s, m["usage"])
+      true -> refuse(%{s | calls: %{}, usage: added(s.usage, m["usage"])}, 1)
     end
+  end
+
+  # Another Claude Code session's message that comes while Claude writes its
+  # last words is not read in the turn and not counted as queued: it starts a
+  # turn of its own right behind the result, and its sender was told it
+  # arrived. So the turn stays open until Claude Code has answered twice that
+  # it takes no more of them: it answers the first before it starts a turn that
+  # waits, and the second after, or with nothing to start.
+  defp refuse(s, left) do
+    key = Driver.token()
+    {:ok, %{s | stage: :closing, closing: {key, left}}, [inbound(key, "refuse")]}
+  end
+
+  # The turn that waited is still this Fermix turn, as one that answers a
+  # helper's report is, and takes messages while it works. Past the bound it
+  # takes none, so none can wait at its end.
+  defp run_on(s, m) do
+    {:ok, held, expiry} = hold(%{s | closing: nil}, nil)
+    taking = if held.held < @follow_ups, do: [inbound(Driver.token(), "accept")], else: []
+    with {:ok, next, actions} <- native(held, m), do: {:ok, next, expiry ++ taking ++ actions}
   end
 
   defp awaited?(s, m),
@@ -704,10 +749,9 @@ defmodule FermixCoding.Claude do
   defp quiet?(s),
     do: s.tasks == %{} and s.pending == %{} and not s.stopped and not unnamed?(s)
 
-  defp rest(s, usage) do
+  defp rest(s) do
     done = {:event, %{"type" => "result", "outcome" => "completed", "idle" => true}}
-    ended = counts(added(s.usage, usage)) ++ [done, inbound("refuse")]
-    {:ok, %{s | stage: :idle, calls: %{}}, ended}
+    {:ok, %{s | stage: :idle, closing: nil}, counts(s.usage) ++ [done]}
   end
 
   # A task past the bound is never seen to end, so the session never rests.
@@ -738,7 +782,7 @@ defmodule FermixCoding.Claude do
 
   defp finish(s, outcome, usage) do
     done = {:event, unnamed(s, %{"type" => "result", "outcome" => outcome})}
-    {:ok, %{s | stage: :done, calls: %{}}, counts(added(s.usage, usage)) ++ [done]}
+    {:ok, %{s | stage: :done, closing: nil, calls: %{}}, counts(added(s.usage, usage)) ++ [done]}
   end
 
   # A turn that ends before Claude Code answered the name the engine gave

@@ -221,15 +221,16 @@ defmodule FermixCoding.Session do
 
   def handle_info({port, {:exit_status, code}}, %{port: port} = state) do
     result = if state.stopping, do: %{"error" => state.stopping}, else: %{"exit" => code}
-    sweep(state, result)
+    sweep(told(state), result)
   end
 
   # A CLI that closed its input and runs on: the port goes with the write it
   # refused, and no exit status follows. An exit status already swept the port.
   # What it said before that is still handed over.
   def handle_info({:EXIT, port, _reason}, %{port: port} = state) when is_port(port) do
-    {:noreply, asked} = stop_group(state, "port_closed")
-    {:noreply, %{asked | pending: state.pending}}
+    said = told(state)
+    {:noreply, asked} = stop_group(said, "port_closed")
+    {:noreply, %{asked | pending: said.pending}}
   end
 
   def handle_info({:confirm_exit, ref}, %{check: ref} = state) when is_reference(ref) do
@@ -307,6 +308,15 @@ defmodule FermixCoding.Session do
 
   defp control(%{driver: nil} = s, data), do: input(s, data)
   defp control(s, data), do: forward(s, NativeStream.control(s.driver, data))
+
+  # What the driver still had to say of the turn goes out before the exit. One
+  # asked to stop has said it, or the engine waits for no more.
+  defp told(%{driver: driver, stopping: nil} = s) when is_map(driver) do
+    {:noreply, said} = forward(s, NativeStream.exited(driver))
+    said
+  end
+
+  defp told(s), do: s
 
   defp received(%{driver: nil} = s, data), do: output(s, data)
   defp received(s, data), do: forward(s, NativeStream.output(s.driver, data))

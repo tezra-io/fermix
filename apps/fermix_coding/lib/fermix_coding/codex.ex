@@ -114,6 +114,9 @@ defmodule FermixCoding.Codex do
   def oversized(s), do: {:ok, s, [Driver.gap()]}
 
   @impl true
+  def exited(s), do: {:ok, s, []}
+
+  @impl true
   def new(%{"cwd" => dir} = spec) when is_binary(dir) do
     %{
       cwd: dir,

@@ -74,6 +74,16 @@ defmodule FermixCoding.ClaudeToolsTest do
     }
   end
 
+  # The result that ends a turn with nothing waiting: Claude Code answers each
+  # time it is told to refuse other sessions' messages, and the second ends it.
+  defp over(s, result) do
+    Enum.reduce(1..2, Claude.native(s, result), fn _, told ->
+      assert {:ok, %{stage: :closing} = s, [{:write, %{"request_id" => key}}]} = told
+      answer = %{"subtype" => "success", "request_id" => key}
+      Claude.native(s, %{"type" => "control_response", "response" => answer})
+    end)
+  end
+
   defp rpc(key, message, server \\ "fermix_sessions") do
     %{
       "type" => "control_request",
@@ -162,7 +172,7 @@ defmodule FermixCoding.ClaudeToolsTest do
     {bound, _} = second = bound(first)
     {sent, id} = sent(second)
     assert {:ok, running, _} = Claude.native(sent, turn(id))
-    assert {:ok, idle, _} = Claude.native(running, ended(id))
+    assert {:ok, idle, _} = over(running, ended(id))
 
     assert Enum.map([opening, bound, sent, running, idle], & &1.stage) ==
              [:opening, :bound, :sent, :running, :idle]
@@ -314,7 +324,7 @@ defmodule FermixCoding.ClaudeToolsTest do
   test "a call still open when its turn ends or is stopped is forgotten" do
     {s, id} = running()
     assert {:ok, s, [{:event, %{"ref" => ref}}]} = Claude.native(s, call("k1", 1))
-    assert {:ok, idle, _} = Claude.native(s, ended(id))
+    assert {:ok, idle, _} = over(s, ended(id))
     assert {:ok, ^idle, []} = Claude.control(idle, tool_answer(ref))
 
     {s, _id} = running()
@@ -397,7 +407,7 @@ defmodule FermixCoding.ClaudeToolsTest do
       assert %{"type" => "tools_unavailable", "reason" => reason} = unavailable
       assert is_binary(reason) and not (reason =~ "\n")
 
-      assert {:ok, idle, _} = Claude.native(running, ended(id))
+      assert {:ok, idle, _} = over(running, ended(id))
       {again, id} = again(idle, id)
       assert {:ok, _, [{:event, %{"type" => "started"}}]} = Claude.native(again, frame |> as(id))
     end
