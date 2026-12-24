@@ -2320,7 +2320,10 @@ message appears in the live view as a `user` item at the point it was sent,
 with no `item_id`: the agent names the message only later, so history's `user`
 item for it, which has one, replaces it when the app reads history again,
 and two steers are two items.
-A running turn of either agent takes a steer, one at a time. The reply to
+A running turn of either agent takes a steer, and more before the agent has
+read the first: it holds eight at once, another session's message among them
+(*Messages between sessions*), and refuses the next with
+`steering_unavailable`. Earlier engines took one at a time. The reply to
 `coding_steer` waits for the CLI: `accepted` alone means the agent has the
 message, and `steering_unavailable` means it never reads it, so the live view
 shows no `user` item for it. `queued: true` beside `accepted` means that the
@@ -2329,7 +2332,8 @@ on, which can take minutes. Say that it was sent, and draw its `user` item
 when the live view brings it, as the agent reads it. Earlier engines never sent
 `queued`. A turn that ends first never read it: the live view then has a
 `warning` item with `failure` `message_unread`, whose `text` is the owner's
-message, so that the words are not lost. Offer them to be sent again. History
+message, so that the words are not lost: one item for each, in the order they
+were sent. Offer them to be sent again. History
 shows the same item, under the same `item_id`, after what it holds of that
 turn, for thirty days.
 

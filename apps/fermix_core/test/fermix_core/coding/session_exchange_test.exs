@@ -127,6 +127,24 @@ defmodule FermixCore.Coding.SessionExchangeTest do
   defp step({:hear, file}), do: ~s(IFS= read -r line; printf '%s\\n' "$line" >> #{file})
   defp step({:gate, name}), do: "IFS= read -r passed < #{name}"
 
+  # A steer is heard into `steers`, and what is said of it names it by its ref,
+  # which the script keeps as `name`.
+  defp step({:steer, name}) do
+    ref = ~S(${line#*'"ref":"'})
+    step({:hear, "steers"}) <> "; #{name}=#{ref}; #{name}=${#{name}%%'\"'*}"
+  end
+
+  defp step({said, name}) when said in [:queued, :accepted, :refused] do
+    event =
+      case said do
+        :queued -> Wire.queued("steer", "REF")
+        :accepted -> Wire.acceptance("steer", "REF")
+        :refused -> Wire.rejection("steer", "REF")
+      end
+
+    String.replace(step({:say, event}), "REF", ~s('"$#{name}"'))
+  end
+
   defp quoted(text), do: "'" <> String.replace(text, "'", ~S('\'')) <> "'"
 
   defp calls(name, arguments) do
@@ -289,8 +307,8 @@ defmodule FermixCore.Coding.SessionExchangeTest do
       next_turn(
         ctx,
         "harbour",
-        [{:hear, "steers"}, {:say, Wire.queued("steer")}, {:gate, "read"}] ++
-          [{:say, Wire.acceptance("steer")}, {:gate, "over"}] ++ ends("The hull is done.")
+        [{:steer, "one"}, {:queued, "one"}, {:gate, "read"}, {:accepted, "one"}] ++
+          [{:gate, "over"} | ends("The hull is done.")]
       )
 
       next_turn(ctx, "orchard", sends("Look at the harbour", "Is the hull done?") ++ ends())
@@ -340,7 +358,7 @@ defmodule FermixCore.Coding.SessionExchangeTest do
 
     test "left unread as the turn ends is the first of its next turn", ctx do
       %{apples: apples, boats: boats} = ctx
-      held = [{:hear, "steers"}, {:say, Wire.queued("steer")}]
+      held = [{:steer, "one"}, {:queued, "one"}]
       next_turn(ctx, "harbour", held ++ ends("Kept at it."))
       next_turn(ctx, "harbour", ends("The hull is done."))
       next_turn(ctx, "orchard", sends("Look at the harbour", "Is the hull done?") ++ ends())
@@ -358,7 +376,7 @@ defmodule FermixCore.Coding.SessionExchangeTest do
     test "that its CLI refuses waits for its next turn, and its sender hears of no error", ctx do
       %{apples: apples, boats: boats} = ctx
       asked = gate(ctx, "harbour", "asked")
-      refused = [{:hear, "steers"}, {:say, Wire.rejection("steer")}, {:gate, "asked"}]
+      refused = [{:steer, "one"}, {:refused, "one"}, {:gate, "asked"}]
       next_turn(ctx, "harbour", refused ++ ends("Kept at it."))
       next_turn(ctx, "harbour", ends("The hull is done."))
       next_turn(ctx, "orchard", sends("Look at the harbour", "Is the hull done?") ++ ends())
@@ -386,9 +404,9 @@ defmodule FermixCore.Coding.SessionExchangeTest do
       next_turn(
         ctx,
         "harbour",
-        [{:hear, "steers"}, {:say, Wire.queued("steer")}] ++
+        [{:steer, "one"}, {:queued, "one"}] ++
           says("Kept at it.") ++
-          [{:say, Wire.acceptance("steer")}, {:say, %{type: "started", native_turn: "later"}}] ++
+          [{:accepted, "one"}, {:say, %{type: "started", native_turn: "later"}}] ++
           ends("The hull is done.")
       )
 
@@ -464,8 +482,8 @@ defmodule FermixCore.Coding.SessionExchangeTest do
 
     test "is answered as held, and shows once the agent reads it", ctx do
       [read, over] = for name <- ~w(read over), do: gate(ctx, "harbour", name)
-      held = [{:hear, "steers"}, {:say, Wire.queued("steer")}, {:gate, "read"}]
-      accepted = [{:say, Wire.acceptance("steer")}, {:gate, "over"}]
+      held = [{:steer, "one"}, {:queued, "one"}, {:gate, "read"}]
+      accepted = [{:accepted, "one"}, {:gate, "over"}]
       next_turn(ctx, "harbour", held ++ accepted ++ ends())
       receipt = working(ctx, ctx.boats)
       steer = of_turn(receipt, %{"text" => "Mind the paint"})
@@ -484,7 +502,7 @@ defmodule FermixCore.Coding.SessionExchangeTest do
     # The person was told the agent would read it.
     test "says so, with its words, when the turn is stopped before the agent does", ctx do
       %{boats: boats} = ctx
-      held = [{:hear, "steers"}, {:say, Wire.queued("steer")}, {:hear, "steers"}]
+      held = [{:steer, "one"}, {:queued, "one"}, {:hear, "stops"}]
       ending = [{:say, %{type: "result", outcome: "interrupted"}}]
       next_turn(ctx, "harbour", held ++ ending)
       receipt = working(ctx, boats)
@@ -493,20 +511,112 @@ defmodule FermixCore.Coding.SessionExchangeTest do
       assert {:ok, _} = Service.call(ctx.s, request(ctx.s, "cancel", of_turn(receipt, %{})))
       assert_receive {:coding_activity, _, ^boats, :interrupted}, @turn_ms
 
-      # No transcript has the words, so the session's record of the turn does.
-      {:ok, view} = MachineStore.operation({:catalog, {:open, ctx.s, boats}}, server: ctx.store)
-      asked = [%{turn_ref: turn_ref(ctx, boats), model: nil}]
+      assert [%{kind: "warning", failure: "message_unread", text: "Mind the paint"}] =
+               never_read(ctx, boats)
+    end
+  end
 
-      assert {:ok, [%{unread: [notice]}]} =
-               MachineStore.operation({:catalog, {:turns, view, asked}}, server: ctx.store)
+  # No transcript has the words an agent never read, so the session's record of
+  # its turns does.
+  defp never_read(ctx, id) do
+    details = request(ctx.s, "details", %{"task_id" => id})
+    {:ok, %{"turns" => turns}} = Service.call(ctx.s, details)
+    asked = for %{"turn_ref" => ref} <- turns, do: %{turn_ref: ref, model: nil}
+    {:ok, view} = MachineStore.operation({:catalog, {:open, ctx.s, id}}, server: ctx.store)
+    {:ok, turns} = MachineStore.operation({:catalog, {:turns, view, asked}}, server: ctx.store)
+    Enum.flat_map(turns, &Map.get(&1, :unread, []))
+  end
 
-      assert %{kind: "warning", failure: "message_unread", text: "Mind the paint"} = notice
+  # A command can run for many minutes, in which a person types more than once
+  # and another session writes.
+  describe "several steers at once" do
+    setup ctx do
+      apples = session(ctx, "orchard")
+      boats = session(ctx, "harbour")
+      delivering(ctx)
+      next_turn(ctx, "orchard", sends("Look at the harbour", "Is the hull done?") ++ ends())
+      next_turn(ctx, "orchard", ends("Then I go on."))
+      %{apples: apples, boats: boats}
     end
 
-    defp turn_ref(ctx, id) do
-      details = request(ctx.s, "details", %{"task_id" => id})
-      {:ok, %{"turns" => [%{"turn_ref" => ref} | _]}} = Service.call(ctx.s, details)
-      ref
+    # A turn at work whose CLI holds another session's message, as `one`, and
+    # goes on with `steps`.
+    defp holding(ctx, steps) do
+      held = [{:steer, "one"}, {:queued, "one"}] ++ says("I sand the hull.")
+      next_turn(ctx, "harbour", held ++ steps)
+      receipt = working(ctx, ctx.boats)
+      continue(ctx, ctx.apples)
+      live(ctx, ctx.boats, &(length(&1) == 2))
+      receipt
+    end
+
+    defp steered(ctx, receipt, text),
+      do: Service.call(ctx.s, request(ctx.s, "steer", of_turn(receipt, %{"text" => text})))
+
+    test "are the message and each of the owner's, all shown as the agent reads them", ctx do
+      %{apples: apples, boats: boats} = ctx
+      [read, over] = for name <- ~w(read over), do: gate(ctx, "harbour", name)
+
+      receipt =
+        holding(
+          ctx,
+          [{:steer, "two"}, {:queued, "two"}, {:steer, "three"}, {:queued, "three"}] ++
+            [{:gate, "read"}, {:accepted, "one"}, {:accepted, "two"}, {:accepted, "three"}] ++
+            [{:gate, "over"} | ends("The hull is done.")]
+        )
+
+      for text <- ["Mind the paint", "And the sail"],
+          do: assert({:ok, %{"queued" => true}} = steered(ctx, receipt, text))
+
+      assert [_asked, %{"text" => "I sand the hull."}] = live(ctx, boats, &(&1 != []))
+      CodingDriver.open_gate(read)
+      items = live(ctx, boats, &(length(&1) == 5))
+
+      assert [{"Is the hull done?", ^apples}, {"Mind the paint", nil}, {"And the sail", nil}] =
+               for(i <- Enum.drop(items, 2), do: {i["text"], i["from"]["task_id"]})
+
+      CodingDriver.open_gate(over)
+
+      for id <- [boats, apples, apples],
+          do: assert_receive({:coding_activity, _, ^id, :completed}, @turn_ms)
+
+      assert List.last(given(ctx, "orchard", "prompts")) == {"answer", "The hull is done."}
+      assert never_read(ctx, boats) == []
+    end
+
+    test "are each told of once when the turn ends before the agent reads them", ctx do
+      %{apples: apples, boats: boats} = ctx
+      next_two = [{:steer, "two"}, {:queued, "two"}, {:steer, "three"}, {:queued, "three"}]
+      receipt = holding(ctx, next_two ++ ends("Kept at it."))
+      next_turn(ctx, "harbour", ends("The hull is done."))
+
+      for text <- ["Mind the paint", "And the sail"],
+          do: assert({:ok, %{"queued" => true}} = steered(ctx, receipt, text))
+
+      for id <- [apples, boats, boats, apples],
+          do: assert_receive({:coding_activity, _, ^id, :completed}, @turn_ms)
+
+      assert Enum.map(never_read(ctx, boats), & &1.text) == ["Mind the paint", "And the sail"]
+      # The message is no word of the owner's: it starts the next turn.
+      assert List.last(given(ctx, "harbour", "prompts")) == {"message", "Is the hull done?"}
+      assert List.last(given(ctx, "orchard", "prompts")) == {"answer", "The hull is done."}
+    end
+
+    test "are refused one by one, and what the CLI holds stays held", ctx do
+      %{apples: apples, boats: boats} = ctx
+      full = [{:steer, "two"}, {:queued, "two"}, {:steer, "three"}, {:refused, "three"}]
+      read = [{:steer, "four"}, {:accepted, "two"}, {:accepted, "four"}, {:accepted, "one"}]
+      receipt = holding(ctx, full ++ read ++ ends("The hull is done."))
+      assert {:ok, %{"queued" => true}} = steered(ctx, receipt, "Mind the paint")
+      assert {:error, :steering_unavailable} = steered(ctx, receipt, "And the sail")
+      assert {:ok, taken} = steered(ctx, receipt, "And the mast")
+      refute Map.has_key?(taken, "queued")
+
+      for id <- [boats, apples, apples],
+          do: assert_receive({:coding_activity, _, ^id, :completed}, @turn_ms)
+
+      assert never_read(ctx, boats) == []
+      assert List.last(given(ctx, "orchard", "prompts")) == {"answer", "The hull is done."}
     end
   end
 
@@ -550,7 +660,7 @@ defmodule FermixCore.Coding.SessionExchangeTest do
       TelemetryCapture.attach([[:fermix, :code, :message]], from_task: boats, state: "waiting")
       delivering(ctx)
       tells = sends("Look at the orchard", "The hull is done.", false)
-      steered = [{:hear, "steers"}, {:say, Wire.acceptance("steer")}]
+      steered = [{:steer, "one"}, {:accepted, "one"}]
       next_turn(ctx, "harbour", tells ++ steered ++ tells ++ ends())
       told = sends("Look at the harbour", "Is the hull done?", false)
       for steps <- [told ++ ends(), ends(), ends()], do: next_turn(ctx, "orchard", steps)

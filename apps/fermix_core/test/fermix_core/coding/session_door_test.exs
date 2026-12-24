@@ -234,7 +234,7 @@ defmodule FermixCore.Coding.SessionDoorTest do
       r: r,
       c: %{agent: "codex"},
       prompt: "invented-key",
-      steering: %{text: "invented-key"}
+      steers: [%{text: "invented-key"}]
     }
 
     entry = %{spec: %{note: "invented-key"}, ref: make_ref(), from: said}

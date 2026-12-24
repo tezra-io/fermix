@@ -7,12 +7,26 @@ defmodule FermixCoding.DriverTest do
   @home "/Users/reader"
 
   test "the engine reads a steer the provider holds, and one it took, each by its own event" do
-    assert {:ok, %{}, [{:event, held}]} = Driver.queued(%{}, "steer")
-    assert held == %{"type" => "queued", "control" => "steer"}
-    assert {:ok, %{}, [{:event, taken}]} = Driver.accepted(%{}, "steer")
-    assert {Wire.queued_control(held), Wire.accepted(held)} == {{:ok, "steer"}, :error}
-    assert {Wire.queued_control(taken), Wire.accepted(taken)} == {:error, {:ok, "steer"}}
-    assert Wire.queued_control(%{held | "control" => "answer"}) == :error
+    steer = {:ok, "steer", "s1"}
+    assert {:ok, %{}, [{:event, held}]} = Driver.queued(%{}, "steer", "s1")
+    assert held == %{"type" => "queued", "control" => "steer", "ref" => "s1"}
+    assert {:ok, %{}, [{:event, taken}]} = Driver.accepted(%{}, "steer", "s1")
+    assert {Wire.queued_control(held), Wire.accepted(held)} == {steer, :error}
+    assert {Wire.queued_control(taken), Wire.accepted(taken)} == {:error, steer}
+
+    # Several can be on their way at once, so one that names none is no steer's.
+    for odd <- [%{held | "control" => "answer"}, Map.delete(held, "ref"), %{held | "ref" => 1}],
+        do: assert(Wire.queued_control(odd) == :error)
+
+    assert Wire.accepted(Map.delete(taken, "ref")) == :error
+  end
+
+  test "a control the provider no longer takes says why, and a steer which one it is" do
+    assert {:ok, %{}, [{:event, refused}]} = Driver.rejected(%{}, "steer", "s1")
+    assert Wire.rejected(refused) == {:ok, "steer", "not_steerable", "s1"}
+    assert Wire.rejected(Map.delete(refused, "ref")) == :error
+    assert {:ok, %{}, [{:event, stop}]} = Driver.rejected(%{}, "interrupt")
+    assert Wire.rejected(stop) == {:ok, "interrupt", "not_running", nil}
   end
 
   # A card names a path inside the session's folder from it, and any other

@@ -6,8 +6,10 @@ defmodule FermixCoding.Codex do
   alias FermixCoding.Codex.Door
   alias FermixCoding.Driver
   alias FermixCoding.Items
+  alias FermixCoding.Wire
 
   @access %{"readOnly" => "read-only", "workspaceWrite" => "workspace-write"}
+  @steers Driver.steers()
   @status %{"completed" => "completed", "interrupted" => "interrupted", "failed" => "failed"}
   @client %{"name" => "fermix", "title" => "Fermix", "version" => "1"}
 
@@ -139,6 +141,7 @@ defmodule FermixCoding.Codex do
       starting: 3,
       counter: 4,
       controls: %{},
+      steers: [],
       door: nil,
       note: spec["note"]
     }
@@ -188,21 +191,37 @@ defmodule FermixCoding.Codex do
     end
   end
 
-  def control(%{stage: :running} = s, %{"type" => "steer", "text" => text})
-      when is_binary(text) and map_size(s.controls) < 16 do
-    params = %{"threadId" => s.thread, "expectedTurnId" => s.turn, "input" => input(text)}
-    sent(s, "steer", "turn/steer", params)
+  # Codex answers a steer at once, so one goes at a time, and the agent reads
+  # them in the order they came.
+  def control(%{stage: :running} = s, %{"type" => "steer", "ref" => ref, "text" => text})
+      when is_binary(ref) and is_binary(text) and length(s.steers) < @steers do
+    next = %{s | steers: s.steers ++ [{ref, text}]}
+    if s.steers == [], do: steered(next), else: {:ok, next, []}
   end
 
-  def control(%{stage: :running} = s, %{"type" => "interrupt"}) when map_size(s.controls) < 16,
-    do: sent(s, "interrupt", "turn/interrupt", %{"threadId" => s.thread, "turnId" => s.turn})
+  # The end of its turn already answered a steer that raced it, and a session
+  # at rest that says anything is unloaded.
+  def control(%{stage: stage} = s, %{"type" => "steer"}) when stage in [:idle, :done],
+    do: {:ok, s, []}
+
+  def control(s, %{"type" => "steer", "ref" => ref}) when is_binary(ref),
+    do: Driver.rejected(s, "steer", ref)
+
+  # A turn asked to stop reads nothing more: a steer Codex was not asked to
+  # take yet is refused.
+  def control(%{stage: :running} = s, %{"type" => "interrupt"}) when map_size(s.controls) < 16 do
+    {asked, unasked} = Enum.split(s.steers, 1)
+    params = %{"threadId" => s.thread, "turnId" => s.turn}
+    {:ok, next, stop} = sent(%{s | steers: asked}, "interrupt", "turn/interrupt", params)
+    refused = for {ref, _text} <- unasked, do: {:event, Wire.rejection("steer", ref)}
+    {:ok, next, stop ++ refused}
+  end
 
   def control(%{stage: :running} = s, %{"type" => "answer"} = cmd), do: Approvals.answer(s, cmd)
 
-  # A steer or an interrupt takes only a running native turn: one not yet
-  # started, already ended, or with too many unanswered controls refuses it.
-  def control(s, %{"type" => control}) when control in ["steer", "interrupt"],
-    do: Driver.rejected(s, control)
+  # An interrupt takes only a running native turn, as a steer does: one not
+  # yet started, already ended, or with too many unanswered controls refuses it.
+  def control(s, %{"type" => "interrupt"}), do: Driver.rejected(s, "interrupt")
 
   # Once the turn ends no request waits on an answer.
   def control(%{stage: :done} = s, %{"type" => "answer"}), do: Driver.rejected(s, "answer")
@@ -212,6 +231,20 @@ defmodule FermixCoding.Codex do
   defp sent(s, control, method, params) do
     next = %{s | counter: s.counter + 1, controls: Map.put(s.controls, s.counter, control)}
     {:ok, next, [rpc(s.counter, method, params)]}
+  end
+
+  # The oldest steer Codex has yet to be asked to take, if any.
+  defp steered(%{steers: []} = s), do: {:ok, s, []}
+
+  defp steered(%{steers: [{_ref, text} | _]} = s) do
+    params = %{"threadId" => s.thread, "expectedTurnId" => s.turn, "input" => input(text)}
+    sent(s, "steer", "turn/steer", params)
+  end
+
+  # Codex answered the steer it was asked to take, so the next one goes.
+  defp steer_answered(%{steers: [{ref, _text} | left]} = s, said) do
+    {:ok, next, asked} = steered(%{s | steers: left})
+    {:ok, next, [{:event, said.("steer", ref)} | asked]}
   end
 
   # A new thread's name follows its first turn's start, as Codex keeps a new
@@ -315,14 +348,21 @@ defmodule FermixCoding.Codex do
 
   # A steer the native turn took is the one control the engine waits on.
   def native(s, %{"id" => id, "result" => _}) when is_map_key(s.controls, id) do
-    next = %{s | controls: Map.delete(s.controls, id)}
-    if s.controls[id] == "steer", do: Driver.accepted(next, "steer"), else: {:ok, next, []}
+    {control, controls} = Map.pop(s.controls, id)
+    next = %{s | controls: controls}
+    if control == "steer", do: steer_answered(next, &Wire.acceptance/2), else: {:ok, next, []}
   end
 
   # A steer or an interrupt the native turn refused, for one that has just
   # ended for instance. Errors answering the opening requests end the turn.
-  def native(s, %{"id" => id, "error" => _}) when is_map_key(s.controls, id),
-    do: Driver.rejected(%{s | controls: Map.delete(s.controls, id)}, s.controls[id])
+  def native(s, %{"id" => id, "error" => _}) when is_map_key(s.controls, id) do
+    {control, controls} = Map.pop(s.controls, id)
+    next = %{s | controls: controls}
+
+    if control == "steer",
+      do: steer_answered(next, &Wire.rejection/2),
+      else: Driver.rejected(next, control)
+  end
 
   # A different app-server reports notLoaded even when an external
   # terminal owns the thread. Only the native resume claim arbitrates it.

@@ -145,42 +145,68 @@ defmodule FermixCoding.Wire do
     end)
   end
 
-  @doc "The event saying the provider no longer takes `control`; the turn runs on."
+  @doc """
+  The event saying the provider no longer takes `control`; the turn runs on.
+  Several steers can be on their way at once, so what is said of one names it
+  by the `ref` the engine gave it (`rejection/2`).
+  """
   @spec rejection(String.t()) :: map()
-  def rejection(control) when is_map_key(@rejections, control),
+  def rejection(control) when is_map_key(@rejections, control) and control != "steer",
     do: %{"type" => "rejected", "control" => control, "reason" => @rejections[control]}
 
-  @doc """
-  The event saying the provider took `control`. Only a steer waits for it:
-  until then the owner's words are not the agent's to read.
-  """
-  @spec acceptance(String.t()) :: map()
-  def acceptance("steer"), do: %{"type" => "accepted", "control" => "steer"}
+  @doc "The event saying the provider no longer takes steer `ref`; the turn runs on."
+  @spec rejection(String.t(), String.t()) :: map()
+  def rejection("steer", ref) when is_binary(ref) do
+    %{
+      "type" => "rejected",
+      "control" => "steer",
+      "reason" => @rejections["steer"],
+      "ref" => ref
+    }
+  end
 
   @doc """
-  The event saying the provider holds `control` and the agent has not read it.
-  Claude Code says it of a steer at once and reads the steer after the step it
-  is on, which can be minutes. Its acceptance or its rejection still follows,
-  or its turn's end, which leaves it unread.
+  The event saying the provider took steer `ref`. Only a steer waits for it:
+  until then its words are not the agent's to read.
   """
-  @spec queued(String.t()) :: map()
-  def queued("steer"), do: %{"type" => "queued", "control" => "steer"}
+  @spec acceptance(String.t(), String.t()) :: map()
+  def acceptance("steer", ref) when is_binary(ref),
+    do: %{"type" => "accepted", "control" => "steer", "ref" => ref}
 
-  @doc "The control a provider holds, as the engine reads it."
-  @spec queued_control(map()) :: {:ok, String.t()} | :error
-  def queued_control(%{"type" => "queued", "control" => "steer"}), do: {:ok, "steer"}
+  @doc """
+  The event saying the provider holds steer `ref` and the agent has not read
+  it. Claude Code says it at once and reads the steer after the step it is on,
+  which can be minutes. Its acceptance or its rejection still follows, or its
+  turn's end, which leaves it unread.
+  """
+  @spec queued(String.t(), String.t()) :: map()
+  def queued("steer", ref) when is_binary(ref),
+    do: %{"type" => "queued", "control" => "steer", "ref" => ref}
+
+  @doc "The control a provider holds and which one it is, as the engine reads it."
+  @spec queued_control(map()) :: {:ok, String.t(), String.t()} | :error
+  def queued_control(%{"type" => "queued", "control" => "steer", "ref" => ref})
+      when is_binary(ref),
+      do: {:ok, "steer", ref}
+
   def queued_control(_event), do: :error
 
-  @doc "The control of an acceptance, as the engine reads it."
-  @spec accepted(map()) :: {:ok, String.t()} | :error
-  def accepted(%{"type" => "accepted", "control" => "steer"}), do: {:ok, "steer"}
+  @doc "The control of an acceptance and which one it is, as the engine reads it."
+  @spec accepted(map()) :: {:ok, String.t(), String.t()} | :error
+  def accepted(%{"type" => "accepted", "control" => "steer", "ref" => ref}) when is_binary(ref),
+    do: {:ok, "steer", ref}
+
   def accepted(_event), do: :error
 
-  @doc "The control and reason of a rejection, as the engine reads it."
-  @spec rejected(map()) :: {:ok, String.t(), String.t()} | :error
-  def rejected(%{"type" => "rejected", "control" => control, "reason" => reason})
+  @doc "The control and reason of a rejection, as the engine reads it, and which steer it is of."
+  @spec rejected(map()) :: {:ok, String.t(), String.t(), String.t() | nil} | :error
+  def rejected(%{"type" => "rejected", "control" => control, "reason" => reason} = event)
       when is_map_key(@rejections, control) do
-    if @rejections[control] == reason, do: {:ok, control, reason}, else: :error
+    named? = if control == "steer", do: is_binary(event["ref"]), else: is_nil(event["ref"])
+
+    if @rejections[control] == reason and named?,
+      do: {:ok, control, reason, event["ref"]},
+      else: :error
   end
 
   def rejected(_event), do: :error

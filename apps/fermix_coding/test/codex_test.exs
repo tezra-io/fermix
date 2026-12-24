@@ -807,12 +807,20 @@ defmodule FermixCoding.CodexTest do
     assert {:ok, _, []} = Codex.native(s, other)
   end
 
+  defp steer(ref, text), do: %{"type" => "steer", "ref" => ref, "text" => text}
+  defp accepted(ref), do: {:event, %{"type" => "accepted", "control" => "steer", "ref" => ref}}
+
+  defp not_steerable(ref) do
+    refused = %{"type" => "rejected", "control" => "steer", "reason" => "not_steerable"}
+    {:event, Map.put(refused, "ref", ref)}
+  end
+
   test "steering carries text only" do
     s = ready()
     picture = %{"path" => "/copies/shot.png", "media_type" => "image/png", "bytes" => 10}
 
     assert {:ok, _, [{:write, %{"method" => "turn/steer", "params" => %{"input" => input}}}]} =
-             Codex.control(s, %{"type" => "steer", "text" => "short", "images" => [picture]})
+             Codex.control(s, Map.put(steer("s1", "short"), "images", [picture]))
 
     assert input == [%{"type" => "text", "text" => "short", "text_elements" => []}]
   end
@@ -825,13 +833,13 @@ defmodule FermixCoding.CodexTest do
 
     for control <- ["steer", "interrupt"] do
       assert {:ok, ^s, [{:event, %{"type" => "rejected", "control" => ^control}}]} =
-               Codex.control(s, %{"type" => control, "text" => "early"})
+               Codex.control(s, %{steer("s1", "early") | "type" => control})
     end
 
     s = ready()
 
     assert {:ok, s, [{:write, %{"id" => 4}}]} =
-             Codex.control(s, %{"type" => "steer", "text" => "a"})
+             Codex.control(s, steer("s1", "a"))
 
     assert {:ok, s, [{:write, %{"id" => 5}}]} = Codex.control(s, %{"type" => "interrupt"})
     refused = %{"code" => -32_600, "message" => "no active turn to steer"}
@@ -843,10 +851,10 @@ defmodule FermixCoding.CodexTest do
     assert s.controls == %{}
 
     assert {:ok, s, [{:write, %{"id" => 6, "method" => "turn/steer"}}]} =
-             Codex.control(s, %{"type" => "steer", "text" => "b"})
+             Codex.control(s, steer("s2", "b"))
 
-    assert {:ok, s, [{:event, %{"type" => "accepted", "control" => "steer"}}]} =
-             Codex.native(s, %{"id" => 6, "result" => %{"turnId" => "turn-1"}})
+    taken = accepted("s2")
+    assert {:ok, s, [^taken]} = Codex.native(s, %{"id" => 6, "result" => %{"turnId" => "turn-1"}})
 
     assert s.controls == %{}
     assert {:error, :invalid_native_frame} = Codex.native(s, %{"id" => 9, "result" => %{}})
@@ -855,6 +863,50 @@ defmodule FermixCoding.CodexTest do
     assert {:ok, %{stage: :idle},
             [{:event, %{"type" => "result", "outcome" => "completed", "idle" => true}}]} =
              Codex.native(s, message("turn/completed", completed))
+  end
+
+  test "steers go to Codex in the order they came, each once the one before it is answered" do
+    s = ready()
+    assert {:ok, s, [{:write, %{"id" => 4}}]} = Codex.control(s, steer("s1", "one"))
+
+    s =
+      Enum.reduce(2..8, s, fn n, s ->
+        assert {:ok, s, []} = Codex.control(s, steer("s#{n}", "more #{n}"))
+        s
+      end)
+
+    ninth = not_steerable("s9")
+    assert {:ok, ^s, [^ninth]} = Codex.control(s, steer("s9", "too many"))
+
+    first = accepted("s1")
+    assert {:ok, s, [^first, {:write, next}]} = Codex.native(s, %{"id" => 4, "result" => %{}})
+    assert %{"id" => 5, "method" => "turn/steer", "params" => params} = next
+    assert %{"input" => [%{"text" => "more 2"}], "expectedTurnId" => "turn-1"} = params
+
+    # One Codex does not take holds back none of the others.
+    second = not_steerable("s2")
+    refused = %{"id" => 5, "error" => %{"code" => -32_600, "message" => "invented refusal"}}
+    assert {:ok, s, [^second, {:write, %{"id" => 6}}]} = Codex.native(s, refused)
+
+    # A stop reads nothing more, so those Codex was not asked yet are refused,
+    # and the one it was asked waits for its answer.
+    unsent = for n <- 4..8, do: not_steerable("s#{n}")
+    assert {:ok, s, [{:write, stop} | ^unsent]} = Codex.control(s, %{"type" => "interrupt"})
+    assert stop["method"] == "turn/interrupt"
+    third = accepted("s3")
+    assert {:ok, s, [^third]} = Codex.native(s, %{"id" => 6, "result" => %{}})
+    assert s.steers == []
+  end
+
+  test "a steer that raced its turn's end says nothing, as the end answered it" do
+    assert {:ok, idle, _} = completed(ready())
+    assert {:ok, ^idle, []} = Codex.control(idle, steer("s1", "late"))
+
+    # One Codex had yet to answer keeps the thread from resting.
+    assert {:ok, asked, _} = Codex.control(ready(), steer("s1", "late"))
+    assert {:ok, %{stage: :done} = done, [{:event, result}]} = completed(asked)
+    refute Map.has_key?(result, "idle")
+    assert {:ok, ^done, []} = Codex.control(done, steer("s2", "later"))
   end
 
   defp completed(s, turn \\ "turn-1") do
@@ -949,7 +1001,7 @@ defmodule FermixCoding.CodexTest do
              Codex.native(s, refused)
 
     assert {:ok, _, [{:write, %{"id" => 5, "method" => "turn/steer"}}]} =
-             Codex.control(refused, %{"type" => "steer", "text" => "also"})
+             Codex.control(refused, steer("s1", "also"))
 
     assert {:ok, %{stage: :idle}, _} = completed(refused)
   end
@@ -1366,7 +1418,7 @@ defmodule FermixCoding.CodexTest do
 
     assert {:ok, _,
             [{:write, %{"method" => "turn/steer", "params" => %{"expectedTurnId" => "turn-1"}}}]} =
-             Codex.control(s, %{"type" => "steer", "text" => "short"})
+             Codex.control(s, steer("s1", "short"))
 
     assert {:ok, _,
             [{:write, %{"method" => "turn/interrupt", "params" => %{"turnId" => "turn-1"}}}]} =

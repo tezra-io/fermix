@@ -1797,7 +1797,8 @@ defmodule FermixCore.Coding.WireRepliesTest do
     echo '{"type":"started","native_turn":"turn-B"}'
     echo '{"type":"item","kind":"reply","item_id":"a1","phase":"final","text":"Counting"}'
     IFS= read -r steer
-    echo '{"type":"accepted","control":"steer"}'
+    ref=${steer#*'"ref":"'}
+    echo '{"type":"accepted","control":"steer","ref":"'"${ref%%'"'*}"'"}'
     IFS= read -r stop
     echo '{"type":"result","outcome":"interrupted"}'
     """

@@ -311,7 +311,9 @@ defmodule FermixCore.Coding.Executor.Live do
       started: false,
       turn_ref: nil,
       steer: program[:steer] == true,
-      steering: nil,
+      # What was sent into the turn and its agent has yet to read, oldest first:
+      # the owner's words, and one message of another session's at most.
+      steers: [],
       stopping: false,
       interrupt: program[:interrupt] == true or is_binary(program[:driver]),
       outcome: nil,
@@ -584,7 +586,7 @@ defmodule FermixCore.Coding.Executor.Live do
       do: {:reply, {:error, :stopping}, s}
 
   def handle_call({:message, message}, _, s) do
-    with true <- steerable?(s),
+    with true <- steerable?(s) and Enum.all?(s.steers, &is_nil(&1.message)),
          {:ok, s} <- authorized(s),
          {:ok, :handed} <- messages(s, {:hand, message.id, s.r.turn_id}) do
       handed(s, message)
@@ -594,9 +596,10 @@ defmodule FermixCore.Coding.Executor.Live do
     end
   end
 
-  # A steer takes a running native turn, never one still starting, and one
-  # at a time. Its caller is answered once the CLI holds it for the agent, the
-  # agent has it, or neither will be.
+  # A steer takes a running native turn, never one still starting. Its caller
+  # is answered once the CLI holds it for the agent, the agent has it, or
+  # neither will be, as when the turn holds as many as it can
+  # (`FermixCoding.Driver.steers/0`).
   def handle_call({:control, _, _, %{"type" => "coding_steer"} = req}, from, s) do
     with true <- steerable?(s),
          {:ok, s} <- authorized(s) do
@@ -609,24 +612,30 @@ defmodule FermixCore.Coding.Executor.Live do
 
   defp steer(s, from, req) do
     with {:ok, :current} <- transition(s, {:steer, req["expected_rev"]}),
-         :ok <- input(s, %{type: "steer", text: req["text"]}) do
-      {:noreply, %{s | steering: %{from: from, text: req["text"]}}}
+         {:ok, s} <- steered(s, %{text: req["text"], from: from, message: nil}) do
+      {:noreply, s}
     else
       {:error, reason} -> {:reply, {:error, reason}, s}
     end
   end
 
-  defp steerable?(s), do: s.steer and s.started and s.cards == %{} and is_nil(s.steering)
+  # The worker names each steer by its `ref` in all it says of it.
+  defp steered(s, steer) do
+    ref = Protocol.id()
+
+    with :ok <- input(s, %{type: "steer", ref: ref, text: steer.text}),
+         do: {:ok, %{s | steers: s.steers ++ [Map.put(steer, :ref, ref)]}}
+  end
+
+  defp steerable?(s), do: s.steer and s.started and s.cards == %{}
 
   defp handed(s, %{id: id, text: text}) do
-    s = %{s | steering: %{message: id, text: text}}
-
-    case input(s, %{type: "steer", text: text}) do
-      :ok ->
+    case steered(s, %{text: text, from: nil, message: id}) do
+      {:ok, s} ->
         {:reply, :ok, s}
 
       {:error, reason} ->
-        {:ok, s} = refused_steer(s)
+        :ok = back(s, id)
         {:reply, {:error, reason}, s}
     end
   end
@@ -668,11 +677,11 @@ defmodule FermixCore.Coding.Executor.Live do
   # The turn's end is decided and its CLI asked to go. Only one thing it still
   # says counts: that the agent had read a steer, which is then neither sent
   # again nor shown as unread.
-  def handle_info({:command_host_data, ref, data}, %{stream: %{ref: ref}, steering: %{}} = s) do
+  def handle_info({:command_host_data, ref, data}, %{stream: %{ref: ref}, steers: [_ | _]} = s) do
     :ok = WorkerManager.ack(s.stream)
 
     with {:ok, event} <- Jason.decode(data),
-         {:ok, "steer"} <- Wire.accepted(event),
+         {:ok, "steer", _ref} <- Wire.accepted(event),
          {:ok, next} <- event(s, event) do
       {:noreply, next}
     else
@@ -747,21 +756,24 @@ defmodule FermixCore.Coding.Executor.Live do
 
   # The CLI holds a steer its agent reads only after the step it is on. The
   # owner hears so now, since that step can take many minutes.
-  defp event(%{steering: %{} = steering} = s, %{"type" => "queued"} = ev) do
-    case Wire.queued_control(ev) do
-      {:ok, "steer"} -> {:ok, %{s | steering: held(steering)}}
+  defp event(s, %{"type" => "queued"} = ev) do
+    with {:ok, "steer", ref} <- Wire.queued_control(ev),
+         {:ok, _steer, _others} <- steer_of(s, ref) do
+      {:ok, %{s | steers: Enum.map(s.steers, &if(&1.ref == ref, do: held(&1), else: &1))}}
+    else
       :error -> {:error, :unexpected_event}
     end
   end
 
   # The agent has a steer: only now are they the owner's words, or a session's,
   # in the view.
-  defp event(%{steering: %{text: text} = steering} = s, %{"type" => "accepted"} = ev) do
-    with {:ok, "steer"} <- Wire.accepted(ev),
-         {:ok, next} <- item(%{s | steering: nil}, said(text, nil)) do
-      {:ok, taken(next, steering)}
+  defp event(s, %{"type" => "accepted"} = ev) do
+    with {:ok, "steer", ref} <- Wire.accepted(ev),
+         {:ok, steer, others} <- steer_of(s, ref),
+         {:ok, next} <- item(%{s | steers: others}, said(steer.text, nil)) do
+      {:ok, taken(next, steer)}
     else
-      _ -> {:error, :unexpected_event}
+      :error -> {:error, :unexpected_event}
     end
   end
 
@@ -772,7 +784,7 @@ defmodule FermixCore.Coding.Executor.Live do
   # is already visible, but for the name, which only the log shows.
   defp event(s, %{"type" => "rejected"} = ev) do
     case Wire.rejected(ev) do
-      {:ok, "rename", reason} ->
+      {:ok, "rename", reason, _ref} ->
         Logger.warning(
           "Coding turn #{s.r.turn_id}: #{s.c.agent} did not take the new session's name " <>
             "at rename (#{reason}), so it lists the session under a name of its own"
@@ -780,12 +792,12 @@ defmodule FermixCore.Coding.Executor.Live do
 
         {:ok, s}
 
-      {:ok, "title", reason} ->
+      {:ok, "title", reason, _ref} ->
         {:ok, title_refused(s, reason)}
 
-      {:ok, control, reason} ->
+      {:ok, control, reason, ref} ->
         Logger.info("Coding turn #{s.r.turn_id}: the agent did not take a #{control} (#{reason})")
-        if control == "steer", do: refused_steer(s), else: {:ok, s}
+        if control == "steer", do: refused_steer(s, ref), else: {:ok, s}
 
       :error ->
         {:error, :unexpected_event}
@@ -981,29 +993,51 @@ defmodule FermixCore.Coding.Executor.Live do
     s
   end
 
-  defp held(%{from: {_, _} = from} = steering) do
-    GenServer.reply(from, {:ok, %{accepted: true, queued: true}})
-    %{steering | from: nil}
+  # The steer the worker names, and the others the agent has yet to read.
+  defp steer_of(s, ref) do
+    case Enum.split_with(s.steers, &(&1.ref == ref)) do
+      {[steer], others} -> {:ok, steer, others}
+      {[], _all} -> :error
+    end
   end
 
-  defp held(steering), do: steering
+  defp held(%{from: {_, _} = from} = steer) do
+    GenServer.reply(from, {:ok, %{accepted: true, queued: true}})
+    %{steer | from: nil}
+  end
 
-  # The owner was told the CLI holds this one, so the view says that the agent
-  # never read it, and keeps the words.
-  defp refused_steer(%{steering: %{from: nil, text: text}} = s) do
+  defp held(steer), do: steer
+
+  defp refused_steer(s, ref) do
+    case steer_of(s, ref) do
+      {:ok, %{message: nil} = steer, others} ->
+        unread(%{s | steers: others}, steer)
+
+      {:ok, %{message: id}, others} ->
+        :ok = back(s, id)
+        {:ok, %{s | steers: others}}
+
+      :error ->
+        {:error, :unexpected_event}
+    end
+  end
+
+  # The agent never reads this steer of the owner's. An owner told that the CLI
+  # held it finds that said in the view, with the words.
+  defp unread(s, %{from: nil, text: text}) do
     unread = s.unread ++ [text]
     notice = named(Protocol.unread_steer(s.r.turn_id, length(unread), text))
-    item(%{s | steering: nil, unread: unread}, notice)
+    item(%{s | unread: unread}, notice)
   end
 
-  defp refused_steer(%{steering: %{from: from}} = s) do
+  defp unread(s, %{from: from}) do
     GenServer.reply(from, {:error, :steering_unavailable})
-    {:ok, %{s | steering: nil}}
+    {:ok, s}
   end
 
   # A message the agent did not take waits again. Should the store not say so
   # now, the end of this turn does (`Store.Messages.settled/3`).
-  defp refused_steer(%{steering: %{message: id}} = s) do
+  defp back(s, id) do
     case messages(s, {:back, id, "steering_unavailable"}) do
       {:ok, point} ->
         :ok = Telemetry.message(point)
@@ -1011,15 +1045,11 @@ defmodule FermixCore.Coding.Executor.Live do
       {:error, reason} ->
         Logger.warning("Coding message #{id} waits for its turn's end: #{inspect(reason)}")
     end
-
-    {:ok, %{s | steering: nil}}
   end
-
-  defp refused_steer(_s), do: {:error, :unexpected_event}
 
   # What the owner says sets how deep an exchange of messages is back to
   # nothing (`Store.Messages`). Left as it was, a message is refused too early.
-  defp taken(s, %{from: from}) do
+  defp taken(s, %{message: nil, from: from}) do
     with {:error, reason} <- messages(s, {:owner_word, s.r.turn_id}) do
       Logger.warning("Coding turn #{s.r.turn_id} keeps its depth: #{inspect(reason)}")
     end
@@ -1347,8 +1377,7 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   defp record(s, outcome, reason, release) do
-    # A steer the agent had not read as its turn ended is never read.
-    {:ok, s} = if s.steering, do: refused_steer(s), else: {:ok, s}
+    s = left_unread(s)
     {s, current} = if release != :fence, do: final_config(s), else: {s, nil}
 
     record =
@@ -1377,6 +1406,17 @@ defmodule FermixCore.Coding.Executor.Live do
     end
 
     s
+  end
+
+  # What the agent had not read as its turn ended it never reads. The owner
+  # hears so of each steer, in the order they were sent; a message is the
+  # store's, which settles it with the turn (`Store.Messages.settled/3`).
+  defp left_unread(s) do
+    for %{message: nil} = steer <- s.steers, reduce: %{s | steers: []} do
+      s ->
+        {:ok, s} = unread(s, steer)
+        s
+    end
   end
 
   # A turn that found its CLI signed out ends the answer kept for its
@@ -1542,7 +1582,7 @@ defmodule FermixCore.Coding.Executor.Live do
         {:tools, reason}
 
       {:ok, event} ->
-        with {:ok, "title", reason} <- Wire.rejected(event),
+        with {:ok, "title", reason, _ref} <- Wire.rejected(event),
              do: {:title, reason},
              else: (_ -> :error)
 

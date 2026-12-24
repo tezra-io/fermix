@@ -6,6 +6,7 @@ defmodule FermixCoding.Claude do
   alias FermixCoding.Claude.SessionTools
   alias FermixCoding.Driver
   alias FermixCoding.Items
+  alias FermixCoding.Wire
 
   # The Messages API's bounds for one picture: 10 MB once Base64-encoded
   # (7,500,000 bytes encode to exactly 10,000,000) and 8,000 pixels a side.
@@ -15,6 +16,7 @@ defmodule FermixCoding.Claude do
   @images_bytes 20_000_000
   @image_types ~w(image/png image/jpeg image/gif image/webp)
   @follow_ups 8
+  @steers Driver.steers()
   # How long a turn waits for a follow-up Claude Code may never start, such
   # as a helper's report when the helper died without one.
   @hold_ms 1_800_000
@@ -66,6 +68,12 @@ defmodule FermixCoding.Claude do
   # A turn that was over when its CLI left ended as its result says.
   @impl true
   def exited(%{stage: :closing} = s), do: finish(s, "completed", nil)
+
+  def exited(%{openers: [_ | _]} = s) do
+    {next, told} = begun(s)
+    {:ok, next, told}
+  end
+
   def exited(s), do: {:ok, s, []}
 
   @impl true
@@ -97,8 +105,8 @@ defmodule FermixCoding.Claude do
       reported: nil,
       unopened: false,
       tells: false,
-      steering: nil,
-      queued: false,
+      steers: %{},
+      openers: [],
       pictured: false,
       tools: nil,
       calls: %{}
@@ -134,17 +142,20 @@ defmodule FermixCoding.Claude do
   end
 
   # A steer is a message of its own, which Claude Code reads after the step it
-  # is on and says so (`heard/2`): one at a time, and only of a CLI that said
-  # when it took the message before it, as no other can be believed to have
-  # read one. A turn asked to stop reads nothing more.
-  def control(%{stage: stage, tells: true, steering: nil, stopped: false} = s, %{
+  # is on and says so (`heard/4`), several after one step in the order they
+  # came. It goes only to a CLI that said when it took the message before it,
+  # as no other can be believed to have read one. A turn asked to stop reads
+  # nothing more.
+  def control(%{stage: stage, tells: true, stopped: false} = s, %{
         "type" => "steer",
+        "ref" => ref,
         "text" => text
       })
-      when stage in [:running, :held] and is_binary(text) do
+      when stage in [:running, :held] and is_binary(ref) and is_binary(text) and
+             map_size(s.steers) < @steers do
     id = Driver.uuid()
     steer = message(id, [%{"type" => "text", "text" => text}])
-    {:ok, %{s | steering: id, queued: false}, [{:write, steer}]}
+    {:ok, put_in(s.steers[id], %{ref: ref, queued: false}), [{:write, steer}]}
   end
 
   # The end of its turn already answered a steer that raced it, and a session
@@ -152,7 +163,8 @@ defmodule FermixCoding.Claude do
   def control(%{stage: stage} = s, %{"type" => "steer"}) when stage in [:idle, :done],
     do: {:ok, s, []}
 
-  def control(s, %{"type" => "steer"}), do: Driver.rejected(s, "steer")
+  def control(s, %{"type" => "steer", "ref" => ref}) when is_binary(ref),
+    do: Driver.rejected(s, "steer", ref)
 
   def control(%{stage: :held, held: n} = s, %{"type" => "hold_expired", "held" => n}),
     do: finish(s, "completed", nil)
@@ -278,6 +290,12 @@ defmodule FermixCoding.Claude do
 
   def native(s, %{"isReplay" => true} = m),
     do: {:ok, %{s | pictured: s.pictured and m["uuid"] != s.turn}, []}
+
+  # Whatever follows the steers that opened a turn says that those were all.
+  def native(%{openers: [_ | _]} = s, %{"type" => type} = m) when type != "command_lifecycle" do
+    {next, told} = begun(s)
+    with {:ok, next, actions} <- native(next, m), do: {:ok, next, told ++ actions}
+  end
 
   # The answer to a new session's name, whenever it comes, a session at rest
   # included: the engine hears of a refusal, and the turn runs on either way.
@@ -429,9 +447,9 @@ defmodule FermixCoding.Claude do
   def native(%{turn: id} = s, %{"type" => "command_lifecycle", "command_uuid" => id}),
     do: {:ok, %{s | tells: true}, []}
 
-  def native(%{steering: id} = s, %{"type" => "command_lifecycle", "command_uuid" => id} = m)
-      when is_binary(id),
-      do: heard(s, m["state"])
+  def native(s, %{"type" => "command_lifecycle", "command_uuid" => id} = m)
+      when is_map_key(s.steers, id),
+      do: heard(s, id, s.steers[id], m["state"])
 
   def native(%{stage: :closing} = s, %{"type" => "command_lifecycle", "state" => "started"} = m),
     do: run_on(s, m)
@@ -591,21 +609,35 @@ defmodule FermixCoding.Claude do
   def native(s, %{"type" => _}), do: {:ok, s, []}
   def native(_, _), do: {:error, :invalid_native_frame}
 
-  # What Claude Code says of the steer: it holds it until the step it is on
+  # What Claude Code says of steer `id`: it holds it until the step it is on
   # ends, the agent has it, or it never will. One it puts back when it is
   # asked to stop is held already.
-  defp heard(%{queued: false} = s, "queued"), do: Driver.queued(%{s | queued: true}, "steer")
+  defp heard(s, id, %{queued: false, ref: ref} = steer, "queued"),
+    do: Driver.queued(put_in(s.steers[id], %{steer | queued: true}), "steer", ref)
 
-  defp heard(s, "started") do
-    {next, opened} = if opening?(s), do: turned(s, s.steering), else: {s, []}
-    {:ok, taken, accepted} = Driver.accepted(%{next | steering: nil}, "steer")
-    {:ok, taken, opened ++ accepted}
+  defp heard(s, id, %{ref: ref}, "started") do
+    read = %{s | steers: Map.delete(s.steers, id)}
+
+    if opening?(s),
+      do: {:ok, %{read | openers: s.openers ++ [{id, ref}]}, []},
+      else: Driver.accepted(read, "steer", ref)
   end
 
-  defp heard(s, "cancelled"), do: Driver.rejected(%{s | steering: nil}, "steer")
-  defp heard(s, _state), do: {:ok, s, []}
+  defp heard(s, id, %{ref: ref}, "cancelled"),
+    do: Driver.rejected(%{s | steers: Map.delete(s.steers, id)}, "steer", ref)
 
-  # Whether a message read now opened a further turn: Claude Code ran none, or
+  defp heard(s, _id, _steer, _state), do: {:ok, s, []}
+
+  # Claude Code runs the steers a turn ended before reading as one turn, and
+  # its transcript keeps them in one row under the ID of the last. So that
+  # turn has its name, and the engine hears of each steer, once the last is in.
+  defp begun(%{openers: openers} = s) do
+    {id, _ref} = List.last(openers)
+    {next, opened} = turned(%{s | openers: []}, id)
+    {next, opened ++ for({_id, ref} <- openers, do: {:event, Wire.acceptance("steer", ref)})}
+  end
+
+  # Whether a message read now opens a further turn: Claude Code ran none, or
   # one that has said nothing yet, before or after its init. Read later, it is
   # one more message of the turn that runs.
   defp opening?(s), do: s.stage == :held or s.unopened
@@ -713,7 +745,7 @@ defmodule FermixCoding.Claude do
   end
 
   defp awaited?(s, m),
-    do: map_size(s.helpers) > 0 or (m["queued_turn_count"] || 0) > 0 or s.steering != nil
+    do: map_size(s.helpers) > 0 or (m["queued_turn_count"] || 0) > 0 or s.steers != %{}
 
   # A turn Claude started on its own as the session opened has ended: the
   # owner's message, if it waits, goes in now as the Fermix turn's own. A
@@ -771,7 +803,8 @@ defmodule FermixCoding.Claude do
         usage: nil,
         failure: nil,
         unopened: false,
-        steering: nil
+        steers: %{},
+        openers: []
     }
 
   defp hold(s, usage) do

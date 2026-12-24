@@ -1502,11 +1502,19 @@ defmodule FermixCoding.ClaudeTest do
       "state" => state
     }
 
-  @accepted {:event, %{"type" => "accepted", "control" => "steer"}}
-  @queued {:event, %{"type" => "queued", "control" => "steer"}}
+  @steer %{"type" => "steer", "ref" => "s1", "text" => "Also check the log"}
+  @accepted {:event, %{"type" => "accepted", "control" => "steer", "ref" => "s1"}}
+  @queued {:event, %{"type" => "queued", "control" => "steer", "ref" => "s1"}}
   @not_steerable {:event,
-                  %{"type" => "rejected", "control" => "steer", "reason" => "not_steerable"}}
-  @steer %{"type" => "steer", "text" => "Also check the log"}
+                  %{
+                    "type" => "rejected",
+                    "control" => "steer",
+                    "reason" => "not_steerable",
+                    "ref" => "s1"
+                  }}
+
+  # The same words of steer `ref`.
+  defp of({:event, event}, ref), do: {:event, %{event | "ref" => ref}}
 
   # A running turn whose CLI says when the agent has a message.
   defp telling do
@@ -1545,8 +1553,6 @@ defmodule FermixCoding.ClaudeTest do
     assert {:ok, s, [@queued]} = Claude.native(s, lifecycle(id, uuid, "queued"))
     assert {:ok, ^s, []} = Claude.native(s, lifecycle(id, uuid, "queued"))
     assert {:ok, ^s, []} = Claude.native(s, lifecycle(id, Driver.uuid(), "started"))
-    # One at a time.
-    assert {:ok, ^s, [@not_steerable]} = Claude.control(s, @steer)
 
     turn = s.turn
 
@@ -1560,6 +1566,77 @@ defmodule FermixCoding.ClaudeTest do
     # The next one is said to be held on its own account.
     assert {:ok, s, [{:write, %{"uuid" => next}}]} = Claude.control(s, @steer)
     assert {:ok, _, [@queued]} = Claude.native(s, lifecycle(id, next, "queued"))
+  end
+
+  test "several steers are held at once, and each is said to be held and read by its own name" do
+    {s, id} = telling()
+    turn = s.turn
+
+    {s, ids} =
+      Enum.reduce(1..8, {s, %{}}, fn n, {s, ids} ->
+        ref = "s#{n}"
+        assert {:ok, s, [{:write, user}]} = Claude.control(s, %{@steer | "ref" => ref})
+        {s, Map.put(ids, ref, user["uuid"])}
+      end)
+
+    assert ids |> Map.values() |> Enum.uniq() |> length() == 8
+    ninth = of(@not_steerable, "s9")
+    assert {:ok, ^s, [^ninth]} = Claude.control(s, %{@steer | "ref" => "s9"})
+
+    # Claude Code says it holds the second before the first, and reads both
+    # after one step.
+    held = of(@queued, "s2")
+    assert {:ok, s, [^held]} = Claude.native(s, lifecycle(id, ids["s2"], "queued"))
+    assert {:ok, s, [@queued]} = Claude.native(s, lifecycle(id, ids["s1"], "queued"))
+    assert {:ok, s, [@accepted]} = Claude.native(s, lifecycle(id, ids["s1"], "started"))
+    second = of(@accepted, "s2")
+    assert {:ok, s, [^second]} = Claude.native(s, lifecycle(id, ids["s2"], "started"))
+    assert s.turn == turn
+
+    # One read, or withdrawn, leaves room for another.
+    third = of(@not_steerable, "s3")
+    assert {:ok, s, [^third]} = Claude.native(s, lifecycle(id, ids["s3"], "cancelled"))
+    assert {:ok, _, [{:write, _}]} = Claude.control(s, %{@steer | "ref" => "s9"})
+  end
+
+  test "steers the turn ended before reading open one further turn, named by the last of them" do
+    # Claude Code runs the prompts that wait as one turn, whose row in its
+    # transcript has the ID of the last. It repeats each as it takes it.
+    for order <- [:started_first, :init_first], ends <- [:reply, :exit] do
+      {s, id, first} = steering()
+      assert {:ok, s, [{:write, user}]} = Claude.control(s, %{@steer | "ref" => "s2"})
+      last = user["uuid"]
+      ended = answered(id, 30, %{"queued_turn_count" => 2})
+      assert {:ok, s, [{:after, _, _}]} = Claude.native(s, ended)
+
+      reads = [
+        lifecycle(id, first, "started"),
+        repeated(id, first, user["message"]["content"]),
+        lifecycle(id, last, "started")
+      ]
+
+      quiet = if order == :init_first, do: [follow_up(id) | reads], else: reads
+
+      s =
+        Enum.reduce(quiet, s, fn frame, s ->
+          assert {:ok, s, []} = Claude.native(s, frame)
+          s
+        end)
+
+      opened = {:event, %{"type" => "started", "native_turn" => last, "model" => "actual"}}
+      second = of(@accepted, "s2")
+
+      # What comes next says that those were all.
+      told =
+        cond do
+          ends == :exit -> Claude.exited(s)
+          order == :init_first -> Claude.native(s, claude_text(id))
+          true -> Claude.native(s, follow_up(id))
+        end
+
+      assert {:ok, s, [^opened, @accepted, ^second | _]} = told
+      assert s.turn == last
+    end
   end
 
   test "a CLI that never said when it took its first message is not steered" do
@@ -1619,13 +1696,15 @@ defmodule FermixCoding.ClaudeTest do
       s =
         case order do
           :started_first ->
-            assert {:ok, s, [^opened, @accepted]} = Claude.native(held, started)
-            assert {:ok, s, []} = Claude.native(s, follow_up(id))
+            assert {:ok, s, []} = Claude.native(held, started)
+            assert {:ok, s, [^opened, @accepted]} = Claude.native(s, follow_up(id))
             s
 
           :init_first ->
             assert {:ok, s, []} = Claude.native(held, follow_up(id))
-            assert {:ok, s, [^opened, @accepted]} = Claude.native(s, started)
+            assert {:ok, s, []} = Claude.native(s, started)
+            reply = claude_text(id)
+            assert {:ok, s, [^opened, @accepted, {:event, _}]} = Claude.native(s, reply)
             s
         end
 
@@ -1657,10 +1736,11 @@ defmodule FermixCoding.ClaudeTest do
     assert {:ok, held, [{:after, _, _}]} = Claude.native(s, answered(id, 30))
     assert {:ok, s, [{:write, %{"uuid" => uuid}}]} = Claude.control(held, @steer)
 
-    assert {:ok, s, [{:event, %{"native_turn" => ^uuid}}, @accepted]} =
-             Claude.native(s, lifecycle(id, uuid, "started"))
+    assert {:ok, s, []} = Claude.native(s, lifecycle(id, uuid, "started"))
 
-    assert {:ok, s, []} = Claude.native(s, follow_up(id))
+    assert {:ok, s, [{:event, %{"native_turn" => ^uuid}}, @accepted]} =
+             Claude.native(s, follow_up(id))
+
     assert {:ok, %{stage: :held}, [{:after, _, _}]} = Claude.native(s, answered(id, 4))
   end
 
@@ -1752,7 +1832,7 @@ defmodule FermixCoding.ClaudeTest do
           {held, other},
           {idle, last}
         ],
-        uuid <- [s.turn, s.steering || Driver.uuid()],
+        uuid <- [s.turn, List.first(Map.keys(s.steers), Driver.uuid())],
         content <- [
           "Go",
           [%{"type" => "text", "text" => "Go"}],

@@ -19,6 +19,9 @@ defmodule FermixCoding.Driver do
   """
   @type refusal :: :incompatible | :binding_mismatch | :unexpected_turn
   @refusals [:incompatible, :binding_mismatch, :unexpected_turn]
+  # An owner types several during one long step, and another session's message
+  # can wait among them.
+  @steers 8
   # The most characters of a saved rule a label shows, "…" included.
   @rule_shown 80
   @typedoc """
@@ -91,15 +94,24 @@ defmodule FermixCoding.Driver do
   def rejected(state, control) when is_map(state) and is_binary(control),
     do: {:ok, state, [{:event, Wire.rejection(control)}]}
 
-  @doc "A control the provider took, for a control the engine waits on (`Wire.acceptance/1`)."
-  @spec accepted(map(), String.t()) :: reply()
-  def accepted(state, "steer") when is_map(state),
-    do: {:ok, state, [{:event, Wire.acceptance("steer")}]}
+  @doc "The same of one steer among several, by the `ref` the engine gave it."
+  @spec rejected(map(), String.t(), String.t()) :: reply()
+  def rejected(state, "steer", ref) when is_map(state) and is_binary(ref),
+    do: {:ok, state, [{:event, Wire.rejection("steer", ref)}]}
 
-  @doc "A control the provider holds and has yet to read (`Wire.queued/1`)."
-  @spec queued(map(), String.t()) :: reply()
-  def queued(state, "steer") when is_map(state),
-    do: {:ok, state, [{:event, Wire.queued("steer")}]}
+  @doc "A steer the provider took, which the engine waits on (`Wire.acceptance/2`)."
+  @spec accepted(map(), String.t(), String.t()) :: reply()
+  def accepted(state, "steer", ref) when is_map(state) and is_binary(ref),
+    do: {:ok, state, [{:event, Wire.acceptance("steer", ref)}]}
+
+  @doc "A steer the provider holds and has yet to read (`Wire.queued/2`)."
+  @spec queued(map(), String.t(), String.t()) :: reply()
+  def queued(state, "steer", ref) when is_map(state) and is_binary(ref),
+    do: {:ok, state, [{:event, Wire.queued("steer", ref)}]}
+
+  @doc "The most steers one turn holds that its agent has yet to read."
+  @spec steers() :: pos_integer()
+  def steers, do: @steers
 
   @doc """
   A gap: an item like any other, kept by its kind and ID. The line it stands
