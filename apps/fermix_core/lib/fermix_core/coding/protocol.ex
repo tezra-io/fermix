@@ -96,12 +96,23 @@ defmodule FermixCore.Coding.Protocol do
                       open_failed handshake_timeout invalid_event answer_unconfirmed
                       resume_unconfirmed too_many_decisions pending_decision stop_unconfirmed
                       worker_lost transport_timeout worker_unavailable store_unavailable
-                      operation_failed)
+                      message_unread operation_failed)
   @failures Enum.uniq(
               FermixCoding.Wire.failures() ++ FermixCoding.Wire.reasons() ++ @engine_failures
             )
   # The failures that are the CLI account's: a sign-in notice follows them.
   @account_failures ~w(signed_out authentication_required)
+
+  @doc """
+  The item that shows a steer the agent never read, live and in history alike:
+  its CLI held the owner's words, and turn `turn` ended first. `n` counts the
+  turn's own.
+  """
+  @spec unread_steer(String.t(), pos_integer(), String.t()) :: map()
+  def unread_steer(turn, n, text) when is_binary(turn) and is_integer(n) and is_binary(text) do
+    id = "unread-#{turn}-#{n}"
+    %{kind: "warning", item_id: id, status: "failed", failure: "message_unread", text: text}
+  end
 
   @doc "Every word a turn's `failure` can be. The apps choose the icon and the alert from it."
   @spec failures() :: [String.t(), ...]
@@ -229,6 +240,8 @@ defmodule FermixCore.Coding.Protocol do
     "worker_lost" =>
       "Fermix was interrupted while this ran. Check for partial changes before continuing.",
     "stop_unconfirmed" => "Fermix could not confirm the stop. Check the original computer.",
+    "message_unread" =>
+      "The agent did not read this message before its turn ended. Send it again if it is still needed.",
     "incomplete_result" => "The CLI closed without a final result. Check for partial changes.",
     "subscriber_stalled" =>
       "Fermix fell behind the coding agent’s output and stopped the turn. Check for partial changes.",

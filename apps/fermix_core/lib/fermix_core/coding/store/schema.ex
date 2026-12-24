@@ -953,6 +953,11 @@ defmodule FermixCore.Coding.Store.Schema do
   message and its text only while it waits, and how many of them in a row led
   to a turn without the owner's word (`depth`). The sender is named as it was
   when it wrote, so a notice about a forgotten session still names it.
+
+  A steer that Claude Code reads only once its agent's turn is over starts a
+  further native turn in the same Fermix turn. `coding_turn_parts` holds the
+  earlier ones by what history names them (`Segments.turns/3`), and
+  `coding_turns.unread` the owner's steers the agent never read.
   """
   @spec messages() :: String.t()
   def messages do
@@ -971,6 +976,15 @@ defmodule FermixCore.Coding.Store.Schema do
     CREATE INDEX coding_messages_from ON coding_messages(from_task,state);
     CREATE INDEX coding_messages_read ON coding_messages(read_turn) WHERE read_turn IS NOT NULL;
     ALTER TABLE coding_turns ADD COLUMN depth INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE coding_turns ADD COLUMN unread TEXT;
+    CREATE INDEX coding_turns_unread ON coding_turns(ended_at) WHERE unread IS NOT NULL;
+    CREATE TABLE coding_turn_parts (
+      task_id TEXT NOT NULL, ref TEXT NOT NULL,
+      turn_id TEXT NOT NULL REFERENCES coding_turns ON DELETE CASCADE,
+      observed_model TEXT, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL,
+      PRIMARY KEY(task_id,ref)
+    );
+    CREATE INDEX coding_turn_parts_turn ON coding_turn_parts(turn_id);
     """
   end
 

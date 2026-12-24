@@ -29,6 +29,7 @@ defmodule FermixCore.Coding.Store.Messages do
   @kept_s 30 * 86_400
   @several 10
   @cut "\n\n[The answer was longer than 32 KB and was cut here.]"
+  @between "\n\n"
 
   # A message that still owes its sender an answer.
   @awaited "kind='message' AND reply=1 AND state IN ('waiting','reading','read')"
@@ -82,7 +83,11 @@ defmodule FermixCore.Coding.Store.Messages do
 
   # Why it still waits, for the owner of this computer's store to read.
   def execute(conn, {:refused, id, reason}, _now) when is_binary(id) and is_binary(reason) do
-    sql = "UPDATE coding_messages SET refusal=? WHERE message_id=? AND state='waiting'"
+    sql = """
+    UPDATE coding_messages SET refusal=?1 WHERE message_id=?2 AND state='waiting'
+      AND refusal IS NOT ?1
+    """
+
     with :ok <- DB.execute(conn, sql, [reason, id]), do: {:ok, :waiting}
   end
 
@@ -163,16 +168,19 @@ defmodule FermixCore.Coding.Store.Messages do
   What the end of a turn does to the messages it was given, inside the
   transaction that settles it. One it never read waits again, unless it was
   the turn's own first words, which no other turn can be started with: that
-  one is returned. Each session that wanted an answer of what it read gets one
-  message: the turn's final answer (`r.answer`), or what happened instead.
+  one is returned. `r.answers` holds what the turn said since it read each
+  message, by its ID, so one it names counts as read though the store has yet to
+  hear so. Each session that wanted an answer gets one message: that, or what
+  happened instead.
   """
   @spec settled(term(), map(), String.t()) :: {:ok, [point()]} | {:error, term()}
   def settled(conn, r, result) when is_map(r) and is_binary(result) do
     with {:ok, [[now]]} <- DB.query_all(conn, "SELECT unixepoch()", []),
+         {:ok, late} <- read_late(conn, r, now),
          {:ok, unread} <- unread(conn, r, result, now),
          {:ok, awaited} <- awaited(conn, r.turn_id),
          {:ok, answered} <- answered(conn, r, result, awaited, now),
-         do: {:ok, unread ++ answered}
+         do: {:ok, late ++ unread ++ answered}
   end
 
   @doc """
@@ -482,6 +490,19 @@ defmodule FermixCore.Coding.Store.Messages do
 
   # --- answering ------------------------------------------------------------------
 
+  # A write that failed for its caller can have been made all the same.
+  defp read_late(conn, r, now) do
+    ids = Map.keys(r[:answers] || %{})
+
+    Enum.reduce_while(ids, {:ok, []}, fn id, {:ok, points} ->
+      case read(conn, id, r.turn_id, now) do
+        {:ok, point} -> {:cont, {:ok, [point | points]}}
+        {:error, :message_closed} -> {:cont, {:ok, points}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
   defp unread(conn, r, result, now) do
     again = """
     UPDATE coding_messages SET state='waiting',read_turn=NULL,refusal='turn_ended'
@@ -514,21 +535,21 @@ defmodule FermixCore.Coding.Store.Messages do
     WHERE read_turn=? AND state='read' AND kind='message' AND reply=1 RETURNING #{@point}
     """
 
-    {kind, text} = outcome(result, r)
-
     with {:ok, rows} <- DB.query_all(conn, done, [now, r.turn_id]),
          {:ok, from} <- answerer(conn, r),
-         answer = Map.merge(from, %{kind: kind, text: text}),
-         {:ok, written} <- each(senders, &answer(conn, answer, &1, now)),
+         {:ok, written} <- each(senders, &answer(conn, from, &1, {r, result, now})),
          {:ok, _} <- Pages.touch(conn, Map.keys(senders)),
          do: {:ok, points(rows, now) ++ written}
   end
 
-  defp answer(conn, answer, {to, rows}, now) do
+  # One message for all a session wrote, so it holds what was said since the
+  # first of them.
+  defp answer(conn, from, {to, [[_to, first | _] | _] = rows}, {r, result, now}) do
     [_to, id, _depth, binding] = List.last(rows)
     depth = rows |> Enum.map(&Enum.at(&1, 2)) |> Enum.max()
+    {kind, text} = outcome(result, r, (r[:answers] || %{})[first] || [])
     fields = %{to_task: to, answers: id, depth: depth + 1, binding: binding}
-    write(conn, Map.merge(answer, fields), now)
+    write(conn, from |> Map.merge(fields) |> Map.merge(%{kind: kind, text: text}), now)
   end
 
   defp answerer(conn, r) do
@@ -546,13 +567,14 @@ defmodule FermixCore.Coding.Store.Messages do
     end
   end
 
-  defp outcome("completed", %{answer: answer}) when is_binary(answer) do
-    if String.trim(answer) == "",
-      do: outcome("completed", %{}),
-      else: {"answer", cut(answer)}
+  defp outcome("completed", r, said) do
+    case Enum.reject(said, &(String.trim(&1) == "")) do
+      [] -> {"notice", ending("completed", r[:failure])}
+      replies -> {"answer", joined(replies)}
+    end
   end
 
-  defp outcome(result, r), do: {"notice", ending(result, r[:failure])}
+  defp outcome(result, r, _said), do: {"notice", ending(result, r[:failure])}
 
   # What came of a turn, for the agent that waits for its answer.
   defp ending("completed", _why), do: "That turn ended without a final answer."
@@ -571,9 +593,19 @@ defmodule FermixCore.Coding.Store.Messages do
   defp told(sentence, why),
     do: "#{sentence} #{why |> Protocol.failure() |> Protocol.failure_message()}"
 
-  defp cut(text) when byte_size(text) <= @text_bytes, do: text
+  # Several replies share the room one has, so that none of them is lost to a
+  # longer one.
+  defp joined(replies) do
+    whole = Enum.join(replies, @between)
+    room = div(@text_bytes, length(replies)) - byte_size(@between)
 
-  defp cut(text), do: whole(binary_part(text, 0, @text_bytes - byte_size(@cut))) <> @cut
+    if byte_size(whole) <= @text_bytes,
+      do: whole,
+      else: Enum.map_join(replies, @between, &cut(&1, room))
+  end
+
+  defp cut(text, room) when byte_size(text) <= room, do: text
+  defp cut(text, room), do: whole(binary_part(text, 0, room - byte_size(@cut))) <> @cut
 
   # The characters of a text cut in its bytes: the last one may be a part.
   defp whole(bytes) do

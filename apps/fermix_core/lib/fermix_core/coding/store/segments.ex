@@ -4,9 +4,14 @@ defmodule FermixCore.Coding.Store.Segments do
   A header can identify a turn. A file stamp can mark an interval, never
   a turn outcome. Adjacent unlabelled observations share one segment.
   """
+  require Logger
+
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.ModelLabels
   alias FermixCore.StoreSql, as: DB
+
+  # How long the words of a steer no agent read are kept for the owner.
+  @unread_s 30 * 86_400
 
   @spec reference(String.t(), term()) :: String.t() | nil
   def reference(task, id) when is_binary(task) and is_binary(id) and byte_size(id) in 1..256,
@@ -50,10 +55,11 @@ defmodule FermixCore.Coding.Store.Segments do
       SELECT max(seq) FROM coding_turns WHERE task_id=h.task_id)
     WHERE h.task_id=?1 AND h.thread_id=?2 AND h.role='primary' AND h.holder!='managed'
       AND NOT EXISTS (SELECT 1 FROM coding_turns t WHERE t.task_id=?1 AND t.thread_id=?2 AND t.native_turn=?3)
+      AND NOT EXISTS (SELECT 1 FROM coding_turn_parts p WHERE p.task_id=?1 AND p.ref=?4)
       AND (v.turn_id IS NULL OR v.ended_at IS NOT NULL)
     """
 
-    case DB.query_all(conn, sql, [seg.task, seg.thread, seg.native]) do
+    case DB.query_all(conn, sql, [seg.task, seg.thread, seg.native, seg.cursor]) do
       {:ok, []} -> :ok
       {:ok, [last]} -> record(conn, seg, last)
       {:error, why} -> {:error, why}
@@ -107,11 +113,55 @@ defmodule FermixCore.Coding.Store.Segments do
   defp source(_, _), do: "unknown"
 
   @doc """
+  Keep the native turn that `turn_id` ran until now, as native turn `next`
+  takes its place: a steer its agent read only once its turn was over opened
+  one. Both stay the one turn Fermix ran.
+  """
+  @spec part(term(), String.t(), String.t()) :: :ok | {:error, term()}
+  def part(conn, turn_id, next) when is_binary(turn_id) and is_binary(next) do
+    sql = """
+    INSERT INTO coding_turn_parts(task_id,ref,turn_id,observed_model,started_at,ended_at)
+    SELECT v.task_id,v.cursor_end,v.turn_id,v.observed_model,#{began("v")},unixepoch()
+    FROM coding_turns v WHERE v.turn_id=?1 AND v.ended_at IS NULL
+      AND v.native_turn IS NOT NULL AND v.native_turn!=?2
+    ON CONFLICT(task_id,ref) DO NOTHING
+    """
+
+    DB.execute(conn, sql, [turn_id, next])
+  end
+
+  # When the native turn a turn row names last began: as the part before it ended.
+  defp began(row) do
+    """
+    COALESCE((SELECT MAX(p.ended_at) FROM coding_turn_parts p WHERE p.turn_id=#{row}.turn_id),
+      #{row}.started_at)
+    """
+  end
+
+  @doc """
+  Keep the owner's steers that turn `turn_id` ended without reading, for
+  history to show. The words are nowhere else, and stay thirty days.
+  """
+  @spec unread(term(), String.t(), [String.t()]) :: :ok | {:error, term()}
+  def unread(_conn, turn_id, []) when is_binary(turn_id), do: :ok
+
+  def unread(conn, turn_id, texts) when is_binary(turn_id) and is_list(texts) do
+    prune =
+      "UPDATE coding_turns SET unread=NULL WHERE unread IS NOT NULL AND ended_at<unixepoch()-?"
+
+    with {:ok, words} <- Jason.encode(texts),
+         :ok <- DB.execute(conn, prune, [@unread_s]),
+         do:
+           DB.execute(conn, "UPDATE coding_turns SET unread=? WHERE turn_id=?", [words, turn_id])
+  end
+
+  @doc """
   What this computer knows of the turns `turns` names by `turn_ref`, in that
   order. A turn that runs has no outcome and no end yet. A session's turns
   outside Fermix are recorded only as a scan finds one the latest, so an
   earlier one can be unknown here; `model`, what the transcript itself names,
-  then says its model.
+  then says its model. `unread`, only where there are any, is the items of the
+  owner's steers the turn ended without reading (`Protocol.unread_steer/3`).
   """
   @spec turns(term(), map(), [map()]) :: {:ok, [map()]} | {:error, term()}
   def turns(_conn, _task, []), do: {:ok, []}
@@ -123,15 +173,21 @@ defmodule FermixCore.Coding.Store.Segments do
       SELECT key AS n,json_extract(value,'$.turn_ref') AS ref,json_extract(value,'$.model') AS model
       FROM json_each(?2)),
     held AS MATERIALIZED (
-      SELECT cursor_end AS ref,max(seq),observed_model,requested_model,status,failure,started_at,ended_at
-      FROM coding_turns INDEXED BY coding_turn_ends WHERE task_id=?1 AND native_turn IS NOT NULL
-        AND cursor_end IN (SELECT ref FROM asked) GROUP BY cursor_end),
+      SELECT v.cursor_end AS ref,max(v.seq),v.observed_model,v.requested_model,v.status,v.failure,
+        #{began("v")} AS started_at,v.ended_at,v.turn_id,v.unread
+      FROM coding_turns v INDEXED BY coding_turn_ends WHERE v.task_id=?1 AND v.native_turn IS NOT NULL
+        AND v.cursor_end IN (SELECT ref FROM asked) GROUP BY v.cursor_end
+      UNION ALL
+      SELECT p.ref,0,p.observed_model,v.requested_model,'completed',NULL,p.started_at,p.ended_at,
+        p.turn_id,NULL
+      FROM coding_turn_parts p JOIN coding_turns v ON v.turn_id=p.turn_id
+      WHERE p.task_id=?1 AND p.ref IN (SELECT ref FROM asked)),
     named AS (
       SELECT a.n,a.ref,COALESCE(h.observed_model,a.model,h.requested_model) AS model,
-        h.status,h.failure,h.started_at,h.ended_at
+        h.status,h.failure,h.started_at,h.ended_at,h.turn_id,h.unread
       FROM asked a LEFT JOIN held h ON h.ref=a.ref)
     SELECT ref,#{ModelLabels.sql("?3", "named.model")},
-      CASE WHEN ended_at IS NOT NULL THEN status END,failure,started_at,ended_at
+      CASE WHEN ended_at IS NOT NULL THEN status END,failure,started_at,ended_at,turn_id,unread
     FROM named ORDER BY n
     """
 
@@ -140,7 +196,7 @@ defmodule FermixCore.Coding.Store.Segments do
          do: {:ok, Enum.map(rows, &turn/1)}
   end
 
-  defp turn([ref, model, status, failure, started, ended]) do
+  defp turn([ref, model, status, failure, started, ended, id, unread]) do
     %{
       turn_ref: ref,
       model_label: model,
@@ -149,6 +205,21 @@ defmodule FermixCore.Coding.Store.Segments do
       started_at: started,
       ended_at: ended
     }
+    |> steers(id, unread)
+  end
+
+  defp steers(turn, _id, nil), do: turn
+
+  defp steers(turn, id, words) do
+    case Jason.decode(words) do
+      {:ok, texts} when is_list(texts) ->
+        items = for {text, n} <- Enum.with_index(texts, 1), do: Protocol.unread_steer(id, n, text)
+        Map.put(turn, :unread, items)
+
+      _unreadable ->
+        Logger.error("coding: the unread steers of turn #{id} are not readable")
+        turn
+    end
   end
 
   @spec advance(term(), String.t(), String.t()) :: :ok | {:error, term()}

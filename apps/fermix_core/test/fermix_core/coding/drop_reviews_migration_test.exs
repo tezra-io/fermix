@@ -287,10 +287,13 @@ defmodule FermixCore.Coding.DropReviewsMigrationTest do
     end
   end
 
-  # What each table lost, a changed row named by its first five columns.
+  # What each table lost, a changed row named by its first five columns. A
+  # later step adds columns to a turn, which its row had none of then.
   defp gone(before, now) do
-    for {table, was} <- Map.drop(before, ~w(coding_reviews coding_tasks coding_index)),
-        lost = was -- Map.fetch!(now, table),
+    for {table, [first | _] = was} <-
+          Map.drop(before, ~w(coding_reviews coding_tasks coding_index)),
+        kept = Enum.map(Map.fetch!(now, table), &Enum.take(&1, length(first))),
+        lost = was -- kept,
         lost != [],
         into: %{},
         do: {table, Enum.map(lost, &Enum.take(&1, 5))}

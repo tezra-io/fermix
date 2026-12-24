@@ -303,6 +303,14 @@
       "closing_at": "INTEGER",
       "closed_at": "INTEGER"
     },
+    "coding_turn_parts": {
+      "task_id": "TEXT NOT NULL PRIMARY KEY 1",
+      "ref": "TEXT NOT NULL PRIMARY KEY 2",
+      "turn_id": "TEXT NOT NULL",
+      "observed_model": "TEXT",
+      "started_at": "INTEGER NOT NULL",
+      "ended_at": "INTEGER NOT NULL"
+    },
     "coding_turns": {
       "turn_id": "TEXT PRIMARY KEY 1",
       "task_id": "TEXT NOT NULL",
@@ -330,7 +338,8 @@
       "usage": "TEXT",
       "vendor_message": "TEXT",
       "ultracode": "INTEGER",
-      "depth": "INTEGER NOT NULL DEFAULT 0"
+      "depth": "INTEGER NOT NULL DEFAULT 0",
+      "unread": "TEXT"
     },
     "coding_writes": {
       "root": "TEXT PRIMARY KEY 1",
@@ -527,12 +536,20 @@
       },
       "triggers": {}
     },
+    "coding_turn_parts": {
+      "sql": "CREATE TABLE coding_turn_parts (\n  task_id TEXT NOT NULL, ref TEXT NOT NULL,\n  turn_id TEXT NOT NULL REFERENCES coding_turns ON DELETE CASCADE,\n  observed_model TEXT, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL,\n  PRIMARY KEY(task_id,ref)\n)",
+      "indexes": {
+        "coding_turn_parts_turn": "CREATE INDEX coding_turn_parts_turn ON coding_turn_parts(turn_id)"
+      },
+      "triggers": {}
+    },
     "coding_turns": {
-      "sql": "CREATE TABLE coding_turns (\n  turn_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES coding_tasks ON DELETE CASCADE,\n  seq INTEGER NOT NULL, thread_id TEXT NOT NULL REFERENCES coding_threads ON DELETE CASCADE,\n  actor TEXT NOT NULL, intent TEXT NOT NULL, requested_model TEXT, observed_model TEXT,\n  native_turn TEXT, cursor_start TEXT, cursor_end TEXT, parent_turn TEXT, base TEXT,\n  fingerprint TEXT, status TEXT NOT NULL, started_at INTEGER NOT NULL,\n  ended_at INTEGER, outcome TEXT, failure TEXT, last_activity INTEGER, effort TEXT, requested_policy TEXT, effective_policy TEXT, usage TEXT, vendor_message TEXT, ultracode INTEGER, depth INTEGER NOT NULL DEFAULT 0, UNIQUE(task_id, seq)\n)",
+      "sql": "CREATE TABLE coding_turns (\n  turn_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES coding_tasks ON DELETE CASCADE,\n  seq INTEGER NOT NULL, thread_id TEXT NOT NULL REFERENCES coding_threads ON DELETE CASCADE,\n  actor TEXT NOT NULL, intent TEXT NOT NULL, requested_model TEXT, observed_model TEXT,\n  native_turn TEXT, cursor_start TEXT, cursor_end TEXT, parent_turn TEXT, base TEXT,\n  fingerprint TEXT, status TEXT NOT NULL, started_at INTEGER NOT NULL,\n  ended_at INTEGER, outcome TEXT, failure TEXT, last_activity INTEGER, effort TEXT, requested_policy TEXT, effective_policy TEXT, usage TEXT, vendor_message TEXT, ultracode INTEGER, depth INTEGER NOT NULL DEFAULT 0, unread TEXT, UNIQUE(task_id, seq)\n)",
       "indexes": {
         "coding_live": "CREATE UNIQUE INDEX coding_live ON coding_turns(task_id)\n  WHERE ended_at IS NULL AND intent != 'external'",
         "coding_lookup_turn": "CREATE INDEX coding_lookup_turn ON coding_turns(task_id,seq DESC)",
         "coding_turn_ends": "CREATE INDEX coding_turn_ends ON coding_turns(task_id,cursor_end) WHERE native_turn IS NOT NULL",
+        "coding_turns_unread": "CREATE INDEX coding_turns_unread ON coding_turns(ended_at) WHERE unread IS NOT NULL",
         "coding_uncertain": "CREATE INDEX coding_uncertain ON coding_turns(thread_id,native_turn) WHERE status='unknown'"
       },
       "triggers": {}

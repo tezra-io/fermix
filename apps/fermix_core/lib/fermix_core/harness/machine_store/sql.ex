@@ -56,9 +56,9 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   # with no default that an engine without it never reads, and first ships
   # with 29, so no released engine writes a change without them: floor 0. 31
   # adds two indexes, which an engine without it keeps up and never names:
-  # floor 0. 32 adds the messages between sessions, a table an engine without
-  # it never reads, and how many led to a turn, a column whose default reads
-  # as none: floor 0.
+  # floor 0. 32 adds the messages between sessions and the parts of a turn,
+  # tables an engine without it never reads, and two columns of a turn, one
+  # with a default that reads as none and one with none: floor 0.
   @migrations [
     {2, 2, &Schema.device/0},
     {3, 0, &Schema.catalog/0},

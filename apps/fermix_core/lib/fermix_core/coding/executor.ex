@@ -464,9 +464,22 @@ defmodule FermixCore.Coding.Executor do
 
   defp page(scope, task, request, opts) do
     with {:ok, page} <- History.page(task, scope.client, request, opts),
-         {:ok, turns} <- catalog(scope, {:turns, task, page.turns}),
-         do: {:ok, %{page | turns: turns}}
+         {:ok, turns} <- catalog(scope, {:turns, task, page.turns}) do
+      items = Enum.reduce(turns, page.items, &with_unread/2)
+      {:ok, %{page | items: items, turns: Enum.map(turns, &Map.delete(&1, :unread))}}
+    end
   end
+
+  # No transcript holds the steers a turn ended without reading, so they stand
+  # after what the page has of that turn. One turn on two pages has them on
+  # both, as the same items.
+  defp with_unread(%{unread: unread, turn_ref: ref}, items) do
+    {later, until} = items |> Enum.reverse() |> Enum.split_while(&(&1[:turn_ref] != ref))
+    steers = Enum.map(unread, &Map.put(&1, :turn_ref, ref))
+    Enum.reverse(until) ++ steers ++ Enum.reverse(later)
+  end
+
+  defp with_unread(_turn, items), do: items
 
   # A page that cannot be read never refuses the open.
   defp with_history(view, scope, task, req, read) do

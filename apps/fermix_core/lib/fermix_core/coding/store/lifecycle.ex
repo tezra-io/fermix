@@ -84,7 +84,8 @@ defmodule FermixCore.Coding.Store.Lifecycle do
     thread =
       "UPDATE coding_threads SET model=COALESCE(?,model),observed_at=unixepoch() WHERE thread_id=? AND task_id=?"
 
-    with :ok <- one(conn, sql, [turn, cursor, model, r.turn_id], :wrong_turn),
+    with :ok <- Segments.part(conn, r.turn_id, turn),
+         :ok <- one(conn, sql, [turn, cursor, model, r.turn_id], :wrong_turn),
          :ok <- Segments.advance(conn, r.thread_id, cursor),
          :ok <- one(conn, thread, [model, r.thread_id, r.task_id], :binding_mismatch),
          :ok <- named_row(conn, r, model),
@@ -272,9 +273,9 @@ defmodule FermixCore.Coding.Store.Lifecycle do
       "UPDATE coding_turns SET failure=?,vendor_message=?,usage=?,last_activity=unixepoch() WHERE turn_id=? AND ended_at IS NULL"
 
     with {:ok, usage} <- metadata(r[:usage]),
-         :ok <- DB.execute(conn, expire, [r.turn_id]) do
-      DB.execute(conn, fail, [r[:failure], r[:vendor_message], usage, r.turn_id])
-    end
+         :ok <- DB.execute(conn, expire, [r.turn_id]),
+         :ok <- DB.execute(conn, fail, [r[:failure], r[:vendor_message], usage, r.turn_id]),
+         do: Segments.unread(conn, r.turn_id, r[:unread] || [])
   end
 
   @doc """

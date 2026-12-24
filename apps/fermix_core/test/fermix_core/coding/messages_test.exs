@@ -65,7 +65,12 @@ defmodule FermixCore.Coding.MessagesTest do
     assert next(ctx, boats) == nil
     assert {:ok, %{state: "read", kind: "message"}} = message(ctx, {:read, id, reader.turn_id})
     assert [["read", nil]] = stored(ctx, "SELECT state,text FROM coding_messages")
-    refute Map.has_key?(settled(ctx, reader, "completed", %{answer: "It is."}), :messages)
+
+    refute Map.has_key?(
+             settled(ctx, reader, "completed", %{answers: %{id => ["It is."]}}),
+             :messages
+           )
+
     assert {:ok, []} = message(ctx, :due)
   end
 
@@ -168,7 +173,7 @@ defmodule FermixCore.Coding.MessagesTest do
 
     test "is the turn's whole final answer", ctx do
       said = String.duplicate("It is. ", 200)
-      change = settled(ctx, ctx.reader, "completed", %{answer: said})
+      change = settled(ctx, ctx.reader, "completed", %{answers: %{ctx.asked => [said]}})
 
       assert [
                %{state: "answered", message_id: asked},
@@ -183,12 +188,29 @@ defmodule FermixCore.Coding.MessagesTest do
     end
 
     test "past 32 KB is cut between characters and says so", ctx do
-      settled(ctx, ctx.reader, "completed", %{answer: String.duplicate("é", 20_000)})
+      long = String.duplicate("é", 20_000)
+      settled(ctx, ctx.reader, "completed", %{answers: %{ctx.asked => [long]}})
       %{text: text} = next(ctx, ctx.apples)
       assert String.valid?(text)
       assert byte_size(text) <= 32_768
       assert text =~ "cut"
       assert String.starts_with?(text, "éé")
+    end
+
+    # A steer read only once the turn's first work was over is answered by a
+    # reply of its own, which is not what the first message asked.
+    test "of a turn that replied more than once has each reply, in order", ctx do
+      said = ["The hull is done.", "The mast is not."]
+      settled(ctx, ctx.reader, "completed", %{answers: %{ctx.asked => said}})
+      assert %{text: "The hull is done.\n\nThe mast is not."} = next(ctx, ctx.apples)
+    end
+
+    test "too long for all its replies keeps the start of each", ctx do
+      said = [String.duplicate("a", 40_000), "The mast is not."]
+      settled(ctx, ctx.reader, "completed", %{answers: %{ctx.asked => said}})
+      %{text: text} = next(ctx, ctx.apples)
+      assert byte_size(text) <= 32_768
+      assert text =~ "was cut here.]\n\nThe mast is not."
     end
 
     for {outcome, failure, words} <- [
@@ -209,7 +231,7 @@ defmodule FermixCore.Coding.MessagesTest do
       %{message_id: again} = send!(ctx, r, ctx.boats, "And the mast?", reply: true)
       {:ok, :handed} = message(ctx, {:hand, again, ctx.reader.turn_id})
       {:ok, %{state: "read"}} = message(ctx, {:read, again, ctx.reader.turn_id})
-      settled(ctx, ctx.reader, "completed", %{answer: "Both are."})
+      settled(ctx, ctx.reader, "completed", %{answers: %{ctx.asked => ["Both are."]}})
       states = stored(ctx, "SELECT kind,state FROM coding_messages ORDER BY rowid")
       assert states == [["message", "answered"], ["message", "answered"], ["answer", "waiting"]]
     end
@@ -222,9 +244,23 @@ defmodule FermixCore.Coding.MessagesTest do
 
     test "is owed no more once the session that asked is forgotten", ctx do
       catalog(ctx, {:forget, ctx.source, ctx.apples, open(ctx, ctx.apples).revision})
-      refute Map.has_key?(settled(ctx, ctx.reader, "completed", %{answer: "It is."}), :messages)
+      said = %{answers: %{ctx.asked => ["It is."]}}
+      refute Map.has_key?(settled(ctx, ctx.reader, "completed", said), :messages)
       assert stored(ctx, "SELECT * FROM coding_messages") == []
     end
+  end
+
+  # The agent had the message, and the store could not be told: sending it
+  # again would run it twice.
+  test "a message its turn says was read is read, whatever the store had heard", ctx do
+    r = running(ctx, ctx.apples)
+    %{message_id: id} = send!(ctx, r, ctx.boats, "Is the hull done?", reply: true)
+    settled(ctx, r)
+    reader = running(ctx, ctx.boats, id)
+    change = settled(ctx, reader, "completed", %{answers: %{id => ["It is."]}})
+    assert ["read", "answered", "waiting"] = Enum.map(change.messages, & &1.state)
+    assert next(ctx, ctx.boats) == nil
+    assert %{kind: "answer", text: "It is."} = next(ctx, ctx.apples)
   end
 
   test "a message put into a running turn goes back to waiting when that turn ends unread",
@@ -339,7 +375,7 @@ defmodule FermixCore.Coding.MessagesTest do
       reader = running(ctx, ctx.boats, id)
       {:ok, _} = message(ctx, {:read, id, reader.turn_id})
       cursor = page.change_cursor
-      settled(ctx, reader, "completed", %{answer: "It is."})
+      settled(ctx, reader, "completed", %{answers: %{id => ["It is."]}})
       page = catalog(ctx, {:changes, ctx.source, cursor, 50})
       answered = Enum.find(page.rows, &(&1.task_id == ctx.apples))
       refute Map.has_key?(answered, :waiting_for)
