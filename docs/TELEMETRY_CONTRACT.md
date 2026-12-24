@@ -2314,6 +2314,7 @@ are atoms on the live path and strings after replay, as `outcome` is above.
 | `error_code` | `crashed` | the task raised or exited before it had an outcome; the call then raises on | no outcome was reached, so no `ct_*` field is present |
 | `ct_status` | `verified \| needs_owner \| partial \| blocked \| stopped \| failed` | every invocation that reached an outcome | the outcome's status (`ComputerTask.Outcome`) |
 | `ct_reason` | an `Outcome.reasons/0` code, or `nil` when verified | every invocation that reached an outcome | why it is not verified |
+| `ct_helper_code` | a compux refusal code (`Compux.Protocol.refusals/0`), e.g. `control_surface_unavailable` | `ct_reason` is `helper_failed` and a helper's refusal ended the task; absent on every other reason, which says why itself | which refusal the vague bucket holds; a fixed protocol word, never the refusal's detail, which names the window |
 | `ct_goals` / `ct_done` | non-negative integers | every invocation that reached an outcome | goals in the plan (0 before there was one), and goals carried out |
 | `ct_reads` / `ct_writes` | non-negative integers | every invocation that reached an outcome | requests the executor handed to the scope's session, by kind |
 | `ct_refusals` | non-negative integer | every invocation that reached an outcome | of those, how many the session or the helper refused |

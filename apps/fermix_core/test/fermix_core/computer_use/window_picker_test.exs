@@ -47,6 +47,8 @@ defmodule FermixCore.ComputerUse.WindowPickerTest do
 
   defp row(id, app, title), do: %{"id" => id, "app" => app, "title" => title, "focused" => false}
 
+  defp list(ctx), do: WindowPicker.list(driver: Double.driver(ctx.world))
+
   defp bind(ctx, opts \\ []) do
     [
       config: ctx.config,
@@ -76,6 +78,14 @@ defmodule FermixCore.ComputerUse.WindowPickerTest do
       assert {:ok, windows} = WindowPicker.list(driver: Double.driver(ctx.world))
       assert windows == [@fixture, %{helper_id: 14, app: "WindowControlFixture", title: ""}]
       assert Double.actions(ctx.world) == ["probe", "windows"]
+
+      # The listing a semantic binding binds from (compux protocol 13): every
+      # display's windows, read from the window server alone, nothing captured.
+      assert [_probe, %{"action" => "windows", "mode" => "semantic"} = listing] =
+               Double.requests(ctx.world)
+
+      refute Map.has_key?(listing, "display")
+      assert Double.captures(ctx.world) == 0
     end
 
     test "never holds Fermix's own windows, whatever the policy admits", ctx do
@@ -119,6 +129,21 @@ defmodule FermixCore.ComputerUse.WindowPickerTest do
                WindowPicker.list(driver: Double.driver(ctx.world))
 
       assert Double.actions(ctx.world) == ["probe"]
+    end
+
+    # A helper without Accessibility lists windows but reaches no window's
+    # controls: the list still answers, and the log says why a pick from it
+    # will be refused, naming no window.
+    test "a helper without Accessibility is logged as the list reads, naming no window", ctx do
+      granted = capture_log(fn -> assert {:ok, [_]} = list(ctx) end)
+      refute granted =~ "no Accessibility"
+
+      Double.update(ctx.world, &%{&1 | input_control: false})
+      log = capture_log(fn -> assert {:ok, [@fixture]} = list(ctx) end)
+
+      assert log =~ "the helper has no Accessibility"
+      refute log =~ "Window Control Fixture"
+      refute log =~ "WindowControlFixture"
     end
 
     test "a helper that does not answer, or does not start, is unavailable", ctx do
@@ -169,6 +194,33 @@ defmodule FermixCore.ComputerUse.WindowPickerTest do
 
       assert {:error, :app_not_approved} = bind(ctx)
       assert :error = SessionManager.scope_session(@scope)
+    end
+
+    # compux protocol 13: a semantic selection whose window's controls do not
+    # answer binds nothing. The wire has no word for it but helper_unavailable;
+    # the log says why from the helper's own probe, never the helper's words,
+    # which name the window.
+    test "a window whose controls do not answer is unavailable, its code logged untitled",
+         ctx do
+      Double.script(ctx.world, fn
+        %{"action" => "select_target"} = request, _count ->
+          {:reply, Double.refusal(ctx.world, "ax_binding_unavailable", request)}
+
+        _request, _count ->
+          :default
+      end)
+
+      log = capture_log(fn -> assert {:error, :helper_unavailable} = bind(ctx) end)
+
+      assert :error = SessionManager.scope_session(@scope)
+      assert log =~ "could not be bound: ax_binding_unavailable"
+      refute log =~ "Window Control Fixture"
+      refute log =~ "WindowControlFixture"
+      # The cause is the list's to log: the bind starts no helper of its own.
+      assert Double.actions(ctx.world) |> Enum.count(&(&1 == "probe")) == 1
+
+      selections = Enum.filter(Double.requests(ctx.world), &(&1["action"] == "select_target"))
+      assert Enum.all?(selections, &(&1["mode"] == "semantic"))
     end
 
     test "Computer Use off binds nothing", ctx do

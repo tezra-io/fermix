@@ -20,8 +20,9 @@ defmodule FermixCore.ComputerUse.HelperActions do
   holds the helper's `input_methods` (PROTOCOL.md §1): `"ax"` among them is the
   contract's own word that `type` with an `element_ref` types into a control,
   whatever else the helper lists. And whether it can bind one window with its
-  indicator on screen (`window_binding/1`, the `targets` and `indicator` of its
-  `hello`), which a voice call reads before it offers window control (M119).
+  indicator on screen, and in which modes (`window_binding/1`, the `targets`,
+  `target_modes` and `indicator` of its `hello`), which a voice call reads
+  before it offers window control (M119).
 
   **Where the reading comes from.** Once at boot, when computer use is enabled,
   from a one-shot spawn of the installed helper (`Capabilities.read/1`, the same
@@ -54,21 +55,26 @@ defmodule FermixCore.ComputerUse.HelperActions do
 
   @typedoc """
   What a helper's `hello` says it does: its actions, and how it sends input;
-  with `targets?` and `indicator` when the reading carries them (a session's
-  and the boot read's always do).
+  with `targets?`, `target_modes` and `indicator` when the reading carries
+  them (a session's and the boot read's always do).
   """
   @type reading :: %{
           required(:actions) => [String.t()],
           required(:input_methods) => [String.t()],
           optional(:targets?) => boolean(),
+          optional(:target_modes) => [String.t()],
           optional(:indicator) => :present | :missing | :unknown
         }
 
-  @typedoc "Whether the helper can bind one window, and its indicator's state."
-  @type window_binding :: %{targets?: boolean(), indicator: :present | :missing | :unknown}
+  @typedoc "Whether the helper can bind one window, in which modes, and its indicator's state."
+  @type window_binding :: %{
+          targets?: boolean(),
+          target_modes: [String.t()],
+          indicator: :present | :missing | :unknown
+        }
 
   # Until a helper has said it can, it cannot: no window is bound.
-  @no_binding %{targets?: false, indicator: :unknown}
+  @no_binding %{targets?: false, target_modes: [], indicator: :unknown}
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) when is_list(opts) do
@@ -117,8 +123,9 @@ defmodule FermixCore.ComputerUse.HelperActions do
 
   @doc """
   Whether the latest helper to answer can bind one window with its indicator
-  on screen, as `Background.available?/1` reads it. Until a helper has said
-  so, or when the holder is not running, it cannot.
+  on screen, and in which modes, as `Background.available?/1` and
+  `Background.semantic?/1` read it. Until a helper has said so, or when the
+  holder is not running, it cannot.
   """
   @spec window_binding(GenServer.server()) :: window_binding()
   def window_binding(server \\ __MODULE__) do
@@ -207,9 +214,10 @@ defmodule FermixCore.ComputerUse.HelperActions do
 
   # A reading that says nothing of binding a window leaves what the last one
   # said.
-  defp binding(_state, %{targets?: targets?, indicator: indicator})
-       when is_boolean(targets?) and indicator in [:present, :missing, :unknown],
-       do: %{targets?: targets?, indicator: indicator}
+  defp binding(_state, %{targets?: targets?, target_modes: modes, indicator: indicator})
+       when is_boolean(targets?) and is_list(modes) and
+              indicator in [:present, :missing, :unknown],
+       do: %{targets?: targets?, target_modes: modes, indicator: indicator}
 
   defp binding(state, _reading), do: state.binding
 

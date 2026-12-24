@@ -45,6 +45,14 @@ defmodule FermixCore.ComputerTask.Executor do
   sends the helper's barrier and holds the turn (`OperatorStop`), and the
   request under way is answered as stopped.
 
+  **By its controls alone.** The scope's session binds its window semantic
+  (compux protocol 13): every request here is an `elements` read or a verb
+  on a control, names the binding's `target_id` (the session stamps it), and
+  captures nothing. A window whose controls stop answering (the helper's
+  `ax_binding_unavailable`: the Accessibility grant withdrawn, or the app not
+  responding) ends the task `:controls_unreachable` and leaves control on:
+  the same window works again once they answer.
+
   **One deadline.** 12 seconds from admission, or the parent's deadline when
   that comes first (`:deadline_ms` in the scope's handle, on the same clock).
   It is passed down with every request, with its clock
@@ -72,12 +80,16 @@ defmodule FermixCore.ComputerTask.Executor do
   generation:}` and an optional `:deadline_ms`. The result is the outcome,
   the plan and choices it renders with (`Outcome.render/3`), counts for the
   trace (requests read and written, refused, goals verified, Stops met, and
-  the time spent reading and writing, on the injected clock) and the scope
-  session's `cua_…` lifecycle id, when the request reached it.
+  the time spent reading and writing, on the injected clock), the scope
+  session's `cua_…` lifecycle id, when the request reached it, and, for a
+  task that ended `:helper_failed` on a helper's refusal, its code
+  (`helper_code`, one `Compux.Protocol.refusals/0` names): a fixed word,
+  never the refusal's detail, which can name the window.
   """
 
   require Logger
 
+  alias Compux.Protocol
   alias FermixCore.Computers.Remote
   alias FermixCore.ComputerTask.Choice
   alias FermixCore.ComputerTask.Operation
@@ -129,7 +141,8 @@ defmodule FermixCore.ComputerTask.Executor do
           stats: stats(),
           cu_session: String.t() | nil,
           planner: Planning.planner() | nil,
-          planner_ms: integer() | nil
+          planner_ms: integer() | nil,
+          helper_code: String.t() | nil
         }
 
   @doc "The admission deadline, in milliseconds, when the parent's is later."
@@ -183,6 +196,7 @@ defmodule FermixCore.ComputerTask.Executor do
       planner_seams: Keyword.get(opts, :planner, []),
       planner: nil,
       planner_ms: nil,
+      helper_code: nil,
       now: now,
       deadline: deadline(now.(), handle),
       handle: handle,
@@ -223,7 +237,8 @@ defmodule FermixCore.ComputerTask.Executor do
       stats: task.stats,
       cu_session: task.cu_session,
       planner: task.planner,
-      planner_ms: task.planner_ms
+      planner_ms: task.planner_ms,
+      helper_code: task.helper_code
     }
   end
 
@@ -671,8 +686,17 @@ defmodule FermixCore.ComputerTask.Executor do
 
   defp halt_at(task, cause, dispatch, at, failure) do
     reason = fitted(cause, dispatch, at)
+    task = %{task | helper_code: helper_code(reason, failure)}
     {:halt, task, halted(task, reason, unresolved: at, detail: detail(reason, failure))}
   end
+
+  # The helper's code behind a task that ended `:helper_failed`, for the trace
+  # to count by: a word protocol 13 names, never its detail.
+  defp helper_code(:helper_failed, {:action_failed, %{code: code}}) when is_binary(code) do
+    if code in Protocol.refusals(), do: code
+  end
+
+  defp helper_code(_reason, _failure), do: nil
 
   # What a failed request means for the task, and whether its input may have
   # gone out. A refusal before the helper sent nothing; a request under way
@@ -721,6 +745,7 @@ defmodule FermixCore.ComputerTask.Executor do
   defp refused_by_helper(code) when code in ["paused", "cancelled"], do: :stopped
   defp refused_by_helper("ax_timed_out"), do: :not_verified
   defp refused_by_helper("target_" <> _kind), do: :target_lost
+  defp refused_by_helper("ax_binding_unavailable"), do: :controls_unreachable
   defp refused_by_helper(_code), do: :helper_failed
 
   # Once input may have gone out, a code that refuses a control before input

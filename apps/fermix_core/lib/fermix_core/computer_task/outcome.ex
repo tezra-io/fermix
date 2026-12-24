@@ -54,7 +54,10 @@ defmodule FermixCore.ComputerTask.Outcome do
   `:unsupported_verb`, `:partial_dispatch`, and `:ambiguous` with `matches`.
   Found acting on the request: `:dialog_opened` (a dialog or menu appeared),
   `:target_lost`, `:stopped`, `:timeout`, `:helper_failed`,
-  `:budget_exhausted`, `:incomplete_view`. Found by the final check:
+  `:budget_exhausted`, `:incomplete_view`, and `:controls_unreachable` (the
+  window's controls stopped answering: the Accessibility grant withdrawn, or
+  the app not responding; the same window works again once they answer).
+  Found by the final check:
   `:not_held`. A reason found while acting is reported `:partial` once a goal
   is done.
 
@@ -106,6 +109,7 @@ defmodule FermixCore.ComputerTask.Outcome do
     stopped: :stopped,
     timeout: :failed,
     helper_failed: :failed,
+    controls_unreachable: :failed,
     budget_exhausted: :failed,
     not_held: :partial,
     planner_unavailable: :blocked,
@@ -152,6 +156,7 @@ defmodule FermixCore.ComputerTask.Outcome do
     :stopped,
     :timeout,
     :helper_failed,
+    :controls_unreachable,
     :budget_exhausted,
     :not_held
   ]
@@ -210,6 +215,7 @@ defmodule FermixCore.ComputerTask.Outcome do
           | :stopped
           | :timeout
           | :helper_failed
+          | :controls_unreachable
           | :budget_exhausted
           | :not_held
           | :planner_unavailable
@@ -777,6 +783,10 @@ defmodule FermixCore.ComputerTask.Outcome do
 
   defp request_fault(:helper_failed),
     do: "Something went wrong controlling the window, so I stopped."
+
+  # PROVISIONAL (M119 P13): the owner authors this wording.
+  defp request_fault(:controls_unreachable),
+    do: "The window's controls stopped answering, so I stopped."
 
   defp request_fault(:budget_exhausted), do: "I ran out of steps for this request, so I stopped."
 

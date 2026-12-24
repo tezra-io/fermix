@@ -159,7 +159,7 @@ defmodule FermixCore.Computers.Capabilities.Screen do
     server = seats(context)
 
     case Seat.acquire(server, seat) do
-      {:ok, held} -> step(request, held, {server, seat})
+      {:ok, held} -> step(in_this_protocol(request), held, {server, seat})
       {:error, :stopped} -> {:refused, :stopped_here, @stopped_sentence}
       {:error, :ended} -> {:refused, :unavailable, @ended_sentence}
       {:error, {:busy, _since}} -> {:refused, :busy, @busy_sentence}
@@ -254,6 +254,19 @@ defmodule FermixCore.Computers.Capabilities.Screen do
   defp seats(context), do: Map.get(context, :screen_seat, Seat.name())
 
   # -- a step ------------------------------------------------------------------
+
+  # A server older than this computer (`Computers.Versions`' `:ahead`: this
+  # computer speaks the server's versions) names no `mode` on `select_target`:
+  # its helper protocol (12) had one binding, the visual one, which this
+  # computer's helper (protocol 13) refuses unnamed. That selection is named
+  # `"visual"` here, what it always meant; every other request goes as the
+  # server shaped it. A version-boundary translation with a stated contract,
+  # not a second path: a request that names its mode is never changed.
+  defp in_this_protocol(%{"action" => "select_target"} = request)
+       when not is_map_key(request, "mode"),
+       do: Map.put(request, "mode", "visual")
+
+  defp in_this_protocol(request), do: request
 
   # A target id rides every request that acts inside a bound window, which is
   # all the courtesy step needs of the session's binding.

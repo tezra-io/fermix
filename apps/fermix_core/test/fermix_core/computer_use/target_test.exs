@@ -11,7 +11,9 @@ defmodule FermixCore.ComputerUse.TargetTest do
 
   alias Compux.Protocol
   alias FermixCore.ComputerUse.ActionWorker
+  alias FermixCore.ComputerUse.CaptureHealth
   alias FermixCore.ComputerUse.Config
+  alias FermixCore.ComputerUse.Primitive
   alias FermixCore.ComputerUse.Session
   alias FermixTestSupport.ComputerUseObservations
   alias FermixTestSupport.ComputerUseReceipts
@@ -33,7 +35,8 @@ defmodule FermixCore.ComputerUse.TargetTest do
          front_is_target: Keyword.get(opts, :front_is_target),
          reached_idle: Keyword.get(opts, :reached_idle, true),
          children: Keyword.get(opts, :children),
-         refuse: Keyword.get(opts, :refuse)
+         refuse: Keyword.get(opts, :refuse),
+         target_mode: Keyword.get(opts, :target_mode, :as_asked)
        }}
     end
 
@@ -63,7 +66,10 @@ defmodule FermixCore.ComputerUse.TargetTest do
     end
 
     @impl true
-    def stop(_state), do: :ok
+    def stop(%{test_pid: pid}) do
+      send(pid, :driver_stop)
+      :ok
+    end
 
     defp response(state, %{"action" => "idle_ms"}) do
       %{"ok" => true, "idle_ms" => state.idle_ms}
@@ -73,7 +79,7 @@ defmodule FermixCore.ComputerUse.TargetTest do
     defp response(state, %{"action" => "wait_for_idle"}),
       do: %{"ok" => true, "idle" => state.reached_idle}
 
-    defp response(state, %{"action" => "select_target"}) do
+    defp response(state, %{"action" => "select_target"} = request) do
       %{
         "ok" => true,
         "target_id" => "t1",
@@ -81,6 +87,7 @@ defmodule FermixCore.ComputerUse.TargetTest do
         "window_id" => 7,
         "app" => "Fixture",
         "title" => "Fixture window",
+        "identity" => nil,
         "methods" => ["foreground_hid", "ax"],
         "ax_binding" => "bound",
         "observation_id" => "obs-target",
@@ -91,6 +98,7 @@ defmodule FermixCore.ComputerUse.TargetTest do
         "height" => 80
       }
       |> put_children(state.children)
+      |> put_target_mode(state.target_mode, request)
     end
 
     defp response(_state, %{"action" => "release_target"}),
@@ -118,6 +126,12 @@ defmodule FermixCore.ComputerUse.TargetTest do
 
     defp put_children(response, nil), do: response
     defp put_children(response, children), do: Map.put(response, "children", children)
+
+    defp put_target_mode(response, :as_asked, request),
+      do: Map.put(response, "target_mode", request["mode"])
+
+    defp put_target_mode(response, :none, _request), do: response
+    defp put_target_mode(response, mode, _request), do: Map.put(response, "target_mode", mode)
   end
 
   setup do
@@ -127,9 +141,14 @@ defmodule FermixCore.ComputerUse.TargetTest do
     :ok
   end
 
-  @capable %{"targets" => true, "indicator" => "present"}
+  @capable %{
+    "targets" => true,
+    "target_modes" => ["semantic", "visual"],
+    "indicator" => "present"
+  }
 
   defp start_session(opts \\ []) do
+    {session_opts, opts} = Keyword.split(opts, [:computer, :scope])
     driver_opts = Keyword.merge([test_pid: self(), capabilities: @capable], opts)
 
     start_supervised!(
@@ -139,7 +158,7 @@ defmodule FermixCore.ComputerUse.TargetTest do
          driver: {TargetDriver, driver_opts},
          origin: :interactive,
          session_id: "cua_target_#{System.unique_integer([:positive])}"
-       ]},
+       ] ++ session_opts},
       id: {:target_session, System.unique_integer([:positive])}
     )
   end
@@ -165,6 +184,51 @@ defmodule FermixCore.ComputerUse.TargetTest do
       assert result.summary =~ "Image obs-target"
       assert result.image.mime_type == "image/png"
       assert result.target_kind == "window"
+    end
+
+    # compux protocol 13 makes the mode a binding's, named at every selection:
+    # the model-driven tool binds visual, as it always has, whatever mode a
+    # request names, and lists windows as it always has.
+    test "binds visual, whatever mode a request names" do
+      session = start_session()
+
+      {request, {:ok, _result}} = run(session, %{"action" => "select_target", "window_id" => 7})
+      assert request["mode"] == "visual"
+      assert_received {:driver_execute, %{"action" => "select_target", "mode" => "visual"}}
+
+      {request, {:ok, _result}} =
+        run(session, %{"action" => "select_target", "window_id" => 7, "mode" => "semantic"})
+
+      assert request["mode"] == "visual"
+
+      {request, {:ok, _result}} = run(session, %{"action" => "windows", "mode" => "semantic"})
+      refute Map.has_key?(request, "mode")
+    end
+
+    # The mode a session asks for is what its promises rest on (a scope captures
+    # nothing of a window bound semantic), so a helper that answers with another
+    # mode, or none, has broken the contract: the caller gets the fault, nothing
+    # is bound, and the session stops with its helper, as for a missing receipt.
+    test "a window bound in another mode than asked is a protocol fault, and nothing is bound" do
+      for {answered, fault} <- [
+            {"semantic", :target_mode_mismatch},
+            {:none, :target_mode_missing}
+          ] do
+        session = start_session(target_mode: answered)
+        ref = Process.monitor(session)
+
+        log =
+          ExUnit.CaptureLog.capture_log(fn ->
+            {request, reply} = run(session, %{"action" => "select_target", "window_id" => 7})
+            assert request["mode"] == "visual"
+            assert {:error, {:protocol_error, ^fault}} = reply
+            assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :protocol_error}}
+          end)
+
+        assert_receive :driver_stop
+        assert log =~ "did not bind the window in the mode asked (#{fault})"
+        refute log =~ "Fixture"
+      end
     end
 
     test "every action that acts inside one window carries its id, and `windows` does not" do
@@ -204,6 +268,70 @@ defmodule FermixCore.ComputerUse.TargetTest do
       assert result.summary =~ "has opened 1 other window(s) since you bound this one"
       assert result.summary =~ ~s(window 9: Notes "Save sheet")
       assert result.summary =~ "Nothing follows them for you"
+    end
+  end
+
+  # A linked computer behind this server (`Computers.Versions`' `:behind`,
+  # served as current) may still run a protocol-12 helper: it ignores `mode`,
+  # binds visual as it always did and names no `target_mode`. On a linked
+  # computer that reply is its visual binding; a semantic selection that names
+  # no mode is still a fault there, as a visual one is on this machine.
+  describe "a linked computer's protocol-12 helper" do
+    @computer %{device_id: "device-loft", name: "loft Mac"}
+
+    test "binds visual with no target_mode, and the window is bound" do
+      session = start_session(computer: @computer, target_mode: :none)
+
+      {request, {:ok, result}} = run(session, %{"action" => "select_target", "window_id" => 7})
+      assert request["mode"] == "visual"
+      assert result.target_kind == "window"
+
+      {request, {:ok, _}} = run(session, %{"action" => "screenshot"})
+      assert request["target_id"] == "t1"
+    end
+
+    # A linked computer's picture is its own helper's capture, never this
+    # machine's: only a capture here counts as this machine's capture health,
+    # the global breaker only a success clears (`CaptureHealth`), started here
+    # under its own name as the tree would and ended with the test.
+    test "its picture is not this machine's capture health; a picture taken here is" do
+      start_supervised!(CaptureHealth)
+      :ok = CaptureHealth.record_wedge(:first)
+      :ok = CaptureHealth.record_wedge(:second)
+      assert {:error, {:capture_wedged, _retry}} = CaptureHealth.status()
+
+      linked = start_session(computer: @computer)
+      {_request, {:ok, %{image: _}}} = run(linked, %{"action" => "screenshot"})
+      assert {:error, {:capture_wedged, _retry}} = CaptureHealth.status()
+
+      here = start_session()
+      {_request, {:ok, %{image: _}}} = run(here, %{"action" => "screenshot"})
+      assert CaptureHealth.status() == :ok
+    end
+
+    test "a semantic selection with no target_mode is a protocol fault there too" do
+      session =
+        start_session(
+          computer: @computer,
+          scope: %{key: "scope-loft-7", owner: self()},
+          target_mode: :none
+        )
+
+      ref = Process.monitor(session)
+      :ok = Session.name_turn(session, "turn-loft-7")
+      select = %{"action" => "select_target", "window_id" => 7}
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          {:executed, request, reply} =
+            Primitive.run(session, select, %{session_id: "turn-loft-7"})
+
+          assert request["mode"] == "semantic"
+          assert {:error, {:protocol_error, :target_mode_missing}} = reply
+          assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :protocol_error}}
+        end)
+
+      assert log =~ "did not bind the window in the mode asked (target_mode_missing)"
     end
   end
 

@@ -60,9 +60,13 @@ defmodule FermixCore.ComputerUse.Background do
   # surface leaking out the back.
   # `capture_unavailable` is not among them: the desktop's own capture on Linux
   # answers it too, so the tool picks its sentence by whether a window can be bound.
+  # The last two are a semantic binding's (compux protocol 13): what needs a
+  # picture of a window bound by its controls alone, and a session that binds no
+  # window that way.
   @codes ~w(target_unavailable target_minimized target_obstructed ax_binding_unavailable
             control_surface_unavailable capture_budget_exceeded
-            screen_recording_not_granted target_binding_unavailable)
+            screen_recording_not_granted target_binding_unavailable
+            visual_binding_required semantic_binding_unavailable)
 
   @doc "The helper codes whose sentences belong to this surface."
   @spec codes() :: [String.t()]
@@ -115,6 +119,18 @@ defmodule FermixCore.ComputerUse.Background do
   @spec available?(map()) :: boolean()
   def available?(capabilities) when is_map(capabilities) do
     capabilities.targets? and capabilities.indicator == :present
+  end
+
+  @doc """
+  Whether the installed helper can bind a window by its controls alone, with
+  nothing of it captured (compux protocol 13): it can carry a bound target
+  (`available?/1`), and its `hello` lists `"semantic"` among its
+  `target_modes`. X11, and a macOS without the private function that names
+  an accessibility window's window, bind visual only.
+  """
+  @spec semantic?(map()) :: boolean()
+  def semantic?(capabilities) when is_map(capabilities) do
+    available?(capabilities) and "semantic" in capabilities.target_modes
   end
 
   @doc """

@@ -100,6 +100,7 @@ defmodule FermixCore.Tools.ComputerTaskTest do
       assert meta.ct_last_dispatch == :sent
       assert meta.ct_planner == "matcher"
       refute Map.has_key?(meta, :ct_planner_ms)
+      refute Map.has_key?(meta, :ct_helper_code)
 
       # No content: no instruction, label, candidate, id from the window, or
       # image, whatever the capture posture. The ids minted for the run are
@@ -115,6 +116,38 @@ defmodule FermixCore.Tools.ComputerTaskTest do
       for word <- ["Layout", "Grid", "Guides", "WindowControlFixture", "t-1", "e1"] do
         refute rendered =~ word, "the exec row carries #{inspect(word)}"
       end
+    end
+
+    # A refusal with no reason of its own is counted by the helper's code, a
+    # fixed protocol word; its detail, which names the window, stays out.
+    test "a helper's refusal with no reason of its own names its code, never its detail", ctx do
+      id = "voice_delegation_#{System.unique_integer([:positive])}"
+      TelemetryCapture.attach([[:fermix, :tool, :exec]], session_id: id)
+      :ok = SessionManager.name_turn(@scope, id)
+
+      Double.script(ctx.world, fn
+        %{"action" => "toggle"} = request, _n ->
+          {:reply, Double.refusal(ctx.world, "control_surface_unavailable", request)}
+
+        _request, _n ->
+          :default
+      end)
+
+      context = turn(id, %{computer_task_scope: %{scope: @scope, generation: ctx.generation}})
+
+      assert {:ok, %{success: false} = result} =
+               Capability.execute(
+                 ComputerTask.capability(),
+                 %{"instruction" => "turn off Sidebar"},
+                 context
+               )
+
+      assert result.computer_task.reason == :helper_failed
+      assert_receive {:telemetry, [:fermix, :tool, :exec], _, %{tool: "computer_task"} = meta}
+      assert meta.ct_reason == :helper_failed
+      assert meta.ct_helper_code == "control_surface_unavailable"
+      refute inspect(meta) =~ "WindowControlFixture"
+      refute_received {:telemetry, [:fermix, :tool, :exec], _, _}
     end
 
     test "a turn with no scope handle is refused, with its one exec event", _ctx do

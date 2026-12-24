@@ -1803,12 +1803,14 @@ defmodule FermixCore.Tools.ComputerUse do
   # whose detail is the cause: how many applications claim the active window,
   # which key state is on, why this desktop's pixel route is refused, and why a
   # capture could not serve (a bound window not yet proven its own, the desktop's
-  # screen-sharing service), why a reference cannot be used, and why a bound window
-  # cannot be.
+  # screen-sharing service), why a reference cannot be used, why a bound window
+  # cannot be, and what needed a picture of a window bound by its controls alone or
+  # why no window can be bound that way.
   @detailed_codes ~w(point_outside_observation capture_geometry_mismatch ax_timed_out
                      ax_action_failed target_obstructed scope_not_found toolkit_accessibility_off
                      invalid_argument no_active_window keyboard_not_neutral pixels_unavailable
-                     capture_unavailable stale_element target_unavailable)
+                     capture_unavailable stale_element target_unavailable
+                     visual_binding_required semantic_binding_unavailable)
 
   # The codes the capture behind a check can answer once the input has gone out,
   # each with a sentence true after it: the display's geometry, a capture that
@@ -2484,6 +2486,23 @@ defmodule FermixCore.Tools.ComputerUse do
     "this action was not sent: the window you bound is too large to hold pictures of within " <>
       "the memory this helper allows itself, so nothing was captured. Retrying will not help. " <>
       "Ask the user to make the window smaller, or `select_target` a smaller one."
+  end
+
+  # compux protocol 13: a window bound by its controls alone gives no picture,
+  # point or pointer. This tool binds every window with its picture, so either
+  # code means the binding is not the one it made; binding again makes it so.
+  defp background_code_message("visual_binding_required") do
+    "this action was not sent: the window is bound by its controls alone, so nothing that " <>
+      "needs its picture, a point in it or the pointer and keys can be done there; the detail " <>
+      "below says what needed one. Work by control — take `elements` and `press` or " <>
+      "`set_value` a control — or `select_target` the window again, which binds it with its " <>
+      "picture."
+  end
+
+  defp background_code_message("semantic_binding_unavailable") do
+    "this action was not sent: the computer-use helper cannot bind a window by its controls " <>
+      "alone on this computer, as the detail below says. `select_target` the window again, " <>
+      "which binds it with its picture."
   end
 
   # The two codes whose sentence cannot be read off the code alone.

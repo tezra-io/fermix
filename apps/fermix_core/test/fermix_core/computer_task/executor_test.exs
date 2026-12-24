@@ -24,6 +24,7 @@ defmodule FermixCore.ComputerTask.ExecutorTest do
   alias FermixCore.ComputerUse.SessionManager
   alias FermixCore.ComputerUse.Supervisor, as: CuSupervisor
   alias FermixCore.ComputerUse.TaskDeadline
+  alias FermixCore.ComputerUse.WindowPicker
   alias FermixCore.Realtime.HandedOverCalls
   alias FermixTestSupport.WindowControlDouble, as: Double
 
@@ -187,6 +188,41 @@ defmodule FermixCore.ComputerTask.ExecutorTest do
     end
   end
 
+  # M119 section 11 change 6: only a semantic binding can promise zero local
+  # captures, and they are counted from window discovery through release. The
+  # world logs every request since the setup's bind, so the count covers the
+  # bind, a fresh list of windows, the task and the scope's end.
+  describe "a semantic task" do
+    test "captures nothing from discovery to release, and names its binding in every request",
+         ctx do
+      assert {:ok, [_fixture]} = WindowPicker.list(driver: Double.driver(ctx.world))
+      result = task(ctx, "Open Layout, turn on Grid and show Guides.")
+      assert %Outcome{status: :verified} = result.outcome
+      :ok = SessionManager.end_scope(@scope)
+
+      sent = Double.requests(ctx.world)
+      assert Double.captures(ctx.world) == 0
+
+      for request <- sent do
+        refute request["action"] in ~w(screenshot wait_for_change inspect), inspect(request)
+        refute request["check"] in ["image", %{"kind" => "image"}], inspect(request)
+        refute Map.has_key?(request, "region"), inspect(request)
+      end
+
+      discovery = Enum.filter(sent, &(&1["action"] in ~w(windows select_target)))
+      assert Enum.map(discovery, & &1["action"]) == ~w(windows select_target windows)
+
+      for request <- discovery do
+        assert request["mode"] == "semantic"
+        refute Map.has_key?(request, "display")
+      end
+
+      work = Enum.filter(sent, &(&1["action"] in ~w(elements expand toggle)))
+      assert length(work) == 7
+      assert Enum.all?(work, &(&1["target_id"] == "t-1"))
+    end
+  end
+
   describe "resolving a goal" do
     test "a control that vanished after its parent expanded is not found, never guessed", ctx do
       Double.set(ctx.world, :rulers, :shown, :never)
@@ -342,6 +378,96 @@ defmodule FermixCore.ComputerTask.ExecutorTest do
 
       assert %Outcome{status: :failed, reason: :partial_dispatch, last_dispatch: :partial} =
                result.outcome
+    end
+  end
+
+  # A semantic binding's controls that stop answering (compux
+  # `ax_binding_unavailable`: the Accessibility grant withdrawn, or the app not
+  # responding) end the task under a reason of its own, in Fermix's words: the
+  # helper's detail names the window and reaches no reply. The same window
+  # works again once they answer.
+  describe "controls that stop answering" do
+    test "end the task in Fermix's words, and the same window works again after", ctx do
+      Double.script(ctx.world, fn
+        %{"action" => "elements"} = request, 2 ->
+          {:reply, Double.refusal(ctx.world, "ax_binding_unavailable", request)}
+
+        _request, _n ->
+          :default
+      end)
+
+      result = task(ctx, "turn off Sidebar")
+
+      assert %Outcome{
+               status: :failed,
+               reason: :controls_unreachable,
+               unresolved: 1,
+               last_dispatch: :not_sent,
+               any_input: false,
+               words: nil
+             } = result.outcome
+
+      assert said(result) ==
+               "The window's controls stopped answering, so I stopped. I didn't change anything."
+
+      assert result.helper_code == nil
+      assert Double.state(ctx.world, :sidebar)
+
+      again = task(ctx, "turn off Sidebar")
+      assert %Outcome{status: :verified} = again.outcome
+      refute Double.state(ctx.world, :sidebar)
+    end
+
+    test "a verb they refuse sends nothing and ends the task the same way", ctx do
+      Double.script(ctx.world, fn
+        %{"action" => "toggle"} = request, _n ->
+          {:reply, Double.refusal(ctx.world, "ax_binding_unavailable", request)}
+
+        _request, _n ->
+          :default
+      end)
+
+      result = task(ctx, "turn off Sidebar")
+
+      assert %Outcome{reason: :controls_unreachable, last_dispatch: :not_sent, any_input: false} =
+               result.outcome
+
+      refute said(result) =~ "Window Control Fixture"
+      assert Double.state(ctx.world, :sidebar)
+    end
+  end
+
+  # A helper's refusal with no reason of its own is `helper_failed`; the trace
+  # counts that bucket by the helper's code, a fixed protocol word, and the
+  # reply never carries the refusal's detail, which names the window.
+  describe "a refusal with no reason of its own" do
+    test "names its code for the trace, never its detail", ctx do
+      Double.script(ctx.world, fn
+        %{"action" => "toggle"} = request, 1 ->
+          {:reply, Double.refusal(ctx.world, "control_surface_unavailable", request)}
+
+        %{"action" => "toggle"}, _n ->
+          {:reply,
+           {:error,
+            {:action_failed,
+             %{"ok" => false, "error" => "made_up_code", "receipt" => %{"dispatch" => "not_sent"}}}}}
+
+        _request, _n ->
+          :default
+      end)
+
+      result = task(ctx, "turn off Sidebar")
+
+      assert %Outcome{status: :failed, reason: :helper_failed, words: nil} = result.outcome
+      assert result.helper_code == "control_surface_unavailable"
+
+      assert said(result) ==
+               "Something went wrong controlling the window, so I stopped. I didn't change " <>
+                 "anything."
+
+      unnamed = task(ctx, "turn off Sidebar")
+      assert unnamed.outcome.reason == :helper_failed
+      assert unnamed.helper_code == nil
     end
   end
 

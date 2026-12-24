@@ -12,8 +12,10 @@ defmodule FermixCore.ComputerTask.SurfacePolicy do
   compux's `select_target` reply, the window server's owner name), compared
   exactly: feed `for_target/1` the reply itself, not a label made from it.
   That is no signed identity: it is evidence enough for the disposable fixture
-  and for nothing else, which is why no real app is listed until the paired
-  compux change that reports the owning application lands (design step 5).
+  and for nothing else. The paired compux change has landed (protocol 13: the
+  `identity` a window's process proves, on `windows` rows and the selection),
+  but no policy matches on it yet, so no real app is listed until one does
+  (design step 5).
 
   **The window's title.** The title never picks a policy. It does reach the
   paths: the helper carries the walk root's own label, the window's title, as

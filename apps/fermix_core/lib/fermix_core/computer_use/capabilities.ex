@@ -31,6 +31,7 @@ defmodule FermixCore.ComputerUse.Capabilities do
           input_methods: [String.t()],
           capture_methods: [String.t()],
           targets?: boolean(),
+          target_modes: [String.t()],
           indicator: :present | :missing | :unknown
         }
 
@@ -60,7 +61,10 @@ defmodule FermixCore.ComputerUse.Capabilities do
   Takes the whole identity map (the reply's own shape), because `capabilities` is
   a key of it and a reply that carries none is a helper that advertises none.
   `actions` sits beside it on the reply: the model-facing verbs this build has,
-  which the tool's schema is built from (M86 F1).
+  which the tool's schema is built from (M86 F1). `target_modes` are the modes
+  `select_target` binds a window in on this session (compux protocol 13):
+  `["semantic", "visual"]` on macOS, `["visual"]` on X11 and on a macOS
+  without the private window-id function, `[]` where no window is bound.
   """
   @spec from_identity(map()) :: t()
   def from_identity(identity) when is_map(identity) do
@@ -71,6 +75,7 @@ defmodule FermixCore.ComputerUse.Capabilities do
       input_methods: strings(capabilities["input_methods"]),
       capture_methods: strings(capabilities["capture_methods"]),
       targets?: capabilities["targets"] == true,
+      target_modes: strings(capabilities["target_modes"]),
       indicator: indicator(capabilities["indicator"])
     }
   end
@@ -90,6 +95,7 @@ defmodule FermixCore.ComputerUse.Capabilities do
       input_methods: [],
       capture_methods: [],
       targets?: false,
+      target_modes: [],
       indicator: :unknown
     }
 

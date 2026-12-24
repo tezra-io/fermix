@@ -319,13 +319,13 @@
               },
               "app": { "type": "string", "description": "The window's app, as the helper names it." },
               "title": { "type": "string", "description": "The window's title, empty when it has none. Titles can name private documents: a client keeps them in memory while it shows the list and writes them nowhere." },
-              "bundle_id": { "type": "string", "description": "Optional: the app's bundle identifier, when the helper reports one. Today's helper reports none." }
+              "bundle_id": { "type": "string", "description": "Optional: the app's bundle identifier. The helper reports the identity a window's process proves, but the daemon does not forward it yet, so none is sent today." }
             }
           }
         },
         "reason": {
           "enum": ["ended", "window_gone", "app_not_approved", "busy", "window_closed", "stopped", "computer_use_off", "helper_unavailable", "screen_recording_missing"],
-          "description": "Why no list could be read: screen_recording_missing, the helper cannot read window titles without Screen Recording; helper_unavailable, the helper is not running, did not answer in time or cannot bind a window with its badge on screen; computer_use_off, Computer Use was turned off, or to look only, during the call; app_not_approved, this build lets Fermix control no app. The set is closed, but a client treats a reason it does not know as helper_unavailable."
+          "description": "Why no list could be read: screen_recording_missing, the helper cannot read window titles without Screen Recording; helper_unavailable, the helper is not running, did not answer in time or cannot bind a window by its controls alone with its badge on screen; computer_use_off, Computer Use was turned off, or to look only, during the call; app_not_approved, this build lets Fermix control no app. The set is closed, but a client treats a reason it does not know as helper_unavailable."
         }
       }
     },
@@ -406,7 +406,7 @@
         },
         "window_control": {
           "const": true,
-          "description": "v7, task engines (openai_live, xai_realtime) only: the call offers window control, so a client shows its window picker. Present only on the Mac's own call whose client_hello at version 7 or later said window_control: true, with Computer Use on and not looking only, a build that lets Fermix control some app, and a helper that can bind a window with its badge on screen, on macOS. Decided once for the call; absent otherwise."
+          "description": "v7, task engines (openai_live, xai_realtime) only: the call offers window control, so a client shows its window picker. Present only on the Mac's own call whose client_hello at version 7 or later said window_control: true, with Computer Use on and not looking only, a build that lets Fermix control some app, and a helper that can bind a window by its controls alone, with its badge on screen, on macOS. Decided once for the call; absent otherwise."
         }
       }
     },

@@ -252,7 +252,9 @@ offers window control, and nothing otherwise. The daemon decides it once, as
 from the Mac that runs the daemon, whose `client_hello` at version 7 or
 later said `window_control: true`; Computer Use on and not limited to
 looking; a build that lets Fermix control some app; and a helper that can
-bind a window with its badge on screen, on macOS. **A client shows its
+bind a window by its controls alone, with its badge on screen, on macOS (a
+helper that binds a window only with its picture is never offered it, since
+control captures nothing of the window). **A client shows its
 window picker only when `call_ready` carries `window_control: true`.** A
 bridged call, a phone's and an accessory's are never offered it.
 
@@ -267,12 +269,13 @@ bridged call, a phone's and an accessory's are never offered it.
 The client's `window_list` has no fields. The daemon reads the open windows
 afresh for each one and answers with exactly one `window_list`: `windows`,
 the windows of the apps Fermix may control in this build, front to back,
-Fermix's own left out, at most 40, from one display; or a `reason` no list
+Fermix's own left out, at most 40, from every display; or a `reason` no list
 could be read. An empty `windows` is a list with nothing in it. Each window's
 `id` is a string of at most 32 bytes, good for that list alone: a later list
 gives every window a new one, and no id from another call picks a window in
 this one. `bundle_id`, optional, is the app's bundle
-identifier when the helper reports one; today's reports none. Titles can name
+identifier. The helper reports the identity a window's process proves, but
+the daemon does not forward it yet, so no list carries one today. Titles can name
 private documents: the daemon writes them to no log, trace, record or
 telemetry, and a client keeps them in memory while it shows the list.
 

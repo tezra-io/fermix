@@ -1001,6 +1001,30 @@ defmodule FermixOpik.TraceFileTest do
     refute Map.has_key?(meta, :label)
   end
 
+  # M119 P13: a task that ended `helper_failed` names the helper's code, a
+  # fixed protocol word, so the vague bucket can be counted by cause; the
+  # helper's detail, which names the window, is never a field.
+  test "a helper_failed computer_task exec keeps the helper's code and drops its detail" do
+    row = %{
+      "tool" => "computer_task",
+      "success" => false,
+      "duration_ms" => 40,
+      "session_id" => "voice_delegation_8",
+      "dispatched_by" => "engine",
+      "ct_status" => "failed",
+      "ct_reason" => "helper_failed",
+      "ct_helper_code" => "control_surface_unavailable",
+      "detail" => "Quillbox — Draft 12 has no badge"
+    }
+
+    assert {[:fermix, :tool, :exec], %{duration_ms: 40}, meta} =
+             TraceFile.normalize("tool_exec", row)
+
+    assert meta.ct_reason == "helper_failed"
+    assert meta.ct_helper_code == "control_surface_unavailable"
+    refute Map.has_key?(meta, :detail)
+  end
+
   # The atom/string seam, end to end: the live emitter sends `outcome: :performed`
   # and `Trace` writes it through Jason, so the row on disk holds a string and
   # replay hands the aggregation a string where live traffic handed it an atom.

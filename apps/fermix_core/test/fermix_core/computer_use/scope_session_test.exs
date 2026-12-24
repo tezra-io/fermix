@@ -91,9 +91,16 @@ defmodule FermixCore.ComputerUse.ScopeSessionTest do
     test "binds the chosen window by id from a fresh listing, keyed by the scope", ctx do
       assert {:ok, %{session: session, scope: @scope, generation: 1}} = open(ctx)
 
+      # Bound semantic (compux protocol 13, M119 section 11 change 6): listed
+      # from the window server alone and bound by its controls alone, so
+      # neither names a display.
       assert_receive {:double_request, "windows", windows}
       assert windows["fermix_turn"].session_id == @turn
-      assert_receive {:double_request, "select_target", %{"window_id" => 4242}}
+      assert windows["mode"] == "semantic"
+      refute Map.has_key?(windows, "display")
+      assert_receive {:double_request, "select_target", %{"window_id" => 4242} = select}
+      assert select["mode"] == "semantic"
+      refute Map.has_key?(select, "display")
 
       assert {:ok, ^session} = SessionManager.scope_session(@scope)
       assert {:ok, status} = Session.scope_status(session)

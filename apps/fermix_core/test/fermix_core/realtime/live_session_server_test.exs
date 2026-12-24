@@ -2059,7 +2059,9 @@ defmodule FermixCore.Realtime.LiveSessionServerTest do
       # runner must not answer an ask `helper_unavailable`.
       deps = [
         computer_use: fn -> Agent.get(computer_use, & &1) end,
-        binding: fn -> %{targets?: true, indicator: :present} end,
+        binding: fn ->
+          %{targets?: true, target_modes: ["semantic", "visual"], indicator: :present}
+        end,
         macos?: true,
         driver: WindowControlDouble.driver(world),
         list_deadline_ms: 3_600_000,

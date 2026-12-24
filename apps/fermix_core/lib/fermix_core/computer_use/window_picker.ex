@@ -7,7 +7,9 @@ defmodule FermixCore.ComputerUse.WindowPicker do
   **The list** (`list/1`) is a fresh read per ask from a helper spawned for
   it and stopped again, the way `Capabilities.read/1` and `Probe` read: its
   `probe` first, because a helper without Screen Recording cannot read window
-  titles, then its `windows`. Only read-only requests are sent. It holds the
+  titles, then its semantic `windows` (compux protocol 13), the listing a
+  semantic binding binds from: every display's windows, read from the window
+  server alone, nothing captured. Only read-only requests are sent. It holds the
   windows of the apps this build's surface policy admits
   (`SurfacePolicy.for_target/1`, the app decision 3), Fermix's own windows
   left out, front to back as the helper lists them, and at most 40, the
@@ -16,7 +18,12 @@ defmodule FermixCore.ComputerUse.WindowPicker do
   **The bind** (`bind/1`) is `SessionManager.ensure_scope/3` (its prechecks,
   a fresh listing, the window chosen by id) and then the surface policy on
   the app the helper says it bound, never on the list's word for it. A
-  window whose app the policy does not admit is let go at once.
+  window whose app the policy does not admit is let go at once. A window
+  whose controls do not answer (the helper's `ax_binding_unavailable`) is
+  `:helper_unavailable`, the wire having no word of its own for it, and its
+  code alone is logged, never the helper's words, which name the window. A
+  helper without Accessibility, the usual cause, is logged as the list reads
+  its `probe`.
 
   Each failure is one closed reason (`reasons/0`), the words the call's
   `Realtime.WindowControl` answers with. Window titles are returned to the
@@ -40,6 +47,8 @@ defmodule FermixCore.ComputerUse.WindowPicker do
   @request_ms 3_000
   # The app names Fermix's own windows carry: the Mac app and the helper.
   @own_apps ["Fermix", "Fermix Computer Use"]
+  # The listing a semantic binding binds from: no display named, none read.
+  @listing %{"action" => "windows", "mode" => "semantic"}
   # The helper's codes that say the chosen window is not there to bind.
   @gone_codes ["target_unavailable", "target_minimized"]
 
@@ -158,11 +167,23 @@ defmodule FermixCore.ComputerUse.WindowPicker do
   end
 
   defp read(driver, handle, policy) do
-    with :ok <- screen_recording(driver.execute(handle, %{"action" => "probe"})),
-         {:ok, rows} <- windows(driver.execute(handle, %{"action" => "windows"})) do
+    probe = driver.execute(handle, %{"action" => "probe"})
+    :ok = note_accessibility(probe)
+
+    with :ok <- screen_recording(probe),
+         {:ok, rows} <- windows(driver.execute(handle, @listing)) do
       {:ok, pickable(rows, policy)}
     end
   end
+
+  # A helper without Accessibility still lists windows, but reaches no window's
+  # controls, so a pick from this list is refused at the bind: said once per
+  # list, naming no window.
+  defp note_accessibility({:ok, %{"input_control" => false}}) do
+    Logger.warning("voice: the helper has no Accessibility, so no window's controls answer")
+  end
+
+  defp note_accessibility(_probe), do: :ok
 
   defp screen_recording({:ok, %{"screen_capture" => true}}), do: :ok
 

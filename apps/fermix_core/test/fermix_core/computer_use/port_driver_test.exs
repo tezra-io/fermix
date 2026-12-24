@@ -512,12 +512,18 @@ defmodule FermixCore.ComputerUse.PortDriverTest do
     {:ok, state} = PortDriver.start(binary_path: @fake)
 
     assert {:ok, reply} =
-             PortDriver.execute(state, %{"action" => "select_target", "window_id" => 7})
+             PortDriver.execute(state, %{
+               "action" => "select_target",
+               "window_id" => 7,
+               "mode" => "visual"
+             })
 
     assert reply["target_id"] == "t1"
     assert reply["target_generation"] == 1
     assert reply["window_id"] == 7
     assert reply["app"] == "Fixture"
+    assert reply["target_mode"] == "visual"
+    assert Map.has_key?(reply, "identity")
     assert reply["methods"] == ["foreground_hid", "ax"]
     assert reply["ax_binding"] == "bound"
     assert is_binary(reply["observation_id"])
@@ -538,7 +544,181 @@ defmodule FermixCore.ComputerUse.PortDriverTest do
     {:ok, state} = PortDriver.start(binary_path: @fake)
 
     assert {:error, {:action_failed, %{"error" => "invalid_argument"}}} =
-             PortDriver.execute(state, %{"action" => "select_target", "window_id" => "desktop"})
+             PortDriver.execute(state, %{
+               "action" => "select_target",
+               "window_id" => "desktop",
+               "mode" => "visual"
+             })
+
+    PortDriver.stop(state)
+  end
+
+  # Protocol 13 (compux PROTOCOL.md §10.2): the mode is named at every
+  # selection and taken nowhere else, and a semantic binding is the window's
+  # controls alone.
+  test "a select_target names its mode, and nothing else takes one" do
+    {:ok, state} = PortDriver.start(binary_path: @fake)
+
+    for request <- [
+          %{"action" => "select_target", "window_id" => 7},
+          %{"action" => "select_target", "window_id" => 7, "mode" => "pixels"},
+          %{"action" => "select_target", "window_id" => 7, "mode" => "semantic", "display" => 0},
+          %{"action" => "windows", "mode" => "semantic", "display" => 0}
+        ] do
+      assert {:error, {:action_failed, %{"error" => "invalid_argument"}}} =
+               PortDriver.execute(state, request),
+             inspect(request)
+    end
+
+    assert {:error, {:action_failed, %{"error" => "unknown_field"}}} =
+             PortDriver.execute(state, %{"action" => "screenshot", "mode" => "visual"})
+
+    PortDriver.stop(state)
+  end
+
+  test "a semantic binding captures nothing, and refuses what needs a picture" do
+    {:ok, state} = PortDriver.start(binary_path: @fake)
+
+    assert {:ok, %{"windows" => [row]} = listing} =
+             PortDriver.execute(state, %{"action" => "windows", "mode" => "semantic"})
+
+    refute Map.has_key?(listing, "observation_id")
+    refute Map.has_key?(row, "region")
+    assert Map.has_key?(row, "identity")
+
+    assert {:ok, bound} =
+             PortDriver.execute(state, %{
+               "action" => "select_target",
+               "window_id" => 7,
+               "mode" => "semantic"
+             })
+
+    assert %{"target_mode" => "semantic", "methods" => ["ax"], "children" => []} = bound
+    refute Map.has_key?(bound, "observation_id")
+
+    assert {:ok, %{"elements" => [first | _rest]} = controls} =
+             PortDriver.execute(state, %{"action" => "elements", "target_id" => "t1"})
+
+    assert controls["target_mode"] == "semantic"
+    refute Map.has_key?(first, "bounds")
+
+    # A refused look has no receipt; a refused action has one, with the mode.
+    assert {:error, {:action_failed, look}} =
+             PortDriver.execute(state, %{"action" => "screenshot", "target_id" => "t1"})
+
+    assert look["error"] == "visual_binding_required"
+    assert look["detail"] =~ "screenshot needs a picture of the window"
+    refute Map.has_key?(look, "receipt")
+
+    assert {:error, {:action_failed, keys}} =
+             PortDriver.execute(state, %{
+               "action" => "key",
+               "text" => "cmd+s",
+               "target_id" => "t1"
+             })
+
+    assert keys["error"] == "visual_binding_required"
+    assert keys["receipt"]["dispatch"] == "not_sent"
+    assert keys["receipt"]["target_mode"] == "semantic"
+
+    # `type` is served by reference, and still held to the check rules.
+    assert {:error, {:action_failed, %{"error" => "visual_binding_required"}}} =
+             PortDriver.execute(state, %{
+               "action" => "type",
+               "text" => "tide tables",
+               "element_ref" => "e2",
+               "observation_id" => controls["observation_id"],
+               "target_id" => "t1",
+               "check" => "image"
+             })
+
+    PortDriver.stop(state)
+  end
+
+  # Accessibility missing or withdrawn, or an app not answering: a semantic
+  # selection binds nothing, and a binding whose window stops answering refuses
+  # every request naming it, a look without a receipt and an action with one.
+  test "a semantic binding's controls that do not answer are ax_binding_unavailable" do
+    {:ok, unbound} =
+      PortDriver.start(binary_path: @fake, env: [{~c"FAKE_AX_BINDING", ~c"unavailable"}])
+
+    assert {:error, {:action_failed, refused}} =
+             PortDriver.execute(unbound, %{
+               "action" => "select_target",
+               "window_id" => 7,
+               "mode" => "semantic"
+             })
+
+    assert refused["error"] == "ax_binding_unavailable"
+    refute Map.has_key?(refused, "receipt")
+    PortDriver.stop(unbound)
+
+    {:ok, state} = PortDriver.start(binary_path: @fake, env: [{~c"FAKE_AX_WITHDRAWN", ~c"1"}])
+
+    assert {:ok, %{"target_id" => "t1"}} =
+             PortDriver.execute(state, %{
+               "action" => "select_target",
+               "window_id" => 7,
+               "mode" => "semantic"
+             })
+
+    assert {:error, {:action_failed, look}} =
+             PortDriver.execute(state, %{"action" => "elements", "target_id" => "t1"})
+
+    assert look["error"] == "ax_binding_unavailable"
+    refute Map.has_key?(look, "receipt")
+
+    assert {:error, {:action_failed, verb}} =
+             PortDriver.execute(state, %{
+               "action" => "press",
+               "element_ref" => "e1",
+               "observation_id" => "boot-fake-1",
+               "target_id" => "t1"
+             })
+
+    assert verb["error"] == "ax_binding_unavailable"
+    assert verb["receipt"]["target_mode"] == "semantic"
+
+    PortDriver.stop(state)
+  end
+
+  test "a helper that binds visual only refuses a semantic selection by name" do
+    {:ok, state} =
+      PortDriver.start(binary_path: @fake, env: [{~c"FAKE_TARGET_MODES", ~c"[\"visual\"]"}])
+
+    assert {:ok, identity} = PortDriver.execute(state, %{"action" => "hello"})
+    assert identity["capabilities"]["target_modes"] == ["visual"]
+
+    for request <- [
+          %{"action" => "select_target", "window_id" => 7, "mode" => "semantic"},
+          %{"action" => "windows", "mode" => "semantic"}
+        ] do
+      assert {:error, {:action_failed, %{"error" => "semantic_binding_unavailable"}}} =
+               PortDriver.execute(state, request)
+    end
+
+    assert {:ok, %{"target_mode" => "visual"}} =
+             PortDriver.execute(state, %{
+               "action" => "select_target",
+               "window_id" => 7,
+               "mode" => "visual"
+             })
+
+    PortDriver.stop(state)
+  end
+
+  test "a helper that binds no window refuses every mode as it always did" do
+    {:ok, state} = PortDriver.start(binary_path: @fake, env: [{~c"FAKE_NO_TARGETS", ~c"1"}])
+
+    for mode <- ["visual", "semantic"] do
+      assert {:error, {:action_failed, %{"error" => "target_binding_unavailable"}}} =
+               PortDriver.execute(state, %{
+                 "action" => "select_target",
+                 "window_id" => 7,
+                 "mode" => mode
+               }),
+             mode
+    end
 
     PortDriver.stop(state)
   end
@@ -597,6 +777,7 @@ defmodule FermixCore.ComputerUse.PortDriverTest do
     assert {:ok, identity} = PortDriver.execute(state, %{"action" => "hello"})
 
     assert identity["capabilities"]["targets"] == true
+    assert identity["capabilities"]["target_modes"] == ["semantic", "visual"]
     assert identity["capabilities"]["indicator"] == "present"
     assert identity["capabilities"]["capture_methods"] == ["display", "window"]
 

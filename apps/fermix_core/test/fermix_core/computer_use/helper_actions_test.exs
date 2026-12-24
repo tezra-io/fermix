@@ -44,6 +44,10 @@ defmodule FermixCore.ComputerUse.HelperActionsTest do
 
   @accessibility ~w(elements inspect press set_value)
 
+  # No window bound, and a macOS helper's binding (compux protocol 13).
+  @no_binding %{targets?: false, target_modes: [], indicator: :unknown}
+  @macos_binding %{targets?: true, target_modes: ["semantic", "visual"], indicator: :present}
+
   # What a helper's `hello` says, as the holder records it.
   defp reading(actions, input_methods \\ []),
     do: %{actions: actions, input_methods: input_methods}
@@ -79,39 +83,61 @@ defmodule FermixCore.ComputerUse.HelperActionsTest do
   end
 
   # M119: a call offers window control only where the helper says it can
-  # bind a window and show its indicator (`Background.available?/1`).
+  # bind a window semantic and show its indicator (`Background.semantic?/1`).
   describe "the window binding a helper reports" do
     test "is unknown, so no binding, before any helper has answered and with no holder" do
-      assert HelperActions.window_binding(:no_helper_actions_here) ==
-               %{targets?: false, indicator: :unknown}
+      assert HelperActions.window_binding(:no_helper_actions_here) == @no_binding
 
       holder = start_holder([])
-      assert HelperActions.window_binding(holder) == %{targets?: false, indicator: :unknown}
+      assert HelperActions.window_binding(holder) == @no_binding
       refute Background.available?(HelperActions.window_binding(holder))
+      refute Background.semantic?(HelperActions.window_binding(holder))
     end
 
     test "is what the latest session's helper said, and a reading without it changes nothing" do
       holder = start_holder([])
+      :ok = HelperActions.record(Map.merge(reading(Protocol.actions()), @macos_binding), holder)
 
-      :ok =
-        HelperActions.record(
-          Map.merge(reading(Protocol.actions()), %{targets?: true, indicator: :present}),
-          holder
-        )
-
-      assert HelperActions.window_binding(holder) == %{targets?: true, indicator: :present}
+      assert HelperActions.window_binding(holder) == @macos_binding
       assert Background.available?(HelperActions.window_binding(holder))
+      assert Background.semantic?(HelperActions.window_binding(holder))
 
       :ok = HelperActions.record(reading(Protocol.actions()), holder)
-      assert HelperActions.window_binding(holder) == %{targets?: true, indicator: :present}
+      assert HelperActions.window_binding(holder) == @macos_binding
 
       :ok =
         HelperActions.record(
-          Map.merge(reading(Protocol.actions()), %{targets?: true, indicator: :missing}),
+          Map.merge(reading(Protocol.actions()), %{@macos_binding | indicator: :missing}),
           holder
         )
 
       refute Background.available?(HelperActions.window_binding(holder))
+      refute Background.semantic?(HelperActions.window_binding(holder))
+    end
+
+    # compux protocol 13 (PROTOCOL.md §10.2): X11, and a macOS without the
+    # private window-id function, bind a window visual only.
+    test "a helper that binds a window visual only binds none semantic" do
+      holder = start_holder([])
+      visual_only = %{@macos_binding | target_modes: ["visual"]}
+      :ok = HelperActions.record(Map.merge(reading(Protocol.actions()), visual_only), holder)
+
+      assert HelperActions.window_binding(holder) == visual_only
+      assert Background.available?(visual_only)
+      refute Background.semantic?(visual_only)
+    end
+
+    test "the modes a hello lists are read conservatively" do
+      read = fn modes ->
+        Capabilities.from_identity(%{"capabilities" => %{"target_modes" => modes}}).target_modes
+      end
+
+      assert read.(["semantic", "visual"]) == ["semantic", "visual"]
+      assert read.(["visual", 13, nil]) == ["visual"]
+      assert read.(nil) == []
+      assert read.("semantic") == []
+      assert Capabilities.from_identity(%{}).target_modes == []
+      assert Capabilities.none().target_modes == []
     end
   end
 
@@ -282,14 +308,15 @@ defmodule FermixCore.ComputerUse.HelperActionsTest do
       start_session(
         Map.put(hello(Protocol.actions()), "capabilities", %{
           "targets" => true,
+          "target_modes" => ["semantic", "visual"],
           "indicator" => "present"
         })
       )
 
-      assert HelperActions.window_binding() == %{targets?: true, indicator: :present}
+      assert HelperActions.window_binding() == @macos_binding
 
       start_session(hello(Protocol.actions()))
-      assert HelperActions.window_binding() == %{targets?: false, indicator: :unknown}
+      assert HelperActions.window_binding() == @no_binding
     end
   end
 
@@ -442,7 +469,11 @@ defmodule FermixCore.ComputerUse.HelperActionsTest do
          %{tasks: tasks} do
       identity = %{
         "actions" => Protocol.actions(),
-        "capabilities" => %{"targets" => true, "indicator" => "present"}
+        "capabilities" => %{
+          "targets" => true,
+          "target_modes" => ["semantic", "visual"],
+          "indicator" => "present"
+        }
       }
 
       holder =
@@ -454,7 +485,7 @@ defmodule FermixCore.ComputerUse.HelperActionsTest do
 
       await_boot_read()
 
-      assert HelperActions.window_binding(holder) == %{targets?: true, indicator: :present}
+      assert HelperActions.window_binding(holder) == @macos_binding
     end
 
     test "is not started when the switch says not to", %{tasks: tasks} do

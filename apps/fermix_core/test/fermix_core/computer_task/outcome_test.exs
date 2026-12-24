@@ -249,6 +249,22 @@ defmodule FermixCore.ComputerTask.OutcomeTest do
                  "I'm not sure whether my change to Sidebar went through."
     end
 
+    # compux protocol 13: a semantic binding's controls stopped answering (its
+    # `ax_binding_unavailable`), said in Fermix's words: nothing of the helper's.
+    test "failed, the window's controls not answering: a sentence of its own" do
+      outcome =
+        Outcome.new!(
+          status: :failed,
+          unresolved: 1,
+          reason: :controls_unreachable,
+          last_dispatch: :not_sent,
+          any_input: false
+        )
+
+      assert Outcome.render(outcome, plan([{4, :off}]), window()) ==
+               "The window's controls stopped answering, so I stopped. I didn't change anything."
+    end
+
     test "failed, part of an input dispatched: said once" do
       outcome =
         Outcome.new!(

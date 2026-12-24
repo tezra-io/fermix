@@ -44,8 +44,11 @@ defmodule FermixCore.ComputerTask.SurfacePolicyTest do
         "window_id" => 4242,
         "app" => @app,
         "title" => "Any title at all",
-        "methods" => ["foreground_hid", "ax"],
-        "ax_binding" => "bound"
+        "identity" => nil,
+        "target_mode" => "semantic",
+        "methods" => ["ax"],
+        "ax_binding" => "bound",
+        "children" => []
       }
 
       assert {:ok, %SurfacePolicy{app: @app}} = SurfacePolicy.for_target(target)

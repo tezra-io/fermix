@@ -235,7 +235,9 @@ defmodule FermixChannels.Voice.WindowControlEndToEndTest do
 
     deps = [
       computer_use: fn -> CuConfig.normalize(enabled: true) end,
-      binding: fn -> %{targets?: true, indicator: :present} end,
+      binding: fn ->
+        %{targets?: true, target_modes: ["semantic", "visual"], indicator: :present}
+      end,
       macos?: true,
       driver: Double.driver(world)
     ]

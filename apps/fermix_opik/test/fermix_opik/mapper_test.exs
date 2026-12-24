@@ -635,6 +635,30 @@ defmodule FermixOpik.MapperTest do
              Map.drop(metadata, [:tool, :success, :instruction, :label])
   end
 
+  # M119 P13: the helper's code behind a `helper_failed` window task rides the
+  # span, a fixed protocol word; its detail, which names the window, does not.
+  test "tool_span keeps the helper's code behind a helper_failed window task" do
+    metadata = %{
+      tool: "computer_task",
+      success: false,
+      dispatched_by: "engine",
+      ct_status: :failed,
+      ct_reason: :helper_failed,
+      ct_helper_code: "control_surface_unavailable",
+      detail: "Quillbox — Draft 12 has no badge"
+    }
+
+    span =
+      Mapper.tool_span(metadata, %{duration_ms: 40},
+        trace_id: "t",
+        project_name: "fermix",
+        ended: @ended
+      )
+
+    assert span.metadata.ct_helper_code == "control_surface_unavailable"
+    refute Map.has_key?(span.metadata, :detail)
+  end
+
   # A `computer_task` that crashed before it had an outcome still has its
   # one exec, with no counts, and its span is flagged as errored.
   test "tool_span flags a crashed window-control exec as errored" do

@@ -12,8 +12,11 @@ defmodule FermixCore.Realtime.WindowControl do
   7 that it has the picker (`CallClient` passes `window_control: true`), on
   macOS, Computer Use on and not looking only in a build whose surface policy
   admits a window (`Tools.ComputerTask.offered?/2`), and a helper that can
-  bind a window with its indicator on screen (`Background.available?/1` over
-  `HelperActions.window_binding/1`). Nothing polls Computer Use while it
+  bind a window by its controls alone with its indicator on screen
+  (`Background.semantic?/1` over `HelperActions.window_binding/1`): control
+  binds semantic and captures nothing, and has no visual binding to fall back
+  on, so a helper that binds visual only (X11, a macOS without the private
+  window-id function) is not offered. Nothing polls Computer Use while it
   stands: applying a Computer Use change pushes it to every task-engine call
   (`Realtime.SessionSupervisor.computer_use_changed/1`), and
   `computer_use_changed/2` reads it again. Turned off, or to look only, it
@@ -223,7 +226,7 @@ defmodule FermixCore.Realtime.WindowControl do
         {:withheld, :app_not_approved}
 
       nil ->
-        if Background.available?(facts.binding),
+        if Background.semantic?(facts.binding),
           do: :offered,
           else: {:withheld, :helper_unavailable}
     end
@@ -239,18 +242,38 @@ defmodule FermixCore.Realtime.WindowControl do
     do: {%{wc | offer: {:withheld, :not_asked}}, nil}
 
   def decide(%__MODULE__{offer: :undecided} = wc) do
-    case offer(facts(wc)) do
+    facts = facts(wc)
+
+    case offer(facts) do
       :offered ->
         {%{wc | offer: :offered}, true}
 
       {:withheld, reason} ->
-        Logger.info("voice: window control is not offered on this call (#{reason})")
+        Logger.info(
+          "voice: window control is not offered on this call (#{withheld(reason, facts)})"
+        )
+
         {%{wc | offer: {:withheld, reason}}, nil}
     end
   end
 
   def decide(%__MODULE__{offer: :offered} = wc), do: {wc, true}
   def decide(%__MODULE__{} = wc), do: {wc, nil}
+
+  # The reason, and for a helper that cannot take control which of its facts
+  # failed: not macOS, no window binding, no badge, or no binding by controls
+  # alone. Fixed words only; nothing of any window.
+  defp withheld(:helper_unavailable, %{macos?: false}), do: "helper_unavailable: not macOS"
+
+  defp withheld(:helper_unavailable, %{binding: binding}) do
+    case Background.unavailable_reason(binding) do
+      nil -> "helper_unavailable: binds no window by its controls alone"
+      :no_targets -> "helper_unavailable: binds no window"
+      badge -> "helper_unavailable: #{badge}"
+    end
+  end
+
+  defp withheld(reason, _facts), do: Atom.to_string(reason)
 
   defp facts(wc) do
     %{

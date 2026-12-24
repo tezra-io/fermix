@@ -35,7 +35,7 @@ defmodule FermixCore.Realtime.WindowControlTest do
   alias FermixTestSupport.WindowControlDouble, as: Double
 
   @call_id "voice_live:52"
-  @present %{targets?: true, indicator: :present}
+  @present %{targets?: true, target_modes: ["semantic", "visual"], indicator: :present}
   # How long a test waits for a message it is owed.
   @await_ms 10_000
   # Longer than any test: a timer this long never fires on its own, so the
@@ -85,9 +85,14 @@ defmodule FermixCore.Realtime.WindowControlTest do
                {:withheld, :computer_use_off}
 
       for binding <- [
-            %{targets?: false, indicator: :present},
-            %{targets?: true, indicator: :missing},
-            %{targets?: true, indicator: :unknown}
+            %{@present | targets?: false, target_modes: []},
+            %{@present | indicator: :missing},
+            %{@present | indicator: :unknown},
+            # compux protocol 13: a helper that binds no window semantic (X11,
+            # or a macOS without the private window-id function) is not offered,
+            # and window control has no visual path to fall back on.
+            %{@present | target_modes: ["visual"]},
+            %{@present | target_modes: []}
           ] do
         assert WindowControl.offer(%{facts | binding: binding}) ==
                  {:withheld, :helper_unavailable}
@@ -130,6 +135,29 @@ defmodule FermixCore.Realtime.WindowControlTest do
       refute unasked =~ "window control"
     end
 
+    # M119 P13: a helper that cannot take control says which of its facts
+    # failed, in fixed words.
+    test "a helper withheld names the fact that failed", ctx do
+      previous = Logger.level()
+      Logger.configure(level: :info)
+      on_exit(fn -> Logger.configure(level: previous) end)
+
+      for {deps, words} <- [
+            {[macos?: false], "helper_unavailable: not macOS"},
+            {[binding: fn -> %{@present | targets?: false, target_modes: []} end],
+             "helper_unavailable: binds no window)"},
+            {[binding: fn -> %{@present | indicator: :missing} end],
+             "helper_unavailable: indicator_missing"},
+            {[binding: fn -> %{@present | target_modes: ["visual"]} end],
+             "helper_unavailable: binds no window by its controls alone"}
+          ] do
+        {{_wc, nil}, log} =
+          with_log([level: :info], fn -> WindowControl.decide(control(ctx, deps: deps)) end)
+
+        assert log =~ "window control is not offered on this call (#{words}", log
+      end
+    end
+
     test "never stands for a call that is not the Mac's own, or did not ask", ctx do
       for endpoint <- [{:phone, "p-31"}, {:accessory, "a-31"}, {:computer, "c-31"}] do
         assert {wc, nil} = WindowControl.decide(control(ctx, endpoint: endpoint))
@@ -149,7 +177,7 @@ defmodule FermixCore.Realtime.WindowControlTest do
       assert {%{offer: {:withheld, :computer_use_off}}, nil} = WindowControl.decide(control(ctx))
 
       Agent.update(ctx.computer_use, &%{&1 | enabled?: true})
-      missing = fn -> %{targets?: true, indicator: :missing} end
+      missing = fn -> %{@present | indicator: :missing} end
 
       assert {%{offer: {:withheld, :helper_unavailable}}, nil} =
                WindowControl.decide(control(ctx, deps: [binding: missing]))
@@ -840,8 +868,11 @@ defmodule FermixCore.Realtime.WindowControlTest do
             "window_id" => 77,
             "app" => "WindowControlFixture",
             "title" => @second_title,
+            "identity" => nil,
+            "target_mode" => "semantic",
             "methods" => ["ax"],
-            "ax_binding" => "bound"
+            "ax_binding" => "bound",
+            "children" => []
           }}}
 
       _request, _count ->

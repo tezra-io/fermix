@@ -438,7 +438,8 @@ defmodule FermixCore.ComputerUse.SessionManager do
 
   # The turn that opened the scope is the first named on it; the window is
   # chosen by id from a listing read now, never a stale one. Its two requests
-  # count against that turn's budget.
+  # count against that turn's budget. Both are semantic, as a scope's session
+  # names them (`Session`): nothing of the window is captured.
   defp bind_scope(pid, scope, window_id, context) do
     with :ok <- bind_call(fn -> Session.name_turn(pid, Map.fetch!(context, :session_id)) end),
          {:ok, windows} <- bind_step(pid, %{"action" => "windows"}, context),

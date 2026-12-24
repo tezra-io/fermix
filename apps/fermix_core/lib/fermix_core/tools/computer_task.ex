@@ -191,7 +191,8 @@ defmodule FermixCore.Tools.ComputerTask do
       },
       cu_session: nil,
       planner: nil,
-      planner_ms: nil
+      planner_ms: nil,
+      helper_code: nil
     }
   end
 
@@ -216,6 +217,7 @@ defmodule FermixCore.Tools.ComputerTask do
     |> put_planner(ran.planner)
     |> put_planner_ms(ran.planner_ms)
     |> put_session(ran.cu_session)
+    |> put_helper_code(outcome.reason, ran.helper_code)
   end
 
   # Who read the instruction; nobody, for a request that ended first.
@@ -230,4 +232,11 @@ defmodule FermixCore.Tools.ComputerTask do
 
   defp put_session(metadata, nil), do: metadata
   defp put_session(metadata, id) when is_binary(id), do: Map.put(metadata, :cu_session, id)
+
+  # The helper's code behind the vague bucket, a fixed protocol word; on any
+  # other reason the reason itself says why.
+  defp put_helper_code(metadata, :helper_failed, code) when is_binary(code),
+    do: Map.put(metadata, :ct_helper_code, code)
+
+  defp put_helper_code(metadata, _reason, nil), do: metadata
 end
