@@ -140,19 +140,25 @@ defmodule FermixCore.Coding.Store.Segments do
 
   @doc """
   Keep the owner's steers that turn `turn_id` ended without reading, for
-  history to show. The words are nowhere else, and stay thirty days.
+  history to show. The words are nowhere else, and stay thirty days (`prune/1`).
   """
   @spec unread(term(), String.t(), [String.t()]) :: :ok | {:error, term()}
   def unread(_conn, turn_id, []) when is_binary(turn_id), do: :ok
 
   def unread(conn, turn_id, texts) when is_binary(turn_id) and is_list(texts) do
-    prune =
-      "UPDATE coding_turns SET unread=NULL WHERE unread IS NOT NULL AND ended_at<unixepoch()-?"
-
     with {:ok, words} <- Jason.encode(texts),
-         :ok <- DB.execute(conn, prune, [@unread_s]),
+         :ok <- prune(conn),
          do:
            DB.execute(conn, "UPDATE coding_turns SET unread=? WHERE turn_id=?", [words, turn_id])
+  end
+
+  @doc "Drop the steers kept longer than their thirty days, which history shows no more."
+  @spec prune(term()) :: :ok | {:error, term()}
+  def prune(conn) do
+    sql =
+      "UPDATE coding_turns SET unread=NULL WHERE unread IS NOT NULL AND ended_at<unixepoch()-?"
+
+    DB.execute(conn, sql, [@unread_s])
   end
 
   @doc """
@@ -160,8 +166,9 @@ defmodule FermixCore.Coding.Store.Segments do
   order. A turn that runs has no outcome and no end yet. A session's turns
   outside Fermix are recorded only as a scan finds one the latest, so an
   earlier one can be unknown here; `model`, what the transcript itself names,
-  then says its model. `unread`, only where there are any, is the items of the
-  owner's steers the turn ended without reading (`Protocol.unread_steer/3`).
+  then says its model. `unread`, only where there are any and for thirty days,
+  is the items of the owner's steers the turn ended without reading
+  (`Protocol.unread_steer/3`).
   """
   @spec turns(term(), map(), [map()]) :: {:ok, [map()]} | {:error, term()}
   def turns(_conn, _task, []), do: {:ok, []}
@@ -174,7 +181,8 @@ defmodule FermixCore.Coding.Store.Segments do
       FROM json_each(?2)),
     held AS MATERIALIZED (
       SELECT v.cursor_end AS ref,max(v.seq),v.observed_model,v.requested_model,v.status,v.failure,
-        #{began("v")} AS started_at,v.ended_at,v.turn_id,v.unread
+        #{began("v")} AS started_at,v.ended_at,v.turn_id,
+        CASE WHEN v.ended_at>=unixepoch()-#{@unread_s} THEN v.unread END AS unread
       FROM coding_turns v INDEXED BY coding_turn_ends WHERE v.task_id=?1 AND v.native_turn IS NOT NULL
         AND v.cursor_end IN (SELECT ref FROM asked) GROUP BY v.cursor_end
       UNION ALL
