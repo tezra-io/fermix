@@ -10,8 +10,10 @@ defmodule FermixCoding.Items do
   alias FermixCoding.Calls
   alias FermixCoding.Checklist
   alias FermixCoding.Claude
+  alias FermixCoding.Claude.PeerMessage
   alias FermixCoding.Codex
   alias FermixCoding.OwnerWords
+  alias FermixCoding.SessionMessage
   alias FermixCoding.Wire
 
   # A message is shown whole. Its text is bounded only so that one item always
@@ -126,13 +128,13 @@ defmodule FermixCoding.Items do
   defp claude_ids(items, _), do: items
 
   @doc """
-  The owner's message as history shows it once the agent has written it
-  down: `text` cut as any item's is, and `files`, its attachments in the
-  order history gives them.
+  The owner's message, or another session's, as history shows it once the
+  agent has written it down: `text` cut as any item's is, and `files`, its
+  attachments in the order history gives them.
   """
   @spec message(String.t(), [map()]) :: map()
   def message(text, files) when is_binary(text) and is_list(files) do
-    [item] = "user" |> text_item(text) |> chips(files)
+    [item] = text |> asked() |> chips(files)
     item
   end
 
@@ -243,6 +245,35 @@ defmodule FermixCoding.Items do
        ),
        do: reported(text, row)
 
+  # What the agent read while it worked: another session's message, or the
+  # owner's own, typed as the turn ran. One Claude Code queued for itself is
+  # no message.
+  defp claude_items(%{"isSidechain" => true, "type" => "attachment"}, _), do: []
+
+  defp claude_items(
+         %{
+           "type" => "attachment",
+           "attachment" => %{"type" => "queued_command", "origin" => %{"kind" => "peer"} = origin}
+         },
+         _
+       ),
+       do: carried(origin)
+
+  defp claude_items(
+         %{"type" => "attachment", "attachment" => %{"type" => "queued_command"} = read} = row,
+         place
+       ) do
+    if typed_midway?(read),
+      do: content(read["prompt"], "user", Map.merge(place, of_row(row))),
+      else: []
+  end
+
+  # Another Claude Code session's message that started a turn. Claude Code
+  # marks it as its own record, and keeps the words beside the ones it wrote
+  # for the agent.
+  defp claude_items(%{"type" => "user", "origin" => %{"kind" => "peer"} = origin} = row, _),
+    do: if(row["isSidechain"] == true, do: [], else: carried(origin))
+
   # A helper's call answers when its helper ends, or at once with
   # `async_launched` when it runs in the background and reports later.
   defp claude_items(
@@ -270,6 +301,17 @@ defmodule FermixCoding.Items do
 
   defp claude_items(_, _), do: []
 
+  defp typed_midway?(%{"isMeta" => true}), do: false
+  defp typed_midway?(%{"origin" => %{"kind" => kind}}), do: kind == "human"
+  defp typed_midway?(read), do: read["commandMode"] == "prompt"
+
+  defp carried(origin) do
+    case PeerMessage.read(origin) do
+      {:ok, message} -> [sent(message)]
+      :error -> []
+    end
+  end
+
   # What a row says of every block in it.
   defp of_row(row), do: %{at: time(row["timestamp"]), unfinished: unfinished(row)}
 
@@ -290,7 +332,7 @@ defmodule FermixCoding.Items do
   defp content(body, "user", place),
     do: body |> List.wrap() |> Enum.map(&typed/1) |> Enum.reject(&is_nil/1) |> owner(place)
 
-  # The owner's words, then the files the message carried as chips on its
+  # The message's words, then the files it carried as chips on its
   # last words: each picture by kind, since the agent keeps no name for it,
   # then each file named in the block Fermix added after the words.
   defp owner(blocks, place) do
@@ -308,7 +350,22 @@ defmodule FermixCoding.Items do
 
   defp words(text, files, copies) do
     {shown, named} = AttachedFiles.detach(text, copies)
-    {text_item("user", shown), files ++ Enum.map(named, &%{kind: "file", name: &1})}
+    {asked(shown), files ++ Enum.map(named, &%{kind: "file", name: &1})}
+  end
+
+  # What the agent was asked: the owner's words, or another session's with who
+  # sent them. What Fermix wrote around those is the agent's, and never shown.
+  defp asked(text) do
+    case SessionMessage.read(text) do
+      {:ok, message} -> [sent(message)]
+      :error -> text_item("user", text)
+    end
+  end
+
+  defp sent(%{from: from, text: text}) do
+    {shown, cut?} = whole(text)
+    item = %{kind: "user", text: shown, from: from}
+    if cut?, do: Map.put(item, :truncated, true), else: item
   end
 
   defp picture?(%{"type" => type}), do: type in ~w(image localImage)

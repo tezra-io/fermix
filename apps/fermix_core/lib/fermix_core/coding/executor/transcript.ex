@@ -11,7 +11,9 @@ defmodule FermixCore.Coding.Executor.Transcript do
   opened in the last window (`opens/2`): a turn that wrote more than that hides
   its own prompt, and then none is named, never an earlier one.
   """
+  alias FermixCoding.Claude.PeerMessage
   alias FermixCoding.Items
+  alias FermixCoding.SessionMessage
   alias FermixCore.Coding.Executor.LineReader
   alias FermixCore.Coding.Executor.Title
   alias FermixCore.Coding.Executor.Watcher
@@ -204,10 +206,20 @@ defmodule FermixCore.Coding.Executor.Transcript do
     end
   end
 
-  @doc "A message of the owner's, a command among them, never a tool's reply or an internal record."
+  @doc """
+  A message the agent was sent: the owner's, a command among them, or another
+  session's, never a tool's reply or an internal record.
+  """
   @spec prompt?(term()) :: boolean()
-  def prompt?(%{"isMeta" => true}), do: false
   def prompt?(%{"isSidechain" => true}), do: false
+
+  # Claude Code marks another session's message as a record of its own, though
+  # the agent answers it as it does the owner's. One read while a turn ran is
+  # no row of this type.
+  def prompt?(%{"type" => "user", "origin" => %{"kind" => "peer"} = origin}),
+    do: PeerMessage.read(origin) != :error
+
+  def prompt?(%{"isMeta" => true}), do: false
   def prompt?(%{"isCompactSummary" => true}), do: false
   def prompt?(%{"origin" => %{"kind" => "task-notification"}}), do: false
 
@@ -416,12 +428,18 @@ defmodule FermixCore.Coding.Executor.Transcript do
 
   defp dated(_row), do: nil
 
-  # The title of the first prompt that holds words of the owner's to show.
+  # The title of the first prompt that holds words to show, the owner's or
+  # another session's, never what was written around those for the agent.
   defp first_prompt(rows) do
     Enum.find_value(rows, fn row -> if prompt?(row), do: Title.from_prompt(said(row)) end)
   end
 
   # A command is no title.
+  defp said(%{"origin" => %{"kind" => "peer"} = origin}) do
+    {:ok, %{text: words}} = PeerMessage.read(origin)
+    words
+  end
+
   defp said(%{"message" => %{"content" => body}}) do
     words =
       for part <- List.wrap(body), not Items.command?(part), text = text(part), do: text
@@ -431,9 +449,16 @@ defmodule FermixCore.Coding.Executor.Transcript do
 
   defp text(part) do
     case Items.typed(part) do
-      %{"type" => "text", "text" => text} -> text
-      text when is_binary(text) -> text
+      %{"type" => "text", "text" => text} -> words(text)
+      text when is_binary(text) -> words(text)
       _ -> nil
+    end
+  end
+
+  defp words(text) do
+    case SessionMessage.read(text) do
+      {:ok, message} -> message.text
+      :error -> text
     end
   end
 

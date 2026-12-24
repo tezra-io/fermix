@@ -39,6 +39,9 @@ defmodule FermixCoding.SessionMessage do
           optional(:reply) => boolean()
         }
 
+  @typedoc "A message as it is read back: who sent it, and their words alone."
+  @type received :: %{from: %{optional(atom()) => String.t()}, text: String.t()}
+
   @doc "Every kind of message a sender can be read back with."
   @spec kinds() :: [String.t(), ...]
   def kinds, do: @kinds
@@ -66,8 +69,7 @@ defmodule FermixCoding.SessionMessage do
   The sender and the words of a message `wrap/2` made, or `:error` for any
   other text, the owner's own included.
   """
-  @spec read(String.t()) ::
-          {:ok, %{from: %{optional(atom()) => String.t()}, text: String.t()}} | :error
+  @spec read(String.t()) :: {:ok, received()} | :error
   def read(text) when is_binary(text) do
     with [{0, size}, {at, length}] <- Regex.run(@opening, text, return: :index),
          found = attributes(binary_part(text, at, length)),
