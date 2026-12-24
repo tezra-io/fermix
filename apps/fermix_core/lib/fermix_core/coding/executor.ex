@@ -3,6 +3,7 @@ defmodule FermixCore.Coding.Executor do
   require Logger
 
   alias FermixCore.Coding.Executor.AccountCheck
+  alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Attachments
   alias FermixCore.Coding.Executor.Capacity
   alias FermixCore.Coding.Executor.Challenge
@@ -138,7 +139,7 @@ defmodule FermixCore.Coding.Executor do
     with {:ok, task} <- task(scope, id) do
       if Map.has_key?(req, "title"),
         do: Rename.call(scope, task, req),
-        else: catalog(scope, {:update, scope, req})
+        else: update(scope, req)
     end
   end
 
@@ -232,6 +233,7 @@ defmodule FermixCore.Coding.Executor do
 
   def call(scope, %{"type" => "coding_forget", "task_id" => id, "expected_rev" => rev}) do
     with {:ok, :forgotten} <- catalog(scope, {:forget, scope, id, rev}),
+         :ok <- Activity.look(scope.opts),
          do: {:ok, %{forgotten: id}}
   end
 
@@ -414,6 +416,14 @@ defmodule FermixCore.Coding.Executor do
     }
 
     Index.activate(source, Keyword.get(scope.opts, :index, Index))
+  end
+
+  # What waits for a session goes back as its owner archives it.
+  defp update(scope, req) do
+    with {:ok, updated} <- catalog(scope, {:update, scope, req}) do
+      if req["archived"], do: Activity.look(scope.opts)
+      {:ok, updated}
+    end
   end
 
   defp catalog(scope, op), do: MachineStore.operation({:catalog, op}, server: scope.store)

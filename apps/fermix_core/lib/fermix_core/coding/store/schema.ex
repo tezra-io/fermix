@@ -961,6 +961,9 @@ defmodule FermixCore.Coding.Store.Schema do
   (`Store.Messages.orphaned/1`). So a message also holds what the session it is
   for was called (`to_title`, `to_agent`).
 
+  An answer or a notice whose own turn failed before the agent read it holds
+  that turn's `seq` as `after_seq`: only a later turn takes it.
+
   A steer that Claude Code reads only once its agent's turn is over starts a
   further native turn in the same Fermix turn. `coding_turn_parts` holds the
   earlier ones by what history names them (`Segments.turns/3`), and
@@ -977,7 +980,8 @@ defmodule FermixCore.Coding.Store.Schema do
       reply INTEGER NOT NULL DEFAULT 0, answers TEXT, depth INTEGER NOT NULL,
       binding TEXT NOT NULL, text TEXT,
       state TEXT NOT NULL CHECK(state IN ('waiting','reading','read','answered','returned')),
-      refusal TEXT, read_turn TEXT, created_at INTEGER NOT NULL, read_at INTEGER, closed_at INTEGER
+      refusal TEXT, read_turn TEXT, after_seq INTEGER, created_at INTEGER NOT NULL,
+      read_at INTEGER, closed_at INTEGER
     );
     CREATE INDEX coding_messages_to ON coding_messages(to_task,state);
     CREATE INDEX coding_messages_from ON coding_messages(from_task,state);

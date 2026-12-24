@@ -368,7 +368,7 @@ defmodule FermixCore.Coding.Executor.Activity do
   @doc """
   Have the messages that wait for this computer's sessions looked at now
   (`Executor.Delivery`, which listens under `messages_key/0`): one was
-  written, or a session changed so that it may take one.
+  written, or a session changed so that it may take one or takes none any more.
   """
   @spec look(keyword()) :: :ok
   def look(opts) when is_list(opts), do: signal(opts, messages_key(), :look)

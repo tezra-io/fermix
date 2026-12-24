@@ -419,7 +419,7 @@ defmodule FermixCore.Coding.MessagesTest do
         ctx,
         "INSERT INTO coding_messages SELECT 'twin',home,owner,'#{ctx.ropes}'," <>
           "from_turn,title,agent,project_id,to_task,to_title,to_agent,kind,reply,answers,depth,binding,text,state," <>
-          "refusal,read_turn,created_at,read_at,closed_at FROM coding_messages"
+          "refusal,read_turn,after_seq,created_at,read_at,closed_at FROM coding_messages"
       )
 
       assert {:several, [_, _]} = refused(ctx, ctx.reader, "Count the apples")
@@ -648,6 +648,133 @@ defmodule FermixCore.Coding.MessagesTest do
       {:ok, :handed} = message(ctx, {:hand, id, reader.turn_id})
       settled(ctx, reader, unquote(outcome), %{failure: unquote(failure)})
       assert %{message_id: ^id, standing: :idle} = next(ctx, ctx.boats)
+    end
+  end
+
+  # Its sender waits for nothing, so nobody would be told that it is lost, and
+  # another turn that Fermix starts on it would fail as that one did.
+  describe "an answer whose own turn failed before its agent read it" do
+    # `apples` asked `boats`, whose answer starts a turn there.
+    setup ctx do
+      r = running(ctx, ctx.apples)
+      %{message_id: id} = send!(ctx, r, ctx.boats, "Is the hull done?", reply: true)
+      reader = running(ctx, ctx.boats, id)
+      {:ok, _} = message(ctx, {:read, id, reader.turn_id})
+      settled(ctx, reader, "completed", %{answers: %{id => ["It is."]}})
+      settled(ctx, r)
+      %{kind: "answer", message_id: answer} = next(ctx, ctx.apples)
+      %{answer: answer}
+    end
+
+    defp fails(ctx, id \\ nil, {outcome, failure} \\ {"failed", "launch_failed"}),
+      do: settled(ctx, running(ctx, ctx.apples, id), outcome, %{failure: failure})
+
+    # The agent runs, so from here on the turn takes what waits for it.
+    defp works(ctx, r) do
+      observed = {:observed, "native-#{r.turn_id}", nil}
+      :observed = machine(ctx, {:turn, {:transition, r, observed}})
+    end
+
+    defp rests(ctx) do
+      assert next(ctx, ctx.apples) == nil
+      assert message(ctx, :due) == {:ok, []}
+    end
+
+    for {outcome, failure} <- [
+          {"failed", "launch_failed"},
+          {"failed", "handshake_timeout"},
+          {"unknown", "worker_lost"}
+        ] do
+      test "waits for a later turn there, and starts none by itself: #{failure}", ctx do
+        change = fails(ctx, ctx.answer, {unquote(outcome), unquote(failure)})
+        assert [%{kind: "answer", state: "waiting", message_id: again}] = change.messages
+        assert again != ctx.answer
+        rests(ctx)
+        ctx = restart!(ctx)
+        rests(ctx)
+
+        later = running(ctx, ctx.apples)
+        works(ctx, later)
+
+        assert %{message_id: ^again, text: "It is.", standing: :running, expired: false} =
+                 next(ctx, ctx.apples)
+
+        assert message(ctx, :due) == {:ok, [ctx.apples]}
+        reads(ctx, later, again)
+        settled(ctx, later)
+        rests(ctx)
+      end
+    end
+
+    test "waits so too when the engine was killed as that turn began", ctx do
+      running(ctx, ctx.apples, ctx.answer)
+      ctx = restart!(ctx)
+      rests(ctx)
+      works(ctx, running(ctx, ctx.apples))
+      assert %{kind: "answer", text: "It is."} = next(ctx, ctx.apples)
+    end
+
+    test "waits on when a later turn fails to start as well, or is another app's", ctx do
+      # Its own turn is no later one, though its agent ran and the store never
+      # heard that it had read the answer.
+      own = running(ctx, ctx.apples, ctx.answer)
+      works(ctx, own)
+      settled(ctx, own, "unknown", %{failure: "worker_lost"})
+      rests(ctx)
+      fails(ctx)
+      rests(ctx)
+      typed = %{title: "Count the apples", native_turn: "typed", updated_at: now(ctx)}
+      seen(ctx, "apples", in_dir(typed, ctx))
+      last = "SELECT intent FROM coding_turns ORDER BY rowid DESC LIMIT 1"
+      assert stored(ctx, last) == [["external"]]
+      rests(ctx)
+    end
+
+    test "starts a turn once the agent has run there again, and one more at most", ctx do
+      fails(ctx, ctx.answer)
+      later = running(ctx, ctx.apples)
+      works(ctx, later)
+      settled(ctx, later)
+      assert %{message_id: again, standing: :idle} = next(ctx, ctx.apples)
+      fails(ctx, again)
+      rests(ctx)
+    end
+
+    test "holds up no message that comes behind it", ctx do
+      fails(ctx, ctx.answer)
+      r = running(ctx, ctx.ropes)
+      %{message_id: id} = send!(ctx, r, ctx.apples, "Mind the rope.")
+      assert %{message_id: ^id, standing: :idle} = next(ctx, ctx.apples)
+      assert message(ctx, :due) == {:ok, [ctx.apples]}
+      reader = running(ctx, ctx.apples, id)
+      {:ok, _} = message(ctx, {:read, id, reader.turn_id})
+      works(ctx, reader)
+      assert %{kind: "answer", text: "It is.", standing: :running} = next(ctx, ctx.apples)
+    end
+
+    test "ends as its session is archived or forgotten", ctx do
+      fails(ctx, ctx.answer)
+      revision = open(ctx, ctx.apples).revision
+      filed = %{"task_id" => ctx.apples, "expected_rev" => revision, "archived" => true}
+      catalog(ctx, {:update, ctx.source, filed})
+      assert message(ctx, :due) == {:ok, [ctx.apples]}
+      assert %{kind: "answer", archived: true} = next(ctx, ctx.apples)
+      forgotten = {:forget, ctx.source, ctx.apples, open(ctx, ctx.apples).revision}
+      catalog(ctx, forgotten)
+      assert stored(ctx, "SELECT * FROM coding_messages WHERE state='waiting'") == []
+    end
+
+    test "is a notice as well", ctx do
+      {:ok, _} = message(ctx, {:close, ctx.answer})
+      r = running(ctx, ctx.apples)
+      %{message_id: id} = send!(ctx, r, ctx.boats, "And the mast?")
+      {:ok, _} = message(ctx, {:return, id, "folder_changed", "That folder changed."})
+      settled(ctx, r)
+      %{kind: "notice", message_id: notice} = next(ctx, ctx.apples)
+      assert [%{kind: "notice", state: "waiting"}] = fails(ctx, notice).messages
+      rests(ctx)
+      works(ctx, running(ctx, ctx.apples))
+      assert %{kind: "notice", text: "Your message was not read." <> _} = next(ctx, ctx.apples)
     end
   end
 

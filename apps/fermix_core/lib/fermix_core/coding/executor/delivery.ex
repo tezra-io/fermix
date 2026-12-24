@@ -10,9 +10,9 @@ defmodule FermixCore.Coding.Executor.Delivery do
   and not archived.
 
   It looks when it is told to (`Activity.look/1`), once as the engine starts,
-  and every thirty seconds while a message waits, since nothing tells of a
-  folder another run leaves or a session another app closes. The store says
-  what waits and for whom, so this holds the IDs of sessions and nothing of a
+  and every thirty seconds while a message waits that could go, since nothing
+  tells of a folder another run leaves or a session another app closes. The store
+  says what waits and for whom, so this holds the IDs of sessions and nothing of a
   message. The work runs in tasks, one at a time for a session.
 
   A session that only the person can make way for is tried again when this is

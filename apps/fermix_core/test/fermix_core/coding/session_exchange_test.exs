@@ -168,12 +168,18 @@ defmodule FermixCore.Coding.SessionExchangeTest do
     |> Enum.map(&Jason.decode!/1)
   end
 
-  # A session of the folder, whose first turn has ended.
-  defp session(ctx, name, agent \\ "codex") do
+  # The owner approves the folder, or takes that back.
+  defp approval(ctx, name, op) do
     {:ok, %{"folders" => folders}} = Service.call(ctx.s, request(ctx.s, "folders"))
     %{"folder_id" => folder, "revision" => rev} = Enum.find(folders, &(&1["name"] == name))
-    grant = request(ctx.s, "grant", %{"folder_id" => folder, "expected_rev" => rev})
-    {:ok, _} = Service.call(ctx.s, grant)
+    asked = request(ctx.s, op, %{"folder_id" => folder, "expected_rev" => rev})
+    {:ok, _} = Service.call(ctx.s, asked)
+    folder
+  end
+
+  # A session of the folder, whose first turn has ended.
+  defp session(ctx, name, agent \\ "codex") do
+    folder = approval(ctx, name, "grant")
     next_turn(ctx, name, ends())
 
     turn = %{
@@ -494,6 +500,68 @@ defmodule FermixCore.Coding.SessionExchangeTest do
       assert List.last(given(ctx, "orchard", "prompts")) == {"answer", "The hull is done."}
     end
 
+    # Its CLI ends at once, and would for another turn on the same words. The
+    # owner's own next one brings the answer.
+    test "is an answer whose turn failed, and comes inside the next one that runs", ctx do
+      %{apples: apples, boats: boats} = ctx
+      next_turn(ctx, "harbour", ends("The hull is done."))
+      next_turn(ctx, "orchard", sends("Look at the harbour", "Is the hull done?") ++ ends())
+      for _turn <- 1..2, do: next_turn(ctx, "orchard", "exit 3")
+      next_turn(ctx, "orchard", [{:steer, "one"}, {:accepted, "one"}] ++ ends("Then I go on."))
+      delivery = delivering(ctx, every_ms: 60_000_000)
+      continue(ctx, apples)
+
+      for id <- [apples, boats],
+          do: assert_receive({:coding_activity, _, ^id, :completed}, @turn_ms)
+
+      assert_receive {:coding_activity, _, ^apples, :failed}, @turn_ms
+      idle(delivery)
+      continue(ctx, apples)
+      assert_receive {:coding_activity, _, ^apples, :failed}, @turn_ms
+      idle(delivery)
+      continue(ctx, apples, "Now go on")
+      assert_receive {:coding_activity, _, ^apples, :completed}, @turn_ms
+      assert List.last(given(ctx, "orchard", "prompts")) == "Now go on"
+      assert given(ctx, "orchard", "steers") == [{"answer", "The hull is done."}]
+    end
+
+    test "ends at once as the owner archives its session", ctx do
+      %{apples: apples, boats: boats} = ctx
+      next_turn(ctx, "harbour", ends("The hull is done."))
+      next_turn(ctx, "orchard", sends("Look at the harbour", "Is the hull done?") ++ ends())
+      next_turn(ctx, "orchard", "exit 3")
+      delivery = delivering(ctx, every_ms: 60_000_000)
+      continue(ctx, apples)
+
+      for id <- [apples, boats],
+          do: assert_receive({:coding_activity, _, ^id, :completed}, @turn_ms)
+
+      assert_receive {:coding_activity, _, ^apples, :failed}, @turn_ms
+      idle(delivery)
+      filed = %{"task_id" => apples, "expected_rev" => row(ctx, apples)["revision"]}
+      {:ok, _} = Service.call(ctx.s, request(ctx.s, "update", Map.put(filed, "archived", true)))
+
+      assert_receive {:telemetry, _, _, %{to_task: ^apples, kind: "answer", state: "returned"}},
+                     @turn_ms
+    end
+
+    test "is told of at once as the owner forgets its session", ctx do
+      %{apples: apples, boats: boats} = ctx
+      next_turn(ctx, "orchard", sends("Look at the harbour", "Is the hull done?") ++ ends())
+      next_turn(ctx, "orchard", ends("I tell the person."))
+      # However often it is tried before the owner forgets it.
+      for _try <- 1..10, do: next_turn(ctx, "harbour", {:refuse, :code_capacity_full})
+      delivery = delivering(ctx, every_ms: 60_000_000)
+      continue(ctx, apples)
+      assert_receive {:coding_activity, _, ^apples, :completed}, @turn_ms
+      looks(delivery, :waits)
+      forget = %{"task_id" => boats, "expected_rev" => row(ctx, boats)["revision"]}
+      {:ok, _} = Service.call(ctx.s, request(ctx.s, "forget", forget))
+      assert_receive {:coding_activity, _, ^apples, :completed}, @turn_ms
+      assert {"notice", why} = List.last(given(ctx, "orchard", "prompts"))
+      assert why =~ "was forgotten on this computer"
+    end
+
     test "waits while what stands in its way can pass", ctx do
       %{apples: apples, boats: boats} = ctx
       next_turn(ctx, "orchard", sends("Look at the harbour", "Is the hull done?") ++ ends())
@@ -705,6 +773,14 @@ defmodule FermixCore.Coding.SessionExchangeTest do
     assert given(ctx, "harbour", "prompts") == ["Look at the harbour", "Keep at it", "Now go on"]
     assert List.last(given(ctx, "harbour", "steers")) == {"message", "Is the hull done?"}
     assert List.last(given(ctx, "orchard", "prompts")) == {"answer", "The hull is done."}
+  end
+
+  # Nothing waits that can go, so the delivery starts nothing and looks no more.
+  defp idle(delivery) do
+    1 = :erlang.trace(delivery, true, [:receive])
+    send(delivery, :look)
+    assert_receive {:trace, ^delivery, :receive, {_look, {:ok, []}}}, @turn_ms
+    1 = :erlang.trace(delivery, false, [:receive])
   end
 
   # The delivery looks once more, and what it then tried has come to `came`. A

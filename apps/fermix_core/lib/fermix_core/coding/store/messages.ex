@@ -16,6 +16,9 @@ defmodule FermixCore.Coding.Store.Messages do
 
   A session its owner stopped stays stopped until they write in it: whatever is
   for it waits till then, and starts nothing.
+
+  An answer or a notice is never lost to a turn that failed: it waits for the
+  next one in which that session's agent runs, and starts none by itself.
   """
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Admission
@@ -41,6 +44,16 @@ defmodule FermixCore.Coding.Store.Messages do
   # A message that still owes its sender an answer.
   @awaited "kind='message' AND reply=1 AND state IN ('waiting','reading','read')"
   @point "message_id,from_task,to_task,kind,depth,state,created_at"
+  # Whether message `m` can go now. One that a failed turn never read
+  # (`after_seq`) goes once its session's agent has run in a later turn of
+  # Fermix's: another turn on it alone would fail as that one did. An archived
+  # session takes nothing, so there it goes to be told so.
+  @ready """
+  m.state='waiting' AND (m.after_seq IS NULL OR
+    EXISTS (SELECT 1 FROM coding_tasks a WHERE a.task_id=m.to_task AND a.archived=1) OR
+    EXISTS (SELECT 1 FROM coding_turns v WHERE v.task_id=m.to_task AND v.seq>m.after_seq
+      AND v.intent!='external' AND v.native_turn IS NOT NULL))
+  """
   # What is owed for session ?1 once it is gone, and what the rows call it: to
   # who wrote to it and heard nothing, and to who has yet to get its last word.
   # Nothing is owed to a session that is gone too.
@@ -92,7 +105,7 @@ defmodule FermixCore.Coding.Store.Messages do
   # a message is not among them: it takes one at a time.
   def execute(conn, :due, _now) do
     sql = """
-    SELECT to_task FROM coding_messages m WHERE state='waiting' AND NOT EXISTS (
+    SELECT to_task FROM coding_messages m WHERE #{@ready} AND NOT EXISTS (
       SELECT 1 FROM coding_messages r WHERE r.to_task=m.to_task AND r.state='reading')
     GROUP BY to_task ORDER BY MIN(rowid)
     """
@@ -104,14 +117,8 @@ defmodule FermixCore.Coding.Store.Messages do
     do: next(conn, to, now)
 
   # Why it still waits, for the owner of this computer's store to read.
-  def execute(conn, {:refused, id, reason}, _now) when is_binary(id) and is_binary(reason) do
-    sql = """
-    UPDATE coding_messages SET refusal=?1 WHERE message_id=?2 AND state='waiting'
-      AND refusal IS NOT ?1
-    """
-
-    with :ok <- DB.execute(conn, sql, [reason, id]), do: {:ok, :waiting}
-  end
+  def execute(conn, {:refused, id, reason}, _now) when is_binary(id) and is_binary(reason),
+    do: with(:ok <- refused(conn, id, reason), do: {:ok, :waiting})
 
   def execute(conn, {:hand, id, turn}, _now) when is_binary(id) and is_binary(turn) do
     DB.in_transaction(conn, fn ->
@@ -204,9 +211,10 @@ defmodule FermixCore.Coding.Store.Messages do
   @doc """
   What the end of a turn does to the messages it was given, inside the
   transaction that settles it. One it never read waits again, but for the turn's
-  own first words, which are returned: a turn that fails on them would fail
-  again. Where the owner stopped the turn, or Fermix itself stopped, they wait
-  too, under a new ID, since a turn starts only once by one. `r.answers` holds
+  own first words: a turn that fails on them would fail again, so a message is
+  returned, and an answer or a notice waits for a later turn there. Where the
+  owner stopped the turn, or Fermix itself stopped, they wait as any other. They
+  do so under a new ID, since a turn starts only once by one. `r.answers` holds
   what the turn said since it read each message, by its ID, so one it names
   counts as read though the store has yet to hear so. Each session that wanted
   an answer gets one message: that, or what happened instead.
@@ -557,15 +565,15 @@ defmodule FermixCore.Coding.Store.Messages do
     end
   end
 
-  # The oldest message that waits for session `to`, or nil: none does, or one
-  # is being handed over. One that has waited too long goes before all others,
-  # so that its sender is told whatever waits ahead of it.
+  # The oldest message that can go to session `to` now, or nil: none can, or
+  # one is being handed over. One that has waited too long goes before all
+  # others, so that its sender is told whatever waits ahead of it.
   defp next(conn, to, now) do
     sql = """
     SELECT m.message_id,m.text,m.kind,m.reply,m.depth,m.binding,m.from_task,m.title,m.agent,
       m.project_id,m.home,m.owner,m.created_at,t.archived FROM coding_messages m
     JOIN coding_tasks t ON t.task_id=m.to_task
-    WHERE m.to_task=?1 AND m.state='waiting' AND NOT EXISTS (
+    WHERE m.to_task=?1 AND #{@ready} AND NOT EXISTS (
       SELECT 1 FROM coding_messages r WHERE r.to_task=?1 AND r.state='reading')
     ORDER BY m.kind='message' AND m.created_at<=?2 DESC,m.rowid LIMIT 1
     """
@@ -671,13 +679,22 @@ defmodule FermixCore.Coding.Store.Messages do
       EXISTS (SELECT 1 FROM coding_turns WHERE turn_id=?1 AND stopped=1)) RETURNING #{@point}
     """
 
+    # What is left is the turn's own first words.
+    own = "read_turn=? AND state='reading'"
+
+    later = """
+    UPDATE coding_messages SET state='waiting',read_turn=NULL,refusal='turn_ended',message_id=?,
+      after_seq=(SELECT seq FROM coding_turns WHERE turn_id=coding_messages.read_turn)
+    WHERE #{own} AND kind!='message' RETURNING #{@point}
+    """
+
     given = [r.turn_id, r.request_id, Protocol.id(), r[:failure]]
 
     with {:ok, waiting} <- DB.query_all(conn, again, given),
-         own = "read_turn=? AND state='reading'",
+         {:ok, resting} <- DB.query_all(conn, later, [Protocol.id(), r.turn_id]),
          {:ok, rows} <- close(conn, own, [r.turn_id], "turn_ended", now),
          {:ok, returned} <- returned(conn, rows, ending(result, r[:failure]), now),
-         do: {:ok, points(waiting, now) ++ returned}
+         do: {:ok, points(waiting ++ resting, now) ++ returned}
   end
 
   # The messages turn `turn` read that want an answer, by their senders, the
@@ -781,6 +798,15 @@ defmodule FermixCore.Coding.Store.Messages do
 
   # --- returning ------------------------------------------------------------------
 
+  defp refused(conn, id, reason) do
+    sql = """
+    UPDATE coding_messages SET refusal=?1 WHERE message_id=?2 AND state='waiting'
+      AND refusal IS NOT ?1
+    """
+
+    DB.execute(conn, sql, [reason, id])
+  end
+
   # A row closed and its text gone, as every closing writes it.
   defp close(conn, where, args, code, now) do
     sql = """
@@ -792,7 +818,7 @@ defmodule FermixCore.Coding.Store.Messages do
   end
 
   # Fermix's own notice to the sender of each message that came back. An
-  # answer or a notice that cannot be delivered ends here: no one waits for it.
+  # answer or a notice for an archived session ends here: no one waits for it.
   defp returned(conn, rows, sentence, now) do
     messages = Enum.filter(rows, &(Enum.at(&1, 3) == "message"))
 
