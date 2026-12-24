@@ -45,6 +45,14 @@ defmodule FermixCore.Coding.Store.Projects do
          do: {:ok, Protocol.digest(%{projects: Enum.map(projects, &item(&1, s.executor_id))})}
   end
 
+  # Every project's name by its ID, for a search over the sessions in them.
+  def execute(conn, {:labels, s}) do
+    sql = "SELECT project_id,label FROM coding_projects WHERE home=? AND owner=?"
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [s.home, s.owner]),
+         do: {:ok, Map.new(rows, &List.to_tuple/1)}
+  end
+
   def execute(_conn, {:discover, _, %{project_id: nil}}), do: {:ok, :ungrouped}
 
   def execute(conn, {:discover, s, %{project_id: id} = folder}) do

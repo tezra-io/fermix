@@ -33,6 +33,13 @@ defmodule FermixCore.Coding.Home.Projects do
 
   def call(s, %{"type" => "coding_project_" <> _} = req), do: home(s, {:write, s, req, nil})
 
+  @doc """
+  The home's names of its projects, by their IDs: a computer keeps only the
+  IDs of the ones its sessions are in.
+  """
+  @spec labels(map()) :: {:ok, %{String.t() => String.t()}} | {:error, term()}
+  def labels(%{repo: _} = s), do: home(s, {:labels, s})
+
   defp home(s, op), do: Repo.coding({:projects, op}, server: s.repo)
 
   # The folder fields the home records, read from the computer's answer,

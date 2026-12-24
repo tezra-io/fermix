@@ -97,6 +97,12 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
     {"executor/index.ex", "FermixCore.Coding.Home.Follow", :reconcile},
     {"executor/preset.ex", "FermixCore.Coding.Home.Cutover", :ensure},
     {"executor/preset.ex", "FermixCore.Memory.Repo", nil},
+    # The home's own sessions write to each other on it: the access a message
+    # was sent under is checked again as every stored Code binding is, and a
+    # session's list of the others names their projects, which only the home
+    # keeps.
+    {"executor/grant.ex", "FermixCore.Coding.Home.Service", :resume},
+    {"executor/session_tools.ex", "FermixCore.Coding.Home.Projects", :labels},
     # Signals through `Coding.Registry`, and who listens there: no store.
     {"home/follow.ex", "FermixCore.Coding.Executor.Activity", :announce},
     {"home/follow.ex", "FermixCore.Coding.Executor.Activity", :heard?},

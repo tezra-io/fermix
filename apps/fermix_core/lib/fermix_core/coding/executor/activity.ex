@@ -360,6 +360,17 @@ defmodule FermixCore.Coding.Executor.Activity do
     :ok
   end
 
+  @doc """
+  Have the messages that wait for this computer's sessions looked at now
+  (`Executor.Delivery`, which listens under `messages_key/0`): one was
+  written, or a session changed so that it may take one.
+  """
+  @spec look(keyword()) :: :ok
+  def look(opts) when is_list(opts), do: signal(opts, messages_key(), :look)
+
+  @spec messages_key() :: atom()
+  def messages_key, do: :code_messages
+
   @doc "Whether any process listens under `key`."
   @spec heard?(keyword(), term()) :: boolean()
   def heard?(opts, key) when is_list(opts) do

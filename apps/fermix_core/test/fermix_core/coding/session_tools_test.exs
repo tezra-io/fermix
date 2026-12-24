@@ -1,0 +1,236 @@
+defmodule FermixCore.Coding.SessionToolsTest do
+  @moduledoc """
+  What a session's agent is told by the two tools it reaches other sessions
+  with: the list, what comes of a message, and why one is refused.
+  """
+  use ExUnit.Case, async: true
+
+  alias FermixCore.Coding.Executor.Activity
+  alias FermixCore.Coding.Executor.SessionTools
+  alias FermixTestSupport.CodingPeers
+  alias FermixTestSupport.TelemetryCapture
+  import FermixTestSupport.CodingPeers
+
+  setup do
+    ctx = CodingPeers.start!()
+    registry = :"code_tools_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    {:ok, _} = Registry.register(registry, Activity.messages_key(), nil)
+    {:ok, _} = Registry.register(registry, {:index, "home1", "owner"}, "app")
+
+    scope = %{
+      client: :phone,
+      device: "phone",
+      actor: "phone",
+      epoch: 1,
+      binding_revision: 7,
+      store: ctx.store,
+      opts: [registry: registry]
+    }
+
+    ctx = Map.put(ctx, :scope, Map.merge(ctx.source, scope))
+    Map.put(ctx, :turn, running(ctx, ctx.apples))
+  end
+
+  defp caller(ctx, over \\ false) do
+    %{scope: ctx.scope, task_id: ctx.apples, turn_id: ctx.turn.turn_id, agent: "claude"}
+    |> Map.put(:over, over)
+  end
+
+  defp write(ctx, to, text, reply \\ false) do
+    arguments = %{"session" => to, "message" => text, "reply" => reply}
+    SessionTools.call(caller(ctx), "message_session", arguments)
+  end
+
+  defp listed(ctx, arguments) do
+    assert {text, false} = SessionTools.call(caller(ctx), "list_sessions", arguments)
+    Jason.decode!(text)
+  end
+
+  test "both tools say what they take, in the schema a CLI hands its model" do
+    assert SessionTools.server() == "fermix_sessions"
+    assert [list, message] = SessionTools.specs()
+    assert %{name: "list_sessions", input_schema: %{"type" => "object"}} = list
+    assert %{name: "message_session", input_schema: schema} = message
+    assert schema["required"] == ["session", "message", "reply"]
+    for spec <- [list, message], do: assert(spec.description != "")
+  end
+
+  describe "list_sessions" do
+    test "tells of the other sessions what an agent needs to choose one", ctx do
+      git = %{branch: "calm-water", commit: "abc1234", changed: 0, worktree: nil}
+      catalog(ctx, {:git, ctx.source, ctx.boats, git})
+      running(ctx, ctx.boats)
+      assert %{"sessions" => [boats, ropes]} = page = listed(ctx, %{})
+      refute Map.has_key?(page, "more")
+
+      assert %{
+               "title" => "Paint the boats",
+               "agent" => "claude",
+               "folder" => "harbour",
+               "branch" => "calm-water",
+               "state" => "working",
+               "last_worked" => _
+             } = boats
+
+      assert boats["session"] == ctx.boats
+      refute Map.has_key?(boats, "project")
+      assert %{"title" => "Splice the ropes", "state" => "idle"} = ropes
+      refute Map.has_key?(ropes, "branch")
+    end
+
+    test "says how many more there are, and how to see them", ctx do
+      assert %{"sessions" => [_], "more" => more} = listed(ctx, %{"limit" => 1})
+      assert more =~ "1 more"
+
+      assert %{"sessions" => [%{"title" => "Splice the ropes"}]} =
+               listed(ctx, %{"query" => "rope"})
+    end
+
+    test "refuses what it cannot read, in words", ctx do
+      for arguments <- [%{"limit" => 0}, %{"limit" => 51}, %{"query" => 7}, "words"] do
+        assert {"Nothing was done. " <> _, true} =
+                 SessionTools.call(caller(ctx), "list_sessions", arguments)
+      end
+    end
+  end
+
+  describe "message_session" do
+    test "says that the session starts on it, and has it delivered", ctx do
+      assert {text, false} = write(ctx, ctx.boats, "Is the hull done?")
+      assert text =~ "Paint the boats"
+      assert text =~ ctx.boats
+      assert text =~ "starts on it now"
+      refute text =~ "answer"
+      assert_received :look
+      refute_received {:coding_index, _}
+      assert {:ok, %{binding: binding}} = message(ctx, {:next, ctx.boats})
+      assert %{"via" => "link", "client" => "phone", "binding_revision" => 7} = binding
+    end
+
+    test "says how the answer comes when one is wanted, and shows the wait on the row", ctx do
+      assert {text, false} = write(ctx, "Paint the boats", "Is the hull done?", true)
+      assert text =~ "as your next message"
+      assert text =~ "end your turn"
+      assert_received :look
+      assert_received {:coding_index, _}
+    end
+
+    test "says that a session at work takes it in, and what another waits for", ctx do
+      r = running(ctx, ctx.boats)
+      assert {text, false} = write(ctx, ctx.boats, "Is the hull done?")
+      assert text =~ "takes it in"
+      # The two sessions share a folder, where one works at a time.
+      assert {text, false} = write(ctx, ctx.ropes, "Are the ropes done?")
+      assert text =~ "folder is free"
+      question = {:question, "q1", "digest", "worker"}
+      {:ok, _} = operation(ctx, {:turn, {:transition, r, question}})
+      assert {text, false} = write(ctx, ctx.boats, "And the mast?")
+      assert text =~ "until the person answers"
+    end
+
+    test "says in one sentence why it sent nothing", ctx do
+      seen(ctx, "gulls", %{title: "Count the gulls", cwd: "/x", root: "/x", folder_id: "beach"})
+
+      for {to, text, words} <- [
+            {"nowhere", "Hi", "no session"},
+            {ctx.apples, "Hi", "itself"},
+            {"Count the gulls", "Hi", "not approved"},
+            {ctx.boats, " ", "empty"},
+            {ctx.boats, String.duplicate("a", 32_769), "32 KB"}
+          ] do
+        assert {"Nothing was sent: " <> why, true} = write(ctx, to, text)
+        assert why =~ words
+      end
+
+      catalog(ctx, {:update, ctx.source, archiving(ctx, ctx.ropes)})
+      assert {"Nothing was sent: that session is archived.", true} = write(ctx, ctx.ropes, "Hi")
+      seen(ctx, "boats", %{holder: "external", title: "Paint the boats", cwd: ctx.harbour})
+      assert {why, true} = write(ctx, ctx.boats, "Hi")
+      assert why =~ "open in another app"
+      refute_received :look
+    end
+
+    defp archiving(ctx, id),
+      do: %{"task_id" => id, "expected_rev" => open(ctx, id).revision, "archived" => true}
+
+    test "names the sessions that share a title, with their IDs", ctx do
+      seen(ctx, "ropes", listed_as("Paint the boats", ctx.harbour))
+      assert {text, true} = write(ctx, "Paint the boats", "Hi")
+      assert text =~ ctx.boats
+      assert text =~ ctx.ropes
+    end
+
+    defp listed_as(title, dir),
+      do: %{title: title, cwd: dir, root: dir, folder_id: Path.basename(dir)}
+
+    test "has the session tell the owner after twenty messages in a row", ctx do
+      :ok = deep(ctx, 20)
+      assert {why, true} = write(ctx, ctx.boats, "Again?")
+      assert why =~ "20 messages in a row"
+      assert why =~ "Tell the person"
+    end
+
+    defp deep(ctx, depth) do
+      {:ok, conn} = Exqlite.Sqlite3.open(ctx.path, mode: :readwrite)
+      :ok = Exqlite.Sqlite3.execute(conn, "UPDATE coding_turns SET depth=#{depth}")
+      Exqlite.Sqlite3.close(conn)
+    end
+
+    test "refuses arguments that are not a session, a text and a choice", ctx do
+      for arguments <- [%{}, %{"session" => ctx.boats, "message" => "Hi"}, ["Hi"]] do
+        assert {"Nothing was done. " <> _, true} =
+                 SessionTools.call(caller(ctx), "message_session", arguments)
+      end
+    end
+
+    test "says when Fermix cannot tell whether a message was written", ctx do
+      gone = put_in(ctx.scope.store, faulty({:error, {:store_unavailable, :timeout}}))
+      assert {text, true} = write(gone, ctx.boats, "Hi")
+      assert text =~ "could not tell"
+      gone = put_in(ctx.scope.store, faulty({:error, {:store_unavailable, :closed}}))
+      assert {"Nothing was done: " <> _, true} = write(gone, ctx.boats, "Hi")
+    end
+  end
+
+  test "a call after its turn's end does nothing, whoever notices first", ctx do
+    hello = %{"session" => ctx.boats, "message" => "Hi", "reply" => false}
+
+    for name <- ["list_sessions", "message_session"] do
+      assert {why, true} = SessionTools.call(caller(ctx, true), name, hello)
+      assert why =~ "this turn is stopping or over"
+    end
+
+    settled(ctx, ctx.turn)
+    assert {why, true} = write(ctx, ctx.boats, "Hi")
+    assert why =~ "this turn is stopping or over"
+    assert SessionTools.call(caller(ctx), "delete_session", %{}) == :unknown
+  end
+
+  test "a call is one tool event and a message one point, with no word of either", ctx do
+    TelemetryCapture.attach([[:fermix, :tool, :exec], [:fermix, :code, :message]], :emitter)
+    write(ctx, ctx.boats, "a secret plan")
+    assert_received {:telemetry, [:fermix, :code, :message], _, %{state: "waiting"} = point}
+    assert_received {:telemetry, [:fermix, :tool, :exec], %{duration_ms: _}, event}
+    assert %{tool: "message_session", success: true, agent: "harness:claude"} = event
+    assert event.session_id == "harness_code_" <> ctx.turn.turn_id
+    refute inspect({point, event}) =~ "secret"
+    refute_received {:telemetry, _, _, _}
+    write(ctx, "nowhere", "a secret plan")
+    assert_received {:telemetry, [:fermix, :tool, :exec], _, %{success: false} = event}
+    refute inspect(event) =~ "secret"
+  end
+
+  # A store that answers every call with `reply`.
+  defp faulty(reply) do
+    start_supervised!(Supervisor.child_spec({Task, fn -> answers(reply) end}, id: make_ref()))
+  end
+
+  defp answers(reply) do
+    receive do
+      {:"$gen_call", from, _op} -> GenServer.reply(from, reply)
+    end
+
+    answers(reply)
+  end
+end
