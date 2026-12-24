@@ -701,8 +701,12 @@ defmodule FermixCore.Coding.Executor.Live do
 
   # The CLI holds a steer its agent reads only after the step it is on. The
   # owner hears so now, since that step can take many minutes.
-  defp event(%{steering: %{} = steering} = s, %{"type" => "queued", "control" => "steer"}),
-    do: {:ok, %{s | steering: held(steering)}}
+  defp event(%{steering: %{} = steering} = s, %{"type" => "queued"} = ev) do
+    case Wire.queued_control(ev) do
+      {:ok, "steer"} -> {:ok, %{s | steering: held(steering)}}
+      :error -> {:error, :unexpected_event}
+    end
+  end
 
   # The agent has a steer: only now are they the owner's words, or a session's,
   # in the view.

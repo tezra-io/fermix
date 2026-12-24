@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.SessionExchangeTest do
   use ExUnit.Case, async: true
 
   alias FermixCoding.SessionMessage
+  alias FermixCoding.Wire
   alias FermixCore.Coding.Executor.Delivery
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.WorkerManager
@@ -17,6 +18,7 @@ defmodule FermixCore.Coding.SessionExchangeTest do
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
+  alias FermixTestSupport.TelemetryCapture
   import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
 
   # A turn starts its own process and reads its folder: a busy machine takes
@@ -26,6 +28,7 @@ defmodule FermixCore.Coding.SessionExchangeTest do
   setup_all do: %{worker: start_supervised!({WorkerManager, name: nil})}
 
   setup ctx do
+    test = self()
     root = SafeRm.make_tmp_dir!("code-exchange")
     on_exit(fn -> SafeRm.rm_rf!(root) end)
     for name <- ~w(orchard harbour), do: File.mkdir_p!(Path.join([root, "code", name, ".git"]))
@@ -58,9 +61,11 @@ defmodule FermixCore.Coding.SessionExchangeTest do
         store: store,
         index: index,
         epoch: 1,
+        # Room for both sessions at once.
+        total_memory_bytes: 64 * 1024 ** 3,
         check: check,
         passive: check,
-        prepare: &prepare(scripts, &1, &2, &3),
+        prepare: &prepare({test, scripts}, &1, &2, &3),
         computer_name: "Lab",
         always_on?: false,
         enabled?: fn -> true end,
@@ -78,7 +83,7 @@ defmodule FermixCore.Coding.SessionExchangeTest do
   end
 
   # The CLI of a folder's next turn is the next script the test gave it.
-  defp prepare(scripts, task, _request, _opts) do
+  defp prepare({test, scripts}, task, _request, _opts) do
     name = Path.basename(task.cwd)
 
     case Agent.get_and_update(scripts, &Map.pop_lazy(&1, name, fn -> [] end)) do
@@ -87,6 +92,7 @@ defmodule FermixCore.Coding.SessionExchangeTest do
 
       [{:refuse, reason} | rest] ->
         :ok = Agent.update(scripts, &Map.put(&1, name, rest))
+        send(test, {:refused, reason})
         {:error, reason}
 
       [script | rest] ->
@@ -170,13 +176,62 @@ defmodule FermixCore.Coding.SessionExchangeTest do
     receipt
   end
 
+  # A turn of the session that is under way.
+  defp working(ctx, id) do
+    receipt = continue(ctx, id, "Keep at it")
+    live(ctx, id, &(&1 != []))
+    receipt
+  end
+
+  defp of_turn(receipt, more),
+    do:
+      Map.merge(
+        Map.take(receipt, ~w(task_id turn_id)),
+        Map.put(more, "expected_rev", receipt["revision"])
+      )
+
+  # The session's live view once it holds what `seen?` looks for.
+  defp live(ctx, id, seen?) do
+    ask = request(ctx.s, "live", %{"task_id" => id, "after_seq" => 0})
+    {:ok, %{"items" => items}} = Service.call(ctx.s, ask)
+
+    if seen?.(items) do
+      items
+    else
+      assert_receive {:coding_progress, _, ^id, _}, @turn_ms
+      live(ctx, id, seen?)
+    end
+  end
+
+  defp gate(ctx, name, file) do
+    path = Path.join([ctx.root, "code", name, file])
+    {_, 0} = System.cmd("mkfifo", [path])
+    path
+  end
+
   defp row(ctx, id) do
     {:ok, view} = Service.call(ctx.s, request(ctx.s, "open", %{"task_id" => id}))
     view
   end
 
+  defp listed(ctx, id) do
+    {:ok, %{"rows" => rows}} = Service.call(ctx.s, request(ctx.s, "list"))
+    Enum.find(rows, &(&1["task_id"] == id))
+  end
+
   defp delivering(ctx, opts \\ []) do
     start_supervised!({Delivery, Keyword.merge([name: nil] ++ ctx.opts, opts)})
+  end
+
+  # The words of each message a session's CLI was given, in order: the owner's
+  # as they are, another session's with who sent it.
+  defp given(ctx, name, file) do
+    for %{"text" => text} <- heard(ctx, name, file) do
+      case SessionMessage.read(text) do
+        {:ok, %{from: from, text: words}} -> {from.kind, words}
+        :error -> text
+      end
+    end
   end
 
   defp next(ctx, id) do
@@ -210,5 +265,316 @@ defmodule FermixCore.Coding.SessionExchangeTest do
     assert {:ok, %{from: from, text: "The hull is done."}} = SessionMessage.read(answered)
     assert %{task_id: ^boats, kind: "answer"} = from
     assert next(ctx, apples) == nil and next(ctx, boats) == nil
+  end
+
+  describe "a message to a session at work" do
+    setup ctx do
+      apples = session(ctx, "orchard")
+      boats = session(ctx, "harbour")
+      delivering(ctx)
+      %{apples: apples, boats: boats}
+    end
+
+    test "goes into its turn, shows whose it is, and is sent once", ctx do
+      %{apples: apples, boats: boats} = ctx
+      [read, over] = for name <- ~w(read over), do: gate(ctx, "harbour", name)
+
+      next_turn(
+        ctx,
+        "harbour",
+        [{:hear, "steers"}, {:say, Wire.queued("steer")}, {:gate, "read"}] ++
+          [{:say, Wire.acceptance("steer")}, {:gate, "over"}] ++ ends("The hull is done.")
+      )
+
+      next_turn(ctx, "orchard", sends("Look at the harbour", "Is the hull done?") ++ ends())
+      next_turn(ctx, "orchard", ends("Then I go on."))
+      working(ctx, boats)
+      continue(ctx, apples)
+      assert_receive {:coding_activity, _, ^apples, :completed}, @turn_ms
+      waits = [%{"task_id" => boats, "title" => "Look at the harbour"}]
+      assert %{"activity" => "idle", "waiting_for" => ^waits} = row(ctx, apples)
+      assert %{"waiting_for" => ^waits} = listed(ctx, apples)
+      # Its CLI holds the message, which its agent has yet to read.
+      assert [%{"text" => "Keep at it"}] = live(ctx, boats, &(&1 != []))
+      CodingDriver.open_gate(read)
+      phone = live(ctx, boats, &Enum.any?(&1, fn item -> item["from"] end))
+      for items <- [phone, on_the_desktop(ctx, boats)], do: shown(items, apples)
+      CodingDriver.open_gate(over)
+      assert_receive {:coding_activity, _, ^boats, :completed}, @turn_ms
+      assert_receive {:coding_activity, _, ^apples, :completed}, @turn_ms
+
+      assert given(ctx, "harbour", "steers") == [{"message", "Is the hull done?"}]
+      assert given(ctx, "harbour", "prompts") == ["Look at the harbour", "Keep at it"]
+      assert List.last(given(ctx, "orchard", "prompts")) == {"answer", "The hull is done."}
+      refute Map.has_key?(listed(ctx, apples), "waiting_for")
+    end
+
+    defp shown(items, sender) do
+      assert [%{"text" => "Keep at it"} = asked, %{"text" => "Is the hull done?"} = sent] = items
+      refute Map.has_key?(asked, "from")
+
+      assert sent["from"] == %{
+               "task_id" => sender,
+               "title" => "Look at the orchard",
+               "agent" => "codex",
+               "kind" => "message",
+               "project" => "orchard"
+             }
+    end
+
+    defp on_the_desktop(ctx, id) do
+      who = %{device: "mac", client: :desktop, role: :primary, owner: "main"}
+      {:ok, s, _} = Service.open(Map.put(who, :caller, :independent), ctx.opts)
+      {:ok, _} = Service.call(s, request(s, "continue", %{"expected_rev" => 0}))
+      ask = request(s, "live", %{"task_id" => id, "after_seq" => 0})
+      {:ok, %{"items" => items}} = Service.call(s, ask)
+      items
+    end
+
+    test "left unread as the turn ends is the first of its next turn", ctx do
+      %{apples: apples, boats: boats} = ctx
+      held = [{:hear, "steers"}, {:say, Wire.queued("steer")}]
+      next_turn(ctx, "harbour", held ++ ends("Kept at it."))
+      next_turn(ctx, "harbour", ends("The hull is done."))
+      next_turn(ctx, "orchard", sends("Look at the harbour", "Is the hull done?") ++ ends())
+      next_turn(ctx, "orchard", ends("Then I go on."))
+      working(ctx, boats)
+      continue(ctx, apples)
+
+      for id <- [apples, boats, boats, apples],
+          do: assert_receive({:coding_activity, _, ^id, :completed}, @turn_ms)
+
+      assert List.last(given(ctx, "harbour", "prompts")) == {"message", "Is the hull done?"}
+      assert List.last(given(ctx, "orchard", "prompts")) == {"answer", "The hull is done."}
+    end
+
+    test "that its CLI refuses waits for its next turn, and its sender hears of no error", ctx do
+      %{apples: apples, boats: boats} = ctx
+      asked = gate(ctx, "harbour", "asked")
+      refused = [{:hear, "steers"}, {:say, Wire.rejection("steer")}, {:gate, "asked"}]
+      next_turn(ctx, "harbour", refused ++ ends("Kept at it."))
+      next_turn(ctx, "harbour", ends("The hull is done."))
+      next_turn(ctx, "orchard", sends("Look at the harbour", "Is the hull done?") ++ ends())
+      next_turn(ctx, "orchard", ends("Then I go on."))
+      working(ctx, boats)
+      continue(ctx, apples)
+      assert_receive {:coding_activity, _, ^apples, :completed}, @turn_ms
+      CodingDriver.open_gate(asked)
+
+      for id <- [boats, boats, apples],
+          do: assert_receive({:coding_activity, _, ^id, :completed}, @turn_ms)
+
+      assert List.last(given(ctx, "harbour", "prompts")) == {"message", "Is the hull done?"}
+      assert List.last(given(ctx, "orchard", "prompts")) == {"answer", "The hull is done."}
+    end
+
+    # Claude Code runs a steer it had not read as its turn ended as a further
+    # turn, whose reply is the message's answer. The one before was for the owner.
+    test "read only after the turn's own work is answered by what came after", ctx do
+      %{apples: apples, boats: boats} = ctx
+
+      next_turn(
+        ctx,
+        "harbour",
+        [{:hear, "steers"}, {:say, Wire.queued("steer")}] ++
+          says("Kept at it.") ++
+          [{:say, Wire.acceptance("steer")}, {:say, %{type: "started", native_turn: "later"}}] ++
+          ends("The hull is done.")
+      )
+
+      next_turn(ctx, "orchard", sends("Look at the harbour", "Is the hull done?") ++ ends())
+      next_turn(ctx, "orchard", ends("Then I go on."))
+      working(ctx, boats)
+      continue(ctx, apples)
+
+      for id <- [apples, boats, apples],
+          do: assert_receive({:coding_activity, _, ^id, :completed}, @turn_ms)
+
+      assert List.last(given(ctx, "orchard", "prompts")) == {"answer", "The hull is done."}
+    end
+  end
+
+  describe "a message that cannot reach its session" do
+    setup ctx do
+      TelemetryCapture.attach([[:fermix, :code, :message]], agent: "code")
+      %{apples: session(ctx, "orchard"), boats: session(ctx, "harbour")}
+    end
+
+    test "goes back to its sender with the reason once waiting would not help", ctx do
+      %{apples: apples, boats: boats} = ctx
+      delivering(ctx)
+      next_turn(ctx, "harbour", {:refuse, :signed_out})
+      next_turn(ctx, "orchard", sends("Look at the harbour", "Is the hull done?") ++ ends())
+      next_turn(ctx, "orchard", ends("I tell the person."))
+      continue(ctx, apples)
+      for _turn <- 1..2, do: assert_receive({:coding_activity, _, ^apples, :completed}, @turn_ms)
+      assert {"notice", why} = List.last(given(ctx, "orchard", "prompts"))
+      assert why =~ "was not read" and why =~ "Sign in to the coding CLI"
+      assert next(ctx, boats) == nil
+    end
+
+    test "waits while what stands in its way can pass", ctx do
+      %{apples: apples, boats: boats} = ctx
+      next_turn(ctx, "orchard", sends("Look at the harbour", "Is the hull done?") ++ ends())
+      continue(ctx, apples)
+      assert_receive {:coding_activity, _, ^apples, :completed}, @turn_ms
+      next_turn(ctx, "harbour", {:refuse, :code_capacity_full})
+      next_turn(ctx, "harbour", ends("The hull is done."))
+      next_turn(ctx, "orchard", ends("Then I go on."))
+      delivery = delivering(ctx, every_ms: 60_000_000)
+      assert_receive {:refused, :code_capacity_full}, @turn_ms
+
+      # Nothing tells it when that passes, so it looks again by itself.
+      %{timer: token} = :sys.get_state(delivery)
+      send(delivery, {:tick, token})
+      assert_receive {:coding_activity, _, ^boats, :completed}, @turn_ms
+      assert_receive {:coding_activity, _, ^apples, :completed}, @turn_ms
+      assert List.last(given(ctx, "orchard", "prompts")) == {"answer", "The hull is done."}
+    end
+
+    test "is not delivered once the access it was sent under is gone", ctx do
+      %{apples: apples, boats: boats} = ctx
+      next_turn(ctx, "orchard", sends("Look at the harbour", "Is the hull done?") ++ ends())
+      continue(ctx, apples)
+      assert_receive {:coding_activity, _, ^apples, :completed}, @turn_ms
+      %{message_id: id} = next(ctx, boats)
+      delivering(ctx, enabled?: fn -> false end)
+
+      assert_receive {:telemetry, _, _, %{message_id: ^id, state: "returned"}}, @turn_ms
+      assert next(ctx, boats) == nil and next(ctx, apples) == nil
+      assert given(ctx, "harbour", "prompts") == ["Look at the harbour"]
+    end
+  end
+
+  describe "the owner's steer to an agent that reads it later" do
+    setup ctx do
+      delivering(ctx)
+      %{boats: session(ctx, "harbour")}
+    end
+
+    test "is answered as held, and shows once the agent reads it", ctx do
+      [read, over] = for name <- ~w(read over), do: gate(ctx, "harbour", name)
+      held = [{:hear, "steers"}, {:say, Wire.queued("steer")}, {:gate, "read"}]
+      accepted = [{:say, Wire.acceptance("steer")}, {:gate, "over"}]
+      next_turn(ctx, "harbour", held ++ accepted ++ ends())
+      receipt = working(ctx, ctx.boats)
+      steer = of_turn(receipt, %{"text" => "Mind the paint"})
+
+      assert {:ok, %{"accepted" => true, "queued" => true}} =
+               Service.call(ctx.s, request(ctx.s, "steer", steer))
+
+      assert [%{"text" => "Keep at it"}] = live(ctx, ctx.boats, &(&1 != []))
+      CodingDriver.open_gate(read)
+      items = live(ctx, ctx.boats, &(length(&1) == 2))
+      assert %{"kind" => "user", "text" => "Mind the paint"} = List.last(items)
+      CodingDriver.open_gate(over)
+      assert_receive {:coding_activity, _, boats, :completed} when boats == ctx.boats, @turn_ms
+    end
+
+    # The person was told the agent would read it.
+    test "says so, with its words, when the turn is stopped before the agent does", ctx do
+      %{boats: boats} = ctx
+      held = [{:hear, "steers"}, {:say, Wire.queued("steer")}, {:hear, "steers"}]
+      ending = [{:say, %{type: "result", outcome: "interrupted"}}]
+      next_turn(ctx, "harbour", held ++ ending)
+      receipt = working(ctx, boats)
+      steer = of_turn(receipt, %{"text" => "Mind the paint"})
+      assert {:ok, %{"queued" => true}} = Service.call(ctx.s, request(ctx.s, "steer", steer))
+      assert {:ok, _} = Service.call(ctx.s, request(ctx.s, "cancel", of_turn(receipt, %{})))
+      assert_receive {:coding_activity, _, ^boats, :interrupted}, @turn_ms
+
+      # No transcript has the words, so the session's record of the turn does.
+      {:ok, view} = MachineStore.operation({:catalog, {:open, ctx.s, boats}}, server: ctx.store)
+      asked = [%{turn_ref: turn_ref(ctx, boats), model: nil}]
+
+      assert {:ok, [%{unread: [notice]}]} =
+               MachineStore.operation({:catalog, {:turns, view, asked}}, server: ctx.store)
+
+      assert %{kind: "warning", failure: "message_unread", text: "Mind the paint"} = notice
+    end
+
+    defp turn_ref(ctx, id) do
+      details = request(ctx.s, "details", %{"task_id" => id})
+      {:ok, %{"turns" => [%{"turn_ref" => ref} | _]}} = Service.call(ctx.s, details)
+      ref
+    end
+  end
+
+  describe "a turn's own calls" do
+    # Either CLI opens its tools with the session, before it has said which
+    # session it is.
+    test "are answered before the session is bound too, and refused then", ctx do
+      steps = [
+        {:hear, "opens"},
+        {:say, %{type: "tools_unavailable", reason: "The agent did not take them."}},
+        {:say, %{type: "tool_call", ref: "early", name: "list_sessions", arguments: %{}}},
+        {:hear, "answers"},
+        {:say, %{type: "bound", native_id: "native-orchard"}},
+        {:hear, "prompts"},
+        {:say, %{type: "started", native_turn: "first"}},
+        {:say, %{type: "tool_call", ref: "late", name: "list_sessions", arguments: %{}}},
+        {:hear, "answers"},
+        {:say, %{type: "tool_call", ref: "other", name: "sleep", arguments: %{}}},
+        {:hear, "answers"}
+      ]
+
+      apples = session(ctx, "orchard")
+      script = Enum.join(["set -eu" | Enum.map(steps ++ ends(), &step/1)], "\n")
+      next_turn(ctx, "orchard", script)
+      continue(ctx, apples)
+      assert_receive {:coding_activity, _, ^apples, :completed}, @turn_ms
+
+      assert [
+               %{"ref" => "early", "error" => true, "text" => refused},
+               %{"ref" => "late", "error" => false, "text" => listed},
+               %{"ref" => "other", "error" => true}
+             ] = heard(ctx, "orchard", "answers")
+
+      assert refused =~ "has yet to start"
+      assert %{"sessions" => []} = Jason.decode!(listed)
+    end
+
+    test "count again from none once the owner has a word in the turn", ctx do
+      apples = session(ctx, "orchard")
+      boats = session(ctx, "harbour")
+      TelemetryCapture.attach([[:fermix, :code, :message]], from_task: boats, state: "waiting")
+      delivering(ctx)
+      tells = sends("Look at the orchard", "The hull is done.", false)
+      steered = [{:hear, "steers"}, {:say, Wire.acceptance("steer")}]
+      next_turn(ctx, "harbour", tells ++ steered ++ tells ++ ends())
+      told = sends("Look at the harbour", "Is the hull done?", false)
+      for steps <- [told ++ ends(), ends(), ends()], do: next_turn(ctx, "orchard", steps)
+      continue(ctx, apples)
+
+      assert_receive {:telemetry, _, _, %{depth: 2}}, @turn_ms
+      %{"active_turn_id" => turn} = row = row(ctx, boats)
+      steer = of_turn(Map.put(row, "turn_id", turn), %{"text" => "Go on with it"})
+      assert {:ok, reply} = Service.call(ctx.s, request(ctx.s, "steer", steer))
+      refute Map.has_key?(reply, "queued")
+      assert_receive {:telemetry, _, _, %{depth: 1}}, @turn_ms
+
+      for id <- [apples, boats, apples, apples],
+          do: assert_receive({:coding_activity, _, ^id, :completed}, @turn_ms)
+    end
+  end
+
+  test "a message another Claude Code session sent by its own means shows as that one's", ctx do
+    over = gate(ctx, "orchard", "over")
+    from = %{title: "Pears", agent: "claude", kind: "message"}
+
+    said = [
+      {:say, %{type: "item", kind: "user", text: "Nobody's words"}},
+      {:say, %{type: "item", kind: "user", text: "Ours", from: Map.put(from, :task_id, "t")}},
+      {:say, %{type: "item", kind: "user", text: "Pears?", from: from}},
+      {:gate, "over"}
+    ]
+
+    apples = session(ctx, "orchard")
+    next_turn(ctx, "orchard", said ++ ends())
+    continue(ctx, apples)
+    items = live(ctx, apples, &(length(&1) == 2))
+    assert [%{"text" => "Go on"}, %{"text" => "Pears?", "from" => %{"title" => "Pears"}}] = items
+    CodingDriver.open_gate(over)
+    assert_receive {:coding_activity, _, ^apples, :completed}, @turn_ms
   end
 end
