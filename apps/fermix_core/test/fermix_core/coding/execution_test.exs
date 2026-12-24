@@ -39,7 +39,11 @@ defmodule FermixCore.Coding.ExecutionTest do
   # What Claude Code opens every turn with.
   @opens ~S(printf '{"type":"system","subtype":"init","session_id":"SID","cwd":"%s","permissionMode":"default","model":"m"}\n' "$PWD")
 
-  setup do
+  # One worker for the file, as an engine has one. A test that asks its worker
+  # what runs is tagged `:own_worker`, and gets its own.
+  setup_all do: %{worker: start_supervised!({WorkerManager, name: nil})}
+
+  setup ctx do
     root = SafeRm.make_tmp_dir!("coding-live")
     on_exit(fn -> SafeRm.rm_rf!(root) end)
     project = Path.join(root, "work")
@@ -57,7 +61,8 @@ defmodule FermixCore.Coding.ExecutionTest do
          database_path: Path.join(private, "home.db")}
       )
 
-    runtime = CodingDriver.options()
+    own? = Map.get(ctx, :own_worker, false)
+    runtime = CodingDriver.options(if(own?, do: [], else: [worker: ctx.worker]))
 
     index =
       start_supervised!(
@@ -358,6 +363,7 @@ defmodule FermixCore.Coding.ExecutionTest do
   defp asked(s, id),
     do: Service.call(s, request(s, "status", %{"original_request_id" => id}))
 
+  @tag :own_worker
   test "opening a draft launches nothing and an invalid target or stale grant never writes",
        ctx do
     s = ctx.phone
@@ -442,8 +448,8 @@ defmodule FermixCore.Coding.ExecutionTest do
     {:ok, %{program: "/bin/sh", driver: "codex", argv: ["-c", script], cwd: task.cwd, env: %{}}}
   end
 
-  # The turn first starts a worker and its CLI, which takes most of the time
-  # on a busy machine: each step is waited for by its own name.
+  # The file's first turn starts the worker, and each turn its CLI, which takes
+  # most of the time on a busy machine: each step is waited for by its own name.
   defp failed_once_running!(id) do
     assert_receive {:coding_activity, _, ^id, :running}, 15_000
     assert_receive {:coding_activity, _, ^id, :failed}, 15_000
@@ -1677,6 +1683,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     %{ctx.phone | opts: Keyword.merge(ctx.opts, more)}
   end
 
+  @tag :own_worker
   test "after a native sign-out the same owner resumes the same thread only on an explicit next Send",
        ctx do
     s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, &renewing_driver/3)}
@@ -1914,6 +1921,7 @@ defmodule FermixCore.Coding.ExecutionTest do
   defp launched(ctx),
     do: ctx.project |> Path.join("launched") |> File.read!() |> String.split("\n", trim: true)
 
+  @tag :own_worker
   test "a file the turn cannot take starts nothing, keeps no copy and says which and why", ctx do
     held = %{
       "shot_01" => {"shot.png", picture(40, 30)},
@@ -3320,6 +3328,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     refute File.exists?(Path.join(ctx.project, "starts"))
   end
 
+  @tag :own_worker
   test "even a valid project revision never grants a different checkout", ctx do
     s = ctx.phone
     {turn, _} = project(ctx)
@@ -3580,6 +3589,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     {design, build, path}
   end
 
+  @tag :own_worker
   test "an external spec can be read and approved in an authorized folder without a design session",
        ctx do
     s = ctx.phone
@@ -3678,6 +3688,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert File.read!(Path.join(ctx.project, "starts")) == "opened\n"
   end
 
+  @tag :own_worker
   test "Stop addresses a single turn, holds its root until cleanup, closes the decision and releases its slot",
        ctx do
     s = ctx.phone

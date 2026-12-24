@@ -10,6 +10,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.Options
+  alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Segments
@@ -110,7 +111,11 @@ defmodule FermixCore.Coding.NativeTurnTest do
     defp forward(store, from, request), do: send(store, {:"$gen_call", from, request})
   end
 
-  setup do
+  # One worker for the file, as an engine has one. A test that suspends its
+  # worker is tagged `:own_worker`, and gets its own.
+  setup_all do: %{worker: start_supervised!({WorkerManager, name: nil})}
+
+  setup ctx do
     root = SafeRm.make_tmp_dir!("coding-native")
     on_exit(fn -> SafeRm.rm_rf!(root) end)
     project = Path.join(root, "work")
@@ -131,7 +136,8 @@ defmodule FermixCore.Coding.NativeTurnTest do
          database_path: Path.join(private, "home.db")}
       )
 
-    runtime = CodingDriver.options()
+    own? = Map.get(ctx, :own_worker, false)
+    runtime = CodingDriver.options(if(own?, do: [], else: [worker: ctx.worker]))
 
     index =
       start_supervised!(
@@ -1494,6 +1500,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert %{"holder" => "idle", "last_result" => "stopped"} = detail(ctx, id)
   end
 
+  @tag :own_worker
   test "a retained session whose owner is lost unconfirmed stays counted until proven gone",
        ctx do
     {_id, pid} = retained(ctx, resident())
@@ -1592,6 +1599,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
 
   # The real worker is suspended until the row is read: it would prove the
   # process gone, which frees the session.
+  @tag :own_worker
   test "a cleanup the worker could not confirm leaves the turn unknown, in its words", ctx do
     receipt = start(ctx, "claude", [:handshake, :started, {:read, "rest"}])
     id = receipt["task_id"]
@@ -1705,6 +1713,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
     Enum.any?(rows, &match?([^thread | _], &1))
   end
 
+  @tag :own_worker
   test "a turn the agent ended keeps its outcome and words when its cleanup is unconfirmed, fenced",
        ctx do
     receipt = start(ctx, "claude", [:handshake, :started, {:read, "rest"}])
@@ -1726,6 +1735,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
     :ok = :sys.resume(ctx.s.opts[:worker])
   end
 
+  @tag :own_worker
   test "a turn the agent completed keeps that outcome when its worker cannot be asked to end it",
        ctx do
     receipt = start(ctx, "claude", [:handshake, :started, {:read, "rest"}])
@@ -1744,6 +1754,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
   # An idle session started cold again is not held by Fermix until the CLI
   # binds it. An agent that fails before that, with its end unconfirmed,
   # still leaves a process that may hold the session.
+  @tag :own_worker
   test "a turn that fails before its session is bound, its cleanup unconfirmed, leaves its holder unknown",
        ctx do
     {id, kept} = retained(ctx, resident())
@@ -1779,6 +1790,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
     :ok = :sys.resume(ctx.s.opts[:worker])
   end
 
+  @tag :own_worker
   test "a Stop while the worker is still starting is answered at once and ends the turn", ctx do
     worker = ctx.s.opts[:worker]
     :ok = :sys.suspend(worker)
