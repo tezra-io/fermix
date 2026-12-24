@@ -363,13 +363,23 @@ defmodule FermixCore.Coding.WireContractTest do
     retyped = put_in(details, ["turns", Access.at(0), "failure"], "busy")
     refute errors(retyped, "coding_details_result") == []
 
-    warning = %{"kind" => "warning", "item_id" => "w1", "status" => "failed", "failure" => word}
+    warning = Map.merge(%{"kind" => "warning", "item_id" => "w1", "status" => "failed"}, said)
     assert errors(warning, "coding_item") == []
     assert errors(Map.put(warning, "seq", 1), "coding_live_item") == []
     refute errors(%{warning | "failure" => "busy"}, "coding_item") == []
 
     refute errors(Map.merge(warning, %{"failure" => "busy", "seq" => 1}), "coding_live_item") ==
              []
+
+    warnings =
+      for id <- ~w(r3 r78 r79),
+          %{"kind" => "warning"} = item <- reply(id)["result"]["items"],
+          do: item
+
+    assert length(warnings) == 3
+
+    for %{"failure" => word} = item <- warnings,
+        do: assert(item["failure_message"] == Protocol.failure_message(word), word)
   end
 
   # The engine sends every model id of a row, an open and a turn, null when
@@ -467,9 +477,12 @@ defmodule FermixCore.Coding.WireContractTest do
       for item <- items.items,
           do: assert(errors(wire(item), "coding_live_item") == [], inspect(item))
 
-      # An API error keeps Fermix's type and Claude Code's words, live as in history.
-      assert [%{"failure" => "rate_limited", "vendor_message" => "Rate limited"}] =
+      # An API error keeps Fermix's type, with its sentence, and Claude Code's
+      # words, live as in history.
+      assert [%{"failure" => "rate_limited", "vendor_message" => "Rate limited"} = limited] =
                Enum.filter(items.items, &(&1["kind"] == "warning"))
+
+      assert limited["failure_message"] == Protocol.failure_message("rate_limited")
     end
 
     refute errors(%{"kind" => "edit", "seq" => 1}, "coding_live_item") == []

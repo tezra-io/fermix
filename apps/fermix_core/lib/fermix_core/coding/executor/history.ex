@@ -319,7 +319,7 @@ defmodule FermixCore.Coding.Executor.History do
 
     items =
       if task.agent == "claude",
-        do: Items.claude(row, task.audience, place),
+        do: row |> Items.claude(task.audience, place) |> Enum.map(&Protocol.worded/1),
         else: Items.codex(row, task.audience, place)
 
     case {items, output_bytes(row)} do

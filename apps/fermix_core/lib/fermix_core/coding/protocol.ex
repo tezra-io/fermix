@@ -111,8 +111,26 @@ defmodule FermixCore.Coding.Protocol do
   @spec unread_steer(String.t(), pos_integer(), String.t()) :: map()
   def unread_steer(turn, n, text) when is_binary(turn) and is_integer(n) and is_binary(text) do
     id = "unread-#{turn}-#{n}"
-    %{kind: "warning", item_id: id, status: "failed", failure: "message_unread", text: text}
+
+    worded(%{
+      kind: "warning",
+      item_id: id,
+      status: "failed",
+      failure: "message_unread",
+      text: text
+    })
   end
+
+  @doc """
+  An item as the apps get it, live (string keys) and in history alike: beside
+  a warning's `failure`, its sentence.
+  """
+  @spec worded(map()) :: map()
+  def worded(%{failure: code} = item), do: Map.put(item, :failure_message, sentence(code))
+  def worded(%{"failure" => code} = item), do: Map.put(item, "failure_message", sentence(code))
+  def worded(item) when is_map(item), do: item
+
+  defp sentence(code) when is_binary(code), do: code |> failure() |> failure_message()
 
   @doc "Every word a turn's `failure` can be. The apps choose the icon and the alert from it."
   @spec failures() :: [String.t(), ...]

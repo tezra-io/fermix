@@ -31,7 +31,7 @@ defmodule FermixCore.Coding.Executor.Activity do
 
   @spec append(map(), map()) :: map()
   def append(s, %{"kind" => kind} = event) when is_map(s) and kind in @kinds do
-    item = Map.take(event, @fields)
+    item = event |> Map.take(@fields) |> Protocol.worded()
     desktop = record(Map.get(s, :desktop, @empty), item)
     phone = Enum.reduce(Items.phone(item), Map.get(s, :phone, @empty), &record(&2, &1))
     Map.merge(s, %{desktop: desktop, phone: phone})

@@ -9,6 +9,7 @@ defmodule FermixCore.Coding.OpenHistoryTest do
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Home.Service
+  alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodexReaders
@@ -248,6 +249,7 @@ defmodule FermixCore.Coding.OpenHistoryTest do
     assert %{"items" => items, "turns" => [only, _]} = call(ctx.s, "history", %{"task_id" => id})
     assert [%{"kind" => "user"}, %{"kind" => "reply"}, unread, %{"kind" => "user"}] = items
     assert %{"kind" => "warning", "failure" => "message_unread", "status" => "failed"} = unread
+    assert unread["failure_message"] == Protocol.failure_message("message_unread")
     assert unread["text"] == "And the baskets"
     assert unread["turn_ref"] == only["turn_ref"] and only["status"] == "stopped"
 
@@ -256,6 +258,26 @@ defmodule FermixCore.Coding.OpenHistoryTest do
     assert [%{"kind" => "reply"}, ^unread, %{"kind" => "user"}] = newest["items"]
     older = %{"task_id" => id, "cursor" => newest["next_cursor"]}
     assert [%{"kind" => "user"}, ^unread] = call(ctx.s, "history", older)["items"]
+  end
+
+  test "a warning Claude Code saved has the sentence for its failure on the page", ctx do
+    refused = %{"error" => "rate_limit", "isApiErrorMessage" => true}
+    unnamed = %{"isApiErrorMessage" => true}
+
+    write(ctx, [
+      user("u1", "Count the crates"),
+      Map.merge(said("a1", "Rate limited"), refused),
+      Map.merge(said("a2", "Something else"), unnamed)
+    ])
+
+    id = terminal(ctx, "claude", ctx.transcript)
+    page = call(ctx.s, "history", %{"task_id" => id})
+    assert [%{"kind" => "user"}, named, other] = page["items"]
+    assert %{"kind" => "warning", "failure" => "rate_limited"} = named
+    assert named["vendor_message"] == "Rate limited"
+    assert named["failure_message"] == Protocol.failure_message("rate_limited")
+    assert other["kind"] == "warning"
+    refute is_map_key(other, "failure") or is_map_key(other, "failure_message")
   end
 
   # A Claude Code that says when it takes a message, at work on its first.

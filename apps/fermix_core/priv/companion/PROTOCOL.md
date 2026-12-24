@@ -2682,9 +2682,9 @@ own sign-in: it asks its own computer's engine for the command
 A turn that did not complete names why in `failure`, on `coding_open`, in
 each `coding_details` entry and on a `warning` item: one of the words
 below (`coding_failure` in `coding.schema.json`), with `failure_message`,
-its sentence, beside it. `message_unread` is no turn's: it is only ever on a
-`warning` item, for a steer. A stopped turn says who stopped it
-(`owner_stop`, `access_revoked`, or `engine_stopped` when Fermix stopped or
+its sentence, beside it. Earlier engines sent no sentence on a `warning`
+item. `message_unread` is no turn's: it is only ever on a `warning` item, for
+a steer. A stopped turn says who stopped it (`owner_stop`, `access_revoked`, or `engine_stopped` when Fermix stopped or
 restarted on that computer while the turn ran or waited to start), or
 `start_failed` when the computer lost it before the agent started, and an
 `unknown` one what the computer lost (`worker_lost`, `cleanup_unconfirmed`,
@@ -3033,9 +3033,9 @@ comes on `coding_live` as in history, in the place of an item too large
 to keep, with `reason` `item_too_large` and that item's `item_id` and
 `turn_ref`. An API error during a Claude turn is a `warning` item with
 `status` `failed`, live as in history, with `failure`, the type Fermix reads
-from Claude Code's own tag, and `vendor_message`, Claude Code's own words for
-it (one line of at most 500 bytes), each only where Claude Code gave one. A
-warning read from history or a tail raises no notice and no push. A `warning`
+from Claude Code's own tag, with its sentence in `failure_message`, and
+`vendor_message`, Claude Code's own words for it (one line of at most 500
+bytes), each only where Claude Code gave one. A warning read from history or a tail raises no notice and no push. A `warning`
 with `failure` `message_unread` is a steer its turn ended without reading, and
 alone carries `text`, the owner's words (see `coding_steer`). A helper whose call fails, is
 declined or is stopped before the helper reports ends there, with a

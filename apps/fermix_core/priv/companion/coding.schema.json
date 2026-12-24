@@ -1444,6 +1444,10 @@
             "failure": {
               "$ref": "#/$defs/coding_failure"
             },
+            "failure_message": {
+              "type": "string",
+              "minLength": 1
+            },
             "vendor_message": {
               "type": "string",
               "minLength": 1,
@@ -2090,6 +2094,10 @@
             },
             "failure": {
               "$ref": "#/$defs/coding_failure"
+            },
+            "failure_message": {
+              "type": "string",
+              "minLength": 1
             },
             "vendor_message": {
               "type": "string",
