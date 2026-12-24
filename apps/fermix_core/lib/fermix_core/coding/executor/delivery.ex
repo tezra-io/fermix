@@ -57,6 +57,8 @@ defmodule FermixCore.Coding.Executor.Delivery do
       # The look that runs, and whether another was asked for meanwhile.
       look: nil,
       again: false,
+      # Whether the last look failed, so a store that stays shut is told of once.
+      failing: false,
       # The sessions being handed a message, by their task, and those next.
       jobs: %{},
       queue: [],
@@ -108,6 +110,15 @@ defmodule FermixCore.Coding.Executor.Delivery do
 
   defp look(state), do: %{state | again: true}
 
+  # No coding agent on this computer, or none used here yet: no store holds a
+  # message, and the first one written has this look again.
+  defp looked(state, {:error, :no_coding_agent}), do: looked(state, {:ok, []})
+
+  defp looked(%{failing: true} = state, {:ok, due}) do
+    Logger.info("Coding messages are looked at again")
+    looked(%{state | failing: false}, {:ok, due})
+  end
+
   defp looked(state, {:ok, due}) do
     {asked, queue} = Enum.split_with(due, &(&1 in Map.values(state.jobs)))
     state = %{state | queue: queue, asked: MapSet.new(asked)} |> run() |> arm(due != [])
@@ -115,8 +126,10 @@ defmodule FermixCore.Coding.Executor.Delivery do
   end
 
   defp looked(state, {:error, reason}) do
-    Logger.warning("Coding messages could not be looked at: #{inspect(reason)}")
-    arm(%{state | again: false}, true)
+    unless state.failing,
+      do: Logger.warning("Coding messages could not be looked at: #{inspect(reason)}")
+
+    arm(%{state | again: false, failing: true}, true)
   end
 
   # What a session's message came to can let its next one be handed over.
