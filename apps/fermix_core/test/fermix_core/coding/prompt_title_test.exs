@@ -1,5 +1,6 @@
 defmodule FermixCore.Coding.PromptTitleTest do
   use ExUnit.Case, async: true
+  alias FermixCoding.SessionMessage
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.Title
 
@@ -11,6 +12,14 @@ defmodule FermixCore.Coding.PromptTitleTest do
 
     assert Title.from_prompt("Ring\u0007 the  bell\u00A0twice") == "Ring the bell twice"
     assert Title.from_prompt("\u200B\n\u2028Rename the module") == "Rename the module"
+  end
+
+  # Codex lists a thread with its first message as the agent read it.
+  test "a message another session sent gives its sender's words, never what is around them" do
+    sender = %{task_id: "t1", title: "Count the apples", agent: "claude", kind: "message"}
+    wrapped = SessionMessage.wrap(sender, "\nPaint  the hull\nand the mast")
+    assert Title.from_prompt(wrapped) == "Paint the hull"
+    assert Title.from_prompt(SessionMessage.wrap(sender, " ")) == nil
   end
 
   test "a prompt with nothing to show gives no title" do

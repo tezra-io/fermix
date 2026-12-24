@@ -3,6 +3,7 @@ defmodule FermixCore.Coding.Executor.Title do
   The title a session takes from its first prompt: one Fermix starts, until
   its agent or the owner names it, and a listed one its CLI named none.
   """
+  alias FermixCoding.SessionMessage
   alias FermixCore.Management.Text
 
   # The most characters a title taken from a prompt shows, "…" included.
@@ -19,13 +20,21 @@ defmodule FermixCore.Coding.Executor.Title do
   `Management.Text.scrub_secrets/1` takes for a secret, at most #{@length} characters
   as they show. A longer line is cut at its last space within that, or at the
   limit when it has none, and ends in "…". Nil for a prompt with nothing to
-  show.
+  show. Of a message another session sent it is that session's words, never
+  what is written around them for the agent.
   """
   @spec from_prompt(String.t()) :: String.t() | nil
   def from_prompt(text) when is_binary(text) do
-    case text |> String.split(~r/\R/u) |> Enum.find(&Regex.match?(@shown, &1)) do
+    case text |> words() |> String.split(~r/\R/u) |> Enum.find(&Regex.match?(@shown, &1)) do
       nil -> nil
       line -> line |> spaced() |> scrubbed() |> shortened()
+    end
+  end
+
+  defp words(text) do
+    case SessionMessage.read(text) do
+      {:ok, %{text: words}} -> words
+      :error -> text
     end
   end
 
