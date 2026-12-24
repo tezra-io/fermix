@@ -2332,8 +2332,8 @@ on, which can take minutes. Say that it was sent, and draw its `user` item
 when the live view brings it, as the agent reads it. Earlier engines never sent
 `queued`. A turn that ends first never read it: the live view then has a
 `warning` item with `failure` `message_unread`, whose `text` is the owner's
-message, so that the words are not lost: one item for each, in the order they
-were sent. Offer them to be sent again. History
+message, so that the words are not lost: one item for each. Offer them to be
+sent again. History
 shows the same item, under the same `item_id`, after what it holds of that
 turn, for thirty days.
 
