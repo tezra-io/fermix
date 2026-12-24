@@ -230,7 +230,7 @@ defmodule FermixCore.Management.DetectTest do
                "ready" => true,
                "version" => "0.177.4",
                "account_label" => "Example",
-               "recovery" => "host",
+               "recovery" => "device_code",
                "billing" => "subscription"
              }
            ] = status["agents"]

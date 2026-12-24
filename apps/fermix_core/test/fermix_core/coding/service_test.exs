@@ -430,6 +430,61 @@ defmodule FermixCore.Coding.ServiceTest do
     assert read.(list) == "Feature"
   end
 
+  # The linked computer does not know this home's phones, so the home takes
+  # back a code it asked for on one's behalf.
+  test "a revoked phone's waiting sign-in on a linked computer is cancelled there", ctx do
+    registry = :"code_service_clients_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    sessions = start_supervised!({DynamicSupervisor, strategy: :one_for_one})
+    test = self()
+
+    invoke = fn %{device_id: device}, _capability, _op, %{"request" => req}, _actor, _opts ->
+      send(test, {:asked, req})
+      view = %{"continued" => true, "login_id" => "attempt1", "revision" => 1}
+      {:ok, %Outcome{status: :ok, computer: device, result: %{"result" => view}}}
+    end
+
+    more = [
+      computers: fn -> {:ok, [studio()]} end,
+      invoke: invoke,
+      registry: registry,
+      sessions: sessions
+    ]
+
+    {scope, _} = open(%{ctx | opts: Keyword.merge(ctx.opts, more)}, ctx.identity)
+
+    consent = %{
+      "executor_id" => @linked,
+      "binding_revision" => 1,
+      "action_window" => scope.window,
+      "expected_rev" => 0
+    }
+
+    assert {:ok, _} = Service.call(scope, request(scope, "coding_continue", consent))
+    begin = Map.put(consent, "agent", "codex")
+
+    assert {:ok, %{"login_id" => "attempt1"}} =
+             Service.call(scope, request(scope, "coding_login_begin", begin))
+
+    assert_receive {:asked, %{"type" => "coding_login_begin"}}
+    [{first, _}] = Registry.lookup(registry, {:linked_login, "attempt1"})
+    ended = Process.monitor(first)
+
+    # The phone comes back in another window, which alone can cancel it now.
+    {scope, _} = open(%{ctx | opts: scope.opts}, ctx.identity)
+    again = Map.merge(begin, %{"action_window" => scope.window, "request_id" => "again"})
+    assert {:ok, _} = Service.call(scope, request(scope, "coding_login_begin", again))
+    assert_receive {:DOWN, ^ended, :process, ^first, :normal}, 10_000
+    window = scope.window
+    assert :ok = Service.revoke("another phone", scope.opts)
+    assert :ok = Service.revoke(scope.device, scope.opts)
+
+    assert_receive {:asked, %{"type" => "coding_login_cancel"} = cancel}, 10_000
+    assert %{"login_id" => "attempt1", "action_window" => ^window, "expected_rev" => 1} = cancel
+    assert :ok = Protocol.validate(cancel)
+    refute_received {:asked, %{"type" => "coding_login_cancel"}}
+  end
+
   test "a suggested Always On VM is distinct from an explicitly saved destination", ctx do
     {scope, hello} = open(ctx, ctx.identity)
     assert hello.preference == %{executor_id: nil, revision: 0}
@@ -486,19 +541,26 @@ defmodule FermixCore.Coding.ServiceTest do
     refute_received {:discovery, _}
   end
 
-  test "a build with no qualified device login points at the host rather than offering a dead button",
+  test "a computer its owner runs offers the Codex device sign-in; a managed service points at the host",
        ctx do
     passive = fn vendor, _ ->
-      %{vendor: vendor, state: :signed_out, ready: false, recovery: :device_code}
+      recovery = if vendor == "codex", do: :device_code, else: :host
+      %{vendor: vendor, state: :signed_out, ready: false, recovery: recovery}
     end
 
-    opts = Keyword.merge(ctx.opts, passive: passive, check: passive)
-    assert {:ok, s, %{targets: [target]} = hello} = Service.open(ctx.identity, opts)
-    assert Enum.all?(target.agents, &(&1.recovery == :host))
-    first(s, hello)
+    offered = fn more ->
+      opts = Keyword.merge(ctx.opts, [passive: passive, check: passive] ++ more)
+      assert {:ok, s, %{targets: [target]} = hello} = Service.open(ctx.identity, opts)
+      first(s, hello)
+      check = request(s, "coding_check", %{"agent" => "codex"})
+      assert {:ok, %{"recovery" => checked}} = Service.call(s, check)
+      {Map.new(target.agents, &{&1.vendor, &1.recovery}), checked}
+    end
 
-    assert {:ok, %{"recovery" => "host"}} =
-             Service.call(s, request(s, "coding_check", %{"agent" => "codex"}))
+    assert {%{"codex" => :device_code, "claude" => :host}, "device_code"} = offered.([])
+
+    assert {%{"codex" => :host, "claude" => :host}, "host"} =
+             offered.(vendor_opts: [deployment: :managed])
   end
 
   test "Code follows another CLI login without asking, and the sign-in alert follows it too",

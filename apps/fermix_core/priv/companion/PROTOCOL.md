@@ -2574,10 +2574,23 @@ the turn failed. Show sign-in alerts only for
 the current incident. Checking the account never resends a prompt or
 changes the outcome of an earlier turn.
 
-Only `recovery = "device_code"` offers a device login. The qualified
-owner installation accepts `coding_login_begin`, `coding_login_status`
+Only `recovery = "device_code"` offers a device login, which a computer the
+owner runs does for Codex. It takes `coding_login_begin`, `coding_login_status`
 and `coding_login_cancel` in one action window. Only the status request
 returns a challenge. Keep it in volatile memory and cancel on revocation.
+The owner leaves the app to enter the code, which can end its connection: the
+sign-in waits on for the ten minutes the code lives. Back in the app, ask
+`coding_check` first: a ready agent needs no more. Otherwise
+`coding_login_begin` from the same device in a new window answers that same
+`login_id`, and the window before it no longer finds it. Its status gives the
+same code with the seconds it has left, or the signed-in agent if the owner
+finished meanwhile. A sign-in that failed, or whose end a status told, makes way
+for a new one. Another device is refused `login_pending` while the code waits,
+and so is the same one until the CLI has given its code or let go of one. A
+`coding_login_cancel` is answered once the CLI has let go, which can take
+seconds, with `not_found` where the sign-in ended by itself first. Revoking a
+device cancels the sign-in it began, also on a linked computer if that is
+reached then.
 When recovery is `host`, direct the owner to the named computer and
 the vendor CLI. Never ask for credentials in a draft or chat.
 

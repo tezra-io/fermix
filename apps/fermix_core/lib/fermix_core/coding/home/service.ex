@@ -16,6 +16,7 @@ defmodule FermixCore.Coding.Home.Service do
   alias FermixCore.Coding.Home.Cutover
   alias FermixCore.Coding.Home.Dictation
   alias FermixCore.Coding.Home.Follow
+  alias FermixCore.Coding.Home.LinkedLogin
   alias FermixCore.Coding.Home.Projects
   alias FermixCore.Coding.Home.Requests
   alias FermixCore.Coding.Home.Route
@@ -380,10 +381,19 @@ defmodule FermixCore.Coding.Home.Service do
     with {:ok, view} <- ask(scope, request), do: enrich(scope, view)
   end
 
+  defp route(%{peer: _} = scope, %{"type" => "coding_login_begin"} = request) do
+    scope = checked(scope)
+
+    with {:ok, %{"login_id" => id} = view} <- Route.call(scope, request),
+         :ok <- LinkedLogin.watch(scope, request, id),
+         do: {:ok, view}
+  end
+
   defp route(scope, request), do: ask(scope, request)
 
-  defp ask(scope, request),
-    do: Route.call(Map.put(scope, :authorized?, fn -> permitted?(scope) end), request)
+  defp ask(scope, request), do: Route.call(checked(scope), request)
+
+  defp checked(scope), do: Map.put(scope, :authorized?, fn -> permitted?(scope) end)
 
   defp under(%{"type" => "coding_changes", "cursor" => cursor} = request, projects) do
     size = byte_size(projects)

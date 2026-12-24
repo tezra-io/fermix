@@ -1840,7 +1840,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
       server: start_supervised!({Login, name: nil, task_supervisor: tasks})
     ]
 
-    opts = Keyword.merge(ctx.s.opts, device_login?: true, vendor_opts: vendor)
+    opts = Keyword.merge(ctx.s.opts, vendor_opts: vendor)
     {%{ctx.s | opts: opts}, home}
   end
 
@@ -1865,7 +1865,9 @@ defmodule FermixCore.Coding.WireRepliesTest do
     %{"login_id" => login} = exact(began, "coding_login_begin_result", "r38")
     read = %{"login_id" => login, "action_window" => s.window}
     code = call(s, "login_status", read)
-    exact(code, "coding_login_status_result", "r39")
+    # The time the code has left, however long it already waited.
+    assert code["expires_in_s"] in 590..600
+    exact(%{code | "expires_in_s" => 600}, "coding_login_status_result", "r39")
     elsewhere = %{code | "url" => "https://example.test/device"}
     refute errors(elsewhere, "coding_login_status_result") == []
 

@@ -3,7 +3,8 @@ defmodule FermixCore.Coding.Executor.Login do
   One native device-code attempt on this computer's Codex profile.
   Only the initiating device connection sees the vendor challenge. Neither
   the vendor login ID nor a credential can be retrieved from a status page.
-  Losing that connection withdraws the attempt, never an active coding turn.
+  The end of the process that began it withdraws the attempt, never an active
+  coding turn.
   """
 
   use GenServer
@@ -14,6 +15,8 @@ defmodule FermixCore.Coding.Executor.Login do
 
   @url "https://auth.openai.com/codex/device"
   @lifetime 10 * 60_000
+  # The CLI ended by itself, so its code went with it and none is to cancel.
+  @gone [:cli_exited, :worker_lost]
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) when is_list(opts),
@@ -131,6 +134,10 @@ defmodule FermixCore.Coding.Executor.Login do
          {:ok, login, data} <- challenge(response) do
       send(broker, {:challenge, id, conn.stream.ref, data})
       await_login(next, login, opts)
+    else
+      # This CLI, or a policy it is set up with, has no such sign-in.
+      {:error, :rpc_rejected} -> {:error, :login_unavailable}
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -165,6 +172,7 @@ defmodule FermixCore.Coding.Executor.Login do
 
     case CodexRPC.next(conn, complete, @lifetime) do
       {:ok, :signed_in, next} -> verify(next, opts)
+      {:error, reason} when reason in @gone -> {:error, :login_failed}
       {:error, reason} -> cancel_native(conn, login, reason)
     end
   end
