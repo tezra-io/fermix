@@ -153,7 +153,8 @@ defmodule FermixCoding.Claude do
              map_size(s.steers) < @steers do
     id = Driver.uuid()
     steer = message(id, [%{"type" => "text", "text" => text}])
-    {:ok, put_in(s.steers[id], %{ref: ref, queued: false}), [{:write, steer}]}
+    held = %{ref: ref, queued: false, sent: System.unique_integer([:monotonic])}
+    {:ok, put_in(s.steers[id], held), [{:write, steer}]}
   end
 
   # The end of its turn already answered a steer that raced it, and a session
@@ -179,8 +180,8 @@ defmodule FermixCoding.Claude do
 
   def control(s, %{"type" => "interrupt"}) do
     {next, told} = begun(s)
-    asked = request(Driver.token(), "interrupt")
-    {:ok, %{next | stopped: true, calls: %{}}, told ++ [asked]}
+    asked = withdrawn(s) ++ [request(Driver.token(), "interrupt")]
+    {:ok, %{next | stopped: true, calls: %{}}, told ++ asked}
   end
 
   def control(%{stage: stage} = s, %{"type" => "answer"} = msg) when stage in [:running, :held],
@@ -283,7 +284,18 @@ defmodule FermixCoding.Claude do
          "request" => Map.put(fields, "subtype", subtype)
        }}
 
+  # The agent can have a steer the end of its turn asked to take back
+  # (`withdrawn/1`), which the engine hears of a turn that is over too.
   @impl true
+  def native(
+        %{stage: :done} = s,
+        %{"type" => "command_lifecycle", "command_uuid" => id, "state" => "started"}
+      )
+      when is_map_key(s.steers, id) do
+    {%{ref: ref}, steers} = Map.pop!(s.steers, id)
+    Driver.accepted(%{s | steers: steers}, "steer", ref)
+  end
+
   def native(%{stage: :done} = s, _frame), do: {:ok, s, []}
 
   # Claude Code repeats each message the agent reads (`ClaudeHost.plan/4`), the
@@ -550,7 +562,7 @@ defmodule FermixCoding.Claude do
     {code, words} = s.failure || {nil, nil}
 
     case failure(m) do
-      {:decided, status} -> Driver.failed(s, status, words || said(m))
+      {:decided, status} -> failed(s, status, words || said(m))
       :unchanged -> closed(s, kind, m, {code, words || said(m)})
     end
   end
@@ -710,7 +722,7 @@ defmodule FermixCoding.Claude do
         finish(s, "interrupted", m["usage"])
 
       true ->
-        Driver.failed(s, code || :native_error, words)
+        failed(s, code || :native_error, words)
     end
   end
 
@@ -823,7 +835,27 @@ defmodule FermixCoding.Claude do
 
   defp finish(s, outcome, usage) do
     done = {:event, unnamed(s, %{"type" => "result", "outcome" => outcome})}
-    {:ok, %{s | stage: :done, closing: nil, calls: %{}}, counts(added(s.usage, usage)) ++ [done]}
+    ended = %{s | stage: :done, closing: nil, calls: %{}}
+    {:ok, ended, counts(added(s.usage, usage)) ++ [done | withdrawn(s)]}
+  end
+
+  defp failed(s, code, words) do
+    with {:ok, ended, events} <- Driver.failed(s, code, words),
+         do: {:ok, ended, events ++ withdrawn(s)}
+  end
+
+  # Claude Code answers the steers it still holds as a turn ends, by a stop
+  # too, in a turn of its own, for as long as it lives. So whatever ends the
+  # turn takes them back, the oldest first and each once: a stop before it
+  # interrupts, any other end behind its result, so that a CLI that reads
+  # nothing more cannot cost it. What Claude Code says of each next is what
+  # became of it (`heard/4`): the agent never reads it, or got it in the same
+  # instant.
+  defp withdrawn(%{stopped: true}), do: []
+
+  defp withdrawn(s) do
+    for {id, _steer} <- Enum.sort_by(s.steers, fn {_id, steer} -> steer.sent end),
+        do: request(Driver.token(), "cancel_async_message", %{"message_uuid" => id})
   end
 
   # A turn that ends before Claude Code answered the name the engine gave

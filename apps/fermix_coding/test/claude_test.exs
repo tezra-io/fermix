@@ -1789,16 +1789,123 @@ defmodule FermixCoding.ClaudeTest do
     assert {:ok, %{stage: :held}, [{:after, _, _}]} = Claude.native(s, answered(id, 4))
   end
 
-  test "a stop or a failure before a steer is read leaves it unanswered" do
-    {s, id, _uuid} = steering()
-    assert {:ok, stopping, _} = Claude.control(s, %{"type" => "interrupt"})
+  # The steer Claude Code is asked to take back, or what else a write asks.
+  defp taken_back({:write, %{"request" => %{"subtype" => "cancel_async_message"} = asked}}),
+    do: asked["message_uuid"]
 
-    assert {:ok, %{stage: :done}, [_, {:event, %{"outcome" => "completed"}}]} =
-             Claude.native(stopping, answered(id, 30, %{"queued_turn_count" => 1}))
+  defp taken_back({:write, %{"request" => %{"subtype" => subtype}}}), do: subtype
 
-    failed = answered(id, 30, %{"subtype" => "error_during_execution", "is_error" => true})
+  @interrupted %{"subtype" => "error_during_execution", "is_error" => true}
 
-    assert {:ok, %{stage: :done}, [{:event, %{"type" => "error"}}]} = Claude.native(s, failed)
+  test "a stop first takes back the steers Claude Code still holds, the oldest first" do
+    {s, id, first} = steering()
+
+    {s, later} =
+      Enum.reduce(2..6, {s, []}, fn n, {s, ids} ->
+        steer = %{@steer | "ref" => "s#{n}"}
+        assert {:ok, s, [{:write, %{"uuid" => uuid}}]} = Claude.control(s, steer)
+        {s, ids ++ [uuid]}
+      end)
+
+    assert {:ok, s, asked} = Claude.control(s, %{"type" => "interrupt"})
+    assert Enum.map(asked, &taken_back/1) == [first] ++ later ++ ["interrupt"]
+
+    [{:write, %{"request_id" => key}} | _] = asked
+    [second, third | rest] = later
+
+    # One the agent got in the same instant is read, and never refused.
+    s =
+      for {frame, told} <- [
+            {lifecycle(id, first, "cancelled"), [@not_steerable]},
+            {renamed(key, "success"), []},
+            {lifecycle(id, second, "started"), [of(@accepted, "s2")]},
+            {lifecycle(id, second, "cancelled"), []},
+            {lifecycle(id, third, "started"), [of(@accepted, "s3")]}
+          ],
+          reduce: s do
+        s ->
+          assert {:ok, s, ^told} = Claude.native(s, frame)
+          s
+      end
+
+    s =
+      for {uuid, n} <- Enum.with_index(rest, 4), reduce: s do
+        s ->
+          refused = of(@not_steerable, "s#{n}")
+          assert {:ok, s, [^refused]} = Claude.native(s, lifecycle(id, uuid, "cancelled"))
+          s
+      end
+
+    assert {:ok, %{stage: :done},
+            [{:event, %{"kind" => "usage"}}, {:event, %{"outcome" => "interrupted"}}]} =
+             Claude.native(s, answered(id, 30, @interrupted))
+  end
+
+  # A CLI that does not know the request says so and keeps its steers, and is
+  # asked once whatever ends the turn.
+  test "a CLI that takes no steer back ends a stopped turn as it is" do
+    {s, id, uuid} = steering()
+    assert {:ok, s, [asked, _interrupt]} = Claude.control(s, %{"type" => "interrupt"})
+    assert taken_back(asked) == uuid
+    {:write, %{"request_id" => key}} = asked
+    assert {:ok, s, []} = Claude.native(s, renamed(key, "error"))
+    assert {:ok, s, [again]} = Claude.control(s, %{"type" => "interrupt"})
+    assert taken_back(again) == "interrupt"
+
+    for {ended, outcome} <- [
+          {answered(id, 30, @interrupted), "interrupted"},
+          {answered(id, 30, %{"queued_turn_count" => 1}), "completed"}
+        ] do
+      assert {:ok, %{stage: :done},
+              [{:event, %{"kind" => "usage"}}, {:event, %{"outcome" => ^outcome}}]} =
+               Claude.native(s, ended)
+    end
+  end
+
+  # Claude Code starts what it still holds right behind the result, so a steer
+  # can be read before it is taken back, and the engine takes that word last.
+  test "a turn that ends with a steer unread takes it back, and says when the agent had it" do
+    waiting = %{"queued_turn_count" => 1}
+
+    past_bound = fn s, id ->
+      s =
+        Enum.reduce(1..8, s, fn _, s ->
+          assert {:ok, s, [{:after, _, _}]} = Claude.native(s, answered(id, 1, waiting))
+          assert {:ok, s, []} = Claude.native(s, follow_up(id))
+          s
+        end)
+
+      Claude.native(s, answered(id, 1, waiting))
+    end
+
+    held_too_long = fn s, id ->
+      assert {:ok, s, [{:after, _, expiry}]} = Claude.native(s, answered(id, 1, waiting))
+      Claude.control(s, expiry)
+    end
+
+    failed = &Claude.native(&1, answered(&2, 30, @interrupted))
+    limited = &Claude.native(&1, answered(&2, 30, Map.put(@interrupted, "api_error_status", 429)))
+
+    for {ends, last} <- [
+          {past_bound, %{"type" => "result", "outcome" => "completed"}},
+          {held_too_long, %{"type" => "result", "outcome" => "completed"}},
+          {failed, %{"type" => "error", "code" => "native_error"}},
+          {limited, %{"type" => "error", "code" => "rate_limited"}}
+        ] do
+      {s, id, uuid} = steering()
+      assert {:ok, %{stage: :done} = s, actions} = ends.(s, id)
+      # The result goes out first, whether or not the CLI still reads.
+      {events, [asked]} = Enum.split(actions, -1)
+      assert taken_back(asked) == uuid
+      assert {:event, told} = List.last(events)
+      assert Map.take(told, Map.keys(last)) == last
+      assert Enum.all?(events, &match?({:event, _}, &1))
+
+      assert {:ok, ^s, []} = Claude.native(s, lifecycle(id, Driver.uuid(), "started"))
+      assert {:ok, s, [@accepted]} = Claude.native(s, lifecycle(id, uuid, "started"))
+      assert {:ok, ^s, []} = Claude.native(s, lifecycle(id, uuid, "started"))
+      assert {:ok, ^s, []} = Claude.native(s, follow_up(id))
+    end
   end
 
   # The result that ends a turn, as Claude Code follows it with no message of
