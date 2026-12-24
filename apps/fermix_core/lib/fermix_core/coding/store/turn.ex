@@ -15,6 +15,7 @@ defmodule FermixCore.Coding.Store.Turn do
   alias FermixCore.Coding.Store.Journal
   alias FermixCore.Coding.Store.Lifecycle
   alias FermixCore.Coding.Store.Messages
+  alias FermixCore.Coding.Store.Segments
   alias FermixCore.Coding.Telemetry
   alias FermixCore.StoreSql, as: DB
 
@@ -126,25 +127,42 @@ defmodule FermixCore.Coding.Store.Turn do
     """
 
     with {:ok, _} <- DB.in_transaction(conn, fn -> presets(conn) end),
-         {:ok, rows} <- DB.query_all(conn, sql, []) do
-      {:ok, Enum.count(rows, &recovered?(conn, &1))}
+         {:ok, rows} <- DB.query_all(conn, sql, []),
+         settled = Enum.count(rows, &recovered?(conn, &1)),
+         {:ok, turns} <- Messages.unsettled(conn) do
+      Enum.each(turns, &settle_messages(conn, &1))
+      {:ok, settled}
     end
   end
 
   defp presets(conn) do
     with :ok <- Admission.recover_presets(conn),
          :ok <- Admission.recover_retained(conn),
+         :ok <- Messages.orphaned(conn),
+         :ok <- Segments.prune(conn),
          do: {:ok, :fenced}
   end
 
-  defp recovered?(conn, [home, actor, id, phase]) do
-    case DB.in_transaction(conn, fn -> recover_row(conn, home, actor, id, phase) end) do
+  defp recovered?(conn, [home, actor, id, phase]),
+    do: settled?(conn, "request #{id}", fn -> recover_row(conn, home, actor, id, phase) end)
+
+  # The messages a turn that is over left, as those of a turn whose worker went.
+  defp settle_messages(conn, turn) do
+    settled?(conn, "messages of turn #{turn.turn_id}", fn ->
+      with {:ok, points} <-
+             Messages.settled(conn, Map.put(turn, :failure, "worker_lost"), "unknown"),
+           do: {:ok, %{messages: points}}
+    end)
+  end
+
+  defp settled?(conn, what, settle) do
+    case DB.in_transaction(conn, settle) do
       {:ok, change} ->
         Enum.each(change[:messages] || [], &Telemetry.message/1)
         true
 
       {:error, reason} ->
-        Logger.error("coding: could not settle interrupted request #{id}: #{inspect(reason)}")
+        Logger.error("coding: could not settle interrupted #{what}: #{inspect(reason)}")
         false
     end
   end

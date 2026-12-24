@@ -205,6 +205,41 @@ defmodule FermixCore.Coding.Store.Messages do
   end
 
   @doc """
+  Remove what sessions that are gone sent, but for Fermix's own word that one
+  is. `removing/3` leaves none of it; an engine from before messages, which knew
+  only its own tables, can.
+  """
+  @spec orphaned(term()) :: :ok | {:error, term()}
+  def orphaned(conn) do
+    sql = """
+    DELETE FROM coding_messages WHERE kind!='notice'
+      AND NOT EXISTS (SELECT 1 FROM coding_tasks t WHERE t.task_id=from_task)
+    """
+
+    DB.execute(conn, sql, [])
+  end
+
+  @doc """
+  The turns that are over and still have a message to read or to answer, each as
+  `settled/3` takes it: an engine from before messages settled them.
+  """
+  @spec unsettled(term()) :: {:ok, [map()]} | {:error, term()}
+  def unsettled(conn) do
+    sql = """
+    SELECT DISTINCT m.read_turn,m.to_task,COALESCE((
+      SELECT r.request_id FROM coding_requests r WHERE r.turn_id=m.read_turn),'')
+    FROM coding_messages m WHERE (m.state='reading' OR (m.state='read' AND m.reply=1))
+      AND NOT EXISTS (
+        SELECT 1 FROM coding_turns v WHERE v.turn_id=m.read_turn AND v.ended_at IS NULL)
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, []),
+         do:
+           {:ok,
+            for([turn, task, id] <- rows, do: %{turn_id: turn, task_id: task, request_id: id})}
+  end
+
+  @doc """
   Remove session `id` with `remove`, which runs inside the caller's
   transaction. The messages it sent go with it, and so do those sent to it,
   whose senders are told that nothing comes.

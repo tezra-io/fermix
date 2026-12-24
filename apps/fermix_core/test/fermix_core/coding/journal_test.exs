@@ -437,6 +437,32 @@ defmodule FermixCore.Coding.JournalTest do
   @session "5f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f"
   @prompt "6a7b8c9d-0e1f-4a2b-9c3d-4e5f6a7b8c9d"
 
+  # They are the owner's own words, so a store nothing is steered in any more
+  # drops them as one that is at work does.
+  test "the words of a steer no agent read are shown and kept for thirty days", ctx do
+    r = native_turn(ctx, ctx.claim, "one", nil)
+    settled(ctx, Map.put(r, :unread, ["And the baskets"]), "interrupted")
+
+    ended = fn ago ->
+      {:ok, conn} = Sqlite3.open(:sys.get_state(ctx.store).path)
+      sql = "UPDATE coding_turns SET ended_at=unixepoch()-#{ago * 86_400};"
+      :ok = Sqlite3.execute(conn, "PRAGMA busy_timeout=5000; " <> sql)
+      :ok = Sqlite3.close(conn)
+      asked = [%{turn_ref: Segments.reference("task", "one"), model: nil}]
+      task = %{task_id: "task", agent: "codex"}
+      assert {:ok, [turn]} = machine(ctx, {:catalog, {:turns, task, asked}})
+      turn[:unread]
+    end
+
+    kept = "SELECT unread IS NULL FROM coding_turns"
+    assert [%{text: "And the baskets"}] = ended.(29)
+    assert {:ok, 0} = machine(ctx, {:turn, :recover})
+    assert stored(ctx, kept) == [[0]]
+    assert ended.(31) == nil
+    assert {:ok, 0} = machine(ctx, {:turn, :recover})
+    assert stored(ctx, kept) == [[1]]
+  end
+
   defp claude_turn(ctx) do
     c = %{ctx.claim | agent: "claude"}
 

@@ -647,6 +647,64 @@ defmodule FermixCore.Coding.MessagesTest do
 
     assert gone == ctx.boats
     assert text =~ "forgotten"
+    ctx = restart!(ctx)
+    assert %{kind: "notice", text: ^text} = next(ctx, ctx.apples)
+  end
+
+  # Such an engine opens a store it knows nothing of messages in, settles its
+  # turns and forgets its sessions, and an update puts this one back.
+  describe "a store that an engine without messages has used" do
+    defp by_older(ctx, sql) do
+      {:ok, conn} = Sqlite3.open(ctx.path)
+      :ok = Sqlite3.execute(conn, "PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; " <> sql)
+      :ok = Sqlite3.close(conn)
+    end
+
+    test "gives back what its ended turns were given, and tells who waits for them", ctx do
+      r = running(ctx, ctx.ropes)
+      %{message_id: read} = send!(ctx, r, ctx.boats, "Is the hull done?", reply: true)
+      %{message_id: handed} = send!(ctx, r, ctx.boats, "The keel is next.")
+      %{message_id: first} = send!(ctx, r, ctx.apples, "Are they counted?", reply: true)
+      settled(ctx, r)
+      boats = running(ctx, ctx.boats)
+      reads(ctx, boats, read)
+      assert {:ok, :handed} = message(ctx, {:hand, handed, boats.turn_id})
+      running(ctx, ctx.apples, first)
+
+      by_older(ctx, """
+      UPDATE coding_turns SET status='unknown',ended_at=unixepoch();
+      UPDATE coding_requests SET phase='settled';
+      """)
+
+      TelemetryCapture.attach([[:fermix, :code, :message]], from_task: ctx.boats)
+      ctx = restart!(ctx)
+      assert %{message_id: ^handed, text: "The keel is next."} = next(ctx, ctx.boats)
+      refute Map.has_key?(row(ctx, ctx.ropes), :waiting_for)
+      assert_receive {:telemetry, _, _, %{kind: "notice", state: "waiting"}}
+
+      told =
+        "SELECT from_task,answers,text FROM coding_messages WHERE kind='notice' ORDER BY rowid"
+
+      notices = for [from, id, text] <- stored(ctx, told), into: %{}, do: {id, {from, text}}
+      assert %{^read => {by_boats, lost}, ^first => {by_apples, unread}} = notices
+      assert {by_boats, by_apples} == {ctx.boats, ctx.apples}
+      assert lost =~ "no answer comes"
+      assert unread =~ "not read"
+    end
+
+    test "holds nothing of a session it forgot, which no turn's end trips over", ctx do
+      r = running(ctx, ctx.apples)
+      %{message_id: id} = send!(ctx, r, ctx.boats, "Is the hull done?", reply: true)
+      send!(ctx, r, ctx.ropes, "Is the rope done?", reply: true)
+      reader = running(ctx, ctx.boats)
+      reads(ctx, reader, id)
+      by_older(ctx, "DELETE FROM coding_tasks WHERE task_id='#{ctx.apples}';")
+      ctx = restart!(ctx)
+      assert next(ctx, ctx.ropes) == nil
+      assert stored(ctx, "SELECT * FROM coding_messages") == []
+      ended = "SELECT ended_at IS NOT NULL FROM coding_turns WHERE turn_id='#{reader.turn_id}'"
+      assert stored(ctx, ended) == [[1]]
+    end
   end
 
   test "nothing sent under an access that ended stays, and no one is told", ctx do
