@@ -1622,8 +1622,8 @@ runs its own executor in the same VM, and there the two halves meet
 directly: `Home.Service` opens that executor's store, `Home.Sync` names its
 sessions in an inbox and drains its journal into `memory.db`,
 `Home.Cutover` moves the old ledger into `device/coding.db` once, and
-`Executor.Activity`, `Executor.Index` and `Executor.Preset` reach the home
-back on that same local path. Each of these serves this computer only,
+`Executor.Activity`, `Executor.Index`, `Executor.Preset`, `Executor.Grant` and
+`Executor.SessionTools` reach the home back on that same local path. Each of these serves this computer only,
 never a linked one: `Sync.names/2` asks the computer of a scope with a
 `:peer`, and
 `Activity.publish/3` drains to the home only for a scope that carries the
@@ -1656,6 +1656,20 @@ and when the CLI, its sign-in or its settings change. A thread is read a few
 items at a time (`Executor.CodexItems`), never a turn at a time: one turn can
 hold thousands of items and tens of megabytes. Only a thread from before Codex
 kept items, which says so itself, is read in whole turns.
+
+The agents of two sessions on one computer write to each other through the
+engine. Each session's CLI gets the two tools of `Executor.SessionTools`:
+Claude Code calls them through its driver, Codex at a listener on
+`127.0.0.1` (`Executor.SessionDoor`, a port of its own that a restart of the
+listener keeps) with a key made for that one CLI process, of which only a
+digest is held. A message waits in `device/coding.db` (`Store.Messages`) with
+the access its sender's turn ran under (`Executor.Grant`), checked again when
+`Executor.Delivery` hands it over: as a steer into the turn that runs there,
+or as the first words of a turn admitted as a Send is, whose request ID is the
+message's own, so a crash starts no second one. The store records what became
+of a message, and the answer of the turn that read it, in the transaction that
+settles that turn. No process waits for an answer, and a message's text is
+deleted once it is read or returned.
 
 A Code session whose turn completed with nothing running and no card
 stays loaded for ten minutes (`Executor.Live`): its reservation turns
