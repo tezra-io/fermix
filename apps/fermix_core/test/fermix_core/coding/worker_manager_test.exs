@@ -204,13 +204,15 @@ defmodule FermixCore.Coding.WorkerManagerTest do
     end
 
     # The caller is gone before the manager takes its launch, so the manager
-    # hears of it as it starts the VM and well before that VM can answer.
+    # hears of it as it starts the VM and well before that VM can answer. That
+    # word can still come behind a call made here, so it is waited for.
     :ok = :sys.suspend(target)
     {caller, watch} = spawn_monitor(leave)
     assert_receive :requested, 10_000
     assert_receive {:DOWN, ^watch, :process, ^caller, :normal}, 10_000
+    :ok = :sys.install(target, {tells(test, caller), :waits})
     :ok = :sys.resume(target)
-    assert %{active: _} = WorkerManager.status(target)
+    assert_receive {:gone, ^caller}, 10_000
     assert %{operations: left, port: port, idle: {_, _}} = :sys.get_state(target)
     assert left == %{} and is_port(port)
     assert {:ok, next} = WorkerManager.start(command("next"), target)
@@ -242,6 +244,19 @@ defmodule FermixCore.Coding.WorkerManagerTest do
     send(target, {:idle, wait})
     assert %{status: :ready, active: 1} = WorkerManager.status(target)
     ended(next)
+  end
+
+  # Says once that the manager takes the word of `caller`'s end. The manager is
+  # `:sensitive`, so nothing it receives can be traced.
+  defp tells(test, caller) do
+    fn
+      :waits, {:in, {:DOWN, _ref, :process, ^caller, _reason}}, _state ->
+        send(test, {:gone, caller})
+        :done
+
+      :waits, _event, _state ->
+        :waits
+    end
   end
 
   defp ended(%{ref: ref} = stream) do
