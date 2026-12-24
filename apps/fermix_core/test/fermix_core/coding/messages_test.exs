@@ -690,6 +690,7 @@ defmodule FermixCore.Coding.MessagesTest do
     %{message_id: first} = send!(ctx, r, ctx.boats, "Is the hull done?")
     later(ctx, -120)
     send!(ctx, r, ctx.ropes, "Is the rope done?")
+    later(ctx, 60)
     send!(ctx, r, ctx.boats, "And the mast?")
     assert %{message_id: ^first} = next(ctx, ctx.boats)
     assert message(ctx, :due) == {:ok, [ctx.boats, ctx.ropes]}
