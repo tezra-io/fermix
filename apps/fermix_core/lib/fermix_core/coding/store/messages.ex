@@ -341,12 +341,12 @@ defmodule FermixCore.Coding.Store.Messages do
     with {:ok, rows} <- DB.query_all(conn, sql, [turn, by]), do: {:ok, sole(rows)}
   end
 
-  # Of several that asked under one title none is meant.
+  # Of several that asked under one title none is meant. One answer is for one
+  # message, so how many more of that session's wait for theirs goes with it.
   defp sole([[id, depth, binding, task, title, agent] | more]) do
+    asked = %{message_id: id, depth: depth, binding: binding, unanswered: length(more)}
     target = %{task_id: task, title: title, agent: agent}
-
-    if Enum.all?(more, &(Enum.at(&1, 3) == task)),
-      do: {:asked, %{message_id: id, depth: depth, binding: binding, target: target}}
+    if Enum.all?(more, &(Enum.at(&1, 3) == task)), do: {:asked, Map.put(asked, :target, target)}
   end
 
   defp sole([]), do: nil
@@ -363,8 +363,10 @@ defmodule FermixCore.Coding.Store.Messages do
     with {:ok, answered} <- one(conn, done, [now, asked.message_id], now),
          {:ok, point} <- write(conn, Map.merge(sender, fields), now),
          :ok <- counted(conn, sender),
-         {:ok, _} <- Pages.touch(conn, [asked.target.task_id]),
-         do: {:ok, sent(point, [answered, point], %{answered: true, target: asked.target})}
+         {:ok, _} <- Pages.touch(conn, [asked.target.task_id]) do
+      told = Map.take(asked, [:target, :unanswered])
+      {:ok, sent(point, [answered, point], Map.put(told, :answered, true))}
+    end
   end
 
   defp tell(conn, from, {sender, target}, %{text: text, reply: reply}, now) do

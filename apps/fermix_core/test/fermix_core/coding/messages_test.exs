@@ -452,8 +452,12 @@ defmodule FermixCore.Coding.MessagesTest do
           id
         end
 
-      assert %{answered: true} = send!(ctx, ctx.reader, "Count the apples", "The hull is.")
-      assert %{answered: true} = send!(ctx, ctx.reader, ctx.apples, "The mast is.")
+      assert %{answered: true, unanswered: 2} =
+               send!(ctx, ctx.reader, "Count the apples", "The hull is.")
+
+      assert %{answered: true, unanswered: 1} =
+               send!(ctx, ctx.reader, ctx.apples, "The mast is.")
+
       asked = ctx.asked
       done = ["message", "answered", nil]
       told = [["answer", "waiting", asked], ["answer", "waiting", mast]]

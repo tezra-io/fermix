@@ -151,6 +151,25 @@ defmodule FermixCore.Coding.SessionToolsTest do
       assert text =~ "end your turn"
     end
 
+    test "says how many more questions of that session wait, as one answers another", ctx do
+      r = running(ctx, ctx.boats)
+
+      for text <- ["Are the apples counted?", "And the pears?", "And the plums?"] do
+        ask = %{to: ctx.apples, text: text, reply: true}
+        {:ok, %{message_id: id}} = message(ctx, {:send, ctx.source, sender(r), ask})
+        {:ok, :handed} = message(ctx, {:hand, id, ctx.turn.turn_id})
+        {:ok, _} = message(ctx, {:read, id, ctx.turn.turn_id})
+      end
+
+      assert {text, false} = write(ctx, ctx.boats, "All forty.")
+      assert text =~ "2 more of them wait for your answer"
+      assert {text, false} = write(ctx, ctx.boats, "All ten.")
+      assert text =~ "1 more of them waits for your answer"
+      assert {text, false} = write(ctx, ctx.boats, "None.")
+      assert text =~ "as the answer to the message it sent you"
+      refute text =~ "more of them"
+    end
+
     test "says that it went as the answer that session waits for", ctx do
       r = running(ctx, ctx.boats)
       ask = %{to: ctx.apples, text: "Are the apples counted?", reply: true}

@@ -197,7 +197,7 @@ defmodule FermixCore.Coding.Executor.SessionTools do
   end
 
   defp worded(_name, {:ok, {:sent, %{answered: true} = sent, _reply}}),
-    do: {"Sent to #{whom(sent)} as the answer to the message it sent you.", false}
+    do: {"Sent to #{whom(sent)} as the answer to #{answered(sent.unanswered)}", false}
 
   defp worded(_name, {:ok, {:sent, sent, reply}}) do
     waits = if reply, do: " " <> answer_words(), else: ""
@@ -205,6 +205,14 @@ defmodule FermixCore.Coding.Executor.SessionTools do
   end
 
   defp worded(name, {:error, reason}), do: {refusal(name, reason), true}
+
+  # A turn can take in several messages of one session, and each waits for an
+  # answer of its own.
+  defp answered(0), do: "the message it sent you."
+
+  defp answered(1), do: "the first of its messages that waited. 1 more of them waits" <> own()
+  defp answered(n), do: "the first of its messages that waited. #{n} more of them wait" <> own()
+  defp own, do: " for your answer: send each its own, in the order they came."
 
   defp whom(%{target: target}), do: "“#{target.title}” (#{target.task_id})"
 
