@@ -225,6 +225,7 @@
         "model_unavailable",
         "models_unavailable",
         "native_error",
+        "never_started",
         "no_coding_agent",
         "no_commit",
         "no_live_external_turn",

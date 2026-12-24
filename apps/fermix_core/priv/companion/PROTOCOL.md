@@ -1895,8 +1895,9 @@ The project label never identifies the scope of an approval.
 A linked computer can reconnect before its current permissions arrive.
 On `executor_unavailable`, preserve the draft and any outstanding receipt.
 After the computer advertises Code again, check `coding_status` with the
-original request ID of a start or a Stop, the only requests it knows; an
-approval has no status there, so read a fresh view to see whether it took.
+original request ID of a start or a Stop, the only requests it knows the
+outcome of. For an approval that arrived it answers `not_found`: read a fresh
+view to see whether it took.
 Its `status` is the turn's outcome once it ends; before that it is
 `reserved`, `dispatching`, `running`, `needs_input` or `stopping`, and a
 Stop the home has yet to deliver reads `stop_pending`.
@@ -2287,6 +2288,19 @@ receipt names the new session, whose row carries the source's title and
 whose `coding_open` answer carries `purpose: "fork"` and `source_task`.
 `coding_status` names the original request. An unknown result must be
 reconciled on that same computer. No transport retry can launch a new turn.
+Three of its errors say what became of a request.
+`outcome_unknown`: a Send is still being prepared, or this stream still owes
+the request its reply, so ask again after a few seconds. `never_started`:
+nothing with that request ID ever ran and nothing will. The ID was made void
+before the answer, so a request that still arrives with it is refused and
+runs nothing. After a lost reply only this word lets an app send the same
+words again, under a new ID: they cannot run twice. `not_found` promises
+nothing of the kind: the request was no Send, it went to another computer or
+came from another pairing of the app, its session was forgotten since, or the
+computer runs an older engine. Ask only for a request whose repeat retrieves
+a recorded receipt, such as a `coding_turn`, `coding_steer`, `coding_answer`
+or `coding_cancel`: the home keeps no record of any other, and the word means
+nothing for one of those.
 Losing the link or dismissing the composer does not stop work.
 
 `coding_open` attaches a reader. `coding_changed` names a task when known.

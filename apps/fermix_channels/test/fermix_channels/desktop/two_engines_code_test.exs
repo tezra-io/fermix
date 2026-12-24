@@ -751,6 +751,38 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     assert File.read!(Path.join(project, "starts")) == "opened\n"
   end
 
+  # The Send is on the link when its status overtakes it.
+  @tag execution: true
+  test "a linked Send its status overtook starts nothing when it arrives", ctx do
+    {scope, read, _} = paired(ctx)
+    status = Map.merge(read, %{"type" => "coding_status", "original_request_id" => "late"})
+
+    overtaken = fn peer, cap, "start", args, actor, opts ->
+      assert {:error, :never_started} = Service.call(scope, status)
+      Computers.call(peer, cap, "start", args, actor, opts)
+    end
+
+    send_op =
+      Map.merge(read, %{
+        "type" => "coding_turn",
+        "intent" => "start",
+        "agent" => "claude",
+        "folder_id" => "sample",
+        "expected_rev" => 0,
+        "action_window" => scope.window,
+        "request_id" => "late",
+        "text" => "Please check it"
+      })
+
+    late = %{scope | opts: Keyword.put(scope.opts, :invoke, overtaken)}
+    assert {:error, {:linked, "never_started"}} = Service.call(late, send_op)
+    assert {:error, :never_started} = Service.call(scope, status)
+
+    never = Map.put(status, "original_request_id", "never")
+    assert {:error, :never_started} = Service.call(scope, never)
+    assert {:error, :never_started} = Service.call(scope, %{send_op | "request_id" => "never"})
+  end
+
   @tag execution: true
   test "the primary validates an explicit linked project, then the Mac checks the folder again",
        ctx do

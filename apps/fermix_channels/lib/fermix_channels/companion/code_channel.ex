@@ -182,11 +182,18 @@ defmodule FermixChannels.Companion.CodeChannel do
   end
 
   defp task(code, state, msg) do
-    scope = code.scope
+    scope = owing(code, msg)
     task = Task.Supervisor.async_nolink(state.task_supervisor, fn -> Service.call(scope, msg) end)
     info = Map.take(msg, ~w(type executor_id task_id request_id binding_revision before))
     {:cont, put_in(state.code.pending[task.ref], info)}
   end
+
+  # A question can pass the request it is about. The home is told while this
+  # stream still owes that one its reply, so it never takes it for lost.
+  defp owing(%{scope: scope, pending: pending}, %{"original_request_id" => id}),
+    do: Map.put(scope, :owed, Enum.any?(pending, fn {_, r} -> r["request_id"] == id end))
+
+  defp owing(%{scope: scope}, _), do: scope
 
   @spec handle_info(term(), map()) :: {:noreply, map()} | {:stop, :normal, map()}
   def handle_info({ref, result}, %{code: code} = state) when is_map_key(code.pending, ref) do

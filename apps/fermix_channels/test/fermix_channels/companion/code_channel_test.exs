@@ -768,6 +768,53 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     end
   end
 
+  # Requests are read in order and run side by side, so a question can pass
+  # the request it is about before that one is written down.
+  test "a question cannot make void a request this stream still owes the reply of", ctx do
+    %{"targets" => [target], "action_window" => window} = hello(ctx)
+
+    base = %{
+      type: "coding_continue",
+      request_id: "go",
+      action_window: window,
+      expected_rev: 0,
+      coding_v: 2,
+      executor_id: target["executor_id"],
+      binding_revision: target["binding_revision"]
+    }
+
+    continue(ctx, base)
+    [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
+    test = self()
+
+    held = fn ->
+      if Process.put(:held, true) == nil do
+        send(test, {:held, self()})
+        assert_receive :go, 10_000
+      end
+
+      true
+    end
+
+    open = :sys.get_state(connection).code.scope
+    late = %{open | opts: Keyword.put(open.opts, :enabled?, held)}
+    :sys.replace_state(connection, &put_in(&1.code.scope, late))
+    pick = Map.merge(base, %{type: "coding_default", request_id: "pick", clear: false})
+    :ok = :gen_tcp.send(ctx.socket, Jason.encode!(pick) <> "\n")
+    assert_receive {:held, request}, 10_000
+    :sys.replace_state(connection, &put_in(&1.code.scope, open))
+
+    ask = base |> Map.drop([:action_window, :expected_rev]) |> Map.put(:type, "coding_status")
+    ask = Map.merge(ask, %{request_id: "ask", original_request_id: "pick"})
+    assert %{"request_id" => "ask", "code" => "outcome_unknown"} = send_request(ctx, ask)
+    send(request, :go)
+    assert %{"type" => "coding_result", "request_id" => "pick"} = frame!(ctx)
+
+    # The home owes this one nothing, so it never arrived.
+    ask = %{ask | original_request_id: "lost"}
+    assert %{"request_id" => "ask", "code" => "never_started"} = send_request(ctx, ask)
+  end
+
   # The engine answered a menu from what it kept, then read the CLI again and
   # found another: the app that shows it is told, asked or not.
   test "choices that changed behind an answer reach the app, but not while the engine moves",

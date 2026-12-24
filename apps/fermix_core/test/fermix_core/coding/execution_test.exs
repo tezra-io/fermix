@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.ExecutionTest do
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.AgentFacts
   alias FermixCore.Coding.Executor.Attachments
+  alias FermixCore.Coding.Executor.Execution
   alias FermixCore.Coding.Executor.Files
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Host
@@ -12,6 +13,7 @@ defmodule FermixCore.Coding.ExecutionTest do
   alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Home.Requests
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Telemetry, as: CodingTelemetry
@@ -352,6 +354,9 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:ok, view} = Service.call(s, request(s, "open", %{"task_id" => id}))
     view
   end
+
+  defp asked(s, id),
+    do: Service.call(s, request(s, "status", %{"original_request_id" => id}))
 
   test "opening a draft launches nothing and an invalid target or stale grant never writes",
        ctx do
@@ -2253,6 +2258,144 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert_receive {:coding_activity, _, ^task, :completed}, 15_000
     assert_receive :safe_to_restart
     assert %{"last_result" => "completed", "pending" => []} = detail(ctx.desktop, task)
+  end
+
+  # What lets an app offer "Send again": the word is final, whatever still
+  # arrives and whichever app asks.
+  test "a request that never arrived starts nothing from then on, and its status says so", ctx do
+    s = ctx.phone
+    {start, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    assert {:error, :never_started} = asked(s, start["request_id"])
+    assert {:error, :never_started} = Service.call(s, start)
+    assert {:error, :never_started} = asked(s, start["request_id"])
+    refute File.exists?(Path.join(ctx.project, "starts"))
+    assert {:ok, %{"rows" => []}} = Service.call(s, request(s, "list"))
+
+    # The home has this one, and it was no Send.
+    assert {:error, :not_found} = asked(s, grant["request_id"])
+    assert {:ok, %{"approved" => true}} = Service.call(s, grant)
+
+    sent = %{start | "request_id" => "again"}
+    assert {:ok, %{"task_id" => task} = r} = Service.call(s, sent)
+    assert_receive {:coding_activity, _, ^task, :needs_input}, 15_000
+    assert {:ok, %{"task_id" => ^task}} = asked(s, "again")
+
+    # A Stop too: the one that comes after the word stops nothing.
+    stop = %{"turn_id" => r["turn_id"], "task_id" => task, "expected_rev" => 1}
+    stop = request(s, "cancel", stop)
+    assert {:error, :never_started} = asked(s, stop["request_id"])
+    assert {:error, :never_started} = Service.call(s, stop)
+    assert {:ok, %{"task_id" => ^task, "status" => "needs_input"}} = asked(s, "again")
+    assert File.read!(Path.join(ctx.project, "starts")) == "opened\n"
+
+    # Another computer never had it, and is not asked to make it void.
+    lookup = request(s, "status", %{"original_request_id" => "again"})
+    other = %{s | executor_id: "studio_02"}
+    assert {:error, :not_found} = Requests.once(other, lookup, fn _ -> flunk("was asked") end)
+  end
+
+  # A phone that turned its notices on since is another actor to the home.
+  test "the word is for the request, not for the pairing that asks", ctx do
+    s = ctx.phone
+    {start, _} = launch(s)
+    who = %{device: "phone", client: :phone, role: :primary, owner: "main", caller: :independent}
+    {:ok, paired, _} = Service.open(who, Keyword.put(ctx.opts, :notice_pairing, "pairing_01"))
+    assert {:ok, _} = Service.call(paired, request(paired, "continue", %{"expected_rev" => 0}))
+    refute paired.actor == s.actor
+
+    assert {:error, :not_found} = asked(paired, start["request_id"])
+    assert {:error, :never_started} = asked(paired, "late")
+
+    late = %{start | "request_id" => "late"}
+    assert {:error, :never_started} = Requests.once(s, late, fn _ -> flunk("was passed on") end)
+  end
+
+  # The home had passed a Send on when its status overtook it on the link.
+  test "a Send the computer made void is refused there before it is prepared", ctx do
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, fn _, _, _ -> flunk("prepared") end)}
+    {start, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    id = start["request_id"]
+    test = self()
+
+    held = fn _ ->
+      send(test, {:claimed, self()})
+      assert_receive :arrive, 15_000
+      Execution.start(s, start)
+    end
+
+    sent = Task.async(fn -> Requests.once(s, start, held) end)
+    assert_receive {:claimed, pid}, 15_000
+    assert {:error, :never_started} = asked(s, id)
+    send(pid, :arrive)
+    assert {:error, :never_started} = Task.await(sent, 15_000)
+    assert {:error, :never_started} = asked(s, id)
+  end
+
+  # One transaction of the store decides between a Send and its status.
+  test "a Send admitted between the look for its record and the void keeps its record", ctx do
+    s = ctx.phone
+    {start, %{"task_id" => task}} = launch(s)
+    void = {:turn, {:void, s.home, s.actor, start["request_id"]}}
+    assert {:ok, %{task_id: ^task}} = MachineStore.operation(void, server: ctx.store)
+
+    # The home holds its receipt, so a computer that lost its own (a store
+    # put back from an older copy) does not make it one that never started.
+    lookup = request(s, "status", %{"original_request_id" => start["request_id"]})
+    forgot = fn _ -> {:error, :never_started} end
+    assert {:error, :not_found} = Requests.once(s, lookup, forgot)
+    assert {:ok, %{"task_id" => ^task}} = asked(s, start["request_id"])
+  end
+
+  test "a Stop's status is known on the home's own computer too", ctx do
+    s = ctx.phone
+    {_, %{"task_id" => task, "turn_id" => turn}} = launch(s)
+    stop = %{"task_id" => task, "turn_id" => turn, "expected_rev" => detail(s, task)["revision"]}
+    stop = request(s, "cancel", stop)
+    assert {:ok, %{"status" => "stopping"} = reply} = Service.call(s, stop)
+    assert {:ok, ^reply} = Service.call(s, stop)
+    assert_receive {:coding_activity, _, ^task, :interrupted}, 15_000
+
+    assert {:ok, %{"task_id" => ^task, "turn_id" => ^turn, "status" => status}} =
+             asked(s, stop["request_id"])
+
+    assert status in ~w(stopping stopped)
+  end
+
+  test "a Send still being prepared is unknown until it has a record, or is given up", ctx do
+    test = self()
+
+    held = fn task, request, opts ->
+      send(test, {:preparing, self()})
+
+      receive do
+        :go -> CodingDriver.prepare(task, request, opts)
+        :refuse -> {:error, :launch_failed}
+      after
+        15_000 -> flunk("the test never let the Send go on")
+      end
+    end
+
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, held)}
+    {start, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+
+    for {id, word} <- [{"first", :refuse}, {"second", :go}] do
+      sent = Task.async(fn -> Service.call(s, %{start | "request_id" => id}) end)
+      assert_receive {:preparing, pid}, 15_000
+      assert {:error, :outcome_unknown} = asked(s, id)
+      send(pid, word)
+
+      case {word, Task.await(sent, 15_000)} do
+        {:refuse, {:error, :launch_failed}} ->
+          assert {:error, :never_started} = asked(s, id)
+
+        {:go, {:ok, %{"task_id" => task}}} ->
+          assert {:ok, %{"task_id" => ^task}} = asked(s, id)
+          assert_receive {:coding_activity, _, ^task, :needs_input}, 15_000
+      end
+    end
   end
 
   test "a dropped receipt recovers the same turn and a second app answers its only live request",

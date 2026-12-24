@@ -30,15 +30,13 @@ defmodule FermixCore.Coding.Home.Requests do
       do: run.(s)
 
   # The original computer's receipt settles a route the home left claimed
-  # or unknown, on a linked computer or this one.
+  # or unknown, on a linked computer or this one. Its word that a request
+  # never started is the home's too only once nothing with that ID can.
   def once(s, %{"type" => "coding_status", "original_request_id" => id}, run)
       when is_map(s) and is_function(run, 1) do
-    case home(s, {:stop, {:status, s, id}}) do
-      {:ok, :other} ->
-        if offline?(s), do: {:error, :executor_offline}, else: reconcile(s, id, run.(s))
-
-      result ->
-        result
+    case home(s, {:original, s, id}) do
+      {:ok, kind} when is_atom(kind) -> original(s, id, kind, run)
+      result -> result
     end
   end
 
@@ -55,6 +53,7 @@ defmodule FermixCore.Coding.Home.Requests do
       device: s.device,
       binding_revision: s.binding_revision,
       stop: Stops.intent(s, req),
+      stopped: stopped(req),
       project: selection(req)
     }
 
@@ -78,6 +77,15 @@ defmodule FermixCore.Coding.Home.Requests do
 
   def once(s, req, run) when is_map(s) and is_map(req) and is_function(run, 1), do: run.(s)
 
+  defp original(s, id, kind, run) do
+    cond do
+      offline?(s) -> {:error, :executor_offline}
+      kind == :no_send -> {:error, :not_found}
+      Map.get(s, :owed, false) -> {:error, :outcome_unknown}
+      true -> reconcile(s, id, run.(s))
+    end
+  end
+
   defp offline?(%{peer: peer}), do: not peer.connected
   defp offline?(_local), do: false
 
@@ -96,8 +104,16 @@ defmodule FermixCore.Coding.Home.Requests do
     end
   end
 
+  defp reconcile(s, id, {:error, reason})
+       when reason in [:never_started, {:linked, "never_started"}],
+       do: home(s, {:void, s, id})
+
   defp reconcile(_, _, {:error, reason}), do: {:error, reason}
   defp reconcile(_, _, _), do: {:error, :invalid_receipt}
+
+  # A computer answers a Stop with `status` alone; the claim names the turn.
+  defp stopped(%{"type" => "coding_cancel"} = req), do: Map.take(req, ~w(task_id turn_id))
+  defp stopped(_), do: nil
 
   defp selection(%{"type" => op} = req) when op in @selecting,
     do: Map.take(req, ~w(project_id project_revision folder_id))

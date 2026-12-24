@@ -46,6 +46,20 @@ defmodule FermixCore.Coding.Store.Turn do
       when is_binary(home) and is_binary(actor) and is_binary(id),
       do: receipt(conn, home, actor, id)
 
+  # A Send with no record is made void under the key its record would have,
+  # so one that still comes starts nothing. One that has a record keeps it.
+  def execute(conn, {:void, home, actor, id})
+      when is_binary(home) and is_binary(actor) and is_binary(id) do
+    looked = fn ->
+      case receipt(conn, home, actor, id) do
+        {:error, :not_found} -> void(conn, [home, actor, id])
+        found_or_failed -> found_or_failed
+      end
+    end
+
+    with {:ok, :void} <- DB.in_transaction(conn, looked), do: {:error, :never_started}
+  end
+
   def execute(conn, {:state, %{task_id: task, turn_id: turn}})
       when is_binary(task) and is_binary(turn) do
     case DB.query_all(conn, "SELECT status FROM coding_turns WHERE task_id=? AND turn_id=?", [
@@ -174,10 +188,14 @@ defmodule FermixCore.Coding.Store.Turn do
   defp receipt(conn, home, actor, id) do
     sql = """
     SELECT r.digest,r.task_id,r.holder,r.turn_id,r.generation,r.expected_rev,r.project_id
-    FROM coding_requests r WHERE home=? AND actor=? AND request_id=? AND turn_id IS NOT NULL
+    FROM coding_requests r WHERE home=? AND actor=? AND request_id=?
+      AND (turn_id IS NOT NULL OR action='void')
     """
 
     case DB.query_all(conn, sql, [home, actor, id]) do
+      {:ok, [["void" | _]]} ->
+        {:error, :never_started}
+
       {:ok, [[digest, task, thread, turn, gen, rev, project]]} ->
         {:ok,
          %{
@@ -199,6 +217,16 @@ defmodule FermixCore.Coding.Store.Turn do
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  defp void(conn, key) do
+    sql = """
+    INSERT INTO coding_requests(home,actor,request_id,digest,action,expected_rev,holder,generation,
+      phase,created_at) VALUES(?,?,?,'void','void',0,'','','settled',unixepoch())
+    ON CONFLICT(home,actor,request_id) DO NOTHING
+    """
+
+    with :ok <- DB.execute(conn, sql, key), do: {:ok, :void}
   end
 
   defp new_turn(conn, c) do

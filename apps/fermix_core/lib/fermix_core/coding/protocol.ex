@@ -329,6 +329,7 @@ defmodule FermixCore.Coding.Protocol do
       "The home is delivering earlier Stop requests. Check again after they settle.",
     "outcome_unknown" =>
       "Check the original request on this computer before sending anything again.",
+    "never_started" => "This never reached the agent. Send it again if you still want it.",
     "already_resolved" => "This request was already answered. Refresh the session.",
     "expired_action" => "Reconnect and check the existing receipt before starting a new action.",
     "frame_too_large" => "This result is too large to display. Open a smaller selection.",

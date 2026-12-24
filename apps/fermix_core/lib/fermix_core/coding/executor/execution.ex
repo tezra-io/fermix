@@ -29,12 +29,31 @@ defmodule FermixCore.Coding.Executor.Execution do
 
   @spec start(map(), map()) :: {:ok, map()} | {:error, term()}
   def start(scope, %{"type" => "coding_turn"} = req) when is_map(scope) do
-    case receipt(scope, req["request_id"]) do
-      {:ok, existing} -> duplicate(scope, existing, req)
-      {:error, :not_found} -> admit(scope, req)
-      {:error, reason} -> {:error, reason}
+    preparing(scope, req["request_id"], fn ->
+      case receipt(scope, req["request_id"]) do
+        {:ok, existing} -> duplicate(scope, existing, req)
+        {:error, :not_found} -> admit(scope, req)
+        {:error, reason} -> {:error, reason}
+      end
+    end)
+  end
+
+  # A Send has no record until it is admitted, which can wait for a CLI or
+  # for a kept session to unload: meanwhile this entry says it is under way.
+  defp preparing(s, id, started) do
+    {registry, key} = under_way(s, id)
+    _ = Registry.register(registry, key, nil)
+
+    try do
+      started.()
+    after
+      Registry.unregister(registry, key)
     end
   end
+
+  defp under_way(s, id),
+    do:
+      {Keyword.get(s.opts, :active, FermixCore.Coding.Active), {:preparing, s.home, s.actor, id}}
 
   defp duplicate(scope, record, req) do
     if Protocol.digest(req) == record.digest,
@@ -358,11 +377,36 @@ defmodule FermixCore.Coding.Executor.Execution do
     end
   end
 
+  @doc """
+  What became of the Send `id`. One with no record that is not being
+  prepared is made void before it is `:never_started`, so that stays true
+  whatever still arrives.
+  """
   @spec status(map(), String.t()) :: {:ok, map()} | {:error, term()}
   def status(scope, id) when is_binary(id) do
-    with {:ok, r} <- receipt(scope, id), {:ok, status} <- operation(scope, {:state, r}) do
-      {:ok, Map.put(published(scope, r), :status, Protocol.outcome(status))}
+    case receipt(scope, id) do
+      {:ok, r} -> reported(scope, r)
+      {:error, :not_found} -> unrecorded(scope, id)
+      {:error, reason} -> {:error, reason}
     end
+  end
+
+  defp unrecorded(scope, id) do
+    {registry, key} = under_way(scope, id)
+
+    with [] <- Registry.lookup(registry, key),
+         {:ok, r} <- operation(scope, {:void, scope.home, scope.actor, id}) do
+      # It was admitted between the two looks.
+      reported(scope, r)
+    else
+      [_ | _] -> {:error, :outcome_unknown}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp reported(scope, r) do
+    with {:ok, status} <- operation(scope, {:state, r}),
+         do: {:ok, Map.put(published(scope, r), :status, Protocol.outcome(status))}
   end
 
   defp published(s, r) do
