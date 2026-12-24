@@ -44,8 +44,9 @@
 (*    beside it, and a session kept loaded unloads first;                  *)
 (*  - a title Claude Code still makes for a new session as its turn ends:  *)
 (*    it holds up no Send, so the session rests as with nothing running    *)
-(*    (claude.ex quiet?/1), its answer wakes nothing (live.ex kept/2), and *)
-(*    any unload ends it with the process;                                 *)
+(*    (claude.ex quiet?/1), its answer wakes nothing (live.ex kept/2),     *)
+(*    and any unload ends it with the process. Nor does the word that the  *)
+(*    CLI lost the tools to message other sessions wake it;                *)
 (*  - the engine's own stop (live.ex engine_stopping/1): it ends a turn as *)
 (*    the owner's Stop does and unloads a kept session as a revoke does,   *)
 (*    after which the store admits nothing until the next start;           *)
@@ -53,6 +54,17 @@
 (*    holder goes back to idle (admission.ex unfenced/2) and its row is    *)
 (*    announced (machine_store.ex tell_freed/2), which no slot, lease or   *)
 (*    owner reads;                                                         *)
+(*  - a message another session sent (delivery.ex): to a session at rest   *)
+(*    it is a Send the engine makes (execution.ex message/2), an Admit or  *)
+(*    a FollowUp like the owner's, and one refused waits and is tried      *)
+(*    again; to a turn that runs it is a steer (live.ex deliver/2), which  *)
+(*    takes no slot. A session that waits for an answer rests as any       *)
+(*    other does, so it can be displaced, and the answer starts it anew;   *)
+(*  - the last exchange of a Claude Code turn (claude.ex refuse/2): its    *)
+(*    result is in, and the CLI is asked to take no more messages of       *)
+(*    other Claude Code sessions before the session rests. The row stays   *)
+(*    busy until the CLI has answered, and a message that was already in   *)
+(*    runs on as part of the same turn (claude.ex run_on/2);               *)
 (*  - why a kept session is not reused: other choices, another account or a*)
 (*    turn another app ran in it (execution.ex current/3). The Send unloads*)
 (*    it as a revoke does and is then an Admit like any other.             *)
@@ -61,15 +73,15 @@
 (* one GenServer callback, or one effect at the platform.                  *)
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/admission.ex @ fb576f2012ab
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 57630c2de8c3
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ a67217c53bc8
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ 30ba4441a64a
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/live.ex @ 3482c470cd5d
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/execution.ex @ bded9d0d6c10
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ 038a82029d16
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex @ 2f94a32ed144
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ 706588386e36
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/worker_manager.ex @ e72fc29ff0c4
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/bridge.ex#shutdown @ e93d45639064
 \* SOURCE: apps/fermix_coding/lib/fermix_coding/session.ex#terminate,end_group @ 8bd1b00262b9
-\* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ 675abaa643ea
-\* SOURCE: apps/fermix_coding/lib/fermix_coding/claude.ex @ 8948b688bf45
+\* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ 8c7af5f13fd9
+\* SOURCE: apps/fermix_coding/lib/fermix_coding/claude.ex @ 5fbc0148a76c
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
