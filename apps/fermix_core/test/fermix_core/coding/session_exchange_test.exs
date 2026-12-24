@@ -482,6 +482,7 @@ defmodule FermixCore.Coding.SessionExchangeTest do
 
       # Nothing tells it when that passes, so it looks again by itself.
       %{timer: token} = :sys.get_state(delivery)
+      assert is_reference(token)
       send(delivery, {:tick, token})
       assert_receive {:coding_activity, _, ^boats, :completed}, @turn_ms
       assert_receive {:coding_activity, _, ^apples, :completed}, @turn_ms
