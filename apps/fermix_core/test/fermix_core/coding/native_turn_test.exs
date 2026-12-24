@@ -1089,7 +1089,8 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert turn == Segments.reference(id, uuid)
     assert inbound(ctx) == ~w(refuse refuse accept refuse refuse)
 
-    # The session it left loaded takes the next Send.
+    # The session it left loaded takes the next Send: its transcript ends in
+    # the turn the engine knows it by.
     assert {:ok, receipt} = again(ctx, id, steps)
     assert {^pid, _} = owner(ctx, id)
     stop(ctx, receipt)

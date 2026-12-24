@@ -150,7 +150,8 @@ defmodule FermixTestSupport.CodingDriver do
   its settings as it reads its next line, and `{:settings, n}` answers `n` of
   them without one, as a script needs whose turn ends before it reads more. With `history: path` in `extra`, a
   scripted Claude Code writes each prompt it reads to its session's
-  transcript there, as Claude Code does.
+  transcript there, as Claude Code does, and each message it repeats that
+  another session sent.
   """
   @spec provider(String.t(), [step()], map()) :: (map(), map(), keyword() -> {:ok, map()})
   def provider(vendor, steps, extra \\ %{})
@@ -223,6 +224,9 @@ defmodule FermixTestSupport.CodingDriver do
   # A Send to a session its CLI already holds sends no name to answer.
   defp line(_vendor, {:named, _answer}, _cwd, false), do: ":"
   defp line(vendor, step, cwd, _named?), do: step(vendor, step, cwd)
+
+  defp step("claude", {:frame, %{"isReplay" => true, "origin" => _} = frame}, _cwd),
+    do: "history #{shell(Jason.encode!(frame))}\n" <> print(frame)
 
   defp step(_vendor, {:frame, frame}, _cwd), do: print(frame)
 
