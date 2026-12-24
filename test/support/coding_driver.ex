@@ -99,6 +99,8 @@ defmodule FermixTestSupport.CodingDriver do
   answers what a new session sends beside its first message for its name
   with `answer`: `:accepted` (what `:started` does), `:refused` or never.
   `{:named, answer}` gives that answer later, after `:unanswered`.
+  `{:lifecycle, state}` says of the message Claude Code read last where it
+  stands.
   """
   @type step ::
           {:frame, map()}
@@ -112,6 +114,7 @@ defmodule FermixTestSupport.CodingDriver do
           | :started
           | {:started, :accepted | :refused | :unanswered}
           | {:named, :accepted | :refused}
+          | {:lifecycle, String.t()}
 
   @doc """
   Lets the script that waits to read a line of the named pipe at `path` go
@@ -184,7 +187,9 @@ defmodule FermixTestSupport.CodingDriver do
     """
   end
 
-  defp native("claude"), do: %{driver: "claude", resume_claim: true, session_id: @session}
+  defp native("claude"),
+    do: %{driver: "claude", resume_claim: true, steer: true, session_id: @session}
+
   defp native("codex"), do: %{driver: "codex", steer: true}
 
   defp line(vendor, :started, cwd, named?), do: started(vendor, :accepted, cwd, named?)
@@ -204,6 +209,15 @@ defmodule FermixTestSupport.CodingDriver do
 
   defp step(_vendor, {:read, name}, _cwd),
     do: ~s(IFS= read -r line; history "$line"; printf '%s\\n' "$line" >> #{name})
+
+  defp step("claude", {:lifecycle, state}, _cwd) when is_binary(state) do
+    frame = %{type: "command_lifecycle", session_id: @session, command_uuid: "%s", state: state}
+
+    """
+    id=$(printf '%s' "$line" | sed -E 's/.*"uuid":"([^"]+)".*/\\1/')
+    printf #{shell(Jason.encode!(frame) <> "\\n")} "$id"
+    """
+  end
 
   defp step(_vendor, {:gate, name}, _cwd), do: "IFS= read -r passed < #{shell(name)}"
 

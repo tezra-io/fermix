@@ -1474,6 +1474,179 @@ defmodule FermixCoding.ClaudeTest do
     assert {:error, {:unexpected_turn, "init in stage running"}} = Claude.native(s, follow_up(id))
   end
 
+  # What Claude Code says of a message it was sent, by the message's own ID.
+  defp lifecycle(id, uuid, state),
+    do: %{
+      "type" => "command_lifecycle",
+      "session_id" => id,
+      "command_uuid" => uuid,
+      "state" => state
+    }
+
+  @accepted {:event, %{"type" => "accepted", "control" => "steer"}}
+  @not_steerable {:event,
+                  %{"type" => "rejected", "control" => "steer", "reason" => "not_steerable"}}
+  @steer %{"type" => "steer", "text" => "Also check the log"}
+
+  # A running turn whose CLI says when the agent has a message.
+  defp telling do
+    {s, id} = running()
+    assert {:ok, s, []} = Claude.native(s, lifecycle(id, s.turn, "started"))
+    {s, id}
+  end
+
+  # The same with a steer written and not yet read.
+  defp steering do
+    {s, id} = telling()
+    assert {:ok, s, [{:write, user}]} = Claude.control(s, @steer)
+    {s, id, user["uuid"]}
+  end
+
+  test "a steer is a message of its own, taken only once Claude Code says the agent has it" do
+    {s, id} = telling()
+    assert {:ok, s, [{:write, user}]} = Claude.control(s, @steer)
+
+    assert %{
+             "type" => "user",
+             "uuid" => uuid,
+             "message" => %{
+               "role" => "user",
+               "content" => [%{"type" => "text", "text" => "Also check the log"}]
+             },
+             "parent_tool_use_id" => nil,
+             "origin" => %{"kind" => "human"}
+           } = user
+
+    assert uuid != s.turn
+
+    # Queued is not read, and another message's start says nothing of this one.
+    assert {:ok, ^s, []} = Claude.native(s, lifecycle(id, uuid, "queued"))
+    assert {:ok, ^s, []} = Claude.native(s, lifecycle(id, Driver.uuid(), "started"))
+    # One at a time.
+    assert {:ok, ^s, [@not_steerable]} = Claude.control(s, @steer)
+
+    turn = s.turn
+
+    assert {:ok, %{turn: ^turn} = s, [@accepted]} =
+             Claude.native(s, lifecycle(id, uuid, "started"))
+
+    assert {:ok, s, []} = Claude.native(s, lifecycle(id, uuid, "completed"))
+    assert {:ok, _, [{:write, %{"type" => "user"}}]} = Claude.control(s, @steer)
+    assert {:ok, %{stage: :idle}, _} = Claude.native(s, answered(id, 30))
+  end
+
+  test "a CLI that never said when it took its first message is not steered" do
+    {s, id} = running()
+    assert {:ok, ^s, [@not_steerable]} = Claude.control(s, @steer)
+    assert {:ok, ^s, []} = Claude.native(s, lifecycle(id, Driver.uuid(), "started"))
+    assert {:ok, ^s, [@not_steerable]} = Claude.control(s, @steer)
+
+    # What it said in one turn holds for the process's next.
+    assert {:ok, s, []} = Claude.native(s, lifecycle(id, s.turn, "queued"))
+    assert {:ok, idle, _} = Claude.native(s, answered(id, 30))
+    assert {:ok, next, _} = Claude.control(idle, %{"type" => "send", "text" => "Again"})
+    assert {:ok, next, _} = Claude.native(next, follow_up(id))
+    assert {:ok, _, [{:write, _}]} = Claude.control(next, @steer)
+  end
+
+  test "a steer with no turn to take it is refused, and one that raced its turn's end says nothing" do
+    {s, _id, init} = opened("manual")
+    assert {:ok, bound, _} = Claude.native(s, init)
+    assert {:ok, ^bound, [@not_steerable]} = Claude.control(bound, @steer)
+    assert {:ok, sent, _} = Claude.control(bound, %{"type" => "send", "text" => "Go"})
+    assert {:ok, ^sent, [@not_steerable]} = Claude.control(sent, @steer)
+
+    {s, id} = telling()
+    assert {:ok, stopping, _} = Claude.control(s, %{"type" => "interrupt"})
+    assert {:ok, ^stopping, [@not_steerable]} = Claude.control(stopping, @steer)
+
+    # The end of its turn answered it, and a session at rest stays quiet.
+    assert {:ok, idle, _} = Claude.native(s, answered(id, 30))
+    assert {:ok, ^idle, []} = Claude.control(idle, @steer)
+    assert {:ok, done, _} = Claude.native(stopping, answered(id, 30))
+    assert {:ok, ^done, []} = Claude.control(done, @steer)
+  end
+
+  test "a steer Claude Code withdrew is refused" do
+    {s, id, uuid} = steering()
+    assert {:ok, s, [@not_steerable]} = Claude.native(s, lifecycle(id, uuid, "cancelled"))
+    assert {:ok, %{stage: :idle}, _} = Claude.native(s, answered(id, 30))
+  end
+
+  test "a steer the turn ended before reading runs as a further turn, still this one" do
+    # Claude Code counts it as queued, or has not read it from its input yet;
+    # and it says the agent has it before or after the further turn's init.
+    for queued <- [0, 1], order <- [:started_first, :init_first] do
+      {s, id, uuid} = steering()
+
+      assert {:ok, %{stage: :held} = held, [{:after, _, _}]} =
+               Claude.native(s, answered(id, 30, %{"queued_turn_count" => queued}))
+
+      # History opens a turn at a message that started one, so the live view
+      # names what follows by it too, and the engine keeps the newest.
+      opened = {:event, %{"type" => "started", "native_turn" => uuid, "model" => "actual"}}
+      started = lifecycle(id, uuid, "started")
+
+      s =
+        case order do
+          :started_first ->
+            assert {:ok, s, [^opened, @accepted]} = Claude.native(held, started)
+            assert {:ok, s, []} = Claude.native(s, follow_up(id))
+            s
+
+          :init_first ->
+            assert {:ok, s, []} = Claude.native(held, follow_up(id))
+            assert {:ok, s, [^opened, @accepted]} = Claude.native(s, started)
+            s
+        end
+
+      assert s.turn == uuid
+
+      assert {:ok, %{stage: :idle},
+              [
+                {:event, %{"kind" => "usage", "output" => 34}},
+                {:event, %{"type" => "result", "outcome" => "completed", "idle" => true}}
+              ]} = Claude.native(s, answered(id, 4))
+    end
+  end
+
+  test "a steer read while Claude answers a helper's report opens no turn" do
+    {s, id} = telling()
+    assert {:ok, s, []} = Claude.native(s, helper(id, "h1"))
+    assert {:ok, s, [{:after, _, _}]} = Claude.native(s, answered(id, 30))
+    assert {:ok, s, []} = Claude.native(s, reported(id, "h1"))
+    assert {:ok, s, []} = Claude.native(s, follow_up(id))
+    assert {:ok, s, [{:write, %{"uuid" => uuid}}]} = Claude.control(s, @steer)
+    assert {:ok, s, [{:event, %{"kind" => "reply"}}]} = Claude.native(s, claude_text(id))
+    assert {:ok, s, [@accepted]} = Claude.native(s, lifecycle(id, uuid, "started"))
+    assert {:ok, %{stage: :idle}, _} = Claude.native(s, answered(id, 4))
+  end
+
+  test "a steer sent while the turn waits on a helper is read at once" do
+    {s, id} = telling()
+    assert {:ok, s, []} = Claude.native(s, helper(id, "h1"))
+    assert {:ok, held, [{:after, _, _}]} = Claude.native(s, answered(id, 30))
+    assert {:ok, s, [{:write, %{"uuid" => uuid}}]} = Claude.control(held, @steer)
+
+    assert {:ok, s, [{:event, %{"native_turn" => ^uuid}}, @accepted]} =
+             Claude.native(s, lifecycle(id, uuid, "started"))
+
+    assert {:ok, s, []} = Claude.native(s, follow_up(id))
+    assert {:ok, %{stage: :held}, [{:after, _, _}]} = Claude.native(s, answered(id, 4))
+  end
+
+  test "a stop or a failure before a steer is read leaves it unanswered" do
+    {s, id, _uuid} = steering()
+    assert {:ok, stopping, _} = Claude.control(s, %{"type" => "interrupt"})
+
+    assert {:ok, %{stage: :done}, [_, {:event, %{"outcome" => "completed"}}]} =
+             Claude.native(stopping, answered(id, 30, %{"queued_turn_count" => 1}))
+
+    failed = answered(id, 30, %{"subtype" => "error_during_execution", "is_error" => true})
+
+    assert {:ok, %{stage: :done}, [{:event, %{"type" => "error"}}]} = Claude.native(s, failed)
+  end
+
   test "a turn that leaves nothing running keeps its session for the next send" do
     {s, id} = running()
 

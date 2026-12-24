@@ -1045,6 +1045,71 @@ defmodule FermixCore.Coding.NativeTurnTest do
     stop(ctx, receipt)
   end
 
+  # A Claude turn that runs, whose CLI says when it takes a message.
+  defp told(rest) do
+    [:handshake, :started, {:lifecycle, "started"}, {:frame, make_asked(1)}, {:read, "answers"}] ++
+      [{:read, "steers"} | rest]
+  end
+
+  defp claude_said(uuid, text) do
+    {:frame,
+     claude(%{
+       "type" => "assistant",
+       "uuid" => uuid,
+       "message" => %{"content" => [%{"type" => "text", "text" => text}]}
+     })}
+  end
+
+  defp steered_claude(ctx, rest) do
+    receipt = start(ctx, "claude", told(rest))
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    assert {:ok, %{"accepted" => true}} = answer(ctx, receipt, "allow_once")
+    assert_receive {:coding_activity, _, ^id, :resolved}, 15_000
+    {receipt, steer(ctx, receipt, "Also check the log")}
+  end
+
+  test "a running Claude turn takes a steer once the agent has it, in the turn that runs", ctx do
+    rest = [{:lifecycle, "started"}, {:read, "rest"}]
+    assert {receipt, {:ok, %{"accepted" => true}}} = steered_claude(ctx, rest)
+    assert [%{"text" => "Check the totals"} = first, steer] = live_items(ctx, receipt["task_id"])
+    assert %{"text" => "Also check the log", "turn_ref" => turn} = steer
+    assert turn == first["turn_ref"]
+    assert [%{"type" => "user", "origin" => %{"kind" => "human"}}] = lines(ctx, "steers")
+    stop(ctx, receipt)
+  end
+
+  test "a Claude turn that ends before it reads a steer goes on with it, and stays loaded after",
+       ctx do
+    rest = [
+      {:frame, Map.put(claude_result(), "queued_turn_count", 1)},
+      {:lifecycle, "started"},
+      {:frame, claude_opened(ctx)},
+      claude_said("reply-2", "The log is clean."),
+      {:frame, claude_result()},
+      {:read, "next"},
+      {:frame, claude_opened(ctx)},
+      {:read, "stop"}
+    ]
+
+    assert {receipt, {:ok, %{"accepted" => true}}} = steered_claude(ctx, rest)
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    {pid, _} = owner(ctx, id)
+    assert %{rest: {:idle, _}} = :sys.get_state(pid)
+
+    # The steer opened the turn history will show it and its answer in, and
+    # the ledger's newest turn is the transcript's.
+    assert [%{"uuid" => uuid}] = lines(ctx, "steers")
+    assert %{turn_ref: turn} = :sys.get_state(pid)
+    assert turn == Segments.reference(id, uuid)
+
+    assert {:ok, receipt} = again(ctx, id, told(rest))
+    # The next Send reached the process that is loaded.
+    assert {^pid, _} = owner(ctx, id)
+    stop(ctx, receipt)
+  end
+
   # Claude Code lets a terminal resume a session Fermix keeps loaded, and
   # what that terminal does reaches only the transcript.
   test "a kept Claude session another app ran a turn in is loaded afresh for the next Send",

@@ -29,6 +29,12 @@ defmodule FermixCore.Coding.ClaudeHostTest do
     refute "--resume" in rest
   end
 
+  test "a running session takes a steer" do
+    opts = [home: "/nonexistent-home", path: "/bin:/usr/bin", user: "fixture"]
+    task = %{native_id: nil, cwd: "/work"}
+    assert {:ok, %{steer: true}} = ClaudeHost.plan(task, @host, @selected, opts)
+  end
+
   # Added to Claude Code's own instructions and the owner's, never in their
   # place (`--system-prompt`), and to a session a terminal started too.
   test "a session is told that its background commands end with its turn" do

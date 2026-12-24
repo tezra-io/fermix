@@ -297,6 +297,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
       attrs =
         Map.merge(selected, %{
           driver: "claude",
+          steer: true,
           resume_claim: true,
           session_id: id,
           cwd: task.cwd,

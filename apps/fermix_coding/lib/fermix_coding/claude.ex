@@ -81,6 +81,10 @@ defmodule FermixCoding.Claude do
       prompt: nil,
       name: nil,
       naming: nil,
+      reported: nil,
+      unopened: false,
+      tells: false,
+      steering: nil,
       tools: nil,
       calls: %{}
     }
@@ -109,20 +113,31 @@ defmodule FermixCoding.Claude do
   def control(%{stage: stage, prompt: nil} = s, %{"type" => "send", "text" => text} = cmd)
       when stage in [:bound, :idle] and is_binary(text) do
     with {:ok, images} <- images(Map.get(cmd, "images", [])) do
-      content = images ++ [%{"type" => "text", "text" => text}]
       next = next_turn(s)
-
-      user = %{
-        "type" => "user",
-        "uuid" => next.turn,
-        "message" => %{"role" => "user", "content" => content},
-        "parent_tool_use_id" => nil,
-        "origin" => %{"kind" => "human"}
-      }
-
-      sent(next, user)
+      sent(next, message(next.turn, images ++ [%{"type" => "text", "text" => text}]))
     end
   end
+
+  # A steer is a message of its own, which Claude Code reads after the step it
+  # is on and says so (`heard/2`): one at a time, and only of a CLI that said
+  # when it took the message before it, as no other can be believed to have
+  # read one. A turn asked to stop reads nothing more.
+  def control(%{stage: stage, tells: true, steering: nil, stopped: false} = s, %{
+        "type" => "steer",
+        "text" => text
+      })
+      when stage in [:running, :held] and is_binary(text) do
+    id = Driver.uuid()
+    steer = message(id, [%{"type" => "text", "text" => text}])
+    {:ok, %{s | steering: id}, [{:write, steer}]}
+  end
+
+  # The end of its turn already answered a steer that raced it, and a session
+  # at rest that says anything is unloaded.
+  def control(%{stage: stage} = s, %{"type" => "steer"}) when stage in [:idle, :done],
+    do: {:ok, s, []}
+
+  def control(s, %{"type" => "steer"}), do: Driver.rejected(s, "steer")
 
   def control(%{stage: :held, held: n} = s, %{"type" => "hold_expired", "held" => n}),
     do: finish(s, "completed", nil)
@@ -142,6 +157,18 @@ defmodule FermixCoding.Claude do
   # comes: the call it answers says whether it still waits.
   def control(s, %{"type" => "tool_answer"} = msg), do: SessionTools.answer(s, msg)
   def control(_, _), do: {:error, :invalid_control}
+
+  # The owner's words as Claude Code reads them from its input. The ID names
+  # their row in its transcript and what it says of them (`command_lifecycle`).
+  defp message(id, content) do
+    %{
+      "type" => "user",
+      "uuid" => id,
+      "message" => %{"role" => "user", "content" => content},
+      "parent_tool_use_id" => nil,
+      "origin" => %{"kind" => "human"}
+    }
+  end
 
   # A picture arrives as its media type and its bytes in Base64, read by the
   # worker from the stored copy the engine named (`FermixCoding.Stream`).
@@ -278,7 +305,8 @@ defmodule FermixCoding.Claude do
     case unfit(s, m) do
       nil ->
         event = %{"type" => "started", "native_turn" => s.turn, "model" => m["model"]}
-        {next, told} = SessionTools.listed(%{s | stage: :running, placed: true}, m)
+        begun = %{s | stage: :running, placed: true, reported: m["model"]}
+        {next, told} = SessionTools.listed(begun, m)
         {:ok, next, [{:event, event} | told]}
 
       {code, detail} ->
@@ -286,15 +314,16 @@ defmodule FermixCoding.Claude do
     end
   end
 
-  # Claude Code answers a helper's report in a turn of its own on the same
-  # session, which is still this Fermix turn.
+  # Claude Code answers a helper's report, or a steer the turn ended before
+  # reading, in a turn of its own on the same session, which is still this
+  # Fermix turn. Which of the two opened it, its init does not say.
   def native(
         %{stage: :held} = s,
         %{"type" => "system", "subtype" => "init", "session_id" => id, "cwd" => dir} = m
       )
       when id == s.id and in_place(s, dir) do
     case unfit(s, m) do
-      nil -> {:ok, %{s | stage: :running}, []}
+      nil -> {:ok, %{s | stage: :running, unopened: true}, []}
       {code, detail} -> Driver.refused(code, detail)
     end
   end
@@ -338,6 +367,15 @@ defmodule FermixCoding.Claude do
 
   def native(s, %{"type" => "control_cancel_request", "request_id" => id}),
     do: Approvals.resolve(SessionTools.forget(s, {:id, id}), :id, id)
+
+  # Claude Code says when the agent has a message it was sent. A CLI that says
+  # it of the message that opened the turn can be steered.
+  def native(%{turn: id} = s, %{"type" => "command_lifecycle", "command_uuid" => id}),
+    do: {:ok, %{s | tells: true}, []}
+
+  def native(%{steering: id} = s, %{"type" => "command_lifecycle", "command_uuid" => id} = m)
+      when is_binary(id),
+      do: heard(s, m["state"])
 
   # A helper's own calls and words are its own, read from its transcript
   # on demand, never the main agent's. Its step's result still settles a
@@ -446,7 +484,8 @@ defmodule FermixCoding.Claude do
   def native(s, %{"type" => "assistant", "message" => %{"content" => items}} = m)
       when is_list(items) and length(items) <= 256 do
     shown = Items.claude(Items.claude_row(m, DateTime.utc_now()), :desktop, %{dir: s.dir})
-    {:ok, %{started(s, shown) | failure: kept(s.failure, m)}, Enum.map(shown, &live/1)}
+    next = %{started(s, shown) | failure: kept(s.failure, m), unopened: false}
+    {:ok, next, Enum.map(shown, &live/1)}
   end
 
   # A step's result settles a request of its own nobody answered. A helper's
@@ -482,6 +521,29 @@ defmodule FermixCoding.Claude do
 
   def native(s, %{"type" => _}), do: {:ok, s, []}
   def native(_, _), do: {:error, :invalid_native_frame}
+
+  # What Claude Code says of the steer: the agent has it, or it never will.
+  defp heard(s, "started") do
+    {next, opened} = if opening?(s), do: turned(s, s.steering), else: {s, []}
+    {:ok, taken, accepted} = Driver.accepted(%{next | steering: nil}, "steer")
+    {:ok, taken, opened ++ accepted}
+  end
+
+  defp heard(s, "cancelled"), do: Driver.rejected(%{s | steering: nil}, "steer")
+  defp heard(s, _state), do: {:ok, s, []}
+
+  # Whether a message read now opened a further turn: Claude Code ran none, or
+  # one that has said nothing yet, before or after its init. Read later, it is
+  # one more message of the turn that runs.
+  defp opening?(s), do: s.stage == :held or s.unopened
+
+  # History opens a turn at each message that started one. The live view, and
+  # the engine's record of the session's newest turn, name it the same way,
+  # though it is still this Fermix turn.
+  defp turned(s, id) do
+    event = %{"type" => "started", "native_turn" => id, "model" => s.reported}
+    {%{s | turn: id}, [{:event, event}]}
+  end
 
   # Claude Code's answer to `initialize`: its release, and the permission
   # mode it runs in, which is the one Fermix asked for when it asked one.
@@ -542,11 +604,13 @@ defmodule FermixCoding.Claude do
   # Claude Code reports a helper started in the background after its call
   # has answered, then answers the report in a turn of its own. The Fermix
   # turn waits for that answer while a helper runs or a report is queued,
-  # for at most @follow_ups such turns, unless the owner asked to stop.
+  # for at most @follow_ups such turns, unless the owner asked to stop. A
+  # steer not read yet is waited for the same way: Claude Code runs it as a
+  # turn of its own, and counts it as queued only once it read its input.
   defp settle(%{own_turn: :running} = s, m), do: own_ended(s, m)
 
   defp settle(s, m) do
-    waiting = map_size(s.helpers) > 0 or (m["queued_turn_count"] || 0) > 0
+    waiting = awaited?(s, m)
 
     cond do
       waiting and not s.stopped and s.held < @follow_ups -> hold(s, m["usage"])
@@ -554,6 +618,9 @@ defmodule FermixCoding.Claude do
       true -> rest(s, m["usage"])
     end
   end
+
+  defp awaited?(s, m),
+    do: map_size(s.helpers) > 0 or (m["queued_turn_count"] || 0) > 0 or s.steering != nil
 
   # A turn Claude started on its own as the session opened has ended: the
   # owner's message, if it waits, goes in now as the Fermix turn's own. A
@@ -609,7 +676,9 @@ defmodule FermixCoding.Claude do
         helper_calls: %{},
         held: 0,
         usage: nil,
-        failure: nil
+        failure: nil,
+        unopened: false,
+        steering: nil
     }
 
   defp hold(s, usage) do
