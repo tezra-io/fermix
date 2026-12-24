@@ -69,12 +69,10 @@ defmodule FermixCoding.Claude do
   @impl true
   def exited(%{stage: :closing} = s), do: finish(s, "completed", nil)
 
-  def exited(%{openers: [_ | _]} = s) do
+  def exited(s) do
     {next, told} = begun(s)
     {:ok, next, told}
   end
-
-  def exited(s), do: {:ok, s, []}
 
   @impl true
   def new(%{"cwd" => dir, "session_id" => id} = spec) when is_binary(id) and is_binary(dir) do
@@ -166,8 +164,12 @@ defmodule FermixCoding.Claude do
   def control(s, %{"type" => "steer", "ref" => ref}) when is_binary(ref),
     do: Driver.rejected(s, "steer", ref)
 
-  def control(%{stage: :held, held: n} = s, %{"type" => "hold_expired", "held" => n}),
-    do: finish(s, "completed", nil)
+  # A control that ends the turn first says which steers the agent has, as
+  # nothing the CLI says after it may be heard.
+  def control(%{stage: :held, held: n} = s, %{"type" => "hold_expired", "held" => n}) do
+    {next, told} = begun(s)
+    with {:ok, next, ended} <- finish(next, "completed", nil), do: {:ok, next, told ++ ended}
+  end
 
   def control(s, %{"type" => "hold_expired"}), do: {:ok, s, []}
 
@@ -175,8 +177,11 @@ defmodule FermixCoding.Claude do
   def control(%{stage: :closing} = s, %{"type" => "interrupt"}),
     do: finish(s, "completed", nil)
 
-  def control(s, %{"type" => "interrupt"}),
-    do: {:ok, %{s | stopped: true, calls: %{}}, [request(Driver.token(), "interrupt")]}
+  def control(s, %{"type" => "interrupt"}) do
+    {next, told} = begun(s)
+    asked = request(Driver.token(), "interrupt")
+    {:ok, %{next | stopped: true, calls: %{}}, told ++ [asked]}
+  end
 
   def control(%{stage: stage} = s, %{"type" => "answer"} = msg) when stage in [:running, :held],
     do: Approvals.answer(s, msg)
@@ -630,7 +635,10 @@ defmodule FermixCoding.Claude do
 
   # Claude Code runs the steers a turn ended before reading as one turn, and
   # its transcript keeps them in one row under the ID of the last. So that
-  # turn has its name, and the engine hears of each steer, once the last is in.
+  # turn has its name, and the engine hears of each steer, once the last is in
+  # or the turn is asked to end.
+  defp begun(%{openers: []} = s), do: {s, []}
+
   defp begun(%{openers: openers} = s) do
     {id, _ref} = List.last(openers)
     {next, opened} = turned(%{s | openers: []}, id)

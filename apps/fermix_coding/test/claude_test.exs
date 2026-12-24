@@ -1639,6 +1639,51 @@ defmodule FermixCoding.ClaudeTest do
     end
   end
 
+  test "a stop, or a hold that runs out, first says which steers the agent has" do
+    for ends <- [:stop, :hold] do
+      {s, id, first} = steering()
+      assert {:ok, s, [{:write, user}]} = Claude.control(s, %{@steer | "ref" => "s2"})
+      ended = answered(id, 30, %{"queued_turn_count" => 2})
+      assert {:ok, s, [{:after, _, expiry}]} = Claude.native(s, ended)
+      last = user["uuid"]
+
+      s =
+        Enum.reduce([first, last], s, fn uuid, s ->
+          assert {:ok, s, []} = Claude.native(s, lifecycle(id, uuid, "started"))
+          s
+        end)
+
+      opened = {:event, %{"type" => "started", "native_turn" => last, "model" => "actual"}}
+      second = of(@accepted, "s2")
+
+      # What ends no turn leaves them to the next frame, which says that those
+      # were all: a third could still be on its way.
+      for quiet <- [
+            %{"type" => "hold_expired", "held" => 9},
+            %{"type" => "tool_answer", "ref" => "gone", "text" => "Late.", "error" => false}
+          ],
+          do: assert({:ok, ^s, []} = Claude.control(s, quiet))
+
+      if ends == :stop do
+        assert {:ok, s, [^opened, @accepted, ^second, {:write, asked}]} =
+                 Claude.control(s, %{"type" => "interrupt"})
+
+        assert %{"request" => %{"subtype" => "interrupt"}} = asked
+        # Each is said once.
+        assert {:ok, _, []} = Claude.native(s, follow_up(id))
+      else
+        assert {:ok, %{stage: :done},
+                [
+                  ^opened,
+                  @accepted,
+                  ^second,
+                  {:event, %{"kind" => "usage"}},
+                  {:event, %{"type" => "result", "outcome" => "completed"}}
+                ]} = Claude.control(s, expiry)
+      end
+    end
+  end
+
   test "a CLI that never said when it took its first message is not steered" do
     {s, id} = running()
     assert {:ok, ^s, [@not_steerable]} = Claude.control(s, @steer)

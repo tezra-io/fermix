@@ -3,6 +3,7 @@ defmodule FermixCoding.SessionTest do
 
   alias FermixCoding.Driver
   alias FermixCoding.Session
+  alias FermixCoding.Stream, as: NativeStream
 
   defp stopped do
     {:ok, initial, _} = Session.init({self(), "stream", %{}})
@@ -116,6 +117,57 @@ defmodule FermixCoding.SessionTest do
     state = %{state | kill: fn _ -> {:error, :esrch} end}
     assert {:stop, :normal, _} = Session.handle_info(:kill, state)
     assert_received {:out, "stream", %{"type" => "exit", "error" => "port_closed"}}
+  end
+
+  # A Claude turn that ended before a steer was read, and a CLI that has just
+  # said the agent has it.
+  defp steered_open do
+    id = Driver.uuid()
+    frame = &Map.put(&1, "session_id", id)
+    read = &frame.(%{"type" => "command_lifecycle", "command_uuid" => &1, "state" => "started"})
+    begun = %{"type" => "system", "subtype" => "init", "cwd" => "/project", "model" => "m"}
+    ended = %{"type" => "result", "subtype" => "success", "is_error" => false}
+
+    said = fn s, frame ->
+      {:ok, s, actions} = NativeStream.output(s, Jason.encode!(frame) <> "\n")
+      {s, actions}
+    end
+
+    asked = fn s, control ->
+      {:ok, s, [{:write, line} | _]} = NativeStream.control(s, Jason.encode!(control))
+      {s, line}
+    end
+
+    spec = %{"driver" => "claude", "vendor" => "claude", "mode" => "interactive"}
+    s = NativeStream.new(Map.merge(spec, %{"session_id" => id, "cwd" => "/project"}))
+    {s, opening} = asked.(s, %{"type" => "open", "native_id" => nil})
+    info = %{"current_permission_mode" => "default", "claude_code_version" => "2.1.400"}
+    answer = %{"subtype" => "success", "request_id" => opening["request_id"], "response" => info}
+    {s, _bound} = said.(s, %{"type" => "control_response", "response" => answer})
+    {s, prompt} = asked.(s, %{"type" => "send", "text" => "Go"})
+    {s, _started} = said.(s, frame.(Map.put(begun, "permissionMode", "default")))
+    {s, []} = said.(s, read.(prompt["uuid"]))
+    {s, steer} = asked.(s, %{"type" => "steer", "ref" => "s1", "text" => "Also the log"})
+    {s, [{:after, _, _}]} = said.(s, frame.(ended))
+    {s, []} = said.(s, read.(steer["uuid"]))
+    {s, steer["uuid"]}
+  end
+
+  # The engine still takes one word of a turn it has decided on: that the agent
+  # had read a steer.
+  test "a session the engine cancels first says which steers the agent has" do
+    {driver, uuid} = steered_open()
+    state = %{grouped("echo ready; read -r never") | driver: driver}
+    assert {:noreply, state} = Session.handle_info({:control, %{"type" => "cancel"}}, state)
+    assert state.stopping == "cancelled"
+    assert_received {:out, "stream", %{"type" => "data", "data" => opened}}
+    assert_received {:out, "stream", %{"type" => "data", "data" => taken}}
+    refute_received {:out, "stream", _}
+
+    assert %{"type" => "started", "native_turn" => ^uuid} =
+             opened |> Base.decode64!() |> Jason.decode!()
+
+    assert %{"type" => "accepted", "ref" => "s1"} = taken |> Base.decode64!() |> Jason.decode!()
   end
 
   test "the setup reads are two of the worker's launch modes" do

@@ -45,7 +45,7 @@ defmodule FermixCoding.Stream do
          do: {:ok, %{s | state: next}, actions}
   end
 
-  @doc "What the driver still had to say of the turn when its CLI ended."
+  @doc "What the driver still had to say of the turn when its CLI ended or is made to."
   @spec exited(t()) :: {:ok, t(), [Driver.action()]} | {:error, Driver.error()}
   def exited(%{codec: codec} = s) do
     with {:ok, next, actions} <- codec.exited(s.state), do: {:ok, %{s | state: next}, actions}

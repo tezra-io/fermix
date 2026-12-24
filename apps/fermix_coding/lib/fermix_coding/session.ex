@@ -211,7 +211,10 @@ defmodule FermixCoding.Session do
     end
   end
 
-  def handle_info({:control, %{"type" => "cancel"}}, state), do: stop_group(state, "cancelled")
+  # The engine still takes that the agent had read a steer, which it would
+  # otherwise give back or send again.
+  def handle_info({:control, %{"type" => "cancel"}}, state),
+    do: stop_group(told(state), "cancelled")
 
   def handle_info({:control, %{"type" => "ack"}}, %{outstanding: n} = state) when n > 0,
     do: drain(%{state | outstanding: n - 1})
@@ -309,8 +312,9 @@ defmodule FermixCoding.Session do
   defp control(%{driver: nil} = s, data), do: input(s, data)
   defp control(s, data), do: forward(s, NativeStream.control(s.driver, data))
 
-  # What the driver still had to say of the turn goes out before the exit. One
-  # asked to stop has said it, or the engine waits for no more.
+  # What the driver still had to say of the turn goes out before the exit, and
+  # before the engine's own cancel. One asked to stop already has said it, or
+  # the engine waits for no more.
   defp told(%{driver: driver, stopping: nil} = s) when is_map(driver) do
     {:noreply, said} = forward(s, NativeStream.exited(driver))
     said

@@ -45,7 +45,10 @@ defmodule FermixCoding.Driver do
   the driver knows whose line it was.
   """
   @callback oversized(map()) :: reply()
-  @doc "What the driver still had to say of the turn when its CLI ended: events alone, no writes."
+  @doc """
+  What the driver still had to say of the turn when its CLI ended or is made
+  to: events alone, no writes.
+  """
   @callback exited(map()) :: reply()
 
   @spec token() :: String.t()
