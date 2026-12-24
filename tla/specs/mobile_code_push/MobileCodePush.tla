@@ -21,15 +21,15 @@
 (* seconds as a row that is already due later (enqueue/3). That is a       *)
 (* delay before Claim, which nothing here promises to be prompt. A read,   *)
 (* an answer or a presentation in that time ends it as it ends any other.  *)
-(* CodingInbox.sweep/2 withdraws a result nobody read for fourteen days,   *)
-(* and deletes a notice that long after it was read or withdrawn. Neither  *)
+(* CodingInbox.sweep/2 withdraws a result nobody read for seven days, and  *)
+(* deletes a notice fourteen days after it was read or withdrawn. Neither  *)
 (* starts a send, and both are left out.                                   *)
 (* Multiple devices, lock screens and provider outcomes are outside this   *)
 (* model. The execution journal, protocol and relay have separate tests.   *)
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_delivery.ex @ 509861f778ed
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_notices.ex @ 78c6648bc32e
-\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_inbox.ex @ 5816d75e378f
+\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_inbox.ex @ a1df7b211a7c
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/schema.ex#notifications,deferral_columns,inbox @ 5bbdf44c0bbe
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/home/alert.ex @ 2c48f2ce7384
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/code_dispatcher.ex @ 44c62a898f21
@@ -83,7 +83,7 @@ Correct ==
   /\ revision' = 2 /\ state' = "due" /\ sends' = 0 /\ attempts' = 0
   /\ UNCHANGED <<head, retained, focus, readAt, flags>>
 
-\* CodingInbox.read/4 (coding_inbox.ex:92) marks what was last changed at or
+\* CodingInbox.read/4 (coding_inbox.ex:94) marks what was last changed at or
 \* before the place the app shows. A correction moves the notice to a new
 \* place, so a late read for the first result never clears a newer revision.
 Read(r) ==
