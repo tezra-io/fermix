@@ -418,7 +418,7 @@ defmodule FermixCore.Coding.MessagesTest do
       stored(
         ctx,
         "INSERT INTO coding_messages SELECT 'twin',home,owner,'#{ctx.ropes}'," <>
-          "from_turn,title,agent,project_id,to_task,kind,reply,answers,depth,binding,text,state," <>
+          "from_turn,title,agent,project_id,to_task,to_title,to_agent,kind,reply,answers,depth,binding,text,state," <>
           "refusal,read_turn,created_at,read_at,closed_at FROM coding_messages"
       )
 
@@ -729,7 +729,8 @@ defmodule FermixCore.Coding.MessagesTest do
   end
 
   # Such an engine opens a store it knows nothing of messages in, settles its
-  # turns and forgets its sessions, and an update puts this one back.
+  # turns and forgets its sessions, each with the rows that refer to it, and an
+  # update puts this one back.
   describe "a store that an engine without messages has used" do
     defp by_older(ctx, sql) do
       {:ok, conn} = Sqlite3.open(ctx.path)
@@ -769,12 +770,60 @@ defmodule FermixCore.Coding.MessagesTest do
       assert unread =~ "not read"
     end
 
+    test "tells the senders of a session it forgot, as the session is known to them", ctx do
+      r = running(ctx, ctx.apples)
+      %{message_id: read} = send!(ctx, r, ctx.boats, "Is the hull done?", reply: true)
+      reader = running(ctx, ctx.boats)
+      reads(ctx, reader, read)
+      settled(ctx, r)
+      # One waits for it still, and what it has yet to be given of `ropes` ends with it.
+      asker = running(ctx, ctx.apples)
+      send!(ctx, asker, ctx.boats, "And the mast?")
+      send!(ctx, reader, ctx.ropes, "Is the rope done?", reply: true)
+      by_older(ctx, "DELETE FROM coding_tasks WHERE task_id='#{ctx.boats}';")
+      ctx = restart!(ctx)
+
+      assert {:ok, due} = message(ctx, :due)
+      assert due == [ctx.apples]
+      refute Map.has_key?(row(ctx, ctx.apples), :waiting_for)
+      gone = ctx.boats
+
+      assert %{kind: "notice", text: text, sender: sender} = next(ctx, ctx.apples)
+      assert %{task_id: ^gone, title: "Paint the boats", agent: "claude"} = sender
+      assert text =~ "was forgotten on this computer, so nothing more comes"
+
+      # Told once, however often this engine starts after that.
+      kept = stored(ctx, "SELECT message_id,kind FROM coding_messages")
+      assert [[_, "notice"]] = kept
+      ctx = restart!(ctx)
+      assert next(ctx, ctx.apples).text == text
+      assert stored(ctx, "SELECT message_id,kind FROM coding_messages") == kept
+    end
+
+    test "tells of a session it forgot that sent nothing and had yet to read its message", ctx do
+      r = running(ctx, ctx.apples)
+      %{message_id: id} = send!(ctx, r, ctx.boats, "The keel is next.")
+      settled(ctx, r)
+      running(ctx, ctx.boats, id)
+      reading = "SELECT state FROM coding_messages"
+      assert stored(ctx, reading) == [["reading"]]
+      by_older(ctx, "DELETE FROM coding_tasks WHERE task_id='#{ctx.boats}';")
+      ctx = restart!(ctx)
+      assert %{kind: "notice", text: text} = next(ctx, ctx.apples)
+      assert text =~ "was forgotten on this computer"
+      assert stored(ctx, reading) == [["waiting"]]
+    end
+
     test "holds nothing of a session it forgot, which no turn's end trips over", ctx do
       r = running(ctx, ctx.apples)
       %{message_id: id} = send!(ctx, r, ctx.boats, "Is the hull done?", reply: true)
       send!(ctx, r, ctx.ropes, "Is the rope done?", reply: true)
       reader = running(ctx, ctx.boats)
       reads(ctx, reader, id)
+      # An answer that waits for the forgotten one has nowhere to go either.
+      %{message_id: mast} = send!(ctx, r, ctx.boats, "And the mast?", reply: true)
+      assert %{answered: true} = send!(ctx, reader, ctx.apples, "The hull is.")
+      reads(ctx, reader, mast)
       by_older(ctx, "DELETE FROM coding_tasks WHERE task_id='#{ctx.apples}';")
       ctx = restart!(ctx)
       assert next(ctx, ctx.ropes) == nil

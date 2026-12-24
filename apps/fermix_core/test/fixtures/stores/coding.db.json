@@ -127,6 +127,8 @@
       "agent": "TEXT NOT NULL",
       "project_id": "TEXT",
       "to_task": "TEXT NOT NULL",
+      "to_title": "TEXT",
+      "to_agent": "TEXT",
       "kind": "TEXT NOT NULL",
       "reply": "INTEGER NOT NULL DEFAULT 0",
       "answers": "TEXT",
@@ -426,7 +428,7 @@
       "triggers": {}
     },
     "coding_messages": {
-      "sql": "CREATE TABLE coding_messages (\n  message_id TEXT PRIMARY KEY, home TEXT NOT NULL, owner TEXT NOT NULL,\n  from_task TEXT NOT NULL, from_turn TEXT, title TEXT NOT NULL, agent TEXT NOT NULL,\n  project_id TEXT, to_task TEXT NOT NULL REFERENCES coding_tasks ON DELETE CASCADE,\n  kind TEXT NOT NULL CHECK(kind IN ('message','answer','notice')),\n  reply INTEGER NOT NULL DEFAULT 0, answers TEXT, depth INTEGER NOT NULL,\n  binding TEXT NOT NULL, text TEXT,\n  state TEXT NOT NULL CHECK(state IN ('waiting','reading','read','answered','returned')),\n  refusal TEXT, read_turn TEXT, created_at INTEGER NOT NULL, read_at INTEGER, closed_at INTEGER\n)",
+      "sql": "CREATE TABLE coding_messages (\n  message_id TEXT PRIMARY KEY, home TEXT NOT NULL, owner TEXT NOT NULL,\n  from_task TEXT NOT NULL, from_turn TEXT, title TEXT NOT NULL, agent TEXT NOT NULL,\n  project_id TEXT, to_task TEXT NOT NULL, to_title TEXT, to_agent TEXT,\n  kind TEXT NOT NULL CHECK(kind IN ('message','answer','notice')),\n  reply INTEGER NOT NULL DEFAULT 0, answers TEXT, depth INTEGER NOT NULL,\n  binding TEXT NOT NULL, text TEXT,\n  state TEXT NOT NULL CHECK(state IN ('waiting','reading','read','answered','returned')),\n  refusal TEXT, read_turn TEXT, created_at INTEGER NOT NULL, read_at INTEGER, closed_at INTEGER\n)",
       "indexes": {
         "coding_messages_from": "CREATE INDEX coding_messages_from ON coding_messages(from_task,state)",
         "coding_messages_read": "CREATE INDEX coding_messages_read ON coding_messages(read_turn) WHERE read_turn IS NOT NULL",

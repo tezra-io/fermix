@@ -956,6 +956,11 @@ defmodule FermixCore.Coding.Store.Schema do
   `stopped` is the owner's Stop, which its outcome need not say: no message
   starts a session whose last turn has it.
 
+  No row is tied to the sessions' own table: an engine that knows no messages
+  can forget a session, and who waits for it is told by the next one that does
+  (`Store.Messages.orphaned/1`). So a message also holds what the session it is
+  for was called (`to_title`, `to_agent`).
+
   A steer that Claude Code reads only once its agent's turn is over starts a
   further native turn in the same Fermix turn. `coding_turn_parts` holds the
   earlier ones by what history names them (`Segments.turns/3`), and
@@ -967,7 +972,7 @@ defmodule FermixCore.Coding.Store.Schema do
     CREATE TABLE coding_messages (
       message_id TEXT PRIMARY KEY, home TEXT NOT NULL, owner TEXT NOT NULL,
       from_task TEXT NOT NULL, from_turn TEXT, title TEXT NOT NULL, agent TEXT NOT NULL,
-      project_id TEXT, to_task TEXT NOT NULL REFERENCES coding_tasks ON DELETE CASCADE,
+      project_id TEXT, to_task TEXT NOT NULL, to_title TEXT, to_agent TEXT,
       kind TEXT NOT NULL CHECK(kind IN ('message','answer','notice')),
       reply INTEGER NOT NULL DEFAULT 0, answers TEXT, depth INTEGER NOT NULL,
       binding TEXT NOT NULL, text TEXT,

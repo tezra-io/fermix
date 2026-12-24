@@ -41,6 +41,20 @@ defmodule FermixCore.Coding.Store.Messages do
   # A message that still owes its sender an answer.
   @awaited "kind='message' AND reply=1 AND state IN ('waiting','reading','read')"
   @point "message_id,from_task,to_task,kind,depth,state,created_at"
+  # What is owed for session ?1 once it is gone, and what the rows call it: to
+  # who wrote to it and heard nothing, and to who has yet to get its last word.
+  # Nothing is owed to a session that is gone too.
+  @owed """
+  SELECT m.from_task,m.to_task,m.message_id,m.depth,m.binding,m.home,m.owner,
+    CASE m.from_task WHEN ?1 THEN m.title ELSE m.to_title END,
+    CASE m.from_task WHEN ?1 THEN m.agent ELSE m.to_agent END
+  FROM coding_messages m JOIN coding_tasks o
+    ON o.task_id=CASE m.from_task WHEN ?1 THEN m.to_task ELSE m.from_task END
+  WHERE (m.to_task=?1 AND m.kind='message' AND
+      (m.state IN ('waiting','reading') OR (m.state='read' AND m.reply=1)))
+    OR (m.from_task=?1 AND m.kind!='message' AND m.state='waiting')
+  ORDER BY m.rowid
+  """
 
   @typedoc "What the trace is told of one message: never its text."
   @type point :: %{
@@ -207,18 +221,29 @@ defmodule FermixCore.Coding.Store.Messages do
   end
 
   @doc """
-  Remove what sessions that are gone sent, but for Fermix's own word that one
-  is. `removing/3` leaves none of it; an engine from before messages, which knew
-  only its own tables, can.
+  Remove what is left of sessions that are gone, as `removing/3` does, but for
+  Fermix's own word that one is. An engine from before messages, which knew only
+  its own tables, leaves it when it forgets a session.
   """
   @spec orphaned(term()) :: :ok | {:error, term()}
   def orphaned(conn) do
-    sql = """
-    DELETE FROM coding_messages WHERE kind!='notice'
-      AND NOT EXISTS (SELECT 1 FROM coding_tasks t WHERE t.task_id=from_task)
+    gone = """
+    SELECT id,unixepoch() FROM (
+      SELECT from_task AS id FROM coding_messages WHERE kind!='notice'
+      UNION SELECT to_task FROM coding_messages)
+    WHERE NOT EXISTS (SELECT 1 FROM coding_tasks t WHERE t.task_id=id)
     """
 
-    DB.execute(conn, sql, [])
+    with {:ok, rows} <- DB.query_all(conn, gone, []),
+         {:ok, _told} <- each(rows, fn [id, now] -> orphaned(conn, id, now) end),
+         do: :ok
+  end
+
+  defp orphaned(conn, id, now) do
+    with {:ok, rows} <- DB.query_all(conn, @owed, [id]),
+         [title, agent] = rows |> Enum.at(0, [nil, nil]) |> Enum.take(-2),
+         :ok <- left(conn, %{from_task: id, title: title, agent: agent}, rows, now),
+         do: {:ok, id}
   end
 
   @doc """
@@ -249,24 +274,16 @@ defmodule FermixCore.Coding.Store.Messages do
   @spec removing(term(), String.t(), (-> {:ok, term()} | {:error, term()})) ::
           {:ok, term()} | {:error, term()}
   def removing(conn, id, remove) when is_binary(id) and is_function(remove, 0) do
-    owed = """
-    SELECT from_task,to_task,message_id,depth,binding,home,owner FROM coding_messages
-    WHERE (to_task=?1 AND kind='message' AND (state='waiting' OR (#{@awaited}))) OR
-      (from_task=?1 AND kind!='message' AND state='waiting')
-    ORDER BY rowid
-    """
-
     gone = """
     SELECT t.title,h.vendor,t.project_id,unixepoch() FROM coding_tasks t
     JOIN coding_threads h ON h.thread_id=t.primary_thread WHERE t.task_id=?
     """
 
-    with {:ok, rows} <- DB.query_all(conn, owed, [id]),
+    with {:ok, rows} <- DB.query_all(conn, @owed, [id]),
          {:ok, [[title, agent, project, now]]} <- DB.query_all(conn, gone, [id]),
          {:ok, removed} <- remove.(),
-         :ok <- DB.execute(conn, "DELETE FROM coding_messages WHERE from_task=?", [id]),
          from = %{from_task: id, title: title, agent: agent, project_id: project},
-         :ok <- bereaved(conn, from, rows, now) do
+         :ok <- left(conn, from, rows, now) do
       {:ok, removed}
     else
       {:ok, []} -> remove.()
@@ -377,6 +394,8 @@ defmodule FermixCore.Coding.Store.Messages do
          message =
            Map.merge(sender, %{
              to_task: target.task_id,
+             to_title: target.title,
+             to_agent: target.agent,
              kind: "message",
              reply: reply,
              depth: sender.depth + 1,
@@ -789,12 +808,18 @@ defmodule FermixCore.Coding.Store.Messages do
     end
   end
 
-  # One notice to each session a forgotten one leaves without a word.
+  # No row of a forgotten session stays, and each session it leaves without a
+  # word gets one notice.
+  defp left(conn, %{from_task: id} = from, rows, now) do
+    sql = "DELETE FROM coding_messages WHERE from_task=?1 OR to_task=?1"
+    with :ok <- DB.execute(conn, sql, [id]), do: bereaved(conn, from, rows, now)
+  end
+
   defp bereaved(conn, from, rows, now) do
     text = "This session was forgotten on this computer, so nothing more comes of your message."
 
     owed =
-      for [sender, to, id, depth, binding, home, owner] <- rows, into: %{} do
+      for [sender, to, id, depth, binding, home, owner | _name] <- rows, into: %{} do
         other = if sender == from.from_task, do: to, else: sender
         {other, %{answers: id, depth: depth + 1, binding: binding, home: home, owner: owner}}
       end
@@ -814,8 +839,8 @@ defmodule FermixCore.Coding.Store.Messages do
   defp write(conn, m, now) do
     sql = """
     INSERT INTO coding_messages(message_id,home,owner,from_task,from_turn,title,agent,project_id,
-      to_task,kind,reply,answers,depth,binding,text,state,created_at)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'waiting',?) RETURNING #{@point}
+      to_task,to_title,to_agent,kind,reply,answers,depth,binding,text,state,created_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'waiting',?) RETURNING #{@point}
     """
 
     params = [
@@ -828,6 +853,8 @@ defmodule FermixCore.Coding.Store.Messages do
       m.agent,
       m[:project_id],
       m.to_task,
+      m[:to_title],
+      m[:to_agent],
       m.kind,
       if(m[:reply], do: 1, else: 0),
       m[:answers],
