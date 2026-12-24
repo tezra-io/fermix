@@ -3632,6 +3632,30 @@
     },
     {
       "method": "(schema)",
+      "field": "methods:computer.sign_in_command",
+      "kind": "engine_only",
+      "why": "M61: computer.sign_in_command names the command that signs a coding CLI in on this computer, which an app runs in a terminal. It postdates the draft and is published under minimum version 2 with no protocol bump, so a client that has not re-vendored never calls it."
+    },
+    {
+      "method": "(schema)",
+      "field": "minimum_versions:computer.sign_in_command=2",
+      "kind": "engine_only",
+      "why": "M61: computer.sign_in_command is published with minimum version 2 in the whole-table minimum versions, as every v2 method is. The draft predates it; the addition is additive and needs no protocol bump."
+    },
+    {
+      "method": "hello",
+      "field": "capabilities.minimum_versions.computer.sign_in_command",
+      "kind": "engine_only",
+      "why": "M61: hello publishes every method this daemon serves with its minimum version, computer.sign_in_command included. The draft predates it; a client ignores a method it does not know."
+    },
+    {
+      "method": "computer.sign_in_command",
+      "field": "params:vendor",
+      "kind": "engine_only",
+      "why": "M61: computer.sign_in_command takes the coding CLI to sign in, claude alone. The draft predates the method."
+    },
+    {
+      "method": "(schema)",
       "field": "methods:home.enroll.approve",
       "kind": "engine_only",
       "why": "M97 §7.5: home.enroll.approve is the owner's approval of the computer that waits to join, with the six digits it shows. It postdates the draft and is published under minimum version 2 with no protocol bump, as part of Always On."

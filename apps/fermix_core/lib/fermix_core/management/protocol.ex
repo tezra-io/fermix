@@ -147,6 +147,7 @@ defmodule FermixCore.Management.Protocol do
     {"computer.disconnect", 2},
     {"computer.journal.list", 2},
     {"computer.screen.stop", 2},
+    {"computer.sign_in_command", 2},
     {"accessories.status", 2},
     {"accessories.pair.start", 2},
     {"accessories.pair.begin", 2},

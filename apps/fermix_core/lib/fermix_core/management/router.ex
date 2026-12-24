@@ -349,6 +349,13 @@ defmodule FermixCore.Management.Router do
   defp route_known("computer.screen.stop", params, opts),
     do: ComputerMethods.screen_stop(params, opts |> operation_opts() |> Keyword.take([:seat]))
 
+  # What signs a coding CLI in on this computer (M61): answered here, for the
+  # app to run in a terminal (`Management.Computer`).
+  defp route_known("computer.sign_in_command", params, opts) do
+    seams = opts |> operation_opts() |> Keyword.take([:find_executable, :config_dir])
+    ComputerMethods.sign_in_command(params, seams)
+  end
+
   defp route_known("computers.rename", params, opts) do
     with :ok <- reject_unknown_params(params, @computers_rename_params),
          {:ok, device_id} <- text_param(params, "device_id"),

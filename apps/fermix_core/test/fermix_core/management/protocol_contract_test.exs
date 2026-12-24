@@ -1326,6 +1326,21 @@ defmodule FermixCore.Management.ProtocolContractTest do
     assert {:ok, %{"stopped" => false}} = Router.route(request, operation_opts: [seat: name])
   end
 
+  # M61: what an app runs in a terminal to sign Claude Code in.
+  test "the golden sign-in command is the one a computer with Claude Code answers" do
+    request = %{
+      request_id: "req-computer-sign-in-1",
+      protocol_version: 2,
+      method: "computer.sign_in_command",
+      params: %{"vendor" => "claude"}
+    }
+
+    found = fn "claude" -> "/Users/pat/.local/bin/claude" end
+    opts = [find_executable: found, config_dir: fn "claude" -> nil end]
+    assert {:ok, answer} = Router.route(request, operation_opts: opts)
+    assert named_fixture_result("computer_sign_in_command") == json(answer)
+  end
+
   # M97 §7.2: a computer linked to its server publishes `computer`, what Fermix
   # on the server may use on it, among its own sections; its inventory is the
   # server's sections and its own (provider sections are data, as above), and

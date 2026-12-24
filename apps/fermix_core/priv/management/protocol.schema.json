@@ -248,6 +248,7 @@
     "computer.disconnect": 2,
     "computer.journal.list": 2,
     "computer.screen.stop": 2,
+    "computer.sign_in_command": 2,
     "accessories.status": 2,
     "accessories.pair.start": 2,
     "accessories.pair.begin": 2,
@@ -395,6 +396,7 @@
             "computer.disconnect",
             "computer.journal.list",
             "computer.screen.stop",
+            "computer.sign_in_command",
             "accessories.status",
             "accessories.pair.start",
             "accessories.pair.begin",
@@ -1176,6 +1178,13 @@
         {
           "if": {
             "required": ["method"],
+            "properties": { "method": { "const": "computer.sign_in_command" } }
+          },
+          "then": { "properties": { "params": { "$ref": "#/$defs/computer_sign_in_command_params" } } }
+        },
+        {
+          "if": {
+            "required": ["method"],
             "properties": { "method": { "const": "accessories.status" } }
           },
           "then": { "properties": { "params": { "$ref": "#/$defs/accessories_status_params" } } }
@@ -1536,6 +1545,7 @@
         { "$ref": "#/$defs/computer_disconnect_result" },
         { "$ref": "#/$defs/computer_journal_list_result" },
         { "$ref": "#/$defs/computer_screen_stop_result" },
+        { "$ref": "#/$defs/computer_sign_in_command_result" },
         { "$ref": "#/$defs/accessories_status_result" },
         { "$ref": "#/$defs/accessories_pair_start_result" },
         { "$ref": "#/$defs/accessories_pair_begin_result" },
@@ -7177,6 +7187,22 @@
       "additionalProperties": false,
       "properties": {
         "stopped": { "type": "boolean" }
+      }
+    },
+    "computer_sign_in_command_params": {
+      "type": "object",
+      "description": "The coding CLI to sign in on this computer. Codex signs in over the Code connection, never by a command.",
+      "required": ["vendor"],
+      "additionalProperties": false,
+      "properties": { "vendor": { "const": "claude" } }
+    },
+    "computer_sign_in_command_result": {
+      "type": "object",
+      "description": "The command that signs the CLI in, for the app to run as it stands in a terminal of this computer: the program Fermix runs, with the sign-in Fermix reads.",
+      "required": ["argv"],
+      "additionalProperties": false,
+      "properties": {
+        "argv": { "type": "array", "minItems": 1, "maxItems": 16, "items": { "type": "string", "minLength": 1, "maxLength": 4096 } }
       }
     },
     "computerJournalEntry": {

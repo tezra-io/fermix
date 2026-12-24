@@ -128,4 +128,46 @@ defmodule FermixCore.Management.ComputerTest do
     assert Placement.place("computer_use.permissions.get", %{}) == :device
     refute Placement.served_forwarded?("computer.journal.list", %{})
   end
+
+  # Claude Code keeps a sign-in for each config directory, and a terminal's
+  # shell can export another than Fermix reads.
+  test "the command that signs Claude Code in names the program and the place Fermix uses" do
+    found = fn "claude" -> "/opt/tools/claude" end
+    params = %{"vendor" => "claude"}
+
+    command = fn dir ->
+      opts = [find_executable: found, config_dir: fn "claude" -> dir end]
+      assert {:ok, %{"argv" => argv}} = Computer.sign_in_command(params, opts)
+      argv
+    end
+
+    sign_in = ["/opt/tools/claude", "auth", "login"]
+    assert command.(nil) == ["/usr/bin/env", "-u", "CLAUDE_CONFIG_DIR" | sign_in]
+    assert command.("/srv/pat s") == ["/usr/bin/env", "CLAUDE_CONFIG_DIR=/srv/pat s" | sign_in]
+  end
+
+  test "it says that Claude Code is not here, and signs no other CLI in" do
+    missing = [find_executable: fn _ -> nil end]
+
+    assert {:error, :unavailable, %{"sentence" => sentence}} =
+             Computer.sign_in_command(%{"vendor" => "claude"}, missing)
+
+    assert sentence =~ "not found on this computer"
+
+    for params <- [%{}, %{"vendor" => "codex"}, %{"vendor" => 1}],
+        do:
+          assert(
+            {:error, :invalid_params, %{"field" => "vendor"}} = Computer.sign_in_command(params)
+          )
+
+    more = %{"vendor" => "claude", "program" => "/bin/sh"}
+    assert {:error, :invalid_params, %{"field" => "program"}} = Computer.sign_in_command(more)
+  end
+
+  # A server that answered it could put a command into its owner's terminal.
+  test "the sign-in command is this computer's own to answer" do
+    params = %{"vendor" => "claude"}
+    assert Placement.place("computer.sign_in_command", params) == :device
+    refute Placement.served_forwarded?("computer.sign_in_command", params)
+  end
 end

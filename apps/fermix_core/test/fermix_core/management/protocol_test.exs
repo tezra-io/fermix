@@ -170,6 +170,7 @@ defmodule FermixCore.Management.ProtocolTest do
              "computer.disconnect",
              "computer.journal.list",
              "computer.screen.stop",
+             "computer.sign_in_command",
              "accessories.status",
              "accessories.pair.start",
              "accessories.pair.begin",
