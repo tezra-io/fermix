@@ -3,6 +3,7 @@ defmodule FermixCore.Coding.Store.Inventory do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.BriefStore
   alias FermixCore.Coding.Store.Journal
+  alias FermixCore.Coding.Store.Messages
   alias FermixCore.Coding.Store.Pages
   alias FermixCore.Coding.Store.Segments
   alias FermixCore.StoreSql, as: DB
@@ -281,10 +282,13 @@ defmodule FermixCore.Coding.Store.Inventory do
     ])
   end
 
+  # A session that waits for this one names it by its title.
   defp refresh(conn, s, row, task, thread, stamp, role, now) do
-    with {:ok, prompted} <- prompt_title(conn, s, row, task, role),
-         {:ok, n} <- changed(conn, s, row, task, thread, stamp, role, now),
-         do: {:ok, prompted + n}
+    Messages.naming(conn, task, fn ->
+      with {:ok, prompted} <- prompt_title(conn, s, row, task, role),
+           {:ok, n} <- changed(conn, s, row, task, thread, stamp, role, now),
+           do: {:ok, prompted + n}
+    end)
   end
 
   # A session listed before its first prompt was read, or before it had one,
@@ -731,6 +735,10 @@ defmodule FermixCore.Coding.Store.Inventory do
   end
 
   defp remove(conn, s, id, revision, only_discovered) do
+    Messages.removing(conn, id, fn -> delete(conn, s, id, revision, only_discovered) end)
+  end
+
+  defp delete(conn, s, id, revision, only_discovered) do
     delete = """
     DELETE FROM coding_tasks WHERE home=?1 AND owner=?2 AND task_id=?3 AND revision=?4
       AND NOT EXISTS(SELECT 1 FROM coding_turns WHERE task_id=?3

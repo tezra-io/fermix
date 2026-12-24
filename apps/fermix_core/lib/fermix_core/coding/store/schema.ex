@@ -948,6 +948,32 @@ defmodule FermixCore.Coding.Store.Schema do
     """
   end
 
+  @doc """
+  The messages one session sends another (`Store.Messages`), each row for one
+  message and its text only while it waits, and how many of them in a row led
+  to a turn without the owner's word (`depth`). The sender is named as it was
+  when it wrote, so a notice about a forgotten session still names it.
+  """
+  @spec messages() :: String.t()
+  def messages do
+    """
+    CREATE TABLE coding_messages (
+      message_id TEXT PRIMARY KEY, home TEXT NOT NULL, owner TEXT NOT NULL,
+      from_task TEXT NOT NULL, from_turn TEXT, title TEXT NOT NULL, agent TEXT NOT NULL,
+      project_id TEXT, to_task TEXT NOT NULL REFERENCES coding_tasks ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK(kind IN ('message','answer','notice')),
+      reply INTEGER NOT NULL DEFAULT 0, answers TEXT, depth INTEGER NOT NULL,
+      binding TEXT NOT NULL, text TEXT,
+      state TEXT NOT NULL CHECK(state IN ('waiting','reading','read','answered','returned')),
+      refusal TEXT, read_turn TEXT, created_at INTEGER NOT NULL, read_at INTEGER, closed_at INTEGER
+    );
+    CREATE INDEX coding_messages_to ON coding_messages(to_task,state);
+    CREATE INDEX coding_messages_from ON coding_messages(from_task,state);
+    CREATE INDEX coding_messages_read ON coding_messages(read_turn) WHERE read_turn IS NOT NULL;
+    ALTER TABLE coding_turns ADD COLUMN depth INTEGER NOT NULL DEFAULT 0;
+    """
+  end
+
   @spec stop_routes() :: String.t()
   def stop_routes do
     invalidate = """

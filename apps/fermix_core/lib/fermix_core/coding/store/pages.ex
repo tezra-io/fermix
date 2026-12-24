@@ -50,6 +50,16 @@ defmodule FermixCore.Coding.Store.Pages do
   CROSS JOIN coding_tasks t ON t.task_id=h.task_id AND t.primary_thread=h.thread_id
   """
 
+  # The sessions whose answer this one waits for, each once, by its title now
+  # (`Store.Messages.naming/3` tells the row when one is renamed).
+  @waiting_for """
+  (SELECT json_group_array(json_object('task_id',w.task_id,'title',w.title)) FROM (
+    SELECT x.task_id,x.title FROM coding_messages m JOIN coding_tasks x ON x.task_id=m.to_task
+    WHERE m.from_task=t.task_id AND m.kind='message' AND m.reply=1
+      AND m.state IN ('waiting','reading','read')
+    GROUP BY x.task_id ORDER BY MIN(m.rowid) LIMIT 20) w)
+  """
+
   @attributes """
     r.revision,h.observed_at,v.requested_model,COALESCE(v.observed_model,h.model),
     CASE WHEN v.observed_model IS NOT NULL THEN 'confirmed'
@@ -66,11 +76,12 @@ defmodule FermixCore.Coding.Store.Pages do
     #{@written},#{ModelLabels.sql("h.vendor", "h.model")},
     #{ModelLabels.sql("h.vendor", "COALESCE(v.observed_model,h.model)")},
     #{ModelLabels.sql("h.vendor", "v.requested_model")},h.quiet,t.git,
-    EXISTS (SELECT 1 FROM coding_reservations g WHERE g.holder=h.thread_id AND g.state='fenced')
+    EXISTS (SELECT 1 FROM coding_reservations g WHERE g.holder=h.thread_id AND g.state='fenced'),
+    #{@waiting_for}
   """
   @attribute_keys ~w(folder_revision observed_at selected_model effective_model model_state last_result
     active_turn_id active_agent resumable children configuration_pending written model_label
-    effective_model_label selected_model_label quiet git fenced)a
+    effective_model_label selected_model_label quiet git fenced waiting_for)a
 
   @tables """
   FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
@@ -277,6 +288,37 @@ defmodule FermixCore.Coding.Store.Pages do
     end
   end
 
+  @doc """
+  The sessions a turn of session `own` can send a message to: every other one
+  in a folder Code may use, never an archived one, newest first, with how many
+  more match. `query` is searched word by word in what an agent knows a session
+  by: its title, folder, branch and project, whose names (`labels`) are the
+  home's.
+  """
+  @spec others(term(), map(), String.t(), map(), integer()) :: {:ok, map()} | {:error, term()}
+  def others(conn, s, own, %{limit: limit} = ask, now)
+      when is_map(s) and is_binary(own) and limit in 1..50 and is_integer(now) do
+    sql = """
+    #{String.replace_prefix(@select, "  SELECT ", "  SELECT COUNT(*) OVER (),")}
+    WHERE t.home=?2 AND t.owner=?3 AND t.task_id!=?4 AND t.archived=0
+      AND r.approved=1 AND s.coverage!='missing'
+      AND NOT EXISTS (SELECT 1 FROM json_each(?5) w WHERE instr(lower(t.title||' '||
+        substr(r.root,length(rtrim(r.root,replace(r.root,'/','')))+1)||' '||
+        COALESCE(json_extract(t.git,'$.branch'),'')||' '||
+        COALESCE((SELECT l.value FROM json_each(?6) l WHERE l.key=t.project_id),'')),lower(w.value))=0)
+    ORDER BY t.updated_at DESC,t.task_id LIMIT ?7
+    """
+
+    words = Jason.encode!(String.split(ask[:query] || ""))
+    labels = Jason.encode!(ask[:labels] || %{})
+
+    with {:ok, rows} <-
+           DB.query_all(conn, sql, [now, s.home, s.owner, own, words, labels, limit]) do
+      total = with [[n | _] | _] <- rows, do: n, else: ([] -> 0)
+      {:ok, %{rows: Enum.map(rows, &view(tl(&1))), more: total - length(rows)}}
+    end
+  end
+
   defp rows(conn, scope, query, after_place, limit, now) do
     sql = """
     #{String.replace_prefix(@select, "  SELECT ", "  SELECT #{@attention},")}
@@ -466,6 +508,7 @@ defmodule FermixCore.Coding.Store.Pages do
   defp annotate(fields, attrs) do
     {resumable, data} = Map.pop(Map.new(Enum.zip(@attribute_keys, attrs)), :resumable)
     {written, data} = Map.pop(data, :written)
+    {waits, data} = Map.pop(data, :waiting_for)
 
     data = %{
       data
@@ -485,7 +528,12 @@ defmodule FermixCore.Coding.Store.Pages do
       needs_input: merged.status == "needs_input",
       activity: activity(Map.put(merged, :written, written == 1))
     })
+    |> waiting(Jason.decode!(waits, keys: :atoms!))
   end
+
+  # Only while it waits: a session that waits for none says nothing of it.
+  defp waiting(row, []), do: row
+  defp waiting(row, [_ | _] = sessions), do: Map.put(row, :waiting_for, sessions)
 
   @turn_activity %{
     "reserved" => "running",

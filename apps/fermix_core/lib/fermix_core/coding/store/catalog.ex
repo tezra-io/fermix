@@ -11,6 +11,7 @@ defmodule FermixCore.Coding.Store.Catalog do
   alias FermixCore.Coding.Store.GitState
   alias FermixCore.Coding.Store.Inventory
   alias FermixCore.Coding.Store.LoginStatus
+  alias FermixCore.Coding.Store.Messages
   alias FermixCore.Coding.Store.ModelLabels
   alias FermixCore.Coding.Store.NativeOutcomes
   alias FermixCore.Coding.Store.Pages
@@ -507,7 +508,7 @@ defmodule FermixCore.Coding.Store.Catalog do
 
     if Enum.take(args, 3) == [nil, nil, nil] and update == 0,
       do: {:error, :empty_update},
-      else: update_task(conn, sql, args)
+      else: Messages.naming(conn, req["task_id"], fn -> update_task(conn, sql, args) end)
   end
 
   # Each stored word goes through the contract's one rule once a page: a

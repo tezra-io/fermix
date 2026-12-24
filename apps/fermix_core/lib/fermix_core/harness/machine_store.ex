@@ -66,6 +66,7 @@ defmodule FermixCore.Harness.MachineStore do
   alias FermixCore.Coding.Store.Cutover
   alias FermixCore.Coding.Store.Journal
   alias FermixCore.Coding.Store.LoginStatus
+  alias FermixCore.Coding.Store.Messages
   alias FermixCore.Coding.Store.OneShot
   alias FermixCore.Coding.Store.Recovery
   alias FermixCore.Coding.Store.Restart
@@ -673,6 +674,7 @@ defmodule FermixCore.Harness.MachineStore do
 
   defp execute(conn, {:config_review, op}), do: ConfigReview.execute(conn, op)
   defp execute(conn, {:catalog, op, now}), do: Catalog.execute(conn, op, now)
+  defp execute(conn, {:message, op, now}), do: Messages.execute(conn, op, now)
   defp execute(conn, :restart_snapshot), do: Restart.snapshot(conn)
   defp execute(conn, {:turn, op}), do: Turn.execute(conn, op)
   defp execute(conn, {:journal, op}), do: Journal.execute(conn, op)
@@ -795,14 +797,16 @@ defmodule FermixCore.Harness.MachineStore do
   # A dispatched group is recorded with the boot it was started in, or none
   # when this boot could not be read (`Coding.Store.Recovery` then asks about the
   # group by its number alone, as it did before boots were recorded). A
-  # catalog operation runs at the store's clock.
+  # catalog or a message operation runs at the store's clock.
   defp stamped({:dispatch, holder, generation, worker, pgid}, %{boot: {:ok, boot}}),
     do: {:dispatch, holder, generation, worker, pgid, boot}
 
   defp stamped({:dispatch, holder, generation, worker, pgid}, %{boot: {:error, _unread}}),
     do: {:dispatch, holder, generation, worker, pgid, nil}
 
-  defp stamped({:catalog, op}, %{clock: clock}), do: {:catalog, op, clock.()}
+  defp stamped({kind, op}, %{clock: clock}) when kind in [:catalog, :message],
+    do: {kind, op, clock.()}
+
   defp stamped(op, _state), do: op
 
   # The harness on and a vendor CLI found when this engine started: the same

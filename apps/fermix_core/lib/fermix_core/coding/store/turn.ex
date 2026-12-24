@@ -2,7 +2,9 @@ defmodule FermixCore.Coding.Store.Turn do
   @moduledoc """
   Machine transactions for an authenticated, resolved task. The request
   receipt, primary thread and first turn commit with the workspace claim.
-  Subsequent turns use the same session identity. Prompts stay out of the ledger.
+  Subsequent turns use the same session identity. Prompts stay out of the
+  ledger; only a message between sessions is kept, and only while it waits
+  (`Store.Messages`).
   """
   require Logger
 
@@ -12,6 +14,7 @@ defmodule FermixCore.Coding.Store.Turn do
   alias FermixCore.Coding.Store.ConfigReview
   alias FermixCore.Coding.Store.Journal
   alias FermixCore.Coding.Store.Lifecycle
+  alias FermixCore.Coding.Store.Messages
   alias FermixCore.StoreSql, as: DB
 
   @outcomes Protocol.outcomes()
@@ -235,6 +238,7 @@ defmodule FermixCore.Coding.Store.Turn do
          {:ok, {:new, _}} <- Admission.reserve(conn, c),
          :ok <- bind_task(conn, c),
          :ok <- add_turn(conn, c),
+         :ok <- Messages.claimed(conn, c),
          :ok <- ConfigReview.watch(conn, c),
          {:ok, accepted} <- receipt(conn, c.home, c.actor, c.request_id) do
       {:ok, {:new, accepted}}
@@ -355,10 +359,17 @@ defmodule FermixCore.Coding.Store.Turn do
          :ok <- Lifecycle.hold(conn, r, ending),
          :ok <- mark_receipt(conn, r),
          {:ok, change} <- change(conn, r, result),
-         :ok <- record_brief(conn, r, result) do
-      Journal.outcome(conn, change, r)
+         :ok <- record_brief(conn, r, result),
+         {:ok, messages} <- Messages.settled(conn, r, result),
+         {:ok, event} <- Journal.outcome(conn, change, r) do
+      {:ok, delivered(event, messages)}
     end
   end
+
+  # What the end did to messages between sessions, for the trace and the
+  # delivery: no part of the change the home is told.
+  defp delivered(event, []), do: event
+  defp delivered(event, messages), do: Map.put(event, :messages, messages)
 
   defp record_brief(conn, r, result) do
     event =

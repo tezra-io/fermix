@@ -117,6 +117,29 @@
       "alert_task": "TEXT",
       "alert_turn": "TEXT"
     },
+    "coding_messages": {
+      "message_id": "TEXT PRIMARY KEY 1",
+      "home": "TEXT NOT NULL",
+      "owner": "TEXT NOT NULL",
+      "from_task": "TEXT NOT NULL",
+      "from_turn": "TEXT",
+      "title": "TEXT NOT NULL",
+      "agent": "TEXT NOT NULL",
+      "project_id": "TEXT",
+      "to_task": "TEXT NOT NULL",
+      "kind": "TEXT NOT NULL",
+      "reply": "INTEGER NOT NULL DEFAULT 0",
+      "answers": "TEXT",
+      "depth": "INTEGER NOT NULL",
+      "binding": "TEXT NOT NULL",
+      "text": "TEXT",
+      "state": "TEXT NOT NULL",
+      "refusal": "TEXT",
+      "read_turn": "TEXT",
+      "created_at": "INTEGER NOT NULL",
+      "read_at": "INTEGER",
+      "closed_at": "INTEGER"
+    },
     "coding_model_labels": {
       "agent": "TEXT NOT NULL PRIMARY KEY 1",
       "model": "TEXT NOT NULL PRIMARY KEY 2",
@@ -306,7 +329,8 @@
       "effective_policy": "TEXT",
       "usage": "TEXT",
       "vendor_message": "TEXT",
-      "ultracode": "INTEGER"
+      "ultracode": "INTEGER",
+      "depth": "INTEGER NOT NULL DEFAULT 0"
     },
     "coding_writes": {
       "root": "TEXT PRIMARY KEY 1",
@@ -389,6 +413,15 @@
     "coding_login_status": {
       "sql": "CREATE TABLE coding_login_status (\n  home TEXT NOT NULL, owner TEXT NOT NULL, vendor TEXT NOT NULL, account_id TEXT NOT NULL,\n  expires_at INTEGER, alert_task TEXT, alert_turn TEXT,\n  PRIMARY KEY(home,owner,vendor)\n)",
       "indexes": {},
+      "triggers": {}
+    },
+    "coding_messages": {
+      "sql": "CREATE TABLE coding_messages (\n  message_id TEXT PRIMARY KEY, home TEXT NOT NULL, owner TEXT NOT NULL,\n  from_task TEXT NOT NULL, from_turn TEXT, title TEXT NOT NULL, agent TEXT NOT NULL,\n  project_id TEXT, to_task TEXT NOT NULL REFERENCES coding_tasks ON DELETE CASCADE,\n  kind TEXT NOT NULL CHECK(kind IN ('message','answer','notice')),\n  reply INTEGER NOT NULL DEFAULT 0, answers TEXT, depth INTEGER NOT NULL,\n  binding TEXT NOT NULL, text TEXT,\n  state TEXT NOT NULL CHECK(state IN ('waiting','reading','read','answered','returned')),\n  refusal TEXT, read_turn TEXT, created_at INTEGER NOT NULL, read_at INTEGER, closed_at INTEGER\n)",
+      "indexes": {
+        "coding_messages_from": "CREATE INDEX coding_messages_from ON coding_messages(from_task,state)",
+        "coding_messages_read": "CREATE INDEX coding_messages_read ON coding_messages(read_turn) WHERE read_turn IS NOT NULL",
+        "coding_messages_to": "CREATE INDEX coding_messages_to ON coding_messages(to_task,state)"
+      },
       "triggers": {}
     },
     "coding_model_labels": {
@@ -495,7 +528,7 @@
       "triggers": {}
     },
     "coding_turns": {
-      "sql": "CREATE TABLE coding_turns (\n  turn_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES coding_tasks ON DELETE CASCADE,\n  seq INTEGER NOT NULL, thread_id TEXT NOT NULL REFERENCES coding_threads ON DELETE CASCADE,\n  actor TEXT NOT NULL, intent TEXT NOT NULL, requested_model TEXT, observed_model TEXT,\n  native_turn TEXT, cursor_start TEXT, cursor_end TEXT, parent_turn TEXT, base TEXT,\n  fingerprint TEXT, status TEXT NOT NULL, started_at INTEGER NOT NULL,\n  ended_at INTEGER, outcome TEXT, failure TEXT, last_activity INTEGER, effort TEXT, requested_policy TEXT, effective_policy TEXT, usage TEXT, vendor_message TEXT, ultracode INTEGER, UNIQUE(task_id, seq)\n)",
+      "sql": "CREATE TABLE coding_turns (\n  turn_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES coding_tasks ON DELETE CASCADE,\n  seq INTEGER NOT NULL, thread_id TEXT NOT NULL REFERENCES coding_threads ON DELETE CASCADE,\n  actor TEXT NOT NULL, intent TEXT NOT NULL, requested_model TEXT, observed_model TEXT,\n  native_turn TEXT, cursor_start TEXT, cursor_end TEXT, parent_turn TEXT, base TEXT,\n  fingerprint TEXT, status TEXT NOT NULL, started_at INTEGER NOT NULL,\n  ended_at INTEGER, outcome TEXT, failure TEXT, last_activity INTEGER, effort TEXT, requested_policy TEXT, effective_policy TEXT, usage TEXT, vendor_message TEXT, ultracode INTEGER, depth INTEGER NOT NULL DEFAULT 0, UNIQUE(task_id, seq)\n)",
       "indexes": {
         "coding_live": "CREATE UNIQUE INDEX coding_live ON coding_turns(task_id)\n  WHERE ended_at IS NULL AND intent != 'external'",
         "coding_lookup_turn": "CREATE INDEX coding_lookup_turn ON coding_turns(task_id,seq DESC)",

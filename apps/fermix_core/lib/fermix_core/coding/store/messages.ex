@@ -1,0 +1,707 @@
+defmodule FermixCore.Coding.Store.Messages do
+  @moduledoc """
+  The messages one session of this computer sends another, and the answers
+  that go back, as transactions of this computer's store.
+
+  A message is `waiting` until a turn takes it (`reading`) and its agent has it
+  (`read`). One that wants an answer is `answered` in the transaction that
+  settles the turn that read it, which writes the answer as a message of its
+  own; one that never reaches its session is `returned`. Its text is kept only
+  while it waits: the statement that records it read or returned deletes it.
+
+  Every step answers the points it made for the trace, which name the message
+  and never hold its text. What a session waits for is on its row, so a step
+  that moves it records a row change (`Pages.touch/2`).
+  """
+  alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.Admission
+  alias FermixCore.Coding.Store.Pages
+  alias FermixCore.StoreSql, as: DB
+
+  # The longest text one message or answer carries, in bytes.
+  @text_bytes 32_768
+  # How many messages in a row may follow without a word from the owner, how
+  # many may wait for one session, and how many one turn may have waiting.
+  @in_a_row 20
+  @for_one 20
+  @of_one 10
+  @waits_s 86_400
+  @kept_s 30 * 86_400
+  @several 10
+  @cut "\n\n[The answer was longer than 32 KB and was cut here.]"
+
+  # A message that still owes its sender an answer.
+  @awaited "kind='message' AND reply=1 AND state IN ('waiting','reading','read')"
+  @point "message_id,from_task,to_task,kind,depth,state,created_at"
+
+  @typedoc "What the trace is told of one message: never its text."
+  @type point :: %{
+          message_id: String.t(),
+          from_task: String.t(),
+          to_task: String.t(),
+          kind: String.t(),
+          depth: non_neg_integer(),
+          state: String.t(),
+          waited_ms: non_neg_integer()
+        }
+
+  @doc "The longest text one message or answer carries, in bytes."
+  @spec text_bytes() :: pos_integer()
+  def text_bytes, do: @text_bytes
+
+  @doc "How many messages in a row may follow without a word from the owner."
+  @spec in_a_row() :: pos_integer()
+  def in_a_row, do: @in_a_row
+
+  @spec execute(term(), tuple() | atom(), integer()) :: {:ok, term()} | {:error, term()}
+  def execute(conn, {:send, s, from, ask}, now)
+      when is_map(s) and is_map(from) and is_map(ask) and is_integer(now) do
+    DB.in_transaction(conn, fn -> send_message(conn, s, from, ask, now) end)
+  end
+
+  # What a session's own turn may write to, as rows of the list.
+  def execute(conn, {:reachable, s, id, ask}, now)
+      when is_map(s) and is_binary(id) and is_map(ask) and is_integer(now),
+      do: Pages.others(conn, s, id, ask, now)
+
+  # The sessions a message waits for, the longest waiting first. One that is
+  # being handed a message is not among them: it takes one at a time.
+  def execute(conn, :due, _now) do
+    sql = """
+    SELECT to_task FROM coding_messages m WHERE state='waiting' AND NOT EXISTS (
+      SELECT 1 FROM coding_messages r WHERE r.to_task=m.to_task AND r.state='reading')
+    GROUP BY to_task ORDER BY MIN(created_at),MIN(rowid)
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, []), do: {:ok, List.flatten(rows)}
+  end
+
+  def execute(conn, {:next, to}, now) when is_binary(to) and is_integer(now),
+    do: next(conn, to, now)
+
+  # Why it still waits, for the owner of this computer's store to read.
+  def execute(conn, {:refused, id, reason}, _now) when is_binary(id) and is_binary(reason) do
+    sql = "UPDATE coding_messages SET refusal=? WHERE message_id=? AND state='waiting'"
+    with :ok <- DB.execute(conn, sql, [reason, id]), do: {:ok, :waiting}
+  end
+
+  def execute(conn, {:hand, id, turn}, _now) when is_binary(id) and is_binary(turn) do
+    DB.in_transaction(conn, fn ->
+      with {:ok, _running} <- running(conn, turn), do: hand(conn, id, turn)
+    end)
+  end
+
+  def execute(conn, {:back, id, reason}, now) when is_binary(id) and is_binary(reason) do
+    sql = """
+    UPDATE coding_messages SET state='waiting',read_turn=NULL,refusal=?
+    WHERE message_id=? AND state='reading' RETURNING #{@point}
+    """
+
+    one(conn, sql, [reason, id], now)
+  end
+
+  def execute(conn, {:read, id, turn}, now)
+      when is_binary(id) and is_binary(turn) and is_integer(now),
+      do: DB.in_transaction(conn, fn -> read(conn, id, turn, now) end)
+
+  def execute(conn, {:return, id, code, sentence}, now)
+      when is_binary(id) and is_binary(code) and is_binary(sentence) and is_integer(now) do
+    DB.in_transaction(conn, fn ->
+      with {:ok, [_ | _] = rows} <-
+             close(conn, "message_id=? AND state='waiting'", [id], code, now),
+           do: returned(conn, rows, sentence, now)
+    end)
+  end
+
+  # The access message `id` was sent under has ended, so nothing sent under it
+  # is delivered or answered any more, and no session is told.
+  def execute(conn, {:close, id}, now) when is_binary(id) and is_integer(now) do
+    where = """
+    binding=(SELECT binding FROM coding_messages WHERE message_id=?)
+      AND (state='waiting' OR (state='read' AND reply=1))
+    """
+
+    DB.in_transaction(conn, fn ->
+      with {:ok, rows} <- close(conn, where, [id], "access_ended", now),
+           {:ok, _} <- Pages.touch(conn, askers(rows)),
+           do: {:ok, points(rows, now)}
+    end)
+  end
+
+  # The owner spoke in a running turn: what it sends from here on follows
+  # from the owner's words and no longer from the messages it read.
+  def execute(conn, {:owner_word, turn}, _now) when is_binary(turn) do
+    with :ok <- DB.execute(conn, "UPDATE coding_turns SET depth=0 WHERE turn_id=?", [turn]),
+         do: {:ok, :heard}
+  end
+
+  def execute(_conn, _op, _now), do: {:error, :unknown_operation}
+
+  @doc """
+  The message that starts the turn of this claim, if one does, is that turn's
+  to read. Runs inside the transaction that begins the turn, so neither stands
+  without the other.
+  """
+  @spec claimed(term(), map()) :: :ok | {:error, term()}
+  def claimed(conn, %{message_id: id, turn_id: turn, task_id: task}) when is_binary(id) do
+    sql = """
+    UPDATE coding_messages SET state='reading',read_turn=?
+    WHERE message_id=? AND to_task=? AND state='waiting'
+    """
+
+    case DB.execute_changes(conn, sql, [turn, id, task]) do
+      {:ok, 1} -> :ok
+      {:ok, 0} -> {:error, :message_closed}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def claimed(_conn, _claim), do: :ok
+
+  @doc """
+  What the end of a turn does to the messages it was given, inside the
+  transaction that settles it. One it never read waits again, unless it was
+  the turn's own first words, which no other turn can be started with: that
+  one is returned. Each session that wanted an answer of what it read gets one
+  message: the turn's final answer (`r.answer`), or what happened instead.
+  """
+  @spec settled(term(), map(), String.t()) :: {:ok, [point()]} | {:error, term()}
+  def settled(conn, r, result) when is_map(r) and is_binary(result) do
+    with {:ok, [[now]]} <- DB.query_all(conn, "SELECT unixepoch()", []),
+         {:ok, unread} <- unread(conn, r, result, now),
+         {:ok, awaited} <- awaited(conn, r.turn_id),
+         {:ok, answered} <- answered(conn, r, result, awaited, now),
+         do: {:ok, unread ++ answered}
+  end
+
+  @doc """
+  Remove session `id` with `remove`, which runs inside the caller's
+  transaction. The messages it sent go with it, and so do those sent to it,
+  whose senders are told that nothing comes.
+  """
+  @spec removing(term(), String.t(), (-> {:ok, term()} | {:error, term()})) ::
+          {:ok, term()} | {:error, term()}
+  def removing(conn, id, remove) when is_binary(id) and is_function(remove, 0) do
+    owed = """
+    SELECT from_task,to_task,message_id,depth,binding,home,owner FROM coding_messages
+    WHERE (to_task=?1 AND kind='message' AND (state='waiting' OR (#{@awaited}))) OR
+      (from_task=?1 AND kind!='message' AND state='waiting')
+    ORDER BY rowid
+    """
+
+    gone = """
+    SELECT t.title,h.vendor,t.project_id,unixepoch() FROM coding_tasks t
+    JOIN coding_threads h ON h.thread_id=t.primary_thread WHERE t.task_id=?
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, owed, [id]),
+         {:ok, [[title, agent, project, now]]} <- DB.query_all(conn, gone, [id]),
+         {:ok, removed} <- remove.(),
+         :ok <- DB.execute(conn, "DELETE FROM coding_messages WHERE from_task=?", [id]),
+         from = %{from_task: id, title: title, agent: agent, project_id: project},
+         :ok <- bereaved(conn, from, rows, now) do
+      {:ok, removed}
+    else
+      {:ok, []} -> remove.()
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
+  Run `change`, which can give session `id` another title, and record a row
+  change of each session that waits for it by that name.
+  """
+  @spec naming(term(), String.t(), (-> {:ok, term()} | {:error, term()})) ::
+          {:ok, term()} | {:error, term()}
+  def naming(conn, id, change) when is_binary(id) and is_function(change, 0) do
+    sql = """
+    SELECT DISTINCT m.from_task,t.title FROM coding_messages m
+    JOIN coding_tasks t ON t.task_id=m.to_task WHERE m.to_task=? AND #{@awaited}
+    """
+
+    with {:ok, before} <- DB.query_all(conn, sql, [id]),
+         {:ok, result} <- change.(),
+         {:ok, left} <- renamed(conn, sql, id, before),
+         {:ok, _} <- Pages.touch(conn, for([from, _] <- left -- before, do: from)),
+         do: {:ok, result}
+  end
+
+  defp renamed(_conn, _sql, _id, []), do: {:ok, []}
+  defp renamed(conn, sql, id, _before), do: DB.query_all(conn, sql, [id])
+
+  # --- sending --------------------------------------------------------------------
+
+  defp send_message(conn, s, from, %{to: to, text: text, reply: reply}, now)
+       when is_binary(to) and is_binary(text) and is_boolean(reply) do
+    with {:ok, sender} <- sender(conn, s, from),
+         :ok <- worded(text),
+         :ok <- in_a_row(sender.depth),
+         {:ok, target} <- target(conn, s, from.task_id, to, now),
+         :ok <- room(conn, from.turn_id, target.task_id),
+         {:ok, binding} <- Jason.encode(from.binding),
+         {:ok, standing} <- standing(conn, target),
+         message =
+           Map.merge(sender, %{
+             to_task: target.task_id,
+             kind: "message",
+             reply: reply,
+             depth: sender.depth + 1,
+             binding: binding,
+             text: text
+           }),
+         {:ok, point} <- write(conn, message, now),
+         {:ok, _} <- Pages.touch(conn, if(reply, do: [from.task_id], else: [])) do
+      sent = %{message_id: point.message_id, depth: point.depth, point: point}
+
+      {:ok,
+       Map.merge(sent, %{target: Map.take(target, ~w(task_id title agent)a), standing: standing})}
+    end
+  end
+
+  defp send_message(_conn, _s, _from, _ask, _now), do: {:error, :invalid_message}
+
+  # Only the turn that runs now sends: a call that comes as it stops or after
+  # its end is no one's.
+  defp sender(conn, s, %{task_id: task, turn_id: turn}) do
+    sql = """
+    SELECT t.title,h.vendor,t.project_id,v.depth FROM coding_turns v
+    JOIN coding_tasks t ON t.task_id=v.task_id JOIN coding_threads h ON h.thread_id=t.primary_thread
+    WHERE v.turn_id=? AND v.task_id=? AND t.home=? AND t.owner=?
+      AND v.status IN ('running','needs_input') AND v.ended_at IS NULL
+    """
+
+    case DB.query_all(conn, sql, [turn, task, s.home, s.owner]) do
+      {:ok, [[title, agent, project, depth]]} ->
+        from = %{from_task: task, from_turn: turn, title: title, agent: agent}
+        {:ok, Map.merge(from, %{home: s.home, owner: s.owner, project_id: project, depth: depth})}
+
+      {:ok, []} ->
+        {:error, :turn_over}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp worded(text) do
+    cond do
+      byte_size(text) > @text_bytes -> {:error, :message_too_long}
+      String.trim(text) == "" -> {:error, :empty_message}
+      true -> :ok
+    end
+  end
+
+  defp in_a_row(depth) when depth >= @in_a_row, do: {:error, :exchange_limit}
+  defp in_a_row(_depth), do: :ok
+
+  defp room(conn, turn, to) do
+    sql = """
+    SELECT COUNT(*) FILTER (WHERE to_task=?1),COUNT(*) FILTER (WHERE from_turn=?2)
+    FROM coding_messages WHERE state='waiting'
+    """
+
+    case DB.query_all(conn, sql, [to, turn]) do
+      {:ok, [[_waiting, sent]]} when sent >= @of_one -> {:error, :too_many_from_turn}
+      {:ok, [[waiting, _sent]]} when waiting >= @for_one -> {:error, :too_many_waiting}
+      {:ok, _} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # A session is named by its ID, or by a title only one of them has. Several
+  # are named with their IDs; one that no message can reach answers for itself
+  # only when no other has the title.
+  defp target(conn, s, own, name, now) do
+    sql = """
+    SELECT task_id FROM coding_tasks t
+    WHERE home=?1 AND owner=?2 AND (task_id=?3 OR title=?3)
+    ORDER BY task_id=?3 DESC,updated_at DESC,task_id
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [s.home, s.owner, name]) do
+      case List.flatten(rows) do
+        [] -> {:error, :unknown_session}
+        [^name | _] -> found(conn, s, own, name, now)
+        ids -> titled(conn, s, own, ids, now)
+      end
+    end
+  end
+
+  defp titled(conn, s, own, ids, now) do
+    looked = for id <- Enum.take(ids, 2 * @several), do: found(conn, s, own, id, now)
+
+    case for {:ok, target} <- looked, do: target do
+      [target] ->
+        {:ok, target}
+
+      [] ->
+        Enum.find(looked, hd(looked), &(&1 != {:error, :own_session}))
+
+      several ->
+        keys = ~w(task_id title agent project_id folder_name updated_at)a
+        {:error, {:several, several |> Enum.take(@several) |> Enum.map(&Map.take(&1, keys))}}
+    end
+  end
+
+  defp found(_conn, _s, own, own, _now), do: {:error, :own_session}
+
+  defp found(conn, s, _own, id, now) do
+    with {:ok, [[0]]} <-
+           DB.query_all(conn, "SELECT archived FROM coding_tasks WHERE task_id=?", [id]),
+         {:ok, task} <- Pages.details(conn, s, id, now) do
+      if elsewhere?(task), do: {:error, :open_elsewhere}, else: {:ok, task}
+    else
+      {:ok, _archived} -> {:error, :archived}
+      {:error, :access_required} -> {:error, :folder_not_approved}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # An app that sits at its own prompt in the session holds it too: the
+  # session is open there, and its owner may type at any time.
+  defp elsewhere?(task), do: task.holder == "external" or task.activity == "open_elsewhere"
+
+  # --- what a session is at -------------------------------------------------------
+
+  # Whether a message can be handed over now: a running turn takes it, an idle
+  # session's next turn starts with it, and any other waits, for the reason
+  # named.
+  defp standing(_conn, %{status: "running", active_turn_id: turn}) when is_binary(turn),
+    do: {:ok, :running}
+
+  defp standing(_conn, %{status: "needs_input", active_turn_id: turn}) when is_binary(turn),
+    do: {:ok, {:waits, "needs_input"}}
+
+  defp standing(_conn, %{active_turn_id: turn}) when is_binary(turn),
+    do: {:ok, {:waits, "turn_active"}}
+
+  defp standing(conn, task) do
+    if elsewhere?(task),
+      do: {:ok, {:waits, "external_writer"}},
+      else: folder(conn, task)
+  end
+
+  defp folder(conn, task) do
+    case Admission.quiescent(conn, task.root, task.thread_id) do
+      :ok -> {:ok, :idle}
+      {:error, word} when is_atom(word) -> {:ok, {:waits, Atom.to_string(word)}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # The oldest message that waits for session `to`, or nil: none does, or one
+  # is being handed over.
+  defp next(conn, to, now) do
+    sql = """
+    SELECT m.message_id,m.text,m.kind,m.reply,m.depth,m.binding,m.from_task,m.title,m.agent,
+      m.project_id,m.home,m.owner,m.created_at,t.archived FROM coding_messages m
+    JOIN coding_tasks t ON t.task_id=m.to_task
+    WHERE m.to_task=?1 AND m.state='waiting' AND NOT EXISTS (
+      SELECT 1 FROM coding_messages r WHERE r.to_task=?1 AND r.state='reading')
+    ORDER BY m.created_at,m.rowid LIMIT 1
+    """
+
+    case DB.query_all(conn, sql, [to]) do
+      {:ok, []} -> {:ok, nil}
+      {:ok, [row]} -> handing(conn, to, row, now)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp handing(conn, to, row, now) do
+    [id, text, kind, reply, depth, binding, from, title, agent, project | rest] = row
+    [home, owner, at, archived] = rest
+
+    with {:ok, binding} <- Jason.decode(binding),
+         {:ok, standing} <- stands(conn, %{home: home, owner: owner}, to, now) do
+      {:ok,
+       %{
+         message_id: id,
+         text: text,
+         kind: kind,
+         reply: reply == 1,
+         depth: depth,
+         binding: binding,
+         home: home,
+         owner: owner,
+         sender: %{task_id: from, title: title, agent: agent, project_id: project},
+         expired: now - at >= @waits_s,
+         archived: archived == 1,
+         standing: standing
+       }}
+    end
+  end
+
+  # A session whose lookup is refused, such as one whose folder is no longer
+  # approved, stands refused: its message is not lost to that answer.
+  defp stands(conn, s, id, now) do
+    case Pages.details(conn, s, id, now) do
+      {:ok, task} -> standing(conn, task)
+      {:error, reason} when is_atom(reason) -> {:ok, {:refused, reason}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # --- reading --------------------------------------------------------------------
+
+  defp running(conn, turn) do
+    sql = "SELECT 1 FROM coding_turns WHERE turn_id=? AND status='running' AND ended_at IS NULL"
+
+    case DB.query_all(conn, sql, [turn]) do
+      {:ok, [_]} -> {:ok, turn}
+      {:ok, []} -> {:error, :turn_over}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp hand(conn, id, turn) do
+    sql =
+      "UPDATE coding_messages SET state='reading',read_turn=? WHERE message_id=? AND state='waiting'"
+
+    case DB.execute_changes(conn, sql, [turn, id]) do
+      {:ok, 1} -> {:ok, :handed}
+      {:ok, 0} -> {:error, :message_closed}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp read(conn, id, turn, now) do
+    sql = """
+    UPDATE coding_messages SET state='read',text=NULL,refusal=NULL,read_at=?,
+      closed_at=CASE WHEN reply=1 THEN NULL ELSE ?1 END
+    WHERE message_id=? AND read_turn=? AND state='reading' RETURNING #{@point}
+    """
+
+    deeper = "UPDATE coding_turns SET depth=MAX(depth,?) WHERE turn_id=?"
+
+    with {:ok, point} <- one(conn, sql, [now, id, turn], now),
+         :ok <- DB.execute(conn, deeper, [point.depth, turn]),
+         do: {:ok, point}
+  end
+
+  # --- answering ------------------------------------------------------------------
+
+  defp unread(conn, r, result, now) do
+    again = """
+    UPDATE coding_messages SET state='waiting',read_turn=NULL,refusal='turn_ended'
+    WHERE read_turn=? AND state='reading' AND message_id!=? RETURNING #{@point}
+    """
+
+    with {:ok, waiting} <- DB.query_all(conn, again, [r.turn_id, r.request_id]),
+         own = "read_turn=? AND state='reading'",
+         {:ok, rows} <- close(conn, own, [r.turn_id], "turn_ended", now),
+         {:ok, returned} <- returned(conn, rows, ending(result, r[:failure]), now),
+         do: {:ok, points(waiting, now) ++ returned}
+  end
+
+  # The messages turn `turn` read that want an answer, by their senders, the
+  # last read of each sender's last.
+  defp awaited(conn, turn) do
+    sql = """
+    SELECT from_task,message_id,depth,binding FROM coding_messages
+    WHERE read_turn=? AND state='read' AND kind='message' AND reply=1 ORDER BY rowid
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [turn]), do: {:ok, Enum.group_by(rows, &hd/1)}
+  end
+
+  defp answered(_conn, _r, _result, senders, _now) when senders == %{}, do: {:ok, []}
+
+  defp answered(conn, r, result, senders, now) do
+    done = """
+    UPDATE coding_messages SET state='answered',closed_at=?
+    WHERE read_turn=? AND state='read' AND kind='message' AND reply=1 RETURNING #{@point}
+    """
+
+    {kind, text} = outcome(result, r)
+
+    with {:ok, rows} <- DB.query_all(conn, done, [now, r.turn_id]),
+         {:ok, from} <- answerer(conn, r),
+         answer = Map.merge(from, %{kind: kind, text: text}),
+         {:ok, written} <- each(senders, &answer(conn, answer, &1, now)),
+         {:ok, _} <- Pages.touch(conn, Map.keys(senders)),
+         do: {:ok, points(rows, now) ++ written}
+  end
+
+  defp answer(conn, answer, {to, rows}, now) do
+    [_to, id, _depth, binding] = List.last(rows)
+    depth = rows |> Enum.map(&Enum.at(&1, 2)) |> Enum.max()
+    fields = %{to_task: to, answers: id, depth: depth + 1, binding: binding}
+    write(conn, Map.merge(answer, fields), now)
+  end
+
+  defp answerer(conn, r) do
+    sql = """
+    SELECT t.home,t.owner,t.title,h.vendor,t.project_id FROM coding_tasks t
+    JOIN coding_threads h ON h.thread_id=t.primary_thread WHERE t.task_id=?
+    """
+
+    with {:ok, [[home, owner, title, agent, project]]} <- DB.query_all(conn, sql, [r.task_id]) do
+      from = %{home: home, owner: owner, from_task: r.task_id, from_turn: r.turn_id}
+      {:ok, Map.merge(from, %{title: title, agent: agent, project_id: project})}
+    else
+      {:ok, []} -> {:error, :not_found}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp outcome("completed", %{answer: answer}) when is_binary(answer) do
+    if String.trim(answer) == "",
+      do: outcome("completed", %{}),
+      else: {"answer", cut(answer)}
+  end
+
+  defp outcome(result, r), do: {"notice", ending(result, r[:failure])}
+
+  # What came of a turn, for the agent that waits for its answer.
+  defp ending("completed", _why), do: "That turn ended without a final answer."
+
+  defp ending("interrupted", "owner_stop"),
+    do: "The person stopped that turn, so no answer comes."
+
+  defp ending("interrupted", why), do: told("That turn was stopped, so no answer comes.", why)
+  defp ending("failed", why), do: told("That turn failed, so no answer comes.", why)
+
+  defp ending(_unknown, why),
+    do: told("What came of that turn is not known, so no answer comes.", why)
+
+  defp told(sentence, nil), do: sentence
+
+  defp told(sentence, why),
+    do: "#{sentence} #{why |> Protocol.failure() |> Protocol.failure_message()}"
+
+  defp cut(text) when byte_size(text) <= @text_bytes, do: text
+
+  defp cut(text), do: whole(binary_part(text, 0, @text_bytes - byte_size(@cut))) <> @cut
+
+  # The characters of a text cut in its bytes: the last one may be a part.
+  defp whole(bytes) do
+    case :unicode.characters_to_binary(bytes) do
+      whole when is_binary(whole) -> whole
+      {_kind, whole, _rest} -> whole
+    end
+  end
+
+  # --- returning ------------------------------------------------------------------
+
+  # A row closed and its text gone, as every closing writes it.
+  defp close(conn, where, args, code, now) do
+    sql = """
+    UPDATE coding_messages SET state='returned',text=NULL,refusal=?,closed_at=?
+    WHERE #{where} RETURNING #{@point},binding,reply
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [code, now | args]), do: {:ok, rows}
+  end
+
+  # Fermix's own notice to the sender of each message that came back. An
+  # answer or a notice that cannot be delivered ends here: no one waits for it.
+  defp returned(conn, rows, sentence, now) do
+    messages = Enum.filter(rows, &(Enum.at(&1, 3) == "message"))
+
+    with {:ok, notices} <- each(messages, &unread_notice(conn, &1, sentence, now)),
+         {:ok, _} <- Pages.touch(conn, askers(rows)),
+         do: {:ok, points(rows, now) ++ notices}
+  end
+
+  defp unread_notice(conn, [id, sender, target, _kind, depth, _state, _at, binding | _], why, now) do
+    with {:ok, from} <- answerer(conn, %{task_id: target, turn_id: nil}) do
+      text = "Your message was not read. #{why}"
+      fields = %{to_task: sender, answers: id, depth: depth + 1, binding: binding}
+      write(conn, Map.merge(from, Map.merge(fields, %{kind: "notice", text: text})), now)
+    end
+  end
+
+  # One notice to each session a forgotten one leaves without a word.
+  defp bereaved(conn, from, rows, now) do
+    text = "This session was forgotten on this computer, so nothing more comes of your message."
+
+    owed =
+      for [sender, to, id, depth, binding, home, owner] <- rows, into: %{} do
+        other = if sender == from.from_task, do: to, else: sender
+        {other, %{answers: id, depth: depth + 1, binding: binding, home: home, owner: owner}}
+      end
+
+    notice = fn {to, fields} ->
+      told = Map.merge(from, %{kind: "notice", text: text, to_task: to})
+      write(conn, Map.merge(fields, told), now)
+    end
+
+    with {:ok, _points} <- each(owed, notice),
+         {:ok, _} <- Pages.touch(conn, Map.keys(owed)),
+         do: :ok
+  end
+
+  # --- rows -----------------------------------------------------------------------
+
+  defp write(conn, m, now) do
+    sql = """
+    INSERT INTO coding_messages(message_id,home,owner,from_task,from_turn,title,agent,project_id,
+      to_task,kind,reply,answers,depth,binding,text,state,created_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'waiting',?) RETURNING #{@point}
+    """
+
+    params = [
+      Protocol.id(),
+      m.home,
+      m.owner,
+      m.from_task,
+      m[:from_turn],
+      m.title,
+      m.agent,
+      m[:project_id],
+      m.to_task,
+      m.kind,
+      if(m[:reply], do: 1, else: 0),
+      m[:answers],
+      m.depth,
+      m.binding,
+      m.text,
+      now
+    ]
+
+    prune = "DELETE FROM coding_messages WHERE closed_at<?"
+
+    with :ok <- DB.execute(conn, prune, [now - @kept_s]), do: one(conn, sql, params, now)
+  end
+
+  defp one(conn, sql, params, now) do
+    case DB.query_all(conn, sql, params) do
+      {:ok, [row]} -> {:ok, point(row, now)}
+      {:ok, []} -> {:error, :message_closed}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp each(items, write) do
+    items
+    |> Enum.reduce_while({:ok, []}, fn item, {:ok, done} ->
+      case write.(item) do
+        {:ok, point} -> {:cont, {:ok, [point | done]}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+    |> then(fn result -> with {:ok, done} <- result, do: {:ok, Enum.reverse(done)} end)
+  end
+
+  defp points(rows, now), do: Enum.map(rows, &point(&1, now))
+
+  defp point([id, from, to, kind, depth, state, at | _], now) do
+    %{
+      message_id: id,
+      from_task: from,
+      to_task: to,
+      kind: kind,
+      depth: depth,
+      state: state,
+      waited_ms: max(now - at, 0) * 1000
+    }
+  end
+
+  # The senders of closed messages that wanted an answer.
+  defp askers(rows) do
+    for [_id, from, _to, "message", _depth, _state, _at, _binding, 1] <- rows,
+        uniq: true,
+        do: from
+  end
+end
