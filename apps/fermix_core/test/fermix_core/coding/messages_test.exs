@@ -7,142 +7,12 @@ defmodule FermixCore.Coding.MessagesTest do
   use ExUnit.Case, async: true
 
   alias Exqlite.Sqlite3
-  alias FermixCore.Harness.MachineStore
-  alias FermixCore.Harness.Workspace
-  alias FermixTestSupport.SafeRm
+  alias FermixTestSupport.CodingPeers
+  import FermixTestSupport.CodingPeers
 
   @day 86_400
 
-  setup do
-    home = SafeRm.make_tmp_dir!("code-messages")
-    on_exit(fn -> SafeRm.rm_rf!(home) end)
-
-    [orchard, harbour] =
-      for name <- ~w(orchard harbour) do
-        File.mkdir_p!(Path.join([home, name, ".git"]))
-        {:ok, [dir]} = Workspace.physical_roots([Path.join(home, name)])
-        dir
-      end
-
-    clock = start_supervised!({Agent, fn -> System.os_time(:second) end})
-    ctx = started(%{path: MachineStore.path(home), clock: clock})
-
-    s = %{
-      home: "home1",
-      owner: "owner",
-      account_id: "account",
-      vendor: "claude",
-      generation: "binding1",
-      executor_id: machine(ctx, :executor_id)
-    }
-
-    ctx = Map.merge(ctx, %{source: s, orchard: orchard, harbour: harbour})
-    catalog(ctx, {:activate, s})
-
-    for {native, title, dir} <- [
-          {"apples", "Count the apples", orchard},
-          {"boats", "Paint the boats", harbour},
-          {"ropes", "Splice the ropes", harbour}
-        ],
-        do: seen(ctx, native, %{title: title, cwd: dir, root: dir, folder_id: Path.basename(dir)})
-
-    for folder <- ~w(orchard harbour), do: catalog(ctx, {:grant, s, folder, 1})
-    ids = Map.new(catalog(ctx, {:list, s, %{}}).rows, &{&1.title, &1.task_id})
-
-    Map.merge(ctx, %{
-      apples: ids["Count the apples"],
-      boats: ids["Paint the boats"],
-      ropes: ids["Splice the ropes"]
-    })
-  end
-
-  defp started(ctx) do
-    clock = fn -> Agent.get(ctx.clock, & &1) end
-    child = {MachineStore, name: nil, path: ctx.path, open?: true, clock: clock, recover: true}
-    Map.put(ctx, :store, start_supervised!(Supervisor.child_spec(child, id: :store)))
-  end
-
-  defp restarted(ctx) do
-    :ok = stop_supervised(:store)
-    started(ctx)
-  end
-
-  defp machine(ctx, op) do
-    assert {:ok, result} = MachineStore.operation(op, server: ctx.store)
-    result
-  end
-
-  defp catalog(ctx, op), do: machine(ctx, {:catalog, op})
-  defp message(ctx, op), do: MachineStore.operation({:message, op}, server: ctx.store)
-  defp later(ctx, seconds), do: Agent.update(ctx.clock, &(&1 + seconds))
-  defp now(ctx), do: Agent.get(ctx.clock, & &1)
-
-  defp seen(ctx, native, fields) do
-    row = %{
-      native_id: native,
-      native_turn: nil,
-      title: native,
-      agent: "claude",
-      source: "cli",
-      model: "native_model",
-      holder: "idle",
-      quiet: false,
-      updated_at: now(ctx) - 600,
-      project_id: nil,
-      archived: false
-    }
-
-    catalog(ctx, {:delta, ctx.source, [Map.merge(row, fields)]})
-  end
-
-  defp open(ctx, id), do: catalog(ctx, {:open, ctx.source, id})
-
-  # A turn Fermix runs on session `id`, and the message that started it, if any.
-  defp running(ctx, id, message \\ nil) do
-    task = open(ctx, id)
-    turn = "turn-#{System.unique_integer([:positive])}"
-
-    claim = %{
-      holder: task.thread_id,
-      source: :code,
-      roots: [task.root],
-      cwd: task.cwd,
-      generation: turn,
-      actor: "phone",
-      home: "home1",
-      owner: "owner",
-      request_id: message || turn,
-      message_id: message,
-      digest: turn,
-      action: "continue",
-      expected_rev: task.revision,
-      folder_revision: 2,
-      vendor_config: %{},
-      profile: ctx.source.generation,
-      task_id: id,
-      turn_id: turn,
-      agent: "claude",
-      folder_id: task.folder_id,
-      limit: 4
-    }
-
-    {:new, r} = machine(ctx, {:turn, {:begin, claim}})
-    :dispatching = machine(ctx, {:dispatch, r.thread_id, turn, "worker", 4242})
-    :running = machine(ctx, {:turn, {:transition, r, {:bound, task.native_id, nil, nil, nil}}})
-    r
-  end
-
-  # The turn ends and its process is proven gone, so its folder is free again.
-  defp settled(ctx, r, outcome \\ "completed", fields \\ %{}) do
-    change = machine(ctx, {:turn, {:settle, Map.merge(r, fields), outcome, :release}})
-    {:ok, _} = operation(ctx, {:reaped, r.thread_id, r.generation, "worker", 4242})
-    change
-  end
-
-  defp operation(ctx, op), do: MachineStore.operation(op, server: ctx.store)
-
-  defp sender(r, binding \\ %{"device" => "phone"}),
-    do: %{task_id: r.task_id, turn_id: r.turn_id, binding: binding}
+  setup do: CodingPeers.start!()
 
   defp send!(ctx, r, to, text, opts \\ []) do
     ask = %{to: to, text: text, reply: Keyword.get(opts, :reply, false)}
@@ -345,7 +215,7 @@ defmodule FermixCore.Coding.MessagesTest do
     end
 
     test "follows a turn the engine lost as it stopped", ctx do
-      ctx = restarted(ctx)
+      ctx = restart!(ctx)
       assert %{kind: "notice", text: text} = next(ctx, ctx.apples)
       assert text =~ "Fermix was interrupted"
     end
@@ -366,7 +236,7 @@ defmodule FermixCore.Coding.MessagesTest do
     assert next(ctx, ctx.boats) == nil
     assert {:ok, %{state: "waiting"}} = message(ctx, {:back, id, "steering_unavailable"})
     assert {:ok, :handed} = message(ctx, {:hand, id, reader.turn_id})
-    ctx = restarted(ctx)
+    ctx = restart!(ctx)
     assert %{message_id: ^id, text: "Is the hull done?"} = next(ctx, ctx.boats)
     assert message(ctx, {:hand, id, reader.turn_id}) == {:error, :turn_over}
   end
@@ -477,6 +347,8 @@ defmodule FermixCore.Coding.MessagesTest do
   end
 
   describe "the sessions a message can reach" do
+    setup ctx, do: %{turn: running(ctx, ctx.apples)}
+
     defp reachable(ctx, query, opts \\ []) do
       ask = %{
         query: query,
@@ -484,7 +356,7 @@ defmodule FermixCore.Coding.MessagesTest do
         labels: Keyword.get(opts, :labels, %{})
       }
 
-      assert {:ok, found} = message(ctx, {:reachable, ctx.source, ctx.apples, ask})
+      assert {:ok, found} = message(ctx, {:reachable, ctx.source, sender(ctx.turn), ask})
       {Enum.map(found.rows, & &1.title), found.more}
     end
 
@@ -498,18 +370,23 @@ defmodule FermixCore.Coding.MessagesTest do
 
     test "are searched by the words of title, project, folder and branch", ctx do
       git = %{branch: "calm-water", commit: "abc1234", changed: 0, worktree: nil}
-      {:ok, :changed} = {:ok, catalog(ctx, {:git, ctx.source, ctx.boats, git})}
+      catalog(ctx, {:git, ctx.source, ctx.boats, git})
       filed = %{"task_id" => ctx.ropes, "expected_rev" => open(ctx, ctx.ropes).revision}
       catalog(ctx, {:update, ctx.source, Map.put(filed, "project_id", "rigging")})
+      labels = %{"rigging" => "Tall Ships"}
       assert {["Paint the boats"], 0} = reachable(ctx, "PAINT harbour")
       assert {["Paint the boats"], 0} = reachable(ctx, "water")
-
-      assert {["Splice the ropes"], 0} =
-               reachable(ctx, "tall", labels: %{"rigging" => "Tall Ships"})
-
+      assert {["Splice the ropes"], 0} = reachable(ctx, "tall", labels: labels)
       assert {[], 0} = reachable(ctx, "code-messages")
       assert {[], 0} = reachable(ctx, "paint anchor")
       assert {[], 0} = reachable(ctx, "50%")
+    end
+
+    test "are told to the turn that runs, and to none that is over", ctx do
+      settled(ctx, ctx.turn)
+      ask = %{query: nil, limit: 20, labels: %{}}
+      over = message(ctx, {:reachable, ctx.source, sender(ctx.turn), ask})
+      assert over == {:error, :turn_over}
     end
   end
 end

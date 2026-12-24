@@ -59,10 +59,11 @@ defmodule FermixCore.Coding.Store.Messages do
     DB.in_transaction(conn, fn -> send_message(conn, s, from, ask, now) end)
   end
 
-  # What a session's own turn may write to, as rows of the list.
-  def execute(conn, {:reachable, s, id, ask}, now)
-      when is_map(s) and is_binary(id) and is_map(ask) and is_integer(now),
-      do: Pages.others(conn, s, id, ask, now)
+  # What a session's running turn may write to, as rows of the list.
+  def execute(conn, {:reachable, s, %{task_id: id} = from, ask}, now)
+      when is_map(s) and is_binary(id) and is_map(ask) and is_integer(now) do
+    with {:ok, _sender} <- sender(conn, s, from), do: Pages.others(conn, s, id, ask, now)
+  end
 
   # The sessions a message waits for, the longest waiting first. One that is
   # being handed a message is not among them: it takes one at a time.
