@@ -21,7 +21,7 @@ defmodule FermixCore.Coding.FollowTest do
     registry = :"code_age_#{System.unique_integer([:positive])}"
     start_supervised!({Registry, keys: :duplicate, name: registry})
     {:ok, _} = Registry.register(registry, {:index, p.home, p.owner}, :phone)
-    later = fn -> System.system_time(:millisecond) + 15 * @day * 1000 end
+    later = fn -> System.system_time(:millisecond) + 8 * @day * 1000 end
     opts = Keyword.merge(c.opts, name: nil, registry: registry, clock: later)
     start_supervised!({Follow, opts})
 

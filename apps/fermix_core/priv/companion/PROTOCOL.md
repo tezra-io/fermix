@@ -3250,7 +3250,7 @@ leave that session's entry out of the app's own list and count meanwhile.
 "Mark as read" sends an entry's session, "Mark all as read" no `task_id`.
 Nothing else marks a result as seen: not a list, an alert or a tap on one.
 
-An unseen result leaves the inbox 14 days after the home recorded it, which
+An unseen result leaves the inbox 7 days after the home recorded it, which
 for a computer that was away is later than its `at`, and is announced in
 `removed`. What was seen, settled or left that way is deleted 14 days later, so
 an alert tapped late still finds its session. A question or a sign-in that

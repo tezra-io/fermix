@@ -9,7 +9,8 @@ defmodule FermixCore.Coding.InboxTest do
   import FermixTestSupport.CodeNotices
   import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
 
-  @day 86_400
+  @hour 3_600
+  @day 24 * @hour
 
   setup do
     c = start!()
@@ -181,7 +182,7 @@ defmodule FermixCore.Coding.InboxTest do
     # Read and deleted while the app was away: what it holds cannot be mended.
     assert {:ok, [_]} = home(p, {:read, p, 3, "s2"})
     assert {:ok, %{removed: ["s2"], notice_cursor: after_read}} = changes(p, 3, 50)
-    assert {:ok, []} = home(p, {:sweep, now() + 14 * @day - 60})
+    assert {:ok, []} = home(p, {:sweep, now() + 7 * @day - @hour})
     assert {:ok, %{removed: ["s2"]}} = changes(p, 3, 50)
     assert {:ok, [_]} = home(p, {:sweep, now() + 15 * @day})
     assert {:ok, :reload} = changes(p, 3, 50)
@@ -190,26 +191,35 @@ defmodule FermixCore.Coding.InboxTest do
     assert Enum.sort(removed) == ["s1", "s3"]
   end
 
-  test "age withdraws an unseen result, deletes it as long after, and keeps a question", ctx do
+  test "an unseen result leaves after a week, what is settled goes two weeks on, a question stays",
+       ctx do
     %{c: c, p: p} = ctx
     # What counts is when the home recorded it, not when the turn ended.
     publish(p, 1, task: "orchard", turn: "t1", at: 100)
     publish(p, 2, task: "barn", turn: "t2", at: 100, kind: "request", subject: "pick")
-    assert {:ok, []} = home(p, {:sweep, now() + 13 * @day})
+    publish(p, 3, task: "cellar", turn: "t3", at: 100)
+    assert {:ok, [_]} = home(p, {:read, p, 3, "cellar"})
+    assert {:ok, []} = home(p, {:sweep, now() + 7 * @day - @hour})
     assert {:ok, %{sessions: 2}} = inbox(p)
 
     %{notice_id: id} = Enum.find(elem(inbox(p), 1).entries, &(&1.task_id == "orchard"))
     TelemetryCapture.attach([[:fermix, :code, :notice]], executor_id: p.executor_id)
-    late = now() + 14 * @day + 60
+    late = now() + 7 * @day + @hour
     assert {:ok, [aged]} = home(p, {:sweep, late})
     assert_receive {:telemetry, _, _, %{phase: :expired, notice_id: ^id, revision: 1}}
     assert aged == Map.take(p, [:home, :owner, :executor_id])
     assert %{task_id: "barn"} = only(p)
-    assert rows(c) == {2, 2, 2}
+    assert rows(c) == {3, 3, 3}
 
-    assert {:ok, []} = home(p, {:sweep, late + 13 * @day})
+    # An alert tapped late still finds its session: two weeks from the read,
+    # and for the one nobody opened two weeks from the day it left.
+    assert {:ok, []} = home(p, {:sweep, now() + 14 * @day - @hour})
+    assert rows(c) == {3, 3, 3}
+    assert {:ok, []} = home(p, {:sweep, now() + 14 * @day + @hour})
     assert rows(c) == {2, 2, 2}
-    assert {:ok, []} = home(p, {:sweep, late + 14 * @day + 60})
+    assert {:ok, []} = home(p, {:sweep, late + 14 * @day - @hour})
+    assert rows(c) == {2, 2, 2}
+    assert {:ok, []} = home(p, {:sweep, late + 14 * @day + @hour})
     assert rows(c) == {1, 1, 1}
     assert %{task_id: "barn", kind: "request"} = only(p)
   end
@@ -219,6 +229,9 @@ defmodule FermixCore.Coding.InboxTest do
   test "nothing an inbox answers walks the history", %{c: c, p: p} do
     publish(p, 1, task: "orchard")
     notice = only(p).notice_id
+    :ok = opened(c.path, &Sqlite3.execute(&1, "DROP INDEX coding_notices_by_age"))
+    assert {:error, deleting} = home(p, {:sweep, now()})
+    assert inspect(deleting) =~ "coding_notices_by_age"
     :ok = opened(c.path, &Sqlite3.execute(&1, "DROP INDEX coding_unseen"))
 
     reads = [
@@ -227,13 +240,14 @@ defmodule FermixCore.Coding.InboxTest do
       {:read, p, 1, nil},
       {:row_info, p, [["orchard", nil]]},
       {:notice, p, notice},
-      {:delivery, {:withdraw, p, "login.codex"}}
+      {:delivery, {:withdraw, p, "login.codex"}},
+      {:sweep, now()}
     ]
 
-    for op <- reads, do: assert({:error, _} = home(p, op))
-
-    :ok = opened(c.path, &Sqlite3.execute(&1, "DROP INDEX coding_notices_by_age"))
-    assert {:error, _} = home(p, {:sweep, now()})
+    for op <- reads do
+      assert {:error, reason} = home(p, op)
+      assert inspect(reason) =~ "coding_unseen"
+    end
   end
 
   test "the alerts of an open session wait, and only then say so", %{c: c, p: p} do

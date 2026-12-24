@@ -15,10 +15,12 @@ defmodule FermixCore.Memory.Repo.CodingInbox do
   alias FermixCore.Coding.Telemetry
   alias FermixCore.StoreSql, as: DB
 
-  # An unseen result leaves this long after the home recorded it, and a
-  # notice that was read or withdrawn is deleted as long after that.
-  @age_s 14 * 86_400
-  # The most notices one sweep settles.
+  # An unseen result leaves this long after the home recorded it.
+  @unseen_s 7 * 86_400
+  # A notice is deleted this long after it was read or withdrawn: an alert
+  # tapped late still finds its session.
+  @settled_s 14 * 86_400
+  # The most notices one sweep withdraws, and the most it deletes.
   @step 500
   @largest 9_007_199_254_740_991
   @unseen "home=?1 AND owner=?2 AND executor_id=?3 AND withdrawn=0 AND read_revision<revision"
@@ -128,10 +130,17 @@ defmodule FermixCore.Memory.Repo.CodingInbox do
   end
 
   defp settle(conn, now) do
+    with {:ok, aged} <- withdraw_unseen(conn, now),
+         :ok <- delete_settled(conn, now),
+         do: {:ok, aged}
+  end
+
+  defp withdraw_unseen(conn, now) do
     old = """
-    SELECT cursor,home,owner,executor_id,notice_id,revision,withdrawn=0 AND read_revision<revision
-    FROM coding_notices INDEXED BY coding_notices_by_age WHERE updated_at<=?1
-      AND NOT (kind IN ('request','login') AND withdrawn=0 AND read_revision<revision)
+    SELECT cursor,home,owner,executor_id,notice_id,revision
+    FROM coding_notices INDEXED BY coding_unseen
+    WHERE withdrawn=0 AND read_revision<revision AND kind NOT IN ('request','login')
+      AND updated_at<=?1
     ORDER BY updated_at LIMIT #{@step}
     """
 
@@ -140,20 +149,24 @@ defmodule FermixCore.Memory.Repo.CodingInbox do
     WHERE cursor IN (SELECT value FROM json_each(?1))
     """
 
-    delete = "DELETE FROM coding_notices WHERE cursor IN (SELECT value FROM json_each(?1))"
-
-    with {:ok, rows} <- DB.query_all(conn, old, [now - @age_s]),
-         {unseen, settled} = Enum.split_with(rows, &(List.last(&1) == 1)),
-         :ok <- DB.execute(conn, withdraw, [cursors(unseen), now]),
-         :ok <- DB.execute(conn, delete, [cursors(settled)]) do
-      {:ok, Enum.map(unseen, &aged/1)}
-    end
+    with {:ok, rows} <- DB.query_all(conn, old, [now - @unseen_s]),
+         :ok <- DB.execute(conn, withdraw, [rows |> Enum.map(&hd/1) |> Jason.encode!(), now]),
+         do: {:ok, Enum.map(rows, &aged/1)}
   end
 
-  defp aged([_cursor, home, owner, host, id, rev, _unseen]),
-    do: %{home: home, owner: owner, executor_id: host, notice_id: id, revision: rev}
+  defp delete_settled(conn, now) do
+    delete = """
+    DELETE FROM coding_notices WHERE cursor IN (
+      SELECT cursor FROM coding_notices INDEXED BY coding_notices_by_age
+      WHERE updated_at<=?1 AND NOT (withdrawn=0 AND read_revision<revision)
+      ORDER BY updated_at LIMIT #{@step})
+    """
 
-  defp cursors(rows), do: rows |> Enum.map(&hd/1) |> Jason.encode!()
+    DB.execute(conn, delete, [now - @settled_s])
+  end
+
+  defp aged([_cursor, home, owner, host, id, rev]),
+    do: %{home: home, owner: owner, executor_id: host, notice_id: id, revision: rev}
 
   defp marks(conn, s) do
     sql = "SELECT head,floor FROM coding_inbox WHERE home=? AND owner=? AND executor_id=?"
