@@ -91,7 +91,12 @@ defmodule FermixCore.Coding.WireContractTest do
     "r74" => "coding_inbox_result",
     "r75" => "coding_login_begin_result",
     "r76" => "coding_login_status_result",
-    "r77" => "coding_login_callback_result"
+    "r77" => "coding_login_callback_result",
+    "r78" => "coding_live_result",
+    "r79" => "coding_history_result",
+    "r80" => "coding_steer_result",
+    "r81" => "coding_open_result",
+    "r82" => "coding_changes_result"
   }
   @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
   @companion @priv |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
@@ -177,7 +182,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 79
+    assert length(replies) == 84
 
     for frame <- replies do
       case frame do

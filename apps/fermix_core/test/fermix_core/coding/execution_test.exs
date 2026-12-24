@@ -3006,7 +3006,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:ok, %{"rows" => [starting], "change_cursor" => cursor}} =
              Service.call(s, request(s, "list"))
 
-    # A starting turn reads running too; only a Codex turn under way takes steering.
+    # A starting turn reads running too; only one under way takes steering.
     assert starting["activity"] == "running" and starting["revision"] == r["revision"]
     refute "steer" in starting["allowed_actions"]
     assert "history" in starting["allowed_actions"]

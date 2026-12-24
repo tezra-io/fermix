@@ -201,6 +201,73 @@ defmodule FermixCore.Coding.OpenHistoryTest do
     refute "Twelve" in texts(live)
   end
 
+  # Claude Code runs a steer its agent had not read as its turn ended as a
+  # further turn of its own, in the turn Fermix still runs.
+  test "a turn that went on with a late steer is two of Fermix's own on the page", ctx do
+    done = {:frame, frame(%{"type" => "result", "subtype" => "success", "is_error" => false})}
+    steered = [{:read, "steer"}, {:lifecycle, "queued"}]
+    later = [{:lifecycle, "started"}, {:frame, frame(said("a2", "Six baskets"))}, done]
+    id = turn(ctx, at_work("Twelve") ++ steered ++ [done] ++ later)
+    :ok = until_said(ctx.s, id, "Twelve")
+    write(ctx, [said("a1", "Twelve")])
+    assert %{"queued" => true} = steer(ctx, id, "And the baskets")
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+
+    assert %{"items" => items, "turns" => [first, second]} =
+             call(ctx.s, "history", %{"task_id" => id})
+
+    # The script's transcript has "asked" for each message it was sent.
+    assert texts(items) == ["asked", "Twelve", "asked"]
+    assert [one, one, two] = Enum.map(items, & &1["turn_ref"])
+    assert [first["turn_ref"], second["turn_ref"]] == [one, two]
+
+    for turn <- [first, second] do
+      assert %{"status" => "completed", "failure" => nil, "started_at" => from} = turn
+      assert is_integer(from) and is_integer(turn["ended_at"])
+    end
+  end
+
+  # The person was told the agent would read it, and no transcript has it.
+  test "a steer its turn ended without reading is on the page after the turn, with its words",
+       ctx do
+    id =
+      turn(
+        ctx,
+        at_work("Counting") ++ [{:read, "steer"}, {:lifecycle, "queued"}, {:read, "stop"}]
+      )
+
+    :ok = until_said(ctx.s, id, "Counting")
+    write(ctx, [said("a1", "Counting")])
+    assert %{"accepted" => true, "queued" => true} = steer(ctx, id, "And the baskets")
+    %{"active_turn_id" => turn, "revision" => rev} = open(ctx.s, id, %{})
+    stop = %{"task_id" => id, "turn_id" => turn, "expected_rev" => rev}
+    assert {:ok, _} = Service.call(ctx.s, request(ctx.s, "cancel", stop))
+    assert_receive {:coding_activity, _, ^id, :interrupted}, 15_000
+
+    # The script's transcript opens another turn with the Stop it was sent.
+    assert %{"items" => items, "turns" => [only, _]} = call(ctx.s, "history", %{"task_id" => id})
+    assert [%{"kind" => "user"}, %{"kind" => "reply"}, unread, %{"kind" => "user"}] = items
+    assert %{"kind" => "warning", "failure" => "message_unread", "status" => "failed"} = unread
+    assert unread["text"] == "And the baskets"
+    assert unread["turn_ref"] == only["turn_ref"] and only["status"] == "stopped"
+
+    # Another page of that turn has the same item, which an app joins by its ID.
+    newest = call(ctx.s, "history", %{"task_id" => id, "limit" => 2})
+    assert [%{"kind" => "reply"}, ^unread, %{"kind" => "user"}] = newest["items"]
+    older = %{"task_id" => id, "cursor" => newest["next_cursor"]}
+    assert [%{"kind" => "user"}, ^unread] = call(ctx.s, "history", older)["items"]
+  end
+
+  # A Claude Code that says when it takes a message, at work on its first.
+  defp at_work(words),
+    do: [:handshake, :started, {:lifecycle, "started"}, {:frame, frame(said("a1", words))}]
+
+  defp steer(ctx, id, text) do
+    %{"active_turn_id" => turn, "revision" => rev} = open(ctx.s, id, %{})
+    asked = %{"task_id" => id, "turn_id" => turn, "expected_rev" => rev, "text" => text}
+    call(ctx.s, "steer", asked)
+  end
+
   # Fermix's own turn is over and the tail that waited for it has yet to see
   # that, so its app's next page is read where the tail starts again.
   test "the newest page after a Fermix turn starts the session's tail again before it is read",

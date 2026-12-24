@@ -85,6 +85,7 @@
         "invalid_input",
         "invalid_launch",
         "launch_failed",
+        "message_unread",
         "model_unavailable",
         "native_error",
         "open_failed",
@@ -219,6 +220,7 @@
         "login_unavailable",
         "max_active",
         "memory_off",
+        "message_unread",
         "metadata_too_large",
         "missing_field",
         "missing_native_session",
@@ -701,6 +703,26 @@
         "needs_input": {
           "type": "boolean"
         },
+        "waiting_for": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "task_id",
+              "title"
+            ],
+            "properties": {
+              "task_id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            }
+          }
+        },
         "model": {
           "anyOf": [
             {
@@ -869,6 +891,40 @@
         "final"
       ]
     },
+    "coding_sender": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "agent",
+        "kind"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "agent": {
+          "enum": [
+            "claude",
+            "codex"
+          ]
+        },
+        "kind": {
+          "enum": [
+            "message",
+            "answer",
+            "notice"
+          ]
+        },
+        "project": {
+          "type": "string"
+        }
+      }
+    },
     "coding_call_category": {
       "enum": [
         "edit",
@@ -934,6 +990,9 @@
               "items": {
                 "$ref": "#/$defs/coding_attachment"
               }
+            },
+            "from": {
+              "$ref": "#/$defs/coding_sender"
             }
           }
         },
@@ -1389,6 +1448,10 @@
               "type": "string",
               "minLength": 1,
               "x-max-bytes": 500
+            },
+            "text": {
+              "type": "string",
+              "x-max-bytes": 262144
             }
           }
         },
@@ -1464,6 +1527,9 @@
               "items": {
                 "$ref": "#/$defs/coding_attachment"
               }
+            },
+            "from": {
+              "$ref": "#/$defs/coding_sender"
             }
           }
         },
@@ -2029,6 +2095,10 @@
               "type": "string",
               "minLength": 1,
               "x-max-bytes": 500
+            },
+            "text": {
+              "type": "string",
+              "x-max-bytes": 262144
             }
           }
         },
@@ -2915,6 +2985,26 @@
         },
         "needs_input": {
           "type": "boolean"
+        },
+        "waiting_for": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "task_id",
+              "title"
+            ],
+            "properties": {
+              "task_id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            }
+          }
         },
         "model": {
           "anyOf": [
@@ -5857,7 +5947,19 @@
       }
     },
     "coding_steer_result": {
-      "$ref": "#/$defs/coding_answer_result"
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "accepted"
+      ],
+      "properties": {
+        "accepted": {
+          "const": true
+        },
+        "queued": {
+          "const": true
+        }
+      }
     },
     "coding_forget_result": {
       "type": "object",

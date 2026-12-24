@@ -56,6 +56,7 @@ defmodule FermixCore.Coding.Executor do
     :restriction,
     :allowed_actions,
     :needs_input,
+    :waiting_for,
     :agent,
     :model,
     :model_label,

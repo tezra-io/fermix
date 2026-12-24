@@ -569,7 +569,7 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, %{activity: "open_elsewhere"}} = catalog(ctx, {:open, c, by["claude"].task_id})
   end
 
-  test "a running turn takes steering from Codex alone, and a stop from either", ctx do
+  test "a running turn takes steering and a stop, whichever agent runs it", ctx do
     home = SafeRm.make_tmp_dir!("code-steering")
     on_exit(fn -> SafeRm.rm_rf!(home) end)
     path = MachineStore.path(home)
@@ -592,8 +592,7 @@ defmodule FermixCore.Coding.CatalogTest do
 
     :ok = Exqlite.Sqlite3.close(db)
     by = Map.new(list(ctx, ctx.source), &{&1.agent, {&1.activity, &1.allowed_actions}})
-    assert by["codex"] == {"running", ~w(open history cancel steer)}
-    assert by["claude"] == {"running", ~w(open history cancel)}
+    for {_agent, row} <- by, do: assert(row == {"running", ~w(open history cancel steer)})
   end
 
   test "file-only observations coalesce without claiming a known native turn or writer", ctx do

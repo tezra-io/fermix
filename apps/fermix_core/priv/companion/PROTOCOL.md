@@ -2026,6 +2026,11 @@ long message is in both: `history` is null then too, with `history_error`
 `frame_too_large`, and `coding_history` answers the page on its own. Leave
 `history` out to open a session again only to learn its state: the reply then
 has neither field.
+A row, on a list, a list change or an open, carries `waiting_for` while the
+session waits for the answer of another one it wrote to (*Messages between
+sessions*): each such session by its `task_id` and `title`, the one written to
+first ahead, at most 20. Without it the session waits for none. Its `activity`
+says what the session itself is doing, which is often `idle`.
 Unknown observations and handles are null. Pages carry `coverage` for
 each source with its agent, state and last observation in Unix seconds. An
 `incomplete` source also carries `reason`: `agent_unavailable` when its
@@ -2312,12 +2317,21 @@ and current live view. There are at most eight followed tasks per stream.
 A progress signal is a hint and carries no tool output. The phone never
 receives public reasoning summaries or usage events. An accepted steering
 message appears in the live view as a `user` item at the point it was sent,
-with no `item_id`: Codex names the message only later, so history's `user`
+with no `item_id`: the agent names the message only later, so history's `user`
 item for it, which has one, replaces it when the app reads history again,
 and two steers are two items.
-The reply to `coding_steer` waits for the agent: `accepted` means the agent
-took the message, and `steering_unavailable` means it never read it, so the
-live view shows no `user` item for it.
+A running turn of either agent takes a steer, one at a time. The reply to
+`coding_steer` waits for the CLI: `accepted` alone means the agent has the
+message, and `steering_unavailable` means it never reads it, so the live view
+shows no `user` item for it. `queued: true` beside `accepted` means that the
+CLI holds the message: Claude Code gives it to the agent after the step it is
+on, which can take minutes. Say that it was sent, and draw its `user` item
+when the live view brings it, as the agent reads it. Earlier engines never sent
+`queued`. A turn that ends first never read it: the live view then has a
+`warning` item with `failure` `message_unread`, whose `text` is the owner's
+message, so that the words are not lost. Offer them to be sent again. History
+shows the same item, under the same `item_id`, after what it holds of that
+turn, for thirty days.
 
 A `coding_changed` (its shape is `coding_changed` in coding.schema.json)
 takes one of four forms. With only `executor_id`, that computer's list
@@ -2625,7 +2639,9 @@ begin. Take only a `GET` of that path whose `state` begins with the `state` in
 the `url`, since any page can make a browser ask for it: answer another with an
 error and listen on. An answer that carries `error` goes the same way. It is
 `received: true` once it is on its way to Codex, which alone can redeem it; a
-second one is `received` too and goes nowhere. `login_mismatch` says that it
+second one is `received` too and goes nowhere. Hand it over as it came: a stray
+byte in `query`, which no URL may hold, is percent-encoded on its way to Codex
+and never refused. `login_mismatch` says that it
 answers another sign-in, and this one waits on. `not_found` says that the
 sign-in is over. On any other error, or none, send the same `query` again
 under a new `request_id`, after a reconnect once `coding_login_begin` has
@@ -2662,7 +2678,8 @@ own sign-in: it asks its own computer's engine for the command
 A turn that did not complete names why in `failure`, on `coding_open`, in
 each `coding_details` entry and on a `warning` item: one of the words
 below (`coding_failure` in `coding.schema.json`), with `failure_message`,
-its sentence, beside it. A stopped turn says who stopped it
+its sentence, beside it. `message_unread` is no turn's: it is only ever on a
+`warning` item, for a steer. A stopped turn says who stopped it
 (`owner_stop`, `access_revoked`, or `engine_stopped` when Fermix stopped or
 restarted on that computer while the turn ran or waited to start), or
 `start_failed` when the computer lost it before the agent started, and an
@@ -2737,6 +2754,7 @@ also raises a sign-in notice.
 | `stop_unconfirmed` | Fermix could not confirm the stop. Check the original computer. |  |
 | `answer_unconfirmed` | Fermix could not confirm that the agent got your answer, so the turn was stopped. Check for partial changes before continuing. |  |
 | `pending_decision` | The agent stopped with a request still unanswered. Check for partial changes before continuing. |  |
+| `message_unread` | The agent did not read this message before its turn ended. Send it again if it is still needed. |  |
 | `too_many_decisions` | The agent asked for too many answers at once, so the turn was stopped. Check for partial changes before continuing. |  |
 | `operation_failed` | Code could not complete this request. Check the session status. |  |
 
@@ -2931,6 +2949,22 @@ the agent wrote too long to read at
 all is a live `gap` with an `item_id` of its own, which history names by
 its place in the transcript.
 
+**Messages between sessions.** A session's agent can write to another session
+of the same computer, whichever agent runs either, with two tools Fermix gives
+it (`list_sessions` and `message_session`). The message reaches the other
+session inside its running turn or as the first message of its next one, under
+that session's own model and permissions, and the answer comes back the same
+way. An app sends none: it shows them. Such a message is a `user` item with
+`from`, who sent it, and only the sender's words as `text`: draw it as that
+session's, never as the owner's. `from` holds the sender's `title` and `agent`,
+its `project` where it is in one, and `kind`: `message`; `answer`, the answer to
+one this session sent; or `notice`, Fermix's own word that no answer comes, or
+that a message was not read. `task_id` opens the sender; it is absent for a
+message that came by Claude Code's own messaging, from a session Fermix cannot
+name, and such an item has an `item_id` on `coding_live` too. A `task_id` can
+name a session that was forgotten since. A turn that a message started raises
+the same notices as any other. Earlier engines never sent `from`.
+
 **Reading a session at work.** Every app shows the same session, whichever
 one sent the message. A row offers `history` while a Fermix turn runs, waits
 on an answer or stops, as it does at rest: an app that opens a session at
@@ -2994,7 +3028,9 @@ to keep, with `reason` `item_too_large` and that item's `item_id` and
 `status` `failed`, live as in history, with `failure`, the type Fermix reads
 from Claude Code's own tag, and `vendor_message`, Claude Code's own words for
 it (one line of at most 500 bytes), each only where Claude Code gave one. A
-warning read from history or a tail raises no notice and no push. A helper whose call fails, is
+warning read from history or a tail raises no notice and no push. A `warning`
+with `failure` `message_unread` is a steer its turn ended without reading, and
+alone carries `text`, the owner's words (see `coding_steer`). A helper whose call fails, is
 declined or is stopped before the helper reports ends there, with a
 `tool_result` and no `subagent` end. A Claude call also
 carries `name`, Claude Code's own name for the tool (such as `Bash`,

@@ -736,8 +736,8 @@ defmodule FermixCore.Coding.Store.Pages do
   defp actions(%{status: "stopping"}, _), do: {"stopping", ~w(open history)}
   defp actions(%{status: "needs_input"}, _), do: {nil, ~w(open history answer cancel)}
 
-  # Codex takes more of the owner's words while its turn runs.
-  defp actions(%{status: "running", active_agent: "codex"}, _),
+  # Either agent takes more of the owner's words while its turn runs.
+  defp actions(%{status: "running", active_turn_id: id}, _) when is_binary(id),
     do: {nil, ~w(open history cancel steer)}
 
   defp actions(%{active_turn_id: id}, _) when is_binary(id), do: {nil, ~w(open history cancel)}
