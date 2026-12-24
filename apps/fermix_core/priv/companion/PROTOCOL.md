@@ -2589,9 +2589,11 @@ and `coding_login_cancel` in one action window. Only the status request
 returns a challenge. Keep it in volatile memory and cancel on revocation.
 The owner leaves the app to enter the code, which can end its connection: the
 sign-in waits on for the ten minutes the code lives. Back in the app, ask
-`coding_check` first: a ready agent needs no more. Otherwise
-`coding_login_begin` from the same device in a new window answers that same
-`login_id`, and the window before it no longer finds it. Its status gives the
+`coding_check` first: a ready agent needs no more. An answer of `unverified`
+or `worker_unavailable`, whose `recovery` is null, says nothing about the
+sign-in that waits: keep it and ask again. Otherwise `coding_login_begin` from
+the same device in a new window answers that same `login_id`, and the window
+before it no longer finds it. Its status gives the
 same code with the seconds it has left, or the signed-in agent if the owner
 finished meanwhile. A sign-in that failed, or whose end a status told, makes way
 for a new one. Another device is refused `login_pending` while the code waits,
