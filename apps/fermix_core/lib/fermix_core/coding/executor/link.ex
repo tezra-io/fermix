@@ -84,45 +84,75 @@ defmodule FermixCore.Coding.Executor.Link do
         %{"request" => req, "home" => home} = args,
         %{home: root, epoch: epoch, coding: opts} = ctx
       ) do
-    store = Keyword.get(opts, :store, MachineStore)
+    from = %{
+      home: home,
+      epoch: epoch,
+      executor_id: req["executor_id"],
+      binding_revision: req["binding_revision"],
+      actor: args["actor"],
+      device: args["device"],
+      client: if(args["client"] == "phone", do: :phone, else: :desktop)
+    }
 
-    with true <- permitted?(ctx.live_switches.(), opts),
+    link = %{root: root, opts: opts, switches: ctx.live_switches}
+    asked = %{peer: {:asks, args["peer_id"]}, first: req["type"] == "coding_continue"}
+
+    with {:ok, scope} <- bound(from, link, asked) do
+      {:ok, Map.merge(scope, %{stream: args["stream"], project_grant: args["project_grant"]})}
+    end
+  end
+
+  @doc """
+  The scope of an access a home had over this computer's link, checked as each
+  of its requests is, with no request to answer: for what that home's device
+  left to be done here (`Executor.Grant`).
+  """
+  @spec resume(map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def resume(%{home: home, epoch: _, executor_id: _, binding_revision: _} = from, opts)
+      when is_binary(home) and is_list(opts) do
+    link = %{
+      root: Keyword.get_lazy(opts, :link_home, &ConfigStore.fermix_home/0),
+      opts: opts,
+      switches: Keyword.get(opts, :switches, &Switches.current/0)
+    }
+
+    with {:ok, scope} <- bound(from, link, %{peer: :none_asks, first: false}),
+         do: {:ok, Map.merge(scope, %{stream: Protocol.id(), project_grant: nil})}
+  end
+
+  # The access `from` over the link as it stands now. A request must name the
+  # computer it is for; without one the store's record of the link is all that
+  # says the access was given over it.
+  defp bound(from, %{root: root, opts: opts, switches: switches}, asked) do
+    store = Keyword.get(opts, :store, MachineStore)
+    %{home: home, epoch: epoch, binding_revision: rev} = from
+
+    with true <- permitted?(switches.(), opts),
          {:ok, %{epoch: ^epoch, device_id: device}, peer} <- peer(root),
-         true <- device == args["peer_id"],
+         true <- for?(asked.peer, device),
          {:ok, id} <- MachineStore.operation(:executor_id, server: store),
-         true <- id == req["executor_id"],
-         rev = req["binding_revision"],
-         grant = {:verify, peer, epoch, rev, home, req["type"] == "coding_continue"},
+         true <- id == from.executor_id,
+         grant = {:verify, peer, epoch, rev, home, asked.first},
          {:ok, :current} <- MachineStore.operation({:binding, grant}, server: store) do
       check = fn ->
-        permitted?(ctx.live_switches.(), opts) and
+        permitted?(switches.(), opts) and
           MachineStore.operation({:binding, {:verify, peer, epoch, rev, home, false}},
             server: store
           ) == {:ok, :current}
       end
 
-      {:ok,
-       %{
-         store: store,
-         opts: opts,
-         home: home,
-         owner: "main",
-         actor: args["actor"],
-         stream: args["stream"],
-         project_grant: args["project_grant"],
-         device: args["device"],
-         client: if(args["client"] == "phone", do: :phone, else: :desktop),
-         executor_id: id,
-         binding_revision: rev,
-         epoch: epoch,
-         authorized?: check
-       }}
+      scope = Map.take(from, ~w(home actor device client binding_revision epoch)a)
+      here = %{store: store, opts: opts, owner: "main", executor_id: id, authorized?: check}
+      {:ok, Map.merge(scope, here)}
     else
       {:ok, _, _} -> {:error, :stale_epoch}
       {:error, reason} -> {:error, reason}
       _ -> {:error, :link_denied}
     end
   end
+
+  defp for?({:asks, id}, device), do: id == device
+  defp for?(:none_asks, _device), do: true
 
   @spec permitted?(keyword(), keyword()) :: boolean()
   def permitted?(switches, opts) when is_list(switches) and is_list(opts) do
