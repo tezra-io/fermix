@@ -126,8 +126,7 @@ defmodule FermixCore.Coding.MessagesTest do
 
   test "a call of a turn that is stopping or over sends nothing", ctx do
     r = running(ctx, ctx.apples)
-    revision = open(ctx, ctx.apples).revision
-    :stopping = machine(ctx, {:turn, {:transition, r, {:stopping, revision}}})
+    stop(ctx, r)
     assert refused(ctx, r, ctx.boats) == :turn_over
     settled(ctx, r, "interrupted", %{failure: "owner_stop"})
     assert refused(ctx, r, ctx.boats) == :turn_over
@@ -475,15 +474,125 @@ defmodule FermixCore.Coding.MessagesTest do
     assert message(ctx, {:hand, id, reader.turn_id}) == {:error, :turn_over}
   end
 
+  # A message starts a turn by itself, which no person expects who has just
+  # stopped that session: it stays stopped until they write in it.
+  describe "a session its owner stopped" do
+    setup ctx do
+      r = running(ctx, ctx.apples)
+      reader = running(ctx, ctx.boats)
+      held = send!(ctx, r, ctx.boats, "Is the hull done?", reply: true).message_id
+      {:ok, :handed} = message(ctx, {:hand, held, reader.turn_id})
+      waits = send!(ctx, r, ctx.boats, "And the mast?", reply: true).message_id
+      stop(ctx, reader)
+      %{asker: r, reader: reader, held: held, waits: waits}
+    end
+
+    defp ended(ctx, outcome \\ "interrupted", failure \\ "owner_stop"),
+      do: settled(ctx, ctx.reader, outcome, %{failure: failure})
+
+    @stopped {:waits, "owner_stop"}
+
+    test "takes nothing by itself, neither what it had not read nor what comes later", ctx do
+      assert %{standing: @stopped} = send!(ctx, ctx.asker, ctx.boats, "And the sail?")
+      %{held: held, waits: waits} = ctx
+      assert [%{message_id: ^held, state: "waiting"}] = ended(ctx).messages
+      assert %{message_id: ^held, standing: @stopped} = next(ctx, ctx.boats)
+      assert %{standing: @stopped} = send!(ctx, ctx.asker, ctx.boats, "And the flag?")
+      assert row(ctx, ctx.apples).waiting_for == [%{task_id: ctx.boats, title: "Paint the boats"}]
+      assert next(ctx, ctx.apples) == nil
+
+      # One that was looked at before the Stop starts no turn after it either.
+      assert begin(ctx, ctx.boats, held) == {:error, :owner_stop}
+
+      # The owner writes there again, and the oldest goes into that turn first.
+      reader = running(ctx, ctx.boats)
+      assert %{message_id: ^held, standing: :running} = next(ctx, ctx.boats)
+      reads(ctx, reader, held)
+      assert %{message_id: ^waits} = next(ctx, ctx.boats)
+      settled(ctx, reader)
+      assert %{message_id: ^waits, standing: :idle} = next(ctx, ctx.boats)
+    end
+
+    test "is stopped as well when the end of that turn was lost, or the engine starts anew",
+         ctx do
+      held = ctx.held
+      ctx = restart!(ctx)
+      assert %{message_id: ^held, standing: @stopped} = next(ctx, ctx.boats)
+    end
+
+    test "waits a day like any other, and no longer", ctx do
+      ended(ctx)
+      later(ctx, @day)
+      assert %{expired: true} = next(ctx, ctx.boats)
+    end
+
+    test "answers what it had read with a notice, and is not set to work by what follows", ctx do
+      assert {:ok, %{state: "read"}} = message(ctx, {:read, ctx.held, ctx.reader.turn_id})
+      ended(ctx)
+      settled(ctx, ctx.asker)
+      assert %{kind: "notice", text: text, message_id: notice} = next(ctx, ctx.apples)
+      assert text == "The person stopped that turn, so no answer comes."
+      asker = running(ctx, ctx.apples, notice)
+      {:ok, _} = message(ctx, {:read, notice, asker.turn_id})
+      assert %{standing: @stopped} = send!(ctx, asker, ctx.boats, "Go on, please.")
+    end
+
+    test "keeps an answer that came for it", ctx do
+      ended(ctx)
+      {:ok, _} = message(ctx, {:close, ctx.held})
+      reader = running(ctx, ctx.boats)
+      %{message_id: id} = send!(ctx, reader, ctx.apples, "How many?", reply: true)
+      reads(ctx, ctx.asker, id)
+      stop(ctx, reader)
+      settled(ctx, reader, "interrupted", %{failure: "owner_stop"})
+      assert %{answered: true} = send!(ctx, ctx.asker, ctx.boats, "Forty.")
+      assert %{kind: "answer", text: "Forty.", standing: @stopped} = next(ctx, ctx.boats)
+    end
+
+    # The ID a message had as it started a turn is that turn's request, and
+    # starts no second one.
+    test "keeps the message its turn was to start with, for a turn of its own later", ctx do
+      ended(ctx)
+      {:ok, _} = message(ctx, {:close, ctx.held})
+      settled(ctx, running(ctx, ctx.boats))
+      %{message_id: id} = send!(ctx, ctx.asker, ctx.boats, "Is the hull done?", reply: true)
+      reader = running(ctx, ctx.boats, id)
+      stop(ctx, reader)
+      change = settled(ctx, reader, "interrupted", %{failure: "owner_stop"})
+      assert [%{state: "waiting", kind: "message", message_id: again}] = change.messages
+      assert again != id
+      settled(ctx, running(ctx, ctx.boats))
+
+      assert %{message_id: ^again, text: "Is the hull done?", standing: :idle} =
+               next(ctx, ctx.boats)
+
+      assert %{turn_id: _} = running(ctx, ctx.boats, again)
+    end
+  end
+
+  # An engine that stops, a worker that is lost and a turn that fails are no
+  # word of the owner's.
+  for {outcome, failure} <- [
+        {"interrupted", "engine_stopped"},
+        {"unknown", "worker_lost"},
+        {"failed", "quota"}
+      ] do
+    test "a session whose turn ended otherwise takes its messages: #{failure}", ctx do
+      r = running(ctx, ctx.apples)
+      reader = running(ctx, ctx.boats)
+      %{message_id: id} = send!(ctx, r, ctx.boats, "Is the hull done?")
+      {:ok, :handed} = message(ctx, {:hand, id, reader.turn_id})
+      settled(ctx, reader, unquote(outcome), %{failure: unquote(failure)})
+      assert %{message_id: ^id, standing: :idle} = next(ctx, ctx.boats)
+    end
+  end
+
   test "why a message waits is what its session is at", ctx do
     r = running(ctx, ctx.apples)
     assert %{standing: :idle} = send!(ctx, r, ctx.boats, "Hello.")
     reader = running(ctx, ctx.ropes)
     assert %{standing: :running} = send!(ctx, r, ctx.ropes, "Hello.")
     assert %{standing: {:waits, "workspace_locked"}} = send!(ctx, r, ctx.boats, "Hello.")
-    revision = open(ctx, ctx.ropes).revision
-    :stopping = machine(ctx, {:turn, {:transition, reader, {:stopping, revision}}})
-    assert %{standing: {:waits, "turn_active"}} = next(ctx, ctx.ropes)
     settled(ctx, reader)
     assert %{standing: :idle} = next(ctx, ctx.ropes)
     seen(ctx, "ropes", in_dir(%{title: "Splice the ropes", holder: "external"}, ctx))

@@ -13,6 +13,9 @@ defmodule FermixCore.Coding.Store.Messages do
   Every step answers the points it made for the trace, which name the message
   and never hold its text. What a session waits for is on its row, so a step
   that moves it records a row change (`Pages.touch/2`).
+
+  A session its owner stopped stays stopped until they write in it: whatever is
+  for it waits till then, and starts nothing.
   """
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Admission
@@ -147,7 +150,8 @@ defmodule FermixCore.Coding.Store.Messages do
   @doc """
   The message that starts the turn of this claim, if one does, is that turn's
   to read. Runs inside the transaction that begins the turn, so neither stands
-  without the other.
+  without the other. A session its owner stopped since the message was looked at
+  begins none.
   """
   @spec claimed(term(), map()) :: :ok | {:error, term()}
   def claimed(conn, %{message_id: id, turn_id: turn, task_id: task}) when is_binary(id) do
@@ -156,8 +160,11 @@ defmodule FermixCore.Coding.Store.Messages do
     WHERE message_id=? AND to_task=? AND state='waiting'
     """
 
-    case DB.execute_changes(conn, sql, [turn, id, task]) do
-      {:ok, 1} -> :ok
+    with {:ok, false} <- stopped?(conn, task, turn),
+         {:ok, 1} <- DB.execute_changes(conn, sql, [turn, id, task]) do
+      :ok
+    else
+      {:ok, true} -> {:error, :owner_stop}
       {:ok, 0} -> {:error, :message_closed}
       {:error, reason} -> {:error, reason}
     end
@@ -165,14 +172,26 @@ defmodule FermixCore.Coding.Store.Messages do
 
   def claimed(_conn, _claim), do: :ok
 
+  # Whether the last turn Fermix ran in session `task`, but for turn `but`, is
+  # one its owner stopped.
+  defp stopped?(conn, task, but) do
+    sql = """
+    SELECT stopped FROM coding_turns WHERE task_id=? AND turn_id IS NOT ? AND intent!='external'
+    ORDER BY seq DESC LIMIT 1
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [task, but]), do: {:ok, rows == [[1]]}
+  end
+
   @doc """
   What the end of a turn does to the messages it was given, inside the
   transaction that settles it. One it never read waits again, unless it was
   the turn's own first words, which no other turn can be started with: that
-  one is returned. `r.answers` holds what the turn said since it read each
-  message, by its ID, so one it names counts as read though the store has yet to
-  hear so. Each session that wanted an answer gets one message: that, or what
-  happened instead.
+  one is returned, but for a turn its owner stopped, whose first words wait too,
+  under an ID of their own again. `r.answers` holds what the turn said since it
+  read each message, by its ID, so one it names counts as read though the store
+  has yet to hear so. Each session that wanted an answer gets one message: that,
+  or what happened instead.
   """
   @spec settled(term(), map(), String.t()) :: {:ok, [point()]} | {:error, term()}
   def settled(conn, r, result) when is_map(r) and is_binary(result) do
@@ -440,16 +459,24 @@ defmodule FermixCore.Coding.Store.Messages do
   # Whether a message can be handed over now: a running turn takes it, an idle
   # session's next turn starts with it, and any other waits, for the reason
   # named.
-  defp standing(_conn, %{status: "running", active_turn_id: turn}) when is_binary(turn),
+  defp standing(conn, task) do
+    case stopped?(conn, task.task_id, nil) do
+      {:ok, true} -> {:ok, {:waits, "owner_stop"}}
+      {:ok, false} -> at(conn, task)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp at(_conn, %{status: "running", active_turn_id: turn}) when is_binary(turn),
     do: {:ok, :running}
 
-  defp standing(_conn, %{status: "needs_input", active_turn_id: turn}) when is_binary(turn),
+  defp at(_conn, %{status: "needs_input", active_turn_id: turn}) when is_binary(turn),
     do: {:ok, {:waits, "needs_input"}}
 
-  defp standing(_conn, %{active_turn_id: turn}) when is_binary(turn),
+  defp at(_conn, %{active_turn_id: turn}) when is_binary(turn),
     do: {:ok, {:waits, "turn_active"}}
 
-  defp standing(conn, task) do
+  defp at(conn, task) do
     if elsewhere?(task),
       do: {:ok, {:waits, "external_writer"}},
       else: folder(conn, task)
@@ -570,11 +597,13 @@ defmodule FermixCore.Coding.Store.Messages do
 
   defp unread(conn, r, result, now) do
     again = """
-    UPDATE coding_messages SET state='waiting',read_turn=NULL,refusal='turn_ended'
-    WHERE read_turn=? AND state='reading' AND message_id!=? RETURNING #{@point}
+    UPDATE coding_messages SET state='waiting',read_turn=NULL,refusal='turn_ended',
+      message_id=CASE message_id WHEN ?2 THEN ?3 ELSE message_id END
+    WHERE read_turn=?1 AND state='reading' AND (message_id!=?2 OR
+      EXISTS (SELECT 1 FROM coding_turns WHERE turn_id=?1 AND stopped=1)) RETURNING #{@point}
     """
 
-    with {:ok, waiting} <- DB.query_all(conn, again, [r.turn_id, r.request_id]),
+    with {:ok, waiting} <- DB.query_all(conn, again, [r.turn_id, r.request_id, Protocol.id()]),
          own = "read_turn=? AND state='reading'",
          {:ok, rows} <- close(conn, own, [r.turn_id], "turn_ended", now),
          {:ok, returned} <- returned(conn, rows, ending(result, r[:failure]), now),

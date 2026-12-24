@@ -1672,7 +1672,10 @@ that settles the turn. A turn at work ends on words for its owner, so its agent
 is told to answer a message it takes in with `message_session`: what it sends
 that session with no answer asked is the answer (`Store.Messages`), and only
 without one does the final reply go back. No process waits for an answer, and a
-message's text is deleted once it is read or returned.
+message's text is deleted once it is read or returned. A message starts a turn
+by itself, so the owner's Stop is kept on the turn it stopped (`stopped`): a
+session whose last turn has it takes no message until the owner writes there,
+which their next turn then takes.
 
 A Code session whose turn completed with nothing running and no card
 stays loaded for ten minutes (`Executor.Live`): its reservation turns

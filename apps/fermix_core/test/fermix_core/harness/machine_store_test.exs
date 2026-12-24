@@ -131,6 +131,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
                DROP INDEX coding_turns_unread;
                ALTER TABLE coding_turns DROP COLUMN unread;
                ALTER TABLE coding_turns DROP COLUMN depth;
+               ALTER TABLE coding_turns DROP COLUMN stopped;
                ALTER TABLE coding_turns DROP COLUMN ultracode;
                ALTER TABLE coding_threads DROP COLUMN closing_at;
                ALTER TABLE coding_threads DROP COLUMN closed_at;

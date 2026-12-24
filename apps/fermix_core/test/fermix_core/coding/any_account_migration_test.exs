@@ -428,8 +428,8 @@ defmodule FermixCore.Coding.AnyAccountMigrationTest do
     migrate!(ctx.path)
 
     assert Enum.map([tasks, threads, index], &rows(ctx.path, &1)) == before
-    # 27 adds one column to a turn and 32 two: nothing in them, and none.
-    assert rows(ctx.path, turns) == Enum.map(turned, &(&1 ++ [nil, 0, nil]))
+    # 27 adds one column to a turn and 32 three: nothing in them, and none.
+    assert rows(ctx.path, turns) == Enum.map(turned, &(&1 ++ [nil, 0, 0, nil]))
   end
 
   # Migrations run with foreign keys off and check them before they

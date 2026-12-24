@@ -52,6 +52,7 @@ defmodule FermixCore.Coding.ChangeFactsMigrationTest do
         DROP INDEX coding_turns_unread;
         ALTER TABLE coding_turns DROP COLUMN unread;
         ALTER TABLE coding_turns DROP COLUMN depth;
+        ALTER TABLE coding_turns DROP COLUMN stopped;
         DELETE FROM schema_migrations WHERE version>=30;
         #{@waiting}
         """)

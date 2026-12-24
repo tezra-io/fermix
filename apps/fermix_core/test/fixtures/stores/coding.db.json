@@ -339,6 +339,7 @@
       "vendor_message": "TEXT",
       "ultracode": "INTEGER",
       "depth": "INTEGER NOT NULL DEFAULT 0",
+      "stopped": "INTEGER NOT NULL DEFAULT 0",
       "unread": "TEXT"
     },
     "coding_writes": {
@@ -544,7 +545,7 @@
       "triggers": {}
     },
     "coding_turns": {
-      "sql": "CREATE TABLE coding_turns (\n  turn_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES coding_tasks ON DELETE CASCADE,\n  seq INTEGER NOT NULL, thread_id TEXT NOT NULL REFERENCES coding_threads ON DELETE CASCADE,\n  actor TEXT NOT NULL, intent TEXT NOT NULL, requested_model TEXT, observed_model TEXT,\n  native_turn TEXT, cursor_start TEXT, cursor_end TEXT, parent_turn TEXT, base TEXT,\n  fingerprint TEXT, status TEXT NOT NULL, started_at INTEGER NOT NULL,\n  ended_at INTEGER, outcome TEXT, failure TEXT, last_activity INTEGER, effort TEXT, requested_policy TEXT, effective_policy TEXT, usage TEXT, vendor_message TEXT, ultracode INTEGER, depth INTEGER NOT NULL DEFAULT 0, unread TEXT, UNIQUE(task_id, seq)\n)",
+      "sql": "CREATE TABLE coding_turns (\n  turn_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES coding_tasks ON DELETE CASCADE,\n  seq INTEGER NOT NULL, thread_id TEXT NOT NULL REFERENCES coding_threads ON DELETE CASCADE,\n  actor TEXT NOT NULL, intent TEXT NOT NULL, requested_model TEXT, observed_model TEXT,\n  native_turn TEXT, cursor_start TEXT, cursor_end TEXT, parent_turn TEXT, base TEXT,\n  fingerprint TEXT, status TEXT NOT NULL, started_at INTEGER NOT NULL,\n  ended_at INTEGER, outcome TEXT, failure TEXT, last_activity INTEGER, effort TEXT, requested_policy TEXT, effective_policy TEXT, usage TEXT, vendor_message TEXT, ultracode INTEGER, depth INTEGER NOT NULL DEFAULT 0, stopped INTEGER NOT NULL DEFAULT 0, unread TEXT, UNIQUE(task_id, seq)\n)",
       "indexes": {
         "coding_live": "CREATE UNIQUE INDEX coding_live ON coding_turns(task_id)\n  WHERE ended_at IS NULL AND intent != 'external'",
         "coding_lookup_turn": "CREATE INDEX coding_lookup_turn ON coding_turns(task_id,seq DESC)",

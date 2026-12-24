@@ -241,6 +241,10 @@ defmodule FermixCore.Coding.Executor.SessionTools do
 
   defp standing(:idle), do: "It starts on it now."
   defp standing(:running), do: "It is working and takes it in as it goes on."
+
+  defp standing({:waits, "owner_stop"}),
+    do: "The person stopped that session, so it takes the message when they go on there."
+
   defp standing({:waits, why}), do: "It waits #{until(why)}."
 
   defp until("needs_input"), do: "until the person answers that session's question"

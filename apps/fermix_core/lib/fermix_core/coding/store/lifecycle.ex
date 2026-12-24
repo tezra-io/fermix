@@ -135,7 +135,11 @@ defmodule FermixCore.Coding.Store.Lifecycle do
     with :ok <- current(conn, r, rev), do: {:ok, :current}
   end
 
+  # The owner's Stop. It stays on the turn, whatever comes of it, so that no
+  # message of another session starts this one (`Messages`).
   def transition(conn, r, {:stopping, rev}) do
+    stopped = "UPDATE coding_turns SET stopped=1 WHERE turn_id=?"
+
     with :ok <- current(conn, r, rev),
          :ok <-
            phase(
@@ -145,6 +149,7 @@ defmodule FermixCore.Coding.Store.Lifecycle do
              "stopping",
              "stopping"
            ),
+         :ok <- DB.execute(conn, stopped, [r.turn_id]),
          :ok <- same_row(conn, r),
          :ok <- expire_requests(conn, r),
          do: {:ok, :stopping}

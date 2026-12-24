@@ -648,6 +648,47 @@ defmodule FermixCore.Coding.SessionExchangeTest do
     end
   end
 
+  # The message its CLI held starts no turn of the session the person stopped:
+  # it goes into the one they start.
+  test "a session its owner stopped takes a message once they write there again", ctx do
+    apples = session(ctx, "orchard")
+    boats = session(ctx, "harbour")
+    delivery = delivering(ctx)
+    held = [{:steer, "one"}, {:queued, "one"}] ++ says("I sand the hull.") ++ [{:hear, "stops"}]
+    stopped = [{:refused, "one"}, {:say, %{type: "result", outcome: "interrupted"}}]
+    next_turn(ctx, "harbour", held ++ stopped)
+    next_turn(ctx, "harbour", [{:steer, "one"}, {:accepted, "one"}] ++ ends("The hull is done."))
+    next_turn(ctx, "orchard", sends("Look at the harbour", "Is the hull done?") ++ ends())
+    next_turn(ctx, "orchard", ends("Then I go on."))
+    receipt = working(ctx, boats)
+    continue(ctx, apples)
+    live(ctx, boats, &(length(&1) == 2))
+    assert_receive {:coding_activity, _, ^apples, :completed}, @turn_ms
+    assert {:ok, _} = Service.call(ctx.s, request(ctx.s, "cancel", of_turn(receipt, %{})))
+    assert_receive {:coding_activity, _, ^boats, :interrupted}, @turn_ms
+
+    # However often the delivery looks, that session rests.
+    looks(delivery)
+    assert %{standing: {:waits, "owner_stop"}} = next(ctx, boats)
+    assert %{"activity" => "idle"} = row(ctx, boats)
+    continue(ctx, boats, "Now go on")
+
+    for id <- [boats, apples],
+        do: assert_receive({:coding_activity, _, ^id, :completed}, @turn_ms)
+
+    assert given(ctx, "harbour", "prompts") == ["Look at the harbour", "Keep at it", "Now go on"]
+    assert List.last(given(ctx, "harbour", "steers")) == {"message", "Is the hull done?"}
+    assert List.last(given(ctx, "orchard", "prompts")) == {"answer", "The hull is done."}
+  end
+
+  # The delivery looks once more, and what it tried has come to its end.
+  defp looks(delivery) do
+    1 = :erlang.trace(delivery, true, [:receive])
+    send(delivery, :look)
+    assert_receive {:trace, ^delivery, :receive, {_ref, :waits}}, @turn_ms
+    1 = :erlang.trace(delivery, false, [:receive])
+  end
+
   describe "a turn's own calls" do
     # Either CLI opens its tools with the session, before it has said which
     # session it is.

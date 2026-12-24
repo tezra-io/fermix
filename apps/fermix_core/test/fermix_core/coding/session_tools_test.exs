@@ -141,6 +141,16 @@ defmodule FermixCore.Coding.SessionToolsTest do
       assert text =~ "until the person answers"
     end
 
+    test "says that the person stopped that session, which takes it once they go on there", ctx do
+      r = running(ctx, ctx.boats)
+      stop(ctx, r)
+      settled(ctx, r, "interrupted", %{failure: "owner_stop"})
+      assert {text, false} = write(ctx, ctx.boats, "Is the hull done?", true)
+      assert text =~ "The person stopped that session"
+      assert text =~ "when they go on there"
+      assert text =~ "end your turn"
+    end
+
     test "says that it went as the answer that session waits for", ctx do
       r = running(ctx, ctx.boats)
       ask = %{to: ctx.apples, text: "Are the apples counted?", reply: true}

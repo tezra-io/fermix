@@ -127,6 +127,16 @@ defmodule FermixTestSupport.CodingPeers do
   @spec running(ctx(), String.t(), String.t() | nil, map()) :: map()
   def running(ctx, id, message \\ nil, observe \\ %{}) do
     task = open(ctx, id)
+    {:ok, {:new, r}} = begin(ctx, id, message, observe)
+    :dispatching = machine(ctx, {:dispatch, r.thread_id, r.generation, "worker", 4242})
+    :running = machine(ctx, {:turn, {:transition, r, {:bound, task.native_id, nil, nil, nil}}})
+    r
+  end
+
+  @doc "What the store answers the begin of such a turn."
+  @spec begin(ctx(), String.t(), String.t() | nil, map()) :: {:ok, term()} | {:error, term()}
+  def begin(ctx, id, message \\ nil, observe \\ %{}) do
+    task = open(ctx, id)
     turn = "turn-#{System.unique_integer([:positive])}"
 
     claim = %{
@@ -153,10 +163,14 @@ defmodule FermixTestSupport.CodingPeers do
       limit: 4
     }
 
-    {:new, r} = machine(ctx, {:turn, {:begin, Map.merge(claim, observe)}})
-    :dispatching = machine(ctx, {:dispatch, r.thread_id, turn, "worker", 4242})
-    :running = machine(ctx, {:turn, {:transition, r, {:bound, task.native_id, nil, nil, nil}}})
-    r
+    operation(ctx, {:turn, {:begin, Map.merge(claim, observe)}})
+  end
+
+  @doc "The owner stops turn `r`, whose end is yet to come."
+  @spec stop(ctx(), map()) :: :stopping
+  def stop(ctx, r) do
+    revision = open(ctx, r.task_id).revision
+    machine(ctx, {:turn, {:transition, r, {:stopping, revision}}})
   end
 
   @doc "The turn ends and its process is proven gone, so its folder is free again."
