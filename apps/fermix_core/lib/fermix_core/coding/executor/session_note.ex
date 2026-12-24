@@ -1,10 +1,11 @@
 defmodule FermixCore.Coding.Executor.SessionNote do
   @moduledoc """
   What Fermix tells a session's agent that its CLI cannot know: which other
-  agent is installed, or what a Fermix turn's end does. An owner types what
-  they want, such as a review by the other agent, and these facts are what
-  the agent needs to do it by itself. Each is told beside the CLI's own
-  instructions and the owner's, never in their place, and shows in no history.
+  agent is installed, what a Fermix turn's end does, or how it reaches the
+  person's other sessions. An owner types what they want, such as a review by
+  the other agent, and these facts are what the agent needs to do it by
+  itself. Each is told beside the CLI's own instructions and the owner's,
+  never in their place, and shows in no history.
   """
   alias FermixCore.Harness.Vendors
 
@@ -26,12 +27,40 @@ defmodule FermixCore.Coding.Executor.SessionNote do
   it takes.\
   """
 
-  @doc "What a Codex session is told: that Claude Code is there to ask, when it is."
-  @spec codex(keyword()) :: String.t() | nil
-  def codex(opts) when is_list(opts),
-    do: if(Vendors.available?("claude", opts), do: @claude_installed)
+  # An answer comes as a message of its own, however late, so an agent that
+  # waits for one inside its turn only spends the person's tokens.
+  @sessions """
+  Fermix's `list_sessions` and `message_session` tools reach the person's other coding sessions \
+  in Fermix, of either agent, closed ones included. Use them when the person asks to involve \
+  another session, or when a message from one calls for it, not on your own idea. When you cannot \
+  go on without an answer, end your turn: Fermix brings the answer as your next message, and \
+  waiting or checking for it in a loop only costs.\
+  """
 
-  @doc "What a Claude session is told: what the end of its turn ends."
-  @spec claude() :: String.t()
-  def claude, do: @turn_end
+  @own_messages " Your own SendMessage still serves your helpers and the sessions open in a terminal."
+
+  @doc """
+  What a Codex session is told: that Claude Code is there to ask, when it is,
+  and of the person's other sessions, when Fermix gives it the tools to reach
+  them (`session_tools`). Nil when there is nothing to tell.
+  """
+  @spec codex(keyword()) :: String.t() | nil
+  def codex(opts) when is_list(opts) do
+    installed = if Vendors.available?("claude", opts), do: [@claude_installed], else: []
+    told(installed ++ sessions(opts, @sessions))
+  end
+
+  @doc """
+  What a Claude session is told: what the end of its turn ends, and of the
+  person's other sessions, when Fermix gives it the tools to reach them.
+  """
+  @spec claude(keyword()) :: String.t()
+  def claude(opts) when is_list(opts),
+    do: told([@turn_end | sessions(opts, @sessions <> @own_messages)])
+
+  defp sessions(opts, words), do: if(opts[:session_tools] == true, do: [words], else: [])
+
+  # Each thing told is a paragraph of its own.
+  defp told([]), do: nil
+  defp told(paragraphs), do: Enum.join(paragraphs, "\n\n")
 end

@@ -291,7 +291,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
         flag("--effort", selected.effort) ++
         flag("--permission-mode", selected.permissions["mode"]) ++
         flag("--settings", settings(selected[:ultracode])) ++
-        flag("--append-system-prompt", SessionNote.claude())
+        flag("--append-system-prompt", SessionNote.claude(opts))
 
     with {:ok, cli} <- Native.plan("claude", host.binary, args, opts) do
       attrs =
