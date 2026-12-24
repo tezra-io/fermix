@@ -503,6 +503,16 @@ defmodule FermixCoding.Claude do
     {:ok, next, Enum.map(shown, &live/1)}
   end
 
+  # Another Claude Code session's message, which reaches the agent while it
+  # works and never through Fermix. Claude Code answers one that came while it
+  # waited in a further turn, as it does an unread steer.
+  def native(s, %{"type" => "user", "origin" => %{"kind" => "peer"}} = m) do
+    shown = Items.claude(Items.claude_row(m, DateTime.utc_now()), :desktop, %{dir: s.dir})
+    opens? = shown != [] and is_binary(m["uuid"]) and opening?(s)
+    {next, opened} = if opens?, do: turned(s, m["uuid"]), else: {s, []}
+    {:ok, next, opened ++ Enum.map(shown, &live/1)}
+  end
+
   # A step's result settles a request of its own nobody answered. A helper's
   # call answers twice: at once with `async_launched` when it runs in the
   # background, or with its end when the agent waited for it.
@@ -557,7 +567,7 @@ defmodule FermixCoding.Claude do
   # though it is still this Fermix turn.
   defp turned(s, id) do
     event = %{"type" => "started", "native_turn" => id, "model" => s.reported}
-    {%{s | turn: id}, [{:event, event}]}
+    {%{s | turn: id, unopened: false}, [{:event, event}]}
   end
 
   # Claude Code's answer to `initialize`: its release, and the permission

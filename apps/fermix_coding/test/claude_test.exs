@@ -2,6 +2,7 @@ defmodule FermixCoding.ClaudeTest do
   use ExUnit.Case, async: true
   alias FermixCoding.Claude
   alias FermixCoding.Driver
+  alias FermixCoding.Items
 
   # What a session's CLI is told as it comes to rest, and before the next
   # message of one that rested.
@@ -1667,6 +1668,83 @@ defmodule FermixCoding.ClaudeTest do
     failed = answered(id, 30, %{"subtype" => "error_during_execution", "is_error" => true})
 
     assert {:ok, %{stage: :done}, [{:event, %{"type" => "error"}}]} = Claude.native(s, failed)
+  end
+
+  # Another Claude Code session's message, as the CLI's own messaging brings it.
+  defp peer(id, uuid),
+    do: %{
+      "type" => "user",
+      "session_id" => id,
+      "uuid" => uuid,
+      "parent_tool_use_id" => nil,
+      "isMeta" => true,
+      "origin" => %{"kind" => "peer", "name" => "Orchard", "body" => "Pears?"},
+      "message" => %{"role" => "user", "content" => "<cross-session-message>Pears?</x>"}
+    }
+
+  test "another session's message shows as its sender's, in the turn that read it" do
+    {s, id} = running()
+    turn = s.turn
+    uuid = Driver.uuid()
+
+    for text <- ["wrapped", [%{"type" => "text", "text" => "wrapped"}]] do
+      frame = put_in(peer(id, uuid), ["message", "content"], text)
+      assert {:ok, %{turn: ^turn} = next, [{:event, shown}]} = Claude.native(s, frame)
+
+      assert %{"type" => "item", "kind" => "user", "text" => "Pears?", "from" => from} = shown
+      assert from == %{title: "Orchard", agent: "claude", kind: "message"}
+
+      # The item history gives for the same record.
+      [%{item_id: item}] = Items.claude(Map.put(frame, "sessionId", id), :desktop)
+      assert shown["item_id"] == item
+      assert {:ok, %{stage: :idle}, _} = Claude.native(next, answered(id, 30))
+    end
+
+    bare = Map.put(peer(id, uuid), "origin", %{"kind" => "peer", "name" => "Orchard"})
+    assert {:ok, ^s, []} = Claude.native(s, bare)
+  end
+
+  test "another session's message that Claude answers in a further turn names that turn" do
+    for order <- [:message_first, :init_first] do
+      {s, id} = running()
+      assert {:ok, s, []} = Claude.native(s, helper(id, "h1"))
+      assert {:ok, held, [{:after, _, _}]} = Claude.native(s, answered(id, 30))
+      uuid = Driver.uuid()
+      opened = {:event, %{"type" => "started", "native_turn" => uuid, "model" => "actual"}}
+
+      s =
+        case order do
+          :message_first ->
+            assert {:ok, s, [^opened, {:event, %{"from" => _}}]} =
+                     Claude.native(held, peer(id, uuid))
+
+            assert {:ok, s, []} = Claude.native(s, follow_up(id))
+            s
+
+          :init_first ->
+            assert {:ok, s, []} = Claude.native(held, follow_up(id))
+
+            assert {:ok, s, [^opened, {:event, %{"from" => _}}]} =
+                     Claude.native(s, peer(id, uuid))
+
+            # A second one is read in the turn the first opened.
+            assert {:ok, s, [{:event, %{"from" => _}}]} =
+                     Claude.native(s, peer(id, Driver.uuid()))
+
+            s
+        end
+
+      assert s.turn == uuid
+      assert {:ok, %{stage: :held}, _} = Claude.native(s, answered(id, 4))
+    end
+  end
+
+  test "another session's message that starts a turn before the owner's shows in this one" do
+    {s, id, init} = opened("manual")
+    assert {:ok, s, [{:event, %{"from" => _}}]} = Claude.native(s, peer(id, Driver.uuid()))
+    assert {:ok, s, [{:event, %{"type" => "bound"}}]} = Claude.native(s, init)
+    assert {:ok, s, []} = Claude.control(s, %{"type" => "send", "text" => "Go"})
+    assert {:ok, %{stage: :sent}, [{:write, _}]} = Claude.native(s, answered(id, 3))
   end
 
   test "a turn that leaves nothing running keeps its session for the next send" do
