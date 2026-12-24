@@ -85,6 +85,7 @@ defmodule FermixCoding.Claude do
       unopened: false,
       tells: false,
       steering: nil,
+      queued: false,
       tools: nil,
       calls: %{}
     }
@@ -129,7 +130,7 @@ defmodule FermixCoding.Claude do
       when stage in [:running, :held] and is_binary(text) do
     id = Driver.uuid()
     steer = message(id, [%{"type" => "text", "text" => text}])
-    {:ok, %{s | steering: id}, [{:write, steer}]}
+    {:ok, %{s | steering: id, queued: false}, [{:write, steer}]}
   end
 
   # The end of its turn already answered a steer that raced it, and a session
@@ -547,7 +548,11 @@ defmodule FermixCoding.Claude do
   def native(s, %{"type" => _}), do: {:ok, s, []}
   def native(_, _), do: {:error, :invalid_native_frame}
 
-  # What Claude Code says of the steer: the agent has it, or it never will.
+  # What Claude Code says of the steer: it holds it until the step it is on
+  # ends, the agent has it, or it never will. One it puts back when it is
+  # asked to stop is held already.
+  defp heard(%{queued: false} = s, "queued"), do: Driver.queued(%{s | queued: true}, "steer")
+
   defp heard(s, "started") do
     {next, opened} = if opening?(s), do: turned(s, s.steering), else: {s, []}
     {:ok, taken, accepted} = Driver.accepted(%{next | steering: nil}, "steer")

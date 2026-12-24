@@ -1506,6 +1506,7 @@ defmodule FermixCoding.ClaudeTest do
     }
 
   @accepted {:event, %{"type" => "accepted", "control" => "steer"}}
+  @queued {:event, %{"type" => "queued", "control" => "steer"}}
   @not_steerable {:event,
                   %{"type" => "rejected", "control" => "steer", "reason" => "not_steerable"}}
   @steer %{"type" => "steer", "text" => "Also check the log"}
@@ -1541,7 +1542,10 @@ defmodule FermixCoding.ClaudeTest do
 
     assert uuid != s.turn
 
-    # Queued is not read, and another message's start says nothing of this one.
+    # Queued is held, not read, and is said once. Another message's says nothing
+    # of this one.
+    assert {:ok, ^s, []} = Claude.native(s, lifecycle(id, Driver.uuid(), "queued"))
+    assert {:ok, s, [@queued]} = Claude.native(s, lifecycle(id, uuid, "queued"))
     assert {:ok, ^s, []} = Claude.native(s, lifecycle(id, uuid, "queued"))
     assert {:ok, ^s, []} = Claude.native(s, lifecycle(id, Driver.uuid(), "started"))
     # One at a time.
@@ -1552,9 +1556,13 @@ defmodule FermixCoding.ClaudeTest do
     assert {:ok, %{turn: ^turn} = s, [@accepted]} =
              Claude.native(s, lifecycle(id, uuid, "started"))
 
+    assert {:ok, s, []} = Claude.native(s, lifecycle(id, uuid, "queued"))
     assert {:ok, s, []} = Claude.native(s, lifecycle(id, uuid, "completed"))
-    assert {:ok, _, [{:write, %{"type" => "user"}}]} = Claude.control(s, @steer)
     assert {:ok, %{stage: :idle}, _} = Claude.native(s, answered(id, 30))
+
+    # The next one is said to be held on its own account.
+    assert {:ok, s, [{:write, %{"uuid" => next}}]} = Claude.control(s, @steer)
+    assert {:ok, _, [@queued]} = Claude.native(s, lifecycle(id, next, "queued"))
   end
 
   test "a CLI that never said when it took its first message is not steered" do
@@ -1591,7 +1599,9 @@ defmodule FermixCoding.ClaudeTest do
 
   test "a steer Claude Code withdrew is refused" do
     {s, id, uuid} = steering()
+    assert {:ok, s, [@queued]} = Claude.native(s, lifecycle(id, uuid, "queued"))
     assert {:ok, s, [@not_steerable]} = Claude.native(s, lifecycle(id, uuid, "cancelled"))
+    assert {:ok, ^s, []} = Claude.native(s, lifecycle(id, uuid, "queued"))
     assert {:ok, %{stage: :idle}, _} = Claude.native(s, answered(id, 30))
   end
 

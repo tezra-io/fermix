@@ -89,6 +89,11 @@ defmodule FermixCoding.Driver do
   def accepted(state, "steer") when is_map(state),
     do: {:ok, state, [{:event, Wire.acceptance("steer")}]}
 
+  @doc "A control the provider holds and has yet to read (`Wire.queued/1`)."
+  @spec queued(map(), String.t()) :: reply()
+  def queued(state, "steer") when is_map(state),
+    do: {:ok, state, [{:event, Wire.queued("steer")}]}
+
   @spec http_error(term()) :: atom()
   def http_error(401), do: :signed_out
   def http_error(403), do: :forbidden

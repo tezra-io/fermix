@@ -157,6 +157,20 @@ defmodule FermixCoding.Wire do
   @spec acceptance(String.t()) :: map()
   def acceptance("steer"), do: %{"type" => "accepted", "control" => "steer"}
 
+  @doc """
+  The event saying the provider holds `control` and the agent has not read it.
+  Claude Code says it of a steer at once and reads the steer after the step it
+  is on, which can be minutes. Its acceptance or its rejection still follows,
+  or its turn's end, which leaves it unread.
+  """
+  @spec queued(String.t()) :: map()
+  def queued("steer"), do: %{"type" => "queued", "control" => "steer"}
+
+  @doc "The control a provider holds, as the engine reads it."
+  @spec queued_control(map()) :: {:ok, String.t()} | :error
+  def queued_control(%{"type" => "queued", "control" => "steer"}), do: {:ok, "steer"}
+  def queued_control(_event), do: :error
+
   @doc "The control of an acceptance, as the engine reads it."
   @spec accepted(map()) :: {:ok, String.t()} | :error
   def accepted(%{"type" => "accepted", "control" => "steer"}), do: {:ok, "steer"}

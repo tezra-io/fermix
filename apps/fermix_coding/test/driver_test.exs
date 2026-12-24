@@ -1,9 +1,19 @@
 defmodule FermixCoding.DriverTest do
   use ExUnit.Case, async: true
   alias FermixCoding.Driver
+  alias FermixCoding.Wire
 
   @dir "/work/bookshelf"
   @home "/Users/reader"
+
+  test "the engine reads a steer the provider holds, and one it took, each by its own event" do
+    assert {:ok, %{}, [{:event, held}]} = Driver.queued(%{}, "steer")
+    assert held == %{"type" => "queued", "control" => "steer"}
+    assert {:ok, %{}, [{:event, taken}]} = Driver.accepted(%{}, "steer")
+    assert {Wire.queued_control(held), Wire.accepted(held)} == {{:ok, "steer"}, :error}
+    assert {Wire.queued_control(taken), Wire.accepted(taken)} == {:error, {:ok, "steer"}}
+    assert Wire.queued_control(%{held | "control" => "answer"}) == :error
+  end
 
   # A card names a path inside the session's folder from it, and any other
   # path in full, the owner's home written as `~`.
