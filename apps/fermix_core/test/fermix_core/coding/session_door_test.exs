@@ -9,7 +9,9 @@ defmodule FermixCore.Coding.SessionDoorTest do
 
   import ExUnit.CaptureLog
 
+  alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.SessionDoor
+  alias FermixCore.Coding.Executor.WorkerManager
   alias FermixTestSupport.CodingPeers
   import FermixTestSupport.CodingPeers
 
@@ -221,6 +223,32 @@ defmodule FermixCore.Coding.SessionDoorTest do
     refute SessionDoor.open?(ctx.opts)
     start_supervised!({SessionDoor, [name: nil] ++ ctx.opts})
     assert %{"result" => _} = rpc(open, "ping")
+  end
+
+  # The key passes through both on its way to the CLI.
+  test "a crash report of what carries a key names no word of it", ctx do
+    said = {:input, make_ref(), ~s({"type":"open","door":{"token":"invented-key"}})}
+    r = %{task_id: ctx.apples, turn_id: "turn-1"}
+
+    live = %{
+      r: r,
+      c: %{agent: "codex"},
+      prompt: "invented-key",
+      steering: %{text: "invented-key"}
+    }
+
+    entry = %{spec: %{note: "invented-key"}, ref: make_ref(), from: said}
+    manager = %{stage: :ready, generation: "g1", operations: %{"turn-1" => entry}}
+
+    for {module, state, shown} <- [
+          {Live, live, ["turn-1", ctx.apples, "codex"]},
+          {Live, {:waiting, self(), make_ref()}, ["waiting"]},
+          {WorkerManager, manager, ["ready", "g1", "turn-1"]}
+        ] do
+      report = inspect(module.format_status(%{state: state, message: said}))
+      refute report =~ "invented-key"
+      for word <- shown, do: assert(report =~ word)
+    end
   end
 
   test "no log, state or registry holds a key", ctx do

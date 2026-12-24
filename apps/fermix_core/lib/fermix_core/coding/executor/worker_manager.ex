@@ -164,6 +164,18 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
      }}
   end
 
+  # A launch and an input carry a prompt, a CLI's environment or a session's
+  # key, which a crash report would print with the message and the state.
+  @impl true
+  def format_status(status) when is_map(status),
+    do: status |> Map.replace_lazy(:state, &printable/1) |> Map.replace(:message, :private)
+
+  defp printable(state) do
+    state
+    |> Map.take([:stage, :generation, :pid, :budget])
+    |> Map.put(:operations, Map.keys(state.operations))
+  end
+
   @impl true
   def handle_call(:status, _from, state) do
     reply = %{

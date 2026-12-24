@@ -499,6 +499,16 @@ defmodule FermixCore.Coding.Executor.Live do
     })
   end
 
+  # A crash report names the turn and nothing said in it or handed to its CLI.
+  @impl true
+  def format_status(status) when is_map(status),
+    do: status |> Map.replace_lazy(:state, &printable/1) |> Map.replace(:message, :private)
+
+  defp printable(%{r: r, c: c}),
+    do: r |> Map.take([:task_id, :turn_id]) |> Map.put(:agent, c.agent)
+
+  defp printable(_not_admitted), do: :waiting
+
   @impl true
   def handle_call({:admit, scope, c, request, program}, {caller, _}, {:waiting, caller, ref}) do
     Process.demonitor(ref, [:flush])
