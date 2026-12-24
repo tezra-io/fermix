@@ -348,10 +348,9 @@ one Code session sends another, recorded after the database commit that made
 the step: `waiting`, `read`, `answered` or `returned`. It carries the opaque
 message ID, the two sessions' IDs, the kind (`message`, `answer` or `notice`),
 how many messages were sent up to it without a word from the owner (`depth`)
-and, as its measurement,
-`waited_ms`, the time since it was written. Each is a self-closing Opik point,
-since a message can wait longer than the turn that sent it runs. Its words,
-the titles and the projects never leave the database.
+and, as its measurement, `waited_ms`, the time since it was written. Each is a
+self-closing Opik point, since a message can wait longer than the turn that
+sent it runs. Its words, the titles and the projects never leave the database.
 
 A Code session's agent can call two tools of Fermix's, `list_sessions` and
 `message_session`. Each call is one `[:fermix, :tool, :exec]` event under the
