@@ -1042,6 +1042,11 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert [%{"type" => "user"} = sent] = lines(ctx, "next")
     turn = Segments.reference(id, sent["uuid"])
     assert [%{"text" => "And the tax", "turn_ref" => ^turn}] = live_items(ctx, id)
+
+    # At rest it refused the messages of other Claude Code sessions, and said
+    # so with no word that woke it.
+    told = for line <- lines(ctx, "settings"), do: line["request"]["settings"]
+    assert told == [%{"crossSessionInbound" => "refuse"}, %{"crossSessionInbound" => "accept"}]
     stop(ctx, receipt)
   end
 

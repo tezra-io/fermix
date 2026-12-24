@@ -3,6 +3,23 @@ defmodule FermixCoding.ClaudeTest do
   alias FermixCoding.Claude
   alias FermixCoding.Driver
 
+  # What a session's CLI is told as it comes to rest, and before the next
+  # message of one that rested.
+  @refusing {:write,
+             %{
+               "request" => %{
+                 "subtype" => "apply_flag_settings",
+                 "settings" => %{"crossSessionInbound" => "refuse"}
+               }
+             }}
+  @accepting {:write,
+              %{
+                "request" => %{
+                  "subtype" => "apply_flag_settings",
+                  "settings" => %{"crossSessionInbound" => "accept"}
+                }
+              }}
+
   defp opened(mode, spec \\ %{}, open \\ %{}) do
     id = Driver.uuid()
 
@@ -356,7 +373,7 @@ defmodule FermixCoding.ClaudeTest do
     refute inspect(actions) =~ "hidden"
     refute inspect(actions) =~ "source"
 
-    assert {:ok, _, [{:event, %{"type" => "result", "outcome" => "completed"}}]} =
+    assert {:ok, _, [{:event, %{"type" => "result", "outcome" => "completed"}}, @refusing]} =
              Claude.native(
                s,
                %{
@@ -604,7 +621,8 @@ defmodule FermixCoding.ClaudeTest do
             [
               {:event,
                %{"kind" => "usage", "scope" => "turn", "output" => 42, "reasoning" => 20}},
-              {:event, %{"type" => "result"}}
+              {:event, %{"type" => "result"}},
+              @refusing
             ]} = Claude.native(s, event)
   end
 
@@ -1297,7 +1315,8 @@ defmodule FermixCoding.ClaudeTest do
     assert {:ok, %{stage: :idle},
             [
               {:event, %{"kind" => "usage", "input" => 20, "output" => 34}},
-              {:event, %{"type" => "result", "outcome" => "completed", "idle" => true}}
+              {:event, %{"type" => "result", "outcome" => "completed", "idle" => true}},
+              @refusing
             ]} = Claude.native(s, answered(id, 4))
   end
 
@@ -1308,12 +1327,14 @@ defmodule FermixCoding.ClaudeTest do
              Claude.native(s, answered(id, 30, %{"queued_turn_count" => 1}))
 
     assert {:ok, s, []} = Claude.native(s, follow_up(id))
-    assert {:ok, %{stage: :idle}, [_, {:event, _}]} = Claude.native(s, answered(id, 4))
+    assert {:ok, %{stage: :idle}, [_, {:event, _}, @refusing]} = Claude.native(s, answered(id, 4))
 
     {s, id} = running()
     assert {:ok, s, []} = Claude.native(s, helper(id, "h1"))
     assert {:ok, s, []} = Claude.native(s, reported(id, "h1"))
-    assert {:ok, %{stage: :idle}, [_, {:event, _}]} = Claude.native(s, answered(id, 30))
+
+    assert {:ok, %{stage: :idle}, [_, {:event, _}, @refusing]} =
+             Claude.native(s, answered(id, 30))
   end
 
   test "a helper can ask, and be answered, while the turn waits on it" do
@@ -1605,7 +1626,8 @@ defmodule FermixCoding.ClaudeTest do
       assert {:ok, %{stage: :idle},
               [
                 {:event, %{"kind" => "usage", "output" => 34}},
-                {:event, %{"type" => "result", "outcome" => "completed", "idle" => true}}
+                {:event, %{"type" => "result", "outcome" => "completed", "idle" => true}},
+                @refusing
               ]} = Claude.native(s, answered(id, 4))
     end
   end
@@ -1651,16 +1673,77 @@ defmodule FermixCoding.ClaudeTest do
     {s, id} = running()
 
     assert {:ok, %{stage: :idle} = idle,
-            [_, {:event, %{"type" => "result", "outcome" => "completed", "idle" => true}}]} =
+            [
+              _,
+              {:event, %{"type" => "result", "outcome" => "completed", "idle" => true}},
+              @refusing
+            ]} =
              Claude.native(s, answered(id, 30))
 
-    assert {:ok, %{stage: :sent} = next, [{:write, %{"type" => "user", "uuid" => turn}}]} =
+    assert {:ok, %{stage: :sent} = next,
+            [@accepting, {:write, %{"type" => "user", "uuid" => turn}}]} =
              Claude.control(idle, %{"type" => "send", "text" => "Again"})
 
     assert turn != s.turn
 
     assert {:ok, %{usage: nil, held: 0}, [{:event, %{"native_turn" => ^turn}}]} =
              Claude.native(next, follow_up(id))
+  end
+
+  test "a session at rest refuses other sessions' messages, and takes them again for its next turn" do
+    {s, id} = running()
+
+    assert {:ok, idle, [_, {:event, %{"idle" => true}}, {:write, refusing}]} =
+             Claude.native(s, answered(id, 30))
+
+    assert %{
+             "type" => "control_request",
+             "request_id" => key,
+             "request" => %{
+               "subtype" => "apply_flag_settings",
+               "settings" => %{"crossSessionInbound" => "refuse"}
+             }
+           } = refusing
+
+    # A session at rest that says anything is unloaded, so neither answer is
+    # the engine's to hear, and neither ends or wakes it.
+    for answer <- [renamed(key, "success"), renamed(key, "error")],
+        do: assert({:ok, ^idle, []} = Claude.native(idle, answer))
+
+    assert {:ok, %{stage: :sent} = next, [{:write, accepting}, {:write, %{"type" => "user"}}]} =
+             Claude.control(idle, %{"type" => "send", "text" => "Again"})
+
+    assert %{
+             "request_id" => again,
+             "request" => %{
+               "subtype" => "apply_flag_settings",
+               "settings" => %{"crossSessionInbound" => "accept"}
+             }
+           } = accepting
+
+    assert again != key
+
+    # An answer that comes as late as the next turn changes nothing there.
+    for answer <- [renamed(key, "error"), renamed(again, "error")],
+        do: assert({:ok, ^next, []} = Claude.native(next, answer))
+
+    assert {:ok, next, [{:event, %{"type" => "started"}}]} = Claude.native(next, follow_up(id))
+    assert {:ok, ^next, []} = Claude.native(next, renamed(again, "success"))
+  end
+
+  test "only a session that comes to rest is told to refuse, and only one that rested to accept" do
+    # A launch already says that a session takes them as it opens.
+    {s, _id, init} = opened("manual")
+    assert {:ok, s, _} = Claude.native(s, init)
+
+    assert {:ok, _, [{:write, %{"type" => "user"}}]} =
+             Claude.control(s, %{"type" => "send", "text" => "Go"})
+
+    {s, id} = running()
+    queued = answered(id, 30, %{"queued_turn_count" => 1})
+    assert {:ok, %{stage: :held}, [{:after, _, _}]} = Claude.native(s, queued)
+    assert {:ok, stopping, _} = Claude.control(s, %{"type" => "interrupt"})
+    assert {:ok, %{stage: :done}, [_, {:event, _}]} = Claude.native(stopping, answered(id, 30))
   end
 
   # A new session opened with the name `title`, its first message sent.
@@ -1697,13 +1780,13 @@ defmodule FermixCoding.ClaudeTest do
     assert {:ok, s, [{:event, %{"type" => "started"}}]} = Claude.native(s, follow_up(id))
     assert {:ok, s, []} = Claude.native(s, renamed(key, "success"))
 
-    assert {:ok, %{stage: :idle} = idle, [_, {:event, %{"idle" => true} = result}]} =
+    assert {:ok, %{stage: :idle} = idle, [_, {:event, %{"idle" => true} = result}, @refusing]} =
              Claude.native(s, answered(id, 30))
 
     refute Map.has_key?(result, "name")
 
     # The name goes once: the next message goes alone.
-    assert {:ok, _, [{:write, %{"type" => "user"}}]} =
+    assert {:ok, _, [@accepting, {:write, %{"type" => "user"}}]} =
              Claude.control(idle, %{"type" => "send", "text" => "Again"})
   end
 
@@ -1718,7 +1801,7 @@ defmodule FermixCoding.ClaudeTest do
             ]} =
              Claude.native(s, renamed(key, "error"))
 
-    assert {:ok, %{stage: :idle}, [_, {:event, %{"idle" => true}}]} =
+    assert {:ok, %{stage: :idle}, [_, {:event, %{"idle" => true}}, @refusing]} =
              Claude.native(s, answered(id, 30))
   end
 
@@ -1767,9 +1850,11 @@ defmodule FermixCoding.ClaudeTest do
     {s, id, key} = titling("Check the totals")
     # No title is an answer like any other: nothing for the engine to hear.
     assert {:ok, s, []} = Claude.native(s, untitled(key))
-    assert {:ok, idle, [_, {:event, %{"idle" => true}}]} = Claude.native(s, answered(id, 30))
 
-    assert {:ok, _, [{:write, %{"type" => "user"}}]} =
+    assert {:ok, idle, [_, {:event, %{"idle" => true}}, @refusing]} =
+             Claude.native(s, answered(id, 30))
+
+    assert {:ok, _, [@accepting, {:write, %{"type" => "user"}}]} =
              Claude.control(idle, %{"type" => "send", "text" => "Again"})
   end
 
@@ -1782,7 +1867,7 @@ defmodule FermixCoding.ClaudeTest do
   test "a title still being made keeps the session loaded, and its answer is taken at rest" do
     {s, id, key} = titling("Check the totals")
 
-    assert {:ok, %{stage: :idle} = idle, [_, {:event, %{"idle" => true} = result}]} =
+    assert {:ok, %{stage: :idle} = idle, [_, {:event, %{"idle" => true} = result}, @refusing]} =
              Claude.native(s, answered(id, 30))
 
     refute Map.has_key?(result, "name")
@@ -1792,7 +1877,7 @@ defmodule FermixCoding.ClaudeTest do
     for {answer, heard} <- [{untitled(key), []}, {renamed(key, "error"), [@title_refused]}] do
       assert {:ok, %{stage: :idle} = rested, ^heard} = Claude.native(idle, answer)
 
-      assert {:ok, %{stage: :sent}, [{:write, %{"type" => "user"}}]} =
+      assert {:ok, %{stage: :sent}, [@accepting, {:write, %{"type" => "user"}}]} =
                Claude.control(rested, %{"type" => "send", "text" => "Again"})
     end
   end
@@ -1801,7 +1886,7 @@ defmodule FermixCoding.ClaudeTest do
     {s, id, key} = titling("Check the totals")
     assert {:ok, idle, _} = Claude.native(s, answered(id, 30))
 
-    assert {:ok, next, [{:write, %{"type" => "user"}}]} =
+    assert {:ok, next, [@accepting, {:write, %{"type" => "user"}}]} =
              Claude.control(idle, %{"type" => "send", "text" => "Again"})
 
     assert {:ok, next, [{:event, %{"type" => "started"}}]} = Claude.native(next, follow_up(id))
@@ -1890,7 +1975,7 @@ defmodule FermixCoding.ClaudeTest do
 
   test "a retained session that starts a turn of its own is refused" do
     {s, id} = running()
-    assert {:ok, idle, [_, {:event, _}]} = Claude.native(s, answered(id, 30))
+    assert {:ok, idle, [_, {:event, _}, @refusing]} = Claude.native(s, answered(id, 30))
 
     for {frame, detail} <- [
           {follow_up(id), "init in stage idle"},
@@ -1939,7 +2024,8 @@ defmodule FermixCoding.ClaudeTest do
     assert {:ok, %{stage: :idle},
             [
               {:event, %{"kind" => "usage", "input" => 20, "output" => 7}},
-              {:event, %{"type" => "result", "outcome" => "completed", "idle" => true}}
+              {:event, %{"type" => "result", "outcome" => "completed", "idle" => true}},
+              @refusing
             ]} = Claude.native(s, answered(id, 4))
   end
 
@@ -1970,7 +2056,8 @@ defmodule FermixCoding.ClaudeTest do
 
       assert {:ok, s, [{:event, %{"type" => "started"}}]} = Claude.native(s, follow_up(id))
 
-      assert {:ok, %{stage: :idle}, [{:event, %{"output" => 7}}, {:event, %{"idle" => true}}]} =
+      assert {:ok, %{stage: :idle},
+              [{:event, %{"output" => 7}}, {:event, %{"idle" => true}}, @refusing]} =
                Claude.native(s, answered(id, 4))
     end
   end

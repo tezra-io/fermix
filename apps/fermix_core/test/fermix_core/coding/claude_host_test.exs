@@ -185,10 +185,13 @@ defmodule FermixCore.Coding.ClaudeHostTest do
     """
   end
 
+  # A session at work takes a message from another of the owner's Claude Code
+  # sessions, whatever the CLI's own settings say of a headless one.
   test "a launch says Ultracode on or off wherever Claude Code offers it, and nothing elsewhere" do
-    assert settings(true) == [%{"ultracode" => true}]
-    assert settings(false) == [%{"ultracode" => false}]
-    assert settings(nil) == []
+    open = %{"crossSessionInbound" => "accept"}
+    assert settings(true) == [Map.put(open, "ultracode", true)]
+    assert settings(false) == [Map.put(open, "ultracode", false)]
+    assert settings(nil) == [open]
   end
 
   defp settings(position) do

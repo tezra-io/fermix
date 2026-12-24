@@ -1056,7 +1056,8 @@ defmodule FermixCore.Coding.OptionsTest do
       expected = if is_nil(sent), do: shown, else: sent
       assert {:ok, plan, _host, _login} = claude_prepare(ctx, s, sent)
       assert plan.ultracode == expected
-      assert ~s({"ultracode":#{expected}}) in plan.argv
+      [_flag, settings | _] = Enum.drop_while(plan.argv, &(&1 != "--settings"))
+      assert %{"ultracode" => ^expected} = Jason.decode!(settings)
     end
   end
 
@@ -1069,7 +1070,7 @@ defmodule FermixCore.Coding.OptionsTest do
     end
 
     assert {:ok, plan, _host, _login} = claude_prepare(ctx, ctx.scope, nil)
-    refute "--settings" in plan.argv
+    refute Enum.any?(plan.argv, &(&1 =~ "ultracode"))
   end
 
   test "a changed answer about the switch makes earlier options stale", ctx do

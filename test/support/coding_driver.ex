@@ -159,7 +159,7 @@ defmodule FermixTestSupport.CodingDriver do
       claim = Map.put(task, :action, request["intent"])
       named? = Live.cli_name(claim, request["text"] || "") != %{}
       lines = Enum.map(steps, &line(vendor, &1, task.cwd, named?))
-      script = Enum.join(["set -eu", history(history, task.cwd) | lines], "\n")
+      script = Enum.join(["set -eu", history(history, task.cwd), take(vendor) | lines], "\n")
 
       if byte_size(script) > @longest_argument,
         do: raise(ArgumentError, "Linux cannot start this script; print long text with :long")
@@ -187,6 +187,25 @@ defmodule FermixTestSupport.CodingDriver do
     """
   end
 
+  # How a scripted CLI reads the driver's next line. Claude Code takes a change
+  # of its session's settings at any time and says so, at rest too, so no
+  # script waits for one: each is kept in `settings` of the checkout.
+  defp take("codex"), do: "take() { IFS= read -r line; }"
+
+  defp take("claude") do
+    ~S"""
+    take() {
+      IFS= read -r line
+      while case "$line" in *'"subtype":"apply_flag_settings"'*) :;; *) false;; esac; do
+        printf '%s\n' "$line" >> settings
+        asked=$(printf '%s' "$line" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
+        printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s"}}\n' "$asked"
+        IFS= read -r line
+      done
+    }
+    """
+  end
+
   defp native("claude"),
     do: %{driver: "claude", resume_claim: true, steer: true, session_id: @session}
 
@@ -208,7 +227,7 @@ defmodule FermixTestSupport.CodingDriver do
     do: "exit #{code}"
 
   defp step(_vendor, {:read, name}, _cwd),
-    do: ~s(IFS= read -r line; history "$line"; printf '%s\\n' "$line" >> #{name})
+    do: ~s(take; history "$line"; printf '%s\\n' "$line" >> #{name})
 
   defp step("claude", {:lifecycle, state}, _cwd) when is_binary(state) do
     frame = %{type: "command_lifecycle", session_id: @session, command_uuid: "%s", state: state}

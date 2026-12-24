@@ -681,12 +681,10 @@ defmodule FermixCore.Coding.ExecutionTest do
 
   # The CLI stays loaded after its result, as Claude Code does, until
   # Fermix unloads it.
-  defp kept_claude_script do
-    claude_script() <>
-      ~S"""
-      IFS= read -r next || exit 0
-      """
-  end
+  # A CLI at rest, which takes what it is told until its input closes.
+  @at_rest "while IFS= read -r next; do :; done\n"
+
+  defp kept_claude_script, do: claude_script() <> @at_rest
 
   # A listed Claude session whose CLI offers Ultracode, in effect or not as
   # `reported` says, its launches' arguments kept in `launched`.
@@ -747,7 +745,7 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     assert {:ok, _} = ultracode_turn(s, id, Map.put(continue, "ultracode", true))
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
-    assert ~s({"ultracode":true}) in launched(ctx)
+    assert stated(ctx)["ultracode"] == true
     pid = loaded_owner(ctx, s, id)
     assert shown.(s) == true and shown.(desktop) == true
 
@@ -762,7 +760,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:ok, _} = ultracode_turn(s, id, Map.put(continue, "ultracode", false))
     assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
-    assert ~s({"ultracode":false}) in launched(ctx)
+    assert stated(ctx)["ultracode"] == false
     refute loaded_owner(ctx, s, id) == pid
     assert shown.(s) == false and shown.(desktop) == false
     assert length(read_requests(ctx.project, "sent")) == 3
@@ -797,7 +795,7 @@ defmodule FermixCore.Coding.ExecutionTest do
 
       assert {:ok, _} = Task.await(next, 60_000)
       assert_receive {:coding_activity, _, ^id, :completed}, 15_000
-      assert ~s({"ultracode":true}) in launched(ctx)
+      assert stated(ctx)["ultracode"] == true
     end
   end
 
@@ -937,7 +935,9 @@ defmodule FermixCore.Coding.ExecutionTest do
     # The scripted CLI answers under the source's ID, so the turn itself
     # fails; what the fork was launched with and keeps is what counts here.
     assert_receive {:coding_activity, _, ^fork, :failed}, 15_000
-    assert "--fork-session" in launched(ctx) and ~s({"ultracode":true}) in launched(ctx)
+
+    assert "--fork-session" in launched(ctx) and stated(ctx)["ultracode"] == true
+
     assert claude_options(s, detail(s, fork))["ultracode"] == true
   end
 
@@ -1888,7 +1888,7 @@ defmodule FermixCore.Coding.ExecutionTest do
   test "a Send with a file Claude must read unloads its kept session and loads it with the rule",
        ctx do
     {dir, files} = attaching(ctx, %{"notes_02" => {"notes.txt", "remember"}})
-    script = claude_script(~S(printf '%s\n' "$@" > launched)) <> "IFS= read -r next\n"
+    script = claude_script(~S(printf '%s\n' "$@" > launched)) <> @at_rest
     {s, id} = claude_resume(ctx, "sole", files, %{}, script)
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
     assert [{pid, _}] = Registry.lookup(ctx.opts[:active], {s.home, s.executor_id, s.owner, id})
@@ -1920,6 +1920,12 @@ defmodule FermixCore.Coding.ExecutionTest do
   # Every argument the scripted CLI's latest launch was started with.
   defp launched(ctx),
     do: ctx.project |> Path.join("launched") |> File.read!() |> String.split("\n", trim: true)
+
+  # The settings it was started with.
+  defp stated(ctx) do
+    [_flag, json | _] = ctx |> launched() |> Enum.drop_while(&(&1 != "--settings"))
+    Jason.decode!(json)
+  end
 
   @tag :own_worker
   test "a file the turn cannot take starts nothing, keeps no copy and says which and why", ctx do

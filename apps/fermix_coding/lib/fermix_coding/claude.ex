@@ -198,7 +198,22 @@ defmodule FermixCoding.Claude do
   defp next_turn(s), do: s
 
   defp sent(%{own_turn: :running} = s, user), do: {:ok, %{s | prompt: user}, []}
+
+  defp sent(%{stage: :idle} = s, user),
+    do: named(%{s | stage: :sent}, [inbound("accept"), {:write, user}])
+
   defp sent(s, user), do: named(%{s | stage: :sent}, [{:write, user}])
+
+  # Whether Claude Code lets the owner's other Claude Code sessions message
+  # this one, as its own setting has it. At rest one would start a turn Fermix
+  # has not admitted, so the CLI refuses it and tells its sender. A launch says
+  # `accept` (`ClaudeHost.plan/4`). The answer is nobody's to wait for: a CLI
+  # that refuses the change is as it was, and a turn that starts at rest is
+  # refused all the same.
+  defp inbound(policy) do
+    settings = %{"settings" => %{"crossSessionInbound" => policy}}
+    request(Driver.token(), "apply_flag_settings", settings)
+  end
 
   # A name the engine gives (`title`) becomes the session's own. Words to
   # title it from (`title_from`) ask Claude Code to make a title and keep it
@@ -658,7 +673,8 @@ defmodule FermixCoding.Claude do
 
   defp rest(s, usage) do
     done = {:event, %{"type" => "result", "outcome" => "completed", "idle" => true}}
-    {:ok, %{s | stage: :idle, calls: %{}}, counts(added(s.usage, usage)) ++ [done]}
+    ended = counts(added(s.usage, usage)) ++ [done, inbound("refuse")]
+    {:ok, %{s | stage: :idle, calls: %{}}, ended}
   end
 
   # A task past the bound is never seen to end, so the session never rests.

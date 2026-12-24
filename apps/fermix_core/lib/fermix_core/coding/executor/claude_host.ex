@@ -290,7 +290,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
         flag("--model", selected.model) ++
         flag("--effort", selected.effort) ++
         flag("--permission-mode", selected.permissions["mode"]) ++
-        flag("--settings", switched(selected[:ultracode])) ++
+        flag("--settings", settings(selected[:ultracode])) ++
         flag("--append-system-prompt", SessionNote.claude())
 
     with {:ok, cli} <- Native.plan("claude", host.binary, args, opts) do
@@ -317,10 +317,16 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
 
   defp session(_, id), do: ["--session-id", id]
 
-  # The Ultracode position a launch states, on or off, so the CLI's own
-  # settings never decide it; nil says nothing where the CLI has no switch.
-  defp switched(nil), do: nil
-  defp switched(on) when is_boolean(on), do: Jason.encode!(%{ultracode: on})
+  # What a launch states for its session, so the CLI's own settings never
+  # decide it: that the session takes messages from the owner's other Claude
+  # Code sessions while it works, which the driver takes back while it rests
+  # (`FermixCoding.Claude`), and the Ultracode position, on or off. Nil says
+  # nothing of the last where the CLI has no switch.
+  defp settings(ultracode),
+    do: Jason.encode!(Map.merge(%{crossSessionInbound: "accept"}, switched(ultracode)))
+
+  defp switched(nil), do: %{}
+  defp switched(on) when is_boolean(on), do: %{ultracode: on}
 
   defp flag(_, nil), do: []
   defp flag(name, value) when is_binary(value) and value != "", do: [name, value]
