@@ -26,7 +26,9 @@ defmodule FermixCore.Coding.Executor.SessionDoor do
   @key_bytes 32
   @num_acceptors 2
   @num_connections 64
-  @read_timeout_ms 60_000
+  # Longer than an HTTP client commonly keeps an unused connection (90 s), so
+  # that no call goes out on one that closes under it.
+  @read_timeout_ms 120_000
   @http_1_options [
     max_request_line_length: 2_048,
     max_header_length: 8_192,

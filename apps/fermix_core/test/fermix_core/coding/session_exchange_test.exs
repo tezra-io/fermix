@@ -364,8 +364,11 @@ defmodule FermixCore.Coding.SessionExchangeTest do
       next_turn(ctx, "orchard", sends("Look at the harbour", "Is the hull done?") ++ ends())
       next_turn(ctx, "orchard", ends("Then I go on."))
       working(ctx, boats)
+      TelemetryCapture.attach([[:fermix, :code, :message]], from_task: apples, state: "waiting")
       continue(ctx, apples)
       assert_receive {:coding_activity, _, ^apples, :completed}, @turn_ms
+      # Written, then handed over and refused, while that turn still runs.
+      for _step <- 1..2, do: assert_receive({:telemetry, _, _, %{to_task: ^boats}}, @turn_ms)
       CodingDriver.open_gate(asked)
 
       for id <- [boats, boats, apples],

@@ -56,6 +56,18 @@ defmodule FermixCore.Coding.SessionToolsTest do
     for spec <- [list, message], do: assert(spec.description != "")
   end
 
+  # A call lost on its way back can have been written, and is not sent twice.
+  test "a call that came to no answer says what the agent may do next" do
+    assert {lost, true} = SessionTools.failed("message_session", :outcome_unknown)
+    assert lost =~ "Do not send it again"
+
+    assert {"Nothing was done" <> _, true} =
+             SessionTools.failed("list_sessions", :outcome_unknown)
+
+    assert {over, true} = SessionTools.failed("message_session", :inactive)
+    assert over =~ "stopping or over"
+  end
+
   describe "list_sessions" do
     test "tells of the other sessions what an agent needs to choose one", ctx do
       git = %{branch: "calm-water", commit: "abc1234", changed: 0, worktree: nil}
