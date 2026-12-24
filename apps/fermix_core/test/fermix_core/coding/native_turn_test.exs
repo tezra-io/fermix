@@ -10,6 +10,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.Options
+  alias FermixCore.Coding.Executor.SessionDoor
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
@@ -180,13 +181,13 @@ defmodule FermixCore.Coding.NativeTurnTest do
   end
 
   # A scripted turn's launch. Its Claude Code keeps a transcript.
-  defp scripted(ctx, agent, steps, extra \\ %{}),
+  defp scripted(ctx, agent, steps, extra),
     do: CodingDriver.provider(agent, steps, Map.put(extra, :history, ctx.history))
 
   # Starts a turn for `agent` whose CLI is `steps` with the prompt `text`;
   # returns its receipt.
-  defp start(ctx, agent, steps, text \\ "Check the totals") do
-    s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, scripted(ctx, agent, steps))}
+  defp start(ctx, agent, steps, text \\ "Check the totals", extra \\ %{}) do
+    s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :prepare, scripted(ctx, agent, steps, extra))}
 
     assert {:ok, %{"folders" => [%{"folder_id" => folder, "revision" => rev}]}} =
              Service.call(s, request(s, "folders"))
@@ -655,6 +656,84 @@ defmodule FermixCore.Coding.NativeTurnTest do
     id = receipt["task_id"]
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
     assert %{"last_result" => "completed", "observed_model" => "fixture-safer"} = detail(ctx, id)
+  end
+
+  # The engine's half of a tool call and the driver's, together.
+  test "Claude reads the engine's answer to a tool it calls in the turn that called it", ctx do
+    message = %{
+      "jsonrpc" => "2.0",
+      "id" => 3,
+      "method" => "tools/call",
+      "params" => %{"name" => "list_sessions", "arguments" => %{}}
+    }
+
+    ask = %{"subtype" => "mcp_message", "server_name" => "fermix_sessions", "message" => message}
+
+    steps = [
+      :handshake,
+      :started,
+      {:frame, %{"type" => "control_request", "request_id" => "m-1", "request" => ask}},
+      {:read, "answers"},
+      {:frame, claude_result()},
+      {:read, "next"}
+    ]
+
+    id = start(ctx, "claude", steps, "Who else works?", %{session_tools: true})["task_id"]
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert [%{"response" => %{"request_id" => "m-1", "response" => said}}] = lines(ctx, "answers")
+    assert %{"mcp_response" => %{"id" => 3, "result" => %{"content" => [text]} = result}} = said
+    refute result["isError"]
+    assert Jason.decode!(text["text"]) == %{"sessions" => []}
+  end
+
+  # Codex keeps what it was opened with for as long as it runs, so the key it
+  # got with its first turn is the one its next turn calls with.
+  test "Codex calls the engine with one key through every turn of its process", ctx do
+    start_supervised!({SessionDoor, name: nil, registry: ctx.s.opts[:registry]})
+    over = Path.join(ctx.project, "over")
+    {_out, 0} = System.cmd("mkfifo", [over])
+
+    steps = [
+      :handshake,
+      :started,
+      {:frame, done("turn-A")},
+      {:read, "next"},
+      {:frame, %{"id" => 5, "result" => %{"turn" => %{"id" => "turn-B"}}}},
+      {:gate, "over"},
+      {:frame, done("turn-B")},
+      {:read, "end"}
+    ]
+
+    id = start(ctx, "codex", steps, "Who else works?", %{session_tools: true})["task_id"]
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    {pid, _} = owner(ctx, id)
+    assert %{rest: {:idle, _}} = :sys.get_state(pid)
+
+    assert [%{"params" => %{"config" => config}}] = lines(ctx, "sessions")
+    assert %{"mcp_servers.fermix_sessions" => %{"url" => url, "http_headers" => key}} = config
+    ask = %{jsonrpc: "2.0", id: 1, method: "tools/call", params: %{name: "list_sessions"}}
+
+    call = fn ->
+      assert %{status: 200, body: body} = Req.post!(url, json: ask, headers: key, retry: false)
+      body["result"]
+    end
+
+    assert %{"isError" => true} = call.()
+    assert_receive {:coding_activity, _, ^id, :running}
+
+    fields = %{
+      "intent" => "continue",
+      "task_id" => id,
+      "text" => "And now",
+      "expected_rev" => detail(ctx, id)["revision"]
+    }
+
+    assert {:ok, _} = turn(ctx, "codex", steps, fields)
+    assert_receive {:coding_activity, _, ^id, :running}, 15_000
+    assert %{"isError" => false} = call.()
+    CodingDriver.open_gate(over)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert [_one_launch] = lines(ctx, "sessions")
   end
 
   defp steer(ctx, receipt, text) do
