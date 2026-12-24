@@ -62,7 +62,12 @@ defmodule FermixCore.Coding.DeliveryTest do
     log =
       capture_log(fn ->
         delivery = delivery(ctx, {:error, {:store_unavailable, :invented}})
-        for _look <- 1..3, do: assert(%{timer: timer} = looks(delivery)) && is_reference(timer)
+
+        for _look <- 1..3 do
+          %{timer: timer} = looks(delivery)
+          assert is_reference(timer)
+        end
+
         Agent.update(delivery.answer, fn _ -> {:ok, []} end)
         for _look <- 1..2, do: looks(delivery)
       end)

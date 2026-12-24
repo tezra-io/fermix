@@ -671,7 +671,7 @@ defmodule FermixCore.Coding.SessionExchangeTest do
     assert_receive {:coding_activity, _, ^boats, :interrupted}, @turn_ms
 
     # However often the delivery looks, that session rests.
-    looks(delivery)
+    looks(delivery, :waits)
     assert %{standing: {:waits, "owner_stop"}} = next(ctx, boats)
     assert %{"activity" => "idle"} = row(ctx, boats)
     continue(ctx, boats, "Now go on")
@@ -684,11 +684,19 @@ defmodule FermixCore.Coding.SessionExchangeTest do
     assert List.last(given(ctx, "orchard", "prompts")) == {"answer", "The hull is done."}
   end
 
-  # The delivery looks once more, and what it tried has come to its end.
-  defp looks(delivery) do
+  # The delivery looks once more, and what it then tried has come to `came`. A
+  # look or a try that was under way before is none of that.
+  defp looks(delivery, came) do
     1 = :erlang.trace(delivery, true, [:receive])
+    %{look: before, jobs: jobs} = :sys.get_state(delivery)
     send(delivery, :look)
-    assert_receive {:trace, ^delivery, :receive, {_ref, :waits}}, @turn_ms
+
+    assert_receive {:trace, ^delivery, :receive, {look, {:ok, [_ | _]}}} when look != before,
+                   @turn_ms
+
+    assert_receive {:trace, ^delivery, :receive, {job, ^came}} when not is_map_key(jobs, job),
+                   @turn_ms
+
     1 = :erlang.trace(delivery, false, [:receive])
   end
 
