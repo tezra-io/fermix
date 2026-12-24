@@ -732,9 +732,13 @@ defmodule FermixCore.Coding.ServiceTest do
 
     assert {:ok, %{"rows" => []}} = changes(anew, moved["change_cursor"])
 
-    # Twenty-one moves of fifty rows are more than the 1,024 places kept.
-    natives = for n <- 1..50, do: "thread#{n}"
-    for n <- 1..21, do: retitled(ctx, s, "Pear #{n}", natives)
+    # Twenty-one moves of fifty rows are more than the 1,024 places kept, in
+    # one call: read in one by one, they take a minute on a busy machine.
+    retitled(ctx, s, "Pear", for(n <- 1..50, do: "thread#{n}"))
+    {:ok, db} = Exqlite.Sqlite3.open(:sys.get_state(ctx.store).path, mode: :readwrite)
+    move = "UPDATE coding_tasks SET revision=revision+1;"
+    assert :ok = Exqlite.Sqlite3.execute(db, String.duplicate(move, 21))
+    :ok = Exqlite.Sqlite3.close(db)
     assert {:error, :stale_page} = changes(anew, cursor)
     {last, _} = open(restarted(ctx), ctx.identity)
     assert {:error, :stale_page} = changes(last, cursor)
