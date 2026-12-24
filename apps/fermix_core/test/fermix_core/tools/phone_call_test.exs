@@ -670,7 +670,11 @@ defmodule FermixCore.Tools.PhoneCallTest do
     test "no number or brief reaches the exec metadata", ctx do
       PhoneCall.execute(start_args(), owner_turn(ctx))
       assert_receive {:telemetry, [:fermix, :tool, :exec], _m, meta}
-      refute inspect(Map.drop(meta, [:output, :input])) =~ "555"
+
+      # The session's id is this test's own, whose digits can hold any three.
+      printed = inspect(Map.drop(meta, [:output, :input, :session_id]))
+      refute printed =~ "555"
+      refute printed =~ "Calloway"
     end
   end
 
