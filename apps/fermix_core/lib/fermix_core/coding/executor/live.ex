@@ -25,6 +25,7 @@ defmodule FermixCore.Coding.Executor.Live do
   alias FermixCore.Coding.Executor.Execution
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Replies
+  alias FermixCore.Coding.Executor.SessionDoor
   alias FermixCore.Coding.Executor.SessionTools
   alias FermixCore.Coding.Executor.Spec
   alias FermixCore.Coding.Executor.Title
@@ -205,11 +206,23 @@ defmodule FermixCore.Coding.Executor.Live do
       when is_map(s) and is_binary(id) and is_binary(task) and is_binary(text),
       do: call(s, task, {:message, %{id: id, text: text}})
 
+  @doc """
+  The turn a tool call of session owner `pid` belongs to (`SessionTools`), for a
+  CLI that calls the engine's own listener (`SessionDoor`). A session kept
+  loaded runs none, so its last turn's is over.
+  """
+  @spec tool_turn(pid()) :: {:ok, SessionTools.caller()} | {:error, term()}
+  def tool_turn(pid) when is_pid(pid), do: ask(pid, :tool_turn)
+
   defp call(s, id, op) do
     case Registry.lookup(registry(s), key(s, id)) do
-      [{pid, _}] -> GenServer.call(pid, op, 15_000)
+      [{pid, _}] -> ask(pid, op)
       [] -> {:error, :inactive}
     end
+  end
+
+  defp ask(pid, op) do
+    GenServer.call(pid, op, 15_000)
   catch
     :exit, {:timeout, _} -> {:error, :outcome_unknown}
     :exit, {_, {GenServer, :call, _}} -> {:error, :inactive}
@@ -304,6 +317,8 @@ defmodule FermixCore.Coding.Executor.Live do
       outcome: nil,
       reason: nil,
       said: nil,
+      # Whether the CLI is given the tools to reach the owner's other sessions.
+      tools: program[:session_tools] == true,
       # The tool calls being answered, by their task.
       calls: %{},
       # What the agent said since it read each message of another session.
@@ -445,9 +460,28 @@ defmodule FermixCore.Coding.Executor.Live do
       mode: s.c.mode
     }
 
-    case input(s, Map.merge(open, cli_name(s.c, s.prompt))) do
+    case input(s, open |> Map.merge(cli_name(s.c, s.prompt)) |> Map.merge(tools(s))) do
       :ok -> {:noreply, s}
       {:error, _} -> halt(s, "failed", "open_failed")
+    end
+  end
+
+  # How the session's CLI reaches the tools Fermix gives it (`SessionTools`):
+  # Claude Code calls them through its driver, Codex at the engine's own
+  # listener, with a key that is good while this process owns the session.
+  defp tools(%{tools: false}), do: %{}
+
+  defp tools(%{c: %{agent: "claude"}}),
+    do: %{tools: %{server: SessionTools.server(), tools: SessionTools.specs()}}
+
+  defp tools(s) do
+    case SessionDoor.admit(s.scope.opts) do
+      {:ok, door} ->
+        %{door: door}
+
+      :error ->
+        _ = without_tools(s, "Fermix's listener stopped")
+        %{}
     end
   end
 
@@ -472,6 +506,8 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   def handle_call(_, _, {:waiting, _, _} = state), do: {:reply, {:error, :inactive}, state}
+
+  def handle_call(:tool_turn, _, s), do: {:reply, {:ok, caller(s)}, s}
 
   def handle_call({:admit, scope, c, request, program}, _, %{rest: {:idle, _}} = s),
     do: follow(scope, c, request, program, s)
@@ -612,7 +648,7 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   def handle_info({:DOWN, ref, :process, _, _}, %{calls: calls} = s) when is_map_key(calls, ref),
-    do: {:noreply, tool_answered(s, ref, SessionTools.failed())}
+    do: {:noreply, tool_answered(s, ref, :outcome_unknown)}
 
   def handle_info({:command_host_data, ref, data}, %{stream: %{ref: ref}, outcome: nil} = s) do
     :ok = WorkerManager.ack(s.stream)
@@ -778,7 +814,7 @@ defmodule FermixCore.Coding.Executor.Live do
         SessionTools.call(caller, name, arguments)
       end)
 
-    {:ok, put_in(s.calls[job.ref], ref)}
+    {:ok, put_in(s.calls[job.ref], {ref, name})}
   end
 
   # Either CLI says so as it opens the session, before it is bound too.
@@ -1012,8 +1048,8 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   defp tool_answered(s, job, answer) do
-    {ref, calls} = Map.pop(s.calls, job)
-    {text, error} = if answer == :unknown, do: SessionTools.failed(), else: answer
+    {{ref, name}, calls} = Map.pop(s.calls, job)
+    {text, error} = if is_atom(answer), do: SessionTools.failed(name, answer), else: answer
     reply = %{type: "tool_answer", ref: ref, text: text, error: error}
 
     with false <- caller(s).over,

@@ -13,6 +13,7 @@ defmodule FermixCore.Coding.Executor.Options do
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.Permissions
   alias FermixCore.Coding.Executor.Provider
+  alias FermixCore.Coding.Executor.SessionDoor
   alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.ModelLabels
@@ -132,10 +133,19 @@ defmodule FermixCore.Coding.Executor.Options do
         mode_id: p["mode"] || p["sandbox"]
       }
 
-      with {:ok, plan} <- Provider.plan(t, info.host, selected, vendor_opts(s)),
-           do: {:ok, plan, info.host, info.login}
+      tools = session_tools?(t, s)
+      opts = Keyword.put(vendor_opts(s), :session_tools, tools)
+
+      with {:ok, plan} <- Provider.plan(t, info.host, selected, opts),
+           do: {:ok, Map.put(plan, :session_tools, tools), info.host, info.login}
     end
   end
+
+  # Whether the session is told of the tools that reach the owner's other ones,
+  # and opened with them (`Live`): decided once, so neither is without the other.
+  # Codex calls them at a listener of the engine's, which may be down.
+  defp session_tools?(%{agent: "claude"}, _s), do: true
+  defp session_tools?(%{agent: "codex"}, s), do: SessionDoor.open?(s.opts)
 
   # Claude Code resumes a session from its transcript: with none this computer
   # can confirm, nothing starts. Codex confirms a thread as it resumes it.

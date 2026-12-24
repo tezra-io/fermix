@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.AdmissionTest do
   alias FermixCore.Coding.Executor.AgentFacts
   alias FermixCore.Coding.Executor.Delivery
   alias FermixCore.Coding.Executor.RestartGuard
+  alias FermixCore.Coding.Executor.SessionDoor
   alias FermixCore.Coding.Executor.Supervisor, as: CodingSupervisor
   alias FermixCore.Coding.Store.Recovery
   alias FermixCore.Coding.Telemetry
@@ -124,8 +125,10 @@ defmodule FermixCore.Coding.AdmissionTest do
     refute match?({FermixCore.Coding.Executor.Index, :start_link, _}, index.start)
     # A Send takes a kept answer whether or not discovery runs.
     for owner <- [AccountCheck, AgentFacts], do: assert(owner in Enum.map(rest, & &1.id))
-    # What waited over a restart is handed over whether or not discovery runs.
-    assert Delivery in Enum.map(rest, & &1.id)
+    # What waited over a restart is handed over whether or not discovery runs,
+    # and only once a Codex session it starts would have its tools.
+    assert [SessionDoor, Delivery] =
+             for(%{id: id} <- rest, id in [Delivery, SessionDoor], do: id)
   end
 
   test "a supervised writer recovers a lost preset before the first admission", ctx do

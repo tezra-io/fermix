@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.OptionsTest do
   alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Options
+  alias FermixCore.Coding.Executor.SessionDoor
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
@@ -223,6 +224,9 @@ defmodule FermixCore.Coding.OptionsTest do
     refute "--resume" in plan.argv
     refute "--dangerously-skip-permissions" in plan.argv
     assert plan.expected_model == "actual"
+    # Its driver carries the calls, so nothing of the engine's need be up.
+    assert plan.session_tools
+    assert Enum.any?(plan.argv, &(&1 =~ "message_session"))
 
     assert {:error, :invalid_permission} =
              Options.prepare(
@@ -420,14 +424,20 @@ defmodule FermixCore.Coding.OptionsTest do
     attrs = %{"policy_revision" => view.policy_revision}
     assert {:error, :permission_required} = Options.prepare(t, attrs, ctx.scope)
 
-    assert {:ok, plan, _host, _login} =
-             Options.prepare(
-               t,
-               Map.put(attrs, "permission_id", hd(view.permissions).id),
-               ctx.scope
-             )
-
+    asked = Map.put(attrs, "permission_id", hd(view.permissions).id)
+    assert {:ok, plan, _host, _login} = Options.prepare(t, asked, ctx.scope)
     assert plan.driver == "codex"
+    # Codex reaches the owner's other sessions at a listener of the engine's:
+    # while none is up it is neither given the tools nor told of them.
+    assert plan.session_tools == false
+    refute plan[:note] && plan.note =~ "message_session"
+    registry = :"options_streams_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    start_supervised!({SessionDoor, name: nil, registry: registry})
+    served = %{ctx.scope | opts: Keyword.put(ctx.scope.opts, :registry, registry)}
+    assert {:ok, plan, _host, _login} = Options.prepare(t, asked, served)
+    assert plan.session_tools
+    assert plan.note =~ "message_session"
   end
 
   test "a session another app holds offers its choices for a fork, which keeps them", ctx do

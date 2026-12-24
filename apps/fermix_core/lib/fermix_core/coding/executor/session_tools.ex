@@ -126,9 +126,9 @@ defmodule FermixCore.Coding.Executor.SessionTools do
   def labels(%{repo: _} = scope), do: Projects.labels(scope)
   def labels(scope) when is_map(scope), do: {:ok, %{}}
 
-  @doc "The answer to a call that itself failed, or named no tool of Fermix's."
-  @spec failed() :: {String.t(), true}
-  def failed, do: {"Nothing was done: Fermix could not do this now.", true}
+  @doc "The answer to a call that came to none of its own, for `reason`."
+  @spec failed(String.t(), term()) :: {String.t(), true}
+  def failed(name, reason) when is_binary(name), do: {refusal(name, reason), true}
 
   defp answer(caller, "list_sessions", arguments) do
     with {:ok, ask} <- listing(arguments),
@@ -265,7 +265,7 @@ defmodule FermixCore.Coding.Executor.SessionTools do
     "Nothing was sent: several sessions have this title. Name one by its ID:\n" <> named
   end
 
-  defp refusal(_name, reason) when reason in [:turn_over],
+  defp refusal(_name, reason) when reason in [:turn_over, :inactive],
     do: "Nothing was done: this turn has yet to start, or is stopping or over."
 
   defp refusal(_name, :unknown_session),
@@ -310,6 +310,6 @@ defmodule FermixCore.Coding.Executor.SessionTools do
 
     if name == "message_session" and Protocol.uncertain?(reason),
       do: "Fermix could not tell whether this was sent. Do not send it again: tell the person.",
-      else: elem(failed(), 0)
+      else: "Nothing was done: Fermix could not do this now."
   end
 end

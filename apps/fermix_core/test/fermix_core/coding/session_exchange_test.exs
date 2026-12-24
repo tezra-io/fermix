@@ -11,6 +11,7 @@ defmodule FermixCore.Coding.SessionExchangeTest do
   alias FermixCoding.Wire
   alias FermixCore.Coding.Executor.Delivery
   alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Executor.SessionDoor
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Harness.MachineStore
@@ -83,7 +84,7 @@ defmodule FermixCore.Coding.SessionExchangeTest do
   end
 
   # The CLI of a folder's next turn is the next script the test gave it.
-  defp prepare({test, scripts}, task, _request, _opts) do
+  defp prepare({test, scripts}, task, _request, opts) do
     name = Path.basename(task.cwd)
 
     case Agent.get_and_update(scripts, &Map.pop_lazy(&1, name, fn -> [] end)) do
@@ -99,7 +100,8 @@ defmodule FermixCore.Coding.SessionExchangeTest do
         :ok = Agent.update(scripts, &Map.put(&1, name, rest))
         env = %{"LANG" => "C", "PATH" => "/usr/bin:/bin"}
         program = %{program: "/bin/sh", argv: ["-c", script], env: env, cwd: task.cwd}
-        {:ok, Map.merge(program, %{steer: true, interrupt: true, session_tools: true})}
+        tools = task.agent == "claude" or SessionDoor.open?(opts)
+        {:ok, Map.merge(program, %{steer: true, interrupt: true, session_tools: tools})}
     end
   end
 
@@ -149,7 +151,7 @@ defmodule FermixCore.Coding.SessionExchangeTest do
   end
 
   # A session of the folder, whose first turn has ended.
-  defp session(ctx, name) do
+  defp session(ctx, name, agent \\ "codex") do
     {:ok, %{"folders" => folders}} = Service.call(ctx.s, request(ctx.s, "folders"))
     %{"folder_id" => folder, "revision" => rev} = Enum.find(folders, &(&1["name"] == name))
     grant = request(ctx.s, "grant", %{"folder_id" => folder, "expected_rev" => rev})
@@ -159,7 +161,7 @@ defmodule FermixCore.Coding.SessionExchangeTest do
     turn = %{
       "text" => "Look at the #{name}",
       "intent" => "start",
-      "agent" => "codex",
+      "agent" => agent,
       "folder_id" => folder,
       "expected_rev" => 0
     }
@@ -556,6 +558,44 @@ defmodule FermixCore.Coding.SessionExchangeTest do
       for id <- [apples, boats, apples, apples],
           do: assert_receive({:coding_activity, _, ^id, :completed}, @turn_ms)
     end
+  end
+
+  # Codex takes a tool server only as an address: its driver is given one with
+  # the session's own key, and the calls come from Codex itself.
+  test "a Codex session calls the engine's listener for as long as it works", ctx do
+    start_supervised!({SessionDoor, [name: nil] ++ ctx.opts})
+    boats = session(ctx, "harbour")
+    apples = session(ctx, "orchard")
+    over = gate(ctx, "orchard", "over")
+    next_turn(ctx, "orchard", [{:gate, "over"} | ends("Asked.")])
+    working(ctx, apples)
+
+    assert %{"type" => "open", "door" => door} = List.last(heard(ctx, "orchard", "opens"))
+    assert %{"server" => "fermix_sessions", "url" => url, "token" => token} = door
+    refute Map.has_key?(List.last(heard(ctx, "orchard", "opens")), "tools")
+
+    arguments = %{session: boats, message: "Is the hull done?", reply: true}
+    asked = %{name: "message_session", arguments: arguments}
+    call = %{jsonrpc: "2.0", id: 1, method: "tools/call", params: asked}
+    post = fn -> Req.post!(url, json: call, auth: {:bearer, token}, retry: false) end
+    assert %{status: 200, body: %{"result" => %{"isError" => false}}} = post.()
+    assert %{text: "Is the hull done?", reply: true} = next(ctx, boats)
+    assert %{"waiting_for" => [%{"task_id" => ^boats}]} = row(ctx, apples)
+    CodingDriver.open_gate(over)
+    assert_receive {:coding_activity, _, ^apples, :completed}, @turn_ms
+    # The session's process may still be ending as its turn is told of.
+    assert match?(%{status: 401}, post.()) or
+             match?(%{body: %{"result" => %{"isError" => true}}}, post.())
+  end
+
+  test "a Claude session is opened with the tools' own words", ctx do
+    apples = session(ctx, "orchard", "claude")
+    assert [%{"type" => "open", "tools" => given} = open] = heard(ctx, "orchard", "opens")
+    assert %{"server" => "fermix_sessions", "tools" => [list, message]} = given
+    assert %{"name" => "list_sessions", "input_schema" => %{"type" => "object"}} = list
+    assert %{"name" => "message_session", "description" => _} = message
+    refute Map.has_key?(open, "door")
+    assert %{"agent" => "claude"} = row(ctx, apples)
   end
 
   test "a message another Claude Code session sent by its own means shows as that one's", ctx do
