@@ -1,5 +1,6 @@
 defmodule FermixCore.Coding.IndexTest do
   use ExUnit.Case, async: true
+  alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Discovery
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Sources
@@ -183,6 +184,25 @@ defmodule FermixCore.Coding.IndexTest do
     assert_receive :release
     # The sessions stay, watched for the next sign-in.
     assert %{^profile => _} = Index.status(index)
+  end
+
+  # A message another session sent may have waited for just that.
+  test "a sign-in found ready has the messages that wait looked at", ctx do
+    s = ctx.source
+    registry = :"index_registry_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    {:ok, _} = Registry.register(registry, Activity.messages_key(), nil)
+    ready = fn "claude", _opts -> %{ready: true, account_id: "work"} end
+    opts = Keyword.merge(ctx.index_opts, registry: registry, check: ready)
+
+    # An app's own check, then the one an index makes of what it finds changed.
+    index = start_supervised!(Supervisor.child_spec({Index, opts}, id: :asked))
+    assert :ok = Index.activate(signed_in(s), index)
+    assert_receive :look
+    assert_receive {:reported, ^s, {:ok, _}}, 10_000
+    refute_received :look
+    start_supervised!(Supervisor.child_spec({Index, opts}, id: :restored))
+    assert_receive :look, 10_000
   end
 
   test "a session another app wrote to changes its row again when that minute ends", ctx do

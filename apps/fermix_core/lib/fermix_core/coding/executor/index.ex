@@ -137,7 +137,7 @@ defmodule FermixCore.Coding.Executor.Index do
   def handle_call({:activate, s}, _from, state) do
     source = source(s, state.opts)
 
-    case state.enabled?.() && catalog(state, {:activate, source}) do
+    case state.enabled?.() && ready(state, source) do
       false ->
         {:reply, {:error, :disabled}, state}
 
@@ -344,7 +344,7 @@ defmodule FermixCore.Coding.Executor.Index do
     verified = Map.merge(s, Map.take(info, [:account_id, :expires_at, :checked_at]))
 
     with true <- state.enabled?.(),
-         {:ok, :active} <- catalog(state, {:activate, verified}) do
+         {:ok, :active} <- ready(state, verified) do
       :ok = signal(state, s)
       observe(state, s, asked)
     else
@@ -356,6 +356,15 @@ defmodule FermixCore.Coding.Executor.Index do
   defp checked(state, s, asked, %{state: reason}), do: reject(state, s, asked, reason)
   defp checked(state, s, asked, {:error, reason}), do: reject(state, s, asked, reason)
   defp checked(state, s, asked, _), do: reject(state, s, asked, :unverified)
+
+  # Where every check of the CLI's sign-in that found one is recorded. A message
+  # that waits for one of its sessions may have waited for that.
+  defp ready(state, source) do
+    with {:ok, :active} <- catalog(state, {:activate, source}) do
+      :ok = Activity.look(registry: state.registry)
+      {:ok, :active}
+    end
+  end
 
   # A report of a failed check reaches no log, so the observer names it
   # here. A source the check leaves is watched again, so the next sign-in

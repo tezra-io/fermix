@@ -156,7 +156,8 @@ defmodule FermixCore.Coding.Executor do
   def call(scope, %{"type" => "coding_grant", "folder_id" => id, "expected_rev" => rev}) do
     with {:ok, current} <- catalog(scope, {:folder, scope, id}),
          {:ok, %{folder_id: ^id}} <- Folders.folder(current.cwd, scope, scope.opts),
-         {:ok, :approved} <- catalog(scope, {:grant, scope, id, rev}) do
+         {:ok, :approved} <- catalog(scope, {:grant, scope, id, rev}),
+         :ok <- Activity.look(scope.opts) do
       destination(scope, id)
     else
       {:ok, _} -> {:error, :folder_changed}

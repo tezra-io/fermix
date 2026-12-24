@@ -17,8 +17,9 @@ defmodule FermixCore.Coding.Executor.Delivery do
   message. The work runs in tasks, one at a time for a session.
 
   A session that only the person can make way for is tried again when this is
-  told to look, and by the clock only every ten minutes: a try can start a CLI to
-  ask for its sign-in, and an answer can wait for weeks.
+  told to look, as a sign-in found ready and a folder's approval do, and by the
+  clock only every ten minutes: a try can start a CLI to ask for its sign-in, and
+  an answer can wait for weeks.
   """
   use GenServer
   require Logger

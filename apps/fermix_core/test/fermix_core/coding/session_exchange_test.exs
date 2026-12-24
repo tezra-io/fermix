@@ -547,6 +547,24 @@ defmodule FermixCore.Coding.SessionExchangeTest do
       assert given(ctx, "orchard", "steers") == [{"answer", "The hull is done."}]
     end
 
+    test "is an answer to a folder approved no more, and goes as it is approved", ctx do
+      %{apples: apples, boats: boats} = ctx
+      asked = gate(ctx, "harbour", "asked")
+      next_turn(ctx, "harbour", [{:gate, "asked"}] ++ ends("The hull is done."))
+      next_turn(ctx, "orchard", sends("Look at the harbour", "Is the hull done?") ++ ends())
+      next_turn(ctx, "orchard", ends("Then I go on."))
+      delivery = delivering(ctx, every_ms: 60_000_000)
+      continue(ctx, apples)
+      assert_receive {:coding_activity, _, ^apples, :completed}, @turn_ms
+      approval(ctx, "orchard", "ungrant")
+      CodingDriver.open_gate(asked)
+      assert_receive {:coding_activity, _, ^boats, :completed}, @turn_ms
+      looks(delivery, :held)
+      approval(ctx, "orchard", "grant")
+      assert_receive {:coding_activity, _, ^apples, :completed}, @turn_ms
+      assert List.last(given(ctx, "orchard", "prompts")) == {"answer", "The hull is done."}
+    end
+
     test "ends at once as the owner archives its session", ctx do
       %{apples: apples, boats: boats} = ctx
       next_turn(ctx, "harbour", ends("The hull is done."))
