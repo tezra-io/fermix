@@ -19,10 +19,6 @@ defmodule FermixCore.Harness.RunTest do
   @report_fields ~w(reason exit_code usage result_text diagnostics_tail
                     framing_errors vendor_session_id artifact_truncated)a
 
-  # Bounded liveness polling (never a fixed coordination sleep), mirroring
-  # command_host_stream_test.
-  @poll_max 100
-  @poll_ms 20
   # The bound on a run's terminal report: a real process group, under load.
   @arrival_ms 10_000
 
@@ -442,9 +438,9 @@ defmodule FermixCore.Harness.RunTest do
 
       {run_id, pid} = start_run(ctx, CodexExec, stub, %{})
 
-      # Deterministic proof the run is mid-stream: the first event's session id
-      # has been persisted before we cancel (bounded poll, never a fixed sleep).
-      assert await_session_id(ctx.repo, run_id) == @codex_session
+      # Proof the run is mid-stream: the first event's session id has been
+      # persisted before we cancel.
+      assert await_session_id(ctx.repo, run_id, pid) == @codex_session
 
       assert :ok = Run.cancel(pid, :owner)
       assert_receive {:harness_report_terminal, ^run_id, "cancelled", fields}, 5_000
@@ -465,7 +461,7 @@ defmodule FermixCore.Harness.RunTest do
         )
 
       {run_id, pid} = start_run(ctx, CodexExec, stub, %{})
-      assert await_session_id(ctx.repo, run_id) == @codex_session
+      assert await_session_id(ctx.repo, run_id, pid) == @codex_session
 
       %{port: port} = :sys.get_state(ctx.worker)
       send(ctx.worker, {port, {:data, "invalid envelope"}})
@@ -630,18 +626,27 @@ defmodule FermixCore.Harness.RunTest do
 
   defp result_path(runs_root, run_id), do: Path.join([runs_root, run_id, "result.txt"])
 
-  defp await_session_id(repo, run_id) do
-    Enum.reduce_while(1..@poll_max, nil, fn _attempt, _acc ->
-      case Ledger.get(run_id, server: repo) do
-        {:ok, %{vendor_session_id: sid}} when is_binary(sid) -> {:halt, sid}
-        _pending -> poll_wait()
-      end
-    end)
-  end
+  # The run says nothing when it has saved the vendor's session, so its state is
+  # looked at now and after each thing it handles.
+  defp await_session_id(repo, run_id, pid) do
+    test = self()
 
-  defp poll_wait do
-    Process.sleep(@poll_ms)
-    {:cont, nil}
+    told = fn
+      :waiting, {:noreply, %{vendor_session_id: sid}}, _run when is_binary(sid) ->
+        send(test, {:session_saved, run_id})
+        :done
+
+      _waiting, _event, _run ->
+        :waiting
+    end
+
+    :ok = :sys.install(pid, {told, :waiting}, @arrival_ms)
+
+    if :sys.get_state(pid, @arrival_ms).vendor_session_id == nil,
+      do: assert_receive({:session_saved, ^run_id}, @arrival_ms)
+
+    {:ok, row} = Ledger.get(run_id, server: repo)
+    row.vendor_session_id
   end
 
   defp refute_run_alive(pid) do
