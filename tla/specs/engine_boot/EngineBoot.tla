@@ -92,6 +92,15 @@
 (*  - Coding.Executor.AgentFacts starts empty, in memory only, and         *)
 (*    settles nothing: it holds what each coding CLI last said it can run  *)
 (*    on, and a restart asks the CLI again.                                *)
+(*  - Coding.Executor.SessionDoor starts with no session's key and         *)
+(*    settles nothing: it answers the tool calls of Codex sessions on this *)
+(*    computer alone and keeps no record of its own.                       *)
+(*  - Coding.Executor.Delivery starts with nothing in hand. As it starts,  *)
+(*    when told to, and every thirty seconds while one waits, it asks the  *)
+(*    Code writer which session messages wait and hands them over, into a  *)
+(*    turn that runs or as a turn it starts. That turn is a claim like any *)
+(*    other, which the writer takes only after its recovery, and the       *)
+(*    recovery settles what the turns of an ended engine had been given.   *)
 (*  - Coding.Readers starts empty and holds nothing over a restart. A read  *)
 (*    of a Codex session starts one, which owns only the CLI process it     *)
 (*    reads through and writes no record.                                   *)
@@ -129,7 +138,7 @@
 (* engine's worker, or the end of a process.                               *)
 (***************************************************************************)
 
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/supervisor.ex @ e64be7bae4d0
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/supervisor.ex @ 8a05e520e13f
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/restart_guard.ex @ 5b2b93ad02df
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex#init,handle_continue @ 117cb149d2d0
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/turn.ex#recover,recover_row @ 9e36724211e6
