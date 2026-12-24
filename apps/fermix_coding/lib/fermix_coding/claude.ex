@@ -1,7 +1,9 @@
 defmodule FermixCoding.Claude do
   @moduledoc "A bidirectional Claude Code stream for a single new or explicitly resumed session."
   @behaviour FermixCoding.Driver
+  import FermixCoding.Claude.SessionTools, only: [message?: 2, offered?: 4]
   alias FermixCoding.Claude.Approvals
+  alias FermixCoding.Claude.SessionTools
   alias FermixCoding.Driver
   alias FermixCoding.Items
 
@@ -78,7 +80,9 @@ defmodule FermixCoding.Claude do
       own_turn: nil,
       prompt: nil,
       name: nil,
-      naming: nil
+      naming: nil,
+      tools: nil,
+      calls: %{}
     }
   end
 
@@ -92,8 +96,11 @@ defmodule FermixCoding.Claude do
   @impl true
   def control(%{stage: :cold} = s, %{"type" => "open", "native_id" => id} = open)
       when is_nil(id) or id == s.id do
-    key = Driver.token()
-    {:ok, %{s | stage: :opening, open: key, name: name(open)}, [request(key, "initialize")]}
+    with {:ok, tools} <- SessionTools.offer(open) do
+      key = Driver.token()
+      next = %{s | stage: :opening, open: key, name: name(open), tools: tools}
+      {:ok, next, [request(key, "initialize", SessionTools.opening(tools))]}
+    end
   end
 
   # A retained session takes the next send as a turn of its own. While a
@@ -123,13 +130,17 @@ defmodule FermixCoding.Claude do
   def control(s, %{"type" => "hold_expired"}), do: {:ok, s, []}
 
   def control(s, %{"type" => "interrupt"}),
-    do: {:ok, %{s | stopped: true}, [request(Driver.token(), "interrupt")]}
+    do: {:ok, %{s | stopped: true, calls: %{}}, [request(Driver.token(), "interrupt")]}
 
   def control(%{stage: stage} = s, %{"type" => "answer"} = msg) when stage in [:running, :held],
     do: Approvals.answer(s, msg)
 
   # Once the turn ends no request waits on an answer.
   def control(%{stage: :done} = s, %{"type" => "answer"}), do: Driver.rejected(s, "answer")
+
+  # What the engine found for a call of its own tools, in whatever stage it
+  # comes: the call it answers says whether it still waits.
+  def control(s, %{"type" => "tool_answer"} = msg), do: SessionTools.answer(s, msg)
   def control(_, _), do: {:error, :invalid_control}
 
   # A picture arrives as its media type and its bytes in Base64, read by the
@@ -212,6 +223,30 @@ defmodule FermixCoding.Claude do
       else: Driver.rejected(answered, control)
   end
 
+  # Fermix's own tool server is asked in every stage, before `initialize` is
+  # answered and at rest too, and the tools it offers need no card.
+  def native(s, %{
+        "type" => "control_request",
+        "request_id" => id,
+        "request" => %{"subtype" => "mcp_message", "server_name" => server, "message" => message}
+      })
+      when message?(s, server) and is_map(message),
+      do: SessionTools.receive_message(s, id, message)
+
+  def native(
+        s,
+        %{
+          "type" => "control_request",
+          "request" => %{
+            "subtype" => "can_use_tool",
+            "tool_name" => tool,
+            "mcp_server" => %{"name" => server, "source" => source}
+          }
+        } = request
+      )
+      when s.stage != :idle and offered?(s, tool, server, source),
+      do: SessionTools.allow(s, request)
+
   # A retained session waits for its next send. A turn it starts on its
   # own is not Fermix's, and the engine unloads it.
   def native(%{stage: :idle}, %{"type" => type})
@@ -243,7 +278,8 @@ defmodule FermixCoding.Claude do
     case unfit(s, m) do
       nil ->
         event = %{"type" => "started", "native_turn" => s.turn, "model" => m["model"]}
-        {:ok, %{s | stage: :running, placed: true}, [{:event, event}]}
+        {next, told} = SessionTools.listed(%{s | stage: :running, placed: true}, m)
+        {:ok, next, [{:event, event} | told]}
 
       {code, detail} ->
         Driver.refused(code, detail)
@@ -301,7 +337,7 @@ defmodule FermixCoding.Claude do
   def native(_, %{"type" => "control_request"}), do: {:error, :unsupported_decision}
 
   def native(s, %{"type" => "control_cancel_request", "request_id" => id}),
-    do: Approvals.resolve(s, :id, id)
+    do: Approvals.resolve(SessionTools.forget(s, {:id, id}), :id, id)
 
   # A helper's own calls and words are its own, read from its transcript
   # on demand, never the main agent's. Its step's result still settles a
@@ -314,7 +350,7 @@ defmodule FermixCoding.Claude do
       })
       when is_binary(use) and is_list(items) and length(items) <= 256 do
     ids = for %{"type" => "tool_result", "tool_use_id" => id} <- items, do: id
-    {next, closed} = Enum.reduce(ids, {s, []}, &helper_step/2)
+    {next, closed} = steps_ended(s, ids)
     {:ok, %{next | helper_calls: Map.drop(next.helper_calls, ids)}, closed}
   end
 
@@ -419,7 +455,7 @@ defmodule FermixCoding.Claude do
   def native(s, %{"type" => "user", "message" => %{"content" => items}} = m)
       when is_list(items) and length(items) <= 256 do
     ids = for %{"type" => "tool_result", "tool_use_id" => id} <- items, do: id
-    {next, closed} = Enum.reduce(ids, {s, []}, &helper_step/2)
+    {next, closed} = steps_ended(s, ids)
     shown = Items.claude(Items.claude_row(m, DateTime.utc_now()), :desktop, %{dir: s.dir})
     background? = match?(%{"status" => "async_launched"}, m["tool_use_result"])
     answered = if background?, do: next, else: %{next | agents: Map.drop(next.agents, ids)}
@@ -537,7 +573,8 @@ defmodule FermixCoding.Claude do
         finish(s, "interrupted", m["usage"])
 
       true ->
-        prompt_in(%{s | own_turn: :ended, failure: nil, usage: added(s.usage, m["usage"])})
+        ended = %{s | own_turn: :ended, failure: nil, calls: %{}}
+        prompt_in(%{ended | usage: added(s.usage, m["usage"])})
     end
   end
 
@@ -554,7 +591,7 @@ defmodule FermixCoding.Claude do
 
   defp rest(s, usage) do
     done = {:event, %{"type" => "result", "outcome" => "completed", "idle" => true}}
-    {:ok, %{s | stage: :idle}, counts(added(s.usage, usage)) ++ [done]}
+    {:ok, %{s | stage: :idle, calls: %{}}, counts(added(s.usage, usage)) ++ [done]}
   end
 
   # A task past the bound is never seen to end, so the session never rests.
@@ -583,7 +620,7 @@ defmodule FermixCoding.Claude do
 
   defp finish(s, outcome, usage) do
     done = {:event, unnamed(s, %{"type" => "result", "outcome" => outcome})}
-    {:ok, %{s | stage: :done}, counts(added(s.usage, usage)) ++ [done]}
+    {:ok, %{s | stage: :done, calls: %{}}, counts(added(s.usage, usage)) ++ [done]}
   end
 
   # A turn that ends before Claude Code answered the name the engine gave
@@ -654,6 +691,11 @@ defmodule FermixCoding.Claude do
         acc
     end)
   end
+
+  # A step with its result waits for nothing more: neither a question about
+  # it nor a call of Fermix's own tools it made.
+  defp steps_ended(s, ids),
+    do: Enum.reduce(ids, {SessionTools.forget(s, {:steps, ids}), []}, &helper_step/2)
 
   defp helper_step(id, {s, closed}) do
     {:ok, next, events} = Approvals.resolve(s, :use_id, id)
