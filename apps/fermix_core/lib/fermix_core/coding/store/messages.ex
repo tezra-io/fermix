@@ -206,10 +206,10 @@ defmodule FermixCore.Coding.Store.Messages do
   transaction that settles it. One it never read waits again, but for the turn's
   own first words, which are returned: a turn that fails on them would fail
   again. Where the owner stopped the turn, or Fermix itself stopped, they wait
-  too, under a new ID, since a turn starts only once by one. `r.answers` holds what the turn said since it
-  read each message, by its ID, so one it names counts as read though the store
-  has yet to hear so. Each session that wanted an answer gets one message: that,
-  or what happened instead.
+  too, under a new ID, since a turn starts only once by one. `r.answers` holds
+  what the turn said since it read each message, by its ID, so one it names
+  counts as read though the store has yet to hear so. Each session that wanted
+  an answer gets one message: that, or what happened instead.
   """
   @spec settled(term(), map(), String.t()) :: {:ok, [point()]} | {:error, term()}
   def settled(conn, r, result) when is_map(r) and is_binary(result) do
