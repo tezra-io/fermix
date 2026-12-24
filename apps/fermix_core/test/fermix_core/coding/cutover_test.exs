@@ -9,6 +9,7 @@ defmodule FermixCore.Coding.CutoverTest do
   alias FermixCore.Home.Epoch
   alias FermixCore.Memory.Repo
   alias FermixCore.StoreSql, as: DB
+  alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
 
   setup do
@@ -225,6 +226,27 @@ defmodule FermixCore.Coding.CutoverTest do
              MachineStore.operation({:reserve, %{code_claim(home) | roots: ["/checkout"]}},
                server: ctx.store
              )
+  end
+
+  for {how, file, answer} <- [
+        {"left the settings alone", nil, :admitted},
+        {"changed the settings", ".mcp.json", :refused}
+      ] do
+    test "a chat's run after a lost Code turn that #{how} is #{answer}", ctx do
+      opts = [server: ctx.repo]
+      assert {:ok, %{home: home}} = Cutover.ensure(opts)
+      root = SafeRm.make_tmp_dir!("lost-turn")
+      on_exit(fn -> SafeRm.rm_rf!(root) end)
+      :ok = CodingStore.lose_turn!(ctx.store, home, root)
+      if unquote(file), do: File.write!(Path.join(root, unquote(file)), "{}")
+
+      run = %{attrs("chat") | cwd: root, worktree_root: root, lock_roots: [root]}
+
+      case unquote(answer) do
+        :admitted -> assert {:ok, %{status: "starting"}} = Ledger.admit(run, opts)
+        :refused -> assert {:error, :vendor_config_changed} = Ledger.admit(run, opts)
+      end
+    end
   end
 
   test "the home keeps delivery and the machine alone holds active roots and native identities",

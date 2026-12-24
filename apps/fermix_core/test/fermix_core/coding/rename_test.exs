@@ -530,8 +530,8 @@ defmodule FermixCore.Coding.RenameTest do
     id
   end
 
-  # A startup-file check in `state` on the folder of task `id`, as a turn
-  # that changed its startup files leaves it.
+  # A startup-file check in `state` on the folder of task `id`: "pending" as a
+  # turn that changed its startup files leaves it, "watching" while one runs.
   defp review(ctx, id, state) do
     {:ok, conn} = Exqlite.Sqlite3.open(MachineStore.path(ctx.ledger))
 
@@ -539,8 +539,8 @@ defmodule FermixCore.Coding.RenameTest do
       :ok = Exqlite.Sqlite3.execute(conn, "PRAGMA busy_timeout=10000")
 
       sql = """
-      INSERT INTO coding_config_reviews(source,operation,directory,baseline,state)
-      VALUES('code','turn-0',?1,'{}',?2)
+      INSERT INTO coding_config_reviews(source,operation,directory,baseline,state,observed)
+      VALUES('code','turn-0',?1,'{}',?2,CASE ?2 WHEN 'pending' THEN 'changed' END)
       """
 
       {:ok, statement} = Exqlite.Sqlite3.prepare(conn, sql)

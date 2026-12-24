@@ -1,10 +1,12 @@
 defmodule FermixCore.Coding.Executor.ConfigReview do
   @moduledoc """
-  The executor's half of the startup-file check: refuse a launch while a
+  The executor's half of the startup-file check: compare what a lost turn
+  left before the next launch in its folder, refuse that launch while a
   check is pending, and show or accept the pending check for one approved
   folder. It reaches the records only through `Harness.MachineStore`; the
   records themselves are `Coding.Store.ConfigReview`.
   """
+  alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.ConfigReview, as: Records
@@ -13,8 +15,58 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
 
   @spec before_launch(map(), map()) :: :ok | {:error, term()}
   def before_launch(s, %{root: root} = task) when is_map(s) and is_binary(root) do
-    with {:ok, records} <- command(s, {:pending, root, task[:thread_id]}),
-         do: Records.guard(records)
+    with {:ok, [_ | _]} <- command(s, {:pending, root, task[:thread_id]}),
+         {:ok, compared} <- compare(s.store, root),
+         {:ok, records} <- command(s, {:pending, root, task[:thread_id]}) do
+      told(s, compared, Records.guard(records))
+    else
+      {:ok, []} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # A change just found is news to the rows of every session in the folder.
+  defp told(s, n, {:error, :vendor_config_changed} = refusal) when n > 0 do
+    :ok = Activity.announce(s, {:coding_index, s.executor_id})
+    refusal
+  end
+
+  defp told(_s, _none, answer), do: answer
+
+  @doc """
+  A turn that got lost (its engine or worker died under it) ended with
+  nobody there to compare its startup files. Whatever launches next in
+  `root`, a Code turn or a chat's run, compares them first, once the lost
+  process is gone: left alone they ask the owner nothing, and a change waits
+  for a review as after any turn. Answers how many checks it made.
+  """
+  @spec compare(GenServer.server(), String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def compare(store, root) when is_binary(root) do
+    s = %{store: store}
+
+    with {:ok, lost} <- command(s, {:lost, root}) do
+      lost
+      |> Enum.group_by(&List.last/1)
+      |> Enum.reduce_while({:ok, 0}, &compare_in(s, &1, &2))
+    end
+  end
+
+  # Read as the folder the lost turn ran in holds them, as before it began: a
+  # link that leads out of that folder is no more verified from one around it.
+  defp compare_in(s, {root, lost}, {:ok, n}) do
+    directories = for [_turn, directory, _root] <- lost, uniq: true, do: directory
+
+    case command(s, {:compared, lost, files(root, directories)}) do
+      {:ok, :compared} -> {:cont, {:ok, n + length(lost)}}
+      {:error, reason} -> {:halt, {:error, reason}}
+    end
+  end
+
+  defp files(root, directories) do
+    case VendorConfig.project(root, directories) do
+      {:ok, files} -> files
+      {:error, reason} -> {:unverified, reason}
+    end
   end
 
   @spec call(map(), map()) :: {:ok, map()} | {:error, term()}

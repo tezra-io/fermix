@@ -4,11 +4,12 @@ defmodule FermixCore.Coding.Store.ConfigReview do
   the personal sandbox. Keep only fingerprints. The baseline is committed
   with admission and the comparison with settlement. In between, a running
   turn moves its baseline only to settings that differ by no more than the
-  rule its owner confirmed (`Harness.VendorConfig`). Recovery without a
-  final comparison leaves a pending check, even after the writer exits.
-  This module is the records, run inside `Harness.MachineStore`; the
-  executor's launch guard and the review a person answers are
-  `Coding.Executor.ConfigReview`.
+  rule its owner confirmed (`Harness.VendorConfig`). A turn that got lost
+  has no final comparison: its check stays pending with nothing observed
+  (`uncompared/1`), which no row shows, until the next launch in the folder
+  makes that comparison (`:lost`, `:compared`). This module is the records,
+  run inside `Harness.MachineStore`; the executor's launch guard and the
+  review a person answers are `Coding.Executor.ConfigReview`.
   """
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Admission
@@ -18,13 +19,21 @@ defmodule FermixCore.Coding.Store.ConfigReview do
   alias FermixCore.StoreSql, as: DB
 
   @limit 128
-  @matching """
+  @under """
   FROM coding_config_reviews c
   WHERE state IN ('pending','watching') AND EXISTS (
     SELECT 1 FROM json_each(?1) p WHERE c.directory=p.value
        OR substr(c.directory,1,length(p.value)+1)=p.value||'/' OR p.value='/'
   )
   """
+
+  @doc """
+  SQL: whether nobody has looked yet at what the turn of the pending check
+  `name` left. Only a Code turn's own comparison is ever missing.
+  """
+  @spec uncompared(String.t()) :: String.t()
+  def uncompared(name) when is_binary(name),
+    do: "(#{name}.source='code' AND #{name}.state='pending' AND #{name}.observed IS NULL)"
 
   @doc "Use the same physical directory spelling as the workspace reservation."
   @spec physical(map()) :: {:ok, map()} | {:error, term()}
@@ -72,25 +81,40 @@ defmodule FermixCore.Coding.Store.ConfigReview do
   def watch(_, _), do: {:error, :missing_config_check}
 
   @spec finish(term(), map()) :: :ok | {:error, term()}
-  def finish(conn, %{turn_id: id} = r) when is_binary(id) do
-    sql =
-      "SELECT directory,baseline FROM coding_config_reviews WHERE source='code' AND operation=? AND state='watching'"
+  def finish(conn, %{turn_id: id} = r) when is_binary(id),
+    do: finish(conn, r, "c.source='code' AND c.state='watching' AND c.operation=?", [id])
 
-    with {:ok, rows} <- DB.query_all(conn, sql, [id]) do
+  defp finish(conn, r, waiting, args) do
+    sql = "SELECT c.directory,c.baseline FROM coding_config_reviews c WHERE #{waiting}"
+
+    with {:ok, rows} <- DB.query_all(conn, sql, args) do
       Enum.reduce_while(rows, :ok, &compare(&1, r, &2, conn))
     end
   end
 
-  defp compare([dir, json], r, :ok, conn) do
-    after_files = if is_map(r[:after_config]), do: r.after_config[dir]
+  defp compared(conn, [id, dir, _root], files, done) do
+    waiting = uncompared("c") <> " AND c.operation=? AND c.directory=?"
 
+    case finish(conn, %{turn_id: id, after_config: files}, waiting, [id, dir]) do
+      :ok -> {:cont, done}
+      {:error, reason} -> {:halt, {:error, reason}}
+    end
+  end
+
+  defp compare([dir, json], r, :ok, conn) do
     with {:ok, before} <- Jason.decode(json),
-         :ok <- record(conn, [r.turn_id, dir], before, after_files) do
+         :ok <- record(conn, [r.turn_id, dir], before, seen(r[:after_config], dir)) do
       {:cont, :ok}
     else
       {:error, why} -> {:halt, {:error, why}}
     end
   end
+
+  # What a directory held after the turn: its files, `:unverified` when they
+  # could not be read, nil while nobody has looked.
+  defp seen(nil, _dir), do: nil
+  defp seen(%{} = files, dir), do: Map.get(files, dir, :unverified)
+  defp seen({:unverified, _reason}, _dir), do: :unverified
 
   defp record(conn, args, before, before) do
     DB.execute(
@@ -101,14 +125,16 @@ defmodule FermixCore.Coding.Store.ConfigReview do
   end
 
   defp record(conn, [_id, dir] = args, _, after_files) do
-    digest = if is_map(after_files), do: Protocol.digest(after_files)
-
     sql =
       "UPDATE coding_config_reviews SET state='pending',observed=? WHERE source='code' AND operation=? AND directory=?"
 
-    with :ok <- DB.execute(conn, sql, [digest | args]),
+    with :ok <- DB.execute(conn, sql, [observed(after_files) | args]),
          do: held_rows(conn, [dir])
   end
+
+  defp observed(nil), do: nil
+  defp observed(:unverified), do: "unverified"
+  defp observed(files), do: Protocol.digest(files)
 
   # The row of a session whose folder is or holds one of these directories
   # says that its settings wait for a review, so it moves as one begins to
@@ -143,6 +169,32 @@ defmodule FermixCore.Coding.Store.ConfigReview do
 
   def execute(conn, {:pending, root, thread}) when is_binary(root) do
     with :ok <- Admission.quiescent(conn, root, thread), do: pending(conn, [root])
+  end
+
+  # The checks under `root` nobody has compared, each with the folder its
+  # turn ran in. A lost turn holds that folder until its process is proven
+  # gone, whether or not its session is still listed, and until then the
+  # process may still write there.
+  def execute(conn, {:lost, root}) when is_binary(root) do
+    sql = """
+    SELECT c.operation,c.directory,COALESCE((SELECT t.worktree_root FROM coding_turns v
+      JOIN coding_tasks t ON t.task_id=v.task_id WHERE v.turn_id=c.operation),c.directory)
+    #{@under} AND #{uncompared("c")} AND NOT EXISTS (SELECT 1 FROM coding_writes w
+      WHERE w.root='/' OR w.root=c.directory OR substr(c.directory,1,length(w.root)+1)=w.root||'/')
+    ORDER BY c.directory,c.operation LIMIT ?2
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [Jason.encode!([root]), @limit + 1]) do
+      if length(rows) <= @limit, do: {:ok, rows}, else: {:error, :config_too_large}
+    end
+  end
+
+  # The comparison lost turns never made: each check `:lost` named against
+  # what its directory holds now.
+  def execute(conn, {:compared, lost, files}) when is_list(lost) do
+    DB.in_transaction(conn, fn ->
+      Enum.reduce_while(lost, {:ok, :compared}, &compared(conn, &1, files, &2))
+    end)
   end
 
   # A running turn takes the settings that hold only the rule its owner
@@ -214,7 +266,7 @@ defmodule FermixCore.Coding.Store.ConfigReview do
   defp pending(conn, roots) do
     sql =
       "SELECT source,operation,directory,baseline,state " <>
-        @matching <> " ORDER BY directory,source,operation LIMIT ?2"
+        @under <> " ORDER BY directory,source,operation LIMIT ?2"
 
     with {:ok, json} <- Jason.encode(roots),
          {:ok, rows} <- DB.query_all(conn, sql, [json, @limit + 1]) do

@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Store.Pages do
   the journal cannot name leaves a gap in it, which is `stale_page`.
   """
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.ConfigReview
   alias FermixCore.Coding.Store.GitState
   alias FermixCore.Coding.Store.Inventory
   alias FermixCore.Coding.Store.ModelLabels
@@ -59,7 +60,8 @@ defmodule FermixCore.Coding.Store.Pages do
     CASE WHEN v.ended_at IS NULL THEN v.turn_id END,
     CASE WHEN v.ended_at IS NULL AND v.turn_id IS NOT NULL THEN h.vendor END, h.native_id IS NOT NULL,
     (SELECT COUNT(*) FROM coding_threads x WHERE x.task_id=t.task_id AND x.role!='primary'),
-    EXISTS (SELECT 1 FROM coding_config_reviews g WHERE g.state='pending' AND
+    EXISTS (SELECT 1 FROM coding_config_reviews g WHERE g.state='pending'
+      AND NOT #{ConfigReview.uncompared("g")} AND
       (g.directory=t.worktree_root OR substr(g.directory,1,length(t.worktree_root)+1)=t.worktree_root||'/')),
     #{@written},#{ModelLabels.sql("h.vendor", "h.model")},
     #{ModelLabels.sql("h.vendor", "COALESCE(v.observed_model,h.model)")},

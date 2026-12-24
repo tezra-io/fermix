@@ -9,6 +9,7 @@ defmodule FermixCore.Harness.Ledger do
   (reconciliation, tests) and the ledger keeps it.
   """
 
+  alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Home.Cutover
   alias FermixCore.Coding.Store.OneShot
   alias FermixCore.Harness.Config
@@ -55,11 +56,23 @@ defmodule FermixCore.Harness.Ledger do
   def admit(attrs, opts \\ []) when is_map(attrs) and is_list(opts) do
     with :ok <- ensure_admit_status(attrs),
          {:ok, roots} <- Workspace.physical_roots(attrs.lock_roots),
-         {:ok, context} <- Cutover.ensure(opts) do
+         {:ok, context} <- Cutover.ensure(opts),
+         :ok <- compared(roots, context.store) do
       run = Map.put_new_lazy(attrs, :id, &generate_id/0)
       claim = OneShot.claim(run, context.home, Config.max_active())
       reserve(context, run, %{claim | roots: roots}, opts)
     end
+  end
+
+  # A Code turn that got lost in one of the roots left its startup files
+  # uncompared; the admission below reads the answer.
+  defp compared(roots, store) do
+    Enum.reduce_while(roots, :ok, fn root, :ok ->
+      case ConfigReview.compare(store, root) do
+        {:ok, _checks} -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
   end
 
   defp reserve(context, run, claim, opts) do

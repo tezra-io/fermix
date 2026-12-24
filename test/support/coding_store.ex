@@ -3,6 +3,7 @@ defmodule FermixTestSupport.CodingStore do
 
   import ExUnit.Callbacks, only: [on_exit: 1, start_supervised!: 1, stop_supervised: 1]
 
+  alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.SafeRm
 
@@ -22,6 +23,55 @@ defmodule FermixTestSupport.CodingStore do
     {id, _, _, _} = tests |> Supervisor.which_children() |> List.keyfind(store, 1)
     :ok = stop_supervised(id)
     start(path, opts)
+  end
+
+  @doc """
+  A Codex turn in the folder `root` that ended with nobody there to compare
+  its startup settings, its process gone. The folder held none as it began.
+  """
+  @spec lose_turn!(pid(), String.t(), String.t()) :: :ok
+  def lose_turn!(store, home, root)
+      when is_pid(store) and is_binary(home) and is_binary(root) do
+    machine = &MachineStore.operation(&1, server: store)
+    source = %{home: home, owner: "owner", vendor: "codex", account_id: "a", generation: "p"}
+    folder = %{folder_id: "folder", project_id: "project", cwd: root}
+    {:ok, :active} = machine.({:catalog, {:activate, source}})
+    {:ok, [_]} = machine.({:catalog, {:folders, source, [folder]}})
+    {:ok, :approved} = machine.({:catalog, {:grant, source, "folder", 1}})
+    {:ok, {:new, r}} = machine.({:turn, {:begin, turn(home, root)}})
+    lost = Map.put(r, :failure, "worker_lost")
+    {:ok, _change} = machine.({:turn, {:settle, lost, "unknown", :release}})
+    :ok
+  end
+
+  defp turn(home, root) do
+    settings = %{root => %{}}
+
+    %{
+      actor: "phone",
+      home: home,
+      owner: "owner",
+      source: :code,
+      action: "start",
+      request_id: "lost",
+      digest: "lost",
+      holder: "thread",
+      generation: "lease",
+      limit: 1,
+      expected_rev: 0,
+      roots: [root],
+      cwd: root,
+      folder_id: "folder",
+      folder_revision: 2,
+      project_id: "project",
+      profile: "p",
+      agent: "codex",
+      task_id: "task",
+      turn_id: "turn",
+      title: "A small task",
+      vendor_config: settings,
+      fingerprint: Protocol.digest(settings)
+    }
   end
 
   defp start(path, opts) do

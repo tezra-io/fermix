@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.Executor.Preset do
   sandbox and redaction checks. They share the machine's one-shot quota and
   roots, and create neither a chat delivery nor a Code completion alert.
   """
+  alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Home.Cutover
@@ -73,7 +74,8 @@ defmodule FermixCore.Coding.Executor.Preset do
       digest: Protocol.digest(Map.take(cmd, [:vendor, :cwd, :argv]))
     }
 
-    with {:ok, {:new, ^id}} <- MachineStore.operation({:reserve, claim}, server: home.store) do
+    with {:ok, _checks} <- ConfigReview.compare(home.store, root),
+         {:ok, {:new, ^id}} <- MachineStore.operation({:reserve, claim}, server: home.store) do
       result = Native.run(Map.put(cmd, :lease, lease), worker: worker)
 
       with {:ok, _} <- MachineStore.operation({:finish_preset, id, id}, server: home.store),

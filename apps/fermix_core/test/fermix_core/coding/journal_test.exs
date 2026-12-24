@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.JournalTest do
   import ExUnit.CaptureLog
 
   alias Exqlite.Sqlite3
+  alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.NativeOutcomes
   alias FermixCore.Coding.Executor.Sources
   alias FermixCore.Coding.Executor.Transcript
@@ -14,6 +15,7 @@ defmodule FermixCore.Coding.JournalTest do
   alias FermixCore.Coding.Store.Segments
   alias FermixCore.Coding.Telemetry
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Harness.VendorConfig
   alias FermixCore.Harness.Workspace
   alias FermixCore.Memory.Repo
   alias FermixCore.StoreSql
@@ -804,27 +806,150 @@ defmodule FermixCore.Coding.JournalTest do
     assert "options" in task.allowed_actions
   end
 
-  # A review of the settings cannot be read or approved while the lost turn's
-  # process may still write, so the row names what it waits for first.
-  test "a lost turn's session is unknown before its changed settings ask for a review", c do
-    before_launch = %{c.root => %{}}
-    settings = %{vendor_config: before_launch, fingerprint: Protocol.digest(before_launch)}
-    assert {:ok, {:new, r}} = machine(c, {:turn, {:begin, Map.merge(c.claim, settings)}})
+  # A dispatched turn whose engine died under it, in a folder with `settings`
+  # as its startup files stood. Its process, group 222, still runs.
+  defp lost_mid_turn(c, settings, folder \\ %{}) do
+    ours = %{vendor_config: settings, fingerprint: Protocol.digest(settings)}
+    claim = c.claim |> Map.merge(ours) |> Map.merge(folder)
+    assert {:ok, {:new, r}} = machine(c, {:turn, {:begin, claim}})
     assert {:ok, :dispatching} = machine(c, {:dispatch, r.thread_id, r.generation, "lost", 222})
     bound = {:bound, "session", "model", nil, %{}}
     assert {:ok, :running} = machine(c, {:turn, {:transition, r, bound}})
-    File.write!(Path.join(c.root, ".mcp.json"), "{}")
     assert {:ok, 1} = machine(c, {:turn, :recover})
+    registry = :"code_lost_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    {:ok, _} = Registry.register(registry, {:index, c.context.home, "owner"}, :watch)
 
-    s = %{home: c.claim.home, owner: "owner"}
-    open = fn -> machine(c, {:catalog, {:open, s, "task"}}) end
-    assert {:ok, %{configuration_pending: true, restriction: "outcome_unknown"} = held} = open.()
-    assert held.allowed_actions == ~w(open history)
+    %{
+      home: c.claim.home,
+      owner: "owner",
+      executor_id: c.context.executor_id,
+      store: c.store,
+      opts: [registry: registry]
+    }
+  end
+
+  defp lost_row(c, s) do
+    assert {:ok, row} = machine(c, {:catalog, {:open, s, "task"}})
+    Map.take(row, [:configuration_pending, :restriction, :allowed_actions])
+  end
+
+  @task %{thread_id: "thread"}
+
+  # Nobody has looked at the settings of a turn that got lost, so its session
+  # asks for no review of a change that may not be there.
+  test "a lost turn that left its settings alone is free once its process is gone", c do
+    s = lost_mid_turn(c, %{c.root => %{}})
+    task = Map.put(@task, :root, c.root)
+
+    held = %{
+      configuration_pending: false,
+      restriction: "outcome_unknown",
+      allowed_actions: ~w(open history)
+    }
+
+    assert held == lost_row(c, s)
+    assert {:error, :workspace_locked} = ConfigReview.before_launch(s, task)
+    assert {:ok, 0} = ConfigReview.compare(c.store, c.root)
 
     prove(c, 222, {:error, :esrch})
     assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
-    assert {:ok, %{restriction: "vendor_config_changed"} = free} = open.()
-    assert free.allowed_actions == ~w(open history configuration)
+    assert %{configuration_pending: false, restriction: nil} = free = lost_row(c, s)
+    assert "turn" in free.allowed_actions
+    assert :ok = ConfigReview.before_launch(s, task)
+    assert {:ok, []} = machine(c, {:config_review, {:pending, c.root}})
+    refute_received {:coding_index, _}
+  end
+
+  test "the next launch after a lost turn finds the settings it changed, and every app hears",
+       c do
+    s = lost_mid_turn(c, %{c.root => %{}})
+    task = Map.put(@task, :root, c.root)
+    File.write!(Path.join(c.root, ".mcp.json"), "{}")
+    prove(c, 222, {:error, :esrch})
+    assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
+    refute lost_row(c, s).configuration_pending
+    assert {:error, :vendor_config_changed} = ConfigReview.before_launch(s, task)
+    id = s.executor_id
+    assert_received {:coding_index, ^id}
+
+    waiting = %{
+      configuration_pending: true,
+      restriction: "vendor_config_changed",
+      allowed_actions: ~w(open history configuration)
+    }
+
+    assert waiting == lost_row(c, s)
+
+    # Found once: the next one is refused with nothing new to tell.
+    assert {:error, :vendor_config_changed} = ConfigReview.before_launch(s, task)
+    refute_received {:coding_index, _}
+  end
+
+  # The folder is held until the process is gone, whether or not its session
+  # is still listed, and what it writes until then is its own.
+  for {how, forget?} <- [{"stays listed", false}, {"was forgotten", true}] do
+    test "a lost turn whose session #{how} is compared only once its process is gone", c do
+      s = lost_mid_turn(c, %{c.root => %{}})
+      if unquote(forget?), do: forgotten(c, s)
+      assert {:ok, 0} = ConfigReview.compare(c.store, c.root)
+      File.write!(Path.join(c.root, ".mcp.json"), "{}")
+      prove(c, 222, {:error, :esrch})
+      assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
+      task = Map.put(@task, :root, c.root)
+      assert {:error, :vendor_config_changed} = ConfigReview.before_launch(s, task)
+    end
+  end
+
+  defp forgotten(c, s) do
+    assert {:ok, %{revision: rev}} = machine(c, {:catalog, {:open, s, "task"}})
+    assert {:ok, :forgotten} = machine(c, {:catalog, {:forget, s, "task", rev}})
+  end
+
+  # A file that leads out of the turn's own folder can change unseen, even
+  # when the next launch's folder holds both.
+  test "a lost turn's settings are read as its own folder holds them, whoever launches next", c do
+    File.mkdir_p!(Path.join(c.root, "web"))
+    assert {:ok, [web]} = Workspace.physical_roots([Path.join(c.root, "web")])
+    own = Path.join(web, ".mcp.json")
+    File.write!(own, "{}")
+    assert {:ok, settings} = VendorConfig.project(web, web)
+    folder = %{folder_id: "web", project_id: "project", cwd: web}
+    source = %{home: c.claim.home, owner: "owner", vendor: "codex", account_id: "account"}
+    source = Map.put(source, :generation, "profile")
+    assert {:ok, [_]} = machine(c, {:catalog, {:folders, source, [folder]}})
+    assert {:ok, :approved} = machine(c, {:catalog, {:grant, source, "web", 1}})
+    s = lost_mid_turn(c, settings, %{folder_id: "web", roots: [web], cwd: web})
+    shared = Path.join(Path.dirname(web), "shared.json")
+    File.rename!(own, shared)
+    File.ln_s!(shared, own)
+    prove(c, 222, {:error, :esrch})
+    assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
+    task = Map.put(@task, :root, c.root)
+    assert {:error, :vendor_config_changed} = ConfigReview.before_launch(s, task)
+  end
+
+  test "a launch in a folder inside the lost turn's compares that folder and leaves the rest",
+       c do
+    web = Path.join(c.root, "web")
+    File.mkdir_p!(web)
+    s = lost_mid_turn(c, %{c.root => %{}, web => %{}})
+    prove(c, 222, {:error, :esrch})
+    assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
+    assert :ok = ConfigReview.before_launch(s, Map.put(@task, :root, web))
+    assert {:ok, [physical]} = Workspace.physical_roots([c.root])
+    assert {:ok, [["turn", ^physical, _]]} = machine(c, {:config_review, {:lost, c.root}})
+    refute lost_row(c, s).configuration_pending
+  end
+
+  test "settings a lost turn left too large to verify wait for a review", c do
+    s = lost_mid_turn(c, %{c.root => %{}})
+    File.write!(Path.join(c.root, ".mcp.json"), String.duplicate("x", 300_000))
+    prove(c, 222, {:error, :esrch})
+    assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
+    task = Map.put(@task, :root, c.root)
+    assert {:error, :vendor_config_changed} = ConfigReview.before_launch(s, task)
+    assert %{configuration_pending: true} = lost_row(c, s)
   end
 
   # No process of a turn never dispatched touched the checkout. At a start the

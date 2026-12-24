@@ -2143,10 +2143,12 @@ not known. The computer reads that list while the session is open and on
 track of a turn and cannot yet prove that its agent's process is gone: only
 `open` and `history` are offered. The computer checks on its own, within
 seconds and then at least once a minute, and the row changes once that
-process is gone. A changed configuration waits for that too: its
-`vendor_config_changed` shows only then. Its `last_result` is still `unknown`, with the `failure`
+process is gone. Its `last_result` is still `unknown`, with the `failure`
 beside it, and `turn` and `fork` are offered again: the owner's next message
-continues the session. `folder_unavailable` means the working
+continues the session. Nobody was there to compare the project's startup
+settings as that turn ended, so the computer compares them before the next
+options page, Send or chat run in the folder: left alone they ask nothing,
+and only a change answers `vendor_config_changed`. `folder_unavailable` means the working
 directory is gone from that computer or is one Code never opens, such as the
 home folder itself, so no grant can cover it, not even one on a folder around
 it: only `forget` is offered, and opening it answers `folder_unavailable`.

@@ -2,6 +2,7 @@ defmodule FermixCore.Sandbox.CommandToolTest do
   use ExUnit.Case, async: false
 
   alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Home.Cutover
   alias FermixCore.Memory.Repo
   alias FermixCore.Sandbox.CommandTool
   alias FermixCore.Sandbox.Config
@@ -31,6 +32,9 @@ defmodule FermixCore.Sandbox.CommandToolTest do
          name: nil, enabled: true, database_path: Path.join(root, "home.db"), coding_store: store}
       )
 
+    # A Code turn that got lost in the folder and changed nothing holds up none.
+    {:ok, %{home: home}} = Cutover.ensure(server: repo)
+    :ok = FermixTestSupport.CodingStore.lose_turn!(store, home, root)
     worker = start_supervised!({WorkerManager, name: nil})
 
     ctx = %{
