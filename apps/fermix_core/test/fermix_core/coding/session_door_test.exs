@@ -170,6 +170,11 @@ defmodule FermixCore.Coding.SessionDoorTest do
     for host <- ["localhost:#{open.port}", "example.org", "127.0.0.1:1"],
         do: assert({403, _, _} = ask(open, "POST", "/mcp", [given, {"host", host}], body))
 
+    # A page can address this port itself, and its browser says that it is one.
+    for origin <- ["http://127.0.0.1:#{open.port}", "https://example.org", "null"],
+        {method, path} <- [{"POST", "/mcp"}, {"OPTIONS", "/mcp"}, {"GET", "/"}],
+        do: assert({403, _, _} = ask(open, method, path, [given, {"origin", origin}], body))
+
     other = "Bearer " <> Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
 
     for wrong <- [nil, "", "Bearer ", other, open.door.token, "Basic " <> open.door.token],

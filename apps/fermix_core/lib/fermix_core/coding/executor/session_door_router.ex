@@ -6,10 +6,10 @@ defmodule FermixCore.Coding.Executor.SessionDoorRouter do
   a `DELETE`, by which a client asks for those, is refused as the protocol has
   it (405).
 
-  Before the body is read the request must be addressed to this listener itself
-  (403), carry a key a session's live owner holds now (401), and say a length
-  of at most 128 KB (411, 413). The key is taken off the request before
-  anything else, so nothing later can show it.
+  Before the body is read the request must come from no page of a browser and be
+  addressed to this listener itself (403), carry a key a session's live owner
+  holds now (401), and say a length of at most 128 KB (411, 413). The key is
+  taken off the request before anything else, so nothing later can show it.
   """
   @behaviour Plug
 
@@ -32,7 +32,8 @@ defmodule FermixCore.Coding.Executor.SessionDoorRouter do
     presented = get_req_header(conn, "authorization")
     conn = delete_req_header(conn, "authorization")
 
-    with :ok <- routed(conn),
+    with :ok <- sessions(conn),
+         :ok <- routed(conn),
          :ok <- addressed(conn),
          {:ok, owner} <- owner(presented, opts),
          :ok <- sized(conn),
@@ -49,8 +50,16 @@ defmodule FermixCore.Coding.Executor.SessionDoorRouter do
   defp routed(%{path_info: ["mcp"]}), do: {:refuse, 405, "Only POST is served here."}
   defp routed(_conn), do: {:refuse, 404, "Not found."}
 
-  # A page in the person's browser can reach a local port under a name of its
-  # own, never as this address.
+  # A page in the person's browser can write to this very address, and its
+  # browser then says which page that is. No session's client sends the header.
+  defp sessions(conn) do
+    if get_req_header(conn, "origin") == [],
+      do: :ok,
+      else: {:refuse, 403, "This server takes nothing from a browser."}
+  end
+
+  # A page whose own name was made to resolve to this computer is of the same
+  # origin as what it asks for, so its browser may name none, but the name shows.
   defp addressed(conn) do
     %{port: port} = get_sock_data(conn)
 
