@@ -111,6 +111,7 @@ defmodule FermixCore.Coding.Home.Service do
     repo = Keyword.get(opts, :repo, Repo)
 
     with :ok <- enabled(opts),
+         :ok <- started(repo),
          {:ok, home} when home == binding.home <- Repo.coding(:home_id, server: repo),
          {:ok, epoch} when epoch == binding.epoch <- epoch(opts),
          opts = Keyword.put(opts, :epoch, epoch),
@@ -127,6 +128,11 @@ defmodule FermixCore.Coding.Home.Service do
       _ -> {:error, :stale_binding}
     end
   end
+
+  # The executor's tree starts before the home's store (`Application`), and
+  # looks at once at what waited there over the restart.
+  defp started(repo),
+    do: if(GenServer.whereis(repo), do: :ok, else: {:error, :repo_unavailable})
 
   defp epoch(opts) do
     case Keyword.fetch(opts, :epoch) do

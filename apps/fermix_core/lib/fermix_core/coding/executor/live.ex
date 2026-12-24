@@ -971,15 +971,6 @@ defmodule FermixCore.Coding.Executor.Live do
 
   defp refused_steer(_s), do: {:error, :unexpected_event}
 
-  # What the end of the turn did to messages between sessions: a session that
-  # waited for this one's answer does no more, which its row says.
-  defp exchanged(_s, []), do: :ok
-
-  defp exchanged(s, points) do
-    Enum.each(points, &Telemetry.message/1)
-    Activity.announce(s.scope, {:coding_index, s.scope.executor_id})
-  end
-
   # What the owner says sets how deep an exchange of messages is back to
   # nothing (`Store.Messages`). Left as it was, a message is refused too early.
   defp taken(s, %{from: from}) do
@@ -1328,7 +1319,7 @@ defmodule FermixCore.Coding.Executor.Live do
 
     case operation(s, {:settle, record, outcome, release}) do
       {:ok, change} ->
-        :ok = exchanged(s, change[:messages] || [])
+        :ok = Activity.exchanged(s.scope, change[:messages] || [])
         :ok = forget_account(s, record.failure)
         :ok = forget_facts(s, record.failure)
         :ok = Telemetry.finish(s.c.trace, outcome, reason)

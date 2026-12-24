@@ -120,9 +120,12 @@ defmodule FermixTestSupport.CodingPeers do
   @spec open(ctx(), String.t()) :: map()
   def open(ctx, id), do: catalog(ctx, {:open, ctx.source, id})
 
-  @doc "A turn Fermix runs on session `id`, and the message that started it, if any."
-  @spec running(ctx(), String.t(), String.t() | nil) :: map()
-  def running(ctx, id, message \\ nil) do
+  @doc """
+  A turn Fermix runs on session `id`, and the message that started it, if any.
+  With `observe` the store watches the caller as the turn's owner.
+  """
+  @spec running(ctx(), String.t(), String.t() | nil, map()) :: map()
+  def running(ctx, id, message \\ nil, observe \\ %{}) do
     task = open(ctx, id)
     turn = "turn-#{System.unique_integer([:positive])}"
 
@@ -150,7 +153,7 @@ defmodule FermixTestSupport.CodingPeers do
       limit: 4
     }
 
-    {:new, r} = machine(ctx, {:turn, {:begin, claim}})
+    {:new, r} = machine(ctx, {:turn, {:begin, Map.merge(claim, observe)}})
     :dispatching = machine(ctx, {:dispatch, r.thread_id, turn, "worker", 4242})
     :running = machine(ctx, {:turn, {:transition, r, {:bound, task.native_id, nil, nil, nil}}})
     r

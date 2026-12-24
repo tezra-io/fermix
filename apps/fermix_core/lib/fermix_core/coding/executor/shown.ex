@@ -169,8 +169,11 @@ defmodule FermixCore.Coding.Executor.Shown do
     end
   end
 
-  defp signal(registry, home, owner, executor),
-    do: Activity.signal([registry: registry], {:index, home, owner}, {:coding_index, executor})
+  # A session another app closed may take the message that waits for it.
+  defp signal(registry, home, owner, executor) do
+    :ok = Activity.look(registry: registry)
+    Activity.signal([registry: registry], {:index, home, owner}, {:coding_index, executor})
+  end
 
   defp held(opts) do
     with {:ok, exe} <- Vendors.binary("claude", opts), do: ClaudeHost.agents(exe, opts)

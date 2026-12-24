@@ -7,7 +7,9 @@ defmodule FermixCore.Coding.MessagesTest do
   use ExUnit.Case, async: true
 
   alias Exqlite.Sqlite3
+  alias FermixCore.Coding.Telemetry
   alias FermixTestSupport.CodingPeers
+  alias FermixTestSupport.TelemetryCapture
   import FermixTestSupport.CodingPeers
 
   @day 86_400
@@ -237,9 +239,45 @@ defmodule FermixCore.Coding.MessagesTest do
     end
 
     test "follows a turn the engine lost as it stopped", ctx do
+      TelemetryCapture.attach([[:fermix, :code, :message]], from_task: ctx.boats)
       ctx = restart!(ctx)
       assert %{kind: "notice", text: text} = next(ctx, ctx.apples)
       assert text =~ "Fermix was interrupted"
+      assert_receive {:telemetry, _, _, %{kind: "notice", state: "waiting"}}
+    end
+
+    # No owner is left to tell of it, so the store does.
+    test "of a turn whose owner is gone is on its way at once, and is told", ctx do
+      settled(ctx, ctx.reader)
+      r = running(ctx, ctx.apples)
+      %{message_id: id} = send!(ctx, r, ctx.ropes, "Is the rope done?", reply: true)
+      TelemetryCapture.attach([[:fermix, :code, :message]], from_task: ctx.ropes)
+      registry = :"code_answer_#{System.unique_integer([:positive])}"
+      start_supervised!({Registry, keys: :duplicate, name: registry})
+      {:ok, _} = Registry.register(registry, {:index, ctx.source.home, ctx.source.owner}, :watch)
+
+      observe = %{
+        executor_id: ctx.source.executor_id,
+        home: ctx.source.home,
+        owner: ctx.source.owner,
+        opts: [registry: registry],
+        trace: Telemetry.metadata(%{turn_id: "invented", agent: "claude"}),
+        attached: nil
+      }
+
+      reading = fn ->
+        reader = running(ctx, ctx.ropes, id, %{observe: observe})
+        {:ok, %{state: "read"}} = message(ctx, {:read, id, reader.turn_id})
+        exit(:lost)
+      end
+
+      {_, ref} = spawn_monitor(reading)
+      assert_receive {:DOWN, ^ref, :process, _, :lost}
+      host = ctx.source.executor_id
+      assert_receive {:coding_index, ^host}
+      assert_receive {:telemetry, _, _, %{kind: "notice", state: "waiting"}}
+      assert {:ok, due} = message(ctx, :due)
+      assert ctx.apples in due
     end
 
     test "is owed no more once the session that asked is forgotten", ctx do

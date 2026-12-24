@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Executor.Supervisor do
 
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.AgentFacts
+  alias FermixCore.Coding.Executor.Delivery
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Login
   alias FermixCore.Coding.Executor.RestartGuard
@@ -55,6 +56,7 @@ defmodule FermixCore.Coding.Executor.Supervisor do
       Login,
       AccountCheck,
       AgentFacts,
+      Delivery,
       Supervisor.child_spec({RestartGuard, {__MODULE__, [:discovery]}}, id: Index)
     ]
 

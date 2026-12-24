@@ -89,6 +89,14 @@ defmodule FermixCore.Coding.GrantTest do
       assert {:error, :repo_unavailable = reason} = Grant.resume(kept(ctx.scope), ctx.opts)
       refute Grant.ended?(reason)
     end
+
+    # The executor's tree starts before the home's store, and looks at once at
+    # what waited over the restart.
+    test "has not ended while the home's store has yet to start", ctx do
+      opts = Keyword.put(ctx.opts, :repo, :"code_grant_absent_#{System.unique_integer()}")
+      assert {:error, :repo_unavailable = reason} = Grant.resume(kept(ctx.scope), opts)
+      refute Grant.ended?(reason)
+    end
   end
 
   describe "on a linked computer" do

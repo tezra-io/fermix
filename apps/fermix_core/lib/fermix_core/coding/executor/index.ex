@@ -892,6 +892,8 @@ defmodule FermixCore.Coding.Executor.Index do
 
   defp announce(source, {:ok, %{changed: n} = data}, opts) when n > 0 do
     if data[:outcomes] > 0, do: Follow.reconcile(opts)
+    # A session another app left may take the message that waits for it.
+    :ok = Activity.look(opts)
 
     Activity.signal(
       opts,

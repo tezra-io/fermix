@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.Executor.Activity do
   alias FermixCoding.Items
   alias FermixCore.Coding.Home.Sync
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Telemetry
 
   @window 48
   # A view stops at the settled item that takes it past the budget, which still
@@ -371,6 +372,19 @@ defmodule FermixCore.Coding.Executor.Activity do
   """
   @spec look(keyword()) :: :ok
   def look(opts) when is_list(opts), do: signal(opts, messages_key(), :look)
+
+  @doc """
+  What a turn's end did to messages between sessions, as the store returned it
+  (`Store.Messages.settled/3`): a session that waited for this one's answer
+  waits no more, which its row says.
+  """
+  @spec exchanged(map(), [map()]) :: :ok
+  def exchanged(scope, []) when is_map(scope), do: :ok
+
+  def exchanged(scope, points) when is_map(scope) and is_list(points) do
+    Enum.each(points, &Telemetry.message/1)
+    announce(scope, {:coding_index, scope.executor_id})
+  end
 
   @spec messages_key() :: atom()
   def messages_key, do: :code_messages

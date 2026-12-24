@@ -590,8 +590,9 @@ defmodule FermixCore.Harness.MachineStore do
   # so the store closes the run and announces the recorded outcome for it.
   defp abandoned(conn, scope, r, reason) do
     case Turn.execute(conn, {:abandon, r}) do
-      {:ok, {result, _change}} ->
+      {:ok, {result, change}} ->
         CodingTelemetry.finish(scope.trace, result, "owner_lost")
+        :ok = Activity.exchanged(scope, change[:messages] || [])
         announced(scope, r, result)
 
       {:error, :already_terminal} when reason != :normal ->

@@ -54,6 +54,7 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
   # a call not on it fails, and so does an entry no store process makes.
   @writer_calls [
     {"harness/machine_store.ex", "FermixCore.Coding.Executor.Activity", :announce_status},
+    {"harness/machine_store.ex", "FermixCore.Coding.Executor.Activity", :exchanged},
     {"harness/machine_store.ex", "FermixCore.Coding.Executor.Attachments", :release},
     {"harness/machine_store.ex", "FermixCore.Coding.Executor.BootIdentity", :read},
     {"harness/machine_store.ex", "FermixCore.Coding.Home.Follow", :reconcile}

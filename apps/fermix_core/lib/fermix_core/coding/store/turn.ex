@@ -15,6 +15,7 @@ defmodule FermixCore.Coding.Store.Turn do
   alias FermixCore.Coding.Store.Journal
   alias FermixCore.Coding.Store.Lifecycle
   alias FermixCore.Coding.Store.Messages
+  alias FermixCore.Coding.Telemetry
   alias FermixCore.StoreSql, as: DB
 
   @outcomes Protocol.outcomes()
@@ -138,7 +139,8 @@ defmodule FermixCore.Coding.Store.Turn do
 
   defp recovered?(conn, [home, actor, id, phase]) do
     case DB.in_transaction(conn, fn -> recover_row(conn, home, actor, id, phase) end) do
-      {:ok, _change} ->
+      {:ok, change} ->
+        Enum.each(change[:messages] || [], &Telemetry.message/1)
         true
 
       {:error, reason} ->
