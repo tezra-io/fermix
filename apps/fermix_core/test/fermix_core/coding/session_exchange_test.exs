@@ -267,6 +267,11 @@ defmodule FermixCore.Coding.SessionExchangeTest do
     assert {:ok, %{from: from, text: "The hull is done."}} = SessionMessage.read(answered)
     assert %{task_id: ^boats, kind: "answer"} = from
     assert next(ctx, apples) == nil and next(ctx, boats) == nil
+
+    # The person hears of a turn a message started as of any other: beside the
+    # first turn of each session, the one that asked and the two after it.
+    {:ok, %{"entries" => entries}} = Service.call(ctx.s, request(ctx.s, "inbox"))
+    assert Map.new(entries, &{&1["task_id"], &1["unread"]}) == %{apples => 3, boats => 2}
   end
 
   describe "a message to a session at work" do
