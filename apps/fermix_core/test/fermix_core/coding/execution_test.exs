@@ -11,6 +11,7 @@ defmodule FermixCore.Coding.ExecutionTest do
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.Options
+  alias FermixCore.Coding.Executor.Replies
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Home.Requests
@@ -290,7 +291,7 @@ defmodule FermixCore.Coding.ExecutionTest do
 
         {:turn, {:settle, record, "failed", :release}} ->
           send(test, {:settled, record.failure})
-          {:ok, :settled}
+          {:ok, %{}}
       end)
 
     c = Map.merge(claim, %{turn_id: "turn", agent: "codex", action: "start"})
@@ -307,6 +308,9 @@ defmodule FermixCore.Coding.ExecutionTest do
       started: false,
       steer: true,
       steering: nil,
+      calls: %{},
+      replies: Replies.new(),
+      unread: [],
       stopping: false,
       outcome: nil,
       reason: nil,

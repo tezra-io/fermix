@@ -28,7 +28,23 @@ defmodule FermixCore.Coding.Executor.Execution do
   @untitled "New session"
 
   @spec start(map(), map()) :: {:ok, map()} | {:error, term()}
-  def start(scope, %{"type" => "coding_turn"} = req) when is_map(scope) do
+  def start(scope, %{"type" => "coding_turn"} = req) when is_map(scope), do: once(scope, req)
+
+  @doc """
+  Start session `task_id`'s next turn with a message another session sent it
+  (`Executor.Delivery`), through the admission every Send passes. The turn's
+  request is the message, so however often a message is tried, one turn starts
+  with it. It names no choice: the session keeps its own (`Options.keep/2`).
+  """
+  @spec message(map(), %{message_id: String.t(), task_id: String.t(), text: String.t()}) ::
+          {:ok, map()} | {:error, term()}
+  def message(scope, %{message_id: id, task_id: task, text: text})
+      when is_map(scope) and is_binary(id) and is_binary(task) and is_binary(text) do
+    req = %{"type" => "session_message", "request_id" => id, "intent" => "continue"}
+    once(scope, Map.merge(req, %{"task_id" => task, "text" => text}))
+  end
+
+  defp once(scope, req) do
     preparing(scope, req["request_id"], fn ->
       case receipt(scope, req["request_id"]) do
         {:ok, existing} -> duplicate(scope, existing, req)
@@ -56,10 +72,17 @@ defmodule FermixCore.Coding.Executor.Execution do
       {Keyword.get(s.opts, :active, FermixCore.Coding.Active), {:preparing, s.home, s.actor, id}}
 
   defp duplicate(scope, record, req) do
-    if Protocol.digest(req) == record.digest,
+    if digest(req) == record.digest,
       do: {:ok, published(scope, record)},
       else: {:error, :request_conflict}
   end
+
+  # The text of a message names its sender as it is called now, which another
+  # try may find changed: it stays the same message.
+  defp digest(%{"type" => "session_message", "request_id" => id}),
+    do: Protocol.digest(%{message: id})
+
+  defp digest(req), do: Protocol.digest(req)
 
   defp admit(s, req, round \\ 1) do
     with {:ok, limit} <-
@@ -121,10 +144,10 @@ defmodule FermixCore.Coding.Executor.Execution do
      }}
   end
 
-  defp target(s, %{"intent" => "continue", "task_id" => id}) do
+  defp target(s, %{"intent" => "continue", "task_id" => id} = req) do
     with {:ok, task} <- catalog(s, {:open, s, id}) do
       cond do
-        Pages.elsewhere?(task) and task.agent != "codex" -> {:error, :external_writer}
+        held?(task, req) -> {:error, :external_writer}
         task.holder == "managed" -> {:error, :turn_active}
         is_nil(task.native_id) -> {:error, :missing_native_session}
         true -> {:ok, task}
@@ -146,6 +169,12 @@ defmodule FermixCore.Coding.Executor.Execution do
   end
 
   defp target(_s, _), do: {:error, :unsupported_operation}
+
+  # Codex itself refuses a second writer, so the owner's Send is let try. A
+  # message waits for as long as another app has the session open: its owner
+  # may type there at any time.
+  defp held?(task, %{"type" => "session_message"}), do: task.holder == "external"
+  defp held?(task, _req), do: Pages.elsewhere?(task) and task.agent != "codex"
 
   @doc "The title of a session whose prompt had nothing to show, which stands in for a name."
   @spec untitled() :: String.t()
@@ -226,9 +255,12 @@ defmodule FermixCore.Coding.Executor.Execution do
              do: {:ok, plan, nil, login[:account_id]}
 
       :error ->
-        Options.prepare(task, req, s)
+        chosen(task, req, s)
     end
   end
+
+  defp chosen(task, %{"type" => "session_message"}, s), do: Options.keep(task, s)
+  defp chosen(task, req, s), do: Options.prepare(task, req, s)
 
   defp claim(s, req, task, program, limit) do
     Map.merge(task, %{
@@ -241,9 +273,10 @@ defmodule FermixCore.Coding.Executor.Execution do
       generation: Protocol.id(),
       request_id: req["request_id"],
       action: req["intent"],
-      digest: Protocol.digest(req),
+      digest: digest(req),
+      message_id: if(req["type"] == "session_message", do: req["request_id"]),
       limit: limit,
-      expected_rev: if(req["intent"] == "fork", do: 0, else: req["expected_rev"]),
+      expected_rev: expected(req, task),
       turn_id: Protocol.id(),
       model: program[:model] || task[:model],
       permissions: program[:permissions],
@@ -252,6 +285,11 @@ defmodule FermixCore.Coding.Executor.Execution do
       mode: program[:mode_id] || task[:mode]
     })
   end
+
+  # A message was written for the session as it now is, whatever its revision.
+  defp expected(%{"type" => "session_message"}, task), do: task.revision
+  defp expected(%{"intent" => "fork"}, _task), do: 0
+  defp expected(req, _task), do: req["expected_rev"]
 
   defp reserve(s, req, c, program, loaded) do
     if reusable?(c, loaded),

@@ -198,12 +198,12 @@ defmodule FermixCore.Coding.SessionToolsTest do
 
     for name <- ["list_sessions", "message_session"] do
       assert {why, true} = SessionTools.call(caller(ctx, true), name, hello)
-      assert why =~ "this turn is stopping or over"
+      assert why =~ "this turn has yet to start, or is stopping or over"
     end
 
     settled(ctx, ctx.turn)
     assert {why, true} = write(ctx, ctx.boats, "Hi")
-    assert why =~ "this turn is stopping or over"
+    assert why =~ "this turn has yet to start, or is stopping or over"
     assert SessionTools.call(caller(ctx), "delete_session", %{}) == :unknown
   end
 

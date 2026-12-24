@@ -22,10 +22,11 @@ defmodule FermixCore.Coding.Executor.Activity do
   # A status after which the journal is drained to a home on this computer:
   # a question, its answer, a stop, and every outcome a turn settles with.
   @drained [:needs_input, :resolved, :stopping | Map.values(Protocol.outcome_statuses())]
+  @let_in @drained -- [:needs_input, :stopping]
   @turn_statuses Protocol.turn_status_atoms()
   @fields ~w(kind text item_id turn_ref phase status name files count total input output cached reasoning scope
               category summary server steps role started_at ended_at calls command reason truncated
-              failure vendor_message attachments)
+              failure vendor_message attachments from)
 
   @spec append(map(), map()) :: map()
   def append(s, %{"kind" => kind} = event) when is_map(s) and kind in @kinds do
@@ -341,8 +342,11 @@ defmodule FermixCore.Coding.Executor.Activity do
   """
   @spec announce_status(map(), map(), atom()) :: :ok
   def announce_status(scope, receipt, status)
-      when is_map(scope) and is_map(receipt) and status in @turn_statuses,
-      do: announce(scope, {:coding_activity, scope.executor_id, receipt.task_id, status})
+      when is_map(scope) and is_map(receipt) and status in @turn_statuses do
+    # A turn that waits for its owner no more, or is over, may let a message in.
+    if status in @let_in, do: look(scope.opts)
+    announce(scope, {:coding_activity, scope.executor_id, receipt.task_id, status})
+  end
 
   @spec announce(map(), tuple()) :: :ok
   def announce(scope, event) when is_map(scope) and is_tuple(event) do

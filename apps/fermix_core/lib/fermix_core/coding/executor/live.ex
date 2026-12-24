@@ -12,6 +12,7 @@ defmodule FermixCore.Coding.Executor.Live do
   use GenServer, restart: :temporary
   require Logger
   alias FermixCoding.Items
+  alias FermixCoding.SessionMessage
   alias FermixCoding.Wire
   alias FermixCore.Coding.BriefEvidence
   alias FermixCore.Coding.Executor.AccountCheck
@@ -23,6 +24,8 @@ defmodule FermixCore.Coding.Executor.Live do
   alias FermixCore.Coding.Executor.Decision
   alias FermixCore.Coding.Executor.Execution
   alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.Replies
+  alias FermixCore.Coding.Executor.SessionTools
   alias FermixCore.Coding.Executor.Spec
   alias FermixCore.Coding.Executor.Title
   alias FermixCore.Coding.Executor.WorkerManager
@@ -190,6 +193,18 @@ defmodule FermixCore.Coding.Executor.Live do
     call(s, task, {:control, s.actor, turn, req})
   end
 
+  @doc """
+  Hand the turn that runs on session `task_id` a message another session sent
+  it, as a steer of its own. `:ok` says it is on its way: the agent takes it
+  after the step it is on, which can be long, and only then does the store have
+  it read (`Store.Messages`). One it never takes waits again.
+  """
+  @spec deliver(map(), %{message_id: String.t(), task_id: String.t(), text: String.t()}) ::
+          :ok | {:error, term()}
+  def deliver(s, %{message_id: id, task_id: task, text: text})
+      when is_map(s) and is_binary(id) and is_binary(task) and is_binary(text),
+      do: call(s, task, {:message, %{id: id, text: text}})
+
   defp call(s, id, op) do
     case Registry.lookup(registry(s), key(s, id)) do
       [{pid, _}] -> GenServer.call(pid, op, 15_000)
@@ -270,7 +285,7 @@ defmodule FermixCore.Coding.Executor.Live do
       claim: nil,
       launch: nil,
       handshake: nil,
-      brief: %{owner: BriefEvidence.excerpt(req["text"]), started: System.system_time(:second)},
+      brief: %{owner: owner_words(req["text"]), started: System.system_time(:second)},
       stream: nil,
       watch: nil,
       positions: %{},
@@ -289,6 +304,12 @@ defmodule FermixCore.Coding.Executor.Live do
       outcome: nil,
       reason: nil,
       said: nil,
+      # The tool calls being answered, by their task.
+      calls: %{},
+      # What the agent said since it read each message of another session.
+      replies: Replies.new(),
+      # The owner's steers the agent never read.
+      unread: [],
       # The agent gave the turn's result, its outcome known whatever its
       # process's end turns out to be.
       reported: false,
@@ -300,6 +321,11 @@ defmodule FermixCore.Coding.Executor.Live do
       # saving in the project's settings (`config/2`), in memory only.
       saving: nil
     }
+  end
+
+  # A brief quotes the owner, whose words another session's message is not.
+  defp owner_words(text) do
+    if SessionMessage.read(text) == :error, do: BriefEvidence.excerpt(text)
   end
 
   @impl true
@@ -505,10 +531,28 @@ defmodule FermixCore.Coding.Executor.Live do
     end
   end
 
+  # A message from another session is a steer whose sender waits for nothing
+  # here: the store holds it as handed to this turn until the agent has it.
+  def handle_call({:message, _}, _, %{stopping: stopping, outcome: result} = s)
+      when stopping or not is_nil(result),
+      do: {:reply, {:error, :stopping}, s}
+
+  def handle_call({:message, message}, _, s) do
+    with true <- steerable?(s),
+         {:ok, s} <- authorized(s),
+         {:ok, :handed} <- messages(s, {:hand, message.id, s.r.turn_id}) do
+      handed(s, message)
+    else
+      false -> {:reply, {:error, :steering_unavailable}, s}
+      {:error, reason} -> {:reply, {:error, reason}, s}
+    end
+  end
+
   # A steer takes a running native turn, never one still starting, and one
-  # at a time. Its caller is answered once the provider takes it or refuses.
+  # at a time. Its caller is answered once the CLI holds it for the agent, the
+  # agent has it, or neither will be.
   def handle_call({:control, _, _, %{"type" => "coding_steer"} = req}, from, s) do
-    with true <- s.steer and s.started and s.cards == %{} and is_nil(s.steering),
+    with true <- steerable?(s),
          {:ok, s} <- authorized(s) do
       steer(s, from, req)
     else
@@ -520,9 +564,24 @@ defmodule FermixCore.Coding.Executor.Live do
   defp steer(s, from, req) do
     with {:ok, :current} <- transition(s, {:steer, req["expected_rev"]}),
          :ok <- input(s, %{type: "steer", text: req["text"]}) do
-      {:noreply, %{s | steering: {from, req["text"]}}}
+      {:noreply, %{s | steering: %{from: from, text: req["text"]}}}
     else
       {:error, reason} -> {:reply, {:error, reason}, s}
+    end
+  end
+
+  defp steerable?(s), do: s.steer and s.started and s.cards == %{} and is_nil(s.steering)
+
+  defp handed(s, %{id: id, text: text}) do
+    s = %{s | steering: %{message: id, text: text}}
+
+    case input(s, %{type: "steer", text: text}) do
+      :ok ->
+        {:reply, :ok, s}
+
+      {:error, reason} ->
+        {:ok, s} = refused_steer(s)
+        {:reply, {:error, reason}, s}
     end
   end
 
@@ -547,9 +606,32 @@ defmodule FermixCore.Coding.Executor.Live do
   def handle_info({:DOWN, ref, :process, _, _}, %{claim: {%Task{ref: ref}, ev}} = s),
     do: verified(%{s | claim: nil}, ev, {:error, :resume_unconfirmed})
 
+  def handle_info({ref, answer}, %{calls: calls} = s) when is_map_key(calls, ref) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, tool_answered(s, ref, answer)}
+  end
+
+  def handle_info({:DOWN, ref, :process, _, _}, %{calls: calls} = s) when is_map_key(calls, ref),
+    do: {:noreply, tool_answered(s, ref, SessionTools.failed())}
+
   def handle_info({:command_host_data, ref, data}, %{stream: %{ref: ref}, outcome: nil} = s) do
     :ok = WorkerManager.ack(s.stream)
     decode(s, data)
+  end
+
+  # The turn's end is decided and its CLI asked to go. Only one thing it still
+  # says counts: that the agent had read a steer, which is then neither sent
+  # again nor shown as unread.
+  def handle_info({:command_host_data, ref, data}, %{stream: %{ref: ref}, steering: %{}} = s) do
+    :ok = WorkerManager.ack(s.stream)
+
+    with {:ok, event} <- Jason.decode(data),
+         {:ok, "steer"} <- Wire.accepted(event),
+         {:ok, next} <- event(s, event) do
+      {:noreply, next}
+    else
+      _other -> {:noreply, s}
+    end
   end
 
   def handle_info({:command_host_exit, ref, result}, %{stream: %{ref: ref}} = s) do
@@ -617,13 +699,17 @@ defmodule FermixCore.Coding.Executor.Live do
     end
   end
 
-  # The provider took the owner's steer: only now are they the owner's words
-  # in the view, and only now is the steer's caller told it was delivered.
-  defp event(%{steering: {from, text}} = s, %{"type" => "accepted"} = ev) do
+  # The CLI holds a steer its agent reads only after the step it is on. The
+  # owner hears so now, since that step can take many minutes.
+  defp event(%{steering: %{} = steering} = s, %{"type" => "queued", "control" => "steer"}),
+    do: {:ok, %{s | steering: held(steering)}}
+
+  # The agent has a steer: only now are they the owner's words, or a session's,
+  # in the view.
+  defp event(%{steering: %{text: text} = steering} = s, %{"type" => "accepted"} = ev) do
     with {:ok, "steer"} <- Wire.accepted(ev),
          {:ok, next} <- item(%{s | steering: nil}, said(text, nil)) do
-      GenServer.reply(from, {:ok, %{accepted: true}})
-      {:ok, next}
+      {:ok, taken(next, steering)}
     else
       _ -> {:error, :unexpected_event}
     end
@@ -674,15 +760,35 @@ defmodule FermixCore.Coding.Executor.Live do
 
   defp event(%{stopping: true} = s, _), do: {:ok, s}
 
+  # The agent calls one of the tools Fermix gave it (`SessionTools`), also in a
+  # turn of its own before the owner's message. It is answered from a task, so
+  # this owner goes on serving the turn meanwhile. An answer to a turn that has
+  # ended by then has no one to go to.
+  defp event(s, %{"type" => "tool_call", "ref" => ref, "name" => name, "arguments" => arguments})
+       when is_binary(ref) and is_binary(name) do
+    caller = caller(s)
+
+    job =
+      Task.Supervisor.async_nolink(tasks(s), fn ->
+        Process.flag(:sensitive, true)
+        SessionTools.call(caller, name, arguments)
+      end)
+
+    {:ok, put_in(s.calls[job.ref], ref)}
+  end
+
+  # Either CLI says so as it opens the session, before it is bound too.
+  defp event(s, %{"type" => "tools_unavailable", "reason" => reason}) when is_binary(reason),
+    do: {:ok, without_tools(s, reason)}
+
   defp event(
          %{bound: false, claim: nil, resume_cli: exe} = s,
          %{"type" => "bound", "native_id" => id} = ev
        )
        when is_binary(exe) and id == s.c.native_id do
     opts = Keyword.get(s.scope.opts, :vendor_opts, []) |> Keyword.put(:worker, s.stream.host)
-    sup = Keyword.get(s.scope.opts, :task_supervisor, FermixCore.TaskSupervisor)
     pid = s.stream.pgid
-    job = Task.Supervisor.async_nolink(sup, fn -> ClaudeHost.claim(exe, id, pid, opts) end)
+    job = Task.Supervisor.async_nolink(tasks(s), fn -> ClaudeHost.claim(exe, id, pid, opts) end)
     {:ok, %{s | claim: {job, ev}}}
   end
 
@@ -693,6 +799,7 @@ defmodule FermixCore.Coding.Executor.Live do
          {:ok, text} <- Spec.instruction(s.scope, s.c, s.prompt),
          :ok <- input(s, Attachments.send(text, s.c[:attached])) do
       Activity.publish(s.scope, s.r, :running)
+      s = read(s, s.c[:message_id])
       asked = said(text, s.c[:attached])
       {:ok, %{s | bound: true, prompt: nil, asked: asked, binding: ev}}
     else
@@ -706,6 +813,8 @@ defmodule FermixCore.Coding.Executor.Live do
   defp event(%{bound: true} = s, %{"type" => "started", "native_turn" => id} = ev) do
     with {:ok, :observed} <- transition(s, {:observed, id, ev["model"]}) do
       if ev["model"], do: Activity.publish(s.scope, s.r, :running)
+      # The turn takes a steer from here on, so a message that waits may go.
+      :ok = Activity.look(s.scope.opts)
       ref = Segments.reference(s.r.task_id, id)
       opened(%{s | started: true, seen: ev["model"], turn_ref: ref})
     end
@@ -727,9 +836,15 @@ defmodule FermixCore.Coding.Executor.Live do
     item(%{s | usage: counts}, usage)
   end
 
-  # The owner's own words enter the live view as the message that started the
-  # turn (`opened/1`) and through an accepted Steer, never as the CLI echoes
-  # them.
+  # A message that reached the agent by Claude Code's own messaging, which
+  # names no session of Fermix's. Nothing else tells the view of it.
+  defp event(s, %{"type" => "item", "kind" => "user", "from" => %{} = from} = ev)
+       when not is_map_key(from, "task_id"),
+       do: item(s, ev)
+
+  # The owner's own words, and a message Fermix delivered, enter the live view
+  # as the message that started the turn (`opened/1`) and through an accepted
+  # steer, never as the CLI echoes them.
   defp event(s, %{"type" => "item", "kind" => "user"}), do: {:ok, s}
 
   defp event(s, %{"type" => "item"} = ev), do: item(s, ev)
@@ -807,12 +922,114 @@ defmodule FermixCore.Coding.Executor.Live do
     s
   end
 
-  defp refused_steer(%{steering: {from, _}} = s) do
+  defp without_tools(s, reason) do
+    Logger.warning(
+      "Coding turn #{s.r.turn_id}: #{s.c.agent} runs without the tools to message other " <>
+        "sessions (#{Text.truncate(reason, 300)})"
+    )
+
+    s
+  end
+
+  defp held(%{from: {_, _} = from} = steering) do
+    GenServer.reply(from, {:ok, %{accepted: true, queued: true}})
+    %{steering | from: nil}
+  end
+
+  defp held(steering), do: steering
+
+  # The owner was told the CLI holds this one, so the view says that the agent
+  # never read it, and keeps the words.
+  defp refused_steer(%{steering: %{from: nil, text: text}} = s) do
+    unread = s.unread ++ [text]
+    notice = named(Protocol.unread_steer(s.r.turn_id, length(unread), text))
+    item(%{s | steering: nil, unread: unread}, notice)
+  end
+
+  defp refused_steer(%{steering: %{from: from}} = s) do
     GenServer.reply(from, {:error, :steering_unavailable})
     {:ok, %{s | steering: nil}}
   end
 
+  # A message the agent did not take waits again. Should the store not say so
+  # now, the end of this turn does (`Store.Messages.settled/3`).
+  defp refused_steer(%{steering: %{message: id}} = s) do
+    case messages(s, {:back, id, "steering_unavailable"}) do
+      {:ok, point} ->
+        :ok = Telemetry.message(point)
+
+      {:error, reason} ->
+        Logger.warning("Coding message #{id} waits for its turn's end: #{inspect(reason)}")
+    end
+
+    {:ok, %{s | steering: nil}}
+  end
+
   defp refused_steer(_s), do: {:error, :unexpected_event}
+
+  # What the end of the turn did to messages between sessions: a session that
+  # waited for this one's answer does no more, which its row says.
+  defp exchanged(_s, []), do: :ok
+
+  defp exchanged(s, points) do
+    Enum.each(points, &Telemetry.message/1)
+    Activity.announce(s.scope, {:coding_index, s.scope.executor_id})
+  end
+
+  # What the owner says sets how deep an exchange of messages is back to
+  # nothing (`Store.Messages`). Left as it was, a message is refused too early.
+  defp taken(s, %{from: from}) do
+    with {:error, reason} <- messages(s, {:owner_word, s.r.turn_id}) do
+      Logger.warning("Coding turn #{s.r.turn_id} keeps its depth: #{inspect(reason)}")
+    end
+
+    if from, do: GenServer.reply(from, {:ok, %{accepted: true}})
+    s
+  end
+
+  defp taken(s, %{message: id}) do
+    s = read(s, id)
+    :ok = Activity.look(s.scope.opts)
+    s
+  end
+
+  # Its agent has the message, so it is never sent again: what the store does
+  # not record now it does as the turn ends.
+  defp read(s, nil), do: s
+
+  defp read(s, id) do
+    case messages(s, {:read, id, s.r.turn_id}) do
+      {:ok, point} ->
+        :ok = Telemetry.message(point)
+
+      {:error, reason} ->
+        Logger.warning("Coding message #{id} is recorded as read later: #{inspect(reason)}")
+    end
+
+    %{s | replies: Replies.read(s.replies, id)}
+  end
+
+  # Who calls a tool from this turn, and whether it is still the turn's to call.
+  defp caller(s) do
+    over = s.stopping or not is_nil(s.outcome) or not is_nil(s.rest)
+    who = %{scope: s.scope, task_id: s.r.task_id, turn_id: s.r.turn_id, agent: s.c.agent}
+    Map.put(who, :over, over)
+  end
+
+  defp tool_answered(s, job, answer) do
+    {ref, calls} = Map.pop(s.calls, job)
+    {text, error} = if answer == :unknown, do: SessionTools.failed(), else: answer
+    reply = %{type: "tool_answer", ref: ref, text: text, error: error}
+
+    with false <- caller(s).over,
+         {:error, reason} <- input(s, reply) do
+      Logger.warning("Coding turn #{s.r.turn_id}: a tool's answer was lost: #{inspect(reason)}")
+    end
+
+    %{s | calls: calls}
+  end
+
+  defp tasks(s), do: Keyword.get(s.scope.opts, :task_supervisor, FermixCore.TaskSupervisor)
 
   defp bind_failure(_s, reason)
        when reason in [:access_changed, :folder_unreadable, :stale_spec, :binding_mismatch],
@@ -846,17 +1063,19 @@ defmodule FermixCore.Coding.Executor.Live do
   def terminate(_, _), do: :ok
 
   defp capture_conclusion(s, %{"kind" => "reply", "phase" => "final", "text" => text}) do
-    put_in(s.brief[:agent], BriefEvidence.excerpt(text))
+    replies = Replies.said(s.replies, s.turn_ref, text)
+    %{put_in(s.brief[:agent], BriefEvidence.excerpt(text)) | replies: replies}
   end
 
   defp capture_conclusion(s, _), do: s
 
   # What the agent was sent, as history will show it.
   defp said(text, attached) do
-    text
-    |> Items.message(Attachments.shown(attached))
-    |> Map.new(fn {key, value} -> {to_string(key), value} end)
+    item = text |> Items.message(Attachments.shown(attached)) |> named()
+    if item["from"], do: Map.update!(item, "from", &named/1), else: item
   end
+
+  defp named(fields), do: Map.new(fields, fn {key, value} -> {to_string(key), value} end)
 
   defp opened(%{asked: nil} = s), do: {:ok, s}
   defp opened(%{asked: message} = s), do: item(%{s | asked: nil}, message, &Activity.opening/2)
@@ -1011,6 +1230,7 @@ defmodule FermixCore.Coding.Executor.Live do
 
   defp transition(s, event), do: operation(s, {:transition, s.r, event})
   defp operation(s, event), do: MachineStore.operation({:turn, event}, server: s.scope.store)
+  defp messages(s, op), do: MachineStore.operation({:message, op}, server: s.scope.store)
 
   defp halt(s, result, reason) do
     case WorkerManager.cancel(s.stream) do
@@ -1086,7 +1306,7 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   defp record(s, outcome, reason, release) do
-    # A steer the provider never answered before its turn ended was not read.
+    # A steer the agent had not read as its turn ended is never read.
     {:ok, s} = if s.steering, do: refused_steer(s), else: {:ok, s}
     {s, current} = if release != :fence, do: final_config(s), else: {s, nil}
 
@@ -1097,11 +1317,14 @@ defmodule FermixCore.Coding.Executor.Live do
         # The provider's words travel only with the failure they explain.
         vendor_message: if(reason == s.reason, do: s.said),
         brief: s.brief,
+        answers: Replies.answers(s.replies),
+        unread: s.unread,
         after_config: current
       })
 
     case operation(s, {:settle, record, outcome, release}) do
-      {:ok, _} ->
+      {:ok, change} ->
+        :ok = exchanged(s, change[:messages] || [])
         :ok = forget_account(s, record.failure)
         :ok = forget_facts(s, record.failure)
         :ok = Telemetry.finish(s.c.trace, outcome, reason)
@@ -1244,12 +1467,14 @@ defmodule FermixCore.Coding.Executor.Live do
   defp kept(%{rest: {:idle, _}, r: %{generation: g}} = s, {:unload, g}), do: unload(s)
 
   # Output from a kept session means it no longer rests, but for a refusal
-  # of the title its CLI was still making as its turn ended.
+  # of the title its CLI was still making as its turn ended, and the word that
+  # it lost Fermix's tools.
   defp kept(%{rest: {:idle, _}, stream: %{ref: ref}} = s, {:command_host_data, ref, data}) do
     :ok = WorkerManager.ack(s.stream)
 
-    case title_refusal(data) do
-      {:ok, reason} -> {:noreply, title_refused(s, reason)}
+    case aside(data) do
+      {:title, reason} -> {:noreply, title_refused(s, reason)}
+      {:tools, reason} -> {:noreply, without_tools(s, reason)}
       :error -> unload(s)
     end
   end
@@ -1270,12 +1495,18 @@ defmodule FermixCore.Coding.Executor.Live do
   defp kept(s, _message), do: {:noreply, s}
 
   # The worker sends one event a chunk (`FermixCoding.Session`).
-  defp title_refusal(data) do
-    with {:ok, event} <- Jason.decode(data),
-         {:ok, "title", reason} <- Wire.rejected(event) do
-      {:ok, reason}
-    else
-      _other -> :error
+  defp aside(data) do
+    case Jason.decode(data) do
+      {:ok, %{"type" => "tools_unavailable", "reason" => reason}} when is_binary(reason) ->
+        {:tools, reason}
+
+      {:ok, event} ->
+        with {:ok, "title", reason} <- Wire.rejected(event),
+             do: {:title, reason},
+             else: (_ -> :error)
+
+      {:error, _} ->
+        :error
     end
   end
 

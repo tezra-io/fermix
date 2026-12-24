@@ -103,7 +103,24 @@ defmodule FermixCore.Coding.Executor.Options do
     with :ok <- resumable(s, t),
          {:ok, info} <- look(s, t),
          :ok <- fresh(info.view, req),
-         {:ok, p} <- permission(info.view, req["permission_id"]),
+         do: plan(t, info, req, s)
+  end
+
+  @doc """
+  The launch plan of a turn no app chose anything for, which a message from
+  another session starts: what session `t` itself runs with, read now, so no
+  view of the choices can be out of date. A session whose permissions are not
+  known or no longer offered needs its owner's choice first.
+  """
+  @spec keep(map(), map()) :: {:ok, map(), map(), String.t() | nil} | {:error, term()}
+  def keep(%{task_id: _} = t, s) when is_map(s) do
+    with :ok <- resumable(s, t),
+         {:ok, info} <- look(s, t),
+         do: plan(t, info, %{}, s)
+  end
+
+  defp plan(t, info, req, s) do
+    with {:ok, p} <- permission(info.view, req["permission_id"]),
          {:ok, model, effort} <- selection(info, req),
          :ok <- eligible(info.host, p, model),
          {:ok, ultracode} <- switch(info, req) do

@@ -118,6 +118,18 @@ defmodule FermixCore.Coding.Executor.SessionTools do
 
   def call(caller, name, _arguments) when is_map(caller) and is_binary(name), do: :unknown
 
+  @doc """
+  The projects' names an agent reads, by their IDs. They are the home's: a
+  linked computer knows only the IDs, so its sessions go without them.
+  """
+  @spec labels(map()) :: {:ok, %{String.t() => String.t()}} | {:error, term()}
+  def labels(%{repo: _} = scope), do: Projects.labels(scope)
+  def labels(scope) when is_map(scope), do: {:ok, %{}}
+
+  @doc "The answer to a call that itself failed, or named no tool of Fermix's."
+  @spec failed() :: {String.t(), true}
+  def failed, do: {"Nothing was done: Fermix could not do this now.", true}
+
   defp answer(caller, "list_sessions", arguments) do
     with {:ok, ask} <- listing(arguments),
          {:ok, labels} <- labels(caller.scope),
@@ -142,11 +154,6 @@ defmodule FermixCore.Coding.Executor.SessionTools do
 
   defp turn(caller), do: Map.take(caller, [:task_id, :turn_id])
   defp store(scope, op), do: MachineStore.operation({:message, op}, server: scope.store)
-
-  # The names of projects are the home's. A linked computer knows only their
-  # IDs, so it lists and searches its sessions without them.
-  defp labels(%{repo: _} = scope), do: Projects.labels(scope)
-  defp labels(_linked), do: {:ok, %{}}
 
   # --- arguments ------------------------------------------------------------------
 
@@ -259,7 +266,7 @@ defmodule FermixCore.Coding.Executor.SessionTools do
   end
 
   defp refusal(_name, reason) when reason in [:turn_over],
-    do: "Nothing was done: this turn is stopping or over."
+    do: "Nothing was done: this turn has yet to start, or is stopping or over."
 
   defp refusal(_name, :unknown_session),
     do:
@@ -303,6 +310,6 @@ defmodule FermixCore.Coding.Executor.SessionTools do
 
     if name == "message_session" and Protocol.uncertain?(reason),
       do: "Fermix could not tell whether this was sent. Do not send it again: tell the person.",
-      else: "Nothing was done: Fermix could not do this now."
+      else: elem(failed(), 0)
   end
 end
