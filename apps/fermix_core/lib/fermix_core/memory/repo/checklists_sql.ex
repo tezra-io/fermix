@@ -183,7 +183,7 @@ defmodule FermixCore.Memory.Repo.ChecklistsSql do
     lists = {owner_id, agent_id}
 
     StoreSql.in_transaction(conn, fn ->
-      with :ok <- CodingBacklog.begin(conn, lists, changes, edit),
+      with {:ok, changes} <- CodingBacklog.begin(conn, lists, changes, edit),
            do: edit(conn, lists, changes, edit)
     end)
   end

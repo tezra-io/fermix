@@ -38,7 +38,9 @@ defmodule FermixCore.Tools.CodingBrief do
   def description do
     "Read what is going on in the owner's coding projects: what each session's agent said of " <>
       "its own work, and the open items of the project's list. With a project, that one; " <>
-      "without, a line for each. Change the list with checklist_edit, by [n]."
+      "without, a line for each. Change the list with checklist_edit, by [n]. After it, " <>
+      "starting a coding agent or setting up a job waits for the owner's next message, so " <>
+      "when they ask for one of those, do it without reading first."
   end
 
   @impl true

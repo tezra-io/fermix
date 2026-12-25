@@ -316,6 +316,44 @@ defmodule FermixCore.Coding.ProjectBacklogTest do
     assert page(CodeProjects.project(c, "Cellar"))["list"] == nil
   end
 
+  # The list tool teaches `create` for a new list, so a first item comes with
+  # one as often as without.
+  test "a first item that comes with a create makes the same list, after outside content too",
+       c do
+    %{memory_owner_id: owner, memory_agent_id: agent} = Access.device_context()
+    add = %{op: :add, text: "Weigh the pears", note: nil, section: nil, after: nil}
+    edit = %{now: ~U[2026-12-24 09:00:00.000000Z], outside?: true, made_via: "chat"}
+
+    call = fn list, ops, edit ->
+      changes = [%{list: list, ops: ops}]
+      Repo.checklists_call({:edit, owner, agent, changes, edit}, server: c.s.repo)
+    end
+
+    create = %{op: :create, folder: "projects"}
+
+    assert {:ok, %{summary: [%{title: "Checkout", open: 1}]}} =
+             call.("checkout", [create, add], edit)
+
+    assert %{"title" => "Checkout", "open" => 1, "list_id" => id} = page(c)["list"]
+    assert %{list: %{folder: "Projects"}, rows: [%{stamped: true}]} = list(c, id)
+
+    # Any other new list still waits, and so does the project's own elsewhere.
+    for {name, op} <- [{"Orchard", create}, {"Cellar", %{create | folder: "Home"}}] do
+      assert {:error, {:op_failed, 1, ^name, 1, :outside_content}} = call.(name, [op, add], edit)
+    end
+
+    # The list it has already is not made again.
+    assert {:error, {:op_failed, 1, "Checkout", 1, {:title_taken, "Checkout"}}} =
+             call.("Checkout", [create, add], %{edit | outside?: false})
+
+    failing = [create, add, %{add | section: "Later"}]
+
+    assert {:error, {:op_failed, 1, "Cellar", 3, {:no_section, "Later", []}}} =
+             call.("Cellar", failing, edit)
+
+    assert page(CodeProjects.project(c, "Cellar"))["list"] == nil
+  end
+
   test "each use is one tool event of its turn, and one of the list", c do
     session = "harness_code_#{c.turn}"
 

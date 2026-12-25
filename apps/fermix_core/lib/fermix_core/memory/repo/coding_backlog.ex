@@ -165,25 +165,43 @@ defmodule FermixCore.Memory.Repo.CodingBacklog do
 
   @doc """
   Makes the list of each project that has none and is named by a change that
-  only adds to it: Fermix adds the first item as it adds any other, and after
-  outside content too, since the name is the owner's own. Runs inside the
-  transaction of that edit.
+  only adds to it, whether or not a `create` for the folder "Projects" comes
+  first: Fermix adds the first item as it adds any other, and after outside
+  content too, since the name is the owner's own. Runs inside the transaction
+  of that edit, and answers its changes, such a `create` marked as done.
   """
-  @spec begin(term(), {String.t(), String.t()}, [map()], map()) :: :ok | {:error, term()}
+  @spec begin(term(), {String.t(), String.t()}, [map()], map()) ::
+          {:ok, [map()]} | {:error, term()}
   def begin(conn, lists, changes, edit) when is_list(changes) do
-    case for %{list: ref, ops: ops} <- changes, Enum.all?(ops, &(&1.op == :add)), do: ref do
-      [] -> :ok
-      refs -> begin_unknown(conn, lists, Enum.uniq(refs), edit)
-    end
+    refs = for %{list: ref} = change <- changes, only_adds?(change), uniq: true, do: ref
+
+    with {:ok, made} <- begin_unknown(conn, lists, refs, edit),
+         do: {:ok, Enum.map(changes, &begun(&1, made))}
   end
+
+  defp only_adds?(%{ops: [%{op: :create, folder: folder} | [_ | _] = ops]}),
+    do: (is_nil(folder) or same_name?(folder, @folder)) and only_adds?(%{ops: ops})
+
+  defp only_adds?(%{ops: ops}), do: Enum.all?(ops, &(&1.op == :add))
+
+  defp begun(%{list: ref, ops: [%{op: :create} = create | adds]} = change, made) do
+    if ref in made and only_adds?(change),
+      do: %{change | ops: [Map.put(create, :begun, true) | adds]},
+      else: change
+  end
+
+  defp begun(change, _made), do: change
+
+  defp begin_unknown(_conn, _lists, [], _edit), do: {:ok, []}
 
   defp begin_unknown(conn, {owner, agent} = lists, refs, edit) do
     with {:ok, live} <- ChecklistsSql.handle(conn, {:names, owner, agent}) do
       refs
       |> Enum.reject(&match?({:ok, _list}, Ops.resolve(live, &1)))
-      |> Enum.reduce_while(:ok, fn ref, :ok ->
+      |> Enum.reduce_while({:ok, []}, fn ref, {:ok, made} ->
         case begin_one(conn, lists, ref, edit) do
-          {:ok, _project_or_none} -> {:cont, :ok}
+          {:ok, nil} -> {:cont, {:ok, made}}
+          {:ok, _project} -> {:cont, {:ok, [ref | made]}}
           {:error, reason} -> {:halt, {:error, reason}}
         end
       end)

@@ -198,6 +198,13 @@ defmodule FermixCore.Checklists.Ops do
   defp wrap({:error, op_index, reason}, index, change),
     do: {:halt, {:error, {:op_failed, index, change.list, op_index, reason}}}
 
+  # A coding project's list, which the store made just before this edit
+  # (`Memory.Repo.CodingBacklog.begin/4`).
+  defp change_list(state, %{list: ref, ops: [%{op: :create, begun: true} | rest]}, _edit) do
+    with {:ok, list} <- resolve(live(state), ref),
+         do: {:ok, {list.id, rest, 2}, touch(state, list.id)}
+  end
+
   # The list a change edits: one its first op creates, or an existing live one.
   defp change_list(state, %{list: title, ops: [%{op: :create} = create | rest]}, edit) do
     with :ok <- outside_allows(edit, create),
