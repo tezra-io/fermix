@@ -4,6 +4,8 @@ defmodule FermixCore.Tools.CodingBriefTest do
   use ExUnit.Case, async: true
 
   alias FermixCore.Coding.Home.Brief
+  alias FermixCore.Coding.Home.Sync
+  alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
   alias FermixCore.Tools.CodingBrief
   alias FermixTestSupport.CodeProjects
@@ -179,6 +181,28 @@ defmodule FermixCore.Tools.CodingBriefTest do
       assert {:ok, %{success: true, output: text}} = CodingBrief.execute(%{}, named)
       assert text =~ "The pears are counted."
     end
+  end
+
+  # The question can be a day newer than the last turn that ended.
+  test "a session whose next turn waits for the owner is told of without its project's name" do
+    c = CodeProjects.start!()
+    now = System.os_time(:second)
+    CodeProjects.at(c, -c.now)
+    assert :ok = Sync.keep(c.s)
+    CodeProjects.at(c, now - c.now)
+    :ok = CodeProjects.observe(c, 1, "Count the pears", now - 90_000)
+    :ok = CodeProjects.observe(c, 2, "Weigh the pears", now - 3_600)
+    assert {:ok, _} = Sync.flush(c.s, server: c.s.repo)
+    at = %{now_fn: fn -> DateTime.from_unix!(now) end}
+    refute read!(c, %{}, at) =~ "Count the pears"
+
+    r = CodeProjects.continue!(c, "Count the pears")
+    asked = {:turn, {:transition, r, {:question, "q1", "digest", "worker"}}}
+    assert {:ok, _} = MachineStore.operation(asked, server: c.store)
+    assert {:ok, _} = Sync.flush(c.s, server: c.s.repo)
+
+    assert read!(c, %{}, at) =~
+             ~s("Count the pears", Codex, on "VM", waits for the owner's answer now, last used )
   end
 
   describe "the text" do

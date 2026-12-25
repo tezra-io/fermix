@@ -93,21 +93,20 @@ defmodule FermixCore.Coding.Store.Recaps do
 
   @doc """
   A turn of session `id` began, so its recap waits for that turn's end. The
-  home hears of a session as its first turn begins: that one can run, or wait
-  for the owner, for long before any turn of it ends.
+  home hears of it at once, with no outcome yet: a turn can run, or wait for
+  the owner, for long before it ends.
   """
   @spec began(term(), String.t()) :: :ok | {:error, term()}
   def began(conn, id) when is_binary(id) do
-    first = """
-    INSERT OR IGNORE INTO coding_recaps(task_id,turn_at) SELECT t.task_id,v.started_at #{@asked}
+    sql = """
+    INSERT INTO coding_recaps(task_id,turn_at) SELECT t.task_id,MAX(v.started_at) #{@asked}
       JOIN coding_turns v ON v.task_id=t.task_id AND v.ended_at IS NULL
-      WHERE t.task_id=? AND v.started_at>=p.since
+      WHERE t.task_id=? AND v.started_at>=p.since GROUP BY t.task_id
+    ON CONFLICT(task_id) DO UPDATE SET turn_at=MAX(turn_at,excluded.turn_at),outcome=NULL,due=NULL
     """
 
-    with :ok <- DB.execute(conn, "UPDATE coding_recaps SET due=NULL WHERE task_id=?", [id]),
-         {:ok, 1} <- DB.execute_changes(conn, first, [id]) do
-      tell(conn, id, %{})
-    else
+    case DB.execute_changes(conn, sql, [id]) do
+      {:ok, 1} -> tell(conn, id, %{})
       {:ok, 0} -> :ok
       {:error, reason} -> {:error, reason}
     end

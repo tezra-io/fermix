@@ -3263,12 +3263,13 @@ its computers the request names, so it is there while a computer is away:
 - `sessions` (`coding_project_session`), the last used first, from every
   computer of the home. Each names its `executor_id`, `computer`, `task_id`,
   `title`, `agent` and `branch`; `used_at`, when its last turn ended, or while
-  its first one runs, when that began; `outcome`, how it ended, null when
-  nobody could tell and before the first end; and `state`: `working` while an
-  agent is at work in it, for Fermix or in another app, `needs_answer` while a
-  question of its waits for the owner, `idle` otherwise, and null while its
-  computer does not say, when `outcome` is the last this home was told. While a
-  session works on, `used_at` is at most five minutes behind. Its `recap` is
+  Fermix runs one, when that began; `outcome`, how that turn ended, null while
+  it runs and when nobody could tell; and `state`: `working` while an agent is
+  at work in it, for Fermix or in another app, `needs_answer` while a question
+  of its waits for the owner, `idle` otherwise, and null while its computer
+  does not say, when `outcome` is the last this home was told. While a session
+  works on in another app, `used_at` is at most five minutes behind. Its
+  `recap` is
   `{text, next_step, at}`, null before the first one, and `next_step` null
   when the agent named none. `outdated` is true once the session worked after
   its recap was made: show the recap still, and say so. Open a session with

@@ -86,6 +86,48 @@ defmodule FermixCore.Coding.RecapStoreTest do
     CodingStore.begin_turn!(c.store, @home, root)
   end
 
+  # A terminal session's recap, due long before any time the database gives.
+  defp asked_long_ago(c) do
+    assert {:ok, :kept} = keep(c, [])
+    at(c, -@start)
+    assert {:ok, :kept} = keep(c, ["orchard-project"])
+    wrote(c, "one", 10 - @start, %{updated_at: 10})
+    assert [job] = jobs(c, 10 + @quiet - @start)
+    job
+  end
+
+  # Fermix's own turn on the terminal session `job` is of.
+  defp next_turn(c, job) do
+    assert {:ok, %{thread_id: thread, revision: rev}} = catalog(c, {:open, c.source, job.task_id})
+    assert {:ok, %{revision: folder}} = catalog(c, {:folder, c.source, "orchard"})
+
+    claim = %{
+      actor: "phone",
+      home: @home,
+      owner: "owner",
+      source: :code,
+      action: "continue",
+      request_id: "next",
+      digest: "next",
+      holder: thread,
+      generation: "lease",
+      limit: 1,
+      expected_rev: rev,
+      roots: [job.root],
+      cwd: job.cwd,
+      folder_id: "orchard",
+      folder_revision: folder,
+      profile: c.source.generation,
+      agent: "codex",
+      task_id: job.task_id,
+      turn_id: "next",
+      vendor_config: %{}
+    }
+
+    assert {:ok, {:new, r}} = MachineStore.operation({:turn, {:begin, claim}}, server: c.store)
+    r
+  end
+
   test "a terminal session is asked five quiet minutes after its last write", c do
     wrote(c, "one", 10)
     assert jobs(c, 10 + @quiet - 1) == []
@@ -137,6 +179,34 @@ defmodule FermixCore.Coding.RecapStoreTest do
     assert [_, %{outcome: "interrupted", recap: ^facts}] = told(c)
     # Its agent never had a session, so there is nobody to ask.
     assert jobs(c, 0) == []
+  end
+
+  # Its next turn can wait as long, and the last one ended whenever it did.
+  test "the home hears of a later turn as it begins, how it ended still open", c do
+    job = asked_long_ago(c)
+    assert {:ok, :told} = recaps(c, {:answered, job, @answer})
+
+    r = next_turn(c, job)
+
+    assert [_, %{outcome: "completed", at: 10}, %{outcome: nil, at: began, recap: facts}] =
+             told(c)
+
+    assert_in_delta began, System.os_time(:second), 60
+    # No answer comes with it: the home keeps the recap it has.
+    assert facts == %{"title" => "Session one", "project_id" => "orchard-project"}
+
+    settle = {:turn, {:settle, r, "failed", :release}}
+    assert {:ok, _change} = MachineStore.operation(settle, server: c.store)
+    assert %{outcome: "failed", at: ended} = List.last(told(c))
+    assert ended >= began
+  end
+
+  test "an answer that comes once the next turn runs says nothing of how that one stands", c do
+    job = asked_long_ago(c)
+    next_turn(c, job)
+    assert {:ok, :told} = recaps(c, {:answered, job, @answer})
+    assert %{outcome: nil, at: began, recap: %{"covers" => 10}} = List.last(told(c))
+    assert began > 10
   end
 
   test "an answer is told to the home, and the session is asked again only after a new turn", c do

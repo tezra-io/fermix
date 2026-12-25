@@ -1686,8 +1686,9 @@ them (M125). `Store.Recaps` keeps, in `device/coding.db`, which session owes a
 recap and since when: every end of a turn moves its time to five minutes on,
 Fermix's own as the turn settles (`Store.Turn`) and a terminal's as the look
 that finds it writes the row (`Store.Inventory`). It tells the home of a session
-as its first turn begins, which may wait for the owner long before it ends, and
-of one that works on at most every five minutes. `Executor.Recaps` looks
+as a turn of Fermix's begins, which may wait for the owner long before it ends,
+and of one that works on in a terminal at most every five minutes.
+`Executor.Recaps` looks
 twice a minute and asks at most two at once (`Executor.Recap`): Claude Code by
 its own `/recap` in a copy that is never saved (`ClaudeHost.recap/3`), Codex by
 an ephemeral fork with an output schema, both with every tool, hook and MCP

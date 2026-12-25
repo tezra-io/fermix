@@ -182,8 +182,23 @@ defmodule FermixTestSupport.CodeProjects do
   def turn!(c, task, title) do
     at(c, -c.now)
     assert :ok = Sync.keep(c.s)
+    first = %{action: "start", holder: "thread-" <> task, expected_rev: 0, title: title}
+    run!(c, Map.put(first, :task_id, task), "native-" <> task)
+  end
+
+  @doc "Fermix runs the next turn of the session called `title`, at work as `turn!/3` leaves one."
+  @spec continue!(map(), String.t()) :: map()
+  def continue!(c, title) do
+    assert {:ok, %{rows: rows}} = catalog(c, {:list, c.source, %{limit: 50}})
+    assert %{task_id: task} = Enum.find(rows, &(&1.title == title))
+    assert {:ok, row} = catalog(c, {:open, c.source, task})
+    next = %{action: "continue", holder: row.thread_id, expected_rev: row.revision}
+    run!(c, Map.put(next, :task_id, task), row.native_id)
+  end
+
+  defp run!(c, turn, native) do
     machine = &MachineStore.operation(&1, server: c.store)
-    assert {:ok, %{revision: rev}} = machine.({:catalog, {:folder, c.source, c.folder}})
+    assert {:ok, %{revision: rev}} = catalog(c, {:folder, c.source, c.folder})
     assert {:ok, %{cwd: cwd, root: root}} = Folders.folder(c.dir, c.s, c.opts)
 
     claim = %{
@@ -191,13 +206,10 @@ defmodule FermixTestSupport.CodeProjects do
       home: c.s.home,
       owner: c.s.owner,
       source: :code,
-      action: "start",
-      request_id: task,
-      digest: task,
-      holder: "thread-" <> task,
+      request_id: turn.task_id,
+      digest: turn.task_id,
       generation: "lease",
       limit: 4,
-      expected_rev: 0,
       roots: [root],
       cwd: cwd,
       folder_id: c.folder,
@@ -205,19 +217,19 @@ defmodule FermixTestSupport.CodeProjects do
       project_id: c.project,
       profile: c.source.generation,
       agent: c.source.vendor,
-      task_id: task,
-      turn_id: "turn-" <> task,
-      title: title,
+      turn_id: "turn-" <> turn.task_id,
       vendor_config: %{},
       fingerprint: Protocol.digest(%{})
     }
 
-    assert {:ok, {:new, r}} = machine.({:turn, {:begin, claim}})
+    assert {:ok, {:new, r}} = machine.({:turn, {:begin, Map.merge(claim, turn)}})
     assert {:ok, :dispatching} = machine.({:dispatch, r.thread_id, r.generation, "worker", 123})
-    bound = {:bound, "native-" <> task, nil, nil, %{}}
+    bound = {:bound, native, nil, nil, %{}}
     assert {:ok, :running} = machine.({:turn, {:transition, r, bound}})
     r
   end
+
+  defp catalog(c, op), do: MachineStore.operation({:catalog, op}, server: c.store)
 
   @doc "It is `seconds` after `c.now` for the computer's store and the home."
   @spec at(map(), integer()) :: :ok
