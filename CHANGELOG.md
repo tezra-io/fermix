@@ -74,6 +74,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A phone can scan the pairing code in a terminal.** `fermix pair` drew its
+  QR code wider than most windows, so the lines wrapped and no phone could
+  read it. It is now half the size, so it fits an ordinary window, and is black
+  on white whatever the terminal's colours.
 - **A home can go back to an older Fermix and come forward again without
   losing a setting.** Every save now stamps `config.toml` and `machine.toml`
   with a settings generation (`[fermix_core.settings]`). An older Fermix that

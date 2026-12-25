@@ -2,17 +2,25 @@ defmodule Fermix.CLI.TerminalQR do
   @moduledoc """
   Renders a pairing link as a QR code a terminal can print.
 
-  Each dark module is two full-block characters and each light one two spaces,
-  so the code reads square in a monospace font, and a two-module quiet zone
-  surrounds it so a phone camera can find its edges.
+  A character cell is about twice as tall as it is wide, so each character
+  shows two modules, one above the other, and the code reads square. That and
+  the lowest error correction keep a link with a relay and a few addresses
+  within 80 columns: a code wider than the terminal wraps, and no phone reads
+  it. A screen needs no more correction, since nothing on it is torn or smudged.
+
+  Every line sets its own colours, black on white. In the terminal's own, a
+  dark theme would print the code inverted, which not every scanner reads. A
+  two-module quiet zone surrounds it so a phone camera can find its edges.
   """
 
   @quiet_modules 2
+  @black_on_white "\e[38;5;16;48;5;231m"
+  @reset "\e[0m"
 
-  @doc "The QR code for `uri`, one text row per module row."
+  @doc "The QR code for `uri`, two module rows to a line."
   @spec render(String.t()) :: {:ok, String.t()} | {:error, term()}
   def render(uri) when is_binary(uri) and uri != "" do
-    case QRCode.create(uri, :medium) do
+    case QRCode.create(uri, :low) do
       {:ok, %{matrix: matrix}} -> {:ok, render_matrix(matrix)}
       {:error, reason} -> {:error, {:qr_generation_failed, reason}}
     end
@@ -24,10 +32,18 @@ defmodule Fermix.CLI.TerminalQR do
     quiet = List.duplicate(quiet_row, @quiet_modules)
     rows = quiet ++ Enum.map(matrix, fn row -> pad ++ row ++ pad end) ++ quiet
 
-    Enum.map_join(rows, "\n", &render_row/1)
+    rows
+    |> Enum.chunk_every(2, 2, [quiet_row])
+    |> Enum.map_join("\n", &render_line/1)
   end
 
-  defp render_row(row), do: Enum.map_join(row, &render_module/1)
-  defp render_module(1), do: "██"
-  defp render_module(_value), do: "  "
+  defp render_line([upper, lower]) do
+    cells = Enum.zip_with(upper, lower, &render_cell/2)
+    IO.iodata_to_binary([@black_on_white, cells, @reset])
+  end
+
+  defp render_cell(1, 1), do: "█"
+  defp render_cell(1, _light), do: "▀"
+  defp render_cell(_light, 1), do: "▄"
+  defp render_cell(_upper, _lower), do: " "
 end

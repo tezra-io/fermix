@@ -164,6 +164,7 @@ defmodule Fermix.CLI.PairCommand do
       seconds = div(ttl_ms + 999, 1_000)
       IO.puts(io.stdout, "Scan this QR code in the Fermix phone app (expires in #{seconds}s):")
       IO.puts(io.stdout, qr)
+      IO.puts(io.stdout, "If the whole code does not show, make this window larger.")
       IO.puts(io.stdout, "Manual pairing URI: #{uri}")
       {:ok, ttl_ms}
     end
