@@ -1323,3 +1323,10 @@ row for `provider_refused` now names an account that is out of credit, and the
 note on the connection says that the sound and the words take their turn with
 the chat's own lines. That turn is the Connection's own mailbox, which is what
 the steps here are, so nothing else changed.
+
+`PROTOCOL.md` was read again after *Code dictation* changed: the answer to
+`coding_dictation_begin` names the provider that takes the recording, a change
+of provider ends it, and a repeated request's receipt keeps the two fields. All
+of it is said of a connection with the `code` scope. The clients here follow
+the chat's timeline, its outbox and its approvals, and none of those sections
+changed.
