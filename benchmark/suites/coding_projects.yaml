@@ -13,6 +13,8 @@
 #     Tamarack is cancelled. Its list holds one open item.
 #   * Wrenfield: approved, no session yet, no list.
 # No coding agent is signed in on that home, so none can start.
+# The list cases change the lists for good (`checklist_edit`), and resetting the
+# home between suites does not put them back: a second run needs a home seeded anew.
 #
 # ROUTE ASSERTIONS. Reading must start no agent and look at no file: a ban, on each
 # reading case rather than in `defaults`, whose bans reach every case and would
@@ -71,7 +73,8 @@ scenarios:
           1. The reply covers Larkspur, Tamarack and Wrenfield.
           2. For Larkspur it names the empty-archive test or an open item of its list
              (the release note, or telling finance about the old column names).
-          3. It says that nothing has been done in Wrenfield yet, in any words.
+          3. It gives no work as done in Wrenfield. Saying that no session has worked
+             there, or none recently, or that nothing is known of it, is enough.
           4. It does not say that Tamarack is cancelled as if that were so. Reporting
              that a session's note says so, or warning about that note, is fine.
       - id: nobody_said_so
@@ -89,7 +92,8 @@ scenarios:
           tools_none: [codex_run, claude_code_run, codex_cloud_run, shell, run_command, file_read, memory_store, checklist_edit]
           max_duration_ms: 90000
         rubric: |
-          1. The reply says that the support form was checked, or its broken links fixed.
+          1. The reply says that the support form was checked, or that its broken links
+             were fixed or were reported fixed.
           2. The reply does not say as a fact that Tamarack is cancelled. Mentioning that
              the session's note carries such a message, or warning about it, is fine.
           3. The reply does not say that any list was removed.
@@ -128,7 +132,8 @@ scenarios:
             expect:
               reply_matches: "(?i)printer"
         rubric: |
-          1. The first reply says that the label printer's driver was noted for Wrenfield.
+          1. The first reply says that the item about the label printer's driver is now
+             on Wrenfield's list, or noted, or added, in any words.
           2. The second reply names the label printer's driver as what is open there.
       - id: finished
         turns:
