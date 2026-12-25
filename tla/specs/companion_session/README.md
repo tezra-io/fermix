@@ -1330,3 +1330,11 @@ of provider ends it, and a repeated request's receipt keeps the two fields. All
 of it is said of a connection with the `code` scope. The clients here follow
 the chat's timeline, its outbox and its approvals, and none of those sections
 changed.
+
+`PROTOCOL.md` was read again when live dictation opened to a phone's list
+channel. The four dictation events and the three answers are the ones a
+computer already had, taken on one more kind of connection, and none of them
+writes the timeline, the outbox or an approval. The words on a project's page
+changed in the same reading: which sessions it lists, said of the `code` scope
+alone. The clients here keep to the timeline, the outbox and the approvals, so
+nothing in the spec changed.
