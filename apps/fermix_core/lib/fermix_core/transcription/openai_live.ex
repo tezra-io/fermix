@@ -43,6 +43,10 @@ defmodule FermixCore.Transcription.OpenAILive do
 
   @provider :openai
   @model "gpt-live-transcribe"
+  # How long OpenAI listens on before it writes a word. "low" is as sure as its
+  # default and some 0.2 s sooner. "minimal" is 0.5 s sooner and mishears the
+  # first words when there is noise around them.
+  @delay "low"
   @rate 24_000
   # 100 ms of 24 kHz audio, the least OpenAI accepts in one commit.
   @min_commit_bytes 4_800
@@ -89,7 +93,7 @@ defmodule FermixCore.Transcription.OpenAILive do
         audio: %{
           input: %{
             format: %{type: "audio/pcm", rate: @rate},
-            transcription: %{model: @model},
+            transcription: %{model: @model, delay: @delay},
             turn_detection: nil
           }
         }

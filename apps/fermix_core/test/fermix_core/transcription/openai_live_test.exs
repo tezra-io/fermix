@@ -78,7 +78,7 @@ defmodule FermixCore.Transcription.OpenAILiveTest do
                  "audio" => %{
                    "input" => %{
                      "format" => %{"type" => "audio/pcm", "rate" => 24_000},
-                     "transcription" => %{"model" => "gpt-live-transcribe"},
+                     "transcription" => %{"model" => "gpt-live-transcribe", "delay" => "low"},
                      "turn_detection" => nil
                    }
                  }
