@@ -2335,12 +2335,12 @@ shows no `user` item for it. `queued: true` beside `accepted` means that the
 CLI holds the message: Claude Code gives it to the agent after the step it is
 on, which can take minutes. Say that it was sent, and draw its `user` item
 when the live view brings it, as the agent reads it. Earlier engines never sent
-`queued`. A turn that ends first never read it: the live view then has a
-`warning` item with `failure` `message_unread`, whose `text` is the owner's
-message, so that the words are not lost: one item for each. Offer them to be
-sent again. History
-shows the same item, under the same `item_id`, after what it holds of that
-turn, for thirty days.
+`queued`. A turn that ends first never read it: history then has a `warning`
+item with `failure` `message_unread` after what it holds of that turn, for
+thirty days, whose `text` is the owner's message, so that the words are not
+lost: one item for each. Offer them to be sent again. A message the CLI gives
+back while its turn runs on is that item in the live view too, under the same
+`item_id`.
 
 A `coding_changed` (its shape is `coding_changed` in coding.schema.json)
 takes one of four forms. With only `executor_id`, that computer's list
@@ -2383,8 +2383,10 @@ a `coding_steer`), all of them each time and the oldest first, so every app
 shows them, not only the one that sent them. An entry is `text`, cut at 4,096
 bytes with `truncated: true`. Draw them after the live items as sent and not
 read yet. An entry leaves in the same reply that brings its `user` item, or
-its `message_unread` warning. With none held the field is absent. A change of
-it moves `seq` even when `items` is empty.
+its `message_unread` warning. As the turn ends all leave with its live view,
+and history has the warnings. Take the list from each reply as it is. With
+none held the field is absent. A change of it moves `seq` even when `items` is
+empty.
 
 `coding_cancel` requests Stop for exactly one turn at its displayed
 revision. Keep the request ID. When a linked computer is offline or its

@@ -68,7 +68,7 @@ defmodule FermixCore.Setup.RestartState do
     {:network, "Network settings changed since Fermix started."},
     {:realtime, "Voice settings changed since Fermix started."},
     {:channels, "Channel settings changed since Fermix started."},
-    {:acp, "The coding agent connection changed since Fermix started."},
+    {:acp, "The editor connection changed since Fermix started."},
     {:sandbox, "Sandbox settings changed since Fermix started."},
     {:harness, "Coding harness settings changed since Fermix started."},
     {:skill_curation, "Skill curation settings changed since Fermix started."},

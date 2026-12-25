@@ -399,7 +399,7 @@ reminders, coding runs, meetings and calls as they were.
   Always On shows for the server and point Meta at its address);
   Slack turned on without Socket Mode (warns: it stops
   unless switched to Socket Mode in the Slack app's settings and Fermix's);
-  coding agents approved here (warns: they stop here, and run on the
+  coding harnesses approved here (warns: they stop here, and run on the
   server only once approved there); the cutover gap
   (a recurring job more than an hour late is skipped; while Telegram is set
   up, its messages wait until the move is done); this computer
@@ -617,7 +617,7 @@ reminders, coding runs, meetings and calls as they were.
   computer.
 - Settings and other Fermix-wide requests from the app go to the primary
   too, recovery, enrollment and move included: after the move the server
-  holds them, its own sandbox, browser and coding agents included. Answered
+  holds them, its own sandbox, browser and coding harnesses included. Answered
   here: Fermix's own status and lifecycle, its logs, diagnostics and Doctor,
   the setup page, computer use, iMessage, its browser's installer, and its
   own settings under This Mac (the `computers` reference, "Settings after a

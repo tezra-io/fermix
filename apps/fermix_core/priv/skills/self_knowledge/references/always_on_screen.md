@@ -214,6 +214,6 @@ and `fermix home status` draw, and the steps every surface takes through
 - In the device role the browser setup page opens on Always On, which acts
   there too, and leads with a notice that Fermix-wide settings live on the
   server and that the page sets up this computer and Always On. Its tabs for providers,
-  voice, channels, voice notes, plugins, search, images, coding agents,
+  voice, channels, voice notes, plugins, search, images, coding harnesses,
   memory, personalization and cues show that sentence instead of their forms;
   its Sandbox and Doctor tabs set up this computer.
