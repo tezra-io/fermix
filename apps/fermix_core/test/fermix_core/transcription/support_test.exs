@@ -82,22 +82,51 @@ defmodule FermixCore.Transcription.SupportTest do
       :ok
     end
 
-    test "Code dictation suppresses the transcript and raw provider errors even with capture on" do
+    test "a dictation suppresses the transcript and raw provider errors even with capture on" do
       Application.put_env(:fermix_core, :telemetry, capture_content: true)
-      opts = [session_id: "private_audio", agent: "code_dictation"]
 
-      for outcome <- [{:ok, "private drafting"}, {:error, "provider_error: private drafting"}] do
+      for agent <- ["code_dictation", "live_dictation"],
+          outcome <- [{:ok, "private drafting"}, {:error, "provider_error: private drafting"}] do
+        opts = [session_id: "private_audio", agent: agent]
+
         log =
           ExUnit.CaptureLog.capture_log(fn ->
             assert ^outcome = Support.with_provider_call(:xai, "stt", opts, fn -> outcome end)
           end)
 
         assert_receive {:provider_call, _, %{session_id: "private_audio"} = metadata}
+        assert metadata.agent == agent
         assert metadata.content_withheld
         refute Map.has_key?(metadata, :output)
         refute inspect(metadata) =~ "private drafting"
         refute log =~ "private drafting"
       end
+    end
+
+    test "a live dictation given up on this side is not called a failure of the provider" do
+      opts = [session_id: "private_audio", agent: "live_dictation"]
+
+      for reason <- [:aborted, :consumer_down] do
+        assert :ok = Support.emit_stream_call(:openai, "m", opts, {:error, reason}, 5)
+        assert_receive {:provider_call, _, %{session_id: "private_audio"} = metadata}
+        assert metadata.error_summary =~ to_string(reason)
+      end
+    end
+
+    test "a private process's crash report keeps the kind of error and no value" do
+      status = %{state: "SECRET", message: "SECRET", log: [], reason: nil}
+
+      for {reason, kind} <- [
+            {{:badmatch, "SECRET"}, :badmatch},
+            {%KeyError{key: :a, term: "SECRET"}, KeyError},
+            {:function_clause, :function_clause},
+            {"SECRET", :private}
+          ] do
+        private = Support.private_status(%{status | reason: reason})
+        assert private == %{state: :private, message: :private, log: [], reason: kind}
+      end
+
+      assert Support.private_status(%{state: "SECRET"}) == %{state: :private}
     end
 
     test "emits a provider call with no token cost and a transcript output preview" do

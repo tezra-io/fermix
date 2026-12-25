@@ -39,6 +39,13 @@ defmodule FermixCore.Transcription.XAIStream do
   cap bounds) as the Deepgram session: held audio a dropped connection never
   sent is not counted, and audio in flight when a wedged socket is killed was
   counted but never delivered.
+
+  With `live?: true` the connection asks for interim results too, and words go
+  out in xAI's three states: a guess, a chunk whose words are locked, and the
+  utterance, whole, which repeats the chunks before it.
+  `FermixCore.Transcription.LiveTail` is what keeps that repeat from doubling a
+  word. A live stream is someone's own speech on its way to a message box, so
+  what xAI said is in no log line, no trace and no crash report.
   """
 
   use GenServer
@@ -46,6 +53,7 @@ defmodule FermixCore.Transcription.XAIStream do
   require Logger
 
   alias FermixCore.Timeouts
+  alias FermixCore.Transcription.LiveTail
   alias FermixCore.Transcription.Outbox
   alias FermixCore.Transcription.Segment
   alias FermixCore.Transcription.Support
@@ -74,10 +82,12 @@ defmodule FermixCore.Transcription.XAIStream do
   @doc """
   The streaming URL. No `model` parameter — the endpoint runs a single fixed
   model; `encoding=pcm` is xAI's spelling for signed 16-bit little-endian.
+  `live?` asks for words before they are final.
   """
-  @spec url() :: String.t()
-  def url do
-    @base_url <> "?encoding=pcm&sample_rate=#{@sample_rate}&channels=1&interim_results=false"
+  @spec url(boolean()) :: String.t()
+  def url(live? \\ false) when is_boolean(live?) do
+    @base_url <>
+      "?encoding=pcm&sample_rate=#{@sample_rate}&channels=1&interim_results=#{live?}"
   end
 
   @doc "The upgrade headers: xAI's API key as a bearer token (Grok OAuth is not accepted here)."
@@ -110,6 +120,45 @@ defmodule FermixCore.Transcription.XAIStream do
       {:error, _reason} -> {:error, {:malformed, preview(payload)}}
     end
   end
+
+  @doc """
+  Decodes one text frame of a live stream: a `transcript.partial` is its words
+  and how settled they are, and every other frame is `decode_frame/2`'s.
+  """
+  @spec decode_live_frame(binary(), non_neg_integer()) ::
+          {:live, LiveTail.kind(), Segment.t()}
+          | :ready
+          | :done
+          | :ignore
+          | {:error, {:malformed, String.t()} | {:vendor, String.t()}}
+  def decode_live_frame(payload, offset_ms) when is_binary(payload) and is_integer(offset_ms) do
+    case Jason.decode(payload) do
+      {:ok, %{"type" => "transcript.partial"} = event} -> live_event(event, offset_ms, payload)
+      _other -> decode_frame(payload, offset_ms)
+    end
+  end
+
+  defp live_event(
+         %{"is_final" => final?, "text" => text, "start" => start, "duration" => duration} =
+           event,
+         offset_ms,
+         _payload
+       )
+       when is_boolean(final?) and is_binary(text) and is_number(start) and is_number(duration) do
+    segment = %Segment{
+      text: String.trim(text),
+      t0_ms: ms(offset_ms, start),
+      t1_ms: ms(offset_ms, start + duration)
+    }
+
+    {:live, live_kind(final?, event["speech_final"]), segment}
+  end
+
+  defp live_event(_event, _offset_ms, payload), do: {:error, {:malformed, preview(payload)}}
+
+  defp live_kind(false, _speech_final), do: :guess
+  defp live_kind(true, true), do: :settle
+  defp live_kind(true, _speech_final), do: :lock
 
   defp decode_event(%{"type" => "transcript.created"}, _offset_ms, _payload), do: :ready
 
@@ -192,15 +241,22 @@ defmodule FermixCore.Transcription.XAIStream do
   @impl true
   def init({consumer, api_key, opts}) do
     socket_mod = Keyword.get(opts, :socket_mod, WsSocket)
+    live? = Keyword.get(opts, :live?, false)
+    if live?, do: Process.flag(:sensitive, true)
 
-    case socket_mod.start(url: url(), headers: headers(api_key), parent: self()) do
+    case socket_mod.start(url: url(live?), headers: headers(api_key), parent: self()) do
       {:ok, socket} -> {:ok, initial_state(consumer, api_key, opts, socket_mod, socket)}
       {:error, reason} -> {:stop, {:ws_start_failed, reason}}
     end
   end
 
   @impl true
-  def handle_cast({:push_pcm, pcm}, state), do: {:noreply, push(state, pcm)}
+  def handle_cast({:push_pcm, pcm}, %{live: nil} = state), do: {:noreply, push(state, pcm)}
+
+  def handle_cast({:push_pcm, pcm}, state) do
+    send(state.consumer, {:transcript_audio_taken, self(), byte_size(pcm)})
+    whole(push(state, pcm))
+  end
 
   def handle_cast(:finish, state), do: finish(state)
 
@@ -258,6 +314,11 @@ defmodule FermixCore.Transcription.XAIStream do
     :ok
   end
 
+  # A live stream's crash report shows nothing that was said.
+  @impl true
+  def format_status(%{state: %{live: nil}} = status), do: status
+  def format_status(status), do: Support.private_status(status)
+
   defp initial_state(consumer, api_key, opts, socket_mod, socket) do
     %{
       consumer: consumer,
@@ -277,6 +338,7 @@ defmodule FermixCore.Transcription.XAIStream do
       started_at_ms: System.monotonic_time(:millisecond),
       segments: 0,
       preview: "",
+      live: if(Keyword.get(opts, :live?, false), do: %LiveTail{}),
       drain_timer: nil,
       stall_timer: nil
     }
@@ -291,6 +353,10 @@ defmodule FermixCore.Transcription.XAIStream do
       {:dropped, outbox} -> stall_watch(drop(state, outbox, sendable?), sendable?)
     end
   end
+
+  # A live stream that dropped audio would be missing words nobody was told of.
+  defp whole(%{outbox: %Outbox{dropped_bytes: 0}} = state), do: {:noreply, state}
+  defp whole(state), do: fail(state, {:audio_backlog, Outbox.buffer_max_bytes()})
 
   # Audio waits for `transcript.created` (and for a reconnect to complete): the
   # server documents itself as not ready before it, so sending early loses it.
@@ -403,8 +469,9 @@ defmodule FermixCore.Transcription.XAIStream do
   end
 
   defp text_frame(state, payload) do
-    case decode_frame(payload, state.offset_ms) do
+    case decode(state, payload) do
       {:segment, segment} -> {:noreply, emit(state, segment)}
+      {:live, kind, segment} -> {:noreply, emit_live(state, kind, segment)}
       :ready -> {:noreply, ready(state)}
       :done -> closed(state)
       :ignore -> {:noreply, state}
@@ -412,6 +479,9 @@ defmodule FermixCore.Transcription.XAIStream do
       {:error, {:malformed, detail}} -> malformed(state, detail)
     end
   end
+
+  defp decode(%{live: nil} = state, payload), do: decode_frame(payload, state.offset_ms)
+  defp decode(state, payload), do: decode_live_frame(payload, state.offset_ms)
 
   defp ready(state) do
     %{state | ready?: true}
@@ -432,7 +502,22 @@ defmodule FermixCore.Transcription.XAIStream do
     }
   end
 
-  defp malformed(state, detail) do
+  defp emit_live(state, kind, %Segment{} = segment) do
+    {segment, live} = LiveTail.put(state.live, kind, segment)
+    sent(%{state | live: live}, segment)
+  end
+
+  defp sent(state, :none), do: state
+
+  defp sent(state, segment) do
+    send(state.consumer, {:transcript_segment, self(), segment})
+    %{state | segments: state.segments + 1}
+  end
+
+  defp malformed(%{live: %LiveTail{}} = state, _detail), do: count_malformed(state, "withheld")
+  defp malformed(state, detail), do: count_malformed(state, detail)
+
+  defp count_malformed(state, detail) do
     Logger.warning("xai stream frame undecodable: #{detail}")
     state = %{state | malformed: state.malformed + 1}
 
@@ -465,6 +550,7 @@ defmodule FermixCore.Transcription.XAIStream do
        | socket: nil,
          socket_ref: nil,
          ready?: false,
+         live: state.live && %LiveTail{},
          outbox: Outbox.disconnected(state.outbox),
          reconnects: state.reconnects + 1,
          offset_ms: state.offset_ms + samples_to_ms(state.sent_samples),
@@ -486,7 +572,12 @@ defmodule FermixCore.Transcription.XAIStream do
   defp drain_close?(_status), do: false
 
   defp connect(state) do
-    opened = state.socket_mod.start(url: url(), headers: headers(state.api_key), parent: self())
+    opened =
+      state.socket_mod.start(
+        url: url(state.live != nil),
+        headers: headers(state.api_key),
+        parent: self()
+      )
 
     case opened do
       {:ok, socket} ->

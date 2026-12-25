@@ -29,6 +29,7 @@ defmodule FermixCore.Management.SettingsTest do
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.RestartState
   alias FermixCore.Setup.SecretWriter
+  alias FermixCore.Transcription
   alias FermixCore.Transcription.Local, as: LocalTranscription
   alias FermixCore.Transcription.Local.SidecarInstaller, as: SttInstaller
   alias FermixTestSupport.SafeRm
@@ -568,6 +569,16 @@ defmodule FermixCore.Management.SettingsTest do
         assert option["hint"] == SttInstaller.error_message(:no_release_pinned)
         assert Copy.violations(option["hint"], :prose) == []
       end
+    end
+
+    # A dictation whose provider cannot be used offers the first other one that
+    # can, in this order.
+    test "the ones that can dictate are listed in the order a dictation offers them" do
+      keys = [openai_api_key: "a-key", xai_api_key: "a-key", deepgram_api_key: "a-key"]
+      put_transcription([backend: "openai"] ++ keys)
+      row = backend_row("transcription", "transcription_backend", pinned())
+      ready = for {name, _module} <- Transcription.live_ready_backends(), do: to_string(name)
+      assert Enum.map(row["options"], & &1["value"]) == ready
     end
 
     test "the write refuses a disabled option in the reason's own words" do

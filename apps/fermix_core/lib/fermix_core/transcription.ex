@@ -18,6 +18,13 @@ defmodule FermixCore.Transcription do
   @typedoc "A backend name atom and its module, as resolved from config."
   @type active :: {name :: atom(), module :: module()}
 
+  @typedoc """
+  Why there is no live stream to open: the chosen backend has no key, or cannot
+  go live, each naming it; or no backend is chosen that Fermix knows.
+  """
+  @type not_live_ready ::
+          {:not_configured, atom()} | {:not_live, atom()} | :no_backend
+
   @doc """
   Transcribes `path` through the active backend.
 
@@ -58,6 +65,50 @@ defmodule FermixCore.Transcription do
   end
 
   @doc """
+  The active backend, once it is known that a live stream on it could be
+  opened: it can go live, and its key is set. Opens nothing, so a caller can
+  answer before the vendor does. `opts[:backend]` is the seam of `transcribe/2`.
+  """
+  @spec live_backend(keyword()) :: {:ok, active()} | {:error, not_live_ready()}
+  def live_backend(opts \\ []) when is_list(opts) do
+    case resolve_backend(opts) do
+      {:ok, {name, module}} -> live_ready(name, module, opts)
+      {:error, _unknown} -> {:error, :no_backend}
+    end
+  end
+
+  @doc """
+  Every backend a live stream could be opened on as this home is set up, in the
+  order Voice settings lists them. It is what a person may be offered when the
+  one they chose cannot; nothing here chooses for them.
+  """
+  @spec live_ready_backends() :: [active()]
+  def live_ready_backends do
+    Enum.filter(Registry.backends(), fn {name, module} ->
+      match?({:ok, _ready}, live_ready(name, module, []))
+    end)
+  end
+
+  @doc """
+  Opens a stream that also sends words while they are being spoken, on the
+  backend `live_backend/1` names, and returns the session process.
+
+  It is a path of its own beside `open_stream/2`: a backend declares `live?`
+  or it is refused, and there is no chunked adapter behind it, so voice notes
+  and meetings keep the models and the behaviour they have. How a consumer
+  makes one text of what arrives is in
+  `FermixCore.Transcription.StreamSession`, under a live stream.
+
+  Somebody is dictating what nobody else has seen, so every live stream is the
+  `live_dictation` agent's, whose content no log or trace keeps.
+  """
+  @spec open_live(pid(), keyword()) :: {:ok, pid()} | {:error, not_live_ready() | term()}
+  def open_live(consumer, opts \\ []) when is_pid(consumer) and is_list(opts) do
+    with {:ok, {_name, module}} <- live_backend(opts),
+         do: module.open_live(consumer, Keyword.put(opts, :agent, "live_dictation"))
+  end
+
+  @doc """
   Resolves the configured active backend as `{name_atom, module}`, or a loud error
   when the `backend` setting is unknown/missing. Exposed for the ingress
   provenance record and (later) `fermix doctor`.
@@ -73,6 +124,16 @@ defmodule FermixCore.Transcription do
     case module.capabilities() do
       %{streaming?: true} -> module.open_stream(consumer, opts)
       %{streaming?: false} -> ChunkedStream.open(consumer, module, opts)
+    end
+  end
+
+  # Whether it can go live comes first: a backend that never will is not put
+  # right by setting it up.
+  defp live_ready(name, module, opts) do
+    case {module.capabilities(), module.configured?(opts)} do
+      {%{live?: false}, _configured} -> {:error, {:not_live, name}}
+      {%{live?: true}, :ok} -> {:ok, {name, module}}
+      {%{live?: true}, {:error, _reason}} -> {:error, {:not_configured, name}}
     end
   end
 

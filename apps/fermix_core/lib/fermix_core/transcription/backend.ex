@@ -16,10 +16,18 @@ defmodule FermixCore.Transcription.Backend do
   drives `transcribe/2` file by file. Either way the caller talks to one
   session contract — the messages, lifecycle, and error vocabulary documented in
   `FermixCore.Transcription.StreamSession`.
+
+  `live?` is a third fact: whether the backend can send words while they are
+  still being spoken. `FermixCore.Transcription.open_live/2` reads it, and a
+  backend that cannot is refused there, never wrapped: text that arrives an
+  utterance at a time is not live.
   """
 
-  @typedoc "What a backend can do: whether it speaks streaming, and whether it runs on-device."
-  @type capabilities :: %{streaming?: boolean(), local?: boolean()}
+  @typedoc """
+  What a backend can do: whether it speaks streaming, whether it runs
+  on-device, and whether it can send words as they are spoken.
+  """
+  @type capabilities :: %{streaming?: boolean(), local?: boolean(), live?: boolean()}
 
   @callback name() :: atom()
   @callback configured?(opts :: keyword()) :: :ok | {:error, term()}
@@ -35,5 +43,14 @@ defmodule FermixCore.Transcription.Backend do
   @callback open_stream(consumer :: pid(), opts :: keyword()) ::
               {:ok, pid()} | {:error, term()}
 
-  @optional_callbacks open_stream: 2
+  @doc """
+  Live entrypoint (required only when `capabilities().live?`): a session of the
+  same contract as `open_stream/2`'s, which also sends words before they are
+  settled (`final?: false`). The model is the backend's own for live use where
+  it has one, whatever model voice notes use.
+  """
+  @callback open_live(consumer :: pid(), opts :: keyword()) ::
+              {:ok, pid()} | {:error, term()}
+
+  @optional_callbacks open_stream: 2, open_live: 2
 end

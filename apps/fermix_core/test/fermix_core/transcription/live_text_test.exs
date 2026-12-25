@@ -1,0 +1,107 @@
+defmodule FermixCore.Transcription.LiveTextTest do
+  use ExUnit.Case, async: true
+
+  alias FermixCore.Transcription.LiveTail
+  alias FermixCore.Transcription.LiveText
+  alias FermixCore.Transcription.Segment
+
+  defp heard(segments) do
+    segments
+    |> Enum.reduce(LiveText.new(), fn {t0_ms, text, final?}, heard ->
+      LiveText.put(heard, %Segment{text: text, t0_ms: t0_ms, t1_ms: t0_ms, final?: final?})
+    end)
+    |> LiveText.text()
+  end
+
+  describe "LiveText" do
+    test "nothing heard is no text" do
+      assert LiveText.text(LiveText.new()) == ""
+    end
+
+    test "a later guess replaces the one it revises, and the settled words replace it" do
+      assert heard([{0, "I want", false}, {0, "I won two", false}]) == "I won two"
+      assert heard([{0, "I won two", false}, {0, "I want to go", true}]) == "I want to go"
+    end
+
+    test "settled words are never replaced, by a guess or by later settled ones" do
+      assert heard([{0, "Hello.", true}, {0, "Then", false}]) == "Hello. Then"
+      assert heard([{900, "Hello.", true}, {100, "Then", true}]) == "Hello. Then"
+    end
+
+    test "a segment replaces every unsettled one that starts at or after it, and none before" do
+      pieces = [{0, "one", false}, {1000, "two", false}, {2000, "thre", false}]
+      assert heard(pieces) == "one two thre"
+      assert heard(pieces ++ [{2000, "three", false}]) == "one two three"
+      assert heard(pieces ++ [{1000, "2 3", true}]) == "one 2 3"
+      assert heard(pieces ++ [{0, "One, two, three.", true}]) == "One, two, three."
+    end
+
+    test "a segment with no words takes back the unsettled ones and adds nothing" do
+      assert heard([{0, "Hello.", true}, {900, "uh", false}, {900, "", false}]) == "Hello."
+      assert heard([{0, "Hello.", true}, {0, "", false}]) == "Hello."
+    end
+  end
+
+  describe "LiveTail" do
+    # Events as a vendor times them, through the tail and into one text.
+    defp said(events) do
+      {segments, _tail} =
+        Enum.map_reduce(events, %LiveTail{}, fn {kind, t0_ms, text}, tail ->
+          LiveTail.put(tail, kind, %Segment{text: text, t0_ms: t0_ms, t1_ms: t0_ms + 100})
+        end)
+
+      segments
+      |> Enum.reject(&(&1 == :none))
+      |> Enum.reduce(LiveText.new(), &LiveText.put(&2, &1))
+      |> LiveText.text()
+    end
+
+    test "only a whole utterance is settled" do
+      segment = %Segment{text: "hello", t0_ms: 40, t1_ms: 90}
+      assert {%Segment{final?: false}, _tail} = LiveTail.put(%LiveTail{}, :guess, segment)
+      assert {%Segment{final?: false}, _tail} = LiveTail.put(%LiveTail{}, :lock, segment)
+      assert {%Segment{final?: true}, _tail} = LiveTail.put(%LiveTail{}, :settle, segment)
+    end
+
+    test "an utterance that repeats its locked chunks leaves each word once" do
+      chunks = [{:guess, 0, "The balance"}, {:lock, 0, "The balance is"}, {:guess, 3000, "ten"}]
+      assert said(chunks) == "The balance is ten"
+      assert said(chunks ++ [{:settle, 0, "The balance is ten."}]) == "The balance is ten."
+    end
+
+    test "the repeat is known by its state, whatever start the vendor gives it" do
+      chunks = [{:lock, 0, "The balance is"}, {:lock, 3000, "ten dollars"}]
+
+      assert said(chunks ++ [{:settle, 3000, "The balance is ten dollars."}]) ==
+               "The balance is ten dollars."
+    end
+
+    test "a guess whose start moved forward still replaces the last one" do
+      assert said([{:guess, 0, "hello"}, {:guess, 240, "hello there"}]) == "hello there"
+      assert said([{:guess, 0, "hello"}, {:lock, 240, "hello there"}]) == "hello there"
+    end
+
+    test "the next utterance leaves the last one alone" do
+      assert said([{:settle, 0, "One."}, {:guess, 900, "Tw"}, {:settle, 900, "Two."}]) ==
+               "One. Two."
+    end
+
+    test "an event with no words takes back the guess and nothing locked" do
+      assert said([{:lock, 0, "Hello"}, {:guess, 3000, "uh"}, {:settle, 3000, ""}]) == "Hello"
+      assert said([{:guess, 0, "uh"}, {:lock, 0, ""}]) == ""
+
+      silence = %Segment{text: "", t0_ms: 500, t1_ms: 900}
+
+      for kind <- [:guess, :lock, :settle],
+          do: assert({:none, _} = LiveTail.put(%LiveTail{}, kind, silence))
+    end
+
+    test "words taken back keep the segment's own order of times" do
+      {_segment, tail} =
+        LiveTail.put(%LiveTail{}, :guess, %Segment{text: "uh", t0_ms: 800, t1_ms: 900})
+
+      {taken, _tail} = LiveTail.put(tail, :lock, %Segment{text: "", t0_ms: 0, t1_ms: 100})
+      assert %Segment{text: "", t0_ms: 800, t1_ms: 800} = taken
+    end
+  end
+end

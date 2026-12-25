@@ -36,7 +36,7 @@ defmodule FermixCore.Transcription.LocalTest do
   describe "backend metadata" do
     test "declares itself streaming and on-device" do
       assert Local.name() == :local
-      assert Local.capabilities() == %{streaming?: true, local?: true}
+      assert Local.capabilities() == %{streaming?: true, local?: true, live?: false}
     end
 
     test "identity names the engine and checkpoint doctor and telemetry report" do

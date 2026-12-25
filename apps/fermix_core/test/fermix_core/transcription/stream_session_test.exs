@@ -15,7 +15,7 @@ defmodule FermixCore.Transcription.StreamSessionTest do
     def name, do: :native_fake
 
     @impl true
-    def capabilities, do: %{streaming?: true, local?: false}
+    def capabilities, do: %{streaming?: true, local?: false, live?: false}
 
     @impl true
     def configured?(_opts), do: :ok
@@ -38,7 +38,7 @@ defmodule FermixCore.Transcription.StreamSessionTest do
     def name, do: :batch_fake
 
     @impl true
-    def capabilities, do: %{streaming?: false, local?: false}
+    def capabilities, do: %{streaming?: false, local?: false, live?: false}
 
     @impl true
     def configured?(_opts), do: :ok
@@ -55,7 +55,7 @@ defmodule FermixCore.Transcription.StreamSessionTest do
     def name, do: :unconfigured_fake
 
     @impl true
-    def capabilities, do: %{streaming?: true, local?: false}
+    def capabilities, do: %{streaming?: true, local?: false, live?: false}
 
     @impl true
     def configured?(_opts), do: {:error, :not_configured}

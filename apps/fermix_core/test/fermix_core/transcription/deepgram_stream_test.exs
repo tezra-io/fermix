@@ -617,7 +617,7 @@ defmodule FermixCore.Transcription.DeepgramStreamTest do
     end
 
     test "declares streaming so the dispatcher never wraps it in the chunked adapter" do
-      assert Deepgram.capabilities() == %{streaming?: true, local?: false}
+      assert Deepgram.capabilities() == %{streaming?: true, local?: false, live?: true}
     end
   end
 

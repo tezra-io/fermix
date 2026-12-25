@@ -2000,10 +2000,10 @@ defmodule FermixOpik.AggregationTest do
     assert trace.name == "computer_history_rollup"
   end
 
-  test "a Code dictation is its own kind, not a subagent" do
-    # A headless single provider call with no bookend events: the provider span
-    # creates the session, so the kind rides the id prefix
-    # (`Coding.Home.Dictation`).
+  test "a Code dictation and a live dictation are their own kinds, not subagents" do
+    # Each is a headless single provider call with no bookend events: the
+    # provider span creates the session, so the kind rides the id prefix
+    # (`Coding.Home.Dictation`, `FermixChannels.Companion.Dictation`).
     {state, closed} =
       run([
         {[:fermix, :provider, :call], %{duration_ms: 1_100},
@@ -2014,13 +2014,25 @@ defmodule FermixOpik.AggregationTest do
            agent: "code_dictation",
            session_id: "dictation_7d793037a0760186574b0282f2f435e7",
            tokens: %{}
+         }},
+        {[:fermix, :provider, :call], %{duration_ms: 9_400},
+         %{
+           provider: :openai,
+           model: "gpt-live-transcribe",
+           status: :ok,
+           agent: "live_dictation",
+           session_id: "live_dictation_9b74c9897bac770ffc029102a200c5de",
+           tokens: %{}
          }}
       ])
 
     assert closed == []
     traces = state.traces |> Map.values() |> Map.new(&{&1.tags, &1.name})
-    # The agent name already says what it is: no kind prefix on top.
-    assert traces == %{["code_dictation"] => "code_dictation"}
+    # The agent name already says what each is: no kind prefix on top.
+    assert traces == %{
+             ["code_dictation"] => "code_dictation",
+             ["live_dictation"] => "live_dictation"
+           }
   end
 
   test "a soul-curation draft's synthetic command parent keeps it a standalone root" do

@@ -50,7 +50,7 @@ defmodule FermixCore.Transcription.Local do
 
   @impl true
   @spec capabilities() :: FermixCore.Transcription.Backend.capabilities()
-  def capabilities, do: %{streaming?: true, local?: true}
+  def capabilities, do: %{streaming?: true, local?: true, live?: false}
 
   @impl true
   @spec configured?(keyword()) ::

@@ -2148,6 +2148,10 @@ defmodule FermixOpik.Aggregation do
   # prefix in lockstep with that module, or it reads as a `:subagent` phantom
   # root.
   defp infer_kind("dictation_" <> _), do: :code_dictation
+  # Live dictation into a message box (`FermixChannels.Companion.Dictation`,
+  # "live_dictation_<id>") is one provider call for the whole stream, the same
+  # way: keep the prefix in lockstep with that module.
+  defp infer_kind("live_dictation_" <> _), do: :live_dictation
   # A computer-use session. The prefix is minted in `ComputerUse.Session`; without
   # this clause a completion whose opener was missed reads as a `:subagent`
   # phantom root, which is what the voice-call clauses above exist to prevent.
@@ -2202,8 +2206,10 @@ defmodule FermixOpik.Aggregation do
   # Same shape: the agent name is "computer_history_rollup" and so is the session
   # prefix — the generic "<kind>:<name>" would say it twice.
   defp wrapper_name(:computer_history_rollup, name, session), do: name || session
-  # The agent name ("code_dictation") is the kind; the session id is opaque.
+  # The agent names ("code_dictation", "live_dictation") are the kinds; the
+  # session ids are opaque.
   defp wrapper_name(:code_dictation, name, session), do: name || session
+  defp wrapper_name(:live_dictation, name, session), do: name || session
   # A computer-use session's `agent` is the TURN's name ("main"), which says
   # nothing about which session it was — so the id identifies it, as for a voice
   # delegation. One conversation can run several sessions in a day.

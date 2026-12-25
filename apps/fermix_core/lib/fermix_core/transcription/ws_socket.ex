@@ -30,7 +30,7 @@ defmodule FermixCore.Transcription.WsSocket do
   |---|---|
   | `{:transcription_ws, socket, {:frame, {:text, payload}}}` | a text frame arrived |
   | `{:transcription_ws, socket, {:frame, {:binary, payload}}}` | a binary frame arrived (neither vendor sends these; sessions count them as malformed) |
-  | `{:transcription_ws, socket, {:sent, bytes}}` | a queued binary frame reached the wire (text frames are not acked) |
+  | `{:transcription_ws, socket, {:sent, bytes}}` | queued audio reached the wire: a binary frame, or the text frame of `send_audio_text/3` (control frames are not acked) |
   | `{:transcription_ws, socket, {:disconnect, status}}` | the connection dropped; the socket stops right after |
 
   The `:sent` acknowledgement is what bounds this process's mailbox. Sends are
@@ -103,6 +103,16 @@ defmodule FermixCore.Transcription.WsSocket do
   def send_text(socket, payload) when is_pid(socket) and is_binary(payload),
     do: WebSockex.cast(socket, {:send_frame, {:text, payload}})
 
+  @doc """
+  Queues audio a vendor takes inside a text frame, acknowledged like a binary
+  one with the `bytes` of audio it carries, so the sender's in-flight window
+  counts the same thing whatever the vendor's framing.
+  """
+  @spec send_audio_text(pid(), String.t(), pos_integer()) :: :ok
+  def send_audio_text(socket, payload, bytes)
+      when is_pid(socket) and is_binary(payload) and is_integer(bytes) and bytes > 0,
+      do: WebSockex.cast(socket, {:send_audio_text, payload, bytes})
+
   @doc "Closes the connection. The socket then stops and the session sees its `:DOWN`."
   @spec close(pid()) :: :ok
   def close(socket) when is_pid(socket), do: WebSockex.cast(socket, :close)
@@ -122,6 +132,11 @@ defmodule FermixCore.Transcription.WsSocket do
     # to be written, and hear nothing at all once a send stops returning.
     send(state.parent, {:transcription_ws, self(), {:sent, byte_size(payload)}})
     {:reply, {:binary, payload}, state}
+  end
+
+  def handle_cast({:send_audio_text, payload, bytes}, state) do
+    send(state.parent, {:transcription_ws, self(), {:sent, bytes}})
+    {:reply, {:text, payload}, state}
   end
 
   def handle_cast({:send_frame, frame}, state), do: {:reply, frame, state}

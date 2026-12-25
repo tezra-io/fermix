@@ -25,7 +25,7 @@ defmodule FermixCore.Transcription.XAITest do
   describe "backend metadata" do
     test "declares its name and its native streaming capability" do
       assert XAI.name() == :xai
-      assert XAI.capabilities() == %{streaming?: true, local?: false}
+      assert XAI.capabilities() == %{streaming?: true, local?: false, live?: true}
     end
 
     test "exposes one telemetry label for the batch call and the stream to share" do

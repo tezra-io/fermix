@@ -20,7 +20,7 @@ defmodule FermixCore.Transcription.StreamSession do
 
   | Message | When |
   |---|---|
-  | `{:transcript_segment, session :: pid(), %Segment{}}` | each finalized segment, in `t0_ms` order |
+  | `{:transcript_segment, session :: pid(), %Segment{}}` | each finalized segment, in `t0_ms` order; on a live stream, words not settled yet too |
   | `{:transcript_stream_closed, session :: pid(), close_summary()}` | after `finish/1`, all pending resolved |
   | `{:transcript_stream_error, session :: pid(), reason :: term()}` | fatal stream failure |
 
@@ -32,6 +32,28 @@ defmodule FermixCore.Transcription.StreamSession do
   There is deliberately no `:started` message. `open_stream/2` returns only once
   the session can accept audio, so a connect failure is `{:error, reason}` from
   the open call rather than an asynchronous surprise.
+
+  ## A live stream
+
+  A session `FermixCore.Transcription.open_live/2` opened also sends words that
+  are not settled yet (`final?: false`), so its segments are not a list to
+  append to. The whole text is composed by one rule, which
+  `FermixCore.Transcription.LiveText` holds:
+
+    * a segment replaces every unsettled one that starts at or after its own
+      `t0_ms`: a later guess at the same speech, or the settled words for it;
+    * a settled segment (`final?: true`) is never replaced;
+    * a segment with an empty text puts nothing in their place;
+    * the text is what is left, in order, joined by a space.
+
+  What is still unsettled when the stream closes stands as it was last sent.
+
+  A live session also answers every push with
+  `{:transcript_audio_taken, session, bytes}` once it has it. A push is a cast,
+  and a session can be busy (a connection being made again), so a consumer that
+  counts what is not taken yet can bound it. And it never drops audio, which
+  would be words missing with nobody told: a vendor too slow for its buffer
+  ends the stream with `{:audio_backlog, bytes}`.
 
   ## Lifecycle
 
@@ -46,9 +68,12 @@ defmodule FermixCore.Transcription.StreamSession do
   `FermixCore.Timeouts.expired/3` shape), `{:protocol_error, detail}`,
   `{:drain_interrupted, status}` — the connection died after `finish/1` and
   before the vendor's final results, so the tail is lost and the segments
-  already delivered are all there will be — `{:sidecar_exit, status}`,
+  already delivered are all there will be — `{:refused, code}` — the vendor
+  refused the key, inside an open connection or with a code only that vendor
+  uses for it — `{:sidecar_exit, status}`,
   `{:sidecar_error, code, message}` — the local sidecar reported a terminal
-  `error` frame of its own — and `{:ws_start_failed, reason}`.
+  `error` frame of its own — and `{:ws_start_failed, reason}`. `failure/1` says
+  which of four kinds a hosted stream's reason is.
   """
 
   # A stop is a local shutdown of an already-connected session: generous enough
@@ -60,6 +85,30 @@ defmodule FermixCore.Transcription.StreamSession do
 
   @typedoc "What the terminal `closed` message reports about the stream."
   @type close_summary :: %{segments: non_neg_integer(), dropped: non_neg_integer()}
+
+  @typedoc "Why a hosted stream failed, as far as a person can act on it (`failure/1`)."
+  @type failure :: :refused | :unreachable | :lost | :failed
+
+  @doc """
+  The kind of a fatal `reason`: `:refused`, the vendor did not accept the key;
+  `:unreachable`, no connection was ever made; `:lost`, one was made and then
+  cut or went silent, so the last words may be missing; `:failed`, anything
+  else, the vendor's own error and a refusal that is not about the key among
+  them.
+  """
+  @spec failure(term()) :: failure()
+  def failure({:refused, _code}), do: :refused
+
+  def failure({:ws_start_failed, %WebSockex.RequestError{code: code}}) when code in [401, 403],
+    do: :refused
+
+  def failure({:ws_start_failed, %WebSockex.RequestError{}}), do: :failed
+  def failure({:ws_start_failed, _reason}), do: :unreachable
+  def failure({:reconnect_exhausted, _status}), do: :lost
+  def failure({:drain_interrupted, _status}), do: :lost
+  def failure({:timeout, _name, _ms}), do: :lost
+  def failure({:audio_backlog, _bytes}), do: :lost
+  def failure(_reason), do: :failed
 
   @doc "Push a chunk of s16le/16k/mono PCM. Any byte count; async; never blocks the caller."
   @spec push_pcm(session(), binary()) :: :ok

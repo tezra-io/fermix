@@ -374,10 +374,18 @@ Code dictation uses the configured file transcription service with agent
 withhold all content and replace a raw error with a safe category before
 logging. No transcript becomes a chat row or coding prompt automatically.
 
-It is a headless single provider call with no bookends, like the
+Live dictation, words into a message box as they are spoken, is one provider
+call for the whole stream (`FermixCore.Transcription.open_live/2`), with agent
+`live_dictation` and its own session ID, `live_dictation_<id>`. The same rule
+holds: provider, status and timing are kept, all content is withheld, and a
+failure is a safe category. A dictation somebody cancelled is the error
+`:consumer_down`. The log names the provider and why it ended, never a word.
+
+Both are headless single provider calls with no bookends, like the
 computer-history summarizer: the provider span creates the session and the
 exporter keys the kind off the id prefix (`infer_kind("dictation_" <> _) →
-:code_dictation`), so keep the prefix and its exporter clause in lockstep.
+:code_dictation`, `infer_kind("live_dictation_" <> _) → :live_dictation`), so
+keep each prefix and its exporter clause in lockstep.
 
 ## Adding a new "run kind" (something that drives the agent loop)
 

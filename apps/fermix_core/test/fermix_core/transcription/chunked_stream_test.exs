@@ -23,7 +23,7 @@ defmodule FermixCore.Transcription.ChunkedStreamTest do
     def name, do: :fake_batch
 
     @impl true
-    def capabilities, do: %{streaming?: false, local?: false}
+    def capabilities, do: %{streaming?: false, local?: false, live?: false}
 
     @impl true
     def configured?(_opts), do: :ok

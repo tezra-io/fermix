@@ -25,6 +25,14 @@ defmodule FermixCore.Transcription.Registry do
     "local" => {:local, Local}
   }
 
+  # What a person reads for each backend, on every surface that names one.
+  @labels %{
+    "openai" => "OpenAI",
+    "xai" => "SpaceXAI",
+    "deepgram" => "Deepgram",
+    "local" => "On this device"
+  }
+
   # Curated model ids the setup surface offers per backend, head = the backend's
   # default (must match each backend module's `@default_model` and the
   # `[fermix_core.transcription]` compile-time default). `model` is a single
@@ -55,6 +63,10 @@ defmodule FermixCore.Transcription.Registry do
   def backends do
     @backends |> Map.values() |> Enum.sort_by(&elem(&1, 0))
   end
+
+  @doc "What a person reads for a shipped `backend`. An unknown one raises."
+  @spec label(String.t() | atom()) :: String.t()
+  def label(backend), do: Map.fetch!(@labels, normalize(backend))
 
   @doc """
   Resolves the active backend from an already-loaded `[fermix_core.transcription]`

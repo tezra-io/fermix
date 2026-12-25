@@ -25,7 +25,7 @@ defmodule FermixCore.Transcription.OpenAITest do
   describe "backend metadata" do
     test "declares its name and capability gate" do
       assert OpenAI.name() == :openai
-      assert OpenAI.capabilities() == %{streaming?: false, local?: false}
+      assert OpenAI.capabilities() == %{streaming?: false, local?: false, live?: true}
     end
 
     test "configured?/1 reflects whether an api_key credential resolves" do

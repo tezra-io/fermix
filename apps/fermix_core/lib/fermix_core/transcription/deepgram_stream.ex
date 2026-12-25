@@ -33,6 +33,12 @@ defmodule FermixCore.Transcription.DeepgramStream do
   counted as sent but never delivered — and shifts them by at most the in-flight
   cap's worth the other way. Both imprecisions are accepted in this phase and
   bounded by their caps.
+
+  With `live?: true` the connection asks for interim results too: each is a
+  guess at a stretch the coming final settles, and
+  `FermixCore.Transcription.LiveTail` says which words it replaces. A live
+  stream is someone's own speech on its way to a message box, so what Deepgram
+  said is in no log line, no trace and no crash report.
   """
 
   use GenServer
@@ -40,6 +46,7 @@ defmodule FermixCore.Transcription.DeepgramStream do
   require Logger
 
   alias FermixCore.Timeouts
+  alias FermixCore.Transcription.LiveTail
   alias FermixCore.Transcription.Outbox
   alias FermixCore.Transcription.Segment
   alias FermixCore.Transcription.Support
@@ -73,15 +80,15 @@ defmodule FermixCore.Transcription.DeepgramStream do
   @doc """
   The streaming URL for `model`. `encoding`/`sample_rate`/`channels` pin the one
   PCM format a session speaks; `smart_format` matches the batch backend's
-  punctuated output; interim results are off in this phase.
+  punctuated output; `live?` asks for words before they are final.
   """
-  @spec url(String.t()) :: String.t()
-  def url(model) when is_binary(model) do
+  @spec url(String.t(), boolean()) :: String.t()
+  def url(model, live? \\ false) when is_binary(model) and is_boolean(live?) do
     @base_url <>
       "?model=" <>
       URI.encode_www_form(model) <>
       "&encoding=linear16&sample_rate=#{@sample_rate}&channels=1" <>
-      "&smart_format=true&interim_results=false"
+      "&smart_format=true&interim_results=#{live?}"
   end
 
   @doc "The upgrade headers: Deepgram's `Token` auth scheme, same as the batch endpoint."
@@ -113,6 +120,42 @@ defmodule FermixCore.Transcription.DeepgramStream do
       {:error, _reason} -> {:error, {:malformed, preview(payload)}}
     end
   end
+
+  @doc """
+  Decodes one text frame of a live stream: a `Results` frame is its words and
+  whether they are settled, and every other frame is `decode_frame/2`'s.
+  """
+  @spec decode_live_frame(binary(), non_neg_integer()) ::
+          {:live, :guess | :settle, Segment.t()} | :ignore | {:error, {:malformed, String.t()}}
+  def decode_live_frame(payload, offset_ms) when is_binary(payload) and is_integer(offset_ms) do
+    case Jason.decode(payload) do
+      {:ok, %{"type" => "Results"} = event} -> live_event(event, offset_ms, payload)
+      _other -> decode_frame(payload, offset_ms)
+    end
+  end
+
+  defp live_event(
+         %{
+           "is_final" => final?,
+           "start" => start,
+           "duration" => duration,
+           "channel" => %{"alternatives" => [%{"transcript" => transcript} | _rest]}
+         },
+         offset_ms,
+         _payload
+       )
+       when is_boolean(final?) and is_number(start) and is_number(duration) and
+              is_binary(transcript) do
+    segment = %Segment{
+      text: String.trim(transcript),
+      t0_ms: ms(offset_ms, start),
+      t1_ms: ms(offset_ms, start + duration)
+    }
+
+    {:live, if(final?, do: :settle, else: :guess), segment}
+  end
+
+  defp live_event(_event, _offset_ms, payload), do: {:error, {:malformed, preview(payload)}}
 
   defp decode_event(
          %{
@@ -190,8 +233,10 @@ defmodule FermixCore.Transcription.DeepgramStream do
   @impl true
   def init({consumer, api_key, model, opts}) do
     socket_mod = Keyword.get(opts, :socket_mod, WsSocket)
+    live? = Keyword.get(opts, :live?, false)
+    if live?, do: Process.flag(:sensitive, true)
 
-    case socket_mod.start(url: url(model), headers: headers(api_key), parent: self()) do
+    case socket_mod.start(url: url(model, live?), headers: headers(api_key), parent: self()) do
       {:ok, socket} ->
         {:ok, initial_state(consumer, api_key, model, opts, socket_mod, socket)}
 
@@ -201,7 +246,12 @@ defmodule FermixCore.Transcription.DeepgramStream do
   end
 
   @impl true
-  def handle_cast({:push_pcm, pcm}, state), do: {:noreply, push(state, pcm)}
+  def handle_cast({:push_pcm, pcm}, %{live: nil} = state), do: {:noreply, push(state, pcm)}
+
+  def handle_cast({:push_pcm, pcm}, state) do
+    send(state.consumer, {:transcript_audio_taken, self(), byte_size(pcm)})
+    whole(push(state, pcm))
+  end
 
   def handle_cast(:finish, state), do: finish(state)
 
@@ -261,6 +311,11 @@ defmodule FermixCore.Transcription.DeepgramStream do
     :ok
   end
 
+  # A live stream's crash report shows nothing that was said.
+  @impl true
+  def format_status(%{state: %{live: nil}} = status), do: status
+  def format_status(status), do: Support.private_status(status)
+
   defp initial_state(consumer, api_key, model, opts, socket_mod, socket) do
     %{
       consumer: consumer,
@@ -280,6 +335,7 @@ defmodule FermixCore.Transcription.DeepgramStream do
       started_at_ms: System.monotonic_time(:millisecond),
       segments: 0,
       preview: "",
+      live: if(Keyword.get(opts, :live?, false), do: %LiveTail{}),
       drain_timer: nil,
       stall_timer: nil,
       keepalive_timer: Process.send_after(self(), :keepalive, @keepalive_interval_ms)
@@ -295,6 +351,10 @@ defmodule FermixCore.Transcription.DeepgramStream do
       {:dropped, outbox} -> stall_watch(drop(state, outbox, sendable?), sendable?)
     end
   end
+
+  # A live stream that dropped audio would be missing words nobody was told of.
+  defp whole(%{outbox: %Outbox{dropped_bytes: 0}} = state), do: {:noreply, state}
+  defp whole(state), do: fail(state, {:audio_backlog, Outbox.buffer_max_bytes()})
 
   defp sendable?(%{socket: nil}), do: false
   defp sendable?(_state), do: true
@@ -407,11 +467,27 @@ defmodule FermixCore.Transcription.DeepgramStream do
   end
 
   defp text_frame(state, payload) do
-    case decode_frame(payload, state.offset_ms) do
+    case decode(state, payload) do
       {:segment, segment} -> {:noreply, emit(state, segment)}
+      {:live, kind, segment} -> {:noreply, emit_live(state, kind, segment)}
       :ignore -> {:noreply, state}
       {:error, {:malformed, detail}} -> malformed(state, detail)
     end
+  end
+
+  defp decode(%{live: nil} = state, payload), do: decode_frame(payload, state.offset_ms)
+  defp decode(state, payload), do: decode_live_frame(payload, state.offset_ms)
+
+  defp emit_live(state, kind, %Segment{} = segment) do
+    {segment, live} = LiveTail.put(state.live, kind, segment)
+    sent(%{state | live: live}, segment)
+  end
+
+  defp sent(state, :none), do: state
+
+  defp sent(state, segment) do
+    send(state.consumer, {:transcript_segment, self(), segment})
+    %{state | segments: state.segments + 1}
   end
 
   defp emit(state, %Segment{} = segment) do
@@ -424,7 +500,10 @@ defmodule FermixCore.Transcription.DeepgramStream do
     }
   end
 
-  defp malformed(state, detail) do
+  defp malformed(%{live: %LiveTail{}} = state, _detail), do: count_malformed(state, "withheld")
+  defp malformed(state, detail), do: count_malformed(state, detail)
+
+  defp count_malformed(state, detail) do
     Logger.warning("deepgram stream frame undecodable: #{detail}")
     state = %{state | malformed: state.malformed + 1}
 
@@ -456,6 +535,7 @@ defmodule FermixCore.Transcription.DeepgramStream do
        state
        | socket: nil,
          socket_ref: nil,
+         live: state.live && %LiveTail{},
          outbox: Outbox.disconnected(state.outbox),
          reconnects: state.reconnects + 1,
          offset_ms: state.offset_ms + samples_to_ms(state.sent_samples),
@@ -479,7 +559,7 @@ defmodule FermixCore.Transcription.DeepgramStream do
   defp connect(state) do
     opened =
       state.socket_mod.start(
-        url: url(state.model),
+        url: url(state.model, state.live != nil),
         headers: headers(state.api_key),
         parent: self()
       )

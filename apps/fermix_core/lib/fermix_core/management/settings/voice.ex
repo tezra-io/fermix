@@ -34,13 +34,6 @@ defmodule FermixCore.Management.Settings.Voice do
     %{id: "meetings", pane: "meetings", title: "Meeting notetaker"}
   ]
 
-  @backend_labels %{
-    "openai" => "OpenAI",
-    "xai" => "SpaceXAI",
-    "deepgram" => "Deepgram",
-    "local" => "On this device"
-  }
-
   # The key slot each transcription backend reads. `local` runs on this machine
   # and authenticates with nothing, so it has no row rather than an empty one.
   @backend_secrets %{
@@ -284,6 +277,7 @@ defmodule FermixCore.Management.Settings.Voice do
   defp transcription_choice_rows(block, backend, backend_options, restart) do
     [
       Row.new("transcription_backend", :choice, "Transcribe with",
+        footer: "Also writes what you dictate.",
         value: backend,
         options: backend_options,
         restart: restart
@@ -321,7 +315,7 @@ defmodule FermixCore.Management.Settings.Voice do
   defp transcription_key_footer("deepgram"), do: nil
 
   defp transcription_key_footer(backend),
-    do: "Overrides the #{backend_label(backend)} key for voice notes."
+    do: "Overrides the #{backend_label(backend)} key for voice notes and dictation."
 
   defp meetings_bot_rows(block, restart, opts) do
     [
@@ -449,7 +443,7 @@ defmodule FermixCore.Management.Settings.Voice do
 
   defp backend_option(backend, _offer), do: Row.option(backend, backend_label(backend))
 
-  defp backend_label(backend), do: Map.fetch!(@backend_labels, backend)
+  defp backend_label(backend), do: TranscriptionRegistry.label(backend)
 
   # A modelless backend publishes no options, which is the truthful answer: the
   # endpoint runs one fixed model and takes no model parameter. An unknown

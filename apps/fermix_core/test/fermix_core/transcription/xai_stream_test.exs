@@ -648,7 +648,7 @@ defmodule FermixCore.Transcription.XAIStreamTest do
     end
 
     test "declares streaming so the dispatcher never wraps it in the chunked adapter" do
-      assert XAI.capabilities() == %{streaming?: true, local?: false}
+      assert XAI.capabilities() == %{streaming?: true, local?: false, live?: true}
       assert XAI.telemetry_model() == "grok-stt"
     end
   end

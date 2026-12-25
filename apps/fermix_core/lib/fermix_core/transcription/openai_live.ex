@@ -1,0 +1,382 @@
+defmodule FermixCore.Transcription.OpenAILive do
+  @moduledoc """
+  A live OpenAI transcription session: s16le/16 kHz/mono PCM in over one
+  WebSocket, words out as they are spoken, per the live half of the
+  `FermixCore.Transcription.StreamSession` contract.
+
+  Wire shape taken from OpenAI's realtime transcription guide
+  (https://developers.openai.com/api/docs/guides/realtime-transcription,
+  retrieved 2026-12-24): the connection names its intent and no model, the
+  first frame is a `session.update` that selects `gpt-live-transcribe`, 24 kHz
+  PCM and no turn detection (the model supports none), and audio follows in
+  `input_audio_buffer.append` frames. Words come back while the audio still
+  does, as `delta` events to append; `input_audio_buffer.commit` ends the turn
+  and is answered by `completed`, whose transcript replaces them.
+
+  One session is one turn: it commits once, on `finish/1`, after the last of
+  the audio is on its way, and ends on that turn's `completed`. Less than the
+  100 ms OpenAI takes in a commit is nothing said, and the session closes
+  without one.
+
+  There is no reconnect. The words so far live in the turn, so a second
+  connection would start another one without them; a cut connection ends the
+  stream, and the consumer keeps what it was sent. Audio goes through
+  `FermixCore.Transcription.Outbox`, so an uplink that stops draining is
+  bounded: a window still full after `Timeouts.transcription_ws_send_stall/0`
+  ends the stream, and so does a full buffer.
+
+  This is someone's own speech on its way to a message box: neither it nor
+  what OpenAI said is in a log line, a trace or a crash report.
+  """
+
+  use GenServer
+
+  require Logger
+
+  alias FermixCore.Timeouts
+  alias FermixCore.Transcription.Outbox
+  alias FermixCore.Transcription.Segment
+  alias FermixCore.Transcription.Support
+  alias FermixCore.Transcription.Upsample
+  alias FermixCore.Transcription.WsSocket
+
+  @provider :openai
+  @model "gpt-live-transcribe"
+  @rate 24_000
+  # 100 ms of 24 kHz audio, the least OpenAI accepts in one commit.
+  @min_commit_bytes 4_800
+  @max_malformed_frames 5
+  @transcription "conversation.item.input_audio_transcription."
+
+  @doc """
+  Starts a live session and returns its pid, connected and ready to accept
+  audio. `base_url` is the REST base the key belongs to. Unlinked: the session
+  is consumer-owned.
+  """
+  @spec open(pid(), String.t(), String.t(), keyword()) :: {:ok, pid()} | {:error, term()}
+  def open(consumer, base_url, api_key, opts)
+      when is_pid(consumer) and is_binary(base_url) and is_binary(api_key) and is_list(opts) do
+    GenServer.start(__MODULE__, {consumer, base_url, api_key, opts})
+  end
+
+  @doc "The realtime address beside a REST base: the same host, over a WebSocket."
+  @spec url(String.t()) :: String.t()
+  def url(base_url) when is_binary(base_url) do
+    socket_base = base_url |> String.trim_trailing("/") |> String.replace_prefix("http", "ws")
+    socket_base <> "/realtime?intent=transcription"
+  end
+
+  @doc "The upgrade headers: OpenAI's API key as a bearer token."
+  @spec headers(String.t()) :: [{String.t(), String.t()}]
+  def headers(api_key) when is_binary(api_key), do: [{"Authorization", "Bearer #{api_key}"}]
+
+  @doc "The first frame: a transcription session on the live model, with turns ended here."
+  @spec session_frame() :: String.t()
+  def session_frame do
+    Jason.encode!(%{
+      type: "session.update",
+      session: %{
+        type: "transcription",
+        audio: %{
+          input: %{
+            format: %{type: "audio/pcm", rate: @rate},
+            transcription: %{model: @model},
+            turn_detection: nil
+          }
+        }
+      }
+    })
+  end
+
+  @doc "The frame that carries a stretch of 24 kHz audio."
+  @spec audio_frame(binary()) :: String.t()
+  def audio_frame(audio) when is_binary(audio),
+    do: Jason.encode!(%{type: "input_audio_buffer.append", audio: Base.encode64(audio)})
+
+  @doc "The frame that ends the turn."
+  @spec commit_frame() :: String.t()
+  def commit_frame, do: ~s({"type":"input_audio_buffer.commit"})
+
+  @doc """
+  What one text frame says. An error is OpenAI's code for it and never its
+  words; a frame that cannot be read says only that.
+  """
+  @spec decode_frame(binary()) ::
+          {:delta, String.t()}
+          | {:completed, String.t()}
+          | :ignore
+          | {:error, String.t()}
+          | :malformed
+  def decode_frame(payload) when is_binary(payload) do
+    case Jason.decode(payload) do
+      {:ok, %{"type" => type} = event} when is_binary(type) -> decode_event(type, event)
+      _unreadable -> :malformed
+    end
+  end
+
+  defp decode_event(@transcription <> "delta", %{"delta" => delta}) when is_binary(delta),
+    do: {:delta, delta}
+
+  defp decode_event(@transcription <> "completed", %{"transcript" => transcript})
+       when is_binary(transcript),
+       do: {:completed, transcript}
+
+  defp decode_event(@transcription <> "failed", event), do: {:error, error_code(event)}
+  defp decode_event(@transcription <> _known, _event), do: :malformed
+  defp decode_event("error", event), do: {:error, error_code(event)}
+  defp decode_event(_type, _event), do: :ignore
+
+  defp error_code(%{"error" => %{"code" => code}}) when is_binary(code), do: code
+  defp error_code(%{"error" => %{"type" => type}}) when is_binary(type), do: type
+  defp error_code(_event), do: "error"
+
+  @impl true
+  def init({consumer, base_url, api_key, opts}) do
+    Process.flag(:sensitive, true)
+    socket_mod = Keyword.get(opts, :socket_mod, WsSocket)
+
+    case socket_mod.start(url: url(base_url), headers: headers(api_key), parent: self()) do
+      {:ok, socket} ->
+        :ok = socket_mod.send_text(socket, session_frame())
+        {:ok, initial_state(consumer, opts, socket_mod, socket)}
+
+      {:error, reason} ->
+        {:stop, {:ws_start_failed, reason}}
+    end
+  end
+
+  @impl true
+  def handle_cast({:push_pcm, _late}, %{phase: phase} = state) when phase != :streaming,
+    do: {:noreply, state}
+
+  def handle_cast({:push_pcm, pcm}, state) do
+    send(state.consumer, {:transcript_audio_taken, self(), byte_size(pcm)})
+    {audio, waiting} = Upsample.push(state.waiting, pcm)
+    whole(push(%{state | waiting: waiting}, audio))
+  end
+
+  def handle_cast(:finish, %{phase: :streaming} = state) do
+    drain_timer =
+      Process.send_after(self(), :drain_timeout, Timeouts.transcription_ws_close_drain())
+
+    %{state | phase: :finishing, drain_timer: drain_timer, waiting: ""}
+    |> push(Upsample.flush(state.waiting))
+    |> end_turn()
+  end
+
+  def handle_cast(:finish, state), do: {:noreply, state}
+
+  @impl true
+  def handle_call(:stop, _from, state) do
+    terminal(state, {:error, :aborted})
+    {:stop, :normal, :ok, state}
+  end
+
+  @impl true
+  def handle_info({:transcription_ws, socket, {:frame, {:text, payload}}}, %{socket: socket} = s),
+    do: event(s, decode_frame(payload))
+
+  def handle_info({:transcription_ws, socket, {:frame, _binary}}, %{socket: socket} = state),
+    do: event(state, :malformed)
+
+  def handle_info({:transcription_ws, socket, {:sent, bytes}}, %{socket: socket} = state),
+    do: state |> acked(bytes) |> end_turn()
+
+  def handle_info({:transcription_ws, socket, {:disconnect, status}}, %{socket: socket} = state),
+    do: disconnected(state, status)
+
+  # No consumer send (it is the process that just died), and the terminal span
+  # still goes out: only the trace can say what the stream cost.
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{consumer_ref: ref} = state) do
+    terminal(state, {:error, :consumer_down})
+    {:stop, :normal, state}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, reason}, %{socket_ref: ref} = state),
+    do: disconnected(state, {:down, reason})
+
+  def handle_info(:drain_timeout, state) do
+    fail(
+      state,
+      expired(state, :transcription_ws_close_drain, Timeouts.transcription_ws_close_drain())
+    )
+  end
+
+  def handle_info({:send_stall, ref}, %{stall: {ref, _timer}} = state) do
+    fail(
+      state,
+      expired(state, :transcription_ws_send_stall, Timeouts.transcription_ws_send_stall())
+    )
+  end
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  @impl true
+  def terminate(_reason, state) do
+    close_socket(state)
+    :ok
+  end
+
+  # A crash report shows nothing that was said.
+  @impl true
+  def format_status(status), do: Support.private_status(status)
+
+  defp initial_state(consumer, opts, socket_mod, socket) do
+    %{
+      consumer: consumer,
+      consumer_ref: Process.monitor(consumer),
+      socket: socket,
+      socket_ref: Process.monitor(socket),
+      socket_mod: socket_mod,
+      opts: opts,
+      waiting: "",
+      outbox: Outbox.new(),
+      audio_bytes: 0,
+      words: "",
+      phase: :streaming,
+      malformed: 0,
+      segments: 0,
+      started_at_ms: System.monotonic_time(:millisecond),
+      drain_timer: nil,
+      stall: nil
+    }
+  end
+
+  # Audio dropped here would be words nobody was told are missing.
+  defp whole(%{outbox: %Outbox{dropped_bytes: 0}} = state), do: {:noreply, state}
+  defp whole(state), do: fail(state, {:audio_backlog, Outbox.buffer_max_bytes()})
+
+  defp push(state, ""), do: state
+
+  defp push(state, audio) do
+    state = %{state | audio_bytes: state.audio_bytes + byte_size(audio)}
+
+    case Outbox.push(state.outbox, audio, true) do
+      {:cast, audio, outbox} -> deliver(%{state | outbox: outbox}, audio)
+      {_held_or_dropped, outbox} -> stall_watch(%{state | outbox: outbox})
+    end
+  end
+
+  defp deliver(state, audio) do
+    :ok = state.socket_mod.send_audio_text(state.socket, audio_frame(audio), byte_size(audio))
+    state
+  end
+
+  defp acked(state, bytes) do
+    case Outbox.acked(state.outbox, bytes) do
+      {:ok, outbox} -> %{state | outbox: outbox}
+      {:flush, audio, outbox} -> deliver(stall_over(%{state | outbox: outbox}), audio)
+    end
+  end
+
+  # One deadline per stall: armed when audio first has to wait, over once the
+  # window reopens. The reference tells a deadline from the one before it.
+  defp stall_watch(%{stall: nil} = state) do
+    ref = make_ref()
+    timer = Process.send_after(self(), {:send_stall, ref}, Timeouts.transcription_ws_send_stall())
+    %{state | stall: {ref, timer}}
+  end
+
+  defp stall_watch(state), do: state
+
+  defp stall_over(%{stall: {_ref, timer}} = state) do
+    Process.cancel_timer(timer)
+    %{state | stall: nil}
+  end
+
+  defp stall_over(state), do: state
+
+  # The commit goes after the last of the audio, never past audio still held.
+  defp end_turn(%{phase: :finishing, outbox: %Outbox{buffer_bytes: 0}} = state) do
+    if state.audio_bytes < @min_commit_bytes, do: closed(state), else: commit(state)
+  end
+
+  defp end_turn(state), do: {:noreply, state}
+
+  defp commit(state) do
+    :ok = state.socket_mod.send_text(state.socket, commit_frame())
+    {:noreply, %{state | phase: :committed}}
+  end
+
+  defp event(state, {:delta, delta}) do
+    state = %{state | words: state.words <> delta}
+    {:noreply, emit(state, state.words, false)}
+  end
+
+  defp event(state, {:completed, transcript}),
+    do: turn_over(%{emit(state, transcript, true) | words: ""})
+
+  defp event(state, {:error, "invalid_api_key" = code}), do: fail(state, {:refused, code})
+  defp event(state, {:error, code}), do: fail(state, {:protocol_error, code})
+  defp event(state, :ignore), do: {:noreply, state}
+
+  defp event(%{malformed: count} = state, :malformed) when count >= @max_malformed_frames,
+    do: fail(state, {:protocol_error, "undecodable frames"})
+
+  defp event(state, :malformed) do
+    Logger.warning("openai live transcription frame undecodable")
+    {:noreply, %{state | malformed: state.malformed + 1}}
+  end
+
+  defp turn_over(%{phase: :committed} = state), do: closed(state)
+  defp turn_over(state), do: {:noreply, state}
+
+  # Every guess and the final words are the whole turn, so they start where it
+  # did and each replaces the one before.
+  defp emit(state, words, final?) do
+    segment = %Segment{
+      text: String.trim(words),
+      t0_ms: 0,
+      t1_ms: div(state.audio_bytes * 1000, @rate * 2),
+      final?: final?
+    }
+
+    send(state.consumer, {:transcript_segment, self(), segment})
+    %{state | segments: state.segments + 1}
+  end
+
+  # OpenAI accepts the connection before it has looked at the key, and a close
+  # that names the refused key is all that is sure to arrive.
+  defp disconnected(state, %{reason: {:remote, _code, message}} = status)
+       when is_binary(message) do
+    if String.contains?(message, "invalid_api_key"),
+      do: fail(state, {:refused, "invalid_api_key"}),
+      else: cut(state, status)
+  end
+
+  defp disconnected(state, status), do: cut(state, status)
+
+  defp cut(%{phase: :streaming} = state, status), do: fail(state, {:reconnect_exhausted, status})
+  defp cut(state, status), do: fail(state, {:drain_interrupted, status})
+
+  defp closed(state) do
+    send(
+      state.consumer,
+      {:transcript_stream_closed, self(), %{segments: state.segments, dropped: 0}}
+    )
+
+    terminal(state, {:ok, ""})
+    {:stop, :normal, state}
+  end
+
+  defp fail(state, reason) do
+    send(state.consumer, {:transcript_stream_error, self(), reason})
+    terminal(state, {:error, reason})
+    {:stop, :normal, state}
+  end
+
+  defp expired(state, name, ms) do
+    {:error, reason} =
+      Timeouts.expired(name, ms, %{session_id: Keyword.get(state.opts, :session_id)})
+
+    reason
+  end
+
+  defp terminal(state, result) do
+    duration_ms = System.monotonic_time(:millisecond) - state.started_at_ms
+    Support.emit_stream_call(@provider, @model, state.opts, result, duration_ms)
+    close_socket(state)
+  end
+
+  defp close_socket(state), do: state.socket_mod.close(state.socket)
+end
