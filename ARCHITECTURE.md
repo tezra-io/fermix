@@ -1681,26 +1681,43 @@ takes. An engine from before messages can use the store between two that know
 them; as this one starts, it closes what that one left (`Store.Turn`'s
 recovery).
 
-A project's page and `coding_brief` read what its sessions' own agents say of
-them (M125). `Store.Recaps` keeps, in `device/coding.db`, which session owes a
-recap and since when: every end of a turn moves its time to five minutes on,
+The owner's agent and their jobs read what each session's own agent says of its
+work with `coding_brief` (M125); no app does. `Store.Recaps` keeps, in
+`device/coding.db`, which session owes a
+recap and since when: every end of a turn moves its time to four minutes on,
 Fermix's own as the turn settles (`Store.Turn`) and a terminal's as the look
 that finds it writes the row (`Store.Inventory`). It tells the home of a session
 as a turn of Fermix's begins, which may wait for the owner long before it ends,
 and of one that works on in a terminal at most every five minutes.
 `Executor.Recaps` looks
 twice a minute and asks at most two at once (`Executor.Recap`): Claude Code by
-its own `/recap` in a copy that is never saved (`ClaudeHost.recap/3`), Codex by
-an ephemeral fork with an output schema, both with every tool, hook and MCP
-server off, on the session's own model. The answer is bounded and cleaned
-(`Coding.Recap`), then written to the session's journal, so it reaches the
+a question beside its session, in a copy that is never saved
+(`ClaudeHost.aside/4`), Codex in an ephemeral fork. The copy keeps the session's
+model and its tools' definitions, which the provider still holds, and may run
+nothing: every hook and MCP server is off. Both are asked the same (`Executor.RecapQuestion`): a
+recap of the whole session, which replaces the one before, and what was settled
+since, a line each, which are only added to. A compacted session no longer holds
+what its first recaps told of, so the question carries the last recap and the
+newest 16 KB of the settled lines, and says how many older ones are kept. The answer is
+cleaned whole before it is read for its parts, as a secret can stretch over lines
+(`Coding.Recap`; one over 32 KB is refused, never cut), then written to
+the session's journal, so it reaches the
 home as any change does: on the home's own computer at once, and from a linked
-one over the standing watch (`Home.Follow`), after however long it was away.
-The watch in turn tells the computer which projects keep recaps (`recaps`),
-all it needs to know of them. The home keeps one row for each session in
-`memory.db` (`Memory.Repo.CodingRecaps`), which `Home.Status` reads for both,
-and it asks each computer that is there which of them work or wait for the owner
-now (`Store.Pages.names/4`). `Home.Note` is the per-turn line naming the
+one over the standing watch (`Home.Follow`), after however long it was away. A
+page of the journal is bounded by its bytes too, so it fits the link, and the
+answer says whether `more` waits.
+The watch in turn tells the computer which projects keep recaps (`recaps`), each
+with how often the home dropped the ones that computer brought: with the switch,
+with the project's last folder there, or with the project (`coding_recap_drops`).
+A recap brings that count back, so one from before is not taken in, and at
+another count the computer starts afresh, with no line held for kept that the
+home no longer has.
+The home keeps one row for each session in `memory.db`, and its settled lines
+beside it, up to 5,000 (`Memory.Repo.CodingRecaps`). `Home.Status` reads them
+for the tool, and it asks each computer that is there which of them work or wait
+for the owner now (`Store.Pages.names/4`). `coding_brief` tells some 24 KB an
+answer (`Home.Brief`): what one leaves out it names, with the project, the
+session or the place to go on after that brings it. `Home.Note` is the per-turn line naming the
 projects, which `TurnRunner` and a Realtime call append after the lists' and
 trips': a project is called what its folder is, so a question naming one would
 otherwise read like any other.

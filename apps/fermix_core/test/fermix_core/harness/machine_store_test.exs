@@ -36,7 +36,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       assert MachineStore.status(server: store) == :open
       assert File.stat!(ctx.path).mode |> Bitwise.band(0o777) == 0o600
       assert File.stat!(Path.dirname(ctx.path)).mode |> Bitwise.band(0o777) == 0o700
-      assert versions(ctx.path) == Enum.to_list(1..33)
+      assert versions(ctx.path) == Enum.to_list(1..34)
     end
 
     test "opening it again runs the migrations again and changes nothing", ctx do
@@ -47,7 +47,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       again = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
 
       assert MachineStore.status(server: again) == :open
-      assert versions(ctx.path) == Enum.to_list(1..33)
+      assert versions(ctx.path) == Enum.to_list(1..34)
       assert {:ok, %{"codex" => %{run_id: "hr_0a1b2c3d4e5f"}}} = MachineStore.marks(server: again)
     end
 
@@ -167,7 +167,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
         :ok = Sqlite3.close(conn)
       end
 
-      assert versions(ctx.path) == Enum.to_list(1..33)
+      assert versions(ctx.path) == Enum.to_list(1..34)
     end
 
     # The words of a turn's failure (migration 20) keep the floor: an engine

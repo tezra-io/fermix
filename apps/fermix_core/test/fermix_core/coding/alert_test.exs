@@ -66,7 +66,7 @@ defmodule FermixCore.Coding.AlertTest do
       answer =
         if through = request["through"],
           do: %{"through" => through},
-          else: %{"events" => events, "signals" => [], "index_rev" => 1}
+          else: %{"events" => events, "signals" => [], "index_rev" => 1, "more" => false}
 
       {:ok, %Outcome{status: :ok, computer: "studio", result: %{"result" => answer}}}
     end
@@ -74,7 +74,7 @@ defmodule FermixCore.Coding.AlertTest do
     peer = %{device_id: "studio", connected: true}
     linked = Map.merge(s, %{peer: peer, opts: Keyword.put(s.opts, :invoke, invoke)})
     count = length(events)
-    assert {:ok, ^count, 1} = Sync.follow(linked, nil)
+    assert {:ok, ^count, 1, false} = Sync.follow(linked, nil)
   end
 
   test "the alerts of a session some app has open wait five seconds on every device, then come once",

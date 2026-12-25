@@ -19,6 +19,7 @@ defmodule FermixCore.Coding.RecapsTest do
   @answer %{
     text: "The pears are counted.",
     next_step: nil,
+    settled: [],
     outcome: "completed",
     branch: "main",
     model: "gpt-plum",
@@ -38,7 +39,7 @@ defmodule FermixCore.Coding.RecapsTest do
     assert {:ok, :active} = op(c, {:catalog, {:activate, source}})
     assert {:ok, _} = op(c, {:catalog, {:folders, source, [folder]}})
     assert {:ok, :approved} = op(c, {:catalog, {:grant, source, "orchard", 1}})
-    assert {:ok, :kept} = op(c, {:recaps, {:projects, source, ["orchard-project"]}})
+    assert {:ok, :kept} = op(c, {:recaps, {:projects, source, %{"orchard-project" => 1}}})
     c
   end
 

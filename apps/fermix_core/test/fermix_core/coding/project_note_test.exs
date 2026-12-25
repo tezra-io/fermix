@@ -81,12 +81,15 @@ defmodule FermixCore.Coding.ProjectNoteTest do
   end
 
   test "with no name short enough the line says that there are projects", c do
-    names = for id <- ["p", "q"], do: {id, String.duplicate(id, 81)}
+    names = for id <- ["p", "q"], do: named(id, String.duplicate(id, 81))
     store = start_supervised!({FakeStore, fn _request -> {:ok, names} end})
 
     assert Note.index(owner(c, %{memory_repo: store})) ==
              "The owner's coding projects, read with coding_brief: 2 with long names."
   end
+
+  # A project's name as the store gives it.
+  defp named(id, label), do: %{project_id: id, label: label, called: label, place: "/srv/#{id}"}
 
   # Each private turn waits for it.
   test "the names are one read of the store", c do
@@ -94,7 +97,7 @@ defmodule FermixCore.Coding.ProjectNoteTest do
 
     answer = fn request ->
       send(test, {:read, request})
-      {:ok, [{"p", "Orchard"}]}
+      {:ok, [named("p", "Orchard")]}
     end
 
     store = start_supervised!({FakeStore, answer})

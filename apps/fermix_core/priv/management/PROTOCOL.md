@@ -3032,8 +3032,8 @@ This `coding_v`, here and in every management method, is this protocol's own
 number: the Code connection counts its revisions apart.
 The original keys still name chat delegation and the preferred agent.
 Omit the revision to keep the released controls. No setting here is about a
-project's recaps: each project keeps them, or does not, on its own page in
-Code (`priv/companion/PROTOCOL.md`, "Project status").
+project's recaps: each project has a switch of its own in Code
+(`priv/companion/PROTOCOL.md`, "Recaps").
 
 For a local coding operation the existing `restart_hold` object uses
 `computer_work` and a positive `wait_s` until the last writer settles.

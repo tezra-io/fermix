@@ -265,12 +265,6 @@ defmodule FermixChannels.Companion.CodeChannel do
     end
   end
 
-  def handle_info({:coding_project, host}, state) do
-    if permitted?(state, host),
-      do: emit(state, %{type: "coding_project_changed", executor_id: host}),
-      else: {:noreply, state}
-  end
-
   def handle_info({:coding_options, host, agent, folder}, state) do
     if permitted?(state, host) do
       frame = %{type: "coding_options_changed", executor_id: host}

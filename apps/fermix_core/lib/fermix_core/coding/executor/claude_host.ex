@@ -2,9 +2,10 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   @moduledoc """
   Ask Claude Code which account model choices and native mode apply on
   the executor, name a session in Claude Code itself, and ask a copy of one
-  for its recap. Neither the sessionless capability probe nor a rename sends
-  a user message.
+  a side question. None of them sends a user message.
   """
+  require Logger
+
   alias FermixCoding.Claude
   alias FermixCoding.Driver
   alias FermixCore.Coding.Executor.Native
@@ -94,90 +95,105 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   end
 
   # A copy of a session, asked and dropped: its own settings let nothing of the
-  # owner's act for it, and any tool it asked for would be refused.
+  # owner's act for it.
   @copy ~w(-p --verbose --input-format stream-json --output-format stream-json
            --permission-prompt-tool stdio --permission-prompts host --permission-mode manual
            --fork-session --no-session-persistence --strict-mcp-config)
   @copied %{crossSessionInbound: "refuse", disableAllHooks: true}
-  @recap_ms 90_000
-  # What `/recap` answers in place of one, once it asked its model.
-  @no_recap ["Recap cancelled.", "Couldn't generate a recap."]
+  @answer_ms 90_000
 
   @doc """
-  The recap Claude Code makes of a whole session by its own `/recap`, asked in
-  a copy it neither saves nor shows. The copy keeps the session's own model.
+  What a session's agent answers `question`, with the whole session in view and
+  on the session's own model: Claude Code's side question, the one behind its
+  `/btw`, asked in a copy it neither saves nor shows.
 
-  Claude Code answers `/recap` itself and calls that a success whether or not
-  there was one, so an answer counts only when a model was asked for it: the
-  result then names that model and its tokens since the ask. (Its `modelUsage`
-  can hold the copied session's as well, so it says nothing of the recap.) One
-  too old to name them can't be told apart, so it gives none
-  (`:recap_unsupported`).
+  A side question can run no tool, whatever the owner's settings allow, and is
+  not offered their advisor, a second model that the provider would run. It
+  leaves the session's tools and instructions as they were, so the provider
+  still holds what it was sent. When the model gave no answer, since it tried a
+  tool or its provider refused it, Claude Code answers in words of its own and
+  says so (`synthetic`): `{:recap_refused, words}`. One that knows no side
+  question gives none (`:recap_unsupported`).
   """
-  @spec recap(map(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
-  def recap(%{native_id: id, cwd: cwd}, exe, opts)
-      when is_binary(id) and is_binary(cwd) and is_binary(exe) and is_list(opts) do
+  @spec aside(map(), Path.t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def aside(%{native_id: id, cwd: cwd}, exe, question, opts)
+      when is_binary(id) and is_binary(cwd) and is_binary(exe) and is_binary(question) and
+             is_list(opts) do
     worker = Keyword.get(opts, :worker, WorkerManager)
-    wait = Keyword.get(opts, :answer_ms, @recap_ms)
+    wait = Keyword.get(opts, :answer_ms, @answer_ms)
     argv = @copy ++ ["--resume", id, "--settings", Jason.encode!(@copied)]
 
     with {:ok, spec} <- Native.setup("claude", exe, argv, opts),
-         limits = %{max_output_bytes: 8_388_608, timeout_ms: wait + @reply_ms + 5_000},
+         limits = %{max_output_bytes: 8_388_608, timeout_ms: wait + 3 * @reply_ms + 5_000},
          session = Map.merge(spec, Map.merge(limits, %{cwd: cwd, mode: "account"})),
          {:ok, stream} <- WorkerManager.start(session, worker) do
       mon = Process.monitor(stream.host)
 
       try do
-        recapped(%{stream: stream, monitor: mon, rest: ""}, wait)
+        asked(%{stream: stream, monitor: mon, rest: ""}, question, wait)
       after
         Native.close(stream, mon)
       end
     end
   end
 
-  defp recapped(conn, wait) do
-    ask = %{type: "user", message: %{role: "user", content: "/recap"}}
-
+  defp asked(conn, question, wait) do
     with {:ok, _, conn} <- request(conn, "initialize"),
-         :ok <- WorkerManager.input(conn.stream, Jason.encode!(ask) <> "\n"),
-         {:ok, result, _} <- Probe.next(conn, &recap_result/1, wait),
-         do: said(result)
-  end
-
-  defp recap_result(%{"type" => "result"} = result), do: {:done, result}
-  defp recap_result(%{"type" => "control_request"}), do: {:error, :unavailable}
-  defp recap_result(_), do: :skip
-
-  defp said(%{"subtype" => "success", "is_error" => false, "result" => text} = result)
-       when is_binary(text) do
-    case result do
-      %{"model_usage_since_last_result" => %{} = used} -> recap_of(text, used)
-      _ -> {:error, :recap_unsupported}
+         {before, conn} = used(conn),
+         {:ok, answer, conn} <- exchange(conn, "side_question", %{question: question}, wait),
+         {:ok, text} <- answered(answer) do
+      {now, _conn} = used(conn)
+      {:ok, before |> spent(now) |> Map.put(:text, text)}
     end
   end
 
-  defp said(_result), do: {:error, :recap_failed}
+  defp answered(%{"response" => %{"response" => text, "synthetic" => false}})
+       when is_binary(text),
+       do: {:ok, text}
 
-  defp recap_of(text, used) do
-    tokens = spent(used)
+  defp answered(%{"response" => %{"response" => words, "synthetic" => true}})
+       when is_binary(words),
+       do: {:error, {:recap_refused, String.slice(words, 0, 200)}}
 
-    if tokens.output > 0 and not String.starts_with?(text, @no_recap),
-      do: {:ok, %{text: text, next_step: nil, model: answering(used), tokens: tokens}},
-      else: {:error, :empty_recap}
+  defp answered(%{"error_code" => "unsupported_request"}), do: {:error, :recap_unsupported}
+  defp answered(_other), do: {:error, :request_failed}
+
+  # The answer names no model and no tokens, so what the CLI counts is read
+  # before it and after: it counts on from the copied session's own. That is
+  # only told of, so one that does not say costs no recap.
+  defp used(conn) do
+    case exchange(conn, "get_usage", %{skip_behaviors: true}, @reply_ms) do
+      {:ok, %{"response" => %{"session" => %{"model_usage" => %{} = models}}}, conn} ->
+        {models, conn}
+
+      {:ok, _other, conn} ->
+        Logger.info("Claude Code said what a side question used in a shape Fermix does not know")
+        {nil, conn}
+
+      {:error, reason} ->
+        Logger.info("Claude Code did not say what a side question used: #{inspect(reason)}")
+        {nil, conn}
+    end
   end
 
-  # A small model can have helped: the one that wrote most made the recap.
-  defp answering(used) do
-    {model, _usage} = Enum.max_by(used, fn {_model, usage} -> usage["outputTokens"] || 0 end)
-    model
+  # A small model can have helped: the one that wrote most gave the answer.
+  defp spent(%{} = before, %{} = now) do
+    used = Map.new(now, fn {model, usage} -> {model, more(usage, before[model] || %{})} end)
+
+    {model, _tokens} =
+      Enum.max_by(used, fn {_model, tokens} -> tokens.output end, fn -> {nil, 0} end)
+
+    sum = fn key -> used |> Map.values() |> Enum.map(& &1[key]) |> Enum.sum() end
+    %{model: model, tokens: %{input: sum.(:input), cached: sum.(:cached), output: sum.(:output)}}
   end
 
-  defp spent(models) do
-    used = Map.values(models)
-    sum = fn key -> used |> Enum.map(&(&1[key] || 0)) |> Enum.sum() end
-    cached = sum.("cacheReadInputTokens")
-    input = sum.("inputTokens") + sum.("cacheCreationInputTokens") + cached
-    %{input: input, cached: cached, output: sum.("outputTokens")}
+  defp spent(_before, _now), do: %{model: nil, tokens: %{}}
+
+  defp more(usage, before) do
+    of = fn key -> (usage[key] || 0) - (before[key] || 0) end
+    cached = of.("cacheReadInputTokens")
+    input = of.("inputTokens") + of.("cacheCreationInputTokens") + cached
+    %{input: input, cached: cached, output: of.("outputTokens")}
   end
 
   defp named(conn, title) do
@@ -341,6 +357,15 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   # A success answers with its `response`, or with none when the request
   # has nothing to return (rename_session).
   defp request(conn, method, fields \\ %{}) do
+    case exchange(conn, method, fields, @reply_ms) do
+      {:ok, %{"subtype" => "success"} = answer, conn} -> {:ok, answer["response"], conn}
+      {:ok, _refused, _conn} -> {:error, :request_failed}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # Whatever the CLI answers one request with, a refusal included.
+  defp exchange(conn, method, fields, wait) do
     id = Protocol.id()
     msg = %{type: "control_request", request_id: id, request: Map.put(fields, :subtype, method)}
 
@@ -348,14 +373,8 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
       Probe.next(
         conn,
         fn
-          %{
-            "type" => "control_response",
-            "response" => %{"request_id" => ^id, "subtype" => "success"} = answer
-          } ->
-            {:done, answer["response"]}
-
-          %{"type" => "control_response", "response" => %{"request_id" => ^id}} ->
-            {:error, :request_failed}
+          %{"type" => "control_response", "response" => %{"request_id" => ^id} = answer} ->
+            {:done, answer}
 
           %{"type" => "control_request"} ->
             {:error, :unavailable}
@@ -363,7 +382,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
           _ ->
             :skip
         end,
-        @reply_ms
+        wait
       )
     end
   end

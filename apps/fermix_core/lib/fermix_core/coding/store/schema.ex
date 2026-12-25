@@ -587,6 +587,19 @@ defmodule FermixCore.Coding.Store.Schema do
     """
   end
 
+  @doc """
+  What a session's next recap is asked with, as JSON (`Coding.Recap.to_kept/1`),
+  and with its project how often the home had dropped this computer's recaps of
+  it (`settled/0`): another count says that it did so since.
+  """
+  @spec carried_recaps() :: String.t()
+  def carried_recaps do
+    """
+    ALTER TABLE coding_recaps ADD COLUMN last TEXT;
+    ALTER TABLE coding_recap_projects ADD COLUMN drops INTEGER NOT NULL DEFAULT 0;
+    """
+  end
+
   @spec login_status() :: String.t()
   def login_status do
     """
@@ -983,6 +996,58 @@ defmodule FermixCore.Coding.Store.Schema do
       DELETE FROM coding_recaps WHERE home=new.home AND owner=new.owner
         AND project_id=new.project_id AND (new.recaps=0 OR executor_id NOT IN
           (SELECT json_extract(value,'$.executor_id') FROM json_each(new.destinations)));
+    END;
+    """
+  end
+
+  @spec settled_columns() :: map()
+  def settled_columns do
+    prior = ~w(home owner executor_id task_id project_id title agent branch turn_at outcome text
+               next_step made_at covers)
+
+    %{before: prior, after: prior ++ ["settled"], sql: settled()}
+  end
+
+  @doc """
+  What came out of a session, a line each, as its recaps brought them. A line
+  is only ever added, so `line` says their order and names one for good. A
+  recap's `settled` counts all it brought, also the ones no longer kept. They go
+  with their session's recap.
+
+  `coding_recap_drops` counts how often the home dropped the recaps a computer
+  brought of a project: with the switch, with its last folder there, with the
+  project, which comes back under the same ID. The computer is told the count,
+  and starts afresh at another one (`Store.Recaps`).
+  """
+  @spec settled() :: String.t()
+  def settled do
+    """
+    ALTER TABLE coding_recaps ADD COLUMN settled INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE coding_settled (
+      line INTEGER PRIMARY KEY AUTOINCREMENT, home TEXT NOT NULL, owner TEXT NOT NULL,
+      executor_id TEXT NOT NULL, task_id TEXT NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL
+    );
+    CREATE INDEX coding_settled_by_session ON coding_settled(home,owner,executor_id,task_id,line);
+    CREATE TRIGGER coding_settled_removed AFTER DELETE ON coding_recaps BEGIN
+      DELETE FROM coding_settled WHERE home=old.home AND owner=old.owner
+        AND executor_id=old.executor_id AND task_id=old.task_id;
+    END;
+    CREATE TABLE coding_recap_drops (
+      home TEXT NOT NULL, owner TEXT NOT NULL, project_id TEXT NOT NULL, executor_id TEXT NOT NULL,
+      drops INTEGER NOT NULL, PRIMARY KEY(home,owner,project_id,executor_id)
+    );
+    CREATE TRIGGER coding_recaps_dropped AFTER UPDATE OF recaps,destinations ON coding_projects BEGIN
+      INSERT INTO coding_recap_drops(home,owner,project_id,executor_id,drops)
+        SELECT DISTINCT old.home,old.owner,old.project_id,json_extract(value,'$.executor_id'),1
+        FROM json_each(old.destinations) WHERE new.recaps=0 OR json_extract(value,'$.executor_id')
+          NOT IN (SELECT json_extract(value,'$.executor_id') FROM json_each(new.destinations))
+        ON CONFLICT DO UPDATE SET drops=drops+1;
+    END;
+    CREATE TRIGGER coding_recaps_dropped_whole AFTER DELETE ON coding_projects BEGIN
+      INSERT INTO coding_recap_drops(home,owner,project_id,executor_id,drops)
+        SELECT DISTINCT old.home,old.owner,old.project_id,json_extract(value,'$.executor_id'),1
+        FROM json_each(old.destinations) WHERE true
+        ON CONFLICT DO UPDATE SET drops=drops+1;
     END;
     """
   end

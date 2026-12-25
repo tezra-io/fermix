@@ -4,14 +4,22 @@ defmodule FermixCore.Coding.RecapStoreTest do
   # `RecapsTest`.
   use ExUnit.Case, async: true
 
+  alias FermixCore.Coding.Recap
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
 
   @home "home-a"
   @start 1_800_000_000
-  @quiet 300
-  @answer %{text: "The pears are counted.", next_step: nil, outcome: "completed", branch: "main"}
+  @quiet 240
+  @retry 300
+  @answer %{
+    text: "The pears are counted.",
+    next_step: nil,
+    settled: [],
+    outcome: "completed",
+    branch: "main"
+  }
 
   setup do
     clock = start_supervised!({Agent, fn -> @start end})
@@ -37,7 +45,10 @@ defmodule FermixCore.Coding.RecapStoreTest do
 
   defp catalog(c, op), do: MachineStore.operation({:catalog, op}, server: c.store)
   defp recaps(c, op), do: MachineStore.operation({:recaps, op}, server: c.store)
-  defp keep(c, projects), do: recaps(c, {:projects, c.source, projects})
+  # The home names each project with how often it dropped this computer's recaps of it.
+  defp keep(c, projects, drops \\ 1),
+    do: recaps(c, {:projects, c.source, Map.new(projects, &{&1, drops})})
+
   defp claim(c, limit \\ 5), do: recaps(c, {:claim, limit})
   defp at(c, seconds), do: Agent.update(c.clock, fn _ -> @start + seconds end)
 
@@ -128,7 +139,7 @@ defmodule FermixCore.Coding.RecapStoreTest do
     r
   end
 
-  test "a terminal session is asked five quiet minutes after its last write", c do
+  test "a terminal session is asked four quiet minutes after its last write", c do
     wrote(c, "one", 10)
     assert jobs(c, 10 + @quiet - 1) == []
 
@@ -169,7 +180,7 @@ defmodule FermixCore.Coding.RecapStoreTest do
   test "the home hears of a session as its first turn begins, once, and asks nothing yet", c do
     r = fermix_turn(c)
     assert [%{outcome: nil, recap: facts, task_id: "task", at: began}] = told(c)
-    assert facts == %{"title" => "A small task", "project_id" => "project"}
+    assert facts == %{"title" => "A small task", "project_id" => "project", "drops" => 1}
     assert_in_delta began, System.os_time(:second), 60
     assert jobs(c, 0) == []
 
@@ -193,7 +204,7 @@ defmodule FermixCore.Coding.RecapStoreTest do
 
     assert_in_delta began, System.os_time(:second), 60
     # No answer comes with it: the home keeps the recap it has.
-    assert facts == %{"title" => "Session one", "project_id" => "orchard-project"}
+    assert facts == %{"title" => "Session one", "project_id" => "orchard-project", "drops" => 1}
 
     settle = {:turn, {:settle, r, "failed", :release}}
     assert {:ok, _change} = MachineStore.operation(settle, server: c.store)
@@ -213,7 +224,7 @@ defmodule FermixCore.Coding.RecapStoreTest do
     wrote(c, "one", 10)
     assert [%{recap: facts, at: ended, agent: "codex", outcome: nil}] = told(c)
     assert ended == @start + 10
-    assert facts == %{"title" => "Session one", "project_id" => "orchard-project"}
+    assert facts == %{"title" => "Session one", "project_id" => "orchard-project", "drops" => 1}
 
     [job] = jobs(c, 10 + @quiet)
     assert {:ok, :told} = recaps(c, {:answered, job, %{@answer | next_step: "Weigh them."}})
@@ -224,6 +235,7 @@ defmodule FermixCore.Coding.RecapStoreTest do
     assert recap == %{
              "title" => "Session one",
              "project_id" => "orchard-project",
+             "drops" => 1,
              "branch" => "main",
              "text" => "The pears are counted.",
              "next_step" => "Weigh them.",
@@ -241,8 +253,8 @@ defmodule FermixCore.Coding.RecapStoreTest do
     [job] = jobs(c, 10 + @quiet)
     at(c, 400)
     assert {:ok, :retry} = recaps(c, {:failed, job})
-    assert jobs(c, 400 + @quiet - 1) == []
-    assert [second] = jobs(c, 400 + @quiet)
+    assert jobs(c, 400 + @retry - 1) == []
+    assert [second] = jobs(c, 400 + @retry)
     assert {:ok, :given_up} = recaps(c, {:failed, second})
     assert jobs(c, 90_000) == []
 
@@ -255,7 +267,7 @@ defmodule FermixCore.Coding.RecapStoreTest do
   test "an ask that never came back counts as one try", c do
     wrote(c, "one", 10)
     [_lost] = jobs(c, 10 + @quiet)
-    assert [again] = jobs(c, 10 + 2 * @quiet)
+    assert [again] = jobs(c, 10 + @quiet + @retry)
     assert {:ok, :given_up} = recaps(c, {:failed, again})
   end
 
@@ -263,8 +275,8 @@ defmodule FermixCore.Coding.RecapStoreTest do
   test "asks that never come back end with the second", c do
     wrote(c, "one", 10)
     [_lost] = jobs(c, 10 + @quiet)
-    [%{attempts: 2}] = jobs(c, 10 + 2 * @quiet)
-    assert jobs(c, 10 + 3 * @quiet) == []
+    [%{attempts: 2}] = jobs(c, 10 + @quiet + @retry)
+    assert jobs(c, 10 + @quiet + 2 * @retry) == []
     assert jobs(c, 90_000) == []
 
     wrote(c, "one", 90_001)
@@ -303,8 +315,8 @@ defmodule FermixCore.Coding.RecapStoreTest do
     [job] = jobs(c, 10 + @quiet)
     at(c, 400)
     assert {:ok, :waiting} = recaps(c, {:later, job})
-    assert jobs(c, 400 + @quiet - 1) == []
-    assert [%{attempts: 1, quiet_s: 690} = job] = jobs(c, 400 + @quiet)
+    assert jobs(c, 400 + @retry - 1) == []
+    assert [%{attempts: 1, quiet_s: 690} = job] = jobs(c, 400 + @retry)
     assert {:ok, :retry} = recaps(c, {:failed, job})
   end
 
@@ -339,6 +351,52 @@ defmodule FermixCore.Coding.RecapStoreTest do
     assert jobs(c, 180_000) == []
   end
 
+  # Its agent no longer holds what the first recaps told of, so its next
+  # question brings it, and the home has the lines already.
+  test "the next question carries the last recap and what was settled, and only new lines go home",
+       c do
+    wrote(c, "one", 10)
+    [%{last: nil} = job] = jobs(c, 10 + @quiet)
+    first = %{@answer | settled: ["The pears weigh 12 kilos.", "Orla buys the scale."]}
+    assert {:ok, :told} = recaps(c, {:answered, job, first})
+    assert List.last(told(c)).recap["settled"] == first.settled
+
+    wrote(c, "one", 90_001)
+    [job] = jobs(c, 90_001 + @quiet)
+    assert {:ok, %{text: "The pears are counted.", settled: lines}} = Recap.from_kept(job.last)
+    assert Enum.map(lines, & &1.text) == first.settled
+    assert Enum.map(lines, & &1.at) == List.duplicate(@start + 10 + @quiet, 2)
+
+    second = %{
+      @answer
+      | text: "The plums are next.",
+        settled: ["orla buys  the scale", "Teo has it."]
+    }
+
+    assert {:ok, :told} = recaps(c, {:answered, job, second})
+    assert List.last(told(c)).recap["settled"] == ["Teo has it."]
+
+    wrote(c, "one", 180_001)
+    [job] = jobs(c, 180_001 + @quiet)
+    assert {:ok, :told} = recaps(c, {:answered, job, %{@answer | settled: ["Teo has it."]}})
+    # With nothing new it names no line at all.
+    refute Map.has_key?(List.last(told(c)).recap, "settled")
+  end
+
+  # Off and on again while this computer was away: all it is told is another count.
+  test "a project switched on anew starts with nothing of before", c do
+    wrote(c, "one", 10)
+    [job] = jobs(c, 10 + @quiet)
+    assert {:ok, :told} = recaps(c, {:answered, job, %{@answer | settled: ["Teo has it."]}})
+    wrote(c, "one", 320)
+
+    assert {:ok, :kept} = keep(c, ["orchard-project"], 3)
+    assert jobs(c, 90_000) == []
+    wrote(c, "one", 90_001)
+    assert List.last(told(c)).recap["drops"] == 3
+    assert [%{last: nil}] = jobs(c, 90_001 + @quiet)
+  end
+
   test "an answer for a session forgotten meanwhile goes nowhere", c do
     wrote(c, "one", 10)
     [job] = jobs(c, 10 + @quiet)
@@ -355,7 +413,7 @@ defmodule FermixCore.Coding.RecapStoreTest do
     assert {:ok, :told} = recaps(c, {:answered, job, @answer})
     assert {:ok, %{revision: rev}} = catalog(c, {:folder, c.source, "orchard"})
     assert {:ok, {:revoked, ["orchard"]}} = catalog(c, {:ungrant, c.source, "orchard", rev})
-    assert List.last(told(c)).recap == %{"title" => "Session one", "project_id" => nil}
+    assert %{"title" => "Session one", "project_id" => nil} = List.last(told(c)).recap
   end
 
   test "marking, asking and telling leave the session's own row as it is", c do

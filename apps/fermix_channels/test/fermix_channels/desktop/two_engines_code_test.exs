@@ -359,7 +359,13 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
       send(test, {:asked, job.native_id})
 
       {:ok,
-       %{text: "The pears are counted.", next_step: nil, branch: "main", outcome: "completed"}}
+       %{
+         text: "The pears are counted.",
+         next_step: nil,
+         settled: ["The pears weigh 12 kilos."],
+         branch: "main",
+         outcome: "completed"
+       }}
     end
 
     start_supervised!({Task.Supervisor, name: :"#{c.registry}_tasks"})
@@ -375,25 +381,28 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
        ask: ask}
     )
 
-    # The Mac has been told which projects to keep recaps for.
-    assert_receive {:following, _, _}, 10_000
+    # The Mac has been told which projects to keep recaps for, and waits with
+    # nothing more to give.
+    assert_receive {:following, before, _}, 10_000
     :ok = CodeProjects.observe(c, 10, "Count the pears")
     :ok = CodeProjects.at(c, 311)
     assert_receive {:asked, "cli-10"}, 10_000
-    assert_receive {:coding_project, ^host}, 10_000
+    # The home asks again from past the recap once it has taken it.
+    assert_receive {:following, at, _} when at > before, 10_000
 
-    assert {:ok, %{"sessions" => [session]}} = CodeProjects.call(c, "status")
-    assert session["executor_id"] == host and session["title"] == "Count the pears"
-    assert session["recap"]["text"] == "The pears are counted."
+    assert {:ok, %{sessions: [session]}} = CodeProjects.sessions(c)
+    assert session.executor_id == host and session.title == "Count the pears"
+    assert session.text == "The pears are counted." and session.settled_total == 1
+    assert [%{text: "The pears weigh 12 kilos."}] = session.settled
 
-    # Switched off at the home, the Mac owes no recap once its watch knows.
+    # Switched off, the home keeps nothing of the project's.
     assert {:ok, %{"projects" => rows}} =
              Service.call(c.s, %{c.read | "type" => "coding_projects"})
 
     row = Enum.find(rows, &(&1["project_id"] == c.project))
     off = %{"on" => false, "expected_rev" => row["revision"]}
     assert {:ok, _} = CodeProjects.call(c, "recaps", off)
-    assert {:ok, %{"sessions" => [], "recaps" => false}} = CodeProjects.call(c, "status")
+    assert {:ok, %{recaps: false, sessions: []}} = CodeProjects.sessions(c)
   end
 
   # The Mac's folder Checkout, approved from the phone, and the home's watch
@@ -918,7 +927,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
   # holds, the watch taken here by hand: an inbox itself never waits for it.
   defp caught_up(scope, inbox) do
     assert {:ok, target} = Route.select(scope, inbox["executor_id"])
-    assert {:ok, _, _} = Sync.follow(target, nil)
+    assert {:ok, _, _, _} = Sync.follow(target, nil)
     assert {:ok, page} = Service.call(scope, inbox)
     page
   end
@@ -1119,7 +1128,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
 
     assert_receive {:sent_to_link, op, actor}, 10_000
     assert op == "cancel" and actor == phone.actor
-    # The turn's result is the third change. Its facts for the project's page come
+    # The turn's result is the third change. The facts of its session's recap come
     # with it as a fourth, unless the turn ended the second before this home first
     # named the project.
     assert_receive {:following, at, _} when at in 3..4, 15_000

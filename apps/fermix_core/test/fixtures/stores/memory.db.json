@@ -145,6 +145,13 @@
       "destinations": "TEXT NOT NULL",
       "recaps": "INTEGER NOT NULL DEFAULT 1"
     },
+    "coding_recap_drops": {
+      "home": "TEXT NOT NULL PRIMARY KEY 1",
+      "owner": "TEXT NOT NULL PRIMARY KEY 2",
+      "project_id": "TEXT NOT NULL PRIMARY KEY 3",
+      "executor_id": "TEXT NOT NULL PRIMARY KEY 4",
+      "drops": "INTEGER NOT NULL"
+    },
     "coding_recaps": {
       "home": "TEXT NOT NULL PRIMARY KEY 1",
       "owner": "TEXT NOT NULL PRIMARY KEY 2",
@@ -159,7 +166,8 @@
       "text": "TEXT",
       "next_step": "TEXT",
       "made_at": "INTEGER",
-      "covers": "INTEGER"
+      "covers": "INTEGER",
+      "settled": "INTEGER NOT NULL DEFAULT 0"
     },
     "coding_routes": {
       "home": "TEXT NOT NULL PRIMARY KEY 1",
@@ -175,6 +183,15 @@
       "destination": "TEXT",
       "state": "TEXT NOT NULL",
       "created_at": "INTEGER NOT NULL"
+    },
+    "coding_settled": {
+      "line": "INTEGER PRIMARY KEY 1",
+      "home": "TEXT NOT NULL",
+      "owner": "TEXT NOT NULL",
+      "executor_id": "TEXT NOT NULL",
+      "task_id": "TEXT NOT NULL",
+      "at": "INTEGER NOT NULL",
+      "text": "TEXT NOT NULL"
     },
     "computer_history_access": {
       "id": "INTEGER PRIMARY KEY 1",

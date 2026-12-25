@@ -69,14 +69,11 @@ defmodule FermixCore.Coding.FollowTest do
     assert_receive {:watching, watch}, 10_000
     refute Follow.caught_up?(s)
 
-    # A full answer may leave more behind; the one after it holds the rest. The
-    # home knows a change it has, so this one costs the disk a single commit.
-    page = List.duplicate(CodeNotices.event(s, 1), 100)
-
-    for events <- [page, []], reduce: watch do
+    # An answer that says more waits is not the last one, however few it brings.
+    for {events, more} <- [{[CodeNotices.event(s, 1)], true}, {[], false}], reduce: watch do
       watch ->
         refute_received {:coding_delayed, _}
-        send(watch, {:said, brought(events)})
+        send(watch, {:said, brought(events, more)})
         if events != [], do: acknowledged()
         assert_receive {:watching, next}, 10_000
         next
@@ -96,9 +93,9 @@ defmodule FermixCore.Coding.FollowTest do
     send(confirm, {:said, answered(%{"through" => 1})})
   end
 
-  defp brought(events) do
+  defp brought(events, more) do
     events = events |> Jason.encode!() |> Jason.decode!()
-    answered(%{"events" => events, "signals" => [], "index_rev" => 1})
+    answered(%{"events" => events, "signals" => [], "index_rev" => 1, "more" => more})
   end
 
   defp answered(result),

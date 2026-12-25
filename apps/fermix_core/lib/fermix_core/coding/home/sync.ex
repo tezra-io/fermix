@@ -90,33 +90,36 @@ defmodule FermixCore.Coding.Home.Sync do
   @doc """
   One standing watch on a linked computer. `seen` is the list revision the
   last answer carried, nil for none; the answer's comes back to be passed
-  to the next watch.
+  to the next watch, after how many changes it brought and before whether
+  more of them wait there.
   """
   @spec follow(map(), non_neg_integer() | nil) ::
-          {:ok, non_neg_integer(), non_neg_integer()} | {:error, term()}
+          {:ok, non_neg_integer(), non_neg_integer(), boolean()} | {:error, term()}
   def follow(%{peer: _, repo: repo} = s, seen) when is_nil(seen) or is_integer(seen) do
     with {:ok, cursor} <- Repo.coding({:sync_cursor, s}, server: repo),
          {:ok, projects} <- keeping(s),
          req = Map.merge(message(s), %{"after_seq" => cursor, "recaps" => projects}),
          req = if(seen, do: Map.put(req, "index_rev", seen), else: req),
-         {:ok, n, %{"index_rev" => rev}} when is_integer(rev) <- exchange(s, req) do
-      {:ok, n, rev}
+         {:ok, n, %{"index_rev" => rev, "more" => more}}
+         when is_integer(rev) and is_boolean(more) <- exchange(s, req) do
+      {:ok, n, rev, more}
     else
       {:ok, _, _} -> {:error, :invalid_change}
       {:error, reason} -> {:error, reason}
     end
   end
 
-  # The projects that keep recaps, which the computer that runs their sessions
-  # is told with every look at its changes (`Coding.Store.Recaps`).
+  # The projects that keep recaps, each with how often the home dropped the ones
+  # of this computer, which it is told with every look at its changes
+  # (`Coding.Store.Recaps`).
   defp keeping(s) do
     most = Recaps.max_projects()
 
-    with {:ok, ids} <- Repo.coding({:recaps, {:keeping, s, most + 1}}, server: s.repo) do
-      if length(ids) > most,
+    with {:ok, projects} <- Repo.coding({:recaps, {:keeping, s, most + 1}}, server: s.repo) do
+      if length(projects) > most,
         do: Logger.warning("Code keeps recaps of its first #{most} projects on a computer only")
 
-      {:ok, Enum.take(ids, most)}
+      {:ok, projects |> Enum.take(most) |> Map.new()}
     end
   end
 
@@ -140,7 +143,6 @@ defmodule FermixCore.Coding.Home.Sync do
          :ok <- commit(s, events),
          :ok <- ack(s, message(s), List.last(events)) do
       Enum.each(signals, &relay(s, &1))
-      :ok = recapped(s, Enum.map(events, & &1["kind"]))
       {:ok, length(events), reply}
     else
       false -> {:error, :not_authorized}
@@ -254,29 +256,17 @@ defmodule FermixCore.Coding.Home.Sync do
   @doc "Tells the home's own computer which projects keep recaps, as a linked one's watch does."
   @spec keep(map()) :: :ok | {:error, term()}
   def keep(%{store: store} = s) do
-    with {:ok, ids} <- keeping(s),
-         {:ok, :kept} <- MachineStore.operation({:recaps, {:projects, s, ids}}, server: store),
+    with {:ok, drops} <- keeping(s),
+         {:ok, :kept} <- MachineStore.operation({:recaps, {:projects, s, drops}}, server: store),
          do: :ok
   end
 
-  @doc "Drain at most one page. Schedule another page when there is more work."
+  @doc "Drain at most one page. `waiting?/1` says whether there is more work."
   @spec flush(map(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
   def flush(%{store: store, home: home} = s, opts \\ []) when is_list(opts) do
-    with {:ok, pending} <- MachineStore.operation({:journal, {:pending, home}}, server: store),
-         {:ok, n} <- delivered(s, pending, opts) do
-      :ok = recapped(s, Enum.map(pending, & &1.kind))
-      {:ok, n}
+    with {:ok, pending} <- MachineStore.operation({:journal, {:pending, home}}, server: store) do
+      Enum.reduce_while(pending, {:ok, 0}, fn event, {:ok, n} -> deliver(s, event, n, opts) end)
     end
-  end
-
-  defp delivered(s, pending, opts),
-    do: Enum.reduce_while(pending, {:ok, 0}, fn event, {:ok, n} -> deliver(s, event, n, opts) end)
-
-  # What a project's page shows of its sessions moved with these changes.
-  defp recapped(s, kinds) do
-    if Enum.any?(kinds, &(&1 in ~w(recap forgotten))),
-      do: Activity.announce(s, {:coding_project, s.executor_id}),
-      else: :ok
   end
 
   defp deliver(s, event, n, opts) do
@@ -290,6 +280,11 @@ defmodule FermixCore.Coding.Home.Sync do
       {:error, reason} -> {:halt, {:error, reason}}
     end
   end
+
+  @doc "Whether the home's own computer still has a change it has not taken in."
+  @spec waiting?(map()) :: {:ok, boolean()} | {:error, term()}
+  def waiting?(%{store: store, home: home}),
+    do: MachineStore.operation({:journal, {:waiting, home, 0}}, server: store)
 
   @doc "Tell the home's deliveries and every connection that the home committed through its head."
   @spec committed(map()) :: :ok | {:error, term()}

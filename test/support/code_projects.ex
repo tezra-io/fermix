@@ -9,6 +9,7 @@ defmodule FermixTestSupport.CodeProjects do
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Home.Service
+  alias FermixCore.Coding.Home.Status
   alias FermixCore.Coding.Home.Sync
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
@@ -148,14 +149,16 @@ defmodule FermixTestSupport.CodeProjects do
   @doc """
   What `Executor.Recaps` and the home's changes do for CLI session `n`: it
   worked after its project was told to keep recaps, went quiet, its agent
-  answered with `text`, and the home has it. Answers the session's task ID.
+  answered with `text`, and the home has it. Its turn ended `n` seconds in, or
+  at `facts[:at]`. Answers the session's task ID.
   """
   @spec recap(map(), integer(), String.t(), keyword()) :: String.t()
   def recap(c, n, text, facts \\ []) do
     assert :ok = Sync.keep(c.s)
-    :ok = observe(c, n, Keyword.get(facts, :title, "Delay the rollout."))
-    # Quiet since the turn: a claim is due five minutes on.
-    at(c, n + 301)
+    used = Keyword.get(facts, :at, n)
+    :ok = observe(c, n, Keyword.get(facts, :title, "Delay the rollout."), c.now + used)
+    # Quiet since the turn for longer than a claim waits.
+    at(c, used + 301)
 
     assert {:ok, jobs} = recaps(c, {:claim, 8})
     job = Enum.find(jobs, &(&1.native_id == "cli-#{n}"))
@@ -164,6 +167,7 @@ defmodule FermixTestSupport.CodeProjects do
     answer = %{
       text: text,
       next_step: facts[:next_step],
+      settled: Keyword.get(facts, :settled, []),
       branch: Keyword.get(facts, :branch, "main"),
       outcome: Keyword.get(facts, :outcome, "completed")
     }
@@ -234,6 +238,11 @@ defmodule FermixTestSupport.CodeProjects do
   @doc "It is `seconds` after `c.now` for the computer's store and the home."
   @spec at(map(), integer()) :: :ok
   def at(c, seconds), do: Agent.update(c.clock, fn _ -> c.now + seconds end)
+
+  @doc "The project as the home reads it, up to `limit` of its sessions after `from`."
+  @spec sessions(map(), [term()] | nil, pos_integer()) :: {:ok, map()} | {:error, term()}
+  def sessions(c, from \\ nil, limit \\ 20),
+    do: Status.project(Map.take(c.s, [:home, :owner]), c.project, from, limit, c.opts)
 
   @spec recaps(map(), tuple()) :: {:ok, term()} | {:error, term()}
   def recaps(c, op), do: MachineStore.operation({:recaps, op}, server: c.store)

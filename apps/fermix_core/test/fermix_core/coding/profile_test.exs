@@ -84,7 +84,7 @@ defmodule FermixCore.Coding.ProfileTest do
       title: "Project session"
     }
 
-    projects = {:recaps, {:projects, c.s, ["checkout"]}}
+    projects = {:recaps, {:projects, c.s, %{"checkout" => 1}}}
     assert {:ok, :kept} = MachineStore.operation(projects, server: c.store)
     assert {:ok, 1} = call(c.store, {:page, c.s, [project_row], nil, :complete})
     assert [[_task, due]] = owed = owed(c)

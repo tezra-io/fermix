@@ -2,14 +2,17 @@ defmodule FermixCore.Coding.Store.Recaps do
   @moduledoc """
   The recaps this computer owes its home, and what the home is told of the
   sessions they are of. A session is owed one once a turn of it ends, and is
-  asked five quiet minutes later, so a session in use is never asked between
+  asked four quiet minutes later, so a session in use is never asked between
   two turns. What a session answered goes to the home as a change
-  (`Store.Journal`) and is not kept here.
+  (`Store.Journal`), its settled lines only as they are new. Here stays what
+  its next question carries: the last recap and the newest settled lines
+  (`Coding.Recap.added/3`). It goes with the recaps it is of.
 
   Only a session with a turn since its project began keeping recaps, in a
   folder the owner approved, is owed one: the home names those projects
-  (`{:projects, ...}`), and sessions from before are left alone. Nothing
-  here moves a session's own row.
+  (`{:projects, ...}`), each with how often it dropped this computer's recaps of
+  it, and sessions from before are left alone. Another count says that it did so
+  since, so what is here of them goes. Nothing here moves a session's own row.
 
   An ask is counted as it is handed out (`{:claim, ...}`), so one the engine
   never heard back from is a try like any other. The second is the last until
@@ -18,10 +21,13 @@ defmodule FermixCore.Coding.Store.Recaps do
   A CLI that can't give recaps is noted with its agent's sources, by what tells
   it from the CLI an update brings.
   """
+  alias FermixCore.Coding.Recap
   alias FermixCore.Coding.Store.Journal
   alias FermixCore.StoreSql, as: DB
 
-  @quiet_s 300
+  # Short of the five minutes for which a provider may hold a session: an ask
+  # that comes after them pays for reading all of it again.
+  @quiet_s 240
   @retry_s 300
   # The furthest the time the home has of a session at work falls behind.
   @told_s 300
@@ -43,7 +49,8 @@ defmodule FermixCore.Coding.Store.Recaps do
           turn_at: integer(),
           outcome: String.t() | nil,
           attempts: pos_integer(),
-          quiet_s: integer()
+          quiet_s: integer(),
+          last: String.t() | nil
         }
 
   # A session the home is told of: its folder approved, its project keeping
@@ -57,6 +64,8 @@ defmodule FermixCore.Coding.Store.Recaps do
 
   # Only one whose agent has a session of its own can be asked.
   @asked_at "CASE WHEN h.native_id IS NOT NULL THEN ?2+#{@quiet_s} END"
+
+  @one "FROM coding_recaps WHERE task_id=?"
 
   @doc "The most projects one `{:projects, ...}` names."
   @spec max_projects() :: pos_integer()
@@ -163,9 +172,9 @@ defmodule FermixCore.Coding.Store.Recaps do
 
   @doc "Runs `op` at `now`, the store's clock."
   @spec execute(term(), tuple(), integer()) :: {:ok, term()} | {:error, term()}
-  def execute(conn, {:projects, s, ids}, now)
-      when is_map(s) and is_list(ids) and length(ids) <= @projects and is_integer(now) do
-    DB.in_transaction(conn, fn -> projects(conn, s, Jason.encode!(ids), now) end)
+  def execute(conn, {:projects, s, drops}, now)
+      when is_map(s) and is_map(drops) and map_size(drops) <= @projects and is_integer(now) do
+    DB.in_transaction(conn, fn -> projects(conn, s, Jason.encode!(drops), now) end)
   end
 
   def execute(conn, {:claim, limit}, now), do: execute(conn, {:claim, limit, []}, now)
@@ -223,18 +232,14 @@ defmodule FermixCore.Coding.Store.Recaps do
   def execute(_conn, _op, _now), do: {:error, :invalid_recap}
 
   # A project keeps the time it was first named, until the home stops naming
-  # it. What its sessions were owed goes with it, and the home drops its own.
-  defp projects(conn, s, ids, now) do
-    key = [s.home, s.owner, ids]
+  # it or names it with another count. What its sessions were owed, and what
+  # is here of their recaps, goes with it, and the home drops its own.
+  defp projects(conn, s, drops, now) do
+    key = [s.home, s.owner]
 
     gone = """
     DELETE FROM coding_recap_projects WHERE home=?1 AND owner=?2
-      AND project_id NOT IN (SELECT value FROM json_each(?3))
-    """
-
-    named = """
-    INSERT OR IGNORE INTO coding_recap_projects(home,owner,project_id,since)
-      SELECT ?1,?2,value,?4 FROM json_each(?3)
+      AND NOT EXISTS (SELECT 1 FROM json_each(?3) WHERE key=project_id AND value=drops)
     """
 
     owed = """
@@ -243,9 +248,14 @@ defmodule FermixCore.Coding.Store.Recaps do
         WHERE p.home=t.home AND p.owner=t.owner AND p.project_id=t.project_id))
     """
 
-    with :ok <- DB.execute(conn, gone, key),
-         :ok <- DB.execute(conn, named, key ++ [now]),
-         :ok <- DB.execute(conn, owed, [s.home, s.owner]),
+    named = """
+    INSERT OR IGNORE INTO coding_recap_projects(home,owner,project_id,drops,since)
+      SELECT ?1,?2,key,value,?4 FROM json_each(?3)
+    """
+
+    with :ok <- DB.execute(conn, gone, key ++ [drops]),
+         :ok <- DB.execute(conn, owed, key),
+         :ok <- DB.execute(conn, named, key ++ [drops, now]),
          do: {:ok, :kept}
   end
 
@@ -259,7 +269,7 @@ defmodule FermixCore.Coding.Store.Recaps do
     SELECT t.task_id,t.home,t.owner,h.vendor,h.native_id,h.source_path,r.root,t.worktree_root,
       COALESCE((SELECT v.observed_model FROM coding_turns v WHERE v.task_id=t.task_id
         AND v.thread_id=h.thread_id ORDER BY v.seq DESC LIMIT 1),h.model),
-      h.holder,c.turn_at,c.outcome,c.attempts+1,?1-c.turn_at
+      h.holder,c.turn_at,c.outcome,c.attempts+1,?1-c.turn_at,c.last
     #{@asked} JOIN coding_recaps c ON c.task_id=t.task_id
     WHERE c.due<=?1 AND h.vendor NOT IN (SELECT value FROM json_each(?3))
       AND NOT EXISTS (SELECT 1 FROM coding_turns v WHERE v.task_id=t.task_id AND v.ended_at IS NULL)
@@ -276,7 +286,7 @@ defmodule FermixCore.Coding.Store.Recaps do
   defp job(row) do
     keys =
       ~w(task_id home owner agent native_id source_path cwd root model holder turn_at outcome
-         attempts quiet_s)a
+         attempts quiet_s last)a
 
     Map.new(Enum.zip(keys, row))
   end
@@ -291,33 +301,43 @@ defmodule FermixCore.Coding.Store.Recaps do
   end
 
   defp answered(conn, job, answer, now) do
+    with {:ok, [[kept]]} <- DB.query_all(conn, "SELECT last #{@one}", [job.task_id]),
+         {:ok, last} <- Recap.from_kept(kept),
+         {last, new} = Recap.added(last, answer, now),
+         :ok <- keep(conn, job, answer.outcome, Recap.to_kept(last)),
+         :ok <- tell(conn, job.task_id, told(job, answer, new, now)) do
+      {:ok, :told}
+    else
+      {:ok, []} -> {:ok, :gone}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp keep(conn, job, outcome, last) do
     sql = """
     UPDATE coding_recaps SET due=CASE WHEN turn_at=?2 THEN NULL ELSE due END,
       attempts=CASE WHEN turn_at=?2 THEN 0 ELSE attempts END,
-      outcome=CASE WHEN turn_at=?2 THEN ?3 ELSE outcome END
+      outcome=CASE WHEN turn_at=?2 THEN ?3 ELSE outcome END,last=?4
     WHERE task_id=?1
     """
 
-    told = %{
+    DB.execute(conn, sql, [job.task_id, job.turn_at, outcome, last])
+  end
+
+  defp told(job, answer, new, now) do
+    %{
       branch: answer.branch,
       text: answer.text,
       next_step: answer.next_step,
       made_at: now,
       covers: job.turn_at
     }
-
-    case DB.execute_changes(conn, sql, [job.task_id, job.turn_at, answer.outcome]) do
-      {:ok, 1} -> with :ok <- tell(conn, job.task_id, told), do: {:ok, :told}
-      {:ok, 0} -> {:ok, :gone}
-      {:error, reason} -> {:error, reason}
-    end
+    |> Map.merge(if new == [], do: %{}, else: %{settled: new})
   end
 
   # The turn a recap is owed for, nil when none is.
   defp owed(conn, id) do
-    sql = "SELECT turn_at FROM coding_recaps WHERE task_id=? AND due IS NOT NULL"
-
-    case DB.query_all(conn, sql, [id]) do
+    case DB.query_all(conn, "SELECT turn_at #{@one} AND due IS NOT NULL", [id]) do
       {:ok, [[at]]} -> {:ok, at}
       {:ok, []} -> {:ok, nil}
       {:error, reason} -> {:error, reason}
@@ -325,23 +345,29 @@ defmodule FermixCore.Coding.Store.Recaps do
   end
 
   defp kept?(conn, id) do
-    with {:ok, rows} <- DB.query_all(conn, "SELECT 1 FROM coding_recaps WHERE task_id=?", [id]),
+    with {:ok, rows} <- DB.query_all(conn, "SELECT 1 #{@one}", [id]),
          do: {:ok, rows != []}
   end
 
   # What the home is told of a session: when it was last used, how that turn
-  # ended, its title and project, and with an answer the recap and the turn it
-  # covers. The home keeps the recap it has when a change brings none.
+  # ended, its title and project, how often the home had dropped this
+  # computer's recaps of that project, and with an answer the recap and the
+  # turn it covers. The home keeps the recap it has when a change brings none,
+  # and takes none in from before it last dropped them.
   defp tell(conn, id, told) do
     sql = """
-    SELECT t.home,t.owner,t.revision,h.vendor,c.turn_at,c.outcome,t.title,t.project_id
+    SELECT t.home,t.owner,t.revision,h.vendor,c.turn_at,c.outcome,t.title,t.project_id,p.drops
     FROM coding_recaps c JOIN coding_tasks t USING(task_id)
-    JOIN coding_threads h ON h.thread_id=t.primary_thread WHERE c.task_id=?
+    JOIN coding_threads h ON h.thread_id=t.primary_thread
+    LEFT JOIN coding_recap_projects p
+      ON p.home=t.home AND p.owner=t.owner AND p.project_id=t.project_id
+    WHERE c.task_id=?
     """
 
-    with {:ok, [[home, owner, revision, agent, at, outcome, title, project]]} <-
+    with {:ok, [[home, owner, revision, agent, at, outcome, title, project, drops]]} <-
            DB.query_all(conn, sql, [id]),
-         {:ok, recap} <- Jason.encode(Map.merge(%{title: title, project_id: project}, told)),
+         facts = %{title: title, project_id: project, drops: drops},
+         {:ok, recap} <- Jason.encode(Map.merge(facts, told)),
          {:ok, _event} <-
            Journal.append(conn, %{
              home: home,

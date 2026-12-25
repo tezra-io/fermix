@@ -71,7 +71,6 @@ defmodule FermixCore.Coding.WireContractTest do
     "r53" => "coding_spec_files_result",
     "r54" => "coding_spec_read_result",
     "r55" => "coding_approve_spec_result",
-    "r57" => "coding_project_status_result",
     "r58" => "coding_project_recaps_result",
     "r64" => "coding_inbox_result",
     "r65" => "coding_notify_result",
@@ -98,7 +97,7 @@ defmodule FermixCore.Coding.WireContractTest do
   # The server frames the contract names after their type, and the replies
   # whose schema is not named after their request.
   @frame_defs ~w(coding_hello coding_changed coding_error coding_rows coding_notice
-                 coding_inbox_changed coding_options_changed coding_project_changed coding_targets)
+                 coding_inbox_changed coding_options_changed coding_targets)
   @reply_defs %{
     "coding_decision" => "coding_decision_card",
     "coding_destination" => "coding_grant_result",
@@ -177,7 +176,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 80
+    assert length(replies) == 78
 
     for frame <- replies do
       case frame do
@@ -811,7 +810,6 @@ defmodule FermixCore.Coding.WireRepliesTest do
   alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Home.Service
-  alias FermixCore.Coding.Home.Sync
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Requests
   alias FermixCore.CommandRunner
@@ -912,10 +910,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
     ledger = SafeRm.make_tmp_dir!("coding-wire-replies-store")
     on_exit(fn -> SafeRm.rm_rf!(ledger) end)
     db = MachineStore.path(ledger)
-    # The computer's clock, which a test sets where it reads it.
-    clock = start_supervised!({Agent, fn -> nil end})
-    now = fn -> Agent.get(clock, & &1) || System.os_time(:second) end
-    store = start_supervised!({MachineStore, name: nil, path: db, open?: true, clock: now})
+    store = start_supervised!({MachineStore, name: nil, path: db, open?: true})
     database = Path.join(private, "home.db")
 
     repo =
@@ -973,7 +968,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
     continued = send!(s, request(s, "continue", %{"expected_rev" => 0}))
     {:ok, _} = Registry.register(opts[:registry], {:index, s.home, s.owner}, s.device)
     checkout(project)
-    %{s: s, hello: hello, continued: continued, project: project, db: db, clock: clock}
+    %{s: s, hello: hello, continued: continued, project: project, db: db}
   end
 
   defp errors(value, name), do: WireSchema.errors(value, WireSchema.ref(name), @schema)
@@ -2032,42 +2027,19 @@ defmodule FermixCore.Coding.WireRepliesTest do
     exact(twice(ctx.s, "approve_spec", approve), "coding_approve_spec_result", "r55")
   end
 
-  # Two sessions of one project worked since it keeps recaps. One went quiet
-  # and its agent answered; the other has yet to be asked.
-  test "a project's page and its switch hold to their schemas and goldens",
-       ctx do
-    s = ctx.s
-    {folder, _, %{"project_id" => project}} = granted(s)
-    set = fn second -> Agent.update(ctx.clock, fn _ -> second end) end
-    recaps = &MachineStore.operation({:recaps, &1}, server: s.store)
-
-    set.(1_797_400_000)
-    assert :ok = Sync.keep(s)
-    first = %{native_id: "terminal-1", title: "Count the pears", updated_at: 1_797_400_100}
-    second = %{native_id: "terminal-2", title: "Name the crates", updated_at: 1_797_400_200}
-    found(ctx, folder, [first, second])
-    set.(1_797_400_400)
-    assert {:ok, [%{native_id: "terminal-1"} = job]} = recaps.({:claim, 5})
-
-    answer = %{
-      text: "The pears are counted, and the totals agree with the ledger.",
-      next_step: "Weigh the last two crates.",
-      branch: "harvest",
-      outcome: "completed"
-    }
-
-    assert {:ok, :told} = recaps.({:answered, job, answer})
-    assert {:ok, _} = Sync.flush(s, server: s.repo)
-
-    page = call(s, "project_status", %{"project_id" => project})
-    exact(page, "coding_project_status_result", "r57")
-    refute errors(put_in(page["label"], ""), "coding_project_status_result") == []
+  # Another device of the owner's reads the projects again when `projects_rev`
+  # moves, so the switch has to move it.
+  test "a project's switch holds to its schema and golden, and moves the projects' revision",
+       %{s: s} do
+    {_, _, %{"project_id" => project}} = granted(s)
+    shown = call(s, "projects", %{})
+    assert %{"projects" => [%{"project_id" => ^project, "recaps" => true}]} = shown
 
     off = %{"project_id" => project, "expected_rev" => 1, "on" => false}
     exact(twice(s, "project_recaps", off), "coding_project_recaps_result", "r58")
 
-    assert %{"recaps" => false, "sessions" => []} =
-             call(s, "project_status", %{"project_id" => project})
+    assert %{"projects" => [%{"recaps" => false}]} = now = call(s, "projects", %{})
+    refute now["projects_rev"] == shown["projects_rev"]
   end
 
   # A turn running in a terminal, in a profile of this test's own: Fermix

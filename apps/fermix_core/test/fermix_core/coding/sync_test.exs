@@ -49,7 +49,7 @@ defmodule FermixCore.Coding.SyncTest do
     }
 
     req = %{"type" => "coding_watch", "executor_id" => "lab", "binding_revision" => 1}
-    req = Map.merge(req, %{"after_seq" => 0, "recaps" => []})
+    req = Map.merge(req, %{"after_seq" => 0, "recaps" => %{}})
     req = if seen, do: Map.put(req, "index_rev", seen), else: req
     Task.async(fn -> Sync.watch(s, req) end)
   end
@@ -59,7 +59,12 @@ defmodule FermixCore.Coding.SyncTest do
   defp pulled(ctx, signals),
     do:
       Home.Sync.follow(
-        linked(ctx, %{"events" => [], "signals" => signals, "index_rev" => 1}),
+        linked(ctx, %{
+          "events" => [],
+          "signals" => signals,
+          "index_rev" => 1,
+          "more" => false
+        }),
         nil
       )
 
@@ -98,7 +103,9 @@ defmodule FermixCore.Coding.SyncTest do
        ctx do
     followed = fn event ->
       event = event |> Jason.encode!() |> Jason.decode!()
-      answer = %{"events" => [event], "signals" => [], "index_rev" => 1, "through" => 1}
+      answer = %{"events" => [event], "signals" => [], "index_rev" => 1, "more" => true}
+      # The same words answer the acknowledgement.
+      answer = Map.put(answer, "through", 1)
       Home.Sync.follow(linked(ctx, answer), nil)
     end
 
@@ -114,7 +121,7 @@ defmodule FermixCore.Coding.SyncTest do
         ],
         do: assert({:error, :invalid_change} == followed.(wrong))
 
-    assert {:ok, 1, 1} = followed.(recorded)
+    assert {:ok, 1, 1, true} = followed.(recorded)
   end
 
   test "a linked computer is asked once, briefly, what a page's sessions are called", ctx do
@@ -167,11 +174,11 @@ defmodule FermixCore.Coding.SyncTest do
   test "a linked computer's turn words reach the owner's apps, and a tail's only its connection",
        ctx do
     signal = %{"kind" => "activity", "task" => "t1", "status" => "completed"}
-    assert {:ok, 0, 1} = pulled(ctx, [signal])
+    assert {:ok, 0, 1, false} = pulled(ctx, [signal])
     assert_received {:coding_activity, "lab", "t1", "completed"}
 
     for status <- ~w(unheard tail_ended) do
-      assert {:ok, 0, 1} =
+      assert {:ok, 0, 1, false} =
                pulled(ctx, [%{"kind" => "activity", "task" => "t1", "status" => status}])
 
       refute_received {:coding_activity, _, _, _}
@@ -179,17 +186,17 @@ defmodule FermixCore.Coding.SyncTest do
 
     fed = %{"kind" => "tail", "task" => "t1", "stream" => "conn-1", "seq" => 4}
     ended = %{"kind" => "tail", "task" => "t1", "stream" => "conn-1", "status" => "tail_ended"}
-    assert {:ok, 0, 1} = pulled(ctx, [fed, ended])
+    assert {:ok, 0, 1, false} = pulled(ctx, [fed, ended])
     assert_received {:coding_tail, "lab", "t1", "conn-1", 4}
     assert_received {:coding_tail, "lab", "t1", "conn-1", :ended}
-    assert {:ok, 0, 1} = pulled(ctx, [%{fed | "seq" => 0}, %{fed | "stream" => 7}])
+    assert {:ok, 0, 1, false} = pulled(ctx, [%{fed | "seq" => 0}, %{fed | "stream" => 7}])
     refute_received {:coding_tail, _, _, _, _}
   end
 
   test "every signal one watch answer carries reaches the owner's apps", ctx do
     done = %{"kind" => "activity", "task" => "t1", "status" => "completed"}
     feed = %{"kind" => "progress", "task" => "t2", "positions" => %{"desktop" => 4}}
-    assert {:ok, 0, 1} = pulled(ctx, [done, %{"kind" => "index"}, feed])
+    assert {:ok, 0, 1, false} = pulled(ctx, [done, %{"kind" => "index"}, feed])
     assert_received {:coding_activity, "lab", "t1", "completed"}
     assert_received {:coding_index, "lab"}
     assert_received {:coding_progress, "lab", "t2", 4}
@@ -198,7 +205,7 @@ defmodule FermixCore.Coding.SyncTest do
   test "choices that changed on a linked computer reach the owner's apps, and nothing else does",
        ctx do
     changed = %{"kind" => "options", "agent" => "claude", "folder" => "folder-1"}
-    assert {:ok, 0, 1} = pulled(ctx, [changed])
+    assert {:ok, 0, 1, false} = pulled(ctx, [changed])
     assert_received {:coding_options, "lab", "claude", "folder-1"}
 
     for wrong <- [
@@ -207,10 +214,10 @@ defmodule FermixCore.Coding.SyncTest do
           %{"folder" => String.duplicate("f", 129)},
           %{"folder" => 7}
         ] do
-      assert {:ok, 0, 1} = pulled(ctx, [Map.merge(changed, wrong)])
+      assert {:ok, 0, 1, false} = pulled(ctx, [Map.merge(changed, wrong)])
     end
 
-    assert {:ok, 0, 1} = pulled(ctx, [Map.delete(changed, "folder")])
+    assert {:ok, 0, 1, false} = pulled(ctx, [Map.delete(changed, "folder")])
     refute_received {:coding_options, _, _, _}
   end
 

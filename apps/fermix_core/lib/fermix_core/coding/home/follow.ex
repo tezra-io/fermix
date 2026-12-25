@@ -135,16 +135,17 @@ defmodule FermixCore.Coding.Home.Follow do
   end
 
   defp remote(s, seen) do
-    with {:ok, n, rev} <- Sync.follow(s, seen),
+    with {:ok, _n, rev, more} <- Sync.follow(s, seen),
          :ok <- Sync.committed(s),
-         do: {:renew, rev, n < 100}
+         do: {:renew, rev, not more}
   end
 
   defp local(s) do
     with :ok <- Sync.keep(s),
-         {:ok, n} <- Sync.flush(s, server: s.repo),
-         :ok <- Sync.committed(s) do
-      if n == 100, do: :renew, else: :idle
+         {:ok, _n} <- Sync.flush(s, server: s.repo),
+         :ok <- Sync.committed(s),
+         {:ok, more} <- Sync.waiting?(s) do
+      if more, do: :renew, else: :idle
     end
   end
 

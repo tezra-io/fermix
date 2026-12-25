@@ -104,7 +104,6 @@ defmodule FermixCore.Coding.RequestRoutesTest do
     "coding_project_recaps" => {:home, [:refresh, :project, :offer, :home, :keep]},
     "coding_project_remove" => {:home, [:refresh, :project, :offer, :keep]},
     "coding_project_rename" => {:home, [:refresh, :project, :offer]},
-    "coding_project_status" => {:home, [:home, :project]},
     "coding_projects" => {:home, [:project]},
     "coding_read" => {:home, [:home, :repeat]},
     "coding_refresh" => {:executor, [:offer]},

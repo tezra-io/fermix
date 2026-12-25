@@ -1,10 +1,11 @@
 defmodule FermixCore.Coding.Executor.Recap do
   @moduledoc """
   Asks one session's agent for a recap of the whole session. A temporary copy
-  of the session is asked, on the model the session uses: Claude Code by its
-  own `/recap` (`ClaudeHost.recap/3`), Codex by a question of Fermix's to an
-  ephemeral fork. The copy may run nothing, neither CLI saves it, and the
-  session's own file is only read.
+  of the session is asked the same question whichever agent it is
+  (`Executor.RecapQuestion`), on the model the session uses: Claude Code as a
+  question beside its session (`ClaudeHost.aside/4`), Codex in an ephemeral
+  fork. The copy may run nothing, neither CLI saves it, and the session's own
+  file is only read.
 
   The provider still holds most of a session shortly after its last turn, so
   the copy keeps what the CLI sent for it the same: its model, its tools and
@@ -16,6 +17,7 @@ defmodule FermixCore.Coding.Executor.Recap do
   alias FermixCore.Coding.Executor.CodexRPC
   alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.NativeEvidence
+  alias FermixCore.Coding.Executor.RecapQuestion
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Recap
   alias FermixCore.Coding.Store.Recaps
@@ -29,18 +31,6 @@ defmodule FermixCore.Coding.Executor.Recap do
   # nothing for this long has stopped, or waits on one long command.
   @running_s 1_800
 
-  @question "Write a recap of this whole session for someone who comes back to it later: what " <>
-              "it is about, what is finished, and what is still open or failed. Use only what " <>
-              "happened in this session. At most 80 words of plain text. As next_action, give " <>
-              "the agreed next step or the question that waits for an answer, or null when " <>
-              "there is none. This request brought settings of its own, such as a workspace that " <>
-              "can only be read: they are no part of the session, so leave them out. Use no tools."
-  @schema %{
-    type: "object",
-    properties: %{summary: %{type: "string"}, next_action: %{type: ["string", "null"]}},
-    required: ["summary", "next_action"],
-    additionalProperties: false
-  }
   # Nothing of the owner's may act for a copy.
   @quiet %{
     "notify" => [],
@@ -60,6 +50,7 @@ defmodule FermixCore.Coding.Executor.Recap do
   @type answer :: %{
           text: String.t(),
           next_step: String.t() | nil,
+          settled: [String.t()],
           branch: String.t() | nil,
           outcome: String.t() | nil,
           model: String.t() | nil,
@@ -72,19 +63,21 @@ defmodule FermixCore.Coding.Executor.Recap do
   startup files waits for a review, since the copy starts a CLI there: looked
   at before any CLI starts, as a review can wait for days, and once more right
   before the copy does. Whoever else works in the folder holds nothing back: a
-  copy writes nothing. `:recap_unsupported` is a CLI too old to give one,
+  copy writes nothing. The question carries what the agent
+  wrote before (`job.last`). `:recap_unsupported` is a CLI too old to give one,
   whatever the session.
   """
   @spec ask(map(), Recaps.job(), keyword()) :: {:ok, answer()} | :later | {:error, term()}
   def ask(%{store: _, executor_id: _} = s, %{agent: agent, native_id: id} = job, opts)
       when agent in ~w(claude codex) and is_binary(id) and is_list(opts) do
     with :ok <- on_its_model(job),
+         {:ok, last} <- Recap.from_kept(job.last),
          {:ok, exe} <- Vendors.binary(agent, opts),
          :ok <- reviewed(s, job),
          {:ended, outcome} <- outcome(s, job, exe, opts),
          :ok <- reviewed(s, job),
-         {:ok, said} <- answered(job, exe, opts),
-         {:ok, recap} <- Recap.clean(said.text, said.next_step) do
+         {:ok, said} <- answered(job, exe, RecapQuestion.ask(last), opts),
+         {:ok, recap} <- RecapQuestion.read(said.text) do
       facts = %{outcome: outcome, branch: branch(job, opts)}
       {:ok, said |> Map.take([:model, :tokens]) |> Map.merge(recap) |> Map.merge(facts)}
     end
@@ -151,27 +144,28 @@ defmodule FermixCore.Coding.Executor.Recap do
 
   defp branch(_job, _opts), do: nil
 
-  defp answered(%{agent: "claude"} = job, exe, opts), do: ClaudeHost.recap(job, exe, opts)
+  defp answered(%{agent: "claude"} = job, exe, question, opts),
+    do: ClaudeHost.aside(job, exe, question, opts)
 
-  defp answered(%{agent: "codex"} = job, exe, opts) do
+  defp answered(%{agent: "codex"} = job, exe, question, opts) do
     limit = Keyword.get(opts, :answer_ms, @answer_ms)
     session = Keyword.put(opts, :timeout_ms, CodexRPC.session_ms(2, 1) + limit)
 
     with {:ok, conn} <- CodexRPC.open(exe, session) do
       try do
-        copied(conn, job, limit)
+        copied(conn, job, question, limit)
       after
         CodexRPC.close(conn)
       end
     end
   end
 
-  defp copied(conn, job, limit) do
+  defp copied(conn, job, question, limit) do
     with {:ok, servers, conn} <- servers(conn, job.cwd),
          {:ok, %{"thread" => %{"id" => copy} = thread} = forked, conn} <-
            CodexRPC.call(conn, 3, "thread/fork", fork(job, servers)),
          :ok <- unsaved(thread),
-         {:ok, _turn, conn} <- CodexRPC.call(conn, 4, "turn/start", turn(copy)) do
+         {:ok, _turn, conn} <- CodexRPC.call(conn, 4, "turn/start", turn(copy, question)) do
       spoken(conn, copy, limit, %{text: nil, model: forked["model"], tokens: tokens(nil)})
     else
       {:ok, _other, _conn} -> {:error, :unverified_cli}
@@ -208,14 +202,8 @@ defmodule FermixCore.Coding.Executor.Recap do
   # A server's name with a dot in it is one key of the path, not two.
   defp key(name), do: if(name =~ ~r/\A[A-Za-z0-9_-]+\z/, do: name, else: Jason.encode!(name))
 
-  defp turn(copy) do
-    %{
-      threadId: copy,
-      input: [%{type: "text", text: @question}],
-      effort: "low",
-      outputSchema: @schema
-    }
-  end
+  defp turn(copy, question),
+    do: %{threadId: copy, input: [%{type: "text", text: question}], effort: "low"}
 
   # The copy's last message and its tokens come before its turn's end.
   defp spoken(conn, copy, limit, heard) do
@@ -229,7 +217,7 @@ defmodule FermixCore.Coding.Executor.Recap do
     with true <- left > 0,
          {:ok, news, conn} <- CodexRPC.next(conn, &news(&1, copy), left, @answer_lines) do
       case news do
-        {:ended, "completed"} -> summary(heard)
+        {:ended, "completed"} -> said(heard)
         {:ended, _failed} -> {:error, :recap_failed}
         {:used, more} -> listen(conn, copy, until, %{heard | tokens: added(heard.tokens, more)})
         %{text: text} -> listen(conn, copy, until, %{heard | text: text})
@@ -262,18 +250,8 @@ defmodule FermixCore.Coding.Executor.Recap do
 
   defp news(_other, _copy), do: :skip
 
-  defp summary(%{text: text} = heard) when is_binary(text) do
-    case Jason.decode(text) do
-      {:ok, %{"summary" => said, "next_action" => next}}
-      when is_binary(said) and (is_binary(next) or is_nil(next)) ->
-        {:ok, %{heard | text: said} |> Map.put(:next_step, next)}
-
-      _ ->
-        {:error, :empty_recap}
-    end
-  end
-
-  defp summary(_nothing), do: {:error, :empty_recap}
+  defp said(%{text: text} = heard) when is_binary(text), do: {:ok, heard}
+  defp said(_nothing), do: {:error, :empty_recap}
 
   defp added(used, more), do: Map.merge(used, more, fn _kind, one, other -> one + other end)
 

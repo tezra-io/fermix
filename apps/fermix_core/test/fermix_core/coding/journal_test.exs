@@ -178,7 +178,7 @@ defmodule FermixCore.Coding.JournalTest do
     assert auth.task_id == "task" and auth.turn_id == ctx.claim.turn_id
     refute inspect(auth) =~ "authentication_required"
     assert {:ok, :forgotten} = machine(ctx, {:catalog, {:forget, ctx.claim, "task", 2}})
-    # What a project's page shows of the session goes too, so its apps are told.
+    # What the home keeps of the session's work goes too.
     home = Map.merge(ctx.context, %{owner: "owner", opts: []})
     assert {:ok, 1} = Sync.flush(home, server: ctx.repo)
     assert [] = inbox(ctx)

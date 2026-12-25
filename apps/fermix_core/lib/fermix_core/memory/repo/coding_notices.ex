@@ -100,7 +100,7 @@ defmodule FermixCore.Memory.Repo.CodingNotices do
          do: CodingRecaps.forget(conn, id, e)
   end
 
-  # No notice: a recap waits on its project's page.
+  # No notice: a recap waits until its project is asked for.
   defp apply_change(conn, id, %{kind: "recap"} = e, _held), do: CodingRecaps.accept(conn, id, e)
 
   defp apply_change(conn, id, %{kind: "request"} = e, held),

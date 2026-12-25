@@ -1,8 +1,10 @@
 defmodule FermixCore.Coding.Home.Status do
   @moduledoc """
   What the home knows of its coding projects: the recaps their sessions'
-  agents gave (`Memory.Repo.CodingRecaps`). The apps' project page and the
-  agent's `coding_brief` read it here.
+  agents gave, and the lines those settled (`Memory.Repo.CodingRecaps`), read
+  by the agent's `coding_brief`. An answer that stops before the end says
+  `more`, and what comes after a row is asked for with its `place`; `start` is
+  false for an answer that goes on after one.
 
   The records are the home's own, so they answer while a computer is away.
   Which session is at work or waits for the owner, and what it is called now,
@@ -16,11 +18,14 @@ defmodule FermixCore.Coding.Home.Status do
   alias FermixCore.Memory.Repo
 
   @owner "main"
-  @most_projects 50
   @answer_ms 1_500
   @computers 8
+  # The most sessions one question to a computer names (`Executor.Sync`).
+  @named 50
 
   @type who :: %{home: String.t(), owner: String.t()}
+  # Where a project or a session stands in its list.
+  @type place :: [term()]
 
   @doc "The owner whose projects this home keeps."
   @spec who(keyword()) :: {:ok, who()} | {:error, term()}
@@ -30,30 +35,56 @@ defmodule FermixCore.Coding.Home.Status do
   end
 
   @doc """
-  The projects, the one worked on last first: each with its last used session
-  and how many it keeps.
+  Up to `limit` projects after the place `from`, the one worked on last first:
+  each with its last used session, how many it keeps, `day`, its other
+  sessions used since `at`, up to `each`, and `unshown`, how many more of those
+  there are.
   """
-  @spec projects(who(), keyword()) ::
-          {:ok, %{projects: [map()], more: boolean()}} | {:error, term()}
-  def projects(%{home: _, owner: _} = who, opts) when is_list(opts) do
-    with {:ok, page} <- recaps({:projects, who, @most_projects}, opts) do
-      last = for %{last: %{} = session} <- page.projects, do: session
-      live = live(last, opts)
-      projects = for p <- page.projects, do: %{p | last: p.last && seen(p.last, live)}
-      {:ok, %{page | projects: projects}}
+  @spec projects(who(), place() | nil, pos_integer(), {integer(), pos_integer()}, keyword()) ::
+          {:ok, %{projects: [map()], more: boolean(), start: boolean()}} | {:error, term()}
+  def projects(%{home: _, owner: _} = who, from, limit, {at, each}, opts)
+      when limit in 1..50 and is_integer(at) and is_list(opts) do
+    with {:ok, page} <- recaps({:projects, who, from, limit}, opts),
+         ids = Enum.map(page.projects, & &1.project_id),
+         {:ok, day} <- recaps({:since, who, ids, at, each + 1}, opts) do
+      live = live(day ++ for(%{last: %{} = last} <- page.projects, do: last), opts)
+      day = day |> Enum.map(&seen(&1, live)) |> Enum.group_by(& &1.project_id)
+      projects = Enum.map(page.projects, &with_day(&1, day, each, live))
+      {:ok, Map.merge(page, %{projects: projects, start: is_nil(from)})}
     end
   end
 
+  defp with_day(%{last: nil} = project, _day, _each, _live),
+    do: Map.merge(project, %{day: [], unshown: 0})
+
+  # Its last used session is in the day as well, or the day is empty.
+  defp with_day(%{last: last} = project, day, each, live) do
+    all = Map.get(day, project.project_id, [])
+    others = all |> Enum.reject(&(key(&1) == key(last))) |> Enum.take(each)
+    used = if all == [], do: 1, else: hd(all).used
+    Map.merge(project, %{last: seen(last, live), day: others, unshown: used - 1 - length(others)})
+  end
+
+  defp key(session), do: {session.executor_id, session.task_id}
+
   @doc """
-  The IDs of the projects called `name`, however it is written in capitals,
-  and every project's name, both the one worked on last first.
+  The project that is `called` so, which is its name, or the start of its ID
+  where two share one, and when none is, those of that name however it is
+  written in capitals, each with its `place`. And every project's name, the one
+  worked on last first.
   """
   @spec named(who(), String.t(), keyword()) ::
-          {:ok, %{ids: [String.t()], labels: [String.t()]}} | {:error, term()}
+          {:ok, %{found: [map()], labels: [String.t()]}} | {:error, term()}
   def named(%{home: _, owner: _} = who, name, opts) when is_binary(name) and is_list(opts) do
     with {:ok, all} <- recaps({:labels, who.owner}, opts) do
-      ids = for {id, label} <- all, folded(label) == folded(name), do: id
-      {:ok, %{ids: ids, labels: Enum.map(all, &elem(&1, 1))}}
+      {:ok, %{found: found(all, name), labels: Enum.map(all, & &1.label)}}
+    end
+  end
+
+  defp found(all, name) do
+    case Enum.filter(all, &(&1.called == name)) do
+      [] -> Enum.filter(all, &(folded(&1.label) == folded(name)))
+      called -> called
     end
   end
 
@@ -66,55 +97,45 @@ defmodule FermixCore.Coding.Home.Status do
   @spec names(keyword()) :: {:ok, [String.t()]} | {:error, term()}
   def names(opts) when is_list(opts) do
     with {:ok, all} <- recaps({:labels, @owner}, opts),
-         do: {:ok, all |> Enum.map(&elem(&1, 1)) |> Enum.uniq()}
+         do: {:ok, all |> Enum.map(& &1.label) |> Enum.uniq()}
   end
 
-  @doc "The sessions of every project used since `at`, the last used first, up to `limit`."
-  @spec since(who(), integer(), pos_integer(), keyword()) ::
+  @doc "One project, and up to `limit` of its sessions after `from`, the last used first."
+  @spec project(who(), String.t(), place() | nil, pos_integer(), keyword()) ::
+          {:ok, map()} | {:error, term()}
+  def project(%{home: _, owner: _} = who, id, from, limit, opts)
+      when is_binary(id) and limit in 1..50 and is_list(opts) do
+    with {:ok, project} <- Repo.coding({:projects, {:get, who, id}}, server: repo(opts)),
+         {:ok, page} <- recaps({:sessions, who, id, from, limit}, opts) do
+      live = live(page.sessions, opts)
+      sessions = Enum.map(page.sessions, &seen(&1, live))
+      facts = Map.take(project, [:project_id, :label, :recaps])
+      {:ok, Map.merge(facts, %{sessions: sessions, more: page.more, start: is_nil(from)})}
+    end
+  end
+
+  @doc "Up to `limit` sessions whose ID begins with `start`, each with its project."
+  @spec starting(who(), String.t(), pos_integer(), keyword()) ::
           {:ok, %{sessions: [map()], more: boolean()}} | {:error, term()}
-  def since(%{home: _, owner: _} = who, at, limit, opts)
-      when is_integer(at) and limit in 1..50 and is_list(opts) do
-    with {:ok, page} <- recaps({:since, who, at, limit}, opts) do
+  def starting(%{home: _, owner: _} = who, start, limit, opts)
+      when is_binary(start) and limit in 1..50 and is_list(opts) do
+    with {:ok, page} <- recaps({:starting, who, start, limit}, opts) do
       live = live(page.sessions, opts)
       {:ok, %{page | sessions: Enum.map(page.sessions, &seen(&1, live))}}
     end
   end
 
   @doc """
-  One project: its name and a page of its sessions, the last used first, after
-  `cursor`.
+  What one session settled, the newest line first, from before the line `from`:
+  `total` counts every line its recaps brought, `gone` the oldest ones, which
+  are kept no longer.
   """
-  @spec project(who(), String.t(), String.t() | nil, pos_integer(), keyword()) ::
+  @spec settled(who(), map(), pos_integer() | nil, pos_integer(), keyword()) ::
           {:ok, map()} | {:error, term()}
-  def project(%{home: _, owner: _} = who, id, cursor, limit, opts)
-      when is_binary(id) and limit in 1..50 and is_list(opts) do
-    with {:ok, from} <- place(cursor),
-         {:ok, project} <- Repo.coding({:projects, {:get, who, id}}, server: repo(opts)),
-         {:ok, page} <- recaps({:sessions, who, id, from, limit}, opts) do
-      live = live(page.sessions, opts)
-
-      {:ok,
-       %{
-         project_id: id,
-         label: project.label,
-         revision: project.revision,
-         recaps: project.recaps,
-         sessions: Enum.map(page.sessions, &seen(&1, live)),
-         next_cursor: page.next && Base.url_encode64(Jason.encode!(page.next), padding: false)
-       }}
-    end
-  end
-
-  defp place(nil), do: {:ok, nil}
-
-  defp place(cursor) when is_binary(cursor) do
-    with {:ok, json} <- Base.url_decode64(cursor, padding: false),
-         {:ok, [at, executor, task] = place} when is_integer(at) <- Jason.decode(json),
-         true <- is_binary(executor) and is_binary(task) do
-      {:ok, place}
-    else
-      _ -> {:error, :stale_page}
-    end
+  def settled(%{home: _, owner: _} = who, %{executor_id: _, task_id: _} = s, from, limit, opts)
+      when limit in 1..200 and is_list(opts) do
+    with {:ok, page} <- recaps({:settled, who, s.executor_id, s.task_id, from, limit}, opts),
+         do: {:ok, Map.put(page, :start, is_nil(from))}
   end
 
   # --- the sessions as their computers have them now --------------------------
@@ -168,7 +189,7 @@ defmodule FermixCore.Coding.Home.Status do
   # `:home` takes a computer that is away as well: it still has its name.
   defp answer(binding, ids, opts) do
     with {:ok, s} <- Service.resume(binding, opts, :home),
-         {:ok, names} <- Sync.names(s, ids) do
+         {:ok, names} <- called(s, Enum.chunk_every(ids, @named), %{}) do
       [{binding.executor_id, {computer(s, opts), names}}]
     else
       {:error, reason} ->
@@ -178,6 +199,12 @@ defmodule FermixCore.Coding.Home.Status do
 
         []
     end
+  end
+
+  defp called(_s, [], names), do: {:ok, names}
+
+  defp called(s, [ids | rest], names) do
+    with {:ok, more} <- Sync.names(s, ids), do: called(s, rest, Map.merge(names, more))
   end
 
   defp computer(%{peer: %{name: name}}, _opts), do: name

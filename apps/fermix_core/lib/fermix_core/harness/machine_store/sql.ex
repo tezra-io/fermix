@@ -60,7 +60,11 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   # tables an engine without it never reads, and three columns of a turn, two
   # with a default that reads as none and one with none: floor 0. 33 drops
   # the tables of the summaries a model wrote and adds the recaps a session
-  # is owed; an engine without it asks for the tables it dropped: floor 33.
+  # is owed; an engine without it asks for the tables it dropped: floor 33. 34
+  # keeps what a session's next recap is asked with, a column with no default
+  # that an engine without it never reads, and the revision its project's
+  # recaps were switched on at, whose default is what such an engine leaves:
+  # floor 0.
   @migrations [
     {2, 2, &Schema.device/0},
     {3, 0, &Schema.catalog/0},
@@ -93,7 +97,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     {30, 0, &Schema.change_facts/0},
     {31, 0, &Schema.read_indexes/0},
     {32, 0, &Schema.messages/0},
-    {33, 33, &Schema.recaps/0}
+    {33, 33, &Schema.recaps/0},
+    {34, 0, &Schema.carried_recaps/0}
   ]
   @schema_version elem(List.last(@migrations), 0)
   @floors Map.new([{1, 0} | Enum.map(@migrations, fn {v, floor, _ddl} -> {v, floor} end)])

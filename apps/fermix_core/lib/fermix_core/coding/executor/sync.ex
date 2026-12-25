@@ -46,8 +46,10 @@ defmodule FermixCore.Coding.Executor.Sync do
   def valid?(_), do: false
 
   defp valid_watch?(%{"after_seq" => seq, "recaps" => projects} = m)
-       when map_size(m) == 2 and is_list(projects),
-       do: seq?(seq) and length(projects) <= @projects and Enum.all?(projects, &id?/1)
+       when map_size(m) == 2 and is_map(projects),
+       do:
+         seq?(seq) and map_size(projects) <= @projects and
+           Enum.all?(projects, fn {id, rev} -> id?(id) and seq?(rev) end)
 
   defp valid_watch?(%{"index_rev" => rev} = m) when map_size(m) == 3,
     do: seq?(rev) and valid_watch?(Map.delete(m, "index_rev"))
@@ -108,7 +110,7 @@ defmodule FermixCore.Coding.Executor.Sync do
   end
 
   def watch(s, %{"after_seq" => cursor, "recaps" => projects} = req)
-      when is_integer(cursor) and cursor >= 0 and is_list(projects) do
+      when is_integer(cursor) and cursor >= 0 and is_map(projects) do
     registry = Keyword.get(s.opts, :registry, FermixCore.Coding.Registry)
     topic = {:index, s.home, s.owner}
 
@@ -138,7 +140,7 @@ defmodule FermixCore.Coding.Executor.Sync do
           wait_answer(s, cursor, rev)
 
         {:ok, [%{seq: first} | _] = events} when first <= cursor + 1 ->
-          {:ok, %{events: events, signals: [], index_rev: rev}}
+          told(s, events, [], rev)
 
         {:ok, _} ->
           {:error, :change_gap}
@@ -155,9 +157,17 @@ defmodule FermixCore.Coding.Executor.Sync do
   end
 
   defp answer(s, signals, rev) do
-    with {:ok, events} <- journal(s, {:pending, s.home}),
-         do: {:ok, %{events: events, signals: signals, index_rev: rev}}
+    with {:ok, events} <- journal(s, {:pending, s.home}), do: told(s, events, signals, rev)
   end
+
+  # `more` says that this page is not all the home has to take in.
+  defp told(s, events, signals, rev) do
+    with {:ok, more} <- more(s, List.last(events)),
+         do: {:ok, %{events: events, signals: signals, index_rev: rev, more: more}}
+  end
+
+  defp more(_s, nil), do: {:ok, false}
+  defp more(s, %{seq: last}), do: journal(s, {:waiting, s.home, last})
 
   defp index_rev(s), do: MachineStore.operation({:catalog, :index_revision}, server: s.store)
 

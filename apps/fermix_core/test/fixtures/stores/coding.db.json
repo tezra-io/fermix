@@ -157,14 +157,16 @@
       "home": "TEXT NOT NULL PRIMARY KEY 1",
       "owner": "TEXT NOT NULL PRIMARY KEY 2",
       "project_id": "TEXT NOT NULL PRIMARY KEY 3",
-      "since": "INTEGER NOT NULL"
+      "since": "INTEGER NOT NULL",
+      "drops": "INTEGER NOT NULL DEFAULT 0"
     },
     "coding_recaps": {
       "task_id": "TEXT PRIMARY KEY 1",
       "turn_at": "INTEGER NOT NULL",
       "outcome": "TEXT",
       "due": "INTEGER",
-      "attempts": "INTEGER NOT NULL DEFAULT 0"
+      "attempts": "INTEGER NOT NULL DEFAULT 0",
+      "last": "TEXT"
     },
     "coding_requests": {
       "home": "TEXT NOT NULL PRIMARY KEY 1",
@@ -434,12 +436,12 @@
       "triggers": {}
     },
     "coding_recap_projects": {
-      "sql": "CREATE TABLE coding_recap_projects (\n  home TEXT NOT NULL, owner TEXT NOT NULL, project_id TEXT NOT NULL, since INTEGER NOT NULL,\n  PRIMARY KEY(home,owner,project_id)\n)",
+      "sql": "CREATE TABLE coding_recap_projects (\n  home TEXT NOT NULL, owner TEXT NOT NULL, project_id TEXT NOT NULL, since INTEGER NOT NULL, drops INTEGER NOT NULL DEFAULT 0,\n  PRIMARY KEY(home,owner,project_id)\n)",
       "indexes": {},
       "triggers": {}
     },
     "coding_recaps": {
-      "sql": "CREATE TABLE coding_recaps (\n  task_id TEXT PRIMARY KEY REFERENCES coding_tasks ON DELETE CASCADE,\n  turn_at INTEGER NOT NULL, outcome TEXT, due INTEGER, attempts INTEGER NOT NULL DEFAULT 0\n)",
+      "sql": "CREATE TABLE coding_recaps (\n  task_id TEXT PRIMARY KEY REFERENCES coding_tasks ON DELETE CASCADE,\n  turn_at INTEGER NOT NULL, outcome TEXT, due INTEGER, attempts INTEGER NOT NULL DEFAULT 0\n, last TEXT)",
       "indexes": {
         "coding_recaps_due": "CREATE INDEX coding_recaps_due ON coding_recaps(due) WHERE due IS NOT NULL"
       },

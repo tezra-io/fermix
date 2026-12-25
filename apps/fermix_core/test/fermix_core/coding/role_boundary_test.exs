@@ -88,6 +88,7 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
     {"home/sync.ex", "FermixCore.Harness.MachineStore", {:operation, {:catalog, :names}}},
     {"home/sync.ex", "FermixCore.Harness.MachineStore", {:operation, {:journal, :ack}}},
     {"home/sync.ex", "FermixCore.Harness.MachineStore", {:operation, {:journal, :pending}}},
+    {"home/sync.ex", "FermixCore.Harness.MachineStore", {:operation, {:journal, :waiting}}},
     {"home/sync.ex", "FermixCore.Harness.MachineStore", {:operation, {:recaps, :projects}}},
     # The executor's half of that same local path: a turn status the home
     # records (input needed, resolved, stopping, an outcome) is drained to

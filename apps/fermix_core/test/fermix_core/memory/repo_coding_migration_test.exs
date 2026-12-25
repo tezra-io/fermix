@@ -26,8 +26,8 @@ defmodule FermixCore.Memory.RepoCodingMigrationTest do
 
       assert 85 in all
 
-      for key <- Enum.to_list(79..85) ++ [87, :all] do
-        filter = if key == :all, do: "IN (79,80,81,82,83,84,85,87)", else: "=#{key}"
+      for key <- Enum.to_list(79..85) ++ [87, 88, 89, :all] do
+        filter = if key == :all, do: "IN (79,80,81,82,83,84,85,87,88,89)", else: "=#{key}"
         :ok = Sqlite3.execute(conn, "DELETE FROM schema_migrations WHERE version #{filter}")
         assert :ok = Repo.migrate(server: c.repo)
         assert {:ok, ^all} = Repo.migration_versions(server: c.repo)

@@ -178,7 +178,10 @@ defmodule FermixCore.Home.ReadableTest do
     # It first ships with 79, and an engine from before 79 reads none of them.
     # 88 (M125) drops the tables of the summaries a model wrote, which first
     # ship with it, and adds the recaps and a column to a project.
-    @migrations Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..88)
+    # 89 (M125) adds a table of what came out of a session, whose trigger is on
+    # the recaps' own table, and two columns with a default on tables that first
+    # ship with 79 and 88. An engine from before 79 reads none of them.
+    @migrations Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..89)
     # Each home format with the memory.db floors (`StoreFloor`) its homes may
     # hold. A floor is a migration an older engine cannot read, so a home
     # whose store holds one that engine lacks is a home it cannot read either:

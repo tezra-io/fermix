@@ -1,9 +1,10 @@
 defmodule FermixCore.Tools.CodingBrief do
   @moduledoc """
-  What is going on in the owner's coding projects: a line for each and for
-  the sessions of the last day, or one project's last recaps
+  What is going on in the owner's coding projects: each with the sessions of the
+  last day, one project's sessions, or everything one session settled
   (`Coding.Home.Status`, told by `Coding.Home.Brief`). It reads what the home
-  keeps, starts no session and asks no agent.
+  keeps, starts no session and asks no agent. An answer that leaves something
+  out names it, and what to ask to have it.
 
   Offered and run only where `Kept.Access.permitted?/2` admits it: the
   owner's private turn or voice call, or a scheduled job whose allowed tools
@@ -23,14 +24,23 @@ defmodule FermixCore.Tools.CodingBrief do
   alias FermixCore.Memory.Repo
   alias FermixCore.Tools.Support
 
-  # How many of a project's last used sessions one reading brings.
-  @sessions 10
-  # How many projects of one name it brings, and how many names a refusal gives.
+  # The most bytes of one answer, some 6,000 tokens. A session or a project
+  # longer than that is still told whole, alone.
+  @most 24_000
+  # The places of settled lines, as the home numbers them.
+  @places 1..9_007_199_254_740_991
+  # How many rows one answer looks at, more than it usually has room for.
+  @projects 25
+  @sessions 20
+  @lines 200
+  # Beside a project's last used session, how many others of the last day.
+  @day 86_400
+  @each 5
+  # How many projects of one name it brings, how many names a refusal gives,
+  # and how many sessions one reference stands for.
   @same_name 3
   @names 50
-  # What is told of every project at once: the sessions of the last day, up to so many.
-  @day 86_400
-  @day_sessions 30
+  @alike 10
 
   @impl true
   @spec name() :: String.t()
@@ -44,8 +54,8 @@ defmodule FermixCore.Tools.CodingBrief do
   def description do
     "Read what is going on in the owner's coding projects: what each session's agent said of " <>
       "its own work, whether its last turn failed and what waits for the owner. With a " <>
-      "project, that one; without, all of them and the last day's sessions. Memory holds " <>
-      "none of this. Starting a coding agent or setting up a job needs no reading first, and " <>
+      "project, that one; with a session, everything it settled; without, all projects and " <>
+      "the last day's sessions. Memory holds none of this. Starting a coding agent or setting up a job needs no reading first, and " <>
       "waits for the owner after one."
   end
 
@@ -60,7 +70,14 @@ defmodule FermixCore.Tools.CodingBrief do
   def parameters do
     %{
       type: "object",
-      properties: %{project: %{type: "string", description: "A project's name."}},
+      properties: %{
+        project: %{type: "string", description: "A project's name."},
+        session: %{type: "string", description: "A session's reference, as an answer gives it."},
+        after: %{
+          type: "string",
+          description: "What an answer that stopped before the end says to go on after."
+        }
+      },
       additionalProperties: false
     }
   end
@@ -69,7 +86,8 @@ defmodule FermixCore.Tools.CodingBrief do
   def examples do
     [
       %{args: %{}, note: "every project and the sessions of the last day"},
-      %{args: %{"project" => "Orchard"}, note: "one project's recaps"}
+      %{args: %{"project" => "Orchard"}, note: "one project's recaps"},
+      %{args: %{"session" => "1f0c9a2e"}, note: "everything one session settled"}
     ]
   end
 
@@ -77,6 +95,12 @@ defmodule FermixCore.Tools.CodingBrief do
   def failure_modes do
     [
       %{tag: "no_project", description: "no project has that name; the names are given"},
+      %{tag: "no_session", description: "no session with a recap has that reference"},
+      %{tag: "several_sessions", description: "the reference fits more than one; they are given"},
+      %{
+        tag: "invalid_argument",
+        description: "an argument is no text, or no place to go on after"
+      },
       %{
         tag: "not_permitted",
         description: "not the owner's private turn, and not a job naming it"
@@ -111,44 +135,100 @@ defmodule FermixCore.Tools.CodingBrief do
     do: if(Access.permitted?(context, name()), do: :ok, else: {:error, :not_permitted})
 
   defp wanted(args) do
-    case Map.get(args, "project") do
-      nil -> {:ok, nil}
-      name when is_binary(name) -> {:ok, name |> String.trim() |> given()}
-      _other -> {:error, :invalid_project}
+    given = for name <- ~w(project session after), do: {name, given(args[name])}
+
+    case List.keyfind(given, :error, 1) do
+      nil -> {:ok, Map.new(given)}
+      {name, :error} -> {:error, {:invalid_argument, name}}
     end
   end
 
-  defp given(""), do: nil
-  defp given(name), do: name
+  defp given(nil), do: nil
+  defp given(text) when is_binary(text), do: if(String.trim(text) != "", do: String.trim(text))
+  defp given(_other), do: :error
 
-  defp told(nil, who, now, opts) do
-    with {:ok, page} <- Status.projects(who, opts),
-         {:ok, day} <- Status.since(who, DateTime.to_unix(now) - @day, @day_sessions, opts),
-         do: {:ok, Brief.projects(page, day, now)}
+  defp told(%{"session" => ref} = wanted, who, now, opts) when is_binary(ref) do
+    with {:ok, from} <- line(wanted["after"]),
+         {:ok, session} <- session(who, ref, now, opts),
+         {:ok, page} <- Status.settled(who, session, from, @lines, opts),
+         do: {:ok, Brief.session(session, page, now, @most)}
+  end
+
+  defp told(%{"project" => nil} = wanted, who, now, opts) do
+    day = {DateTime.to_unix(now) - @day, @each}
+
+    with {:ok, from} <- place(who, wanted["after"], opts),
+         {:ok, page} <- Status.projects(who, from, @projects, day, opts),
+         do: {:ok, Brief.projects(page, now, @most)}
   end
 
   # Two projects can have one name, on two computers for one: each is told.
-  defp told(name, who, now, opts) do
-    with {:ok, %{ids: [_ | _] = ids}} <- Status.named(who, name, opts),
-         {shown, rest} = Enum.split(ids, @same_name),
-         {:ok, told} <- each(shown, who, now, opts) do
-      {:ok, Enum.join(told ++ unshown(length(rest)), "\n\n")}
-    else
-      {:ok, %{ids: [], labels: labels}} -> {:error, {:no_project, name, labels}}
+  defp told(%{"project" => name} = wanted, who, now, opts) do
+    with {:ok, found} <- projects(who, name, opts),
+         {:ok, {found, from}} <- going_on(who, found, wanted["after"], now, opts),
+         {shown, rest} = Enum.split(found, @same_name),
+         {:ok, told} <- each(shown, from, div(@most, length(shown)), who, now, opts) do
+      {:ok, Enum.join(told ++ unshown(rest), "\n\n")}
+    end
+  end
+
+  defp line(nil), do: {:ok, nil}
+
+  defp line(text) do
+    case Integer.parse(text) do
+      {line, ""} when line in @places -> {:ok, line}
+      _ -> {:error, {:invalid_argument, "after"}}
+    end
+  end
+
+  defp place(_who, nil, _opts), do: {:ok, nil}
+
+  defp place(who, id, opts) do
+    with {:ok, [project | _]} <- projects(who, id, opts), do: {:ok, project.place}
+  end
+
+  defp projects(who, name, opts) do
+    case Status.named(who, name, opts) do
+      {:ok, %{found: [], labels: labels}} -> {:error, {:no_project, name, labels}}
+      {:ok, %{found: found}} -> {:ok, found}
       {:error, reason} -> {:error, reason}
     end
   end
 
-  defp unshown(0), do: []
-  defp unshown(1), do: ["Not shown: 1 more project of this name."]
-  defp unshown(n), do: ["Not shown: #{n} more projects of this name."]
+  # After a session, only its own project goes on.
+  defp going_on(_who, found, nil, _now, _opts), do: {:ok, {found, nil}}
 
-  defp each([], _who, _now, _opts), do: {:ok, []}
+  defp going_on(who, found, ref, now, opts) do
+    with {:ok, session} <- session(who, ref, now, opts) do
+      case Enum.filter(found, &(&1.project_id == session.project_id)) do
+        [] -> {:error, {:no_session, ref}}
+        [project] -> {:ok, {[project], session.place}}
+      end
+    end
+  end
 
-  defp each([id | rest], who, now, opts) do
-    with {:ok, project} <- Status.project(who, id, nil, @sessions, opts),
-         {:ok, told} <- each(rest, who, now, opts),
-         do: {:ok, [Brief.project(project, now) | told]}
+  defp session(who, ref, now, opts) do
+    case Status.starting(who, ref, @alike, opts) do
+      {:ok, %{sessions: []}} -> {:error, {:no_session, ref}}
+      {:ok, %{sessions: [session]}} -> {:ok, session}
+      {:ok, alike} -> {:error, {:several_sessions, Brief.several(ref, alike, now)}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp unshown([]), do: []
+
+  defp unshown(rest) do
+    ids = Enum.map_join(rest, ", ", &inspect(&1.called))
+    ["Not shown, though they have the same name: read project #{ids}."]
+  end
+
+  defp each([], _from, _most, _who, _now, _opts), do: {:ok, []}
+
+  defp each([project | rest], from, most, who, now, opts) do
+    with {:ok, page} <- Status.project(who, project.project_id, from, @sessions, opts),
+         {:ok, told} <- each(rest, from, most, who, now, opts),
+         do: {:ok, [Brief.project(Map.merge(project, page), now, most) | told]}
   end
 
   defp refused(:not_permitted) do
@@ -158,7 +238,24 @@ defmodule FermixCore.Tools.CodingBrief do
     )
   end
 
-  defp refused(:invalid_project), do: refusal("invalid_project", "`project` is a project's name.")
+  defp refused({:invalid_argument, "after"}),
+    do: refusal("invalid_argument", "`after` is what the answer to go on from names, as text.")
+
+  defp refused({:invalid_argument, name}),
+    do: refusal("invalid_argument", "`#{name}` is a #{name}'s name or reference, as text.")
+
+  defp refused({:several_sessions, said}), do: refusal("several_sessions", said)
+
+  # Forgotten since, or its project's recaps were switched off.
+  defp refused({:no_session, ref}) do
+    refusal(
+      "no_session",
+      "No session with the reference #{inspect(ref)} keeps a recap here. Reading its project " <>
+        "gives the references there are."
+    )
+  end
+
+  defp refused(:not_found), do: refusal("no_session", "That session's recap is gone just now.")
 
   defp refused({:no_project, name, []}),
     do: refusal("no_project", "There is no coding project #{inspect(name)}, or any other yet.")
@@ -166,7 +263,7 @@ defmodule FermixCore.Tools.CodingBrief do
   defp refused({:no_project, name, labels}) do
     {shown, rest} = Enum.split(labels, @names)
     names = Enum.map_join(shown, ", ", &inspect/1)
-    more = if rest == [], do: "", else: ", and #{length(rest)} more"
+    more = if rest == [], do: "", else: ", and #{length(rest)} more, read without a project"
 
     refusal(
       "no_project",

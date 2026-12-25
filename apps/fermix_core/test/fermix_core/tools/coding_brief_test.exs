@@ -63,28 +63,37 @@ defmodule FermixCore.Tools.CodingBriefTest do
     text
   end
 
+  defp refused!(c, args) do
+    assert {:ok, %{success: false, output: "", error: said}} = CodingBrief.execute(args, owner(c))
+    said
+  end
+
+  defp reference(task), do: String.slice(task, 0, 8)
+
   describe "over the home's own records" do
     setup do
       c = CodeProjects.start!(["Checkout", "Cellar"])
 
-      CodeProjects.recap(c, 1, "The pears are counted.",
-        title: "Count the pears",
-        next_step: "Weigh them.",
-        branch: "pears"
-      )
+      task =
+        CodeProjects.recap(c, 1, "The pears are counted.",
+          title: "Count the pears",
+          next_step: "Weigh them.",
+          branch: "pears",
+          settled: ["Orla counts.", "Teo weighs."]
+        )
 
-      c
+      Map.put(c, :pears, reference(task))
     end
 
     test "with no project it tells a line for each, the one worked on last first", c do
       assert [checkout, cellar] = c |> read!() |> String.split("\n") |> Enum.take(-2)
 
       assert checkout ==
-               ~s(- "Checkout": 1 session. Last used: "Count the pears", Codex, on "VM", ) <>
+               ~s(- "Checkout": 1 session. Last used: session #{c.pears} "Count the pears", Codex, on "VM", ) <>
                  ~s(branch "pears", its last turn completed, last used Friday, January 15, ) <>
                  ~s(2027 at 8:00 AM UTC \(3 hours ago\). Recap of Friday, January 15, 2027 at ) <>
                  ~s(8:05 AM UTC \(3 hours ago\): "The pears are counted.". Next step it named: ) <>
-                 ~s("Weigh them.".)
+                 ~s("Weigh them.". It settled 2 things, not shown here.)
 
       assert cellar == ~s(- "Cellar": no session has worked since recaps began.)
     end
@@ -100,11 +109,11 @@ defmodule FermixCore.Tools.CodingBriefTest do
       text = read!(c, %{}, %{now_fn: fn -> now end})
 
       assert [checkout, crates, cellar] = text |> String.split("\n") |> Enum.take(-3)
-      assert checkout =~ ~s(- "Checkout": 3 sessions. Last used: "Weigh the pears")
-      assert crates =~ ~s(  - Also in the last day: "Move the crates", Codex)
+      assert checkout =~ ~r/- "Checkout": 3 sessions. Last used: session \w{8} "Weigh the pears"/
+      assert crates =~ ~r/  - Also in the last day: session \w{8} "Move the crates", Codex/
       assert crates =~ ~s("Which crate?")
       # Used longer ago than a day: the last of its project, and told as that alone.
-      assert cellar =~ ~s(- "Cellar": 1 session. Last used: "Fill the jars")
+      assert cellar =~ ~r/- "Cellar": 1 session. Last used: session \w{8} "Fill the jars"/
       refute text =~ "Count the pears"
     end
 
@@ -121,10 +130,99 @@ defmodule FermixCore.Tools.CodingBriefTest do
 
       assert said =~ ~s(no coding project "Barn") and said =~ ~s("Checkout") and
                said =~ ~s("Cellar")
-
-      assert {:ok, %{success: false, error: "`project` is a project's name."}} =
-               CodingBrief.execute(%{"project" => 7}, owner(c))
     end
+
+    test "an argument that is no text is refused by its name", c do
+      for name <- ~w(project session after) do
+        said = refused!(c, %{name => 7})
+        assert said =~ "`#{name}`"
+      end
+    end
+
+    # A page can plant one, and a number no line has took the home's store down.
+    test "a place no line can have is refused, and the home still answers", c do
+      for place <- ["99999999999999999999999999", "-5", "0", "9.5", "soon"] do
+        said = refused!(c, %{"session" => c.pears, "after" => place})
+        assert said =~ "`after` is what the answer to go on from names"
+      end
+
+      assert read!(c, %{"session" => c.pears}) =~ "Orla counts."
+    end
+
+    test "with a session's reference it reads out everything that session settled", c do
+      text = read!(c, %{"session" => c.pears})
+      assert text =~ ~s(Project "Checkout", session #{c.pears} "Count the pears", Codex)
+      assert text =~ ~s(: "The pears are counted.". Next step it named: "Weigh them.".\n)
+      assert text =~ "What it settled, 2 in all, the newest first:\n"
+      assert [teo, orla] = text |> String.split("\n") |> Enum.take(-2)
+      assert teo =~ ~r/^- Friday, January 15, 2027 at 8:05 AM UTC \(3 hours ago\): "Teo weighs."$/
+      assert orla =~ ~s("Orla counts.")
+    end
+
+    test "a reference nobody has, or one of several, is refused with what to ask", c do
+      said = refused!(c, %{"session" => "nobody"})
+      assert said =~ ~s("nobody")
+
+      # As many as the first characters of an ID can be, and one more.
+      tasks = for n <- 2..18, do: CodeProjects.recap(c, n, "Round #{n}.")
+
+      {start, [first, second | _]} =
+        tasks |> Enum.group_by(&String.first/1) |> Enum.max_by(&length(elem(&1, 1)))
+
+      said = refused!(c, %{"session" => start})
+      assert said =~ "- #{first}: " and said =~ "- #{second}: "
+      assert read!(c, %{"session" => first}) =~ "session #{reference(first)}"
+    end
+
+    # Everything is reached by asking again with what each answer names.
+    test "sessions past the first answer are all read, each once", c do
+      long = String.duplicate("The crate is full. ", 200)
+      for n <- 2..12, do: CodeProjects.recap(c, n, long, title: "Crate #{n}")
+
+      assert {answers, told} = follow(c, %{"project" => "checkout"}, ~r/session (\w{8}) "/, [])
+      assert answers > 1
+      assert length(told) == 12 and Enum.uniq(told) == told
+      assert refused!(c, %{"project" => "cellar", "after" => c.pears}) =~ "No session with"
+      last = %{"project" => "checkout", "after" => List.last(told)}
+      assert read!(c, last) =~ "Nothing comes after that one."
+    end
+
+    test "lines past the first answer are all read, each once", c do
+      lines = for n <- 1..700, do: "Crate #{n} holds pears from the row behind the barn."
+      CodeProjects.recap(c, 1, "Counted.", at: 900, settled: lines)
+
+      assert {answers, told} = follow(c, %{"session" => c.pears}, ~r/: "(.+)"$/m, [])
+      assert answers > 2
+      assert told == Enum.reverse(["Orla counts.", "Teo weighs." | lines])
+      said = refused!(c, %{"session" => c.pears, "after" => "x"})
+      assert said =~ "`after`"
+      past = %{"session" => c.pears, "after" => "1"}
+      assert read!(c, past) =~ "Nothing comes after that one."
+    end
+
+    # Fifty projects are told of a page at a time, a name two have by its ID.
+    test "projects past the first answer are all read, each once", c do
+      for n <- 1..58, do: discovered(c, "Barn #{n}")
+      for n <- 1..2, do: discovered(c, "Loft", "loft-#{n}")
+
+      assert {3, told} = follow(c, %{}, ~r/^- ("[^"]+"(?: \(\S+\))?): /m, [])
+      assert length(told) == 62 and Enum.uniq(told) == told
+      assert ~s("Checkout") == hd(told) and ~s("Loft" (loft-2\)) in told
+    end
+
+    # Asks again with what the answer says to go on after, at most `left` times.
+    defp follow(c, args, shown, told, left \\ 20) do
+      assert left > 0
+      text = read!(c, args)
+      told = told ++ (shown |> Regex.scan(rows(text), capture: :all_but_first) |> List.flatten())
+
+      case Regex.run(~r/ask again with .*after "([^"]+)"\.$/, text) do
+        nil -> {21 - left, told}
+        [_, place] -> follow(c, Map.put(args, "after", place), shown, told, left - 1)
+      end
+    end
+
+    defp rows(text), do: text |> String.split(~r/newest first:\n|\n\n/, parts: 2) |> List.last()
 
     # Fifty projects are told of at once; the owner can have worked in more.
     test "a project is found by its name however long ago it was last worked in", c do
@@ -133,7 +231,7 @@ defmodule FermixCore.Tools.CodingBriefTest do
 
       # None of the others was worked in since, so its name puts it past them.
       assert read!(c, %{"project" => "barn 60"}) =~ ~s(Project "Barn 60"\n)
-      assert read!(c) =~ "More projects are not shown."
+      assert read!(c) =~ "More projects: ask again with after "
 
       assert {:ok, %{success: false, error: said}} =
                CodingBrief.execute(%{"project" => "Loft"}, owner(c))
@@ -143,16 +241,29 @@ defmodule FermixCore.Tools.CodingBriefTest do
       assert said =~ "13 more"
     end
 
+    # SQLite tells É from é, so each is called by its own name.
+    test "a project is the one it is called, before any other of that name in capitals", c do
+      for name <- ["Émile", "émile"], do: discovered(c, name)
+      assert read!(c, %{"project" => "émile"}) =~ ~s("émile")
+      refute read!(c, %{"project" => "émile"}) =~ ~s("Émile")
+      assert read!(c, %{"project" => "ÉMILE"}) =~ ~s("Émile")
+      last = read!(c, %{"after" => "émile"})
+      refute last =~ "Émile"
+      refute last =~ "émile"
+    end
+
     test "with more projects of one name than it reads out, it says so", c do
       for n <- 1..3, do: discovered(c, "Barn", "barn-#{n}")
+      heads = &Regex.scan(~r/^Project "Barn" \((.+)\)$/m, &1, capture: :all_but_first)
       text = read!(c, %{"project" => "Barn"})
-      assert length(String.split(text, ~s(Project "Barn"\n))) == 4
+      assert heads.(text) == [["barn-1"], ["barn-2"], ["barn-3"]]
       refute text =~ "Not shown"
 
       discovered(c, "Barn", "barn-4")
       text = read!(c, %{"project" => "Barn"})
-      assert length(String.split(text, ~s(Project "Barn"\n))) == 4
-      assert text =~ "Not shown: 1 more project of this name."
+      assert length(heads.(text)) == 3
+      assert text =~ ~s(Not shown, though they have the same name: read project "barn-4".)
+      assert [["barn-4"]] = c |> read!(%{"project" => "barn-4"}) |> heads.()
     end
 
     test "nobody but the owner in private reads it, nor a job that does not name it", c do
@@ -210,6 +321,7 @@ defmodule FermixCore.Tools.CodingBriefTest do
     defp session(more) do
       Map.merge(
         %{
+          task_id: "1f0c9a2e77",
           title: "Count the pears",
           agent: "claude",
           computer: "VM",
@@ -220,16 +332,21 @@ defmodule FermixCore.Tools.CodingBriefTest do
           text: "The pears are counted.",
           next_step: nil,
           made_at: DateTime.to_unix(@now) - 6_900,
-          outdated: false
+          outdated: false,
+          settled: [],
+          settled_total: 0
         },
         more
       )
     end
 
     defp told(sessions, more \\ %{}) do
-      %{label: "Orchard", recaps: true, sessions: sessions, next_cursor: nil}
+      page = %{label: "Orchard", called: "Orchard", recaps: true, sessions: sessions}
+
+      page
+      |> Map.merge(%{more: false, start: true})
       |> Map.merge(more)
-      |> Brief.project(@now)
+      |> Brief.project(@now, 24_000)
     end
 
     test "a recap the session has worked past is told as out of date, and one at work says so" do
@@ -271,26 +388,56 @@ defmodule FermixCore.Tools.CodingBriefTest do
     test "a project switched off, one with nothing yet and one with more to show" do
       assert told([], %{recaps: false}) =~ "Recaps are switched off for this project."
       assert told([]) =~ "No session of this project has worked since recaps began."
-      assert told([session(%{})], %{next_cursor: "more"}) =~ "Older sessions are not shown."
+
+      assert told([session(%{})], %{more: true}) =~
+               ~s(More sessions, used before these: ask again with project "Orchard" and after "1f0c9a2e".)
+    end
+
+    # What a session settled stands apart from its recap, and the count tells
+    # of the rest.
+    test "a session shows the last it settled, and says where the rest is" do
+      line = &%{line: &1, at: DateTime.to_unix(@now) - 60, text: "Crate #{&1} is full."}
+      more = %{settled: Enum.map([9, 8], line), settled_total: 7}
+      text = told([session(more)])
+      assert text =~ ~s(  It settled, the newest first:\n  - Friday)
+      assert text =~ ~s(\n  - 5 before these: read session "1f0c9a2e".)
+    end
+
+    test "the oldest lines that are kept no longer are told apart from the count" do
+      line = %{line: 3, at: DateTime.to_unix(@now), text: "Crate 3 is full."}
+      page = %{settled: [line], total: 6_000, gone: 1_000, more: true, start: true}
+      named = session(%{label: "Orchard", called: "a1b2c3d4"})
+      text = Brief.session(named, page, @now, 24_000)
+      assert text =~ ~s(Project "Orchard" (a1b2c3d4\), session 1f0c9a2e)
+
+      assert text =~
+               "What it settled, 6000 in all, the newest first. The oldest 1000 are no longer kept."
+
+      assert text =~ ~s(ask again with session "1f0c9a2e" and after "3".)
+    end
+
+    # One that is longer than an answer is still told whole, and alone.
+    test "an answer stops where it is full, at least one row in" do
+      long = session(%{text: String.duplicate("pear ", 6_000)})
+      text = told([long, session(%{task_id: "2b77"})])
+      assert text =~ long.text
+      refute text =~ "session 2b77"
+      assert text =~ ~s(after "1f0c9a2e")
     end
 
     test "with more than it shows it says so, of the last day and of the projects" do
-      page = %{projects: [], more: true}
-      day = %{sessions: [], more: true}
+      facts = %{label: "Cellar", called: "Cellar", recaps: true, sessions: 9}
+      last = session(%{settled_total: 1})
+      project = Map.merge(facts, %{last: last, day: [], unshown: 3})
+      text = Brief.projects(%{projects: [project], more: true, start: true}, @now, 24_000)
 
-      project = %{project_id: "p", label: "Cellar", recaps: true, sessions: 0, last: nil}
-
-      text = Brief.projects(%{page | projects: [project]}, day, @now)
-
-      assert [
-               "More sessions worked in the last day than are shown.",
-               "More projects are not shown."
-             ] =
-               text |> String.split("\n") |> Enum.take(-2)
+      assert text =~ "It settled 1 thing, not shown here."
+      assert text =~ ~s(\n  - 3 more used in the last day: read project "Cellar".)
+      assert String.ends_with?(text, ~s(\nMore projects: ask again with after "Cellar".))
     end
 
     test "a home with no project says how one comes about" do
-      assert Brief.projects(%{projects: [], more: false}, %{sessions: [], more: false}, @now) =~
+      assert Brief.projects(%{projects: [], more: false, start: true}, @now, 24_000) =~
                "No folder is approved for coding sessions yet"
     end
   end

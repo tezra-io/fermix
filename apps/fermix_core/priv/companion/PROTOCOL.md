@@ -2111,10 +2111,9 @@ the history reply is the page the engine gives for a Claude Code
 transcript, and the open reply has one more for each way it answers
 `history: true`. The same file has a golden, each the engine's own reply with
 its handles renamed, for the `coding_hello`, `coding_targets`,
-`coding_notice`, `coding_inbox_changed`, `coding_options_changed` and
-`coding_project_changed` frames and
+`coding_notice`, `coding_inbox_changed` and `coding_options_changed` frames and
 for the status, children, options (one for each agent), files, changed files,
-preview, blob, projects, a project's page (`coding_project_status`), folders, inbox (a page, the changes after a cursor and
+preview, blob, projects, folders, inbox (a page, the changes after a cursor and
 one to reload), continue, grant, Send
 (`coding_turn`), Stop (`coding_cancel`), presented, read and rule preview
 replies and the decision card, and for the reply to every other request
@@ -2915,7 +2914,7 @@ folder and creating its project makes one. Attach or detach additional destinati
 one as default, rename or remove a project at its current revision.
 Changing a name preserves its identity. Project membership grants no
 folder access. A row also says whether the project keeps recaps (`recaps`,
-*Project status*).
+*Recaps*).
 
 `projects_rev` is in each `coding_projects` reply and in each target of
 `coding_hello` and `coding_targets`. It is opaque, and the same exactly while
@@ -3386,66 +3385,29 @@ the approved bytes at admission and again before sending input. The new
 numbered task has a fresh provider conversation. The source stays in its
 original project and its conversation is never forwarded.
 
-### Project status
+### Recaps
 
-A project's page is what its sessions' own agents say of their work. No model
-of Fermix's writes a word of it, and reading it starts no agent.
+A recap is what a session's own agent says of its work. It is for the owner's
+own agent and the jobs they set up: no request reads one, and an app shows only
+the switch.
 
-Five minutes after a session's last turn, with nobody at work in it, the
-computer that runs it has the session's own agent asked for a recap of the
-whole session. A temporary copy of the session is asked: it may run nothing,
-neither CLI keeps it, and the session never shows it. A new turn starts the
-five minutes again. Each session has one recap, and the next one takes its
-place. A session started in a terminal has one as well. A recap that fails is
-tried once more after five minutes, and then not before the session works
-again. What the engine recognises as a secret is taken out before a recap
-leaves its computer, and a linked computer keeps it until the home has it.
+Four minutes after a session's last turn, with nobody at work in it, the
+computer that runs it has the session's own agent asked. A temporary copy of
+the session is asked: it may run nothing, neither CLI keeps it, and the session
+never shows it. A new turn starts the four minutes again. The answer is a recap
+of the whole session, which takes the place of the one before, and what was
+settled since then, a line each. Those lines are only added to, each with its
+time. What the engine recognises as a secret is taken out before anything
+leaves the computer.
 
-A project begins to keep recaps, on each of its computers, when its folder is
-approved there, when an engine with recaps first runs where it already was,
-and when its recaps are switched on again. A session nobody worked in since
-then has no recap and is not in `sessions` either, until it works again; nor
-is one the owner filed under the project later, unless it came from another
-that keeps recaps. So the page can show fewer sessions than `coding_list`
-does. With `recaps` true, an empty `sessions` says that none has worked here
-since recaps began, never that the project has no sessions.
-
-Ask `coding_project_status` with a `project_id`, and a `limit` of up to 50
-(20 without one). The answer comes from the home's own records, whichever of
-its computers the request names, so it is there while a computer is away:
-
-- `label`, `revision` and `recaps`, whether the project keeps recaps.
-- `sessions` (`coding_project_session`), those that worked since the project
-  began to keep recaps, the last used first, from every computer of the home.
-  Each names its `executor_id`, `computer`, `task_id`, `title`, `agent` and
-  `branch`; `used_at`, when its last turn ended, or while Fermix runs one, when
-  that began; `outcome`, how that turn ended, null while
-  it runs and when nobody could tell; and `state`: `working` while an agent is
-  at work in it, for Fermix or in another app, `needs_answer` while a question
-  of its waits for the owner, `idle` otherwise, and null while its computer
-  does not say, when `outcome` is the last this home was told. While a session
-  works on in another app, `used_at` is at most five minutes behind. Its
-  `recap` is
-  `{text, next_step, at}`, null before the first one, and `next_step` null
-  when the agent named none. `outdated` is true once the session worked after
-  its recap was made: show the recap still, and say so. Open a session with
-  `coding_open` on its `executor_id`.
-- `next_cursor`, for the next page as `cursor`, null on the last. A cursor
-  the home cannot use answers `stale_page`: ask for the first page again.
-
-A recap is the agent's word and nobody checked it: show who said it and when.
-Forgetting a session, or taking back access to its folder, takes its recap
-with it. `coding_project_changed` says that a project of this home reads
-otherwise and names the computer the change came from, never the project or a
-word of it: ask again for the page that is shown. Missing one is safe, since
-each opening of the page asks.
-
-Every project with an approved folder keeps recaps. `coding_project_recaps`
-with `on` and the project's `expected_rev` switches them off or on. Off
-deletes every recap the project has, on the home and on each of its
-computers, and takes in none that is still on its way, so `sessions` is empty
-while they are off. Switched on again, a session is listed, and has a recap,
-once it worked after that.
+Every project with an approved folder keeps recaps from the start.
+`coding_project_recaps` with `on` and the project's `expected_rev` switches
+them off or on, and `recaps` on its row says which. `projects_rev` moves with
+it. Off deletes all the project has, recaps and settled lines, on the home and
+on each of its computers, and takes in none that is still on its way. Switched
+on again it starts afresh: a session has a recap once it worked after that.
+Forgetting a session, or taking back access to its folder, deletes its recap
+and its lines as well.
 
 ### Code inbox and delivery receipts
 

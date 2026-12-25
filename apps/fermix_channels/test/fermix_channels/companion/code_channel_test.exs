@@ -433,8 +433,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
     frame = Jason.decode!(line)
 
-    if frame["type"] in ~w(coding_targets coding_inbox_changed coding_notice coding_options_changed
-                           coding_project_changed),
+    if frame["type"] in ~w(coding_targets coding_inbox_changed coding_notice coding_options_changed),
       do: assert(WireSchema.errors(frame, WireSchema.ref(frame["type"]), @schema) == [])
 
     frame
@@ -860,13 +859,6 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     :sys.replace_state(connection, &%{&1 | move_in_progress: fn -> :none end})
     :ok = Activity.announce(scope, {:coding_options, host, "claude", "folder_02"})
     assert %{"agent" => "claude", "folder_id" => "folder_02"} = frame!(ctx)
-
-    # A recap came home, or a project's list changed: the app that shows the
-    # project reads its page again.
-    :ok = Activity.announce(scope, {:coding_project, host})
-
-    assert %{"type" => "coding_project_changed", "executor_id" => ^host} =
-             golden_frame(frame!(ctx))
   end
 
   test "negotiated alerts reach a desktop socket and one presentation does not drain the inbox",

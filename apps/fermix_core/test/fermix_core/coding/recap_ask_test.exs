@@ -6,7 +6,9 @@ defmodule FermixCore.Coding.RecapAskTest do
   """
   use ExUnit.Case, async: true
 
+  alias FermixCore.Coding
   alias FermixCore.Coding.Executor.Recap
+  alias FermixCore.Coding.Executor.RecapQuestion
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Harness.MachineStore
@@ -17,6 +19,15 @@ defmodule FermixCore.Coding.RecapAskTest do
   @claude "5a1d2c3b-4e5f-4a6b-8c9d-0e1f2a3b4c5d"
   @codex "019b2c3d-4e5f-7a6b-8c9d-0e1f2a3b4c5d"
   @said "Counting the pears. The scale is still broken."
+  @answer "Recap: #{@said}\nSettled: The pears weigh 12 kilos.\nNext: Buy a scale."
+  # The CLI counts on from what the whole session used before the copy.
+  @before %{inputTokens: 500, outputTokens: 2_710, cacheReadInputTokens: 252_746}
+  @after_it %{
+    inputTokens: 678,
+    outputTokens: 2_983,
+    cacheReadInputTokens: 325_381,
+    cacheCreationInputTokens: 16_489
+  }
 
   setup_all do: %{worker: start_supervised!({WorkerManager, name: nil})}
 
@@ -52,7 +63,10 @@ defmodule FermixCore.Coding.RecapAskTest do
 
     c = %{host: host, work: work, opts: opts, scope: scope}
     owners(c, [])
-    claude_says(c, result(@said))
+    replies(c, "ready", %{subtype: "success", response: %{}})
+    usage(c, "used-before", %{"small-model" => @before})
+    usage(c, "used-after", %{"small-model" => @after_it})
+    claude_says(c, @answer)
     forked(c, %{thread: %{id: "copy", ephemeral: true}, model: "small-model"})
     c
   end
@@ -63,13 +77,19 @@ defmodule FermixCore.Coding.RecapAskTest do
     set -eu
     if [ "$1" = agents ]; then cat "$HOME/owners"; exit 0; fi
     printf '%s\n' "$PWD" "$@" > "$HOME/launch"
-    IFS= read -r init
-    req=$(printf '%s' "$init" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
-    printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$req"
-    IFS= read -r ask
-    printf '%s\n' "$ask" > "$HOME/asked"
-    cat "$HOME/answer"
-    IFS= read -r more || exit 0
+    used="$HOME/used-before"
+    while IFS= read -r line; do
+      printf '%s\n' "$line" >> "$HOME/heard"
+      id=$(printf '%s' "$line" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
+      case "$line" in
+        *'"subtype":"side_question"'*) reply="$HOME/reply"; used="$HOME/used-after" ;;
+        *'"subtype":"get_usage"'*) reply=$used ;;
+        *) reply="$HOME/ready" ;;
+      esac
+      cat "$HOME/first" 2>/dev/null || true
+      [ -s "$reply" ] || continue
+      printf '{"type":"control_response","response":{"request_id":"%s",%s}}\n' "$id" "$(cat "$reply")"
+    done
     """
   end
 
@@ -101,32 +121,19 @@ defmodule FermixCore.Coding.RecapAskTest do
   defp says(c, lines),
     do: File.write!(Path.join(c.host, "answer"), Enum.map(lines, &[Jason.encode!(&1), "\n"]))
 
-  defp claude_says(c, result), do: says(c, [%{type: "command_lifecycle"}, result])
-
-  # `modelUsage` can hold what the whole session used before the copy: Claude
-  # Code restores the total of the session last used in its folder.
-  defp result(text, more \\ %{}) do
-    used = %{
-      inputTokens: 178,
-      outputTokens: 273,
-      cacheReadInputTokens: 72_635,
-      cacheCreationInputTokens: 16_489
-    }
-
-    session = %{used | outputTokens: 2_983, cacheReadInputTokens: 325_381}
-
-    Map.merge(
-      %{
-        type: "result",
-        subtype: "success",
-        is_error: false,
-        result: text,
-        modelUsage: %{"small-model" => session},
-        model_usage_since_last_result: %{"small-model" => used}
-      },
-      more
-    )
+  # What Claude Code answers a request with; the stand-in adds the request's ID.
+  defp replies(c, name, reply) do
+    fields = reply |> Jason.encode!() |> String.slice(1..-2//1)
+    File.write!(Path.join(c.host, name), fields)
   end
+
+  defp claude_says(c, text, more \\ %{}) do
+    answer = Map.merge(%{response: text, synthetic: false}, more)
+    replies(c, "reply", %{subtype: "success", response: answer})
+  end
+
+  defp usage(c, name, models),
+    do: replies(c, name, %{subtype: "success", response: %{session: %{model_usage: models}}})
 
   defp codex_says(c, text, status \\ "completed") do
     says(c, [
@@ -165,7 +172,8 @@ defmodule FermixCore.Coding.RecapAskTest do
         turn_at: 100,
         outcome: "completed",
         attempts: 1,
-        quiet_s: 300
+        quiet_s: 300,
+        last: nil
       },
       attrs
     )
@@ -195,10 +203,17 @@ defmodule FermixCore.Coding.RecapAskTest do
     path
   end
 
-  test "Claude's own recap is asked in a copy that saves nothing and lets nothing act", c do
+  defp heard(c, subtype) do
+    for line <- c.host |> Path.join("heard") |> File.stream!(),
+        %{"request" => %{"subtype" => ^subtype} = request} <- [Jason.decode!(line)],
+        do: request
+  end
+
+  test "Claude answers a side question in a copy that saves nothing and lets nothing act", c do
     assert {:ok, answer} = ask(c, job(c, "claude"))
 
-    assert %{text: @said, next_step: nil, outcome: "completed", branch: nil} = answer
+    assert %{text: @said, next_step: "Buy a scale.", outcome: "completed", branch: nil} = answer
+    assert answer.settled == ["The pears weigh 12 kilos."]
     assert answer.tokens == %{input: 89_302, cached: 72_635, output: 273}
     assert answer.model == "small-model"
 
@@ -222,48 +237,56 @@ defmodule FermixCore.Coding.RecapAskTest do
     assert ["--permission-mode", "manual" | _] =
              Enum.drop_while(argv, &(&1 != "--permission-mode"))
 
-    assert %{"type" => "user", "message" => %{"content" => "/recap"}} =
-             c.host |> Path.join("asked") |> File.read!() |> Jason.decode!()
+    # Asked as a message, a session could run what the owner's settings allow.
+    assert [%{"question" => question}] = heard(c, "side_question")
+    assert question == RecapQuestion.ask(nil)
+    refute File.read!(Path.join(c.host, "heard")) =~ ~s("type":"user")
   end
 
-  # Claude Code calls each of these a success.
-  test "an answer Claude Code made without a recap is none", c do
-    unasked = %{model_usage_since_last_result: %{}}
+  # A tool its model tried, a plan's limit, a sign-in that ended: Claude Code
+  # answers each in words of its own, and says so.
+  test "an answer that is Claude Code's own and not its model's is no recap", c do
+    words = "(API error: Request rejected (429))"
+    claude_says(c, words, %{synthetic: true})
+    assert {:error, {:recap_refused, ^words}} = ask(c, job(c, "claude"))
 
-    for {text, more, why} <- [
-          {"Nothing to recap yet: ask something first.", unasked, :empty_recap},
-          {"Unknown command: /recap", unasked, :empty_recap},
-          {"Couldn't generate a recap.", %{}, :empty_recap},
-          {"Recap cancelled.", %{}, :empty_recap},
-          {"You've hit your limit", %{is_error: true}, :recap_failed}
-        ] do
-      claude_says(c, result(text, more))
-      assert {:error, ^why} = ask(c, job(c, "claude"))
-    end
+    claude_says(c, "  ")
+    assert {:error, :empty_recap} = ask(c, job(c, "claude"))
+  end
+
+  test "a Claude Code that knows no side question is one that can't give recaps", c do
+    unknown = "Unsupported control request subtype: side_question"
+    replies(c, "reply", %{subtype: "error", error: unknown, error_code: "unsupported_request"})
+    assert {:error, :recap_unsupported} = ask(c, job(c, "claude"))
+
+    replies(c, "reply", %{subtype: "error", error: "Shutting down", error_code: "closing"})
+    assert {:error, :request_failed} = ask(c, job(c, "claude"))
   end
 
   # The model is what the CLI says answered, whatever the session's was.
   test "a Claude recap names the model that made it", c do
     used = &%{inputTokens: 5, outputTokens: &1, cacheReadInputTokens: 50}
-    models = %{"tiny-model" => used.(2), "large-model" => used.(90)}
-    claude_says(c, result(@said, %{model_usage_since_last_result: models}))
+    before = %{"small-model" => @before}
+    usage(c, "used-after", Map.merge(before, %{"tiny-model" => used.(2), "large" => used.(90)}))
 
-    assert {:ok, %{model: "large-model", tokens: %{output: 92}}} = ask(c, job(c, "claude"))
+    assert {:ok, %{model: "large", tokens: tokens}} = ask(c, job(c, "claude"))
+    assert tokens == %{input: 110, cached: 100, output: 92}
   end
 
-  # It answered, at a price, and nothing says whether that was a recap.
-  test "a Claude Code that does not say what the ask used is one that can't give recaps", c do
-    claude_says(c, Map.delete(result(@said), :model_usage_since_last_result))
-    assert {:error, :recap_unsupported} = ask(c, job(c, "claude"))
+  # What the ask used is only told of; the recap is there and paid for.
+  test "a Claude Code that does not say what it used still gives its recap", c do
+    replies(c, "used-after", %{subtype: "error", error: "Unsupported"})
+    assert {:ok, %{text: @said, model: nil, tokens: %{}}} = ask(c, job(c, "claude"))
   end
 
   test "a copy that asks to use a tool gets no recap", c do
-    says(c, [%{type: "control_request", request_id: "r", request: %{subtype: "can_use_tool"}}])
+    asks = %{type: "control_request", request_id: "r", request: %{subtype: "can_use_tool"}}
+    File.write!(Path.join(c.host, "first"), [Jason.encode!(asks), "\n"])
     assert {:error, :unavailable} = ask(c, job(c, "claude"))
   end
 
   test "a copy that never answers is given up", c do
-    says(c, [])
+    File.write!(Path.join(c.host, "reply"), "")
     assert {:error, :rpc_timeout} = ask(c, job(c, "claude"), answer_ms: 50)
   end
 
@@ -287,7 +310,7 @@ defmodule FermixCore.Coding.RecapAskTest do
   end
 
   test "Codex answers a question in a fork it keeps nowhere, with its tools off", c do
-    codex_says(c, Jason.encode!(%{summary: @said, next_action: "Buy a scale."}))
+    codex_says(c, @answer)
     assert {:ok, answer} = ask(c, job(c, "codex"))
 
     assert %{text: @said, next_step: "Buy a scale.", outcome: "completed"} = answer
@@ -313,17 +336,34 @@ defmodule FermixCore.Coding.RecapAskTest do
     for tool <- ~w(hooks apps plugins shell_tool unified_exec),
         do: assert(config["features." <> tool] == false)
 
-    assert %{"threadId" => "copy", "effort" => "low", "outputSchema" => _} = turn["params"]
+    assert %{"threadId" => "copy", "effort" => "low", "input" => [%{"text" => asked}]} =
+             turn["params"]
+
+    assert asked == RecapQuestion.ask(nil)
+    refute Map.has_key?(turn["params"], "outputSchema")
+  end
+
+  # Either agent may have been compacted since, and not remember it.
+  test "the question brings what the agent wrote before, the same for both", c do
+    last = %{text: "Counting.", next_step: nil, at: 100, settled: [], older: nil}
+    kept = %{last: Coding.Recap.to_kept(last)}
+    codex_says(c, @answer)
+    for agent <- ["claude", "codex"], do: assert({:ok, _} = ask(c, job(c, agent, kept)))
+
+    assert [%{"question" => asked}] = heard(c, "side_question")
+    assert %{"params" => %{"input" => [%{"text" => ^asked}]}} = List.last(frames(c))
+    assert asked == RecapQuestion.ask(last)
+    assert asked =~ ~s("Counting.")
   end
 
   test "a Codex copy that fails or says nothing readable gives no recap", c do
-    codex_says(c, Jason.encode!(%{summary: @said, next_action: nil}), "failed")
+    codex_says(c, @answer, "failed")
     assert {:error, :recap_failed} = ask(c, job(c, "codex"))
 
     codex_says(c, "plain words")
     assert {:error, :empty_recap} = ask(c, job(c, "codex"))
 
-    codex_says(c, Jason.encode!(%{summary: "  ", next_action: nil}))
+    codex_says(c, "Recap:  \nNext: Buy a scale.")
     assert {:error, :empty_recap} = ask(c, job(c, "codex"))
   end
 
@@ -354,7 +394,7 @@ defmodule FermixCore.Coding.RecapAskTest do
 
   test "a Codex answer that comes in many small parts is heard to its end", c do
     part = %{method: "item/agentMessage/delta", params: %{threadId: "copy", delta: "pear "}}
-    codex_says(c, Jason.encode!(%{summary: @said, next_action: nil}))
+    codex_says(c, @answer)
     answer = Path.join(c.host, "answer")
     File.write!(answer, [List.duplicate([Jason.encode!(part), "\n"], 3_000), File.read!(answer)])
 
@@ -362,7 +402,7 @@ defmodule FermixCore.Coding.RecapAskTest do
   end
 
   test "a Codex turn still running in a terminal is asked later, for half an hour", c do
-    codex_says(c, Jason.encode!(%{summary: @said, next_action: nil}))
+    codex_says(c, @answer)
     path = Path.join([c.host, ".codex", "sessions", "rollout-#{@codex}.jsonl"])
     File.mkdir_p!(Path.dirname(path))
 
@@ -399,7 +439,7 @@ defmodule FermixCore.Coding.RecapAskTest do
   test "a turn of Fermix's at work in the folder holds no recap back", c do
     CodingStore.begin_turn!(c.scope.store, "home-a", c.work)
     assert {:ok, %{text: @said}} = ask(c, job(c, "claude"))
-    codex_says(c, Jason.encode!(%{summary: @said, next_action: nil}))
+    codex_says(c, @answer)
     assert {:ok, %{text: @said}} = ask(c, job(c, "codex"))
   end
 
@@ -473,9 +513,9 @@ defmodule FermixCore.Coding.RecapAskTest do
 
   test "what an agent repeats of a key never leaves the computer", c do
     key = "sk-" <> String.duplicate("a1B2", 8)
-    claude_says(c, result("The export works with #{key} now."))
-    assert {:ok, %{text: text}} = ask(c, job(c, "claude"))
-    refute text =~ key
+    claude_says(c, "Recap: The export works with #{key} now.\nSettled: The key is #{key}.")
+    assert {:ok, %{text: text, settled: [line]}} = ask(c, job(c, "claude"))
+    refute text =~ key or line =~ key
     assert text =~ "The export works with"
   end
 end

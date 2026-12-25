@@ -9,7 +9,11 @@ defmodule FermixCore.Coding.Store.Journal do
   alias FermixCore.Coding.Store.LoginStatus
   alias FermixCore.StoreSql, as: DB
 
+  # The most changes of one page, and the most bytes of their recaps but for a
+  # single longer one: as JSON within JSON, twice as long, a page stays within
+  # what a linked computer may answer (`Protocol.line_bytes/0`).
   @page 100
+  @page_bytes 262_144
   @account Protocol.account_failures()
   @keys ~w(home seq event_id owner kind task_id turn_id subject revision outcome agent at recap)a
   @columns Enum.join(@keys, ",")
@@ -89,7 +93,13 @@ defmodule FermixCore.Coding.Store.Journal do
     sql = "SELECT #{@columns} FROM coding_changes WHERE home=? ORDER BY seq LIMIT ?"
 
     with {:ok, rows} <- DB.query_all(conn, sql, [home, @page]),
-         do: {:ok, Enum.map(rows, &event/1)}
+         do: {:ok, rows |> Enum.map(&event/1) |> page()}
+  end
+
+  # Whether any change waits after `seq`, which is the end of a page or 0.
+  def execute(conn, {:waiting, home, seq}) when is_binary(home) and is_integer(seq) do
+    sql = "SELECT EXISTS(SELECT 1 FROM coding_changes WHERE home=? AND seq>?)"
+    with {:ok, [[n]]} <- DB.query_all(conn, sql, [home, seq]), do: {:ok, n == 1}
   end
 
   def execute(conn, {:ack, %{home: home, seq: seq, event_id: id}})
@@ -103,6 +113,19 @@ defmodule FermixCore.Coding.Store.Journal do
   end
 
   def execute(_conn, _op), do: {:error, :invalid_change}
+
+  defp page(events) do
+    {page, _bytes} =
+      Enum.reduce_while(events, {[], 0}, fn event, {page, bytes} ->
+        bytes = bytes + byte_size(event.recap || "")
+
+        if page != [] and bytes > @page_bytes,
+          do: {:halt, {page, bytes}},
+          else: {:cont, {[event | page], bytes}}
+      end)
+
+    Enum.reverse(page)
+  end
 
   @doc """
   Give every waiting change the ID its fields have, once a migration added

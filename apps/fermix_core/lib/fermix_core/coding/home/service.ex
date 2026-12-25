@@ -55,12 +55,12 @@ defmodule FermixCore.Coding.Home.Service do
   @followed Protocol.subset!(~w(coding_list coding_changes))
   @home_answers Protocol.subset!(
                   ~w(coding_inbox coding_notice coding_read coding_presented coding_status
-                     coding_cancel coding_project_status coding_project_recaps)
+                     coding_cancel coding_project_recaps)
                 )
   @project_requests Protocol.subset!(
                       ~w(coding_grant coding_projects coding_project_create coding_project_rename
                          coding_project_attach coding_project_detach coding_project_remove
-                         coding_project_recaps coding_project_status)
+                         coding_project_recaps)
                     )
   @keeping Protocol.subset!(
              ~w(coding_grant coding_project_create coding_project_attach coding_project_detach
@@ -378,7 +378,7 @@ defmodule FermixCore.Coding.Home.Service do
   defp delayed(s) do
     with {:ok, n} <- Sync.flush(s, server: s.repo),
          :ok <- if(n > 0, do: Sync.committed(s), else: :ok),
-         do: {:ok, n >= 100}
+         do: Sync.waiting?(s)
   end
 
   # Every answer has the wire shape. A computer's comes in it from

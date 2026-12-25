@@ -342,8 +342,8 @@ word for a failure, and as measurements `duration_ms` and what the copy spent
 Fermix's is made: the agent answers in a copy of its own session. An ask the
 engine did not live to hear back from has no point. It counts as a try, and the
 second is the last. The recap
-itself, the project and the title belong in no trace, even with content
-capture enabled. `coding_brief`, which reads them back to the owner, is an
+itself, its settled lines, the project and the title belong in no trace, even
+with content capture enabled. `coding_brief`, which reads them back to the owner, is an
 ordinary built-in on `[:fermix, :tool, :exec]`.
 
 The `[:fermix, :code, :notice]` event is a delivery point recorded after
