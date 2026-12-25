@@ -2051,7 +2051,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert %{"choice" => "exact", "ref" => "original"} =
              ctx.project |> Path.join("answer") |> File.read!() |> Jason.decode!()
 
-    assert {:error, :inactive} = Service.call(s, preview)
+    assert {:error, :already_terminal} = Service.call(s, preview)
   end
 
   test "an approved one-shot change does not ask again when the next launch comes from chat",
@@ -2909,6 +2909,81 @@ defmodule FermixCore.Coding.ExecutionTest do
              |> File.read!()
              |> String.split("\n", trim: true)
              |> Enum.map(&Jason.decode!/1)
+  end
+
+  # Its app may offer the words again at once only if it hears that nothing took
+  # them: a word with no sentence reaches it as `operation_failed`, a maybe.
+  test "a control sent as its turn ends is refused by the turn's end", ctx do
+    script = ~S"""
+    set -eu
+    IFS= read -r open
+    echo '{"type":"bound","native_id":"thread-l"}'
+    IFS= read -r prompt
+    echo '{"type":"started","native_turn":"turn-l"}'
+    echo '{"type":"result","outcome":"completed"}'
+    """
+
+    make = fn task, _, _ ->
+      {:ok,
+       %{
+         program: "/bin/sh",
+         argv: ["-c", script],
+         cwd: task.cwd,
+         env: %{},
+         interrupt: true,
+         steer: true
+       }}
+    end
+
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, make)}
+    {:ok, _} = Registry.register(ctx.opts[:registry], {:index, s.home, s.owner}, :desktop)
+    {draft, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    assert {:ok, r} = Service.call(s, draft)
+    assert_receive {:coding_activity, _, _, :completed}, 15_000
+
+    attrs = %{
+      "turn_id" => r["turn_id"],
+      "task_id" => r["task_id"],
+      "expected_rev" => r["revision"]
+    }
+
+    steer = request(s, "steer", Map.put(attrs, "text", "also test"))
+    assert {:error, :already_terminal} = Service.call(s, steer)
+    assert %{code: "already_terminal"} = Protocol.error("late", :already_terminal)
+
+    other = request(s, "steer", Map.merge(attrs, %{"text" => "also test", "turn_id" => "other"}))
+    assert {:error, :wrong_turn} = Service.call(s, other)
+  end
+
+  test "a control whose turn's owner died while it held it may have been taken", ctx do
+    registry = ctx.opts[:active]
+    control = %{"type" => "coding_steer", "task_id" => "lost", "turn_id" => "turn"}
+
+    for {why, word} <- [normal: :inactive, shutdown: :outcome_unknown] do
+      key = {ctx.phone.home, ctx.phone.executor_id, ctx.phone.owner, "lost"}
+      test = self()
+
+      owner =
+        start_supervised!(
+          {Task,
+           fn ->
+             {:ok, _} = Registry.register(registry, key, nil)
+             send(test, :owns)
+
+             receive do
+               {:"$gen_call", _from, {:control, _, "turn", ^control}} -> exit(why)
+             end
+           end},
+          id: why,
+          restart: :temporary
+        )
+
+      ref = Process.monitor(owner)
+      assert_receive :owns
+      assert {:error, ^word} = Live.control(ctx.phone, control)
+      assert_receive {:DOWN, ^ref, :process, ^owner, ^why}
+    end
   end
 
   test "an accepted steering message shows in the live view where it was sent, on both apps",

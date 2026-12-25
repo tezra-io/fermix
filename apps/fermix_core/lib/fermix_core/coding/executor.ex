@@ -268,7 +268,7 @@ defmodule FermixCore.Coding.Executor do
           {:ok, %{status: Protocol.outcome(status)}}
 
         {:ok, _} ->
-          Live.control(scope, req)
+          control(scope, req)
 
         {:error, :not_found} ->
           {:error, :wrong_turn}
@@ -280,10 +280,26 @@ defmodule FermixCore.Coding.Executor do
   end
 
   def call(scope, %{"type" => type, "task_id" => id} = request) when type in @controls do
-    with {:ok, _} <- task(scope, id), do: Live.control(scope, request)
+    with {:ok, _} <- task(scope, id), do: control(scope, request)
   end
 
   def call(_scope, _request), do: {:error, :unsupported_operation}
+
+  # A turn that is over has nobody left to take a control, and nothing took it:
+  # the owner is told so, and may send it again at once.
+  defp control(scope, %{"task_id" => id, "turn_id" => turn} = request) do
+    ref = %{task_id: id, turn_id: turn}
+
+    with {:error, :inactive} <- Live.control(scope, request),
+         {:ok, status} when status in ~w(completed failed interrupted unknown) <-
+           MachineStore.operation({:turn, {:state, ref}}, server: scope.store) do
+      {:error, :already_terminal}
+    else
+      {:ok, status} when is_binary(status) -> {:error, :inactive}
+      {:error, :not_found} -> {:error, :wrong_turn}
+      answered -> answered
+    end
+  end
 
   @spec task(map(), String.t()) :: {:ok, map()} | {:error, term()}
   def task(scope, id) when is_map(scope) and is_binary(id) do

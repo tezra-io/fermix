@@ -223,8 +223,13 @@ defmodule FermixCore.Coding.Executor.Live do
     GenServer.call(pid, op, 15_000)
   catch
     :exit, {:timeout, _} -> {:error, :outcome_unknown}
-    :exit, {_, {GenServer, :call, _}} -> {:error, :inactive}
+    :exit, {why, {GenServer, :call, _}} -> {:error, gone(op, why)}
   end
+
+  # An owner that ended by itself answered every control it took first. One that
+  # died may have handed it to the CLI.
+  defp gone({:control, _, _, _}, why) when why not in [:noproc, :normal], do: :outcome_unknown
+  defp gone(_op, _why), do: :inactive
 
   defp registry(s), do: Keyword.get(s.opts, :active, FermixCore.Coding.Active)
   defp key(s, id), do: {s.home, s.executor_id, s.owner, id}
