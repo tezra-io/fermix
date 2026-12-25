@@ -133,8 +133,8 @@ defmodule FermixCore.Kept.Access do
   For `schedule_job`: a job may name a kept kind's tool only when it is set up
   on the owner's own private turn, the one place the tools are offered to a
   person, and only from one that has read nothing from outside: a job's run is
-  at operator trust and reads nothing, so every op runs there, and what a
-  page asked for would land through it whole.
+  at operator trust and starts with nothing read, so every op runs there until
+  it reads something, and what a page asked for would land through it whole.
   """
   @spec check_job_tools([String.t()], map()) :: :ok | {:error, String.t()}
   def check_job_tools(names, context) when is_list(names) and is_map(context) do

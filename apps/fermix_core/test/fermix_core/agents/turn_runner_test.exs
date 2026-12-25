@@ -618,7 +618,6 @@ defmodule FermixCore.Agents.TurnRunnerTest do
         chat_id: "main",
         sender: "Mobile owner",
         source_trust: :operator,
-        app_owner: {:phone, "phone"},
         content: "Where did Checkout land?",
         metadata: %{mobile_request_type: "msg"}
       }

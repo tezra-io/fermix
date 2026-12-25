@@ -2445,6 +2445,15 @@ defmodule FermixCore.Tools.JobsTest do
       mac = Map.put(tainted, :os_sandbox, os: {:unix, :darwin})
       assert note.(mac, %{"name" => "After a page"}) == nil
 
+      # Nor is one whose owner was just asked about every tool, and said yes:
+      # to set the job up again would only ask them a second time.
+      asked = asking(tainted)
+      task = in_call(fn -> ScheduleJob.execute(job, asked) end)
+      {id, _text} = every_tool_question()
+      assert :ok = AccessGate.confirm_in_call(id, asked.access_pending)
+      assert {:ok, %{success: true} = created} = answered(task)
+      refute Map.has_key?(Jason.decode!(created.output), "note")
+
       # A skill's job gets the skill's tools, and is told of those.
       bound = Map.put(direct, :skill_registry, searcher_skills())
       assert note.(bound, %{"name" => "Bound", "skill_name" => "searcher"}) == nil
