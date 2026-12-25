@@ -1294,3 +1294,26 @@ point, before the outcome is returned.
 
 No step, variable or check changed: nothing here reads what a run returns
 beyond its reply.
+
+## Re-read for live dictation (2026-12-24)
+
+Companion protocol 9 staled `PROTOCOL.md` (pinned whole) and
+`connection.ex#handle_info,dispatch,...`. Function by function:
+- **`PROTOCOL.md`.** The window is {7, 9}: version 7 stays served because a
+  released engine's contract names it. A section on dictation is new. *Keeping
+  a client's timeline*, *Delivery and the outbox* and *Approvals*, which the
+  clients here follow, are as they were.
+- **`dispatch`** refuses the four dictation events, as unknown, from a
+  connection not placed as the owner's, in the `cond` that refuses an event
+  newer than the hello's version.
+- **`handle_info`** has three clauses more: an event of the dictation that
+  runs is written (`write_event`), one of a dictation that was cancelled is
+  dropped, and the dictation's own `:DOWN` writes its end. They stand before
+  the request worker's `:DOWN` and match a monitor of their own, so a request's
+  failure is reported as before.
+
+No step, variable or check changed: a dictation has no seq, request, turn or
+row, the Connection waits for nothing of it (`Companion.Dictation` and the
+stream session behind it are processes of their own), and every rule here
+reads the same writes in the same order. The spec's header says so under *Not
+modelled*.
