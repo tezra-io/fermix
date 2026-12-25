@@ -9,23 +9,30 @@ defmodule FermixCore.Coding.Home.Note do
 
   Nil on any turn but the owner's private turn or voice call
   (`Kept.Access.private_owner_turn?/1`), with Code off and while there is no
-  project. The names are JSON-quoted and by the letter, not by when each was
-  worked in, so work in a project never moves the line and the prompt cache is
-  left alone. Of many projects the `@most` last worked in are named. A read
-  that fails is logged and the turn goes on without the line.
+  project. The names are by the letter, not by when each was worked in, so work
+  in a project leaves the line and the prompt cache alone. Of more than `@most`
+  projects those last worked in are named, and there work in one that was not
+  among them does move the line, which costs one read of the conversation
+  outside the cache. A read that fails is logged and the turn goes on without
+  the line.
+
+  The names count as the owner's own, since a project is there only once they
+  approved its folder. Each is JSON-quoted and stays on one line, and one longer
+  than a project's name may be is counted, not named.
 
   Context seam: `:memory_repo` (nil when the turn has none, which notes
   nothing).
   """
   require Logger
 
-  alias FermixCore.Checklists.Render
   alias FermixCore.Coding.Home.Status
   alias FermixCore.Harness.Config
   alias FermixCore.Kept.Access
   alias FermixCore.Memory.Repo
 
   @most 30
+  # What `Coding.Protocol` holds a name the owner types to. A folder's can be longer.
+  @longest 80
 
   @doc "The one line naming the owner's coding projects, or nil."
   @spec index(map()) :: String.t() | nil
@@ -36,19 +43,13 @@ defmodule FermixCore.Coding.Home.Note do
 
   defp names(nil), do: {:ok, []}
 
-  defp names(repo) do
-    with {:ok, who} <- Status.who(repo: repo), do: Status.names(who, repo: repo)
-  end
+  defp names(repo), do: Status.names(repo: repo)
 
   defp line({:ok, []}), do: nil
 
   defp line({:ok, names}) do
-    {told, rest} = Enum.split(names, @most)
-
-    quoted =
-      told |> Enum.sort_by(&{String.downcase(&1), &1}) |> Enum.map_join(", ", &Render.quoted/1)
-
-    "The owner's coding projects, read with coding_brief: #{quoted}#{more(length(rest))}."
+    told = names |> Enum.filter(&(String.length(&1) <= @longest)) |> Enum.take(@most)
+    "The owner's coding projects, read with coding_brief: #{told(told, length(names))}."
   end
 
   defp line({:error, :disabled}), do: nil
@@ -57,6 +58,16 @@ defmodule FermixCore.Coding.Home.Note do
     Logger.warning("coding: the owner's project names could not be read: #{inspect(reason)}")
     nil
   end
+
+  defp told([], count), do: "#{count} with long names"
+
+  defp told(names, count) do
+    quoted = names |> Enum.sort_by(&{String.downcase(&1), &1}) |> Enum.map_join(", ", &quoted/1)
+    quoted <> more(count - length(names))
+  end
+
+  # As JavaScript takes it: JSON leaves two of Unicode's line breaks as they are.
+  defp quoted(name), do: Jason.encode!(name, escape: :javascript_safe)
 
   defp more(0), do: ""
   defp more(count), do: " and #{count} more"

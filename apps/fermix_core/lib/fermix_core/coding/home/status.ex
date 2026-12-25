@@ -51,7 +51,7 @@ defmodule FermixCore.Coding.Home.Status do
   @spec named(who(), String.t(), keyword()) ::
           {:ok, %{ids: [String.t()], labels: [String.t()]}} | {:error, term()}
   def named(%{home: _, owner: _} = who, name, opts) when is_binary(name) and is_list(opts) do
-    with {:ok, all} <- recaps({:labels, who}, opts) do
+    with {:ok, all} <- recaps({:labels, who.owner}, opts) do
       ids = for {id, label} <- all, folded(label) == folded(name), do: id
       {:ok, %{ids: ids, labels: Enum.map(all, &elem(&1, 1))}}
     end
@@ -59,10 +59,13 @@ defmodule FermixCore.Coding.Home.Status do
 
   defp folded(name), do: name |> String.trim() |> String.downcase()
 
-  @doc "What the projects are called, the one worked on last first, a name two have once."
-  @spec names(who(), keyword()) :: {:ok, [String.t()]} | {:error, term()}
-  def names(%{home: _, owner: _} = who, opts) when is_list(opts) do
-    with {:ok, all} <- recaps({:labels, who}, opts),
+  @doc """
+  What the projects are called, the one worked on last first, a name two have
+  once. One read, since each of the owner's private turns waits for it.
+  """
+  @spec names(keyword()) :: {:ok, [String.t()]} | {:error, term()}
+  def names(opts) when is_list(opts) do
+    with {:ok, all} <- recaps({:labels, @owner}, opts),
          do: {:ok, all |> Enum.map(&elem(&1, 1)) |> Enum.uniq()}
   end
 

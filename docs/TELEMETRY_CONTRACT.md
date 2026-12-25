@@ -1424,8 +1424,9 @@ its socket to its server, M97 §9.2, the phone call's run type); the Realtime
 engine's `[:fermix, :realtime, :call_start]`
 carries it too, and the exporter puts it on both kinds of call root. That
 engine's `[:fermix, :realtime, :session_updated]` adds `kept_lines` (`left_out`,
-or `previous` on a refresh) and `kept_lines_reason` when the owner's lists and
-trips could not be read for that `session.update`, so a trace shows the call
+or `previous` on a refresh) and `kept_lines_reason` when the owner's lists,
+trips and coding projects, or the projects alone, could not be read for that
+`session.update`: the reason names which they were, so a trace shows the call
 ran without their lines; the exporter keeps both on its span. A phone's
 call (M87), and a linked computer's (M97 §9.2), outlives a closed session for
 its 20 s window: `phone_detached`

@@ -41,6 +41,17 @@ defmodule FermixCore.Realtime.SessionServerKeptTest do
     {:ok, %{success: true, output: "ok", error: nil}}
   end
 
+  # The home's store, but one that never says what the coding projects are.
+  defmodule SilentOnProjects do
+    use GenServer
+    def start_link(repo), do: GenServer.start_link(__MODULE__, repo)
+    @impl true
+    def init(repo), do: {:ok, repo}
+    @impl true
+    def handle_call({:coding, _op}, _from, repo), do: {:noreply, repo}
+    def handle_call(request, _from, repo), do: {:reply, GenServer.call(repo, request), repo}
+  end
+
   # Every title and id here is invented.
   @owner %{
     agent_name: "main",
@@ -78,6 +89,17 @@ defmodule FermixCore.Realtime.SessionServerKeptTest do
         repo: repo,
         notifier: fn _changes -> :ok end
       )
+  end
+
+  defp keep_project!(repo) do
+    {:ok, home} = Repo.coding(:home_id, server: repo)
+    place = %{project_id: "p", folder_id: "p", folder_revision: 1, name: "Orchard"}
+
+    found =
+      {:discover, %{home: home, owner: "main", executor_id: "vm", binding_revision: 1},
+       Map.put(place, :worktree_name, nil)}
+
+    {:ok, _} = Repo.coding({:projects, found}, server: repo)
   end
 
   # The call's own tool context, as `SessionServer` builds it: no channel and
@@ -197,14 +219,7 @@ defmodule FermixCore.Realtime.SessionServerKeptTest do
   end
 
   test "a call is told what the owner's coding projects are called, last", ctx do
-    {:ok, home} = Repo.coding(:home_id, server: ctx.repo)
-    place = %{project_id: "p", folder_id: "p", folder_revision: 1, name: "Orchard"}
-
-    found =
-      {:discover, %{home: home, owner: "main", executor_id: "vm", binding_revision: 1},
-       Map.put(place, :worktree_name, nil)}
-
-    {:ok, _} = Repo.coding({:projects, found}, server: ctx.repo)
+    keep_project!(ctx.repo)
     keep_trip!(ctx.repo)
 
     assert [trips, projects] =
@@ -294,6 +309,31 @@ defmodule FermixCore.Realtime.SessionServerKeptTest do
     end
   end
 
+  test "coding projects that are not told in time cost the call their own line alone", ctx do
+    keep_list!(ctx.repo)
+    keep_trip!(ctx.repo)
+    keep_project!(ctx.repo)
+    {[list_rules, list_index], trips} = hand_off_lines(ctx)
+    store = start_supervised!({SilentOnProjects, ctx.repo})
+    scope = traced_scope()
+    server = start_call_server!(%{ctx | repo: store}, session_scope: scope)
+    log = capture_log(fn -> assert :ok = SessionServer.call_start(server) end)
+
+    assert instructions(server) ==
+             Enum.join(["prompt", list_rules, trips.rules, list_index, trips.index], "\n\n")
+
+    assert log =~ "the owner's coding projects could not be read (timeout after 1500 ms)"
+    assert log =~ "this session.update goes without their line"
+    refute log =~ "lists"
+
+    :ok = SessionServer.handle_provider_event(server, {:session_updated, %{}})
+
+    assert_receive {:telemetry, [:fermix, :realtime, :session_updated], _measurements,
+                    %{kept_lines: "left_out", kept_lines_reason: traced}}
+
+    assert traced == "coding projects: timeout after 1500 ms"
+  end
+
   # A refresh that cannot read the store keeps the lines the call already
   # had, so a reload never takes guidance away; the log says why.
   test "a session.update mid-call that cannot read the store keeps the call's lines", ctx do
@@ -314,7 +354,8 @@ defmodule FermixCore.Realtime.SessionServerKeptTest do
     assert log =~
              "the owner's lists, trips and projects could not be read (timeout after 1500 ms)"
 
-    assert log =~ "this session.update keeps the lines of the last one"
+    assert log =~
+             "this session.update keeps their index lines and the trips' rules from the last one"
 
     spoken = ChannelPresentation.trip_line("voice", false)
     refute tool_output(server, "trip_read", %{"trip" => "Varonne"}) =~ spoken

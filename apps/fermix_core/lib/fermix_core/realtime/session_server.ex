@@ -64,9 +64,10 @@ defmodule FermixCore.Realtime.SessionServer do
   # upstream stall surfaces as a WebSockex timeout, not a GenServer.call exit.
   @call_start_timeout_ms 10_000
   @runtime_reload_timeout_ms 10_000
-  # The store reads behind the call's lists, trips and projects lines, together
-  # (`read_kept/2`): far inside the two bounds above, which the reads at the
-  # store's own 5 s each could otherwise use up before the handshake starts.
+  # The store reads behind the call's lists and trips lines, together, and then
+  # those behind its projects line (`read_kept/2`): with the handshake still
+  # inside the two bounds above, which the reads at the store's own 5 s each
+  # could otherwise use up before it starts.
   @kept_notes_budget_ms 1_500
   @kept_none %{trips: %{rules: nil, index: nil}, lists_index: nil, projects: nil}
   @default_reconnect_backoff_ms [1_000, 2_000, 4_000]
@@ -678,46 +679,73 @@ defmodule FermixCore.Realtime.SessionServer do
     Enum.reject([rules, trips.rules, lists_index, trips.index, projects], &is_nil/1)
   end
 
-  # The store reads (the trips' names, which bring the trips' rules and index,
-  # the lists' and the projects') share one budget (`@kept_notes_budget_ms`), so
-  # a store that is slow, gone or failing costs the call the lines they bring,
-  # never its start. A read that does not answer in time is cut off, and one
-  # that ends in an exit (a Repo restarting, crashed mid-request) or a crash is
-  # the same: logged once with why, and the event goes without those lines, or
-  # on a refresh keeps the ones the call already had (`previous`).
+  # The store reads of the trips' names, which bring the trips' rules and index,
+  # and of the lists' share one budget (`@kept_notes_budget_ms`), so a store that
+  # is slow, gone or failing costs the call the lines they bring, never its
+  # start. The projects' names are read after them, within the same time again,
+  # so a late one costs their line alone; a store that did not answer is not
+  # asked for them. What was not read is logged once with why, and the event
+  # goes without those lines, or on a refresh keeps the ones the call already
+  # had (`previous`).
   defp read_kept(context, previous) do
-    task = Task.async(fn -> read_kept_index(context) end)
+    case in_time(fn -> read_lists_and_trips(context) end) do
+      {:ok, read} ->
+        read_projects(context, read, previous)
+
+      {:error, reason} ->
+        said = {"lists, trips and projects", "their index lines and the trips' rules"}
+        unread(previous, previous, said, reason)
+    end
+  end
+
+  defp read_lists_and_trips(context) do
+    trips = TripNote.lines(context, ChannelPresentation.channel_of(context), false)
+    %{trips: trips, lists_index: ChecklistNote.index(context)}
+  end
+
+  defp read_projects(context, read, previous) do
+    case in_time(fn -> ProjectNote.index(context) end) do
+      {:ok, line} ->
+        %{read: Map.put(read, :projects, line), unread: nil}
+
+      {:error, reason} ->
+        read = Map.put(read, :projects, (previous || @kept_none).projects)
+        unread(read, previous, {"coding projects", "their line"}, reason)
+    end
+  end
+
+  # A read that does not answer in time is cut off, and one that ends in an exit
+  # (a Repo restarting, crashed mid-request) or a crash is the same.
+  defp in_time(read) do
+    task = Task.async(fn -> answer(read) end)
 
     case Task.yield(task, @kept_notes_budget_ms) || Task.shutdown(task, :brutal_kill) do
-      {:ok, {:ok, read}} -> %{read: read, unread: nil}
-      {:ok, {:error, reason}} -> unread(previous, inspect(reason))
-      {:exit, reason} -> unread(previous, inspect(reason))
-      nil -> unread(previous, "timeout after #{@kept_notes_budget_ms} ms")
+      {:ok, answer} -> answer
+      {:exit, reason} -> {:error, inspect(reason)}
+      nil -> {:error, "timeout after #{@kept_notes_budget_ms} ms"}
     end
   end
 
   # Runs in the reading task: an exit from the store is the read's answer,
   # returned rather than raised, so it reaches the call as a reason.
-  defp read_kept_index(context) do
-    trips = TripNote.lines(context, ChannelPresentation.channel_of(context), false)
-    lists_index = ChecklistNote.index(context)
-    {:ok, %{trips: trips, lists_index: lists_index, projects: ProjectNote.index(context)}}
+  defp answer(read) do
+    {:ok, read.()}
   catch
-    :exit, reason -> {:error, reason}
+    :exit, reason -> {:error, inspect(reason)}
   end
 
-  defp unread(previous, reason) do
+  defp unread(read, previous, {what, lines}, reason) do
     {kept_lines, said} =
       if previous,
-        do: {"previous", "keeps the lines of the last one"},
-        else: {"left_out", "goes without their index lines and the trips' rules"}
+        do: {"previous", "keeps #{lines} from the last one"},
+        else: {"left_out", "goes without #{lines}"}
 
     Logger.warning(
-      "realtime: the owner's lists, trips and projects could not be read (#{reason}); " <>
-        "this session.update #{said}"
+      "realtime: the owner's #{what} could not be read (#{reason}); this session.update #{said}"
     )
 
-    %{read: previous, unread: %{kept_lines: kept_lines, kept_lines_reason: reason}}
+    unread = %{kept_lines: kept_lines, kept_lines_reason: "#{what}: #{reason}"}
+    %{read: read, unread: unread}
   end
 
   defp trips_told?(%{trips: %{rules: rules}}), do: is_binary(rules)

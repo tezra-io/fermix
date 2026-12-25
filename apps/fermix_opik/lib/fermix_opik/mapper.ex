@@ -372,7 +372,8 @@ defmodule FermixOpik.Mapper do
           reason: Map.get(metadata, :reason),
           attempt: Map.get(metadata, :attempt),
           # A `session_updated` whose instructions went without the owner's
-          # lists' and trips' lines, or kept the last ones, and why.
+          # lists', trips' and projects' lines, or the projects' alone, or kept
+          # the last ones, and why.
           kept_lines: Map.get(metadata, :kept_lines),
           kept_lines_reason: Map.get(metadata, :kept_lines_reason)
         })

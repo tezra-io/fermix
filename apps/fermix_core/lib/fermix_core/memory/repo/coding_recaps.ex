@@ -102,16 +102,16 @@ defmodule FermixCore.Memory.Repo.CodingRecaps do
     end
   end
 
-  # Every project's ID and name, the one worked on last first.
-  def execute(conn, {:labels, who}) when is_map(who) do
+  # The ID and name of every project `owner` has in this home, the one worked on last first.
+  def execute(conn, {:labels, owner}) when is_binary(owner) do
     sql = """
     SELECT p.project_id,p.label FROM coding_projects p LEFT JOIN coding_recaps c
       ON c.home=p.home AND c.owner=p.owner AND c.project_id=p.project_id
-    WHERE p.home=? AND p.owner=?
+    WHERE p.home=(SELECT home FROM coding_home) AND p.owner=?
     GROUP BY p.project_id ORDER BY MAX(c.turn_at) IS NULL,MAX(c.turn_at) DESC,p.label,p.project_id
     """
 
-    with {:ok, rows} <- DB.query_all(conn, sql, [who.home, who.owner]),
+    with {:ok, rows} <- DB.query_all(conn, sql, [owner]),
          do: {:ok, Enum.map(rows, &List.to_tuple/1)}
   end
 
