@@ -120,7 +120,7 @@
 
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/heal_run.ex @ 4c22f570b686
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/job_heals_sql.ex#@answerable,@schema_sql,settle,settle_ok,close_proven,close_ids,close_rows,take_failure,not_closed,verdict,join,open_or_quiet,open,subject,open_for,query_open_for,proves?,handle,claim,take_lease,bind_card,write_card,held_write,held_release,conclude,next,rerun_outcome,decided_assignments,card_message,write_if_held,expire_waiting,expire_rows,claimant,claim_written,moved_on,answer_applied,answer_superseded,answered,supersede_proposals,close_superseded,unasked_reruns,@unasked_limit,get @ 9f41261fa90b
-\* SOURCE: apps/fermix_core/lib/fermix_core/jobs/scheduler.ex#@max_heal_runs,@heal_lease_s,start_link,run_now,init,handle_call,handle_info,start_heal_run,adopt_heal_runs,adopt_heal_run,claim_heal_run,start_claimed_heal,expire_waiting_heals,claim_opts,expire_job,disable_job,recover_rerun_asks,recover_rerun_ask,run_since_stamp,ask_rerun,settle_recovered_rerun,manual_run,manual_run_job,claim_manual_run,adopted_heal,heal_run_ids,count_heal_run_end,ask_unless_late,leave_rerun,too_late?,at_capacity?,active_run_count @ e8da562b38ee
+\* SOURCE: apps/fermix_core/lib/fermix_core/jobs/scheduler.ex#@max_heal_runs,@heal_lease_s,start_link,run_now,init,handle_call,handle_info,start_heal_run,adopt_heal_runs,adopt_heal_run,claim_heal_run,start_claimed_heal,expire_waiting_heals,claim_opts,expire_job,disable_job,recover_rerun_asks,recover_rerun_ask,run_since_stamp,ask_rerun,settle_recovered_rerun,manual_run,manual_run_job,claim_manual_run,adopted_heal,heal_run_ids,count_heal_run_end,ask_unless_late,leave_rerun,too_late?,note_pass,at_capacity?,active_run_count @ 8a34c76b819e
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/heal_answer.ex#apply_change,leave,waiting,answerable,write @ bf4282c66847
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/heal_card.ex#answer_card,answer @ 605da680b958
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/registry.ex#heal_write,check_run_now,run_now_refused? @ d1f2706df3c8
@@ -158,7 +158,8 @@ CONSTANTS
                       \* raises or exits (the run dies), that recurs
     RecoveryCanBeLate,\* the Scheduler's recovery of a concluded rerun runs
                       \* past the run freshness window from its stamp (the
-                      \* engine was away)
+                      \* engine was away; a wait for a run slot is not
+                      \* late, however long)
     SchedulerMovesJob,\* once, a write outside the owner's path clears
                       \* `enabled`, a field of the digest, with no supersede:
                       \* the Scheduler's own expiry or disable of the job, or
@@ -543,12 +544,12 @@ OkRunSettles ==
 -----------------------------------------------------------------------------
 (* The Scheduler: Jobs.Scheduler                                           *)
 
-\* start_heal_run/2 (scheduler.ex:1264-1272), from a due tick, a reconcile
-\* tick, a tick call or a run's DOWN (:294-296, :313-316, :320-334,
-\* :362-386): adopt_heal_runs/1 (:1274-1295) monitors every live heal run
+\* start_heal_run/2 (scheduler.ex:1286-1294), from a due tick, a reconcile
+\* tick, a tick call or a run's DOWN (:307-309, :326-329, :333-347,
+\* :375-399): adopt_heal_runs/1 (:1296-1317) monitors every live heal run
 \* under the RunnerSupervisor it does not monitor (HealRun.heal_id/1, a
 \* Process.info read); then, while the slot holds none (@max_heal_runs 1,
-\* :114), claim_heal_run/2 (:1331-1345): {:claim, now, lease_until}, one
+\* :120), claim_heal_run/2 (:1353-1367): {:claim, now, lease_until}, one
 \* BEGIN IMMEDIATE (claim/3, take_lease/4, job_heals_sql.ex:1113-1145) that
 \* takes an open heal, or a diagnosing one whose lease ran out, under a new
 \* token and a lease of @heal_lease_s (300 s). The reply is the row the run
@@ -581,7 +582,7 @@ SchedClaim ==
                    okRuns, edits, deaths, crashes, jobMoves, sentClosed, staleSent,
                    uncheckedSentClosed, appliedOffVersion, recovered, lateRun, lineVars>>
 
-\* start_claimed_heal/2 (scheduler.ex:1354-1387), in the callback that
+\* start_claimed_heal/2 (scheduler.ex:1376-1409), in the callback that
 \* claimed: RunnerSupervisor.start_run/2, whose child's init/1
 \* (heal_run.ex:210-235) publishes its heal id and does no work, then
 \* Process.monitor/1. A start that fails leaves the heal claimed, as a run
@@ -593,9 +594,9 @@ StartRun(t) ==
     /\ UNCHANGED <<rowVars, rec, recAnswer, recLate, ansVars, seenVars, budgetVars, histVars>>
 
 \* The heal run's DOWN (Scheduler.handle_info/2, the clause for a ref in
-\* heal_runs, scheduler.ex:349-356): the slot is freed, and first, for an
+\* heal_runs, scheduler.ex:362-369): the slot is freed, and first, for an
 \* abnormal end, the attempt that run was making is counted
-\* (count_heal_run_end/4, :1322-1329, -> HealRun.count_ended_run/3,
+\* (count_heal_run_end/4, :1344-1351, -> HealRun.count_ended_run/3,
 \* heal_run.ex:1201-1218): attempt/3's one write, under the lease that run
 \* held, from the heal as the Scheduler tracked it (the claimed row, or for
 \* an adopted run the row read at adoption, adopted_heal/2, scheduler.ex:
@@ -619,7 +620,7 @@ SchedDown(t) ==
 \* :rest_for_one (Application.daemon_children/2, application.ex:539-550),
 \* keeps its heal runs. A claim it held and had not started is never
 \* started, and a recovery it was in stops where it was: an ask it had
-\* served stays served. init/1 (scheduler.ex:208-291) claims nothing and
+\* served stays served. init/1 (scheduler.ex:216-304) claims nothing and
 \* recovers nothing; the first start_heal_run/2 after it adopts first, and
 \* a recovery runs only just after one.
 SchedulerCrash ==
@@ -636,7 +637,7 @@ LeaseRunsOut ==
     /\ heal' = [heal EXCEPT !.leaseOut = TRUE]
     /\ UNCHANGED <<jobDef, runSince, run, schedVars, ansVars, seenVars, budgetVars, histVars>>
 
-\* expire_waiting_heals/1 (scheduler.ex:1517-1530) in init/1 and every
+\* expire_waiting_heals/1 (scheduler.ex:1540-1553) in init/1 and every
 \* reconcile tick: {:expire_waiting, now}, one BEGIN IMMEDIATE
 \* (expire_waiting/2, job_heals_sql.ex:1286-1301, expire_rows/3, :1315-1321,
 \* close_rows/6): a heal waiting or watching seven days closes expired.
@@ -645,18 +646,19 @@ Expire ==
     /\ heal' = Closed(heal, "expired")
     /\ UNCHANGED <<jobDef, runSince, run, schedVars, ansVars, seenVars, budgetVars, histVars>>
 
-\* recover_rerun_asks/2 (scheduler.ex:1398-1413), from a heal run's DOWN
-\* (:349-356) and every reconcile tick (:320-334), each time just after
+\* recover_rerun_asks/2 (scheduler.ex:1420-1436), from a heal run's DOWN
+\* (:362-369) and every reconcile tick (:333-347), each time just after
 \* start_heal_run/2, which has adopted the live heal runs (the adoption
 \* here); then {:unasked_reruns} (unasked_reruns/1, job_heals_sql.ex:
 \* 1303-1313), and a heal a heal run it tracks holds is left alone (the
-\* reject, scheduler.ex:1406). For the heal it acts on, run_since_stamp/2
-\* (:1461-1472) reads the job's latest run (Repo.list_job_runs/2,
+\* reject, scheduler.ex:1429). For the heal it acts on, run_since_stamp/2
+\* (:1484-1495) reads the job's latest run (Repo.list_job_runs/2,
 \* repo.ex:2879-2881, fetch_job_runs/3, :9549-9565): one created at or
 \* after rerun_at is recorded as the run that started, with no ask
-\* (recover_rerun_ask/3, scheduler.ex:1418-1438); one past the run
+\* (recover_rerun_ask/3, scheduler.ex:1441-1461); one past the run
 \* freshness window from its stamp is recorded unanswered
-\* (ask_unless_late/3, :1446-1458, too_late?/3, :761-764: `late`, a pass
+\* (ask_unless_late/3, :1469-1481, too_late?/3, :782-786, measured to when
+\* the Scheduler began the watch it is on, note_pass/2: `late`, a pass
 \* after the engine was away); otherwise the ask follows. Folded: the two
 \* reads, between which nothing can create a run.
 RecoverRead ==
@@ -674,13 +676,13 @@ RecoverRead ==
                    uncheckedSentClosed, appliedOffVersion, reclaimed, recovered, lateRun,
                    lineVars>>
 
-\* ask_rerun/3 (scheduler.ex:1478-1494): the cue rule
+\* ask_rerun/3 (scheduler.ex:1501-1517): the cue rule
 \* (Registry.check_run_now/2), then the Scheduler's own manual_run/3, in the
 \* same callback. A check that refuses (Registry.run_now_refused?/1,
 \* registry.ex:124-126) is folded into the answer "refused", as for the heal
 \* run's ask; a check the store could not answer, and a pass with no free
-\* run slot (at_capacity?/1, scheduler.ex:1452), leave the heal for the
-\* next pass (leave_rerun/3, :1496-1503), as a stutter here.
+\* run slot (at_capacity?/1, scheduler.ex:1475), leave the heal for the
+\* next pass (leave_rerun/3, :1519-1526), as a stutter here.
 RecoverAsk ==
     /\ rec = "ask"
     /\ \E o \in RerunAnswers, started \in BOOLEAN :
@@ -692,7 +694,7 @@ RecoverAsk ==
                    sentClosed, staleSent, uncheckedSentClosed, appliedOffVersion, adopted,
                    reclaimed, lineVars>>
 
-\* settle_recovered_rerun/4 (scheduler.ex:1505-1514) ->
+\* settle_recovered_rerun/4 (scheduler.ex:1528-1537) ->
 \* HealRun.settle_rerun/3 (heal_run.ex:955-960): the heal run's own record
 \* of what came of a rerun (RecordOutcome), with its trace and log.
 RecoverRecord ==
@@ -930,7 +932,7 @@ DiesUnsent(t) ==
 \* end stops the Scheduler too, before its heal runs, so no Scheduler counts
 \* those: that is this step with SchedulerCrash, which drops the DOWN. The
 \* :shutdown such a stop ends a heal run with would count nothing either
-\* (count_heal_run_end/4, scheduler.ex:1322-1329). A run that dies after
+\* (count_heal_run_end/4, scheduler.ex:1344-1351). A run that dies after
 \* its message was overtaken and before its line leaves that message
 \* uncorrected: nothing sends the line for it.
 HealRunDies(t) ==
@@ -945,7 +947,7 @@ HealRunDies(t) ==
 
 \* A write of the job outside the owner's path that clears `enabled`, a
 \* field of the digest (HealDecision.job_version/1): the Scheduler's own
-\* expiry or disable (expire_job/3, disable_job/4, scheduler.ex:918-950 ->
+\* expiry or disable (expire_job/3, disable_job/4, scheduler.ex:940-972 ->
 \* Repo.expire_scheduled_job_row/3, disable_scheduled_job_row/4, one guarded
 \* UPDATE each), or the settle of a one-off with no next run
 \* (release_settled_job/2, repo.ex:9098, in every settle's transaction). It

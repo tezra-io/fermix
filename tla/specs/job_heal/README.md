@@ -183,15 +183,15 @@ name an earlier layout of the file.
 |---|---|---|
 | `HealRunsCanDie` | environment | a heal run dies between two of its steps, once: a raise, a Repo call past its 5 s bound (the call exits the run; a write it sent still lands), a kill, a `:rest_for_one` restart of the `RunnerSupervisor` or of a child before it, the daemon's end. Each is an abnormal end the Scheduler counts at the DOWN (`CountsAbnormalEnds`); a restart or the daemon's end takes the Scheduler too (`SchedulerCrash`), and then no DOWN is seen and nothing is counted |
 | `SchedulerCanCrash` | environment | the Scheduler alone dies in any callback and restarts; its heal runs live on under the `RunnerSupervisor`, and a recovery it was in stops where it was |
-| `ClaimsCanTimeOut` | environment, by the code's choice | a Scheduler's claim runs past its bound: the Scheduler starts nothing, and the claim lands anyway, under a token no run holds. It can land only because `claim_heal_run/2` passes the Scheduler's call options as they are (`scheduler.ex:1334`), where the job claims add `skip_when_late` (`claim_opts/1`, `:850`; `claim_manual_run/3`, `:897`) and a Repo past the deadline turns them away unrun |
+| `ClaimsCanTimeOut` | environment, by the code's choice | a Scheduler's claim runs past its bound: the Scheduler starts nothing, and the claim lands anyway, under a token no run holds. It can land only because `claim_heal_run/2` passes the Scheduler's call options as they are (`scheduler.ex:1356`), where the job claims add `skip_when_late` (`claim_opts/1`, `:872`; `claim_manual_run/3`, `:919`) and a Repo past the deadline turns them away unrun |
 | `SendsCanFail` | environment | a send is refused retryably, refused for good (or the message is a day old), or lands with its answer lost |
 | `UnsentEndsRecur` | environment | a heal run ends before its send, any number of times: a read before the send that keeps returning `{:error, _}` (`EndsUnsent`, counted by the run), or a step before it that keeps raising or exiting (`DiesUnsent`, an abnormal end counted by the Scheduler). On only in checks 25, 30, 35, 36, 40 and 41 (HEAL-3), and in the Bounds' hand runs over checks 01 and 11 |
-| `RecoveryCanBeLate` | environment | a recovery pass comes more than the run freshness window (`run_freshness_window_seconds`, an hour) after the heal's `rerun_at`: the engine was down, or the pass that would ask came that much later. A choice at each `RecoverRead`. With no clock in the model it is a flag of the pass, not a time |
-| `SchedulerMovesJob` | environment | once, a write of the job outside the owner's path clears `enabled`, a field of the digest (`@version_fields`, `heal_decision.ex:54-67`), with no supersede and no mark: the Scheduler's own expiry or disable (`expire_job/3`, `disable_job/4`, `scheduler.ex:918-950`; `expire_scheduled_job_row/3`, `disable_scheduled_job_row/4` in `repo.ex`), or the settle of a one-off with no next run (`release_settled_job/2`, `repo.ex:9088-9113`, the `enabled` assignment at `:9098`), in every settle's transaction |
+| `RecoveryCanBeLate` | environment | a recovery pass comes more than the run freshness window (`run_freshness_window_seconds`, an hour) after the heal's `rerun_at`: the engine was down or the computer asleep, so the watch the Scheduler is on (`note_pass/2`) began that much later. A pass that finds no free run slot is not late, however long the wait. A choice at each `RecoverRead`. With no clock in the model it is a flag of the pass, not a time |
+| `SchedulerMovesJob` | environment | once, a write of the job outside the owner's path clears `enabled`, a field of the digest (`@version_fields`, `heal_decision.ex:54-67`), with no supersede and no mark: the Scheduler's own expiry or disable (`expire_job/3`, `disable_job/4`, `scheduler.ex:940-972`; `expire_scheduled_job_row/3`, `disable_scheduled_job_row/4` in `repo.ex`), or the settle of a one-off with no next run (`release_settled_job/2`, `repo.ex:9088-9113`, the `enabled` assignment at `:9098`), in every settle's transaction |
 | `TokenGuard` | mechanism | every write a heal run makes under its lease is `WHERE id = ? AND lease_token = ? AND state = 'diagnosing'` (`write_if_held/4`, `job_heals_sql.ex:1271-1282`; the same in `bind_card/5`, `:1154-1155`, and `claimant/4`, `:683`); `FALSE`: by id alone. One switch for both conjuncts. In the engine the lease is lost to a close, which sets the state closed and clears the token (`close_rows/6`, `:1100-1109`), so either conjunct alone refuses that run: the state-only and the token-only guard each hold check 01. The token is the second line behind the slot and the adoption: it alone fences a run whose lease another claim took while it lived. Before HEAL-1's fix, with `Adopts` off, a state-only guard broke one ask per heal (19 states, two live runs both concluding) and the real guard held it; with the recovery, `Adopts` off breaks `RerunStartedAtMostOnce` whatever the guard, through the recovery (check 39). See Bounds |
 | `StopsOnLostLease` | mechanism | a write refused `:lease_lost` ends the run before its send (`prepare/1`'s and `prepare_send/2`'s `with`, `heal_run.ex:252-268`, which hand the refusal to `unsent/2`, `:1156-1168`, which counts nothing); `FALSE`: the run goes on, to its read before the send. Since HEAL-2's fix that read stops such a run too, so no rule rests on this stop alone and it has no check of its own: with it off, check 01's rules all hold (95,048 states; its check 05 was removed with the fix) |
-| `Adopts` | mechanism | `start_heal_run/2` adopts every live heal run under the `RunnerSupervisor` before it looks at its slot (`adopt_heal_runs/1`, `scheduler.ex:1267`, `:1274-1295`), reading each one's heal for the lease it holds (`adopted_heal/2`, `:1301-1314`); the recovery runs only just after a `start_heal_run/2` (`:329`, `:355`), so it looks at the heal runs that call adopted (the spec's `RecoverRead` adopts as part of its step) |
-| `OneSlot` | mechanism | the claim is made only while the slot holds no heal run (`map_size(state.heal_runs) < @max_heal_runs`, `scheduler.ex:1269`, `@max_heal_runs 1` at `:114`); `FALSE`: whatever the slot holds |
+| `Adopts` | mechanism | `start_heal_run/2` adopts every live heal run under the `RunnerSupervisor` before it looks at its slot (`adopt_heal_runs/1`, `scheduler.ex:1289`, `:1296-1317`), reading each one's heal for the lease it holds (`adopted_heal/2`, `:1323-1336`); the recovery runs only just after a `start_heal_run/2` (`:342`, `:368`), so it looks at the heal runs that call adopted (the spec's `RecoverRead` adopts as part of its step) |
+| `OneSlot` | mechanism | the claim is made only while the slot holds no heal run (`map_size(state.heal_runs) < @max_heal_runs`, `scheduler.ex:1291`, `@max_heal_runs 1` at `:120`); `FALSE`: whatever the slot holds |
 | `ReclaimsExpiredLease` | mechanism | the claim takes a diagnosing heal whose lease ran out (`OR (state = 'diagnosing' AND lease_until <= ?)`, `job_heals_sql.ex:1119`) |
 | `RerunOnceHead` | mechanism | `rerun_once/1` asks only for a heal on its first conclusion, decided rerun, whose `rerun_at` the claimed row had unset (`heal_run.ex:926`); `FALSE`: for any heal that decided a rerun. It removes both of the head's tests at once, the first conclusion's and the stamp's, each enough alone for the verdict's run (see What holds), so check 06 cannot say which of them is needed, and neither is singly |
 | `StampWithWatching` | mechanism | the concluding write stamps `rerun_at` in the `UPDATE` that moves the heal to watching (`next/2`, `job_heals_sql.ex:1210-1216`). Since HEAL-1's fix the recovery finds a concluded rerun by its stamp (`rerun_at IS NOT NULL`, `unasked_reruns/1`, `:1303-1313`), so `ConcludedRerunIsAsked` rests on it (check 34). Every other rule holds without it, since the head's test of the first conclusion is enough (see Bounds) |
@@ -200,11 +200,11 @@ name an earlier layout of the file.
 | `ApplyFencedOnDigest` | mechanism | an apply writes the job only while the job's digest equals the proposal's, compared by value (`HealDecision.job_version(job) != version` in `heal_job_write_fenced/5`, `repo.ex:9332-9336`) |
 | `ExpiresWaiting` | mechanism | a heal waiting or watching seven days closes expired (`expire_waiting/2`, `job_heals_sql.ex:1286-1301`, from `init/1` and every reconcile tick) |
 | `CountsUnsentEnds` | mechanism | a run whose step returns an error before its send (the read of the heal before a send included), but for a lost lease, a card whose send was concluded or a removed job, is an attempt that did not deliver: `unsent/2` (`heal_run.ex:1156-1168`) logs the error and hands it to `attempt_failed/3` (`:1173-1177`) and `attempt/3` (`:1264-1283`), a failed send's one path, which counts it under the lease and makes it a dead letter at the 20th attempt or a day after the heal was due (`dead?/4`, `:1288-1295`; the channel's "no wait clears this" test is a send's own error's only); `FALSE`: nothing is written, as before HEAL-3's fix |
-| `CountsAbnormalEnds` | mechanism | at a heal run's abnormal DOWN, before its claim and its recovery, the Scheduler counts the attempt that run was making, through the same `attempt/3` (`count_heal_run_end/4`, `scheduler.ex:1322-1329`, -> `HealRun.count_ended_run/3`, `heal_run.ex:1201-1218`), under the lease that run held: the claimed row's token, or for an adopted run the one read at adoption (`adopted_heal/2`, `scheduler.ex:1301-1314`); refused `:lease_lost` once the run had let go of it, as after its concluding write or its own count. A normal end, and a supervisor's `:shutdown`, count nothing. `FALSE`: a raise, an exit or a kill writes nothing and its lease runs out, as before HEAL-3's fix (and as a death no Scheduler saw still does) |
-| `RecoversRerunAsk` | mechanism | on a heal run's DOWN and every reconcile tick (`scheduler.ex:349-356`, `:320-334`) the Scheduler reads the heals watching on their first conclusion, decided rerun, stamped and with no outcome (`recover_rerun_asks/2`, `:1398-1413`) and, for each it does not leave alone, records the run since the stamp or asks for the rerun (`recover_rerun_ask/3`, `:1418-1438`), through the heal run's own record (`HealRun.settle_rerun/3`); `FALSE`: nothing does, as before HEAL-1's fix |
-| `LeavesLiveHealAlone` | mechanism | the recovery leaves alone the heal of any heal run it tracks, the live ones adopted just before (`Enum.reject(&(&1.id in held))`, `scheduler.ex:1406`); `FALSE`: it acts whatever its slot holds |
-| `ReadsRunSinceStamp` | mechanism | before it asks, the recovery reads the job's latest run and records one created at or after `rerun_at` as started, with no ask (`run_since_stamp/2`, `scheduler.ex:1461-1472`); `FALSE`: it asks regardless |
-| `BoundsRecoveredAsk` | mechanism | a recovered rerun whose `rerun_at` is past the run freshness window is recorded `unanswered`, with no ask, and the heal keeps watching (`ask_unless_late/3`, `scheduler.ex:1446-1458`, through `too_late?/3`, `:761-764`, the test the due scan's `stale?/3` and the retry's `stale_retry?/3` read too); `FALSE`: the recovery asks however late it comes |
+| `CountsAbnormalEnds` | mechanism | at a heal run's abnormal DOWN, before its claim and its recovery, the Scheduler counts the attempt that run was making, through the same `attempt/3` (`count_heal_run_end/4`, `scheduler.ex:1344-1351`, -> `HealRun.count_ended_run/3`, `heal_run.ex:1201-1218`), under the lease that run held: the claimed row's token, or for an adopted run the one read at adoption (`adopted_heal/2`, `scheduler.ex:1323-1336`); refused `:lease_lost` once the run had let go of it, as after its concluding write or its own count. A normal end, and a supervisor's `:shutdown`, count nothing. `FALSE`: a raise, an exit or a kill writes nothing and its lease runs out, as before HEAL-3's fix (and as a death no Scheduler saw still does) |
+| `RecoversRerunAsk` | mechanism | on a heal run's DOWN and every reconcile tick (`scheduler.ex:362-369`, `:333-347`) the Scheduler reads the heals watching on their first conclusion, decided rerun, stamped and with no outcome (`recover_rerun_asks/2`, `:1420-1436`) and, for each it does not leave alone, records the run since the stamp or asks for the rerun (`recover_rerun_ask/3`, `:1441-1461`), through the heal run's own record (`HealRun.settle_rerun/3`); `FALSE`: nothing does, as before HEAL-1's fix |
+| `LeavesLiveHealAlone` | mechanism | the recovery leaves alone the heal of any heal run it tracks, the live ones adopted just before (`Enum.reject(&(&1.id in held))`, `scheduler.ex:1429`); `FALSE`: it acts whatever its slot holds |
+| `ReadsRunSinceStamp` | mechanism | before it asks, the recovery reads the job's latest run and records one created at or after `rerun_at` as started, with no ask (`run_since_stamp/2`, `scheduler.ex:1484-1495`); `FALSE`: it asks regardless |
+| `BoundsRecoveredAsk` | mechanism | a recovered rerun whose `rerun_at` is past the run freshness window is recorded `unanswered`, with no ask, and the heal keeps watching (`ask_unless_late/3`, `scheduler.ex:1469-1481`, through `too_late?/3`, `:782-786`, the test the due scan's `stale?/3` and the retry's `stale_retry?/3` read too); `FALSE`: the recovery asks however late it comes |
 | `ReadsBeforeSend` | mechanism | before each send, the app's row and its card each, the heal run reads its heal (`held/1`, `heal_run.ex:580-586`, from `send_each/4`, `:561-571`: `{:get, id}`, the lease token and the state compared as `write_if_held/4`'s `WHERE` does), and one that is no longer its own (closed by a clean run, or held by a later claim) ends the attempt unsent: no send, no delivered mark, no history row, no rerun, and no attempt counted (`unsent/2`, as a write refused `:lease_lost`); `FALSE`: the send follows whatever the read found, HEAL-2 as it was (check 43) |
 | `FollowsUp` | mechanism | a concluding write that finds the lease lost after a confirmed send (in the app, also the read before the card, or the count of an attempt whose card was not sent, finding it lost after the row went out, `card_stopped/4`, `heal_run.ex:518-529`; a mark the store itself refused takes the same path, not modelled) reads the heal (`overtaken/4`, `:737-750`, the one place that decides what follows): one found closed, whatever its outcome, keeps the message's history row (`sent_text/2`, `record_history/3`), and one a clean run closed healed then gets one line, once, saying what that close proved, to the inbox the heal holds, under `job_heal:<id>:recovered`, one attempt and no ladder (`after_close/4`, `follow_up/4`, `send_follow_up/4`, `:807-812`, `:834-845`, `:861-877`); `FALSE`: the run ends at the lost lease, HEAL-2 as it was (check 44) |
 
@@ -397,7 +397,7 @@ What each rule rests on, read against the code:
 infinitely often) also hold over check 11's scene, but are not checks: no
 switch of the spec breaks either. A run ends because each of its steps is
 fair and ends within its bound; the slot frees because the heal run's DOWN
-pops it (`scheduler.ex:349-356`), which the spec does not switch.
+pops it (`scheduler.ex:362-369`), which the spec does not switch.
 `EventuallyDone` covers both: it needs every run gone and told.
 
 Witnesses: `16_witness_adopted_survivor` (a heal run outlives a Scheduler
@@ -464,11 +464,11 @@ takes it for the message it follows.
      (`settle_job_run_in_tx/3`, `repo.ex:9003-9015`, then
      `JobHealsSql.settle/5`, `job_heals_sql.ex:420-433`, `take_failure/5`,
      `:918-925`, `open/5`, `:1011-1042`): the heal opens.
-  3. `SchedClaim`: the runner's DOWN (`scheduler.ex:343-367`) calls
-     `start_heal_run/2` (`:1236-1244`); nothing to adopt, the slot empty,
-     `claim_heal_run/2` (`:1269-1283`) takes the heal under token 1
+  3. `SchedClaim`: the runner's DOWN (`scheduler.ex:356-380`) calls
+     `start_heal_run/2` (`:1258-1266`); nothing to adopt, the slot empty,
+     `claim_heal_run/2` (`:1291-1305`) takes the heal under token 1
      (`claim/3`, `take_lease/4`, `job_heals_sql.ex:1105-1137`).
-  4. `StartRun`: `start_claimed_heal/2` (`scheduler.ex:1292-1324`) starts the
+  4. `StartRun`: `start_claimed_heal/2` (`scheduler.ex:1314-1346`) starts the
      heal run and monitors it.
   5. `Prepare`: the inbox, the diagnosis's decision `rerun`
      (`carry_out/4`'s last clause, `record/3`, `heal_run.ex:340`,
@@ -489,7 +489,7 @@ takes it for the message it follows.
      itself ran past 5 s: `job_heals_call/2` passes no `on_timeout`, so the
      call exits the run (`repo.ex:5394-5403`), and the write, already in the
      Repo's mailbox, lands after it with the same result.
-  9. `SchedDown`: the heal run's DOWN (`scheduler.ex:327-337`) frees the
+  9. `SchedDown`: the heal run's DOWN (`scheduler.ex:340-350`) frees the
      slot, and `start_heal_run/2` claims: `claim/3` takes an open heal or a
      diagnosing one whose lease ran out, never a watching one.
   10. Nothing more: `rerun_once/1` runs only inside a heal run, and no heal
@@ -511,22 +511,23 @@ takes it for the message it follows.
 - **Fix:** the order stays: the rerun's own settle must find the heal
   watching. The Scheduler recovers the ask from the record. On a heal run's
   DOWN and on every reconcile tick, just after `start_heal_run/2`, which
-  adopts the live heal runs (`scheduler.ex:349-356`, `:320-334`),
-  `recover_rerun_asks/2` (`:1397-1412`) reads the heals watching on their
+  adopts the live heal runs (`scheduler.ex:362-369`, `:333-347`),
+  `recover_rerun_asks/2` (`:1419-1435`) reads the heals watching on their
   first conclusion, decided rerun, stamped and with no outcome
   (`:unasked_reruns`, `unasked_reruns/1`, `job_heals_sql.ex:1303-1313`, at
   most 50 a pass), and leaves alone any a heal run it tracks holds
-  (`scheduler.ex:1405`). For each other, `recover_rerun_ask/3`
-  (`:1417-1437`) reads the job's latest run (`run_since_stamp/2`,
-  `:1460-1471`): one created at or after `rerun_at` is the run that started,
-  recorded with no ask. Otherwise `ask_unless_late/3` (`:1445-1457`) holds
+  (`scheduler.ex:1428`). For each other, `recover_rerun_ask/3`
+  (`:1440-1460`) reads the job's latest run (`run_since_stamp/2`,
+  `:1483-1494`): one created at or after `rerun_at` is the run that started,
+  recorded with no ask. Otherwise `ask_unless_late/3` (`:1468-1480`) holds
   the ask to what a run of the Scheduler's own is held to. A stamp further
-  back than the run freshness window (`too_late?/3`, `:761-764`, the one
-  test a stale due run and a stale retry read too) is recorded `unanswered`
+  back than the run freshness window when the Scheduler began the watch it
+  is on (`too_late?/3`, `:782-786`, the one test a stale due run and a stale
+  retry read too; `note_pass/2` keeps the instant) is recorded `unanswered`
   with no ask, and the heal watches the job's next run. With no free run
   slot (`at_capacity?/1`) the heal is left for the next pass, so a pass asks
   for at most as many reruns as the run ceiling has free slots. Then
-  `ask_rerun/3` (`:1477-1493`) asks as the heal run does, the cue rule and
+  `ask_rerun/3` (`:1500-1516`) asks as the heal run does, the cue rule and
   then the Scheduler's own `manual_run/3`; a check the store could not
   answer leaves the heal for the next pass, and only a refusal
   (`Registry.run_now_refused?/1`, `registry.ex:124-126`) is recorded. Every
@@ -786,7 +787,7 @@ takes it for the message it follows.
      again once its lease runs out". Or a raise does the same. Nothing is
      written: the heal stays diagnosing under token 1, its attempts as they
      were.
-  6. `SchedDown`: the heal run's DOWN (`scheduler.ex:327-337`); its pass
+  6. `SchedDown`: the heal run's DOWN (`scheduler.ex:340-350`); its pass
      finds the lease still held and claims nothing.
   7. `LeaseRunsOut`: 300 s pass.
   8. `SchedClaim`: `claim/3` takes the diagnosing heal whose lease ran out
@@ -828,13 +829,13 @@ takes it for the message it follows.
   - **The Scheduler, for a heal run that ends abnormally** (a raise, a Repo
     call past its bound or another exit, a kill; the heal run rescues
     none). At that run's DOWN, before the claim and the recovery that follow
-    (`scheduler.ex:349-356`), `count_heal_run_end/4` (`:1322-1329`) ->
+    (`scheduler.ex:362-369`), `count_heal_run_end/4` (`:1344-1351`) ->
     `HealRun.count_ended_run/3` (`heal_run.ex:934-951`) makes the same
     count, as `{:heal_run_ended, kind}`: the end by its kind, never its
     words. It is written under the lease that run held. The Scheduler has
     that lease from the row it claimed; for a run it adopted after its own
     restart it reads the heal's row (`adopted_heal/2`,
-    `scheduler.ex:1301-1314`), and a read that fails leaves that run's end
+    `scheduler.ex:1323-1336`), and a read that fails leaves that run's end
     uncounted and its lease to run out, as before the fix. The write is
     guarded on the lease, so a run that had concluded, had counted its own
     attempt or had lost its lease counts nothing; a normal end and a
@@ -1047,8 +1048,9 @@ unless said otherwise:
 - A store error on the recovery's reads or on its record, a cue check the
   store could not answer, and a pass with no free run slot: the recovery
   logs it and leaves the heal for the next pass, a stutter here. A heal so
-  left for longer than the run freshness window is then recorded
-  `unanswered`. The bounded read (50 heals a pass, the oldest stamp first)
+  left while the Scheduler keeps looking is asked for whenever a pass can;
+  one left when the engine then goes away past the run freshness window is
+  recorded `unanswered`. The bounded read (50 heals a pass, the oldest stamp first)
   is one heal here.
 - An adopted heal run whose lease the Scheduler could not read: its abnormal
   end is not counted and its lease runs out, as a death no Scheduler saw
