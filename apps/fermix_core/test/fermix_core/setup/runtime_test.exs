@@ -1000,7 +1000,6 @@ defmodule FermixCore.Setup.RuntimeTest do
         realtime_enabled: true,
         realtime_voice: "marin",
         realtime_max_session_minutes: 20,
-        realtime_max_cost_cents: 35,
         realtime_persist_transcripts: true
       ]
 
@@ -1012,7 +1011,6 @@ defmodule FermixCore.Setup.RuntimeTest do
       assert Keyword.get(answers, :realtime_enabled) == true
       assert Keyword.get(answers, :realtime_voice) == "marin"
       assert Keyword.get(answers, :realtime_max_session_minutes) == 20
-      assert Keyword.get(answers, :realtime_max_cost_cents) == 35
       assert Keyword.get(answers, :realtime_persist_transcripts) == true
     end
 
@@ -1667,7 +1665,7 @@ defmodule FermixCore.Setup.RuntimeTest do
       assert Enum.any?(labels, &String.starts_with?(&1, "Enable local voice companion"))
       assert Enum.any?(labels, &String.starts_with?(&1, "Realtime voice"))
       assert Enum.any?(labels, &String.starts_with?(&1, "Realtime max session minutes"))
-      assert Enum.any?(labels, &String.starts_with?(&1, "Realtime max estimated cost cents"))
+      refute Enum.any?(labels, &String.contains?(&1, "cost"))
       refute Enum.any?(labels, &String.starts_with?(&1, "Realtime tool policy"))
 
       assert {:ok, snapshot} = ConfigStore.load_runtime_config()

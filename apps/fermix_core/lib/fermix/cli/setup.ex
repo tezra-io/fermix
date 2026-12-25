@@ -35,7 +35,6 @@ defmodule Fermix.CLI.Setup do
     realtime_model: :string,
     realtime_voice: :string,
     realtime_max_session_minutes: :integer,
-    realtime_max_cost_cents: :integer,
     realtime_persist_transcripts: :boolean,
     image_backend: :string,
     image_model: :string,

@@ -359,24 +359,6 @@ defmodule FermixCore.Realtime.GrokSessionServerTest do
       assert :sys.get_state(session).tasks.frame == nil
     end
 
-    # The rule is a billable item: one the budget cannot afford is not sent,
-    # and stays owed, so the next source on says it.
-    test "a rule the budget refused is said at the next chance", %{clock: clock} do
-      session = ready_session(clock)
-      ledger = :sys.get_state(session).ledger
-      :sys.replace_state(session, &%{&1 | ledger: %{ledger | ceiling_millicents: 0}})
-
-      :ok = SessionControl.sharing(session, :camera)
-      assert sharing_rules() == []
-      assert :sys.get_state(session).sharing_rule == :owed
-
-      :sys.replace_state(session, &%{&1 | ledger: ledger})
-      :ok = SessionControl.sharing(session, :screen)
-
-      assert [%{role: "system"}] = sharing_rules()
-      assert :sys.get_state(session).sharing_rule == :said
-    end
-
     # A crash report prints the session's state and the message it was
     # handling: a picture, either voice's audio and the key are their sizes.
     test "its printed status carries no picture, audio or key", %{clock: clock} do
@@ -693,18 +675,6 @@ defmodule FermixCore.Realtime.GrokSessionServerTest do
       assert String.starts_with?(response.instructions, call_instructions <> "\n\n")
       assert response.instructions =~ "The owner has just started this call. Now: "
       assert_received {:realtime, %{type: "call_ready"}}
-    end
-
-    test "a call whose budget is already spent is not greeted", %{clock: clock} do
-      Process.flag(:trap_exit, true)
-      session = start_session(clock: clock, config: grok_config(cost_cents: 1))
-      :ok = SessionControl.call_start(session)
-      # Ten connected seconds cost more than the cent the call may spend.
-      Agent.update(clock, fn _ms -> 10_000 end)
-      configure(session)
-
-      refute Enum.any?(FakeXAI.events(), &(&1.type == "conversation.item.create"))
-      assert continuations() == []
     end
 
     test "the owner speaking over the greeting cuts it, as over any reply", %{clock: clock} do
@@ -1527,16 +1497,16 @@ defmodule FermixCore.Realtime.GrokSessionServerTest do
       assert_receive {:EXIT, ^session, {:shutdown, :provider_disconnected}}
     end
 
-    test "the budget ends a silent call at its own deadline", %{clock: clock} do
-      Process.flag(:trap_exit, true)
-      session = start_session(clock: clock, config: grok_config(cost_cents: 8))
-      ready(session)
-      Agent.update(clock, &(&1 + 60_000))
+    # Two hours at $0.08 a minute, with nothing but the clock running.
+    test "no amount of spend ends a call, and all of it is counted", %{clock: clock} do
+      session = ready_session(clock, config: grok_config(cost_cents: 1, minutes: 240))
+      Agent.update(clock, &(&1 + 119 * 60_000))
 
-      send(session, :ceiling)
+      send(session, :usage_tick)
 
-      assert_receive {:realtime, %{type: "error", kind: "cost_limit"}}
-      assert_receive {:EXIT, ^session, {:shutdown, :cost_limit}}
+      assert_receive {:realtime, %{type: "usage", status: "live", voice_cost_cents: 952.0}}
+      assert :sys.get_state(session).closing? == false
+      refute_received {:realtime, %{type: "error"}}
     end
 
     test "a configured duration past Grok's 120 minutes is capped", %{clock: clock} do
@@ -1588,7 +1558,7 @@ defmodule FermixCore.Realtime.GrokSessionServerTest do
       model: "grok-voice-3.0",
       voice: "eve",
       max_session_minutes: Keyword.get(opts, :minutes, 15),
-      max_estimated_cost_cents_per_session: Keyword.get(opts, :cost_cents, 100),
+      max_estimated_cost_cents_per_session: Keyword.get(opts, :cost_cents),
       conversation: Keyword.get(opts, :conversation)
     )
   end

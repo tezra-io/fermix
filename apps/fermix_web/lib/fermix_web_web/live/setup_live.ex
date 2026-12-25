@@ -154,7 +154,6 @@ defmodule FermixWebWeb.SetupLive do
     :realtime_reasoning_effort,
     :realtime_voice,
     :realtime_max_session_minutes,
-    :realtime_max_cost_cents,
     :realtime_persist_transcripts
   ]
   @channel_restart_keys [
@@ -438,7 +437,6 @@ defmodule FermixWebWeb.SetupLive do
       |> realtime_model_answers(params, socket.assigns.realtime_form)
       |> maybe_put_string(:realtime_voice, params["voice"])
       |> maybe_put_string(:realtime_max_session_minutes, params["max_session_minutes"])
-      |> maybe_put_string(:realtime_max_cost_cents, params["max_cost_cents"])
       |> maybe_put_string(:realtime_persist_transcripts, params["persist_transcripts"])
 
     {:noreply,
@@ -2091,7 +2089,6 @@ defmodule FermixWebWeb.SetupLive do
       models: realtime_model_options(),
       reasoning_efforts: RealtimeConfig.valid_reasoning_efforts(),
       max_session_minutes: config.max_session_minutes,
-      max_cost_cents: config.max_estimated_cost_cents_per_session,
       persist_transcripts: config.persist_transcripts?,
       api_keys_set: %{
         "openai" => provider_api_key_set?(snapshot, :openai),
@@ -2111,8 +2108,7 @@ defmodule FermixWebWeb.SetupLive do
       enabled: Map.get(params, "enabled", to_string(form.enabled)) == "true",
       persist_transcripts:
         Map.get(params, "persist_transcripts", to_string(form.persist_transcripts)) == "true",
-      max_session_minutes: Map.get(params, "max_session_minutes", form.max_session_minutes),
-      max_cost_cents: Map.get(params, "max_cost_cents", form.max_cost_cents)
+      max_session_minutes: Map.get(params, "max_session_minutes", form.max_session_minutes)
     })
     |> Map.merge(
       realtime_model_scope(

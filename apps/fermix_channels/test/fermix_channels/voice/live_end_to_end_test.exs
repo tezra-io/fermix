@@ -1390,7 +1390,6 @@ defmodule FermixChannels.Voice.LiveEndToEndTest do
         model: "gpt-live-1",
         voice: "marin",
         max_session_minutes: 15,
-        max_estimated_cost_cents_per_session: 100,
         persist_transcripts: false
       ] ++ extra
     )

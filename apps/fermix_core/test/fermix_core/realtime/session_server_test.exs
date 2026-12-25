@@ -833,10 +833,9 @@ defmodule FermixCore.Realtime.SessionServerTest do
   end
 
   # An open microphone streams silence continuously, and metering it as
-  # conversational input inflated the estimate the cost ceiling is measured
-  # against — a quiet call could be torn down for audio nobody was billed for.
-  # VAD-filtered silence is not billed upstream, so the estimate must not count
-  # it. The chunks still go out: the provider's own VAD needs the quiet to find
+  # conversational input would report a quiet call as costing what nobody was
+  # billed for. VAD-filtered silence is not billed upstream, so the estimate
+  # must not count it. The chunks still go out: the provider's own VAD needs the quiet to find
   # where speech begins.
   test "audio before the provider reports speech is sent but never estimated", %{server: server} do
     assert :ok = SessionServer.call_start(server)
@@ -874,9 +873,9 @@ defmodule FermixCore.Realtime.SessionServerTest do
     assert SessionServer.usage(server).estimated.input_audio_ms == 100
   end
 
-  # Gating the estimate on speech must not disarm it: the estimate is what ends a
-  # long call the provider has not reported usage for yet.
-  test "the cost ceiling still fires from estimated speech audio" do
+  # A call has no money limit: what it costs is counted, never a reason to end
+  # it. The key in the config is what an earlier engine's file still holds.
+  test "no amount of spend ends a call, and all of it is counted" do
     {:ok, server} =
       SessionServer.start_link(
         companion: self(),
@@ -893,14 +892,45 @@ defmodule FermixCore.Realtime.SessionServerTest do
     Process.unlink(server)
     ref = Process.monitor(server)
     assert :ok = SessionServer.call_start(server)
+    assert :ok = SessionServer.handle_provider_event(server, {:session_updated, %{}})
     assert :ok = SessionServer.handle_provider_event(server, {:input_audio_speech_started, %{}})
 
-    # 25 s of PCM16 @ 48 bytes/ms: 250 input-audio tokens (0.8 cents) plus 25 s
-    # of whisper-1 transcription (0.25 cents), past the 1-cent ceiling.
+    # 25 s of speech, then a response of 64 dollars.
     SessionServer.audio_chunk(server, :binary.copy(<<0>>, 48 * 25_000))
 
-    assert_receive {:realtime, %{type: "usage", status: "limit_reached"}}
-    assert_receive {:DOWN, ^ref, :process, ^server, {:shutdown, :cost_limit}}
+    :ok =
+      SessionServer.handle_provider_event(
+        server,
+        {:response_done,
+         %{
+           "id" => "resp_1",
+           "usage" => %{"output_token_details" => %{"audio_tokens" => 1_000_000}}
+         }}
+      )
+
+    SessionServer.audio_chunk(server, <<0, 0, 0, 0>>)
+
+    usage = SessionServer.usage(server)
+    assert_in_delta usage.reported.cost_cents, 6_400.0, 0.01
+    assert usage.estimated.cost_cents > 0
+    refute_received {:DOWN, ^ref, :process, ^server, _reason}
+    refute_received {:realtime, %{type: "error"}}
+    GenServer.stop(server)
+  end
+
+  # OpenAI can leave a socket open and never answer its `session.update`. No
+  # error, no drop: nothing else would end that call.
+  test "a call OpenAI never confirms has its time limit too", %{server: server} do
+    Process.unlink(server)
+    ref = Process.monitor(server)
+    assert :ok = SessionServer.call_start(server)
+
+    state = :sys.get_state(server)
+    refute state.provider_ready?
+    assert is_integer(Process.read_timer(state.max_session_timer))
+
+    send(server, :max_session_duration)
+    assert_receive {:DOWN, ^ref, :process, ^server, {:shutdown, :max_session_duration}}
   end
 
   test "audio_chunk keeps streaming while the assistant is responding", %{server: server} do
@@ -1003,45 +1033,21 @@ defmodule FermixCore.Realtime.SessionServerTest do
   # a session alive with no provider — and because both reconnect clauses are
   # guarded on the fields that teardown nils, every later disconnect was swallowed
   # and the call streamed audio into a void until the operator gave up.
-  # THE regression test for the live freeze (2026-07-25): the cost ceiling tore the
+  # THE regression test for the live freeze (2026-07-25): a terminal reason tore the
   # provider connection down and RETURNED STATE, leaving the session alive with no
   # provider. Both reconnect clauses are guarded on the fields that teardown nils,
   # so every later signal was swallowed and the call streamed audio into a void for
   # 43 seconds while the companion sat frozen. A terminal reason must END the call.
-  test "a cost-limit teardown ends the process, it does not leave a live session" do
-    {:ok, server} =
-      SessionServer.start_link(
-        companion: self(),
-        endpoint: :desktop,
-        call_lease: CallLeases.own!(),
-        config: Config.normalize(enabled: true, max_estimated_cost_cents_per_session: 1),
-        openai_client: FakeOpenAIClient,
-        api_key: "sk-test",
-        safety_identifier: "safe-id",
-        capabilities: [],
-        prompt_loader: fn _opts -> {:ok, %{messages: [], parts: [], accounting: []}} end
-      )
-
+  test "the time limit ends the process, it does not leave a live session", %{server: server} do
     Process.unlink(server)
     ref = Process.monitor(server)
     assert :ok = SessionServer.call_start(server)
+    assert :ok = SessionServer.handle_provider_event(server, {:session_updated, %{}})
 
-    # One response whose reported usage blows through the 1-cent ceiling.
-    :ok =
-      SessionServer.handle_provider_event(
-        server,
-        {:response_done,
-         %{
-           "id" => "resp_1",
-           "usage" => %{"output_token_details" => %{"audio_tokens" => 1_000_000}}
-         }}
-      )
+    send(server, :max_session_duration)
 
-    # The next audio chunk is what notices; it must end the call, not be discarded.
-    SessionServer.audio_chunk(server, <<0, 0, 0, 0>>)
-
-    assert_receive {:realtime, %{type: "usage", status: "limit_reached"}}
-    assert_receive {:DOWN, ^ref, :process, ^server, {:shutdown, :cost_limit}}
+    assert_receive {:realtime, %{type: "error", reason: "max_session_duration"}}
+    assert_receive {:DOWN, ^ref, :process, ^server, {:shutdown, :max_session_duration}}
   end
 
   # The invariant, not one bug: `openai_pid == nil` is legal ONLY inside the
@@ -1555,6 +1561,30 @@ defmodule FermixCore.Realtime.SessionServerTest do
       assert event.type == "session.update"
 
       GenServer.stop(server)
+    end
+
+    # The time limit is the one limit on a call, so it is the call's, never the
+    # connection's: a fresh one at each reconnect let a call on a poor network
+    # run on for as long as it kept dropping.
+    test "a reconnect does not give the call a new time limit" do
+      server = start_reconnecting_server([10, 10, 10])
+      assert :ok = SessionServer.call_start(server)
+      assert_receive {:start_link_called, _opts}
+      timer = :sys.get_state(server).max_session_timer
+      assert Process.read_timer(timer) <= 900_000
+
+      assert :ok = SessionServer.handle_provider_event(server, {:session_updated, %{}})
+      assert :sys.get_state(server).max_session_timer == timer
+
+      :ok = RealtimeSocket.finish_close(SessionServer.openai_pid(server), {:remote, :closed})
+      assert_receive {:realtime, %{type: "state", state: "reconnecting"}}
+      assert_receive {:start_link_called, _opts}
+      assert Process.read_timer(timer), "the limit runs on while the call reconnects"
+
+      assert :ok = SessionServer.handle_provider_event(server, {:session_updated, %{}})
+      assert_receive {:realtime, %{type: "state", state: "listening"}}
+      assert :sys.get_state(server).max_session_timer == timer
+      assert Process.read_timer(timer)
     end
 
     # `speech_active?` mirrors the OLD provider session's VAD. The reconnect

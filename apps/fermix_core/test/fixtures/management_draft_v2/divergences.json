@@ -4001,6 +4001,12 @@
       "field": "rows:trace_retention_keep_all",
       "kind": "engine_only",
       "why": "Trace keeps 14 days and at most 1 GiB unless the owner switches that off, so the switch that keeps every trace gets a Traces section of its own in the memory pane, after Memory. The draft predates it; it is an ordinary toggle row the pane renders through the descriptor form with no Swift work."
+    },
+    {
+      "method": "settings.get:realtime",
+      "field": "rows:realtime_max_cost_cents",
+      "kind": "draft_only",
+      "why": "The limit on what one call may cost is gone (M126): a call's length is its one limit, and what it cost is still counted. The app draws the rows it is sent, so the row leaves the pane with no Swift work."
     }
   ]
 }

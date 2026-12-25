@@ -44,7 +44,6 @@ defmodule FermixCore.Setup.Runtime do
                    :realtime_model,
                    :realtime_voice,
                    :realtime_max_session_minutes,
-                   :realtime_max_cost_cents,
                    :realtime_persist_transcripts,
                    :image_backend,
                    :image_model,
@@ -607,7 +606,6 @@ defmodule FermixCore.Setup.Runtime do
        when key in [
               :realtime_voice,
               :realtime_max_session_minutes,
-              :realtime_max_cost_cents,
               :realtime_persist_transcripts
             ] do
     realtime_enabled_answer(answers) == false

@@ -100,13 +100,13 @@ defmodule Fermix.CLI.SettingsCommand.RenderTest do
 
     test "a number row in cents says so" do
       realtime = %{
-        "id" => "realtime",
-        "title" => "Voice",
+        "id" => "orchard",
+        "title" => "Orchard",
         "rows" => [
           row(%{
-            "key" => "realtime_max_cost_cents",
+            "key" => "orchard_budget_cents",
             "kind" => "number",
-            "label" => "Stop a conversation at",
+            "label" => "Stop picking at",
             "format" => "currency_cents",
             "min" => 1,
             "value" => 50
@@ -115,7 +115,7 @@ defmodule Fermix.CLI.SettingsCommand.RenderTest do
       }
 
       assert text(Render.section(realtime, false)) =~
-               "realtime_max_cost_cents  Stop a conversation at: 50 cents  [number >= 1]\n"
+               "orchard_budget_cents  Stop picking at: 50 cents  [number >= 1]\n"
     end
 
     test "a secret row shows only its presence and the command that changes it" do

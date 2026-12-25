@@ -200,7 +200,7 @@ defmodule FermixCore.Realtime.LiveTelemetryTest do
         backend_turns: 2,
         accounting_complete: 1
       },
-      :cost_limit
+      :max_session_duration
     )
 
     assert_receive {:vl, [:fermix, :voice_live, :call_stop], measurements, meta}
@@ -212,7 +212,7 @@ defmodule FermixCore.Realtime.LiveTelemetryTest do
              accounting_complete: 1
            }
 
-    assert meta.reason == "cost_limit"
+    assert meta.reason == "max_session_duration"
     assert meta.session_id == "voice_live:7"
   end
 

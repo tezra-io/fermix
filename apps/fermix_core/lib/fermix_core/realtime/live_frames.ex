@@ -171,18 +171,13 @@ defmodule FermixCore.Realtime.LiveFrames do
   defp detached(true, "running"), do: true
 
   @doc """
-  The call's spend, from `LiveLedger.usage_payload/1`.
-
-  `status` overrides the ledger's own `"live"` for the one frame that reports a
-  ceiling kill, so the companion can tell a routine update from the reason the
-  call is ending.
+  The call's spend, from `LiveLedger.usage_payload/1` or `GrokLedger.usage_payload/1`.
   """
-  @spec usage(String.t(), map(), String.t() | nil) :: map()
-  def usage(call_uuid, payload, status \\ nil) when is_binary(call_uuid) and is_map(payload) do
+  @spec usage(String.t(), map()) :: map()
+  def usage(call_uuid, payload) when is_binary(call_uuid) and is_map(payload) do
     payload
     |> Map.put(:type, "usage")
     |> Map.put(:call_uuid, call_uuid)
-    |> put_status(status)
   end
 
   @doc """
@@ -223,16 +218,12 @@ defmodule FermixCore.Realtime.LiveFrames do
   @spec error_kind(term()) :: String.t() | nil
   def error_kind(:voice_bridge_unavailable), do: "bridge_unavailable"
   def error_kind(:bridge_unavailable), do: "bridge_unavailable"
-  def error_kind(:cost_limit), do: "cost_limit"
   def error_kind(:session_expired), do: "session_expired"
   def error_kind(:close_timeout), do: "close_timeout"
   def error_kind(:max_session_duration), do: "max_session_duration"
   def error_kind(:provider_disconnected), do: "provider_disconnected"
   def error_kind(:provider_refused), do: "provider_refused"
   def error_kind(_reason), do: nil
-
-  defp put_status(payload, nil), do: payload
-  defp put_status(payload, status) when is_binary(status), do: Map.put(payload, :status, status)
 
   defp compact(frame) do
     Enum.reduce(frame, %{}, fn

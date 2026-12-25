@@ -748,10 +748,10 @@ defmodule FermixOpik.Aggregation do
           device_id: Map.get(meta, :device_id),
           model: Map.get(meta, :model),
           voice: Map.get(meta, :voice),
-          # WHY the call ended (call_stop / cost_limit / max_session_duration /
+          # WHY the call ended (call_stop / max_session_duration /
           # provider_disconnected). Without it a teardown was indistinguishable
-          # from a normal hang-up in the trace, which is what let a cost-ceiling
-          # kill masquerade as the operator ending the call.
+          # from a normal hang-up in the trace, which is what let a call Fermix
+          # ended masquerade as the operator ending it.
           reason: Map.get(meta, :reason),
           input_audio_ms: Map.get(meas, :input_audio_ms),
           input_audio_tokens: Map.get(meas, :input_audio_tokens),
@@ -875,7 +875,7 @@ defmodule FermixOpik.Aggregation do
           # or webrtc for a 1.2 call whose voice sees; absent on Grok.
           connection: Map.get(meta, :connection),
           provider_session_id: Map.get(meta, :provider_session_id),
-          # WHY the call ended (call_stop / cost_limit / max_session_duration /
+          # WHY the call ended (call_stop / max_session_duration /
           # provider_disconnected / session_expired).
           reason: Map.get(meta, :reason),
           voice_seconds: Map.get(meas, :voice_seconds),

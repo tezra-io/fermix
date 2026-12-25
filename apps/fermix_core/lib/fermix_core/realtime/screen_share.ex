@@ -140,7 +140,7 @@ defmodule FermixCore.Realtime.ScreenShare do
   def stopped_text(:requested), do: "Screen sharing stopped."
 
   def stopped_text(:cost),
-    do: "Screen sharing stopped: it reached its share of this call's budget."
+    do: "Screen sharing stopped: it reached the most that watching may cost in one call."
 
   def stopped_text({:capture_wedged, _detail}) do
     "Screen sharing stopped: the screen-capture backend is not responding. " <>

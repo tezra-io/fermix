@@ -617,7 +617,6 @@ defmodule FermixCore.Management.SettingsTest do
                "realtime_screen_share",
                "openai_api_key",
                "realtime_max_session_minutes",
-               "realtime_max_cost_cents",
                "realtime_persist_transcripts"
              ]
 
@@ -684,7 +683,6 @@ defmodule FermixCore.Management.SettingsTest do
                "realtime_screen_share",
                "openai_api_key",
                "realtime_max_session_minutes",
-               "realtime_max_cost_cents",
                "realtime_persist_transcripts"
              ]
 
@@ -883,7 +881,6 @@ defmodule FermixCore.Management.SettingsTest do
                "realtime_screen_share",
                "xai_api_key",
                "realtime_max_session_minutes",
-               "realtime_max_cost_cents",
                "realtime_persist_transcripts"
              ]
 
@@ -1082,7 +1079,7 @@ defmodule FermixCore.Management.SettingsTest do
 
     # M70 §06: a model of another provider moves the provider with the engine,
     # resets a voice the new engine does not ship, turns off the screen sharing
-    # Grok cannot do, and keeps the conversation, budget and transcript choices.
+    # Grok cannot do, and keeps the conversation, time limit and transcript choices.
     # Each change the operator did not type is named.
     test "Live to Grok to Realtime moves provider and voice, and says so",
          %{home: home} do
@@ -1093,7 +1090,6 @@ defmodule FermixCore.Management.SettingsTest do
         voice: "beacon",
         conversation: "private",
         max_session_minutes: 30,
-        max_estimated_cost_cents_per_session: 250,
         persist_transcripts: true
       )
 
@@ -1111,7 +1107,6 @@ defmodule FermixCore.Management.SettingsTest do
 
       assert Keyword.get(realtime, :conversation) == "private"
       assert Keyword.get(realtime, :max_session_minutes) == 30
-      assert Keyword.get(realtime, :max_estimated_cost_cents_per_session) == 250
       assert Keyword.get(realtime, :persist_transcripts) == true
 
       assert Enum.sort(grok["applied"]) == ["realtime_engine", "realtime_model", "realtime_voice"]

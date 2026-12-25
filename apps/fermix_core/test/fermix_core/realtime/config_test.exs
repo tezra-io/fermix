@@ -17,7 +17,7 @@ defmodule FermixCore.Realtime.ConfigTest do
     assert config.output_audio_format == "pcm16"
     assert config.max_chunk_bytes == 16_384
     assert config.max_session_minutes == 15
-    assert config.max_estimated_cost_cents_per_session == 100
+    refute Map.has_key?(config, :max_estimated_cost_cents_per_session)
     assert config.persist_transcripts? == false
     assert config.persist_audio? == false
     assert config.transcription_model == "whisper-1"
@@ -30,7 +30,6 @@ defmodule FermixCore.Realtime.ConfigTest do
         enabled: true,
         voice: "cedar",
         max_session_minutes: 20,
-        max_estimated_cost_cents_per_session: 35,
         persist_transcripts: true
       )
 
@@ -42,10 +41,27 @@ defmodule FermixCore.Realtime.ConfigTest do
              reasoning_effort: "low",
              voice: "cedar",
              max_session_minutes: 20,
-             max_estimated_cost_cents_per_session: 35,
              screen_share: true,
              persist_transcripts: true
            ]
+  end
+
+  # A call has no money limit any more. The key stays in every config.toml an
+  # earlier engine wrote, so it is read past, whatever it holds, and named.
+  test "the retired money limit is accepted, dropped and named, for every engine" do
+    for engine <- Config.valid_engines(), value <- [35, "35", 0, "none"] do
+      table = %{"engine" => engine, "max_estimated_cost_cents_per_session" => value}
+      kept = table |> Config.normalize() |> Config.to_keyword()
+
+      assert kept == [engine: engine] |> Config.normalize() |> Config.to_keyword()
+      assert [notice] = Config.retired_notices(table)
+      assert notice =~ "[fermix_core.realtime] max_estimated_cost_cents_per_session is retired"
+    end
+
+    assert Config.retired_keys() == [:max_estimated_cost_cents_per_session]
+    assert "max_estimated_cost_cents_per_session" in Config.config_keys()
+    assert Config.retired_notices(nil) == []
+    assert Config.retired_notices(%{"max_session_minutes" => 20}) == []
   end
 
   test "accepts custom transcription_model and max_response_output_tokens" do
@@ -589,7 +605,6 @@ defmodule FermixCore.Realtime.ConfigTest do
                model: "grok-voice-3.0",
                voice: "rex",
                max_session_minutes: 15,
-               max_estimated_cost_cents_per_session: 100,
                screen_share: true,
                persist_transcripts: false,
                camera_share: true

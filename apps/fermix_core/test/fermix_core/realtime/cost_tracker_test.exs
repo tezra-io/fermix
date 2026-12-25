@@ -19,26 +19,6 @@ defmodule FermixCore.Realtime.CostTrackerTest do
     assert tracker.estimated.input_audio_ms == 60_000
   end
 
-  test "enforces cost cap against max estimated or reported cost" do
-    config = Config.normalize(max_estimated_cost_cents_per_session: 25)
-
-    estimated =
-      config
-      |> CostTracker.new()
-      |> CostTracker.put_estimated_cost_cents(30.0)
-
-    # 500_000 audio output tokens at $64/1M = $32 = 3_200 cents
-    reported =
-      config
-      |> CostTracker.new()
-      |> CostTracker.add_reported_usage("resp_1", %{
-        "output_token_details" => %{"audio_tokens" => 500_000}
-      })
-
-    assert {:stop, :cost_limit} = CostTracker.enforce_limits(estimated)
-    assert {:stop, :cost_limit} = CostTracker.enforce_limits(reported)
-  end
-
   test "add_reported_usage prices audio/text input/output and credits cached input" do
     tracker =
       []
@@ -73,16 +53,6 @@ defmodule FermixCore.Realtime.CostTrackerTest do
       |> CostTracker.add_reported_usage("resp_1", %{})
 
     assert tracker.reported.cost_cents == 0.0
-  end
-
-  test "does not enforce a local input audio duration cap" do
-    tracker =
-      [max_estimated_cost_cents_per_session: 10_000]
-      |> Config.normalize()
-      |> CostTracker.new()
-      |> CostTracker.add_input_audio_ms(60 * 60 * 1_000)
-
-    assert :ok = CostTracker.enforce_limits(tracker)
   end
 
   # The regression the screen feed depends on: a call has MANY responses, and the
@@ -163,19 +133,26 @@ defmodule FermixCore.Realtime.CostTrackerTest do
     assert_in_delta tracker.feed.cost_cents, one.feed.cost_cents * 2, 1.0e-9
   end
 
-  test "the feed stops at its share of the call budget, before the call does" do
-    # A tiny budget so a realistic number of frames crosses the feed's share
-    # while the call total stays under its own cap.
-    config = Config.normalize(max_estimated_cost_cents_per_session: 1)
+  # The one bound left on what a call may spend, and it stops the feed alone:
+  # 50 cents of pictures, whatever the call itself has cost.
+  test "the feed stops at 50 cents of its own frames, whatever the call has cost" do
+    spent =
+      []
+      |> Config.normalize()
+      |> CostTracker.new()
+      |> CostTracker.add_reported_usage("resp_1", %{
+        "output_token_details" => %{"audio_tokens" => 1_000_000}
+      })
 
-    tracker =
-      Enum.reduce(1..12, CostTracker.new(config), fn _n, tracker ->
-        CostTracker.add_feed_frame(tracker)
-      end)
+    refute CostTracker.feed_over_budget?(spent)
 
-    assert CostTracker.feed_over_budget?(tracker)
-    # ...and the CALL itself is still under its cap, so the voice session survives.
-    assert :ok = CostTracker.enforce_limits(tracker)
+    # 85 tokens at $5 a million are 0.0425 cents a frame.
+    under =
+      Enum.reduce(1..1_176, spent, fn _n, tracker -> CostTracker.add_feed_frame(tracker) end)
+
+    assert_in_delta under.feed.cost_cents, 49.98, 0.001
+    refute CostTracker.feed_over_budget?(under)
+    assert CostTracker.feed_over_budget?(CostTracker.add_feed_frame(under))
   end
 
   test "a model with no rates cannot ship" do
@@ -279,17 +256,16 @@ defmodule FermixCore.Realtime.CostTrackerTest do
 
   # Input transcription is a real, separately invoiced line that the estimate
   # ignored entirely, so no total here could be compared against an invoice.
-  test "transcription minutes accrue and count toward the ceiling" do
+  test "transcription minutes accrue as a line of their own" do
     tracker =
-      [max_estimated_cost_cents_per_session: 5]
+      []
       |> Config.normalize()
       |> CostTracker.new()
       |> CostTracker.add_transcription_ms(10 * 60_000)
 
-    # whisper-1 at $0.006/min: ten minutes = 6 cents, over a 5-cent ceiling
+    # whisper-1 at $0.006/min: ten minutes = 6 cents
     assert tracker.estimated.transcription_ms == 600_000
     assert_in_delta tracker.estimated.transcription_cost_cents, 6.0, 0.001
-    assert {:stop, :cost_limit} = CostTracker.enforce_limits(tracker)
   end
 
   test "the transcription line adds to the audio estimate rather than replacing it" do

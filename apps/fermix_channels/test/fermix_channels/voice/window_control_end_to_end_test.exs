@@ -463,7 +463,6 @@ defmodule FermixChannels.Voice.WindowControlEndToEndTest do
       model: "gpt-live-1",
       voice: "marin",
       max_session_minutes: 15,
-      max_estimated_cost_cents_per_session: 100,
       persist_transcripts: false,
       conversation: "private"
     )
@@ -516,7 +515,6 @@ defmodule FermixChannels.Voice.WindowControlEndToEndTest do
       model: "grok-voice-3.0",
       voice: "eve",
       max_session_minutes: 15,
-      max_estimated_cost_cents_per_session: 100,
       conversation: "private"
     )
   end

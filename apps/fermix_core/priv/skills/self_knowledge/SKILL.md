@@ -164,7 +164,7 @@ Deeper detail loads on demand with `skill_view(name: "self-knowledge", file: "<n
 - `channel_presentation` — inbound media coalescing and empty messages, then how replies land on chat surfaces: dialect rendering, the boundary-ladder splitter, message hygiene, draft-rotation and block streaming, the ephemeral 💭 stream, and the approval-prompt buttons.
 - `mobile` — the phone channel: availability, the management surface, pairing, device revocation, desktops paired by a move, reachability, remote reach, push, and troubleshooting.
 - `companion` — the Mac app's chat socket: trust, the shared timeline, delivery and cancel by client message id, history and search, scheduled delivery, and what it does not carry.
-- `voice` — the voice companion: turning it on, the three engines, key and cost limits, which conversation a call's tasks run in, the app connection, access-sensitive commands on a call, noise and echo, screen sharing, and a USB accessory.
+- `voice` — the voice companion: turning it on, the three engines, the key and the time limit, which conversation a call's tasks run in, the app connection, access-sensitive commands on a call, noise and echo, screen sharing, and a USB accessory.
 - `transcription` — speech to text: choosing a backend, keys, models, `local`, live streams, live dictation, and failure replies.
 - `meetings` — the notetaker: turning on each lane, consent, artifacts, delivery, the summary route, and each refusal.
 - `phone_calls` — outbound calls: setup, GPT-Live or Grok, briefs, limits, results, recovery.

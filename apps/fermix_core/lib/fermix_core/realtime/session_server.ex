@@ -284,6 +284,7 @@ defmodule FermixCore.Realtime.SessionServer do
           state =
             %{state | openai_pid: openai_pid, session_update_event: event, provider_ready?: false}
             |> put_kept(kept)
+            |> start_max_session_timer()
 
           {:reply, :ok, state}
 
@@ -377,8 +378,7 @@ defmodule FermixCore.Realtime.SessionServer do
       when is_pid(openai_pid) do
     case send_openai(state, OpenAIClient.audio_append_event(audio)) do
       :ok ->
-        state = estimate_speech_audio(state, audio)
-        enforce_audio_limits(state, state.usage)
+        {:noreply, estimate_speech_audio(state, audio)}
 
       {:error, reason} ->
         report_provider_send_error(state, reason)
@@ -404,9 +404,8 @@ defmodule FermixCore.Realtime.SessionServer do
 
   # Mic audio is metered ONLY between the provider's `speech_started` and
   # `speech_stopped`. An open microphone streams silence continuously, and the
-  # provider's VAD discards it rather than billing it — so estimating it inflated
-  # the very number the session cost ceiling is measured against, and a quiet call
-  # could be torn down for audio nobody charged for. The chunk is still SENT
+  # provider's VAD discards it rather than billing it — so estimating it reported
+  # a quiet call as costing what nobody charged for. The chunk is still SENT
   # either way: the provider's VAD needs the quiet to find where speech begins.
   # Notifies the companion only when something actually accrued.
   defp estimate_speech_audio(%{speech_active?: false} = state, _audio), do: state
@@ -422,26 +421,6 @@ defmodule FermixCore.Realtime.SessionServer do
     state = %{state | usage: usage}
     notify_usage(state, "estimated")
     state
-  end
-
-  defp enforce_audio_limits(state, usage) do
-    case CostTracker.enforce_limits(usage) do
-      :ok ->
-        {:noreply, state}
-
-      {:stop, reason} ->
-        # The companion has no handler for `usage`, so this frame alone was
-        # invisible — the ceiling used to stop the world with no log, no
-        # telemetry and nothing the operator could see. `end_call` makes it a
-        # real, traced ending.
-        notify(state.companion, %{
-          type: "usage",
-          status: "limit_reached",
-          reason: Atom.to_string(reason)
-        })
-
-        end_call(state, reason)
-    end
   end
 
   # OpenAI answered the call's socket with an error before its `session.updated`:
@@ -584,18 +563,6 @@ defmodule FermixCore.Realtime.SessionServer do
 
   def handle_info(:max_session_duration, state) do
     end_call(state, :max_session_duration)
-  end
-
-  # Deferred from `maybe_apply_reported_usage/2`: the reported-usage path runs
-  # inside the provider-event pipeline and cannot return a stop tuple itself.
-  def handle_info({:cost_limit_reached, reason}, state) do
-    notify(state.companion, %{
-      type: "usage",
-      status: "limit_reached",
-      reason: Atom.to_string(reason)
-    })
-
-    end_call(state, reason)
   end
 
   @impl true
@@ -1078,7 +1045,7 @@ defmodule FermixCore.Realtime.SessionServer do
 
     state
     |> Map.merge(%{provider_ready?: true, reconnect_attempts: 0})
-    |> start_timers()
+    |> forget_reconnect_timer()
     |> notify_listening_state()
     |> resume_screen_feed()
     |> speak_held_outcomes()
@@ -1242,6 +1209,7 @@ defmodule FermixCore.Realtime.SessionServer do
 
   defp start_screen_share(call, display, state) do
     with :ok <- screen_share_endpoint(state.endpoint),
+         :ok <- screen_share_budget(state.usage),
          :ok <-
            ScreenShare.gate(state.config, screen_share_origin(state), probe: state.screen_probe),
          {:ok, state} <- open_screen_feed(state, display) do
@@ -1259,6 +1227,13 @@ defmodule FermixCore.Realtime.SessionServer do
   # refused here, before the setting or the sidecar are asked.
   defp screen_share_endpoint(endpoint) do
     if Endpoint.screen_share?(endpoint), do: :ok, else: {:error, :screen_share_desktop_only}
+  end
+
+  # The bound is the call's, so a feed it stopped does not start again.
+  defp screen_share_budget(usage) do
+    if CostTracker.feed_over_budget?(usage),
+      do: {:error, :screen_share_limit_reached},
+      else: :ok
   end
 
   defp stop_screen_share(call, %{screen_feed: pid} = state) when is_pid(pid) do
@@ -1581,9 +1556,8 @@ defmodule FermixCore.Realtime.SessionServer do
 
   defp set_screen_feed_acting(state, _acting?), do: state
 
-  # The feed spends a fixed share of the call's ONE budget. It stops first and the
-  # call continues: losing the eyes is recoverable and audible, ending the call is
-  # neither.
+  # The feed has a bound on what it may spend, and the call has none: past it the
+  # feed stops and the call goes on without it.
   defp enforce_feed_budget(%{screen_feed: pid} = state) when is_pid(pid) do
     if CostTracker.feed_over_budget?(state.usage),
       do: close_screen_feed(state, :cost),
@@ -1828,16 +1802,6 @@ defmodule FermixCore.Realtime.SessionServer do
       cost_cents: tracker.reported.cost_cents
     })
 
-    # The call ceiling is enforced on REPORTED spend too — previously only the
-    # audio-estimate path checked it, so a call whose real cost crossed the
-    # ceiling kept running until the next audio chunk happened to arrive. The
-    # stop is deferred through the mailbox because this runs inside the
-    # provider-event pipeline, which returns state, not a stop tuple.
-    case CostTracker.enforce_limits(tracker) do
-      :ok -> :ok
-      {:stop, reason} -> send(self(), {:cost_limit_reached, reason})
-    end
-
     enforce_feed_budget(%{state | usage: tracker})
   end
 
@@ -1877,9 +1841,8 @@ defmodule FermixCore.Realtime.SessionServer do
   defp transcript_or_nil(text) when is_binary(text), do: text
 
   # `cached` rides alongside the totals because the split is what the session's own
-  # cost accounting turns on, and it was NOT recoverable after the fact: a call that
-  # tripped the cost ceiling could not be audited from its trace, only re-derived by
-  # arithmetic. A cached token costs a tenth of an uncached one, and a Realtime call
+  # cost accounting turns on, and it was NOT recoverable after the fact: a call's
+  # cost could not be audited from its trace, only re-derived by arithmetic. A cached token costs a tenth of an uncached one, and a Realtime call
   # re-sends its whole preamble every response, so this is most of the bill.
   defp tokens_from_usage(usage) do
     prompt = non_neg_int(Map.get(usage, "input_tokens"))
@@ -1947,24 +1910,28 @@ defmodule FermixCore.Realtime.SessionServer do
     }
   end
 
-  defp start_timers(state) do
-    state
-    |> cancel_timers()
-    |> Map.put(
-      :max_session_timer,
-      Process.send_after(
-        self(),
-        :max_session_duration,
-        state.config.max_session_minutes * @minute_ms
-      )
-    )
+  # The time limit is the call's one limit, started once, with the call. It does
+  # not wait for OpenAI to confirm the session, which it may never do on a socket
+  # that stays open, and a reconnect does not start it again: a call on a poor
+  # network would run for as long as it kept dropping.
+  defp start_max_session_timer(state) do
+    delay = state.config.max_session_minutes * @minute_ms
+    %{state | max_session_timer: Process.send_after(self(), :max_session_duration, delay)}
+  end
+
+  defp forget_reconnect_timer(state) do
+    cancel_timer(state.reconnect_timer)
+    %{state | reconnect_timer: nil}
   end
 
   defp cancel_timers(state) do
-    if is_reference(state.max_session_timer), do: Process.cancel_timer(state.max_session_timer)
-    if is_reference(state.reconnect_timer), do: Process.cancel_timer(state.reconnect_timer)
+    cancel_timer(state.max_session_timer)
+    cancel_timer(state.reconnect_timer)
     %{state | max_session_timer: nil, reconnect_timer: nil}
   end
+
+  defp cancel_timer(nil), do: :ok
+  defp cancel_timer(timer) when is_reference(timer), do: Process.cancel_timer(timer)
 
   defp notify_usage(state, status) do
     notify(state.companion, %{

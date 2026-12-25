@@ -16,8 +16,11 @@ defmodule FermixCore.Realtime.CostTracker do
   image tokens cannot distinguish a feed frame from the model's own tool
   screenshots.
 
-  Two lines are ESTIMATES the provider never reports, and the ceiling compares
-  the larger of estimate and report rather than their sum:
+  Nothing here ends a call: a call's length is its one limit
+  (`max_session_minutes`), and what it spent is counted for the trace. The
+  screen feed alone has a bound on what it may spend (`feed_over_budget?/1`).
+
+  Two lines are ESTIMATES the provider never reports:
 
     * `estimated.cost_cents` prices microphone audio the session decided was
       speech (`add_input_audio_ms/2`), at the model's uncached audio-input rate.
@@ -85,11 +88,10 @@ defmodule FermixCore.Realtime.CostTracker do
 
   @cached_modalities Enum.map(@cached_rates, fn {modality, _rate} -> modality end)
 
-  # The screen feed may spend at most this share of the call's ONE budget. Not a
-  # second config key: a fixed fraction keeps "how much may this call cost" a
-  # single operator decision while still stopping the feed before it eats the
-  # whole call (M9.5 §7).
-  @feed_budget_share 0.5
+  # What the screen feed's own frames may cost in one call, in cents, before it
+  # stops (M9.5 §7): at the dearest image rate some 1,200 frames, an hour of a
+  # screen that never rests. An internal bound, never a setting.
+  @feed_budget_cents 50.0
 
   @type usage :: %{
           input_audio_ms: non_neg_integer(),
@@ -189,9 +191,9 @@ defmodule FermixCore.Realtime.CostTracker do
   # What one low-detail feed frame costs the feed's budget line, in input tokens.
   # OpenAI bills a low-detail image at a fixed per-image token count (85 is the
   # published low-detail figure for the vision-token scheme); an estimate is the
-  # point — the feed's line answers "how much watching has THIS call done", while
-  # true spend (including each retained frame's re-reads) is still bounded by the
-  # call-level ceiling on reported cost.
+  # point — the feed's line answers "how much watching has THIS call done". Each
+  # retained frame's re-reads are in the reported cost, and how many are retained
+  # is the session's bound.
   @feed_frame_tokens 85
 
   @doc """
@@ -216,24 +218,13 @@ defmodule FermixCore.Realtime.CostTracker do
   end
 
   @doc """
-  Whether the screen feed has spent its share of the call budget. The feed stops
-  FIRST and the call continues without it — losing the eyes is recoverable and
-  audible; losing the call mid-sentence is neither.
+  Whether the screen feed has spent what one call's watching may cost. The feed
+  stops and the call continues without it: losing the eyes is recoverable and
+  audible.
   """
   @spec feed_over_budget?(t()) :: boolean()
-  def feed_over_budget?(%__MODULE__{} = tracker) do
-    tracker.feed.cost_cents >=
-      tracker.config.max_estimated_cost_cents_per_session * @feed_budget_share
-  end
-
-  @spec enforce_limits(t()) :: :ok | {:stop, :cost_limit}
-  def enforce_limits(%__MODULE__{} = tracker) do
-    if max_cost_cents(tracker) > tracker.config.max_estimated_cost_cents_per_session do
-      {:stop, :cost_limit}
-    else
-      :ok
-    end
-  end
+  def feed_over_budget?(%__MODULE__{} = tracker),
+    do: tracker.feed.cost_cents >= @feed_budget_cents
 
   defp counted?(_tracker, nil), do: false
   defp counted?(tracker, response_id), do: MapSet.member?(tracker.counted_responses, response_id)
@@ -252,8 +243,7 @@ defmodule FermixCore.Realtime.CostTracker do
   # every cached text token twice — once at the full text rate and again at the
   # cached rate — and a Realtime call re-sends and re-caches its system prompt and
   # tool schemas on EVERY response, so the error compounds with conversation
-  # length. Live effect: a two-minute call over-reported several-fold and tripped
-  # the session cost ceiling, which tore the call down mid-sentence.
+  # length. Live effect: a two-minute call over-reported several-fold.
   defp split_costs(tracker, usage) do
     input = Map.get(usage, "input_token_details", %{})
     output = Map.get(usage, "output_token_details", %{})
@@ -278,7 +268,7 @@ defmodule FermixCore.Realtime.CostTracker do
   # exactly one direction: crediting the cached total to audio alone left every
   # cached TEXT token billed at the full text rate as well, and a Realtime call
   # re-sends and re-caches its system prompt on every response, so the error grew
-  # with the conversation until it tripped the session cost ceiling mid-call.
+  # with the conversation.
   defp cached_split(input, cached_total) do
     case Map.get(input, "cached_tokens_details") do
       %{} = details ->
@@ -292,7 +282,7 @@ defmodule FermixCore.Realtime.CostTracker do
   # No per-modality detail: attribute audio-first (the dominant and dearest input
   # on a voice call), never taking more than a modality actually reported. An
   # approximation of the split — but never a double-bill, which is the property
-  # that matters for a spend ceiling.
+  # that matters.
   defp spread_cached(input, cached_total) do
     {split, _remaining} =
       Enum.map_reduce(@cached_modalities, cached_total, fn key, remaining ->
@@ -335,11 +325,4 @@ defmodule FermixCore.Realtime.CostTracker do
 
   defp non_negative_int(value) when is_integer(value) and value >= 0, do: value
   defp non_negative_int(_value), do: 0
-
-  # Transcription rides on the ESTIMATED side: it is a real charge the reported
-  # payload never carries, so leaving it out of the comparison understated every
-  # call by it.
-  defp max_cost_cents(%__MODULE__{estimated: estimated, reported: reported}) do
-    max(estimated.cost_cents + estimated.transcription_cost_cents, reported.cost_cents)
-  end
 end

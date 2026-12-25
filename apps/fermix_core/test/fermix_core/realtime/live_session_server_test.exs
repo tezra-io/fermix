@@ -1660,7 +1660,7 @@ defmodule FermixCore.Realtime.LiveSessionServerTest do
     end
   end
 
-  describe "usage and the cost ceiling" do
+  describe "usage" do
     test "usage snapshots are never summed and a regressed snapshot is ignored", %{clock: clock} do
       session = start_session(clock: clock)
       :ok = SessionControl.call_start(session)
@@ -1677,20 +1677,20 @@ defmodule FermixCore.Realtime.LiveSessionServerTest do
       assert :sys.get_state(session).ledger.regressed?
     end
 
-    test "silence alone reaches the cost ceiling through the local tick", %{clock: clock} do
-      Process.flag(:trap_exit, true)
-      session = start_session(clock: clock, config: live_config(cost_cents: 5))
+    test "no amount of spend ends a call, and silence is counted too", %{clock: clock} do
+      session = start_session(clock: clock, config: live_config(cost_cents: 1))
       :ok = SessionControl.call_start(session)
       start_provider_session(session)
 
-      # A full silent minute: no provider snapshot, no audio, no delegation.
-      Agent.update(clock, fn _now -> 60_000 end)
+      # A full silent hour: no provider snapshot, no audio, no delegation.
+      Agent.update(clock, fn _now -> 3_600_000 end)
       send(session, :usage_tick)
 
-      assert_receive {:realtime, %{type: "usage", status: "limit_reached"}}
-      assert_receive {:realtime, %{type: "error", reason: "cost_limit", kind: "cost_limit"}}
-      assert_receive {:realtime, %{type: "usage", accounting: "complete"}}
-      assert_receive {:EXIT, ^session, {:shutdown, :cost_limit}}
+      assert_receive {:realtime, %{type: "usage", status: "live", voice_cost_cents: 300.0}}
+      send(session, {:openai_live_event, {:usage_updated, 3_600}})
+      assert_receive {:realtime, %{type: "usage", status: "live", voice_cost_cents: 300.0}}
+      assert :sys.get_state(session).closing? == false
+      refute_received {:realtime, %{type: "error"}}
     end
   end
 
@@ -4005,7 +4005,7 @@ defmodule FermixCore.Realtime.LiveSessionServerTest do
       model: Keyword.get(opts, :model, "gpt-live-1"),
       voice: "marin",
       max_session_minutes: 15,
-      max_estimated_cost_cents_per_session: Keyword.get(opts, :cost_cents, 100),
+      max_estimated_cost_cents_per_session: Keyword.get(opts, :cost_cents),
       persist_transcripts: Keyword.get(opts, :persist_transcripts, false),
       conversation: Keyword.get(opts, :conversation)
     )

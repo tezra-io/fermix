@@ -1748,7 +1748,6 @@ defmodule FermixCore.Setup.WizardTest do
         realtime_enabled: "yes",
         realtime_voice: "marin",
         realtime_max_session_minutes: "20",
-        realtime_max_cost_cents: "35",
         realtime_persist_transcripts: "true"
       )
 
@@ -1761,7 +1760,6 @@ defmodule FermixCore.Setup.WizardTest do
     refute Keyword.has_key?(realtime, :activation)
     refute Keyword.has_key?(realtime, :turn_detection)
     assert Keyword.get(realtime, :max_session_minutes) == 20
-    assert Keyword.get(realtime, :max_estimated_cost_cents_per_session) == 35
     assert Keyword.get(realtime, :persist_transcripts) == true
   end
 
@@ -2004,7 +2002,7 @@ defmodule FermixCore.Setup.WizardTest do
   # M70 §06: Grok is on SpaceXAI, so the journey onto it moves the provider with
   # the engine, drops what only the Realtime engine takes, lands on Grok's own
   # model and default voice, and turns off the screen sharing Grok cannot do.
-  # Budget and transcript choices are the owner's and survive every move.
+  # The time limit and transcript choices are the owner's and survive every move.
   test "save_answers moving to Grok carries the provider, model, voice and screen sharing" do
     tmp_home = realtime_engine_home!()
 
@@ -2015,7 +2013,6 @@ defmodule FermixCore.Setup.WizardTest do
         realtime_voice: "cedar",
         realtime_reasoning_effort: "high",
         realtime_max_session_minutes: "20",
-        realtime_max_cost_cents: "250",
         realtime_persist_transcripts: "true"
       )
 
@@ -2034,7 +2031,6 @@ defmodule FermixCore.Setup.WizardTest do
     assert Keyword.get(realtime, :screen_share) == true
     refute Keyword.has_key?(realtime, :reasoning_effort)
     assert Keyword.get(realtime, :max_session_minutes) == 20
-    assert Keyword.get(realtime, :max_estimated_cost_cents_per_session) == 250
     assert Keyword.get(realtime, :persist_transcripts) == true
 
     contents = File.read!(Path.join(tmp_home, "config.toml"))
@@ -2264,7 +2260,6 @@ defmodule FermixCore.Setup.WizardTest do
 
     assert Enum.any?(opt_in_prompts, &(&1.key == :realtime_voice))
     assert Enum.any?(opt_in_prompts, &(&1.key == :realtime_max_session_minutes))
-    assert Enum.any?(opt_in_prompts, &(&1.key == :realtime_max_cost_cents))
     refute Enum.any?(opt_in_prompts, &(&1.key == :realtime_persist_transcripts))
   end
 
@@ -2304,7 +2299,6 @@ defmodule FermixCore.Setup.WizardTest do
     assert :realtime_enabled in disabled_keys
     refute :realtime_voice in disabled_keys
     refute :realtime_max_session_minutes in disabled_keys
-    refute :realtime_max_cost_cents in disabled_keys
 
     enabled_keys =
       state
@@ -2313,7 +2307,6 @@ defmodule FermixCore.Setup.WizardTest do
 
     assert :realtime_voice in enabled_keys
     assert :realtime_max_session_minutes in enabled_keys
-    assert :realtime_max_cost_cents in enabled_keys
     refute :realtime_persist_transcripts in enabled_keys
   end
 

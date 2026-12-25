@@ -161,11 +161,11 @@ defmodule FermixCore.Realtime.CallRecordTest do
       assert {:ok, %{tasks: [%{"state" => "running"}], ended_at: nil}} = get(repo)
 
       usage = %{voice_cost_cents: 5.35, accounting: "complete"}
-      assert :ok = CallRecord.close(record, :cost_limit, usage, @ended, opts, :nothing)
+      assert :ok = CallRecord.close(record, :max_session_duration, usage, @ended, opts, :nothing)
 
       assert {:ok,
               %{
-                end_reason: "cost_limit",
+                end_reason: "max_session_duration",
                 voice_cost_cents: 5.35,
                 accounting: "complete",
                 ended_at: "2026-10-02T09:06:30.000000Z",

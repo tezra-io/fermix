@@ -3460,7 +3460,6 @@ defmodule FermixCore.Setup.ConfigStoreTest do
           model: "gpt-realtime-2",
           voice: "marin",
           max_session_minutes: 10,
-          max_estimated_cost_cents_per_session: 25,
           persist_transcripts: true
         ]
       ],
@@ -3487,7 +3486,6 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     refute Keyword.has_key?(realtime, :activation)
     refute Keyword.has_key?(realtime, :turn_detection)
     assert Keyword.get(realtime, :max_session_minutes) == 10
-    assert Keyword.get(realtime, :max_estimated_cost_cents_per_session) == 25
     assert Keyword.get(realtime, :persist_transcripts) == true
   end
 
@@ -4169,6 +4167,10 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     {"the switch of the coding summaries", "",
      "[fermix_core.harness]\napproved = false\ncode_briefs = true\n",
      "machine.toml [fermix_core.harness] code_briefs is retired"},
+    {"the money limit on a voice call",
+     "[fermix_core.realtime]\nmax_estimated_cost_cents_per_session = 250\n", "",
+     "config.toml [fermix_core.realtime] max_estimated_cost_cents_per_session is retired: " <>
+       "max_session_minutes is the one limit on a voice call"},
     {"a retired plugin enabled", ~s([fermix_core.plugins]\nenabled = [" eden "]\n), "",
      ~s{retired plugin(s) ["eden"] dropped from [fermix_core.plugins]}},
     {"a retired plugin's section",
@@ -4362,6 +4364,12 @@ defmodule FermixCore.Setup.ConfigStoreTest do
           machine = "[fermix_core.harness]\napproved = false\n#{key} = true\n",
           do: {"", machine, "[fermix_core.harness] #{key} is retired", "#{key} ="}
 
+    realtime =
+      for key <- RealtimeConfig.retired_keys(),
+          do:
+            {"[fermix_core.realtime]\nmax_session_minutes = 20\n#{key} = 250\n", "",
+             "[fermix_core.realtime] #{key} is retired", "#{key} ="}
+
     tables = [
       {"[fermix_core.always_on]\nenabled = true\n", "", "[fermix_core.always_on] is retired",
        "always_on"},
@@ -4372,7 +4380,7 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       {"[mcp.inbound]\nenabled = false\n", "", "[mcp.inbound] is retired", "mcp.inbound"}
     ]
 
-    providers ++ history ++ harness ++ plugins ++ tables
+    providers ++ history ++ harness ++ realtime ++ plugins ++ tables
   end
 
   # WP5 A: a home a newer Fermix saved starts on this one, which runs on
@@ -5234,6 +5242,9 @@ defmodule FermixCore.Setup.ConfigStoreTest do
 
   defp retired_setting_keys("fermix_core.harness"),
     do: Enum.map(HarnessConfig.retired_keys(), &Atom.to_string/1)
+
+  defp retired_setting_keys("fermix_core.realtime"),
+    do: Enum.map(RealtimeConfig.retired_keys(), &Atom.to_string/1)
 
   defp retired_setting_keys("fermix_core.providers." <> id) do
     case Enum.find(Descriptor.all(), &(Atom.to_string(&1.id) == id)) do

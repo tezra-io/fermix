@@ -1,6 +1,6 @@
 defmodule FermixCore.Realtime.LiveLedger do
   @moduledoc """
-  The duration ledger for one Live voice call.
+  The duration ledger for one Live voice call. It counts and never stops a call.
 
   Live is priced by the clock — $0.05 per session minute, charged per second —
   so this ledger counts SECONDS, never tokens. Expressing a voice minute as
@@ -22,7 +22,7 @@ defmodule FermixCore.Realtime.LiveLedger do
       a fact the trace must keep).
     * Snapshots arrive irregularly and a silent call may go minutes without one.
       `tick/2` therefore adds the LOCAL elapsed time since the last snapshot, so
-      silence still reaches the spending ceiling. It recomputes that elapsed
+      silence is counted as it is billed. It recomputes that elapsed
       span every time rather than accumulating it, which is what keeps it from
       becoming a second, drifting sum.
 
@@ -46,7 +46,6 @@ defmodule FermixCore.Realtime.LiveLedger do
   @type accounting :: :running | :complete | :incomplete
 
   @type t :: %__MODULE__{
-          ceiling_millicents: pos_integer(),
           provider_seconds: number(),
           local_ms: non_neg_integer(),
           observed_at_ms: integer(),
@@ -60,8 +59,7 @@ defmodule FermixCore.Realtime.LiveLedger do
           accounting: accounting()
         }
 
-  defstruct ceiling_millicents: @rate_millicents_per_minute,
-            provider_seconds: 0,
+  defstruct provider_seconds: 0,
             local_ms: 0,
             observed_at_ms: 0,
             shown_ms: 0,
@@ -73,14 +71,9 @@ defmodule FermixCore.Realtime.LiveLedger do
             backend_output_tokens: 0,
             accounting: :running
 
-  @doc "A fresh ledger for a call whose estimated ceiling is `ceiling_cents`."
-  @spec new(pos_integer(), integer()) :: t()
-  def new(ceiling_cents, now_ms) when is_integer(ceiling_cents) and ceiling_cents > 0 do
-    %__MODULE__{
-      ceiling_millicents: ceiling_cents * @millicents_per_cent,
-      observed_at_ms: now_ms
-    }
-  end
+  @doc "A fresh ledger for a call that starts at `now_ms`."
+  @spec new(integer()) :: t()
+  def new(now_ms) when is_integer(now_ms), do: %__MODULE__{observed_at_ms: now_ms}
 
   @doc """
   Apply one cumulative `session.usage.updated` snapshot.
@@ -195,17 +188,6 @@ defmodule FermixCore.Realtime.LiveLedger do
         backend_input_tokens: ledger.backend_input_tokens + tokens(usage, :input_tokens),
         backend_output_tokens: ledger.backend_output_tokens + tokens(usage, :output_tokens)
     }
-  end
-
-  @doc """
-  True once voice spend alone reaches the configured ceiling.
-
-  Backend spend is deliberately excluded: it is unknown, and treating unknown as
-  a number would either kill calls early or never trip at all.
-  """
-  @spec over_ceiling?(t()) :: boolean()
-  def over_ceiling?(%__MODULE__{} = ledger) do
-    voice_cost_millicents(ledger) >= ledger.ceiling_millicents
   end
 
   @doc "The wire `usage` payload for a Live call (protocol v2)."

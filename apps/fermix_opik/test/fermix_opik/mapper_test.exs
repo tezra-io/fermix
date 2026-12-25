@@ -261,7 +261,7 @@ defmodule FermixOpik.MapperTest do
     # The shape `Realtime.SessionServer.tokens_from_usage/1` has always emitted.
     # The allowlist here used to drop `:cached` silently, so every realtime span
     # in the live instance carries only the three generic keys — and the split
-    # the session's own cost ceiling turns on was unrecoverable after the fact.
+    # a call's cost turns on was unrecoverable after the fact.
     metadata = %{
       provider: :openai,
       model: "gpt-realtime",

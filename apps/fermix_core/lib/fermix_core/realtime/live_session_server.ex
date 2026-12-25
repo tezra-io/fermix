@@ -16,9 +16,9 @@ defmodule FermixCore.Realtime.LiveSessionServer do
       there is NO reconnect: a lost socket ends the call with
       `:provider_disconnected` rather than resuming into a session that cannot
       be reconstructed.
-    * **It bills by the clock.** `LiveLedger` prices seconds, and the ceiling is
-      enforced on a local tick as well as on provider snapshots, because a
-      silent call still costs money.
+    * **It bills by the clock.** `LiveLedger` prices seconds, counted on a local
+      tick as well as on provider snapshots, because a silent call still costs
+      money.
 
   The call's tasks, their results and what the call leaves behind are
   `CallTasks`, shared with the Grok engine (M70 §03); this server says what
@@ -30,7 +30,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   History is shown, never said, unless OpenAI may carry it (M56 §9); a private
   call shows nothing.
 
-  Every terminal exit — hang-up, ceiling, expiry, max duration, disconnect —
+  Every terminal exit — hang-up, expiry, max duration, disconnect —
   runs one settle path: the companion is told the call is idle, in-flight
   delegations are left (below), the provider session is closed gracefully
   (bounded), the ledger is finalized, and `call_stop` telemetry carries WHY.
@@ -126,7 +126,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   @minute_ms 60_000
 
   # Bounds the design fixes (M41 §8). All internal constants: the operator
-  # configures a ceiling and a max duration, not a protocol.
+  # configures a max duration, not a protocol.
   @start_deadline_ms 5_000
   # A WebRTC start carries the helper's start, the create and the connection,
   # each bounded by the client, which ends it in its own words
@@ -344,7 +344,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
       turn: LiveTurn.new(),
       closing?: false,
       closed_report: :never,
-      ledger: LiveLedger.new(config.max_estimated_cost_cents_per_session, clock.()),
+      ledger: LiveLedger.new(clock.()),
       transcript: LiveTranscript.new(),
       # The whole call's speech, for a call in the chat (M56 §4.4).
       speech: CallSpeech.new(),
@@ -563,7 +563,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   def handle_info(:usage_tick, state) do
     state = %{state | ledger: LiveLedger.tick(state.ledger, now(state))}
     notify_usage(state)
-    enforce_ceiling(schedule_usage_tick(state))
+    {:noreply, schedule_usage_tick(state)}
   end
 
   def handle_info({:reply_played_out, token}, %{reply_timer: {_timer, token}} = state) do
@@ -871,8 +871,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
 
   defp handle_live_event({:usage_updated, seconds}, state) do
     state = %{state | ledger: LiveLedger.observe_usage(state.ledger, seconds, now(state))}
-    notify_usage(state)
-    enforce_ceiling(state)
+    {:noreply, notify_usage(state)}
   end
 
   defp handle_live_event({:session_closed, reason, seconds}, state) do
@@ -1132,12 +1131,6 @@ defmodule FermixCore.Realtime.LiveSessionServer do
     state
   end
 
-  defp notify_terminal(state, :cost_limit) do
-    state
-    |> notify_usage("limit_reached")
-    |> notify_error(:cost_limit)
-  end
-
   defp notify_terminal(%{end_detail: detail} = state, reason) when is_binary(detail) do
     notify(state, LiveFrames.error(reason, detail))
     state
@@ -1272,12 +1265,8 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   defp seen_by(%{connection: :webrtc}), do: "voice"
   defp seen_by(_state), do: "agent"
 
-  defp notify_usage(state, status \\ nil) do
-    notify(
-      state,
-      LiveFrames.usage(state.call_uuid, LiveLedger.usage_payload(state.ledger), status)
-    )
-
+  defp notify_usage(state) do
+    notify(state, LiveFrames.usage(state.call_uuid, LiveLedger.usage_payload(state.ledger)))
     state
   end
 
@@ -1698,14 +1687,6 @@ defmodule FermixCore.Realtime.LiveSessionServer do
     error -> Logger.debug("voice_live: socket close raised: #{inspect(error)}")
   catch
     kind, reason -> Logger.debug("voice_live: socket close exited: #{inspect({kind, reason})}")
-  end
-
-  defp enforce_ceiling(state) do
-    if LiveLedger.over_ceiling?(state.ledger) do
-      end_call(state, :cost_limit)
-    else
-      {:noreply, state}
-    end
   end
 
   ## Telemetry and text shaping

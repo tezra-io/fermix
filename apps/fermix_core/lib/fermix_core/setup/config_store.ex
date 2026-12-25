@@ -2701,6 +2701,7 @@ defmodule FermixCore.Setup.ConfigStore do
       normalize_plugin_secrets(get_in(document, ["fermix_core", "plugin_secrets"]))
 
     root = Map.get(document, "fermix_core") || %{}
+    realtime = Map.get(root, "realtime")
 
     core = [
       providers: providers,
@@ -2720,7 +2721,7 @@ defmodule FermixCore.Setup.ConfigStore do
         normalize_trace_retention(get_in(document, ["fermix_core", "trace_retention"])),
       cues: normalize_cues(get_in(document, ["fermix_core", "cues"])),
       memory: normalize_memory(get_in(document, ["fermix_core", "memory"])),
-      realtime: normalize_realtime(get_in(document, ["fermix_core", "realtime"])),
+      realtime: normalize_realtime(realtime),
       phone_calls: normalize_phone_calls(get_in(document, ["fermix_core", "phone_calls"])),
       computer_use: normalize_computer_use(get_in(document, ["fermix_core", "computer_use"])),
       computer_history: computer_history,
@@ -2742,7 +2743,9 @@ defmodule FermixCore.Setup.ConfigStore do
         ]
 
     {core,
-     providers_retired ++ history_retired ++ tools_retired ++ plugins_retired ++ secrets_retired}
+     providers_retired ++
+       RealtimeConfig.retired_notices(realtime) ++
+       history_retired ++ tools_retired ++ plugins_retired ++ secrets_retired}
   end
 
   # Each provider's block, and the sentence for the keys its descriptor retired

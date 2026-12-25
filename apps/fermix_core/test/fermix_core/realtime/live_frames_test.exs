@@ -16,8 +16,8 @@ defmodule FermixCore.Realtime.LiveFramesTest do
       LiveFrames.caption("user", "hi", 0, 100),
       LiveFrames.call_ready("openai_live", "voice_live:1", @call_uuid, "chat", nil, nil, "agent"),
       LiveFrames.task(@call_uuid, "dg_1", 1, "running", nil),
-      LiveFrames.usage(@call_uuid, LiveLedger.usage_payload(LiveLedger.new(100, 0))),
-      LiveFrames.error(:cost_limit),
+      LiveFrames.usage(@call_uuid, LiveLedger.usage_payload(LiveLedger.new(0))),
+      LiveFrames.error(:max_session_duration),
       LiveFrames.call_ended(:goodbye)
     ]
 
@@ -285,17 +285,16 @@ defmodule FermixCore.Realtime.LiveFramesTest do
     end
   end
 
-  describe "usage/3" do
-    test "passes the ledger payload through and can override the status" do
-      payload = LiveLedger.usage_payload(LiveLedger.new(100, 0))
+  describe "usage/2" do
+    test "passes the ledger payload through" do
+      payload = LiveLedger.usage_payload(LiveLedger.new(0))
 
       assert LiveFrames.usage(@call_uuid, payload).status == "live"
-      assert LiveFrames.usage(@call_uuid, payload, "limit_reached").status == "limit_reached"
       assert LiveFrames.usage(@call_uuid, payload).backend_cost == "unknown"
     end
 
     test "names the call the bill belongs to" do
-      payload = LiveLedger.usage_payload(LiveLedger.new(100, 0))
+      payload = LiveLedger.usage_payload(LiveLedger.new(0))
 
       assert LiveFrames.usage(@call_uuid, payload).call_uuid == @call_uuid
     end
@@ -306,7 +305,6 @@ defmodule FermixCore.Realtime.LiveFramesTest do
       for {reason, kind} <- [
             {:voice_bridge_unavailable, "bridge_unavailable"},
             {:bridge_unavailable, "bridge_unavailable"},
-            {:cost_limit, "cost_limit"},
             {:session_expired, "session_expired"},
             {:close_timeout, "close_timeout"},
             {:max_session_duration, "max_session_duration"},

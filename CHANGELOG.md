@@ -63,8 +63,7 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sees the newest picture itself: it speaks of it when asked, and still hands
   the agent the newest picture with each task. The app is told the voice
   sees. The minutes a camera or the screen is on are priced at OpenAI's video
-  rate, 7 cents a minute instead of 5, counted by Fermix's clock, and the
-  call's cost limit follows that estimate. A WebRTC connection that fails
+  rate, 7 cents a minute instead of 5, counted by Fermix's clock. A WebRTC connection that fails
   ends the call with its own reason (a network that does not carry UDP to
   OpenAI, OpenAI refusing the session in its words, the helper failing);
   nothing falls back to the WebSocket. A chat OpenAI refuses to start the call
@@ -91,6 +90,16 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Settings and in browser setup, the switch under **This computer**, and every
   message about a run or a session. Only the words change. Your approval,
   sign-ins, `config.toml` keys and commands stay as they are.
+- **A voice call has one limit, its length.** **Stop a conversation at**, the
+  limit on what one call may cost, is gone from the Voice settings, browser
+  setup and `fermix setup` (`--realtime-max-cost-cents`), with the two
+  environment variables that set it (`FERMIX_REALTIME_MAX_COST_CENTS` and its
+  long form). It ended a call at an estimated dollar unless you had changed it,
+  which cut a Grok call off after about twelve minutes. **End a conversation
+  after** is the limit now, 15 minutes unless you change it, so raise it with
+  the price of a long call in mind. What each call cost is still counted and
+  kept. A `config.toml` that sets `max_estimated_cost_cents_per_session` loads
+  as before; the key does nothing, and the next settings save drops it.
 
 ### Fixed
 
@@ -100,6 +109,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   only a line in the log. It now runs once, late, as soon as there is room, and
   so does a job's quiet retry. A job that came due while Fermix was off or the
   computer asleep, more than an hour before it was back, is still skipped.
+- **A call on a poor network ends when its time is up.** On the OpenAI Realtime
+  models every reconnect gave the call its whole **End a conversation after**
+  again, so one that kept dropping could run on well past it. The time now
+  counts once, from the start of the call.
 - **A phone can scan the pairing code in a terminal.** `fermix pair` drew its
   QR code wider than most windows, so the lines wrapped and no phone could
   read it. It is now half the size, so it fits an ordinary window, and is black

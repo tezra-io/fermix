@@ -269,8 +269,8 @@ as well. All still hold:
 
 ## Not modelled
 
-- Audio, transcripts other than the owner's yes, usage and cost limits, the
-  max-session timer, the screen feed, and `screen_share`, which is answered
+- Audio, transcripts other than the owner's yes, usage and what a call cost,
+  the max-session timer, the screen feed, and `screen_share`, which is answered
   inline with no task. What `start_timers` does to the reconnect timer is
   modelled.
 - `interrupt`. Its `response.cancel` only ends the active response early,

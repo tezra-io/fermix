@@ -1540,16 +1540,11 @@ defmodule FermixWebWeb.SetupLive.Components do
 
   defp realtime_limit_fields(assigns) do
     ~H"""
-    <div class="grid items-start gap-4 lg:grid-cols-3">
+    <div class="grid items-start gap-4 lg:grid-cols-2">
       <.number_field
         label="Max session minutes"
         name="realtime_form[max_session_minutes]"
         value={@form.max_session_minutes}
-      />
-      <.number_field
-        label="Max cost cents"
-        name="realtime_form[max_cost_cents]"
-        value={@form.max_cost_cents}
       />
       <label class="form-control w-full">
         <span class="label pb-1 text-sm font-medium">Save transcripts</span>

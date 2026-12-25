@@ -3177,7 +3177,6 @@ defmodule FermixWebWeb.SetupLiveTest do
           reasoning_effort: "high",
           voice: "cedar",
           max_session_minutes: "20",
-          max_cost_cents: "125",
           persist_transcripts: "true"
         }
       )
@@ -3193,7 +3192,6 @@ defmodule FermixWebWeb.SetupLiveTest do
       assert Keyword.get(realtime, :reasoning_effort) == "high"
       assert Keyword.get(realtime, :voice) == "cedar"
       assert Keyword.get(realtime, :max_session_minutes) == 20
-      assert Keyword.get(realtime, :max_estimated_cost_cents_per_session) == 125
       assert Keyword.get(realtime, :persist_transcripts) == true
 
       contents = File.read!(Path.join(tmp_home, "config.toml"))

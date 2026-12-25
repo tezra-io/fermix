@@ -686,7 +686,7 @@ defmodule FermixOpik.TraceFileTest do
                  "voice_cost_millicents" => 5_167,
                  "backend_turns" => 2,
                  "accounting_complete" => 1,
-                 "reason" => "cost_limit"
+                 "reason" => "max_session_duration"
                })
              )
 
@@ -697,7 +697,7 @@ defmodule FermixOpik.TraceFileTest do
              accounting_complete: 1
            }
 
-    assert meta.reason == "cost_limit"
+    assert meta.reason == "max_session_duration"
   end
 
   # A pre-ledger row replays with no measurements rather than fabricated zeros:

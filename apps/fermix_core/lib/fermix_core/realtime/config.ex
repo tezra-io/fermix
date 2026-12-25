@@ -109,6 +109,16 @@ defmodule FermixCore.Realtime.Config do
   # conversation, or, `private`, in one of the call's own as before.
   @conversations ~w(chat private)
 
+  # Keys an earlier engine wrote, each with the sentence that names it:
+  # `normalize/1` reads past one, whatever it holds, so the next settings save
+  # writes the file without it.
+  @retired %{
+    max_estimated_cost_cents_per_session:
+      "config.toml [fermix_core.realtime] max_estimated_cost_cents_per_session is retired: " <>
+        "max_session_minutes is the one limit on a voice call, so the key is ignored, and the " <>
+        "next settings save writes the file without it."
+  }
+
   # What `bool/3` reads as a boolean.
   @booleans [true, false, "true", "false"]
 
@@ -129,7 +139,6 @@ defmodule FermixCore.Realtime.Config do
           max_chunk_bytes: pos_integer(),
           max_response_output_tokens: pos_integer() | nil,
           max_session_minutes: pos_integer(),
-          max_estimated_cost_cents_per_session: pos_integer(),
           screen_share?: boolean(),
           camera_share?: boolean(),
           persist_transcripts?: boolean(),
@@ -149,7 +158,6 @@ defmodule FermixCore.Realtime.Config do
             max_chunk_bytes: 16_384,
             max_response_output_tokens: 4_096,
             max_session_minutes: 15,
-            max_estimated_cost_cents_per_session: 100,
             # Whether a call may see the Mac's screen. Under the Realtime engine:
             # continuous screen perception (M9.5), on by default but inert on its
             # own: it needs computer-use enabled AND installed to capture
@@ -175,16 +183,29 @@ defmodule FermixCore.Realtime.Config do
 
   @doc """
   Every key the section takes (`Setup.SettingsRegistry`): one per field of
-  the normalized section, as the file spells it (no `?`).
+  the normalized section, as the file spells it (no `?`), and the retired
+  ones, which a file may still hold.
   """
   @spec config_keys() :: [String.t(), ...]
   def config_keys do
     %__MODULE__{}
     |> Map.from_struct()
     |> Map.keys()
+    |> Enum.concat(retired_keys())
     |> Enum.map(&(&1 |> Atom.to_string() |> String.trim_trailing("?")))
     |> Enum.sort()
   end
+
+  @doc "The keys a file may still hold and no build reads."
+  @spec retired_keys() :: [atom()]
+  def retired_keys, do: Map.keys(@retired)
+
+  @doc "The sentence for each retired key the section (`table`, decoded) carries."
+  @spec retired_notices(nil | map()) :: [String.t()]
+  def retired_notices(nil), do: []
+
+  def retired_notices(table) when is_map(table),
+    do: for({key, sentence} <- @retired, is_map_key(table, Atom.to_string(key)), do: sentence)
 
   @doc """
   The guards on the section's values (`Setup.ConfigStore.settings_guards/0`).
@@ -424,8 +445,6 @@ defmodule FermixCore.Realtime.Config do
       max_chunk_bytes: positive_int(config, :max_chunk_bytes, 16_384),
       max_response_output_tokens: max_response_output_tokens(config, engine),
       max_session_minutes: positive_int(config, :max_session_minutes, 15),
-      max_estimated_cost_cents_per_session:
-        positive_int(config, :max_estimated_cost_cents_per_session, 100),
       screen_share?: bool(config, :screen_share, true),
       camera_share?: camera_share(config, engine),
       persist_transcripts?: bool(config, :persist_transcripts, false),
@@ -448,7 +467,6 @@ defmodule FermixCore.Realtime.Config do
       [
         voice: config.voice,
         max_session_minutes: config.max_session_minutes,
-        max_estimated_cost_cents_per_session: config.max_estimated_cost_cents_per_session,
         screen_share: config.screen_share?,
         persist_transcripts: config.persist_transcripts?
       ] ++ camera_share_keyword(config) ++ conversation_keyword(config)

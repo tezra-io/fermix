@@ -64,11 +64,10 @@ defmodule FermixCore.Realtime.Telemetry do
   @doc """
   The call ended, with WHY it ended.
 
-  Every terminal exit carries a reason — `:call_stop`, `:cost_limit`,
-  `:max_session_duration`, `:provider_disconnected` — because a teardown that
-  emitted nothing was exactly what made a live freeze invisible: the cost ceiling
-  tore a call down with no log, no telemetry, and a companion frame the pet has no
-  handler for. The reason rides as metadata; measurements stay numeric per
+  Every terminal exit carries a reason — `:call_stop`, `:max_session_duration`,
+  `:provider_disconnected` — because a teardown that emitted nothing was exactly
+  what made a live freeze invisible: a limit tore a call down with no log, no
+  telemetry, and a companion frame the pet has no handler for. The reason rides as metadata; measurements stay numeric per
   `docs/TELEMETRY_CONTRACT.md`.
   """
   @spec call_stop(meta(), map(), atom()) :: :ok

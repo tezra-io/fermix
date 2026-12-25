@@ -66,7 +66,6 @@ defmodule FermixCore.Setup.Wizard do
           | {:realtime_model, String.t()}
           | {:realtime_voice, String.t()}
           | {:realtime_max_session_minutes, pos_integer() | String.t()}
-          | {:realtime_max_cost_cents, pos_integer() | String.t()}
           | {:realtime_persist_transcripts, boolean() | String.t()}
           | {:realtime_conversation, String.t()}
           | {:realtime_camera_share, boolean() | String.t()}
@@ -154,8 +153,7 @@ defmodule FermixCore.Setup.Wizard do
   @realtime_followup_prompt_keys [
     :realtime_api_key,
     :realtime_voice,
-    :realtime_max_session_minutes,
-    :realtime_max_cost_cents
+    :realtime_max_session_minutes
   ]
   @realtime_advanced_prompt_keys [
     :realtime_persist_transcripts
@@ -520,13 +518,6 @@ defmodule FermixCore.Setup.Wizard do
         required?: false
       },
       %{
-        key: :realtime_max_cost_cents,
-        label:
-          "Realtime max estimated cost cents per session (blank = #{config.max_estimated_cost_cents_per_session})",
-        default: config.max_estimated_cost_cents_per_session,
-        required?: false
-      },
-      %{
         key: :realtime_persist_transcripts,
         label:
           "Save voice transcripts locally? (yes/no; blank = #{yes_no(config.persist_transcripts?)})",
@@ -556,7 +547,7 @@ defmodule FermixCore.Setup.Wizard do
   end
 
   defp realtime_setup_followup?(%{key: key}, _specs, answers)
-       when key in [:realtime_voice, :realtime_max_session_minutes, :realtime_max_cost_cents] do
+       when key in [:realtime_voice, :realtime_max_session_minutes] do
     realtime_enabled_answer(answers) == true
   end
 
@@ -567,7 +558,7 @@ defmodule FermixCore.Setup.Wizard do
   end
 
   defp realtime_reconfigure_followup?(%{key: key}, answers)
-       when key in [:realtime_voice, :realtime_max_session_minutes, :realtime_max_cost_cents] do
+       when key in [:realtime_voice, :realtime_max_session_minutes] do
     realtime_enabled_answer(answers) == true
   end
 
@@ -2006,11 +1997,6 @@ defmodule FermixCore.Setup.Wizard do
         normalize_realtime_positive_int(
           Keyword.get(answers, :realtime_max_session_minutes),
           :realtime_max_session_minutes
-        ),
-      max_estimated_cost_cents_per_session:
-        normalize_realtime_positive_int(
-          Keyword.get(answers, :realtime_max_cost_cents),
-          :realtime_max_cost_cents
         ),
       persist_transcripts:
         normalize_realtime_bool(

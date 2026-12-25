@@ -260,13 +260,6 @@ defmodule FermixCore.Management.Settings.Voice do
         format: :minutes,
         restart: restart
       ),
-      Row.new("realtime_max_cost_cents", :number, "Stop a conversation at",
-        value: config.max_estimated_cost_cents_per_session,
-        min: 1,
-        step: 1,
-        format: :currency_cents,
-        restart: restart
-      ),
       Row.new("realtime_persist_transcripts", :toggle, "Keep transcripts",
         value: config.persist_transcripts?,
         restart: restart

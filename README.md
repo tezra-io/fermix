@@ -176,8 +176,6 @@ Set it from the web setup **Voice notes** tab, or with `fermix setup --transcrip
 | `FERMIX_REALTIME_MODEL` | No | Override the voice model with another model of the engine `[fermix_core.realtime]` names; a model of another engine refuses the start |
 | `FERMIX_REALTIME_VOICE` | No | Override the Realtime voice |
 | `FERMIX_REALTIME_MAX_SESSION_MINUTES` | No | Per-session voice duration cap |
-| `FERMIX_REALTIME_MAX_COST_CENTS` | No | Per-session estimated/reported cost cap |
-| `FERMIX_REALTIME_MAX_ESTIMATED_COST_CENTS_PER_SESSION` | No | Long-form alias for `FERMIX_REALTIME_MAX_COST_CENTS` |
 | `FERMIX_REALTIME_PERSIST_TRANSCRIPTS` | No | Persist final voice transcripts as local memory text |
 
 In dev/test these default to empty strings.
@@ -207,7 +205,7 @@ The unit calls `fermix run`, which boots the OTP supervision tree, binds the Pho
 
 ### Local voice companion
 
-Realtime voice is an optional local mode: **Fermix**, the native Mac app (macOS 15 or later), lets you talk to the agent by voice. The daemon owns provider auth, prompts, tools, memory, and cost caps; the app only captures and plays audio, over a `0600` Unix socket at `~/.fermix/realtime.sock`.
+Realtime voice is an optional local mode: **Fermix**, the native Mac app (macOS 15 or later), lets you talk to the agent by voice. The daemon owns provider auth, prompts, tools, memory, and the time limit; the app only captures and plays audio, over a `0600` Unix socket at `~/.fermix/realtime.sock`.
 
 Enable it on the **setup page** under the *Voice* tab (it needs an OpenAI API key, or a SpaceXAI API key for Grok), then restart the daemon. Check it with `fermix voice status`.
 
