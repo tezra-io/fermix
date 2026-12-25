@@ -41,7 +41,7 @@ defmodule FermixCore.MixProject do
       {:file_system, "~> 1.1"},
       {:floki, "~> 0.36"},
       {:jason, "~> 1.4"},
-      {:compux, github: "tezra-io/compux", ref: "03ca0a31933cd1b1d30234124d558c2ac571f99e"},
+      {:compux, github: "tezra-io/compux", ref: "63ddf2c2fed37fbf64480cc8b1a9687cd2b3e264"},
       # Native kill(2) process-group shim used by the command-sweep (ProcessGroup).
       {:fermix_coding, in_umbrella: true, runtime: false},
       {:fermix_nif, in_umbrella: true},

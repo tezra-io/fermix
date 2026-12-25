@@ -23,6 +23,8 @@ defmodule FermixCore.ComputerUse.SidecarInstaller do
 
   import Bitwise, only: [&&&: 2]
 
+  require Logger
+
   alias FermixCore.Net.Egress
   alias FermixCore.Net.TimeoutPolicy
   alias FermixCore.Setup.ConfigStore
@@ -38,9 +40,36 @@ defmodule FermixCore.ComputerUse.SidecarInstaller do
   @doc """
   Download + cache the sidecar via `Compux.Binary` (sha256-verified against the
   baked checksum). No options — verification is baked in and non-overridable.
+
+  Once this version's helper is in place, every other version is removed from the
+  cache (`Compux.Binary.prune/1`): macOS resolves the helper's bundle id to any copy
+  still on disk, so one an upgrade left behind could keep its old name in System
+  Settings. A copy that cannot be removed is logged and changes nothing about the
+  install, whose helper is already in place.
   """
   @spec install() :: {:ok, Path.t()} | {:error, term()}
-  def install, do: Compux.Binary.path(cache_dir: cache_root(), fetcher: &fetch_release/1)
+  def install do
+    cache_dir = cache_root()
+
+    with {:ok, path} <- Compux.Binary.path(cache_dir: cache_dir, fetcher: &fetch_release/1) do
+      :ok = prune_other_versions(cache_dir)
+      {:ok, path}
+    end
+  end
+
+  defp prune_other_versions(cache_dir) do
+    case Compux.Binary.prune(cache_dir: cache_dir) do
+      {:ok, _removed} ->
+        :ok
+
+      {:error, %{failed: failed}} ->
+        Logger.warning(
+          "computer use: an older Computer Use helper could not be removed: #{inspect(failed)}"
+        )
+
+        :ok
+    end
+  end
 
   @doc false
   # compux would fetch the archive itself with `:httpc`, which knows nothing of

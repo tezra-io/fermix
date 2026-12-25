@@ -68,15 +68,17 @@ defmodule FermixCore.ComputerUse.SidecarInstallerTest do
   end
 
   # The compux download cache under FERMIX_HOME/plugins/compux/<vsn>/<target>/, where
-  # the executable is inside `Fermix.app` on macOS and a bare `compux` elsewhere
-  # (mirrors Compux.Binary.exec_relpath/1).
+  # the executable is inside `Fermix Computer Use.app` on macOS and a bare `compux`
+  # elsewhere (mirrors Compux.Binary.exec_relpath/1).
   defp cache_binary(home, version, target, mode) do
     root = Path.join([home, "plugins", "compux", version, target])
     write_bin(Path.join(root, cache_exec_relpath(target)), mode)
   end
 
-  defp cache_exec_relpath("macos-" <> _), do: "Fermix.app/Contents/MacOS/compux"
+  defp cache_exec_relpath("macos-" <> _), do: "Fermix Computer Use.app/Contents/MacOS/compux"
   defp cache_exec_relpath(_target), do: "compux"
+
+  defp version_dir(home, version), do: Path.join([home, "plugins", "compux", version])
 
   test "plugin_name is the stable card identifier" do
     assert SidecarInstaller.plugin_name() == "computer_use_sidecar"
@@ -117,6 +119,39 @@ defmodule FermixCore.ComputerUse.SidecarInstallerTest do
       # The readiness hot path must never trigger a network fetch. With no cached
       # binary and no dev_local build, installed? is a pure false.
       refute SidecarInstaller.installed?()
+    end
+
+    # macOS resolves the helper's bundle id to any copy still on disk, so a
+    # version an upgrade left behind could keep its old name in System Settings.
+    test "install keeps this version's helper and removes every other version", %{
+      home: home,
+      target: target,
+      version: version
+    } do
+      binary = cache_binary(home, version, target, 0o755)
+      cache_binary(home, "0.13.0", target, 0o755)
+
+      assert {:ok, ^binary} = SidecarInstaller.install()
+      assert File.regular?(binary)
+      refute File.exists?(version_dir(home, "0.13.0"))
+    end
+
+    test "an older version that cannot be removed is logged, and the install still succeeds",
+         %{home: home, target: target, version: version} do
+      binary = cache_binary(home, version, target, 0o755)
+      older = cache_binary(home, "0.13.0", target, 0o755)
+      locked = Path.dirname(older)
+      File.chmod!(locked, 0o500)
+      on_exit(fn -> File.chmod(locked, 0o755) end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, ^binary} = SidecarInstaller.install()
+        end)
+
+      assert File.regular?(older)
+      assert log =~ "an older Computer Use helper could not be removed"
+      assert log =~ version_dir(home, "0.13.0")
     end
   end
 

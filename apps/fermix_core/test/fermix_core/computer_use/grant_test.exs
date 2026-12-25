@@ -6,7 +6,7 @@ defmodule FermixCore.ComputerUse.GrantTest do
   # Stub Drivers run inline in the test process (Grant.request/1 is synchronous), so
   # `self()` inside a callback is the test pid — messages land here.
 
-  @app "/Users/x/.fermix/plugins/compux/0.4.0/macos-aarch64/Fermix.app"
+  @app "/Users/x/.fermix/plugins/compux/0.13.1/macos-aarch64/Fermix Computer Use.app"
   @exec @app <> "/Contents/MacOS/compux"
 
   defmodule PromptStub do
@@ -54,6 +54,21 @@ defmodule FermixCore.ComputerUse.GrantTest do
   describe "app_bundle_root/1" do
     test "extracts the .app root from the inner exec path" do
       assert Grant.app_bundle_root(@exec) == {:ok, @app}
+    end
+
+    # The bundle's name is compux's (`Compux.Binary`), and it has changed once:
+    # whatever it is called, the executable's own bundle is the one registered.
+    test "takes the bundle the executable sits in, whatever its name" do
+      old = "/Users/x/.fermix/plugins/compux/0.13.0/macos-aarch64/Fermix.app"
+      assert Grant.app_bundle_root(old <> "/Contents/MacOS/compux") == {:ok, old}
+
+      nested = "/Applications/Fermix.app/Contents/Resources/Fermix Computer Use.app"
+      assert Grant.app_bundle_root(nested <> "/Contents/MacOS/compux") == {:ok, nested}
+    end
+
+    test ":none for a path that is not a bundle's executable" do
+      assert Grant.app_bundle_root(@app <> "/Contents/Resources/Fermix.icns") == :none
+      assert Grant.app_bundle_root(@app <> "/Contents/MacOS/sub/compux") == :none
     end
 
     test ":none for a bare-binary path (dev build / linux)" do
