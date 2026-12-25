@@ -69,6 +69,18 @@ defmodule FermixCore.Transcription.LiveTextTest do
       assert said(chunks ++ [{:settle, 0, "The balance is ten."}]) == "The balance is ten."
     end
 
+    test "locking the first words of a guess leaves the rest of it standing" do
+      guess = {:guess, 0, "The balance is ten dollars"}
+      assert said([guess, {:lock, 0, "The balance was"}]) == "The balance was ten dollars"
+
+      assert said([guess, {:lock, 0, "The balance is ten dollars."}]) ==
+               "The balance is ten dollars."
+
+      # The next guess starts after what is locked, and says the rest again.
+      again = [guess, {:lock, 0, "The balance was"}, {:guess, 3000, "ten dollars more"}]
+      assert said(again) == "The balance was ten dollars more"
+    end
+
     test "the repeat is known by its state, whatever start the vendor gives it" do
       chunks = [{:lock, 0, "The balance is"}, {:lock, 3000, "ten dollars"}]
 

@@ -98,6 +98,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   QR code wider than most windows, so the lines wrapped and no phone could
   read it. It is now half the size, so it fits an ordinary window, and is black
   on white whatever the terminal's colours.
+- **Meeting notes written through SpaceXAI hold each sentence once.** SpaceXAI
+  sends what somebody says in pieces and then once more whole, and both went
+  into the transcript, so everything was in it twice and the summary read it
+  twice. The transcript now keeps the pieces, with who said each. Transcripts
+  already written stay as they are.
 - **A home can go back to an older Fermix and come forward again without
   losing a setting.** Every save now stamps `config.toml` and `machine.toml`
   with a settings generation (`[fermix_core.settings]`). An older Fermix that

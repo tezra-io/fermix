@@ -12,8 +12,8 @@ defmodule FermixCore.Transcription.XAIStreamTest do
 
   @moduletag :capture_log
 
-  # Fixture provenance (docs.x.ai, retrieved 2026-08-17) is recorded in the
-  # fixture directory's README, along with the live capture still owed.
+  # Where each fixture comes from, xAI's documentation or a real stream, is
+  # recorded in the fixture directory's README.
   @fixtures Path.join(__DIR__, "fixtures/xai_stream")
   @observer :xai_ws_observer
   # 30s of s16le/16k/mono audio: exactly Outbox.buffer_max_bytes().
@@ -149,7 +149,7 @@ defmodule FermixCore.Transcription.XAIStreamTest do
     end
 
     test "a final transcript.partial becomes a segment with word timings" do
-      assert {:segment, segment} = XAIStream.decode_frame(fixture("transcript"), 0)
+      assert {:utterance, segment} = XAIStream.decode_frame(fixture("transcript"), 0)
 
       assert %Segment{text: "hello there", t0_ms: 1500, t1_ms: 2700, final?: true} = segment
 
@@ -160,7 +160,7 @@ defmodule FermixCore.Transcription.XAIStreamTest do
     end
 
     test "the reconnect offset is added to segment and word bounds alike" do
-      assert {:segment, segment} = XAIStream.decode_frame(fixture("transcript"), 60_000)
+      assert {:utterance, segment} = XAIStream.decode_frame(fixture("transcript"), 60_000)
       assert segment.t0_ms == 61_500
       assert segment.t1_ms == 62_700
       assert [%{t0_ms: 60_080} | _rest] = segment.words
@@ -227,6 +227,42 @@ defmodule FermixCore.Transcription.XAIStreamTest do
 
       inject(session, socket, fixture("transcript_done"))
       assert_receive {:transcript_stream_closed, ^session, %{segments: 1, dropped: 0}}
+    end
+
+    # A real stream: three utterances' worth of speech, which xAI sends in
+    # pieces and then again whole.
+    test "each word of an utterance is written once, though xAI repeats it" do
+      {session, socket} = open_session()
+      for line <- capture("capture_final"), do: inject(session, socket, line)
+      assert_receive {:transcript_stream_closed, ^session, %{segments: 6}}
+
+      assert written(session) == [
+               {0, "Thursday."},
+               {1980,
+                "When the server starts it reads the settings file and opens every channel that"},
+               {7016,
+                "was turned on before it stopped and then it tells the window which of them are " <>
+                  "ready so that nobody has to wait for a"},
+               {12_016,
+                "message that will never arrive because the phone was switched off during the night."},
+               {16_120, "Remind me tomorrow at nine to call the dentist and move my"},
+               {19_655, "meeting with Priya to Thursday."}
+             ]
+    end
+
+    test "an utterance that came whole, with no piece before it, is written" do
+      {session, socket} = ready_session()
+      inject(session, socket, final("One", false))
+
+      # The pieces of a connection that dropped are not the next one's.
+      send(session, {:transcription_ws, socket, {:disconnect, :closed}})
+      assert_receive {:ws_started, next, _url, _headers, ^session}, 2_000
+
+      for {text, whole?} <- [{"Two", true}, {"Three", false}, {"Three", true}, {"Four", true}],
+          do: inject(session, next, final(text, whole?))
+
+      :sys.get_state(session)
+      assert Enum.map(written(session), &elem(&1, 1)) == ["One", "Two", "Three", "Four"]
     end
 
     test "a server close during the drain ends the stream just as transcript.done would" do
@@ -711,6 +747,29 @@ defmodule FermixCore.Transcription.XAIStreamTest do
 
   defp fixture(name) do
     @fixtures |> Path.join("#{name}.json") |> File.read!() |> String.trim_trailing("\n")
+  end
+
+  defp final(text, whole?) do
+    Jason.encode!(%{
+      type: "transcript.partial",
+      text: text,
+      start: 0,
+      duration: 1,
+      is_final: true,
+      speech_final: whole?
+    })
+  end
+
+  defp capture(name),
+    do: @fixtures |> Path.join("#{name}.jsonl") |> File.read!() |> String.split("\n", trim: true)
+
+  defp written(session) do
+    receive do
+      {:transcript_segment, ^session, segment} ->
+        [{segment.t0_ms, segment.text} | written(session)]
+    after
+      0 -> []
+    end
   end
 
   defp restore(key, nil), do: Application.delete_env(:fermix_core, key)

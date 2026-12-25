@@ -73,6 +73,13 @@ defmodule FermixCore.Transcription.LiveStreamTest do
     end
   end
 
+  defp capture do
+    Path.join(__DIR__, "fixtures/xai_stream/capture_live.jsonl")
+    |> File.read!()
+    |> String.split("\n", trim: true)
+    |> Enum.map(&Jason.decode!/1)
+  end
+
   defp partial(text, start, final?, speech_final?) do
     %{
       type: "transcript.partial",
@@ -201,6 +208,35 @@ defmodule FermixCore.Transcription.LiveStreamTest do
         assert LiveText.text(text) == expected
         text
       end)
+    end
+
+    # A real stream. xAI locks the first words of what it has guessed so far,
+    # and guesses the rest again only a second later.
+    test "no word a person can read goes away as the words before it are locked" do
+      line = open_xai()
+
+      {shown, _text} =
+        Enum.map_reduce(capture(), LiveText.new(), fn event, text ->
+          VendorSocket.says(line, event)
+          if event["type"] != "transcript.done", do: :sys.get_state(line.session)
+          text = Enum.reduce(arrived(line.session), text, &LiveText.put(&2, &1))
+          {text, text}
+        end)
+
+      shown = Enum.map(shown, &LiveText.text/1)
+      lengths = Enum.map(shown, &length(String.split(&1)))
+      assert lengths == Enum.sort(lengths)
+
+      # The guess opened with the full stop of the sentence before it.
+      assert "Thursday When the server starts, it reads the settings." in shown
+
+      assert List.last(shown) ==
+               "Thursday When the server starts it reads the settings file and opens every " <>
+                 "channel that was turned on before it stopped and then it tells the window " <>
+                 "which of them are ready so that nobody has to wait for a message that will " <>
+                 "never arrive because the phone was switched off during the night. Remind me " <>
+                 "tomorrow at nine to call the dentist and move my meeting with Priya to " <>
+                 "Thursday."
     end
 
     test "words that were not settled when the connection dropped stand" do

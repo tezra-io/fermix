@@ -6,11 +6,11 @@ defmodule FermixCore.Transcription.XAIStream do
 
   Wire shape taken from xAI's streaming speech-to-text reference
   (https://docs.x.ai/developers/model-capabilities/audio/speech-to-text,
-  retrieved 2026-08-17), which pins all three things this codec needs: the
-  connection is configured entirely by query parameters (`encoding=pcm`,
-  `sample_rate`, `channels`, `interim_results`) with no setup message, the
-  upgrade authenticates with `Authorization: Bearer <key>`, and the server
-  events are `transcript.created`, `transcript.partial` (`text`, `is_final`,
+  retrieved 2026-08-17) and from real streams (2026-12-24), which pin the three
+  things this codec needs: the connection is configured entirely by query
+  parameters (`encoding=pcm`, `sample_rate`, `channels`, `interim_results`) with
+  no setup message, the upgrade authenticates with `Authorization: Bearer
+  <key>`, and the server events are `transcript.created`, `transcript.partial` (`text`, `is_final`,
   `speech_final`, `start`, `duration`, `words`), `transcript.done` and `error`.
   The endpoint is modelless — `"grok-stt"` is a telemetry label only.
 
@@ -40,12 +40,17 @@ defmodule FermixCore.Transcription.XAIStream do
   sent is not counted, and audio in flight when a wedged socket is killed was
   counted but never delivered.
 
+  xAI sends an utterance in pieces of some seconds, each final, and once the
+  speaker stops, the whole of it again (`speech_final`). A single word comes
+  twice too. The pieces are the segments, as they are closer to who was speaking
+  when, and the repeat is dropped.
+
   With `live?: true` the connection asks for interim results too, and words go
-  out in xAI's three states: a guess, a chunk whose words are locked, and the
-  utterance, whole, which repeats the chunks before it.
-  `FermixCore.Transcription.LiveTail` is what keeps that repeat from doubling a
-  word. A live stream is someone's own speech on its way to a message box, so
-  what xAI said is in no log line, no trace and no crash report.
+  out in three states: a guess, a piece whose words are locked, and the
+  utterance, whole. `FermixCore.Transcription.LiveTail` is what keeps that
+  repeat from doubling a word. A live stream is someone's own speech on its way
+  to a message box, so what xAI said is in no log line, no trace and no crash
+  report.
   """
 
   use GenServer
@@ -101,14 +106,15 @@ defmodule FermixCore.Transcription.XAIStream do
   @doc """
   Decodes one text frame against the stream-absolute `offset_ms` base.
 
-  A final `transcript.partial` with text becomes a segment; `transcript.created`
-  reports readiness; `transcript.done` ends the drain (its `text` repeats the
-  whole transcript already delivered segment by segment, so it is never emitted
-  again); an `error` event carries the vendor's own message out; anything
-  undecodable or unexpectedly shaped is reported for the malformed-frame cap.
+  A final `transcript.partial` with text becomes a segment, or the utterance
+  that repeats the segments before it; `transcript.created` reports readiness;
+  `transcript.done` ends the drain (its `text` repeats the whole transcript
+  already delivered segment by segment, so it is never emitted again); an `error`
+  event carries the vendor's own message out; anything undecodable or
+  unexpectedly shaped is reported for the malformed-frame cap.
   """
   @spec decode_frame(binary(), non_neg_integer()) ::
-          {:segment, Segment.t()}
+          {:segment | :utterance, Segment.t()}
           | :ready
           | :done
           | :ignore
@@ -146,7 +152,7 @@ defmodule FermixCore.Transcription.XAIStream do
        )
        when is_boolean(final?) and is_binary(text) and is_number(start) and is_number(duration) do
     segment = %Segment{
-      text: String.trim(text),
+      text: live_text(final?, String.trim(text)),
       t0_ms: ms(offset_ms, start),
       t1_ms: ms(offset_ms, start + duration)
     }
@@ -155,6 +161,10 @@ defmodule FermixCore.Transcription.XAIStream do
   end
 
   defp live_event(_event, _offset_ms, payload), do: {:error, {:malformed, preview(payload)}}
+
+  # A guess can open with how the words before it end: ". When the server".
+  defp live_text(true, text), do: text
+  defp live_text(false, text), do: String.replace(text, ~r/^[.,;:!?…\s]+/u, "")
 
   defp live_kind(false, _speech_final), do: :guess
   defp live_kind(true, true), do: :settle
@@ -200,7 +210,7 @@ defmodule FermixCore.Transcription.XAIStream do
         :ignore
 
       trimmed ->
-        {:segment,
+        {if(event["speech_final"] == true, do: :utterance, else: :segment),
          %Segment{
            text: trimmed,
            t0_ms: ms(offset_ms, start),
@@ -337,6 +347,8 @@ defmodule FermixCore.Transcription.XAIStream do
       phase: :streaming,
       started_at_ms: System.monotonic_time(:millisecond),
       segments: 0,
+      # Whether a piece of the utterance being spoken has gone out.
+      pieces?: false,
       preview: "",
       live: if(Keyword.get(opts, :live?, false), do: %LiveTail{}),
       drain_timer: nil,
@@ -476,7 +488,8 @@ defmodule FermixCore.Transcription.XAIStream do
 
   defp text_frame(state, payload) do
     case decode(state, payload) do
-      {:segment, segment} -> {:noreply, emit(state, segment)}
+      {:segment, segment} -> {:noreply, emit(%{state | pieces?: true}, segment)}
+      {:utterance, segment} -> {:noreply, utterance(state, segment)}
       {:live, kind, segment} -> {:noreply, emit_live(state, kind, segment)}
       :ready -> {:noreply, ready(state)}
       :done -> closed(state)
@@ -497,6 +510,9 @@ defmodule FermixCore.Transcription.XAIStream do
 
   defp send_done_if_draining(%{phase: :draining} = state), do: send_done(state)
   defp send_done_if_draining(state), do: state
+
+  defp utterance(%{pieces?: true} = state, _repeat), do: %{state | pieces?: false}
+  defp utterance(state, segment), do: emit(state, segment)
 
   defp emit(state, %Segment{} = segment) do
     send(state.consumer, {:transcript_segment, self(), segment})
@@ -562,6 +578,7 @@ defmodule FermixCore.Transcription.XAIStream do
          socket_ref: nil,
          ready?: false,
          live: state.live && %LiveTail{},
+         pieces?: false,
          outbox: Outbox.disconnected(state.outbox),
          reconnects: state.reconnects + 1,
          offset_ms: state.offset_ms + samples_to_ms(state.sent_samples),

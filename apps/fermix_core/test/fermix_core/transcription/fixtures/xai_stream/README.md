@@ -18,7 +18,13 @@ What the docs pin, and what the codec therefore encodes:
   (`message`)
 - the client's end-of-audio control frame is `{"type":"audio.done"}`
 
-Still owed, and not something a fixture can supply: one live capture against a
-real `XAI_API_KEY`. Push a clip through `FermixCore.Transcription.open_stream/2`
-with the xai backend, confirm segments arrive, and replace these files with the
-captured bytes if anything on the wire differs from the reference above.
+`capture_final.jsonl` and `capture_live.jsonl` are real, one server event a
+line, byte for byte: 21 seconds of a synthetic voice saying one word, a long
+sentence and a second one, streamed to `wss://api.x.ai/v1/stt` on 2026-12-24
+without and with `interim_results`. They show what the reference leaves open:
+
+- the event with `speech_final` repeats every `is_final` event of its utterance,
+  whole. So does the one for a single word;
+- a pause of a second did not end an utterance, one of two and a half did;
+- an interim event starts after the last locked words, and can open with the
+  punctuation that ends them (`". When the server"`).
