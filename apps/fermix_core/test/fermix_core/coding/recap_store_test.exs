@@ -153,6 +153,25 @@ defmodule FermixCore.Coding.RecapStoreTest do
     assert {:ok, :given_up} = recaps(c, {:failed, again})
   end
 
+  # Each could have been answered, and paid for, before it was lost.
+  test "asks that never come back end with the second", c do
+    wrote(c, "one", 10)
+    [_lost] = jobs(c, 10 + @quiet)
+    [%{attempts: 2}] = jobs(c, 10 + 2 * @quiet)
+    assert jobs(c, 10 + 3 * @quiet) == []
+    assert jobs(c, 90_000) == []
+
+    wrote(c, "one", 90_001)
+    assert [%{attempts: 1}] = jobs(c, 90_001 + @quiet)
+  end
+
+  test "the sessions of an agent that is left out stay owed", c do
+    wrote(c, "one", 10)
+    at(c, 10 + @quiet)
+    assert {:ok, []} = recaps(c, {:claim, 5, ["codex"]})
+    assert {:ok, [%{native_id: "one", attempts: 1}]} = recaps(c, {:claim, 5, ["claude"]})
+  end
+
   test "a turn that ends while its session is asked is asked for too", c do
     wrote(c, "one", 10)
     [job] = jobs(c, 10 + @quiet)

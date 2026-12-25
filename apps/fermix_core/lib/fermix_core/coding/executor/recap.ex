@@ -21,8 +21,10 @@ defmodule FermixCore.Coding.Executor.Recap do
   alias FermixCore.Coding.Store.Recaps
   alias FermixCore.Harness.Vendors
 
-  # How long Codex may think and answer, once it took the question.
+  # How long Codex may think and answer, once it took the question, and how many
+  # lines that may take: it streams what it thinks and says in small parts.
   @answer_ms 90_000
+  @answer_lines 65_536
   # A Codex session's file can say its turn still runs. One that has written
   # nothing for this long has stopped, or waits on one long command.
   @running_s 1_800
@@ -60,29 +62,35 @@ defmodule FermixCore.Coding.Executor.Recap do
           next_step: String.t() | nil,
           branch: String.t() | nil,
           outcome: String.t() | nil,
+          model: String.t() | nil,
           tokens: tokens()
         }
 
   @doc """
-  The session's recap, `:later` while its agent is still at work in its own
-  terminal or another session is at work in its folder, or why there is none.
+  The session's recap, or why there is none. It is `:later` while the session's
+  agent is still at work in its own terminal, or a change to its folder's
+  startup files waits for a review, since the copy starts a CLI there. Whoever
+  else works in the folder holds nothing back: a copy writes nothing.
+  `:recap_unsupported` is a CLI too old to give one, whatever the session.
   """
   @spec ask(map(), Recaps.job(), keyword()) :: {:ok, answer()} | :later | {:error, term()}
   def ask(%{store: _, executor_id: _} = s, %{agent: agent, native_id: id} = job, opts)
       when agent in ~w(claude codex) and is_binary(id) and is_list(opts) do
     with {:ok, exe} <- Vendors.binary(agent, opts),
+         :ok <- reviewed(s, job),
          {:ended, outcome} <- outcome(s, job, exe, opts),
-         do: asked(s, job, {exe, outcome}, opts)
-  end
-
-  defp asked(s, job, {exe, outcome}, opts) do
-    with :ok <- ConfigReview.before_launch(s, %{root: job.root || job.cwd}),
          {:ok, said} <- answered(job, exe, opts),
          {:ok, recap} <- Recap.clean(said.text, said.next_step) do
-      {:ok, Map.merge(recap, %{outcome: outcome, branch: branch(job, opts), tokens: said.tokens})}
-    else
-      {:error, :workspace_locked} -> :later
-      {:error, reason} -> {:error, reason}
+      facts = %{outcome: outcome, branch: branch(job, opts)}
+      {:ok, said |> Map.take([:model, :tokens]) |> Map.merge(recap) |> Map.merge(facts)}
+    end
+  end
+
+  # Before any CLI starts: a review can wait for days.
+  defp reviewed(s, job) do
+    case ConfigReview.before_copy(s, job.root || job.cwd) do
+      {:error, :vendor_config_changed} -> :later
+      answer -> answer
     end
   end
 
@@ -152,15 +160,20 @@ defmodule FermixCore.Coding.Executor.Recap do
 
   defp copied(conn, job, limit) do
     with {:ok, servers, conn} <- servers(conn, job.cwd),
-         {:ok, %{"thread" => %{"id" => copy}}, conn} <-
+         {:ok, %{"thread" => %{"id" => copy} = thread} = forked, conn} <-
            CodexRPC.call(conn, 3, "thread/fork", fork(job, servers)),
+         :ok <- unsaved(thread),
          {:ok, _turn, conn} <- CodexRPC.call(conn, 4, "turn/start", turn(copy)) do
-      spoken(conn, copy, limit, %{text: nil, tokens: tokens(nil)})
+      spoken(conn, copy, limit, %{text: nil, model: forked["model"], tokens: tokens(nil)})
     else
       {:ok, _other, _conn} -> {:error, :unverified_cli}
       {:error, reason} -> {:error, reason}
     end
   end
+
+  # A Codex from before `ephemeral` saves the copy as a session of the owner's.
+  defp unsaved(%{"ephemeral" => true}), do: :ok
+  defp unsaved(_saved), do: {:error, :recap_unsupported}
 
   # Every MCP server the folder's own settings name, each switched off by name.
   defp servers(conn, cwd) do
@@ -207,7 +220,7 @@ defmodule FermixCore.Coding.Executor.Recap do
     left = until - System.monotonic_time(:millisecond)
 
     with true <- left > 0,
-         {:ok, news, conn} <- CodexRPC.next(conn, &news(&1, copy), left) do
+         {:ok, news, conn} <- CodexRPC.next(conn, &news(&1, copy), left, @answer_lines) do
       case news do
         {:ended, "completed"} -> summary(heard)
         {:ended, _failed} -> {:error, :recap_failed}
@@ -219,6 +232,9 @@ defmodule FermixCore.Coding.Executor.Recap do
       {:error, reason} -> {:error, reason}
     end
   end
+
+  # The copy may ask for nothing: a request of its own ends it.
+  defp news(%{"id" => _, "method" => _}, _copy), do: {:error, :unexpected_request}
 
   defp news(%{"method" => method, "params" => %{"threadId" => copy} = params}, copy) do
     case {method, params} do
@@ -237,15 +253,13 @@ defmodule FermixCore.Coding.Executor.Recap do
     end
   end
 
-  # The copy may ask for nothing: a request of its own ends it.
-  defp news(%{"id" => _, "method" => _}, _copy), do: {:error, :unexpected_request}
   defp news(_other, _copy), do: :skip
 
   defp summary(%{text: text} = heard) when is_binary(text) do
     case Jason.decode(text) do
       {:ok, %{"summary" => said, "next_action" => next}}
       when is_binary(said) and (is_binary(next) or is_nil(next)) ->
-        {:ok, %{text: said, next_step: next, tokens: heard.tokens}}
+        {:ok, %{heard | text: said} |> Map.put(:next_step, next)}
 
       _ ->
         {:error, :empty_recap}

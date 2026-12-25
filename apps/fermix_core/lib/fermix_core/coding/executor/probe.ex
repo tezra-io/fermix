@@ -3,11 +3,19 @@ defmodule FermixCore.Coding.Executor.Probe do
   alias FermixCore.Coding.Executor.WorkerManager
 
   @max_buffer 4_194_304
+  @lines 1_024
   @type conn :: %{stream: WorkerManager.stream(), rest: binary(), monitor: reference()}
-  @spec next(conn(), (map() -> term()), pos_integer()) :: {:ok, term(), conn()} | {:error, term()}
-  def next(conn, pick, timeout)
-      when is_function(pick, 1) and is_integer(timeout) and timeout > 0 do
-    read(conn, pick, System.monotonic_time(:millisecond) + timeout, 1024)
+
+  @doc """
+  The first line `pick` takes, within `timeout`. No more than `lines` lines, and
+  parts they came in, are read for it: a model's answer comes in more than a reply.
+  """
+  @spec next(conn(), (map() -> term()), pos_integer(), pos_integer()) ::
+          {:ok, term(), conn()} | {:error, term()}
+  def next(conn, pick, timeout, lines \\ @lines)
+      when is_function(pick, 1) and is_integer(timeout) and timeout > 0 and is_integer(lines) and
+             lines > 0 do
+    read(conn, pick, System.monotonic_time(:millisecond) + timeout, lines)
   end
 
   defp read(_conn, _pick, _until, 0), do: {:error, :rpc_limit}

@@ -27,6 +27,12 @@ defmodule FermixCore.Coding.Store.ConfigReview do
   )
   """
 
+  # The folder the turn of check `c` ran in.
+  @ran_in """
+  COALESCE((SELECT t.worktree_root FROM coding_turns v JOIN coding_tasks t ON t.task_id=v.task_id
+    WHERE v.turn_id=c.operation),c.directory)
+  """
+
   @doc """
   SQL: whether nobody has looked yet at what the turn of the pending check
   `name` left. Only a Code turn's own comparison is ever missing.
@@ -171,15 +177,27 @@ defmodule FermixCore.Coding.Store.ConfigReview do
     with :ok <- Admission.quiescent(conn, root, thread), do: pending(conn, [root])
   end
 
+  # Every check under `root`, each with its state, the folder its turn ran in
+  # and what its directory held before that turn, whoever works there now.
+  def execute(conn, {:checks, root}) when is_binary(root) do
+    sql = """
+    SELECT c.state,c.directory,#{@ran_in},c.baseline #{@under} ORDER BY c.directory LIMIT ?2
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [Jason.encode!([root]), @limit + 1]) do
+      if length(rows) <= @limit,
+        do: {:ok, Enum.map(rows, &List.update_at(&1, 3, fn json -> Jason.decode!(json) end))},
+        else: {:error, :config_too_large}
+    end
+  end
+
   # The checks under `root` nobody has compared, each with the folder its
   # turn ran in. A lost turn holds that folder until its process is proven
   # gone, whether or not its session is still listed, and until then the
   # process may still write there.
   def execute(conn, {:lost, root}) when is_binary(root) do
     sql = """
-    SELECT c.operation,c.directory,COALESCE((SELECT t.worktree_root FROM coding_turns v
-      JOIN coding_tasks t ON t.task_id=v.task_id WHERE v.turn_id=c.operation),c.directory)
-    #{@under} AND #{uncompared("c")} AND NOT EXISTS (SELECT 1 FROM coding_writes w
+    SELECT c.operation,c.directory,#{@ran_in} #{@under} AND #{uncompared("c")} AND NOT EXISTS (SELECT 1 FROM coding_writes w
       WHERE w.root='/' OR w.root=c.directory OR substr(c.directory,1,length(w.root)+1)=w.root||'/')
     ORDER BY c.directory,c.operation LIMIT ?2
     """

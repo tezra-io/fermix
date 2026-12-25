@@ -7,7 +7,10 @@ defmodule FermixCore.Coding.RecapAskTest do
   use ExUnit.Case, async: true
 
   alias FermixCore.Coding.Executor.Recap
+  alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Harness.MachineStore
+  alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
 
@@ -22,6 +25,7 @@ defmodule FermixCore.Coding.RecapAskTest do
     on_exit(fn -> SafeRm.rm_rf!(host) end)
     work = Path.join(host, "work")
     File.mkdir_p!(work)
+    {:ok, work} = PathPolicy.resolve_links(work)
 
     for {name, script} <- [{"claude", claude_cli()}, {"codex", codex_cli()}] do
       File.write!(Path.join(host, name), script)
@@ -49,6 +53,7 @@ defmodule FermixCore.Coding.RecapAskTest do
     c = %{host: host, work: work, opts: opts, scope: scope}
     owners(c, [])
     claude_says(c, result(@said))
+    forked(c, %{thread: %{id: "copy", ephemeral: true}, model: "small-model"})
     c
   end
 
@@ -81,7 +86,7 @@ defmodule FermixCore.Coding.RecapAskTest do
         *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
         *'"method":"config/read"'*)
           printf '{"id":%s,"result":{"config":{"mcp_servers":{"orchard":{},"two words":{}}}}}\n' "$id" ;;
-        *'"method":"thread/fork"'*) printf '{"id":%s,"result":{"thread":{"id":"copy"}}}\n' "$id" ;;
+        *'"method":"thread/fork"'*) printf '{"id":%s,"result":%s}\n' "$id" "$(cat "$HOME/forked")" ;;
         *'"method":"turn/start"'*)
           printf '{"id":%s,"result":{"turn":{"id":"t"}}}\n' "$id"
           cat "$HOME/answer" ;;
@@ -90,6 +95,7 @@ defmodule FermixCore.Coding.RecapAskTest do
     """
   end
 
+  defp forked(c, reply), do: File.write!(Path.join(c.host, "forked"), Jason.encode!(reply))
   defp owners(c, entries), do: File.write!(Path.join(c.host, "owners"), Jason.encode!(entries))
 
   defp says(c, lines),
@@ -194,6 +200,7 @@ defmodule FermixCore.Coding.RecapAskTest do
 
     assert %{text: @said, next_step: nil, outcome: "completed", branch: nil} = answer
     assert answer.tokens == %{input: 89_302, cached: 72_635, output: 273}
+    assert answer.model == "small-model"
 
     assert [folder | argv] = launch(c)
     assert Path.basename(folder) == "work"
@@ -235,6 +242,21 @@ defmodule FermixCore.Coding.RecapAskTest do
     end
   end
 
+  # The model is what the CLI says answered, whatever the session's was.
+  test "a Claude recap names the model that made it", c do
+    used = &%{inputTokens: 5, outputTokens: &1, cacheReadInputTokens: 50}
+    models = %{"tiny-model" => used.(2), "large-model" => used.(90)}
+    claude_says(c, result(@said, %{model_usage_since_last_result: models}))
+
+    assert {:ok, %{model: "large-model", tokens: %{output: 92}}} = ask(c, job(c, "claude"))
+  end
+
+  # It answered, at a price, and nothing says whether that was a recap.
+  test "a Claude Code that does not say what the ask used is one that can't give recaps", c do
+    claude_says(c, Map.delete(result(@said), :model_usage_since_last_result))
+    assert {:error, :recap_unsupported} = ask(c, job(c, "claude"))
+  end
+
   test "a copy that asks to use a tool gets no recap", c do
     says(c, [%{type: "control_request", request_id: "r", request: %{subtype: "can_use_tool"}}])
     assert {:error, :unavailable} = ask(c, job(c, "claude"))
@@ -270,6 +292,7 @@ defmodule FermixCore.Coding.RecapAskTest do
 
     assert %{text: @said, next_step: "Buy a scale.", outcome: "completed"} = answer
     assert answer.tokens == %{input: 900, cached: 800, output: 60}
+    assert answer.model == "small-model"
 
     assert [_, _, %{"method" => "config/read"}, fork, turn] = frames(c)
 
@@ -304,6 +327,33 @@ defmodule FermixCore.Coding.RecapAskTest do
     assert {:error, :empty_recap} = ask(c, job(c, "codex"))
   end
 
+  test "a Codex that would keep the copy is not asked in it", c do
+    for thread <- [%{id: "copy"}, %{id: "copy", ephemeral: false}] do
+      forked(c, %{thread: thread, model: "small-model"})
+      assert {:error, :recap_unsupported} = ask(c, job(c, "codex"))
+    end
+
+    refute Enum.any?(frames(c), &(&1["method"] == "turn/start"))
+  end
+
+  # Waited out, it would hold one of the two places until the answer's limit.
+  test "a Codex copy that asks for anything is ended there", c do
+    says(c, [
+      %{id: 9, method: "item/commandExecution/requestApproval", params: %{threadId: "copy"}}
+    ])
+
+    assert {:error, :unexpected_request} = ask(c, job(c, "codex"))
+  end
+
+  test "a Codex answer that comes in many small parts is heard to its end", c do
+    part = %{method: "item/agentMessage/delta", params: %{threadId: "copy", delta: "pear "}}
+    codex_says(c, Jason.encode!(%{summary: @said, next_action: nil}))
+    answer = Path.join(c.host, "answer")
+    File.write!(answer, [List.duplicate([Jason.encode!(part), "\n"], 3_000), File.read!(answer)])
+
+    assert {:ok, %{text: @said}} = ask(c, job(c, "codex"))
+  end
+
   test "a Codex turn still running in a terminal is asked later, for half an hour", c do
     codex_says(c, Jason.encode!(%{summary: @said, next_action: nil}))
     path = Path.join([c.host, ".codex", "sessions", "rollout-#{@codex}.jsonl"])
@@ -320,18 +370,66 @@ defmodule FermixCore.Coding.RecapAskTest do
     assert {:ok, %{outcome: nil}} = ask(c, %{job | quiet_s: 1_800})
   end
 
-  test "a folder whose startup files wait for a review starts no copy", c do
-    CodingStore.lose_turn!(c.scope.store, "home-a", c.work)
+  defp settings(c) do
     File.mkdir_p!(Path.join(c.work, ".claude"))
     File.write!(Path.join(c.work, ".claude/settings.json"), "{}")
-    assert {:error, :vendor_config_changed} = ask(c, job(c, "claude"))
+  end
+
+  # A review can wait for days, and is no failure of the session's.
+  test "a folder whose startup files wait for a review is asked later, and starts no CLI", c do
+    CodingStore.lose_turn!(c.scope.store, "home-a", c.work)
+    settings(c)
+    SafeRm.rm!(Path.join(c.host, "owners"))
+
+    for agent <- ["claude", "codex"],
+        do: assert(:later = ask(c, job(c, agent, %{outcome: nil})))
+
+    refute File.exists?(Path.join(c.host, "launch"))
+    refute File.exists?(Path.join(c.host, "frames"))
+  end
+
+  # The owner has several sessions in one folder all day, and a copy writes nothing.
+  test "a turn of Fermix's at work in the folder holds no recap back", c do
+    CodingStore.begin_turn!(c.scope.store, "home-a", c.work)
+    assert {:ok, %{text: @said}} = ask(c, job(c, "claude"))
+    codex_says(c, Jason.encode!(%{summary: @said, next_action: nil}))
+    assert {:ok, %{text: @said}} = ask(c, job(c, "codex"))
+  end
+
+  # The folder is the one the session names, by whatever path leads there.
+  test "a startup file that turn changed does, before anyone has compared it", c do
+    CodingStore.begin_turn!(c.scope.store, "home-a", c.work)
+    settings(c)
+    linked = Path.join(c.host, "linked")
+    File.ln_s!(c.work, linked)
+    for root <- [c.work, linked], do: assert(:later = ask(c, job(c, "claude", %{root: root})))
     refute File.exists?(Path.join(c.host, "launch"))
   end
 
-  test "a folder another session is at work in is asked later, and starts no copy", c do
-    CodingStore.begin_turn!(c.scope.store, "home-a", c.work)
-    for agent <- ["claude", "codex"], do: assert(:later = ask(c, job(c, agent)))
-    refute File.exists?(Path.join(c.host, "launch"))
+  test "another app's session at work in the folder holds no recap back", c do
+    busy = "7c1d2c3b-4e5f-4a6b-8c9d-0e1f2a3b4c5d"
+    s = %{home: "home-a", owner: "owner", vendor: "claude", account_id: "a", generation: "p"}
+    op = &MachineStore.operation({:catalog, &1}, server: c.scope.store)
+
+    row = %{
+      native_id: busy,
+      source: "cli",
+      updated_at: System.os_time(:second),
+      title: "Label the crates",
+      cwd: c.work,
+      root: c.work,
+      folder_id: "folder"
+    }
+
+    folder = %{folder_id: "folder", project_id: "project", cwd: c.work}
+    assert {:ok, :active} = op.({:activate, s})
+    assert {:ok, [_]} = op.({:folders, s, [folder]})
+    assert {:ok, 1} = op.({:delta, s, [row]})
+    live = {%{busy => :working}, System.os_time(:second) + 5}
+    Shown.take({"home-a", "owner", "executor"}, live, c.scope.store, nil)
+    assert {:ok, %{rows: [%{activity: "open_elsewhere"}]}} = op.({:list, s, %{limit: 5}})
+
+    assert {:ok, %{text: @said}} = ask(c, job(c, "claude"))
   end
 
   test "what an agent repeats of a key never leaves the computer", c do

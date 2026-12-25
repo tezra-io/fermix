@@ -108,9 +108,11 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   a copy it neither saves nor shows. The copy keeps the session's own model.
 
   Claude Code answers `/recap` itself and calls that a success whether or not
-  there was one, so an answer counts only when its model was asked for it: the
-  result then names that model's tokens since the ask. (Its `modelUsage` can
-  hold the copied session's as well, so it says nothing of the recap.)
+  there was one, so an answer counts only when a model was asked for it: the
+  result then names that model and its tokens since the ask. (Its `modelUsage`
+  can hold the copied session's as well, so it says nothing of the recap.) One
+  too old to name them can't be told apart, so it gives none
+  (`:recap_unsupported`).
   """
   @spec recap(map(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def recap(%{native_id: id, cwd: cwd}, exe, opts)
@@ -148,24 +150,35 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
 
   defp said(%{"subtype" => "success", "is_error" => false, "result" => text} = result)
        when is_binary(text) do
-    tokens = spent(result["model_usage_since_last_result"])
-
-    if tokens.output > 0 and not String.starts_with?(text, @no_recap),
-      do: {:ok, %{text: text, next_step: nil, tokens: tokens}},
-      else: {:error, :empty_recap}
+    case result do
+      %{"model_usage_since_last_result" => %{} = used} -> recap_of(text, used)
+      _ -> {:error, :recap_unsupported}
+    end
   end
 
   defp said(_result), do: {:error, :recap_failed}
 
-  defp spent(%{} = models) do
+  defp recap_of(text, used) do
+    tokens = spent(used)
+
+    if tokens.output > 0 and not String.starts_with?(text, @no_recap),
+      do: {:ok, %{text: text, next_step: nil, model: answering(used), tokens: tokens}},
+      else: {:error, :empty_recap}
+  end
+
+  # A small model can have helped: the one that wrote most made the recap.
+  defp answering(used) do
+    {model, _usage} = Enum.max_by(used, fn {_model, usage} -> usage["outputTokens"] || 0 end)
+    model
+  end
+
+  defp spent(models) do
     used = Map.values(models)
     sum = fn key -> used |> Enum.map(&(&1[key] || 0)) |> Enum.sum() end
     cached = sum.("cacheReadInputTokens")
     input = sum.("inputTokens") + sum.("cacheCreationInputTokens") + cached
     %{input: input, cached: cached, output: sum.("outputTokens")}
   end
-
-  defp spent(_none), do: %{input: 0, cached: 0, output: 0}
 
   defp named(conn, title) do
     with {:ok, _, next} <- step("initialize", request(conn, "initialize")),

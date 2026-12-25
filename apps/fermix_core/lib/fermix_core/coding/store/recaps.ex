@@ -11,8 +11,8 @@ defmodule FermixCore.Coding.Store.Recaps do
   here moves a session's own row.
 
   An ask is counted as it is handed out (`{:claim, ...}`), so one the engine
-  never heard back from is a try like any other. The second that fails is
-  the last until the session's next turn.
+  never heard back from is a try like any other. The second is the last until
+  the session's next turn, however it ended.
   """
   alias FermixCore.Coding.Store.Journal
   alias FermixCore.StoreSql, as: DB
@@ -140,11 +140,15 @@ defmodule FermixCore.Coding.Store.Recaps do
     DB.in_transaction(conn, fn -> projects(conn, s, Jason.encode!(ids), now) end)
   end
 
-  def execute(conn, {:claim, limit}, now) when limit in 1..10 and is_integer(now),
-    do: DB.in_transaction(conn, fn -> claim(conn, limit, now) end)
+  def execute(conn, {:claim, limit}, now), do: execute(conn, {:claim, limit, []}, now)
 
-  # The agent is still at work in its own terminal, which no turn of Fermix's
-  # tells: the try is given back.
+  # The sessions of the agents `except` names stay owed.
+  def execute(conn, {:claim, limit, except}, now)
+      when limit in 1..10 and is_list(except) and is_integer(now),
+      do: DB.in_transaction(conn, fn -> claim(conn, limit, Jason.encode!(except), now) end)
+
+  # The session was not asked, for a reason that says nothing of it, such as
+  # its agent still at work in its own terminal: the try is given back.
   def execute(conn, {:later, job}, now) when is_map(job) and is_integer(now) do
     sql = """
     UPDATE coding_recaps SET due=?3,attempts=attempts-1
@@ -202,20 +206,25 @@ defmodule FermixCore.Coding.Store.Recaps do
          do: {:ok, :kept}
   end
 
-  # Those last used come first, and never one a turn of Fermix's runs in.
-  defp claim(conn, limit, now) do
+  # Those last used come first, and never one a turn of Fermix's runs in. One
+  # whose last try nobody reported on is asked no more: it may have been
+  # answered, and paid for, each time.
+  defp claim(conn, limit, except, now) do
+    lost = "UPDATE coding_recaps SET due=NULL WHERE due<=? AND attempts>=#{@tries}"
+
     sql = """
     SELECT t.task_id,t.home,t.owner,h.vendor,h.native_id,h.source_path,r.root,t.worktree_root,
       COALESCE((SELECT v.observed_model FROM coding_turns v WHERE v.task_id=t.task_id
         AND v.thread_id=h.thread_id ORDER BY v.seq DESC LIMIT 1),h.model),
       h.holder,c.turn_at,c.outcome,c.attempts+1,?1-c.turn_at
     #{@asked} JOIN coding_recaps c ON c.task_id=t.task_id
-    WHERE c.due<=?1
+    WHERE c.due<=?1 AND h.vendor NOT IN (SELECT value FROM json_each(?3))
       AND NOT EXISTS (SELECT 1 FROM coding_turns v WHERE v.task_id=t.task_id AND v.ended_at IS NULL)
     ORDER BY c.turn_at DESC,t.task_id LIMIT ?2
     """
 
-    with {:ok, rows} <- DB.query_all(conn, sql, [now, limit]),
+    with :ok <- DB.execute(conn, lost, [now]),
+         {:ok, rows} <- DB.query_all(conn, sql, [now, limit, except]),
          jobs = Enum.map(rows, &job/1),
          :ok <- count(conn, Enum.map(jobs, & &1.task_id), now),
          do: {:ok, jobs}

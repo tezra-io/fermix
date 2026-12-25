@@ -128,4 +128,8 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
 
   @spec next(conn(), (map() -> term()), pos_integer()) :: {:ok, term(), conn()} | {:error, term()}
   defdelegate next(conn, pick, timeout), to: Probe
+
+  @spec next(conn(), (map() -> term()), pos_integer(), pos_integer()) ::
+          {:ok, term(), conn()} | {:error, term()}
+  defdelegate next(conn, pick, timeout, lines), to: Probe
 end

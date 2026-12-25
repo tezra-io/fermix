@@ -25,6 +25,28 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
     end
   end
 
+  @doc """
+  Whether a copy of a session, which writes nothing, may start in `root`.
+  Whoever works there is no reason against it. A startup file is, while it
+  holds anything but what the owner reviewed: what a turn that is over left,
+  and what one still at work has made of it so far, which nobody compares
+  before that turn ends.
+  """
+  @spec before_copy(map(), String.t()) :: :ok | {:error, term()}
+  def before_copy(s, root) when is_map(s) and is_binary(root) do
+    with {:ok, compared} <- compare(s.store, root),
+         {:ok, checks} <- command(s, {:checks, root}) do
+      if Enum.all?(checks, &untouched?/1),
+        do: :ok,
+        else: told(s, compared, {:error, :vendor_config_changed})
+    end
+  end
+
+  defp untouched?(["watching", directory, root, baseline]),
+    do: files(root, [directory]) == %{directory => baseline}
+
+  defp untouched?(_waits), do: false
+
   # A change just found is news to the rows of every session in the folder.
   defp told(s, n, {:error, :vendor_config_changed} = refusal) when n > 0 do
     :ok = Activity.announce(s, {:coding_index, s.executor_id})

@@ -153,9 +153,10 @@ defmodule FermixCore.Harness.MachineStore do
          do: call({:sql, :operation, [{:config_review, {:pending, dir, thread}}]}, opts)
   end
 
-  def operation({:config_review, {:lost, root}}, opts) when is_binary(root) and is_list(opts) do
+  def operation({:config_review, {under, root}}, opts)
+      when under in [:lost, :checks] and is_binary(root) and is_list(opts) do
     with {:ok, [dir]} <- Workspace.physical_roots([root]),
-         do: call({:sql, :operation, [{:config_review, {:lost, dir}}]}, opts)
+         do: call({:sql, :operation, [{:config_review, {under, dir}}]}, opts)
   end
 
   def operation({:config_review, {:absorb, turn, dir, from, to}}, opts)

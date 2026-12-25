@@ -329,14 +329,19 @@ The `[:fermix, :code, :recap]` event is a point for each time a session was
 asked for its recap (`Coding.Executor.Recaps`), recorded once the store has
 kept what came of it. `state` is the store's word for that: `told` (the recap
 is kept and goes home), `retry` and `given_up` (it failed, and is asked again
-in five minutes, or not before the session works again), `waiting` (the agent
-is still at work in its own terminal, so the try is given back), `moved` (the
+in five minutes, or not before the session works again), `waiting` (nothing was
+asked, for a reason that says nothing of the session, so the try is given back:
+its agent is still at work in its own terminal, a change to a startup file of
+its folder waits for the owner's review, or the CLI on this computer is too old
+to give a recap, which is found out once for each CLI), `moved` (the
 session worked again meanwhile), `gone` (the session or its project's switch
 went meanwhile) and `unsaved`. It carries the opaque task ID,
-the agent, the model, which attempt it was and Fermix's own word for a
-failure, and as measurements `duration_ms` and what the copy spent
+the agent, the model that gave the recap, which attempt it was and Fermix's own
+word for a failure, and as measurements `duration_ms` and what the copy spent
 (`input_tokens`, `cached_tokens`, `output_tokens`). No provider call of
-Fermix's is made: the agent answers in a copy of its own session. The recap
+Fermix's is made: the agent answers in a copy of its own session. An ask the
+engine did not live to hear back from has no point. It counts as a try, and the
+second is the last. The recap
 itself, the project and the title belong in no trace, even with content
 capture enabled. `coding_brief`, which reads them back to the owner, is an
 ordinary built-in on `[:fermix, :tool, :exec]`.

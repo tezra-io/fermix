@@ -6,9 +6,12 @@ defmodule FermixCore.Coding.RecapsTest do
   """
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias FermixCore.Coding.Executor.Recaps
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.SafeRm
   alias FermixTestSupport.TelemetryCapture
 
   @home "home-a"
@@ -18,6 +21,7 @@ defmodule FermixCore.Coding.RecapsTest do
     next_step: nil,
     outcome: "completed",
     branch: "main",
+    model: "gpt-plum",
     tokens: %{input: 900, cached: 800, output: 60}
   }
 
@@ -137,7 +141,7 @@ defmodule FermixCore.Coding.RecapsTest do
     send(asked, {:answer, {:ok, @answer}})
 
     {measured, meta} = settled()
-    assert %{state: :told, vendor: "codex", attempt: 1, reason: nil} = meta
+    assert %{state: :told, vendor: "codex", model: "gpt-plum", attempt: 1, reason: nil} = meta
     assert %{input_tokens: 900, cached_tokens: 800, output_tokens: 60} = measured
     refute inspect(meta) =~ "pears"
 
@@ -194,6 +198,42 @@ defmodule FermixCore.Coding.RecapsTest do
     at(c, 610)
     tick(pid)
     assert_receive {:asked, "one", _again}
+  end
+
+  # Asked again it would be paid for again, for nothing: one session tells it for all.
+  test "a CLI that can't give recaps is told of once and left alone until it is another", c do
+    cli = Path.join(SafeRm.make_tmp_dir!("recaps-cli"), "codex")
+    on_exit(fn -> SafeRm.rm_rf!(Path.dirname(cli)) end)
+    File.write!(cli, "old")
+    for {id, at} <- [{"one", 10}, {"two", 20}], do: wrote(c, id, at)
+    at(c, 1_000)
+    pid = start(c, vendor_opts: [find_executable: fn _ -> cli end])
+
+    said =
+      capture_log(fn ->
+        tick(pid)
+        assert_receive {:asked, "two", two}
+        assert_receive {:asked, "one", one}
+        for ask <- [two, one], do: send(ask, {:answer, {:error, :recap_unsupported}})
+        rest(c, pid)
+      end)
+
+    assert [_, _] = String.split(said, "Codex on this computer can't give recaps")
+
+    at(c, 5_000)
+    tick(pid)
+    rest(c, pid)
+    refute_received {:asked, _id, _ask}
+
+    File.write!(cli, "another one")
+    tick(pid)
+    assert_receive {:asked, "two", again}
+    # The tries it took told of the CLI, not of the session.
+    send(again, {:answer, {:error, :recap_failed}})
+    assert_receive {:asked, "one", _}
+    at(c, 5_300)
+    tick(pid)
+    assert_receive {:asked, "two", _}
   end
 
   test "nothing is asked while Code is off", c do
