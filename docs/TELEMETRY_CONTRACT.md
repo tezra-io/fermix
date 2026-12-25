@@ -1338,7 +1338,11 @@ session mints a *separate* `"voice_delegation_<n>"` for every backend turn it
 delegates to, with `parent_session` = the call id. That parent link is the **only**
 correlation between a call and its turns — a delegation shares no other field
 with the call it came from — so it is what nests the turn's `llm`/`tool` spans
-under the call's trace. A call opened from a turn may carry its own
+under the call's trace. The turn's own close, `[:fermix, :agent, :message]` or
+`:message_error`, ends only that run inside the call's trace (its input, output
+and failure land on the delegation's wrapper span) and never ships the trace:
+the call's `call_stop` does, so a call is one trace however many turns it
+hands off. A call opened from a turn may carry its own
 `parent_session` as correlation metadata, but it never nests: the call outlives
 the turn that asked for it (the meeting precedent).
 

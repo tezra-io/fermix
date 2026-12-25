@@ -1971,27 +1971,69 @@ defmodule FermixOpik.Aggregation do
         }
 
         {state, ref} = ensure_session(state, session_id, ctx)
-
-        state =
-          state
-          |> update_trace(ref.trace_id, fn acc ->
-            acc
-            |> Map.put(:end_time, at.at)
-            |> Map.put(:input, fields[:input] || acc.input)
-            |> Map.put(:output, fields[:output] || acc.output)
-            |> Map.put(:status, fields[:status] || acc.status)
-            |> Map.put(:error_info, fields[:error_info] || acc.error_info)
-            # main turns learn their thread (channel:chat_id) only at close; a
-            # thread_id set at creation (scheduled jobs → job_id) wins.
-            |> Map.put(:thread_id, acc.thread_id || fields[:thread_id])
-            |> Map.update!(:metadata, &Map.merge(&1, Map.get(fields, :metadata, %{})))
-            |> Map.update!(:spans, &close_wrapper_span(&1, ref.span_id, at.at, %{}))
-          end)
-
-        {state, one} = emit_trace(state, ref.trace_id)
-        {state, List.wrap(one)}
+        close_run(state, session_id, ref, at, fields)
     end
   end
+
+  # Only the run that roots a trace ships it. A run nested in another's trace
+  # (a voice call's hand-off turn, under the call) ends its own wrapper span:
+  # shipping the trace there ended the call at its first hand-off, and the
+  # hang-up's ledger then minted a second root of the same name. An open
+  # session's trace is always open (`emit_trace/2` drops both together).
+  defp close_run(state, session_id, ref, at, fields) do
+    case Map.fetch!(state.traces, ref.trace_id) do
+      %{root_session: ^session_id} -> ship_root(state, ref, at, fields)
+      _nested -> {end_nested_run(state, ref, at, fields), []}
+    end
+  end
+
+  defp ship_root(state, ref, at, fields) do
+    state =
+      update_trace(state, ref.trace_id, fn acc ->
+        acc
+        |> Map.put(:end_time, at.at)
+        |> Map.put(:input, fields[:input] || acc.input)
+        |> Map.put(:output, fields[:output] || acc.output)
+        |> Map.put(:status, fields[:status] || acc.status)
+        |> Map.put(:error_info, fields[:error_info] || acc.error_info)
+        # main turns learn their thread (channel:chat_id) only at close; a
+        # thread_id set at creation (scheduled jobs → job_id) wins.
+        |> Map.put(:thread_id, acc.thread_id || fields[:thread_id])
+        |> Map.update!(:metadata, &Map.merge(&1, Map.get(fields, :metadata, %{})))
+        |> Map.update!(:spans, &close_wrapper_span(&1, ref.span_id, at.at, %{}))
+      end)
+
+    {state, one} = emit_trace(state, ref.trace_id)
+    {state, List.wrap(one)}
+  end
+
+  # What a root's close puts on its trace, a nested run's close puts on its own
+  # wrapper span: input, output, failure and metadata. The trace's end, status
+  # and thread stay its root's.
+  defp end_nested_run(state, ref, at, fields) do
+    touch(state, ref.trace_id, at.mono, fn acc ->
+      %{acc | spans: Enum.map(acc.spans, &end_run_span(&1, ref.span_id, at.at, fields))}
+    end)
+  end
+
+  defp end_run_span(%{id: span_id} = span, span_id, ended, fields) do
+    span
+    |> Map.put_new(:end_time, Mapper.iso(ended))
+    |> put_present(:input, io(fields[:input]))
+    |> put_present(:output, io(fields[:output]))
+    |> put_present(:error_info, fields[:error_info])
+    |> merge_span_metadata(Map.get(fields, :metadata, %{}))
+  end
+
+  defp end_run_span(span, _span_id, _ended, _fields), do: span
+
+  defp put_present(map, _key, nil), do: map
+  defp put_present(map, key, value), do: Map.put(map, key, value)
+
+  defp merge_span_metadata(span, extra) when extra == %{}, do: span
+
+  defp merge_span_metadata(span, extra),
+    do: Map.update(span, :metadata, extra, &Map.merge(&1, extra))
 
   defp emit_trace(state, trace_id) do
     case Map.fetch(state.traces, trace_id) do

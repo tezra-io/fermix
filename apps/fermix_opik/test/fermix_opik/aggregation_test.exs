@@ -3628,6 +3628,9 @@ defmodule FermixOpik.AggregationTest do
   @voice_live_stop [:fermix, :voice_live, :call_stop]
   @voice_live_call "voice_live:1"
   @voice_delegation_session "voice_delegation_7"
+  # A hand-off turn's own spans name the call as their parent; its close
+  # (`agent.message`, `TurnRunner.turn_metadata/2`) names only its session.
+  @hand_off %{session_id: @voice_delegation_session, parent_session: @voice_live_call}
 
   # The emitter's own metadata shape (FermixCore.Realtime.LiveTelemetry).
   # `fermix_opik` declares no dependency on `fermix_core`, so this mirrors it by
@@ -3646,6 +3649,41 @@ defmodule FermixOpik.AggregationTest do
       extra
     )
   end
+
+  defp hand_off_phase(extra) do
+    voice_live_meta(
+      Map.merge(
+        %{delegation_id: "dlg_1", revision: 1, turn_session_id: @voice_delegation_session},
+        extra
+      )
+    )
+  end
+
+  defp hand_off_closes(extra) do
+    Map.merge(
+      %{
+        session_id: @voice_delegation_session,
+        agent: "main",
+        channel: :voice,
+        chat_id: @voice_live_call,
+        sender: "voice",
+        input: "Where is the parcel?"
+      },
+      extra
+    )
+  end
+
+  defp call_ledger,
+    do: %{
+      voice_seconds: 15,
+      voice_cost_millicents: 1_250,
+      backend_turns: 1,
+      accounting_complete: 1
+    }
+
+  # The time `run/2` stamps on the event at `index`.
+  defp at_second(index),
+    do: FermixOpik.Mapper.iso(DateTime.add(~U[2026-06-02 12:00:00.000Z], index, :second))
 
   # The same emitter on the other task engine (M70 §09): one run kind and one
   # event family, told apart by the engine, provider and pinned model it names.
@@ -3802,6 +3840,117 @@ defmodule FermixOpik.AggregationTest do
       assert trace.metadata.connection == "websocket"
       assert started.metadata.engine == "openai_live"
       assert started.metadata.provider == "openai"
+    end
+
+    # A hand-off turn ends as every turn does, with `agent.message` on its own
+    # session. Under a call that session is a run nested in the call's trace:
+    # its close ends that run and nothing else, and the call's trace ships at
+    # the hang-up, whole, with the ledger on it.
+    test "a hand-off turn's close ends its own run, and the hang-up ships the call as one trace" do
+      {state, closed} =
+        run([
+          {@voice_live_start, %{}, voice_live_meta(%{max_duration_ms: 900_000})},
+          {@voice_live_delegation_start, %{}, hand_off_phase(%{})},
+          {[:fermix, :provider, :call], %{duration_ms: 900},
+           Map.merge(@hand_off, %{
+             provider: :anthropic,
+             model: "claude-opus-4-8",
+             status: :ok,
+             agent: "main",
+             tokens: %{prompt: 120, completion: 40}
+           })},
+          {[:fermix, :agent, :message], %{iterations: 1, total_tokens: 160},
+           hand_off_closes(%{output: "The parcel left the depot at nine."})},
+          {@voice_live_delegation_stop, %{duration_ms: 1_200},
+           hand_off_phase(%{status: "completed"})},
+          {@voice_live_stop, call_ledger(), voice_live_meta(%{reason: "call_stop"})}
+        ])
+
+      assert [%{trace: trace, spans: spans}] = closed
+      assert trace.name == @voice_live_call
+      assert trace.end_time == at_second(5)
+      assert trace.metadata.voice_seconds == 15
+      assert trace.metadata.backend_turns == 1
+      assert trace.metadata.accounting_complete == 1
+      # The call has no thread of its own: the turn's conversation is the turn's.
+      refute Map.has_key?(trace, :thread_id)
+      refute Map.has_key?(trace, :output)
+
+      root = span_named(spans, @voice_live_call)
+      delegation = span_named(spans, @voice_delegation_session)
+      assert delegation.parent_span_id == root.id
+      assert delegation.end_time == at_second(3)
+      assert delegation.input == %{text: "Where is the parcel?"}
+      assert delegation.output == %{text: "The parcel left the depot at nine."}
+      assert delegation.metadata.iterations == 1
+      assert delegation.metadata.total_tokens == 160
+      assert delegation.metadata.chat_id == @voice_live_call
+
+      stopped = span_named(spans, "voice_live:delegation_stop")
+      assert stopped.parent_span_id == root.id
+      assert state.dropped_after_close == 0
+      assert state.traces == %{}
+    end
+
+    # M119: a task a call raised while it controls a window makes no model
+    # call, so the turn's first event is its one tool span. It nests under the
+    # call the same way, and its close is the same run's end.
+    test "a window task's turn nests its one tool span and ends under the call" do
+      {state, closed} =
+        run([
+          {@voice_live_start, %{}, voice_live_meta(%{max_duration_ms: 900_000})},
+          {@voice_live_delegation_start, %{}, hand_off_phase(%{})},
+          {[:fermix, :tool, :exec], %{duration_ms: 300},
+           Map.merge(@hand_off, %{tool: "computer_task", success: true})},
+          {[:fermix, :agent, :message], %{iterations: 0, total_tokens: 0},
+           hand_off_closes(%{output: "I turned off Sidebar."})},
+          {@voice_live_delegation_stop, %{duration_ms: 400},
+           hand_off_phase(%{status: "completed"})},
+          {@voice_live_stop, call_ledger(), voice_live_meta(%{reason: "call_stop"})}
+        ])
+
+      assert [%{trace: trace, spans: spans}] = closed
+      assert trace.name == @voice_live_call
+      assert trace.metadata.voice_seconds == 15
+
+      delegation = span_named(spans, @voice_delegation_session)
+      assert delegation.end_time == at_second(3)
+      assert delegation.output == %{text: "I turned off Sidebar."}
+
+      [tool] = spans_of_type(spans, "tool")
+      assert tool.parent_span_id == delegation.id
+      assert state.dropped_after_close == 0
+      assert state.traces == %{}
+    end
+
+    test "a failed hand-off turn marks its own run errored, and the call still ships whole" do
+      {state, closed} =
+        run([
+          {@voice_live_start, %{}, voice_live_meta(%{max_duration_ms: 900_000})},
+          {[:fermix, :provider, :call], %{duration_ms: 900},
+           Map.merge(@hand_off, %{provider: :anthropic, model: "claude-opus-4-8", status: :ok})},
+          {[:fermix, :agent, :message_error], %{count: 1},
+           hand_off_closes(%{reason: :provider_unavailable})},
+          {@voice_live_stop, call_ledger(), voice_live_meta(%{reason: "call_stop"})}
+        ])
+
+      assert [%{trace: trace, spans: spans}] = closed
+      assert trace.name == @voice_live_call
+      # The call ended on its own terms: the turn's failure is the turn's.
+      refute Map.has_key?(trace, :error_info)
+      refute Map.has_key?(trace.metadata, :status)
+
+      delegation = span_named(spans, @voice_delegation_session)
+      assert delegation.end_time == at_second(2)
+      assert delegation.output == %{text: "provider_unavailable"}
+
+      assert delegation.error_info == %{
+               exception_type: "TurnError",
+               message: "provider_unavailable"
+             }
+
+      assert state.dropped_after_close == 0
+      assert state.traces == %{}
     end
 
     # M70 §09: a Grok call reuses the run kind and every event, so the engine,
