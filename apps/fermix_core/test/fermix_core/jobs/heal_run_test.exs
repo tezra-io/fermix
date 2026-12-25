@@ -30,6 +30,8 @@ defmodule FermixCore.Jobs.HealRunTest do
   @now ~U[2026-11-20 07:30:00.000000Z]
   @lease_s 300
   @heal_event [:fermix, :job, :heal]
+  # More Repo calls than one heal run makes.
+  @repo_calls 30
 
   # The channel seam: the inbox's destination IS a named Agent, so the one
   # send is observed without any test-only option.
@@ -140,30 +142,23 @@ defmodule FermixCore.Jobs.HealRunTest do
     end
   end
 
-  # The store, passed on, but for the reply to the one request the test names:
-  # that call is made, and its reply is handed to the test with its caller
-  # instead of being sent. So a test can move the heal between two of the heal
-  # run's steps, then let the run go on (`GenServer.reply/2`).
-  defmodule HeldRepo do
+  # The store under a name whose every lookup the test answers, so a test can
+  # move the heal between two of the heal run's steps, then let the run go on
+  # (`let_on/1`). A caller looks the name up before its call's time starts, so
+  # what the test does meanwhile, however slowly, spends none of that time.
+  defmodule AskedRepo do
     @moduledoc false
 
-    use GenServer
+    def name(repo), do: {:via, __MODULE__, {repo, self()}}
 
-    def start_link({name, repo, held?, test_pid}),
-      do: GenServer.start_link(__MODULE__, {repo, held?, test_pid}, name: name)
+    def let_on({pid, ref}), do: send(pid, {ref, :go})
 
-    @impl true
-    def init(state), do: {:ok, state}
+    def whereis_name({repo, test_pid}) do
+      ref = make_ref()
+      send(test_pid, {:repo_asked, {self(), ref}})
 
-    @impl true
-    def handle_call(request, from, {repo, held?, test_pid} = state) do
-      reply = GenServer.call(repo, request, :infinity)
-
-      if held?.(request) do
-        send(test_pid, {:repo_held, from, reply})
-        {:noreply, state}
-      else
-        {:reply, reply, state}
+      receive do
+        {^ref, :go} -> GenServer.whereis(repo)
       end
     end
   end
@@ -561,20 +556,19 @@ defmodule FermixCore.Jobs.HealRunTest do
       {job, heal} = claimed_heal!(ctx)
       heal = decide!(ctx, heal, "rerun")
       TelemetryCapture.attach([@heal_event], heal_id: heal.id)
-      message? = &match?({:job_heals, {:put_message, _id, _token, _text, _at}}, &1)
-      held = held_repo!(ctx, message?)
       nobody = :"job_heal_run_no_scheduler_#{System.unique_integer([:positive])}"
 
       {_result, log} =
         with_log(fn ->
-          pid = start_heal_run!(ctx, heal, repo: held, scheduler: nobody)
+          repo = AskedRepo.name(ctx.repo)
+          pid = start_heal_run!(ctx, heal, repo: repo, scheduler: nobody)
           ref = Process.monitor(pid)
 
           # The message is stored, the run's last write before a text's send.
-          assert_receive {:repo_held, from, :ok}
+          asked = asked_once_stored!(ctx, heal.id)
           {:ok, _settled} = HealCards.settle_ok!(ctx.repo, job, DateTime.add(@now, 60, :second))
-          GenServer.reply(from, :ok)
-          assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 10_000
+          AskedRepo.let_on(asked)
+          assert :normal = let_on_to_the_end!(ref)
         end)
 
       assert calls(ctx) == []
@@ -1568,10 +1562,33 @@ defmodule FermixCore.Jobs.HealRunTest do
     decided
   end
 
-  defp held_repo!(ctx, held?) do
-    name = :"job_heal_run_held_repo_#{System.unique_integer([:positive])}"
-    start_supervised!({HeldRepo, {name, ctx.repo, held?, self()}})
-    name
+  # Lets the run make its Repo calls up to the first after its message is
+  # stored, which it still waits to make.
+  defp asked_once_stored!(ctx, id, steps \\ @repo_calls) when steps > 0 do
+    assert_receive {:repo_asked, asked}, 10_000
+
+    case get_heal(ctx, id) do
+      {:ok, %{message: nil}} ->
+        AskedRepo.let_on(asked)
+        asked_once_stored!(ctx, id, steps - 1)
+
+      {:ok, %{message: text}} when is_binary(text) ->
+        asked
+    end
+  end
+
+  # Lets the run make the rest of its Repo calls; how it ended.
+  defp let_on_to_the_end!(ref, steps \\ @repo_calls) when steps > 0 do
+    receive do
+      {:repo_asked, asked} ->
+        AskedRepo.let_on(asked)
+        let_on_to_the_end!(ref, steps - 1)
+
+      {:DOWN, ^ref, :process, _pid, reason} ->
+        reason
+    after
+      10_000 -> flunk("the heal run neither ended nor asked for its Repo")
+    end
   end
 
   # The steps of the heal's trace this test has been sent so far, in order.
