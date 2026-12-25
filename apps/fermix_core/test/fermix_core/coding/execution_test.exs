@@ -1792,8 +1792,26 @@ defmodule FermixCore.Coding.ExecutionTest do
         :ok
     end
 
-    assert {:ok, _} = MachineStore.operation(:restart_snapshot, server: ctx.store)
+    seen_by_store(ctx.store, id)
   end
+
+  # The store hears of an owner's end by a message of its own, which can come
+  # after the test's, and only then removes the turn's copies. The owners it
+  # still watches are read once every message is reported, so none is missed.
+  defp seen_by_store(store, id) do
+    :ok = :sys.install(store, {&heard/3, self()})
+    watched = store |> :sys.get_state() |> Map.get(:observers, %{})
+
+    for {ref, {_scope, %{task_id: ^id}}} <- watched,
+        do: assert_receive({:store_heard, ^ref}, 15_000)
+
+    assert {:ok, _} = MachineStore.operation(:restart_snapshot, server: store)
+  end
+
+  defp heard(test, {:in, {:DOWN, ref, :process, _, _}}, _state),
+    do: tap(test, &send(&1, {:store_heard, ref}))
+
+  defp heard(test, _event, _state), do: test
 
   test "only this computer's hello offers files, and only while a store is supplied", ctx do
     who = %{device: "mac", client: :desktop, role: :primary, owner: "main", caller: :independent}
