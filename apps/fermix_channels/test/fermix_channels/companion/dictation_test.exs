@@ -216,6 +216,7 @@ defmodule FermixChannels.Companion.DictationTest do
       dictation = start(stream: [socket_mod: VendorSocket])
       assert_receive {:companion_dictation, ^dictation, started}, @arrival_ms
       assert %{"t" => "dictation_started", "provider" => "Deepgram"} = started
+      assert %{url: "wss://api.deepgram.com/" <> _listen} = VendorSocket.accept()
     end
 
     test "of several with a key, the first as Voice settings lists them is offered" do
