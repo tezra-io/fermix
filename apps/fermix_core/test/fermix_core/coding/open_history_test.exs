@@ -243,6 +243,8 @@ defmodule FermixCore.Coding.OpenHistoryTest do
     refute Map.has_key?(before, "queued")
     text = String.duplicate("é", 3_000)
     assert %{"queued" => true} = steer(ctx, id, text)
+    past = before["seq"]
+    assert_receive {:coding_progress, _, ^id, at} when at > past, 15_000
 
     held = call(ctx.s, "live", %{"task_id" => id, "after_seq" => before["seq"]})
     assert held["seq"] > before["seq"] and held["items"] == [] and held["resync"] == false
