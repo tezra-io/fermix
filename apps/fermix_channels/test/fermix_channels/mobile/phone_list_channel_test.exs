@@ -4,9 +4,9 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
   `Mobile.Session` through the Noise `IK` handshake and codec, its peer and
   the desktop's companion family with one channel, the pump, and an ordinary
   `Companion.Connection` in the lists scope on the primary, with the owner's
-  lists and trips (M89 §06, from companion 8) in a throwaway repo. What is
-  stood in for is the trust store's row and the router a phone's `msg` is
-  handed to.
+  lists and trips (M89 §06, from companion 8) in a throwaway repo, and live
+  dictation (companion 9). What is stood in for is the trust store's row, the
+  router a phone's `msg` is handed to and the provider that hears a dictation.
   """
 
   use ExUnit.Case, async: true
@@ -19,6 +19,7 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
   alias FermixChannels.Companion.Endpoint
   alias FermixChannels.Desktop.Companion
   alias FermixChannels.Desktop.CompanionPump
+  alias FermixChannels.Desktop.Peer
   alias FermixChannels.Desktop.Supervisor, as: DesktopSupervisor
   alias FermixChannels.Mobile.DeviceRegistry
   alias FermixChannels.Mobile.DeviceStore.Device
@@ -43,6 +44,42 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
     channel: "companion",
     outside_sources: MapSet.new()
   }
+
+  # A provider ready to go live, whose stream hears one sentence.
+  defmodule Hears do
+    use GenServer
+
+    alias FermixCore.Transcription.Segment
+
+    def name, do: :openai
+    def capabilities, do: %{live?: true}
+    def configured?(_opts), do: :ok
+    def open_live(consumer, _opts), do: GenServer.start(__MODULE__, consumer)
+
+    @impl true
+    def init(consumer) do
+      Process.monitor(consumer)
+      {:ok, consumer}
+    end
+
+    # As a real stream does, it ends with whoever it hears for.
+    @impl true
+    def handle_info({:DOWN, _ref, :process, consumer, _reason}, consumer),
+      do: {:stop, :normal, consumer}
+
+    @impl true
+    def handle_cast({:push_pcm, pcm}, consumer) do
+      words = %Segment{text: "Pick up pears", t0_ms: 0, t1_ms: 100, final?: false}
+      send(consumer, {:transcript_segment, self(), words})
+      send(consumer, {:transcript_audio_taken, self(), byte_size(pcm)})
+      {:noreply, consumer}
+    end
+
+    def handle_cast(:finish, consumer) do
+      send(consumer, {:transcript_stream_closed, self(), %{}})
+      {:stop, :normal, consumer}
+    end
+  end
 
   setup do
     suffix = System.unique_integer([:positive])
@@ -364,6 +401,28 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
     assert ack["caps"]["trips"] == true
   end
 
+  # A computer's lists, trips and dictation ride its companion tunnel, so its
+  # hello_ack names none of them.
+  test "a computer's hello_ack names no list channel, and no dictation on one", ctx do
+    test_pid = self()
+    supervisor = ctx.peer_supervisor
+
+    {_driver, _client, ack} =
+      ready_phone_with_ack!(ctx,
+        hello_ack_builder: nil,
+        find_device: fn :store, _key -> {:ok, %{row(@phone_id) | kind: :desktop}} end,
+        record_engine_version: fn _id, _version, _at -> :ok end,
+        start_desktop_peer: fn opts ->
+          send(test_pid, :computer_peer)
+          Peer.start(supervisor, Keyword.put(opts, :families, %{}))
+        end
+      )
+
+    assert_receive :computer_peer
+    assert %{"caps" => %{"computer" => %{}} = caps} = ack
+    assert Map.take(caps, ["lists", "trips", "dictation"]) == %{}
+  end
+
   # -- the owner's trips on the same channel (M89 §06) ---------------------------------
 
   test "the phone pulls the trips index and a trip at companion 8, and edits via the phone",
@@ -420,6 +479,88 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
 
     {frames, client} = receive_until_close(driver, client)
     assert [%{"reason" => "unknown_event", "event" => "trips_pull"}] = lines(frames)
+    assert %{"t" => "companion_close", "channel" => 1} = frames |> List.last() |> elem(0)
+
+    client = Driver.client_send(driver, client, "ping", %{}, 5)
+    assert {[{%{"t" => "pong"}, <<>>}], _client} = Driver.client_receive(driver, client)
+  end
+
+  test "a phone dictates on its channel at companion 9, told so by its hello_ack", ctx do
+    {driver, client, ack} = ready_phone_with_ack!(ctx, hello_ack_builder: nil)
+    assert ack["caps"]["dictation"] == true
+    client = open!(driver, client, 1, 2)
+
+    {[%{"type" => "server_hello"}], client} =
+      line!(driver, client, %{"type" => "client_hello", "protocol_version" => 9}, 3)
+
+    start = %{"type" => "dictation_start", "dictation_id" => "d1"}
+    {[started], client} = line!(driver, client, start, 4)
+
+    assert started == %{
+             "type" => "dictation_started",
+             "dictation_id" => "d1",
+             "provider" => "OpenAI"
+           }
+
+    sound = Base.encode64(:binary.copy(<<0, 0>>, 1_600))
+    audio = %{"type" => "dictation_audio", "dictation_id" => "d1", "audio" => sound}
+    {[words], client} = line!(driver, client, audio, 5)
+
+    assert words == %{
+             "type" => "dictation_text",
+             "dictation_id" => "d1",
+             "text" => "Pick up pears"
+           }
+
+    finish = %{"type" => "dictation_finish", "dictation_id" => "d1"}
+    {[ended], client} = line!(driver, client, finish, 6)
+    assert ended == %{"type" => "dictation_ended", "dictation_id" => "d1", "reason" => "done"}
+
+    # The channel is the lists' still.
+    {[index], _client} =
+      line!(driver, client, %{"type" => "checklists_pull", "profile_id" => "main"}, 7)
+
+    assert index["type"] == "checklists"
+  end
+
+  test "a dictation and its provider's stream end with the phone's session", ctx do
+    {driver, client} = ready_phone!(ctx)
+    client = open!(driver, client, 1, 2)
+
+    {[%{"type" => "server_hello"}], client} =
+      line!(driver, client, %{"type" => "client_hello", "protocol_version" => 9}, 3)
+
+    start = %{"type" => "dictation_start", "dictation_id" => "d1"}
+    {[%{"type" => "dictation_started"}], client} = line!(driver, client, start, 4)
+    sound = Base.encode64(:binary.copy(<<0, 0>>, 1_600))
+    audio = %{"type" => "dictation_audio", "dictation_id" => "d1", "audio" => sound}
+    {[%{"type" => "dictation_text"}], _client} = line!(driver, client, audio, 5)
+
+    [connection] =
+      for {_, pid, _, [Connection]} <- DynamicSupervisor.which_children(ctx.tunnels), do: pid
+
+    %{dictation: %{pid: dictation}} = :sys.get_state(connection)
+    %{session: stream} = :sys.get_state(dictation)
+    gone = for pid <- [connection, dictation, stream], do: Process.monitor(pid)
+    Process.unlink(driver)
+    Process.exit(driver, :kill)
+    for ref <- gone, do: assert_receive({:DOWN, ^ref, :process, _pid, _reason}, 10_000)
+  end
+
+  test "a channel at companion 8 is refused a dictation as unknown, and the session stays open",
+       ctx do
+    {driver, client} = ready_phone!(ctx)
+    client = open!(driver, client, 1, 2)
+
+    {_hello, client} =
+      line!(driver, client, %{"type" => "client_hello", "protocol_version" => 8}, 3)
+
+    start = Jason.encode!(%{"type" => "dictation_start", "dictation_id" => "d1"})
+    fields = %{"channel" => 1, "index" => 0, "last" => true}
+    client = Driver.client_send(driver, client, "companion_line", fields, 4, start)
+
+    {frames, client} = receive_until_close(driver, client)
+    assert [%{"reason" => "unknown_event", "event" => "dictation_start"}] = lines(frames)
     assert %{"t" => "companion_close", "channel" => 1} = frames |> List.last() |> elem(0)
 
     client = Driver.client_send(driver, client, "ping", %{}, 5)
@@ -786,6 +927,7 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
          approvals: approvals,
          checklist_opts: checklist_opts,
          trip_opts: checklist_opts,
+         dictation_opts: [stream: [backend: Hears]],
          request_opts: [engine_role: %{role: :primary, primary: nil}],
          move_in_progress: fn -> :none end,
          coding: coding_opts,

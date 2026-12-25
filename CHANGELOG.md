@@ -16,7 +16,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `gpt-live-transcribe`, whatever model voice notes use), SpaceXAI or
   Deepgram. When that provider has no key, or cannot do this (on-device
   transcription), the app is told so at once, and told of another provider
-  that has a key; Fermix never switches by itself. Ten minutes at most. The
+  that has a key; Fermix never switches by itself. Ten minutes at most. A
+  paired phone whose app can do it dictates live the same way. The
   clip Code records on Linux and on a phone goes to the same provider.
   What you say and what is written stay out of the logs and the traces. Voice
   notes and meetings keep their models and what they cost. It is companion

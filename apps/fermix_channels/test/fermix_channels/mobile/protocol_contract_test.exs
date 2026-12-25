@@ -1355,6 +1355,29 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
     end
   end
 
+  test "caps.dictation is a boolean the codec and the schema read alike", %{schema: schema} do
+    [ack] = Enum.filter(server_headers(), &(get_in(&1, ["caps", "dictation"]) != nil))
+    assert %{"lists" => true, "trips" => true, "dictation" => true} = ack["caps"]
+
+    for {flag, taken?} <- [{true, true}, {false, true}, {"yes", false}, {1, false}] do
+      payload = ack |> Map.drop(~w(v t seq)) |> put_in(["caps", "dictation"], flag)
+      encoded? = match?({:ok, _frame}, encode_at(ack, "hello_ack", payload))
+      event = Map.merge(payload, %{"v" => ack["v"], "t" => "hello_ack", "seq" => 1})
+      assert encoded? == (server_errors(event, schema) == [])
+      assert encoded? == taken?, inspect(flag)
+    end
+  end
+
+  test "documentation tells a phone how it dictates on its list channel", %{protocol: protocol} do
+    [_before, section] = String.split(protocol, "## Dictation on a phone", parts: 2)
+    [section, _after] = String.split(section, "\n## ", parts: 2)
+    flat = String.replace(section, ~r/\s+/, " ")
+
+    for words <- ["`caps.dictation: true`", "companion 9", "`dictation_start`", "*Dictation*"] do
+      assert flat =~ words, "Dictation on a phone does not say #{words}"
+    end
+  end
+
   test "documentation tells a phone how its list channel carries trips", %{protocol: protocol} do
     [_before, section] = String.split(protocol, "## Trips on a phone", parts: 2)
     [section, _after] = String.split(section, "\n## ", parts: 2)

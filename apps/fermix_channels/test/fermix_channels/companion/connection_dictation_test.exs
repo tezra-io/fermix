@@ -3,8 +3,9 @@ defmodule FermixChannels.Companion.ConnectionDictationTest do
   Live dictation, companion protocol 9, end to end over a real 0600 Unix
   socket: the connection, the dictation's own process and the real stream
   session, with a scripted vendor at the far end. The owner's connection
-  dictates, one at a time, and no other may; the chat on the same connection
-  waits for no provider, and a dictation for no page of the chat's.
+  dictates, one at a time, and so does a phone's list channel, and no other
+  may; the chat on the same connection waits for no provider, and a dictation
+  for no page of the chat's.
 
   Every wait is for an event, and what is stalled is let go only by the test.
   """
@@ -224,14 +225,30 @@ defmodule FermixChannels.Companion.ConnectionDictationTest do
       end
     end
 
-    test "a connection the daemon started is refused", ctx do
-      restart_endpoint(ctx, daemon_os_pid: ParentProcess.os_pid())
-      for event <- [start("d1") | strays("d1")], do: assert_refused(hello(ctx), event)
+    test "a connection the daemon started is refused, on a phone's list channel too", ctx do
+      for scope <- [[], [scope: :lists, made_via: "phone"]] do
+        restart_endpoint(ctx, [daemon_os_pid: ParentProcess.os_pid()] ++ scope)
+        for event <- [start("d1") | strays("d1")], do: assert_refused(hello(ctx), event)
+      end
     end
 
-    test "a phone's list channel is refused", ctx do
+    test "a phone's list channel dictates, from version 9", ctx do
       restart_endpoint(ctx, scope: :lists, made_via: "phone")
-      for event <- [start("d1") | strays("d1")], do: assert_refused(hello(ctx), event)
+
+      for version <- [7, 8], event <- [start("d1") | strays("d1")] do
+        assert_refused(hello(ctx, version), event)
+      end
+
+      client = hello(ctx)
+      line = dictate(client, "d1")
+      send_line(client, audio("d1"))
+      vendor(line, "delta", "Tell Ana")
+      assert recv(client) == text("d1", "Tell Ana")
+      send_line(client, %{"type" => "dictation_finish", "dictation_id" => "d1"})
+      await_commit(line)
+      vendor(line, "completed", "Tell Anna.")
+      assert recv(client) == text("d1", "Tell Anna.")
+      assert %{"type" => "dictation_ended", "reason" => "done"} = recv(client)
     end
 
     # The home is elsewhere, and so are its key and its settings.

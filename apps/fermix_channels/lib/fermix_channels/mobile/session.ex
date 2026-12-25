@@ -129,7 +129,8 @@ defmodule FermixChannels.Mobile.Session do
   `caps.trips: true` too (M89 §06): the channel serves the owner's trips from
   companion 8, and once it has pulled the trips index (`:trip_channel_draws`)
   a session at mobile 3, the version that sends their block, says it draws
-  trips.
+  trips. And it says `caps.dictation: true`: the channel takes the owner's
+  live dictation from companion 9.
 
   ## Blocks under a reply (mobile 3)
 
@@ -1546,15 +1547,16 @@ defmodule FermixChannels.Mobile.Session do
 
     # Whether this primary serves a call from the device (M87; a computer's,
     # M97 §9.2), and that it takes the phone's list channel (M85 E4) and
-    # serves trips on it (M89): a phone's alone, since a desktop's lists ride
-    # its companion tunnel. A computer hears which of its own events this
-    # server takes (M97 §5.3).
+    # serves trips (M89) and dictation on it: a phone's alone, since a
+    # desktop's ride its companion tunnel. A computer hears which of its own
+    # events this server takes (M97 §5.3).
     case session_kind(state) do
       :phone ->
         Map.merge(caps, %{
           "call" => state.call_caps.(call_endpoint(state)),
           "lists" => true,
-          "trips" => true
+          "trips" => true,
+          "dictation" => true
         })
         |> code_capability(state)
 

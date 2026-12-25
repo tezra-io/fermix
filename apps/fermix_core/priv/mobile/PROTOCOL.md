@@ -751,10 +751,12 @@ when `apns` is listed, an Android phone when `fcm` is. A daemon older than the
 list sends no `push`. A phone's `hello_ack` also carries
 `call`, whether this primary serves a call from the phone now (see *Calls
 from the phone*), `lists: true`, that it takes the phone's list channel
-(see *Lists on a phone*), and `trips: true`, that the channel serves the
-owner's trips too (see *Trips on a phone*); an older primary's may lack any
-of them, and a phone opens a list channel only on `lists: true` and sends a
-trip event on it only on `trips: true`. A desktop's
+(see *Lists on a phone*), `trips: true`, that the channel serves the
+owner's trips too (see *Trips on a phone*), and `dictation: true`, that it
+takes the owner's live dictation (see *Dictation on a phone*); an older
+primary's may lack any of them, and a phone opens a list channel only on
+`lists: true` and sends a trip event on it only on `trips: true` and a
+dictation event only on `dictation: true`. A desktop's
 carries `computer` instead, which of a computer's own events the primary
 takes (see *A computer's own record*); a phone's never does. A `hello_ack` with 16 numeric candidates and the whole
 command catalog fits one frame; one whose candidates are long MagicDNS names
@@ -2093,7 +2095,8 @@ ordinary companion connection placed as the owner's, the phone's pairing being
 the proof, in the lists scope: it takes `client_hello`, `checklists_pull`,
 `checklist_pull` and `checklist_edit`, and is sent `server_hello`,
 `checklists`, `checklist`, `accepted` (to a `checklist_edit`) and `error`,
-and the trips' events from companion 8 (see *Trips on a phone*).
+the trips' events from companion 8 (see *Trips on a phone*) and dictation's
+from companion 9 (see *Dictation on a phone*).
 Any other client event is refused `error{reason:"unknown_event", event}` on
 the channel, which then closes (`companion_close`); the session stays open.
 It is never sent a row, read state, history, a turn's stream, an approval, a
@@ -2152,6 +2155,34 @@ block (see *Timeline shapes*) on its `text_done` and `row`, and the model is
 told the trip is drawn under its reply rather than to write its days out. A
 phone at protocol 2 is sent no `trips` block, so its turns write the days out
 whatever its channel pulled.
+
+## Dictation on a phone
+
+The same channel takes the owner's live dictation when the phone's `hello_ack`
+says `caps.dictation: true`; an older daemon says nothing, and a phone sends it
+no dictation event, and says no higher companion version on the channel than
+it did before: one the daemon does not know closes the channel, and the lists
+with it. A phone that dictates says hello on the channel at companion 9, the
+version that brought it: the channel then takes
+`dictation_start`, `dictation_audio`, `dictation_finish` and
+`dictation_cancel`, and is sent `dictation_started`, `dictation_text` and
+`dictation_ended`, line for line as the companion wire carries them, with its
+rules and bounds (`priv/companion/PROTOCOL.md`, *Dictation*). A channel whose
+hello said companion 7 or 8 is refused each of the four
+`error{reason:"unknown_event", event}` and closes, as any event it does not
+take.
+
+It is the one way a phone dictates live, whichever message box is open, and it
+needs no `code` scope. The words are a draft the phone holds: nothing is
+stored, and the owner sends the message as any other. The phone's own chat
+waits for none of it: the session hands each line on to the channel and goes
+on. On the channel itself a line waits its turn, so sound or words can wait
+for a list or a trip being sent. Every text goes out, also to a phone that
+reads slowly, and each replaces the one before. A phone has this one channel,
+so none for dictation alone. The dictation ends with the channel, and so
+with the session, and does not go on in the next one. An `action` of
+`voice_settings` names a page a phone may not have; the `message` says what
+to do without it.
 
 ## Enrollment and the move
 

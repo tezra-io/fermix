@@ -289,8 +289,8 @@ defmodule FermixChannels.Desktop.CompanionPump do
     {:error, reason}
   end
 
-  # A phone's list channel serves the lists and the trips, its edits made via
-  # the phone, and its session hears when it draws them (moduledoc).
+  # A phone's list channel serves the lists, the trips and dictation, its edits
+  # made via the phone, and its session hears when it draws them (moduledoc).
   defp for_kind(connection_opts, %{scope: :code} = state),
     do:
       Keyword.merge(connection_opts,

@@ -32,8 +32,9 @@ Always On is set up and watched from the computer, never from a phone. So are
 the owner's files (version 7): `attach_file` and `attach_status` hand the
 daemon a file by path on the same machine, where the phone's `attach_begin`,
 `attach_chunk` and `attach_end` stream its bytes; both land in the same media
-store, and the `msg` that names them is the shared one. So is live dictation
-(version 9), which the phone's wire does not carry.
+store, and the `msg` that names them is the shared one. Live dictation
+(version 9) is this wire's alone too: a phone has it over the channel that
+carries its lists (the mobile protocol's *Dictation on a phone*).
 
 ## Transport
 
@@ -360,8 +361,8 @@ version 8 a version 6 client is refused with
 
 ### Version 9: live dictation
 
-Version 9 lets the Mac's chat write what the owner says into the message box
-while they say it. It adds:
+Version 9 lets an app write what the owner says into the message box while
+they say it. It adds:
 
 - four client events: `dictation_start { dictation_id }`, `dictation_audio {
   dictation_id, audio }`, `dictation_finish { dictation_id }` and
@@ -372,7 +373,7 @@ while they say it. It adds:
 
 Each of the seven names version 9 as its `x-since-version`. The daemon takes
 them from, and sends them to, only a connection on version 9 placed as the
-owner's (see *Transport*), never a phone's list channel and never a
+owner's (see *Transport*), a phone's list channel among them, and never a
 connection in the Code scope. A version 7 or 8 connection that sends one is
 refused with `error: unknown_event` and closed, and is never sent one.
 
@@ -1696,6 +1697,22 @@ daemon -> companion:  dictation_ended  { dictation_id: "d1", reason: "done" }
   it and may change with the next. It can be empty: a guess the provider took
   back. A client that reads slowly may be sent fewer of them, never an older
   one after a newer.
+- **When the owner goes quiet.** The client decides, and sends
+  `dictation_finish`; the numbers here are advice, and the daemon holds nobody
+  to them. The microphone tells first: end after two quiet seconds, or after
+  eight when nobody has spoken yet. The words come later than the voice, so a
+  client that has only them to go by, or whose microphone never goes quiet in
+  a noisy place, ends the dictation when `dictation_text` has not changed for
+  4 seconds, or when no word has come within 8. A client may use both. A guess
+  that comes again unchanged is no change. Four seconds without a new word
+  allow about the pause two quiet ones do: measured with OpenAI and SpaceXAI,
+  on an engine on the same machine, the text stood still for 1.3 seconds at
+  most in speech without a pause, and for up to 1.6 seconds longer than a
+  pause itself. Deepgram and a phone's link are not measured. Other people
+  talking, or a television, keep a client that goes by the words listening, so
+  its stop button always works. Whichever ends it, the last words still follow
+  the finish, those said while the provider was still being connected among
+  them.
 - **The end.** `dictation_ended` is always the last event of a dictation, and
   text already sent stands after any end:
 
@@ -1723,6 +1740,12 @@ daemon -> companion:  dictation_ended  { dictation_id: "d1", reason: "done" }
   waits for the provider, which is dealt with apart from the connection. The
   connection passes the sound on and the words back in turn with the chat's
   own lines, so either can wait for a long page to be written.
+- **A phone's list channel.** A paired phone dictates over the companion
+  connection that carries its lists (the mobile protocol's *Dictation on a
+  phone*), placed as the owner's, the pairing being the proof. Its `hello_ack`
+  says `caps.dictation: true` when the daemon takes it there. What is said here
+  holds on it but for the two things that section names: a phone that reads
+  slowly is sent every text, and it has no second connection.
 - **Another provider.** When the one chosen has no key or cannot dictate, and
   another has a key the daemon could dictate with, the `message` names that
   one. It is an offer: the daemon never switches.

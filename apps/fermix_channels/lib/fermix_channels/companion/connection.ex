@@ -136,10 +136,10 @@ defmodule FermixChannels.Companion.Connection do
 
   A phone's list channel (`Desktop.Companion`) runs this connection in the
   lists scope (`scope: :lists`): it takes `client_hello`, `checklists_pull`,
-  `checklist_pull` and `checklist_edit`, and on version 8 the trips' four
-  (`trips_pull`, `trip_pull`, `trip_edit` and `trip_share`, M89 §06), and
-  refuses every other client event as `unknown_event`, closing, as an event
-  newer than its version is refused.
+  `checklist_pull` and `checklist_edit`, on version 8 the trips' four
+  (`trips_pull`, `trip_pull`, `trip_edit` and `trip_share`, M89 §06) and on
+  version 9 dictation's four (below), and refuses every other client event as
+  `unknown_event`, closing, as an event newer than its version is refused.
   It joins no timeline: it registers under `{:lists, profile}`, which only the
   list notifier reaches, never under the profile its turns' rows, read state
   and streams go to; no waiting approval or proposal follows its hello and it
@@ -176,8 +176,9 @@ defmodule FermixChannels.Companion.Connection do
 
   ## Dictation (version 9)
 
-  A connection on version 9 placed as the owner's may dictate, one dictation
-  at a time (`Companion.Dictation`); from any other the four events are
+  A connection on version 9 placed as the owner's may dictate, a phone's list
+  channel among them, one dictation at a time (`Companion.Dictation`); from
+  any other the four events are
   refused as unknown, closing. This process only passes the sound on and
   writes what comes back, so the chat on this connection waits for no
   provider, and a dictation for no answer of the chat's. A `dictation_start`
@@ -562,8 +563,11 @@ defmodule FermixChannels.Companion.Connection do
   @list_events ~w(checklists_pull checklist_pull checklist_edit trips_pull trip_pull trip_edit
                   trip_share)
 
-  # A phone's list channel serves the lists and the trips alone (moduledoc).
-  defp in_scope?(type, %{scope: :lists}), do: type in @list_events
+  # A phone's list channel serves the lists, the trips and dictation alone
+  # (moduledoc).
+  defp in_scope?(type, %{scope: :lists}),
+    do: type in @list_events or type in @dictation_events
+
   defp in_scope?(_type, %{scope: :all}), do: true
 
   defp scope!(scope) when scope in [:all, :lists, :code], do: scope

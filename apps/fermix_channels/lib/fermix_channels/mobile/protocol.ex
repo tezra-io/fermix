@@ -1003,6 +1003,7 @@ defmodule FermixChannels.Mobile.Protocol do
          :ok <- map_field(payload, "caps"),
          :ok <- positive_u64(payload, "primary_epoch"),
          :ok <- optional_trips_caps(payload["caps"]),
+         :ok <- optional_dictation_caps(payload["caps"]),
          :ok <- optional_call_caps(payload["caps"]),
          :ok <- optional_computer_caps(payload["caps"]) do
       optional_push_services(payload["caps"], "caps.push")
@@ -1082,6 +1083,12 @@ defmodule FermixChannels.Mobile.Protocol do
     do: {:error, {:invalid_field, "caps.trips"}}
 
   defp optional_trips_caps(_caps), do: :ok
+
+  # Whether the phone may dictate on that channel, as `trips` is said.
+  defp optional_dictation_caps(%{"dictation" => dictation}) when not is_boolean(dictation),
+    do: {:error, {:invalid_field, "caps.dictation"}}
+
+  defp optional_dictation_caps(_caps), do: :ok
 
   # Absent from a daemon older than the list, as every field protocol 2 gained
   # after it shipped may be.
