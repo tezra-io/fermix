@@ -3,7 +3,8 @@
   "floors": [
     2,
     26,
-    29
+    29,
+    33
   ],
   "tables": {
     "coding_agent_marks": {
@@ -12,37 +13,6 @@
       "run_id": "TEXT NOT NULL",
       "sign_in_file": "TEXT",
       "file_stat": "TEXT"
-    },
-    "coding_brief_grants": {
-      "home": "TEXT NOT NULL PRIMARY KEY 1",
-      "owner": "TEXT NOT NULL PRIMARY KEY 2",
-      "project_id": "TEXT NOT NULL PRIMARY KEY 3",
-      "generation": "INTEGER NOT NULL",
-      "enabled": "INTEGER NOT NULL",
-      "since": "INTEGER NOT NULL"
-    },
-    "coding_brief_jobs": {
-      "task_id": "TEXT PRIMARY KEY 1",
-      "home": "TEXT NOT NULL",
-      "owner": "TEXT NOT NULL",
-      "project_id": "TEXT NOT NULL",
-      "revision": "INTEGER NOT NULL",
-      "stamp": "TEXT NOT NULL",
-      "sources": "TEXT NOT NULL",
-      "correction": "TEXT",
-      "changed": "INTEGER NOT NULL",
-      "due": "INTEGER",
-      "attempts": "INTEGER NOT NULL DEFAULT 0"
-    },
-    "coding_briefs": {
-      "owner": "TEXT NOT NULL PRIMARY KEY 1",
-      "project_id": "TEXT NOT NULL PRIMARY KEY 2",
-      "task_id": "TEXT NOT NULL PRIMARY KEY 3",
-      "revision": "INTEGER NOT NULL",
-      "sources": "TEXT NOT NULL",
-      "facts": "TEXT NOT NULL",
-      "updated_at": "INTEGER NOT NULL",
-      "expires_at": "INTEGER NOT NULL"
     },
     "coding_changes": {
       "home": "TEXT NOT NULL PRIMARY KEY 1",
@@ -57,7 +27,8 @@
       "outcome": "TEXT",
       "created_at": "INTEGER NOT NULL",
       "agent": "TEXT",
-      "at": "INTEGER"
+      "at": "INTEGER",
+      "recap": "TEXT"
     },
     "coding_config_reviews": {
       "source": "TEXT NOT NULL PRIMARY KEY 1",
@@ -181,6 +152,19 @@
       "actor": "TEXT",
       "answer_id": "TEXT",
       "opened_at": "INTEGER NOT NULL"
+    },
+    "coding_recap_projects": {
+      "home": "TEXT NOT NULL PRIMARY KEY 1",
+      "owner": "TEXT NOT NULL PRIMARY KEY 2",
+      "project_id": "TEXT NOT NULL PRIMARY KEY 3",
+      "since": "INTEGER NOT NULL"
+    },
+    "coding_recaps": {
+      "task_id": "TEXT PRIMARY KEY 1",
+      "turn_at": "INTEGER NOT NULL",
+      "outcome": "TEXT",
+      "due": "INTEGER",
+      "attempts": "INTEGER NOT NULL DEFAULT 0"
     },
     "coding_requests": {
       "home": "TEXT NOT NULL PRIMARY KEY 1",
@@ -362,27 +346,8 @@
       "indexes": {},
       "triggers": {}
     },
-    "coding_brief_grants": {
-      "sql": "CREATE TABLE coding_brief_grants (\n  home TEXT NOT NULL,owner TEXT NOT NULL,project_id TEXT NOT NULL,\n  generation INTEGER NOT NULL,enabled INTEGER NOT NULL,since INTEGER NOT NULL,\n  PRIMARY KEY(home,owner,project_id)\n)",
-      "indexes": {},
-      "triggers": {}
-    },
-    "coding_brief_jobs": {
-      "sql": "CREATE TABLE coding_brief_jobs (\n  task_id TEXT PRIMARY KEY REFERENCES coding_tasks ON DELETE CASCADE,\n  home TEXT NOT NULL,owner TEXT NOT NULL,project_id TEXT NOT NULL,\n  revision INTEGER NOT NULL,stamp TEXT NOT NULL,sources TEXT NOT NULL,correction TEXT,\n  changed INTEGER NOT NULL,due INTEGER,attempts INTEGER NOT NULL DEFAULT 0\n)",
-      "indexes": {
-        "coding_brief_work": "CREATE INDEX coding_brief_work ON coding_brief_jobs(home,owner,project_id,due)"
-      },
-      "triggers": {
-        "coding_brief_erase": "CREATE TRIGGER coding_brief_erase AFTER DELETE ON coding_brief_jobs BEGIN\n  DELETE FROM coding_briefs WHERE owner=old.owner AND project_id=old.project_id AND task_id=old.task_id;\nEND"
-      }
-    },
-    "coding_briefs": {
-      "sql": "CREATE TABLE coding_briefs (\n  owner TEXT NOT NULL, project_id TEXT NOT NULL, task_id TEXT NOT NULL,\n  revision INTEGER NOT NULL, sources TEXT NOT NULL, facts TEXT NOT NULL,\n  updated_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,\n  PRIMARY KEY(owner,project_id,task_id)\n)",
-      "indexes": {},
-      "triggers": {}
-    },
     "coding_changes": {
-      "sql": "CREATE TABLE coding_changes (\n  home TEXT NOT NULL, seq INTEGER NOT NULL, event_id TEXT NOT NULL UNIQUE,\n  owner TEXT NOT NULL, kind TEXT NOT NULL, task_id TEXT, turn_id TEXT, subject TEXT NOT NULL, revision INTEGER NOT NULL,\n  outcome TEXT, created_at INTEGER NOT NULL, agent TEXT, at INTEGER, PRIMARY KEY(home, seq)\n)",
+      "sql": "CREATE TABLE coding_changes (\n  home TEXT NOT NULL, seq INTEGER NOT NULL, event_id TEXT NOT NULL UNIQUE,\n  owner TEXT NOT NULL, kind TEXT NOT NULL, task_id TEXT, turn_id TEXT, subject TEXT NOT NULL, revision INTEGER NOT NULL,\n  outcome TEXT, created_at INTEGER NOT NULL, agent TEXT, at INTEGER, recap TEXT, PRIMARY KEY(home, seq)\n)",
       "indexes": {},
       "triggers": {}
     },
@@ -457,7 +422,6 @@
       "indexes": {},
       "triggers": {
         "coding_access_update": "CREATE TRIGGER coding_access_update AFTER UPDATE OF approved ON coding_project_roots\n  BEGIN UPDATE coding_index SET revision=revision+1; END",
-        "coding_brief_access": "CREATE TRIGGER coding_brief_access AFTER UPDATE OF approved ON coding_project_roots\nWHEN new.approved=0 BEGIN\n  DELETE FROM coding_brief_jobs WHERE home=old.home AND owner=old.owner AND task_id IN\n    (SELECT task_id FROM coding_tasks WHERE home=old.home AND owner=old.owner AND folder_id=old.folder_id);\nEND",
         "coding_drop_watch": "CREATE TRIGGER coding_drop_watch AFTER UPDATE OF approved ON coding_project_roots\nWHEN new.approved=0 BEGIN\n  UPDATE coding_threads SET notify_turn=NULL WHERE task_id IN\n    (SELECT task_id FROM coding_tasks WHERE home=old.home AND owner=old.owner AND folder_id=old.folder_id);\nEND"
       }
     },
@@ -465,6 +429,18 @@
       "sql": "CREATE TABLE coding_questions (\n  decision_id TEXT PRIMARY KEY, task_id TEXT NOT NULL,\n  turn_id TEXT NOT NULL REFERENCES coding_turns ON DELETE CASCADE,\n  worker TEXT NOT NULL, digest TEXT NOT NULL, state TEXT NOT NULL,\n  actor TEXT, answer_id TEXT, opened_at INTEGER NOT NULL,\n  UNIQUE(actor,answer_id)\n)",
       "indexes": {
         "coding_open_questions": "CREATE INDEX coding_open_questions ON coding_questions(turn_id,state)"
+      },
+      "triggers": {}
+    },
+    "coding_recap_projects": {
+      "sql": "CREATE TABLE coding_recap_projects (\n  home TEXT NOT NULL, owner TEXT NOT NULL, project_id TEXT NOT NULL, since INTEGER NOT NULL,\n  PRIMARY KEY(home,owner,project_id)\n)",
+      "indexes": {},
+      "triggers": {}
+    },
+    "coding_recaps": {
+      "sql": "CREATE TABLE coding_recaps (\n  task_id TEXT PRIMARY KEY REFERENCES coding_tasks ON DELETE CASCADE,\n  turn_at INTEGER NOT NULL, outcome TEXT, due INTEGER, attempts INTEGER NOT NULL DEFAULT 0\n)",
+      "indexes": {
+        "coding_recaps_due": "CREATE INDEX coding_recaps_due ON coding_recaps(due) WHERE due IS NOT NULL"
       },
       "triggers": {}
     },
@@ -499,7 +475,6 @@
       "sql": "CREATE TABLE \"coding_sources\" (\n  home TEXT NOT NULL, owner TEXT NOT NULL, vendor TEXT NOT NULL,\n  generation TEXT NOT NULL, cursor TEXT, observed_at INTEGER, coverage TEXT NOT NULL, reason TEXT,\n  PRIMARY KEY(home,owner,vendor)\n)",
       "indexes": {},
       "triggers": {
-        "coding_brief_source": "CREATE TRIGGER coding_brief_source AFTER DELETE ON coding_sources BEGIN\n  DELETE FROM coding_brief_jobs WHERE home=old.home AND owner=old.owner AND task_id IN\n    (SELECT task_id FROM coding_threads WHERE vendor=old.vendor);\nEND",
         "coding_deactivate": "CREATE TRIGGER coding_deactivate AFTER DELETE ON coding_sources\n  BEGIN UPDATE coding_index SET revision=revision+1; END",
         "coding_drop_profile_watch": "CREATE TRIGGER coding_drop_profile_watch AFTER DELETE ON coding_sources BEGIN\n  UPDATE coding_threads SET notify_turn=NULL WHERE vendor=old.vendor\n    AND task_id IN (SELECT task_id FROM coding_tasks WHERE home=old.home AND owner=old.owner);\nEND",
         "coding_source_restored": "CREATE TRIGGER coding_source_restored AFTER UPDATE OF coverage ON coding_sources\n  WHEN old.coverage='missing' AND new.coverage!='missing'\n  BEGIN UPDATE coding_index SET revision=revision+1; END"
@@ -523,7 +498,6 @@
         "coding_recent": "CREATE INDEX coding_recent ON coding_tasks(home, owner, updated_at DESC, task_id)"
       },
       "triggers": {
-        "coding_brief_membership": "CREATE TRIGGER coding_brief_membership AFTER UPDATE OF project_id ON coding_tasks\nWHEN new.project_id IS NOT old.project_id BEGIN\n  DELETE FROM coding_brief_jobs WHERE task_id=old.task_id;\nEND",
         "coding_index_delete": "CREATE TRIGGER coding_index_delete AFTER delete ON coding_tasks\nBEGIN\n  UPDATE coding_index SET revision=revision+1;\n  INSERT INTO coding_row_changes\n    SELECT revision,old.home,old.owner,old.task_id,old.revision+1,1\n    FROM coding_index;\nEND",
         "coding_index_insert": "CREATE TRIGGER coding_index_insert AFTER insert ON coding_tasks\nBEGIN\n  UPDATE coding_index SET revision=revision+1;\n  INSERT INTO coding_row_changes\n    SELECT revision,new.home,new.owner,new.task_id,new.revision+0,0\n    FROM coding_index;\nEND",
         "coding_index_update": "CREATE TRIGGER coding_index_update AFTER update ON coding_tasks\nBEGIN\n  UPDATE coding_index SET revision=revision+1;\n  INSERT INTO coding_row_changes\n    SELECT revision,new.home,new.owner,new.task_id,new.revision+0,0\n    FROM coding_index;\nEND",

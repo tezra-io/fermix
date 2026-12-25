@@ -13,12 +13,12 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
   VM, are listed by module, function and store operation, and the list only
   shrinks.
 
-  Three modules serve all three roles and stay at `Coding.*`:
+  Four modules serve all three roles and stay at `Coding.*`:
   `Coding.Protocol` (the wire vocabulary and its handles),
-  `Coding.Telemetry` (the run events every role emits) and
-  `Coding.BriefEvidence` (the extractive rules a brief is built by on the
-  executor, kept by in the store and checked by on the home). They name no
-  role module and no store process. `Coding.Executor` itself is the
+  `Coding.Telemetry` (the run events every role emits), `Coding.Deflate` and
+  `Coding.Recap` (what a recap may hold: the executor cleans one by it, and
+  the home checks what a computer sends by it). They name no role module and
+  no store process. `Coding.Executor` itself is the
   executor's entry point, which both routes reach.
 
   The store processes' own code runs in their writers too:
@@ -37,8 +37,8 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
 
   @coding "apps/fermix_core/lib/fermix_core/coding"
   @roles ["home", "executor", "store"]
-  @root ["brief_evidence.ex", "deflate.ex", "executor.ex", "protocol.ex", "telemetry.ex"]
-  @shared ["brief_evidence.ex", "deflate.ex", "protocol.ex", "telemetry.ex"]
+  @root ["deflate.ex", "executor.ex", "protocol.ex", "recap.ex", "telemetry.ex"]
+  @shared ["deflate.ex", "protocol.ex", "recap.ex", "telemetry.ex"]
   @store_processes ["FermixCore.Harness.MachineStore", "FermixCore.Memory.Repo"]
   @lib "apps/fermix_core/lib/fermix_core"
   # The store processes' own code, which runs in their writers too:
@@ -70,8 +70,9 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
     # reaches it directly: `Service` opens the local store, answers for its
     # files, capacity, sign-in and host, and stops its turns when the
     # feature is turned off; `Sync` drains the local journal into
-    # `memory.db` and names its own sessions for an inbox (`names/2` asks a
-    # linked computer over its link); `Cutover` moves the old ledger into
+    # `memory.db`, names its own sessions for an inbox (`names/2` asks a
+    # linked computer over its link) and tells its own store which projects
+    # keep recaps (a linked computer's watch tells it); `Cutover` moves the old ledger into
     # `device/coding.db` once.
     {"home/cutover.ex", "FermixCore.Harness.MachineStore", {:operation, :import_ledger}},
     {"home/cutover.ex", "FermixCore.Harness.MachineStore", {:operation, :placement}},
@@ -87,24 +88,30 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
     {"home/sync.ex", "FermixCore.Harness.MachineStore", {:operation, {:catalog, :names}}},
     {"home/sync.ex", "FermixCore.Harness.MachineStore", {:operation, {:journal, :ack}}},
     {"home/sync.ex", "FermixCore.Harness.MachineStore", {:operation, {:journal, :pending}}},
+    {"home/sync.ex", "FermixCore.Harness.MachineStore", {:operation, {:recaps, :projects}}},
     # The executor's half of that same local path: a turn status the home
     # records (input needed, resolved, stopping, an outcome) is drained to
     # it at once (`publish/3`, for a scope that carries the home's `:repo`),
     # the built-in presets run on the home computer against its
-    # `Memory.Repo`, and a change in what the executor watches wakes the
-    # home's follow (a signal through `Coding.Registry`).
+    # `Memory.Repo`, and a change in what the executor watches, or a recap
+    # that is ready, wakes the home's follow (a signal through
+    # `Coding.Registry`).
     {"executor/activity.ex", "FermixCore.Coding.Home.Sync", :committed},
     {"executor/activity.ex", "FermixCore.Coding.Home.Sync", :flush},
     {"executor/index.ex", "FermixCore.Coding.Home.Follow", :reconcile},
+    {"executor/recaps.ex", "FermixCore.Coding.Home.Follow", :reconcile},
     {"executor/preset.ex", "FermixCore.Coding.Home.Cutover", :ensure},
     {"executor/preset.ex", "FermixCore.Memory.Repo", nil},
     # The home's own sessions write to each other on it: the access a message
     # was sent under is checked again as every stored Code binding is, and a
     # session's list of the others names their projects, which only the home
-    # keeps.
+    # keeps. A session's agent asks for its project's list there too, and a
+    # linked computer's asks over its watch.
+    {"executor/backlog.ex", "FermixCore.Coding.Home.Backlog", :answer},
     {"executor/grant.ex", "FermixCore.Coding.Home.Service", :resume},
     {"executor/session_tools.ex", "FermixCore.Coding.Home.Projects", :labels},
     # Signals through `Coding.Registry`, and who listens there: no store.
+    {"home/backlog.ex", "FermixCore.Coding.Executor.Activity", :announce},
     {"home/follow.ex", "FermixCore.Coding.Executor.Activity", :announce},
     {"home/follow.ex", "FermixCore.Coding.Executor.Activity", :heard?},
     {"home/follow.ex", "FermixCore.Coding.Executor.Activity", :signal},
@@ -115,11 +122,8 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
     {"home/sync.ex", "FermixCore.Coding.Executor.Activity", :progress},
     {"home/sync.ex", "FermixCore.Coding.Executor.Activity", :signal},
     {"home/sync.ex", "FermixCore.Coding.Executor.Activity", :tail},
-    # The executor's request check, brief clock, link parser and signal
-    # bound, which the home applies to what it sends or reads.
-    {"home/brief_batch.ex", "FermixCore.Coding.Executor.BriefLink", :now},
-    {"home/brief_link.ex", "FermixCore.Coding.Executor.BriefLink", :valid?},
-    {"home/briefs.ex", "FermixCore.Coding.Executor.BriefLink", :now},
+    # The executor's link parser and signal bound, which the home applies to
+    # what it reads.
     {"home/route.ex", "FermixCore.Coding.Executor.Link", :parse},
     {"home/sync.ex", "FermixCore.Coding.Executor.Sync", :max_signals}
   ]

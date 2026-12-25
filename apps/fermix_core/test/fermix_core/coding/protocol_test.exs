@@ -49,14 +49,15 @@ defmodule FermixCore.Coding.ProtocolTest do
 
   test "pure discovery and evidence reads do not enter the linked change journal" do
     for read <- ~w(files preview blob details options decision spec_files spec_read configuration
-                    destination projects brief_options brief_list notice inbox list history
+                    destination projects project_status notice inbox list history
                     live folders children changes) do
       op = Coding.operation("coding_" <> read)
       assert op == "read", read
       refute Coding.recorded?(op, %{})
     end
 
-    for write <- ~w(turn answer cancel dictation_chunk grant project_create) do
+    for write <- ~w(turn answer cancel dictation_chunk grant project_create project_recaps
+                     project_list project_item) do
       assert Coding.effect?(Coding.operation("coding_" <> write))
     end
   end

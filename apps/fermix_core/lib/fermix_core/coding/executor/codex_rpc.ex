@@ -8,13 +8,14 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
   alias FermixCore.Coding.Executor.WorkerManager
 
   @client %{name: "fermix", title: "Fermix", version: "1"}
-  @methods ~w(account/read account/login/start account/login/cancel thread/list thread/name/set model/list config/read configRequirements/read)
+  @methods ~w(account/read account/login/start account/login/cancel thread/list thread/name/set
+              thread/fork turn/start model/list config/read configRequirements/read)
   # How long each reply Codex gives from this computer may take,
   # initialize's included.
   @reply_ms 10_000
-  # Codex answers these from OpenAI over the network: ten seconds and more
-  # were measured for an account read.
-  @network ~w(account/read model/list)
+  # Codex answers these from OpenAI over the network, where ten seconds and more
+  # were measured for an account read, or once it read a whole thread.
+  @network ~w(account/read model/list thread/fork)
   @network_ms 30_000
   # The close: its cancel reaches the worker within WorkerManager's 5 s call bound.
   @close_ms 5_000
@@ -29,7 +30,7 @@ defmodule FermixCore.Coding.Executor.CodexRPC do
   @doc """
   The whole-session limit of a session that makes `local` calls Codex
   answers from this computer and `network` ones it answers from OpenAI
-  (`account/read`, `model/list`) after its initialize: every reply at its
+  or from a whole thread (`@network`) after its initialize: every reply at its
   own wait, then the close. A shorter one would end the session before its
   own reply waits do.
   """

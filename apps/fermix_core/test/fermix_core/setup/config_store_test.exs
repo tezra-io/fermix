@@ -4166,6 +4166,9 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     {"this computer's history sites", "",
      ~s([fermix_core.computer_history]\nsites = ["example.org"]\n),
      "computer_history.sites is retired"},
+    {"the switch of the coding summaries", "",
+     "[fermix_core.harness]\napproved = false\ncode_briefs = true\n",
+     "machine.toml [fermix_core.harness] code_briefs is retired"},
     {"a retired plugin enabled", ~s([fermix_core.plugins]\nenabled = [" eden "]\n), "",
      ~s{retired plugin(s) ["eden"] dropped from [fermix_core.plugins]}},
     {"a retired plugin's section",
@@ -4354,6 +4357,11 @@ defmodule FermixCore.Setup.ConfigStoreTest do
           ],
           do: {config, "", ~s{retired plugin(s) ["#{name}"] dropped from}, name}
 
+    harness =
+      for key <- HarnessConfig.retired_keys(),
+          machine = "[fermix_core.harness]\napproved = false\n#{key} = true\n",
+          do: {"", machine, "[fermix_core.harness] #{key} is retired", "#{key} ="}
+
     tables = [
       {"[fermix_core.always_on]\nenabled = true\n", "", "[fermix_core.always_on] is retired",
        "always_on"},
@@ -4364,7 +4372,7 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       {"[mcp.inbound]\nenabled = false\n", "", "[mcp.inbound] is retired", "mcp.inbound"}
     ]
 
-    providers ++ history ++ plugins ++ tables
+    providers ++ history ++ harness ++ plugins ++ tables
   end
 
   # WP5 A: a home a newer Fermix saved starts on this one, which runs on
@@ -5223,6 +5231,9 @@ defmodule FermixCore.Setup.ConfigStoreTest do
 
   defp retired_setting_keys("fermix_core.computer_history"),
     do: Enum.map(ComputerHistoryConfig.retired_keys(), &Atom.to_string/1)
+
+  defp retired_setting_keys("fermix_core.harness"),
+    do: Enum.map(HarnessConfig.retired_keys(), &Atom.to_string/1)
 
   defp retired_setting_keys("fermix_core.providers." <> id) do
     case Enum.find(Descriptor.all(), &(Atom.to_string(&1.id) == id)) do

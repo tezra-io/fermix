@@ -191,6 +191,7 @@ defmodule FermixCore.Setup.SettingsRegistry do
 
   # The keys a home table still accepts in either file and no longer reads.
   defp retired("fermix_core.computer_history"), do: ComputerHistoryConfig.retired_keys()
+  defp retired("fermix_core.harness"), do: HarnessConfig.retired_keys()
   defp retired(_table), do: []
 
   defp modules do

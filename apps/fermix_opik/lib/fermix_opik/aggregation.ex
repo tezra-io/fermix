@@ -459,6 +459,27 @@ defmodule FermixOpik.Aggregation do
     {state, [%{trace: trace, spans: []}]}
   end
 
+  # A session is asked for its recap minutes after its turn's root closed, in a
+  # copy of its own: what came of it and what it cost are a point, and what it
+  # said never reaches telemetry.
+  def apply_event(state, [:fermix, :code, :recap], meas, meta, at) do
+    trace = %{
+      id: Mapper.new_id(at.at),
+      project_name: state.project,
+      name: "code_recap:#{stringify(meta.state)}",
+      start_time: Mapper.iso(at.at),
+      end_time: Mapper.iso(at.at),
+      metadata:
+        meta
+        |> Map.take([:task_id, :vendor, :model, :attempt, :reason])
+        |> Map.merge(
+          Map.take(meas, [:duration_ms, :input_tokens, :cached_tokens, :output_tokens])
+        )
+    }
+
+    {state, [%{trace: trace, spans: []}]}
+  end
+
   # A coding-harness run (codex/claude, local/cloud) is its OWN root trace: the
   # spawning turn/cron rides as `origin_session_id` correlation metadata, NEVER a
   # parent_session (hard-coded nil below). A detached run finishing after its
@@ -2122,12 +2143,10 @@ defmodule FermixOpik.Aggregation do
   # cycle, parented to it: its own kind, so a rewrite of current work is never
   # read as one more window summary.
   defp infer_kind("computer_history_rollup:" <> _), do: :computer_history_rollup
-  # A project-summary call (`Coding.Home.BriefBatch`, "code_brief_<attempt digest>")
-  # and a Code dictation (`Coding.Home.Dictation`, "dictation_<id>") are headless
-  # single provider calls with no bookends, like the summarizer above: keep
-  # the prefixes in lockstep with those modules, or each reads as a
-  # `:subagent` phantom root.
-  defp infer_kind("code_brief_" <> _), do: :code_brief
+  # A Code dictation (`Coding.Home.Dictation`, "dictation_<id>") is a headless
+  # single provider call with no bookends, like the summarizer above: keep the
+  # prefix in lockstep with that module, or it reads as a `:subagent` phantom
+  # root.
   defp infer_kind("dictation_" <> _), do: :code_dictation
   # A computer-use session. The prefix is minted in `ComputerUse.Session`; without
   # this clause a completion whose opener was missed reads as a `:subagent`
@@ -2183,9 +2202,7 @@ defmodule FermixOpik.Aggregation do
   # Same shape: the agent name is "computer_history_rollup" and so is the session
   # prefix — the generic "<kind>:<name>" would say it twice.
   defp wrapper_name(:computer_history_rollup, name, session), do: name || session
-  # The agent names ("code_brief", "code_dictation") are the kinds; the
-  # session ids are opaque.
-  defp wrapper_name(:code_brief, name, session), do: name || session
+  # The agent name ("code_dictation") is the kind; the session id is opaque.
   defp wrapper_name(:code_dictation, name, session), do: name || session
   # A computer-use session's `agent` is the TURN's name ("main"), which says
   # nothing about which session it was — so the id identifies it, as for a voice

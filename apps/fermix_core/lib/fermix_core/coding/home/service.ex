@@ -12,7 +12,6 @@ defmodule FermixCore.Coding.Home.Service do
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Live
-  alias FermixCore.Coding.Home.Briefs
   alias FermixCore.Coding.Home.Cutover
   alias FermixCore.Coding.Home.Dictation
   alias FermixCore.Coding.Home.Follow
@@ -40,33 +39,42 @@ defmodule FermixCore.Coding.Home.Service do
   # change a session's place in the list, the ones that change which
   # folders, grants or projects the list shows, the ones that change what a
   # hello says of a computer, the ones whose reply an app follows the list
-  # from, the ones the home answers itself, and the project requests
-  # the home records. `Coding.RequestRoutesTest` holds
+  # from, the ones the home answers itself, the project requests
+  # the home records, and the ones that change which projects keep recaps on
+  # a computer, which it is told at once. `Coding.RequestRoutesTest` holds
   # every contract type to one route and each list to its stated types.
   @index_changes Protocol.subset!(~w(coding_update coding_notify coding_forget))
   @refreshes Protocol.subset!(
                ~w(coding_grant coding_ungrant coding_acknowledge coding_project_create
                   coding_project_attach coding_project_detach coding_project_rename
-                  coding_project_remove)
+                  coding_project_remove coding_project_recaps coding_project_list)
              )
   @offering Protocol.subset!(~w(coding_check coding_refresh coding_login_status coding_grant
                  coding_project_create coding_project_rename coding_project_attach
-                 coding_project_detach coding_project_remove))
+                 coding_project_detach coding_project_remove coding_project_recaps
+                 coding_project_list))
   @followed Protocol.subset!(~w(coding_list coding_changes))
   @home_answers Protocol.subset!(
                   ~w(coding_inbox coding_notice coding_read coding_presented coding_status
-                     coding_cancel)
+                     coding_cancel coding_project_status coding_project_recaps
+                     coding_project_list coding_project_item)
                 )
   @project_requests Protocol.subset!(
                       ~w(coding_grant coding_projects coding_project_create coding_project_rename
-                         coding_project_attach coding_project_detach coding_project_remove)
+                         coding_project_attach coding_project_detach coding_project_remove
+                         coding_project_recaps coding_project_list coding_project_item
+                         coding_project_status)
                     )
+  @keeping Protocol.subset!(
+             ~w(coding_grant coding_project_create coding_project_attach coding_project_detach
+                coding_project_remove coding_project_recaps)
+           )
   # The requests the home answers itself, from its own store or process:
-  # every brief and dictation request, the project requests, the notices
+  # every dictation request, the project requests, the notices
   # and the saved default computer.
   @answered_here Enum.filter(
                    Protocol.types(),
-                   &String.starts_with?(&1, ["coding_brief_", "coding_dictation_"])
+                   &String.starts_with?(&1, "coding_dictation_")
                  ) ++
                    @project_requests ++
                    Protocol.subset!(
@@ -94,7 +102,7 @@ defmodule FermixCore.Coding.Home.Service do
 
     with :ok <- enabled(opts),
          {:ok, home} <- Repo.coding(:home_id, server: repo),
-         {:ok, name} <- name(opts) do
+         {:ok, name} <- computer_name(opts) do
       local = local_executor(home, repo, opts)
       local |> new_scope(identity, repo, opts) |> Map.put(:name, name) |> hello()
     end
@@ -152,7 +160,9 @@ defmodule FermixCore.Coding.Home.Service do
     if Protocol.available?(opts), do: :ok, else: {:error, :disabled}
   end
 
-  defp name(opts) do
+  @doc "What the home's own computer is called."
+  @spec computer_name(keyword()) :: {:ok, String.t()} | {:error, term()}
+  def computer_name(opts) when is_list(opts) do
     case Keyword.fetch(opts, :computer_name) do
       {:ok, name} when is_binary(name) -> {:ok, name}
       :error -> ComputerName.read()
@@ -345,6 +355,7 @@ defmodule FermixCore.Coding.Home.Service do
     with {:ok, view} <- route(s, request) do
       :ok = announce(s, request["type"])
       if request["type"] in @offering, do: :ok = Route.changed(s.opts)
+      if request["type"] in @keeping, do: :ok = Follow.reconcile(s.opts)
       {:ok, view}
     end
   end
@@ -442,10 +453,6 @@ defmodule FermixCore.Coding.Home.Service do
   end
 
   defp under(request, _projects), do: {:ok, request}
-
-  defp answer(scope, %{"type" => "coding_brief_" <> _} = req) do
-    Briefs.call(Map.put(scope, :authorized?, fn -> permitted?(scope) end), req)
-  end
 
   defp answer(scope, %{"type" => op} = req) when op in @project_requests do
     Projects.call(Map.put(scope, :authorized?, fn -> permitted?(scope) end), req)

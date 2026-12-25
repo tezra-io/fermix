@@ -55,7 +55,8 @@ defmodule FermixTestSupport.CodeNotices do
       owner: s.owner,
       outcome: Keyword.get(opts, :outcome, if(kind == "result", do: "completed")),
       agent: if(shown, do: Keyword.get(opts, :agent, "codex")),
-      at: if(shown, do: Keyword.get(opts, :at, 1_750_000_000 + seq))
+      at: if(shown, do: Keyword.get(opts, :at, 1_750_000_000 + seq)),
+      recap: nil
     }
 
     Map.merge(record, %{seq: seq, event_id: Protocol.digest(record)})

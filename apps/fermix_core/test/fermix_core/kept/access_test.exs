@@ -10,7 +10,7 @@ defmodule FermixCore.Kept.AccessTest do
   alias FermixCore.Tools.ScheduleJob
   alias FermixCore.Tools.UpdateJob
 
-  @kept_tools ["checklist_read", "checklist_edit", "trip_read", "trip_edit"]
+  @kept_tools ["checklist_read", "checklist_edit", "trip_read", "trip_edit", "coding_brief"]
 
   defp owner(context) do
     Map.merge(
@@ -110,6 +110,15 @@ defmodule FermixCore.Kept.AccessTest do
         assert sentence =~ "read something from outside"
         refute sentence =~ "only from the owner's own private chat"
       end
+    end
+
+    # What the owner's coding sessions said of their work is the owner's too: a
+    # job set up in a group would read it out there.
+    test "what the coding projects say is given to a job only from the owner's private turn" do
+      assert {:error, sentence} =
+               Access.check_job_tools(["coding_brief"], owner(%{chat_type: "group"}))
+
+      assert sentence =~ "coding_brief can be given to a job only from the owner's own"
     end
 
     test "a tool of no kept kind is not this check's, whatever the turn read" do

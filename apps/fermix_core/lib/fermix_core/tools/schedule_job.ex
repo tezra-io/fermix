@@ -287,7 +287,7 @@ defmodule FermixCore.Tools.ScheduleJob do
   defp rule_words(:not_visible), do: "not visible to this turn"
   defp rule_words(:consent_tool), do: "the owner's own to name"
   defp rule_words(:job_access), do: "held or widening for a job here"
-  defp rule_words(:kept_access), do: "a list or trip tool"
+  defp rule_words(:kept_access), do: "a list, trip or coding-project tool"
   defp rule_words(:skill_reach), do: "out of the skill's runs' reach"
 
   defp skill_job(allowed_tools, trust),

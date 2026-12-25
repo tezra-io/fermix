@@ -44,6 +44,37 @@ defmodule FermixOpik.AggregationTest do
     assert state == Aggregation.new(project: "fermix", ttl_ms: 120_000)
   end
 
+  test "a recap that was asked for is a point of its own: what came of it and what it cost" do
+    assert [:fermix, :code, :recap] in FermixOpik.Reporter.events()
+
+    meta = %{
+      agent: "code",
+      task_id: "opaque",
+      vendor: "codex",
+      model: "gpt-6-luna",
+      state: :failed,
+      attempt: 2,
+      reason: :no_answer,
+      text: "private"
+    }
+
+    spent = %{duration_ms: 9_000, input_tokens: 700, cached_tokens: 600, output_tokens: 40}
+    {state, closed} = run([{[:fermix, :code, :recap], spent, meta}])
+    assert [%{trace: %{name: "code_recap:failed", metadata: data}, spans: []}] = closed
+
+    assert data ==
+             Map.merge(spent, %{
+               task_id: "opaque",
+               vendor: "codex",
+               model: "gpt-6-luna",
+               attempt: 2,
+               reason: :no_answer
+             })
+
+    refute inspect(closed) =~ "private"
+    assert state == Aggregation.new(project: "fermix", ttl_ms: 120_000)
+  end
+
   test "a message between Code sessions is a point of its own, without its words" do
     assert [:fermix, :code, :message] in FermixOpik.Reporter.events()
 
@@ -1969,21 +2000,12 @@ defmodule FermixOpik.AggregationTest do
     assert trace.name == "computer_history_rollup"
   end
 
-  test "a project-summary call and a Code dictation are their own kinds, not subagents" do
-    # Both are headless single provider calls with no bookend events: the
-    # provider span creates the session, so the kind rides the id prefix
-    # (`Coding.Home.BriefBatch`, `Coding.Home.Dictation`).
+  test "a Code dictation is its own kind, not a subagent" do
+    # A headless single provider call with no bookend events: the provider span
+    # creates the session, so the kind rides the id prefix
+    # (`Coding.Home.Dictation`).
     {state, closed} =
       run([
-        {[:fermix, :provider, :call], %{duration_ms: 700},
-         %{
-           provider: :openai,
-           model: "gpt-5.5",
-           status: :ok,
-           agent: "code_brief",
-           session_id: "code_brief_5d41402abc4b2a76b9719d911017c592",
-           tokens: %{prompt: 900, completion: 30}
-         }},
         {[:fermix, :provider, :call], %{duration_ms: 1_100},
          %{
            provider: :openai,
@@ -1997,8 +2019,8 @@ defmodule FermixOpik.AggregationTest do
 
     assert closed == []
     traces = state.traces |> Map.values() |> Map.new(&{&1.tags, &1.name})
-    # The agent name already says what each is: no kind prefix on top.
-    assert traces == %{["code_brief"] => "code_brief", ["code_dictation"] => "code_dictation"}
+    # The agent name already says what it is: no kind prefix on top.
+    assert traces == %{["code_dictation"] => "code_dictation"}
   end
 
   test "a soul-curation draft's synthetic command parent keeps it a standalone root" do

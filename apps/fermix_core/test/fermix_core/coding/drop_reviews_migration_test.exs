@@ -269,7 +269,7 @@ defmodule FermixCore.Coding.DropReviewsMigrationTest do
     migrate!(ctx.path)
     assert rows(ctx.path, said <> " FROM coding_changes") == before
 
-    now = Map.merge(change, %{agent: "claude", at: 210})
+    now = Map.merge(change, %{agent: "claude", at: 210, recap: nil})
     assert rows(ctx.path, "SELECT event_id FROM coding_changes") == [[Protocol.digest(now)]]
   end
 
@@ -311,7 +311,7 @@ defmodule FermixCore.Coding.DropReviewsMigrationTest do
     :ok = Sqlite3.close(conn)
 
     assert rows(path, "SELECT version FROM schema_migrations ORDER BY version") ==
-             Enum.map(1..32, &[&1])
+             Enum.map(1..33, &[&1])
 
     assert rows(path, "PRAGMA foreign_key_check") == []
   end

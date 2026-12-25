@@ -323,17 +323,23 @@ ordinary idle sweep.
 Never attach prompts, replies, paths, decisions, sign-in challenges,
 credentials or native stream content, including when capture is on.
 The external CLI stream does not emit tool or provider calls, but for the
-two tools Fermix itself answers (below). Actual project-summary calls and
-brief queries use the existing telemetry wrappers for those operations,
-with private content omitted.
+three tools Fermix itself answers (below).
 
-A primary summary call uses `code_brief` and one charged attempt ID, its
-session `code_brief_<attempt digest>`. A
-personal provider call that sees shared facts uses `code_brief_reply` on
-the personal turn’s session. Mark its answer and the `coding_brief` tool
-event as withheld even with content capture enabled. The provider wrapper
-retains counts and timing. Neither the model’s selection nor the source
-statements belong in trace previews or Opik.
+The `[:fermix, :code, :recap]` event is a point for each time a session was
+asked for its recap (`Coding.Executor.Recaps`), recorded once the store has
+kept what came of it. `state` is the store's word for that: `told` (the recap
+is kept and goes home), `retry` and `given_up` (it failed, and is asked again
+in five minutes, or not before the session works again), `waiting` (the agent
+is still at work in its own terminal, so the try is given back), `moved` (the
+session worked again meanwhile), `gone` (the session or its project's switch
+went meanwhile) and `unsaved`. It carries the opaque task ID,
+the agent, the model, which attempt it was and Fermix's own word for a
+failure, and as measurements `duration_ms` and what the copy spent
+(`input_tokens`, `cached_tokens`, `output_tokens`). No provider call of
+Fermix's is made: the agent answers in a copy of its own session. The recap
+itself, the project and the title belong in no trace, even with content
+capture enabled. `coding_brief`, which reads them back to the owner, is an
+ordinary built-in on `[:fermix, :tool, :exec]`.
 
 The `[:fermix, :code, :notice]` event is a delivery point recorded after
 the corresponding database commit. Its phase, opaque notice and executor
@@ -352,8 +358,8 @@ and, as its measurement, `waited_ms`, the time since it was written. Each is a
 self-closing Opik point, since a message can wait longer than the turn that
 sent it runs. Its words, the titles and the projects never leave the database.
 
-A Code session's agent can call two tools of Fermix's, `list_sessions` and
-`message_session`. Each call is one `[:fermix, :tool, :exec]` event under the
+A Code session's agent can call three tools of Fermix's, `list_sessions`,
+`message_session` and `project_backlog`. Each call is one `[:fermix, :tool, :exec]` event under the
 tool's own name on the session of the turn that made it
 (`harness_code_<turn_id>`), with neither its arguments nor its answer, even
 with content capture enabled.
@@ -363,11 +369,10 @@ Code dictation uses the configured file transcription service with agent
 withhold all content and replace a raw error with a safe category before
 logging. No transcript becomes a chat row or coding prompt automatically.
 
-Both are headless single provider calls with no bookends, like the
+It is a headless single provider call with no bookends, like the
 computer-history summarizer: the provider span creates the session and the
-exporter keys the kind off the id prefix (`infer_kind("code_brief_" <> _) →
-:code_brief`, `infer_kind("dictation_" <> _) → :code_dictation`), so keep each
-prefix and its exporter clause in lockstep.
+exporter keys the kind off the id prefix (`infer_kind("dictation_" <> _) →
+:code_dictation`), so keep the prefix and its exporter clause in lockstep.
 
 ## Adding a new "run kind" (something that drives the agent loop)
 
@@ -1865,12 +1870,13 @@ event carries `error_code` (`Checklists.Registry.error_tag/1`) and
 `error_summary`, the sentence the model received. Beside them,
 `Checklists.Registry` emits **one point event per read and per edit**
 through `FermixCore.Checklists.Telemetry`, the event an edit the Mac sends
-over its chat socket emits too (`made_via: "mac"`, one op, no session; the
-phone's wire carries no list yet): `[:fermix, :checklist, :read]` with
+over its chat socket emits too (`made_via: "mac"`, or `"phone"` for a phone's,
+one op, no session), as does one a coding session's agent makes in its
+project's list (`made_via: "session"`): `[:fermix, :checklist, :read]` with
 measurements `duration_us` (the store's read) and `lists` (how many it
 returned), and `[:fermix, :checklist, :edit]` with `duration_us` (the call's
 one transaction), `lists` (the lists it touched) and `ops`. Metadata on both:
-`component: "checklists"`, `made_via` (`chat | job | mac`), `outcome` (`ok |
+`component: "checklists"`, `made_via` (`chat | job | mac | phone | session`), `outcome` (`ok |
 refused | failed`), `error_code` (the refusal's tag, else nil), `scope` on a
 read (`list | folder | index`), and the caller's `session_id` when it has one.
 Neither event ever carries an item's words or a list's title.

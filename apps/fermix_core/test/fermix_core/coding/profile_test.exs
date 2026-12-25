@@ -1,7 +1,9 @@
 defmodule FermixCore.Coding.ProfileTest do
   use ExUnit.Case, async: true
+  alias Exqlite.Sqlite3
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.StoreSql
   alias FermixTestSupport.CodingStore
 
   alias FermixTestSupport.SafeRm
@@ -66,25 +68,27 @@ defmodule FermixCore.Coding.ProfileTest do
   end
 
   # Signing out of one account and into another is a moment with no account
-  # at all: the sessions, the summaries' work and the watch all stay, a Send
+  # at all: the sessions, the recaps they owe and the watch all stay, a Send
   # meanwhile is the only thing refused, and the next sign-in is taken up
   # with no app asking.
-  test "a sign-out between two accounts keeps every session listed and its summary work, unasked",
+  test "a sign-out between two accounts keeps every session listed and the recap it owes, unasked",
        c do
     project_row = %{
       native_id: "native-p",
       cwd: "/test",
       root: "/test",
       source: "cli",
-      updated_at: 250,
+      updated_at: System.os_time(:second) + 60,
       folder_id: "granted",
       project_id: "checkout",
       title: "Project session"
     }
 
-    assert {:ok, :current} = brief(c, {:select, true, 200})
+    projects = {:recaps, {:projects, c.s, ["checkout"]}}
+    assert {:ok, :kept} = MachineStore.operation(projects, server: c.store)
     assert {:ok, 1} = call(c.store, {:page, c.s, [project_row], nil, :complete})
-    assert {:ok, [%{"task_id" => job}]} = brief(c, {:pending, 550})
+    assert [[_task, due]] = owed = owed(c)
+    assert is_integer(due)
 
     {stamp, mark} = settable(:work)
     {answer, check} = settable(%{ready: true, account_id: "work"})
@@ -110,7 +114,7 @@ defmodule FermixCore.Coding.ProfileTest do
     Index.repair(i)
     assert_receive {:reported, {:ok, _}}, @index_ms
     assert listed(c) == listed
-    assert {:ok, [%{"task_id" => ^job}]} = brief(c, {:pending, 550})
+    assert owed(c) == owed
   end
 
   test "after the CLI signs in to another account, its sessions stay listed and open and discovery goes on",
@@ -274,8 +278,17 @@ defmodule FermixCore.Coding.ProfileTest do
     Enum.map(rows, &{&1.task_id, &1.restricted})
   end
 
-  defp brief(c, op),
-    do: MachineStore.operation({:brief, c.s, "checkout", 1, op}, server: c.store)
+  # The recaps this computer still asks for, and when.
+  defp owed(c) do
+    {:ok, conn} = Sqlite3.open(:sys.get_state(c.store).path, mode: :readonly)
+
+    try do
+      {:ok, rows} = StoreSql.query_all(conn, "SELECT task_id,due FROM coding_recaps", [])
+      rows
+    after
+      :ok = Sqlite3.close(conn)
+    end
+  end
 
   defp call(store, op), do: MachineStore.operation({:catalog, op}, server: store)
 end

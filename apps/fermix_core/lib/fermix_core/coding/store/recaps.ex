@@ -1,0 +1,307 @@
+defmodule FermixCore.Coding.Store.Recaps do
+  @moduledoc """
+  The recaps this computer owes its home. A session is owed one once a turn
+  of it ends, and is asked five quiet minutes later, so a session in use is
+  never asked between two turns. What a session answered goes to the home as
+  a change (`Store.Journal`) and is not kept here.
+
+  Only a session with a turn since its project began keeping recaps, in a
+  folder the owner approved, is owed one: the home names those projects
+  (`{:projects, ...}`), and sessions from before are left alone. Nothing
+  here moves a session's own row.
+
+  An ask is counted as it is handed out (`{:claim, ...}`), so one the engine
+  never heard back from is a try like any other. The second that fails is
+  the last until the session's next turn.
+  """
+  alias FermixCore.Coding.Store.Journal
+  alias FermixCore.StoreSql, as: DB
+
+  @quiet_s 300
+  @retry_s 300
+  @tries 2
+  # The most projects one home keeps recaps of on one computer.
+  @projects 500
+
+  @type job :: %{
+          task_id: String.t(),
+          home: String.t(),
+          owner: String.t(),
+          agent: String.t(),
+          native_id: String.t(),
+          source_path: String.t() | nil,
+          cwd: String.t(),
+          root: String.t(),
+          model: String.t() | nil,
+          holder: String.t(),
+          turn_at: integer(),
+          outcome: String.t() | nil,
+          attempts: pos_integer(),
+          quiet_s: integer()
+        }
+
+  # A session that can be asked: its folder approved, its project keeping
+  # recaps, its agent's own session known.
+  @asked """
+    FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
+    JOIN coding_project_roots r ON r.home=t.home AND r.owner=t.owner AND r.folder_id=t.folder_id
+      AND r.approved=1
+    JOIN coding_recap_projects p ON p.home=t.home AND p.owner=t.owner AND p.project_id=t.project_id
+  """
+
+  @doc "The most projects one `{:projects, ...}` names."
+  @spec max_projects() :: pos_integer()
+  def max_projects, do: @projects
+
+  @doc """
+  A turn of session `id` ended at `at` with `outcome`, nil when only its
+  session's file said so. Runs inside the caller's transaction.
+  """
+  @spec ended(term(), String.t(), integer(), String.t() | nil) :: :ok | {:error, term()}
+  def ended(conn, id, at, outcome)
+      when is_binary(id) and is_integer(at) and (is_binary(outcome) or is_nil(outcome)) do
+    sql = """
+    INSERT INTO coding_recaps(task_id,turn_at,outcome,due)
+      SELECT t.task_id,?2,?3,?2+#{@quiet_s} #{@asked}
+      WHERE t.task_id=?1 AND h.native_id IS NOT NULL AND ?2>=p.since
+    ON CONFLICT(task_id) DO UPDATE SET turn_at=MAX(turn_at,excluded.turn_at),
+      outcome=excluded.outcome,due=MAX(turn_at,excluded.turn_at)+#{@quiet_s},attempts=0
+    """
+
+    with {:ok, owed} <- owed?(conn, id),
+         {:ok, 1} <- DB.execute_changes(conn, sql, [id, at, outcome]),
+         false <- owed do
+      tell(conn, id, %{})
+    else
+      {:ok, 0} -> :ok
+      true -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc "A turn of session `id` began, so its recap waits for that turn's end."
+  @spec began(term(), String.t()) :: :ok | {:error, term()}
+  def began(conn, id) when is_binary(id),
+    do: DB.execute(conn, "UPDATE coding_recaps SET due=NULL WHERE task_id=?", [id])
+
+  @doc "How session `id`'s last turn ended became known after it was marked."
+  @spec learned(term(), String.t(), String.t()) :: :ok | {:error, term()}
+  def learned(conn, id, outcome) when is_binary(id) and is_binary(outcome) do
+    sql = "UPDATE coding_recaps SET outcome=?2 WHERE task_id=?1 AND outcome IS NOT ?2"
+
+    case DB.execute_changes(conn, sql, [id, outcome]) do
+      {:ok, 1} -> tell(conn, id, %{})
+      {:ok, 0} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc "The owner filed session `id` under another project, or under none."
+  @spec moved(term(), String.t()) :: :ok | {:error, term()}
+  def moved(conn, id) when is_binary(id) do
+    sql = """
+    DELETE FROM coding_recaps WHERE task_id=?1 AND NOT EXISTS (SELECT 1 #{@asked} WHERE t.task_id=?1)
+    """
+
+    with {:ok, true} <- kept?(conn, id),
+         :ok <- tell(conn, id, %{}) do
+      DB.execute(conn, sql, [id])
+    else
+      {:ok, false} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc "The owner took back access to these folders: their sessions' recaps go, at the home too."
+  @spec withdrawn(term(), map(), [String.t()]) :: :ok | {:error, term()}
+  def withdrawn(conn, s, folders) when is_map(s) and is_list(folders) do
+    sql = """
+    SELECT c.task_id FROM coding_recaps c JOIN coding_tasks t USING(task_id)
+    WHERE t.home=? AND t.owner=? AND t.folder_id IN (SELECT value FROM json_each(?))
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [s.home, s.owner, Jason.encode!(folders)]) do
+      Enum.reduce_while(rows, :ok, fn [id], :ok -> step(withdraw(conn, id)) end)
+    end
+  end
+
+  defp step(:ok), do: {:cont, :ok}
+  defp step({:error, reason}), do: {:halt, {:error, reason}}
+
+  defp withdraw(conn, id) do
+    with :ok <- tell(conn, id, %{project_id: nil}),
+         do: DB.execute(conn, "DELETE FROM coding_recaps WHERE task_id=?", [id])
+  end
+
+  @doc "Runs `op` at `now`, the store's clock."
+  @spec execute(term(), tuple(), integer()) :: {:ok, term()} | {:error, term()}
+  def execute(conn, {:projects, s, ids}, now)
+      when is_map(s) and is_list(ids) and length(ids) <= @projects and is_integer(now) do
+    DB.in_transaction(conn, fn -> projects(conn, s, Jason.encode!(ids), now) end)
+  end
+
+  def execute(conn, {:claim, limit}, now) when limit in 1..10 and is_integer(now),
+    do: DB.in_transaction(conn, fn -> claim(conn, limit, now) end)
+
+  # The agent is still at work in its own terminal, which no turn of Fermix's
+  # tells: the try is given back.
+  def execute(conn, {:later, job}, now) when is_map(job) and is_integer(now) do
+    sql = """
+    UPDATE coding_recaps SET due=?3,attempts=attempts-1
+    WHERE task_id=?1 AND turn_at=?2 AND due IS NOT NULL
+    """
+
+    with {:ok, n} <- DB.execute_changes(conn, sql, [job.task_id, job.turn_at, now + @retry_s]),
+         do: {:ok, if(n == 1, do: :waiting, else: :moved)}
+  end
+
+  def execute(conn, {:failed, job}, now) when is_map(job) and is_integer(now) do
+    sql = """
+    UPDATE coding_recaps SET due=CASE WHEN attempts<#{@tries} THEN ?3 END
+    WHERE task_id=?1 AND turn_at=?2 AND due IS NOT NULL RETURNING due
+    """
+
+    case DB.query_all(conn, sql, [job.task_id, job.turn_at, now + @retry_s]) do
+      {:ok, [[nil]]} -> {:ok, :given_up}
+      {:ok, [[_due]]} -> {:ok, :retry}
+      {:ok, []} -> {:ok, :moved}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def execute(conn, {:answered, job, %{text: text} = answer}, now)
+      when is_map(job) and is_binary(text) and is_integer(now),
+      do: DB.in_transaction(conn, fn -> answered(conn, job, answer, now) end)
+
+  def execute(_conn, _op, _now), do: {:error, :invalid_recap}
+
+  # A project keeps the time it was first named, until the home stops naming
+  # it. What its sessions were owed goes with it, and the home drops its own.
+  defp projects(conn, s, ids, now) do
+    key = [s.home, s.owner, ids]
+
+    gone = """
+    DELETE FROM coding_recap_projects WHERE home=?1 AND owner=?2
+      AND project_id NOT IN (SELECT value FROM json_each(?3))
+    """
+
+    named = """
+    INSERT OR IGNORE INTO coding_recap_projects(home,owner,project_id,since)
+      SELECT ?1,?2,value,?4 FROM json_each(?3)
+    """
+
+    owed = """
+    DELETE FROM coding_recaps WHERE task_id IN (SELECT t.task_id FROM coding_tasks t
+      WHERE t.home=?1 AND t.owner=?2 AND NOT EXISTS (SELECT 1 FROM coding_recap_projects p
+        WHERE p.home=t.home AND p.owner=t.owner AND p.project_id=t.project_id))
+    """
+
+    with :ok <- DB.execute(conn, gone, key),
+         :ok <- DB.execute(conn, named, key ++ [now]),
+         :ok <- DB.execute(conn, owed, [s.home, s.owner]),
+         do: {:ok, :kept}
+  end
+
+  # Those last used come first, and never one a turn of Fermix's runs in.
+  defp claim(conn, limit, now) do
+    sql = """
+    SELECT t.task_id,t.home,t.owner,h.vendor,h.native_id,h.source_path,r.root,t.worktree_root,
+      COALESCE((SELECT v.observed_model FROM coding_turns v WHERE v.task_id=t.task_id
+        AND v.thread_id=h.thread_id ORDER BY v.seq DESC LIMIT 1),h.model),
+      h.holder,c.turn_at,c.outcome,c.attempts+1,?1-c.turn_at
+    #{@asked} JOIN coding_recaps c ON c.task_id=t.task_id
+    WHERE c.due<=?1
+      AND NOT EXISTS (SELECT 1 FROM coding_turns v WHERE v.task_id=t.task_id AND v.ended_at IS NULL)
+    ORDER BY c.turn_at DESC,t.task_id LIMIT ?2
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [now, limit]),
+         jobs = Enum.map(rows, &job/1),
+         :ok <- count(conn, Enum.map(jobs, & &1.task_id), now),
+         do: {:ok, jobs}
+  end
+
+  defp job(row) do
+    keys =
+      ~w(task_id home owner agent native_id source_path cwd root model holder turn_at outcome
+         attempts quiet_s)a
+
+    Map.new(Enum.zip(keys, row))
+  end
+
+  defp count(conn, ids, now) do
+    sql = """
+    UPDATE coding_recaps SET attempts=attempts+1,due=?1
+    WHERE task_id IN (SELECT value FROM json_each(?2))
+    """
+
+    DB.execute(conn, sql, [now + @retry_s, Jason.encode!(ids)])
+  end
+
+  defp answered(conn, job, answer, now) do
+    sql = """
+    UPDATE coding_recaps SET due=CASE WHEN turn_at=?2 THEN NULL ELSE due END,
+      attempts=CASE WHEN turn_at=?2 THEN 0 ELSE attempts END,
+      outcome=CASE WHEN turn_at=?2 THEN ?3 ELSE outcome END
+    WHERE task_id=?1
+    """
+
+    told = %{
+      branch: answer.branch,
+      text: answer.text,
+      next_step: answer.next_step,
+      made_at: now,
+      covers: job.turn_at
+    }
+
+    case DB.execute_changes(conn, sql, [job.task_id, job.turn_at, answer.outcome]) do
+      {:ok, 1} -> with :ok <- tell(conn, job.task_id, told), do: {:ok, :told}
+      {:ok, 0} -> {:ok, :gone}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp owed?(conn, id) do
+    sql = "SELECT 1 FROM coding_recaps WHERE task_id=? AND due IS NOT NULL"
+    with {:ok, rows} <- DB.query_all(conn, sql, [id]), do: {:ok, rows != []}
+  end
+
+  defp kept?(conn, id) do
+    with {:ok, rows} <- DB.query_all(conn, "SELECT 1 FROM coding_recaps WHERE task_id=?", [id]),
+         do: {:ok, rows != []}
+  end
+
+  # What the home is told of a session: when it was last used, how that turn
+  # ended, its title and project, and with an answer the recap and the turn it
+  # covers. The home keeps the recap it has when a change brings none.
+  defp tell(conn, id, told) do
+    sql = """
+    SELECT t.home,t.owner,t.revision,h.vendor,c.turn_at,c.outcome,t.title,t.project_id
+    FROM coding_recaps c JOIN coding_tasks t USING(task_id)
+    JOIN coding_threads h ON h.thread_id=t.primary_thread WHERE c.task_id=?
+    """
+
+    with {:ok, [[home, owner, revision, agent, at, outcome, title, project]]} <-
+           DB.query_all(conn, sql, [id]),
+         {:ok, recap} <- Jason.encode(Map.merge(%{title: title, project_id: project}, told)),
+         {:ok, _event} <-
+           Journal.append(conn, %{
+             home: home,
+             owner: owner,
+             kind: "recap",
+             task_id: id,
+             turn_id: nil,
+             subject: "recap",
+             revision: revision,
+             outcome: outcome,
+             agent: agent,
+             at: at,
+             recap: recap
+           }) do
+      :ok
+    else
+      {:ok, []} -> {:error, :unknown_recap}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+end

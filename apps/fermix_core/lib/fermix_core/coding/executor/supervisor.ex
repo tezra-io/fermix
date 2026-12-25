@@ -11,6 +11,7 @@ defmodule FermixCore.Coding.Executor.Supervisor do
   alias FermixCore.Coding.Executor.Delivery
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Login
+  alias FermixCore.Coding.Executor.Recaps
   alias FermixCore.Coding.Executor.RestartGuard
   alias FermixCore.Coding.Executor.SessionDoor
   alias FermixCore.Coding.Executor.Shown
@@ -60,6 +61,7 @@ defmodule FermixCore.Coding.Executor.Supervisor do
       # Before the deliveries, which start turns that may be Codex's.
       SessionDoor,
       Delivery,
+      Recaps,
       Supervisor.child_spec({RestartGuard, {__MODULE__, [:discovery]}}, id: Index)
     ]
 

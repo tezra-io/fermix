@@ -49,7 +49,7 @@ defmodule FermixCore.Coding.SyncTest do
     }
 
     req = %{"type" => "coding_watch", "executor_id" => "lab", "binding_revision" => 1}
-    req = Map.put(req, "after_seq", 0)
+    req = Map.merge(req, %{"after_seq" => 0, "recaps" => []})
     req = if seen, do: Map.put(req, "index_rev", seen), else: req
     Task.async(fn -> Sync.watch(s, req) end)
   end
@@ -119,15 +119,27 @@ defmodule FermixCore.Coding.SyncTest do
 
   test "a linked computer is asked once, briefly, what a page's sessions are called", ctx do
     names = %{
-      "t1" => %{"title" => "Count the crates", "folder_name" => "orchard", "project_id" => "p1"},
-      "t2" => %{"title" => String.duplicate("a", 641), "folder_name" => 7},
+      "t1" => %{
+        "title" => "Count the crates",
+        "folder_name" => "orchard",
+        "project_id" => "p1",
+        "working" => true
+      },
+      "t2" => %{"title" => String.duplicate("a", 641), "folder_name" => 7, "working" => "yes"},
       "t9" => %{"title" => "Never asked for"}
     }
 
     s = linked(ctx, %{"names" => names})
     assert {:ok, known} = Home.Sync.names(s, ["t1", "t2", "t3"])
-    assert known["t1"] == %{title: "Count the crates", folder_name: "orchard", project_id: "p1"}
-    assert known["t2"] == %{title: nil, folder_name: nil, project_id: nil}
+
+    assert known["t1"] == %{
+             title: "Count the crates",
+             folder_name: "orchard",
+             project_id: "p1",
+             working: true
+           }
+
+    assert known["t2"] == %{title: nil, folder_name: nil, project_id: nil, working: false}
     assert known["t3"] == %{} and not is_map_key(known, "t9")
     # An owner waits for this answer, so it has 2 s where any other has 30.
     assert_received {:asked, "watch", %{"names" => ["t1", "t2", "t3"]}, 2_000}

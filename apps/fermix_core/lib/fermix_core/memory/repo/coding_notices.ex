@@ -8,6 +8,7 @@ defmodule FermixCore.Memory.Repo.CodingNotices do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Telemetry
   alias FermixCore.Memory.Repo.CodingDelivery
+  alias FermixCore.Memory.Repo.CodingRecaps
   alias FermixCore.StoreSql, as: DB
 
   @doc """
@@ -21,7 +22,7 @@ defmodule FermixCore.Memory.Repo.CodingNotices do
              (is_integer(held) or is_nil(held)) do
     result = DB.in_transaction(conn, fn -> ingest(conn, executor, event, held) end)
 
-    if result == {:ok, :accepted} and event.kind != "forgotten" do
+    if result == {:ok, :accepted} and event.kind not in ["forgotten", "recap"] do
       receipt = %{
         executor_id: executor,
         notice_id: notice_id(executor, event),
@@ -95,8 +96,12 @@ defmodule FermixCore.Memory.Repo.CodingNotices do
     WHERE home=? AND owner=? AND executor_id=? AND task_id=? AND withdrawn=0
     """
 
-    DB.execute(conn, sql, [e.home, e.owner, id, e.task_id])
+    with :ok <- DB.execute(conn, sql, [e.home, e.owner, id, e.task_id]),
+         do: CodingRecaps.forget(conn, id, e)
   end
+
+  # No notice: a recap waits on its project's page.
+  defp apply_change(conn, id, %{kind: "recap"} = e, _held), do: CodingRecaps.accept(conn, id, e)
 
   defp apply_change(conn, id, %{kind: "request"} = e, held),
     do: insert(conn, id, e, "request", held)

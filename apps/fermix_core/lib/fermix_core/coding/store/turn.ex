@@ -10,11 +10,11 @@ defmodule FermixCore.Coding.Store.Turn do
 
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Admission
-  alias FermixCore.Coding.Store.BriefStore
   alias FermixCore.Coding.Store.ConfigReview
   alias FermixCore.Coding.Store.Journal
   alias FermixCore.Coding.Store.Lifecycle
   alias FermixCore.Coding.Store.Messages
+  alias FermixCore.Coding.Store.Recaps
   alias FermixCore.Coding.Store.Segments
   alias FermixCore.Coding.Telemetry
   alias FermixCore.StoreSql, as: DB
@@ -259,6 +259,7 @@ defmodule FermixCore.Coding.Store.Turn do
          :ok <- bind_task(conn, c),
          :ok <- add_turn(conn, c),
          :ok <- Messages.claimed(conn, c),
+         :ok <- Recaps.began(conn, c.task_id),
          :ok <- ConfigReview.watch(conn, c),
          {:ok, accepted} <- receipt(conn, c.home, c.actor, c.request_id) do
       {:ok, {:new, accepted}}
@@ -379,7 +380,7 @@ defmodule FermixCore.Coding.Store.Turn do
          :ok <- Lifecycle.hold(conn, r, ending),
          :ok <- mark_receipt(conn, r),
          {:ok, change} <- change(conn, r, result),
-         :ok <- record_brief(conn, r, result),
+         :ok <- Recaps.ended(conn, r.task_id, change.at, result),
          {:ok, messages} <- Messages.settled(conn, r, result),
          {:ok, event} <- Journal.outcome(conn, change, r) do
       {:ok, delivered(event, messages)}
@@ -390,16 +391,6 @@ defmodule FermixCore.Coding.Store.Turn do
   # delivery: no part of the change the home is told.
   defp delivered(event, []), do: event
   defp delivered(event, messages), do: Map.put(event, :messages, messages)
-
-  defp record_brief(conn, r, result) do
-    event =
-      Map.merge(r[:brief] || %{}, %{
-        observed: "Turn outcome was #{result}.",
-        turn_id: r.turn_id
-      })
-
-    BriefStore.observe(conn, r.task_id, System.system_time(:second), event)
-  end
 
   defp finish(conn, r, result) do
     sql = """

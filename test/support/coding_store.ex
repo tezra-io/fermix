@@ -4,6 +4,7 @@ defmodule FermixTestSupport.CodingStore do
   import ExUnit.Callbacks, only: [on_exit: 1, start_supervised!: 1, stop_supervised: 1]
 
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.Schema
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.SafeRm
 
@@ -23,6 +24,22 @@ defmodule FermixTestSupport.CodingStore do
     {id, _, _, _} = tests |> Supervisor.which_children() |> List.keyfind(store, 1)
     :ok = stop_supervised(id)
     start(path, opts)
+  end
+
+  @doc """
+  Takes a store back to before migration 33, which put the recaps where the
+  summaries a model wrote had been: for a test that goes back past it.
+  """
+  @spec before_recaps() :: String.t()
+  def before_recaps do
+    """
+    ALTER TABLE coding_changes DROP COLUMN recap;
+    DROP TABLE coding_recaps;
+    DROP TABLE coding_recap_projects;
+    CREATE TABLE coding_briefs (owner TEXT, project_id TEXT, task_id TEXT);
+    #{Schema.briefs()}
+    DROP TRIGGER coding_brief_account;
+    """
   end
 
   @doc """

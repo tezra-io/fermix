@@ -5,7 +5,6 @@ defmodule FermixCore.Computers.Capabilities.Coding do
   """
   @behaviour FermixCore.Computers.Capability
   alias FermixCore.Coding.Executor
-  alias FermixCore.Coding.Executor.BriefLink
   alias FermixCore.Coding.Executor.Link
   alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Executor.Rename
@@ -73,7 +72,6 @@ defmodule FermixCore.Computers.Capabilities.Coding do
   def operation("coding_status"), do: "status"
   def operation("coding_cancel"), do: "cancel"
   def operation("coding_answer"), do: "answer"
-  def operation("coding_brief_sync"), do: "watch"
   def operation("coding_watch"), do: "watch"
 
   def operation("coding_" <> _ = type), do: if(Protocol.read?(type), do: "read", else: "change")
@@ -86,13 +84,9 @@ defmodule FermixCore.Computers.Capabilities.Coding do
 
   def validate(_op, _args), do: invalid()
 
-  defp valid_operation?("watch", %{"type" => "coding_brief_sync"} = req),
-    do: BriefLink.valid?(req)
-
   defp valid_operation?("watch", req), do: Sync.valid?(req)
   defp valid_operation?(_, req), do: Protocol.validate(req) == :ok
 
-  defp dispatch(s, %{"type" => "coding_brief_sync"} = req), do: BriefLink.execute(s, req)
   defp dispatch(s, %{"type" => "coding_watch"} = req), do: Sync.watch(s, req)
   defp dispatch(s, req), do: Executor.call(s, req)
 

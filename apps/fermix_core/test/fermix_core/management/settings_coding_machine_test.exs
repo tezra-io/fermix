@@ -67,7 +67,7 @@ defmodule FermixCore.Management.SettingsCodingMachineTest do
              Settings.get("harness_machine", macos?: true, computer?: true)
   end
 
-  test "only an explicitly versioned Code client sees separate chat and brief controls", ctx do
+  test "only an explicitly versioned Code client sees the chat control in its own words", ctx do
     params = %{"section" => "harness_machine", "coding_v" => 1}
 
     req = %{
@@ -78,14 +78,8 @@ defmodule FermixCore.Management.SettingsCodingMachineTest do
     }
 
     opts = [computer?: false, macos?: true, snapshot: with_harness(approved: false)]
-    assert {:ok, %{"rows" => [chat, brief]}} = Router.route(req, opts)
+    assert {:ok, %{"rows" => [chat]}} = Router.route(req, opts)
     assert %{"label" => "Allow coding from chat and jobs", "value" => false} = chat
-
-    assert %{
-             "label" => "Share project summaries",
-             "key" => "harness_code_briefs",
-             "value" => false
-           } = brief
 
     assert {:error, :invalid_params, _} =
              Router.route(put_in(req, [:params, "coding_v"], 2), opts)
@@ -96,17 +90,14 @@ defmodule FermixCore.Management.SettingsCodingMachineTest do
     change = %{
       req
       | method: "settings.apply",
-        params: Map.put(params, "values", %{"harness_code_briefs" => true})
+        params: Map.put(params, "values", %{"harness_approved" => true})
     }
 
-    assert {:ok, %{"applied" => ["harness_code_briefs"]}} = Router.route(change, opts)
-    machine = File.read!(MachineFile.path(ctx.home))
-    assert machine =~ "code_briefs = true"
-    assert machine =~ "approved = false"
-    refute File.read!(Path.join(ctx.home, "config.toml")) =~ "code_briefs"
-
-    assert {:error, :invalid_params, _} =
-             Router.route(%{change | params: Map.delete(change.params, "coding_v")}, opts)
+    assert {:ok, %{"applied" => ["harness_approved"]}} = Router.route(change, opts)
+    assert File.read!(MachineFile.path(ctx.home)) =~ "approved = true"
+    # The switch of the summaries a model wrote is no row any more.
+    old = put_in(change, [:params, "values"], %{"harness_code_briefs" => true})
+    assert {:error, _, _} = Router.route(old, opts)
   end
 
   test "its one row names this machine, and the home's section keeps the preferred tool" do

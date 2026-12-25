@@ -5,7 +5,9 @@ defmodule FermixCore.Coding.Executor.Sync do
   behind it, advance the cursor the home acknowledges, and say what a page
   of sessions is called here. The home's side is `Coding.Home.Sync`.
   """
+  alias FermixCore.Coding.Executor.Backlog
   alias FermixCore.Coding.Executor.Live
+  alias FermixCore.Coding.Store.Recaps
   alias FermixCore.Harness.MachineStore
 
   # How long a standing watch waits for a signal, and how many more that
@@ -14,10 +16,14 @@ defmodule FermixCore.Coding.Executor.Sync do
   @drained 32
   # The most sessions one question names: a page of the inbox.
   @named 50
+  @projects Recaps.max_projects()
 
-  @doc "The most signals one watch answer carries: the first and those drained behind it."
+  @doc """
+  The most signals one watch answer carries: the first, those drained behind
+  it, and the questions about a project's list that wait for the home.
+  """
   @spec max_signals() :: pos_integer()
-  def max_signals, do: @drained + 1
+  def max_signals, do: @drained + 1 + Backlog.carried()
 
   @spec valid?(map()) :: boolean()
   def valid?(
@@ -43,20 +49,27 @@ defmodule FermixCore.Coding.Executor.Sync do
 
   def valid?(_), do: false
 
-  defp valid_watch?(%{"after_seq" => seq} = m) when map_size(m) == 1, do: seq?(seq)
+  defp valid_watch?(%{"after_seq" => seq, "recaps" => projects} = m)
+       when map_size(m) == 2 and is_list(projects),
+       do: seq?(seq) and length(projects) <= @projects and Enum.all?(projects, &id?/1)
 
-  defp valid_watch?(%{"after_seq" => seq, "index_rev" => rev} = m) when map_size(m) == 2,
-    do: seq?(seq) and seq?(rev)
+  defp valid_watch?(%{"index_rev" => rev} = m) when map_size(m) == 3,
+    do: seq?(rev) and valid_watch?(Map.delete(m, "index_rev"))
 
   defp valid_watch?(%{"names" => ids} = m) when map_size(m) == 1 and is_list(ids),
-    do: length(ids) in 1..@named and Enum.all?(ids, &(is_binary(&1) and byte_size(&1) in 1..128))
+    do: length(ids) in 1..@named and Enum.all?(ids, &id?/1)
 
   defp valid_watch?(%{"event_id" => id, "through" => through} = m) when map_size(m) == 2,
     do: is_binary(id) and is_integer(through) and through > 0
 
+  defp valid_watch?(%{"backlog" => id, "text" => text, "failed" => failed?} = m)
+       when map_size(m) == 3,
+       do: Backlog.answer?(id, text, failed?)
+
   defp valid_watch?(_), do: false
 
   defp seq?(n), do: n in 0..9_007_199_254_740_991
+  defp id?(id), do: is_binary(id) and byte_size(id) in 1..128
 
   defp valid_check?("request", _, m), do: map_size(m) == 6
 
@@ -102,11 +115,17 @@ defmodule FermixCore.Coding.Executor.Sync do
          do: {:ok, %{through: seq}}
   end
 
-  def watch(s, %{"after_seq" => cursor} = req) when is_integer(cursor) and cursor >= 0 do
+  def watch(s, %{"backlog" => id, "text" => text, "failed" => failed?}),
+    do: {:ok, %{"taken" => Backlog.answered(s, id, text, failed?)}}
+
+  def watch(s, %{"after_seq" => cursor, "recaps" => projects} = req)
+      when is_integer(cursor) and cursor >= 0 and is_list(projects) do
     registry = Keyword.get(s.opts, :registry, FermixCore.Coding.Registry)
     topic = {:index, s.home, s.owner}
 
-    with {:ok, _} <- Registry.register(registry, topic, :watch) do
+    with {:ok, :kept} <-
+           MachineStore.operation({:recaps, {:projects, s, projects}}, server: s.store),
+         {:ok, _} <- Registry.register(registry, topic, :watch) do
       try do
         page_or_wait(s, cursor, req["index_rev"])
       after
@@ -116,21 +135,27 @@ defmodule FermixCore.Coding.Executor.Sync do
   end
 
   # This is the isolated M97 invocation process, never an owner or
-  # GenServer. Register before reading the journal and the list's revision
-  # to cover the gap: a list change since the home's last answer (`seen`)
-  # is answered at once, and the revision read here, before any wait, goes
-  # back, so a change whose signal comes after this answer is the next's.
+  # GenServer. Register before reading the journal, the list's revision and
+  # the questions that wait to cover the gap: a list change since the home's
+  # last answer (`seen`) is answered at once, and the revision read here,
+  # before any wait, goes back, so a change whose signal comes after this
+  # answer is the next's.
   defp page_or_wait(s, cursor, seen) do
     with {:ok, rev} <- index_rev(s) do
+      asked = Backlog.waiting(s)
+
       case journal(s, {:pending, s.home}) do
         {:ok, []} when rev != seen ->
           answer(s, [%{kind: "index"}], rev)
+
+        {:ok, []} when asked != [] ->
+          answer(s, [], rev)
 
         {:ok, []} ->
           wait_answer(s, cursor, rev)
 
         {:ok, [%{seq: first} | _] = events} when first <= cursor + 1 ->
-          {:ok, %{events: events, signals: [], index_rev: rev}}
+          {:ok, %{events: events, signals: asked, index_rev: rev}}
 
         {:ok, _} ->
           {:error, :change_gap}
@@ -146,7 +171,10 @@ defmodule FermixCore.Coding.Executor.Sync do
     answer(s, signals(s.executor_id), rev)
   end
 
+  # A question woke the watch, but it is read where it waits: it may be gone.
   defp answer(s, signals, rev) do
+    signals = List.delete(signals, %{kind: "backlog"}) ++ Backlog.waiting(s)
+
     with {:ok, events} <- journal(s, {:pending, s.home}),
          do: {:ok, %{events: events, signals: signals, index_rev: rev}}
   end
@@ -214,6 +242,9 @@ defmodule FermixCore.Coding.Executor.Sync do
 
       {:coding_options, ^id, agent, folder} ->
         %{kind: "options", agent: agent, folder: folder}
+
+      {:coding_backlog, ^id} ->
+        %{kind: "backlog"}
     after
       timeout -> nil
     end

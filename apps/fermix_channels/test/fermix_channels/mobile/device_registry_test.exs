@@ -61,20 +61,6 @@ defmodule FermixChannels.Mobile.DeviceRegistryTest do
     end)
   end
 
-  test "the other phones get the safe row and never a second reply on the originating socket", %{
-    registry: registry
-  } do
-    origin = self()
-    other = socket_process()
-    :ok = DeviceRegistry.attach(registry, "a", origin)
-    :ok = DeviceRegistry.attach(registry, "b", other)
-    event = %{"t" => "text_done", "text" => "Private"}
-    assert :ok = DeviceRegistry.broadcast_except(registry, "main", "a", event)
-    assert_receive {:socket_message, ^other, {:mobile_event, ^event}}
-    assert {:ok, ^origin} = DeviceRegistry.lookup(registry, "a")
-    refute_received {:mobile_event, ^event}
-  end
-
   test "revocation and delivery use messages understood by SocketHandler", %{registry: registry} do
     first = socket_process()
     second = socket_process()

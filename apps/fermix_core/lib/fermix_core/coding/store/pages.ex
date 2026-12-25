@@ -270,20 +270,24 @@ defmodule FermixCore.Coding.Store.Pages do
   end
 
   @doc """
-  What the owner's list calls these tasks: each one's title, folder name and
-  project. A task the list hides is not in the answer.
+  What the owner's list calls these tasks at `now`: each one's title, folder
+  name and project, and whether an agent is at work in it, for Fermix or in
+  another app. A task the list hides is not in the answer.
   """
-  @spec names(term(), map(), [String.t()]) :: {:ok, %{String.t() => map()}} | {:error, term()}
-  def names(conn, s, ids) when is_map(s) and is_list(ids) and length(ids) <= 50 do
+  @spec names(term(), map(), [String.t()], integer()) ::
+          {:ok, %{String.t() => map()}} | {:error, term()}
+  def names(conn, s, ids, now)
+      when is_map(s) and is_list(ids) and length(ids) <= 50 and is_integer(now) do
     sql = """
-    SELECT t.task_id,t.title,r.root,t.project_id #{@tables}
-    WHERE t.home=? AND t.owner=? AND t.task_id IN (SELECT value FROM json_each(?))
+    SELECT t.task_id,t.title,r.root,t.project_id,#{working()} OR NOT (#{@at_rest}) #{@tables}
+    WHERE t.home=?2 AND t.owner=?3 AND t.task_id IN (SELECT value FROM json_each(?4))
     """
 
-    with {:ok, rows} <- DB.query_all(conn, sql, [s.home, s.owner, Jason.encode!(ids)]) do
+    with {:ok, rows} <- DB.query_all(conn, sql, [now, s.home, s.owner, Jason.encode!(ids)]) do
       {:ok,
-       Map.new(rows, fn [id, title, cwd, project] ->
-         {id, %{title: title, folder_name: folder_name(cwd), project_id: project}}
+       Map.new(rows, fn [id, title, cwd, project, working] ->
+         names = %{title: title, folder_name: folder_name(cwd), project_id: project}
+         {id, Map.put(names, :working, working == 1)}
        end)}
     end
   end

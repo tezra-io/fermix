@@ -75,19 +75,21 @@ defmodule FermixCore.Harness.ConfigTest do
       assert HarnessConfig.approved?(HarnessConfig.normalize(enabled: true)) == false
     end
 
-    test "brief consent is optional, strictly boolean and separate from delegation" do
+    # The switch the summaries a model wrote had: a machine file may still
+    # hold it, whatever its value.
+    test "the retired switch of the summaries is read past and named" do
       assert HarnessConfig.machine_keyword([]) == [approved: false]
 
-      for enabled <- [false, true] do
-        keys = HarnessConfig.normalize(%{"code_briefs" => enabled, "approved" => false})
-        assert HarnessConfig.machine_keyword(keys)[:code_briefs] == enabled
-        assert HarnessConfig.home_keyword(keys) == []
-        refute HarnessConfig.approved?(keys)
+      for kept <- [false, true, "yes"] do
+        table = %{"code_briefs" => kept, "approved" => true}
+        assert HarnessConfig.machine_file!(table) == :ok
+        assert HarnessConfig.normalize(table) == [approved: true]
+        assert [sentence] = HarnessConfig.retired_notices(table)
+        assert sentence =~ "code_briefs is retired"
       end
 
-      assert_raise ArgumentError, ~r/code_briefs/, fn ->
-        HarnessConfig.normalize(code_briefs: "false")
-      end
+      assert HarnessConfig.retired_notices(%{"approved" => true}) == []
+      assert HarnessConfig.retired_notices(nil) == []
     end
 
     test "cloud_enabled round-trips a boolean and defaults false when unset" do
@@ -190,7 +192,6 @@ defmodule FermixCore.Harness.ConfigTest do
                Enum.sort([
                  :enabled,
                  :approved,
-                 :code_briefs,
                  :cloud_enabled,
                  :default_vendor,
                  :max_active,

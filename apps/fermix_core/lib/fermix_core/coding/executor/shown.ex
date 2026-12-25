@@ -153,19 +153,28 @@ defmodule FermixCore.Coding.Executor.Shown do
       live = ClaudeHost.live(entries)
 
       Enum.reduce_while(scopes, :ok, fn scope, :ok ->
-        apply_scope(scope, {live, read_at}, store, registry)
+        case take(scope, {live, read_at}, store, registry) do
+          :ok -> {:cont, :ok}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
       end)
     end
   end
 
-  # A moved hold reaches every list on this scope as a row change.
-  defp apply_scope({home, owner, executor}, {live, read_at}, store, registry) do
+  @doc """
+  Takes in who holds the Claude sessions of `scope`, as `ClaudeHost.live/1`
+  had it at `read_at`. A moved hold reaches every list on this scope as a row
+  change.
+  """
+  @spec take(tuple(), {map(), integer()}, GenServer.server(), atom()) :: :ok | {:error, term()}
+  def take({home, owner, executor}, {live, read_at}, store, registry)
+      when is_map(live) and is_integer(read_at) do
     op = {:catalog, {:holders, %{home: home, owner: owner}, live, read_at}}
 
     case MachineStore.operation(op, server: store) do
-      {:ok, []} -> {:cont, :ok}
-      {:ok, _moved} -> {:cont, signal(registry, home, owner, executor)}
-      {:error, reason} -> {:halt, {:error, reason}}
+      {:ok, []} -> :ok
+      {:ok, _moved} -> signal(registry, home, owner, executor)
+      {:error, reason} -> {:error, reason}
     end
   end
 

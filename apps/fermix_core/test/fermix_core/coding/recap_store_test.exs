@@ -1,0 +1,251 @@
+defmodule FermixCore.Coding.RecapStoreTest do
+  # What this computer keeps of the recaps it owes: which sessions, when
+  # each is asked, and what its home is told. The asking itself is
+  # `RecapsTest`.
+  use ExUnit.Case, async: true
+
+  alias FermixCore.Harness.MachineStore
+  alias FermixTestSupport.CodingStore
+
+  @home "home-a"
+  @start 1_800_000_000
+  @quiet 300
+  @answer %{text: "The pears are counted.", next_step: nil, outcome: "completed", branch: "main"}
+
+  setup do
+    clock = start_supervised!({Agent, fn -> @start end})
+    store = CodingStore.start!(clock: fn -> Agent.get(clock, & &1) end)
+
+    source = %{
+      home: @home,
+      owner: "owner",
+      vendor: "codex",
+      account_id: "a",
+      generation: "p"
+    }
+
+    c = %{clock: clock, store: store, source: source}
+    assert {:ok, :active} = catalog(c, {:activate, source})
+    assert {:ok, _} = catalog(c, {:folders, source, [folder("orchard"), folder("cellar")]})
+    assert {:ok, :approved} = catalog(c, {:grant, source, "orchard", 1})
+    assert {:ok, :kept} = keep(c, ["orchard-project"])
+    c
+  end
+
+  defp folder(name), do: %{folder_id: name, project_id: name <> "-project", cwd: "/work/" <> name}
+
+  defp catalog(c, op), do: MachineStore.operation({:catalog, op}, server: c.store)
+  defp recaps(c, op), do: MachineStore.operation({:recaps, op}, server: c.store)
+  defp keep(c, projects), do: recaps(c, {:projects, c.source, projects})
+  defp claim(c, limit \\ 5), do: recaps(c, {:claim, limit})
+  defp at(c, seconds), do: Agent.update(c.clock, fn _ -> @start + seconds end)
+
+  # The terminal wrote session `id` at second `at`, and the look saw it then.
+  defp wrote(c, id, at, attrs \\ %{}) do
+    at(c, at)
+
+    row =
+      Map.merge(
+        %{
+          native_id: id,
+          source: "cli",
+          updated_at: @start + at,
+          title: "Session " <> id,
+          cwd: "/work/orchard",
+          root: "/work/orchard",
+          folder_id: "orchard",
+          project_id: "orchard-project",
+          model: "gpt-pear",
+          source_path: "/sessions/" <> id
+        },
+        attrs
+      )
+
+    assert {:ok, n} = catalog(c, {:delta, c.source, [row]})
+    n
+  end
+
+  defp jobs(c, second) do
+    at(c, second)
+    assert {:ok, jobs} = claim(c)
+    jobs
+  end
+
+  defp told(c) do
+    assert {:ok, events} = MachineStore.operation({:journal, {:pending, @home}}, server: c.store)
+    for %{kind: "recap"} = e <- events, do: Map.put(e, :recap, Jason.decode!(e.recap))
+  end
+
+  test "a terminal session is asked five quiet minutes after its last write", c do
+    wrote(c, "one", 10)
+    assert jobs(c, 10 + @quiet - 1) == []
+
+    assert [job] = jobs(c, 10 + @quiet)
+
+    assert %{
+             agent: "codex",
+             native_id: "one",
+             cwd: "/work/orchard",
+             model: "gpt-pear",
+             source_path: "/sessions/one",
+             outcome: nil
+           } = job
+
+    assert job.turn_at == @start + 10
+    # One that is being asked is not asked a second time.
+    assert jobs(c, 11 + @quiet) == []
+  end
+
+  test "a new write starts the wait again", c do
+    wrote(c, "one", 10)
+    wrote(c, "one", 200)
+    assert jobs(c, 10 + @quiet) == []
+    assert [%{native_id: "one"}] = jobs(c, 200 + @quiet)
+  end
+
+  test "an answer is told to the home, and the session is asked again only after a new turn", c do
+    wrote(c, "one", 10)
+    assert [%{recap: facts, at: ended, agent: "codex", outcome: nil}] = told(c)
+    assert ended == @start + 10
+    assert facts == %{"title" => "Session one", "project_id" => "orchard-project"}
+
+    [job] = jobs(c, 10 + @quiet)
+    assert {:ok, :told} = recaps(c, {:answered, job, %{@answer | next_step: "Weigh them."}})
+
+    assert [_, %{outcome: "completed", task_id: task, recap: recap}] = told(c)
+    assert task == job.task_id
+
+    assert recap == %{
+             "title" => "Session one",
+             "project_id" => "orchard-project",
+             "branch" => "main",
+             "text" => "The pears are counted.",
+             "next_step" => "Weigh them.",
+             "covers" => @start + 10,
+             "made_at" => @start + 10 + @quiet
+           }
+
+    assert jobs(c, 90_000) == []
+    wrote(c, "one", 90_001)
+    assert [%{native_id: "one"}] = jobs(c, 90_001 + @quiet)
+  end
+
+  test "a recap that fails is tried once more after five minutes, then waits for a turn", c do
+    wrote(c, "one", 10)
+    [job] = jobs(c, 10 + @quiet)
+    at(c, 400)
+    assert {:ok, :retry} = recaps(c, {:failed, job})
+    assert jobs(c, 400 + @quiet - 1) == []
+    assert [second] = jobs(c, 400 + @quiet)
+    assert {:ok, :given_up} = recaps(c, {:failed, second})
+    assert jobs(c, 90_000) == []
+
+    wrote(c, "one", 90_001)
+    [job] = jobs(c, 90_001 + @quiet)
+    assert {:ok, :retry} = recaps(c, {:failed, job})
+  end
+
+  # An engine that stops while a session is asked leaves it for the next one.
+  test "an ask that never came back counts as one try", c do
+    wrote(c, "one", 10)
+    [_lost] = jobs(c, 10 + @quiet)
+    assert [again] = jobs(c, 10 + 2 * @quiet)
+    assert {:ok, :given_up} = recaps(c, {:failed, again})
+  end
+
+  test "a turn that ends while its session is asked is asked for too", c do
+    wrote(c, "one", 10)
+    [job] = jobs(c, 10 + @quiet)
+    wrote(c, "one", 320)
+    assert {:ok, :told} = recaps(c, {:answered, job, @answer})
+    assert %{recap: %{"covers" => covers}, at: at} = List.last(told(c))
+    assert covers == @start + 10
+    assert at == @start + 320
+    assert [%{turn_at: turn}] = jobs(c, 320 + @quiet)
+    assert turn == @start + 320
+  end
+
+  test "a failure told late takes nothing from the newer turn", c do
+    wrote(c, "one", 10)
+    [job] = jobs(c, 10 + @quiet)
+    wrote(c, "one", 320)
+    assert {:ok, :moved} = recaps(c, {:failed, job})
+    assert [_] = jobs(c, 320 + @quiet)
+  end
+
+  test "a session still at work is asked later without losing a try", c do
+    wrote(c, "one", 10)
+    [job] = jobs(c, 10 + @quiet)
+    at(c, 400)
+    assert {:ok, :waiting} = recaps(c, {:later, job})
+    assert jobs(c, 400 + @quiet - 1) == []
+    assert [%{attempts: 1, quiet_s: 690} = job] = jobs(c, 400 + @quiet)
+    assert {:ok, :retry} = recaps(c, {:failed, job})
+  end
+
+  test "sessions last used before their project kept recaps are never asked", c do
+    assert {:ok, :kept} = keep(c, [])
+    wrote(c, "old", 10)
+    at(c, 1_000)
+    assert {:ok, :kept} = keep(c, ["orchard-project"])
+    # An old session found only now is old all the same.
+    wrote(c, "older", 1_010, %{updated_at: @start + 500})
+    assert told(c) == []
+    assert jobs(c, 90_000) == []
+
+    wrote(c, "old", 90_001)
+    assert [%{native_id: "old"}] = jobs(c, 90_001 + @quiet)
+  end
+
+  test "nothing is asked in a folder that is not approved, or of a session in no project", c do
+    assert {:ok, :kept} = keep(c, ["orchard-project", "cellar-project"])
+    cellar = %{cwd: "/work/cellar", root: "/work/cellar"}
+    wrote(c, "locked", 10, Map.merge(cellar, Map.delete(folder("cellar"), :cwd)))
+    wrote(c, "loose", 11, %{project_id: nil})
+    assert told(c) == []
+    assert jobs(c, 90_000) == []
+  end
+
+  test "a project that stops keeping recaps asks for none and owes none", c do
+    wrote(c, "one", 10)
+    assert {:ok, :kept} = keep(c, [])
+    assert jobs(c, 90_000) == []
+    assert {:ok, :kept} = keep(c, ["orchard-project"])
+    assert jobs(c, 180_000) == []
+  end
+
+  test "an answer for a session forgotten meanwhile goes nowhere", c do
+    wrote(c, "one", 10)
+    [job] = jobs(c, 10 + @quiet)
+    assert {:ok, %{rows: [%{revision: rev}]}} = catalog(c, {:list, c.source, %{limit: 5}})
+    assert {:ok, :forgotten} = catalog(c, {:forget, c.source, job.task_id, rev})
+    assert {:ok, :gone} = recaps(c, {:answered, job, @answer})
+    assert length(told(c)) == 1
+    assert jobs(c, 90_000) == []
+  end
+
+  test "access taken from a folder takes the recaps of its sessions home", c do
+    wrote(c, "one", 10)
+    [job] = jobs(c, 10 + @quiet)
+    assert {:ok, :told} = recaps(c, {:answered, job, @answer})
+    assert {:ok, %{revision: rev}} = catalog(c, {:folder, c.source, "orchard"})
+    assert {:ok, {:revoked, ["orchard"]}} = catalog(c, {:ungrant, c.source, "orchard", rev})
+    assert List.last(told(c)).recap == %{"title" => "Session one", "project_id" => nil}
+  end
+
+  test "marking, asking and telling leave the session's own row as it is", c do
+    wrote(c, "one", 10)
+    assert {:ok, %{rows: [before], revision: index}} = catalog(c, {:list, c.source, %{limit: 5}})
+    [job] = jobs(c, 10 + @quiet)
+    assert {:ok, :told} = recaps(c, {:answered, job, @answer})
+    assert {:ok, %{rows: [now], revision: ^index}} = catalog(c, {:list, c.source, %{limit: 5}})
+    assert Map.take(now, [:revision, :updated_at]) == Map.take(before, [:revision, :updated_at])
+  end
+
+  test "the last used are asked first, no more than asked for", c do
+    for {id, at} <- [{"one", 10}, {"two", 20}, {"three", 30}], do: wrote(c, id, at)
+    at(c, 1_000)
+    assert {:ok, [%{native_id: "three"}, %{native_id: "two"}]} = claim(c, 2)
+    assert {:ok, [%{native_id: "one"}]} = claim(c, 2)
+  end
+end

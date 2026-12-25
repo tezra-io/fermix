@@ -1,25 +1,32 @@
-defmodule FermixTestSupport.CodeBriefs do
-  @moduledoc "Isolated owner, home and CLI inventory with an observable summarizer."
+defmodule FermixTestSupport.CodeProjects do
+  @moduledoc """
+  A home of its own with one approved project per name, and sessions of theirs
+  whose agents gave recaps without any CLI.
+  """
   import ExUnit.Assertions
   import ExUnit.Callbacks
   import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
+  alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Home.Service
+  alias FermixCore.Coding.Home.Sync
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
 
-  # The account the fake CLI is signed in to, which no brief may name.
+  # The account the fake CLI is signed in to.
   @account "cli_account_7f3c"
 
   @doc "One granted repository per name; the first name is the project `c.project` names."
   @spec start!([String.t()]) :: map()
   def start!(names \\ ["Checkout"]) when is_list(names) and names != [] do
-    root = SafeRm.make_tmp_dir!("code-briefs")
+    root = SafeRm.make_tmp_dir!("code-projects")
     on_exit(fn -> SafeRm.rm_rf!(root) end)
     for name <- names, do: File.mkdir_p!(Path.join([root, name, ".git"]))
-    store = CodingStore.start!()
+    now = 1_800_000_000
+    clock = start_supervised!({Agent, fn -> now end}, id: make_ref())
+    store = CodingStore.start!(clock: fn -> Agent.get(clock, & &1) end)
 
     repo =
       start_supervised!(
@@ -45,17 +52,6 @@ defmodule FermixTestSupport.CodeBriefs do
       %{vendor: vendor, account_id: @account, ready: true, state: :ready}
     end
 
-    test = self()
-
-    key = %{
-      provider: :openai,
-      model: "fixture",
-      auth_mode: :api_key,
-      base_url: "https://test.invalid"
-    }
-
-    now = 1_800_000_000
-
     opts = [
       repo: repo,
       index: index,
@@ -70,10 +66,7 @@ defmodule FermixTestSupport.CodeBriefs do
       os_home: root,
       home: Path.join(root, "private"),
       protected: [],
-      brief_enabled?: fn -> true end,
-      brief_now: fn -> now end,
-      brief_routes: fn -> {:ok, [{key, [recipient: test]}]} end,
-      brief_adapter: __MODULE__
+      clock: fn -> Agent.get(clock, & &1) * 1000 end
     ]
 
     identity = %{
@@ -115,9 +108,8 @@ defmodule FermixTestSupport.CodeBriefs do
       projects: projects,
       store: store,
       source: source,
-      account: @account,
-      key: key,
-      now: now
+      now: now,
+      clock: clock
     }
   end
 
@@ -131,13 +123,15 @@ defmodule FermixTestSupport.CodeBriefs do
   @doc "CLI session `n` saved new activity, at `c.now + n` unless `at` names a later second."
   @spec observe(map(), integer(), String.t(), integer() | nil) :: :ok
   def observe(c, n, title \\ "Delay the rollout.", at \\ nil) do
+    assert {:ok, %{cwd: cwd, root: root}} = Folders.folder(c.dir, c.s, c.opts)
+
     row = %{
       native_id: "cli-#{n}",
       source: "cli",
       updated_at: at || c.now + n,
       title: title,
-      cwd: c.dir,
-      root: c.dir,
+      cwd: cwd,
+      root: root,
       folder_id: c.folder,
       project_id: c.project
     }
@@ -148,34 +142,44 @@ defmodule FermixTestSupport.CodeBriefs do
     :ok
   end
 
+  @doc """
+  What `Executor.Recaps` and the home's changes do for CLI session `n`: it
+  worked after its project was told to keep recaps, went quiet, its agent
+  answered with `text`, and the home has it. Answers the session's task ID.
+  """
+  @spec recap(map(), integer(), String.t(), keyword()) :: String.t()
+  def recap(c, n, text, facts \\ []) do
+    assert :ok = Sync.keep(c.s)
+    :ok = observe(c, n, Keyword.get(facts, :title, "Delay the rollout."))
+    # Quiet since the turn: a claim is due five minutes on.
+    at(c, n + 301)
+
+    assert {:ok, jobs} = recaps(c, {:claim, 8})
+    job = Enum.find(jobs, &(&1.native_id == "cli-#{n}"))
+    assert job, "session cli-#{n} is not asked for a recap: #{inspect(jobs)}"
+
+    answer = %{
+      text: text,
+      next_step: facts[:next_step],
+      branch: Keyword.get(facts, :branch, "main"),
+      outcome: Keyword.get(facts, :outcome, "completed")
+    }
+
+    assert {:ok, :told} = recaps(c, {:answered, job, answer})
+    assert {:ok, _} = Sync.flush(c.s, server: c.s.repo)
+    job.task_id
+  end
+
+  @doc "It is `seconds` after `c.now` for the computer's store and the home."
+  @spec at(map(), integer()) :: :ok
+  def at(c, seconds), do: Agent.update(c.clock, fn _ -> c.now + seconds end)
+
+  @spec recaps(map(), tuple()) :: {:ok, term()} | {:error, term()}
+  def recaps(c, op), do: MachineStore.operation({:recaps, op}, server: c.store)
+
   @spec call(map(), String.t(), map()) :: {:ok, map()} | {:error, term()}
   def call(c, type, data \\ %{}) do
-    Service.call(c.s, request(c.s, "brief_" <> type, Map.put(data, "project_id", c.project)))
-  end
-
-  @spec select(map(), non_neg_integer()) :: map()
-  def select(c, rev \\ 0) do
-    assert {:ok, %{"routes" => [%{"route_id" => route}]}} = call(c, "options")
-
-    assert {:ok, %{"revision" => generation}} =
-             call(c, "select", %{"route_id" => route, "expected_rev" => rev})
-
-    Map.put(c, :gen, generation)
-  end
-
-  @spec at(map(), integer()) :: keyword()
-  def at(c, seconds), do: Keyword.put(c.opts, :brief_now, fn -> c.now + seconds end)
-
-  @spec chat(list(), list(), keyword()) :: {:ok, map()}
-  def chat([%{role: "system"}, %{role: "user", content: body}] = messages, [], opts) do
-    send(Keyword.fetch!(opts, :recipient), {:brief_call, messages, opts})
-    %{"sources" => sources} = Jason.decode!(body)
-    selection = Enum.map(Enum.take(sources, -2), & &1["id"])
-
-    {:ok,
-     %{
-       content: Jason.encode!(%{sources: selection}),
-       usage: %{input_tokens: 40, output_tokens: 12}
-     }}
+    data = Map.put(data, "project_id", c.project)
+    Service.call(c.s, request(c.s, "project_" <> type, data))
   end
 end

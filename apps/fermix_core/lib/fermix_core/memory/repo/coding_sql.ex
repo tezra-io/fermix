@@ -5,14 +5,15 @@ defmodule FermixCore.Memory.Repo.CodingSql do
   read the inventory again after a crash without changing delivery ownership.
   """
   alias Exqlite.Sqlite3
-  alias FermixCore.Coding.Store.BriefGrants
   alias FermixCore.Coding.Store.Projects
   alias FermixCore.Coding.Store.Requests
   alias FermixCore.Coding.Store.Schema
   alias FermixCore.Coding.Store.Stops
+  alias FermixCore.Memory.Repo.CodingBacklog
   alias FermixCore.Memory.Repo.CodingDelivery
   alias FermixCore.Memory.Repo.CodingInbox
   alias FermixCore.Memory.Repo.CodingNotices
+  alias FermixCore.Memory.Repo.CodingRecaps
   alias FermixCore.StoreSql, as: DB
 
   @freeze """
@@ -77,9 +78,11 @@ defmodule FermixCore.Memory.Repo.CodingSql do
   end
 
   @spec execute(term(), atom() | tuple(), String.t()) :: {:ok, term()} | {:error, term()}
-  def execute(conn, {:brief, op}, _file), do: BriefGrants.execute(conn, op)
-
   def execute(conn, {:projects, op}, _file), do: Projects.execute(conn, op)
+
+  def execute(conn, {:recaps, op}, _file), do: CodingRecaps.execute(conn, op)
+
+  def execute(conn, {:backlog, op}, _file), do: CodingBacklog.execute(conn, op)
 
   def execute(conn, {:route, op}, _file), do: Requests.execute(conn, op)
 

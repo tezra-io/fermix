@@ -62,13 +62,10 @@ defmodule FermixCore.Capabilities.Builtin do
     "place_search" => %{policy_class: :network, hidden_from_agent?: false, owner_only?: false},
     # Owner-only on-device activity recall (MILESTONE_32 §11.2); the Gate is the
     # real barrier, this pins the guest filter and classification.
-    "coding_brief" => %{
-      policy_class: :read_only,
-      hidden_from_agent?: false,
-      owner_only?: true,
-      private_result?: true
-    },
     "recall_activity" => %{policy_class: :read_only, hidden_from_agent?: false, owner_only?: true},
+    # What the owner's coding sessions say of their projects, and the projects'
+    # open items (M125): the owner's data.
+    "coding_brief" => %{policy_class: :read_only, hidden_from_agent?: false, owner_only?: true},
     # What was said on the owner's own voice call (M56 §4.4): the owner's data.
     "voice_call_context" => %{
       policy_class: :read_only,
@@ -311,18 +308,6 @@ defmodule FermixCore.Capabilities.Builtin do
     "cue_history" => %{policy_class: :read_only, hidden_from_agent?: false, owner_only?: true}
   }
 
-  @private_results for {name, %{private_result?: true}} <- @policy_defaults, do: name
-
-  @doc "A private result and anything derived from it stay out of previews and compaction."
-  @spec private_result?(term()) :: boolean()
-  def private_result?(name), do: name in @private_results
-
-  @spec private_turn?(map()) :: boolean()
-  def private_turn?(%{outside_sources: %MapSet{} = sources}),
-    do: Enum.any?(@private_results, &MapSet.member?(sources, {:tool, &1}))
-
-  def private_turn?(ctx) when is_map(ctx), do: false
-
   @doc """
   Names with an explicit `policy_class` classification. A built-in NOT in this
   set silently defaults to `:read_only` (`from_tool_module/1`), which would let a
@@ -367,12 +352,7 @@ defmodule FermixCore.Capabilities.Builtin do
       metadata:
         Map.merge(
           metadata(tool_module),
-          Map.take(defaults, [
-            :host_command?,
-            :host_command_confined?,
-            :coding_run?,
-            :private_result?
-          ])
+          Map.take(defaults, [:host_command?, :host_command_confined?, :coding_run?])
         )
     })
   end

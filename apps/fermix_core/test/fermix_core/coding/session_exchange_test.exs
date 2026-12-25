@@ -928,9 +928,10 @@ defmodule FermixCore.Coding.SessionExchangeTest do
   test "a Claude session is opened with the tools' own words", ctx do
     apples = session(ctx, "orchard", "claude")
     assert [%{"type" => "open", "tools" => given} = open] = heard(ctx, "orchard", "opens")
-    assert %{"server" => "fermix_sessions", "tools" => [list, message]} = given
+    assert %{"server" => "fermix_sessions", "tools" => [list, message, backlog]} = given
     assert %{"name" => "list_sessions", "input_schema" => %{"type" => "object"}} = list
     assert %{"name" => "message_session", "description" => _} = message
+    assert %{"name" => "project_backlog", "input_schema" => %{"type" => "object"}} = backlog
     refute Map.has_key?(open, "door")
     assert %{"agent" => "claude"} = row(ctx, apples)
   end

@@ -161,23 +161,6 @@ defmodule FermixCore.Coding.JournalTest do
              machine(ctx, {:turn, {:settle, r, "interrupted", :release}})
   end
 
-  test "an opted-in task commits its own source trail with settlement, outside the delivery log",
-       ctx do
-    run = fn op -> machine(ctx, {:brief, ctx.claim, "project", 1, op}) end
-    assert {:ok, :current} = run.({:select, true, 0})
-    assert {:ok, {:new, receipt}} = machine(ctx, {:turn, {:begin, ctx.claim}})
-    evidence = %{owner: "Use the server check.", agent: "A targeted check passed."}
-    receipt = Map.put(receipt, :brief, evidence)
-    assert {:ok, change} = machine(ctx, {:turn, {:settle, receipt, "completed", :release}})
-    refute inspect(change) =~ "server"
-    assert {:ok, [job]} = run.({:pending, System.system_time(:second) + 360})
-    assert Enum.map(job["sources"], & &1["kind"]) == ~w(observed owner agent)
-    assert Enum.all?(job["sources"], &(&1["turn_id"] == "turn"))
-    refute hd(job["sources"])["text"] =~ "passed"
-    assert {:ok, events} = machine(ctx, {:journal, {:pending, ctx.claim.home}})
-    refute inspect(events) =~ "targeted"
-  end
-
   defp inbox(c, owner \\ "owner") do
     s = %{home: c.context.home, owner: owner, executor_id: c.context.executor_id, device: "mac"}
     assert {:ok, %{entries: entries}} = Repo.coding({:inbox, s, nil, 50}, server: c.repo)
@@ -195,7 +178,9 @@ defmodule FermixCore.Coding.JournalTest do
     assert auth.task_id == "task" and auth.turn_id == ctx.claim.turn_id
     refute inspect(auth) =~ "authentication_required"
     assert {:ok, :forgotten} = machine(ctx, {:catalog, {:forget, ctx.claim, "task", 2}})
-    assert {:ok, 1} = Sync.flush(ctx.context, server: ctx.repo)
+    # What a project's page shows of the session goes too, so its apps are told.
+    home = Map.merge(ctx.context, %{owner: "owner", opts: []})
+    assert {:ok, 1} = Sync.flush(home, server: ctx.repo)
     assert [] = inbox(ctx)
   end
 

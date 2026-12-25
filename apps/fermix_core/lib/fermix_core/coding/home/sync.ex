@@ -9,17 +9,20 @@ defmodule FermixCore.Coding.Home.Sync do
 
   alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Executor.Activity
+  alias FermixCore.Coding.Home.Backlog
   alias FermixCore.Coding.Home.Route
   alias FermixCore.Coding.Home.Stops
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.Recaps
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
 
-  @fields ~w(home owner kind task_id turn_id subject revision outcome agent at seq event_id)a
+  @fields ~w(home owner kind task_id turn_id subject revision outcome agent at recap seq event_id)a
   @max_signals Executor.Sync.max_signals()
   @outcomes Protocol.outcomes()
-  # The changes an app is shown, which name their agent and their time.
-  @shown ~w(result request login)
+  # The changes an app is shown, which name their agent and their time: a
+  # recap says when its session was last used.
+  @shown ~w(result request login recap)
   # A turn's words: its live statuses, then the outcomes it settles with.
   @relayed Protocol.turn_statuses()
   # The longest name a computer gives a session: 160 characters of four bytes.
@@ -47,8 +50,8 @@ defmodule FermixCore.Coding.Home.Sync do
     do: {:ok, true}
 
   @doc """
-  What the scope's computer calls the sessions `ids`: each one's title,
-  folder name and project. The home keeps none of them, so each answer asks.
+  What the scope's computer says of the sessions `ids` now: each one's title,
+  folder name and project, and whether it is at work. Each answer asks anew.
   A linked computer that is away, or does not say in time, names none.
   """
   @spec names(map(), [String.t(), ...]) :: {:ok, %{String.t() => map()}} | {:error, term()}
@@ -69,10 +72,13 @@ defmodule FermixCore.Coding.Home.Sync do
     do: MachineStore.operation({:catalog, {:names, s, ids}}, server: store)
 
   defp called(%{} = row) do
-    for key <- ~w(title folder_name project_id)a, into: %{} do
-      value = row[Atom.to_string(key)]
-      {key, if(is_binary(value) and byte_size(value) <= @name_bytes, do: value)}
-    end
+    names =
+      for key <- ~w(title folder_name project_id)a, into: %{} do
+        value = row[Atom.to_string(key)]
+        {key, if(is_binary(value) and byte_size(value) <= @name_bytes, do: value)}
+      end
+
+    Map.put(names, :working, row["working"] == true)
   end
 
   defp called(_unknown), do: %{}
@@ -89,13 +95,27 @@ defmodule FermixCore.Coding.Home.Sync do
           {:ok, non_neg_integer(), non_neg_integer()} | {:error, term()}
   def follow(%{peer: _, repo: repo} = s, seen) when is_nil(seen) or is_integer(seen) do
     with {:ok, cursor} <- Repo.coding({:sync_cursor, s}, server: repo),
-         req = Map.put(message(s), "after_seq", cursor),
+         {:ok, projects} <- keeping(s),
+         req = Map.merge(message(s), %{"after_seq" => cursor, "recaps" => projects}),
          req = if(seen, do: Map.put(req, "index_rev", seen), else: req),
          {:ok, n, %{"index_rev" => rev}} when is_integer(rev) <- exchange(s, req) do
       {:ok, n, rev}
     else
       {:ok, _, _} -> {:error, :invalid_change}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # The projects that keep recaps, which the computer that runs their sessions
+  # is told with every look at its changes (`Coding.Store.Recaps`).
+  defp keeping(s) do
+    most = Recaps.max_projects()
+
+    with {:ok, ids} <- Repo.coding({:recaps, {:keeping, s, most + 1}}, server: s.repo) do
+      if length(ids) > most,
+        do: Logger.warning("Code keeps recaps of its first #{most} projects on a computer only")
+
+      {:ok, Enum.take(ids, most)}
     end
   end
 
@@ -119,6 +139,7 @@ defmodule FermixCore.Coding.Home.Sync do
          :ok <- commit(s, events),
          :ok <- ack(s, message(s), List.last(events)) do
       Enum.each(signals, &relay(s, &1))
+      :ok = recapped(s, Enum.map(events, & &1["kind"]))
       {:ok, length(events), reply}
     else
       false -> {:error, :not_authorized}
@@ -180,6 +201,23 @@ defmodule FermixCore.Coding.Home.Sync do
     Activity.announce(s, {:coding_options, s.executor_id, agent, folder})
   end
 
+  # A session there asks for its project's list. The answer is a message of its
+  # own; one that does not get there is asked for again by the next watch.
+  defp relay(s, %{"kind" => "backlog", "ask" => ask}) do
+    with true <- Backlog.valid?(ask),
+         {text, failed?} = Backlog.answer(s, ask),
+         answer = %{"backlog" => ask["id"], "text" => text, "failed" => failed?},
+         {:ok, _taken} <- Route.call(s, Map.merge(message(s), answer)) do
+      :ok
+    else
+      false ->
+        Logger.warning("Code: a question of #{s.executor_id} about a list has another shape")
+
+      {:error, reason} ->
+        Logger.warning("Code: #{s.executor_id} did not take a list's answer: #{inspect(reason)}")
+    end
+  end
+
   defp relay(s, %{"kind" => "index"}), do: Activity.announce(s, {:coding_index, s.executor_id})
   defp relay(_, _), do: :quiet
 
@@ -198,7 +236,7 @@ defmodule FermixCore.Coding.Home.Sync do
 
     if change.home == s.home and change.owner == s.owner and change.event_id == digest and
          valid_event?(change),
-       do: Repo.coding(delivered(s.executor_id, change, s.opts), server: s.repo),
+       do: Repo.coding(incoming(s.executor_id, change, s.opts), server: s.repo),
        else: {:error, :invalid_change}
   end
 
@@ -206,8 +244,8 @@ defmodule FermixCore.Coding.Home.Sync do
 
   defp valid_event?(e) do
     e.seq in 1..9_007_199_254_740_991 and e.revision in 1..9_007_199_254_740_991 and
-      e.kind in ~w(request resolved result forgotten login login_cleared) and
-      (e.kind == "forgotten" or is_binary(e.turn_id)) and
+      e.kind in ~w(request resolved result forgotten login login_cleared recap) and
+      (e.kind in ~w(forgotten recap) or is_binary(e.turn_id)) and
       Enum.all?([e.task_id, e.subject], &is_binary/1) and
       (e.kind not in @shown or
          (e.agent in ~w(codex claude) and e.at in 0..9_007_199_254_740_991))
@@ -215,7 +253,7 @@ defmodule FermixCore.Coding.Home.Sync do
 
   # An app that has the session open can show the owner this change at once,
   # so its alerts wait for that read (`CodingDelivery.enqueue/3`).
-  defp delivered(executor, change, opts) do
+  defp incoming(executor, change, opts) do
     key = {:open, change.home, change.owner, executor, change.task_id}
     clock = Keyword.get(opts, :clock, fn -> System.system_time(:millisecond) end)
     {:change, executor, change, if(Activity.heard?(opts, key), do: clock.())}
@@ -229,16 +267,36 @@ defmodule FermixCore.Coding.Home.Sync do
          do: :ok
   end
 
+  @doc "Tells the home's own computer which projects keep recaps, as a linked one's watch does."
+  @spec keep(map()) :: :ok | {:error, term()}
+  def keep(%{store: store} = s) do
+    with {:ok, ids} <- keeping(s),
+         {:ok, :kept} <- MachineStore.operation({:recaps, {:projects, s, ids}}, server: store),
+         do: :ok
+  end
+
   @doc "Drain at most one page. Schedule another page when there is more work."
   @spec flush(map(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
   def flush(%{store: store, home: home} = s, opts \\ []) when is_list(opts) do
-    with {:ok, pending} <- MachineStore.operation({:journal, {:pending, home}}, server: store) do
-      Enum.reduce_while(pending, {:ok, 0}, fn event, {:ok, n} -> deliver(s, event, n, opts) end)
+    with {:ok, pending} <- MachineStore.operation({:journal, {:pending, home}}, server: store),
+         {:ok, n} <- delivered(s, pending, opts) do
+      :ok = recapped(s, Enum.map(pending, & &1.kind))
+      {:ok, n}
     end
   end
 
+  defp delivered(s, pending, opts),
+    do: Enum.reduce_while(pending, {:ok, 0}, fn event, {:ok, n} -> deliver(s, event, n, opts) end)
+
+  # What a project's page shows of its sessions moved with these changes.
+  defp recapped(s, kinds) do
+    if Enum.any?(kinds, &(&1 in ~w(recap forgotten))),
+      do: Activity.announce(s, {:coding_project, s.executor_id}),
+      else: :ok
+  end
+
   defp deliver(s, event, n, opts) do
-    op = delivered(s.executor_id, event, Map.get(s, :opts, []))
+    op = incoming(s.executor_id, event, Map.get(s, :opts, []))
 
     with {:ok, status} when status in [:accepted, :duplicate] <- Repo.coding(op, opts),
          {:ok, :acknowledged} <-

@@ -193,9 +193,12 @@ defmodule FermixCore.Coding.Executor.Changes do
   defp changed({:ok, list}), do: {:ok, length(list)}
   defp changed({:error, _why}), do: {:ok, nil}
 
-  # `symbolic-ref` names the branch HEAD is on, born or not; a detached HEAD
-  # is its exit 1.
-  defp branch(root, opts) do
+  @doc """
+  The branch checked out in `root`, nil on none. `symbolic-ref` names the
+  branch HEAD is on, born or not; a detached HEAD is its exit 1.
+  """
+  @spec branch(String.t(), keyword()) :: {:ok, String.t() | nil} | {:error, term()}
+  def branch(root, opts) when is_binary(root) and is_list(opts) do
     case Checkout.run_git(root, ~w(symbolic-ref --quiet --short HEAD), opts) do
       {:ok, out} -> {:ok, shown(String.trim_trailing(out, "\n"))}
       {:error, {:exit, 1}} -> {:ok, nil}

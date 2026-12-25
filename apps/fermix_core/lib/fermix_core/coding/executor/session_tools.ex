@@ -1,11 +1,12 @@
 defmodule FermixCore.Coding.Executor.SessionTools do
   @moduledoc """
-  The two tools Fermix gives a session's agent, whichever CLI runs it: the
-  sessions of this computer it can write to, and one message to one of them.
-  Claude Code calls them through its driver and Codex through the engine's own
+  The tools Fermix gives a session's agent, whichever CLI runs it: the sessions
+  of this computer it can write to, one message to one of them, and the list of
+  what is left to do in its own project (`Executor.Backlog`). Claude Code calls them through its driver and Codex through the engine's own
   listener (`Executor.SessionDoor`); both read the same words here.
 
-  A call answers at once. The message waits in the store and is delivered by
+  A call answers at once, and one about the list as soon as the home has it. A
+  message waits in the store and is delivered by
   itself (`Executor.Delivery`), so an agent never waits or checks for one, and
   waiting costs it nothing. A call belongs to the turn that made it: the store
   takes one only while that turn runs, and keeps the access it ran under with
@@ -14,6 +15,7 @@ defmodule FermixCore.Coding.Executor.SessionTools do
   require Logger
 
   alias FermixCore.Coding.Executor.Activity
+  alias FermixCore.Coding.Executor.Backlog
   alias FermixCore.Coding.Executor.Grant
   alias FermixCore.Coding.Home.Projects
   alias FermixCore.Coding.Protocol
@@ -79,6 +81,41 @@ defmodule FermixCore.Coding.Executor.SessionTools do
     }
   }
 
+  @backlog %{
+    name: "project_backlog",
+    description:
+      "The person's list of what is left to do in this session's project, which their other " <>
+        "sessions share. Read it, add one item, or tick one that is done. The person sees which " <>
+        "session did it. It takes nothing off the list and changes no item's words.",
+    input_schema: %{
+      "type" => "object",
+      "properties" => %{
+        "action" => %{
+          "type" => "string",
+          "enum" => ["read", "add", "tick"],
+          "description" => "What to do. Read the list first: it numbers each item."
+        },
+        "text" => %{
+          "type" => "string",
+          "description" =>
+            "For add: the item in one line of at most 280 characters, clear to someone who has not seen this conversation."
+        },
+        "note" => %{
+          "type" => "string",
+          "description" => "For add: what one needs to know to do it, at most 1000 characters."
+        },
+        "number" => %{
+          "type" => "integer",
+          "minimum" => 1,
+          "description" => "For tick: the item's number on the list."
+        }
+      },
+      "required" => ["action"],
+      "additionalProperties" => false
+    }
+  }
+  @names ["list_sessions", "message_session", "project_backlog"]
+
   @typedoc """
   Who calls: the scope of the turn's device, the session and the turn, and
   whether the turn is stopping or over.
@@ -97,7 +134,7 @@ defmodule FermixCore.Coding.Executor.SessionTools do
 
   @doc "Each tool's name, description and input schema."
   @spec specs() :: [%{name: String.t(), description: String.t(), input_schema: map()}]
-  def specs, do: [@list, @message]
+  def specs, do: [@list, @message, @backlog]
 
   @doc """
   Answer one call as the text its agent reads, and whether it says the call
@@ -106,7 +143,7 @@ defmodule FermixCore.Coding.Executor.SessionTools do
   @spec call(caller(), String.t(), term()) :: {String.t(), boolean()} | :unknown
   def call(%{scope: scope, turn_id: turn, over: over} = caller, name, arguments)
       when is_map(scope) and is_binary(turn) and is_boolean(over) and
-             name in ["list_sessions", "message_session"] do
+             name in @names do
     started = System.monotonic_time(:millisecond)
     result = if over, do: {:error, :turn_over}, else: answer(caller, name, arguments)
     {text, failed?} = worded(name, result)
@@ -153,6 +190,37 @@ defmodule FermixCore.Coding.Executor.SessionTools do
     end
   end
 
+  # The store names the session's project, never the agent.
+  defp answer(caller, "project_backlog", arguments) do
+    with {:ok, ask} <- backlog(arguments),
+         {:ok, session} <- itself(caller),
+         ask = Map.merge(ask, Map.put(session, "id", Protocol.id())),
+         {:ok, answer} <- Backlog.ask(caller.scope, ask),
+         do: {:ok, {:said, answer}}
+  end
+
+  defp itself(%{scope: scope, task_id: id} = caller) do
+    names = {:catalog, {:names, scope, [id]}}
+
+    case MachineStore.operation(names, server: scope.store) do
+      {:ok, %{^id => %{project_id: project, title: title}}} when is_binary(project) ->
+        session = %{
+          "task_id" => id,
+          "turn_id" => caller.turn_id,
+          "title" => title || "",
+          "agent" => caller.agent
+        }
+
+        {:ok, %{"project_id" => project, "session" => session}}
+
+      {:ok, _in_no_project} ->
+        {:error, :no_project}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
   defp turn(caller), do: Map.take(caller, [:task_id, :turn_id])
   defp store(scope, op), do: MachineStore.operation({:message, op}, server: scope.store)
 
@@ -189,6 +257,27 @@ defmodule FermixCore.Coding.Executor.SessionTools do
        {:argument,
         "`session` and `message` are text and `reply` is true or false, all three given."}}
 
+  # What each action needs is the home's to say, in the words of a list.
+  defp backlog(%{"action" => action} = arguments) when action in ~w(read add tick) do
+    text = arguments["text"]
+    note = arguments["note"]
+    number = arguments["number"]
+
+    cond do
+      not (is_nil(text) or is_binary(text)) or not (is_nil(note) or is_binary(note)) ->
+        {:error, {:argument, "`text` and `note` are text."}}
+
+      not (is_nil(number) or is_integer(number)) ->
+        {:error, {:argument, "`number` is a whole number."}}
+
+      true ->
+        {:ok, %{"op" => action, "text" => text, "note" => note, "n" => number}}
+    end
+  end
+
+  defp backlog(_other),
+    do: {:error, {:argument, "`action` is \"read\", \"add\" or \"tick\"."}}
+
   # --- words ----------------------------------------------------------------------
 
   defp worded(_name, {:ok, {:listed, found, labels}}) do
@@ -204,6 +293,7 @@ defmodule FermixCore.Coding.Executor.SessionTools do
     {"Sent to #{whom(sent)}. #{standing(sent.standing)}#{waits}", false}
   end
 
+  defp worded(_name, {:ok, {:said, answer}}), do: answer
   defp worded(name, {:error, reason}), do: {refusal(name, reason), true}
 
   # A turn can take in several messages of one session, and each waits for an
@@ -319,6 +409,14 @@ defmodule FermixCore.Coding.Executor.SessionTools do
 
   defp refusal(_name, reason) when reason in [:folder_unavailable, :folder_unreadable],
     do: "Nothing was sent: that session's folder is gone or cannot be read."
+
+  defp refusal(_name, :no_project),
+    do: "Nothing was done: this session's folder is in no project that Fermix keeps a list for."
+
+  defp refusal(_name, :home_silent),
+    do:
+      "The person's Fermix did not answer in time, so this may not have been done. Go on with " <>
+        "your work, and read the list once more before you end your turn."
 
   # A send the store did not answer in time can still have been written.
   defp refusal(name, reason) do

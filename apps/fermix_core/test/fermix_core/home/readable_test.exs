@@ -176,7 +176,12 @@ defmodule FermixCore.Home.ReadableTest do
     # 87 (M61, "Since you left") adds two columns, indexes and triggers to
     # 79's notice tables and one table beside them, and empties the notices.
     # It first ships with 79, and an engine from before 79 reads none of them.
-    @migrations Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..87)
+    # 88 (M125) drops the tables of the summaries a model wrote, which first
+    # ship with it, and adds the recaps and two columns to a project. 89
+    # makes the lists' items again as they were, with two columns more and one
+    # more word for where one came from; an older engine names the columns it
+    # reads and writes, and takes that word as it stands.
+    @migrations Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..89)
     # Each home format with the memory.db floors (`StoreFloor`) its homes may
     # hold. A floor is a migration an older engine cannot read, so a home
     # whose store holds one that engine lacks is a home it cannot read either:

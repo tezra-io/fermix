@@ -778,23 +778,19 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
   test "a build of the generation before Code runs without Code's keys rather than refusing them" do
     before =
       SettingsRegistry.tables("machine.toml")
-      |> Map.update!(["fermix_core", "harness"], &(&1 -- ["code_briefs"]))
       |> Map.update!(["fermix_core", "computer"], &(&1 -- ["coding"]))
 
     document = %{
       "fermix_core" => %{
         "settings" => %{"generation" => SettingsGeneration.generation()},
-        "harness" => %{"approved" => true, "code_briefs" => true},
+        "harness" => %{"approved" => true},
         "computer" => %{"enabled" => true, "coding" => true}
       }
     }
 
     {known, left} = SettingsGeneration.known(document, 1, before)
 
-    assert left == [
-             {:key, ["fermix_core", "computer"], "coding"},
-             {:key, ["fermix_core", "harness"], "code_briefs"}
-           ]
+    assert left == [{:key, ["fermix_core", "computer"], "coding"}]
 
     assert known["fermix_core"]["harness"] == %{"approved" => true}
     assert known["fermix_core"]["computer"] == %{"enabled" => true}
@@ -809,7 +805,9 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
       harness = ["fermix_core", "harness"]
       machine_keys = Enum.map(HarnessConfig.machine_keys(), &Atom.to_string/1)
 
-      assert machine[harness] == Enum.sort(machine_keys)
+      retired = Enum.map(HarnessConfig.retired_keys(), &Atom.to_string/1)
+
+      assert machine[harness] == Enum.sort(machine_keys ++ retired)
       assert config[harness] -- machine_keys == config[harness]
       assert "default_vendor" in config[harness]
 

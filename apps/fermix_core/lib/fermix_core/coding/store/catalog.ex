@@ -15,6 +15,7 @@ defmodule FermixCore.Coding.Store.Catalog do
   alias FermixCore.Coding.Store.ModelLabels
   alias FermixCore.Coding.Store.NativeOutcomes
   alias FermixCore.Coding.Store.Pages
+  alias FermixCore.Coding.Store.Recaps
   alias FermixCore.Coding.Store.Segments
   alias FermixCore.Coding.Store.Spec
   alias FermixCore.StoreSql, as: DB
@@ -82,7 +83,7 @@ defmodule FermixCore.Coding.Store.Catalog do
   # and the CLI holds the name now.
   def execute(conn, {:renamed, s, %{"title" => title} = req}, now)
       when is_binary(title) and is_integer(now),
-      do: update(conn, s, req, now)
+      do: DB.in_transaction(conn, fn -> update(conn, s, req, now) end)
 
   # For the next `seconds`, a write to the session is its CLI taking a name
   # Fermix gave it, not another app's (`Pages.written/0`): a rename's
@@ -103,6 +104,12 @@ defmodule FermixCore.Coding.Store.Catalog do
       when is_map(live) and is_integer(read_at) and is_integer(now) do
     DB.in_transaction(conn, fn -> Inventory.holders(conn, s, live, read_at, now) end)
   end
+
+  def execute(conn, {:names, s, ids}, now)
+      when is_list(ids) and length(ids) <= 50 and is_integer(now),
+      do: Pages.names(conn, s, ids, now)
+
+  def execute(_conn, {:names, _s, ids}, _now) when is_list(ids), do: {:error, :invalid_field}
 
   def execute(conn, op, now) when is_integer(now), do: execute(conn, op)
 
@@ -471,12 +478,9 @@ defmodule FermixCore.Coding.Store.Catalog do
   # archive or a project is the owner's: the revision tells clients. A name
   # makes the title the owner's (`named`); an archive or a project is
   # filing (`membership` manual), which leaves the title to the agent.
-  def execute(conn, {:update, s, req}) when is_map(req), do: update(conn, s, req, nil)
+  def execute(conn, {:update, s, req}) when is_map(req),
+    do: DB.in_transaction(conn, fn -> update(conn, s, req, nil) end)
 
-  def execute(conn, {:names, s, ids}) when is_list(ids) and length(ids) <= 50,
-    do: Pages.names(conn, s, ids)
-
-  def execute(_conn, {:names, _s, ids}) when is_list(ids), do: {:error, :invalid_field}
   def execute(_conn, _op), do: {:error, :invalid_catalog_operation}
 
   defp update(conn, s, req, renamed) do
@@ -508,7 +512,15 @@ defmodule FermixCore.Coding.Store.Catalog do
 
     if Enum.take(args, 3) == [nil, nil, nil] and update == 0,
       do: {:error, :empty_update},
-      else: Messages.naming(conn, req["task_id"], fn -> update_task(conn, sql, args) end)
+      else: Messages.naming(conn, req["task_id"], fn -> updated(conn, sql, args, update) end)
+  end
+
+  defp updated(conn, sql, args, 0), do: update_task(conn, sql, args)
+
+  defp updated(conn, sql, args, 1) do
+    with {:ok, task} <- update_task(conn, sql, args),
+         :ok <- Recaps.moved(conn, task.task_id),
+         do: {:ok, task}
   end
 
   # Each stored word goes through the contract's one rule once a page: a
@@ -617,8 +629,8 @@ defmodule FermixCore.Coding.Store.Catalog do
 
     with :ok <- DB.execute(conn, own, [s.home, s.owner, id]),
          {:ok, rows} <- DB.query_all(conn, inside, [s.home, s.owner, root]) do
-      lost = List.flatten(rows)
-      {:ok, {:revoked, if(held, do: [id | lost], else: lost)}}
+      lost = if held, do: [id | List.flatten(rows)], else: List.flatten(rows)
+      with :ok <- Recaps.withdrawn(conn, s, lost), do: {:ok, {:revoked, lost}}
     end
   end
 

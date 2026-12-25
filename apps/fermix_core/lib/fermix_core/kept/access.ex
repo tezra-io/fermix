@@ -2,7 +2,8 @@ defmodule FermixCore.Kept.Access do
   @moduledoc """
   Who may see and change what Fermix keeps for the owner (M89 §07, §14; the
   lists' MILESTONE_85 §11): one rule for every kept kind, named by its tools'
-  prefixes (`tool_prefixes/0`).
+  prefixes (`tool_prefixes/0`), and for `coding_brief`, which reads what the
+  owner's coding sessions said of their projects (M125).
 
   The owner's alone. A kept kind's tools, its per-turn lines and its index
   exist only on the owner's attended, top-level turn in a private chat or the
@@ -32,14 +33,16 @@ defmodule FermixCore.Kept.Access do
 
   # The lists' tools, and the trips' to come (M89 §14).
   @tool_prefixes ["checklist_", "trip_"]
+  @coding_brief "coding_brief"
   @outside_frame "(added after outside content)"
 
   @doc "The prefixes that name a kept kind's tools."
   @spec tool_prefixes() :: [String.t()]
   def tool_prefixes, do: @tool_prefixes
 
-  @doc "Whether `name` is one of a kept kind's tools, by its prefix."
+  @doc "Whether `name` is one of a kept kind's tools, by its prefix, or `coding_brief`."
   @spec tool_name?(String.t()) :: boolean()
+  def tool_name?(@coding_brief), do: true
   def tool_name?(name) when is_binary(name), do: String.starts_with?(name, @tool_prefixes)
 
   @doc """

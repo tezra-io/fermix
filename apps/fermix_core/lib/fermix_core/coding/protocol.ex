@@ -10,6 +10,7 @@ defmodule FermixCore.Coding.Protocol do
 
   alias FermixCore.Companion.Protocol, as: Companion
   alias FermixCore.Harness.Config
+  alias FermixCore.Kept.Ids
   require Logger
 
   @version 2
@@ -501,10 +502,11 @@ defmodule FermixCore.Coding.Protocol do
     "project_full" =>
       "This project holds as many folders as it can. Remove one before adding another.",
     "project_unavailable" => "This project is no longer available. Refresh the project list.",
-    "briefs_disabled" => "Briefs are off on that computer. Turn them on in Code settings.",
-    "brief_revoked" => "This brief's access was withdrawn. Approve it again to continue.",
-    "stale_brief" => "This brief changed. Refresh it before acting.",
-    "unsafe_brief" => "This brief holds text Fermix will not save. Edit it and try again.",
+    "unknown_list" => "This list was removed. Choose another one for the project.",
+    "list_full" =>
+      "This list holds as many items as it can. Clear what is done, then add this again.",
+    "too_many_lists" =>
+      "Fermix keeps as many lists as it can. Remove one you no longer need, then add this again.",
     "consent_required" => "This needs your consent first. Review it in Code settings.",
     "route_changed" => "The way to that computer changed. Refresh and try again.",
     "link_denied" =>
@@ -751,6 +753,9 @@ defmodule FermixCore.Coding.Protocol do
       (key == "title" or String.length(value) <= 80) and String.trim(value) != "" and
       not Regex.match?(~r/[\x00-\x1f\x7f]/, value)
   end
+
+  defp valid?({"on", value}), do: is_boolean(value)
+  defp valid?({"list_id", value}), do: is_nil(value) or Ids.valid?(value, "ck_")
 
   defp valid?({"filter", value}), do: value in ~w(active attention ungrouped pinned)
   defp valid?({"clear", value}), do: is_boolean(value)

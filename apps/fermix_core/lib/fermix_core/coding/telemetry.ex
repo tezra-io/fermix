@@ -1,7 +1,8 @@
 defmodule FermixCore.Coding.Telemetry do
   @moduledoc """
   One content-free harness trace per interactive turn, and points for what
-  outlives one: a notice, and a message between two sessions.
+  outlives one: a notice, a message between two sessions, and a session asked
+  for its recap.
   """
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.Telemetry, as: HarnessTelemetry
@@ -38,6 +39,35 @@ defmodule FermixCore.Coding.Telemetry do
 
     :telemetry.execute([:fermix, :code, :message], %{waited_ms: waited}, meta)
   end
+
+  @doc """
+  A point for each time a session was asked for its recap: what came of it and
+  what the copy spent, never a word of the answer.
+  """
+  @spec recap(map(), non_neg_integer()) :: :ok
+  def recap(%{task_id: id, state: state, attempt: attempt, tokens: tokens} = point, ms)
+      when is_binary(id) and is_atom(state) and is_integer(attempt) and is_map(tokens) and
+             is_integer(ms) do
+    measured = %{
+      duration_ms: ms,
+      input_tokens: Map.get(tokens, :input, 0),
+      cached_tokens: Map.get(tokens, :cached, 0),
+      output_tokens: Map.get(tokens, :output, 0)
+    }
+
+    meta =
+      point
+      |> Map.take([:task_id, :vendor, :model, :state, :attempt])
+      |> Map.merge(%{agent: "code", reason: word(point[:reason])})
+
+    :telemetry.execute([:fermix, :code, :recap], measured, meta)
+  end
+
+  # Fermix's own word for why, never what a fault carries with it.
+  defp word(nil), do: nil
+  defp word(reason) when is_atom(reason), do: reason
+  defp word(reason) when is_tuple(reason) and is_atom(elem(reason, 0)), do: elem(reason, 0)
+  defp word(_reason), do: :operation_failed
 
   @spec metadata(map()) :: map()
   def metadata(%{turn_id: id, agent: vendor})

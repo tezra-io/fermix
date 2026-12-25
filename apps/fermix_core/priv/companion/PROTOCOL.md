@@ -1393,8 +1393,12 @@ and draws every change as it commits, whoever made it.
   change to any list.
 - **A list** (`checklist_pull`, answered `checklist`). `list` is `{list_id,
   title, rev, rows[]}`, the rows in order: an item is `{row_id, kind: "item",
-  text, done, note?, done_at?}` and a section heading `{row_id, kind:
-  "section", text}`. With `removed: true` the list also carries `removed[]`,
+  text, done, note?, done_at?, made_by?, done_by?}` and a section heading
+  `{row_id, kind: "section", text}`. `made_by` is the coding session whose
+  agent added the item and `done_by` the one whose agent ticked it (see
+  *Code*, "What is left to do"), each `{executor_id, task_id, title, agent}`
+  and there only when one did: a client names it beside the item and opens it
+  in Code. With `removed: true` the list also carries `removed[]`,
   the rows removed in the last 30 days, newest first, each with its
   `removed_at`; Recently removed is drawn from it. A list itself removed and
   not yet swept still answers, with `removed_at`, so it can be restored. A
@@ -1983,9 +1987,10 @@ the history reply is the page the engine gives for a Claude Code
 transcript, and the open reply has one more for each way it answers
 `history: true`. The same file has a golden, each the engine's own reply with
 its handles renamed, for the `coding_hello`, `coding_targets`,
-`coding_notice`, `coding_inbox_changed` and `coding_options_changed` frames and
+`coding_notice`, `coding_inbox_changed`, `coding_options_changed` and
+`coding_project_changed` frames and
 for the status, children, options (one for each agent), files, changed files,
-preview, blob, projects, folders, inbox (a page, the changes after a cursor and
+preview, blob, projects, a project's page (`coding_project_status`), folders, inbox (a page, the changes after a cursor and
 one to reload), continue, grant, Send
 (`coding_turn`), Stop (`coding_cancel`), presented, read and rule preview
 replies and the decision card, and for the reply to every other request
@@ -2772,7 +2777,9 @@ changed nothing of it names that project and answers its ID, so approving a
 folder and creating its project makes one. Attach or detach additional destinations, select
 one as default, rename or remove a project at its current revision.
 Changing a name preserves its identity. Project membership grants no
-folder access.
+folder access. A row also says whether the project keeps recaps (`recaps`)
+and names its list, `list_id`, null while it has none (*Project status*,
+*What is left to do*).
 
 `projects_rev` is in each `coding_projects` reply and in each target of
 `coding_hello` and `coding_targets`. It is opaque, and the same exactly while
@@ -3235,48 +3242,79 @@ the approved bytes at admission and again before sending input. The new
 numbered task has a fresh provider conversation. The source stays in its
 original project and its conversation is never forwarded.
 
-### Optional project summaries
+### Project status
 
-The home requires durable memory and **Share project summaries**. With
-either off, session browsing and execution remain available. A summary
-grant never gives the personal agent permission to run a CLI.
+A project's page is what its sessions' own agents say of their work, and the
+project's list. No model of Fermix's writes a word of it, and reading it
+starts no agent.
 
-Ask `coding_brief_options` for one executor and project. Show the route
-and recipient models and hosts, normal provider billing, daily and batch
-limits, spend and coverage before the owner selects `route_id`. Submit
-`coding_brief_select` with that handle and the returned revision, initially
-zero. Every project starts private. A recipient, endpoint or model change
-requires fresh consent. `coding_brief_exclude` revokes the grant. A pending
-erase on an offline computer prevents new summary calls. A revocation
-cannot recall text already delivered or sent to a provider.
+Five minutes after a session's last turn, with nobody at work in it, the
+computer that runs it has the session's own agent asked for a recap of the
+whole session. A temporary copy of the session is asked: it may run nothing,
+neither CLI keeps it, and the session never shows it. A new turn starts the
+five minutes again. Each session has one recap, and the next one takes its
+place. A session started in a terminal has one as well, and a session nobody
+worked in since its project was switched on has none. A recap that fails is
+tried once more after five minutes, and then not before the session works
+again. What the engine recognises as a secret is taken out before a recap
+leaves its computer, and a linked computer keeps it until the home has it.
 
-`coding_brief_list` pages the isolated `coding_task` category with
-`next_cursor`. Each row has a task ID, revision, last covered revision,
-change and publication times, source references and attributed facts.
-Show the gap for `pending`, `retry` and `failed` separately from `current`.
-Open the referenced task and turn through Code, never through personal
-memory search. `coding_brief_correct` replaces a task brief with an owner
-decision. `coding_brief_forget` deletes that task’s brief. Both use the
-brief revision. `coding_brief_backfill` requires an explicit task ID and
-its current task revision and covers that task alone. A correction or
-delete supersedes unfinished work. Briefs expire after 30 inactive days.
+Ask `coding_project_status` with a `project_id`, and a `limit` of up to 50
+(20 without one). The answer comes from the home's own records, whichever of
+its computers the request names, so it is there while a computer is away:
 
-The executor commits bounded, redacted evidence alongside the task. The
-primary makes at most one summary call at a time after five quiet minutes,
-for at most four tasks and 4,000 input tokens per batch and 12 calls per
-UTC day. Failed and uncertain calls count. Missing usage is shown as
-unreported. The model selects source IDs with no tools and no chat context.
-A single later retry covers a failed attempt. Recheck both the grant and
-source revision to publish. Only the private computer link carries this
-exchange. The companion cannot submit its own summary results.
+- `label`, `revision` and `recaps`, whether the project keeps recaps.
+- `sessions` (`coding_project_session`), the last used first, from every
+  computer of the home. Each names its `executor_id`, `computer`, `task_id`,
+  `title`, `agent` and `branch`; `used_at`, when its last turn ended;
+  `outcome`, how it ended, null when nobody could tell; and `working`, whether
+  it is at work now, null while its computer does not say. Its `recap` is
+  `{text, next_step, at}`, null before the first one, and `next_step` null
+  when the agent named none. `outdated` is true once the session worked after
+  its recap was made: show the recap still, and say so. Open a session with
+  `coding_open` on its `executor_id`.
+- `next_cursor`, for the next page as `cursor`, null on the last. A cursor
+  the home cannot use answers `stale_page`: ask for the first page again.
+- `list`, below.
 
-A private app owner turn may recall current summaries when all configured
-recipients were approved. The live `text_done` for a brief-derived answer
-is addressed only to the requesting phone or desktop. The corresponding
-durable timeline row contains a privacy marker. History, other clients
-and lock-screen previews get that marker. An offline owner can reopen Code
-or ask again for current, authorized information. Brief-informed answers
-cannot start follow-up actions.
+A recap is the agent's word and nobody checked it: show who said it and when.
+Forgetting a session, or taking back access to its folder, takes its recap
+with it. `coding_project_changed` says that a project of this home reads
+otherwise and names the computer the change came from, never the project or a
+word of it: ask again for the page that is shown. Missing one is safe, since
+each opening of the page asks.
+
+Every project with an approved folder keeps recaps. `coding_project_recaps`
+with `on` and the project's `expected_rev` switches them off or on. Off
+deletes every recap the project has, on the home and on each of its
+computers, takes in none that is still on its way, and its agents reach its
+list no more; the list itself is the owner's and stays. Switched on again, a
+session has a recap once it worked after that.
+
+### What is left to do
+
+A project's backlog is one of the owner's lists (*Lists*), which the project
+names. `list` in the project's page is `{list_id, title, rev, open, done}`,
+null while the project has none: draw it as any list, with `checklist_pull`
+and its ops. The first item makes it, named after the project, in the folder
+"Projects". `coding_project_item` adds one from the project's page (`text`,
+one line of at most 280 characters, with the project's `expected_rev`) and
+answers the `list_id` and `row_id`. `coding_project_list` points the project
+at another live list by its `list_id`, or at none with null, which removes no
+list. Every project revision these answer is the project's, not the list's.
+
+A session's agent has a tool, `project_backlog`, for its own project's list
+alone: it reads it, adds an item and ticks one. It cannot untick, change,
+move or remove. An item it added carries `made_by` and one it ticked
+`done_by`, the session as `{executor_id, task_id, title, agent}`; both stay
+when the session is gone. The owner changes any item as in every list. The
+tool is there in a turn Code started, never in a session at a terminal, and
+on a linked computer it answers while the home is reachable.
+
+`unknown_list` means the list was removed, `list_full` that it holds as many
+rows as a list can, and `too_many_lists` that no further list can be made for
+the project. The answer to a repeated `coding_project_item` is
+`already_consumed`, and nothing is added twice.
 
 ### Code inbox and delivery receipts
 

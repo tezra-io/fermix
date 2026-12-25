@@ -1,10 +1,10 @@
 defmodule FermixCore.Coding.Store.Inventory do
   @moduledoc false
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Store.BriefStore
   alias FermixCore.Coding.Store.Journal
   alias FermixCore.Coding.Store.Messages
   alias FermixCore.Coding.Store.Pages
+  alias FermixCore.Coding.Store.Recaps
   alias FermixCore.Coding.Store.Segments
   alias FermixCore.StoreSql, as: DB
 
@@ -170,7 +170,7 @@ defmodule FermixCore.Coding.Store.Inventory do
          :ok <- insert_thread(conn, s, row, task, thread, "primary"),
          :ok <- Segments.observe(conn, task, thread, row),
          :ok <- attach_helpers(conn, s, row.native_id, task),
-         :ok <- capture(conn, task, row) do
+         :ok <- Recaps.ended(conn, task, row.updated_at, nil) do
       {:ok, 1 + moved}
     end
   end
@@ -612,18 +612,12 @@ defmodule FermixCore.Coding.Store.Inventory do
   defp update_task(conn, _row, task, _role, {true, _at}), do: bump(conn, task)
   defp update_task(_conn, _row, _task, _role, {false, _at}), do: {:ok, 0}
 
-  # A project brief waits for new work. A look that found the session no later
-  # than the last one, such as after a terminal only opened it, brings none.
-  defp worked(conn, %{updated_at: at} = row, task, "primary", last)
-       when is_nil(last) or at > last,
-       do: capture(conn, task, row)
+  # Another app's new work is owed a recap. A look that found the session no
+  # later than the last one, such as after a terminal only opened it, saw none.
+  defp worked(conn, %{updated_at: at}, task, "primary", last) when is_nil(last) or at > last,
+    do: Recaps.ended(conn, task, at, nil)
 
   defp worked(_conn, _row, _task, _role, _last), do: :ok
-
-  defp capture(conn, task, row) do
-    event = %{observed: "The provider saved new session activity.", agent: row[:title]}
-    BriefStore.observe(conn, task, row.updated_at, event)
-  end
 
   defp pending_helper(conn, s, row) do
     sql = """
@@ -747,8 +741,6 @@ defmodule FermixCore.Coding.Store.Inventory do
 
     with {:ok, 1} <-
            DB.execute_changes(conn, delete, [s.home, s.owner, id, revision, bool(only_discovered)]),
-         :ok <-
-           DB.execute(conn, "DELETE FROM coding_briefs WHERE owner=? AND task_id=?", [s.owner, id]),
          {:ok, _} <-
            Journal.append(conn, %{
              home: s.home,

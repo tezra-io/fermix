@@ -21,8 +21,7 @@ defmodule FermixCore.Harness.Config do
   (zero framing tolerance; no free-space floor).
 
   **Split by key (M98 D5).** The table is in both settings files. Whether
-  chat may delegate (`approved`), whether projects can share briefs (`code_briefs`)
-  and where Codex and Claude Code keep
+  chat may delegate (`approved`) and where Codex and Claude Code keep
   their sign-ins (`codex_home`, `claude_config_dir`) are this computer's own,
   in its `machine.toml` (`Setup.MachineFile`), which no move or backup
   carries; every other key, the default agent among them, is the home's, in
@@ -30,6 +29,8 @@ defmodule FermixCore.Harness.Config do
   `machine_keyword/1` and `home_keyword/1` split it back for the two files.
   The machine file's table always holds `approved`, written even when off:
   it is how a boot knows this computer's keys were taken from `config.toml`.
+  A machine file may still hold `code_briefs`, which is retired: it is read
+  past, named once (`retired_notices/1`) and never written back.
   """
 
   alias FermixCore.Harness.Vendors
@@ -61,7 +62,6 @@ defmodule FermixCore.Harness.Config do
   @config_keys [
     :enabled,
     :approved,
-    :code_briefs,
     :cloud_enabled,
     :default_vendor,
     :max_active,
@@ -83,7 +83,15 @@ defmodule FermixCore.Harness.Config do
   ]
 
   # This computer's own keys, in machine.toml; every other is the home's.
-  @machine_keys [:approved, :code_briefs, :codex_home, :claude_config_dir]
+  @machine_keys [:approved, :codex_home, :claude_config_dir]
+
+  # Keys an earlier engine wrote in a machine file, each with the sentence
+  # that names it.
+  @retired %{
+    code_briefs:
+      "machine.toml [fermix_core.harness] code_briefs is retired: each project keeps its " <>
+        "sessions' recaps, switched off on its own page, so the key is ignored"
+  }
 
   @non_negative_int_keys [:max_framing_errors, :min_free_gb]
 
@@ -155,7 +163,7 @@ defmodule FermixCore.Harness.Config do
   def machine_file!(nil), do: :ok
 
   def machine_file!(table) when is_map(table) do
-    allowed = Enum.map(@machine_keys, &Atom.to_string/1)
+    allowed = Enum.map(@machine_keys ++ retired_keys(), &Atom.to_string/1)
 
     case table |> Map.keys() |> Enum.map(&to_string/1) |> Enum.reject(&(&1 in allowed)) do
       [] ->
@@ -165,9 +173,20 @@ defmodule FermixCore.Harness.Config do
         raise ArgumentError,
               "machine.toml [fermix_core.harness] has unknown key(s): " <>
                 "#{unknown |> Enum.sort() |> Enum.join(", ")}. It takes this computer's " <>
-                "approved, code_briefs, codex_home and claude_config_dir; the rest are in config.toml."
+                "approved, codex_home and claude_config_dir; the rest are in config.toml."
     end
   end
+
+  @doc "The keys a machine file may still hold and no build reads."
+  @spec retired_keys() :: [atom()]
+  def retired_keys, do: Map.keys(@retired)
+
+  @doc "The sentence for each retired key the machine file's own table (`table`, decoded) carries."
+  @spec retired_notices(nil | map()) :: [String.t()]
+  def retired_notices(nil), do: []
+
+  def retired_notices(table) when is_map(table),
+    do: for({key, sentence} <- @retired, is_map_key(table, Atom.to_string(key)), do: sentence)
 
   @spec normalize(nil | map() | keyword()) :: t()
   def normalize(nil), do: []
@@ -206,12 +225,6 @@ defmodule FermixCore.Harness.Config do
   def cloud_enabled?(config \\ Application.get_env(:fermix_core, :harness, [])) do
     Keyword.get(config, :cloud_enabled, @default_cloud_enabled)
   end
-
-  @doc "Brief lookup and capture both require the home master and this machine's consent."
-  @spec code_briefs?(t()) :: boolean()
-  def code_briefs?(config \\ Application.get_env(:fermix_core, :harness, []))
-      when is_list(config),
-      do: enabled?(config) and Keyword.get(config, :code_briefs, false)
 
   @spec default_vendor(t()) :: String.t() | nil
   def default_vendor(config \\ Application.get_env(:fermix_core, :harness, [])) do
@@ -301,11 +314,6 @@ defmodule FermixCore.Harness.Config do
   defp normalize_value(_key, nil), do: nil
   defp normalize_value(:enabled, value), do: normalize_enabled(value)
   defp normalize_value(:approved, value), do: normalize_approved(value)
-  defp normalize_value(:code_briefs, value) when is_boolean(value), do: value
-
-  defp normalize_value(:code_briefs, _value),
-    do: raise(ArgumentError, "invalid harness.code_briefs, expected boolean true or false")
-
   defp normalize_value(:cloud_enabled, value), do: normalize_cloud_enabled(value)
   defp normalize_value(:default_vendor, value), do: normalize_default_vendor(value)
   defp normalize_value(:codex_home, value), do: normalize_path(:codex_home, value)

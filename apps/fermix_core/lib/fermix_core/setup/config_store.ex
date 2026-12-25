@@ -15,8 +15,6 @@ defmodule FermixCore.Setup.ConfigStore do
   alias FermixCore.Capabilities.MCP.OAuth.Grant, as: McpGrant
   alias FermixCore.Capabilities.MCP.Secrets, as: McpSecrets
   alias FermixCore.Capabilities.MCP.Supervisor, as: McpSupervisor
-  alias FermixCore.Coding.Home.Briefs
-  alias FermixCore.Coding.Home.BriefScheduler
   alias FermixCore.Coding.Home.Service, as: CodingService
   alias FermixCore.ComputerHistory.Config, as: ComputerHistoryConfig
   alias FermixCore.Computers.Switches, as: ComputerSwitches
@@ -283,12 +281,14 @@ defmodule FermixCore.Setup.ConfigStore do
   defp loaded(config, machine, opts) do
     {machine, machine_newer} = known_document(text(machine), "machine.toml")
     {home, home_newer} = known_document(text(config), "config.toml")
-    :ok = HarnessConfig.machine_file!(get_in(machine, ["fermix_core", "harness"]))
+    harness = get_in(machine, ["fermix_core", "harness"])
+    :ok = HarnessConfig.machine_file!(harness)
     :ok = BrowserConfig.machine_file!(get_in(machine, ["fermix_core", "browser"]))
     document = MachineFile.join(home, machine)
     {snapshot, retired} = normalize_document(document)
     {snapshot, machine_retired} = with_machine_history(snapshot, machine)
     newer = Enum.reject([home_newer, machine_newer], &is_nil/1)
+    machine_retired = machine_retired ++ HarnessConfig.retired_notices(harness)
     retired = newer ++ retired ++ machine_retired ++ McpConfig.retired_notices(text(config))
 
     with {:ok, checked} <- platform_checked(snapshot, opts),
@@ -977,7 +977,6 @@ defmodule FermixCore.Setup.ConfigStore do
     apply_trace_retention_config(Keyword.get(persisted.fermix_core, :trace_retention, []))
     apply_cues_config(Keyword.get(persisted.fermix_core, :cues, []))
     apply_memory_config(Keyword.get(persisted.fermix_core, :memory, []))
-    BriefScheduler.changed(Briefs.enabled?([]))
     apply_realtime_config(Keyword.get(persisted.fermix_core, :realtime, []))
     apply_phone_calls_config(Keyword.get(persisted.fermix_core, :phone_calls, []))
     apply_computer_use_config(Keyword.get(persisted.fermix_core, :computer_use, []))

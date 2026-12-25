@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.ChangeFactsMigrationTest do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
   alias FermixCore.StoreSql, as: DB
+  alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
 
   # `pears` had a question open and a finished turn, `figs` was forgotten
@@ -43,6 +44,7 @@ defmodule FermixCore.Coding.ChangeFactsMigrationTest do
     raw(path, fn conn ->
       :ok =
         Sqlite3.execute(conn, """
+        #{CodingStore.before_recaps()}
         ALTER TABLE coding_changes DROP COLUMN agent;
         ALTER TABLE coding_changes DROP COLUMN at;
         DROP INDEX coding_written;

@@ -60,6 +60,20 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   once the voice is up, which greets you first. Other models, Grok, an Always
   On server and a build without the helper keep the blind voice.
 
+- **Where each coding project stands, and what is left to do in it.** Five
+  minutes after a Code or terminal session of Codex or Claude Code goes quiet,
+  its own agent sums the session up, in a copy of the session that may run
+  nothing and is not kept. An app that shows projects lists a project's
+  sessions with these recaps, from every computer of the home, each with its
+  age. The project also has a list in **Lists**, under Projects: the agents of
+  its Code sessions add what they leave undone and tick what they finish, and
+  each item says which session did it. Only you can change or remove one. Ask
+  Fermix in your private chat how a project stands, or set up a job that tells
+  you each morning; the tool behind it, `coding_brief`, is never offered in a
+  group or to a guest. It is on for every folder you approved for coding, with a
+  switch for each project that deletes its recaps, and each recap is one small
+  turn on the session's own sign-in and model.
+
 ### Fixed
 
 - **A home can go back to an older Fermix and come forward again without
@@ -74,12 +88,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is not supported.
 - **Code raises the coding store's floor, and the settings generation to 2.**
   Code moves the one-shot runs into the machine ledger in
-  `device/coding.db`, and writes `code_briefs` in `[fermix_core.harness]` and
-  `coding` in `[fermix_core.computer]` of `machine.toml`. The oldest release a
-  home that ran Code can go back to is the first floor-aware release, which
-  runs without both settings and keeps them, and refuses the coding store
-  rather than start a second writer of its runs. `v0.22.1` refuses both
-  settings: `docs/RELEASING.md` says what going back to it takes by hand.
+  `device/coding.db`, and writes `coding` in `[fermix_core.computer]` of
+  `machine.toml`. The oldest release a home that ran Code can go back to is the
+  first floor-aware release, which runs without that setting and keeps it, and
+  refuses the coding store rather than start a second writer of its runs.
+  `v0.22.1` refuses the setting: `docs/RELEASING.md` says what going back to it
+  takes by hand.
 - **OpenAI Codex on a ChatGPT sign-in now reads OpenAI's prompt cache.** That
   route keeps its prompt cache per `session-id` request header, and a request
   without the header reads and writes no cache. Fermix sent none, so every

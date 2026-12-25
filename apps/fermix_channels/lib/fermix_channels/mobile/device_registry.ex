@@ -173,14 +173,7 @@ defmodule FermixChannels.Mobile.DeviceRegistry do
   @spec broadcast(GenServer.server(), profile_id(), map()) :: :ok
   def broadcast(server, profile_id, event)
       when is_binary(profile_id) and profile_id != "" and is_map(event) do
-    broadcast_except(server, profile_id, nil, event)
-  end
-
-  @spec broadcast_except(GenServer.server(), profile_id(), device_id() | nil, map()) :: :ok
-  def broadcast_except(server, profile_id, skip, event)
-      when is_binary(profile_id) and is_map(event) and
-             (is_binary(skip) or is_nil(skip)) do
-    GenServer.cast(server, {:broadcast, profile_id, skip, event})
+    GenServer.cast(server, {:broadcast, profile_id, event})
   end
 
   @doc """
@@ -332,11 +325,11 @@ defmodule FermixChannels.Mobile.DeviceRegistry do
   end
 
   @impl true
-  def handle_cast({:broadcast, profile_id, skip, event}, state) do
-    for {id, entry} <- state.by_device,
-        id != skip,
-        phone_of?(entry, profile_id),
-        do: send(entry.pid, {:mobile_event, event})
+  def handle_cast({:broadcast, profile_id, event}, state) do
+    state.by_device
+    |> Map.values()
+    |> Enum.filter(&phone_of?(&1, profile_id))
+    |> Enum.each(&send(&1.pid, {:mobile_event, event}))
 
     {:noreply, state}
   end

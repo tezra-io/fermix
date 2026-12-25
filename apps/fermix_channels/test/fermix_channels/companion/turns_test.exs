@@ -33,7 +33,6 @@ defmodule FermixChannels.Companion.TurnsTest do
   alias FermixChannels.Test.PhonesServed
   alias FermixCore.Agents.ConversationKey
   alias FermixCore.Agents.TurnRunner
-  alias FermixCore.Coding.Home.BriefRecall
   alias FermixCore.Companion.Protocol, as: CompanionProtocol
   alias FermixCore.Companion.Timeline
   alias FermixCore.Memory.ConversationStore
@@ -290,74 +289,6 @@ defmodule FermixChannels.Companion.TurnsTest do
       approvals: approvals,
       reply_blocks: reply_blocks
     }
-  end
-
-  test "a private project answer reaches the originating app, while replay and alert previews get a marker",
-       ctx do
-    for channel <- [:mobile, :companion] do
-      id = unique()
-      data = msg_payload(id, "What is the current project status?")
-      :ok = enqueue_private(channel, ctx, data)
-      assert_receive {:enqueued, turn}
-      assert turn.app_owner in [:desktop, {:phone, ctx.device_id}]
-      assert :ok = turn.reply_fn.({:private_brief, "The private rollout date."})
-      turn.turn_result_fn.({:completed})
-      assert {:ok, %{status: "completed", result_server_seq: seq}} = request(id)
-      assert %{"text" => "The private rollout date."} = private_done(channel, seq)
-
-      assert {:ok, %{messages: [row]}} =
-               RepoTimeline.history_page("main", after_seq: seq - 1, limit: 1)
-
-      assert row.content == BriefRecall.marker()
-    end
-  end
-
-  test "a second desktop closes the turn with a private marker and never sees the answer", ctx do
-    id = unique()
-    test = self()
-
-    watcher =
-      Task.async(fn ->
-        {:ok, _} = Registry.register(Companion.registry(), "main", nil)
-        send(test, :watching)
-
-        receive do
-          {:companion_event, %{"t" => "text_done", "turn_id" => turn} = done} ->
-            {turn, done["text"]}
-        after
-          10_000 -> flunk("second desktop did not receive an ending")
-        end
-      end)
-
-    assert_receive :watching
-    :ok = enqueue_private(:companion, ctx, msg_payload(id, "Any news?"))
-    assert_receive {:enqueued, turn}
-    assert :ok = turn.reply_fn.({:private_brief, "Only on this screen."})
-    turn.turn_result_fn.({:completed})
-    assert {"turn-" <> ^id, answer} = Task.await(watcher, 15_000)
-    assert answer == BriefRecall.marker()
-  end
-
-  defp enqueue_private(:mobile, c, data),
-    do: EventRouter.route(decoded("msg", data), mobile_context(c), request_opts(c))
-
-  defp enqueue_private(:companion, c, data),
-    do:
-      Requests.request(
-        %{type: "msg", payload: data, caller: :independent},
-        companion_transport(),
-        request_opts(c)
-      )
-
-  defp private_done(:mobile, seq) do
-    assert_receive {:reply, {:device, _}, %{"t" => "text_done", "server_seq" => ^seq} = done}
-    done
-  end
-
-  defp private_done(:companion, seq) do
-    assert_receive {:reply, pid, %{"t" => "text_done", "server_seq" => ^seq} = done}
-    assert pid == self()
-    done
   end
 
   # M72: a companion turn's reply is drawn with the places its run's searches

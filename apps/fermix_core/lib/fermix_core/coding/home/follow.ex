@@ -141,7 +141,8 @@ defmodule FermixCore.Coding.Home.Follow do
   end
 
   defp local(s) do
-    with {:ok, n} <- Sync.flush(s, server: s.repo),
+    with :ok <- Sync.keep(s),
+         {:ok, n} <- Sync.flush(s, server: s.repo),
          :ok <- Sync.committed(s) do
       if n == 100, do: :renew, else: :idle
     end

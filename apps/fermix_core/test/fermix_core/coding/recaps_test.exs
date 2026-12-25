@@ -1,0 +1,188 @@
+defmodule FermixCore.Coding.RecapsTest do
+  @moduledoc """
+  The process that has sessions asked for the recaps they owe
+  (`Executor.Recaps`), over a real store, its clock moved by hand and its
+  ticks delivered by hand. The agent's answer is the test's.
+  """
+  use ExUnit.Case, async: true
+
+  alias FermixCore.Coding.Executor.Recaps
+  alias FermixCore.Harness.MachineStore
+  alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.TelemetryCapture
+
+  @home "home-a"
+  @start 1_800_000_000
+  @answer %{
+    text: "The pears are counted.",
+    next_step: nil,
+    outcome: "completed",
+    branch: "main",
+    tokens: %{input: 900, cached: 800, output: 60}
+  }
+
+  setup do
+    clock = start_supervised!({Agent, fn -> @start end})
+    store = CodingStore.start!(clock: fn -> Agent.get(clock, & &1) end)
+    registry = :"recaps_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    tasks = start_supervised!(Task.Supervisor)
+
+    source = %{home: @home, owner: "owner", vendor: "codex", account_id: "a", generation: "p"}
+    c = %{clock: clock, store: store, registry: registry, tasks: tasks, source: source}
+    folder = %{folder_id: "orchard", project_id: "orchard-project", cwd: "/work/orchard"}
+    assert {:ok, :active} = op(c, {:catalog, {:activate, source}})
+    assert {:ok, _} = op(c, {:catalog, {:folders, source, [folder]}})
+    assert {:ok, :approved} = op(c, {:catalog, {:grant, source, "orchard", 1}})
+    assert {:ok, :kept} = op(c, {:recaps, {:projects, source, ["orchard-project"]}})
+    c
+  end
+
+  defp op(c, op), do: MachineStore.operation(op, server: c.store)
+  defp at(c, seconds), do: Agent.update(c.clock, fn _ -> @start + seconds end)
+
+  defp wrote(c, id, at) do
+    at(c, at)
+
+    row = %{
+      native_id: id,
+      source: "cli",
+      updated_at: @start + at,
+      title: "Session " <> id,
+      cwd: "/work/orchard",
+      root: "/work/orchard",
+      folder_id: "orchard",
+      project_id: "orchard-project",
+      source_path: "/sessions/" <> id
+    }
+
+    assert {:ok, 1} = op(c, {:catalog, {:delta, c.source, [row]}})
+  end
+
+  # Each ask tells the test and waits for what the test has it answer.
+  defp start(c, more \\ []) do
+    test = self()
+
+    ask = fn _scope, job, _opts ->
+      send(test, {:asked, job.native_id, self()})
+
+      receive do
+        {:answer, answer} -> answer
+      end
+    end
+
+    opts = [
+      name: nil,
+      store: c.store,
+      registry: c.registry,
+      task_supervisor: c.tasks,
+      every_ms: 3_600_000,
+      enabled?: fn -> true end,
+      ask: ask
+    ]
+
+    start_supervised!({Recaps, Keyword.merge(opts, more)})
+  end
+
+  defp tick(pid) do
+    %{timer: token} = :sys.get_state(pid)
+    send(pid, {:tick, token})
+    assert %{timer: next} = :sys.get_state(pid)
+    refute next == token
+  end
+
+  defp settled do
+    assert_receive {:telemetry, [:fermix, :code, :recap], measured, %{agent: "code"} = meta}
+    {measured, meta}
+  end
+
+  defp told(c) do
+    assert {:ok, events} = op(c, {:journal, {:pending, @home}})
+    for %{kind: "recap"} = e <- events, do: Map.put(e, :recap, Jason.decode!(e.recap))
+  end
+
+  # The points of the one session the test wrote so far.
+  defp capture(c) do
+    [%{task_id: id} | _] = told(c)
+    TelemetryCapture.attach([[:fermix, :code, :recap]], task_id: id)
+  end
+
+  test "a session is asked once it is quiet, and what it answers goes home", c do
+    wrote(c, "one", 10)
+    capture(c)
+    {:ok, _} = Registry.register(c.registry, {:index, @home, "owner"}, nil)
+    {:ok, _} = Registry.register(c.registry, :code_follow, nil)
+    pid = start(c)
+
+    tick(pid)
+    at(c, 310)
+    tick(pid)
+    assert_receive {:asked, "one", asked}
+    send(asked, {:answer, {:ok, @answer}})
+
+    {measured, meta} = settled()
+    assert %{state: :told, vendor: "codex", attempt: 1, reason: nil} = meta
+    assert %{input_tokens: 900, cached_tokens: 800, output_tokens: 60} = measured
+    refute inspect(meta) =~ "pears"
+
+    assert %{recap: %{"text" => "The pears are counted."}} = List.last(told(c))
+    # The home takes it in now, on this computer or over a linked one's watch.
+    assert_receive {:coding_index, _executor}
+    assert_receive :reconcile
+  end
+
+  test "two are asked at once, and the next as one ends", c do
+    for {id, at} <- [{"one", 10}, {"two", 20}, {"three", 30}], do: wrote(c, id, at)
+    at(c, 1_000)
+    pid = start(c)
+    tick(pid)
+    assert_receive {:asked, "three", three}
+    assert_receive {:asked, "two", _two}
+    assert map_size(:sys.get_state(pid).jobs) == 2
+
+    send(three, {:answer, {:ok, @answer}})
+    assert_receive {:asked, "one", _}
+  end
+
+  test "one that fails is tried once more, then left until its next turn", c do
+    wrote(c, "one", 10)
+    capture(c)
+    pid = start(c)
+
+    for {second, state} <- [{310, :retry}, {610, :given_up}] do
+      at(c, second)
+      tick(pid)
+      assert_receive {:asked, "one", asked}
+      send(asked, {:answer, {:error, {:limit, "private words"}}})
+      assert {_, %{state: ^state, reason: :limit} = meta} = settled()
+      refute inspect(meta) =~ "private"
+    end
+
+    at(c, 90_000)
+    tick(pid)
+    assert {:ok, []} = op(c, {:recaps, {:claim, 1}})
+  end
+
+  test "an ask that dies counts as a try and holds nothing up", c do
+    wrote(c, "one", 10)
+    at(c, 310)
+    pid = start(c)
+    tick(pid)
+    assert_receive {:asked, "one", asked}
+    ref = Process.monitor(asked)
+    Process.exit(asked, :kill)
+    assert_receive {:DOWN, ^ref, :process, _, :killed}
+    at(c, 610)
+    tick(pid)
+    assert_receive {:asked, "one", _again}
+  end
+
+  test "nothing is asked while Code is off", c do
+    wrote(c, "one", 10)
+    at(c, 310)
+    pid = start(c, enabled?: fn -> false end)
+    tick(pid)
+    # What is due stays due for when it is on.
+    assert {:ok, [%{native_id: "one", attempts: 1}]} = op(c, {:recaps, {:claim, 1}})
+  end
+end

@@ -1,11 +1,12 @@
 defmodule FermixCore.Coding.Executor.SessionNote do
   @moduledoc """
   What Fermix tells a session's agent that its CLI cannot know: which other
-  agent is installed, what a Fermix turn's end does, or how it reaches the
-  person's other sessions. An owner types what they want, such as a review by
-  the other agent, and these facts are what the agent needs to do it by
-  itself. Each is told beside the CLI's own instructions and the owner's,
-  never in their place, and shows in no history.
+  agent is installed, what a Fermix turn's end does, how it reaches the
+  person's other sessions, and that its project has a list. An owner types
+  what they want, such as a review by the other agent, and these facts are
+  what the agent needs to do it by itself. Each is told beside the CLI's own
+  instructions and the owner's, never in their place, and shows in no
+  history.
   """
   alias FermixCore.Harness.Vendors
 
@@ -37,12 +38,22 @@ defmodule FermixCore.Coding.Executor.SessionNote do
   waiting or checking for it in a loop only costs.\
   """
 
+  # The list is right only if the agent that did the work says so, and no one
+  # else sees what it left undone.
+  @backlog """
+  The person keeps one list of what is left to do in this project. Before you end a turn that \
+  changed something, bring it up to date with Fermix's `project_backlog` tool: tick what is now \
+  really done, and add what you found or left undone that someone still has to do. Nothing else \
+  belongs on it.\
+  """
+
   @own_messages " Your own SendMessage still serves your helpers and the sessions open in a terminal."
 
   @doc """
   What a Codex session is told: that Claude Code is there to ask, when it is,
-  and of the person's other sessions, when Fermix gives it the tools to reach
-  them (`session_tools`). Nil when there is nothing to tell.
+  and of the person's other sessions and the project's list, when Fermix gives
+  it the tools to reach them (`session_tools`). Nil when there is nothing to
+  tell.
   """
   @spec codex(keyword()) :: String.t() | nil
   def codex(opts) when is_list(opts) do
@@ -52,13 +63,15 @@ defmodule FermixCore.Coding.Executor.SessionNote do
 
   @doc """
   What a Claude session is told: what the end of its turn ends, and of the
-  person's other sessions, when Fermix gives it the tools to reach them.
+  person's other sessions and the project's list, when Fermix gives it the
+  tools to reach them.
   """
   @spec claude(keyword()) :: String.t()
   def claude(opts) when is_list(opts),
     do: told([@turn_end | sessions(opts, @sessions <> @own_messages)])
 
-  defp sessions(opts, words), do: if(opts[:session_tools] == true, do: [words], else: [])
+  defp sessions(opts, words),
+    do: if(opts[:session_tools] == true, do: [words, @backlog], else: [])
 
   # Each thing told is a paragraph of its own.
   defp told([]), do: nil

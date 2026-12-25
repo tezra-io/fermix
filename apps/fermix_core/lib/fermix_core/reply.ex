@@ -69,7 +69,6 @@ defmodule FermixCore.Reply do
 
   @type outbound ::
           {:text, String.t()}
-          | {:private_brief, String.t()}
           | {:media, media_part()}
           | {:react, String.t()}
           | approval_prompt()

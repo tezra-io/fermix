@@ -4,9 +4,9 @@ defmodule FermixCore.Coding.Store.NativeOutcomes do
   They never acquire an execution slot. A resumed observation corrects
   the matching receipt rather than creating a second task.
   """
-  alias FermixCore.Coding.Store.BriefStore
   alias FermixCore.Coding.Store.Journal
   alias FermixCore.Coding.Store.Pages
+  alias FermixCore.Coding.Store.Recaps
   alias FermixCore.Coding.Store.Segments
   alias FermixCore.StoreSql, as: DB
 
@@ -97,11 +97,7 @@ defmodule FermixCore.Coding.Store.NativeOutcomes do
          :ok <- DB.execute(conn, sql, [if(r.turn_id, do: 0, else: 1), r.thread_id]),
          {:ok, at} <- ended(conn, turn),
          {:ok, rev} <- advance(conn, r.task_id, "revision=revision+1,updated_at=unixepoch()"),
-         :ok <-
-           BriefStore.observe(conn, r.task_id, System.system_time(:second), %{
-             observed: "Native turn outcome was #{outcome}.",
-             turn_id: turn
-           }),
+         :ok <- Recaps.learned(conn, r.task_id, outcome),
          {:ok, _} <-
            Journal.append(conn, %{
              kind: "result",

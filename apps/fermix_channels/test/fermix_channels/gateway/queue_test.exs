@@ -38,9 +38,6 @@ defmodule FermixChannels.Gateway.QueueTest do
         {:proceed, :reply} ->
           {:ok, "reply:" <> msg.content, 0}
 
-        {:proceed, :brief} ->
-          {:ok, "private output", %{private_brief: true}}
-
         {:proceed, :empty} ->
           {:ok, "", 0}
 
@@ -236,28 +233,6 @@ defmodule FermixChannels.Gateway.QueueTest do
     ]
 
     start_supervised!({Queue, queue_opts}, id: :gateway_queue)
-  end
-
-  test "a brief-derived answer never passes through ordinary final delivery", ctx do
-    queue = start_queue(ctx)
-    msg = make_msg("project", "main", self())
-    target = self()
-
-    msg = %{
-      msg
-      | channel: "mobile",
-        reply_fn: fn part ->
-          send(target, {:sent, part})
-          :ok
-        end
-    }
-
-    :ok = Queue.enqueue(queue, msg)
-    assert_receive {:turn_started, "project", runner}
-    send(runner, {:proceed, :brief})
-    assert_receive {:sent, part}
-    assert part == {:private_brief, "private output"}
-    assert_receive {:committed, "private output"}
   end
 
   defp make_msg(content, chat_id, test_pid) do

@@ -179,7 +179,7 @@ defmodule FermixCore.Coding.AdmissionTest do
 
     try do
       for table <-
-            ~w(coding_tasks coding_threads coding_sources coding_turns coding_reservations coding_changes coding_requests coding_runs coding_project_roots coding_briefs) do
+            ~w(coding_tasks coding_threads coding_sources coding_turns coding_reservations coding_changes coding_requests coding_runs coding_project_roots coding_recaps) do
         assert :ok = Sqlite3.execute(conn, "SELECT * FROM #{table} LIMIT 0")
       end
 

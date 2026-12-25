@@ -29,6 +29,7 @@ defmodule FermixCore.Coding.RequestRoutesTest do
       followed: :follow,
       home_answers: :home,
       project_requests: :project,
+      keeping: :keep,
       answered_here: nil
     },
     "home/requests.ex" => %{repeated: :repeat, selecting: :select},
@@ -53,6 +54,8 @@ defmodule FermixCore.Coding.RequestRoutesTest do
   #   home     the home is its authority, whichever computer it names
   #            (`@home_answers`)
   #   project  a project request the home records (`@project_requests`)
+  #   keep     which projects keep recaps may read otherwise after it: each
+  #            computer is told (`@keeping`)
   #   repeat   a repeat runs again (`Home.Requests` `@repeated`)
   #   select   it names a project destination (`Home.Requests` `@selecting`)
   @routes %{
@@ -60,13 +63,6 @@ defmodule FermixCore.Coding.RequestRoutesTest do
     "coding_answer" => {:executor, []},
     "coding_approve_spec" => {:executor, [:select]},
     "coding_blob" => {:executor, []},
-    "coding_brief_backfill" => {:home, []},
-    "coding_brief_correct" => {:home, []},
-    "coding_brief_exclude" => {:home, []},
-    "coding_brief_forget" => {:home, []},
-    "coding_brief_list" => {:home, []},
-    "coding_brief_options" => {:home, []},
-    "coding_brief_select" => {:home, []},
     "coding_cancel" => {:executor, [:home]},
     "coding_changed_files" => {:executor, []},
     "coding_changes" => {:executor, [:follow]},
@@ -86,7 +82,7 @@ defmodule FermixCore.Coding.RequestRoutesTest do
     "coding_files" => {:executor, []},
     "coding_folders" => {:executor, []},
     "coding_forget" => {:executor, [:index]},
-    "coding_grant" => {:home, [:refresh, :project, :offer]},
+    "coding_grant" => {:home, [:refresh, :project, :offer, :keep]},
     "coding_history" => {:executor, []},
     "coding_inbox" => {:home, [:home]},
     "coding_list" => {:executor, [:follow]},
@@ -102,11 +98,15 @@ defmodule FermixCore.Coding.RequestRoutesTest do
     "coding_permission" => {:executor, []},
     "coding_presented" => {:home, [:home, :repeat]},
     "coding_preview" => {:executor, []},
-    "coding_project_attach" => {:home, [:refresh, :project, :offer]},
-    "coding_project_create" => {:home, [:refresh, :project, :offer]},
-    "coding_project_detach" => {:home, [:refresh, :project, :offer]},
-    "coding_project_remove" => {:home, [:refresh, :project, :offer]},
+    "coding_project_attach" => {:home, [:refresh, :project, :offer, :keep]},
+    "coding_project_create" => {:home, [:refresh, :project, :offer, :keep]},
+    "coding_project_detach" => {:home, [:refresh, :project, :offer, :keep]},
+    "coding_project_item" => {:home, [:home, :project]},
+    "coding_project_list" => {:home, [:refresh, :project, :offer, :home]},
+    "coding_project_recaps" => {:home, [:refresh, :project, :offer, :home, :keep]},
+    "coding_project_remove" => {:home, [:refresh, :project, :offer, :keep]},
     "coding_project_rename" => {:home, [:refresh, :project, :offer]},
+    "coding_project_status" => {:home, [:home, :project]},
     "coding_projects" => {:home, [:project]},
     "coding_read" => {:home, [:home, :repeat]},
     "coding_refresh" => {:executor, [:offer]},

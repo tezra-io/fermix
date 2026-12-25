@@ -1612,7 +1612,8 @@ in the originating chat or scheduled job.
 
 The coding modules are split by where they run, one namespace each.
 `Coding.Home.*` runs on the home: the Code channel's entry (`Service`),
-routes, request claims, queued Stops, notices, briefs, dictation and the
+routes, request claims, queued Stops, notices, projects, their pages and
+lists, dictation and the
 sign-ins its devices began on linked computers, which reach their records
 through `Memory.Repo`. `Coding.Executor.*` runs on the
 computer that runs the CLI: discovery, sessions, turns, the worker and its
@@ -1638,7 +1639,8 @@ halves of one job is split in two, one per side, under the same name
 `Executor.Sync`, and so on). Four modules serve every role and stay at
 `Coding.*`: `Protocol` (the wire vocabulary: request types from
 `coding.schema.json`, turn outcomes, opaque handles), `Deflate` (a line
-packed for a phone or a linked computer), `Telemetry` and `BriefEvidence`.
+packed for a phone or a linked computer), `Telemetry` and `Recap` (what an
+agent's answer may be, and what is taken out of it).
 `Coding.RoleBoundaryTest` scans the source and holds five
 rules: no in-store module names a store process or a Home or Executor
 module; no shared module names a store process or any role module; every
@@ -1658,7 +1660,7 @@ hold thousands of items and tens of megabytes. Only a thread from before Codex
 kept items, which says so itself, is read in whole turns.
 
 The agents of two sessions on one computer write to each other through the
-engine. Each session's CLI gets the two tools of `Executor.SessionTools`:
+engine. Each session's CLI gets the tools of `Executor.SessionTools`:
 Claude Code calls them through its driver, Codex at a listener on `127.0.0.1`
 (`Executor.SessionDoor`, bound for the first Codex session, at a port of its
 own that a restart of the listener keeps) with a key made for that one CLI
@@ -1679,6 +1681,29 @@ it takes no message until the owner writes there, which their next turn then
 takes. An engine from before messages can use the store between two that know
 them; as this one starts, it closes what that one left (`Store.Turn`'s
 recovery).
+
+A project's page and `coding_brief` read what its sessions' own agents say of
+them (M125). `Store.Recaps` keeps, in `device/coding.db`, which session owes a
+recap and since when: every end of a turn moves its time to five minutes on,
+Fermix's own as the turn settles (`Store.Turn`) and a terminal's as the look
+that finds it writes the row (`Store.Inventory`). `Executor.Recaps` looks
+twice a minute and asks at most two at once (`Executor.Recap`): Claude Code by
+its own `/recap` in a copy that is never saved (`ClaudeHost.recap/3`), Codex by
+an ephemeral fork with an output schema, both with every tool, hook and MCP
+server off, on the session's own model. The answer is bounded and cleaned
+(`Coding.Recap`), then written to the session's journal, so it reaches the
+home as any change does: on the home's own computer at once, and from a linked
+one over the standing watch (`Home.Follow`), after however long it was away.
+The watch in turn tells the computer which projects keep recaps (`recaps`),
+all it needs to know of them. The home keeps one row for each session in
+`memory.db` (`Memory.Repo.CodingRecaps`), which `Home.Status` reads for both.
+
+What is left to do in a project is one of the owner's lists, named by the
+project's `list_id` (`Memory.Repo.CodingBacklog`); there is no second kind of
+list. A session's `project_backlog` call is answered by the home
+(`Home.Backlog`): in place on its own computer, and for a linked one by a
+question the standing watch takes with it and an answer sent back
+(`Executor.Backlog`), once for each question's ID however often it travels.
 
 A Code session whose turn completed with nothing running and no card
 stays loaded for ten minutes (`Executor.Live`): its reservation turns
@@ -1711,7 +1736,7 @@ session's time is the newest dated record's at the end of its transcript
 (`Transcript`), or the file's own where that end holds none, since Claude
 Code also writes undated records as it opens and closes one. The file's own
 time says whose write a look saw (`Inventory`). A look that finds a session
-no later than the last one did queues no project brief.
+no later than the last one did makes no recap due.
 What the session's own process writes as it closes is Fermix's, not another
 app's: its owner records the time before it asks the worker to end the
 process (`coding_threads.closing_at`), and the store records when the process
@@ -1832,9 +1857,7 @@ current account. A sign-out keeps the source and its sessions listed and
 watched and refuses only a turn; only `not_permitted` removes a source. A
 sign-in change re-checks the CLI without pausing anything, and every
 check, options read and Send records what it found (`{:login, ...}`), so
-a switch in Claude Code's macOS keychain moves the alert too. Private project
-summaries recheck their recipients on each provider attempt. The capability's
-`private_result?` flag excludes that content from telemetry and compaction.
+a switch in Claude Code's macOS keychain moves the alert too.
 
 ### `FermixCore.Plugins` and MCP
 

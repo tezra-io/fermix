@@ -4,11 +4,11 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
   alias FermixCore.Coding.Executor.NativeOutcomes
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Harness.MachineStore
-  alias FermixTestSupport.CodeBriefs
+  alias FermixTestSupport.CodeProjects
   import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
 
   setup do
-    c = CodeBriefs.start!()
+    c = CodeProjects.start!()
     dir = Path.join(c.dir, ".profile")
     File.mkdir_p!(Path.join(dir, "sessions"))
     path = Path.join(dir, "sessions/rollout-test.jsonl")

@@ -85,8 +85,6 @@ defmodule FermixCore.Home.Role do
     {FermixCore.OpenLoops.Scheduler, "scans open loops and starts their check-ins"},
     {FermixCore.OpenLoops.CheckInSupervisor, "runs an open loop's check-in turn"},
     {FermixCore.Coding.Home.Follow, "projects the linked execution journals into the home inbox"},
-    {FermixCore.Coding.Home.BriefScheduler,
-     "holds the project sharing grants and calls the selected model"},
     {FermixCore.Harness.Supervisor,
      "reconciles coding runs and delivers a finished one as a continuation turn"},
     {FermixCore.PhoneCalls.Supervisor,

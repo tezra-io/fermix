@@ -10,7 +10,8 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Index
-  alias FermixCore.Coding.Home.BriefBatch
+  alias FermixCore.Coding.Executor.Recaps
+  alias FermixCore.Coding.Executor.SessionTools
   alias FermixCore.Coding.Home.Cutover
   alias FermixCore.Coding.Home.Follow
   alias FermixCore.Coding.Home.Route
@@ -21,8 +22,8 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
   alias FermixCore.Computers.Switches
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
-  alias FermixTestSupport.CodeBriefs
   alias FermixTestSupport.CodeNotices
+  alias FermixTestSupport.CodeProjects
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
@@ -31,7 +32,9 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     root = SafeRm.make_tmp_dir!("code-linked")
     on_exit(fn -> SafeRm.rm_rf!(root) end)
     local = if context[:broken_store], do: :unavailable_vm_test_store, else: CodingStore.start!()
-    target = CodingStore.start!()
+    moment = start_supervised!({Agent, fn -> 1_800_000_000 end}, id: :time)
+    now = fn -> Agent.get(moment, & &1) end
+    target = CodingStore.start!(if context[:recaps], do: [clock: now], else: [])
     old = if context[:move], do: old_home(root, target)
 
     repo =
@@ -59,14 +62,11 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
       total_memory_bytes: 8_589_934_592
     ]
 
-    moment = start_supervised!({Agent, fn -> 1_800_000_000 end}, id: :time)
-    now = fn -> Agent.get(moment, & &1) end
     parent = self()
     watching = fn cursor -> send(parent, {:following, cursor, self()}) end
 
     linked =
-      [watching: watching, brief_now: now, check: check, index: index, store: target] ++
-        common ++ driver
+      [watching: watching, check: check, index: index, store: target] ++ common ++ driver
 
     e = TwoEngines.start!(switches: [:coding], coding: linked)
 
@@ -349,26 +349,82 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     {scope, read, source}
   end
 
-  test "only the home summarizes new authorized evidence from the Mac and the Mac retains the result",
+  @tag execution: true, recaps: true
+  test "a linked Mac's session is asked there, and its recap and its list reach the home over the watch",
        ctx do
+    c = follow_project(ctx)
+    host = ctx.id
     test = self()
 
-    key = %{
-      provider: :openai,
-      model: "fixture",
-      auth_mode: :api_key,
-      base_url: "https://test.invalid"
+    ask = fn _s, job, _opts ->
+      send(test, {:asked, job.native_id})
+
+      {:ok,
+       %{text: "The pears are counted.", next_step: nil, branch: "main", outcome: "completed"}}
+    end
+
+    start_supervised!({Task.Supervisor, name: :"#{c.registry}_tasks"})
+
+    start_supervised!(
+      {Recaps,
+       name: nil,
+       store: ctx.target,
+       registry: ctx.driver[:registry],
+       task_supervisor: :"#{c.registry}_tasks",
+       every_ms: 20,
+       enabled?: fn -> true end,
+       ask: ask}
+    )
+
+    # The Mac has been told which projects to keep recaps for.
+    assert_receive {:following, _, _}, 10_000
+    :ok = CodeProjects.observe(c, 10, "Count the pears")
+    :ok = CodeProjects.at(c, 311)
+    assert_receive {:asked, "cli-10"}, 10_000
+    assert_receive {:coding_project, ^host}, 10_000
+
+    assert {:ok, %{"sessions" => [session], "list" => nil}} = CodeProjects.call(c, "status")
+    assert session["executor_id"] == host and session["title"] == "Count the pears"
+    assert session["recap"]["text"] == "The pears are counted."
+
+    # Its agent's question about the list is the home's to answer.
+    mac = %{
+      store: ctx.target,
+      home: c.s.home,
+      owner: c.s.owner,
+      executor_id: host,
+      opts: ctx.driver
     }
 
-    opts =
-      Keyword.merge(ctx.opts,
-        brief_enabled?: fn -> true end,
-        brief_adapter: CodeBriefs,
-        brief_routes: fn -> {:ok, [{key, [recipient: test]}]} end,
-        brief_now: fn -> Agent.get(ctx.moment, & &1) end
-      )
+    caller = %{
+      scope: mac,
+      task_id: session["task_id"],
+      turn_id: "turn_pears",
+      agent: "codex",
+      over: false
+    }
 
-    {scope, read, source} = paired(%{ctx | opts: opts})
+    add = %{"action" => "add", "text" => "Weigh the pears"}
+
+    assert {said, false} = SessionTools.call(caller, "project_backlog", add)
+
+    assert said =~ "Weigh the pears"
+    assert {:ok, %{"list" => %{"open" => 1}}} = CodeProjects.call(c, "status")
+
+    # Switched off at the home, the Mac owes no recap once its watch knows.
+    assert {:ok, %{"projects" => rows}} =
+             Service.call(c.s, %{c.read | "type" => "coding_projects"})
+
+    row = Enum.find(rows, &(&1["project_id"] == c.project))
+    off = %{"on" => false, "expected_rev" => row["revision"]}
+    assert {:ok, _} = CodeProjects.call(c, "recaps", off)
+    assert {:ok, %{"sessions" => [], "recaps" => false}} = CodeProjects.call(c, "status")
+  end
+
+  # The Mac's folder Checkout, approved from the phone, and the home's watch
+  # over the Mac, as `CodeProjects` takes a project.
+  defp follow_project(ctx) do
+    {scope, read, source} = paired(ctx)
     path = Path.join(ctx.root, "Checkout")
     File.mkdir_p!(Path.join(path, ".git"))
     assert {:ok, %{"folders" => rows}} = Service.call(scope, %{read | "type" => "coding_folders"})
@@ -386,33 +442,25 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
       })
 
     assert {:ok, %{"project_id" => project}} = Service.call(scope, grant)
-    s = %{scope | executor_id: ctx.id, binding_revision: read["binding_revision"]}
+    registry = :"code_project_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    {:ok, _} = Registry.register(registry, {:index, scope.home, scope.owner}, :desktop)
+    opts = Keyword.put(ctx.opts, :registry, registry)
+    start_supervised!({Follow, Keyword.put(opts, :name, nil)})
 
-    c =
-      CodeBriefs.select(%{
-        s: s,
-        store: ctx.target,
-        project: project,
-        now: 1_800_000_000,
-        source: source,
-        dir: path,
-        folder: folder
-      })
-
-    :ok = CodeBriefs.observe(c, 1, "Wait for the March launch.")
-    Agent.update(ctx.moment, &(&1 + 400))
-    assert {:ok, %{calls: 1, saved: 1}} = BriefBatch.run(opts)
-    assert_received {:brief_call, _, _}
-    assert {:ok, %{"rows" => [%{"covered" => 1}]}} = CodeBriefs.call(c, "list")
-    assert {:ok, local} = Repo.coding(:store, server: scope.repo)
-
-    assert {:error, :brief_revoked} =
-             MachineStore.operation({:brief, s, project, 1, {:list, 1_800_000_401, ""}},
-               server: local
-             )
-
-    Agent.update(ctx.e.switch_agent, fn _ -> Switches.only([]) end)
-    assert {:error, _} = CodeBriefs.call(c, "list")
+    %{
+      s: %{scope | opts: opts, executor_id: ctx.id, binding_revision: read["binding_revision"]},
+      read: read,
+      opts: opts,
+      registry: registry,
+      store: ctx.target,
+      source: source,
+      project: project,
+      folder: folder,
+      dir: path,
+      now: 1_800_000_000,
+      clock: ctx.moment
+    }
   end
 
   test "an offline linked computer still has its committed result at home, with no reroute",
@@ -1096,7 +1144,8 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
 
     assert_receive {:sent_to_link, op, actor}, 10_000
     assert op == "cancel" and actor == phone.actor
-    assert_receive {:following, 3, _}, 15_000
+    # The turn's facts for its project's page came right behind its result.
+    assert_receive {:following, 4, _}, 15_000
 
     s = %{phone | executor_id: ctx.id}
     assert {:ok, %{entries: [shown]}} = Repo.coding({:inbox, s, nil, 50}, server: repo)
@@ -1317,7 +1366,8 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     assert_receive {:coding_cursor, ^host, 3}, 15_000
     assert {:ok, %{entries: [result]}} = inbox.()
     assert result.status == "stopped" and result.turn_id == r["turn_id"]
-    assert_receive {:following, 3, _}, 10_000
+    # The turn's facts for its project's page came right behind its result.
+    assert_receive {:following, 4, _}, 10_000
 
     assert {:ok, []} =
              MachineStore.operation({:journal, {:pending, scope.home}}, server: ctx.target)

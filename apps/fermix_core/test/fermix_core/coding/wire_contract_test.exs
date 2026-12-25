@@ -71,13 +71,10 @@ defmodule FermixCore.Coding.WireContractTest do
     "r53" => "coding_spec_files_result",
     "r54" => "coding_spec_read_result",
     "r55" => "coding_approve_spec_result",
-    "r57" => "coding_brief_options_result",
-    "r58" => "coding_brief_select_result",
-    "r59" => "coding_brief_exclude_result",
-    "r60" => "coding_brief_list_result",
-    "r61" => "coding_brief_correct_result",
-    "r62" => "coding_brief_forget_result",
-    "r63" => "coding_brief_backfill_result",
+    "r57" => "coding_project_item_result",
+    "r58" => "coding_project_status_result",
+    "r59" => "coding_project_list_result",
+    "r60" => "coding_project_recaps_result",
     "r64" => "coding_inbox_result",
     "r65" => "coding_notify_result",
     "r66" => "coding_configuration_result",
@@ -103,7 +100,7 @@ defmodule FermixCore.Coding.WireContractTest do
   # The server frames the contract names after their type, and the replies
   # whose schema is not named after their request.
   @frame_defs ~w(coding_hello coding_changed coding_error coding_rows coding_notice
-                 coding_inbox_changed coding_options_changed coding_targets)
+                 coding_inbox_changed coding_options_changed coding_project_changed coding_targets)
   @reply_defs %{
     "coding_decision" => "coding_decision_card",
     "coding_destination" => "coding_grant_result",
@@ -182,7 +179,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 84
+    assert length(replies) == 82
 
     for frame <- replies do
       case frame do
@@ -815,14 +812,13 @@ defmodule FermixCore.Coding.WireRepliesTest do
   alias FermixCore.Coding.Executor.Login
   alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Executor.WorkerManager
-  alias FermixCore.Coding.Home.BriefBatch
   alias FermixCore.Coding.Home.Service
+  alias FermixCore.Coding.Home.Sync
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Requests
   alias FermixCore.CommandRunner
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
-  alias FermixTestSupport.CodeBriefs
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.WireSchema
@@ -848,9 +844,9 @@ defmodule FermixCore.Coding.WireRepliesTest do
   # names them with fictitious values, so each is compared by where it
   # recurs, never by its value.
   @minted ~w(action_window blob_id change_cursor choice_id closed confirmation_id decision_id
-             digest executor_id expires_at field_id file_id folder_id forgotten id item_id login_id
+             digest executor_id expires_at field_id file_id folder_id forgotten id item_id list_id login_id
              next_cursor notice_id permission_ids policy_revision project_id projects_rev removed
-             route_id selected selected_permission_id spec_id task_id thread_id turn_id turn_ref
+             row_id selected selected_permission_id spec_id task_id thread_id turn_id turn_ref
              upload_id)
 
   defmodule Transcriber do
@@ -918,7 +914,10 @@ defmodule FermixCore.Coding.WireRepliesTest do
     ledger = SafeRm.make_tmp_dir!("coding-wire-replies-store")
     on_exit(fn -> SafeRm.rm_rf!(ledger) end)
     db = MachineStore.path(ledger)
-    store = start_supervised!({MachineStore, name: nil, path: db, open?: true})
+    # The computer's clock, which a test sets where it reads it.
+    clock = start_supervised!({Agent, fn -> nil end})
+    now = fn -> Agent.get(clock, & &1) || System.os_time(:second) end
+    store = start_supervised!({MachineStore, name: nil, path: db, open?: true, clock: now})
     database = Path.join(private, "home.db")
 
     repo =
@@ -976,7 +975,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
     continued = send!(s, request(s, "continue", %{"expected_rev" => 0}))
     {:ok, _} = Registry.register(opts[:registry], {:index, s.home, s.owner}, s.device)
     checkout(project)
-    %{s: s, hello: hello, continued: continued, project: project, db: db}
+    %{s: s, hello: hello, continued: continued, project: project, db: db, clock: clock}
   end
 
   defp errors(value, name), do: WireSchema.errors(value, WireSchema.ref(name), @schema)
@@ -1022,9 +1021,8 @@ defmodule FermixCore.Coding.WireRepliesTest do
   defp minted(list, acc) when is_list(list), do: Enum.reduce(list, acc, &minted/2)
   defp minted(_scalar, acc), do: acc
 
-  # Three names are a handle in one reply and a plain value in another: an
-  # options reply's `selected` choices, the `forgotten` of a brief and the
-  # `removed` rows of a list.
+  # Two names are a handle in one reply and a plain value in another: an
+  # options reply's `selected` choices and the `removed` rows of a list.
   defp handle?([first | _]), do: handle?(first)
   defp handle?(value), do: not is_map(value) and not is_boolean(value)
 
@@ -2036,67 +2034,47 @@ defmodule FermixCore.Coding.WireRepliesTest do
     exact(twice(ctx.s, "approve_spec", approve), "coding_approve_spec_result", "r55")
   end
 
-  # A home that shares one project's briefs with one model, its clock and
-  # its model this test's own.
-  defp briefed(s) do
-    route = fn url ->
-      {%{provider: :openai, model: "orchard-brief", auth_mode: :api_key, base_url: url},
-       [recipient: self()]}
-    end
-
-    routes = [route.("https://models.example.test/v1")]
-
-    opts = [
-      brief_enabled?: fn -> true end,
-      brief_now: fn -> 1_797_400_000 end,
-      brief_routes: fn -> {:ok, routes} end,
-      brief_adapter: CodeBriefs
-    ]
-
-    # A model whose address names no scheme has no host to show.
-    bare = fn -> {:ok, routes ++ [route.("models.example.test/v1")]} end
-    {%{s | opts: Keyword.merge(s.opts, opts)}, bare}
-  end
-
-  test "a project's briefs, from the choice of a model to forgetting one, hold to their schemas and goldens",
+  # Two sessions of one project worked since it keeps recaps. One went quiet
+  # and its agent answered; the other has yet to be asked.
+  test "a project's page, an item, its list and its switch hold to their schemas and goldens",
        ctx do
-    {s, bare} = briefed(ctx.s)
+    s = ctx.s
     {folder, _, %{"project_id" => project}} = granted(s)
-    at = %{"project_id" => project}
-    first = call(s, "brief_options", at)
-    assert %{"enabled" => false, "selected" => nil, "revision" => 0, "routes" => [route]} = first
-    unnamed = call(%{s | opts: Keyword.put(s.opts, :brief_routes, bare)}, "brief_options", at)
-    assert [%{"host" => "models.example.test"}, %{"host" => nil}] = unnamed["routes"]
+    at = %{"project_id" => project, "expected_rev" => 1}
+    set = fn second -> Agent.update(ctx.clock, fn _ -> second end) end
+    recaps = &MachineStore.operation({:recaps, &1}, server: s.store)
 
-    select = Map.merge(at, %{"route_id" => route["route_id"], "expected_rev" => 0})
-    exact(twice(s, "brief_select", select), "coding_brief_select_result", "r58")
-    exact(call(s, "brief_options", at), "coding_brief_options_result", "r57")
-    found(ctx, folder, [%{native_id: "terminal-1", title: "Count the pears by Friday."}])
+    set.(1_797_400_000)
+    assert :ok = Sync.keep(s)
+    first = %{native_id: "terminal-1", title: "Count the pears", updated_at: 1_797_400_100}
+    second = %{native_id: "terminal-2", title: "Name the crates", updated_at: 1_797_400_200}
+    found(ctx, folder, [first, second])
+    set.(1_797_400_400)
+    assert {:ok, [%{native_id: "terminal-1"} = job]} = recaps.({:claim, 5})
 
-    # Its brief waits for the quiet that starts a summary, then is written.
-    assert %{"rows" => [%{"status" => "pending", "updated_at" => nil}]} =
-             call(s, "brief_list", at)
+    answer = %{
+      text: "The pears are counted, and the totals agree with the ledger.",
+      next_step: "Weigh the last two crates.",
+      branch: "harvest",
+      outcome: "completed"
+    }
 
-    later = Keyword.put(s.opts, :brief_now, fn -> 1_797_400_600 end)
-    assert {:ok, %{calls: 1, saved: 1}} = BriefBatch.run(later)
-    s = %{s | opts: later}
-    listed = exact(call(s, "brief_list", at), "coding_brief_list_result", "r60")
+    assert {:ok, :told} = recaps.({:answered, job, answer})
+    assert {:ok, _} = Sync.flush(s, server: s.repo)
 
-    assert [%{"status" => "current", "facts" => [_, _], "task_id" => task} = brief] =
-             listed["rows"]
+    item = twice(s, "project_item", Map.put(at, "text", "Weigh the last two crates."))
+    exact(item, "coding_project_item_result", "r57")
+    page = call(s, "project_status", %{"project_id" => project})
+    exact(page, "coding_project_status_result", "r58")
+    refute errors(put_in(page["list"]["title"], ""), "coding_project_status_result") == []
 
-    named = Map.merge(at, %{"task_id" => task, "expected_rev" => brief["revision"]})
-    correct = Map.put(named, "text", "Pick the pears in October.")
-    corrected = twice(s, "brief_correct", correct)
-    exact(corrected, "coding_brief_correct_result", "r61")
-    forget = %{named | "expected_rev" => corrected["revision"]}
-    exact(twice(s, "brief_forget", forget), "coding_brief_forget_result", "r62")
+    none = Map.put(at, "list_id", nil)
+    exact(twice(s, "project_list", none), "coding_project_list_result", "r59")
+    off = Map.merge(at, %{"on" => false, "expected_rev" => 2})
+    exact(twice(s, "project_recaps", off), "coding_project_recaps_result", "r60")
 
-    [%{"revision" => rev}] = call(s, "list", %{})["rows"]
-    again = %{named | "expected_rev" => rev}
-    exact(twice(s, "brief_backfill", again), "coding_brief_backfill_result", "r63")
-    exclude = Map.put(at, "expected_rev", 1)
-    exact(twice(s, "brief_exclude", exclude), "coding_brief_exclude_result", "r59")
+    assert %{"recaps" => false, "list" => nil, "sessions" => []} =
+             call(s, "project_status", %{"project_id" => project})
   end
 
   # A turn running in a terminal, in a profile of this test's own: Fermix

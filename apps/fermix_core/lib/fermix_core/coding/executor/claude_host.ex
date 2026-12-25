@@ -1,8 +1,9 @@
 defmodule FermixCore.Coding.Executor.ClaudeHost do
   @moduledoc """
   Ask Claude Code which account model choices and native mode apply on
-  the executor, and name a session in Claude Code itself. Neither the
-  sessionless capability probe nor a rename sends a user message.
+  the executor, name a session in Claude Code itself, and ask a copy of one
+  for its recap. Neither the sessionless capability probe nor a rename sends
+  a user message.
   """
   alias FermixCoding.Claude
   alias FermixCoding.Driver
@@ -91,6 +92,79 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
       end
     end
   end
+
+  # A copy of a session, asked and dropped: its own settings let nothing of the
+  # owner's act for it, and any tool it asked for would be refused.
+  @copy ~w(-p --verbose --input-format stream-json --output-format stream-json
+           --permission-prompt-tool stdio --permission-prompts host --permission-mode manual
+           --fork-session --no-session-persistence --strict-mcp-config)
+  @copied %{crossSessionInbound: "refuse", disableAllHooks: true}
+  @recap_ms 90_000
+  # What `/recap` answers in place of one, once it asked its model.
+  @no_recap ["Recap cancelled.", "Couldn't generate a recap."]
+
+  @doc """
+  The recap Claude Code makes of a whole session by its own `/recap`, asked in
+  a copy it neither saves nor shows. The copy keeps the session's own model.
+
+  Claude Code answers `/recap` itself and calls that a success whether or not
+  there was one, so an answer counts only when its model was asked for it: the
+  result then names that model's tokens.
+  """
+  @spec recap(map(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def recap(%{native_id: id, cwd: cwd}, exe, opts)
+      when is_binary(id) and is_binary(cwd) and is_binary(exe) and is_list(opts) do
+    worker = Keyword.get(opts, :worker, WorkerManager)
+    wait = Keyword.get(opts, :answer_ms, @recap_ms)
+    argv = @copy ++ ["--resume", id, "--settings", Jason.encode!(@copied)]
+
+    with {:ok, spec} <- Native.setup("claude", exe, argv, opts),
+         limits = %{max_output_bytes: 8_388_608, timeout_ms: wait + @reply_ms + 5_000},
+         session = Map.merge(spec, Map.merge(limits, %{cwd: cwd, mode: "account"})),
+         {:ok, stream} <- WorkerManager.start(session, worker) do
+      mon = Process.monitor(stream.host)
+
+      try do
+        recapped(%{stream: stream, monitor: mon, rest: ""}, wait)
+      after
+        Native.close(stream, mon)
+      end
+    end
+  end
+
+  defp recapped(conn, wait) do
+    ask = %{type: "user", message: %{role: "user", content: "/recap"}}
+
+    with {:ok, _, conn} <- request(conn, "initialize"),
+         :ok <- WorkerManager.input(conn.stream, Jason.encode!(ask) <> "\n"),
+         {:ok, result, _} <- Probe.next(conn, &recap_result/1, wait),
+         do: said(result)
+  end
+
+  defp recap_result(%{"type" => "result"} = result), do: {:done, result}
+  defp recap_result(%{"type" => "control_request"}), do: {:error, :unavailable}
+  defp recap_result(_), do: :skip
+
+  defp said(%{"subtype" => "success", "is_error" => false, "result" => text} = result)
+       when is_binary(text) do
+    tokens = spent(result["modelUsage"])
+
+    if tokens.output > 0 and not String.starts_with?(text, @no_recap),
+      do: {:ok, %{text: text, next_step: nil, tokens: tokens}},
+      else: {:error, :empty_recap}
+  end
+
+  defp said(_result), do: {:error, :recap_failed}
+
+  defp spent(%{} = models) do
+    used = Map.values(models)
+    sum = fn key -> used |> Enum.map(&(&1[key] || 0)) |> Enum.sum() end
+    cached = sum.("cacheReadInputTokens")
+    input = sum.("inputTokens") + sum.("cacheCreationInputTokens") + cached
+    %{input: input, cached: cached, output: sum.("outputTokens")}
+  end
+
+  defp spent(_none), do: %{input: 0, cached: 0, output: 0}
 
   defp named(conn, title) do
     with {:ok, _, next} <- step("initialize", request(conn, "initialize")),

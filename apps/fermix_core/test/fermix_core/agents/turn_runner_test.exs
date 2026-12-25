@@ -13,8 +13,6 @@ defmodule FermixCore.Agents.TurnRunnerTest do
   alias FermixCore.Capabilities.Capability
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
   alias FermixCore.Checklists.Registry, as: ChecklistRegistry
-  alias FermixCore.Coding.Home.BriefBatch
-  alias FermixCore.Coding.Home.BriefRecall
   alias FermixCore.ComputerHistory.Gate.Snapshot
   alias FermixCore.ComputerHistory.Taint
   alias FermixCore.ComputerUse.Safety
@@ -546,26 +544,27 @@ defmodule FermixCore.Agents.TurnRunnerTest do
     :ok
   end
 
-  # Plays `:script`, one argument-less tool call per step (a project lookup by
-  # default), then answers `:reply`, telling the test what its first step was
-  # offered and what each later step was handed.
-  defmodule BriefLookupAdapter do
-    def chat(messages, tools, opts) do
-      send(opts[:test_pid], {:offered_briefs, messages, Enum.map(tools, & &1.name)})
-      step(Keyword.get(opts, :script, ["coding_brief"]), opts)
+  # Plays `:script`, one `{tool, arguments}` call per step, then replies
+  # `:reply`, telling the test what each step was handed.
+  defmodule ScriptedToolsAdapter do
+    def chat(_messages, tools, opts) do
+      send(opts[:test_pid], {:offered, Enum.map(tools, & &1.name)})
+      step(Keyword.fetch!(opts, :script), opts)
     end
 
     def continue(%{script: rest}, results, opts) do
-      send(opts[:test_pid], {:brief_answer, results, opts})
+      send(opts[:test_pid], {:tool_answer, results})
       step(rest, opts)
     end
 
     def supports_streaming?, do: false
 
-    defp step([name | rest], _opts),
-      do: reply("", [%{id: name, call_id: name, name: name, arguments: "{}"}], rest)
+    defp step([{name, args} | rest], _opts) do
+      id = "call_#{length(rest)}"
+      reply("", [%{id: id, call_id: id, name: name, arguments: Jason.encode!(args)}], rest)
+    end
 
-    defp step([], opts), do: reply(Keyword.get(opts, :reply, "Derived private answer"), [], [])
+    defp step([], opts), do: reply(Keyword.fetch!(opts, :reply), [], [])
 
     defp reply(content, calls, rest) do
       {:ok,
@@ -579,33 +578,23 @@ defmodule FermixCore.Agents.TurnRunnerTest do
     end
   end
 
-  # An action tool standing in for a reminder: it tells the test it ran.
-  def remind(_args, _context, test_pid) do
-    send(test_pid, {:reminded, self()})
-    {:ok, %{success: true, output: "Reminder saved.", error: nil}}
-  end
-
-  describe "project briefs in a real personal turn" do
+  # M125: what a project's sessions said of their work is outside content, so
+  # the turn that read it may still add to the project's list and tick there,
+  # and changes nothing else of the owner's until their next message.
+  describe "the coding projects in a real private turn" do
+    alias FermixCore.Tools.ChecklistEdit
     alias FermixCore.Tools.CodingBrief
-    alias FermixTestSupport.CodeBriefs
+    alias FermixTestSupport.CodeProjects
     alias FermixTestSupport.TelemetryCapture
 
     setup do
-      set_capture_content(true)
-      c = CodeBriefs.start!() |> CodeBriefs.select()
-      CodeBriefs.observe(c, 1)
-      assert {:ok, %{saved: 1}} = BriefBatch.run(CodeBriefs.at(c, 500))
-      registry_name = :"brief_reg_#{System.unique_integer([:positive])}"
+      c = CodeProjects.start!()
+      CodeProjects.recap(c, 1, "The pears are counted.", next_step: "Weigh them.")
+      registry_name = :"projects_reg_#{System.unique_integer([:positive])}"
       start_supervised!({CapabilityRegistry, name: registry_name}, id: registry_name)
-      store = start_voice_store()
-      capability = Builtin.from_tool_module(CodingBrief)
+      tools = Enum.map([CodingBrief, ChecklistEdit], &Builtin.from_tool_module/1)
       runtime = runtime_context()
-
-      profile =
-        Map.merge(runtime.operator_profile, %{
-          capabilities: [capability],
-          dispatchable: [capability]
-        })
+      profile = Map.merge(runtime.operator_profile, %{capabilities: tools, dispatchable: tools})
 
       runtime = %{
         runtime
@@ -618,11 +607,10 @@ defmodule FermixCore.Agents.TurnRunnerTest do
           adapter: nil,
           adapter_opts: [],
           capability_registry: registry_name,
-          conversation_store: store,
+          conversation_store: start_voice_store(),
           memory_repo: c.s.repo,
           runtime_context: runtime,
-          brief_opts: c.opts,
-          ordered_routes: [{c.key, [adapter: CaptureTurnAdapter, test_pid: self()]}]
+          ordered_routes: []
         )
 
       msg = %{
@@ -635,132 +623,65 @@ defmodule FermixCore.Agents.TurnRunnerTest do
         metadata: %{mobile_request_type: "msg"}
       }
 
-      TelemetryCapture.attach([[:fermix, :agent, :message], [:fermix, :tool, :exec]], :emitter)
-      %{fixture: c, state: state, msg: msg}
+      TelemetryCapture.attach([[:fermix, :tool, :exec]], :emitter)
+      %{repo: c.s.repo, state: state, msg: msg}
     end
 
-    test "a summary the lookup read never enters replay, compaction, memory review or content traces",
-         ctx do
-      %{msg: msg} = ctx
-      c = ctx.fixture
-      route = [adapter: BriefLookupAdapter, test_pid: self()]
-      state = %{ctx.state | ordered_routes: [{c.key, route}]}
-
-      assert {:ok, "Derived private answer", %{private_brief: true} = ran} =
-               TurnRunner.run(msg, state, fn _ -> :ok end)
-
-      assert_receive {:brief_answer, results, opts}
-      assert inspect(results) =~ "Delay the rollout."
-      assert opts[:agent] == "code_brief_reply"
-      assert_receive {:telemetry, [:fermix, :agent, :message], _, event}
-      refute Map.has_key?(event, :output)
-      assert :ok = TurnRunner.commit(msg, state, "Derived private answer", ran)
-
-      history =
-        ConversationStore.get_history(ConversationKey.from(msg), server: state.conversation_store)
-
-      assert List.last(history).content == BriefRecall.marker()
-      refute inspect(history) =~ "Derived private"
-      assert {:ok, _} = CodeBriefs.call(ctx.fixture, "exclude", %{"expected_rev" => 1})
-
-      assert {:ok, _, later} =
-               TurnRunner.run(%{msg | content: "What about dinner?"}, ctx.state, fn _ -> :ok end)
-
-      refute later[:private_brief]
-      assert_receive {:captured_turn, replay, tools, _}
-      assert tools == []
-      refute inspect(replay) =~ "Derived private"
-      refute inspect(replay) =~ "Delay the rollout."
-    end
-
-    test "a tool read in a broader question protects the continuation and answer only after the lookup",
-         ctx do
-      c = ctx.fixture
-
-      state = %{
-        ctx.state
-        | ordered_routes: [{c.key, [adapter: BriefLookupAdapter, test_pid: self()]}]
+    defp scripted(state, script, reply) do
+      key = %{
+        provider: :openai,
+        model: "fixture",
+        auth_mode: :api_key,
+        base_url: "https://test.invalid"
       }
 
-      msg = %{ctx.msg | content: "What should I follow up on in my projects?"}
+      route = [adapter: ScriptedToolsAdapter, test_pid: self(), script: script, reply: reply]
+      %{state | ordered_routes: [{key, route}]}
+    end
 
-      assert {:ok, "Derived private answer", %{private_brief: true}} =
-               TurnRunner.run(msg, state, fn _ -> :ok end)
+    test "a project's recap reaches the model as outside content", ctx do
+      reply = "Codex counted the pears; weighing them is next."
+      state = scripted(ctx.state, [{"coding_brief", %{"project" => "checkout"}}], reply)
 
-      assert_receive {:offered_briefs, prompt, ["coding_brief"]}
-      refute inspect(prompt) =~ "Delay the rollout."
-      assert_receive {:brief_answer, results, opts}
-      assert inspect(results) =~ "Delay the rollout."
-      assert opts[:agent] == "code_brief_reply"
+      assert {:ok, ^reply, _ran} = TurnRunner.run(ctx.msg, state, fn _ -> :ok end)
+      assert_receive {:offered, offered}
+      assert "coding_brief" in offered
+      assert_receive {:tool_answer, results}
+      text = inspect(results)
+      assert text =~ "The pears are counted." and text =~ "Weigh them."
+      assert text =~ "<untrusted_tool_result source="
 
       assert_receive {:telemetry, [:fermix, :tool, :exec], _,
-                      %{tool: "coding_brief", success: true} = event}
-
-      refute inspect(event) =~ "rollout"
-      refute_received {:telemetry, [:fermix, :tool, :exec], _, %{tool: "coding_brief"}}
+                      %{tool: "coding_brief", success: true}}
     end
 
-    test "an action request that names a shared project keeps its tools and an ordinary reply",
-         ctx do
-      state = with_reminder(ctx, ["remind_owner"], "I will remind you on Friday.")
-      msg = %{ctx.msg | content: "Remind me Friday to review the Checkout build."}
+    test "a turn that read the projects adds and ticks, and any other change waits", ctx do
+      edit = fn ops ->
+        {"checklist_edit", %{"changes" => [%{"list" => "Checkout", "ops" => ops}]}}
+      end
 
-      assert {:ok, "I will remind you on Friday.", ran} =
-               TurnRunner.run(msg, state, fn _ -> :ok end)
+      script = [
+        {"coding_brief", %{"project" => "Checkout"}},
+        edit.([%{"op" => "add", "text" => "Weigh the pears"}]),
+        edit.([%{"op" => "check", "n" => 1}]),
+        edit.([%{"op" => "rename", "text" => "Orchard"}])
+      ]
 
-      refute ran[:private_brief]
-      assert_receive {:offered_briefs, prompt, offered}
-      assert "remind_owner" in offered and "coding_brief" in offered
-      refute inspect(prompt) =~ "Delay the rollout."
-      assert_receive {:reminded, _}
-      assert_receive {:brief_answer, results, opts}
-      assert inspect(results) =~ "Reminder saved."
-      refute opts[:agent] == "code_brief_reply"
-    end
+      state = scripted(ctx.state, script, "Added and ticked.")
+      assert {:ok, "Added and ticked.", _ran} = TurnRunner.run(ctx.msg, state, fn _ -> :ok end)
 
-    test "once a turn reads a project summary, every other tool is refused and the answer stays private",
-         ctx do
-      state = with_reminder(ctx, ["coding_brief", "remind_owner"], "Derived private answer")
-      msg = %{ctx.msg | content: "What did we decide for Checkout? Remind me about it on Friday."}
+      assert_receive {:tool_answer, brief}
+      assert inspect(brief) =~ "adding an item to a list named"
+      assert_receive {:tool_answer, _added}
+      assert_receive {:tool_answer, _ticked}
+      assert_receive {:tool_answer, refused}
+      assert inspect(refused) =~ "outside"
 
-      assert {:ok, "Derived private answer", %{private_brief: true}} =
-               TurnRunner.run(msg, state, fn _ -> :ok end)
+      assert {:ok, [%{title: "Checkout", id: id}]} =
+               ChecklistRegistry.device_index(:independent, repo: ctx.repo)
 
-      assert_receive {:brief_answer, read, _}
-      assert inspect(read) =~ "Delay the rollout."
-      assert_receive {:brief_answer, refused, opts}
-      assert inspect(refused) =~ "Private project summaries can only answer a question."
-      assert opts[:agent] == "code_brief_reply"
-      refute Keyword.has_key?(opts, :stream_callback)
-      refute_received {:reminded, _}
-    end
-
-    defp with_reminder(ctx, script, reply) do
-      action =
-        Capability.new(%{
-          name: "remind_owner",
-          description: "Save a reminder for the owner",
-          parameters: %{"type" => "object", "properties" => %{}},
-          kind: :builtin,
-          policy_class: :read_only,
-          executor: {__MODULE__, :remind, [self()]}
-        })
-
-      runtime = ctx.state.runtime_context
-
-      profile =
-        runtime.operator_profile
-        |> Map.update!(:capabilities, &[action | &1])
-        |> Map.update!(:dispatchable, &[action | &1])
-
-      runtime = %{
-        runtime
-        | operator_profile: profile,
-          harness_free_profiles: %{runtime.harness_free_profiles | operator: profile}
-      }
-
-      route = [adapter: BriefLookupAdapter, test_pid: self(), script: script, reply: reply]
-      %{ctx.state | runtime_context: runtime, ordered_routes: [{ctx.fixture.key, route}]}
+      assert {:ok, %{rows: [%{text: "Weigh the pears", done: true}]}} =
+               ChecklistRegistry.device_list(id, false, :independent, repo: ctx.repo)
     end
   end
 

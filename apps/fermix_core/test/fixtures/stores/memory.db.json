@@ -31,7 +31,9 @@
       "made_via": "TEXT NOT NULL",
       "created_at": "TEXT NOT NULL",
       "updated_at": "TEXT NOT NULL",
-      "removed_at": "TEXT"
+      "removed_at": "TEXT",
+      "made_by": "TEXT",
+      "done_by": "TEXT"
     },
     "checklists": {
       "id": "TEXT PRIMARY KEY 1",
@@ -45,24 +47,6 @@
       "created_at": "TEXT NOT NULL",
       "updated_at": "TEXT NOT NULL",
       "removed_at": "TEXT"
-    },
-    "coding_brief_calls": {
-      "id": "TEXT PRIMARY KEY 1",
-      "started": "INTEGER NOT NULL",
-      "input": "INTEGER",
-      "output": "INTEGER"
-    },
-    "coding_brief_projects": {
-      "home": "TEXT NOT NULL PRIMARY KEY 1",
-      "owner": "TEXT NOT NULL PRIMARY KEY 2",
-      "executor_id": "TEXT NOT NULL PRIMARY KEY 3",
-      "project_id": "TEXT NOT NULL PRIMARY KEY 4",
-      "binding_revision": "INTEGER NOT NULL",
-      "generation": "INTEGER NOT NULL",
-      "route_id": "TEXT",
-      "dirty": "INTEGER NOT NULL DEFAULT 1",
-      "checked": "INTEGER NOT NULL DEFAULT 0",
-      "recall_generation": "INTEGER NOT NULL DEFAULT 0"
     },
     "coding_defaults": {
       "home": "TEXT NOT NULL PRIMARY KEY 1",
@@ -160,7 +144,25 @@
       "project_id": "TEXT NOT NULL PRIMARY KEY 3",
       "label": "TEXT NOT NULL",
       "revision": "INTEGER NOT NULL",
-      "destinations": "TEXT NOT NULL"
+      "destinations": "TEXT NOT NULL",
+      "recaps": "INTEGER NOT NULL DEFAULT 1",
+      "list_id": "TEXT"
+    },
+    "coding_recaps": {
+      "home": "TEXT NOT NULL PRIMARY KEY 1",
+      "owner": "TEXT NOT NULL PRIMARY KEY 2",
+      "executor_id": "TEXT NOT NULL PRIMARY KEY 3",
+      "task_id": "TEXT NOT NULL PRIMARY KEY 4",
+      "project_id": "TEXT NOT NULL",
+      "title": "TEXT NOT NULL",
+      "agent": "TEXT NOT NULL",
+      "branch": "TEXT",
+      "turn_at": "INTEGER NOT NULL",
+      "outcome": "TEXT",
+      "text": "TEXT",
+      "next_step": "TEXT",
+      "made_at": "INTEGER",
+      "covers": "INTEGER"
     },
     "coding_routes": {
       "home": "TEXT NOT NULL PRIMARY KEY 1",

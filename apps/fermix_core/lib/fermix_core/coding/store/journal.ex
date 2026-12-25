@@ -1,8 +1,8 @@
 defmodule FermixCore.Coding.Store.Journal do
   @moduledoc """
   Transactional change log for the execution computer. The primary commits
-  each contiguous change before acknowledging it. Only the receipt and
-  outcome cross this path. A dropped acknowledgement cannot relaunch a CLI.
+  each contiguous change before acknowledging it. Only the receipt, the
+  outcome and a session's recap cross this path. A dropped acknowledgement cannot relaunch a CLI.
   The home drains it through `Coding.Home.Sync`.
   """
   alias FermixCore.Coding.Protocol
@@ -11,17 +11,21 @@ defmodule FermixCore.Coding.Store.Journal do
 
   @page 100
   @account Protocol.account_failures()
-  @keys ~w(home seq event_id owner kind task_id turn_id subject revision outcome agent at)a
+  @keys ~w(home seq event_id owner kind task_id turn_id subject revision outcome agent at recap)a
   @columns Enum.join(@keys, ",")
 
   @doc """
   Record `change` as the next one its home is told. `agent` and `at` are the
   session's agent and when its turn ended, its question was asked or its
   sign-in was found missing, and nil for a change that only withdraws.
+  `recap` is JSON a `recap` change carries (`Store.Recaps`), and no other.
   """
   @spec append(term(), map()) :: {:ok, map()} | {:error, term()}
   def append(conn, %{home: home, kind: kind} = change)
-      when is_binary(home) and kind in ~w(result request resolved forgotten login login_cleared) do
+      when is_binary(home) and
+             kind in ~w(result request resolved forgotten login login_cleared recap) do
+    change = Map.put_new(change, :recap, nil)
+
     sql = """
     INSERT INTO coding_offsets(home,last_seq) VALUES(?,1)
     ON CONFLICT(home) DO UPDATE SET last_seq=last_seq+1 RETURNING last_seq
@@ -57,8 +61,8 @@ defmodule FermixCore.Coding.Store.Journal do
 
   defp save(conn, event) do
     sql = """
-    INSERT INTO coding_changes(home,seq,event_id,owner,kind,task_id,turn_id,subject,revision,outcome,agent,at,created_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,unixepoch())
+    INSERT INTO coding_changes(home,seq,event_id,owner,kind,task_id,turn_id,subject,revision,outcome,agent,at,recap,created_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,unixepoch())
     """
 
     params = [
@@ -73,7 +77,8 @@ defmodule FermixCore.Coding.Store.Journal do
       event.revision,
       event.outcome,
       event.agent,
-      event.at
+      event.at,
+      event.recap
     ]
 
     with :ok <- DB.execute(conn, sql, params), do: {:ok, event}

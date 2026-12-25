@@ -3031,10 +3031,9 @@ On management 2 a client that negotiated Code can include `coding_v: 1` in
 This `coding_v`, here and in every management method, is this protocol's own
 number: the Code connection counts its revisions apart.
 The original keys still name chat delegation and the preferred agent.
-The machine section also exposes `harness_code_briefs`. It allows summaries
-only for projects selected separately. Omit the revision to keep the
-released controls and preserve any existing project choices. This setting
-does not grant a chat, job or companion access to coding sessions.
+Omit the revision to keep the released controls. No setting here is about a
+project's recaps: each project keeps them, or does not, on its own page in
+Code (`priv/companion/PROTOCOL.md`, "Project status").
 
 For a local coding operation the existing `restart_hold` object uses
 `computer_work` and a positive `wait_s` until the last writer settles.

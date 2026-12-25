@@ -259,7 +259,8 @@ repair forward.
 
 The mechanism ships in a release of its own, cut from `dev`, before any release
 that raises a floor or adds a settings key. Code (M61) does both: it adds
-`code_briefs` and `coding` (settings generation 2) and moves the one-shot runs
+`coding`, and `code_briefs`, which it has retired since (settings generation 2),
+and moves the one-shot runs
 into the machine ledger (`coding.db` floor 2). Rolling back below the first
 floor-aware release is not supported.
 
@@ -466,8 +467,8 @@ floor-aware, it refuses two keys Code writes, and it cannot safely take over the
 coding ledger Code moved. Rolling back a home that ran Code to `v0.22.1` is not
 supported. If it has to be done: drain as above, set `enabled = false` under
 `[fermix_core.harness]` in `config.toml`, and remove by hand `code_briefs` from
-`[fermix_core.harness]` in `machine.toml` (written only once the owner turned
-project briefs on) and `coding` from `[fermix_core.computer]` in `machine.toml`
+`[fermix_core.harness]` in `machine.toml` (only a `dev` build before project
+status wrote it, and the next save drops it) and `coding` from `[fermix_core.computer]` in `machine.toml`
 (written by every save of this computer's switches), or `v0.22.1` refuses to start.
 Leave coding off on `v0.22.1`.
 

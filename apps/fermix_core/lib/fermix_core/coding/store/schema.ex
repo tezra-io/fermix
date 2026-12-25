@@ -552,6 +552,39 @@ defmodule FermixCore.Coding.Store.Schema do
     """
   end
 
+  @doc """
+  The recaps this computer owes its home (`Store.Recaps`), in place of the
+  summaries a model wrote. A row says when a session was last used, how that
+  turn ended and when it is asked (`due`, none when nothing is owed); the
+  words themselves go to the home. `coding_recap_projects` is the home's word
+  on which projects keep recaps here, and since when: a session last used
+  before that is never asked, so an update asks for no old one. A change the
+  home is told carries a recap's fields as JSON, and its ID follows them
+  (`Store.Journal.identify/1`).
+  """
+  @spec recaps() :: String.t()
+  def recaps do
+    """
+    DROP TRIGGER IF EXISTS coding_brief_erase;
+    DROP TRIGGER IF EXISTS coding_brief_membership;
+    DROP TRIGGER IF EXISTS coding_brief_access;
+    DROP TRIGGER IF EXISTS coding_brief_source;
+    DROP TABLE coding_briefs;
+    DROP TABLE coding_brief_jobs;
+    DROP TABLE coding_brief_grants;
+    CREATE TABLE coding_recap_projects (
+      home TEXT NOT NULL, owner TEXT NOT NULL, project_id TEXT NOT NULL, since INTEGER NOT NULL,
+      PRIMARY KEY(home,owner,project_id)
+    );
+    CREATE TABLE coding_recaps (
+      task_id TEXT PRIMARY KEY REFERENCES coding_tasks ON DELETE CASCADE,
+      turn_at INTEGER NOT NULL, outcome TEXT, due INTEGER, attempts INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX coding_recaps_due ON coding_recaps(due) WHERE due IS NOT NULL;
+    ALTER TABLE coding_changes ADD COLUMN recap TEXT;
+    """
+  end
+
   @spec login_status() :: String.t()
   def login_status do
     """
@@ -912,6 +945,48 @@ defmodule FermixCore.Coding.Store.Schema do
     """
   end
 
+  @spec project_status_columns() :: map()
+  def project_status_columns do
+    prior = ~w(home owner project_id label revision destinations)
+    %{before: prior, after: prior ++ ~w(recaps list_id), sql: project_status()}
+  end
+
+  @doc """
+  What a project knows of its sessions: the recap each one gave, whether the
+  project keeps them (`recaps`), and the owner's list its open work is on
+  (`list_id`). A session's recap goes with its project, with the switch, and
+  with the project's last folder on that computer. The summaries a model
+  wrote and what let it write them are gone.
+  """
+  @spec project_status() :: String.t()
+  def project_status do
+    """
+    DROP TRIGGER coding_brief_remove;
+    DROP TRIGGER coding_brief_destinations;
+    DROP TRIGGER coding_invalidate_recall;
+    DROP TABLE coding_brief_projects;
+    DROP TABLE coding_brief_calls;
+    ALTER TABLE coding_projects ADD COLUMN recaps INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE coding_projects ADD COLUMN list_id TEXT;
+    CREATE TABLE coding_recaps (
+      home TEXT NOT NULL, owner TEXT NOT NULL, executor_id TEXT NOT NULL, task_id TEXT NOT NULL,
+      project_id TEXT NOT NULL, title TEXT NOT NULL, agent TEXT NOT NULL, branch TEXT,
+      turn_at INTEGER NOT NULL, outcome TEXT, text TEXT, next_step TEXT,
+      made_at INTEGER, covers INTEGER, PRIMARY KEY(home,owner,executor_id,task_id)
+    );
+    CREATE INDEX coding_recaps_by_project ON coding_recaps(home,owner,project_id,turn_at DESC);
+    CREATE TRIGGER coding_recaps_removed AFTER DELETE ON coding_projects BEGIN
+      DELETE FROM coding_recaps
+        WHERE home=old.home AND owner=old.owner AND project_id=old.project_id;
+    END;
+    CREATE TRIGGER coding_recaps_kept AFTER UPDATE OF recaps,destinations ON coding_projects BEGIN
+      DELETE FROM coding_recaps WHERE home=new.home AND owner=new.owner
+        AND project_id=new.project_id AND (new.recaps=0 OR executor_id NOT IN
+          (SELECT json_extract(value,'$.executor_id') FROM json_each(new.destinations)));
+    END;
+    """
+  end
+
   @doc """
   The agent and the time each change of a session carries home. A change
   that still waits for its home gets both from its session, its turn, its
@@ -1028,7 +1103,8 @@ defmodule FermixCore.Coding.Store.Schema do
     prior =
       ~w(home owner executor_id project_id binding_revision generation route_id dirty checked)
 
-    %{before: prior, after: prior ++ ["recall_generation"], sql: recall()}
+    # `project_status/0` drops the table.
+    %{before: prior, after: prior ++ ["recall_generation"], later: [[]], sql: recall()}
   end
 
   @spec recall() :: String.t()

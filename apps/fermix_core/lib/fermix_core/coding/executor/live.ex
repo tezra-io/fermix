@@ -12,9 +12,7 @@ defmodule FermixCore.Coding.Executor.Live do
   use GenServer, restart: :temporary
   require Logger
   alias FermixCoding.Items
-  alias FermixCoding.SessionMessage
   alias FermixCoding.Wire
-  alias FermixCore.Coding.BriefEvidence
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.AgentFacts
@@ -298,7 +296,6 @@ defmodule FermixCore.Coding.Executor.Live do
       claim: nil,
       launch: nil,
       handshake: nil,
-      brief: %{owner: owner_words(req["text"]), started: System.system_time(:second)},
       stream: nil,
       watch: nil,
       positions: %{},
@@ -338,11 +335,6 @@ defmodule FermixCore.Coding.Executor.Live do
       # saving in the project's settings (`config/2`), in memory only.
       saving: nil
     }
-  end
-
-  # A brief quotes the owner, whose words another session's message is not.
-  defp owner_words(text) do
-    if SessionMessage.read(text) == :error, do: BriefEvidence.excerpt(text)
   end
 
   @impl true
@@ -1133,12 +1125,10 @@ defmodule FermixCore.Coding.Executor.Live do
 
   def terminate(_, _), do: :ok
 
-  defp capture_conclusion(s, %{"kind" => "reply", "phase" => "final", "text" => text}) do
-    replies = Replies.said(s.replies, s.turn_ref, text)
-    %{put_in(s.brief[:agent], BriefEvidence.excerpt(text)) | replies: replies}
-  end
+  defp answered(s, %{"kind" => "reply", "phase" => "final", "text" => text}),
+    do: %{s | replies: Replies.said(s.replies, s.turn_ref, text)}
 
-  defp capture_conclusion(s, _), do: s
+  defp answered(s, _), do: s
 
   # What the agent was sent, as history will show it.
   defp said(text, attached) do
@@ -1152,7 +1142,7 @@ defmodule FermixCore.Coding.Executor.Live do
   defp opened(%{asked: message} = s), do: item(%{s | asked: nil}, message, &Activity.opening/2)
 
   defp item(s, ev, add \\ &Activity.append/2) do
-    s = capture_conclusion(s, ev)
+    s = answered(s, ev)
     tick = s.activity_tick || Process.send_after(self(), :activity, 350)
     ev = if s.turn_ref, do: Map.put(ev, "turn_ref", s.turn_ref), else: ev
     updated = add.(%{s | observed_at: System.system_time(:second)}, ev)
@@ -1386,7 +1376,6 @@ defmodule FermixCore.Coding.Executor.Live do
         failure: Protocol.failure(reason),
         # The provider's words travel only with the failure they explain.
         vendor_message: if(reason == s.reason, do: s.said),
-        brief: s.brief,
         answers: Replies.answers(s.replies),
         unread: s.unread,
         after_config: current

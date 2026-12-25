@@ -147,11 +147,12 @@ defmodule FermixCore.Coding.AnyAccountMigrationTest do
     migrate!(ctx.path)
 
     sql = """
-    SELECT home,owner,kind,task_id,turn_id,subject,revision,outcome,agent,at,event_id
+    SELECT home,owner,kind,task_id,turn_id,subject,revision,outcome,agent,at,recap,event_id
     FROM coding_changes
     """
 
-    assert [[h, o, kind, task, turn, subject, rev, outcome, agent, at, id]] = rows(ctx.path, sql)
+    assert [[h, o, kind, task, turn, subject, rev, outcome, agent, at, recap, id]] =
+             rows(ctx.path, sql)
 
     fields = %{
       home: h,
@@ -163,7 +164,8 @@ defmodule FermixCore.Coding.AnyAccountMigrationTest do
       revision: rev,
       outcome: outcome,
       agent: agent,
-      at: at
+      at: at,
+      recap: recap
     }
 
     assert task == "tb"
@@ -190,7 +192,8 @@ defmodule FermixCore.Coding.AnyAccountMigrationTest do
     assert rows(ctx.path, "SELECT task_id,native_id FROM coding_threads") == [["tb", "native-2"]]
   end
 
-  test "the copy a session drops gives the kept row its filing, its watch and its summary", ctx do
+  test "the copy a session drops gives the kept row its filing and its watch, and no summary is left",
+       ctx do
     :ok =
       raw(ctx.path, """
       #{@pair}
@@ -213,11 +216,8 @@ defmodule FermixCore.Coding.AnyAccountMigrationTest do
 
     assert rows(ctx.path, "SELECT thread_id,notify_turn FROM coding_threads") == [["ha", "ub"]]
 
-    assert rows(ctx.path, "SELECT task_id,project_id,stamp FROM coding_brief_jobs") ==
-             [["ta", "p1", "stamp-b"]]
-
-    assert rows(ctx.path, "SELECT task_id,facts FROM coding_briefs") ==
-             [["ta", ~s({"goal":"Count the plums."})]]
+    # The summaries a model wrote are gone since 33 (M125).
+    assert rows(ctx.path, "SELECT name FROM sqlite_master WHERE name LIKE 'coding_brief%'") == []
 
     assert rows(ctx.path, "PRAGMA foreign_key_check") == []
   end
@@ -454,7 +454,7 @@ defmodule FermixCore.Coding.AnyAccountMigrationTest do
   defp migrate!(path) do
     assert {:ok, conn} = MachineStore.open(path)
     :ok = Sqlite3.close(conn)
-    assert versions(path) == Enum.to_list(1..32)
+    assert versions(path) == Enum.to_list(1..33)
   end
 
   defp raw(path, sql) do
