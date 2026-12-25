@@ -107,9 +107,14 @@ defmodule FermixCore.Transcription.SupportTest do
       opts = [session_id: "private_audio", agent: "live_dictation"]
 
       for reason <- [:aborted, :consumer_down] do
-        assert :ok = Support.emit_stream_call(:openai, "m", opts, {:error, reason}, 5)
+        ended = fn opts -> Support.emit_stream_call(:openai, "m", opts, {:error, reason}, 5) end
+        assert ExUnit.CaptureLog.capture_log(fn -> ended.(opts) end) == ""
         assert_receive {:provider_call, _, %{session_id: "private_audio"} = metadata}
         assert metadata.error_summary =~ to_string(reason)
+
+        # Anyone else's stream has nobody else to say that it was given up.
+        log = ExUnit.CaptureLog.capture_log(fn -> ended.(session_id: "meet-1") end)
+        assert log =~ "provider call failed: :#{reason}"
       end
     end
 

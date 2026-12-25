@@ -216,18 +216,28 @@ defmodule FermixCore.Transcription.OpenAILiveTest do
       assert {:refused, _reason} = failure(line)
     end
 
-    test "any other error is OpenAI's code for it and none of its words" do
-      for event <- [
-            %{type: "error", error: %{code: "insufficient_quota", message: "SECRET"}},
-            %{
-              type: @event <> "failed",
-              item_id: "i",
-              error: %{code: "insufficient_quota", message: "SECRET"}
-            }
-          ] do
+    test "no credit and no access to the model are told apart, as an event or a close" do
+      for {code, kind} <- [{"insufficient_quota", :no_credit}, {"model_not_found", :no_access}] do
         {line, _setup} = open()
-        VendorSocket.says(line, event)
-        assert {:failed, {:protocol_error, "insufficient_quota"}} = failure(line)
+        VendorSocket.says(line, %{type: "error", error: %{code: code, message: "SECRET"}})
+        assert {^kind, {^kind, ^code}} = failure(line)
+
+        {line, _setup} = open()
+        VendorSocket.hangs_up(line, %{reason: {:remote, 3000, "invalid_request_error." <> code}})
+        assert {^kind, {^kind, ^code}} = failure(line)
+      end
+    end
+
+    test "any other error is OpenAI's code for it and none of its words" do
+      for {error, said} <- [
+            {%{code: "rate_limit_exceeded", message: "SECRET"}, "rate_limit_exceeded"},
+            {%{type: "server_error", message: "SECRET"}, "server_error"},
+            {%{code: "SECRET words, not a code", message: "SECRET"}, "error"}
+          ],
+          type <- ["error", @event <> "failed"] do
+        {line, _setup} = open()
+        VendorSocket.says(line, %{type: type, item_id: "i", error: error})
+        assert {:failed, {:protocol_error, ^said}} = failure(line)
       end
     end
 

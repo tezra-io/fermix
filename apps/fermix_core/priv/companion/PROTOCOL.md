@@ -1700,7 +1700,7 @@ daemon -> companion:  dictation_ended  { dictation_id: "d1", reason: "done" }
   | `done` | After `dictation_finish`, once the last words are in. The only end with no `message`. | |
   | `not_configured` | No provider is chosen, or the one chosen has no key. Nothing was connected. | `voice_settings` |
   | `not_live` | The provider chosen cannot write words as they are spoken (on-device). | `voice_settings` |
-  | `provider_refused` | The provider did not accept the key. | `voice_settings` |
+  | `provider_refused` | The provider did not accept the key, or its account has no credit left or may not use the model. | `voice_settings` |
   | `provider_unreachable` | The provider could not be reached, or the connection to it was lost, or it stopped taking the sound, of which the daemon holds 30 seconds at most. | |
   | `limit` | Ten minutes of sound, whose last words are still sent first; or the text would pass 24,576 bytes, and the last text that fitted stands. | |
   | `busy` | A `dictation_start` while another runs on this connection. That other one goes on. | |
@@ -1715,9 +1715,10 @@ daemon -> companion:  dictation_ended  { dictation_id: "d1", reason: "done" }
 - **The connection.** A dictation is its connection's: at most one at a time
   on each, and it ends when the connection does. It needs nothing of the chat
   but the hello, so a client may open a second connection for dictation alone
-  (it counts toward the 4). On the chat's own connection neither waits for the
-  other: the provider is dealt with apart from the connection, which only
-  passes the sound on and the words back.
+  (it counts toward the 4). On the chat's own connection the chat never
+  waits for the provider, which is dealt with apart from the connection. The
+  connection passes the sound on and the words back in turn with the chat's
+  own lines, so either can wait for a long page to be written.
 - **Another provider.** When the one chosen has no key or cannot dictate, and
   another has a key the daemon could dictate with, the `message` names that
   one. It is an offer: the daemon never switches.

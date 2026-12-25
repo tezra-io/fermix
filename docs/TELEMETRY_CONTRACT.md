@@ -379,7 +379,8 @@ call for the whole stream (`FermixCore.Transcription.open_live/2`), with agent
 `live_dictation` and its own session ID, `live_dictation_<id>`. The same rule
 holds: provider, status and timing are kept, all content is withheld, and a
 failure is a safe category. A dictation somebody cancelled is the error
-`:consumer_down`. The log names the provider and why it ended, never a word.
+`:consumer_down`, and no line is logged for it. The log names the provider, why
+it ended and the provider's code for an error when it gave one, never a word.
 
 Both are headless single provider calls with no bookends, like the
 computer-history summarizer: the provider span creates the session and the

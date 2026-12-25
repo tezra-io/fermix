@@ -422,6 +422,37 @@ defmodule FermixCore.Transcription.DeepgramStreamTest do
       assert inflight_bytes(session) == inflight
     end
 
+    test "the end waits for the audio that is held, and is said once, after it" do
+      {session, socket} = open_session(socket_mod: WedgedWsSocket)
+      window = :binary.copy(<<0>>, @inflight_cap_bytes)
+      held = second_of_audio()
+
+      StreamSession.push_pcm(session, window)
+      assert_receive {:ws_binary, ^socket, ^window}
+      StreamSession.push_pcm(session, held)
+      StreamSession.finish(session)
+      _state = :sys.get_state(session)
+      refute_received {:ws_text, ^socket, _end}
+
+      for bytes <- [@inflight_cap_bytes, @second_bytes],
+          do: send(session, {:transcription_ws, socket, {:sent, bytes}})
+
+      _state = :sys.get_state(session)
+      {:messages, sent} = Process.info(self(), :messages)
+      finish = DeepgramStream.close_frame()
+      assert [{:ws_binary, ^socket, ^held}, {:ws_text, ^socket, ^finish}] = sent
+    end
+
+    test "a close while audio is still held is a cut drain, and never a clean end" do
+      {session, socket} = open_session(socket_mod: WedgedWsSocket)
+      StreamSession.push_pcm(session, :binary.copy(<<0>>, @inflight_cap_bytes))
+      StreamSession.push_pcm(session, second_of_audio())
+      StreamSession.finish(session)
+
+      send(session, {:transcription_ws, socket, {:disconnect, :closed}})
+      assert_receive {:transcript_stream_error, ^session, {:drain_interrupted, :closed}}
+    end
+
     test "finish/1 during a stall still ends the stream on the drain deadline" do
       {session, socket} = open_session(socket_mod: WedgedWsSocket)
 

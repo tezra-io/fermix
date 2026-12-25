@@ -35,6 +35,9 @@ defmodule FermixCore.Transcription.Support do
   # What somebody dictates, in Code or live into a message box, is a draft only
   # they have seen.
   @dictation_agents ["code_dictation", "live_dictation"]
+  # How a stream ends that this side gave up on: it was told to stop, or whoever
+  # it was for is gone.
+  @given_up [:aborted, :consumer_down]
 
   # Cap on the vendor error string folded into a `provider_error` message, so a
   # giant HTML error page never floods a trace.
@@ -145,16 +148,20 @@ defmodule FermixCore.Transcription.Support do
       |> put_error_metadata(safe)
 
     metadata = if private, do: Map.put(metadata, :agent, agent), else: metadata
-    log_failure(provider, model, safe)
+    unless given_up?(private, safe), do: log_failure(provider, model, safe)
     ProviderTelemetry.emit_call(metadata, duration_ms, telemetry_opts(opts, safe))
   end
 
   # The two ways a stream is given up on this side say nothing of the vendor's.
-  defp safe_result({:error, reason} = stopped) when reason in [:aborted, :consumer_down],
-    do: stopped
+  defp safe_result({:error, reason} = stopped) when reason in @given_up, do: stopped
 
   defp safe_result({:error, _vendor}), do: {:error, :dictation_failed}
   defp safe_result(result), do: result
+
+  # A person stops a dictation by typing, or by leaving. That is no failure to
+  # be warned of; a meeting's stream that was given up on is.
+  defp given_up?(private, {:error, reason}), do: private and reason in @given_up
+  defp given_up?(_private, _result), do: false
 
   defp status({:ok, text}) when is_binary(text), do: :ok
   defp status(_error), do: :error

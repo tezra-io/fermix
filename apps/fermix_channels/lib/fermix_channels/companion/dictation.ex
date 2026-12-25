@@ -5,8 +5,9 @@ defmodule FermixChannels.Companion.Dictation do
 
   The connection starts it, passes sound on (`audio/2`) and writes what it is
   sent; everything that has to do with the provider happens here or further
-  out, so neither a slow provider nor a long answer in the chat waits for the
-  other:
+  out, so the chat never waits for a provider. The words do pass through the
+  connection, so they wait while it reads and writes a page of the chat's,
+  which is milliseconds:
 
     * this process decodes the sound, counts it, and joins the words
       (`FermixCore.Transcription.LiveText`). It never waits on anything;
@@ -59,6 +60,37 @@ defmodule FermixChannels.Companion.Dictation do
   @max_audio_bytes 10 * 60 * 32_000
   @silence_ms 15_000
 
+  # What a provider's code for an error looks like, and its words do not.
+  @code ~r/\A[a-z0-9_.]{1,64}\z/
+
+  # A crash report prints what the function that failed was called with, and
+  # `format_status/1` is not asked about that. So the state shows none of it.
+  @derive {Inspect, only: [:id, :provider, :closing]}
+  @enforce_keys [:id, :connection, :connection_ref, :stream_opts, :task_supervisor] ++
+                  [:max_audio_bytes, :silence_ms, :heard]
+  defstruct @enforce_keys ++
+              [
+                provider: nil,
+                # The task that opens the stream, then the stream.
+                opening: nil,
+                session: nil,
+                session_ref: nil,
+                # Sound: what waits for the stream, newest first; what the
+                # stream has not taken yet, what waits included; and all of it.
+                held: [],
+                untaken_bytes: 0,
+                audio_bytes: 0,
+                # Why no more sound is taken, once that is so: what the end
+                # will say.
+                closing: nil,
+                silence: nil,
+                text: "",
+                # Whether the connection still has a text to write, and whether
+                # a newer one waits here for that.
+                writing?: false,
+                unsent?: false
+              ]
+
   @doc """
   Starts dictation `id` for the calling connection.
 
@@ -90,7 +122,7 @@ defmodule FermixChannels.Companion.Dictation do
   def init({connection, id, opts}) do
     Process.flag(:sensitive, true)
 
-    state = %{
+    state = %__MODULE__{
       id: id,
       connection: connection,
       connection_ref: Process.monitor(connection),
@@ -98,25 +130,7 @@ defmodule FermixChannels.Companion.Dictation do
       task_supervisor: Keyword.get(opts, :task_supervisor, FermixCore.TaskSupervisor),
       max_audio_bytes: Keyword.get(opts, :max_audio_bytes, @max_audio_bytes),
       silence_ms: Keyword.get(opts, :silence_ms, @silence_ms),
-      provider: nil,
-      # The task that opens the stream, then the stream.
-      opening: nil,
-      session: nil,
-      session_ref: nil,
-      # Sound: what waits for the stream, newest first; what the stream has not
-      # taken yet, what waits included; and all of it.
-      held: [],
-      untaken_bytes: 0,
-      audio_bytes: 0,
-      # Why no more sound is taken, once that is so: what the end will say.
-      closing: nil,
-      silence: nil,
-      heard: LiveText.new(),
-      text: "",
-      # Whether the connection still has a text to write, and whether a newer
-      # one waits here for that.
-      writing?: false,
-      unsent?: false
+      heard: LiveText.new()
     }
 
     {:ok, state, {:continue, :start}}
@@ -158,7 +172,7 @@ defmodule FermixChannels.Companion.Dictation do
     do: {:noreply, %{state | untaken_bytes: state.untaken_bytes - bytes}}
 
   def handle_info({:transcript_stream_closed, _session, _summary}, state),
-    do: over(state, state.closing, :closed)
+    do: over(state, state.closing || {:failed, state.provider}, :closed)
 
   def handle_info({:transcript_stream_error, _session, reason}, state),
     do: stream_failed(state, reason)
@@ -177,6 +191,8 @@ defmodule FermixChannels.Companion.Dictation do
   def handle_info({:DOWN, ref, :process, _pid, _reason}, state)
       when ref in [state.opening, state.session_ref],
       do: stream_failed(state, :stream_crashed)
+
+  def handle_info(_message, state), do: {:noreply, state}
 
   # A crash report shows nothing that was said.
   @impl true
@@ -299,8 +315,14 @@ defmodule FermixChannels.Companion.Dictation do
   defp stream_failed(state, reason),
     do: over(state, {StreamSession.failure(reason), state.provider}, cause(reason))
 
-  # The kind of a failure alone: what comes with it can be the provider's words.
+  # The kind of a failure, and the provider's code for it when it has one, which
+  # is all that says what is wrong with an account. Never the provider's words.
   defp cause(reason) when is_atom(reason), do: reason
+
+  defp cause({kind, code})
+       when kind in [:refused, :no_credit, :no_access, :protocol_error] and is_binary(code),
+       do: if(code =~ @code, do: "#{kind}: #{code}", else: kind)
+
   defp cause(reason) when is_tuple(reason) and is_atom(elem(reason, 0)), do: elem(reason, 0)
   defp cause(_reason), do: :other
 

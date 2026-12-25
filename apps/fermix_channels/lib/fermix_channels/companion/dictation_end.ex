@@ -16,17 +16,19 @@ defmodule FermixChannels.Companion.DictationEnd do
 
   @typedoc """
   Why a dictation is over. Of the first three, `other` is a provider that could
-  dictate as this home is set up. `:unreachable` never had a connection, `:lost`
-  had one, and `:proxied` may not have one, since the stream cannot go through
-  the network proxy that is set; `:silent` is no sound for too long; `:sound` and `:text` are the two
-  limits.
+  dictate as this home is set up. `:no_credit` and `:no_access` are an account
+  that cannot pay, or may not use the model. `:unreachable` never had a
+  connection, `:lost` had one, and `:proxied` may not have one, since the stream
+  cannot go through the network proxy that is set; `:silent` is no sound for too
+  long; `:sound` and `:text` are the two limits.
   """
   @type why ::
           :done
           | {:no_provider, other :: provider() | nil}
           | {:not_configured, provider(), other :: provider() | nil}
           | {:not_live, other :: provider() | nil}
-          | {:refused | :unreachable | :proxied | :lost | :failed, provider()}
+          | {:refused | :no_credit | :no_access, provider()}
+          | {:unreachable | :proxied | :lost | :failed, provider()}
           | {:limit, :sound | :text}
           | :busy
           | :silent
@@ -73,6 +75,18 @@ defmodule FermixChannels.Companion.DictationEnd do
   defp said({:refused, provider}),
     do:
       {"provider_refused", "#{provider} did not accept the API key. Check it in Voice settings."}
+
+  defp said({:no_credit, provider}),
+    do:
+      {"provider_refused",
+       "#{provider} says this account has no credit left. " <>
+         "Add some with #{provider}, or choose another provider in Voice settings."}
+
+  defp said({:no_access, provider}),
+    do:
+      {"provider_refused",
+       "This #{provider} key cannot use the model dictation needs. " <>
+         "Check it with #{provider}, or choose another provider in Voice settings."}
 
   defp said({:unreachable, provider}),
     do:

@@ -26,7 +26,8 @@ defmodule FermixCore.Transcription.OpenAILive do
   ends the stream, and so does a full buffer.
 
   This is someone's own speech on its way to a message box: neither it nor
-  what OpenAI said is in a log line, a trace or a crash report.
+  what OpenAI said is in a log line, a trace or a crash report. OpenAI's code
+  for an error is not its words, and goes with the reason.
   """
 
   use GenServer
@@ -47,6 +48,14 @@ defmodule FermixCore.Transcription.OpenAILive do
   @min_commit_bytes 4_800
   @max_malformed_frames 5
   @transcription "conversation.item.input_audio_transcription."
+  # OpenAI's codes for what only the owner of the account can put right.
+  @account_errors %{
+    "invalid_api_key" => :refused,
+    "insufficient_quota" => :no_credit,
+    "model_not_found" => :no_access
+  }
+  # OpenAI's error codes and types are fixed identifiers.
+  @identifier ~r/\A[a-z0-9_.]{1,64}\z/
 
   @doc """
   Starts a live session and returns its pid, connected and ready to accept
@@ -126,9 +135,12 @@ defmodule FermixCore.Transcription.OpenAILive do
   defp decode_event("error", event), do: {:error, error_code(event)}
   defp decode_event(_type, _event), do: :ignore
 
-  defp error_code(%{"error" => %{"code" => code}}) when is_binary(code), do: code
-  defp error_code(%{"error" => %{"type" => type}}) when is_binary(type), do: type
+  defp error_code(%{"error" => %{"code" => code}}) when is_binary(code), do: identifier(code)
+  defp error_code(%{"error" => %{"type" => type}}) when is_binary(type), do: identifier(type)
   defp error_code(_event), do: "error"
+
+  # A code goes into a log line, so what is not one does not pass for it.
+  defp identifier(code), do: if(code =~ @identifier, do: code, else: "error")
 
   @impl true
   def init({consumer, base_url, api_key, opts}) do
@@ -306,8 +318,9 @@ defmodule FermixCore.Transcription.OpenAILive do
   defp event(state, {:completed, transcript}),
     do: turn_over(%{emit(state, transcript, true) | words: ""})
 
-  defp event(state, {:error, "invalid_api_key" = code}), do: fail(state, {:refused, code})
-  defp event(state, {:error, code}), do: fail(state, {:protocol_error, code})
+  defp event(state, {:error, code}),
+    do: fail(state, {Map.get(@account_errors, code, :protocol_error), code})
+
   defp event(state, :ignore), do: {:noreply, state}
 
   defp event(%{malformed: count} = state, :malformed) when count >= @max_malformed_frames,
@@ -336,12 +349,13 @@ defmodule FermixCore.Transcription.OpenAILive do
   end
 
   # OpenAI accepts the connection before it has looked at the key, and a close
-  # that names the refused key is all that is sure to arrive.
+  # that names what it refused is all that is sure to arrive.
   defp disconnected(state, %{reason: {:remote, _code, message}} = status)
        when is_binary(message) do
-    if String.contains?(message, "invalid_api_key"),
-      do: fail(state, {:refused, "invalid_api_key"}),
-      else: cut(state, status)
+    case Enum.find(@account_errors, fn {code, _kind} -> String.contains?(message, code) end) do
+      {code, kind} -> fail(state, {kind, code})
+      nil -> cut(state, status)
+    end
   end
 
   defp disconnected(state, status), do: cut(state, status)

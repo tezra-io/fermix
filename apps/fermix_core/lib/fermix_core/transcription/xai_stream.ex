@@ -401,9 +401,13 @@ defmodule FermixCore.Transcription.XAIStream do
   defp acked(state, bytes) do
     case Outbox.acked(state.outbox, bytes) do
       {:ok, outbox} -> %{state | outbox: outbox}
-      {:flush, pcm, outbox} -> deliver(cancel_stall_timer(%{state | outbox: outbox}), pcm)
+      {:flush, pcm, outbox} -> released(%{state | outbox: outbox}, pcm)
     end
   end
+
+  # The held audio goes, and after it the end of it when that was waiting.
+  defp released(state, pcm),
+    do: state |> cancel_stall_timer() |> deliver(pcm) |> send_done_if_draining()
 
   # One deadline per contiguous stall: armed when a live socket first makes the
   # session hold audio, cancelled by the ack that reopens the window.
@@ -460,13 +464,15 @@ defmodule FermixCore.Transcription.XAIStream do
     {:noreply, send_done(%{state | phase: :draining, drain_timer: drain_timer})}
   end
 
-  # `audio.done` waits for readiness so the buffered audio precedes it.
-  defp send_done(%{ready?: false} = state), do: state
-
-  defp send_done(state) do
+  # `audio.done` is the end of the audio, so it waits for readiness and for all
+  # that is still held: xAI drops what comes after it. The ack that lets the
+  # held audio go sends it (`acked/2`), and the drain deadline bounds the wait.
+  defp send_done(%{ready?: true, outbox: %Outbox{buffer_bytes: 0}} = state) do
     :ok = state.socket_mod.send_text(state.socket, done_frame())
     state
   end
+
+  defp send_done(state), do: state
 
   defp text_frame(state, payload) do
     case decode(state, payload) do
@@ -526,6 +532,11 @@ defmodule FermixCore.Transcription.XAIStream do
       false -> {:noreply, state}
     end
   end
+
+  # A clean close with audio still held here heard none of it.
+  defp disconnected(%{phase: :draining, outbox: %Outbox{buffer_bytes: held}} = state, status)
+       when held > 0,
+       do: fail(state, {:drain_interrupted, status})
 
   defp disconnected(%{phase: :draining} = state, status) do
     case drain_close?(status) do

@@ -314,7 +314,7 @@ defmodule FermixCore.Transcription.LiveStreamTest do
   end
 
   describe "why a stream failed" do
-    test "is one of four kinds a person can act on" do
+    test "is one of six kinds a person can act on" do
       refused = %WebSockex.RequestError{code: 401, message: "Unauthorized"}
       forbidden = %WebSockex.RequestError{code: 403, message: "Forbidden"}
       limited = %WebSockex.RequestError{code: 429, message: "Too Many Requests"}
@@ -330,7 +330,9 @@ defmodule FermixCore.Transcription.LiveStreamTest do
             {{:drain_interrupted, :closed}, :lost},
             {{:timeout, :transcription_ws_close_drain, 10_000}, :lost},
             {{:audio_backlog, 960_000}, :lost},
-            {{:protocol_error, "quota"}, :failed}
+            {{:no_credit, "insufficient_quota"}, :no_credit},
+            {{:no_access, "model_not_found"}, :no_access},
+            {{:protocol_error, "server_error"}, :failed}
           ] do
         assert StreamSession.failure(reason) == kind, inspect(reason)
       end

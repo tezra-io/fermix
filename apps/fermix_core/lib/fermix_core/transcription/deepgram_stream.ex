@@ -398,9 +398,13 @@ defmodule FermixCore.Transcription.DeepgramStream do
   defp acked(state, bytes) do
     case Outbox.acked(state.outbox, bytes) do
       {:ok, outbox} -> %{state | outbox: outbox}
-      {:flush, pcm, outbox} -> deliver(cancel_stall_timer(%{state | outbox: outbox}), pcm)
+      {:flush, pcm, outbox} -> released(%{state | outbox: outbox}, pcm)
     end
   end
+
+  # The held audio goes, and after it the end of it when that was waiting.
+  defp released(state, pcm),
+    do: state |> cancel_stall_timer() |> deliver(pcm) |> send_close_if_draining()
 
   # One deadline per contiguous stall: armed when a live socket first makes the
   # session hold audio, cancelled by the ack that reopens the window.
@@ -457,14 +461,18 @@ defmodule FermixCore.Transcription.DeepgramStream do
     {:noreply, send_close(%{state | phase: :draining, drain_timer: drain_timer})}
   end
 
-  # The close frame waits for the socket when one is being re-established; the
-  # reconnect path sends it as soon as the new connection is up.
+  # The close frame is the end of the audio, so it waits for a socket that is
+  # being re-established and for all that is still held: Deepgram drops what
+  # comes after it. The reconnect (`resumed/2`) or the ack that lets the held
+  # audio go (`acked/2`) sends it, and the drain deadline bounds the wait.
   defp send_close(%{socket: nil} = state), do: state
 
-  defp send_close(state) do
+  defp send_close(%{outbox: %Outbox{buffer_bytes: 0}} = state) do
     :ok = state.socket_mod.send_text(state.socket, close_frame())
     state
   end
+
+  defp send_close(state), do: state
 
   defp text_frame(state, payload) do
     case decode(state, payload) do
@@ -512,6 +520,11 @@ defmodule FermixCore.Transcription.DeepgramStream do
       false -> {:noreply, state}
     end
   end
+
+  # A clean close with audio still held here heard none of it.
+  defp disconnected(%{phase: :draining, outbox: %Outbox{buffer_bytes: held}} = state, status)
+       when held > 0,
+       do: fail(state, {:drain_interrupted, status})
 
   defp disconnected(%{phase: :draining} = state, status) do
     case drain_close?(status) do

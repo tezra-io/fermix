@@ -70,10 +70,12 @@ defmodule FermixCore.Transcription.StreamSession do
   before the vendor's final results, so the tail is lost and the segments
   already delivered are all there will be — `{:refused, code}` — the vendor
   refused the key, inside an open connection or with a code only that vendor
-  uses for it — `{:sidecar_exit, status}`,
+  uses for it — `{:no_credit, code}` and `{:no_access, code}` — the vendor took
+  the key, and its account has nothing left to spend or may not use the model —
+  `{:sidecar_exit, status}`,
   `{:sidecar_error, code, message}` — the local sidecar reported a terminal
   `error` frame of its own — and `{:ws_start_failed, reason}`. `failure/1` says
-  which of four kinds a hosted stream's reason is.
+  which of six kinds a hosted stream's reason is.
   """
 
   # A stop is a local shutdown of an already-connected session: generous enough
@@ -87,17 +89,19 @@ defmodule FermixCore.Transcription.StreamSession do
   @type close_summary :: %{segments: non_neg_integer(), dropped: non_neg_integer()}
 
   @typedoc "Why a hosted stream failed, as far as a person can act on it (`failure/1`)."
-  @type failure :: :refused | :unreachable | :lost | :failed
+  @type failure :: :refused | :no_credit | :no_access | :unreachable | :lost | :failed
 
   @doc """
   The kind of a fatal `reason`: `:refused`, the vendor did not accept the key;
+  `:no_credit` and `:no_access`, it did, and the account cannot pay or may not
+  use the model;
   `:unreachable`, no connection was ever made; `:lost`, one was made and then
   cut or went silent, so the last words may be missing; `:failed`, anything
   else, the vendor's own error and a refusal that is not about the key among
   them.
   """
   @spec failure(term()) :: failure()
-  def failure({:refused, _code}), do: :refused
+  def failure({kind, _code}) when kind in [:refused, :no_credit, :no_access], do: kind
 
   def failure({:ws_start_failed, %WebSockex.RequestError{code: code}}) when code in [401, 403],
     do: :refused

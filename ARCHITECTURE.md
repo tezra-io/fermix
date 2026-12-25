@@ -2698,8 +2698,9 @@ Current channels:
   (protocol 9): it only passes sound on and writes the words that come back,
   while `Companion.Dictation`, a process of its own per dictation, holds the
   sound the provider has not taken (30 seconds at most) and composes the text,
-  and the stream session owns the provider's socket, so neither the chat nor
-  the dictation waits for the other.
+  and the stream session owns the provider's socket, so the chat never waits
+  for a provider. Sound and words do wait for the connection while it reads or
+  writes a page of the chat's, which is milliseconds.
 - `Mobile` serves the phone companion on its own Bandit TLS listener (port 4031,
   Noise sessions, a pairing window, APNs push to an iPhone paired earlier and
   relayed push to an Android phone). A phone pairs only with Android key

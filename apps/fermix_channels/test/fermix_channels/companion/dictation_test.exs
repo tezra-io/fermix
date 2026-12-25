@@ -15,6 +15,7 @@ defmodule FermixChannels.Companion.DictationTest do
   alias FermixChannels.Companion.DictationEnd
   alias FermixCore.Companion.Protocol
   alias FermixCore.Transcription.OpenAI
+  alias FermixCore.Transcription.XAI
   alias FermixTestSupport.TelemetryCapture
   alias FermixTestSupport.VendorSocket
 
@@ -221,6 +222,33 @@ defmodule FermixChannels.Companion.DictationTest do
                "Dictation stopped because OpenAI ended it. Try again."
     end
 
+    test "no credit, and no access to the model, each with what to do about it" do
+      for {code, message} <- [
+            {"insufficient_quota",
+             "OpenAI says this account has no credit left. " <>
+               "Add some with OpenAI, or choose another provider in Voice settings."},
+            {"model_not_found",
+             "This OpenAI key cannot use the model dictation needs. " <>
+               "Check it with OpenAI, or choose another provider in Voice settings."}
+          ] do
+        {dictation, line} = running()
+        VendorSocket.says(line, %{type: "error", error: %{code: code, message: "vendor"}})
+        event = assert_over(dictation, "provider_refused")
+        assert event["message"] == message
+        assert event["action"] == "voice_settings"
+      end
+    end
+
+    test "a transcript SpaceXAI ends before it was asked to" do
+      dictation = started(stream: [backend: XAI, api_key: "k", socket_mod: VendorSocket])
+      line = VendorSocket.accept()
+      VendorSocket.says(line, %{type: "transcript.created"})
+      VendorSocket.says(line, %{type: "transcript.done", text: ""})
+
+      assert assert_over(dictation, "failed")["message"] ==
+               "Dictation stopped because SpaceXAI ended it. Try again."
+    end
+
     test "a stream that crashed" do
       {dictation, line} = running()
       Process.exit(line.session, :kill)
@@ -267,6 +295,7 @@ defmodule FermixChannels.Companion.DictationTest do
       assert %{max_audio_bytes: 19_200_000, silence_ms: 15_000} = :sys.get_state(dictation)
       :ok = Dictation.cancel(dictation)
       assert_gone(dictation)
+      answered()
     end
 
     test "a text past what one event holds is not sent, and the last that fitted stands" do
@@ -325,6 +354,8 @@ defmodule FermixChannels.Companion.DictationTest do
 
       assert assert_over(dictation, "interrupted")["message"] ==
                "Dictation stopped because no sound was reaching Fermix."
+
+      answered()
     end
 
     test "each sound starts the silence again, and none counts after the last" do
@@ -397,6 +428,29 @@ defmodule FermixChannels.Companion.DictationTest do
       refute log =~ "sk-test"
     end
 
+    # The frame of a function that has no clause carries what it was called with.
+    test "nor when the crash names the function it was called with" do
+      log =
+        capture_log(fn ->
+          {dictation, line} = running()
+          says(line, "delta", "the private words")
+          assert_text(dictation, "the private words")
+          GenServer.cast(dictation, :nothing_it_knows)
+          assert_gone(dictation)
+        end)
+
+      assert log =~ "handle_cast(:nothing_it_knows"
+      refute log =~ "private words"
+      refute log =~ "sk-test"
+    end
+
+    test "a message it does not know changes nothing" do
+      {dictation, line} = running()
+      send(dictation, :nothing_it_knows)
+      says(line, "delta", "still here")
+      assert_text(dictation, "still here")
+    end
+
     # What the trace knows a live dictation by, and withholds its content for.
     test "its provider call is the dictation agent's, in a session of its own" do
       {dictation, line} = running()
@@ -418,12 +472,8 @@ defmodule FermixChannels.Companion.DictationTest do
     end
 
     test "the end is logged by its reason and the provider's name alone" do
-      level = Logger.level()
-      Logger.configure(level: :debug)
-      on_exit(fn -> Logger.configure(level: level) end)
-
       log =
-        capture_log(fn ->
+        with_log_level(:debug, fn ->
           {dictation, line} = running()
           says(line, "delta", "the private words")
           assert_text(dictation, "the private words")
@@ -432,10 +482,29 @@ defmodule FermixChannels.Companion.DictationTest do
           assert_over(dictation, "provider_unreachable")
         end)
 
-      assert log =~ "live dictation over: provider_unreachable (reconnect_exhausted)"
+      assert log =~ "live dictation over: provider_unreachable (reconnect_exhausted), "
       assert log =~ "provider: OpenAI"
       refute log =~ "private words"
       refute log =~ "vendor's words"
+    end
+
+    test "with the provider's code when it gave one, which is all that says what is wrong" do
+      for {code, end_line} <- [
+            {"insufficient_quota", "provider_refused (no_credit: insufficient_quota)"},
+            {"server_error", "failed (protocol_error: server_error)"},
+            {"the vendor's words", "failed (protocol_error: error)"}
+          ] do
+        log =
+          with_log_level(:debug, fn ->
+            {dictation, line} = running()
+            VendorSocket.says(line, %{type: "error", error: %{code: code, message: "a secret"}})
+            assert ended(dictation)
+          end)
+
+        assert log =~ "live dictation over: " <> end_line
+        refute log =~ "vendor's words"
+        refute log =~ "a secret"
+      end
     end
   end
 
@@ -449,6 +518,8 @@ defmodule FermixChannels.Companion.DictationTest do
       {:not_live, nil},
       {:not_live, "SpaceXAI"},
       {:refused, "OpenAI"},
+      {:no_credit, "OpenAI"},
+      {:no_access, "OpenAI"},
       {:unreachable, "OpenAI"},
       {:proxied, "OpenAI"},
       {:lost, "OpenAI"},
@@ -512,6 +583,17 @@ defmodule FermixChannels.Companion.DictationTest do
     assert_receive {:companion_dictation, ^dictation, %{"t" => "dictation_started"}}, @arrival_ms
     dictation
   end
+
+  # What `fun` logs at `level` and above, which the suite's own level hides.
+  defp with_log_level(level, fun) do
+    standing = Logger.level()
+    on_exit(fn -> Logger.configure(level: standing) end)
+    Logger.configure(level: level)
+    capture_log(fun)
+  end
+
+  # Takes the dial of a dictation that is over, or the next test would get it.
+  defp answered, do: VendorSocket.refuse(%WebSockex.ConnError{original: :nxdomain})
 
   # Under way, its provider connected and told what it is for.
   defp running(opts \\ []) do
