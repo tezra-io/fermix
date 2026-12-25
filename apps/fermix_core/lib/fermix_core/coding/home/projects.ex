@@ -52,7 +52,7 @@ defmodule FermixCore.Coding.Home.Projects do
 
   defp session(s) do
     s
-    |> Map.take(~w(executor_id computer task_id title agent branch working outdated)a)
+    |> Map.take(~w(executor_id computer task_id title agent branch state outdated)a)
     |> Map.merge(%{
       outcome: Protocol.outcome(s.outcome),
       used_at: s.turn_at,

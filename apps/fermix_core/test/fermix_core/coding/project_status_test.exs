@@ -60,13 +60,33 @@ defmodule FermixCore.Coding.ProjectStatusTest do
              },
              "task_id" => first,
              "title" => "Count the pears",
-             "used_at" => c.now + 1,
-             "working" => false
+             "state" => "idle",
+             "used_at" => c.now + 1
            }
 
     assert %{"sessions" => [^newest], "next_cursor" => place} = page(c, %{"limit" => 1})
     assert %{"sessions" => [^oldest], "next_cursor" => nil} = page(c, %{"cursor" => place})
     assert {:error, :stale_page} = CodeProjects.call(c, "status", %{"cursor" => "bm90LWE"})
+  end
+
+  # The first question of a new session is what the owner has to know of most.
+  test "a session is on the page from its first turn, at work, then waiting for the owner", c do
+    r = CodeProjects.turn!(c, "pears", "Count the pears")
+    machine = &MachineStore.operation(&1, server: c.store)
+    assert {:ok, _} = Sync.flush(c.s, server: c.s.repo)
+
+    assert [%{"task_id" => "pears", "state" => "working"} = row] = page(c)["sessions"]
+    assert %{"title" => "Count the pears", "outcome" => nil, "recap" => nil} = row
+
+    asked = {:question, "q1", "digest", "worker"}
+    assert {:ok, _} = machine.({:turn, {:transition, r, asked}})
+    assert [%{"state" => "needs_answer"}] = page(c)["sessions"]
+
+    assert {:ok, _} = machine.({:turn, {:transition, r, {:resolve, "q1"}}})
+    assert {:ok, :reaped} = machine.({:reaped, r.thread_id, r.generation, "worker", 123})
+    assert {:ok, _} = machine.({:turn, {:settle, r, "completed", :release}})
+    assert {:ok, _} = Sync.flush(c.s, server: c.s.repo)
+    assert [%{"state" => "idle", "outcome" => "completed"}] = page(c)["sessions"]
   end
 
   test "a session that worked again keeps its recap, out of date until the next one", c do
@@ -149,7 +169,7 @@ defmodule FermixCore.Coding.ProjectStatusTest do
     # Its binding is another epoch's, so nobody answers for it.
     stale = Keyword.put(c.opts, :epoch, 2)
     assert {:ok, %{sessions: [row]}} = Status.project(who, c.project, nil, 5, stale)
-    assert row.computer == away.computer and row.working == nil
+    assert row.computer == away.computer and row.state == nil
     assert row.title == "Delay the rollout." and row.text == "The pears are counted."
   end
 

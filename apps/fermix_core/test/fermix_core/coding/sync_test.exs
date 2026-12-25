@@ -123,9 +123,9 @@ defmodule FermixCore.Coding.SyncTest do
         "title" => "Count the crates",
         "folder_name" => "orchard",
         "project_id" => "p1",
-        "working" => true
+        "state" => "needs_answer"
       },
-      "t2" => %{"title" => String.duplicate("a", 641), "folder_name" => 7, "working" => "yes"},
+      "t2" => %{"title" => String.duplicate("a", 641), "folder_name" => 7, "state" => "asleep"},
       "t9" => %{"title" => "Never asked for"}
     }
 
@@ -136,10 +136,10 @@ defmodule FermixCore.Coding.SyncTest do
              title: "Count the crates",
              folder_name: "orchard",
              project_id: "p1",
-             working: true
+             state: "needs_answer"
            }
 
-    assert known["t2"] == %{title: nil, folder_name: nil, project_id: nil, working: false}
+    assert known["t2"] == %{title: nil, folder_name: nil, project_id: nil, state: nil}
     assert known["t3"] == %{} and not is_map_key(known, "t9")
     # An owner waits for this answer, so it has 2 s where any other has 30.
     assert_received {:asked, "watch", %{"names" => ["t1", "t2", "t3"]}, 2_000}

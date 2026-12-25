@@ -10,6 +10,7 @@ defmodule FermixTestSupport.CodeProjects do
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Home.Sync
+  alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodingStore
@@ -66,6 +67,8 @@ defmodule FermixTestSupport.CodeProjects do
       os_home: root,
       home: Path.join(root, "private"),
       protected: [],
+      # A busy machine takes longer to say what its sessions do than a page waits.
+      status_ms: 10_000,
       clock: fn -> Agent.get(clock, & &1) * 1000 end
     ]
 
@@ -168,6 +171,52 @@ defmodule FermixTestSupport.CodeProjects do
     assert {:ok, :told} = recaps(c, {:answered, job, answer})
     assert {:ok, _} = Sync.flush(c.s, server: c.s.repo)
     job.task_id
+  end
+
+  @doc """
+  Fermix runs session `task`'s first turn in the project's folder: at work,
+  until `{:question, ...}` or a settled turn says otherwise. A turn's times are
+  the database's own, so the clock goes back to before all of them.
+  """
+  @spec turn!(map(), String.t(), String.t()) :: map()
+  def turn!(c, task, title) do
+    at(c, -c.now)
+    assert :ok = Sync.keep(c.s)
+    machine = &MachineStore.operation(&1, server: c.store)
+    assert {:ok, %{revision: rev}} = machine.({:catalog, {:folder, c.source, c.folder}})
+    assert {:ok, %{cwd: cwd, root: root}} = Folders.folder(c.dir, c.s, c.opts)
+
+    claim = %{
+      actor: "phone",
+      home: c.s.home,
+      owner: c.s.owner,
+      source: :code,
+      action: "start",
+      request_id: task,
+      digest: task,
+      holder: "thread-" <> task,
+      generation: "lease",
+      limit: 4,
+      expected_rev: 0,
+      roots: [root],
+      cwd: cwd,
+      folder_id: c.folder,
+      folder_revision: rev,
+      project_id: c.project,
+      profile: c.source.generation,
+      agent: c.source.vendor,
+      task_id: task,
+      turn_id: "turn-" <> task,
+      title: title,
+      vendor_config: %{},
+      fingerprint: Protocol.digest(%{})
+    }
+
+    assert {:ok, {:new, r}} = machine.({:turn, {:begin, claim}})
+    assert {:ok, :dispatching} = machine.({:dispatch, r.thread_id, r.generation, "worker", 123})
+    bound = {:bound, "native-" <> task, nil, nil, %{}}
+    assert {:ok, :running} = machine.({:turn, {:transition, r, bound}})
+    r
   end
 
   @doc "It is `seconds` after `c.now` for the computer's store and the home."

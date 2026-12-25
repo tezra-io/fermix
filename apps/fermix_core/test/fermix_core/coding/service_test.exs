@@ -925,6 +925,7 @@ defmodule FermixCore.Coding.ServiceTest do
     assert {:ok, known} = MachineStore.operation(names, server: ctx.store)
     assert %{^id => %{title: "Feature", folder_name: "source", project_id: project}} = known
     assert is_binary(project) and map_size(known) == 1
+    assert known[id].state == "idle"
     many = {:catalog, {:names, s, Enum.map(1..51, &"task-#{&1}")}}
     assert {:error, :invalid_field} = MachineStore.operation(many, server: ctx.store)
 

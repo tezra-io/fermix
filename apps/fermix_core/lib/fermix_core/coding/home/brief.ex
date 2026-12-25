@@ -103,10 +103,15 @@ defmodule FermixCore.Coding.Home.Brief do
     |> Enum.join(", ")
   end
 
-  defp standing(%{working: true}), do: "at work now"
+  defp standing(%{state: "working"}), do: "at work now"
+  defp standing(%{state: "needs_answer"}), do: "waits for the owner's answer now"
+  defp standing(%{state: "idle"} = session), do: ended(session)
 
-  defp standing(session),
-    do: Map.get(@ended, session.outcome, "how its last turn ended is not known")
+  defp standing(%{state: nil} = session),
+    do: "#{ended(session)} as far as is known (its computer did not answer just now)"
+
+  defp ended(%{outcome: outcome}),
+    do: Map.get(@ended, outcome, "how its last turn ended is not known")
 
   defp recap(%{text: nil}, _now), do: "No recap yet."
 

@@ -6234,7 +6234,7 @@
         "title",
         "agent",
         "branch",
-        "working",
+        "state",
         "outcome",
         "used_at",
         "recap",
@@ -6284,10 +6284,11 @@
             }
           ]
         },
-        "working": {
+        "state": {
           "enum": [
-            true,
-            false,
+            "working",
+            "needs_answer",
+            "idle",
             null
           ]
         },

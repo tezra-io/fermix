@@ -5,8 +5,8 @@ defmodule FermixCore.Coding.Home.Status do
   agent's `coding_brief` read it here.
 
   The records are the home's own, so they answer while a computer is away.
-  Which session is at work, and what it is called now, only its computer
-  knows: each one that is there is asked, all at once and for a moment, and
+  Which session is at work or waits for the owner, and what it is called now,
+  only its computer knows: each one that is there is asked, all at once and for a moment, and
   one that does not say in time leaves its sessions as they were last told.
   """
   require Logger
@@ -95,7 +95,7 @@ defmodule FermixCore.Coding.Home.Status do
   # --- the sessions as their computers have them now --------------------------
 
   # What a computer said of a session goes over what the home was last told:
-  # `working` is nil while its computer has not said.
+  # `state` (`Store.Pages.states/0`) is nil while its computer has not said.
   defp seen(session, live) do
     {computer, names} = Map.get(live, session.executor_id, {nil, %{}})
     now = Map.get(names, session.task_id, %{})
@@ -103,7 +103,7 @@ defmodule FermixCore.Coding.Home.Status do
     Map.merge(session, %{
       computer: computer,
       title: now[:title] || session.title,
-      working: now[:working]
+      state: now[:state]
     })
   end
 

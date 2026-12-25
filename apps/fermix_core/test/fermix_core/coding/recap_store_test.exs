@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.RecapStoreTest do
 
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.SafeRm
 
   @home "home-a"
   @start 1_800_000_000
@@ -76,6 +77,15 @@ defmodule FermixCore.Coding.RecapStoreTest do
     for %{kind: "recap"} = e <- events, do: Map.put(e, :recap, Jason.decode!(e.recap))
   end
 
+  # A turn of Fermix's own, whose times are the database's and not the test's clock.
+  defp fermix_turn(c) do
+    root = SafeRm.make_tmp_dir!("recap-store")
+    on_exit(fn -> SafeRm.rm_rf!(root) end)
+    at(c, -@start)
+    assert {:ok, :kept} = keep(c, ["orchard-project", "project"])
+    CodingStore.begin_turn!(c.store, @home, root)
+  end
+
   test "a terminal session is asked five quiet minutes after its last write", c do
     wrote(c, "one", 10)
     assert jobs(c, 10 + @quiet - 1) == []
@@ -101,6 +111,32 @@ defmodule FermixCore.Coding.RecapStoreTest do
     wrote(c, "one", 200)
     assert jobs(c, 10 + @quiet) == []
     assert [%{native_id: "one"}] = jobs(c, 200 + @quiet)
+  end
+
+  # The home lists by it, and says how long ago that was.
+  test "a session at work for long is told of again every five minutes, no oftener", c do
+    for second <- [10, 60, 200, 290], do: wrote(c, "one", second)
+    assert Enum.map(told(c), &(&1.at - @start)) == [10]
+    for second <- [310, 400, 590, 1_000], do: wrote(c, "one", second)
+    assert Enum.map(told(c), &(&1.at - @start)) == [10, 310, 1_000]
+    assert jobs(c, 1_000 + @quiet - 1) == []
+    assert [_job] = jobs(c, 1_000 + @quiet)
+  end
+
+  # Its first turn can wait for the owner long before one of its turns ends.
+  test "the home hears of a session as its first turn begins, once, and asks nothing yet", c do
+    r = fermix_turn(c)
+    assert [%{outcome: nil, recap: facts, task_id: "task", at: began}] = told(c)
+    assert facts == %{"title" => "A small task", "project_id" => "project"}
+    assert_in_delta began, System.os_time(:second), 60
+    assert jobs(c, 0) == []
+
+    assert {:ok, {_result, _change}} =
+             MachineStore.operation({:turn, {:abandon, r}}, server: c.store)
+
+    assert [_, %{outcome: "interrupted", recap: ^facts}] = told(c)
+    # Its agent never had a session, so there is nobody to ask.
+    assert jobs(c, 0) == []
   end
 
   test "an answer is told to the home, and the session is asked again only after a new turn", c do

@@ -1,9 +1,10 @@
 defmodule FermixCore.Coding.Store.Recaps do
   @moduledoc """
-  The recaps this computer owes its home. A session is owed one once a turn
-  of it ends, and is asked five quiet minutes later, so a session in use is
-  never asked between two turns. What a session answered goes to the home as
-  a change (`Store.Journal`) and is not kept here.
+  The recaps this computer owes its home, and what the home is told of the
+  sessions they are of. A session is owed one once a turn of it ends, and is
+  asked five quiet minutes later, so a session in use is never asked between
+  two turns. What a session answered goes to the home as a change
+  (`Store.Journal`) and is not kept here.
 
   Only a session with a turn since its project began keeping recaps, in a
   folder the owner approved, is owed one: the home names those projects
@@ -19,6 +20,8 @@ defmodule FermixCore.Coding.Store.Recaps do
 
   @quiet_s 300
   @retry_s 300
+  # The furthest the time the home has of a session at work falls behind.
+  @told_s 300
   @tries 2
   # The most projects one home keeps recaps of on one computer.
   @projects 500
@@ -40,14 +43,17 @@ defmodule FermixCore.Coding.Store.Recaps do
           quiet_s: integer()
         }
 
-  # A session that can be asked: its folder approved, its project keeping
-  # recaps, its agent's own session known.
+  # A session the home is told of: its folder approved, its project keeping
+  # recaps.
   @asked """
     FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
     JOIN coding_project_roots r ON r.home=t.home AND r.owner=t.owner AND r.folder_id=t.folder_id
       AND r.approved=1
     JOIN coding_recap_projects p ON p.home=t.home AND p.owner=t.owner AND p.project_id=t.project_id
   """
+
+  # Only one whose agent has a session of its own can be asked.
+  @asked_at "CASE WHEN h.native_id IS NOT NULL THEN ?2+#{@quiet_s} END"
 
   @doc "The most projects one `{:projects, ...}` names."
   @spec max_projects() :: pos_integer()
@@ -56,33 +62,53 @@ defmodule FermixCore.Coding.Store.Recaps do
   @doc """
   A turn of session `id` ended at `at` with `outcome`, nil when only its
   session's file said so. Runs inside the caller's transaction.
+
+  The home is told when nothing was owed before, and while one is, which is
+  while the session works on, once in each five minutes of the clock, so the
+  time it lists the session by is never further behind.
   """
   @spec ended(term(), String.t(), integer(), String.t() | nil) :: :ok | {:error, term()}
   def ended(conn, id, at, outcome)
       when is_binary(id) and is_integer(at) and (is_binary(outcome) or is_nil(outcome)) do
     sql = """
     INSERT INTO coding_recaps(task_id,turn_at,outcome,due)
-      SELECT t.task_id,?2,?3,?2+#{@quiet_s} #{@asked}
-      WHERE t.task_id=?1 AND h.native_id IS NOT NULL AND ?2>=p.since
+      SELECT t.task_id,?2,?3,#{@asked_at} #{@asked} WHERE t.task_id=?1 AND ?2>=p.since
     ON CONFLICT(task_id) DO UPDATE SET turn_at=MAX(turn_at,excluded.turn_at),
-      outcome=excluded.outcome,due=MAX(turn_at,excluded.turn_at)+#{@quiet_s},attempts=0
+      outcome=excluded.outcome,due=excluded.due+MAX(turn_at-excluded.turn_at,0),attempts=0
     """
 
-    with {:ok, owed} <- owed?(conn, id),
+    with {:ok, before} <- owed(conn, id),
          {:ok, 1} <- DB.execute_changes(conn, sql, [id, at, outcome]),
-         false <- owed do
+         true <- is_nil(before) or div(at, @told_s) > div(before, @told_s) do
       tell(conn, id, %{})
     else
       {:ok, 0} -> :ok
-      true -> :ok
+      false -> :ok
       {:error, reason} -> {:error, reason}
     end
   end
 
-  @doc "A turn of session `id` began, so its recap waits for that turn's end."
+  @doc """
+  A turn of session `id` began, so its recap waits for that turn's end. The
+  home hears of a session as its first turn begins: that one can run, or wait
+  for the owner, for long before any turn of it ends.
+  """
   @spec began(term(), String.t()) :: :ok | {:error, term()}
-  def began(conn, id) when is_binary(id),
-    do: DB.execute(conn, "UPDATE coding_recaps SET due=NULL WHERE task_id=?", [id])
+  def began(conn, id) when is_binary(id) do
+    first = """
+    INSERT OR IGNORE INTO coding_recaps(task_id,turn_at) SELECT t.task_id,v.started_at #{@asked}
+      JOIN coding_turns v ON v.task_id=t.task_id AND v.ended_at IS NULL
+      WHERE t.task_id=? AND v.started_at>=p.since
+    """
+
+    with :ok <- DB.execute(conn, "UPDATE coding_recaps SET due=NULL WHERE task_id=?", [id]),
+         {:ok, 1} <- DB.execute_changes(conn, first, [id]) do
+      tell(conn, id, %{})
+    else
+      {:ok, 0} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   @doc "How session `id`'s last turn ended became known after it was marked."
   @spec learned(term(), String.t(), String.t()) :: :ok | {:error, term()}
@@ -270,9 +296,15 @@ defmodule FermixCore.Coding.Store.Recaps do
     end
   end
 
-  defp owed?(conn, id) do
-    sql = "SELECT 1 FROM coding_recaps WHERE task_id=? AND due IS NOT NULL"
-    with {:ok, rows} <- DB.query_all(conn, sql, [id]), do: {:ok, rows != []}
+  # The turn a recap is owed for, nil when none is.
+  defp owed(conn, id) do
+    sql = "SELECT turn_at FROM coding_recaps WHERE task_id=? AND due IS NOT NULL"
+
+    case DB.query_all(conn, sql, [id]) do
+      {:ok, [[at]]} -> {:ok, at}
+      {:ok, []} -> {:ok, nil}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   defp kept?(conn, id) do

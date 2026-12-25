@@ -12,6 +12,7 @@ defmodule FermixCore.Coding.Home.Sync do
   alias FermixCore.Coding.Home.Route
   alias FermixCore.Coding.Home.Stops
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.Pages
   alias FermixCore.Coding.Store.Recaps
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
@@ -26,6 +27,7 @@ defmodule FermixCore.Coding.Home.Sync do
   @relayed Protocol.turn_statuses()
   # The longest name a computer gives a session: 160 characters of four bytes.
   @name_bytes 640
+  @states Pages.states()
 
   @spec actionable(map(), map()) :: {:ok, boolean()} | {:error, term()}
   def actionable(%{peer: %{connected: false}}, %{kind: kind}) when kind in ~w(request login),
@@ -50,7 +52,7 @@ defmodule FermixCore.Coding.Home.Sync do
 
   @doc """
   What the scope's computer says of the sessions `ids` now: each one's title,
-  folder name and project, and whether it is at work. Each answer asks anew.
+  folder name, project and state (`Store.Pages.states/0`). Each answer asks anew.
   A linked computer that is away, or does not say in time, names none.
   """
   @spec names(map(), [String.t(), ...]) :: {:ok, %{String.t() => map()}} | {:error, term()}
@@ -77,7 +79,7 @@ defmodule FermixCore.Coding.Home.Sync do
         {key, if(is_binary(value) and byte_size(value) <= @name_bytes, do: value)}
       end
 
-    Map.put(names, :working, row["working"] == true)
+    Map.put(names, :state, if(row["state"] in @states, do: row["state"]))
   end
 
   defp called(_unknown), do: %{}

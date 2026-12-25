@@ -1685,7 +1685,9 @@ A project's page and `coding_brief` read what its sessions' own agents say of
 them (M125). `Store.Recaps` keeps, in `device/coding.db`, which session owes a
 recap and since when: every end of a turn moves its time to five minutes on,
 Fermix's own as the turn settles (`Store.Turn`) and a terminal's as the look
-that finds it writes the row (`Store.Inventory`). `Executor.Recaps` looks
+that finds it writes the row (`Store.Inventory`). It tells the home of a session
+as its first turn begins, which may wait for the owner long before it ends, and
+of one that works on at most every five minutes. `Executor.Recaps` looks
 twice a minute and asks at most two at once (`Executor.Recap`): Claude Code by
 its own `/recap` in a copy that is never saved (`ClaudeHost.recap/3`), Codex by
 an ephemeral fork with an output schema, both with every tool, hook and MCP
@@ -1695,7 +1697,9 @@ home as any change does: on the home's own computer at once, and from a linked
 one over the standing watch (`Home.Follow`), after however long it was away.
 The watch in turn tells the computer which projects keep recaps (`recaps`),
 all it needs to know of them. The home keeps one row for each session in
-`memory.db` (`Memory.Repo.CodingRecaps`), which `Home.Status` reads for both.
+`memory.db` (`Memory.Repo.CodingRecaps`), which `Home.Status` reads for both,
+and it asks each computer that is there which of them work or wait for the owner
+now (`Store.Pages.names/4`).
 
 A Code session whose turn completed with nothing running and no card
 stays loaded for ten minutes (`Executor.Live`): its reservation turns

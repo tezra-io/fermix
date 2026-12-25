@@ -153,7 +153,7 @@ defmodule FermixCore.Tools.CodingBriefTest do
           agent: "claude",
           computer: "VM",
           branch: nil,
-          working: false,
+          state: "idle",
           outcome: "completed",
           turn_at: DateTime.to_unix(@now) - 7_200,
           text: "The pears are counted.",
@@ -172,9 +172,23 @@ defmodule FermixCore.Tools.CodingBriefTest do
     end
 
     test "a recap the session has worked past is told as out of date, and one at work says so" do
-      text = told([session(%{outdated: true, working: true})])
+      text = told([session(%{outdated: true, state: "working"})])
       assert text =~ "at work now"
       assert text =~ "(it has worked since, so this is out of date): \"The pears are counted.\""
+    end
+
+    test "one that waits for the owner says so, and nothing of the turn before" do
+      text = told([session(%{state: "needs_answer"})])
+      assert text =~ ~s(on "VM", waits for the owner's answer now, last used)
+      refute text =~ "its last turn"
+    end
+
+    # It may be at work by now, or wait: only its computer could say.
+    test "one whose computer did not say is told as it was last known" do
+      text = told([session(%{state: nil, outcome: "failed"})])
+
+      assert text =~
+               "its last turn failed as far as is known (its computer did not answer just now), last used"
     end
 
     test "a session with no recap yet, a failed turn and one whose end is unknown are told as such" do
