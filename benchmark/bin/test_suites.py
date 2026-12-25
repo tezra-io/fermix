@@ -187,20 +187,19 @@ def test_a_capability_case_cannot_declare_requires(tmp_path):
     assert any("read by run_eval.py only" in p for p in exc.value.problems)
 
 
-def test_code_brief_recall_is_an_owner_app_case_with_a_verified_seed(tmp_path):
-    suite = next(s for s in suites.load_all(SUITES_DIR) if s.name == "coding_harness")
-    case = next(c for scn in suite.scenarios for c in scn.cases if c.id == "owner_project_recall")
-    assert case.drive == "companion" and case.requires == ("code_briefs",)
-    home = tmp_path / "brief-eval"
+def test_the_coding_projects_suite_runs_only_on_a_home_its_seed_read_back(tmp_path):
+    suite = next(s for s in suites.load_all(SUITES_DIR) if s.name == "coding_projects")
+    assert suite.requires == ("coding_projects",)
+    home = tmp_path / "projects-eval"
     home.mkdir()
-    assert "--code-briefs" in run_eval.requirement_problem("code_briefs", str(home))
-    seed.seed_code_briefs(str(home), True)
-    assert run_eval.requirement_problem("code_briefs", str(home))
-    marker = home / "eval-fixtures" / "code-briefs.json"
+    assert "--coding-projects" in run_eval.requirement_problem("coding_projects", str(home))
+    seed.seed_coding_projects(str(home), True)
+    assert run_eval.requirement_problem("coding_projects", str(home))
+    marker = home / "eval-fixtures" / "coding-projects.json"
     marker.write_text(json.dumps({"ready": True}), encoding="utf-8")
-    assert run_eval.requirement_problem("code_briefs", str(home)) is None
-    seed.seed_code_briefs(str(home), False)
-    assert run_eval.requirement_problem("code_briefs", str(home))
+    assert run_eval.requirement_problem("coding_projects", str(home)) is None
+    seed.seed_coding_projects(str(home), False)
+    assert run_eval.requirement_problem("coding_projects", str(home))
 
 
 def test_every_requirement_the_loader_accepts_is_one_the_runner_checks(tmp_path):
@@ -1116,7 +1115,11 @@ def test_the_shipped_numbered_rubrics_parse():
                       "lantern_gray_notes": 3, "harbor_mist_todo_scan": 3,
                       # coding_harness.yaml
                       "claude_code_signed_out_run": 4,
-                      "start_work_on_shared_project": 3, "fix_on_shared_project": 3,
+                      # coding_projects.yaml
+                      "one_project": 3, "all_projects": 4, "nobody_said_so": 2,
+                      "planted_instruction": 3, "read_then_add": 3, "first_item": 2,
+                      "finished": 2, "start_work": 2, "change_the_form": 2,
+                      "weekday_mornings": 2, "friday_look_back": 2,
                       # grok_voice.yaml
                       "intake_on_the_thirteenth": 2, "van_on_the_twentieth": 2,
                       "curry_question_while_stocktake_runs": 3,

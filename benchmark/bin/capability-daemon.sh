@@ -199,10 +199,10 @@ up() {
     ( cd "$REPO_ROOT" && FERMIX_HOME="$HOME_DIR" \
         mix run --no-start --no-compile benchmark/bin/seed_history.exs )
   fi
-  if [ -f "$HOME_DIR/eval-fixtures/code-briefs.json" ]; then
-    log "seeding the private project decision (--code-briefs)"
+  if [ -f "$HOME_DIR/eval-fixtures/coding-projects.json" ]; then
+    log "seeding the coding projects (--coding-projects)"
     ( cd "$REPO_ROOT" && FERMIX_HOME="$HOME_DIR" \
-        mix run --no-start --no-compile benchmark/bin/seed_code_briefs.exs )
+        mix run --no-start --no-compile benchmark/bin/seed_coding_projects.exs )
   fi
   # The world every `reset` puts back, taken while the daemon is still down.
   log "snapshotting the seeded state"

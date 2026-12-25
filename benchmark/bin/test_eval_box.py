@@ -980,7 +980,7 @@ def test_the_daemon_boots_on_the_anthropic_candidate_at_medium_effort(run_box, s
     assert r.daemon[:2] == ["argv=up",
                             f"seed_args=--provider anthropic --model {CANDIDATE} "
                             f"--reasoning-effort medium --allow-root {r.home.parent}/workspace "
-                            f"--code-briefs"]
+                            f"--coding-projects"]
     # The candidate's key, which the judge's own steps share; nothing of the OIDC
     # exchange and no other provider's key.
     assert r.daemon[2:] == ["ANTHROPIC_API_KEY=set", "OPENAI_API_KEY=unset",

@@ -478,15 +478,16 @@ def requirement_problem(need: str, home: str, reset_home: bool = False,
         marker = os.path.join(os.path.expanduser(home), "eval-fixtures", "computers.json")
         return None if os.path.isfile(marker) else (
             "the eval home was not seeded with --computers (seed_capability_home.py)")
-    if need == "code_briefs":
-        marker = os.path.join(os.path.expanduser(home), "eval-fixtures", "code-briefs.json")
+    if need == "coding_projects":
+        marker = os.path.join(os.path.expanduser(home), "eval-fixtures", "coding-projects.json")
         try:
             with open(marker, encoding="utf-8") as fh:
                 if json.load(fh) == {"ready": True}:
                     return None
         except (OSError, ValueError) as exc:
-            return f"reseed with --code-briefs (owner fixture unavailable: {exc})"
-        return "reseed with --code-briefs and run seed_code_briefs.exs before the daemon starts"
+            return f"reseed with --coding-projects (its projects are not there: {exc})"
+        return ("reseed with --coding-projects and run seed_coding_projects.exs before the "
+                "daemon starts")
     if need == "coding_signed_out":
         # seed_capability_home.CLAUDE_STUB: the stub `claude` capability-daemon.sh
         # puts first on the daemon's PATH.

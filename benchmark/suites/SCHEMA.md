@@ -46,14 +46,15 @@ away computers to an Always On home (their device rows and records) for the
 the suite's cases out as **NOT EVALUATED** (it reads
 `eval-fixtures/computers.json` in the home).
 
-`code_briefs` runs the private owner recall case through the companion
-chat socket. Use `FERMIX_CAP_SEED_ARGS=--code-briefs capability-daemon.sh up`
-on a disposable home. The seeder selects the configured model for one
-invented project, records an earlier suggestion and applies the owner's
-correction. Only a successful read of that correction marks
-`eval-fixtures/code-briefs.json` ready. The fixture makes no model call.
-A live recall trial uses the configured chat model. Run real CLI account
-cases in a separate home because this fixture uses isolated profiles.
+`coding_projects` — the home was seeded with `seed_capability_home.py
+--coding-projects` and `seed_coding_projects.exs`
+(`FERMIX_CAP_SEED_ARGS=--coding-projects capability-daemon.sh up` does both),
+which makes three invented coding projects with their sessions' recaps and lists
+through the engine's own calls. No model and no coding agent runs for it. The
+script marks `eval-fixtures/coding-projects.json` ready once the engine read the
+projects back, and on a home without that mark `run_eval.py` holds the cases out
+as **NOT EVALUATED**. The home's coding agents read profiles of their own, empty
+ones, so cases that need a real sign-in run on another home.
 
 `coding_signed_out` — the home was seeded with `seed_capability_home.py
 --coding-signed-out` (`FERMIX_CAP_SEED_ARGS=--coding-signed-out
