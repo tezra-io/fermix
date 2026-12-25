@@ -108,6 +108,8 @@ defmodule FermixCore.Kept.AccessTest do
         assert {:error, sentence} = Access.check_job_tools(["web_search", tool], read_a_page())
         assert sentence =~ tool
         assert sentence =~ "read something from outside"
+        # Read again before it is set up, the next message is refused as well.
+        assert sentence =~ "set up there before anything from outside is read"
         refute sentence =~ "only from the owner's own private chat"
       end
     end
