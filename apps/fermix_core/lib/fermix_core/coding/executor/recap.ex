@@ -31,8 +31,8 @@ defmodule FermixCore.Coding.Executor.Recap do
               "it is about, what is finished, and what is still open or failed. Use only what " <>
               "happened in this session. At most 80 words of plain text. As next_action, give " <>
               "the agreed next step or the question that waits for an answer, or null when " <>
-              "there is none. Say nothing of this request, or of the settings that changed for " <>
-              "it. Use no tools."
+              "there is none. This request brought settings of its own, such as a workspace that " <>
+              "can only be read: they are no part of the session, so leave them out. Use no tools."
   @schema %{
     type: "object",
     properties: %{summary: %{type: "string"}, next_action: %{type: ["string", "null"]}},
