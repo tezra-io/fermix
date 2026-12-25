@@ -327,6 +327,13 @@ defmodule FermixCore.Coding.RecapAskTest do
     assert {:error, :empty_recap} = ask(c, job(c, "codex"))
   end
 
+  # Named none, Codex starts the copy on the account's default model.
+  test "a Codex session whose model is not known is not asked", c do
+    assert {:error, :unknown_model} = ask(c, job(c, "codex", %{model: nil}))
+    refute File.exists?(Path.join(c.host, "frames"))
+    assert {:ok, %{text: @said}} = ask(c, job(c, "claude", %{model: nil}))
+  end
+
   test "a Codex that would keep the copy is not asked in it", c do
     for thread <- [%{id: "copy"}, %{id: "copy", ephemeral: false}] do
       forked(c, %{thread: thread, model: "small-model"})
@@ -403,6 +410,38 @@ defmodule FermixCore.Coding.RecapAskTest do
     linked = Path.join(c.host, "linked")
     File.ln_s!(c.work, linked)
     for root <- [c.work, linked], do: assert(:later = ask(c, job(c, "claude", %{root: root})))
+    refute File.exists?(Path.join(c.host, "launch"))
+  end
+
+  # Its process may write there yet, so nobody compares its files for good, but
+  # a copy starts on what they hold now.
+  test "a lost turn whose process may still run holds a recap back only by a change", c do
+    turn = c.scope.store |> CodingStore.begin_turn!("home-a", c.work) |> Map.put(:failure, "lost")
+    keep = {:turn, {:settle, turn, "unknown", :fence}}
+    assert {:ok, _} = MachineStore.operation(keep, server: c.scope.store)
+    assert {:ok, %{text: @said}} = ask(c, job(c, "claude"))
+
+    settings(c)
+    SafeRm.rm!(Path.join(c.host, "launch"))
+    assert :later = ask(c, job(c, "claude"))
+    refute File.exists?(Path.join(c.host, "launch"))
+  end
+
+  # The CLI's list of who works, asked first, can take seconds.
+  test "a startup file changed just before the copy would start holds it back", c do
+    CodingStore.begin_turn!(c.scope.store, "home-a", c.work)
+    cli = Path.join(c.host, "claude")
+    script = File.read!(cli)
+
+    changed =
+      "mkdir -p '#{c.work}/.claude'; printf '{}' > '#{c.work}/.claude/settings.json'; exit 0"
+
+    File.write!(
+      cli,
+      String.replace(script, ~s(cat "$HOME/owners"; exit 0), ~s(cat "$HOME/owners"; ) <> changed)
+    )
+
+    assert :later = ask(c, job(c, "claude", %{outcome: nil}))
     refute File.exists?(Path.join(c.host, "launch"))
   end
 

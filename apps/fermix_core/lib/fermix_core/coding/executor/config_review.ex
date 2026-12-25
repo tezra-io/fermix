@@ -29,8 +29,8 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
   Whether a copy of a session, which writes nothing, may start in `root`.
   Whoever works there is no reason against it. A startup file is, while it
   holds anything but what the owner reviewed: what a turn that is over left,
-  and what one still at work has made of it so far, which nobody compares
-  before that turn ends.
+  and what one still at work, or lost with its process not yet proven gone,
+  has made of it so far, which nobody compares before that turn ends.
   """
   @spec before_copy(map(), String.t()) :: :ok | {:error, term()}
   def before_copy(s, root) when is_map(s) and is_binary(root) do
@@ -42,10 +42,10 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
     end
   end
 
-  defp untouched?(["watching", directory, root, baseline]),
-    do: files(root, [directory]) == %{directory => baseline}
+  defp untouched?(["found", _directory, _root, _baseline]), do: false
 
-  defp untouched?(_waits), do: false
+  defp untouched?(["open", directory, root, baseline]),
+    do: files(root, [directory]) == %{directory => baseline}
 
   # A change just found is news to the rows of every session in the folder.
   defp told(s, n, {:error, :vendor_config_changed} = refusal) when n > 0 do

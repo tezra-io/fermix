@@ -6,9 +6,10 @@ defmodule FermixCore.Coding.Executor.Recaps do
   (`Executor.Recap`), and holds nothing of an answer.
 
   It works without the home: an answer waits in the store's journal until the
-  home has it. While Code is switched off nothing is asked, and a CLI too old
-  to give recaps is asked for one only: its other sessions wait until it is
-  updated.
+  home has it. While Code is switched off nothing is asked. A CLI too old to
+  give recaps shows it only by an answer, so it is asked once, or for the two
+  sessions asked together; the store then keeps which CLI it was, and all its
+  sessions wait until it is updated.
   """
   use GenServer
   require Logger
@@ -45,8 +46,6 @@ defmodule FermixCore.Coding.Executor.Recaps do
       failing: false,
       # The sessions being asked, by their task.
       jobs: %{},
-      # The agents whose CLI can't give a recap, each with that CLI (`cli/2`).
-      unable: %{},
       timer: nil
     }
 
@@ -65,9 +64,9 @@ defmodule FermixCore.Coding.Executor.Recaps do
   def handle_info({:DOWN, ref, :process, _, reason}, %{look: ref} = state),
     do: {:noreply, looked(%{state | look: nil}, {:error, {:stopped, reason}})}
 
-  def handle_info({ref, done}, %{jobs: jobs} = state) when is_map_key(jobs, ref) do
+  def handle_info({ref, _done}, %{jobs: jobs} = state) when is_map_key(jobs, ref) do
     Process.demonitor(ref, [:flush])
-    {:noreply, %{state | jobs: Map.delete(jobs, ref)} |> heard(done) |> look()}
+    {:noreply, look(%{state | jobs: Map.delete(jobs, ref)})}
   end
 
   # The try was counted as it was handed out, so the store asks once more.
@@ -85,20 +84,9 @@ defmodule FermixCore.Coding.Executor.Recaps do
     %{state | timer: token}
   end
 
-  defp heard(state, {:unable, agent, cli}) do
-    unless state.unable[agent] == cli do
-      Logger.warning("#{@agents[agent]} on this computer can't give recaps until it is updated")
-    end
-
-    %{state | unable: Map.put(state.unable, agent, cli)}
-  end
-
-  defp heard(state, _done), do: state
-
   defp look(%{look: nil, jobs: jobs, opts: opts} = state) when map_size(jobs) < @at_once do
     free = @at_once - map_size(jobs)
-    unable = state.unable
-    %{ref: ref} = Task.Supervisor.async_nolink(state.tasks, fn -> due(opts, free, unable) end)
+    %{ref: ref} = Task.Supervisor.async_nolink(state.tasks, fn -> due(opts, free) end)
     %{state | look: ref}
   end
 
@@ -126,20 +114,26 @@ defmodule FermixCore.Coding.Executor.Recaps do
     %{state | jobs: Map.put(state.jobs, ref, job.task_id)}
   end
 
-  defp due(opts, free, unable) do
-    if Keyword.get(opts, :enabled?, &Config.enabled?/0).() do
+  defp due(opts, free) do
+    with true <- Keyword.get(opts, :enabled?, &Config.enabled?/0).(),
+         {:ok, unable} <- store(opts, {:recaps, :unable}) do
       except = for {agent, cli} <- unable, cli(agent, opts) == cli, do: agent
       store(opts, {:recaps, {:claim, free, except}})
     else
-      {:ok, []}
+      false -> {:ok, []}
+      {:error, reason} -> {:error, reason}
     end
   end
 
-  # Which CLI an agent has, told without starting it: an update brings another file.
+  # Which CLI an agent has, told without starting it: an update brings another
+  # file. Nil when it has none.
   defp cli(agent, opts) do
     with {:ok, exe} <- Vendors.binary(agent, Keyword.get(opts, :vendor_opts, [])),
-         {:ok, file} <- File.stat(exe),
-         do: {exe, file.inode, file.size, file.mtime}
+         {:ok, file} <- File.stat(exe, time: :posix) do
+      Enum.join([exe, file.inode, file.size, file.mtime], ":")
+    else
+      {:error, _none} -> nil
+    end
   end
 
   # --- one session ------------------------------------------------------------------
@@ -148,6 +142,8 @@ defmodule FermixCore.Coding.Executor.Recaps do
     Process.flag(:sensitive, true)
     started = System.monotonic_time(:millisecond)
     ask = Keyword.get(opts, :ask, &Recap.ask/3)
+    # Read before it is asked: an update can come meanwhile.
+    cli = cli(job.agent, opts)
 
     with {:ok, executor} <- store(opts, :executor_id) do
       s = scope(job, executor, opts)
@@ -156,7 +152,25 @@ defmodule FermixCore.Coding.Executor.Recaps do
       if word in [:told, :given_up], do: tell(s)
       ms = System.monotonic_time(:millisecond) - started
       :ok = Telemetry.recap(point(job, word, reason, said), ms)
-      if reason == :recap_unsupported, do: {:unable, job.agent, cli(job.agent, opts)}, else: :ok
+      if reason == :recap_unsupported, do: unable(job.agent, cli, opts), else: :ok
+    end
+  end
+
+  # A CLI that went away while it was asked is another one once it is back.
+  defp unable(_agent, nil, _opts), do: :ok
+
+  defp unable(agent, cli, opts) do
+    case store(opts, {:recaps, {:unable, agent, cli}}) do
+      {:ok, :known} ->
+        :ok
+
+      {:ok, :noted} ->
+        Logger.warning("#{@agents[agent]} on this computer can't give recaps until it is updated")
+
+      {:error, reason} ->
+        Logger.warning(
+          "That #{@agents[agent]} can't give recaps was not kept: #{inspect(reason)}"
+        )
     end
   end
 

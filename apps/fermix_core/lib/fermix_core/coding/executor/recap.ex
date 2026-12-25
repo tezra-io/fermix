@@ -69,16 +69,20 @@ defmodule FermixCore.Coding.Executor.Recap do
   @doc """
   The session's recap, or why there is none. It is `:later` while the session's
   agent is still at work in its own terminal, or a change to its folder's
-  startup files waits for a review, since the copy starts a CLI there. Whoever
-  else works in the folder holds nothing back: a copy writes nothing.
-  `:recap_unsupported` is a CLI too old to give one, whatever the session.
+  startup files waits for a review, since the copy starts a CLI there: looked
+  at before any CLI starts, as a review can wait for days, and once more right
+  before the copy does. Whoever else works in the folder holds nothing back: a
+  copy writes nothing. `:recap_unsupported` is a CLI too old to give one,
+  whatever the session.
   """
   @spec ask(map(), Recaps.job(), keyword()) :: {:ok, answer()} | :later | {:error, term()}
   def ask(%{store: _, executor_id: _} = s, %{agent: agent, native_id: id} = job, opts)
       when agent in ~w(claude codex) and is_binary(id) and is_list(opts) do
-    with {:ok, exe} <- Vendors.binary(agent, opts),
+    with :ok <- on_its_model(job),
+         {:ok, exe} <- Vendors.binary(agent, opts),
          :ok <- reviewed(s, job),
          {:ended, outcome} <- outcome(s, job, exe, opts),
+         :ok <- reviewed(s, job),
          {:ok, said} <- answered(job, exe, opts),
          {:ok, recap} <- Recap.clean(said.text, said.next_step) do
       facts = %{outcome: outcome, branch: branch(job, opts)}
@@ -86,7 +90,11 @@ defmodule FermixCore.Coding.Executor.Recap do
     end
   end
 
-  # Before any CLI starts: a review can wait for days.
+  # Claude Code's copy keeps the session's model unasked. Codex starts one that
+  # names none on the account's default, which can be a far dearer one.
+  defp on_its_model(%{agent: "codex", model: nil}), do: {:error, :unknown_model}
+  defp on_its_model(_job), do: :ok
+
   defp reviewed(s, job) do
     case ConfigReview.before_copy(s, job.root || job.cwd) do
       {:error, :vendor_config_changed} -> :later
@@ -186,16 +194,15 @@ defmodule FermixCore.Coding.Executor.Recap do
   defp fork(job, servers) do
     config = Map.new(servers, &{"mcp_servers.#{key(&1)}.enabled", false}) |> Map.merge(@quiet)
 
-    params = %{
+    %{
       threadId: job.native_id,
+      model: job.model,
       ephemeral: true,
       excludeTurns: true,
       sandbox: "read-only",
       approvalPolicy: "never",
       config: config
     }
-
-    if job.model, do: Map.put(params, :model, job.model), else: params
   end
 
   # A server's name with a dot in it is one key of the path, not two.

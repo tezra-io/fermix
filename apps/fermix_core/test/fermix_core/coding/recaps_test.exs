@@ -220,6 +220,9 @@ defmodule FermixCore.Coding.RecapsTest do
 
     assert [_, _] = String.split(said, "Codex on this computer can't give recaps")
 
+    # Each ask is paid for or leaves a copy behind, so a restart asks none again.
+    stop_supervised!(Recaps)
+    pid = start(c, vendor_opts: [find_executable: fn _ -> cli end])
     at(c, 5_000)
     tick(pid)
     rest(c, pid)
@@ -228,8 +231,11 @@ defmodule FermixCore.Coding.RecapsTest do
     File.write!(cli, "another one")
     tick(pid)
     assert_receive {:asked, "two", again}
-    # The tries it took told of the CLI, not of the session.
-    send(again, {:answer, {:error, :recap_failed}})
+    # Updated while it is asked: what it can't do says nothing of the new one.
+    File.write!(cli, "the newest of them")
+    ref = Process.monitor(again)
+    send(again, {:answer, {:error, :recap_unsupported}})
+    assert_receive {:DOWN, ^ref, :process, _, :normal}
     assert_receive {:asked, "one", _}
     at(c, 5_300)
     tick(pid)

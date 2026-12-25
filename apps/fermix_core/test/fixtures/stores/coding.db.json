@@ -221,7 +221,8 @@
       "cursor": "TEXT",
       "observed_at": "INTEGER",
       "coverage": "TEXT NOT NULL",
-      "reason": "TEXT"
+      "reason": "TEXT",
+      "no_recaps": "TEXT"
     },
     "coding_specs": {
       "spec_id": "TEXT PRIMARY KEY 1",
@@ -472,7 +473,7 @@
       "triggers": {}
     },
     "coding_sources": {
-      "sql": "CREATE TABLE \"coding_sources\" (\n  home TEXT NOT NULL, owner TEXT NOT NULL, vendor TEXT NOT NULL,\n  generation TEXT NOT NULL, cursor TEXT, observed_at INTEGER, coverage TEXT NOT NULL, reason TEXT,\n  PRIMARY KEY(home,owner,vendor)\n)",
+      "sql": "CREATE TABLE \"coding_sources\" (\n  home TEXT NOT NULL, owner TEXT NOT NULL, vendor TEXT NOT NULL,\n  generation TEXT NOT NULL, cursor TEXT, observed_at INTEGER, coverage TEXT NOT NULL, reason TEXT, no_recaps TEXT,\n  PRIMARY KEY(home,owner,vendor)\n)",
       "indexes": {},
       "triggers": {
         "coding_deactivate": "CREATE TRIGGER coding_deactivate AFTER DELETE ON coding_sources\n  BEGIN UPDATE coding_index SET revision=revision+1; END",

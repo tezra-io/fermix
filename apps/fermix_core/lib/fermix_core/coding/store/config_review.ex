@@ -177,11 +177,13 @@ defmodule FermixCore.Coding.Store.ConfigReview do
     with :ok <- Admission.quiescent(conn, root, thread), do: pending(conn, [root])
   end
 
-  # Every check under `root`, each with its state, the folder its turn ran in
+  # Every check under `root`, "found" for a change that waits for a review and
+  # "open" for one nobody has compared yet, each with the folder its turn ran in
   # and what its directory held before that turn, whoever works there now.
   def execute(conn, {:checks, root}) when is_binary(root) do
     sql = """
-    SELECT c.state,c.directory,#{@ran_in},c.baseline #{@under} ORDER BY c.directory LIMIT ?2
+    SELECT CASE WHEN c.state='watching' OR #{uncompared("c")} THEN 'open' ELSE 'found' END,
+      c.directory,#{@ran_in},c.baseline #{@under} ORDER BY c.directory LIMIT ?2
     """
 
     with {:ok, rows} <- DB.query_all(conn, sql, [Jason.encode!([root]), @limit + 1]) do

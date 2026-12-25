@@ -560,7 +560,8 @@ defmodule FermixCore.Coding.Store.Schema do
   on which projects keep recaps here, and since when: a session last used
   before that is never asked, so an update asks for no old one. A change the
   home is told carries a recap's fields as JSON, and its ID follows them
-  (`Store.Journal.identify/1`).
+  (`Store.Journal.identify/1`). A source's `no_recaps` is the CLI that can't
+  give one.
   """
   @spec recaps() :: String.t()
   def recaps do
@@ -581,6 +582,7 @@ defmodule FermixCore.Coding.Store.Schema do
       turn_at INTEGER NOT NULL, outcome TEXT, due INTEGER, attempts INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX coding_recaps_due ON coding_recaps(due) WHERE due IS NOT NULL;
+    ALTER TABLE coding_sources ADD COLUMN no_recaps TEXT;
     ALTER TABLE coding_changes ADD COLUMN recap TEXT;
     """
   end

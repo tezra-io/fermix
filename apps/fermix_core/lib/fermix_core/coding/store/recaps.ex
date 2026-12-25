@@ -14,6 +14,9 @@ defmodule FermixCore.Coding.Store.Recaps do
   An ask is counted as it is handed out (`{:claim, ...}`), so one the engine
   never heard back from is a try like any other. The second is the last until
   the session's next turn, however it ended.
+
+  A CLI that can't give recaps is noted with its agent's sources, by what tells
+  it from the CLI an update brings.
   """
   alias FermixCore.Coding.Store.Journal
   alias FermixCore.StoreSql, as: DB
@@ -172,6 +175,21 @@ defmodule FermixCore.Coding.Store.Recaps do
   def execute(conn, {:claim, limit, except}, now)
       when limit in 1..10 and is_list(except) and is_integer(now),
       do: DB.in_transaction(conn, fn -> claim(conn, limit, Jason.encode!(except), now) end)
+
+  # The agents whose CLI can't give a recap, each with that CLI.
+  def execute(conn, :unable, _now) do
+    sql = "SELECT DISTINCT vendor,no_recaps FROM coding_sources WHERE no_recaps IS NOT NULL"
+
+    with {:ok, rows} <- DB.query_all(conn, sql, []), do: {:ok, Enum.map(rows, &List.to_tuple/1)}
+  end
+
+  def execute(conn, {:unable, agent, cli}, _now)
+      when agent in ~w(claude codex) and is_binary(cli) do
+    sql = "UPDATE coding_sources SET no_recaps=?2 WHERE vendor=?1 AND no_recaps IS NOT ?2"
+
+    with {:ok, n} <- DB.execute_changes(conn, sql, [agent, cli]),
+         do: {:ok, if(n == 0, do: :known, else: :noted)}
+  end
 
   # The session was not asked, for a reason that says nothing of it, such as
   # its agent still at work in its own terminal: the try is given back.
