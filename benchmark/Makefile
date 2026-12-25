@@ -23,7 +23,7 @@ opik-live:    ## WRITES to the live Opik config.yaml names, then removes it; onl
 arize-phoenix-live:  ## WRITES to the live Arize Phoenix config.yaml names, under probe names of its own, then removes it; only when asked, never in tests
 	EVAL_TRACE_BACKEND=arize_phoenix $(UV) bin/live_arize_phoenix_writeback.py
 
-audit-inventory: ## refresh schema snapshot from no-start callbacks (requires compiled test env)
+audit-inventory: ## refresh schema snapshot from no-start callbacks (compiles the test env first)
 	python3 bin/audit_inventory.py --refresh
 
 audit-plan:   ## offline audit inventory and episode plan; no model calls

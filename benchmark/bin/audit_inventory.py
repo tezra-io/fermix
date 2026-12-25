@@ -33,13 +33,15 @@ def fingerprint():
 def refresh():
     with tempfile.TemporaryDirectory() as tmp:
         output = Path(tmp) / 'schemas.json'
-        mix = shutil.which('mix')
-        if not mix:
-            raise RuntimeError('mix is required for inventory refresh')
-        env = {'PATH': str(Path(mix).parent) + os.pathsep + os.defpath,
+        mix, erl = shutil.which('mix'), shutil.which('erl')
+        if not mix or not erl:
+            raise RuntimeError('mix and erl are required for inventory refresh')
+        env = {'PATH': os.pathsep.join([str(Path(mix).parent), str(Path(erl).parent), os.defpath]),
                'HOME': tmp, 'FERMIX_HOME': tmp + '/fermix', 'MIX_ENV': 'test',
                'MIX_ARCHIVES': str(Path.home() / '.mix/archives')}
-        subprocess.run([mix, 'run', '--no-compile', '--no-start',
+        # Compiled first: a build older than the source would be recorded under the
+        # source's fingerprint, which no check could tell.
+        subprocess.run([mix, 'run', '--no-start',
                         'benchmark/audit/export_schemas.exs', str(output)],
                        cwd=ROOT, env=env, check=True, timeout=180)
         snapshot = json.loads(output.read_text())
