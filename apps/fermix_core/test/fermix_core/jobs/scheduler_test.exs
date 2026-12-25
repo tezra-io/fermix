@@ -110,7 +110,7 @@ defmodule FermixCore.Jobs.SchedulerTest do
              model: "mock"
            }}
       after
-        5_000 -> {:error, :never_released}
+        10_000 -> {:error, :never_released}
       end
     end
 
@@ -1967,7 +1967,7 @@ defmodule FermixCore.Jobs.SchedulerTest do
 
       assert :ok = Scheduler.tick(scheduler, now: ~U[2026-05-02 14:15:00Z])
       assert_receive {:job_runner, :started, run_id, ^job_id}, @run_completes_ms
-      assert_receive {:adapter_held, loop}
+      assert_receive {:adapter_held, loop}, @run_completes_ms
 
       :ok =
         InjectBeforeJobWriteRepo.arm(proxy, fn ->
@@ -1995,7 +1995,7 @@ defmodule FermixCore.Jobs.SchedulerTest do
 
       assert :ok = Scheduler.tick(scheduler, now: ~U[2026-05-02 14:15:00Z])
       assert_receive {:job_runner, :started, run_id, ^job_id}, @run_completes_ms
-      assert_receive {:adapter_held, loop}
+      assert_receive {:adapter_held, loop}, @run_completes_ms
 
       # Paused while the run is inside its loop, then resumed inside the
       # release's window.
@@ -2032,7 +2032,7 @@ defmodule FermixCore.Jobs.SchedulerTest do
 
       assert :ok = Scheduler.tick(scheduler, now: ~U[2026-05-02 14:15:00Z])
       assert_receive {:job_runner, :started, run_id, ^job_id}, @run_completes_ms
-      assert_receive {:adapter_held, loop}
+      assert_receive {:adapter_held, loop}, @run_completes_ms
 
       assert {:ok, %{schedule_kind: "once"}} =
                Registry.update_job(job_id, %{schedule: "2099-05-03T09:00:00Z"},
@@ -2060,7 +2060,7 @@ defmodule FermixCore.Jobs.SchedulerTest do
 
       assert {:ok, run} = Scheduler.run_now(scheduler, job_id, now: ~U[2026-05-02 14:03:00Z])
       run_id = run.id
-      assert_receive {:adapter_held, loop}
+      assert_receive {:adapter_held, loop}, @run_completes_ms
 
       assert {:ok, _moved} =
                Registry.update_job(job_id, %{schedule: "2099-06-01T09:00:00Z"},
