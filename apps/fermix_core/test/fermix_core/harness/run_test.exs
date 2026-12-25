@@ -1,5 +1,5 @@
 defmodule FermixCore.Harness.RunTest do
-  # async: false — each test spawns a real OS process group via a per-test
+  # async: false — each test spawns a real OS process group via the file's own
   # coding worker (never the global one) and drives a per-test Repo; the
   # `[fermix_core.harness]` app-env baseline is established here, not leaked.
   # All artifacts land under SafeRm tmp dirs; the vendor CLI is a generated stub.
@@ -19,10 +19,14 @@ defmodule FermixCore.Harness.RunTest do
   @report_fields ~w(reason exit_code usage result_text diagnostics_tail
                     framing_errors vendor_session_id artifact_truncated)a
 
-  # The bound on a run's terminal report: a real process group, under load.
+  # The bound on what a run says and on its end: a real process group, under load.
   @arrival_ms 10_000
 
-  setup do
+  # One worker for the file, as an engine has one. A test that breaks its
+  # worker is tagged `:own_worker`, and gets its own.
+  setup_all do: %{worker: start_supervised!({WorkerManager, name: nil})}
+
+  setup ctx do
     prior = Application.get_env(:fermix_core, :harness)
     Application.put_env(:fermix_core, :harness, max_active: 100)
 
@@ -38,7 +42,8 @@ defmodule FermixCore.Harness.RunTest do
        database_path: db_path}
     )
 
-    worker = start_supervised!({WorkerManager, name: nil})
+    own? = Map.get(ctx, :own_worker, false)
+    worker = if own?, do: start_supervised!({WorkerManager, name: nil}), else: ctx.worker
     workspace = FermixTestSupport.SafeRm.make_tmp_dir!("harness-run-workspace")
     stub_dir = FermixTestSupport.SafeRm.make_tmp_dir!("harness-run-stub")
     artifacts_base = FermixTestSupport.SafeRm.make_tmp_dir!("harness-run-artifacts")
@@ -77,7 +82,7 @@ defmodule FermixCore.Harness.RunTest do
 
       {run_id, pid} = start_run(ctx, CodexExec, stub, %{})
 
-      assert_receive {:harness_report_terminal, ^run_id, "completed", fields}, 5_000
+      assert_receive {:harness_report_terminal, ^run_id, "completed", fields}, @arrival_ms
       refute_run_alive(pid)
 
       assert fields.vendor_session_id == @codex_session
@@ -103,7 +108,7 @@ defmodule FermixCore.Harness.RunTest do
 
       {run_id, pid} = start_run(ctx, ClaudeHeadless, stub, %{})
 
-      assert_receive {:harness_report_terminal, ^run_id, "completed", fields}, 5_000
+      assert_receive {:harness_report_terminal, ^run_id, "completed", fields}, @arrival_ms
       refute_run_alive(pid)
 
       assert fields.vendor_session_id == @claude_session
@@ -139,7 +144,7 @@ defmodule FermixCore.Harness.RunTest do
 
       {run_id, pid} = start_run(ctx, CodexExec, stub, %{user: "child-env-op"})
 
-      assert_receive {:harness_report_terminal, ^run_id, _status, _fields}, 5_000
+      assert_receive {:harness_report_terminal, ^run_id, _status, _fields}, @arrival_ms
       refute_run_alive(pid)
 
       env = File.read!(dump)
@@ -169,7 +174,7 @@ defmodule FermixCore.Harness.RunTest do
       stub = FakeVendorCli.write!(ctx.stub_dir, lines: lines, exit_code: 1)
       {run_id, pid} = start_run(ctx, ClaudeHeadless, stub, %{})
 
-      assert_receive {:harness_report_terminal, ^run_id, "failed", fields}, 5_000
+      assert_receive {:harness_report_terminal, ^run_id, "failed", fields}, @arrival_ms
       refute_run_alive(pid)
 
       assert fields.reason == "signed_out"
@@ -332,7 +337,7 @@ defmodule FermixCore.Harness.RunTest do
 
       {run_id, pid} = start_run(ctx, CodexExec, stub, %{})
 
-      assert_receive {:harness_report_terminal, ^run_id, "failed", fields}, 5_000
+      assert_receive {:harness_report_terminal, ^run_id, "failed", fields}, @arrival_ms
       refute_run_alive(pid)
       assert fields.reason == "exit_7"
       assert fields.exit_code == 7
@@ -351,7 +356,7 @@ defmodule FermixCore.Harness.RunTest do
       {run_id, pid} =
         start_run(ctx, CodexExec, stub, %{max_event_bytes: 64, max_framing_errors: 0})
 
-      assert_receive {:harness_report_terminal, ^run_id, "failed", fields}, 5_000
+      assert_receive {:harness_report_terminal, ^run_id, "failed", fields}, @arrival_ms
       refute_run_alive(pid)
       assert fields.reason == "protocol"
       assert fields.framing_errors >= 1
@@ -369,7 +374,7 @@ defmodule FermixCore.Harness.RunTest do
       {_run_id, pid} =
         start_run(ctx, CodexExec, stub, %{first_event_ms: 120, inactivity_ms: 30_000})
 
-      assert_receive {:notice, text}, 5_000
+      assert_receive {:notice, text}, @arrival_ms
       assert text =~ "auth"
       assert text =~ "config"
 
@@ -390,7 +395,7 @@ defmodule FermixCore.Harness.RunTest do
       {_run_id, pid} =
         start_run(ctx, CodexExec, stub, %{first_event_ms: 30_000, inactivity_ms: 150})
 
-      assert_receive {:notice, text}, 5_000
+      assert_receive {:notice, text}, @arrival_ms
       assert text =~ "activity"
 
       stop_run(pid)
@@ -414,11 +419,11 @@ defmodule FermixCore.Harness.RunTest do
           inactivity_ms: 30_000
         })
 
-      assert_receive {:harness_report_terminal, ^run_id, "failed", fields}, 5_000
+      assert_receive {:harness_report_terminal, ^run_id, "failed", fields}, @arrival_ms
       refute_run_alive(pid)
       assert fields.reason == "timeout"
 
-      assert_receive {:expired, %{ms: 300}, meta}, 5_000
+      assert_receive {:expired, %{ms: 300}, meta}, @arrival_ms
       assert meta.name == :harness_wall_clock
       assert meta.session_id == "harness_" <> run_id
     end
@@ -443,13 +448,14 @@ defmodule FermixCore.Harness.RunTest do
       assert await_session_id(ctx.repo, run_id, pid) == @codex_session
 
       assert :ok = Run.cancel(pid, :owner)
-      assert_receive {:harness_report_terminal, ^run_id, "cancelled", fields}, 5_000
+      assert_receive {:harness_report_terminal, ^run_id, "cancelled", fields}, @arrival_ms
       refute_run_alive(pid)
       assert fields.reason == nil
     end
   end
 
   describe "worker loss" do
+    @tag :own_worker
     test "a worker lost under a live manager ends the run as a lost manager does", ctx do
       stub =
         FakeVendorCli.write!(ctx.stub_dir,
@@ -490,7 +496,7 @@ defmodule FermixCore.Harness.RunTest do
           max_output_bytes: 10_000_000
         })
 
-      assert_receive {:harness_report_terminal, ^run_id, "completed", fields}, 5_000
+      assert_receive {:harness_report_terminal, ^run_id, "completed", fields}, @arrival_ms
       refute_run_alive(pid)
       assert fields.artifact_truncated == true
 
@@ -514,10 +520,10 @@ defmodule FermixCore.Harness.RunTest do
 
       {run_id, pid} = start_run(ctx, CodexExec, stub_from(ctx, lines), %{progress_throttle_ms: 0})
 
-      assert_receive {:harness_report_terminal, ^run_id, "completed", _fields}, 5_000
+      assert_receive {:harness_report_terminal, ^run_id, "completed", _fields}, @arrival_ms
       refute_run_alive(pid)
 
-      assert_receive {:harness_progress, meta}, 5_000
+      assert_receive {:harness_progress, meta}, @arrival_ms
       assert meta.session_id == "harness_" <> run_id
     end
   end
@@ -532,7 +538,7 @@ defmodule FermixCore.Harness.RunTest do
 
       {run_id, _pid} = start_run(ctx, CodexExec, stub, %{})
 
-      assert_receive {:harness_report_terminal, ^run_id, "completed", fields}, 5_000
+      assert_receive {:harness_report_terminal, ^run_id, "completed", fields}, @arrival_ms
 
       assert Enum.sort(Map.keys(fields)) == Enum.sort(@report_fields)
       assert is_binary(fields.vendor_session_id)
@@ -655,12 +661,12 @@ defmodule FermixCore.Harness.RunTest do
     receive do
       {:DOWN, ^ref, :process, ^pid, _reason} -> :ok
     after
-      5_000 -> flunk("run #{inspect(pid)} did not stop within 5s")
+      @arrival_ms -> flunk("run #{inspect(pid)} did not stop within #{@arrival_ms} ms")
     end
   end
 
   defp stop_run(pid) do
-    if Process.alive?(pid), do: GenServer.stop(pid, :normal, 5_000)
+    if Process.alive?(pid), do: GenServer.stop(pid, :normal, @arrival_ms)
   catch
     :exit, _reason -> :ok
   end
