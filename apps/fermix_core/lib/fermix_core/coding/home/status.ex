@@ -44,6 +44,21 @@ defmodule FermixCore.Coding.Home.Status do
     end
   end
 
+  @doc """
+  The IDs of the projects called `name`, however it is written in capitals,
+  and every project's name, both the one worked on last first.
+  """
+  @spec named(who(), String.t(), keyword()) ::
+          {:ok, %{ids: [String.t()], labels: [String.t()]}} | {:error, term()}
+  def named(%{home: _, owner: _} = who, name, opts) when is_binary(name) and is_list(opts) do
+    with {:ok, all} <- recaps({:labels, who}, opts) do
+      ids = for {id, label} <- all, folded(label) == folded(name), do: id
+      {:ok, %{ids: ids, labels: Enum.map(all, &elem(&1, 1))}}
+    end
+  end
+
+  defp folded(name), do: name |> String.trim() |> String.downcase()
+
   @doc "The sessions of every project used since `at`, the last used first, up to `limit`."
   @spec since(who(), integer(), pos_integer(), keyword()) ::
           {:ok, %{sessions: [map()], more: boolean()}} | {:error, term()}

@@ -4,6 +4,7 @@ defmodule FermixCore.Tools.CodingBriefTest do
   use ExUnit.Case, async: true
 
   alias FermixCore.Coding.Home.Brief
+  alias FermixCore.Memory.Repo
   alias FermixCore.Tools.CodingBrief
   alias FermixTestSupport.CodeProjects
 
@@ -46,6 +47,13 @@ defmodule FermixCore.Tools.CodingBriefTest do
       effective_allowed_tools: tools,
       chat_type: nil
     })
+  end
+
+  # A project the home knows of, where no session worked yet.
+  defp discovered(c, name, id \\ nil) do
+    id = id || name
+    place = %{project_id: id, folder_id: id, folder_revision: 1, name: name, worktree_name: nil}
+    assert {:ok, _} = Repo.coding({:projects, {:discover, c.s, place}}, server: c.s.repo)
   end
 
   defp read!(c, args \\ %{}, more \\ %{}) do
@@ -114,6 +122,35 @@ defmodule FermixCore.Tools.CodingBriefTest do
 
       assert {:ok, %{success: false, error: "`project` is a project's name."}} =
                CodingBrief.execute(%{"project" => 7}, owner(c))
+    end
+
+    # Fifty projects are told of at once; the owner can have worked in more.
+    test "a project is found by its name however long ago it was last worked in", c do
+      for n <- 1..60, do: discovered(c, "Barn #{n}")
+      discovered(c, "Attic")
+
+      # None of the others was worked in since, so its name puts it past them.
+      assert read!(c, %{"project" => "barn 60"}) =~ ~s(Project "Barn 60"\n)
+      assert read!(c) =~ "More projects are not shown."
+
+      assert {:ok, %{success: false, error: said}} =
+               CodingBrief.execute(%{"project" => "Loft"}, owner(c))
+
+      # The one worked in last comes first, and what is left out is said.
+      assert said =~ ~s(The projects: "Checkout", )
+      assert said =~ "13 more"
+    end
+
+    test "with more projects of one name than it reads out, it says so", c do
+      for n <- 1..3, do: discovered(c, "Barn", "barn-#{n}")
+      text = read!(c, %{"project" => "Barn"})
+      assert length(String.split(text, ~s(Project "Barn"\n))) == 4
+      refute text =~ "Not shown"
+
+      discovered(c, "Barn", "barn-4")
+      text = read!(c, %{"project" => "Barn"})
+      assert length(String.split(text, ~s(Project "Barn"\n))) == 4
+      assert text =~ "Not shown: 1 more project of this name."
     end
 
     test "nobody but the owner in private reads it, nor a job that does not name it", c do

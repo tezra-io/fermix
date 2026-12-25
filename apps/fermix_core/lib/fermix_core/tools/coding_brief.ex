@@ -25,6 +25,9 @@ defmodule FermixCore.Tools.CodingBrief do
 
   # How many of a project's last used sessions one reading brings.
   @sessions 10
+  # How many projects of one name it brings, and how many names a refusal gives.
+  @same_name 3
+  @names 50
   # What is told of every project at once: the sessions of the last day, up to so many.
   @day 86_400
   @day_sessions 30
@@ -41,15 +44,17 @@ defmodule FermixCore.Tools.CodingBrief do
   def description do
     "Read what is going on in the owner's coding projects: what each session's agent said of " <>
       "its own work, whether its last turn failed and what waits for the owner. With a " <>
-      "project, that one; without, all of them and the last day's sessions. Starting a coding " <>
-      "agent or setting up a job needs no reading first, and waits for the owner after one."
+      "project, that one; without, all of them and the last day's sessions. A project is " <>
+      "called what its folder is, so a name you can't place may be one, and memory holds " <>
+      "none of this. Starting a coding agent or setting up a job needs no reading first, and " <>
+      "waits for the owner after one."
   end
 
   @impl true
   def when_to_use,
     do:
       "When the owner asks how a coding project stands, what a coding session did, or what it " <>
-        "left to do."
+        "left to do, or asks after a name you can't place."
 
   @impl true
   @spec parameters() :: map()
@@ -96,8 +101,7 @@ defmodule FermixCore.Tools.CodingBrief do
          {:ok, wanted} <- wanted(args),
          opts = opts(context),
          {:ok, who} <- Status.who(opts),
-         {:ok, page} <- Status.projects(who, opts),
-         {:ok, text} <- told(wanted, page, who, {now(context), opts}) do
+         {:ok, text} <- told(wanted, who, now(context), opts) do
       {:ok, Tool.success(text)}
     else
       {:error, reason} -> refused(reason)
@@ -118,33 +122,35 @@ defmodule FermixCore.Tools.CodingBrief do
   defp given(""), do: nil
   defp given(name), do: name
 
-  defp told(nil, page, who, {now, opts}) do
-    with {:ok, day} <- Status.since(who, DateTime.to_unix(now) - @day, @day_sessions, opts),
+  defp told(nil, who, now, opts) do
+    with {:ok, page} <- Status.projects(who, opts),
+         {:ok, day} <- Status.since(who, DateTime.to_unix(now) - @day, @day_sessions, opts),
          do: {:ok, Brief.projects(page, day, now)}
   end
 
   # Two projects can have one name, on two computers for one: each is told.
-  defp told(name, page, who, {now, opts}) do
-    case Enum.filter(page.projects, &same?(&1.label, name)) do
-      [] ->
-        {:error, {:no_project, name, Enum.map(page.projects, & &1.label)}}
-
-      found ->
-        with {:ok, told} <- each(Enum.take(found, 3), who, now, opts),
-             do: {:ok, Enum.join(told, "\n\n")}
+  defp told(name, who, now, opts) do
+    with {:ok, %{ids: [_ | _] = ids}} <- Status.named(who, name, opts),
+         {shown, rest} = Enum.split(ids, @same_name),
+         {:ok, told} <- each(shown, who, now, opts) do
+      {:ok, Enum.join(told ++ unshown(length(rest)), "\n\n")}
+    else
+      {:ok, %{ids: [], labels: labels}} -> {:error, {:no_project, name, labels}}
+      {:error, reason} -> {:error, reason}
     end
   end
 
+  defp unshown(0), do: []
+  defp unshown(1), do: ["Not shown: 1 more project of this name."]
+  defp unshown(n), do: ["Not shown: #{n} more projects of this name."]
+
   defp each([], _who, _now, _opts), do: {:ok, []}
 
-  defp each([%{project_id: id} | rest], who, now, opts) do
+  defp each([id | rest], who, now, opts) do
     with {:ok, project} <- Status.project(who, id, nil, @sessions, opts),
          {:ok, told} <- each(rest, who, now, opts),
          do: {:ok, [Brief.project(project, now) | told]}
   end
-
-  defp same?(label, name),
-    do: String.downcase(String.trim(label)) == String.downcase(name)
 
   defp refused(:not_permitted) do
     refusal(
@@ -159,8 +165,14 @@ defmodule FermixCore.Tools.CodingBrief do
     do: refusal("no_project", "There is no coding project #{inspect(name)}, or any other yet.")
 
   defp refused({:no_project, name, labels}) do
-    names = Enum.map_join(labels, ", ", &inspect/1)
-    refusal("no_project", "There is no coding project #{inspect(name)}. The projects: #{names}.")
+    {shown, rest} = Enum.split(labels, @names)
+    names = Enum.map_join(shown, ", ", &inspect/1)
+    more = if rest == [], do: "", else: ", and #{length(rest)} more"
+
+    refusal(
+      "no_project",
+      "There is no coding project #{inspect(name)}. The projects: #{names}#{more}."
+    )
   end
 
   defp refused(reason) do
