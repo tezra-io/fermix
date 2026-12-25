@@ -15,6 +15,7 @@ defmodule FermixChannels.Companion.DictationTest do
   alias FermixChannels.Companion.DictationEnd
   alias FermixCore.Companion.Protocol
   alias FermixCore.Transcription.OpenAI
+  alias FermixTestSupport.TelemetryCapture
   alias FermixTestSupport.VendorSocket
 
   @moduletag :capture_log
@@ -281,12 +282,14 @@ defmodule FermixChannels.Companion.DictationTest do
 
     test "sound held for a provider that does not answer: 30 seconds, and no more" do
       dictation = started()
-      _unanswered = VendorSocket.dialled()
+      {unanswered, _ref, _url, _headers} = VendorSocket.dialled()
       for _second <- 1..30, do: Dictation.audio(dictation, @second)
       assert %{untaken_bytes: 960_000} = :sys.get_state(dictation)
 
       :ok = Dictation.audio(dictation, @second)
       assert assert_over(dictation, "provider_unreachable")["message"] =~ "could not reach OpenAI"
+      # It was the sound that ended it: the provider is still being dialled.
+      assert Process.alive?(unanswered)
     end
 
     test "sound handed to a stream that is stuck: 30 seconds, and no more" do
@@ -392,6 +395,26 @@ defmodule FermixChannels.Companion.DictationTest do
       refute log =~ "private words"
       refute log =~ "private-sound"
       refute log =~ "sk-test"
+    end
+
+    # What the trace knows a live dictation by, and withholds its content for.
+    test "its provider call is the dictation agent's, in a session of its own" do
+      {dictation, line} = running()
+      id = :sys.get_state(line.session).opts[:session_id]
+      assert id =~ ~r/\Alive_dictation_[0-9a-f]{32}\z/
+      TelemetryCapture.attach([[:fermix, :provider, :call]], session_id: id)
+
+      :ok = Dictation.audio(dictation, @second)
+      :ok = Dictation.finish(dictation)
+      _sent = audio_until_commit(line)
+      says(line, "completed", "the private words")
+      assert_text(dictation, "the private words")
+      assert_over(dictation, "done")
+
+      assert_receive {:telemetry, _event, _measured, %{agent: "live_dictation"} = call},
+                     @arrival_ms
+
+      refute inspect(call) =~ "private words"
     end
 
     test "the end is logged by its reason and the provider's name alone" do
