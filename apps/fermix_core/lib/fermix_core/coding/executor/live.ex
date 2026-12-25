@@ -756,7 +756,8 @@ defmodule FermixCore.Coding.Executor.Live do
   defp event(s, %{"type" => "queued"} = ev) do
     with {:ok, "steer", ref} <- Wire.queued_control(ev),
          {:ok, _steer, _others} <- steer_of(s, ref) do
-      {:ok, %{s | steers: Enum.map(s.steers, &if(&1.ref == ref, do: held(&1), else: &1))}}
+      steers = Enum.map(s.steers, &if(&1.ref == ref, do: held(&1), else: &1))
+      item(%{s | steers: steers}, %{}, fn s, _none -> Activity.moved(s) end)
     else
       :error -> {:error, :unexpected_event}
     end

@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.Executor.Activity do
   alias FermixCore.Coding.Home.Sync
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Telemetry
+  alias FermixCore.Text
 
   @window 48
   # A view stops at the settled item that takes it past the budget, which still
@@ -12,6 +13,9 @@ defmodule FermixCore.Coding.Executor.Activity do
   # is always in it, and nothing fills a line past its room.
   @budget 28_000
   @room 1_000_000
+  # Of a message the CLI still holds: each view repeats it, and its `user` item
+  # brings it whole.
+  @queued_bytes 4_096
   # The marks a streamed text keeps (`serve/4`). A reader has two: where it last
   # asked from, and where the answer took it.
   @marks 64
@@ -226,16 +230,28 @@ defmodule FermixCore.Coding.Executor.Activity do
     open = for {_, c} <- s.cards, not Map.get(c, :answered, false), do: c
     pending = open |> Enum.sort_by(& &1.asked) |> Enum.map(& &1.view) |> headers()
     first = for %{"seq" => seq} = item <- [stream[:opening]], seq > after_seq, do: item
-    held = byte_size(Jason.encode!(pending)) + byte_size(Jason.encode!(first))
+    queued = queued(s)
+    held = Enum.sum_by([pending, first, queued], &byte_size(Jason.encode!(&1)))
     visible = visible(rows, @room - held)
 
-    %{
+    view = %{
       turn_id: s.r.turn_id,
       seq: stream.seq,
       items: first ++ visible,
       pending: pending,
       resync: after_seq > stream.seq or after_seq < stream.floor or length(visible) < length(rows)
     }
+
+    if queued == [], do: view, else: Map.put(view, :queued, queued)
+  end
+
+  # The owner's messages their CLI holds until its agent has done its step, the
+  # oldest first. One whose sender still waits is not held yet (`Live`).
+  defp queued(s) do
+    for %{message: nil, from: nil, text: text} <- Map.get(s, :steers, []) do
+      shown = Text.truncate_utf8(text, @queued_bytes)
+      if shown == text, do: %{text: text}, else: %{text: shown, truncated: true}
+    end
   end
 
   defp headers(cards) do
@@ -323,6 +339,14 @@ defmodule FermixCore.Coding.Executor.Activity do
              (event == :ended or (is_integer(event) and event > 0)) do
     event = {:coding_tail, scope.executor_id, task, stream, event}
     signal(scope.opts, {:index, scope.home, scope.owner}, event)
+  end
+
+  @doc "Something a view shows beside its items changed: a reader up to here asks again."
+  @spec moved(map()) :: map()
+  def moved(s) when is_map(s) do
+    for client <- [:phone, :desktop], reduce: s do
+      s -> Map.update(s, client, %{@empty | seq: 1}, &%{&1 | seq: &1.seq + 1})
+    end
   end
 
   @spec publish(map(), map(), atom()) :: :ok

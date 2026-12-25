@@ -2377,6 +2377,15 @@ plan" whose `detail` is the plan's own markdown, which an app may render
 as markdown, offering only Approve plan (`allow_once`), Deny and Deny and
 stop. See `fixtures/coding_plan.jsonl`.
 
+`queued`, in the `coding_live` and `coding_open` replies, holds the owner's
+messages to the running turn that its CLI still holds (the `queued: true` of
+a `coding_steer`), all of them each time and the oldest first, so every app
+shows them, not only the one that sent them. An entry is `text`, cut at 4,096
+bytes with `truncated: true`. Draw them after the live items as sent and not
+read yet. An entry leaves in the same reply that brings its `user` item, or
+its `message_unread` warning. With none held the field is absent. A change of
+it moves `seq` even when `items` is empty.
+
 `coding_cancel` requests Stop for exactly one turn at its displayed
 revision. Keep the request ID. When a linked computer is offline or its
 reply is lost, the home returns `stop_pending`. The computer answers a Stop

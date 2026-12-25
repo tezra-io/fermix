@@ -228,6 +228,35 @@ defmodule FermixCore.Coding.OpenHistoryTest do
     end
   end
 
+  # The reply to the steer reaches the app that sent it alone.
+  test "a steer the CLI still holds is in every app's view until its agent reads it", ctx do
+    script =
+      at_work("Counting") ++
+        [{:read, "steer"}, {:lifecycle, "queued"}, {:gate, "step"}, {:lifecycle, "started"}] ++
+        [{:read, "stop"}]
+
+    {_, 0} = System.cmd("mkfifo", [Path.join(ctx.project, "step")])
+    id = turn(ctx, script)
+    :ok = until_said(ctx.s, id, "Counting")
+    write(ctx, [said("a1", "Counting")])
+    before = call(ctx.s, "live", %{"task_id" => id, "after_seq" => 0})
+    refute Map.has_key?(before, "queued")
+    text = String.duplicate("é", 3_000)
+    assert %{"queued" => true} = steer(ctx, id, text)
+
+    held = call(ctx.s, "live", %{"task_id" => id, "after_seq" => before["seq"]})
+    assert held["seq"] > before["seq"] and held["items"] == [] and held["resync"] == false
+    assert held["queued"] == [%{"text" => String.duplicate("é", 2_048), "truncated" => true}]
+    assert open(ctx.s, id, %{})["queued"] == held["queued"]
+
+    gate = CodingDriver.open_gate(Path.join(ctx.project, "step"))
+    :ok = until_said(ctx.s, id, text)
+    :ok = File.close(gate)
+    read = call(ctx.s, "live", %{"task_id" => id, "after_seq" => held["seq"]})
+    assert [%{"kind" => "user", "text" => ^text}] = read["items"]
+    refute Map.has_key?(read, "queued")
+  end
+
   # The person was told the agent would read it, and no transcript has it.
   test "a steer its turn ended without reading is on the page after the turn, with its words",
        ctx do

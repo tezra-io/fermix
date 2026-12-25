@@ -415,6 +415,24 @@ defmodule FermixCore.Coding.ActivityTest do
     end
   end
 
+  test "a view names the owner's messages their CLI holds, and no other steer" do
+    steers = [
+      %{ref: "1", text: "And the lids", from: nil, message: nil},
+      %{ref: "2", text: "From a session", from: nil, message: "msg_1"},
+      %{ref: "3", text: "Not held yet", from: {self(), make_ref()}, message: nil},
+      %{ref: "4", text: "Then stop", from: nil, message: nil}
+    ]
+
+    s = %{r: %{turn_id: "turn"}, cards: %{}, steers: steers}
+    asked = Activity.moved(s)
+
+    for client <- [:phone, :desktop] do
+      assert %{seq: 1, items: [], queued: queued} = Activity.snapshot(asked, client, 0)
+      assert queued == [%{text: "And the lids"}, %{text: "Then stop"}]
+      refute Map.has_key?(Activity.snapshot(%{asked | steers: []}, client, 0), :queued)
+    end
+  end
+
   test "a steering message keeps its place on both streams and the next answer follows it" do
     s = row(initial(), "reply", %{"text" => "Looking", "phase" => "delta"})
     s = row(s, "user", %{"text" => "also test"})

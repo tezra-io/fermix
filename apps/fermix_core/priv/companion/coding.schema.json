@@ -2539,6 +2539,9 @@
         "pending": {
           "$ref": "#/$defs/coding_pending"
         },
+        "queued": {
+          "$ref": "#/$defs/coding_queued"
+        },
         "seq": {
           "type": "integer"
         },
@@ -2920,6 +2923,9 @@
         },
         "pending": {
           "$ref": "#/$defs/coding_pending"
+        },
+        "queued": {
+          "$ref": "#/$defs/coding_queued"
         },
         "title": {
           "type": "string"
@@ -5406,6 +5412,27 @@
             "$ref": "#/$defs/coding_decision_header"
           }
         ]
+      }
+    },
+    "coding_queued": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "x-max-bytes": 4096
+          },
+          "truncated": {
+            "const": true
+          }
+        }
       }
     },
     "coding_notice": {
