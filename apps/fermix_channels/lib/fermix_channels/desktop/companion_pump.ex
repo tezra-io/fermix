@@ -43,6 +43,13 @@ defmodule FermixChannels.Desktop.CompanionPump do
   channel whose other end did not is sent every line as it is, and a packed
   line on it ends it, as one that cannot be unpacked does.
 
+  The connection reads and writes in one process, and so does the pump, so
+  neither may wait for the other for good. The pump's side holds up to
+  `@unread_bytes` the connection has not read yet, and the pump goes on reading
+  what the connection writes meanwhile. Past that the pump waits, and a
+  connection that has not read `@room_bytes` within `@unread_ms` ends the
+  channel with its reason.
+
   When the connection ends, however it
   ends (its socket reads closed after its last line, so a refusal it wrote
   reaches the desktop first), the desktop is sent `companion_close`; when the desktop closes the
@@ -63,6 +70,12 @@ defmodule FermixChannels.Desktop.CompanionPump do
   alias FermixCore.SocketPeer
 
   @accept_timeout_ms 5_000
+
+  # What the connection may leave unread (moduledoc): one line of the longest.
+  # Past it, one line of a phone's size must be read before the pump goes on.
+  @unread_bytes 1_048_576
+  @room_bytes 65_536
+  @unread_ms 10_000
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) when is_list(opts), do: GenServer.start_link(__MODULE__, opts)
@@ -93,6 +106,7 @@ defmodule FermixChannels.Desktop.CompanionPump do
       deflate: Keyword.get(opts, :deflate, false),
       session: Keyword.get(opts, :session),
       line_bound: line_bound,
+      unread_ms: Keyword.get(opts, :unread_ms, @unread_ms),
       client: nil,
       buffer: "",
       closed_by: nil
@@ -104,7 +118,7 @@ defmodule FermixChannels.Desktop.CompanionPump do
   @impl true
   def handle_continue(:connect, state) do
     with {:ok, connection_opts} <- Endpoint.connection_opts(state.endpoint),
-         {:ok, client, server} <- socket_pair(state.socket_dir),
+         {:ok, client, server} <- socket_pair(state),
          connection_opts = for_kind(connection_opts, state),
          {:ok, _connection} <- start_connection(state.supervisor, connection_opts, server) do
       arm(%{state | client: client})
@@ -149,8 +163,17 @@ defmodule FermixChannels.Desktop.CompanionPump do
   defp hand_on(line, state) do
     case :gen_tcp.send(state.client, [line, "\n"]) do
       :ok -> {:noreply, state}
+      {:error, :timeout} -> {:stop, :normal, %{state | closed_by: unread(state)}}
       {:error, _reason} -> {:stop, :normal, %{state | closed_by: :connection}}
     end
+  end
+
+  defp unread(state) do
+    Logger.warning(
+      "desktop companion pump: channel #{state.channel}: its connection stopped reading"
+    )
+
+    "The chat did not keep up with what this #{state.kind} sent."
   end
 
   # The desktop is told the channel ended when this side ended it; the
@@ -191,17 +214,17 @@ defmodule FermixChannels.Desktop.CompanionPump do
 
   # -- the private socket -------------------------------------------------------
 
-  defp socket_pair(dir) do
+  defp socket_pair(state) do
     path =
       Path.join(
-        dir,
+        state.socket_dir,
         "tunnel-" <> Base.encode16(:crypto.strong_rand_bytes(4), case: :lower) <> ".sock"
       )
 
     with :ok <- SocketPath.check(path),
          {:ok, listen} <- listen(path) do
       try do
-        connect_and_accept(path, listen)
+        connect_and_accept(path, listen, state.unread_ms)
       after
         _ = :gen_tcp.close(listen)
         _ = File.rm(path)
@@ -224,11 +247,22 @@ defmodule FermixChannels.Desktop.CompanionPump do
     end
   end
 
-  defp connect_and_accept(path, listen) do
-    with {:ok, client} <- :gen_tcp.connect({:local, path}, 0, [:binary, {:active, false}]),
+  defp connect_and_accept(path, listen, unread_ms) do
+    with {:ok, client} <- :gen_tcp.connect({:local, path}, 0, client_options(unread_ms)),
          {:ok, server} <- accept(listen, client) do
       own_peer(client, server)
     end
+  end
+
+  defp client_options(unread_ms) do
+    [
+      :binary,
+      {:active, false},
+      {:high_watermark, @unread_bytes},
+      {:low_watermark, @unread_bytes - @room_bytes},
+      {:send_timeout, unread_ms},
+      {:send_timeout_close, true}
+    ]
   end
 
   defp accept(listen, client) do

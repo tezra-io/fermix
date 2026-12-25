@@ -118,6 +118,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   models every reconnect gave the call its whole **End a conversation after**
   again, so one that kept dropping could run on well past it. The time now
   counts once, from the start of the call.
+- **An app connected to a server no longer goes silent when both send a lot at
+  once.** When the app and the server each had much to send, each could wait
+  for the other to read first, and nothing arrived in the app until it
+  connected again. The server now goes on reading while it waits.
 - **A phone can scan the pairing code in a terminal.** `fermix pair` drew its
   QR code wider than most windows, so the lines wrapped and no phone could
   read it. It is now half the size, so it fits an ordinary window, and is black

@@ -11,11 +11,14 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
 
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias FermixChannels.Companion.Approvals
   alias FermixChannels.Companion.ChecklistNotifier
   alias FermixChannels.Companion.Connection
   alias FermixChannels.Companion.Endpoint
   alias FermixChannels.Desktop.Companion
+  alias FermixChannels.Desktop.CompanionPump
   alias FermixChannels.Desktop.Supervisor, as: DesktopSupervisor
   alias FermixChannels.Mobile.DeviceRegistry
   alias FermixChannels.Mobile.DeviceStore.Device
@@ -421,6 +424,93 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
 
     client = Driver.client_send(driver, client, "ping", %{}, 5)
     assert {[{%{"t" => "pong"}, <<>>}], _client} = Driver.client_receive(driver, client)
+  end
+
+  # The connection reads and writes in one process. Were the pump to wait for it
+  # to read, and it for the pump to read, the channel would be dead.
+  test "a page reaches the phone while the connection has not read what came before", ctx do
+    {driver, client} = ready_phone!(ctx)
+    client = open!(driver, client, 1, 2)
+
+    {[%{"type" => "server_hello"}], client} =
+      line!(driver, client, %{"type" => "client_hello", "protocol_version" => 8}, 3)
+
+    children = DynamicSupervisor.which_children(ctx.tunnels)
+    [connection] = for {_, pid, _, [Connection]} <- children, do: pid
+    [pump] = for {_, pid, _, [CompanionPump]} <- children, do: pid
+    socket = :sys.get_state(connection).socket
+    :ok = :sys.suspend(connection)
+    fields = %{"channel" => 1, "index" => 0, "last" => true}
+    pull = %{"type" => "checklists_pull", "profile_id" => "main"}
+    line = pull |> Map.put("pad", String.duplicate("pear", 10_000)) |> Jason.encode!()
+
+    client =
+      Enum.reduce(4..15, client, fn seq, client ->
+        Driver.client_send(driver, client, "companion_line", fields, seq, line)
+      end)
+
+    # The session has handed on every line, and the pump has written them.
+    Driver.release(driver, Driver.hold(driver))
+    _written = :sys.get_state(pump)
+
+    page = Jason.encode!(%{"type" => "checklists", "text" => String.duplicate("plum ", 8_000)})
+    writing = Task.async(fn -> :gen_tcp.send(socket, [page, "\n"]) end)
+    {frames, client} = Driver.client_receive(driver, client)
+    assert [%{"type" => "checklists", "text" => "plum " <> _}] = lines(frames)
+    assert Task.await(writing, 10_000) == :ok
+
+    # What waited is all read in its order once the connection goes on.
+    :ok = :sys.resume(connection)
+
+    Enum.reduce(4..15, client, fn _seq, client ->
+      {frames, client} = Driver.client_receive(driver, client)
+      assert [%{"type" => "checklists", "lists" => []}] = lines(frames)
+      client
+    end)
+  end
+
+  # The pump waits for a connection only so long, and the phone hears why its
+  # channel ended.
+  test "a connection that reads nothing ends its channel with a reason, said once in the log",
+       ctx do
+    {:ok, _owner} =
+      Registry.register(ctx.peers, @phone_id, %{session: self(), connected_since: @seen})
+
+    opts = [
+      device_id: @phone_id,
+      channel: 1,
+      registry: ctx.peers,
+      endpoint: ctx.companion.endpoint,
+      supervisor: ctx.tunnels,
+      socket_dir: ctx.companion.socket_dir,
+      kind: :phone,
+      scope: :lists,
+      session: self(),
+      unread_ms: 20
+    ]
+
+    log =
+      capture_log(fn ->
+        {:ok, pump} = DynamicSupervisor.start_child(ctx.tunnels, {CompanionPump, opts})
+        _connected = :sys.get_state(pump)
+        children = DynamicSupervisor.which_children(ctx.tunnels)
+        [connection] = for {_, pid, _, [Connection]} <- children, do: pid
+        ended = Process.monitor(connection)
+        :ok = :sys.suspend(connection)
+
+        # Three times what may wait, in lines of a phone's size.
+        line = String.duplicate("plum", 16_000)
+        for _ <- 1..50, do: CompanionPump.line(pump, %{}, line)
+
+        assert_receive {:mobile_event, %{"t" => "companion_close", "channel" => 1} = close}
+        assert close["reason"] == "The chat did not keep up with what this phone sent."
+        assert_receive {:desktop_family, :companion, {:pump_ended, 1, ^pump}}
+
+        :ok = :sys.resume(connection)
+        assert_receive {:DOWN, ^ended, :process, ^connection, _reason}
+      end)
+
+    assert [_before, _after] = String.split(log, "channel 1: its connection stopped reading")
   end
 
   test "a phone's turn says it draws trips once its channel pulled the trips index", ctx do
