@@ -174,6 +174,23 @@ defmodule FermixChannels.Companion.Connection do
   connection closed) from any other; one whose attachment the store no longer
   holds fails after `accepted` with its sentence, the connection kept.
 
+  ## Dictation (version 9)
+
+  A connection on version 9 placed as the owner's may dictate, one dictation
+  at a time (`Companion.Dictation`); from any other the four events are
+  refused as unknown, closing. This process only passes the sound on and
+  writes what comes back, so the chat on this connection waits for no
+  provider, and a dictation for no answer of the chat's. A `dictation_start`
+  while another runs is ended `busy` in the step that read it, one for the
+  dictation that runs is ignored, and so are sound, finish and cancel for an
+  id that does not run. A cancelled dictation is forgotten at once: what it
+  had already sent here is dropped unread. One that crashed is ended `failed`.
+  `:dictation_opts` are `Dictation.start/2`'s.
+
+  Nothing of it needs the chat but the hello, so a client may keep a
+  connection for dictation alone. An engine in the device role has no provider
+  to ask and ends a start `failed` with the sentence that refuses a write.
+
   ## The primary epoch (M75 D14)
 
   The hello carries the home's primary epoch, read through
@@ -216,6 +233,8 @@ defmodule FermixChannels.Companion.Connection do
   alias FermixChannels.Companion.Approvals
   alias FermixChannels.Companion.Checklists
   alias FermixChannels.Companion.CodeChannel
+  alias FermixChannels.Companion.Dictation
+  alias FermixChannels.Companion.DictationEnd
   alias FermixChannels.Companion.Fanout
   alias FermixChannels.Companion.Inbox
   alias FermixChannels.Companion.Kept
@@ -238,6 +257,7 @@ defmodule FermixChannels.Companion.Connection do
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.SocketPeer
   alias FermixCore.Text
+  alias FermixCore.Transcription.Support, as: TranscriptionSupport
 
   @profile "main"
   @code_version CodingProtocol.version()
@@ -314,6 +334,10 @@ defmodule FermixChannels.Companion.Connection do
       inbox: Keyword.get(opts, :inbox),
       takes_files: Keyword.get(opts, :takes_files, true),
       proposal_opts: Keyword.get(opts, :proposal_opts, []),
+      # The dictation that runs (moduledoc): its id, process and monitor.
+      dictation_opts: Keyword.get(opts, :dictation_opts, []),
+      dictation: nil,
+      dictated?: false,
       # The Always On watch a version 6 connection subscribes to.
       status_watch: Keyword.get(opts, :status_watch, StatusWatch),
       # What Fermix keeps (moduledoc), by kind: what this connection holds of
@@ -412,6 +436,18 @@ defmodule FermixChannels.Companion.Connection do
 
   def handle_info(:trips_flush, state), do: flush_kept(Trips, state)
 
+  def handle_info({:companion_dictation, pid, event}, %{dictation: %{pid: pid}} = state),
+    do: dictated(event, state)
+
+  # Of a dictation that was cancelled.
+  def handle_info({:companion_dictation, _gone, _event}, state), do: {:noreply, state}
+
+  # Why it crashed is not looked at: that can hold what was said.
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{dictation: %{ref: ref}} = state) do
+    event = DictationEnd.event(state.dictation.id, :crashed)
+    write_event(event, %{state | dictation: nil})
+  end
+
   def handle_info({:companion_request_failed, client_msg_id, reason}, state),
     do: write_request_error(while_moving(reason, state), client_msg_id, state)
 
@@ -427,6 +463,13 @@ defmodule FermixChannels.Companion.Connection do
     Logger.debug("companion connection ignored #{inspect(message)}")
     {:noreply, state}
   end
+
+  # A crash report of a connection that dictated shows none of it.
+  @impl true
+  def format_status(%{state: %{dictated?: true}} = status),
+    do: TranscriptionSupport.private_status(status)
+
+  def format_status(status), do: status
 
   defp arm(state) do
     case :inet.setopts(state.socket, active: :once) do
@@ -494,6 +537,7 @@ defmodule FermixChannels.Companion.Connection do
     cond do
       Protocol.client_event_version(type) > state.version -> refuse({:unknown_event, type}, state)
       not in_scope?(type, state) -> refuse({:unknown_event, type}, state)
+      not dictation_admitted?(type, state) -> refuse({:unknown_event, type}, state)
       not attachments_admitted?(event, state) -> refuse(:attachments_unsupported, state)
       true -> serve_admitted(event, state)
     end
@@ -509,6 +553,12 @@ defmodule FermixChannels.Companion.Connection do
 
   defp attachments_admitted?(_event, _state), do: true
 
+  @dictation_events ~w(dictation_start dictation_audio dictation_finish dictation_cancel)
+
+  # Only the owner's connection dictates (moduledoc).
+  defp dictation_admitted?(type, state),
+    do: type not in @dictation_events or state.caller == :independent
+
   @list_events ~w(checklists_pull checklist_pull checklist_edit trips_pull trip_pull trip_edit
                   trip_share)
 
@@ -519,15 +569,15 @@ defmodule FermixChannels.Companion.Connection do
   defp scope!(scope) when scope in [:all, :lists, :code], do: scope
   defp made_via!(via) when via in ["mac", "phone"], do: via
 
-  # The events that read or write the home's store, besides a `msg` or
-  # `command`, which `Requests.request/3` refuses itself before it claims
-  # anything.
+  # The events that read or write the home's store, or start what asks a
+  # provider, besides a `msg` or `command`, which `Requests.request/3` refuses
+  # itself before it claims anything.
   @store_events ~w(cancel read_state proposal_answer checklist_edit attach_file history_pull
                    history_search checklists_pull checklist_pull trips_pull trip_pull trip_edit
-                   trip_share)
+                   trip_share dictation_start)
 
   # A device-role engine runs a retired copy of a moved home (M75) and opens
-  # no database: every event that would read or write the store is refused by
+  # no database and asks no provider: every event that would is refused by
   # name, before anything is read, with the sentence `Requests.request/3`
   # gives a `msg`.
   defp serve_admitted(%{type: type} = event, state) when type in @store_events do
@@ -560,6 +610,10 @@ defmodule FermixChannels.Companion.Connection do
     error = refusal |> while_moving(state) |> error_payload(nil) |> Map.put("attach_id", id)
     written(send_event("error", error, state), state)
   end
+
+  # A dictation always has an end, and this is it.
+  defp refuse_write(%{type: "dictation_start", payload: %{"dictation_id" => id}}, refusal, state),
+    do: end_dictation(id, refusal, state)
 
   defp refuse_write(_event, refusal, state) do
     case while_moving(refusal, state) do
@@ -625,6 +679,9 @@ defmodule FermixChannels.Companion.Connection do
   defp serve(%{type: "trip_share", payload: payload}, state), do: share_trip(payload, state)
 
   defp serve(%{type: "attach_file", payload: payload}, state), do: attach_file(payload, state)
+
+  defp serve(%{type: type, payload: payload}, state) when type in @dictation_events,
+    do: dictation(type, payload, state)
 
   # A repeat hello is a protocol violation: the handshake is one transition.
   defp hello(_payload, %{version: version} = state) when is_integer(version),
@@ -1076,6 +1133,62 @@ defmodule FermixChannels.Companion.Connection do
 
   defp share_trip(%{"client_msg_id" => id}, state),
     do: written(send_event("error", error_payload(:unsupported_profile, id), state), state)
+
+  # Dictation (moduledoc): the sound goes on to the dictation's own process,
+  # and what it sends back is written here.
+  defp dictation("dictation_start", %{"dictation_id" => id}, %{dictation: nil} = state) do
+    {:ok, pid} = Dictation.start(id, state.dictation_opts)
+    running = %{id: id, pid: pid, ref: Process.monitor(pid)}
+    {:cont, %{state | dictation: running, dictated?: true}}
+  end
+
+  defp dictation(type, %{"dictation_id" => id} = payload, %{dictation: %{id: id}} = state),
+    do: {:cont, dictate(type, payload, state)}
+
+  defp dictation("dictation_start", %{"dictation_id" => id}, state),
+    do: end_dictation(id, :busy, state)
+
+  defp dictation(_type, _not_running, state), do: {:cont, state}
+
+  defp dictate("dictation_start", _again, state), do: state
+
+  defp dictate("dictation_audio", %{"audio" => audio}, state) do
+    :ok = Dictation.audio(state.dictation.pid, audio)
+    state
+  end
+
+  defp dictate("dictation_finish", _payload, state) do
+    :ok = Dictation.finish(state.dictation.pid)
+    state
+  end
+
+  defp dictate("dictation_cancel", _payload, state) do
+    :ok = Dictation.cancel(state.dictation.pid)
+    forget_dictation(state)
+  end
+
+  defp dictated(%{"t" => "dictation_text"} = event, state) do
+    with {:noreply, state} <- write_event(event, state) do
+      :ok = Dictation.written(state.dictation.pid)
+      {:noreply, state}
+    end
+  end
+
+  defp dictated(%{"t" => "dictation_ended"} = event, state),
+    do: write_event(event, forget_dictation(state))
+
+  defp dictated(event, state), do: write_event(event, state)
+
+  defp forget_dictation(state) do
+    Process.demonitor(state.dictation.ref, [:flush])
+    %{state | dictation: nil}
+  end
+
+  # The end of a dictation that never ran here.
+  defp end_dictation(id, why, state) do
+    {"dictation_ended", payload} = id |> DictationEnd.event(why) |> Map.pop!("t")
+    written(send_event("dictation_ended", payload, state), state)
+  end
 
   defp written(:ok, state), do: {:cont, state}
   defp written({:error, _reason}, state), do: {:stop, state}

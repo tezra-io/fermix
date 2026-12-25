@@ -3,8 +3,8 @@
   "$id": "https://fermix.sh/companion/protocol.schema.json",
   "title": "Fermix companion chat socket protocol",
   "description": "Newline-delimited JSON wire contract between the Fermix daemon and a native companion's chat. Source of truth: FermixCore.Companion.Protocol. See PROTOCOL.md.",
-  "x-protocol-version": 8,
-  "x-supported-version-range": { "min": 7, "max": 8 },
+  "x-protocol-version": 9,
+  "x-supported-version-range": { "min": 7, "max": 9 },
   "x-max-line-bytes": 65536,
   "x-media-budget-bytes": 536870912,
   "x-media-release-grace-s": 60,
@@ -32,7 +32,11 @@
             "trips_pull",
             "trip_pull",
             "trip_edit",
-            "trip_share"
+            "trip_share",
+            "dictation_start",
+            "dictation_audio",
+            "dictation_finish",
+            "dictation_cancel"
           ]
         }
       },
@@ -108,6 +112,22 @@
         {
           "if": { "required": ["type"], "properties": { "type": { "const": "trip_share" } } },
           "then": { "$ref": "#/$defs/trip_share" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "dictation_start" } } },
+          "then": { "$ref": "#/$defs/dictation_start" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "dictation_audio" } } },
+          "then": { "$ref": "#/$defs/dictation_audio" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "dictation_finish" } } },
+          "then": { "$ref": "#/$defs/dictation_finish" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "dictation_cancel" } } },
+          "then": { "$ref": "#/$defs/dictation_cancel" }
         }
       ]
     },
@@ -144,6 +164,9 @@
             "trips",
             "trip",
             "trip_shared",
+            "dictation_started",
+            "dictation_text",
+            "dictation_ended",
             "error"
           ]
         }
@@ -265,6 +288,18 @@
         {
           "if": { "required": ["type"], "properties": { "type": { "const": "trip_shared" } } },
           "then": { "$ref": "#/$defs/trip_shared" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "dictation_started" } } },
+          "then": { "$ref": "#/$defs/dictation_started" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "dictation_text" } } },
+          "then": { "$ref": "#/$defs/dictation_text" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "dictation_ended" } } },
+          "then": { "$ref": "#/$defs/dictation_ended" }
         },
         {
           "if": { "required": ["type"], "properties": { "type": { "const": "error" } } },
@@ -527,6 +562,53 @@
         "client_msg_id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "profile_id": { "type": "string", "minLength": 1 },
         "trip_id": { "type": "string", "pattern": "^tr_[0-9a-z]{10}$" }
+      }
+    },
+    "dictation_start": {
+      "type": "object",
+      "description": "Version 9. Starts live dictation under an id the client makes. Answered dictation_started once the provider is known to be set up, before its connection is open; sound sent meanwhile is held. Otherwise dictation_ended. One at a time on a connection. Taken only from a connection on version 9 placed as the owner's.",
+      "x-since-version": 9,
+      "required": ["type", "dictation_id"],
+      "properties": {
+        "type": { "const": "dictation_start" },
+        "dictation_id": { "type": "string", "pattern": "^[0-9A-Za-z_-]{1,64}$" }
+      }
+    },
+    "dictation_audio": {
+      "type": "object",
+      "description": "Version 9. The next piece of sound: base64 of PCM16 little-endian mono at 16 kHz, 2 to 32,000 bytes decoded, whole samples. Ignored for a dictation that is not running, since it may have crossed its end. Taken only from a connection on version 9 placed as the owner's.",
+      "x-since-version": 9,
+      "required": ["type", "dictation_id", "audio"],
+      "properties": {
+        "type": { "const": "dictation_audio" },
+        "dictation_id": { "type": "string", "pattern": "^[0-9A-Za-z_-]{1,64}$" },
+        "audio": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 42668,
+          "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+          "x-max-decoded-bytes": 32000
+        }
+      }
+    },
+    "dictation_finish": {
+      "type": "object",
+      "description": "Version 9. No more sound is coming: the last words follow, then dictation_ended. Taken only from a connection on version 9 placed as the owner's.",
+      "x-since-version": 9,
+      "required": ["type", "dictation_id"],
+      "properties": {
+        "type": { "const": "dictation_finish" },
+        "dictation_id": { "type": "string", "pattern": "^[0-9A-Za-z_-]{1,64}$" }
+      }
+    },
+    "dictation_cancel": {
+      "type": "object",
+      "description": "Version 9. Stop now. Never answered: nothing more is sent for this id. Taken only from a connection on version 9 placed as the owner's.",
+      "x-since-version": 9,
+      "required": ["type", "dictation_id"],
+      "properties": {
+        "type": { "const": "dictation_cancel" },
+        "dictation_id": { "type": "string", "pattern": "^[0-9A-Za-z_-]{1,64}$" }
       }
     },
     "server_hello": {
@@ -904,6 +986,53 @@
         "trip_id": { "type": "string", "pattern": "^tr_[0-9a-z]{10}$" },
         "rev": { "type": "integer", "minimum": 0 },
         "text": { "type": "string", "minLength": 1 }
+      }
+    },
+    "dictation_started": {
+      "type": "object",
+      "description": "Version 9. The dictation is running. provider is the name a person reads for the provider writing it. Sent only to the version 9 owner's connection that started it.",
+      "x-since-version": 9,
+      "required": ["type", "dictation_id", "provider"],
+      "properties": {
+        "type": { "const": "dictation_started" },
+        "dictation_id": { "type": "string", "pattern": "^[0-9A-Za-z_-]{1,64}$" },
+        "provider": { "type": "string", "minLength": 1 }
+      }
+    },
+    "dictation_text": {
+      "type": "object",
+      "description": "Version 9. Every word heard so far, whole: it replaces what the last one said, and its last words may still change. Empty when a guess was taken back and nothing else was heard. Sent only to the version 9 owner's connection that started it.",
+      "x-since-version": 9,
+      "required": ["type", "dictation_id", "text"],
+      "properties": {
+        "type": { "const": "dictation_text" },
+        "dictation_id": { "type": "string", "pattern": "^[0-9A-Za-z_-]{1,64}$" },
+        "text": { "type": "string", "x-max-bytes": 24576 }
+      }
+    },
+    "dictation_ended": {
+      "type": "object",
+      "description": "Version 9. The last event of a dictation. Every reason but done carries message, the engine's sentence for it; action is voice_settings, and present, exactly when Voice settings is where it is put right (not_configured, not_live, provider_refused). Text already sent stands. Sent only to the version 9 owner's connection that started it.",
+      "x-since-version": 9,
+      "required": ["type", "dictation_id", "reason"],
+      "properties": {
+        "type": { "const": "dictation_ended" },
+        "dictation_id": { "type": "string", "pattern": "^[0-9A-Za-z_-]{1,64}$" },
+        "reason": {
+          "enum": [
+            "done",
+            "not_configured",
+            "not_live",
+            "provider_refused",
+            "provider_unreachable",
+            "limit",
+            "busy",
+            "interrupted",
+            "failed"
+          ]
+        },
+        "message": { "type": "string", "minLength": 1, "x-max-bytes": 512 },
+        "action": { "enum": ["voice_settings"] }
       }
     },
     "error": {

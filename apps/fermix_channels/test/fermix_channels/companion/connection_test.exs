@@ -236,7 +236,7 @@ defmodule FermixChannels.Companion.ConnectionTest do
     assert recv(client) == %{
              "type" => "server_hello",
              "min_version" => 7,
-             "max_version" => 8,
+             "max_version" => 9,
              "primary_epoch" => 2,
              "role" => "primary",
              "commands" => CommandRegistry.catalog()
@@ -508,7 +508,7 @@ defmodule FermixChannels.Companion.ConnectionTest do
              "direction" => "client_too_old",
              "client_version" => 6,
              "min_version" => 7,
-             "max_version" => 8
+             "max_version" => 9
            }
 
     assert closed?(client)
@@ -637,15 +637,15 @@ defmodule FermixChannels.Companion.ConnectionTest do
 
   test "a client outside the window learns which side must update", %{socket_path: path} do
     client = connect(path)
-    send_line(client, %{"type" => "client_hello", "protocol_version" => 9})
+    send_line(client, %{"type" => "client_hello", "protocol_version" => 10})
 
     assert recv(client) == %{
              "type" => "error",
              "reason" => "unsupported_protocol_version",
              "direction" => "client_too_new",
-             "client_version" => 9,
+             "client_version" => 10,
              "min_version" => 7,
-             "max_version" => 8
+             "max_version" => 9
            }
 
     assert closed?(client)
@@ -661,11 +661,11 @@ defmodule FermixChannels.Companion.ConnectionTest do
 
     send_line(served, %{
       "type" => "client_hello",
-      "protocol_version" => 10,
-      "min_protocol_version" => 8
+      "protocol_version" => 11,
+      "min_protocol_version" => 9
     })
 
-    assert %{"type" => "server_hello", "protocol_version" => 8, "max_version" => 8} = recv(served)
+    assert %{"type" => "server_hello", "protocol_version" => 9, "max_version" => 9} = recv(served)
 
     own = connect(path)
 
@@ -681,16 +681,16 @@ defmodule FermixChannels.Companion.ConnectionTest do
 
   test "a newer client that does not still speak the daemon's newest is refused as before",
        %{socket_path: path} do
-    for min <- [9, nil] do
+    for min <- [10, nil] do
       refused = connect(path)
-      line = %{"type" => "client_hello", "protocol_version" => 10}
+      line = %{"type" => "client_hello", "protocol_version" => 11}
       send_line(refused, if(min, do: Map.put(line, "min_protocol_version", min), else: line))
 
       assert %{
                "type" => "error",
                "reason" => "unsupported_protocol_version",
                "direction" => "client_too_new",
-               "client_version" => 10
+               "client_version" => 11
              } = recv(refused)
 
       assert closed?(refused)
@@ -1650,7 +1650,7 @@ defmodule FermixChannels.Companion.ConnectionTest do
         assert recv(client) == %{
                  "type" => "server_hello",
                  "min_version" => 7,
-                 "max_version" => 8,
+                 "max_version" => 9,
                  "primary_epoch" => 2,
                  "role" => "primary",
                  "commands" => CommandRegistry.catalog()
@@ -1691,7 +1691,7 @@ defmodule FermixChannels.Companion.ConnectionTest do
         assert recv(client) == %{
                  "type" => "server_hello",
                  "min_version" => 7,
-                 "max_version" => 8,
+                 "max_version" => 9,
                  "primary_epoch" => 2,
                  "role" => "device",
                  "commands" => CommandRegistry.catalog()
@@ -1710,7 +1710,7 @@ defmodule FermixChannels.Companion.ConnectionTest do
       assert recv(client) == %{
                "type" => "server_hello",
                "min_version" => 7,
-               "max_version" => 8,
+               "max_version" => 9,
                "role" => "primary",
                "commands" => CommandRegistry.catalog()
              }

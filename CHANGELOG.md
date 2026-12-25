@@ -8,6 +8,18 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Dictate into the message box and watch the words arrive.** The engine
+  side of live dictation: an app sends what you say as you say it and gets the
+  words back while you speak, corrected as they settle. It writes with the
+  provider chosen under Voice notes in Voice settings: OpenAI (its
+  `gpt-live-transcribe`, whatever model voice notes use), SpaceXAI or
+  Deepgram. When that provider has no key, or cannot do this (on-device
+  transcription), the app is told so at once, and told of another provider
+  that has a key; Fermix never switches by itself. Ten minutes at most.
+  What you say and what is written stay out of the logs and the traces. Voice
+  notes and meetings keep their models and what they cost. It is companion
+  protocol 9 and needs an app that speaks it; apps on 7 and 8 are served as
+  before.
 - **Keep every trace.** A new switch, **Keep every trace**, under Settings >
   Memory > Traces in the Mac and Linux apps (`fermix settings set traces
   trace_retention_keep_all=true` on an install with no app, or

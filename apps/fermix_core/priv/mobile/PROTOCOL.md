@@ -2087,7 +2087,7 @@ opens it only when its `hello_ack` says `caps.lists: true`; an older daemon
 says nothing and is sent no `companion_open`.
 
 The channel's first line is the phone's `client_hello`, in the companion
-window (`{7, 8}` today; a phone keeps up with companion versions as the Mac
+window (`{7, 9}` today; a phone keeps up with companion versions as the Mac
 does, and one too old is refused `client_too_old`). On the primary it is an
 ordinary companion connection placed as the owner's, the phone's pairing being
 the proof, in the lists scope: it takes `client_hello`, `checklists_pull`,

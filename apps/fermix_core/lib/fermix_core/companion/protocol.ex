@@ -20,8 +20,8 @@ defmodule FermixCore.Companion.Protocol do
   A connection opens with a mandatory handshake, exactly as the Realtime socket
   does it: the client sends `client_hello` carrying its `protocol_version`; the
   daemon replies `server_hello` with the inclusive `{min_version, max_version}`
-  range it supports (an N/N-1 window derived from one constant). See
-  `PROTOCOL.md` for the state machine and the rollout order.
+  range it supports. See `PROTOCOL.md` for the state machine and the rollout
+  order.
 
   Version 2 adds `turn_done`, the ending of a turn that wrote no reply (M56
   §4.4), and `cancel.task_ref`, which stops a GPT-Live task that outlived its
@@ -173,6 +173,18 @@ defmodule FermixCore.Companion.Protocol do
   trip event only to a connection that pulled. A `client_msg_id` names one
   edit of any kind, a list's or a trip's.
 
+  Version 9 brings live dictation, words into the message box as they are
+  spoken. `dictation_start` names a dictation by an id the client made,
+  `dictation_audio` carries its sound (`max_dictation_audio_bytes/0` of PCM at
+  most, in base64), `dictation_finish` says there is no more, and
+  `dictation_cancel` that nothing more is wanted. `dictation_started` names the
+  provider that will write it, `dictation_text` is every word heard so far,
+  whole (`max_dictation_text_bytes/0` at most), and `dictation_ended` is always
+  the last, with a reason (`dictation_reasons/0`) and, but for `done`, the
+  engine's sentence. Every one is taken from, and sent to, only a connection on
+  version 9 placed as the owner's. The window is now {7, 9}: version 9 changes
+  no earlier event, and every version a released engine serves stays served.
+
   Both hellos carry the primary epoch (M75 D14), additive and optional on
   every version: `server_hello.primary_epoch` is the home's, absent only from a
   home that has never booted as the primary, and `client_hello.primary_epoch`
@@ -187,10 +199,11 @@ defmodule FermixCore.Companion.Protocol do
   # The engine roles a `server_hello` names (`FermixCore.Home.Role`).
   @engine_roles ~w(primary device)
 
-  # Bumped in lockstep with any wire-shape change. The supported range is an
-  # N/N-1 window derived from this single constant.
-  @protocol_version 8
-  @min_supported_version max(1, @protocol_version - 1)
+  # Bumped in lockstep with any wire-shape change.
+  @protocol_version 9
+  # The oldest version still served. It moves up only once no released engine's
+  # contract names it (`released_contracts_test.exs`), whatever the newest is.
+  @min_supported_version 7
 
   # The inbound line cap, the same as the Realtime socket's.
   @max_line_bytes 65_536
@@ -257,6 +270,18 @@ defmodule FermixCore.Companion.Protocol do
   @attach_id ~r/\A[0-9A-Za-z_-]{1,64}\z/
   @attach_kinds ~w(image animation video audio voice document file)
   @max_attach_field_bytes 255
+  # Live dictation (version 9): a client's id for one, a second of 16 kHz mono
+  # PCM16 at most in each piece of sound, and as much text as a message holds.
+  @dictation_id ~r/\A[0-9A-Za-z_-]{1,64}\z/
+  @max_dictation_audio_bytes 32_000
+  @max_dictation_text_bytes 24_576
+  @max_dictation_message_bytes 512
+  @dictation_reasons ~w(
+    done not_configured not_live provider_refused provider_unreachable limit busy interrupted
+    failed
+  )
+  # The ends that are put right in Voice settings.
+  @dictation_settings_reasons ~w(not_configured not_live provider_refused)
   # A reply's events (version 8): each card as `Temporal.Card` makes it, its
   # id as the store mints it and its dates and times in the event's own zone.
   @event_id ~r/\Aevt_[a-z2-7]{16}\z/
@@ -270,13 +295,15 @@ defmodule FermixCore.Companion.Protocol do
   @client_events ~w(
     client_hello msg command cancel history_pull history_search read_state media_fetch
     media_release proposal_answer checklists_pull checklist_pull checklist_edit attach_file
-    trips_pull trip_pull trip_edit trip_share
+    trips_pull trip_pull trip_edit trip_share dictation_start dictation_audio dictation_finish
+    dictation_cancel
   )
   @server_events ~w(
     server_hello accepted turn_started text_delta tool_event reasoning text_done turn_error
     turn_done row row_updated approval approval_resolved read_state history_page search_results
     media_path media_missing proposal proposal_resolved home_status_changed checklists
-    checklist attach_status trips trip trip_shared error
+    checklist attach_status trips trip trip_shared dictation_started dictation_text
+    dictation_ended error
   )
 
   # The events a version after 1 brought; every other one is version 1.
@@ -291,7 +318,11 @@ defmodule FermixCore.Companion.Protocol do
     "trips_pull" => 8,
     "trip_pull" => 8,
     "trip_edit" => 8,
-    "trip_share" => 8
+    "trip_share" => 8,
+    "dictation_start" => 9,
+    "dictation_audio" => 9,
+    "dictation_finish" => 9,
+    "dictation_cancel" => 9
   }
   @server_event_versions %{
     "turn_done" => 2,
@@ -307,11 +338,17 @@ defmodule FermixCore.Companion.Protocol do
     "attach_status" => 7,
     "trips" => 8,
     "trip" => 8,
-    "trip_shared" => 8
+    "trip_shared" => 8,
+    "dictation_started" => 9,
+    "dictation_text" => 9,
+    "dictation_ended" => 9
   }
 
-  # The events only the owner's connection is sent or may send (versions 4, 6 and 8).
-  @owner_server_events ~w(proposal proposal_resolved checklists checklist trips trip trip_shared)
+  # The events only the owner's connection is sent (versions 4, 6, 8 and 9).
+  @owner_server_events ~w(
+    proposal proposal_resolved checklists checklist trips trip trip_shared dictation_started
+    dictation_text dictation_ended
+  )
 
   # A row a Live call writes carries `metadata.call` (M56 §6): what happened
   # on the call, and which task it was about.
@@ -359,7 +396,11 @@ defmodule FermixCore.Companion.Protocol do
     "trips_pull" => ~w(profile_id),
     "trip_pull" => ~w(profile_id trip_id),
     "trip_edit" => ~w(client_msg_id profile_id op),
-    "trip_share" => ~w(client_msg_id profile_id trip_id)
+    "trip_share" => ~w(client_msg_id profile_id trip_id),
+    "dictation_start" => ~w(dictation_id),
+    "dictation_audio" => ~w(dictation_id audio),
+    "dictation_finish" => ~w(dictation_id),
+    "dictation_cancel" => ~w(dictation_id)
   }
 
   @server_required %{
@@ -390,6 +431,9 @@ defmodule FermixCore.Companion.Protocol do
     "trips" => ~w(profile_id trips),
     "trip" => ~w(profile_id trip),
     "trip_shared" => ~w(profile_id client_msg_id trip_id rev text),
+    "dictation_started" => ~w(dictation_id provider),
+    "dictation_text" => ~w(dictation_id text),
+    "dictation_ended" => ~w(dictation_id reason),
     "error" => ~w(reason)
   }
 
@@ -399,7 +443,7 @@ defmodule FermixCore.Companion.Protocol do
   @spec protocol_version() :: pos_integer()
   def protocol_version, do: @protocol_version
 
-  @doc "Inclusive `{min, max}` protocol versions the daemon accepts (an N/N-1 window)."
+  @doc "Inclusive `{min, max}` protocol versions the daemon accepts."
   @spec supported_version_range() :: {pos_integer(), pos_integer()}
   def supported_version_range, do: {@min_supported_version, @protocol_version}
 
@@ -494,6 +538,25 @@ defmodule FermixCore.Companion.Protocol do
   """
   @spec attach_id?(term()) :: boolean()
   def attach_id?(value), do: is_binary(value) and Regex.match?(@attach_id, value)
+
+  @doc """
+  The most bytes of sound one `dictation_audio` carries, decoded (version 9):
+  whole samples of 16 kHz mono PCM16.
+  """
+  @spec max_dictation_audio_bytes() :: pos_integer()
+  def max_dictation_audio_bytes, do: @max_dictation_audio_bytes
+
+  @doc "The most bytes a `dictation_text`'s `text` holds (version 9)."
+  @spec max_dictation_text_bytes() :: pos_integer()
+  def max_dictation_text_bytes, do: @max_dictation_text_bytes
+
+  @doc "The reasons a `dictation_ended` gives (version 9)."
+  @spec dictation_reasons() :: [String.t()]
+  def dictation_reasons, do: @dictation_reasons
+
+  @doc "The reasons whose `dictation_ended` carries `action: \"voice_settings\"` (version 9)."
+  @spec dictation_settings_reasons() :: [String.t()]
+  def dictation_settings_reasons, do: @dictation_settings_reasons
 
   @doc "The client chat events whose payload the mobile wire shares verbatim."
   @spec shared_client_events() :: [String.t()]
@@ -867,6 +930,28 @@ defmodule FermixCore.Companion.Protocol do
     end
   end
 
+  # Version 9: sound for a dictation, by the id its client made.
+  defp validate_client("dictation_audio", payload) do
+    with :ok <- pattern(payload, "dictation_id", @dictation_id), do: dictation_audio(payload)
+  end
+
+  defp validate_client(type, payload)
+       when type in ["dictation_start", "dictation_finish", "dictation_cancel"],
+       do: pattern(payload, "dictation_id", @dictation_id)
+
+  defp dictation_audio(%{"audio" => audio}) when is_binary(audio) do
+    case Base.decode64(audio) do
+      {:ok, pcm}
+      when byte_size(pcm) in 2..@max_dictation_audio_bytes and rem(byte_size(pcm), 2) == 0 ->
+        :ok
+
+      _not_pcm ->
+        {:error, {:invalid_field, "audio"}}
+    end
+  end
+
+  defp dictation_audio(_payload), do: {:error, {:invalid_field, "audio"}}
+
   # Version 2 (M56 §4.6): a cancel may name a task that outlived its call by
   # exactly its three ids, the ones its `task_running` row carries.
   defp optional_task_ref(%{"task_ref" => task_ref}) do
@@ -1086,11 +1171,48 @@ defmodule FermixCore.Companion.Protocol do
     end
   end
 
+  defp validate_server("dictation_started", payload) do
+    with :ok <- pattern(payload, "dictation_id", @dictation_id), do: nonempty(payload, "provider")
+  end
+
+  # The words so far may be none: a guess the provider took back.
+  defp validate_server("dictation_text", %{"text" => text} = payload) do
+    with :ok <- pattern(payload, "dictation_id", @dictation_id) do
+      if is_binary(text) and byte_size(text) <= @max_dictation_text_bytes and String.valid?(text),
+        do: :ok,
+        else: {:error, {:invalid_field, "text"}}
+    end
+  end
+
+  defp validate_server("dictation_ended", payload) do
+    with :ok <- pattern(payload, "dictation_id", @dictation_id),
+         :ok <- enum(payload, "reason", @dictation_reasons),
+         :ok <- dictation_message(payload) do
+      dictation_action(payload)
+    end
+  end
+
   defp validate_server("error", payload) do
     with :ok <- nonempty(payload, "reason"),
          :ok <- optional_media_ref(payload, "ref") do
       if Map.has_key?(payload, "attach_id"), do: attach_id(payload), else: :ok
     end
+  end
+
+  # Every end but `done` says why in the engine's sentence, and the three that
+  # Voice settings puts right say so.
+  defp dictation_message(%{"reason" => "done"} = payload), do: absent(payload, "message")
+
+  defp dictation_message(payload), do: bytes(payload, "message", @max_dictation_message_bytes)
+
+  defp dictation_action(%{"reason" => reason} = payload)
+       when reason in @dictation_settings_reasons,
+       do: enum(payload, "action", ["voice_settings"])
+
+  defp dictation_action(payload), do: absent(payload, "action")
+
+  defp absent(payload, field) do
+    if Map.has_key?(payload, field), do: {:error, {:invalid_field, field}}, else: :ok
   end
 
   # The slash commands an app offers, as the phone's `caps.commands` carries

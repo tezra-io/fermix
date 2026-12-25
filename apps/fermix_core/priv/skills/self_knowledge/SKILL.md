@@ -165,7 +165,7 @@ Deeper detail loads on demand with `skill_view(name: "self-knowledge", file: "<n
 - `mobile` — the phone channel: availability, the management surface, pairing, device revocation, desktops paired by a move, reachability, remote reach, push, and troubleshooting.
 - `companion` — the Mac app's chat socket: trust, the shared timeline, delivery and cancel by client message id, history and search, scheduled delivery, and what it does not carry.
 - `voice` — the voice companion: turning it on, the three engines, key and cost limits, which conversation a call's tasks run in, the app connection, access-sensitive commands on a call, noise and echo, screen sharing, and a USB accessory.
-- `transcription` — speech to text: choosing a backend, keys and models, the on-device `local` backend, live streams, and failure replies.
+- `transcription` — speech to text: choosing a backend, keys, models, `local`, live streams, live dictation, and failure replies.
 - `meetings` — the notetaker: turning on each lane, consent, artifacts, delivery, the summary route, and each refusal.
 - `phone_calls` — outbound calls: setup, GPT-Live or Grok, briefs, limits, results, recovery.
 - `jobs` — scheduled agent runs: every `schedule_job` field with its default and its refusal, the schedule grammar, delivery resolution and `[SILENT]`, attachments, run confinement, lifecycle, quiet retries and Auto Heal (the owner's message, Fermix's look, the proposal's card), each management verb, and a watcher's two kinds of job (its task and its follow-up) with their labels.

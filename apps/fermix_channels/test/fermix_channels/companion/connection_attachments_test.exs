@@ -145,14 +145,14 @@ defmodule FermixChannels.Companion.ConnectionAttachmentsTest do
   describe "the hello" do
     test "the owner's connection is offered the inbox and the store's bound, on either version",
          ctx do
-      for version <- [7, 8] do
+      for version <- [7, 8, 9] do
         client = connect(ctx.socket_path)
         send_line(client, %{"type" => "client_hello", "protocol_version" => version})
 
         assert recv(client) == %{
                  "type" => "server_hello",
                  "min_version" => 7,
-                 "max_version" => 8,
+                 "max_version" => 9,
                  "primary_epoch" => 2,
                  "role" => "primary",
                  "commands" => CommandRegistry.catalog(),

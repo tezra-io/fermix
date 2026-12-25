@@ -32,7 +32,8 @@ Always On is set up and watched from the computer, never from a phone. So are
 the owner's files (version 7): `attach_file` and `attach_status` hand the
 daemon a file by path on the same machine, where the phone's `attach_begin`,
 `attach_chunk` and `attach_end` stream its bytes; both land in the same media
-store, and the `msg` that names them is the shared one.
+store, and the `msg` that names them is the shared one. So is live dictation
+(version 9), which the phone's wire does not carry.
 
 ## Transport
 
@@ -67,15 +68,17 @@ store, and the `msg` that names them is the shared one.
 ## Versioning
 
 The protocol is versioned by a single integer, `protocol_version`. The daemon
-advertises the inclusive range `{min_version, max_version}` it accepts, an
-**N/N-1 window**: `max_version` is the current version and `min_version` the
-previous one (or the same value while only one version exists).
+advertises the inclusive range `{min_version, max_version}` it accepts:
+`max_version` is the current version and `min_version` the oldest still
+served. That is never newer than the version before the current one, and stays
+older for as long as a released engine's contract names an older one, so a
+client built against any of them connects.
 
 | Field | Value |
 |---|---|
-| `protocol_version` (companion declares) | `8` |
+| `protocol_version` (companion declares) | `9` |
 | daemon `min_version` | `7` |
-| daemon `max_version` | `8` |
+| daemon `max_version` | `9` |
 
 **The window runs both ways** (M97: the server leads). After a move a
 computer's chat is carried to its server, which updates on its own and may
@@ -352,8 +355,29 @@ in `client_hello.draws`, a field that moves no version (see *Which blocks a
 client draws*).
 
 Every version 7 event, field and rule holds unchanged on version 8. Since
-version 8 the window is {7, 8}, so a version 6 client is refused with
+version 8 a version 6 client is refused with
 `error: unsupported_protocol_version` (`client_too_old`).
+
+### Version 9: live dictation
+
+Version 9 lets the Mac's chat write what the owner says into the message box
+while they say it. It adds:
+
+- four client events: `dictation_start { dictation_id }`, `dictation_audio {
+  dictation_id, audio }`, `dictation_finish { dictation_id }` and
+  `dictation_cancel { dictation_id }`;
+- three server events: `dictation_started { dictation_id, provider }`,
+  `dictation_text { dictation_id, text }` and `dictation_ended {
+  dictation_id, reason, message?, action? }` (see *Dictation*).
+
+Each of the seven names version 9 as its `x-since-version`. The daemon takes
+them from, and sends them to, only a connection on version 9 placed as the
+owner's (see *Transport*), never a phone's list channel and never a
+connection in the Code scope. A version 7 or 8 connection that sends one is
+refused with `error: unknown_event` and closed, and is never sent one.
+
+Every version 8 event, field and rule holds unchanged on version 9, and the
+window is {7, 9}: versions 7 and 8 are served as before.
 
 ## Handshake state machine
 
@@ -422,7 +446,9 @@ is retired, it refuses every event that would write it (`msg`, `command`,
 with `error: request_failed` and the `message` `This engine runs in the device
 role; the primary is <host>.`, writing nothing, and serves the reads
 (`history_pull`, `history_search`, `media_fetch`, `checklists_pull`,
-`checklist_pull`) as before.
+`checklist_pull`) as before. A `dictation_start` is answered there too, by
+`dictation_ended` (`failed`) with that sentence: the key it would use is the
+primary's.
 
 A client keeps the highest `primary_epoch` it has seen from a `primary` only,
 and sends it as `client_hello.primary_epoch`. A `device` engine's epoch is
@@ -475,6 +501,10 @@ in a fixed order:
 | `trip_pull` | `profile_id`, `trip_id` (`tr_` id); `removed?` (boolean) | Version 8. Asks for one whole trip, answered `trip`; the connection then holds it (at most 16) and is sent it again after every change. `removed: true` adds the days and stops removed in the last 30 days. Owner's connection only; see *Trips*. |
 | `trip_edit` | `client_msg_id` (at most 128 characters), `profile_id`, `op`; `trip_id?` (`tr_` id, for every op but `create`) | Version 8. One op on the owner's trips, by row id. Answered `accepted` once applied, `duplicate: true` when the `client_msg_id` was already applied; a refusal is `error: request_failed` with the engine's sentence and `client_msg_id`, and changes nothing. Owner's connection only; see *Trips*. |
 | `trip_share` | `client_msg_id` (at most 128 characters), `profile_id`, `trip_id` (`tr_` id) | Version 8. Asks for the trip in its shared form, answered `trip_shared`; a refusal is `error: request_failed` with the engine's sentence and `client_msg_id`. Changes nothing. Owner's connection only; see *Trips*. |
+| `dictation_start` | `dictation_id` (1–64 of `A–Z a–z 0–9 _ -`) | Version 9. Starts live dictation, under an id the client makes. Answered `dictation_started`, or `dictation_ended` with why not. Owner's connection only; see *Dictation*. |
+| `dictation_audio` | `dictation_id`, `audio` | Version 9. The next sound: base64 of PCM16 little-endian mono at 16 kHz, 2 to 32,000 bytes decoded, whole samples. Never answered; ignored for a dictation that is not running. Owner's connection only; see *Dictation*. |
+| `dictation_finish` | `dictation_id` | Version 9. There is no more sound: the last words follow, then `dictation_ended`. Owner's connection only; see *Dictation*. |
+| `dictation_cancel` | `dictation_id` | Version 9. Stop now. Never answered: nothing more is sent for this id. Owner's connection only; see *Dictation*. |
 
 `profile_id` is `main`, the one profile; any other is refused with
 `error: unsupported_profile`, and the connection stays open.
@@ -510,6 +540,9 @@ in a fixed order:
 | `trips` | `profile_id`, `trips[]` | Version 8. The index: every live trip as `{trip_id, title, days, stops, rev, starts_on?, ends_on?, past?}`, in picker order. The answer to `trips_pull`, and pushed again, whole, after any change and within minutes of a local midnight that starts or ends a trip. Sent only to a connection on version 8 placed as the owner's that pulled the index; see *Trips*. |
 | `trip` | `profile_id`, `trip`; `made?` | Version 8. One whole trip, `{trip_id, title, rev, starts_on?, timezone?, rows[], removed[]?, removed_at?}`. The answer to `trip_pull`, and pushed again, whole, after every committed change to it, at most once per 100 ms. Sent only to a connection on version 8 placed as the owner's that holds the trip; see *Trips*. |
 | `trip_shared` | `profile_id`, `client_msg_id`, `trip_id`, `rev`, `text` | Version 8. The answer to `trip_share`: the trip in its shared form, as plain text the engine writes, at the `rev` it shows. Sent only to the owner's connection that asked; see *Trips*. |
+| `dictation_started` | `dictation_id`, `provider` | Version 9. The dictation is running; `provider` is the name a person reads for the provider writing it (`OpenAI`). Sent only to the version 9 owner's connection that started it, as are the two below; see *Dictation*. |
+| `dictation_text` | `dictation_id`, `text` | Version 9. Every word heard so far, whole, at most 24,576 bytes: it replaces what the last one said, and its last words may still change. |
+| `dictation_ended` | `dictation_id`, `reason`; `message?`, `action?` | Version 9. The dictation's last event. Every `reason` but `done` carries `message`, the engine's sentence; `action` is `voice_settings` when that is where it is put right. |
 | `error` | `reason`; `message?`, `field?`, `event?`, `client_msg_id?`, `ref?`, `attach_id?`, `direction?`, `client_version?`, `min_version?`, `max_version?` | A refusal; see *Errors*. |
 
 ### Timeline shapes
@@ -1630,6 +1663,71 @@ The ops, the model's by row id, with `restore`:
 | `rename` | `text` | Renames the trip. |
 | `dates` | `starts_on` | Sets the first day's date, `YYYY-MM-DD`, or `""` for none; every day's date follows. |
 | `remove_trip` | — | Removes the trip; it can be restored for 30 days. |
+
+## Dictation
+
+Version 9. The owner speaks, and the words fill the message box as they do.
+The client captures the sound, decides when it is over and holds the text;
+the daemon has the provider's key and turns the sound into words. What is
+dictated is a draft: nothing is stored, nothing starts a turn, and the owner
+sends the message like any other.
+
+```
+companion -> daemon:  dictation_start  { dictation_id: "d1" }
+daemon -> companion:  dictation_started { dictation_id: "d1", provider: "OpenAI" }
+companion -> daemon:  dictation_audio  { dictation_id: "d1", audio }     (again and again)
+daemon -> companion:  dictation_text   { dictation_id: "d1", text: "Tell Anna" }
+daemon -> companion:  dictation_text   { dictation_id: "d1", text: "Tell Anna I'm late" }
+companion -> daemon:  dictation_finish { dictation_id: "d1" }
+daemon -> companion:  dictation_text   { dictation_id: "d1", text: "Tell Anna I'm late." }
+daemon -> companion:  dictation_ended  { dictation_id: "d1", reason: "done" }
+```
+
+- **Starting.** `dictation_started` says the provider chosen under Voice
+  notes in Voice settings is set up, not that it has answered: the daemon
+  connects to it after that, and holds the sound that arrives meanwhile. So a
+  client records from the click and sends as it goes.
+- **Words.** `dictation_text` is always the whole text, so a client replaces
+  what the last one gave and never adds to it. Words not settled yet are in
+  it and may change with the next. It can be empty: a guess the provider took
+  back. A client that reads slowly may be sent fewer of them, never an older
+  one after a newer.
+- **The end.** `dictation_ended` is always the last event of a dictation, and
+  text already sent stands after any end:
+
+  | `reason` | When | `action` |
+  |---|---|---|
+  | `done` | After `dictation_finish`, once the last words are in. The only end with no `message`. | |
+  | `not_configured` | No provider is chosen, or the one chosen has no key. Nothing was connected. | `voice_settings` |
+  | `not_live` | The provider chosen cannot write words as they are spoken (on-device). | `voice_settings` |
+  | `provider_refused` | The provider did not accept the key. | `voice_settings` |
+  | `provider_unreachable` | The provider could not be reached, or the connection to it was lost, or it stopped taking the sound, of which the daemon holds 30 seconds at most. | |
+  | `limit` | Ten minutes of sound, whose last words are still sent first; or the text would pass 24,576 bytes, and the last text that fitted stands. | |
+  | `busy` | A `dictation_start` while another runs on this connection. That other one goes on. | |
+  | `interrupted` | 15 seconds with no sound and no `dictation_finish`. | |
+  | `failed` | Anything else: the provider ended it, or this engine is not the primary. | |
+
+- **Crossing.** An event for a `dictation_id` that is not running is ignored,
+  since it may have crossed that dictation's end. So is a second
+  `dictation_start` of the one that is running. `dictation_cancel` is never
+  answered, and another dictation may start at once. An id is not kept after
+  its dictation, so a client makes a new one each time.
+- **The connection.** A dictation is its connection's: at most one at a time
+  on each, and it ends when the connection does. It needs nothing of the chat
+  but the hello, so a client may open a second connection for dictation alone
+  (it counts toward the 4). On the chat's own connection neither waits for the
+  other: the provider is dealt with apart from the connection, which only
+  passes the sound on and the words back.
+- **Another provider.** When the one chosen has no key or cannot dictate, and
+  another has a key the daemon could dictate with, the `message` names that
+  one. It is an offer: the daemon never switches.
+- **The provider.** OpenAI writes with `gpt-live-transcribe` whatever model
+  voice notes use; SpaceXAI and Deepgram with the models they have. Voice
+  notes and meetings are not affected.
+- **Private.** No sound, no word and nothing the provider said about either is
+  in a log or a trace.
+- **After a move** the dictation is the primary's, like the rest of the chat:
+  its key, its settings, its provider.
 
 ## Errors
 

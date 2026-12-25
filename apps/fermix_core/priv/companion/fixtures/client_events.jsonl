@@ -1,6 +1,6 @@
 {"type":"client_hello","protocol_version":7}
 {"type":"client_hello","protocol_version":7,"primary_epoch":2}
-{"type":"client_hello","protocol_version":9,"min_protocol_version":7,"primary_epoch":2}
+{"type":"client_hello","protocol_version":10,"min_protocol_version":7,"primary_epoch":2}
 {"type":"msg","client_msg_id":"mac-1","profile_id":"main","text":"What is on my calendar today?","attach_ids":[]}
 {"type":"command","client_msg_id":"mac-2","profile_id":"main","name":"confirm","args":"opaque-token"}
 {"type":"cancel","profile_id":"main","client_msg_id":"mac-3"}
@@ -64,3 +64,8 @@
 {"type":"trip_edit","client_msg_id":"mac-78","profile_id":"main","trip_id":"tr_9t3k6w0p5h","op":{"op":"remove_trip"}}
 {"type":"trip_share","client_msg_id":"mac-79","profile_id":"main","trip_id":"tr_4q8m2x7v1d"}
 {"type":"client_hello","protocol_version":8,"draws":["choices","email_drafts"]}
+{"type":"client_hello","protocol_version":9}
+{"type":"dictation_start","dictation_id":"d-mac-1"}
+{"type":"dictation_audio","dictation_id":"d-mac-1","audio":"AAAAAgAEAAIAAAD+APwA/g=="}
+{"type":"dictation_finish","dictation_id":"d-mac-1"}
+{"type":"dictation_cancel","dictation_id":"d-mac-2"}

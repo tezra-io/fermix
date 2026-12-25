@@ -2002,7 +2002,11 @@ the matcher refuses whole any instruction with a word or symbol it cannot place.
 `Transcription` sends audio to the configured backend (`openai`, `xai`,
 `deepgram`, or `local`) through `Transcription.Registry`, and opens live streams
 behind one `StreamSession` contract. `local` drives the `fermix-stt` sidecar.
-Callers are channel voice notes and meetings.
+Callers are channel voice notes, meetings and live dictation. A live stream
+(`open_live/2`) is a path of its own beside `open_stream/2`: it also sends words
+that are not settled yet, which `LiveText` composes, and only a backend that
+declares `live?` has one (`OpenAILive`; `XAIStream` and `DeepgramStream` with
+interim results; `local` has none).
 
 `Meetings.join/2` checks, in order, that meetings are enabled, the turn is an
 attended owner turn, the URL is valid, the capture lane is installed, and no
@@ -2690,7 +2694,12 @@ Current channels:
   client). Its trust is the 0600 socket, so it runs as the local operator. A
   delivery it writes (a job's result, `send_to_channel`), unlike a reply, is
   pushed to the phones while their channel runs, as the phone's own deliveries
-  are, since the two draw one timeline.
+  are, since the two draw one timeline. An owner's connection may dictate
+  (protocol 9): it only passes sound on and writes the words that come back,
+  while `Companion.Dictation`, a process of its own per dictation, holds the
+  sound the provider has not taken (30 seconds at most) and composes the text,
+  and the stream session owns the provider's socket, so neither the chat nor
+  the dictation waits for the other.
 - `Mobile` serves the phone companion on its own Bandit TLS listener (port 4031,
   Noise sessions, a pairing window, APNs push to an iPhone paired earlier and
   relayed push to an Android phone). A phone pairs only with Android key

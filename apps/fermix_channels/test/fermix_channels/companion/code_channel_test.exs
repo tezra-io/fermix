@@ -578,6 +578,16 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     refute_received {:scan, _}
   end
 
+  test "a Code stream does not dictate, and closes on it as on any event not its own", ctx do
+    assert %{"targets" => _targets} = hello(ctx, 9)
+    [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
+    start = %{type: "dictation_start", dictation_id: "d1"}
+    assert %{"type" => "coding_error"} = send_request(ctx, start)
+    assert {:error, :closed} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+    ref = Process.monitor(connection)
+    assert_receive {:DOWN, ^ref, :process, ^connection, _reason}, 10_000
+  end
+
   test "a Code subscriber has a bounded outbound queue and a safe remediation message", ctx do
     %{"targets" => [target]} = hello(ctx)
     [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
