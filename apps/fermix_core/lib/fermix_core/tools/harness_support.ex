@@ -485,7 +485,7 @@ defmodule FermixCore.Tools.HarnessSupport do
   defp format_error({:workspace_locked, root}), do: "Another run is active in #{root}."
 
   defp format_error({:workspace_busy_elsewhere, root}),
-    do: "A coding agent in another app is working in #{root}."
+    do: "A coding harness in another app is working in #{root}."
 
   # Three distinct causes; collapsing them into "quota is full" sent the model
   # (and the owner) after the wrong problem when the real one was a failed

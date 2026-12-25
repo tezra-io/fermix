@@ -712,7 +712,7 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
     do: "A command waiting to be sent"
 
   defp held_title(%{mutation: {:acknowledge_vendor_config, _run_id}}),
-    do: "A coding agent's config change"
+    do: "A coding harness's config change"
 
   defp held_title(%{mutation: {:add_allowed_root, path}}), do: "Access to #{path}"
   defp held_title(_record), do: "A sandbox change"

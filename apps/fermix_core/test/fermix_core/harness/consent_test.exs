@@ -37,7 +37,7 @@ defmodule FermixCore.Harness.ConsentTest do
 
       assert guidance =~ "not yet approved on this computer"
       assert guidance =~ "this computer's own settings"
-      assert guidance =~ "Setup → Coding Agents"
+      assert guidance =~ "Setup → Coding Harnesses"
       assert guidance =~ "[fermix_core.harness] approved = true in its machine.toml"
       refute guidance =~ "in config"
 

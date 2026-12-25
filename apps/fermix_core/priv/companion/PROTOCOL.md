@@ -1775,7 +1775,9 @@ queries the original ID. Closing the scope detaches the reader.
 
 Begin a fresh stream with `client_hello`, `protocol_version = 8`,
 `scope = "code"` and `coding_v = 2`, which every Code request and frame on
-the stream repeats; no other revision is served. A successful `coding_hello` carries
+the stream repeats; no other revision is served. The home adds frame types while
+`coding_v` stays `2`, so an app skips a Code frame whose `type` it does not know
+and keeps the connection. A successful `coding_hello` carries
 the primary epoch, an expiring action window, the default agent and the
 targets. Only a home on Always On includes `always_on_executor_id`.
 It also carries `unavailable`, each computer Code cannot reach now with its
@@ -2727,8 +2729,8 @@ also raises a sign-in notice.
 | `unexpected_turn` | The CLI did something Fermix did not expect, so the turn was stopped. Check for partial changes before continuing. |  |
 | `external_writer` | This session is active elsewhere. Follow it here and answer where it started. |  |
 | `unsupported_decision` | This request needs attention in the provider’s own interface. |  |
-| `input_failed` | The coding agent could not receive the prompt. Check the session before retrying. |  |
-| `native_error` | The coding agent reported an error. Check its history on the execution computer. |  |
+| `input_failed` | The harness could not receive the prompt. Check the session before retrying. |  |
+| `native_error` | The harness reported an error. Check its history on the execution computer. |  |
 | `owner_stop` | You stopped this turn. Check for partial changes before continuing. |  |
 | `access_revoked` | Code access was withdrawn. Check permissions on the execution computer. |  |
 | `engine_stopped` | Fermix stopped or restarted on that computer, which ended this turn. Check for partial changes before continuing. |  |
@@ -2737,32 +2739,32 @@ also raises a sign-in notice.
 | `stale_spec` | The approved specification changed. Review the current file before building. |  |
 | `binding_mismatch` | The CLI opened a different session. Check the original session before resuming. |  |
 | `cli_unavailable` | Install the coding CLI on the selected computer and check again. |  |
-| `launch_failed` | The coding agent could not start. Check the CLI and project access. |  |
-| `invalid_launch` | Fermix could not prepare the coding agent’s launch. Check the CLI and project on the execution computer. |  |
-| `start_failed` | The coding agent did not start, so nothing ran. Send it again. If it still does not start, check the CLI on the execution computer. |  |
-| `unsupported_platform` | This computer’s system cannot run coding agents for Fermix. Use a Mac or a Linux computer. |  |
+| `launch_failed` | The harness could not start. Check the CLI and project access. |  |
+| `invalid_launch` | Fermix could not prepare the harness’s launch. Check the CLI and project on the execution computer. |  |
+| `start_failed` | The harness did not start, so nothing ran. Send it again. If it still does not start, check the CLI on the execution computer. |  |
+| `unsupported_platform` | This computer’s system cannot run harnesses for Fermix. Use a Mac or a Linux computer. |  |
 | `open_failed` | Fermix could not ask the CLI to open the session, so your message was not sent. Send it again. |  |
 | `handshake_timeout` | The CLI did not open its session in time, so the turn was stopped. Check the CLI on the execution computer. |  |
 | `resume_unconfirmed` | The CLI could not verify this saved session. Check its account, folder and active terminal. |  |
 | `invalid_event` | The CLI returned an unreadable event. Check its version on the execution computer. |  |
 | `incomplete_result` | The CLI closed without a final result. Check for partial changes. |  |
-| `output_limit` | The coding agent’s output passed its limit, so the turn was stopped. Check for partial changes. |  |
-| `subscriber_stalled` | Fermix fell behind the coding agent’s output and stopped the turn. Check for partial changes. |  |
+| `output_limit` | The harness’s output passed its limit, so the turn was stopped. Check for partial changes. |  |
+| `subscriber_stalled` | Fermix fell behind the harness’s output and stopped the turn. Check for partial changes. |  |
 | `input_stalled` | The CLI stopped reading what Fermix sent, so the turn was stopped. Check for partial changes. |  |
 | `port_closed` | The CLI closed its input before the turn ended. Check for partial changes. |  |
 | `invalid_input` | Fermix could not pass its input to the CLI and stopped the turn. Check for partial changes. |  |
-| `timeout` | The coding agent ran past its time limit, so it was stopped. Check for partial changes. |  |
+| `timeout` | The harness ran past its time limit, so it was stopped. Check for partial changes. |  |
 | `cancelled` | The work was cancelled before it finished. Check the execution computer before trying again. |  |
 | `worker_lost` | Fermix was interrupted while this ran. Check for partial changes before continuing. |  |
-| `worker_unavailable` | Fermix cannot run coding agents on this computer right now. Restart Fermix there and try again. |  |
+| `worker_unavailable` | Fermix cannot run harnesses on this computer right now. Restart Fermix there and try again. |  |
 | `store_unavailable` | The coding database is unavailable on this computer. Check the engine before continuing. |  |
-| `transport_timeout` | Fermix lost contact with the coding agent. Check for partial changes before continuing. |  |
-| `cleanup_unconfirmed` | Fermix could not confirm that the coding agent stopped. Check the execution computer before continuing. |  |
+| `transport_timeout` | Fermix lost contact with the harness. Check for partial changes before continuing. |  |
+| `cleanup_unconfirmed` | Fermix could not confirm that the harness stopped. Check the execution computer before continuing. |  |
 | `stop_unconfirmed` | Fermix could not confirm the stop. Check the original computer. |  |
-| `answer_unconfirmed` | Fermix could not confirm that the agent got your answer, so the turn was stopped. Check for partial changes before continuing. |  |
-| `pending_decision` | The agent stopped with a request still unanswered. Check for partial changes before continuing. |  |
-| `message_unread` | The agent did not read this message before its turn ended. Send it again if it is still needed. |  |
-| `too_many_decisions` | The agent asked for too many answers at once, so the turn was stopped. Check for partial changes before continuing. |  |
+| `answer_unconfirmed` | Fermix could not confirm that the harness got your answer, so the turn was stopped. Check for partial changes before continuing. |  |
+| `pending_decision` | The harness stopped with a request still unanswered. Check for partial changes before continuing. |  |
+| `message_unread` | The harness did not read this message before its turn ended. Send it again if it is still needed. |  |
+| `too_many_decisions` | The harness asked for too many answers at once, so the turn was stopped. Check for partial changes before continuing. |  |
 | `operation_failed` | Code could not complete this request. Check the session status. |  |
 
 ### Projects

@@ -315,7 +315,7 @@ defmodule FermixCore.Coding.Executor.SessionTools do
   end
 
   defp refusal(_name, reason) when reason in [:cli_unavailable, :agent_not_set_up],
-    do: "Nothing was sent: that session's coding agent is not set up on this computer."
+    do: "Nothing was sent: that session's harness is not set up on this computer."
 
   defp refusal(_name, reason) when reason in [:folder_unavailable, :folder_unreadable],
     do: "Nothing was sent: that session's folder is gone or cannot be read."

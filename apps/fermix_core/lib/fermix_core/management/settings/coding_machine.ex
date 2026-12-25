@@ -12,7 +12,7 @@ defmodule FermixCore.Management.Settings.CodingMachine do
   M98 D5): a plain id, so a linked computer sends it to the server, whose
   approval every computer's coding pane draws under the server's name, and
   an Always On server's own words name it "this server". A computer's own
-  approval is its Coding agents switch under This computer (M98 D4).
+  approval is its Coding harnesses switch under This computer (M98 D4).
   """
 
   alias FermixCore.Harness.Config, as: HarnessConfig
@@ -26,7 +26,7 @@ defmodule FermixCore.Management.Settings.CodingMachine do
   @footer "Each tool keeps its own login. Cloud runs are off in this release."
 
   @delegation "Allow coding from chat and jobs"
-  @delegation_hint "Chat and approved jobs can start coding agents. Your other sessions stay private."
+  @delegation_hint "Chat and approved jobs can start coding harnesses. Your other sessions stay private."
 
   @doc """
   The section where the coding rail runs, none on a computer whose home is on
@@ -76,7 +76,7 @@ defmodule FermixCore.Management.Settings.CodingMachine do
   end
 
   defp title(machine), do: "This #{machine}"
-  defp label(machine), do: "Allow coding agents to run on this #{machine}"
+  defp label(machine), do: "Allow coding harnesses to run on this #{machine}"
 
   defp machine(opts) do
     cond do

@@ -280,7 +280,7 @@ defmodule FermixCore.Management.Copy do
     "Bare",
     "Assistant",
     "Extended",
-    "Coding agents",
+    "Coding harnesses",
     # GitHub's webhook form, named as GitHub labels it.
     "Add webhook",
     "Payload URL",
@@ -1183,10 +1183,10 @@ defmodule FermixCore.Management.Copy do
     do: "#{possessive(server)} allowed environment variables were changed from #{name}."
 
   defp computer_change({:harness_approved, true}, server, name),
-    do: "Coding agents were allowed to run on #{named(server)} from #{name}."
+    do: "Coding harnesses were allowed to run on #{named(server)} from #{name}."
 
   defp computer_change({:harness_approved, false}, server, name),
-    do: "Coding agents were turned off on #{named(server)} from #{name}."
+    do: "Coding harnesses were turned off on #{named(server)} from #{name}."
 
   defp possessive(:this), do: "This server's"
   defp possessive(:yours), do: "Your server's"

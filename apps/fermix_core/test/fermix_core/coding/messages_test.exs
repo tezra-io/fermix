@@ -89,7 +89,7 @@ defmodule FermixCore.Coding.MessagesTest do
              next(ctx, ctx.apples)
 
     assert text =~ "not read"
-    assert text =~ "The coding agent could not start."
+    assert text =~ "The harness could not start."
   end
 
   # A stop or a restart of Fermix is no word of the owner's, so what waited is

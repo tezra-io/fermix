@@ -111,7 +111,7 @@ class RollbackTest(unittest.TestCase):
 
     def test_only_the_refusal_the_target_expected_in_its_own_words_is_an_allowed_error(self):
         said = "coding.db was last opened by a newer Fermix: reading it needs migration 2."
-        logged = f"10:00:00.000 [error] coding agents: Code is unavailable here. {said} (/h/coding.db)"
+        logged = f"10:00:00.000 [error] coding harnesses: Code is unavailable here. {said} (/h/coding.db)"
         other = "10:00:01.000 [error] memory.db did not open"
         self.assertEqual(drill.unexpected_errors(f"{logged}\nrollback-refusal {said}\n"), [])
         self.assertEqual(drill.unexpected_errors(f"{logged}\n"), [logged])

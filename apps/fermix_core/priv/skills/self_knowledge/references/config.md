@@ -15,7 +15,7 @@
 | Voice, Meetings | the voice companion; the notetaker |
 | Phone calls | the calls Fermix places, apart from voice: **Phone calls**, **Status**, **Calls with** (GPT-Live or Grok), **Voice**, the Telnyx caller number and connection, and the chosen engine's key (the OpenAI key, or the SpaceXAI key for Grok); an app shows the pane once its release carries it (see the `phone_calls` reference) |
 | Computer | **Computer use** (**Work inside one window**), **Computer history** (**Apps**, **Summarize with**) |
-| Coding agents | **Preferred tool**, **Allow coding from chat and jobs**. Older apps label the chat and job permission **Allow coding agents to run on this Mac** or name the server. The linked computer has its own **Coding agents** permission under **This computer**. |
+| Coding harnesses | **Preferred tool**, **Allow coding from chat and jobs**. Older apps label the chat and job permission **Allow coding agents to run on this Mac** or name the server. The linked computer has its own **Coding harnesses** permission under **This computer**. |
 | Search | **Web search** backend and its key (the Brave key also powers place search) |
 | Images | **Images** backend, **Model**, its key |
 | Sandbox | **Sandbox** mode, **Command profile**, **Allowed environment variables** |

@@ -15,7 +15,7 @@ defmodule FermixCore.Management.ComputerSettings do
   sends comes back to this computer. A computer publishes
   `computer.computer_history` only where it has a recorder
   (`ComputerHistory.recorder?/1`: a Mac, and a Linux computer from M97
-  stage 4, §19.2), and none publishes `harness_machine`: its own approval is the Coding agents switch
+  stage 4, §19.2), and none publishes `harness_machine`: its own approval is the Coding harnesses switch
   in `computer` (M98 D4). Nor does any publish `computer.accessories`:
   StackChan is not part of Always On (the owner's decision), so while the
   home is on a server a request for it is refused in the words the StackChan

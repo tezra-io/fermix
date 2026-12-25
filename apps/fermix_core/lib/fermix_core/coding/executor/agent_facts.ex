@@ -146,7 +146,7 @@ defmodule FermixCore.Coding.Executor.AgentFacts do
   end
 
   def handle_info({:DOWN, ref, :process, _, reason}, state) when is_map_key(state.reads, ref) do
-    Logger.warning("Coding agent facts were not read, their reader stopped: #{word(reason)}")
+    Logger.warning("Coding harness facts were not read, their reader stopped: #{word(reason)}")
     {:noreply, finished(state, ref, {:error, :operation_failed})}
   end
 

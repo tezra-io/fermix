@@ -55,7 +55,7 @@ defmodule FermixCore.Management.Settings.Tools do
   @sections [
     %{id: "computer_use", pane: "computer", title: "Computer use"},
     %{id: "computer_history", pane: "computer", title: "Computer history"},
-    %{id: "harness", pane: "coding", title: "Coding agents"},
+    %{id: "harness", pane: "coding", title: "Coding harnesses"},
     %{id: "web_search", pane: "search", title: "Web search"},
     %{id: "generate_image", pane: "images", title: "Images"},
     %{id: "sandbox", pane: "sandbox", title: "Sandbox"}
@@ -212,7 +212,7 @@ defmodule FermixCore.Management.Settings.Tools do
   def rows("harness", snapshot, opts) do
     block = Source.core(snapshot, :harness)
     code? = opts[:coding_v] == 1
-    label = if code?, do: "Default coding agent", else: "Preferred tool"
+    label = if code?, do: "Default coding harness", else: "Preferred tool"
     hint = if code?, do: "This choice also affects which coding tools appear in chat."
 
     [

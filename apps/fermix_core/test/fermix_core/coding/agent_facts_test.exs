@@ -228,7 +228,7 @@ defmodule FermixCore.Coding.AgentFactsTest do
         assert {:error, :operation_failed} = current(crashing, ctx.codex)
       end)
 
-    assert log =~ "Coding agent facts were not read, their reader stopped: it crashed"
+    assert log =~ "Coding harness facts were not read, their reader stopped: it crashed"
     assert {:ok, _} = current(ctx, ctx.codex)
     assert_received {:read, _, _}
   end

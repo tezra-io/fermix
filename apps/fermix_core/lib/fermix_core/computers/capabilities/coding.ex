@@ -34,7 +34,7 @@ defmodule FermixCore.Computers.Capabilities.Coding do
   @impl true
   def offer, do: :coding
   @impl true
-  def label, do: "coding agents"
+  def label, do: "coding harnesses"
   @impl true
   def ops, do: Map.keys(@labels)
   @impl true

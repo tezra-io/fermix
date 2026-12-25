@@ -214,7 +214,7 @@ defmodule FermixCore.Tools.CloudRunToolsTest do
       assert {:ok, %{success: false, error: error}} =
                CodexCloudRun.execute(%{"query" => "q", "env_id" => "e"}, context)
 
-      assert error =~ "Setup → Coding Agents"
+      assert error =~ "Setup → Coding Harnesses"
       # No dead end: the refusal closes by telling the caller to proceed directly.
       assert error =~ "carry out the work yourself"
       refute_received {:approval_prompt, _prompt, _token}

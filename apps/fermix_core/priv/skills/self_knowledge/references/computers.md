@@ -372,7 +372,7 @@ computer."
 
 - After a move every Fermix app shows one set of settings, the server's:
   Settings, every pane, changes Fermix on the server, its own sandbox
-  (**Sandbox on <server>**), its coding agents (**Allow coding agents to run
+  (**Sandbox on <server>**), its coding harnesses (**Allow coding harnesses to run
   on this server**, under the server's name) and its browser included. A
   new server's sandbox starts `open`. Installing a coding agent there and
   signing it in still take a terminal on the server.

@@ -323,7 +323,7 @@ defmodule FermixCore.Harness.VendorConfig do
   """
   @spec note(map()) :: String.t()
   def note(%{vendor_config_changes: changes}) when is_map(changes) and map_size(changes) > 0 do
-    "This run changed coding-agent config that runs on its own when a coding agent " <>
+    "This run changed coding-harness config that runs on its own when a coding harness " <>
       "starts: #{Enum.map_join(shown(changes), ", ", &label/1)}. The next coding run there " <>
       "waits for the owner to acknowledge it once, unless it is reverted or committed first."
   end
@@ -338,8 +338,8 @@ defmodule FermixCore.Harness.VendorConfig do
   """
   @spec guidance(unresolved()) :: String.t()
   def guidance(%{run_id: run_id, changes: changes}) when is_binary(run_id) and is_map(changes) do
-    "Coding run #{run_id} changed coding-agent config that runs on its own when a " <>
-      "coding agent starts: #{Enum.map_join(shown(changes), ", ", &label/1)}. No coding " <>
+    "Coding run #{run_id} changed coding-harness config that runs on its own when a " <>
+      "coding harness starts: #{Enum.map_join(shown(changes), ", ", &label/1)}. No coding " <>
       "run starts there until the owner clears it: ask Fermix in a chat to start the " <>
       "coding run there and confirm the change when asked, or revert or commit the change."
   end
@@ -353,7 +353,7 @@ defmodule FermixCore.Harness.VendorConfig do
   def acknowledgment_prompt(%{run_id: run_id, changes: changes})
       when is_binary(run_id) and is_map(changes) do
     """
-    Coding run #{run_id} changed config that coding agents run on their own when they start here:
+    Coding run #{run_id} changed config that coding harnesses run on their own when they start here:
 
     #{Enum.map_join(shown(changes), "\n", &prompt_line/1)}
 

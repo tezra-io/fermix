@@ -2104,7 +2104,7 @@ defmodule FermixCore.Capabilities.AccessGate do
     do: "It runs a command on #{name}, which Fermix cannot sandbox there."
 
   defp prompt_head(%Capability{metadata: %{coding_run?: true}}, _context),
-    do: "It starts a coding agent on this computer, outside Fermix's sandbox, with your access."
+    do: "It starts a coding harness on this computer, outside Fermix's sandbox, with your access."
 
   defp prompt_head(%Capability{}, _context),
     do: "It runs a command on this computer, which Fermix cannot sandbox here."
@@ -2316,7 +2316,7 @@ defmodule FermixCore.Capabilities.AccessGate do
 
       {:ok, %{"status" => "awaiting_acknowledgment"}} ->
         "#{record.tool} did not start: you were asked to acknowledge a change to " <>
-          "coding-agent config first."
+          "coding-harness config first."
 
       _not_a_launch ->
         output_text(record, output)
@@ -2471,7 +2471,7 @@ defmodule FermixCore.Capabilities.AccessGate do
   defp chain_note(%{capability: %{metadata: %{coding_run?: true}}, context: context}) do
     if follow_up_turn?(context) do
       " A coding run's follow-up turn starts the next run without asking only in that " <>
-        "run's own starting folder, with the same coding agent, once per run, before it " <>
+        "run's own starting folder, with the same coding harness, once per run, before it " <>
         "reads anything else, and carrying only its task, folder, model, effort and limits."
     else
       ""

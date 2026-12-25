@@ -137,14 +137,14 @@ defmodule FermixCore.Home.MoveReadinessTest do
     # M98 D5: the approval is this Mac's and stays here; the server's own
     # decides there.
     assert sentence.("coding_agents") ==
-             "Coding agents stop on this Mac after the move. They run on north-box only " <>
+             "Coding harnesses stop on this Mac after the move. They run on north-box only " <>
                "with your approval there. To run them on north-box too, allow them there in " <>
-               "Settings, Coding agents, after the move."
+               "Settings, Coding harnesses, after the move."
 
     # M97 D28 (§19.8): after the move the apps' Settings change the server.
     assert sentence.("settings") ==
              "After the move, Settings in this app change Fermix on north-box, its sandbox and " <>
-               "coding agents included. A new server's sandbox starts Open. What north-box may " <>
+               "coding harnesses included. A new server's sandbox starts Open. What north-box may " <>
                "use on this Mac, and this Mac's own sandbox, are under This Mac."
 
     # This home sets up no Telegram, so the gap names only the jobs (EC2 test
@@ -177,7 +177,7 @@ defmodule FermixCore.Home.MoveReadinessTest do
     assert %{status: :ok, sentence: "Slack uses Socket Mode and keeps working on north-box."} =
              item.("slack")
 
-    assert %{status: :ok, sentence: "No coding agent has your approval on this computer."} =
+    assert %{status: :ok, sentence: "No coding harness has your approval on this computer."} =
              item.("coding_agents")
 
     assert %{status: :ok, sentence: "Meetings are not turned on."} = item.("stays_here")
@@ -258,7 +258,7 @@ defmodule FermixCore.Home.MoveReadinessTest do
 
     assert %{items: items} = MoveReadiness.report(ctx.home, ctx.candidate, opts(ctx))
 
-    assert %{status: :ok, sentence: "No coding agent has your approval on this computer."} =
+    assert %{status: :ok, sentence: "No coding harness has your approval on this computer."} =
              item_in(items, "coding_agents")
   end
 
@@ -273,9 +273,9 @@ defmodule FermixCore.Home.MoveReadinessTest do
              )
 
     assert sentence ==
-             "Coding agents stop on this computer after the move. They run on north-box only " <>
+             "Coding harnesses stop on this computer after the move. They run on north-box only " <>
                "with your approval there. To run them on north-box too, allow them there in " <>
-               "Settings, Coding agents, after the move."
+               "Settings, Coding harnesses, after the move."
 
     assert %{status: :ok, sentence: said} =
              item_in(

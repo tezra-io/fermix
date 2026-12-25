@@ -300,10 +300,10 @@ defmodule FermixCore.Harness.MachineStore do
   end
 
   defp unopened(file, {:store_too_new, _store, _floor} = refusal),
-    do: "coding agents: Code is unavailable here. #{StoreFloor.sentence(refusal)} (#{file})"
+    do: "coding harnesses: Code is unavailable here. #{StoreFloor.sentence(refusal)} (#{file})"
 
   defp unopened(file, reason) do
-    "coding agents: this machine's store #{file} did not open: #{inspect(reason)}; " <>
+    "coding harnesses: this machine's store #{file} did not open: #{inspect(reason)}; " <>
       "sign-in marks are not kept until Fermix starts again"
   end
 
@@ -514,7 +514,7 @@ defmodule FermixCore.Harness.MachineStore do
 
       nil ->
         Logger.error(
-          "coding agents: the kept session #{holder} had no owner to unload it; its slot stays counted until the fence check proves it gone"
+          "coding harnesses: the kept session #{holder} had no owner to unload it; its slot stays counted until the fence check proves it gone"
         )
 
         {:error, :code_capacity_full}
@@ -709,7 +709,7 @@ defmodule FermixCore.Harness.MachineStore do
   def terminate(_reason, %{conn: conn, path: file}) do
     case Sqlite3.close(conn) do
       :ok -> :ok
-      {:error, reason} -> Logger.warning("coding agents: closing #{file}: #{inspect(reason)}")
+      {:error, reason} -> Logger.warning("coding harnesses: closing #{file}: #{inspect(reason)}")
     end
   end
 

@@ -884,11 +884,11 @@ defmodule FermixCore.Home.MoveReadiness do
         item(
           "coding_agents",
           :warn,
-          "Coding agents stop on this #{machine} after the move. They run on #{name} only " <>
+          "Coding harnesses stop on this #{machine} after the move. They run on #{name} only " <>
             "with your approval there. To run them on #{name} too, allow them there in " <>
-            "Settings, Coding agents, after the move."
+            "Settings, Coding harnesses, after the move."
         ),
-      else: item("coding_agents", :ok, "No coding agent has your approval on this computer.")
+      else: item("coding_agents", :ok, "No coding harness has your approval on this computer.")
   end
 
   defp coding_agents({:error, sentence}, _macos?, _name),
@@ -909,7 +909,7 @@ defmodule FermixCore.Home.MoveReadiness do
         "settings",
         :ok,
         "After the move, Settings in this app change Fermix on #{name}, its sandbox and " <>
-          "coding agents included. A new server's sandbox starts Open. What #{name} may use " <>
+          "coding harnesses included. A new server's sandbox starts Open. What #{name} may use " <>
           "on this #{machine}, and this #{machine}'s own sandbox, are under This #{machine}."
       )
     ]

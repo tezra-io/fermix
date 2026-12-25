@@ -136,14 +136,14 @@ defmodule FermixCore.Tools.CodexRun do
       %{tag: "not_authorized", description: "not an attended operator or allowlisted job"},
       %{
         tag: "consent_required",
-        description: "the owner has not yet approved coding-agent launches on this machine"
+        description: "the owner has not yet approved coding-harness launches on this machine"
       },
       %{tag: "cwd_denied", description: "the working directory is outside the sandbox roots"},
       %{tag: "cli_unavailable", description: "the codex CLI is not installed or not on PATH"},
       %{
         tag: "vendor_config_changed",
         description:
-          "an earlier run changed coding-agent config in this repo; it waits for the " <>
+          "an earlier run changed coding-harness config in this repo; it waits for the " <>
             "owner's one-time acknowledgment, or for the change to be reverted or committed"
       },
       %{tag: "max_active", description: "the concurrent-run limit is reached"}

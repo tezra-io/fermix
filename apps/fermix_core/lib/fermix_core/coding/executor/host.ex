@@ -177,7 +177,7 @@ defmodule FermixCore.Coding.Executor.Host do
     ms = System.monotonic_time(:millisecond) - started
 
     Logger.warning(
-      "Coding agent check for #{vendor} failed at #{step}: #{inspect(reason)} " <>
+      "Coding harness check for #{vendor} failed at #{step}: #{inspect(reason)} " <>
         "after #{ms} ms, so it reads #{state}"
     )
 

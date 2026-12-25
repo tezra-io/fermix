@@ -134,7 +134,7 @@
       "prompt": "I moved Fermix to my server; how do I let it run Codex there?",
       "expectations": [
         "invokes skill self_knowledge",
-        "says to approve coding agents on the server itself (the server's setup page, Coding Agents tab, or machine.toml there), because the approval and the sign-in folders are each computer's own settings and do not travel with the home, so the Mac keeps its own approval; and that Codex must be installed and signed in on the server"
+        "says to approve coding agents on the server itself (the server's setup page, Coding Harnesses tab, or machine.toml there), because the approval and the sign-in folders are each computer's own settings and do not travel with the home, so the Mac keeps its own approval; and that Codex must be installed and signed in on the server"
       ]
     }
   ]

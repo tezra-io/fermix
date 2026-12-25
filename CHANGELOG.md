@@ -72,6 +72,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   deletes its recaps, and each recap is one small turn on the session's own
   sign-in and model.
 
+### Changed
+
+- **Claude Code and Codex are called coding harnesses.** What Fermix called a
+  coding agent is now a coding harness, or harness for short: the page in
+  Settings and in browser setup, the switch under **This computer**, and every
+  message about a run or a session. Only the words change. Your approval,
+  sign-ins, `config.toml` keys and commands stay as they are.
+
 ### Fixed
 
 - **A phone can scan the pairing code in a terminal.** `fermix pair` drew its

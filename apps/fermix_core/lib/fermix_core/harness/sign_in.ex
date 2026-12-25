@@ -177,7 +177,7 @@ defmodule FermixCore.Harness.SignIn do
         :ok
 
       {:error, reason} ->
-        Logger.warning("coding agents: sign-in marks could not be read: #{inspect(reason)}")
+        Logger.warning("coding harnesses: sign-in marks could not be read: #{inspect(reason)}")
     end
   end
 
@@ -207,7 +207,9 @@ defmodule FermixCore.Harness.SignIn do
   defp logged(:ok, _vendor, _done), do: :ok
 
   defp logged({:error, reason}, vendor, done) do
-    Logger.warning("coding agents: #{vendor}'s sign-in mark was not #{done}: #{inspect(reason)}")
+    Logger.warning(
+      "coding harnesses: #{vendor}'s sign-in mark was not #{done}: #{inspect(reason)}"
+    )
   end
 
   # The mark is current while the agent's sign-in file is as it was when it

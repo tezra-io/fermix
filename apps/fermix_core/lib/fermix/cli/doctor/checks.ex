@@ -550,7 +550,7 @@ defmodule Fermix.CLI.Doctor.Checks do
         "service unit",
         "#{scope}-scope unit is stale — it no longer matches what this version of fermix " <>
           "writes, so the daemon may be running with outdated settings (e.g. an older PATH, " <>
-          "which is how coding-agent CLIs go undetected). Run `fermix setup` to rewrite and " <>
+          "which is how coding-harness CLIs go undetected). Run `fermix setup` to rewrite and " <>
           "reload it."
       )
     else

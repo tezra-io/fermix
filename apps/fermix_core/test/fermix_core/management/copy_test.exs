@@ -1270,7 +1270,7 @@ defmodule FermixCore.Management.CopyTest do
       assert length(SignIn.sentences()) == 12
 
       for text <- Detect.sentences(),
-          do: assert_owner_words(text, :prose, [], "coding agents sign-in")
+          do: assert_owner_words(text, :prose, [], "coding harnesses sign-in")
     end
 
     # Each offer's state rests on more than one fact, so a case set that

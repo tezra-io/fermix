@@ -226,7 +226,7 @@ defmodule FermixCore.Coding.Protocol do
       "This session's folder is gone from that computer or is one Code never opens, such as the home folder.",
     "cli_unavailable" => "Install the coding CLI on the selected computer and check again.",
     "agent_not_set_up" =>
-      "Code is not set up for this session's coding CLI on that computer. Check the coding agents there.",
+      "Code is not set up for this session's coding CLI on that computer. Check the harnesses there.",
     "expired" => "Renew the CLI sign-in on the selected computer and check again.",
     "authentication_required" =>
       "Check the CLI account on the selected computer before resuming.",
@@ -252,56 +252,56 @@ defmodule FermixCore.Coding.Protocol do
     "binding_mismatch" =>
       "The CLI opened a different session. Check the original session before resuming.",
     "too_many_decisions" =>
-      "The agent asked for too many answers at once, so the turn was stopped. Check for partial changes before continuing.",
+      "The harness asked for too many answers at once, so the turn was stopped. Check for partial changes before continuing.",
     "input_failed" =>
-      "The coding agent could not receive the prompt. Check the session before retrying.",
+      "The harness could not receive the prompt. Check the session before retrying.",
     "worker_lost" =>
       "Fermix was interrupted while this ran. Check for partial changes before continuing.",
     "stop_unconfirmed" => "Fermix could not confirm the stop. Check the original computer.",
     "message_unread" =>
-      "The agent did not read this message before its turn ended. Send it again if it is still needed.",
+      "The harness did not read this message before its turn ended. Send it again if it is still needed.",
     "incomplete_result" => "The CLI closed without a final result. Check for partial changes.",
     "subscriber_stalled" =>
-      "Fermix fell behind the coding agent’s output and stopped the turn. Check for partial changes.",
+      "Fermix fell behind the harness’s output and stopped the turn. Check for partial changes.",
     "input_stalled" =>
       "The CLI stopped reading what Fermix sent, so the turn was stopped. Check for partial changes.",
     "port_closed" => "The CLI closed its input before the turn ended. Check for partial changes.",
     "invalid_input" =>
       "Fermix could not pass its input to the CLI and stopped the turn. Check for partial changes.",
     "output_limit" =>
-      "The coding agent’s output passed its limit, so the turn was stopped. Check for partial changes.",
+      "The harness’s output passed its limit, so the turn was stopped. Check for partial changes.",
     "transport_timeout" =>
-      "Fermix lost contact with the coding agent. Check for partial changes before continuing.",
+      "Fermix lost contact with the harness. Check for partial changes before continuing.",
     "cleanup_unconfirmed" =>
-      "Fermix could not confirm that the coding agent stopped. Check the execution computer before continuing.",
-    "launch_failed" => "The coding agent could not start. Check the CLI and project access.",
+      "Fermix could not confirm that the harness stopped. Check the execution computer before continuing.",
+    "launch_failed" => "The harness could not start. Check the CLI and project access.",
     "invalid_launch" =>
-      "Fermix could not prepare the coding agent’s launch. Check the CLI and project on the execution computer.",
+      "Fermix could not prepare the harness’s launch. Check the CLI and project on the execution computer.",
     "start_failed" =>
-      "The coding agent did not start, so nothing ran. Send it again. If it still does not start, check the CLI on the execution computer.",
+      "The harness did not start, so nothing ran. Send it again. If it still does not start, check the CLI on the execution computer.",
     "unsupported_platform" =>
-      "This computer’s system cannot run coding agents for Fermix. Use a Mac or a Linux computer.",
+      "This computer’s system cannot run harnesses for Fermix. Use a Mac or a Linux computer.",
     "open_failed" =>
       "Fermix could not ask the CLI to open the session, so your message was not sent. Send it again.",
     "cancelled" =>
       "The work was cancelled before it finished. Check the execution computer before trying again.",
     "timeout" =>
-      "The coding agent ran past its time limit, so it was stopped. Check for partial changes.",
+      "The harness ran past its time limit, so it was stopped. Check for partial changes.",
     "handshake_timeout" =>
       "The CLI did not open its session in time, so the turn was stopped. Check the CLI on the execution computer.",
     "answer_unconfirmed" =>
-      "Fermix could not confirm that the agent got your answer, so the turn was stopped. Check for partial changes before continuing.",
+      "Fermix could not confirm that the harness got your answer, so the turn was stopped. Check for partial changes before continuing.",
     "invalid_event" =>
       "The CLI returned an unreadable event. Check its version on the execution computer.",
     "unsupported_decision" => "This request needs attention in the provider’s own interface.",
     "pending_decision" =>
-      "The agent stopped with a request still unanswered. Check for partial changes before continuing.",
+      "The harness stopped with a request still unanswered. Check for partial changes before continuing.",
     "incompatible" =>
       "The CLI did not confirm the chosen model or settings. Refresh the session options.",
     "unexpected_turn" =>
       "The CLI did something Fermix did not expect, so the turn was stopped. Check for partial changes before continuing.",
     "native_error" =>
-      "The coding agent reported an error. Check its history on the execution computer.",
+      "The harness reported an error. Check its history on the execution computer.",
     "signed_out" => "Sign in to the coding CLI on the selected computer, then check again.",
     "confirmation_required" =>
       "Review the exact rule and its scope before confirming it on this device.",
@@ -327,12 +327,12 @@ defmodule FermixCore.Coding.Protocol do
     "config_unverifiable" =>
       "Check that startup files are readable and stay inside the approved project on this computer.",
     "vendor_config_changed" =>
-      "Review the changed project startup settings before another coding agent can load them.",
+      "Review the changed project startup settings before another harness can load them.",
     "stale_config" => "These startup settings changed again. Review the current changes.",
     "workspace_locked" =>
       "Another operation may be writing to this checkout. Check its status first.",
     "workspace_busy_elsewhere" =>
-      "A coding agent is working in this folder in another app. Try again when it finishes.",
+      "A harness is working in this folder in another app. Try again when it finishes.",
     "resume_unconfirmed" =>
       "The CLI could not verify this saved session. Check its account, folder and active terminal.",
     "external_writer" =>
@@ -353,14 +353,14 @@ defmodule FermixCore.Coding.Protocol do
     "driver_unavailable" =>
       "The coding session could not start on this computer. Check the engine.",
     "worker_unavailable" =>
-      "Fermix cannot run coding agents on this computer right now. Restart Fermix there and try again.",
+      "Fermix cannot run harnesses on this computer right now. Restart Fermix there and try again.",
     "previously_rejected" =>
       "This request was rejected. Refresh the session before choosing what to do next.",
     "stop_backlog" =>
       "The home is delivering earlier Stop requests. Check again after they settle.",
     "outcome_unknown" =>
       "Check the original request on this computer before sending anything again.",
-    "never_started" => "This never reached the agent. Send it again if you still want it.",
+    "never_started" => "This never reached the harness. Send it again if you still want it.",
     "already_resolved" => "This request was already answered. Refresh the session.",
     "expired_action" => "Reconnect and check the existing receipt before starting a new action.",
     "frame_too_large" => "This result is too large to display. Open a smaller selection.",
@@ -370,7 +370,7 @@ defmodule FermixCore.Coding.Protocol do
       "Code cannot take files with this message here. Remove them and send again.",
     "attachment_missing" => "Fermix no longer has a file this message names. Attach it again.",
     "attachment_invalid" =>
-      "Code cannot send one of these files to the coding agent. Remove it and send again.",
+      "Code cannot send one of these files to the harness. Remove it and send again.",
     "unknown_attachment" =>
       "This file is not one Fermix received for this message. Attach it again.",
     "invalid_field" =>
@@ -424,7 +424,7 @@ defmodule FermixCore.Coding.Protocol do
     "code_capacity_unavailable" =>
       "That computer cannot take another coding turn now. Wait for one to finish.",
     "missing_native_session" =>
-      "The coding agent's saved session is missing. Check it on the computer that ran it.",
+      "The harness's saved session is missing. Check it on the computer that ran it.",
     "resume_not_owned" =>
       "Fermix did not start this saved session, so it cannot resume it. Continue it where it started.",
     "wrong_project" =>
@@ -439,7 +439,7 @@ defmodule FermixCore.Coding.Protocol do
       "This request's receipt is not one that computer gave. Refresh the session.",
     "executor_changed" => "Code moved to another computer. Refresh the list before continuing.",
     "stale_generation" =>
-      "The coding agent's account or setup changed. Refresh the session before continuing.",
+      "The harness's account or setup changed. Refresh the session before continuing.",
     "stopping" => "This session is closing on this device. Open it again.",
     "steering_unavailable" =>
       "This turn cannot take a message while it runs. Wait for it to finish.",
@@ -504,7 +504,7 @@ defmodule FermixCore.Coding.Protocol do
     "consent_required" => "This needs your consent first. Review it in Code settings.",
     "route_changed" => "The way to that computer changed. Refresh and try again.",
     "link_denied" =>
-      "That computer does not let Fermix use its coding agents. Check that they are on in its settings, under This computer.",
+      "That computer does not let Fermix use its harnesses. Check that they are on in its settings, under This computer.",
     "update_required" =>
       "That computer needs a Fermix update before it can run Code. Update it and check again.",
     "unsupported" => "That computer cannot do this yet. Update Fermix on it.",

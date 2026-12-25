@@ -44,8 +44,8 @@ defmodule FermixCore.Management.Detect do
 
   @targets ~w(existing_primary claude_code codex_cli ollama harness_vendors meetbot)
   @no_cli "No coding CLI detected. Install the Codex or Claude Code CLI, then restart Fermix " <>
-            "to enable coding agents."
-  @not_cleared "Fermix could not read the coding agents' sign-in marks here, so none was " <>
+            "to enable coding harnesses."
+  @not_cleared "Fermix could not read the coding harnesses' sign-in marks here, so none was " <>
                  "cleared."
 
   @doc "Every detection target this daemon answers, ordered."
@@ -320,8 +320,8 @@ defmodule FermixCore.Management.Detect do
   end
 
   defp on_a_computer(machine) do
-    "These are #{machine}'s coding agents. While your home is on your server, Fermix runs " <>
-      "coding agents there, approved and signed in there."
+    "These are #{machine}'s coding harnesses. While your home is on your server, Fermix runs " <>
+      "coding harnesses there, approved and signed in there."
   end
 
   @doc "Every sentence `setup.detect` and `coding_agents.check` can say, for `Management.CopyTest`."

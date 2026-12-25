@@ -42,7 +42,7 @@ defmodule FermixCore.Management.Settings.ThisComputer do
     computer_use: "Your screen",
     imessage: "Messages",
     places: "Apple Maps",
-    coding: "Coding agents"
+    coding: "Coding harnesses"
   ]
 
   if Keyword.keys(@labels) != Switches.switches() do

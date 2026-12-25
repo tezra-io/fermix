@@ -7,7 +7,7 @@ defmodule FermixCore.Computers.Offers.Coding do
   @impl true
   def id, do: :coding
   @impl true
-  def label, do: "coding agents"
+  def label, do: "coding harnesses"
   @impl true
   def systems, do: [:macos, :linux]
 

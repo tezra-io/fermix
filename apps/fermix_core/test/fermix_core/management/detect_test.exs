@@ -179,8 +179,8 @@ defmodule FermixCore.Management.DetectTest do
       assert %{"results" => [row]} = Detect.run(["harness_vendors"], probes: probes)
 
       assert row["guidance"] ==
-               "These are this Mac's coding agents. While your home is on your server, " <>
-                 "Fermix runs coding agents there, approved and signed in there."
+               "These are this Mac's coding harnesses. While your home is on your server, " <>
+                 "Fermix runs coding harnesses there, approved and signed in there."
     end
   end
 

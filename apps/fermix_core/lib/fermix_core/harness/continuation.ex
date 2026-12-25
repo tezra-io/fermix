@@ -63,7 +63,7 @@ defmodule FermixCore.Harness.Continuation do
   @request_source "launching_request"
   @request_label "The request this run was launched from, quoted verbatim — read it for where the outcome belongs:"
   @closing "Continue the request this run was for; if it is already satisfied, just report the outcome."
-  @vendor_config_relay "Name these files to the owner, since a coding agent they start there themselves runs them too."
+  @vendor_config_relay "Name these files to the owner, since a coding harness they start there themselves runs them too."
   # Appended on a CLIENT-OWNED origin (M29 §17.6(c)), where the reply Fermix
   # returns reaches only the client's own session viewer. Stated as the principle
   # and nothing else: no surface, no tool, no command. The concrete tooling comes

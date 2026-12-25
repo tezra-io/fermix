@@ -84,7 +84,7 @@ defmodule FermixCore.Management.SettingsCodingMachineTest do
     assert {:error, :invalid_params, _} =
              Router.route(put_in(req, [:params, "coding_v"], 2), opts)
 
-    assert {:ok, %{"rows" => [%{"label" => "Default coding agent"}]}} =
+    assert {:ok, %{"rows" => [%{"label" => "Default coding harness"}]}} =
              Router.route(put_in(req, [:params, "section"], "harness"), opts)
 
     change = %{
@@ -104,8 +104,8 @@ defmodule FermixCore.Management.SettingsCodingMachineTest do
     snapshot = with_harness(approved: true, default_vendor: "codex")
 
     for {macos?, label} <- [
-          {true, "Allow coding agents to run on this Mac"},
-          {false, "Allow coding agents to run on this computer"}
+          {true, "Allow coding harnesses to run on this Mac"},
+          {false, "Allow coding harnesses to run on this computer"}
         ] do
       assert {:ok, %{"id" => "harness_machine", "rows" => [row]}} =
                Settings.get("harness_machine",
@@ -151,7 +151,7 @@ defmodule FermixCore.Management.SettingsCodingMachineTest do
     assert [%{id: "harness_machine", title: "This server"}] =
              CodingMachine.sections(macos?: false, computer?: false, server_primary?: true)
 
-    assert [%{"label" => "Allow coding agents to run on this server"}] =
+    assert [%{"label" => "Allow coding harnesses to run on this server"}] =
              CodingMachine.rows("harness_machine", %{}, macos?: false, server_primary?: true)
   end
 
@@ -188,9 +188,9 @@ defmodule FermixCore.Management.SettingsCodingMachineTest do
                if(takes?,
                  do: [
                    %{"id" => "harness_machine", "pane" => "coding", "title" => "garden server"},
-                   %{"id" => "harness", "pane" => "coding", "title" => "Coding agents"}
+                   %{"id" => "harness", "pane" => "coding", "title" => "Coding harnesses"}
                  ],
-                 else: [%{"id" => "harness", "pane" => "coding", "title" => "Coding agents"}]
+                 else: [%{"id" => "harness", "pane" => "coding", "title" => "Coding harnesses"}]
                )
 
       refute Enum.any?(composed, &(&1["id"] == "computer.harness_machine"))

@@ -2630,12 +2630,12 @@ defmodule FermixWebWeb.SetupLive.Components do
     ~H"""
     <div>
       <.pane_header
-        title="Coding agents"
+        title="Coding harnesses"
         subtitle="Hand off repository work (reviewing PRs, fixing bugs, building features) to the Codex or Claude Code CLI on this machine."
       />
       <form phx-submit="save_coding" class="mt-6 space-y-5">
         <.harness_card harness_setup={@harness_setup} />
-        <.form_actions active_tab={@active_tab} tabs={@tabs} save_label="Save coding agents" />
+        <.form_actions active_tab={@active_tab} tabs={@tabs} save_label="Save coding harnesses" />
       </form>
     </div>
     """
@@ -2668,7 +2668,7 @@ defmodule FermixWebWeb.SetupLive.Components do
               class="toggle toggle-sm toggle-primary"
             />
             <span class="label-text text-sm font-medium">
-              Allow coding agents to run on this machine
+              Allow coding harnesses to run on this machine
             </span>
           </label>
           <span class="label pt-0 text-xs text-base-content/60">
@@ -2704,12 +2704,12 @@ defmodule FermixWebWeb.SetupLive.Components do
         <label class="label justify-start gap-3">
           <input type="checkbox" disabled class="toggle toggle-sm" />
           <span class="label-text text-sm font-medium">
-            Allow coding agents to run on this machine
+            Allow coding harnesses to run on this machine
           </span>
         </label>
         <span class="label pt-0 text-xs text-base-content/60">
           No coding CLI detected. Install the Codex or Claude Code CLI, then restart Fermix to
-          enable coding agents.
+          enable coding harnesses.
         </span>
       </div>
 

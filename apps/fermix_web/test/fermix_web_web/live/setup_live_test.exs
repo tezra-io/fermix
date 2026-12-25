@@ -604,7 +604,7 @@ defmodule FermixWebWeb.SetupLiveTest do
               "Search",
               "Media",
               "Sandbox",
-              "Coding Agents",
+              "Coding Harnesses",
               "Memory",
               "Personalization",
               "Doctor"
@@ -636,7 +636,7 @@ defmodule FermixWebWeb.SetupLiveTest do
             {"search", "Search backend"},
             {"media", "Image generation"},
             {"sandbox", "Sandbox policy"},
-            {"coding", "Coding agents"},
+            {"coding", "Coding harnesses"},
             {"memory", "Memory tuning"},
             {"doctor", "Readiness doctor"}
           ] do
@@ -6020,7 +6020,7 @@ defmodule FermixWebWeb.SetupLiveTest do
       {:ok, view, _html} = live(conn, "/setup")
       html = view |> element("button[phx-value-tab=\"personalization\"]") |> render_click()
 
-      refute html =~ "Allow coding agents to run on this machine"
+      refute html =~ "Allow coding harnesses to run on this machine"
       refute html =~ ~s(name="personalization_form[harness_default_vendor]")
       refute html =~ ~s(name="coding_form[harness_approved]")
     end
@@ -6167,7 +6167,7 @@ defmodule FermixWebWeb.SetupLiveTest do
       {:ok, view, _html} = live(conn, "/setup")
       html = view |> element("button[phx-value-tab=\"coding\"]") |> render_click()
 
-      assert html =~ "Coding agents"
+      assert html =~ "Coding harnesses"
       assert html =~ "codex 1.0.0 · sign-in found"
       assert html =~ "not installed"
       # The cloud rail is off this release — a static note, no cloud control.
@@ -6251,7 +6251,7 @@ defmodule FermixWebWeb.SetupLiveTest do
       )
       |> render_submit()
 
-      assert render(view) =~ "Coding agents saved."
+      assert render(view) =~ "Coding harnesses saved."
 
       contents = File.read!(Path.join(tmp_home, "config.toml"))
       assert contents =~ "default_vendor"
@@ -6266,7 +6266,7 @@ defmodule FermixWebWeb.SetupLiveTest do
       {:ok, view, _html} = live(conn, "/setup")
       html = view |> element("button[phx-value-tab=\"coding\"]") |> render_click()
 
-      assert html =~ "Allow coding agents to run on this machine"
+      assert html =~ "Allow coding harnesses to run on this machine"
       assert html =~ ~s(name="coding_form[harness_approved]")
       assert html =~ "Off. Approve before the first coding run."
     end
@@ -6289,7 +6289,7 @@ defmodule FermixWebWeb.SetupLiveTest do
       |> render_submit()
 
       html = render(view)
-      assert html =~ "Coding agents saved."
+      assert html =~ "Coding harnesses saved."
       # Consent gates whether the harness section renders in the (per-profile
       # cached) runtime prompt, so granting it offers the restart (design §23.4).
       assert html =~ "Apply &amp; restart"

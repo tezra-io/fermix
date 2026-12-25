@@ -2366,12 +2366,12 @@ defmodule FermixCore.Management.HomeSummaryTest do
       approved = %{change | what: :harness_approved, value: true}
 
       assert HomeSummary.summary(server(computer_changes: [approved]))["notice"]["sentence"] ==
-               "Coding agents were allowed to run on this server from loft-linux."
+               "Coding harnesses were allowed to run on this server from loft-linux."
 
       refused = %{change | what: :harness_approved, value: false}
 
       assert HomeSummary.summary(server(computer_changes: [refused]))["notice"]["sentence"] ==
-               "Coding agents were turned off on this server from loft-linux."
+               "Coding harnesses were turned off on this server from loft-linux."
 
       profile = %{change | what: :sandbox_profile, value: "extended"}
 
@@ -2420,7 +2420,7 @@ defmodule FermixCore.Management.HomeSummaryTest do
       approved = %{change | what: :harness_approved, value: true}
 
       assert HomeSummary.summary(desktop(computer_changes: [approved]))["notice"]["sentence"] ==
-               "Coding agents were allowed to run on fermix-general-a3f9 from loft-linux."
+               "Coding harnesses were allowed to run on fermix-general-a3f9 from loft-linux."
     end
 
     test "is told for a week, and the watch wakes when it ends" do

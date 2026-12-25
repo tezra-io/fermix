@@ -103,7 +103,12 @@ defmodule FermixWebWeb.SetupLive do
     %{id: "search", label: "Search", component: nil, description: "Web search"},
     %{id: "media", label: "Media", component: nil, description: "Image generation"},
     %{id: "sandbox", label: "Sandbox", component: nil, description: "Execution policy"},
-    %{id: "coding", label: "Coding Agents", component: nil, description: "Delegated coding CLIs"},
+    %{
+      id: "coding",
+      label: "Coding Harnesses",
+      component: nil,
+      description: "Delegated coding CLIs"
+    },
     %{id: "memory", label: "Memory", component: nil, description: "Recall tuning"},
     %{
       id: "personalization",
@@ -961,7 +966,7 @@ defmodule FermixWebWeb.SetupLive do
       |> maybe_put_harness_approved(params)
 
     {:noreply,
-     save_answers(socket, answers, "Coding agents saved.", Map.get(root, "__nav"),
+     save_answers(socket, answers, "Coding harnesses saved.", Map.get(root, "__nav"),
        restart_required?: runtime_restart_answers?(answers)
      )}
   end
@@ -2761,7 +2766,7 @@ defmodule FermixWebWeb.SetupLive do
 
       {:error, reason} ->
         Logger.warning(
-          "setup: coding agents' sign-in marks could not be read: #{inspect(reason)}"
+          "setup: coding harnesses' sign-in marks could not be read: #{inspect(reason)}"
         )
 
         %{}

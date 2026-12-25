@@ -52,7 +52,7 @@ defmodule FermixCore.Coding.Executor.Provider do
     name = if is_atom(word), do: Atom.to_string(word), else: inspect(word)
 
     Logger.warning(
-      "Coding agent facts for #{agent} failed at #{step}: #{inspect(reason)} " <>
+      "Coding harness facts for #{agent} failed at #{step}: #{inspect(reason)} " <>
         "after #{ms} ms, so it reads #{name}"
     )
 

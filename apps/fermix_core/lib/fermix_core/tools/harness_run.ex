@@ -102,8 +102,8 @@ defmodule FermixCore.Tools.HarnessRun do
     %{
       status: "awaiting_acknowledgment",
       detail:
-        "Nothing launched: a previous coding run changed coding-agent config that runs on " <>
-          "its own when a coding agent starts, and the owner has been asked to acknowledge " <>
+        "Nothing launched: a previous coding run changed coding-harness config that runs on " <>
+          "its own when a coding harness starts, and the owner has been asked to acknowledge " <>
           "it. This request resumes on its own once they confirm — end your turn now and " <>
           "do not retry this tool."
     }
