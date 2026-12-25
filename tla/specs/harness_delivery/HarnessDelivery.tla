@@ -76,7 +76,7 @@
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/manager.ex @ c0193a3ef846
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/delivery_worker.ex @ b6da6ecba368
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/continuation.ex @ bc1ba98e258f
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/continuation.ex @ 227a02fe7700
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/continuation_dispatcher.ex @ 9f8f4fdff5b4
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/delivery.ex @ 0f5d932d2257
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/frozen_send.ex @ de266c7fa558
