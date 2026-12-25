@@ -150,15 +150,14 @@ defmodule FermixCore.Coding.Executor.Shown do
 
     with {:ok, entries} <- list.() do
       :ok = Live.yield(registry, ClaudeHost.working(entries))
-      live = ClaudeHost.live(entries)
-
-      Enum.reduce_while(scopes, :ok, fn scope, :ok ->
-        case take(scope, {live, read_at}, store, registry) do
-          :ok -> {:cont, :ok}
-          {:error, reason} -> {:halt, {:error, reason}}
-        end
-      end)
+      taken(scopes, {ClaudeHost.live(entries), read_at}, store, registry)
     end
+  end
+
+  defp taken([], _held, _store, _registry), do: :ok
+
+  defp taken([scope | rest], held, store, registry) do
+    with :ok <- take(scope, held, store, registry), do: taken(rest, held, store, registry)
   end
 
   @doc """

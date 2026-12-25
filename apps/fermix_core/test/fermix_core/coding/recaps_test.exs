@@ -91,6 +91,21 @@ defmodule FermixCore.Coding.RecapsTest do
     refute next == token
   end
 
+  # Every look and every ask so far has ended, and the process has heard so: a
+  # tick starts no look while one runs.
+  defp rest(c, pid, rounds \\ 50) do
+    assert rounds > 0, "the process is still at work: #{inspect(:sys.get_state(pid))}"
+
+    unless match?(%{look: nil, jobs: jobs} when jobs == %{}, :sys.get_state(pid)) do
+      for task <- Task.Supervisor.children(c.tasks) do
+        ref = Process.monitor(task)
+        assert_receive {:DOWN, ^ref, :process, _, _}
+      end
+
+      rest(c, pid, rounds - 1)
+    end
+  end
+
   defp settled do
     assert_receive {:telemetry, [:fermix, :code, :recap], measured, %{agent: "code"} = meta}
     {measured, meta}
@@ -115,6 +130,7 @@ defmodule FermixCore.Coding.RecapsTest do
     pid = start(c)
 
     tick(pid)
+    rest(c, pid)
     at(c, 310)
     tick(pid)
     assert_receive {:asked, "one", asked}
@@ -156,10 +172,12 @@ defmodule FermixCore.Coding.RecapsTest do
       send(asked, {:answer, {:error, {:limit, "private words"}}})
       assert {_, %{state: ^state, reason: :limit} = meta} = settled()
       refute inspect(meta) =~ "private"
+      rest(c, pid)
     end
 
     at(c, 90_000)
     tick(pid)
+    rest(c, pid)
     assert {:ok, []} = op(c, {:recaps, {:claim, 1}})
   end
 
@@ -172,6 +190,7 @@ defmodule FermixCore.Coding.RecapsTest do
     ref = Process.monitor(asked)
     Process.exit(asked, :kill)
     assert_receive {:DOWN, ^ref, :process, _, :killed}
+    rest(c, pid)
     at(c, 610)
     tick(pid)
     assert_receive {:asked, "one", _again}
@@ -182,6 +201,7 @@ defmodule FermixCore.Coding.RecapsTest do
     at(c, 310)
     pid = start(c, enabled?: fn -> false end)
     tick(pid)
+    rest(c, pid)
     # What is due stays due for when it is on.
     assert {:ok, [%{native_id: "one", attempts: 1}]} = op(c, {:recaps, {:claim, 1}})
   end
