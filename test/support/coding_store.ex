@@ -47,7 +47,16 @@ defmodule FermixTestSupport.CodingStore do
   its startup settings, its process gone. The folder held none as it began.
   """
   @spec lose_turn!(pid(), String.t(), String.t()) :: :ok
-  def lose_turn!(store, home, root)
+  def lose_turn!(store, home, root) do
+    lost = store |> begin_turn!(home, root) |> Map.put(:failure, "worker_lost")
+    settle = {:turn, {:settle, lost, "unknown", :release}}
+    {:ok, _change} = MachineStore.operation(settle, server: store)
+    :ok
+  end
+
+  @doc "Leaves a turn of another session at work in `root`."
+  @spec begin_turn!(pid(), String.t(), String.t()) :: map()
+  def begin_turn!(store, home, root)
       when is_pid(store) and is_binary(home) and is_binary(root) do
     machine = &MachineStore.operation(&1, server: store)
     source = %{home: home, owner: "owner", vendor: "codex", account_id: "a", generation: "p"}
@@ -56,9 +65,7 @@ defmodule FermixTestSupport.CodingStore do
     {:ok, [_]} = machine.({:catalog, {:folders, source, [folder]}})
     {:ok, :approved} = machine.({:catalog, {:grant, source, "folder", 1}})
     {:ok, {:new, r}} = machine.({:turn, {:begin, turn(home, root)}})
-    lost = Map.put(r, :failure, "worker_lost")
-    {:ok, _change} = machine.({:turn, {:settle, lost, "unknown", :release}})
-    :ok
+    r
   end
 
   defp turn(home, root) do

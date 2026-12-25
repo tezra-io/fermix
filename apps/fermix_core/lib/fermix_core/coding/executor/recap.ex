@@ -64,7 +64,7 @@ defmodule FermixCore.Coding.Executor.Recap do
 
   @doc """
   The session's recap, `:later` while its agent is still at work in its own
-  terminal, or why there is none.
+  terminal or another session is at work in its folder, or why there is none.
   """
   @spec ask(map(), Recaps.job(), keyword()) :: {:ok, answer()} | :later | {:error, term()}
   def ask(%{store: _, executor_id: _} = s, %{agent: agent, native_id: id} = job, opts)
@@ -79,6 +79,9 @@ defmodule FermixCore.Coding.Executor.Recap do
          {:ok, said} <- answered(job, exe, opts),
          {:ok, recap} <- Recap.clean(said.text, said.next_step) do
       {:ok, Map.merge(recap, %{outcome: outcome, branch: branch(job, opts), tokens: said.tokens})}
+    else
+      {:error, :workspace_locked} -> :later
+      {:error, reason} -> {:error, reason}
     end
   end
 

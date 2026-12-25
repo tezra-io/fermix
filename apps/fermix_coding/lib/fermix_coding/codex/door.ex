@@ -36,6 +36,9 @@ defmodule FermixCoding.Codex.Door do
   What the request that opens the thread says of the door. Codex keeps no
   such setting with the thread, so a start, a resume and a fork each say it.
   The engine checks what every call may do, so Codex asks the owner about none.
+
+  Codex may hold a server's tools back until a model looks for them, and a
+  small model then says that it has none. These are few, so they are shown.
   """
   @spec opening(t() | nil) :: map()
   def opening(nil), do: %{}
@@ -44,7 +47,8 @@ defmodule FermixCoding.Codex.Door do
     entry = %{
       "url" => url,
       "http_headers" => %{"Authorization" => "Bearer " <> token},
-      "default_tools_approval_mode" => "approve"
+      "default_tools_approval_mode" => "approve",
+      "omit_tools_from" => ["deferred"]
     }
 
     %{"config" => %{("mcp_servers." <> server) => entry}}

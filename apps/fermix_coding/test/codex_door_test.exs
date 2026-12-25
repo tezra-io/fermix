@@ -69,7 +69,8 @@ defmodule FermixCoding.CodexDoorTest do
                "mcp_servers.fermix_sessions" => %{
                  "url" => @url,
                  "http_headers" => %{"Authorization" => "Bearer " <> @token},
-                 "default_tools_approval_mode" => "approve"
+                 "default_tools_approval_mode" => "approve",
+                 "omit_tools_from" => ["deferred"]
                }
              }
 

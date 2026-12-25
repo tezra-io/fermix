@@ -319,6 +319,12 @@ defmodule FermixCore.Coding.RecapAskTest do
     refute File.exists?(Path.join(c.host, "launch"))
   end
 
+  test "a folder another session is at work in is asked later, and starts no copy", c do
+    CodingStore.begin_turn!(c.scope.store, "home-a", c.work)
+    for agent <- ["claude", "codex"], do: assert(:later = ask(c, job(c, agent)))
+    refute File.exists?(Path.join(c.host, "launch"))
+  end
+
   test "what an agent repeats of a key never leaves the computer", c do
     key = "sk-" <> String.duplicate("a1B2", 8)
     claude_says(c, result("The export works with #{key} now."))
