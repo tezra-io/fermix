@@ -2413,6 +2413,43 @@ defmodule FermixCore.Tools.JobsTest do
       end
     end
 
+    # M125: such a job never reads the owner's lists, trips or coding projects
+    # (`Kept.Access.job_run?/2`), and one asked to would run each day and find
+    # nothing, so the turn that sets it up is told while it can still change it.
+    test "a job that names no tools is told which of the owner's its runs do not have", %{
+      direct: direct,
+      tainted: tainted,
+      job: job,
+      registry: registry
+    } do
+      note = fn context, args ->
+        assert {:ok, %{success: true} = created} =
+                 ScheduleJob.execute(Map.merge(job, args), context)
+
+        Jason.decode!(created.output)["note"]
+      end
+
+      assert note.(direct, %{"name" => "No such tools"}) == nil
+
+      for name <- ["checklist_read", "coding_brief"],
+          do: register_stand_in(registry, name, :read_only)
+
+      assert said = note.(direct, %{"name" => "Listless"})
+      assert said =~ "checklist_read, coding_brief"
+      assert said =~ "remove this job and schedule it again"
+
+      named = %{"name" => "Named", "allowed_tools" => ["coding_brief"]}
+      assert note.(direct, named) == nil
+
+      # Only a turn that may name them is told: this one may not.
+      mac = Map.put(tainted, :os_sandbox, os: {:unix, :darwin})
+      assert note.(mac, %{"name" => "After a page"}) == nil
+
+      # A skill's job gets the skill's tools, and is told of those.
+      bound = Map.put(direct, :skill_registry, searcher_skills())
+      assert note.(bound, %{"name" => "Bound", "skill_name" => "searcher"}) == nil
+    end
+
     # Owner-approved: a confined command is no consent tool. On a Mac the kernel
     # holds `shell`, and a job with no list runs it too, so once a command is
     # held there (an unconfined coding run) a skill's list naming `shell` is
