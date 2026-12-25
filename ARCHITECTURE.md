@@ -3298,7 +3298,7 @@ callback instead.
 
 Tests live beside each umbrella app; shared support is in the root
 `test/support/` and compiles into core; each test database starts as a copy
-of one migrated template (`test/support/repo_template.ex`). The gate before a
+of one migrated template (`test/support/store_templates.ex`). The gate before a
 push is `scripts/dev/gate.py`, which runs every tree check CI runs once on the
 final tree and remembers the pass for that tree; `mix quality` adds dialyzer.
 CI runs the suite on Linux and macOS, x64 and arm64 (the Intel Mac's suite in

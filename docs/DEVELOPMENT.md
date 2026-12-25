@@ -94,7 +94,7 @@ checksums and the release cross-compiles. A pass is remembered by the tree's con
 the toolchain, so a second run on the
 same tree (after committing it, say) skips straight to the specs; never rerun the whole
 suite to reconfirm it. Each test database starts as a copy of one migrated template
-(`test/support/repo_template.ex`), so a broken migration fails before any test. The suite
+(`test/support/store_templates.ex`), so a broken migration fails before any test. The suite
 runs through `scripts/ci/mix_test_retry.py`, as in CI: up to five failed tests rerun once by
 exact name, and any that then pass are flagged ("Flaky test"). A flag is a bug to fix, never
 a bound to raise. Write tests for a loaded runner from the start: AGENTS.md, *Tests under

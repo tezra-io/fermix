@@ -1,9 +1,11 @@
 defmodule FermixCore.Memory.RepoTemplateTest do
   # Every database the suite opens on a new path starts as a copy of one
-  # template, migrated once per run (FermixTestSupport.RepoTemplate). These hold
+  # template, migrated once per run (FermixTestSupport.StoreTemplates). These hold
   # that seam to what migrating from nothing gives, so the speed costs no
   # coverage. async: false: one case runs with no template at all.
   use ExUnit.Case, async: false
+
+  import FermixTestSupport.StoreTemplates, only: [differing: 2, schema: 1]
 
   alias Exqlite.Sqlite3
   alias FermixCore.ComputerHistory
@@ -12,9 +14,15 @@ defmodule FermixCore.Memory.RepoTemplateTest do
   alias FermixTestSupport.SafeRm
 
   setup do
+    template = Application.fetch_env!(:fermix_core, :repo_template)
     dir = SafeRm.make_tmp_dir!("repo-template")
-    on_exit(fn -> SafeRm.rm_rf(dir) end)
-    %{dir: dir, template: Application.fetch_env!(:fermix_core, :repo_template)}
+
+    on_exit(fn ->
+      Application.put_env(:fermix_core, :repo_template, template)
+      SafeRm.rm_rf(dir)
+    end)
+
+    %{dir: dir, template: template}
   end
 
   test "a database opened on a new path starts as a copy of the template", ctx do
@@ -22,32 +30,29 @@ defmodule FermixCore.Memory.RepoTemplateTest do
     File.cp!(ctx.template, marked)
     :ok = execute(marked, "PRAGMA user_version = 4242")
 
-    with_template(marked, fn ->
-      stop_repo(open_repo(:from_marked, Path.join(ctx.dir, "new.db")))
-    end)
+    Application.put_env(:fermix_core, :repo_template, marked)
+
+    stop_repo(open_repo(:from_marked, Path.join(ctx.dir, "new.db")))
 
     assert rows(Path.join(ctx.dir, "new.db"), "PRAGMA user_version") == [[4242]]
   end
 
-  test "a database copied from the template has the schema migrating from nothing gives", ctx do
-    copied = Path.join(ctx.dir, "copied.db")
-    stop_repo(open_repo(:copied, copied))
+  # A migration that gives each database something of its own must have a copy
+  # get its own too: what tells two migrated databases apart tells two copies.
+  test "a copy is what migrating from nothing gives, each with its own of what is a home's own",
+       ctx do
+    [one, other] = for name <- [:one, :other], do: closed(ctx, name)
+    Application.delete_env(:fermix_core, :repo_template)
+    [blank, second] = for name <- [:blank, :second], do: closed(ctx, name)
 
-    blank = Path.join(ctx.dir, "blank.db")
-    without_template(fn -> stop_repo(open_repo(:blank, blank)) end)
+    own = differing(blank, second)
+    assert {"computer_history_home", "token"} in own
 
-    assert schema(copied) == schema(blank)
-    assert schema(copied).versions != []
-  end
-
-  test "each copy gets a history identity of its own, as any stored copy does", ctx do
-    first = open_repo(:first, Path.join(ctx.dir, "first.db"))
-    second = open_repo(:second, Path.join(ctx.dir, "second.db"))
-
-    assert {:ok, one} = ComputerHistory.home_identity(repo: first)
-    assert {:ok, other} = ComputerHistory.home_identity(repo: second)
-    refute one == other
-    refute one == token(ctx.template)
+    assert schema(one) == schema(blank)
+    assert schema(one).versions != []
+    assert differing(one, blank) == own
+    assert differing(one, other) == own
+    assert differing(one, ctx.template) == own
   end
 
   test "a database that exists is opened as it is, never replaced by the template", ctx do
@@ -82,20 +87,10 @@ defmodule FermixCore.Memory.RepoTemplateTest do
 
   defp stop_repo(name), do: :ok = stop_supervised!(name)
 
-  defp without_template(fun), do: with_template(nil, fun)
-
-  defp with_template(path, fun) do
-    template = Application.fetch_env!(:fermix_core, :repo_template)
-
-    if path,
-      do: Application.put_env(:fermix_core, :repo_template, path),
-      else: Application.delete_env(:fermix_core, :repo_template)
-
-    try do
-      fun.()
-    after
-      Application.put_env(:fermix_core, :repo_template, template)
-    end
+  defp closed(ctx, name) do
+    path = Path.join(ctx.dir, "#{name}.db")
+    stop_repo(open_repo(name, path))
+    path
   end
 
   defp execute(path, sql) do
@@ -106,19 +101,6 @@ defmodule FermixCore.Memory.RepoTemplateTest do
     after
       :ok = Sqlite3.close(conn)
     end
-  end
-
-  defp schema(path) do
-    %{
-      objects:
-        rows(path, "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name"),
-      versions: rows(path, "SELECT version FROM schema_migrations ORDER BY version")
-    }
-  end
-
-  defp token(path) do
-    [[token]] = rows(path, "SELECT token FROM computer_history_home WHERE id = 1")
-    token
   end
 
   defp rows(path, sql) do

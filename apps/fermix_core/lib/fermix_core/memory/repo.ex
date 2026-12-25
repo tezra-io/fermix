@@ -43,6 +43,7 @@ defmodule FermixCore.Memory.Repo do
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.StoreFloor
   alias FermixCore.StoreSql
+  alias FermixCore.StoreTemplate
   alias FermixCore.Timeouts
 
   @base_migration_version 1
@@ -5757,11 +5758,11 @@ defmodule FermixCore.Memory.Repo do
 
   defp open_connection(true, database_path, carry) do
     with :ok <- ensure_database_dir(database_path),
-         {:ok, copied?} <- copy_test_template(database_path),
+         {:ok, copied?} <- StoreTemplate.copy(:repo_template, database_path),
          {:ok, conn} <- Sqlite3.open(database_path, sqlite_open_opts(@sqlite_open_intent)),
          :ok <- refuse_newer_store(conn, database_path),
          :ok <- configure_connection(conn),
-         :ok <- renew_copied_token(conn, copied?),
+         :ok <- renew_copy(conn, copied?),
          :ok <- run_migrations(conn, carry) do
       :ok = sweep_removed_checklists(conn)
       :ok = sweep_removed_trips(conn)
@@ -5769,42 +5770,14 @@ defmodule FermixCore.Memory.Repo do
     end
   end
 
-  # Tests only. A suite opens about 4,000 stores, and migrating each from
-  # nothing cost more CPU than the tests themselves, so a store on a new path
-  # starts as a copy of the suite's template (FermixTestSupport.RepoTemplate),
-  # migrated through this module once; the migrations then find every version
-  # recorded. Like any stored copy it gets a history identity of its own
-  # (`renew_home_token/1`). Gated on the compile-time env: no release has it.
-  @compiled_env Mix.env()
+  # A copy (tests only, `StoreTemplate`) is another home's store: it gets a
+  # history identity (`renew_home_token/1`) and a home id for Code of its own.
+  defp renew_copy(_conn, false), do: :ok
 
-  defp copy_test_template(database_path) do
-    case test_template() do
-      nil -> {:ok, false}
-      template -> copy_template(template, database_path)
-    end
+  defp renew_copy(conn, true) do
+    with :ok <- ComputerHistorySql.renew_home_token(conn),
+         do: Sqlite3.execute(conn, "UPDATE coding_home SET home = lower(hex(randomblob(16)))")
   end
-
-  defp test_template do
-    if @compiled_env == :test, do: Application.get_env(:fermix_core, :repo_template)
-  end
-
-  defp copy_template(_template, ":memory:"), do: {:ok, false}
-
-  # In this process, with `:raw`: `File.exists?/1` and `File.cp/2` run in the
-  # VM's one file server, so each store a test opened held every other test's
-  # file calls behind its copy.
-  defp copy_template(template, database_path) do
-    if File.exists?(database_path, [:raw]) do
-      {:ok, false}
-    else
-      with {:ok, bytes} <- :file.read_file(template, [:raw]),
-           :ok <- :file.write_file(database_path, bytes, [:raw]),
-           do: {:ok, true}
-    end
-  end
-
-  defp renew_copied_token(_conn, false), do: :ok
-  defp renew_copied_token(conn, true), do: ComputerHistorySql.renew_home_token(conn)
 
   defp sqlite_open_opts(:readwritecreate) do
     # Exqlite exposes SQLite READWRITE | CREATE as :readwrite.

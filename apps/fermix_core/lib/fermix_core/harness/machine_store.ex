@@ -78,6 +78,7 @@ defmodule FermixCore.Harness.MachineStore do
   alias FermixCore.Harness.Workspace
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.StoreFloor
+  alias FermixCore.StoreTemplate
   alias FermixCore.Timeouts
 
   @compiled_env Mix.env()
@@ -725,8 +726,9 @@ defmodule FermixCore.Harness.MachineStore do
 
     with :ok <- File.mkdir_p(dir),
          :ok <- File.chmod(dir, 0o700),
+         {:ok, copied?} <- StoreTemplate.copy(:machine_store_template, file),
          {:ok, conn} <- Sqlite3.open(file, mode: :readwrite) do
-      close_unless_ready(conn, ready(conn, file))
+      close_unless_ready(conn, ready(conn, file, copied?))
     end
   end
 
@@ -734,7 +736,7 @@ defmodule FermixCore.Harness.MachineStore do
   # store a newer engine left is refused by its floor (`StoreFloor`) as it is.
   # Migrations run with foreign keys off and check them before they commit
   # (`Sql.migrate/1`); every operation after runs with them on.
-  defp ready(conn, file) do
+  defp ready(conn, file, copied?) do
     with :ok <- Sql.readable(conn),
          :ok <-
            Sqlite3.execute(
@@ -742,9 +744,21 @@ defmodule FermixCore.Harness.MachineStore do
              "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=OFF;"
            ),
          :ok <- migrate(conn),
+         :ok <- renew_copy(conn, copied?),
          :ok <- Sqlite3.execute(conn, "PRAGMA foreign_keys=ON;") do
       File.chmod(file, 0o600)
     end
+  end
+
+  # A copy (tests only, `StoreTemplate`) is another computer's store: it gets an
+  # id and a key of its own, as `Schema.device/0` and `Schema.catalog/0` make them.
+  defp renew_copy(_conn, false), do: :ok
+
+  defp renew_copy(conn, true) do
+    Sqlite3.execute(conn, """
+    UPDATE coding_executor SET executor_id='ex_' || lower(hex(randomblob(16)));
+    UPDATE coding_index SET secret=lower(hex(randomblob(32)));
+    """)
   end
 
   defp close_unless_ready(conn, :ok), do: {:ok, conn}
