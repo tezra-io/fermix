@@ -127,7 +127,11 @@ defmodule FermixCore.Coding.RecapAskTest do
         method: "thread/tokenUsage/updated",
         params: %{
           threadId: "copy",
-          tokenUsage: %{total: %{inputTokens: 900, cachedInputTokens: 800, outputTokens: 60}}
+          # The total is the copied session's and the copy's together.
+          tokenUsage: %{
+            total: %{inputTokens: 5_900, cachedInputTokens: 4_800, outputTokens: 360},
+            last: %{inputTokens: 900, cachedInputTokens: 800, outputTokens: 60}
+          }
         }
       },
       %{method: "turn/completed", params: %{threadId: "copy", turn: %{status: status}}}

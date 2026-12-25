@@ -6,12 +6,18 @@ defmodule FermixCore.Tools.CodingBriefTest do
 
   alias FermixCore.Checklists.Registry, as: Checklists
   alias FermixCore.Coding.Home.Brief
+  alias FermixCore.Tools.ChecklistRead
   alias FermixCore.Tools.CodingBrief
   alias FermixTestSupport.CodeProjects
 
   defmodule NamingRow do
     @moduledoc false
     def get_job(_id, _opts), do: {:ok, %{allowed_tools: ["coding_brief"]}}
+  end
+
+  defmodule ListReadingRow do
+    @moduledoc false
+    def get_job(_id, _opts), do: {:ok, %{allowed_tools: ["checklist_read"]}}
   end
 
   defmodule ListlessRow do
@@ -99,6 +105,47 @@ defmodule FermixCore.Tools.CodingBriefTest do
       assert text =~ ~s(Its list "Checkout": 1 open, 1 done.\n- [1] Weigh the pears)
       refute text =~ "Name the crates"
       refute text =~ "Cellar"
+    end
+
+    # A project's name is often asked for as a list's: the list alone would
+    # pass for how the project stands.
+    test "the list tool says which list is a project's, and which project has none", c do
+      read = fn context, list ->
+        assert {:ok, answer} = ChecklistRead.execute(%{"list" => list}, context)
+        answer
+      end
+
+      assert %{success: false, error: none} = read.(owner(c), "checkout")
+      assert none =~ ~s("Checkout" is a coding project with no list yet)
+      assert none =~ "coding_brief" and none =~ "checklist_edit"
+      assert %{success: false, error: no_project} = read.(owner(c), "Barn")
+      refute no_project =~ "coding"
+
+      for list <- ["Checkout", "Groceries"] do
+        create = if list == "Groceries", do: [%{"op" => "create"}], else: []
+        ops = create ++ [%{"op" => "add", "text" => "Weigh the pears"}]
+        add = %{"changes" => [%{"list" => list, "ops" => ops}]}
+        assert {:ok, _} = Checklists.edit(add, owner(c), repo: c.s.repo)
+      end
+
+      assert %{success: true, output: text} = read.(owner(c), "Checkout")
+      assert text =~ "Weigh the pears"
+      assert text =~ ~s(the coding project "Checkout") and text =~ "coding_brief"
+      assert %{success: true, output: text} = read.(owner(c), "Groceries")
+      refute text =~ "coding"
+    end
+
+    test "a job that reads lists alone is told of no coding project", c do
+      add = %{"list" => "Checkout", "ops" => [%{"op" => "add", "text" => "Weigh the pears"}]}
+      assert {:ok, _} = Checklists.edit(%{"changes" => [add]}, owner(c), repo: c.s.repo)
+      lists = job(c, ListReadingRow, ["checklist_read"])
+
+      assert {:ok, %{success: true, output: text}} =
+               ChecklistRead.execute(%{"list" => "Checkout"}, lists)
+
+      refute text =~ "coding"
+      assert {:ok, %{error: none}} = ChecklistRead.execute(%{"list" => "Cellar"}, lists)
+      refute none =~ "coding"
     end
 
     test "a name no project has is refused with the names there are", c do

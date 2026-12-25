@@ -96,8 +96,12 @@ defmodule FermixCore.Coding.ProjectBacklogTest do
     said!(c, %{"action" => "add", "text" => "Name the crates"})
     id = page(c)["list"]["list_id"]
 
-    assert said!(c, %{"action" => "tick", "number" => 1}) =~ ~s(Ticked [1] "Weigh the pears")
-    assert said!(c, %{"action" => "tick", "number" => 1}) == "[1] was ticked already."
+    assert said!(c, %{"action" => "tick", "number" => 1, "state" => "finished"}) =~
+             ~s(Ticked [1] "Weigh the pears")
+
+    assert said!(c, %{"action" => "tick", "number" => 1, "state" => "finished"}) ==
+             "[1] was ticked already."
+
     assert %{rows: [%{done: true, done_by: by} = first, second]} = list(c, id)
     assert by.task_id == c.task and second.done_by == nil
 
@@ -113,11 +117,20 @@ defmodule FermixCore.Coding.ProjectBacklogTest do
     assert %{"open" => 1, "done" => 1} = page(c)["list"]
   end
 
+  # An agent that did its own part of an item often calls the item done.
+  test "a tick says whether all of the item is done, and one with work left stays open", c do
+    said!(c, %{"action" => "add", "text" => "Weigh the pears"})
+    left = %{"action" => "tick", "number" => 1, "state" => "work_left"}
+    assert said!(c, left) =~ "stays open"
+    assert %{"open" => 1, "done" => 0} = page(c)["list"]
+    assert said!(c, %{left | "state" => "finished"}) =~ "Ticked [1]"
+  end
+
   test "an open item is not added twice, however it is written", c do
     said!(c, %{"action" => "add", "text" => "Weigh the pears"})
     said = said!(c, %{"action" => "add", "text" => " weigh the PEARS "})
     assert said == "That is on the list already, as [1]."
-    said!(c, %{"action" => "tick", "number" => 1})
+    said!(c, %{"action" => "tick", "number" => 1, "state" => "finished"})
     # Done once, it can come up again.
     assert said!(c, %{"action" => "add", "text" => "Weigh the pears"}) =~ "Added [2]"
   end
@@ -133,11 +146,18 @@ defmodule FermixCore.Coding.ProjectBacklogTest do
     other = CodeProjects.project(c, "Cellar")
     task = CodeProjects.recap(other, 7, "The jars are full.", title: "Fill the jars")
     assert said!(c, %{"action" => "read"}, %{task_id: task}) =~ ~s("Cellar" has no list yet)
-    assert {text, true} = tool(c, %{"action" => "tick", "number" => 1}, %{task_id: task})
+
+    assert {text, true} =
+             tool(c, %{"action" => "tick", "number" => 1, "state" => "finished"}, %{task_id: task})
+
     assert text =~ "no list yet"
     # What it is told cannot name another project either.
     assert {_, true} =
-             tool(c, %{"action" => "tick", "number" => 1, "project" => "x"}, %{task_id: task})
+             tool(
+               c,
+               %{"action" => "tick", "number" => 1, "state" => "finished", "project" => "x"},
+               %{task_id: task}
+             )
 
     assert page(c)["list"]["open"] == 1
   end
@@ -148,8 +168,10 @@ defmodule FermixCore.Coding.ProjectBacklogTest do
           {%{"action" => "add", "text" => "two\nlines"}, "one line"},
           {%{"action" => "add", "text" => String.duplicate("a", 281)}, "280"},
           {%{"action" => "add", "text" => 4}, "are text"},
-          {%{"action" => "tick"}, "`number`"},
-          {%{"action" => "tick", "number" => "1"}, "whole number"},
+          {%{"action" => "tick", "state" => "finished"}, "`number`"},
+          {%{"action" => "tick", "number" => "1", "state" => "finished"}, "whole number"},
+          {%{"action" => "tick", "number" => 1}, "`state`"},
+          {%{"action" => "tick", "number" => 1, "state" => "done"}, "`state`"},
           {%{}, "`action`"},
           {[], "`action`"}
         ] do
@@ -159,7 +181,7 @@ defmodule FermixCore.Coding.ProjectBacklogTest do
 
     assert page(c)["list"] == nil
     said!(c, %{"action" => "add", "text" => "Weigh the pears"})
-    assert {text, true} = tool(c, %{"action" => "tick", "number" => 9})
+    assert {text, true} = tool(c, %{"action" => "tick", "number" => 9, "state" => "finished"})
     assert text =~ "no row [9]"
   end
 
@@ -364,7 +386,7 @@ defmodule FermixCore.Coding.ProjectBacklogTest do
 
     said!(c, %{"action" => "add", "text" => "Weigh the pears"})
     said!(c, %{"action" => "read"})
-    assert {_, true} = tool(c, %{"action" => "tick", "number" => 5})
+    assert {_, true} = tool(c, %{"action" => "tick", "number" => 5, "state" => "finished"})
 
     assert_received {:telemetry, [:fermix, :checklist, :edit], %{ops: 1, lists: 1},
                      %{made_via: "session", outcome: :ok}}
@@ -386,7 +408,7 @@ defmodule FermixCore.Coding.ProjectBacklogTest do
     text = &(String.duplicate("a", 200) <> " #{&1}")
     note = String.duplicate("b", 900)
     for n <- 1..30, do: said!(c, %{"action" => "add", "text" => text.(n), "note" => note})
-    for n <- 1..12, do: said!(c, %{"action" => "tick", "number" => n})
+    for n <- 1..12, do: said!(c, %{"action" => "tick", "number" => n, "state" => "finished"})
 
     read = said!(c, %{"action" => "read"})
     assert read =~ "18 open, 12 done"

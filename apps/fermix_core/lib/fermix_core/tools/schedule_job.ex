@@ -63,7 +63,7 @@ defmodule FermixCore.Tools.ScheduleJob do
           type: "array",
           items: %{type: "string"},
           description:
-            "Optional narrowing list of tool names the future run may call. Names must be a subset of the tools available to the caller now; unknown names are rejected. Capability policy is derived from the caller — the model cannot widen the future run's policy class."
+            "Optional narrowing list of tool names the future run may call. Left out, the run has every tool but those that read the owner's own lists, trips and coding projects: a task that needs checklist_read, trip_read or coding_brief names it here, with every other tool it needs. Names must be a subset of the tools available to the caller now; unknown names are rejected. Capability policy is derived from the caller — the model cannot widen the future run's policy class."
         },
         skill_name: %{
           type: "string",

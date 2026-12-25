@@ -39,12 +39,16 @@ defmodule FermixCore.Coding.Executor.SessionNote do
   """
 
   # The list is right only if the agent that did the work says so, and no one
-  # else sees what it left undone.
+  # else sees what it left undone. An agent told of the list only as its turn
+  # ends often forgets it, so the list is also what its work begins with.
+  # Claude Code holds a server's tools back until the model asks for one by its
+  # full name, which is Codex's name for it too.
   @backlog """
-  The person keeps one list of what is left to do in this project. Before you end a turn that \
-  changed something, bring it up to date with Fermix's `project_backlog` tool: tick what is now \
-  really done, and add what you found or left undone that someone still has to do. Nothing else \
-  belongs on it.\
+  The person and their other sessions go by one list of what is left to do in this project, in \
+  Fermix's `mcp__fermix_sessions__project_backlog` tool. Keeping it right is part of any work \
+  that changes something, and they want it without asking: read the list before you change \
+  anything, and before your last message tick each item that is now really done and add what you \
+  found or left undone that someone still has to do. Nothing else belongs on it.\
   """
 
   @own_messages " Your own SendMessage still serves your helpers and the sessions open in a terminal."

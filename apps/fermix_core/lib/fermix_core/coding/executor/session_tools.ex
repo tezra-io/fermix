@@ -86,7 +86,8 @@ defmodule FermixCore.Coding.Executor.SessionTools do
     description:
       "The person's list of what is left to do in this session's project, which their other " <>
         "sessions share. Read it, add one item, or tick one that is done. The person sees which " <>
-        "session did it. It takes nothing off the list and changes no item's words.",
+        "session did it. It takes nothing off the list and changes no item's words. Work that " <>
+        "changes something begins with reading it and ends with ticking what is done.",
     input_schema: %{
       "type" => "object",
       "properties" => %{
@@ -108,6 +109,14 @@ defmodule FermixCore.Coding.Executor.SessionTools do
           "type" => "integer",
           "minimum" => 1,
           "description" => "For tick: the item's number on the list."
+        },
+        "state" => %{
+          "type" => "string",
+          "enum" => ["finished", "work_left"],
+          "description" =>
+            "For tick: how much of the item is done, not of what you were asked. finished: all " <>
+              "of it is there and you saw it work. work_left: some of it is still to come, " <>
+              "whoever does that."
         }
       },
       "required" => ["action"],
@@ -190,6 +199,11 @@ defmodule FermixCore.Coding.Executor.SessionTools do
     end
   end
 
+  # An agent that did its part of an item often calls the item done, so a tick
+  # says how much of it is, and one with work left asks the home nothing.
+  defp answer(_caller, "project_backlog", %{"action" => "tick", "state" => "work_left"}),
+    do: {:ok, {:said, {"The item stays open until all of it is done.", false}}}
+
   # The store names the session's project, never the agent.
   defp answer(caller, "project_backlog", arguments) do
     with {:ok, ask} <- backlog(arguments),
@@ -269,6 +283,11 @@ defmodule FermixCore.Coding.Executor.SessionTools do
 
       not (is_nil(number) or is_integer(number)) ->
         {:error, {:argument, "`number` is a whole number."}}
+
+      action == "tick" and arguments["state"] != "finished" ->
+        {:error,
+         {:argument,
+          "`state` says how much of the whole item is done: \"finished\" or \"work_left\"."}}
 
       true ->
         {:ok, %{"op" => action, "text" => text, "note" => note, "n" => number}}

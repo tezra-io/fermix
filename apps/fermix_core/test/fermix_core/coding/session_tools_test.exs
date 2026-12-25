@@ -56,7 +56,8 @@ defmodule FermixCore.Coding.SessionToolsTest do
     assert %{name: "project_backlog", input_schema: %{"required" => ["action"]} = taken} = backlog
     # It can take nothing away, and names no project.
     assert taken["properties"]["action"]["enum"] == ~w(read add tick)
-    assert Map.keys(taken["properties"]) == ~w(action note number text)
+    assert taken["properties"]["state"]["enum"] == ~w(finished work_left)
+    assert Map.keys(taken["properties"]) == ~w(action note number state text)
     for spec <- [list, message, backlog], do: assert(spec.description != "")
   end
 

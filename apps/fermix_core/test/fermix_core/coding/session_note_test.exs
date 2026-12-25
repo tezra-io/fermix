@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.SessionNoteTest do
   alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Executor.SessionNote
+  alias FermixCore.Coding.Executor.SessionTools
 
   @home [home: "/nonexistent-home", path: "/bin:/usr/bin", user: "fixture"]
 
@@ -50,7 +51,8 @@ defmodule FermixCore.Coding.SessionNoteTest do
       assert note =~ "`list_sessions`"
       assert note =~ "`message_session`"
       assert note =~ "end your turn"
-      assert note =~ "`project_backlog`"
+      # The name both CLIs give the tool, with which Claude Code finds it.
+      assert note =~ "`mcp__#{SessionTools.server()}__project_backlog`"
     end
   end
 

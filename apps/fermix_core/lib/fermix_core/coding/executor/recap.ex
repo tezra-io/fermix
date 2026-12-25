@@ -154,7 +154,7 @@ defmodule FermixCore.Coding.Executor.Recap do
          {:ok, %{"thread" => %{"id" => copy}}, conn} <-
            CodexRPC.call(conn, 3, "thread/fork", fork(job, servers)),
          {:ok, _turn, conn} <- CodexRPC.call(conn, 4, "turn/start", turn(copy)) do
-      spoken(conn, copy, limit, %{text: nil, tokens: nil})
+      spoken(conn, copy, limit, %{text: nil, tokens: tokens(nil)})
     else
       {:ok, _other, _conn} -> {:error, :unverified_cli}
       {:error, reason} -> {:error, reason}
@@ -210,7 +210,8 @@ defmodule FermixCore.Coding.Executor.Recap do
       case news do
         {:ended, "completed"} -> summary(heard)
         {:ended, _failed} -> {:error, :recap_failed}
-        more -> listen(conn, copy, until, Map.merge(heard, more))
+        {:used, more} -> listen(conn, copy, until, %{heard | tokens: added(heard.tokens, more)})
+        %{text: text} -> listen(conn, copy, until, %{heard | text: text})
       end
     else
       false -> {:error, :rpc_timeout}
@@ -223,8 +224,9 @@ defmodule FermixCore.Coding.Executor.Recap do
       {"item/completed", %{"item" => %{"type" => "agentMessage", "text" => text}}} ->
         {:done, %{text: text}}
 
-      {"thread/tokenUsage/updated", %{"tokenUsage" => %{"total" => %{} = total}}} ->
-        {:done, %{tokens: total}}
+      # `total` counts what the copied session used too, `last` this one request.
+      {"thread/tokenUsage/updated", %{"tokenUsage" => %{"last" => %{} = last}}} ->
+        {:done, {:used, tokens(last)}}
 
       {"turn/completed", %{"turn" => %{"status" => status}}} ->
         {:done, {:ended, status}}
@@ -242,7 +244,7 @@ defmodule FermixCore.Coding.Executor.Recap do
     case Jason.decode(text) do
       {:ok, %{"summary" => said, "next_action" => next}}
       when is_binary(said) and (is_binary(next) or is_nil(next)) ->
-        {:ok, %{text: said, next_step: next, tokens: tokens(heard.tokens)}}
+        {:ok, %{text: said, next_step: next, tokens: heard.tokens}}
 
       _ ->
         {:error, :empty_recap}
@@ -250,6 +252,8 @@ defmodule FermixCore.Coding.Executor.Recap do
   end
 
   defp summary(_nothing), do: {:error, :empty_recap}
+
+  defp added(used, more), do: Map.merge(used, more, fn _kind, one, other -> one + other end)
 
   defp tokens(%{"inputTokens" => input, "cachedInputTokens" => cached, "outputTokens" => output})
        when is_integer(input) and is_integer(cached) and is_integer(output),

@@ -56,6 +56,21 @@ defmodule FermixCore.Memory.Repo.CodingBacklog do
          do: {:ok, %{project: project, list: list}}
   end
 
+  # The project a list is of, or the one a name is of and the title of its
+  # list, for Fermix's list tools to tell. Nil when there is none.
+  def execute(conn, {:project_of, _lists, {:list, id}}) when is_binary(id) do
+    sql = "SELECT label FROM coding_projects WHERE list_id=? AND owner=?"
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [id, @owner]),
+         do: {:ok, for([label] <- Enum.take(rows, 1), do: %{label: label}) |> List.first()}
+  end
+
+  def execute(conn, {:project_of, lists, {:name, name}}) when is_binary(name) do
+    with {:ok, {_who, project}} <- named(conn, lists, name),
+         {:ok, found} <- list(conn, lists, project),
+         do: {:ok, %{label: project.label, title: found && found.list.title}}
+  end
+
   # `change` is `{:add, text, note}` or `{:tick, n}`, and `edit` its own facts
   # as `Checklists.Ops` takes them.
   def execute(conn, {:change, who, id, ask, change, edit})
@@ -208,16 +223,24 @@ defmodule FermixCore.Memory.Repo.CodingBacklog do
     end
   end
 
-  # A name two projects have is neither's.
   defp begin_one(conn, lists, ref, edit) do
+    with {:ok, {who, project}} <- named(conn, lists, ref),
+         {:ok, nil} <- list(conn, lists, project) do
+      make(conn, who, project, edit)
+    else
+      {:error, reason} -> {:error, reason}
+      {:ok, _no_project_or_its_list} -> {:ok, nil}
+    end
+  end
+
+  # A name two projects have is neither's.
+  defp named(conn, lists, name) do
     with {:ok, [[home]]} <- DB.query_all(conn, "SELECT home FROM coding_home", []),
          who = %{home: home, owner: @owner, lists: lists},
          {:ok, labels} <- Projects.execute(conn, {:labels, who}),
-         [id] <-
-           for({id, label} <- labels, String.downcase(label) == String.downcase(ref), do: id),
-         {:ok, project} <- Projects.execute(conn, {:get, who, id}),
-         {:ok, nil} <- list(conn, lists, project) do
-      make(conn, who, project, edit)
+         [id] <- for({id, label} <- labels, same_name?(label, name), do: id),
+         {:ok, project} <- Projects.execute(conn, {:get, who, id}) do
+      {:ok, {who, project}}
     else
       {:error, reason} -> {:error, reason}
       _no_such_project -> {:ok, nil}
