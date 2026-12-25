@@ -8,6 +8,9 @@ defmodule FermixCore.Coding.ClaudeHostTest do
   @models Path.expand("../../fixtures/harness/claude_2_1_353_initialize_models.json", __DIR__)
   @selected %{model: "chosen", effort: nil, permissions: %{"mode" => "manual"}}
 
+  # One worker for the file, as an engine has one.
+  setup_all do: %{worker: start_supervised!({WorkerManager, name: nil})}
+
   defp plan(task) do
     opts = [home: "/nonexistent-home", path: "/bin:/usr/bin", user: "fixture"]
     assert {:ok, %{argv: argv, session_id: id}} = ClaudeHost.plan(task, @host, @selected, opts)
@@ -143,32 +146,33 @@ defmodule FermixCore.Coding.ClaudeHostTest do
   # What `get_settings` answers about Ultracode, Claude Code's own switch
   # for a session: whether it can be offered, whether it was asked for, and
   # whether it is in effect.
-  test "the settings probe reads whether Claude Code offers Ultracode, and whether it is on" do
+  test "the settings probe reads whether Claude Code offers Ultracode, and whether it is on",
+       %{worker: worker} do
+    probed = &Map.fetch!(probe(worker, &1, %{}), :ultracode)
     on = %{"ultracodeAvailable" => true, "ultracodeRequested" => true, "ultracode" => true}
 
-    assert probed(on) == true
-    assert probed(%{on | "ultracodeRequested" => false, "ultracode" => false}) == false
+    assert probed.(on) == true
+    assert probed.(%{on | "ultracodeRequested" => false, "ultracode" => false}) == false
     # Asked for but not in effect is off.
-    assert probed(%{on | "ultracode" => false}) == false
-    assert probed(%{on | "ultracodeAvailable" => false}) == nil
+    assert probed.(%{on | "ultracode" => false}) == false
+    assert probed.(%{on | "ultracodeAvailable" => false}) == nil
     # An older Claude Code says nothing of it.
-    assert probed(%{}) == nil
+    assert probed.(%{}) == nil
   end
 
   # The facts are kept in memory for as long as they hold, and an owner's
   # settings may name a key: that they changed is all that is kept of them.
-  test "the settings probe tells one set of settings from another without holding them" do
+  test "the settings probe tells one set of settings from another without holding them", ctx do
     env = &%{"env" => %{"SOME_API_KEY" => &1}}
-    [first, again, other] = for key <- ~w(key-one key-one key-two), do: probe(%{}, env.(key))
+    keys = ~w(key-one key-one key-two)
+    [first, again, other] = for key <- keys, do: probe(ctx.worker, %{}, env.(key))
     assert first == again
     assert first.config != other.config
     assert Map.delete(first, :config) == Map.delete(other, :config)
     for facts <- [first, other], do: refute(inspect(facts) =~ "key-")
   end
 
-  defp probed(applied), do: Map.fetch!(probe(applied, %{}), :ultracode)
-
-  defp probe(applied, effective) do
+  defp probe(worker, applied, effective) do
     home = SafeRm.make_tmp_dir!("code-claude-probe")
     on_exit(fn -> SafeRm.rm_rf!(home) end)
     cli = Path.join(home, "claude")
@@ -177,7 +181,6 @@ defmodule FermixCore.Coding.ClaudeHostTest do
     applied = Map.merge(%{"model" => "meadow-5-2", "effort" => "low"}, applied)
     File.write!(Path.join(home, "applied"), Jason.encode!(applied))
     File.write!(Path.join(home, "effective"), Jason.encode!(effective))
-    worker = start_supervised!({WorkerManager, name: nil}, id: make_ref())
     opts = [worker: worker, home: home, user: "fixture", path: "/bin:/usr/bin"]
     opts = Keyword.put(opts, :claude_config_dir, Path.join(home, "claude-state"))
     assert {:ok, facts} = ClaudeHost.probe(%{cwd: home}, cli, opts)

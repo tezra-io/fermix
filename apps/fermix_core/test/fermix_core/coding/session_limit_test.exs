@@ -18,10 +18,12 @@ defmodule FermixCore.Coding.SessionLimitTest do
   @network_ms 30_000
   @id "1a2b3c4d-0001-4e5f-8a9b-0c1d2e3f4a01"
 
-  setup do
+  # One worker for the file, as an engine has one.
+  setup_all do: %{manager: start_supervised!({WorkerManager, name: nil})}
+
+  setup %{manager: manager} do
     home = SafeRm.make_tmp_dir!("code-session-limit")
     on_exit(fn -> SafeRm.rm_rf!(home) end)
-    manager = start_supervised!({WorkerManager, name: nil})
     test = self()
     recorder = start_supervised!({Task, fn -> recorder(manager, test, 8) end})
 

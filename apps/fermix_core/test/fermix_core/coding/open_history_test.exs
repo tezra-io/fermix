@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.OpenHistoryTest do
 
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Index
+  alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
@@ -63,7 +64,10 @@ defmodule FermixCore.Coding.OpenHistoryTest do
     end
   end
 
-  setup do
+  # One worker for the file, as an engine has one.
+  setup_all do: %{worker: start_supervised!({WorkerManager, name: nil})}
+
+  setup %{worker: worker} do
     root = SafeRm.make_tmp_dir!("coding-open-history")
     on_exit(fn -> SafeRm.rm_rf!(root) end)
     project = Path.join(root, "orchard")
@@ -80,7 +84,7 @@ defmodule FermixCore.Coding.OpenHistoryTest do
         {Repo, name: nil, enabled: true, coding_store: store, database_path: database}
       )
 
-    runtime = CodingDriver.options()
+    runtime = CodingDriver.options(worker: worker)
 
     index =
       start_supervised!(
