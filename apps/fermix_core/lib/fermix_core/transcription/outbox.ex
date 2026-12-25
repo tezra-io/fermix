@@ -115,6 +115,10 @@ defmodule FermixCore.Transcription.Outbox do
   @spec disconnected(t()) :: t()
   def disconnected(%__MODULE__{} = outbox), do: %{outbox | inflight_bytes: 0}
 
+  @doc "True while any audio has not left: held here, or not acknowledged yet."
+  @spec unsent?(t()) :: boolean()
+  def unsent?(%__MODULE__{} = outbox), do: outbox.buffer_bytes + outbox.inflight_bytes > 0
+
   @doc "True while the socket owes more acknowledgements than the window allows."
   @spec window_full?(t()) :: boolean()
   def window_full?(%__MODULE__{inflight_bytes: inflight}), do: inflight >= @inflight_max_bytes

@@ -26,5 +26,8 @@ without and with `interim_results`. They show what the reference leaves open:
 - the event with `speech_final` repeats every `is_final` event of its utterance,
   whole. So does the one for a single word;
 - a pause of a second did not end an utterance, one of two and a half did;
-- an interim event starts after the last locked words, and can open with the
-  punctuation that ends them (`". When the server"`).
+- an interim event starts after the last locked words;
+- an event can open with the punctuation that ends the words before it, an
+  interim one after a settled utterance (`". When the server"`) and, in another
+  recording of that day, a final one too (`", Coffee, Purple"`). The whole
+  utterance has it in its place.

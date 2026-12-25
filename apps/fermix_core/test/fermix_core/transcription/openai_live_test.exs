@@ -228,6 +228,25 @@ defmodule FermixCore.Transcription.OpenAILiveTest do
       end
     end
 
+    # An empty balance and a limit reached each have a code, and may come with
+    # the type they share.
+    test "a balance or a limit used up is no credit, by its code or by its type" do
+      for code <- ~w(credit_balance_exhausted organization_spend_limit_exceeded
+                     project_spend_limit_exceeded api_key_spend_limit_exceeded
+                     organization_usage_limit_exceeded a_limit_of_tomorrow) do
+        error = %{code: code, type: "insufficient_quota", message: "SECRET"}
+        assert {:no_credit, {:no_credit, ^code}} = failed_with(error)
+      end
+
+      assert {:no_credit, _reason} = failed_with(%{code: "credit_balance_exhausted"})
+    end
+
+    defp failed_with(error) do
+      {line, _setup} = open()
+      VendorSocket.says(line, %{type: "error", error: error})
+      failure(line)
+    end
+
     test "any other error is OpenAI's code for it and none of its words" do
       for {error, said} <- [
             {%{code: "rate_limit_exceeded", message: "SECRET"}, "rate_limit_exceeded"},
@@ -237,7 +256,7 @@ defmodule FermixCore.Transcription.OpenAILiveTest do
           type <- ["error", @event <> "failed"] do
         {line, _setup} = open()
         VendorSocket.says(line, %{type: type, item_id: "i", error: error})
-        assert {:failed, {:protocol_error, ^said}} = failure(line)
+        assert {:failed, {:vendor_error, ^said}} = failure(line)
       end
     end
 

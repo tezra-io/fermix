@@ -81,6 +81,32 @@ defmodule FermixCore.Transcription.LiveTextTest do
       assert said(again) == "The balance was ten dollars more"
     end
 
+    # As SpaceXAI sent a list of words said slowly, on 2026-12-24.
+    test "a comma a piece opens with belongs to the word before it, and is no word" do
+      events = [
+        {:lock, 0, "River, Apple"},
+        {:guess, 1900, ", Coffee, Purple, Orange"},
+        {:lock, 1900, ", Coffee, Purple"},
+        {:guess, 3760, ", Orange, 7."},
+        {:settle, 0, "River, Apple, Coffee, Purple, Orange, 7."}
+      ]
+
+      assert for(count <- 1..5, do: said(Enum.take(events, count))) == [
+               "River, Apple",
+               "River, Apple, Coffee, Purple, Orange",
+               "River, Apple, Coffee, Purple Orange",
+               "River, Apple, Coffee, Purple, Orange, 7.",
+               "River, Apple, Coffee, Purple, Orange, 7."
+             ]
+    end
+
+    test "an utterance opens with a word, and a name may open with a point" do
+      assert said([{:settle, 0, "Yes"}, {:guess, 900, ". When the"}]) == "Yes When the"
+      assert said([{:settle, 0, "Yes"}, {:guess, 900, "."}]) == "Yes"
+      assert said([{:guess, 0, ".env is"}, {:guess, 0, ".env is new"}]) == ".env is new"
+      assert said([{:lock, 0, "Read"}, {:guess, 900, ".env first"}]) == "Read .env first"
+    end
+
     test "the repeat is known by its state, whatever start the vendor gives it" do
       chunks = [{:lock, 0, "The balance is"}, {:lock, 3000, "ten dollars"}]
 

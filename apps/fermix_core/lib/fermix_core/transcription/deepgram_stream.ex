@@ -521,13 +521,9 @@ defmodule FermixCore.Transcription.DeepgramStream do
     end
   end
 
-  # A clean close with audio still held here heard none of it.
-  defp disconnected(%{phase: :draining, outbox: %Outbox{buffer_bytes: held}} = state, status)
-       when held > 0,
-       do: fail(state, {:drain_interrupted, status})
-
+  # A clean close with audio that has not left heard none of that.
   defp disconnected(%{phase: :draining} = state, status) do
-    case drain_close?(status) do
+    case drain_close?(status) and not Outbox.unsent?(state.outbox) do
       true -> closed(state)
       false -> fail(state, {:drain_interrupted, status})
     end

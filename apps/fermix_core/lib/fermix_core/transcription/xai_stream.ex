@@ -18,7 +18,8 @@ defmodule FermixCore.Transcription.XAIStream do
   sending audio, so pushed PCM is held in the same bounded buffer a reconnect
   uses and flushed the moment it arrives. `finish/1` sends `audio.done`; the
   server then flushes and closes, and the session ends on `transcript.done` or
-  the close, whichever lands first. A drain the socket does not survive — a
+  the close, whichever lands first. A `transcript.done` before xAI was told that
+  was all is no clean end. A drain the socket does not survive — a
   crash, a cut connection — ends as `{:drain_interrupted, status}`: the tail
   xAI had not sent yet is lost, and a lost tail must never be reported as a
   clean close.
@@ -41,9 +42,10 @@ defmodule FermixCore.Transcription.XAIStream do
   counted but never delivered.
 
   xAI sends an utterance in pieces of some seconds, each final, and once the
-  speaker stops, the whole of it again (`speech_final`). A single word comes
-  twice too. The pieces are the segments, as they are closer to who was speaking
-  when, and the repeat is dropped.
+  speaker stops, the whole of it again (`speech_final`), from where its first
+  piece started. A single word comes twice too. The pieces are the segments, as
+  they are closer to who was speaking when, and of the whole only what no piece
+  had is one more.
 
   With `live?: true` the connection asks for interim results too, and words go
   out in three states: a guess, a piece whose words are locked, and the
@@ -108,10 +110,10 @@ defmodule FermixCore.Transcription.XAIStream do
 
   A final `transcript.partial` with text becomes a segment, or the utterance
   that repeats the segments before it; `transcript.created` reports readiness;
-  `transcript.done` ends the drain (its `text` repeats the whole transcript
-  already delivered segment by segment, so it is never emitted again); an `error`
-  event carries the vendor's own message out; anything undecodable or
-  unexpectedly shaped is reported for the malformed-frame cap.
+  `transcript.done` ends the drain (its `text` came empty, and says nothing the
+  segments did not); an `error` event carries the vendor's own message out;
+  anything undecodable or unexpectedly shaped is reported for the malformed-frame
+  cap.
   """
   @spec decode_frame(binary(), non_neg_integer()) ::
           {:segment | :utterance, Segment.t()}
@@ -152,7 +154,7 @@ defmodule FermixCore.Transcription.XAIStream do
        )
        when is_boolean(final?) and is_binary(text) and is_number(start) and is_number(duration) do
     segment = %Segment{
-      text: live_text(final?, String.trim(text)),
+      text: String.trim(text),
       t0_ms: ms(offset_ms, start),
       t1_ms: ms(offset_ms, start + duration)
     }
@@ -161,10 +163,6 @@ defmodule FermixCore.Transcription.XAIStream do
   end
 
   defp live_event(_event, _offset_ms, payload), do: {:error, {:malformed, preview(payload)}}
-
-  # A guess can open with how the words before it end: ". When the server".
-  defp live_text(true, text), do: text
-  defp live_text(false, text), do: String.replace(text, ~r/^[.,;:!?…\s]+/u, "")
 
   defp live_kind(false, _speech_final), do: :guess
   defp live_kind(true, true), do: :settle
@@ -347,8 +345,9 @@ defmodule FermixCore.Transcription.XAIStream do
       phase: :streaming,
       started_at_ms: System.monotonic_time(:millisecond),
       segments: 0,
-      # Whether a piece of the utterance being spoken has gone out.
-      pieces?: false,
+      # The pieces sent whose utterance has not come whole yet: where each
+      # starts and ends, and how many words it has.
+      pieces: [],
       preview: "",
       live: if(Keyword.get(opts, :live?, false), do: %LiveTail{}),
       drain_timer: nil,
@@ -488,11 +487,11 @@ defmodule FermixCore.Transcription.XAIStream do
 
   defp text_frame(state, payload) do
     case decode(state, payload) do
-      {:segment, segment} -> {:noreply, emit(%{state | pieces?: true}, segment)}
+      {:segment, segment} -> {:noreply, piece(state, segment)}
       {:utterance, segment} -> {:noreply, utterance(state, segment)}
       {:live, kind, segment} -> {:noreply, emit_live(state, kind, segment)}
       :ready -> {:noreply, ready(state)}
-      :done -> closed(state)
+      :done -> done(state)
       :ignore -> {:noreply, state}
       {:error, {:vendor, message}} -> fail(state, {:protocol_error, message})
       {:error, {:malformed, detail}} -> malformed(state, detail)
@@ -511,8 +510,43 @@ defmodule FermixCore.Transcription.XAIStream do
   defp send_done_if_draining(%{phase: :draining} = state), do: send_done(state)
   defp send_done_if_draining(state), do: state
 
-  defp utterance(%{pieces?: true} = state, _repeat), do: %{state | pieces?: false}
-  defp utterance(state, segment), do: emit(state, segment)
+  # The end of the audio, if xAI was told of it with all of it behind. Else it
+  # ended the stream for a reason of its own.
+  defp done(%{phase: :streaming} = state), do: fail(state, {:vendor_error, "transcript.done"})
+
+  defp done(state) do
+    if state.ready? and not Outbox.unsent?(state.outbox),
+      do: closed(state),
+      else: fail(state, {:drain_interrupted, :transcript_done})
+  end
+
+  defp piece(state, segment) do
+    piece = {segment.t0_ms, segment.t1_ms, LiveTail.word_count(segment.text)}
+    emit(%{state | pieces: [piece | state.pieces]}, segment)
+  end
+
+  # Its pieces are the ones that start within it. Those after it are the next
+  # one's, and those before it get no repeat any more.
+  defp utterance(state, whole) do
+    {later, past} = Enum.split_with(state.pieces, fn {t0_ms, _, _} -> t0_ms >= whole.t1_ms end)
+    own = Enum.filter(past, fn {t0_ms, _, _} -> t0_ms >= whole.t0_ms end)
+    beyond(%{state | pieces: later}, whole, own)
+  end
+
+  defp beyond(state, whole, []), do: emit(state, whole)
+
+  defp beyond(state, whole, own) do
+    said = own |> Enum.map(fn {_, _, words} -> words end) |> Enum.sum()
+
+    case LiveTail.beyond(whole.text, said) do
+      "" ->
+        state
+
+      rest ->
+        t0_ms = own |> Enum.map(fn {_, t1_ms, _} -> t1_ms end) |> Enum.max() |> min(whole.t1_ms)
+        emit(state, %{whole | text: rest, t0_ms: t0_ms, words: nil})
+    end
+  end
 
   defp emit(state, %Segment{} = segment) do
     send(state.consumer, {:transcript_segment, self(), segment})
@@ -549,13 +583,9 @@ defmodule FermixCore.Transcription.XAIStream do
     end
   end
 
-  # A clean close with audio still held here heard none of it.
-  defp disconnected(%{phase: :draining, outbox: %Outbox{buffer_bytes: held}} = state, status)
-       when held > 0,
-       do: fail(state, {:drain_interrupted, status})
-
+  # A clean close with audio that has not left heard none of that.
   defp disconnected(%{phase: :draining} = state, status) do
-    case drain_close?(status) do
+    case drain_close?(status) and not Outbox.unsent?(state.outbox) do
       true -> closed(state)
       false -> fail(state, {:drain_interrupted, status})
     end
@@ -578,7 +608,7 @@ defmodule FermixCore.Transcription.XAIStream do
          socket_ref: nil,
          ready?: false,
          live: state.live && %LiveTail{},
-         pieces?: false,
+         pieces: [],
          outbox: Outbox.disconnected(state.outbox),
          reconnects: state.reconnects + 1,
          offset_ms: state.offset_ms + samples_to_ms(state.sent_samples),

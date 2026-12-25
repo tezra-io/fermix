@@ -79,8 +79,8 @@ defmodule FermixChannels.Companion.DictationEnd do
   defp said({:no_credit, provider}),
     do:
       {"provider_refused",
-       "#{provider} says this account has no credit left. " <>
-         "Add some with #{provider}, or choose another provider in Voice settings."}
+       "#{provider} says this account is out of credit or at its spending limit. " <>
+         "Check it with #{provider}, or choose another provider in Voice settings."}
 
   defp said({:no_access, provider}),
     do:

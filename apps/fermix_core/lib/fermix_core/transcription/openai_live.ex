@@ -43,19 +43,27 @@ defmodule FermixCore.Transcription.OpenAILive do
 
   @provider :openai
   @model "gpt-live-transcribe"
-  # How long OpenAI listens on before it writes a word. "low" is as sure as its
-  # default and some 0.2 s sooner. "minimal" is 0.5 s sooner and mishears the
-  # first words when there is noise around them.
+  # How long OpenAI listens on before it writes a word. It gives no figures.
+  # Measured on 2026-12-24 over 134 words: "low" wrote them some 0.2 s sooner
+  # than with nothing sent and got as many right. "minimal" was 0.5 s sooner and
+  # misheard the first words when there was noise around them.
   @delay "low"
   @rate 24_000
   # 100 ms of 24 kHz audio, the least OpenAI accepts in one commit.
   @min_commit_bytes 4_800
   @max_malformed_frames 5
   @transcription "conversation.item.input_audio_transcription."
-  # OpenAI's codes for what only the owner of the account can put right.
+  # OpenAI's codes for what only the owner of the account can put right
+  # (https://developers.openai.com/api/docs/guides/error-codes). A balance or a
+  # limit used up may come with the type they share, `insufficient_quota`.
   @account_errors %{
     "invalid_api_key" => :refused,
     "insufficient_quota" => :no_credit,
+    "credit_balance_exhausted" => :no_credit,
+    "organization_spend_limit_exceeded" => :no_credit,
+    "project_spend_limit_exceeded" => :no_credit,
+    "api_key_spend_limit_exceeded" => :no_credit,
+    "organization_usage_limit_exceeded" => :no_credit,
     "model_not_found" => :no_access
   }
   # OpenAI's error codes and types are fixed identifiers.
@@ -118,7 +126,7 @@ defmodule FermixCore.Transcription.OpenAILive do
           {:delta, String.t()}
           | {:completed, String.t()}
           | :ignore
-          | {:error, String.t()}
+          | {:error, {atom(), String.t()}}
           | :malformed
   def decode_frame(payload) when is_binary(payload) do
     case Jason.decode(payload) do
@@ -134,14 +142,18 @@ defmodule FermixCore.Transcription.OpenAILive do
        when is_binary(transcript),
        do: {:completed, transcript}
 
-  defp decode_event(@transcription <> "failed", event), do: {:error, error_code(event)}
+  defp decode_event(@transcription <> "failed", event), do: {:error, vendor_error(event)}
   defp decode_event(@transcription <> _known, _event), do: :malformed
-  defp decode_event("error", event), do: {:error, error_code(event)}
+  defp decode_event("error", event), do: {:error, vendor_error(event)}
   defp decode_event(_type, _event), do: :ignore
 
-  defp error_code(%{"error" => %{"code" => code}}) when is_binary(code), do: identifier(code)
-  defp error_code(%{"error" => %{"type" => type}}) when is_binary(type), do: identifier(type)
-  defp error_code(_event), do: "error"
+  # The kind by the code, or else by the type, which is the broader of the two,
+  # and the first of them that is there.
+  defp vendor_error(event) do
+    error = if is_map(event["error"]), do: event["error"], else: %{}
+    codes = for key <- ["code", "type"], is_binary(error[key]), do: identifier(error[key])
+    {Enum.find_value(codes, :vendor_error, &@account_errors[&1]), List.first(codes) || "error"}
+  end
 
   # A code goes into a log line, so what is not one does not pass for it.
   defp identifier(code), do: if(code =~ @identifier, do: code, else: "error")
@@ -322,8 +334,7 @@ defmodule FermixCore.Transcription.OpenAILive do
   defp event(state, {:completed, transcript}),
     do: turn_over(%{emit(state, transcript, true) | words: ""})
 
-  defp event(state, {:error, code}),
-    do: fail(state, {Map.get(@account_errors, code, :protocol_error), code})
+  defp event(state, {:error, reason}), do: fail(state, reason)
 
   defp event(state, :ignore), do: {:noreply, state}
 

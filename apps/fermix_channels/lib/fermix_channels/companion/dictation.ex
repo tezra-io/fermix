@@ -320,7 +320,7 @@ defmodule FermixChannels.Companion.Dictation do
   defp cause(reason) when is_atom(reason), do: reason
 
   defp cause({kind, code})
-       when kind in [:refused, :no_credit, :no_access, :protocol_error] and is_binary(code),
+       when kind in [:refused, :no_credit, :no_access, :vendor_error] and is_binary(code),
        do: if(code =~ @code, do: "#{kind}: #{code}", else: kind)
 
   defp cause(reason) when is_tuple(reason) and is_atom(elem(reason, 0)), do: elem(reason, 0)

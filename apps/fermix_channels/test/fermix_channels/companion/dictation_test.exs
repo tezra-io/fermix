@@ -225,8 +225,8 @@ defmodule FermixChannels.Companion.DictationTest do
     test "no credit, and no access to the model, each with what to do about it" do
       for {code, message} <- [
             {"insufficient_quota",
-             "OpenAI says this account has no credit left. " <>
-               "Add some with OpenAI, or choose another provider in Voice settings."},
+             "OpenAI says this account is out of credit or at its spending limit. " <>
+               "Check it with OpenAI, or choose another provider in Voice settings."},
             {"model_not_found",
              "This OpenAI key cannot use the model dictation needs. " <>
                "Check it with OpenAI, or choose another provider in Voice settings."}
@@ -491,8 +491,8 @@ defmodule FermixChannels.Companion.DictationTest do
     test "with the provider's code when it gave one, which is all that says what is wrong" do
       for {code, end_line} <- [
             {"insufficient_quota", "provider_refused (no_credit: insufficient_quota)"},
-            {"server_error", "failed (protocol_error: server_error)"},
-            {"the vendor's words", "failed (protocol_error: error)"}
+            {"server_error", "failed (vendor_error: server_error)"},
+            {"the vendor's words", "failed (vendor_error: error)"}
           ] do
         log =
           with_log_level(:debug, fn ->
@@ -505,6 +505,18 @@ defmodule FermixChannels.Companion.DictationTest do
         refute log =~ "vendor's words"
         refute log =~ "a secret"
       end
+    end
+
+    test "and never SpaceXAI's message, which has no code beside it" do
+      log =
+        with_log_level(:debug, fn ->
+          dictation = started(stream: [backend: XAI, api_key: "k", socket_mod: VendorSocket])
+          VendorSocket.says(VendorSocket.accept(), %{type: "error", message: "secretword"})
+          assert_over(dictation, "failed")
+        end)
+
+      assert log =~ "live dictation over: failed (protocol_error), provider: SpaceXAI"
+      refute log =~ "secretword"
     end
   end
 

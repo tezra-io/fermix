@@ -72,6 +72,8 @@ defmodule FermixCore.Transcription.StreamSession do
   refused the key, inside an open connection or with a code only that vendor
   uses for it — `{:no_credit, code}` and `{:no_access, code}` — the vendor took
   the key, and its account has nothing left to spend or may not use the model —
+  `{:vendor_error, code}` — the vendor ended the stream for a reason of its own,
+  by its code for it and never by its words —
   `{:sidecar_exit, status}`,
   `{:sidecar_error, code, message}` — the local sidecar reported a terminal
   `error` frame of its own — and `{:ws_start_failed, reason}`. `failure/1` says

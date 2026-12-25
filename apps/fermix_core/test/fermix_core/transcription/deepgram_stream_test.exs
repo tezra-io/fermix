@@ -443,14 +443,16 @@ defmodule FermixCore.Transcription.DeepgramStreamTest do
       assert [{:ws_binary, ^socket, ^held}, {:ws_text, ^socket, ^finish}] = sent
     end
 
-    test "a close while audio is still held is a cut drain, and never a clean end" do
-      {session, socket} = open_session(socket_mod: WedgedWsSocket)
-      StreamSession.push_pcm(session, :binary.copy(<<0>>, @inflight_cap_bytes))
-      StreamSession.push_pcm(session, second_of_audio())
-      StreamSession.finish(session)
+    test "a close while audio is held or on its way out is a cut drain, and never a clean end" do
+      for held <- [second_of_audio(), ""] do
+        {session, socket} = open_session(socket_mod: WedgedWsSocket)
+        StreamSession.push_pcm(session, :binary.copy(<<0>>, @inflight_cap_bytes))
+        StreamSession.push_pcm(session, held)
+        StreamSession.finish(session)
 
-      send(session, {:transcription_ws, socket, {:disconnect, :closed}})
-      assert_receive {:transcript_stream_error, ^session, {:drain_interrupted, :closed}}
+        send(session, {:transcription_ws, socket, {:disconnect, :closed}})
+        assert_receive {:transcript_stream_error, ^session, {:drain_interrupted, :closed}}
+      end
     end
 
     test "finish/1 during a stall still ends the stream on the drain deadline" do
