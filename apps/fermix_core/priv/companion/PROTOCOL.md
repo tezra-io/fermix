@@ -1867,7 +1867,7 @@ first reply's fields: `upload_id`, `login_id`, `callback`, `received`,
 `revision`, `task_id`, `thread_id`, `turn_id`, `status`, `accepted`,
 `folder_id`, `approved`, `armed`, `forgotten`, `notice_id`, `presented`,
 `project_id`, `spec_digest`, `decision_id`, `source_revision`, `spec_id`,
-`pinned` and `archived`.
+`pinned`, `archived`, `backend` and `processing`.
 Any other is missing, one the reply's schema requires included, such as a
 grant's `name`. `coding_continue`,
 `coding_read`, `coding_presented` and `coding_rule_preview` run again and
@@ -3244,8 +3244,16 @@ and 20,000,000 bytes. Accepted files are mono Ogg Opus or canonical mono
 `coding_dictation_begin` names a draft and revision, optionally an
 authorized task and the revision the app shows of it, byte count and
 SHA-256. The text changes nothing in that task, so one that moved since
-never refuses the recording or its text. Use
-`coding_dictation_chunk` with the returned ID, original action window,
+never refuses the recording or its text. The answer to the begin names the
+`backend` and `processing` that take this recording, with the hello's
+meaning, since the owner may have changed the provider after the hello.
+Where either differs from what the app showed, show the new one and send no
+chunk until the owner agrees. Cancel when they do not, or leave: a device
+has one recording open at a time. A home from before the two fields sends
+neither, so read them as optional and keep to the hello's. No other provider
+hears the recording: if the owner changes it again before the finish, the
+finish is refused `upload_closed`, and a new recording goes to the new one.
+Use `coding_dictation_chunk` with the returned ID, original action window,
 contiguous offset and up to 18,432 bytes encoded in Base64. Send one
 chunk per acknowledgement. `coding_dictation_finish` returns only to
 that editor. Finish and Cancel take revision one. Remove pending text on

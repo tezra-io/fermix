@@ -50,7 +50,7 @@
 {"type":"coding_result","coding_v":2,"request_id":"r45","result":{"project_id":"project_01","revision":4}}
 {"type":"coding_result","coding_v":2,"request_id":"r46","result":{"project_id":"project_01","revision":5}}
 {"type":"coding_result","coding_v":2,"request_id":"r47","result":{"project_id":"project_01","revision":2,"task_id":"task_01"}}
-{"type":"coding_result","coding_v":2,"request_id":"r48","result":{"active":true,"offset":0,"revision":1,"upload_id":"upload_01"}}
+{"type":"coding_result","coding_v":2,"request_id":"r48","result":{"active":true,"backend":"custom","offset":0,"processing":"provider","revision":1,"upload_id":"upload_01"}}
 {"type":"coding_result","coding_v":2,"request_id":"r49","result":{"offset":8044}}
 {"type":"coding_result","coding_v":2,"request_id":"r50","result":{"draft_id":"draft_01","draft_revision":4,"text":"Count the crates again."}}
 {"type":"coding_result","coding_v":2,"request_id":"r51","result":{"cancelled":true}}

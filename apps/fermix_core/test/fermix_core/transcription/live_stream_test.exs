@@ -214,6 +214,124 @@ defmodule FermixCore.Transcription.LiveStreamTest do
       assert query =~ "model=nova-2"
     end
 
+    # An app shows the hello's provider for as long as Code stays open.
+    test "names the provider that takes it as it begins, changed since the hello or not" do
+      choose_openai()
+      assert %{backend: :openai, processing: "provider"} = Dictation.capability([])
+      s = recorder()
+      assert {:ok, %{backend: :openai, processing: "provider"}} = begin_clip(s)
+
+      choose_deepgram()
+      other = %{s | actor: "tablet"}
+      assert {:ok, %{backend: :deepgram, processing: "provider"}} = begin_clip(other)
+    end
+
+    test "ends when the provider changes before it is whole, and no provider hears it" do
+      choose_openai()
+      s = recorder()
+      assert {:ok, begun} = begin_clip(s)
+      assert {:ok, _} = upload(s, "chunk", begun)
+      choose_deepgram()
+      assert upload(s, "finish", begun) == {:error, :upload_closed}
+      refute_received {:asked, _path}
+
+      # A choice that can take no recording is said as that.
+      other = %{s | actor: "tablet"}
+      assert {:ok, begun} = begin_clip(other)
+      assert {:ok, _} = upload(other, "chunk", begun)
+      choose([])
+      assert upload(other, "finish", begun) == {:error, :transcription_unavailable}
+      refute_received {:asked, _path}
+    end
+
+    # The access check comes after the provider's, right before the clip goes.
+    test "is heard by the provider it was begun for when the choice changes as it goes" do
+      choose_openai()
+      whole = :counters.new(1, [])
+
+      s =
+        recorder(fn ->
+          if :counters.get(whole, 1) == 1, do: choose_deepgram()
+          true
+        end)
+
+      assert {:ok, begun} = begin_clip(s)
+      assert {:ok, _} = upload(s, "chunk", begun)
+      :counters.put(whole, 1, 1)
+      assert {:ok, %{text: "words"}} = upload(s, "finish", begun)
+      assert_received {:asked, "/v1/audio/transcriptions"}
+      refute_received {:asked, _path}
+    end
+
+    defp choose_openai, do: choose([backend: "openai"] ++ both_keys())
+
+    defp choose_deepgram,
+      do: choose([backend: "openai", dictation_backend: "deepgram"] ++ both_keys())
+
+    defp both_keys, do: [openai_api_key: "a-key", deepgram_api_key: "a-key"]
+
+    # A device's scope as the home holds it, whose provider is this test.
+    defp recorder(authorized? \\ fn -> true end) do
+      dir = FermixTestSupport.SafeRm.make_tmp_dir!("begun-dictation")
+      on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(dir) end)
+      active = :"begun_dictation_active_#{System.unique_integer([:positive])}"
+      clients = :"begun_dictation_clients_#{System.unique_integer([:positive])}"
+      start_supervised!({Elixir.Registry, keys: :unique, name: active}, id: :active)
+      start_supervised!({Elixir.Registry, keys: :duplicate, name: clients}, id: :clients)
+
+      %{
+        home: "home",
+        owner: "main",
+        actor: "phone",
+        device: "phone",
+        executor_id: "studio_02",
+        binding_revision: 1,
+        window: "window",
+        authorized?: authorized?,
+        opts: [
+          active: active,
+          registry: clients,
+          sessions: start_supervised!({DynamicSupervisor, strategy: :one_for_one}),
+          task_supervisor: start_supervised!(Task.Supervisor),
+          home: dir,
+          transcription: [req_options: [plug: provider(self())]]
+        ]
+      }
+    end
+
+    defp provider(test) do
+      fn conn ->
+        send(test, {:asked, conn.request_path})
+        Req.Test.json(conn, %{"text" => "words"})
+      end
+    end
+
+    defp begin_clip(s) do
+      Dictation.call(s, %{
+        "type" => "coding_dictation_begin",
+        "draft_id" => "draft_01",
+        "draft_revision" => 1,
+        "mime" => "audio/wav",
+        "size" => byte_size(wav()),
+        "sha256" => Base.encode16(:crypto.hash(:sha256, wav()), case: :lower)
+      })
+    end
+
+    defp upload(s, step, begun) do
+      Dictation.call(s, %{
+        "type" => "coding_dictation_" <> step,
+        "upload_id" => begun.upload_id,
+        "offset" => 0,
+        "data" => Base.encode64(wav())
+      })
+    end
+
+    defp wav do
+      <<"RIFF", 8036::little-32, "WAVEfmt ", 16::little-32, 1::little-16, 1::little-16,
+        16_000::little-32, 32_000::little-32, 2::little-16, 16::little-16, "data",
+        8000::little-32, 0::size(8000)-unit(8)>>
+    end
+
     defp clip_request do
       dir = FermixTestSupport.SafeRm.make_tmp_dir!("recorded-dictation")
       on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(dir) end)

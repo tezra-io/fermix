@@ -6484,6 +6484,8 @@
       "additionalProperties": false,
       "required": [
         "upload_id",
+        "backend",
+        "processing",
         "revision",
         "offset",
         "active"
@@ -6492,6 +6494,16 @@
         "upload_id": {
           "type": "string",
           "minLength": 1
+        },
+        "backend": {
+          "type": "string",
+          "minLength": 1
+        },
+        "processing": {
+          "enum": [
+            "home",
+            "provider"
+          ]
         },
         "revision": {
           "type": "integer",

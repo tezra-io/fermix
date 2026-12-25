@@ -17,16 +17,16 @@ defmodule FermixCore.Coding.Home.Dictation do
   def capability(opts) when is_list(opts) do
     case backend(Keyword.get(opts, :transcription, [])) do
       {:ok, name, _} ->
-        Map.merge(Clip.limits(), %{
-          available: true,
-          backend: name,
-          processing: if(name == :local, do: "home", else: "provider")
-        })
+        Clip.limits() |> Map.merge(taker(name)) |> Map.put(:available, true)
 
       {:error, _} ->
         %{available: false, reason: :transcription_unavailable}
     end
   end
+
+  # Whom a recording goes to, as an app shows it.
+  defp taker(name),
+    do: %{backend: name, processing: if(name == :local, do: "home", else: "provider")}
 
   defp backend(opts) do
     configured =
@@ -50,7 +50,8 @@ defmodule FermixCore.Coding.Home.Dictation do
     with {:ok, provider, mod} <- backend(opts),
          :ok <- access(s, req),
          {:ok, pid, id} <- start(s, req, provider, Keyword.put(opts, :backend, mod)) do
-      {:ok, %{upload_id: id, revision: 1, offset: 0, active: is_pid(pid)}}
+      begun = %{upload_id: id, revision: 1, offset: 0, active: is_pid(pid)}
+      {:ok, Map.merge(begun, taker(provider))}
     end
   end
 
@@ -185,13 +186,13 @@ defmodule FermixCore.Coding.Home.Dictation do
     end
   end
 
-  # The clip arrived whole and the provider that took it still serves.
+  # The clip arrived whole and the provider that took it still serves. One
+  # chosen since never hears it: the app showed the other's name.
   defp ready(s) do
     with {:ok, data} <- File.read(s.path),
          :ok <- Clip.validate(data, s.request["mime"], s.request["sha256"]),
-         {:ok, name, _} when name == s.provider <-
-           backend(Keyword.get(s.s.opts, :transcription, [])) do
-      :ok
+         {:ok, name, _} <- backend(Keyword.get(s.s.opts, :transcription, [])) do
+      if name == s.provider, do: :ok, else: {:error, :upload_closed}
     else
       {:error, :invalid_audio} -> {:error, :invalid_audio}
       _ -> {:error, :transcription_unavailable}
