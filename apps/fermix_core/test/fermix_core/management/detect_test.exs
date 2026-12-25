@@ -568,6 +568,10 @@ defmodule FermixCore.Management.DetectClaudeCodeTest do
     """)
 
     File.chmod!(path, 0o755)
+    # macOS checks a new program at its first launch, which can take longer than
+    # the probe's two seconds on a busy machine. So that launch is this one, which
+    # has no limit; without an argument it writes nothing to the log.
+    assert {"", ^exit_status} = System.cmd(path, [])
   end
 
   defp restore_home(nil), do: System.delete_env("HOME")
