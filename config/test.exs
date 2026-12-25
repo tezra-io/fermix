@@ -14,6 +14,24 @@ Enum.each(
   &System.delete_env/1
 )
 
+# A temp folder of this run's own, for every test and everything a test starts.
+# Tests name their files there with `System.unique_integer/1`, which begins again
+# with every VM, so in a shared folder a run that was killed leaves databases a
+# later run opens as its own. Once per VM: a re-read of this file mid-run must not
+# move the folder. The name is short, since a socket's path may hold 103 bytes,
+# and does not begin with "fermix", which `SafeRm` takes as a test's own mark.
+if :persistent_term.get(:fermix_test_tmp_dir, nil) == nil do
+  # Two runs can start in one instant, never with one process number.
+  named = [System.system_time(:second), String.to_integer(System.pid())]
+  own = named |> Enum.map_join(&Integer.to_string(&1, 36)) |> String.downcase()
+  tmp_dir = Path.join(System.tmp_dir!(), "fx#{own}")
+  File.mkdir!(tmp_dir)
+  :persistent_term.put(:fermix_test_tmp_dir, tmp_dir)
+  System.put_env("TMPDIR", tmp_dir)
+  # Only an empty folder goes, as a compile leaves it; `rmdir` refuses any other.
+  System.at_exit(fn _status -> File.rmdir(tmp_dir) end)
+end
+
 # Hermetic boot. The umbrella starts before a single test runs: the config
 # provider hydrates `config.toml`, `SkillRegistry` loads the installed plugin
 # store, `ensure_workspace/0` creates directories. With `FERMIX_HOME` unset all

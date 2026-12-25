@@ -928,10 +928,11 @@ defmodule FermixCore.Sandbox.OsSandboxTest do
 
   # This host's own tree, except that the temp folders above the test's tree
   # list only the way down to it: a shared temp folder holds tens of thousands
-  # of entries, which the carve would read one by one.
+  # of entries, which the carve would read one by one. The run's own temp folder
+  # lies in the shared one (`config/test.exs`).
   defp near(base) do
     disk = Landlock.disk()
-    temp = resolved(System.tmp_dir!())
+    temp = resolved(Path.dirname(System.tmp_dir!()))
     %{disk | list: &near_list(&1, disk, temp, resolved(base))}
   end
 

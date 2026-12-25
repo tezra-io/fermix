@@ -195,10 +195,11 @@ defmodule FermixCore.Sandbox.MachineFileProtectedTest do
   defp escaped(path), do: String.replace(path, ~r/[\\.\[\](){}*+?^$|]/, "\\\\\\0")
 
   # Landlock carves its rules by listing folders; outside the temp folder
-  # this test's tree lives in, only the folders on the way to it are listed.
+  # this test's tree lives in, only the folders on the way to it are listed. The
+  # run's own temp folder lies in the shared one (`config/test.exs`).
   defp near(base) do
     disk = Landlock.disk()
-    {:ok, temp} = PathPolicy.resolve_links(System.tmp_dir!())
+    {:ok, temp} = PathPolicy.resolve_links(Path.dirname(System.tmp_dir!()))
     {:ok, base} = PathPolicy.resolve_links(base)
     %{disk | list: &near_list(&1, disk, temp, base)}
   end
