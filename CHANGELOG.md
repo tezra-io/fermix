@@ -83,7 +83,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   behind it, `coding_brief`, is never offered in a group or to a guest. It is on
   for every folder you approved for coding, with a switch for each project that
   deletes its recaps, and each recap is one small turn on the session's own
-  sign-in and model.
+  sign-in and model. A session from before the update joins the page once it
+  works again.
 
 ### Changed
 
