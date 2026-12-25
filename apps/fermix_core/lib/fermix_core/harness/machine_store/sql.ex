@@ -62,9 +62,9 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   # the tables of the summaries a model wrote and adds the recaps a session
   # is owed; an engine without it asks for the tables it dropped: floor 33. 34
   # keeps what a session's next recap is asked with, a column with no default
-  # that an engine without it never reads, and the revision its project's
-  # recaps were switched on at, whose default is what such an engine leaves:
-  # floor 0.
+  # that an engine without it never reads, and how often the home had dropped
+  # this computer's recaps of a project, whose default is what such an engine
+  # leaves: floor 0.
   @migrations [
     {2, 2, &Schema.device/0},
     {3, 0, &Schema.catalog/0},
