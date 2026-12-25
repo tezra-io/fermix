@@ -27,6 +27,7 @@ defmodule FermixCore.Tools.ChecklistRead do
   alias FermixCore.Capabilities.Builtin.Tool
   alias FermixCore.Checklists.Registry
   alias FermixCore.Checklists.Render
+  alias FermixCore.Coding.Home.Brief
   alias FermixCore.Kept.Access
   alias FermixCore.Memory.Repo
   alias FermixCore.ReplyBlocks
@@ -149,9 +150,12 @@ defmodule FermixCore.Tools.ChecklistRead do
 
   defp of_project(nil), do: ""
 
-  defp of_project(%{label: label}) do
-    "\n\nThis is what is left to do in the coding project #{Render.quoted(label)}. How the " <>
-      "project stands is not told here: coding_brief has what its sessions did."
+  defp of_project(%{label: label, rows: rows}) do
+    told =
+      "This is what is left to do in the coding project #{Render.quoted(label)}. How the " <>
+        "project stands is not told here: coding_brief has what its sessions did."
+
+    "\n\n" <> Enum.join([told | Brief.hands(rows)], "\n")
   end
 
   defp listless(nil), do: nil

@@ -3304,12 +3304,13 @@ at another live list by its `list_id`, or at none with null, which removes no
 list. Every project revision these answer is the project's, not the list's.
 
 A session's agent has a tool, `project_backlog`, for its own project's list
-alone: it reads it, adds an item and ticks one. It cannot untick, change,
-move or remove. An item it added carries `made_by` and one it ticked
-`done_by`, the session as `{executor_id, task_id, title, agent}`; both stay
-when the session is gone. The owner changes any item as in every list. The
-tool is there in a turn Code started, never in a session at a terminal, and
-on a linked computer it answers while the home is reachable.
+alone: it reads it, adds an item and ticks one that is all done; one it says
+has work left stays open. It cannot untick, change, move or remove. An item it
+added carries `made_by` and one it ticked `done_by`, the session as
+`{executor_id, task_id, title, agent}`; both stay when the session is gone.
+The owner changes any item as in every list. The tool is there in a turn Code
+started, never in a session at a terminal, and on a linked computer it answers
+while the home is reachable.
 
 `unknown_list` means the list was removed, `list_full` that it holds as many
 rows as a list can, and `too_many_lists` that no further list can be made for

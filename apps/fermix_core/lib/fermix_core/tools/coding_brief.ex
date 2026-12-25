@@ -1,9 +1,9 @@
 defmodule FermixCore.Tools.CodingBrief do
   @moduledoc """
-  What is going on in the owner's coding projects: a line for each, or one
-  project's last recaps and its open items (`Coding.Home.Status`, told by
-  `Coding.Home.Brief`). It reads what the home keeps, starts no session and
-  asks no agent.
+  What is going on in the owner's coding projects: a line for each and for
+  the sessions of the last day, or one project's last recaps and its open
+  items (`Coding.Home.Status`, told by `Coding.Home.Brief`). It reads what the
+  home keeps, starts no session and asks no agent.
 
   Offered and run only where `Kept.Access.permitted?/2` admits it: the
   owner's private turn or voice call, or a scheduled job whose allowed tools
@@ -25,6 +25,9 @@ defmodule FermixCore.Tools.CodingBrief do
 
   # How many of a project's last used sessions one reading brings.
   @sessions 10
+  # What is told of every project at once: the sessions of the last day, up to so many.
+  @day 86_400
+  @day_sessions 30
 
   @impl true
   @spec name() :: String.t()
@@ -37,10 +40,10 @@ defmodule FermixCore.Tools.CodingBrief do
   @spec description() :: String.t()
   def description do
     "Read what is going on in the owner's coding projects: what each session's agent said of " <>
-      "its own work, and the open items of the project's list. With a project, that one; " <>
-      "without, a line for each. Change the list with checklist_edit, by [n]. Starting a " <>
-      "coding agent or setting up a job needs no reading first, and waits for the owner " <>
-      "after one."
+      "its own work, whether its last turn failed, what waits for the owner, and the open " <>
+      "items of the project's list. With a project, that one; without, all of them and the " <>
+      "last day's sessions. Change the list with checklist_edit, by [n]. Starting a coding " <>
+      "agent or setting up a job needs no reading first, and waits for the owner after one."
   end
 
   @impl true
@@ -62,7 +65,7 @@ defmodule FermixCore.Tools.CodingBrief do
   @impl true
   def examples do
     [
-      %{args: %{}, note: "a line for each project"},
+      %{args: %{}, note: "every project and the sessions of the last day"},
       %{args: %{"project" => "Orchard"}, note: "one project's recaps and open items"}
     ]
   end
@@ -116,7 +119,10 @@ defmodule FermixCore.Tools.CodingBrief do
   defp given(""), do: nil
   defp given(name), do: name
 
-  defp told(nil, page, _who, {now, _opts}), do: {:ok, Brief.projects(page, now)}
+  defp told(nil, page, who, {now, opts}) do
+    with {:ok, day} <- Status.since(who, DateTime.to_unix(now) - @day, @day_sessions, opts),
+         do: {:ok, Brief.projects(page, day, now)}
+  end
 
   # Two projects can have one name, on two computers for one: each is told.
   defp told(name, page, who, {now, opts}) do

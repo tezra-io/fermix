@@ -123,6 +123,23 @@ defmodule FermixCore.Memory.Repo.CodingRecaps do
     end
   end
 
+  # Every project's sessions used since then, the last used first, each with its project.
+  def execute(conn, {:since, who, at, limit})
+      when is_map(who) and is_integer(at) and limit in 1..50 do
+    sql = """
+    SELECT c.project_id,#{columns("c")} FROM coding_recaps c
+    WHERE c.home=? AND c.owner=? AND c.turn_at>=?
+    ORDER BY c.turn_at DESC,c.executor_id,c.task_id LIMIT ?
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [who.home, who.owner, at, limit + 1]) do
+      sessions =
+        for [id | row] <- Enum.take(rows, limit), do: Map.put(session(row), :project_id, id)
+
+      {:ok, %{sessions: sessions, more: length(rows) > limit}}
+    end
+  end
+
   @columns ~w(executor_id task_id title agent branch turn_at outcome text next_step made_at covers)a
 
   defp columns(table), do: Enum.map_join(@columns, ",", &"#{table}.#{&1}")

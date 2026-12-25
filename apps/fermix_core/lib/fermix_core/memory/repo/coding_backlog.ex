@@ -56,13 +56,19 @@ defmodule FermixCore.Memory.Repo.CodingBacklog do
          do: {:ok, %{project: project, list: list}}
   end
 
-  # The project a list is of, or the one a name is of and the title of its
-  # list, for Fermix's list tools to tell. Nil when there is none.
-  def execute(conn, {:project_of, _lists, {:list, id}}) when is_binary(id) do
+  # The project a list is of, with the list's rows, or the one a name is of,
+  # with the title of its list, for Fermix's list tools to tell. Nil when there
+  # is none.
+  def execute(conn, {:project_of, lists, {:list, id}}) when is_binary(id) do
     sql = "SELECT label FROM coding_projects WHERE list_id=? AND owner=?"
 
-    with {:ok, rows} <- DB.query_all(conn, sql, [id, @owner]),
-         do: {:ok, for([label] <- Enum.take(rows, 1), do: %{label: label}) |> List.first()}
+    with {:ok, [[label] | _]} <- DB.query_all(conn, sql, [id, @owner]),
+         {:ok, %{rows: rows}} <- list(conn, lists, %{list_id: id}) do
+      {:ok, %{label: label, rows: rows}}
+    else
+      {:ok, _no_project} -> {:ok, nil}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   def execute(conn, {:project_of, lists, {:name, name}}) when is_binary(name) do

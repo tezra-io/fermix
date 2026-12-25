@@ -5,6 +5,7 @@ defmodule FermixCore.Tools.CodingBriefTest do
   use ExUnit.Case, async: true
 
   alias FermixCore.Checklists.Registry, as: Checklists
+  alias FermixCore.Coding.Executor.SessionTools
   alias FermixCore.Coding.Home.Brief
   alias FermixCore.Tools.ChecklistRead
   alias FermixCore.Tools.CodingBrief
@@ -65,13 +66,24 @@ defmodule FermixCore.Tools.CodingBriefTest do
     setup do
       c = CodeProjects.start!(["Checkout", "Cellar"])
 
-      CodeProjects.recap(c, 1, "The pears are counted.",
-        title: "Count the pears",
-        next_step: "Weigh them.",
-        branch: "pears"
-      )
+      task =
+        CodeProjects.recap(c, 1, "The pears are counted.",
+          title: "Count the pears",
+          next_step: "Weigh them.",
+          branch: "pears"
+        )
 
-      c
+      Map.put(c, :task, task)
+    end
+
+    # What the session's agent asks of its project's list.
+    defp session(c, ask) do
+      registry = :"brief_#{System.unique_integer([:positive])}"
+      start_supervised!({Registry, keys: :duplicate, name: registry}, id: registry)
+      opts = Keyword.merge(c.opts, registry: registry, notifier: fn _change -> :ok end)
+      scope = %{c.s | opts: opts}
+      caller = %{scope: scope, task_id: c.task, turn_id: "turn", agent: "codex", over: false}
+      assert {_said, false} = SessionTools.call(caller, "project_backlog", ask)
     end
 
     test "with no project it tells a line for each, the one worked on last first", c do
@@ -86,6 +98,25 @@ defmodule FermixCore.Tools.CodingBriefTest do
                  ~s("Checkout" makes it.)
 
       assert cellar =~ ~s(- "Cellar": no session has worked since recaps began.)
+    end
+
+    # An older session can be the one that failed or waits for the owner.
+    test "with no project it tells the other sessions of the last day too", c do
+      hours = 3_600
+      cellar = CodeProjects.project(c, "Cellar")
+      CodeProjects.recap(cellar, 60, "The jars are full.", title: "Fill the jars")
+      CodeProjects.recap(c, 20 * hours, "Which crate?", title: "Move the crates")
+      CodeProjects.recap(c, 26 * hours, "The pears weigh 4 kg.", title: "Weigh the pears")
+      now = DateTime.add(@now, 23 * hours)
+      text = read!(c, %{}, %{now_fn: fn -> now end})
+
+      assert [checkout, crates, cellar] = text |> String.split("\n") |> Enum.take(-3)
+      assert checkout =~ ~s(- "Checkout": 3 sessions. Last used: "Weigh the pears")
+      assert crates =~ ~s(  - Also in the last day: "Move the crates", Codex)
+      assert crates =~ ~s("Which crate?")
+      # Used longer ago than a day: the last of its project, and told as that alone.
+      assert cellar =~ ~s(- "Cellar": 1 session. Last used: "Fill the jars")
+      refute text =~ "Count the pears"
     end
 
     test "with a project it reads out its sessions and its open items, by number", c do
@@ -133,6 +164,25 @@ defmodule FermixCore.Tools.CodingBriefTest do
       assert text =~ ~s(the coding project "Checkout") and text =~ "coding_brief"
       assert %{success: true, output: text} = read.(owner(c), "Groceries")
       refute text =~ "coding"
+    end
+
+    # Without it an item an agent wrote reads as text pasted from anywhere.
+    test "both tools say which session added an item and which ticked one", c do
+      for ask <- [
+            %{"action" => "add", "text" => "Weigh the pears"},
+            %{"action" => "add", "text" => "Name the crates"},
+            %{"action" => "tick", "number" => 2, "state" => "finished"}
+          ],
+          do: session(c, ask)
+
+      brief = read!(c, %{"project" => "Checkout"})
+      assert brief =~ ~s("Weigh the pears", added by the Codex session "Count the pears")
+
+      assert {:ok, %{output: list}} =
+               ChecklistRead.execute(%{"list" => "Checkout"}, owner(c))
+
+      assert list =~ ~s([1] added by the Codex session "Count the pears"\n)
+      assert list =~ ~s(Count the pears", ticked by the Codex session "Count the pears")
     end
 
     test "a job that reads lists alone is told of no coding project", c do
@@ -242,8 +292,30 @@ defmodule FermixCore.Tools.CodingBriefTest do
       assert told([session(%{})], %{next_cursor: "more"}) =~ "Older sessions are not shown."
     end
 
+    test "with more than it shows it says so, of the last day and of the projects" do
+      page = %{projects: [], more: true}
+      day = %{sessions: [], more: true}
+
+      project = %{
+        project_id: "p",
+        label: "Cellar",
+        recaps: true,
+        sessions: 0,
+        last: nil,
+        list: nil
+      }
+
+      text = Brief.projects(%{page | projects: [project]}, day, @now)
+
+      assert [
+               "More sessions worked in the last day than are shown.",
+               "More projects are not shown."
+             ] =
+               text |> String.split("\n") |> Enum.take(-2)
+    end
+
     test "a home with no project says how one comes about" do
-      assert Brief.projects(%{projects: [], more: false}, @now) =~
+      assert Brief.projects(%{projects: [], more: false}, %{sessions: [], more: false}, @now) =~
                "No folder is approved for coding sessions yet"
     end
   end

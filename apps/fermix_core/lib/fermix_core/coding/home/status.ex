@@ -52,6 +52,17 @@ defmodule FermixCore.Coding.Home.Status do
     end
   end
 
+  @doc "The sessions of every project used since `at`, the last used first, up to `limit`."
+  @spec since(who(), integer(), pos_integer(), keyword()) ::
+          {:ok, %{sessions: [map()], more: boolean()}} | {:error, term()}
+  def since(%{home: _, owner: _} = who, at, limit, opts)
+      when is_integer(at) and limit in 1..50 and is_list(opts) do
+    with {:ok, page} <- recaps({:since, who, at, limit}, opts) do
+      live = live(page.sessions, opts)
+      {:ok, %{page | sessions: Enum.map(page.sessions, &seen(&1, live))}}
+    end
+  end
+
   @doc """
   One project: its name, its list whole, nil while it has none, and a page of
   its sessions, the last used first, after `cursor`.
