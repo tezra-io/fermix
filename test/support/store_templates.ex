@@ -55,15 +55,29 @@ defmodule FermixTestSupport.StoreTemplates do
     for {column, values} <- held, values != others[column], do: column
   end
 
+  # All tables in one query: each call to SQLite waits for a thread of its own,
+  # which took this past a test's minute on a busy machine with one for each of
+  # the columns `memory.db` has.
   defp columns(rows) do
     named = """
     SELECT t.name, c.name FROM sqlite_schema t JOIN pragma_table_info(t.name) c
-    WHERE t.type = 'table' AND t.name != 'schema_migrations'
+    WHERE t.type = 'table' AND t.name != 'schema_migrations' ORDER BY t.name, c.cid
     """
 
-    for [table, column] <- rows.(named),
+    tables = Enum.group_by(rows.(named), &hd/1, &List.last/1)
+    held = tables |> Enum.map_join(" UNION ALL ", &whole/1) |> rows.() |> Enum.group_by(&hd/1)
+
+    for {table, names} <- tables,
+        lines = for([_table, line] <- Map.get(held, table, []), do: Jason.decode!(line)),
+        {name, at} <- Enum.with_index(names),
         into: %{},
-        do: {{table, column}, rows.(~s(SELECT "#{column}" FROM "#{table}" ORDER BY 1))}
+        do: {{table, name}, lines |> Enum.map(&Enum.at(&1, at)) |> Enum.sort()}
+  end
+
+  # Each row of a table under the table's name, its values as SQL writes them.
+  defp whole({table, names}) do
+    values = Enum.map_join(names, ",", &~s|quote("#{&1}")|)
+    ~s|SELECT '#{table}', json_array(#{values}) FROM "#{table}"|
   end
 
   defp reading(path, read) do
