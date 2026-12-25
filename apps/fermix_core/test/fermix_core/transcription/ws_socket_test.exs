@@ -99,6 +99,16 @@ defmodule FermixCore.Transcription.WsSocketTest do
       refute_received {:transcription_ws, _socket, {:sent, _bytes}}
     end
 
+    test "audio inside a text frame is acknowledged by the audio it carries" do
+      state = %{parent: self()}
+      socket = self()
+
+      assert {:reply, {:text, "a-frame"}, ^state} =
+               WsSocket.handle_cast({:send_audio_text, "a-frame", 4_800}, state)
+
+      assert_receive {:transcription_ws, ^socket, {:sent, 4_800}}
+    end
+
     test "close closes the connection" do
       state = %{parent: self()}
       assert {:close, ^state} = WsSocket.handle_cast(:close, state)
