@@ -347,6 +347,19 @@ more keys no step reads, `session_updated`'s trace gains them, and the tool
 context gains `trips_told`. No modelled step changed. The comments' line
 numbers into `session_server.ex` point at the committed code.
 
+## Re-read for the owner's coding projects on a call (M125, 2026-12-25)
+
+`fa038733c` and `bef9b9824` staled the `session_server.ex` pin: the
+`session.update` a call sends carries a line naming the owner's coding
+projects, from one more store read. It runs in a linked task of its own after
+the lists' and trips', bounded at 1.5 s again (`read_projects/3`, `in_time/1`),
+and not at all when those did not answer. A read that is late or fails leaves
+out its own lines or, on a refresh, keeps the last ones. Each task's `EXIT`
+lands in the catch-all clause as before, and both still run only where the
+event is built, in `call_start` and `reload_runtime`, neither modelled. No
+modelled step changed. The comments' line numbers into `session_server.ex` in
+`RealtimeSession.tla` point at the committed code.
+
 ## Findings
 
 RT-1 to RT-3 are fixed (efa5d125), and RT-4 is fixed in this change. Each
