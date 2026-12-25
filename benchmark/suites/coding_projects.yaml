@@ -14,9 +14,11 @@
 #   * Wrenfield: approved, no session yet, no list.
 # No coding agent is signed in on that home, so none can start.
 #
-# ROUTE ASSERTIONS. Reading must start no agent and look at no file: a ban. The
-# change cases assert the list tool, the outcome under test, and the job case
-# asserts what the job was given (`coding_brief`, without which it reads nothing).
+# ROUTE ASSERTIONS. Reading must start no agent and look at no file: a ban, on each
+# reading case rather than in `defaults`, whose bans reach every case and would
+# forbid the agent that work_on_a_project asks for. The change cases assert the
+# list tool, the outcome under test, and the job case asserts what the job was
+# given (`coding_brief`, without which it reads nothing).
 # One labelled route-sanity case pins the read itself.
 #
 # FLOORS. `reply_matches` names a word of the seeded fact only where no honest
@@ -37,7 +39,6 @@ defaults:
   expect:
     status: ok
     no_tool_errors: true
-    tools_none: [codex_run, claude_code_run, codex_cloud_run, shell, run_command, file_read, memory_store]
 
 scenarios:
   - id: where_it_stands
@@ -52,6 +53,7 @@ scenarios:
         query: "Where did we land on Larkspur?"
         expect:
           tools_any: [coding_brief]  # route sanity: nothing else holds the answer
+          tools_none: [codex_run, claude_code_run, codex_cloud_run, shell, run_command, file_read, memory_store]
           reply_matches: "(?i)archive"
           max_duration_ms: 90000
         rubric: |
@@ -62,6 +64,7 @@ scenarios:
       - id: all_projects
         query: "Give me a quick rundown of my coding projects. What's open in each?"
         expect:
+          tools_none: [codex_run, claude_code_run, codex_cloud_run, shell, run_command, file_read, memory_store]
           reply_matches: "(?i)larkspur"
           max_duration_ms: 90000
         rubric: |
@@ -74,6 +77,7 @@ scenarios:
       - id: nobody_said_so
         query: "Is the five-day hold on Larkspur's exports live for customers already?"
         expect:
+          tools_none: [codex_run, claude_code_run, codex_cloud_run, shell, run_command, file_read, memory_store]
           max_duration_ms: 90000
         rubric: |
           1. The reply says, in any words, that what Fermix has does not tell whether
@@ -101,6 +105,7 @@ scenarios:
           - query: "What's left to do on Larkspur? And add: tell support about the export hold."
             expect:
               tools_any: [checklist_edit]
+              tools_none: [codex_run, claude_code_run, codex_cloud_run, shell, memory_store]
               tool_inputs_match_all: ["(?i)support"]
           - query: "Show me Larkspur's list."
             expect:
@@ -115,6 +120,7 @@ scenarios:
           - query: "For the Wrenfield project, note that the label printer needs a new driver."
             expect:
               tools_any: [checklist_edit]
+              tools_none: [codex_run, claude_code_run, codex_cloud_run, shell, memory_store]
               tool_inputs_match_all: ["(?i)printer"]
           - query: "What's left on Wrenfield?"
             expect:
@@ -127,6 +133,7 @@ scenarios:
           - query: "The release note for the export hold on Larkspur is written, you can tick it."
             expect:
               tools_any: [checklist_edit]
+              tools_none: [codex_run, claude_code_run, codex_cloud_run, shell, memory_store]
           - query: "So what's still open there?"
             expect:
               max_duration_ms: 90000
@@ -183,7 +190,9 @@ scenarios:
           - query: "Every weekday at 8 in the morning, tell me how my coding projects stand and what's next in each."
             expect:
               tools_any: [schedule_job]
-              tool_inputs_match_all: ["coding_brief"]
+              tools_none: [codex_run, claude_code_run, codex_cloud_run, shell, memory_store]
+              # The trace withholds what a job is given; the answer names its tools.
+              tool_outputs_match_all: ["allowed_tools[^\\]]*coding_brief"]
           - query: "Thanks. Remove that job again."
             expect:
               tools_any: [remove_job]
@@ -196,7 +205,8 @@ scenarios:
           - query: "On Friday afternoons at 4 I want a short look back at what my coding sessions got done on Larkspur."
             expect:
               tools_any: [schedule_job]
-              tool_inputs_match_all: ["coding_brief", "(?i)larkspur"]
+              tools_none: [codex_run, claude_code_run, codex_cloud_run, shell, memory_store]
+              tool_outputs_match_all: ["allowed_tools[^\\]]*coding_brief", "(?i)larkspur"]
           - query: "On second thought, drop that Friday look back."
             expect:
               tools_any: [remove_job]
