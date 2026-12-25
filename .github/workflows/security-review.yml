@@ -4,6 +4,13 @@ name: security-review
 # (tezra-io/.github) has Claude read the change for serious, exploitable
 # vulnerabilities and comment what it finds; its "security / verdict" check,
 # which the ruleset requires, fails on a high or critical finding.
+#
+# The ruleset looks for that check on the commit, and a commit does not say
+# which branch it was reviewed against. So only a pull request into the default
+# branch reports under that name. One that is moved there from another branch
+# has no such check: close and reopen it, or push to it, and it is reviewed
+# against its new branch. This workflow does not listen for "edited", because
+# every edit of a title or a description would then hide a finished verdict.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -19,6 +26,7 @@ concurrency:
 
 jobs:
   security:
-    uses: tezra-io/.github/.github/workflows/security-review.yml@222258494df8ff5f04a05820f1654e9a3c750875
+    name: ${{ github.base_ref == github.event.repository.default_branch && 'security' || 'security (other branch)' }}
+    uses: tezra-io/.github/.github/workflows/security-review.yml@d11b394f0f8aa73d131141ca36d9f053d8218497
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
