@@ -1317,3 +1317,9 @@ row, the Connection waits for nothing of it (`Companion.Dictation` and the
 stream session behind it are processes of their own), and every rule here
 reads the same writes in the same order. The spec's header says so under *Not
 modelled*.
+
+`PROTOCOL.md` was read again after two sentences of that section changed. The
+row for `provider_refused` now names an account that is out of credit, and the
+note on the connection says that the sound and the words take their turn with
+the chat's own lines. That turn is the Connection's own mailbox, which is what
+the steps here are, so nothing else changed.
