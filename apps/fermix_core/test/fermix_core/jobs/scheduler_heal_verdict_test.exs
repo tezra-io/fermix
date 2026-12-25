@@ -564,6 +564,45 @@ defmodule FermixCore.Jobs.SchedulerHealVerdictTest do
       assert {:ok, %{rerun_outcome: "started"}} = get_heal(ctx, heal_id)
     end
 
+    # The wait for a slot is no absence: the Scheduler looked all along, so the
+    # freshness window does not run out on it.
+    test "a recovered rerun that waits past the freshness window for a slot is still asked for",
+         ctx do
+      {_job, heal_id} = open_heal!(ctx)
+      TelemetryCapture.attach([@heal_event], heal_id: heal_id)
+      {clock, now_fn} = start_clock!()
+
+      {ctx, heal, heal_run} =
+        held_conclusion!(ctx, heal_id,
+          clock: now_fn,
+          max_active_runs: 1,
+          run_freshness_window_seconds: 600
+        )
+
+      :ok = conclude_rerun!(ctx, heal)
+      other = create_job!(ctx)
+      assert {:ok, %{id: busy_id}} = Scheduler.run_now(ctx.scheduler, other.id, now: @now)
+      assert_receive {:run_started, %{id: ^busy_id}, busy_runner}, 10_000
+
+      ref = Process.monitor(heal_run)
+      send(heal_run, :finish)
+      assert_receive {:DOWN, ^ref, :process, ^heal_run, :normal}
+
+      for minutes <- [5, 10, 15] do
+        :ok = Agent.update(clock, fn _now -> DateTime.add(@now, minutes * 60, :second) end)
+        :ok = reconcile_at_clock!(ctx)
+      end
+
+      refute_received {:run_started, _run, _runner}
+      assert {:ok, %{state: "watching", rerun_outcome: nil}} = get_heal(ctx, heal_id)
+
+      :ok = settle_and_wait!(busy_runner, ok_attrs(1), :ok)
+      :ok = reconcile_at_clock!(ctx)
+      assert_receive {:run_started, %{trigger: "manual", job_id: job_id}, _runner}, 10_000
+      assert job_id == heal.job_id
+      assert {:ok, %{rerun_outcome: "started"}} = get_heal(ctx, heal_id)
+    end
+
     # The cue rule's check before a recovered ask is a read: one the store
     # could not answer says nothing of the job, so it is no refusal, and the
     # next pass asks again.
@@ -679,6 +718,14 @@ defmodule FermixCore.Jobs.SchedulerHealVerdictTest do
   defp reconcile!(ctx) do
     send(GenServer.whereis(ctx.scheduler), :reconcile_tick)
     Scheduler.tick(ctx.scheduler, now: @now)
+  end
+
+  # The same tick, its pass and no other at the Scheduler's own clock.
+  defp reconcile_at_clock!(ctx) do
+    scheduler = GenServer.whereis(ctx.scheduler)
+    send(scheduler, :reconcile_tick)
+    _state = :sys.get_state(scheduler)
+    :ok
   end
 
   defp settle_and_wait!(runner, attrs, settle_by \\ {:failed, :provider}) do

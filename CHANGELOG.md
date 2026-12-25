@@ -94,6 +94,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A scheduled job that waits its turn is no longer skipped.** Fermix runs
+  four scheduled jobs at once and the rest wait. A repeating job that waited
+  more than an hour was treated as missed: it was skipped to its next time with
+  only a line in the log. It now runs once, late, as soon as there is room, and
+  so does a job's quiet retry. A job that came due while Fermix was off or the
+  computer asleep, more than an hour before it was back, is still skipped.
 - **A phone can scan the pairing code in a terminal.** `fermix pair` drew its
   QR code wider than most windows, so the lines wrapped and no phone could
   read it. It is now half the size, so it fits an ordinary window, and is black

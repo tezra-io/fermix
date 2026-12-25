@@ -1566,6 +1566,113 @@ defmodule FermixCore.Jobs.SchedulerTest do
     end
   end
 
+  # The run freshness window bounds how late a job may start because Fermix was
+  # away when it came due. A job that came due while the Scheduler was looking
+  # and waited for a run slot was never away, so it runs once a slot frees.
+  describe "a job the run ceiling holds past the freshness window" do
+    test "runs once, late, and keeps its schedule", %{
+      repo: repo,
+      runner_supervisor: runner_supervisor
+    } do
+      {:ok, job} = seed_recurring_job(repo, "Held past the window")
+      holder = hold_run_slot!(runner_supervisor)
+      scheduler = start_one_slot_scheduler(repo, runner_supervisor)
+
+      for now <- [~U[2026-05-02 14:15:00Z], ~U[2026-05-02 15:00:00Z], ~U[2026-05-02 15:20:00Z]] do
+        assert :ok = Scheduler.tick(scheduler, now: now)
+      end
+
+      assert run_count(repo, job.id) == 0
+
+      assert {:ok, %{next_run_at: ~U[2026-05-02 14:15:00Z]}} =
+               Registry.get_job(job.id, repo: repo)
+
+      :ok = DynamicSupervisor.terminate_child(runner_supervisor, holder)
+      assert :ok = Scheduler.tick(scheduler, now: ~U[2026-05-02 15:21:00Z])
+
+      job_id = job.id
+      assert_receive {:job_runner, :started, _run_id, ^job_id}
+      assert run_count(repo, job.id) == 1
+
+      # The occurrences it waited through do not pile up: its next is ahead.
+      assert {:ok, %{next_run_at: ~U[2026-05-02 15:36:00Z]}} =
+               Registry.get_job(job.id, repo: repo)
+    end
+
+    test "runs its retry late too", %{repo: repo, runner_supervisor: runner_supervisor} do
+      {:ok, daily} =
+        Registry.create_job(
+          %{
+            created_by_trust: "operator",
+            name: "Tide daily held",
+            schedule: "every 1 day",
+            task_prompt: "Run."
+          },
+          repo: repo,
+          now: ~U[2026-05-02 14:00:00Z]
+        )
+
+      seed_retry!(repo, daily,
+        claimed_at: ~U[2026-05-03 14:00:00Z],
+        next_run_at: ~U[2026-05-04 14:00:00Z]
+      )
+
+      holder = hold_run_slot!(runner_supervisor)
+      scheduler = start_one_slot_scheduler(repo, runner_supervisor)
+
+      for now <- [~U[2026-05-03 14:01:00Z], ~U[2026-05-03 14:50:00Z], ~U[2026-05-03 15:20:00Z]] do
+        assert :ok = Scheduler.tick(scheduler, now: now)
+      end
+
+      assert {:ok, %{retry_at: %DateTime{}}} = Repo.get_job_retry(daily.id, server: repo)
+
+      :ok = DynamicSupervisor.terminate_child(runner_supervisor, holder)
+      assert :ok = Scheduler.tick(scheduler, now: ~U[2026-05-03 15:21:00Z])
+
+      job_id = daily.id
+      assert_receive {:job_runner, :started, run_id, ^job_id}
+      assert {:ok, %{trigger: "retry"}} = Repo.get_job_run(run_id, server: repo)
+    end
+
+    test "is skipped once the computer was away past the window", %{
+      repo: repo,
+      runner_supervisor: runner_supervisor
+    } do
+      {:ok, job} = seed_recurring_job(repo, "Held, then asleep")
+      holder = hold_run_slot!(runner_supervisor)
+      scheduler = start_one_slot_scheduler(repo, runner_supervisor)
+
+      assert :ok = Scheduler.tick(scheduler, now: ~U[2026-05-02 14:15:00Z])
+      :ok = DynamicSupervisor.terminate_child(runner_supervisor, holder)
+
+      # No pass for 105 minutes: its time is now that far from the wall clock.
+      assert :ok = Scheduler.tick(scheduler, now: ~U[2026-05-02 16:00:00Z])
+      assert run_count(repo, job.id) == 0
+
+      assert {:ok, %{next_run_at: ~U[2026-05-02 16:15:00Z]}} =
+               Registry.get_job(job.id, repo: repo)
+    end
+
+    # A boot under a clock that ran ahead must not make every later due time
+    # look as if it came long before the Scheduler began to look.
+    test "a due job runs after the clock was set back", %{
+      repo: repo,
+      runner_supervisor: runner_supervisor
+    } do
+      {:ok, job} = seed_recurring_job(repo, "Clock set back")
+
+      scheduler =
+        start_scheduler(repo, runner_supervisor,
+          runner_module: LiveRunner,
+          clock: fn -> ~U[2031-01-01 00:00:00Z] end
+        )
+
+      assert :ok = Scheduler.tick(scheduler, now: ~U[2026-05-02 14:15:00Z])
+      job_id = job.id
+      assert_receive {:job_runner, :started, _run_id, ^job_id}
+    end
+  end
+
   describe "far-future due timers" do
     test "a wakeup beyond the OTP timer ceiling arms a clamped timer instead of crashing", %{
       repo: repo,
@@ -2630,6 +2737,19 @@ defmodule FermixCore.Jobs.SchedulerTest do
 
   defp total_runs(repo, job_ids) do
     Enum.reduce(job_ids, 0, fn job_id, acc -> acc + run_count(repo, job_id) end)
+  end
+
+  defp start_one_slot_scheduler(repo, runner_supervisor),
+    do: start_scheduler(repo, runner_supervisor, runner_module: LiveRunner, max_active_runs: 1)
+
+  # A live run of no job of the test's, so a Scheduler of one slot has none free
+  # until the test terminates it.
+  defp hold_run_slot!(runner_supervisor) do
+    run = %{id: "run_holding_a_slot", job_id: "job_holding_a_slot"}
+    child = {LiveRunner, run: run, notify: self()}
+    {:ok, holder} = DynamicSupervisor.start_child(runner_supervisor, child)
+    assert_receive {:job_runner, :started, "run_holding_a_slot", "job_holding_a_slot"}
+    holder
   end
 
   defp start_scheduler(repo, runner_supervisor, opts) do

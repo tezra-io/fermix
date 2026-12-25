@@ -41,6 +41,12 @@ defmodule FermixCore.Jobs.Scheduler do
   its due runs and retries have: that one is recorded unanswered, and the heal
   watches the job's next run. Each is recorded and traced by
   `Jobs.HealRun.settle_rerun/3`.
+
+  The run freshness window bounds how late a run may start because Fermix was
+  away (stopped, or the computer asleep) when it came due. It is measured to
+  the moment the Scheduler's current unbroken watch began (`note_pass/2`), not
+  to now, so a run that came due under that watch and waited, for a run slot or
+  for the job's previous run, starts late instead of being skipped.
   """
 
   use GenServer
@@ -136,6 +142,8 @@ defmodule FermixCore.Jobs.Scheduler do
           runner_delay_ms: non_neg_integer(),
           reconciliation_interval_ms: pos_integer(),
           run_freshness_window_seconds: pos_integer() | nil,
+          watching_since: DateTime.t(),
+          last_pass_at: DateTime.t(),
           due_limit: pos_integer(),
           max_active_runs: pos_integer(),
           due_timer: reference() | nil,
@@ -207,6 +215,8 @@ defmodule FermixCore.Jobs.Scheduler do
   @impl true
   def init(opts) do
     repo = Keyword.get(opts, :repo, Repo)
+    clock = Keyword.get(opts, :clock, &DateTime.utc_now/0)
+    started_at = clock.()
 
     state = %{
       # The name this Scheduler is registered under, which outlives it: a heal
@@ -248,6 +258,9 @@ defmodule FermixCore.Jobs.Scheduler do
           :run_freshness_window_seconds,
           jobs_config(:run_freshness_window_seconds, @default_run_freshness_window_seconds)
         ),
+      # The Scheduler's unbroken watch over its due times, kept by `note_pass/2`.
+      watching_since: started_at,
+      last_pass_at: started_at,
       due_limit: Keyword.get(opts, :due_limit, @default_due_limit),
       max_active_runs: Keyword.get(opts, :max_active_runs, @max_active_runs),
       due_timer: nil,
@@ -265,7 +278,7 @@ defmodule FermixCore.Jobs.Scheduler do
       # Whether the last reconcile scan succeeded, so the monitors hold every
       # surviving runner; set by `reconcile_active_runs/1`.
       runs_known?: false,
-      clock: Keyword.get(opts, :clock, &DateTime.utc_now/0),
+      clock: clock,
       cues_running?: Keyword.get(opts, :cues_running?, &Cues.running?/0),
       cue_notice: Keyword.get(opts, :cue_notice),
       follow_up_offer: Keyword.get(opts, :follow_up_offer),
@@ -650,8 +663,22 @@ defmodule FermixCore.Jobs.Scheduler do
   # timer floors at the backoff interval so a stuck past-due job never
   # hot-loops the scheduler.
   defp run_due_and_rearm(state, now) do
-    {outcome, state} = run_due_jobs(state, now)
+    {outcome, state} = state |> note_pass(now) |> run_due_jobs(now)
     schedule_due_timer(state, outcome)
+  end
+
+  # The Scheduler's own look at the clock, once a pass. Awake, passes come at
+  # least once a reconcile interval, so a gap past the freshness window means
+  # Fermix was away and a new watch begins. So does a clock set back to before
+  # the watch began: every later due time would read as long before it.
+  defp note_pass(%{run_freshness_window_seconds: nil} = state, _now), do: state
+
+  defp note_pass(state, now) do
+    away? = too_late?(state.last_pass_at, now, state.run_freshness_window_seconds)
+    set_back? = DateTime.compare(now, state.watching_since) == :lt
+    since = if away? or set_back?, do: now, else: state.watching_since
+
+    %{state | watching_since: since, last_pass_at: now}
   end
 
   defp run_due_jobs(%{enabled?: false} = state, _now), do: {:ok, state}
@@ -684,12 +711,10 @@ defmodule FermixCore.Jobs.Scheduler do
   # §5.3). A due run is also the retry; a job due only by its retry runs it,
   # unless the retry is older than the freshness window, which drops it.
   defp claim_and_start(job, now, state) do
-    window = state.run_freshness_window_seconds
-
     cond do
       expired?(job, now) -> expire_job(job.id, now, state)
-      stale?(job, now, window) -> skip_stale_job(job, now, state)
-      not due?(job, now) and stale_retry?(job, now, window) -> drop_stale_retry(job, now, state)
+      stale?(job, state) -> skip_stale_job(job, now, state)
+      not due?(job, now) and stale_retry?(job, state) -> drop_stale_retry(job, state)
       at_capacity?(state) -> {:busy, state}
       due?(job, now) -> claim_and_start_due_job(job, now, state)
       true -> claim_and_start_retry(job, now, state)
@@ -703,15 +728,13 @@ defmodule FermixCore.Jobs.Scheduler do
 
   # The stale-skip rule for a retry: one whose time is further back than the
   # window is not run, and the job's next run is the retry.
-  defp stale_retry?(_job, _now, nil), do: false
+  defp stale_retry?(%{retry_at: %DateTime{} = retry_at}, state),
+    do: too_late?(retry_at, state.watching_since, state.run_freshness_window_seconds)
 
-  defp stale_retry?(%{retry_at: %DateTime{} = retry_at}, now, window) when is_integer(window),
-    do: too_late?(retry_at, now, window)
+  defp stale_retry?(_job, _state), do: false
 
-  defp stale_retry?(_job, _now, _window), do: false
-
-  defp drop_stale_retry(job, now, state) do
-    cutoff = DateTime.add(now, -state.run_freshness_window_seconds, :second)
+  defp drop_stale_retry(job, state) do
+    cutoff = DateTime.add(state.watching_since, -state.run_freshness_window_seconds, :second)
 
     case Repo.drop_stale_job_retry(job.id, cutoff, state.repo_opts) do
       :ok ->
@@ -745,23 +768,22 @@ defmodule FermixCore.Jobs.Scheduler do
   # window is skipped and the schedule advances to the next future occurrence.
   # A one-off `once` job has no next occurrence to advance to — dropping it would
   # silently lose a one-time request — so it runs late instead, never stale.
-  defp stale?(_job, _now, nil), do: false
-  defp stale?(%{schedule_kind: "once"}, _now, _window), do: false
+  defp stale?(%{schedule_kind: "once"}, _state), do: false
 
-  defp stale?(%{next_run_at: %DateTime{} = next_run_at}, now, window) when is_integer(window) do
-    too_late?(next_run_at, now, window)
-  end
+  defp stale?(%{next_run_at: %DateTime{} = next_run_at}, state),
+    do: too_late?(next_run_at, state.watching_since, state.run_freshness_window_seconds)
 
-  defp stale?(_job, _now, _window), do: false
+  defp stale?(_job, _state), do: false
 
   # The one rule for a run the Scheduler would start on its own initiative: one
-  # meant for a time further back than the freshness window is too late. A
-  # stale due run, a stale retry and a recovered rerun (`recover_rerun_ask/3`)
-  # all read it; with no window nothing is.
-  defp too_late?(_at, _now, nil), do: false
+  # meant for a time further back than the freshness window, when the Scheduler
+  # began the watch it is on (`note_pass/2`), is too late. A stale due run, a
+  # stale retry and a recovered rerun (`recover_rerun_ask/3`) all read it; with
+  # no window nothing is.
+  defp too_late?(_at, _seen_at, nil), do: false
 
-  defp too_late?(%DateTime{} = at, now, window) when is_integer(window),
-    do: DateTime.diff(now, at, :second) > window
+  defp too_late?(%DateTime{} = at, seen_at, window) when is_integer(window),
+    do: DateTime.diff(seen_at, at, :second) > window
 
   defp skip_stale_job(job, now, state) do
     case advance_schedule(job, now) do
@@ -1398,6 +1420,7 @@ defmodule FermixCore.Jobs.Scheduler do
   defp recover_rerun_asks(%{enabled?: false} = state, _now), do: state
 
   defp recover_rerun_asks(state, now) do
+    state = note_pass(state, now)
     held = heal_run_ids(state)
 
     case Repo.job_heals_call(:unasked_reruns, state.repo_opts) do
@@ -1445,7 +1468,7 @@ defmodule FermixCore.Jobs.Scheduler do
   # heal run's own ask that takes its path, are not held to the ceiling.
   defp ask_unless_late(heal, now, state) do
     cond do
-      too_late?(heal.rerun_at, now, state.run_freshness_window_seconds) ->
+      too_late?(heal.rerun_at, state.watching_since, state.run_freshness_window_seconds) ->
         late_s = DateTime.diff(now, heal.rerun_at, :second)
         settle_recovered_rerun(heal, {:too_late, late_s}, now, state)
 
