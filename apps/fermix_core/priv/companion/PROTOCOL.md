@@ -1683,10 +1683,14 @@ daemon -> companion:  dictation_text   { dictation_id: "d1", text: "Tell Anna I'
 daemon -> companion:  dictation_ended  { dictation_id: "d1", reason: "done" }
 ```
 
-- **Starting.** `dictation_started` says the provider chosen under Voice
-  notes in Voice settings is set up, not that it has answered: the daemon
-  connects to it after that, and holds the sound that arrives meanwhile. So a
-  client records from the click and sends as it goes.
+- **Starting.** `dictation_started` says the provider chosen for dictation is
+  set up, not that it has answered: the daemon connects to it after that, and
+  holds the sound that arrives meanwhile. So a client records from the click
+  and sends as it goes.
+- **The choice.** It is **Dictate with** in the Dictation section of Voice
+  settings: a provider of dictation's own, or the same as Voice notes, which
+  is what it is until somebody chooses. A provider's key is asked for in the
+  section of the one that uses it.
 - **Words.** `dictation_text` is always the whole text, so a client replaces
   what the last one gave and never adds to it. Words not settled yet are in
   it and may change with the next. It can be empty: a guess the provider took

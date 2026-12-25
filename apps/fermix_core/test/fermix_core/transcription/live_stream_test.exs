@@ -5,6 +5,7 @@ defmodule FermixCore.Transcription.LiveStreamTest do
 
   import ExUnit.CaptureLog
 
+  alias FermixCore.Coding.Home.Dictation
   alias FermixCore.Transcription
   alias FermixCore.Transcription.Deepgram
   alias FermixCore.Transcription.DeepgramStream
@@ -130,8 +131,38 @@ defmodule FermixCore.Transcription.LiveStreamTest do
       assert Transcription.open_live(self(), backend: Local) == {:error, {:not_live, :local}}
     end
 
+    test "dictation's own choice wins over voice notes', and blank is voice notes'" do
+      keys = [openai_api_key: "a-key", deepgram_api_key: "a-key"]
+      choose([backend: "openai", dictation_backend: "deepgram"] ++ keys)
+      assert Transcription.live_backend() == {:ok, {:deepgram, Deepgram}}
+      assert {:ok, {:openai, _module}} = Transcription.active_backend()
+
+      choose([backend: "local", dictation_backend: "deepgram"] ++ keys)
+      assert Transcription.live_backend() == {:ok, {:deepgram, Deepgram}}
+
+      for blank <- ["", nil] do
+        choose([backend: "openai", dictation_backend: blank] ++ keys)
+        assert {:ok, {:openai, _module}} = Transcription.live_backend()
+      end
+    end
+
+    # The key `model` is voice notes' and an OpenAI model is refused by Deepgram.
+    test "a provider of dictation's own never gets the model of voice notes' provider" do
+      choose(
+        backend: "openai",
+        model: "gpt-4o-mini-transcribe",
+        dictation_backend: "deepgram",
+        deepgram_api_key: "a-key"
+      )
+
+      assert open(nil, api_key: nil).url =~ "model=nova-3"
+
+      choose(backend: "deepgram", model: "nova-2", deepgram_api_key: "a-key")
+      assert open(nil, api_key: nil).url =~ "model=nova-2"
+    end
+
     test "a backend nobody chose, or that Fermix does not know, is no backend" do
-      for config <- [[], [backend: "whisper-cpp"]] do
+      for config <- [[], [backend: "whisper-cpp"], [dictation_backend: "whisper-cpp"]] do
         choose(config)
         assert Transcription.live_backend() == {:error, :no_backend}
       end
@@ -157,6 +188,50 @@ defmodule FermixCore.Transcription.LiveStreamTest do
     test "every shipped backend has the name a person reads" do
       assert Enum.map(Registry.backends(), fn {name, _module} -> Registry.label(name) end) ==
                ["Deepgram", "On this device", "OpenAI", "SpaceXAI"]
+    end
+  end
+
+  # Code on Linux and on a phone dictates by a finished clip.
+  describe "a recorded dictation" do
+    test "is written by dictation's provider, on that provider's own model" do
+      choose(
+        backend: "openai",
+        model: "gpt-4o-mini-transcribe",
+        openai_api_key: "a-key",
+        dictation_backend: "deepgram",
+        deepgram_api_key: "a-key"
+      )
+
+      assert %{available: true, backend: :deepgram} = Dictation.capability([])
+      assert {"/v1/listen", query} = clip_request()
+      assert query =~ "model=nova-3"
+    end
+
+    test "follows voice notes, model and all, while dictation has no provider of its own" do
+      choose(backend: "deepgram", model: "nova-2", deepgram_api_key: "a-key")
+      assert %{available: true, backend: :deepgram} = Dictation.capability([])
+      assert {"/v1/listen", query} = clip_request()
+      assert query =~ "model=nova-2"
+    end
+
+    defp clip_request do
+      dir = FermixTestSupport.SafeRm.make_tmp_dir!("recorded-dictation")
+      on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(dir) end)
+      path = Path.join(dir, "clip.ogg")
+      File.write!(path, "OGGDATA")
+      stub = :"recorded_dictation_#{System.unique_integer([:positive])}"
+      test = self()
+
+      Req.Test.stub(stub, fn conn ->
+        send(test, {:asked, {conn.request_path, conn.query_string}})
+        heard = %{"channels" => [%{"alternatives" => [%{"transcript" => "words"}]}]}
+        Req.Test.json(conn, %{"results" => heard})
+      end)
+
+      opts = [req_options: [plug: {Req.Test, stub}]]
+      assert {:ok, "words"} = Transcription.transcribe_dictation(path, opts)
+      assert_received {:asked, request}
+      request
     end
   end
 

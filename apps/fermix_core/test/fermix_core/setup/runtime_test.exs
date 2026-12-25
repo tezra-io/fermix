@@ -1239,6 +1239,57 @@ defmodule FermixCore.Setup.RuntimeTest do
       assert {:ok, "dg-generic-flag"} = FermixTestSupport.SecretWriterStub.get(:deepgram_api_key)
     end
 
+    test "dictation's flags choose its backend and store the key under that one's slot" do
+      home = tmp_home()
+      on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(home) end)
+      prepare(home)
+      {puts, _collector} = puts_collector()
+
+      assert :ok =
+               Runtime.run(
+                 [
+                   openai_api_key: "sk-test",
+                   dictation_backend: "deepgram",
+                   dictation_api_key: "dg-dictation-flag",
+                   skip_probe: true
+                 ],
+                 puts: puts,
+                 prompt: fn _ -> "" end
+               )
+
+      assert {:ok, snapshot} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      transcription = Keyword.get(snapshot.fermix_core, :transcription, [])
+      assert transcription[:backend] == "openai"
+      assert transcription[:dictation_backend] == "deepgram"
+      assert transcription[:deepgram_api_key] == "@keyring"
+
+      assert {:ok, "dg-dictation-flag"} =
+               FermixTestSupport.SecretWriterStub.get(:deepgram_api_key)
+    end
+
+    # The file is not at fault and holds no such value yet, so the answer names
+    # the flag and what it takes, with or without a key beside it.
+    test "a provider that cannot dictate is refused by the flag's name" do
+      home = tmp_home()
+      on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(home) end)
+      prepare(home)
+      {puts, _collector} = puts_collector()
+
+      for name <- ["local", "whisper-cpp"], key <- [[], [dictation_api_key: "a-key"]] do
+        error =
+          assert_raise ArgumentError, fn ->
+            Runtime.run(
+              [openai_api_key: "sk-test", dictation_backend: name, skip_probe: true] ++ key,
+              puts: puts,
+              prompt: fn _ -> "" end
+            )
+          end
+
+        assert error.message ==
+                 "--dictation-backend takes deepgram, openai or xai; got #{inspect(name)}"
+      end
+    end
+
     test "non-interactive run with provider/model/effort writes them through ConfigStore" do
       home = tmp_home()
       on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(home) end)

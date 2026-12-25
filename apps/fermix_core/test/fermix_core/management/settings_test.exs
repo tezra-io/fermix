@@ -330,12 +330,8 @@ defmodule FermixCore.Management.SettingsTest do
     end
 
     test "meeting help distinguishes Google Meet setup from Zoom credentials" do
-      footer = row("meetings", "meetings_enabled")["footer"]
-
-      assert footer =~ "Google Meet"
-      assert footer =~ "Zoom"
-      assert footer =~ "RTMS credentials"
-      refute footer =~ "first enable"
+      assert row("meetings", "meetings_enabled")["footer"] ==
+               "Google Meet needs the notetaker and a browser, Zoom the IDs below."
     end
 
     test "a provider section reads its own block" do
@@ -576,9 +572,8 @@ defmodule FermixCore.Management.SettingsTest do
     test "the ones that can dictate are listed in the order a dictation offers them" do
       keys = [openai_api_key: "a-key", xai_api_key: "a-key", deepgram_api_key: "a-key"]
       put_transcription([backend: "openai"] ++ keys)
-      row = backend_row("transcription", "transcription_backend", pinned())
       ready = for {name, _module} <- Transcription.live_ready_backends(), do: to_string(name)
-      assert Enum.map(row["options"], & &1["value"]) == ready
+      assert option_values("dictation", "dictation_backend") == ["" | ready]
     end
 
     test "the write refuses a disabled option in the reason's own words" do
@@ -600,6 +595,91 @@ defmodule FermixCore.Management.SettingsTest do
 
       assert AnswerMap.answer("transcription", row, "local") ==
                {:error, "This setting takes one of its published values."}
+    end
+  end
+
+  describe "the dictation section" do
+    test "is one row that follows voice notes until a provider of its own is chosen" do
+      put_transcription(backend: "openai")
+
+      assert [%{"key" => "dictation_backend", "value" => "", "footer" => nil} = row] =
+               rows("dictation")
+
+      assert row["label"] == "Dictate with"
+      refute row["restart"]
+
+      assert Enum.map(row["options"], & &1["label"]) ==
+               ["Same as voice notes", "Deepgram", "OpenAI", "SpaceXAI"]
+    end
+
+    test "never offers the on-device backend, which cannot write words live" do
+      put_transcription(backend: "local", local_offered: true)
+      refute "local" in option_values("dictation", "dictation_backend")
+
+      assert row("dictation", "dictation_backend")["footer"] ==
+               "On-device transcription cannot dictate live. Choose another."
+
+      put_transcription(backend: "local", dictation_backend: "deepgram")
+      assert row("dictation", "dictation_backend")["footer"] == nil
+    end
+
+    test "asks for a key only of a provider voice notes does not use" do
+      put_transcription(backend: "openai", dictation_backend: "openai")
+      assert Enum.map(rows("dictation"), & &1["key"]) == ["dictation_backend"]
+
+      for {chosen, key} <- [
+            {"deepgram", "deepgram_api_key"},
+            {"xai", "transcription_xai_api_key"}
+          ] do
+        put_transcription(backend: "openai", dictation_backend: chosen)
+        assert Enum.map(rows("dictation"), & &1["key"]) == ["dictation_backend", key]
+        refute key in Enum.map(rows("transcription"), & &1["key"])
+      end
+    end
+
+    test "a choice is written, read back, and taken back with the blank one" do
+      put_transcription(backend: "openai", model: "whisper-1")
+
+      assert {:ok, result} =
+               Settings.apply("dictation", %{"dictation_backend" => "deepgram"})
+
+      assert result["applied"] == ["dictation_backend"]
+      assert result["side_effects"] == []
+      assert %{"value" => "deepgram"} = row("dictation", "dictation_backend")
+
+      transcription = Application.get_env(:fermix_core, :transcription)
+      assert transcription[:backend] == "openai"
+      assert transcription[:model] == "whisper-1"
+
+      assert {:ok, _result} = Settings.apply("dictation", %{"dictation_backend" => ""})
+      assert %{"value" => ""} = row("dictation", "dictation_backend")
+
+      refute Keyword.has_key?(
+               Application.get_env(:fermix_core, :transcription),
+               :dictation_backend
+             )
+    end
+  end
+
+  # The owner asked for a page no longer than it is (2026-12-25): a row's
+  # description is one line under it, whatever the page is set to. 66 characters
+  # fit in the Mac app's smallest window.
+  describe "the descriptions on the Voice page" do
+    @one_line 66
+
+    test "are one line each, under every engine and every provider" do
+      for engine <- ~w(openai_realtime openai_live xai_realtime),
+          backend <- ~w(openai xai deepgram local),
+          dictation <- ["", "openai", "xai", "deepgram"] do
+        Application.put_env(:fermix_core, :realtime, enabled: true, engine: engine)
+        put_transcription(backend: backend, dictation_backend: dictation)
+
+        for section <- ~w(realtime transcription dictation meetings accessories),
+            %{"footer" => footer, "key" => key} when is_binary(footer) <- rows(section) do
+          assert String.length(footer) <= @one_line, "#{key}: #{footer}"
+          assert Copy.violations(footer, :prose) == []
+        end
+      end
     end
   end
 
@@ -646,22 +726,15 @@ defmodule FermixCore.Management.SettingsTest do
              ]
     end
 
-    # Two vendors now speak, so the switch rows name both, and the model footer
-    # names both task engines (M70 §06).
-    test "the switch rows name both voice vendors and both task engines" do
+    # The model's own names say who speaks and who answers (`option["label"]`),
+    # so what is left to say is what the two task engines cost by (M70 §06).
+    test "the model row says which engines bill by the minute" do
       Application.put_env(:fermix_core, :realtime, enabled: true)
 
-      assert %{
-               "footer" =>
-                 "Lets the companion talk with you using OpenAI or SpaceXAI voice models."
-             } =
-               row("realtime", "realtime_enabled")
+      assert %{"footer" => nil} = row("realtime", "realtime_enabled")
 
-      assert %{
-               "footer" =>
-                 "Live and Grok hand tools, memory and reasoning to your Fermix agent " <>
-                   "and bill by the minute."
-             } = row("realtime", "realtime_model")
+      assert %{"footer" => "Live and Grok bill by the minute."} =
+               row("realtime", "realtime_model")
     end
 
     test "the Live engine publishes Live's voices and no reasoning effort row" do
@@ -785,10 +858,7 @@ defmodule FermixCore.Management.SettingsTest do
         assert %{
                  "kind" => "toggle",
                  "label" => "Share a camera",
-                 "footer" =>
-                   "Lets a call from the phone or the Mac show your Fermix agent what a " <>
-                     "camera sees, once you turn the camera on in the call. " <>
-                     "The voice itself cannot see, and no picture is kept.",
+                 "footer" => "Only while it is on in a call. No picture is kept.",
                  "value" => true,
                  "read_only" => false
                } = row("realtime", "realtime_camera_share")
@@ -796,10 +866,7 @@ defmodule FermixCore.Management.SettingsTest do
         assert %{
                  "kind" => "toggle",
                  "label" => "Share the Mac's screen",
-                 "footer" =>
-                   "Lets a call from the Mac show your Fermix agent your screen, " <>
-                     "once you share it in the call. " <>
-                     "The voice itself cannot see, and no picture is kept.",
+                 "footer" => "Only while you share it in a call. No picture is kept.",
                  "value" => true,
                  "read_only" => false
                } = row("realtime", "realtime_screen_share")
@@ -850,9 +917,7 @@ defmodule FermixCore.Management.SettingsTest do
       assert %{
                "kind" => "toggle",
                "label" => "Share the Mac's screen",
-               "footer" =>
-                 "Lets the voice watch your screen during a call when you ask it to. " <>
-                   "It needs computer use.",
+               "footer" => "Only when you ask for it in a call. It needs computer use.",
                "value" => true,
                "read_only" => false
              } = row("realtime", "realtime_screen_share")
@@ -891,7 +956,7 @@ defmodule FermixCore.Management.SettingsTest do
       assert %{
                "read_only" => true,
                "value" => "OpenAI · gpt-5.4",
-               "footer" => "Grok speaks; your primary provider answers. Change it in Providers."
+               "footer" => "Grok speaks and this answers. Change it in Providers."
              } = row("realtime", "realtime_backend")
 
       assert %{"value" => "chat"} = row("realtime", "realtime_conversation")
@@ -899,9 +964,7 @@ defmodule FermixCore.Management.SettingsTest do
       assert %{
                "kind" => "secret",
                "label" => "SpaceXAI key",
-               "footer" =>
-                 "The same key the SpaceXAI provider uses. " <>
-                   "A SpaceXAI sign-in does not authorize voice.",
+               "footer" => "The key the SpaceXAI provider uses. A sign-in is not enough.",
                "present" => false
              } = row("realtime", "xai_api_key")
 
@@ -913,7 +976,7 @@ defmodule FermixCore.Management.SettingsTest do
     test "the Live backend row keeps naming Live as the engine that speaks" do
       Application.put_env(:fermix_core, :realtime, enabled: true, engine: "openai_live")
 
-      assert %{"footer" => "Live speaks; your primary provider answers. Change it in Providers."} =
+      assert %{"footer" => "Live speaks and this answers. Change it in Providers."} =
                row("realtime", "realtime_backend")
     end
   end

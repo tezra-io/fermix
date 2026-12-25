@@ -4007,6 +4007,18 @@
       "field": "rows:realtime_max_cost_cents",
       "kind": "draft_only",
       "why": "The limit on what one call may cost is gone (M126): a call's length is its one limit, and what it cost is still counted. The app draws the rows it is sent, so the row leaves the pane with no Swift work."
+    },
+    {
+      "method": "settings.get:dictation",
+      "field": "rows:deepgram_api_key",
+      "kind": "engine_only",
+      "why": "M126: a key row, for a provider dictation uses and voice notes does not. The draft predates the section; it is an ordinary secret row."
+    },
+    {
+      "method": "settings.get:dictation",
+      "field": "rows:dictation_backend",
+      "kind": "engine_only",
+      "why": "M126: dictation has a provider of its own, or follows voice notes, so it is a section of its own after Voice notes. The draft predates it; it is an ordinary choice row the pane renders through the descriptor form."
     }
   ]
 }

@@ -31,7 +31,7 @@ defmodule FermixCore.Coding.Home.Dictation do
   defp backend(opts) do
     configured =
       case Keyword.fetch(opts, :backend) do
-        :error -> Transcription.active_backend()
+        :error -> Transcription.dictation_backend()
         {:ok, module} -> {:ok, {:custom, module}}
       end
 
@@ -180,7 +180,7 @@ defmodule FermixCore.Coding.Home.Dictation do
       opts =
         Keyword.merge(s.opts, agent: "code_dictation", session_id: "dictation_" <> Protocol.id())
 
-      result = Transcription.transcribe(s.path, opts)
+      result = Transcription.transcribe_dictation(s.path, opts)
       with :ok <- access(s.s, s.request), do: text(result, s.request)
     end
   end

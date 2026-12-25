@@ -10,12 +10,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Dictate into the message box and watch the words arrive.** The engine
   side of live dictation: an app sends what you say as you say it and gets the
-  words back while you speak, corrected as they settle. It writes with the
-  provider chosen under Voice notes in Voice settings: OpenAI (its
+  words back while you speak, corrected as they settle. **Dictate with**, in a
+  Dictation section of its own under Voice in Settings, says which provider
+  writes: the same as Voice notes until you choose OpenAI (its
   `gpt-live-transcribe`, whatever model voice notes use), SpaceXAI or
   Deepgram. When that provider has no key, or cannot do this (on-device
   transcription), the app is told so at once, and told of another provider
-  that has a key; Fermix never switches by itself. Ten minutes at most.
+  that has a key; Fermix never switches by itself. Ten minutes at most. The
+  clip Code records on Linux and on a phone goes to the same provider.
   What you say and what is written stay out of the logs and the traces. Voice
   notes and meetings keep their models and what they cost. It is companion
   protocol 9 and needs an app that speaks it; apps on 7 and 8 are served as
@@ -90,6 +92,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Settings and in browser setup, the switch under **This computer**, and every
   message about a run or a session. Only the words change. Your approval,
   sign-ins, `config.toml` keys and commands stay as they are.
+- **Shorter descriptions under Voice.** Each row of the Voice settings now has
+  one line under it at most, and none where its name already says it.
 - **A voice call has one limit, its length.** **Stop a conversation at**, the
   limit on what one call may cost, is gone from the Voice settings, browser
   setup and `fermix setup` (`--realtime-max-cost-cents`), with the two

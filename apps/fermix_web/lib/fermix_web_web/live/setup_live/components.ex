@@ -2204,11 +2204,60 @@ defmodule FermixWebWeb.SetupLive.Components do
           </div>
         </div>
 
+        <.dictation_fields form={@transcription_form} />
+
         <.form_actions active_tab={@active_tab} tabs={@tabs} save_label="Save transcription" />
       </form>
     </div>
     """
   end
+
+  attr :form, :map, required: true
+
+  # Dictation follows voice notes until a provider of its own is chosen. Its key
+  # is asked for only then: voice notes' own is above.
+  defp dictation_fields(assigns) do
+    ~H"""
+    <div class="max-w-xl space-y-4">
+      <label class="form-control w-full">
+        <span class="label pb-1 text-sm font-medium">Dictate with</span>
+        <select
+          name="transcription_form[dictation_backend]"
+          class="select select-bordered w-full bg-base-100"
+        >
+          <option
+            :for={{value, label} <- @form.dictation_options}
+            value={value}
+            selected={value == @form.dictation_backend}
+          >
+            {label}
+          </option>
+        </select>
+        <span
+          :if={@form.dictation_backend == "" and @form.backend == :local}
+          class="label pt-1 text-xs text-base-content/60"
+        >
+          On-device transcription cannot dictate live. Choose another.
+        </span>
+      </label>
+      <.secret_input
+        :if={@form.dictation_backend not in ["", Atom.to_string(@form.backend)]}
+        label={dictation_key_label(@form)}
+        name="transcription_form[dictation_api_key]"
+        set={dictation_key_set?(@form)}
+      />
+    </div>
+    """
+  end
+
+  defp dictation_key_label(form) do
+    {_value, provider} = List.keyfind(form.dictation_options, form.dictation_backend, 0)
+    "#{provider} API key"
+  end
+
+  defp dictation_key_set?(%{dictation_backend: "openai"} = form), do: form.openai_api_key_set
+  defp dictation_key_set?(%{dictation_backend: "xai"} = form), do: form.xai_api_key_set
+  defp dictation_key_set?(%{dictation_backend: "deepgram"} = form), do: form.deepgram_api_key_set
 
   attr :open?, :boolean, required: true
   attr :meetings_form, :map, required: true

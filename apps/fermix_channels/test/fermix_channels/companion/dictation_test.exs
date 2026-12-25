@@ -167,18 +167,18 @@ defmodule FermixChannels.Companion.DictationTest do
            "Dictation uses OpenAI, and it has no key yet. Add one in Voice settings."},
           {"no key, and SpaceXAI has one", :openai, [xai_api_key: "k"], "not_configured",
            "Dictation uses OpenAI, and it has no key yet. Add one in Voice settings, " <>
-             "or choose SpaceXAI there, which has a key."},
+             "or choose SpaceXAI there under Dictation, which has a key."},
           {"cannot go live, and no other has a key", :local, [], "not_live",
            "On-device transcription cannot dictate live. " <>
-             "Choose another provider in Voice settings."},
+             "Choose another provider under Dictation in Voice settings."},
           {"cannot go live, and SpaceXAI has a key", :local, [xai_api_key: "k"], "not_live",
            "On-device transcription cannot dictate live. " <>
-             "Choose SpaceXAI in Voice settings, which has a key."},
+             "Choose SpaceXAI, which has a key, under Dictation in Voice settings."},
           {"none chosen, and none has a key", nil, [], "not_configured",
-           "Dictation has no provider yet. Choose one in Voice settings."},
+           "Dictation has no provider yet. Choose one under Dictation in Voice settings."},
           {"none chosen, and SpaceXAI has a key", nil, [xai_api_key: "k"], "not_configured",
            "Dictation has no provider yet. " <>
-             "Choose SpaceXAI in Voice settings, which has a key."}
+             "Choose SpaceXAI, which has a key, under Dictation in Voice settings."}
         ] do
       test title do
         choose(unquote(chosen), unquote(keys))
@@ -202,13 +202,26 @@ defmodule FermixChannels.Companion.DictationTest do
     test "the key SpaceXAI has for the chat is one it can dictate with" do
       Application.put_env(:fermix_core, :providers, xai: [api_key: "k"])
       dictation = start([])
-      assert ended(dictation)["message"] =~ "or choose SpaceXAI there, which has a key."
+      assert ended(dictation)["message"] =~ "or choose SpaceXAI there under Dictation"
+    end
+
+    # The choice under Dictation is the one that counts, for the provider that
+    # writes and for the one a refusal names.
+    test "is the one chosen under Dictation, not voice notes'" do
+      choose(:openai, openai_api_key: "k", dictation_backend: "deepgram")
+      dictation = start([])
+      assert ended(dictation)["message"] =~ "Dictation uses Deepgram, and it has no key yet."
+
+      choose(:local, dictation_backend: "deepgram", deepgram_api_key: "k")
+      dictation = start(stream: [socket_mod: VendorSocket])
+      assert_receive {:companion_dictation, ^dictation, started}, @arrival_ms
+      assert %{"t" => "dictation_started", "provider" => "Deepgram"} = started
     end
 
     test "of several with a key, the first as Voice settings lists them is offered" do
       choose(:local, xai_api_key: "k", openai_api_key: "k", deepgram_api_key: "k")
       dictation = start([])
-      assert ended(dictation)["message"] =~ "Choose Deepgram in Voice settings"
+      assert ended(dictation)["message"] =~ "Choose Deepgram, which has a key, under Dictation"
     end
   end
 
@@ -266,10 +279,10 @@ defmodule FermixChannels.Companion.DictationTest do
       for {code, message} <- [
             {"insufficient_quota",
              "OpenAI says this account is out of credit or at its spending limit. " <>
-               "Check it with OpenAI, or choose another provider in Voice settings."},
+               "Check it with OpenAI, or choose another provider under Dictation in Voice settings."},
             {"model_not_found",
              "This OpenAI key cannot use the model dictation needs. " <>
-               "Check it with OpenAI, or choose another provider in Voice settings."}
+               "Check it with OpenAI, or choose another provider under Dictation in Voice settings."}
           ] do
         {dictation, line} = running()
         VendorSocket.says(line, %{type: "error", error: %{code: code, message: "vendor"}})

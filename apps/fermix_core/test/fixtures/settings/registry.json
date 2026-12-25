@@ -1,5 +1,5 @@
 {
-  "generation": 3,
+  "generation": 4,
   "files": {
     "config.toml": {
       "fermix_channels.acp": [
@@ -386,6 +386,7 @@
       "fermix_core.transcription": [
         "backend",
         "deepgram_api_key",
+        "dictation_backend",
         "local_offered",
         "max_file_mb",
         "model",

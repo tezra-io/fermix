@@ -42,6 +42,8 @@ defmodule Fermix.CLI.Setup do
     transcription_backend: :string,
     transcription_model: :string,
     transcription_api_key: :string,
+    dictation_backend: :string,
+    dictation_api_key: :string,
     telegram_bot_token: :string,
     telegram_owner_user_id: :string,
     whatsapp_access_token: :string,

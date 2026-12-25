@@ -576,7 +576,10 @@ defmodule FermixWebWeb.SetupLive do
     if is_binary(refusal) do
       {:noreply, flash_error(socket, refusal)}
     else
-      selected = update_transcription_selection(form, backend, Map.get(params, "model"))
+      selected =
+        form
+        |> update_transcription_selection(backend, Map.get(params, "model"))
+        |> put_dictation_selection(params["dictation_backend"])
 
       {:noreply,
        socket
@@ -603,6 +606,8 @@ defmodule FermixWebWeb.SetupLive do
         |> maybe_put_string(:transcription_backend, params["backend"])
         |> maybe_put_string(:transcription_model, params["model"])
         |> maybe_put_string(:transcription_api_key, params["api_key"])
+        |> put_dictation_backend(params)
+        |> maybe_put_string(:dictation_api_key, params["dictation_api_key"])
 
       # Backends read [fermix_core.transcription] per call, so no daemon restart.
       {:noreply, save_answers(socket, answers, "Transcription saved.", Map.get(root, "__nav"))}
@@ -2369,6 +2374,8 @@ defmodule FermixWebWeb.SetupLive do
       backend: backend,
       model_options: options,
       model: transcription_model_for_options(Keyword.get(transcription, :model), options),
+      dictation_backend: safe_string(Keyword.get(transcription, :dictation_backend)),
+      dictation_options: dictation_options(),
       local_offer: LocalTranscription.offer(transcription, Atom.to_string(backend), local_opts),
       local_state: LocalTranscription.configured?(local_opts),
       openai_api_key_set: secret_set?(transcription, :openai_api_key),
@@ -2376,6 +2383,25 @@ defmodule FermixWebWeb.SetupLive do
       deepgram_api_key_set: secret_set?(transcription, :deepgram_api_key)
     }
   end
+
+  # What a person may dictate with: voice notes' backend, or one of its own that
+  # writes words as they are spoken.
+  defp dictation_options do
+    live = for {name, _module} <- TranscriptionRegistry.live_backends(), do: Atom.to_string(name)
+    [{"", "Same as voice notes"} | Enum.map(live, &{&1, TranscriptionRegistry.label(&1)})]
+  end
+
+  defp put_dictation_selection(form, chosen) do
+    if List.keymember?(form.dictation_options, chosen, 0),
+      do: %{form | dictation_backend: chosen},
+      else: form
+  end
+
+  # A blank is a choice here, "the same as voice notes", so it is written too.
+  defp put_dictation_backend(answers, %{"dictation_backend" => chosen}) when is_binary(chosen),
+    do: [{:dictation_backend, chosen} | answers]
+
+  defp put_dictation_backend(answers, _params), do: answers
 
   # A backend switch resets the model to the new backend's default (the prior
   # backend's model is invalid on a single shared `model` key); a same-backend

@@ -35,9 +35,7 @@ defmodule FermixCore.Management.Settings.Accessories do
 
     [
       Row.new("accessories_enabled", :toggle, "Allow a StackChan connection",
-        footer:
-          "Talk through your robot's microphone and speaker. Your voice model and call " <>
-            "limits stay the same.",
+        footer: "Talk through your robot's microphone and speaker.",
         value: Source.boolean(block, :enabled, false),
         restart: Row.restart?([:channels, :accessories, :enabled])
       )

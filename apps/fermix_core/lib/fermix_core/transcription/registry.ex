@@ -64,6 +64,12 @@ defmodule FermixCore.Transcription.Registry do
     @backends |> Map.values() |> Enum.sort_by(&elem(&1, 0))
   end
 
+  @doc "The shipped backends that can write words as they are spoken, in name order."
+  @spec live_backends() :: [{atom(), module()}]
+  def live_backends do
+    Enum.filter(backends(), fn {_name, module} -> module.capabilities().live? end)
+  end
+
   @doc "What a person reads for a shipped `backend`. An unknown one raises."
   @spec label(String.t() | atom()) :: String.t()
   def label(backend), do: Map.fetch!(@labels, normalize(backend))
@@ -77,6 +83,19 @@ defmodule FermixCore.Transcription.Registry do
     with {:ok, name} <- configured_backend(config),
          {:ok, resolved} <- backend_module(name) do
       {:ok, resolved}
+    end
+  end
+
+  @doc """
+  Resolves the backend dictation uses from the same config: the one chosen
+  for it, `dictation_backend`, and while that is blank the active one, which is
+  voice notes'.
+  """
+  @spec dictation_backend(keyword()) :: {:ok, {atom(), module()}} | {:error, String.t()}
+  def dictation_backend(config) when is_list(config) do
+    case normalize(Keyword.get(config, :dictation_backend)) do
+      blank when blank in [nil, ""] -> active_backend(config)
+      name -> backend_module(name)
     end
   end
 

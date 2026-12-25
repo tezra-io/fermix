@@ -1842,8 +1842,9 @@ defmodule FermixCore.Realtime.SessionServer do
 
   # `cached` rides alongside the totals because the split is what the session's own
   # cost accounting turns on, and it was NOT recoverable after the fact: a call's
-  # cost could not be audited from its trace, only re-derived by arithmetic. A cached token costs a tenth of an uncached one, and a Realtime call
-  # re-sends its whole preamble every response, so this is most of the bill.
+  # cost could not be audited from its trace, only re-derived by arithmetic. A
+  # cached token costs a tenth of an uncached one, and a Realtime call re-sends its
+  # whole preamble every response, so this is most of the bill.
   defp tokens_from_usage(usage) do
     prompt = non_neg_int(Map.get(usage, "input_tokens"))
     completion = non_neg_int(Map.get(usage, "output_tokens"))

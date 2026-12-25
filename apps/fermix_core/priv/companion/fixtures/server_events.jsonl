@@ -110,7 +110,7 @@
 {"type":"dictation_text","dictation_id":"d-mac-1","text":"Tell Anna I’m running ten minutes late."}
 {"type":"dictation_ended","dictation_id":"d-mac-1","reason":"done"}
 {"type":"dictation_ended","dictation_id":"d-mac-3","reason":"not_configured","message":"Dictation uses OpenAI, and it has no key yet. Add one in Voice settings.","action":"voice_settings"}
-{"type":"dictation_ended","dictation_id":"d-mac-4","reason":"not_live","message":"On-device transcription cannot dictate live. Choose another provider in Voice settings.","action":"voice_settings"}
+{"type":"dictation_ended","dictation_id":"d-mac-4","reason":"not_live","message":"On-device transcription cannot dictate live. Choose another provider under Dictation in Voice settings.","action":"voice_settings"}
 {"type":"dictation_ended","dictation_id":"d-mac-5","reason":"provider_refused","message":"OpenAI did not accept the API key. Check it in Voice settings.","action":"voice_settings"}
 {"type":"dictation_ended","dictation_id":"d-mac-6","reason":"provider_unreachable","message":"Fermix could not reach OpenAI. Check the internet connection and try again."}
 {"type":"dictation_ended","dictation_id":"d-mac-7","reason":"limit","message":"Dictation stops after 10 minutes. What you said is in the message."}

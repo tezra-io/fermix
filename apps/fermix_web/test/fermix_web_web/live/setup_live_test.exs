@@ -2267,6 +2267,41 @@ defmodule FermixWebWeb.SetupLiveTest do
       assert {:ok, "dg-live-test"} = FermixTestSupport.SecretWriterStub.get(:deepgram_api_key)
     end
 
+    test "Dictation follows voice notes until a provider of its own is chosen", %{
+      conn: conn,
+      tmp_home: tmp_home
+    } do
+      {:ok, view, _html} = live(conn, "/setup")
+      view |> element("button[phx-value-tab=\"transcription\"]") |> render_click()
+      form = "form[phx-submit=\"save_transcription\"]"
+      key = ~s(input[name="transcription_form[dictation_api_key]"])
+      saved = fn -> File.read!(Path.join(tmp_home, "config.toml")) end
+
+      assert has_element?(view, "option[selected]", "Same as voice notes")
+      refute has_element?(view, key)
+
+      # Voice notes' own provider needs no second key.
+      view |> form(form, transcription_form: %{dictation_backend: "openai"}) |> render_change()
+      refute has_element?(view, key)
+
+      view |> form(form, transcription_form: %{dictation_backend: "deepgram"}) |> render_change()
+      assert has_element?(view, key)
+
+      view
+      |> form(form,
+        transcription_form: %{dictation_backend: "deepgram", dictation_api_key: "dg-dictation"}
+      )
+      |> render_submit()
+
+      assert saved.() =~ ~s(dictation_backend = "deepgram")
+      assert saved.() =~ ~s(\nbackend = "openai")
+      refute saved.() =~ "dg-dictation"
+      assert {:ok, "dg-dictation"} = FermixTestSupport.SecretWriterStub.get(:deepgram_api_key)
+
+      view |> form(form, transcription_form: %{dictation_backend: ""}) |> render_submit()
+      refute saved.() =~ "dictation_backend"
+    end
+
     test "openai and xai each expose a transcription key field; xai stays modelless",
          %{conn: conn} do
       {:ok, view, _html} = live(conn, "/setup")

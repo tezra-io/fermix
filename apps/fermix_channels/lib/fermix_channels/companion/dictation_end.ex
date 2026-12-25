@@ -4,9 +4,11 @@ defmodule FermixChannels.Companion.DictationEnd do
   it is over, as one of the protocol's reasons, and the sentence a person reads
   for it.
 
-  A sentence names a provider as Voice settings does. When the chosen one
-  cannot dictate and another has a key, the sentence offers that one; nothing
-  is switched. Pure: no process, no settings read.
+  A sentence names a provider as Voice settings does, and one that asks for
+  another names the section it is chosen in, Dictation, since Voice notes has a
+  choice of its own. When the chosen one cannot dictate and another has a key,
+  the sentence offers that one; nothing is switched. Pure: no process, no
+  settings read.
   """
 
   alias FermixCore.Companion.Protocol
@@ -65,7 +67,7 @@ defmodule FermixChannels.Companion.DictationEnd do
     do:
       {"not_configured",
        "Dictation uses #{provider}, and it has no key yet. Add one in Voice settings, " <>
-         "or choose #{other} there, which has a key."}
+         "or choose #{other} there under Dictation, which has a key."}
 
   defp said({:not_live, other}),
     do:
@@ -80,13 +82,13 @@ defmodule FermixChannels.Companion.DictationEnd do
     do:
       {"provider_refused",
        "#{provider} says this account is out of credit or at its spending limit. " <>
-         "Check it with #{provider}, or choose another provider in Voice settings."}
+         "Check it with #{provider}, or choose another provider under Dictation in Voice settings."}
 
   defp said({:no_access, provider}),
     do:
       {"provider_refused",
        "This #{provider} key cannot use the model dictation needs. " <>
-         "Check it with #{provider}, or choose another provider in Voice settings."}
+         "Check it with #{provider}, or choose another provider under Dictation in Voice settings."}
 
   defp said({:unreachable, provider}),
     do:
@@ -120,6 +122,8 @@ defmodule FermixChannels.Companion.DictationEnd do
   defp said(:crashed), do: {"failed", "Dictation stopped unexpectedly. Try again."}
   defp said({:device_role, sentence}), do: {"failed", sentence}
 
-  defp choose(nil, what), do: "Choose #{what} in Voice settings."
-  defp choose(other, _what), do: "Choose #{other} in Voice settings, which has a key."
+  defp choose(nil, what), do: "Choose #{what} under Dictation in Voice settings."
+
+  defp choose(other, _what),
+    do: "Choose #{other}, which has a key, under Dictation in Voice settings."
 end

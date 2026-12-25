@@ -1725,7 +1725,7 @@ defmodule FermixCore.Realtime.SessionServerTest do
     end
 
     # RT-2's freeze. The stale death armed a reconnect timer; the new socket's
-    # session.updated, still on its way, then ran start_timers -> cancel_timers and
+    # session.updated, still on its way, then ran start_timers and
     # disarmed it. No socket and no timer: the next audio chunk ended the call.
     test "a closed socket's late exit cannot leave the call with no socket and no timer" do
       configure_sockets([:ok, :update_fails, :ok, :ok])

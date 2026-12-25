@@ -2006,7 +2006,9 @@ Callers are channel voice notes, meetings and live dictation. A live stream
 (`open_live/2`) is a path of its own beside `open_stream/2`: it also sends words
 that are not settled yet, which `LiveText` composes, and only a backend that
 declares `live?` has one (`OpenAILive`; `XAIStream` and `DeepgramStream` with
-interim results; `local` has none).
+interim results; `local` has none). Dictation's backend is
+`dictation_backend`, or voice notes' while that is unset
+(`Registry.dictation_backend/1`).
 
 `Meetings.join/2` checks, in order, that meetings are enabled, the turn is an
 attended owner turn, the URL is valid, the capture lane is installed, and no

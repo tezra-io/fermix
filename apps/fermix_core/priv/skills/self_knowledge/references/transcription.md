@@ -28,12 +28,12 @@ A voice note is one round trip. A meeting is a live stream of 16 kHz mono s16le 
 
 ## Live dictation
 
-An app that offers it writes into its message box while the owner speaks; nothing is sent until they send the message, and nothing is stored. It uses the backend chosen under **Voice notes** (Settings > Voice): `openai` through `gpt-live-transcribe` whatever **Model** says, `xai`, or `deepgram`. `local` cannot dictate live. No agent tool starts it. One dictation runs per app connection, ten minutes at most, and it ends after 15 seconds with no sound arriving. The words and the sound are in no log or trace.
+An app that offers it writes into its message box while the owner speaks; nothing is sent until they send the message, and nothing is stored. It uses the provider chosen in **Dictate with** (Settings > Voice, section **Dictation**, right after **Voice notes**; browser setup's **Voice notes** tab; `fermix setup --dictation-backend`, `--dictation-api-key`; config `[fermix_core.transcription] dictation_backend`): `openai` through `gpt-live-transcribe` whatever **Model** says, `xai`, or `deepgram`. Unset, which the row shows as **Same as voice notes**, it uses the backend above. `local` cannot dictate live, so with on-device voice notes dictation needs a choice of its own. The recorded clip Code takes on Linux and on a phone goes to the same provider, and there `local` works. A key row shows there only for a provider voice notes does not use. There is no model to pick: a provider of its own dictates with that provider's default. No agent tool starts it. One dictation runs per app connection, ten minutes at most, and it ends after 15 seconds with no sound arriving. The words and the sound are in no log or trace.
 
 | The app says | Fix |
 |---|---|
-| Dictation uses a provider that has no key yet | add that provider's key in the same section, or choose another there; when one already has a key the sentence names it, and Fermix never switches by itself |
-| On-device transcription cannot dictate live | choose a hosted provider in **Transcribe with** |
+| Dictation uses a provider that has no key yet | add that provider's key under **Dictation**, or under **Voice notes** when dictation follows it, or choose another in **Dictate with**; when one already has a key the sentence names it, and Fermix never switches by itself |
+| On-device transcription cannot dictate live | choose a provider in **Dictate with** |
 | The provider did not accept the API key | replace the key |
 | Fermix could not reach the provider, or lost the connection | check the internet connection and try again; the words already written stay |
 | Dictation cannot go through the network proxy | add the provider's host to `proxy_bypass` (detail: `config`) |

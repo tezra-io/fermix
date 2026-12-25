@@ -89,6 +89,8 @@ defmodule FermixCore.Setup.Wizard do
           | {:transcription_backend, atom() | String.t()}
           | {:transcription_model, String.t()}
           | {:transcription_api_key, String.t()}
+          | {:dictation_backend, String.t()}
+          | {:dictation_api_key, String.t()}
           | {:telegram_bot_token, String.t()}
           | {:telegram_owner_user_id, String.t()}
           | {:whatsapp_access_token, String.t()}
@@ -856,6 +858,7 @@ defmodule FermixCore.Setup.Wizard do
       |> put_place_search_config(answers)
       |> put_image_config(answers)
       |> put_transcription_config(answers)
+      |> put_dictation_config(answers)
       |> put_telegram_bot_token(Keyword.get(answers, :telegram_bot_token))
       |> put_whatsapp_config(answers)
       |> put_discord_config(answers)
@@ -2503,6 +2506,58 @@ defmodule FermixCore.Setup.Wizard do
             "backend) to know which key slot to set; got #{inspect(other)}"
   end
 
+  # The backend dictation uses, in the same table. A blank one is a choice, "the
+  # same as voice notes", so it deletes the key. Any other is checked here, where
+  # the answer can name the flag: the normalizer's names a config.toml that holds
+  # no such value yet.
+  defp put_dictation_config(snapshot, answers) do
+    snapshot
+    |> put_dictation_backend(Keyword.get(answers, :dictation_backend))
+    |> put_dictation_api_key(Keyword.get(answers, :dictation_api_key))
+  end
+
+  defp put_dictation_backend(snapshot, nil), do: snapshot
+
+  defp put_dictation_backend(snapshot, backend) do
+    case backend |> String.trim() |> String.downcase() do
+      "" -> delete_transcription_key(snapshot, :dictation_backend)
+      name -> update_transcription_config(snapshot, dictation_backend: live_backend_name!(name))
+    end
+  end
+
+  defp live_backend_name!(name) do
+    live = for {backend, _module} <- TranscriptionRegistry.live_backends(), do: to_string(backend)
+
+    if name in live do
+      name
+    else
+      {others, [last]} = Enum.split(live, -1)
+
+      raise ArgumentError,
+            "--dictation-backend takes #{Enum.join(others, ", ")} or #{last}; got #{inspect(name)}"
+    end
+  end
+
+  defp put_dictation_api_key(snapshot, blank) when blank in [nil, ""], do: snapshot
+
+  defp put_dictation_api_key(snapshot, value) do
+    {config_key, secret_key} =
+      snapshot
+      |> transcription_config()
+      |> Keyword.get(:dictation_backend)
+      |> dictation_key_slot()
+
+    update_transcription_config(snapshot, [{config_key, secret_snapshot_value(secret_key, value)}])
+  end
+
+  defp dictation_key_slot(nil) do
+    raise ArgumentError,
+          "--dictation-api-key needs a --dictation-backend (or an already-configured one) " <>
+            "to know which key slot to set"
+  end
+
+  defp dictation_key_slot(backend), do: transcription_key_slot(backend)
+
   # A switch to the modelless xai backend (`:drop`) actively deletes any stale
   # `model` key from the snapshot before merging, so config.toml never carries an
   # OpenAI-shaped model alongside `backend = "xai"`. Every other case only merges
@@ -2510,7 +2565,7 @@ defmodule FermixCore.Setup.Wizard do
   # operator-pinned model).
   defp commit_transcription_config(snapshot, values, :drop) do
     snapshot
-    |> drop_transcription_model()
+    |> delete_transcription_key(:model)
     |> maybe_update_transcription_config(values)
   end
 
@@ -2525,9 +2580,9 @@ defmodule FermixCore.Setup.Wizard do
   defp nilify_drop(:drop), do: nil
   defp nilify_drop(model), do: model
 
-  defp drop_transcription_model(snapshot) do
+  defp delete_transcription_key(snapshot, key) do
     fermix_core = Map.get(snapshot, :fermix_core, [])
-    transcription = fermix_core |> Keyword.get(:transcription, []) |> Keyword.delete(:model)
+    transcription = snapshot |> transcription_config() |> Keyword.delete(key)
     Map.put(snapshot, :fermix_core, Keyword.put(fermix_core, :transcription, transcription))
   end
 
@@ -2589,20 +2644,16 @@ defmodule FermixCore.Setup.Wizard do
     end
   end
 
-  defp current_transcription_backend(snapshot) do
-    snapshot
-    |> Map.get(:fermix_core, [])
-    |> Keyword.get(:transcription, [])
-    |> Keyword.get(:backend)
-  end
+  defp current_transcription_backend(snapshot),
+    do: snapshot |> transcription_config() |> Keyword.get(:backend)
+
+  defp transcription_config(snapshot),
+    do: snapshot |> Map.get(:fermix_core, []) |> Keyword.get(:transcription, [])
 
   defp update_transcription_config(snapshot, values) do
     fermix_core = Map.get(snapshot, :fermix_core, [])
 
-    transcription =
-      fermix_core
-      |> Keyword.get(:transcription, [])
-      |> Keyword.merge(values)
+    transcription = snapshot |> transcription_config() |> Keyword.merge(values)
 
     Map.put(snapshot, :fermix_core, Keyword.put(fermix_core, :transcription, transcription))
   end

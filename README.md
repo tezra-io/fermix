@@ -137,7 +137,7 @@ max_file_mb = 20
 
 `backend` is `openai`, `xai`, or `deepgram`. `model` defaults to `gpt-4o-mini-transcribe`; Deepgram uses `nova-3`, and SpaceXAI's native STT is modelless, so it takes no model. Each backend reads its own optional key slot — `openai_api_key`, `xai_api_key`, `deepgram_api_key` — and OpenAI and SpaceXAI fall through to the matching chat-provider key when the slot is unset. Deepgram always requires its own key, and SpaceXAI STT requires an API key even when the `xai` chat provider is on OAuth. `max_file_mb` (default 20) bounds the audio Fermix will accept.
 
-Set it from the web setup **Voice notes** tab, or with `fermix setup --transcription-backend/--transcription-model/--transcription-api-key`. `fermix doctor` reports a `transcription` row.
+Set it from the web setup **Voice notes** tab, or with `fermix setup --transcription-backend/--transcription-model/--transcription-api-key`. Dictation into an app's message box uses the same backend unless `dictation_backend` (`openai`, `xai` or `deepgram`; `--dictation-backend`, `--dictation-api-key`) names another. `fermix doctor` reports a `transcription` row.
 
 ### Environment variables
 

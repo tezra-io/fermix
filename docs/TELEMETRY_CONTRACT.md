@@ -369,8 +369,9 @@ tool's own name on the session of the turn that made it
 (`harness_code_<turn_id>`), with neither its arguments nor its answer, even
 with content capture enabled.
 
-Code dictation uses the configured file transcription service with agent
-`code_dictation` and its own session ID, `dictation_<id>`. Keep provider, status and timing,
+Code dictation sends one recorded file to dictation's provider
+(`FermixCore.Transcription.transcribe_dictation/2`), with agent `code_dictation`
+and its own session ID, `dictation_<id>`. Keep provider, status and timing,
 withhold all content and replace a raw error with a safe category before
 logging. No transcript becomes a chat row or coding prompt automatically.
 

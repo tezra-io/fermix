@@ -72,8 +72,10 @@ defmodule FermixCore.Setup.SettingsGeneration do
   # 1: the first floor-aware release. 2: Code (M61) adds `code_briefs` to
   # `[fermix_core.harness]` and `coding` to `[fermix_core.computer]`. 3:
   # `keep_all` in `[fermix_core.trace_retention]` and
-  # `window_planner` in `[fermix_core.computer_use]`.
-  @generation 3
+  # `window_planner` in `[fermix_core.computer_use]`. 4: `dictation_backend` in
+  # `[fermix_core.transcription]`, which needs no requirement: no release that
+  # can dictate is without it.
+  @generation 4
   @stamp_table ["fermix_core", "settings"]
   @stamp_section Enum.join(@stamp_table, ".")
   @stamp_key "generation"

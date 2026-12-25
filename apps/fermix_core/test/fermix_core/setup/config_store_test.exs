@@ -1697,6 +1697,7 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       fermix_core: [
         transcription: [
           backend: "deepgram",
+          dictation_backend: "xai",
           model: "nova-3",
           openai_api_key: "@keyring",
           xai_api_key: "@keyring",
@@ -1713,7 +1714,8 @@ defmodule FermixCore.Setup.ConfigStoreTest do
 
     contents = File.read!(Path.join(tmp_home, "config.toml"))
     assert contents =~ "[fermix_core.transcription]"
-    assert contents =~ ~s(backend = "deepgram")
+    assert contents =~ ~s(\nbackend = "deepgram")
+    assert contents =~ ~s(dictation_backend = "xai")
     assert contents =~ ~s(model = "nova-3")
     assert contents =~ "max_file_mb = 25"
     # The one switch that puts on-device speech back in setup's pickers.
@@ -1727,6 +1729,7 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     transcription = Keyword.get(loaded.fermix_core, :transcription, [])
 
     assert Keyword.get(transcription, :backend) == "deepgram"
+    assert Keyword.get(transcription, :dictation_backend) == "xai"
     assert Keyword.get(transcription, :model) == "nova-3"
     assert Keyword.get(transcription, :openai_api_key) == "@keyring"
     assert Keyword.get(transcription, :xai_api_key) == "@keyring"
@@ -1792,6 +1795,58 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       transcription = Keyword.get(loaded.fermix_core, :transcription, [])
       assert Keyword.get(transcription, :backend) == Atom.to_string(name)
     end
+  end
+
+  test "dictation's backend is one that can go live, any other stops the boot, and blank is none" do
+    tmp_home =
+      Path.join(System.tmp_dir!(), "fermix-config-store-#{System.unique_integer([:positive])}")
+
+    on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(tmp_home) end)
+    System.put_env("FERMIX_HOME", tmp_home)
+    File.mkdir_p!(tmp_home)
+
+    load = fn chosen ->
+      File.write!(Path.join(tmp_home, "config.toml"), """
+      [fermix_core.transcription]
+      dictation_backend = "#{chosen}"
+      """)
+
+      {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      Keyword.get(loaded.fermix_core, :transcription, [])
+    end
+
+    for {name, _module} <- FermixCore.Transcription.Registry.live_backends() do
+      assert load.(name)[:dictation_backend] == Atom.to_string(name)
+    end
+
+    assert load.(" Deepgram ")[:dictation_backend] == "deepgram"
+    refute Keyword.has_key?(load.(""), :dictation_backend)
+
+    for refused <- ["local", "orchard"] do
+      assert_raise ArgumentError, ~r/unknown dictation_backend.*#{refused}/s, fn ->
+        load.(refused)
+      end
+    end
+  end
+
+  # An absent one means "the same as voice notes", so it must not stay in force
+  # when the file no longer names it.
+  test "applying a file without dictation's backend takes the old one out of force" do
+    Application.put_env(:fermix_core, :transcription,
+      backend: "openai",
+      dictation_backend: "deepgram"
+    )
+
+    snapshot = %{
+      fermix_core: [transcription: [backend: "openai"]],
+      fermix_channels: [],
+      fermix_web: []
+    }
+
+    assert :ok = ConfigStore.apply_snapshot(snapshot)
+    in_force = Application.get_env(:fermix_core, :transcription)
+    assert in_force[:backend] == "openai"
+    refute Keyword.has_key?(in_force, :dictation_backend)
   end
 
   test "load refuses to boot on a non-positive transcription max_file_mb (M21)" do

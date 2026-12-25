@@ -1,7 +1,7 @@
 defmodule FermixCore.Management.Settings.Voice do
   @moduledoc """
-  The `realtime`, `transcription` and `meetings` sections (M34 native setup
-  §5.3, §5.4).
+  The `realtime`, `transcription`, `dictation` and `meetings` sections (M34
+  native setup §5.3, §5.4).
 
   The voice provider's key is named on the voice section rather than hidden: it
   is the same slot that provider uses (OpenAI's for both OpenAI engines,
@@ -15,6 +15,9 @@ defmodule FermixCore.Management.Settings.Voice do
   answers is worth naming because it is not the one that speaks. Publishing
   another engine's voices would offer a value `settings.apply` refuses at the
   configuration boundary.
+
+  The pane is long, so a footer here is one short sentence that says what the
+  label cannot, and a row whose label says it all has none.
   """
 
   alias FermixCore.Management.Settings.Row
@@ -31,6 +34,7 @@ defmodule FermixCore.Management.Settings.Voice do
   @sections [
     %{id: "realtime", pane: "voice", title: "Voice"},
     %{id: "transcription", pane: "voice", title: "Voice notes"},
+    %{id: "dictation", pane: "voice", title: "Dictation"},
     %{id: "meetings", pane: "meetings", title: "Meeting notetaker"}
   ]
 
@@ -115,6 +119,20 @@ defmodule FermixCore.Management.Settings.Voice do
       transcription_key_row(snapshot, backend, restart)
   end
 
+  # Dictation's key row is only for a provider of its own: voice notes' is the
+  # row above, and one key is never asked for twice.
+  def rows("dictation", snapshot, _opts) do
+    block = Source.core(snapshot, :transcription)
+    voice_notes = Source.string(block, :backend, "openai")
+    chosen = Source.string(block, :dictation_backend)
+    restart = Row.restart?(:transcription)
+    row = dictation_backend_row(chosen, voice_notes, restart)
+
+    if chosen in ["", voice_notes],
+      do: [row],
+      else: [row | transcription_key_row(snapshot, chosen, restart)]
+  end
+
   def rows("meetings", snapshot, opts) do
     block = Source.core(snapshot, :meetings)
     transcription = Source.core(snapshot, :transcription)
@@ -130,14 +148,11 @@ defmodule FermixCore.Management.Settings.Voice do
   defp realtime_switch_rows(config, restart) do
     [
       Row.new("realtime_enabled", :toggle, "Talk to Fermix",
-        footer: "Lets the companion talk with you using OpenAI or SpaceXAI voice models.",
         value: config.enabled?,
         restart: restart
       ),
       Row.new("realtime_model", :choice, "Model",
-        footer:
-          "Live and Grok hand tools, memory and reasoning to your Fermix agent " <>
-            "and bill by the minute.",
+        footer: "Live and Grok bill by the minute.",
         value: config.model,
         options: Enum.map(RealtimeConfig.all_models(), &model_option/1),
         restart: restart
@@ -179,25 +194,19 @@ defmodule FermixCore.Management.Settings.Voice do
 
     [
       Row.new("realtime_backend", :text, "Backend",
-        footer: "#{speaker} speaks; your primary provider answers. Change it in Providers.",
+        footer: "#{speaker} speaks and this answers. Change it in Providers.",
         value: realtime_backend(snapshot),
         read_only: true,
         restart: restart
       ),
       Row.new("realtime_conversation", :choice, "Voice calls join the chat",
-        footer:
-          "Each task you ask for aloud joins the chat's conversation with its answer, " <>
-            "so a call can use what you typed and a later message can refer to the call. " <>
-            "A private call is kept apart from the chat.",
+        footer: "The call and the chat can then refer to each other.",
         value: RealtimeConfig.conversation(config),
         options: Enum.map(RealtimeConfig.conversations(), &conversation_option/1),
         restart: restart
       ),
       Row.new("realtime_camera_share", :toggle, "Share a camera",
-        footer:
-          "Lets a call from the phone or the Mac show your Fermix agent what a camera sees, " <>
-            "once you turn the camera on in the call. " <>
-            "The voice itself cannot see, and no picture is kept.",
+        footer: "Only while it is on in a call. No picture is kept.",
         value: config.camera_share?,
         restart: restart
       )
@@ -216,14 +225,10 @@ defmodule FermixCore.Management.Settings.Voice do
   end
 
   defp screen_share_footer("openai_realtime"),
-    do:
-      "Lets the voice watch your screen during a call when you ask it to. It needs computer use."
+    do: "Only when you ask for it in a call. It needs computer use."
 
-  defp screen_share_footer(_task_engine) do
-    "Lets a call from the Mac show your Fermix agent your screen, " <>
-      "once you share it in the call. " <>
-      "The voice itself cannot see, and no picture is kept."
-  end
+  defp screen_share_footer(_task_engine),
+    do: "Only while you share it in a call. No picture is kept."
 
   # Named, not hidden: this is the voice provider's own slot, and `secret.set`
   # writes it under that id from either pane. Grok's realtime endpoint takes an
@@ -231,7 +236,7 @@ defmodule FermixCore.Management.Settings.Voice do
   defp realtime_key_row(%{provider: "openai"}, snapshot) do
     [
       Row.new("openai_api_key", :secret, "OpenAI key",
-        footer: "The same key the OpenAI provider uses.",
+        footer: "The key the OpenAI provider uses.",
         present: Source.secret_present?(snapshot, :openai_api_key),
         restart: Row.restart?(:providers)
       )
@@ -241,8 +246,7 @@ defmodule FermixCore.Management.Settings.Voice do
   defp realtime_key_row(%{provider: "xai"}, snapshot) do
     [
       Row.new("xai_api_key", :secret, "SpaceXAI key",
-        footer:
-          "The same key the SpaceXAI provider uses. A SpaceXAI sign-in does not authorize voice.",
+        footer: "The key the SpaceXAI provider uses. A sign-in is not enough.",
         present: Source.secret_present?(snapshot, :xai_api_key),
         restart: Row.restart?(:providers)
       )
@@ -270,7 +274,6 @@ defmodule FermixCore.Management.Settings.Voice do
   defp transcription_choice_rows(block, backend, backend_options, restart) do
     [
       Row.new("transcription_backend", :choice, "Transcribe with",
-        footer: "Also writes what you dictate.",
         value: backend,
         options: backend_options,
         restart: restart
@@ -283,6 +286,25 @@ defmodule FermixCore.Management.Settings.Voice do
       )
     ]
   end
+
+  defp dictation_backend_row(chosen, voice_notes, restart) do
+    Row.new("dictation_backend", :choice, "Dictate with",
+      footer: dictation_footer(chosen, voice_notes),
+      value: chosen,
+      options: [
+        Row.option("", "Same as voice notes")
+        | Enum.map(TranscriptionRegistry.live_backends(), fn {name, _module} ->
+            backend_option(Atom.to_string(name), nil)
+          end)
+      ],
+      restart: restart
+    )
+  end
+
+  defp dictation_footer("", "local"),
+    do: "On-device transcription cannot dictate live. Choose another."
+
+  defp dictation_footer(_chosen, _voice_notes), do: nil
 
   # One key row, for the backend in force. Publishing every backend's slot would
   # ask an operator to store three keys to use one.
@@ -308,13 +330,12 @@ defmodule FermixCore.Management.Settings.Voice do
   defp transcription_key_footer("deepgram"), do: nil
 
   defp transcription_key_footer(backend),
-    do: "Overrides the #{backend_label(backend)} key for voice notes and dictation."
+    do: "Used instead of the #{backend_label(backend)} provider's key."
 
   defp meetings_bot_rows(block, restart, opts) do
     [
       Row.new("meetings_enabled", :toggle, "Meeting notetaker",
-        footer:
-          "Enable meeting notes for Google Meet and Zoom. " <> lanes(Meetings.meet_here(opts)),
+        footer: lanes(Meetings.meet_here(opts)),
         value: Source.boolean(block, :enabled, false),
         restart: restart
       ),
@@ -337,7 +358,7 @@ defmodule FermixCore.Management.Settings.Voice do
   # After a move every app's Meetings pane is the server's, where Google Meet
   # is unavailable (M97 D24), so the switch says so there.
   defp lanes(:ok),
-    do: "Google Meet needs the notetaker and browser installed; Zoom uses its RTMS credentials."
+    do: "Google Meet needs the notetaker and a browser, Zoom the IDs below."
 
   defp lanes({:error, :meet_unavailable_on_server}), do: Meetings.meet_unavailable_sentence()
 

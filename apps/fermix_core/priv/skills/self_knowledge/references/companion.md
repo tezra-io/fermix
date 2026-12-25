@@ -54,7 +54,7 @@ The owner attaches files in the Mac chat (a picture, a recording, a document) an
 
 ## Live dictation
 
-- The owner's app can send what they say and get the words back as they speak, for its message box (protocol 9). It is a draft: no turn starts and nothing is stored until the owner sends the message. An older app, a process Fermix started and a phone are refused it. The provider is the one chosen under **Voice notes**; how it is chosen, its limits and each refusal: `skill_view(name: "self-knowledge", file: "transcription")`.
+- The owner's app can send what they say and get the words back as they speak, for its message box (protocol 9). It is a draft: no turn starts and nothing is stored until the owner sends the message. An older app, a process Fermix started and a phone are refused it. The provider is the one chosen under **Dictation**, or voice notes' when none is; how it is chosen, its limits and each refusal: `skill_view(name: "self-knowledge", file: "transcription")`.
 
 ## What Fermix sends into it
 

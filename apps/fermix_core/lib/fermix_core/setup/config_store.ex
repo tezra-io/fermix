@@ -2088,9 +2088,12 @@ defmodule FermixCore.Setup.ConfigStore do
   # OpenAI model id (and the modelless xai backend must not carry a stale model
   # either). Drop the baseline model in that case so the backend's own default
   # applies — the same coherence snap the wizard makes (M21 §5.4).
+  # `dictation_backend` has no baseline, and its absence is a choice: the same
+  # backend as voice notes'.
   defp apply_transcription_config(transcription_config) do
     merged =
       Application.get_env(:fermix_core, :transcription, [])
+      |> Keyword.delete(:dictation_backend)
       |> drop_incoherent_baseline_model(transcription_config)
       |> Keyword.merge(transcription_config)
 
@@ -3051,8 +3054,10 @@ defmodule FermixCore.Setup.ConfigStore do
   # `local_offered` is the one switch that puts the on-device backend back in
   # setup's pickers while its download-on-select flow is proven; it is absent
   # from a shipped configuration and defaults to false.
-  @transcription_keys ~w(backend model openai_api_key xai_api_key deepgram_api_key max_file_mb
-                         local_offered)
+  # `dictation_backend` is the backend live dictation uses, one that can go live;
+  # absent, dictation uses `backend`.
+  @transcription_keys ~w(backend dictation_backend model openai_api_key xai_api_key
+                         deepgram_api_key max_file_mb local_offered)
 
   defp normalize_transcription(nil), do: []
 
@@ -3063,6 +3068,10 @@ defmodule FermixCore.Setup.ConfigStore do
     |> put_if_present(
       :backend,
       normalize_transcription_backend(lookup(config, "backend", :backend))
+    )
+    |> put_if_present(
+      :dictation_backend,
+      normalize_dictation_backend(lookup(config, "dictation_backend", :dictation_backend))
     )
     |> put_if_present(:model, normalize_string(lookup(config, "model", :model)))
     |> put_if_present(
@@ -3122,6 +3131,31 @@ defmodule FermixCore.Setup.ConfigStore do
 
       Allowed backends: #{Enum.join(transcription_backend_names(), ", ")}.
       Remove or fix `backend`; the daemon will not boot until this is fixed.
+      """
+    end
+  end
+
+  defp normalize_dictation_backend(value) when is_binary(value) do
+    case value |> String.trim() |> String.downcase() do
+      "" -> nil
+      name -> validated_dictation_backend(name)
+    end
+  end
+
+  defp normalize_dictation_backend(nil), do: nil
+  defp normalize_dictation_backend(value), do: validated_dictation_backend(value)
+
+  defp validated_dictation_backend(name) do
+    allowed = for {live, _module} <- TranscriptionRegistry.live_backends(), do: to_string(live)
+
+    if name in allowed do
+      name
+    else
+      raise ArgumentError, """
+      config.toml [fermix_core.transcription] has an unknown dictation_backend: #{inspect(name)}.
+
+      Allowed backends: #{Enum.join(allowed, ", ")}, or blank for the one `backend` selects.
+      Remove or fix `dictation_backend`; the daemon will not boot until this is fixed.
       """
     end
   end
@@ -4436,7 +4470,8 @@ defmodule FermixCore.Setup.ConfigStore do
   same reason, with no switch to turn off and no state where nothing is
   chosen, `[fermix_core.agent] provider` (turns would go to
   `PrimaryConfig.primary/0`'s default), `[fermix_core.transcription]
-  backend` (voice notes to the compiled default backend) and
+  backend` (voice notes to the compiled default backend) and its
+  `dictation_backend` (what is dictated to voice notes' backend) and
   `[fermix_core.tools.place_search] backend` (searches to the backend
   `PlaceSearch.Backend.resolve/2` picks for the home).
   """

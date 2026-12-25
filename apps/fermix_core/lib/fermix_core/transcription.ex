@@ -19,7 +19,7 @@ defmodule FermixCore.Transcription do
   @type active :: {name :: atom(), module :: module()}
 
   @typedoc """
-  Why there is no live stream to open: the chosen backend has no key, or cannot
+  Why there is no live stream to open: dictation's backend has no key, or cannot
   go live, each naming it; or no backend is chosen that Fermix knows.
   """
   @type not_live_ready ::
@@ -38,6 +38,19 @@ defmodule FermixCore.Transcription do
     case resolve_backend(opts) do
       {:ok, {_name, module}} -> module.transcribe(path, opts)
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
+  Transcribes `path`, a dictation somebody recorded whole, through dictation's
+  backend (`Registry.dictation_backend/1`), which here need not go live. A
+  backend other than voice notes' writes with its own default model, as in
+  `open_live/2`. `opts` are those of `transcribe/2`.
+  """
+  @spec transcribe_dictation(String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
+  def transcribe_dictation(path, opts \\ []) when is_binary(path) and is_list(opts) do
+    with {:ok, {name, module}} <- resolve_backend(opts, &Registry.dictation_backend/1) do
+      module.transcribe(path, own_model(opts, name))
     end
   end
 
@@ -65,13 +78,14 @@ defmodule FermixCore.Transcription do
   end
 
   @doc """
-  The active backend, once it is known that a live stream on it could be
-  opened: it can go live, and its key is set. Opens nothing, so a caller can
-  answer before the vendor does. `opts[:backend]` is the seam of `transcribe/2`.
+  Dictation's backend (`Registry.dictation_backend/1`), once it is known that a
+  live stream on it could be opened: it can go live, and its key is set. Opens
+  nothing, so a caller can answer before the vendor does. `opts[:backend]` is
+  the seam of `transcribe/2`.
   """
   @spec live_backend(keyword()) :: {:ok, active()} | {:error, not_live_ready()}
   def live_backend(opts \\ []) when is_list(opts) do
-    case resolve_backend(opts) do
+    case resolve_backend(opts, &Registry.dictation_backend/1) do
       {:ok, {name, module}} -> live_ready(name, module, opts)
       {:error, _unknown} -> {:error, :no_backend}
     end
@@ -99,13 +113,19 @@ defmodule FermixCore.Transcription do
   makes one text of what arrives is in
   `FermixCore.Transcription.StreamSession`, under a live stream.
 
+  The shared `model` key belongs to voice notes' backend, and a model of one
+  provider is refused by another, so a stream on any other backend takes that
+  one's default.
+
   Somebody is dictating what nobody else has seen, so every live stream is the
   `live_dictation` agent's, whose content no log or trace keeps.
   """
   @spec open_live(pid(), keyword()) :: {:ok, pid()} | {:error, not_live_ready() | term()}
   def open_live(consumer, opts \\ []) when is_pid(consumer) and is_list(opts) do
-    with {:ok, {_name, module}} <- live_backend(opts),
-         do: module.open_live(consumer, Keyword.put(opts, :agent, "live_dictation"))
+    with {:ok, {name, module}} <- live_backend(opts) do
+      opts = opts |> Keyword.put(:agent, "live_dictation") |> own_model(name)
+      module.open_live(consumer, opts)
+    end
   end
 
   @doc """
@@ -114,11 +134,11 @@ defmodule FermixCore.Transcription do
   provenance record and (later) `fermix doctor`.
   """
   @spec active_backend() :: {:ok, active()} | {:error, String.t()}
-  def active_backend do
-    :fermix_core
-    |> Application.get_env(:transcription, [])
-    |> Registry.active_backend()
-  end
+  def active_backend, do: Registry.active_backend(config())
+
+  @doc "Dictation's backend, whether or not it can go live. See `active_backend/0`."
+  @spec dictation_backend() :: {:ok, active()} | {:error, String.t()}
+  def dictation_backend, do: Registry.dictation_backend(config())
 
   defp start_session(module, consumer, opts) do
     case module.capabilities() do
@@ -137,10 +157,21 @@ defmodule FermixCore.Transcription do
     end
   end
 
-  defp resolve_backend(opts) do
+  defp own_model(opts, name) do
+    with false <- match?({:ok, {^name, _module}}, active_backend()),
+         {:ok, model} <- Registry.default_model(name) do
+      Keyword.put_new(opts, :model, model)
+    else
+      _voice_notes_or_modelless -> opts
+    end
+  end
+
+  defp resolve_backend(opts, chosen \\ &Registry.active_backend/1) do
     case Keyword.get(opts, :backend) do
-      nil -> active_backend()
+      nil -> chosen.(config())
       module when is_atom(module) -> {:ok, {module.name(), module}}
     end
   end
+
+  defp config, do: Application.get_env(:fermix_core, :transcription, [])
 end

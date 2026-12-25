@@ -16,7 +16,7 @@ Use this reference for direct coding work from compatible Fermix phone and deskt
 
 ## Starting and following work
 
-**New session** opens an editable draft. Only an explicit Send starts work. Dictation sends a finished voice clip to the home's transcription backend and returns editable text privately. The coding CLI receives only the submitted text and any files attached to it.
+**New session** opens an editable draft. Only an explicit Send starts work. Dictation sends a finished voice clip to the home's dictation provider (**Dictate with**, voice notes' while none is chosen) and returns editable text privately. The coding CLI receives only the submitted text and any files attached to it.
 
 A message to a session on the home's own computer can carry up to eight files; a linked computer cannot take them yet. Fermix copies each one for the turn and checks it before anything starts. A PNG, JPEG, GIF or WebP reaches the agent as a picture: Codex takes still pictures, and Claude takes pictures of up to 7.5 MB and 8,000 pixels a side, 20 MB in one message. Any other file is named after the message with the path of its copy, which keeps the file's name, lasts as long as the turn and the agent reads without asking. A refused file starts nothing and the message says which file and why; a file Fermix no longer holds must be attached again. Steering a running turn is text only.
 
