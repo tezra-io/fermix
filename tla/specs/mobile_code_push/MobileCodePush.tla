@@ -24,11 +24,13 @@
 (* CodingInbox.sweep/2 withdraws a result nobody read for seven days, and  *)
 (* deletes a notice fourteen days after it was read or withdrawn. Neither  *)
 (* starts a send, and both are left out.                                   *)
+(* A session's recap comes in by the same journal and makes no notice, so  *)
+(* it enqueues no delivery and is no step here.                            *)
 (* Multiple devices, lock screens and provider outcomes are outside this   *)
 (* model. The execution journal, protocol and relay have separate tests.   *)
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_delivery.ex @ 509861f778ed
-\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_notices.ex @ 78c6648bc32e
+\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_notices.ex @ 90394cb90e57
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_inbox.ex @ a1df7b211a7c
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/schema.ex#notifications,deferral_columns,inbox @ 5bbdf44c0bbe
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/home/alert.ex @ 2c48f2ce7384

@@ -116,7 +116,9 @@ group it started: `FermixNif.kill_tree/1`, `worker_manager_test`); setup CLIs
 (the worker's `@setup_modes`: the account check, the settings probe, history and
 listing reads, and the owner's rename of a session at its CLI), each one
 exchange bounded by its own limit that runs no turn and records no process
-group (`worker_manager.ex` `record_group/3`), so none holds a slot. A Claude
+group (`worker_manager.ex` `record_group/3`), so none holds a slot. A session's
+recap is one more: a copy of it is asked, two at most at once (`recaps.ex`), and
+the session itself is neither loaded nor displaced. A Claude
 Code rename holds the task's owner while it runs (`rename.ex`), so no turn of
 that task starts beside it, and a session kept loaded unloads first. A title
 Claude Code still makes for a new session as its turn ends holds up no Send: the

@@ -87,9 +87,6 @@
 (*    result says more remains, `more?`), create_summary/3 on the prior its*)
 (*    caller hands it, and checkpoint_for/6, which makes the checkpoint as *)
 (*    data.                                                                *)
-(*  - For a private Code answer the assistant row is a privacy marker.    *)
-(*    Its position and revision follow the ordinary append rule. The     *)
-(*    answer itself never enters the store or a checkpoint.             *)
 (*  - The callers: TurnRunner (persist_user_message/4, commit/4 and        *)
 (*    commit_turn/4, which the Queue's deliver_response calls after the    *)
 (*    reply is delivered; the auto-compactions and                         *)
@@ -191,11 +188,11 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo.ex#enabled?,insert_message,get_messages,delete_messages,replace_messages,call,with_connection,insert_message_row,fetch_messages,fetch_limit,delete_message_rows,replace_message_rows_tx,execute_message_insert,message_fetch_where_clause,normalize_message_fetch_selector,required_message_selector,optional_message_fetch_filters,replace_message_rows_in_tx,normalize_message_checkpoint,insert_message_checkpoint,insert_message_rows,delete_message_rows_of_kind,finish_message_replace,rollback_message_replace,commit_resource_revision_in_tx,normalize_message_attrs,timestamp_string @ 1375f256a415
 \* SOURCE: apps/fermix_core/lib/fermix_core/timeouts.ex#@repo_call_ms,repo_call,@repo_return_ms,repo_return @ 75c498dd54de
 \* SOURCE: apps/fermix_core/lib/fermix_core/providers/failover.ex#run_chain @ affc47d871d6
-\* SOURCE: apps/fermix_core/lib/fermix_core/agents/turn_runner.ex#commit,commit_owner_turn,commit_window_control,commit_turn,run_owner_turn,run_window_control,run_message_loop,persist_user_message,maybe_preflight_auto_compact,preflight_auto_compact_now,preflight_compact_if_over_threshold,compact_preflight_history,maybe_auto_compact,maybe_auto_compact_now,compact_when_over_threshold,conversation_history,run_auto_compaction,compaction_passes,next_compaction_pass,compact_new_snapshot,compaction_pass,compaction_attempt,compaction_context,commit_compacted_history,compacted_history_committed @ 047cd195599d
+\* SOURCE: apps/fermix_core/lib/fermix_core/agents/turn_runner.ex#commit,commit_owner_turn,commit_window_control,commit_turn,run_owner_turn,run_window_control,run_message_loop,persist_user_message,maybe_preflight_auto_compact,preflight_auto_compact_now,preflight_compact_if_over_threshold,compact_preflight_history,maybe_auto_compact,maybe_auto_compact_now,compact_when_over_threshold,conversation_history,run_auto_compaction,compaction_passes,next_compaction_pass,compact_new_snapshot,compaction_pass,compaction_attempt,compaction_context,commit_compacted_history,compacted_history_committed @ 213d9c2d54e2
 \* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_tree,every_boot_children,conversation_store_child,starts_repo? @ e0d292719e65
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway.ex#run_commands_or_deliver,run_commands @ f1c1639cf348
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/commands.ex#dispatch,do_dispatch,run_command @ c645009dca95
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/queue.ex#deliver_response @ 8a32daa1b295
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/queue.ex#deliver_response @ d601ff9ddca6
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/commands/compact.ex#execute,snapshot,compaction_passes,next_pass,compaction_pass,run_compaction,handle_result,compaction_context @ fe64619afec6
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/commands/new.ex @ 5c024380ad69
 

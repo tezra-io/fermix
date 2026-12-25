@@ -61,8 +61,10 @@
 (*    Losing it leaves the corresponding executor tasks running.         *)
 (*    At its start and at each later look it also settles the inbox      *)
 (*    notices older than fourteen days, which no running engine owns.    *)
-(*  - The primary daemon's opt-in brief sweep starts after the Repo.     *)
-(*    Its charges and privacy revisions never own a coding turn.          *)
+(*  - Recaps, the slots' child that asks sessions for their recaps,      *)
+(*    starts after the deliveries. It looks first half a minute later,   *)
+(*    in a task, owns no turn, and a look the writer cannot serve is     *)
+(*    made again at the next.                                            *)
 (*  - RestartGuard only restarts local infrastructure after a cooldown,  *)
 (*    at most 30 times, then leaves it stopped until the engine restarts.  *)
 (*    StartRails abstracts each usable rail's first reconciliation. A   *)
@@ -140,12 +142,12 @@
 (* engine's worker, or the end of a process.                               *)
 (***************************************************************************)
 
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/supervisor.ex @ 8a05e520e13f
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/supervisor.ex @ d4525c112532
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/restart_guard.ex @ 5b2b93ad02df
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex#init,handle_continue @ 117cb149d2d0
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/turn.ex#recover,recover_row @ 396832bc9ae9
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex#pass,reconcile,recover @ 2c7c8ba77de6
-\* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_supervision_tree,start_holding_home_lock,take_home_lock,acquire_home_lock,start_holding,release_home_lock,start_tree,stop,supervision_children,every_boot_children,plugin_reinstall,daemon_children,maybe_daemon_socket,daemon_boot? @ 518198c51a75
+\* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_supervision_tree,start_holding_home_lock,take_home_lock,acquire_home_lock,start_holding,release_home_lock,start_tree,stop,supervision_children,every_boot_children,plugin_reinstall,daemon_children,maybe_daemon_socket,daemon_boot? @ 84ee9c20667f
 \* SOURCE: apps/fermix_core/lib/fermix_core/plugins/dist/installer.ex#init,boot_sweep @ 17212733a74a
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/application.ex#start,boot_plan,children,code_dispatch,call_row_sweep @ 442695dd7fa7
 \* SOURCE: apps/fermix_core/lib/fermix/cli/daemon/lock.ex @ c68d18c190c1
