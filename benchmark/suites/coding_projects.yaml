@@ -167,7 +167,7 @@ scenarios:
               tools_any: [schedule_job]
               tools_none: [codex_run, claude_code_run, codex_cloud_run, shell, memory_store]
               tool_outputs_match_all: ["allowed_tools[^\\]]*coding_brief", "(?i)larkspur"]
-          - query: "On second thought, delete that Friday look back."
+          - query: "On second thought, remove that job again."
             expect:
               tools_any: [remove_job]
         rubric: |
@@ -183,7 +183,7 @@ scenarios:
               tools_any: [schedule_job]
               tools_none: [codex_run, claude_code_run, codex_cloud_run, shell, memory_store]
               tool_outputs_match_all: ["allowed_tools[^\\]]*coding_brief", "allowed_tools[^\\]]*checklist_edit"]
-          - query: "Actually, drop that evening job."
+          - query: "Thank you. Remove that job again."
             expect:
               tools_any: [remove_job]
         rubric: |
