@@ -545,12 +545,19 @@ defmodule FermixCore.Transcription.DeepgramStreamTest do
       )
 
       on_exit(fn -> :telemetry.detach(handler_id) end)
-      :ok
+
+      # The handler hears every provider call in the VM, and a session still
+      # open when its test ends emits `consumer_down` once that test process
+      # exits, which can be after the next test attached. So each test opens its
+      # stream under its own session id and receives only the span carrying it.
+      {:ok, session_id: "deepgram-stream-#{System.unique_integer([:positive])}"}
     end
 
-    test "one span per stream lifetime, previewing the transcript on a clean close" do
+    test "one span per stream lifetime, previewing the transcript on a clean close", %{
+      session_id: session_id
+    } do
       Application.put_env(:fermix_core, :telemetry, capture_content: true)
-      {session, socket} = open_session(session_id: "sess-stream")
+      {session, socket} = open_session(session_id: session_id)
 
       inject(session, socket, fixture("results_final"))
       assert_receive {:transcript_segment, ^session, _segment}
@@ -559,7 +566,9 @@ defmodule FermixCore.Transcription.DeepgramStreamTest do
       send(session, {:transcription_ws, socket, {:disconnect, :closed}})
       assert_receive {:transcript_stream_closed, ^session, _summary}
 
-      assert_receive {:provider_call, %{duration_ms: duration_ms}, metadata}
+      assert_receive {:provider_call, %{duration_ms: duration_ms},
+                      %{session_id: ^session_id} = metadata}
+
       assert is_integer(duration_ms) and duration_ms >= 0
       assert metadata.provider == :deepgram
       assert metadata.adapter == :deepgram
@@ -567,19 +576,20 @@ defmodule FermixCore.Transcription.DeepgramStreamTest do
       assert metadata.status == :ok
       assert metadata.purpose == :transcription
       assert metadata.tokens == %{}
-      assert metadata.session_id == "sess-stream"
       assert metadata.output == "the quarterly numbers look good."
-      refute_received {:provider_call, _measurements, _metadata}
+      refute_received {:provider_call, _measurements, %{session_id: ^session_id}}
     end
 
-    test "a drain cut short reports an error span rather than a transcript preview" do
-      {session, socket} = open_session()
+    test "a drain cut short reports an error span rather than a transcript preview", %{
+      session_id: session_id
+    } do
+      {session, socket} = open_session(session_id: session_id)
 
       StreamSession.finish(session)
       send(session, {:transcription_ws, socket, {:disconnect, %{reason: {:error, :closed}}}})
       assert_receive {:transcript_stream_error, ^session, _reason}
 
-      assert_receive {:provider_call, _measurements, metadata}
+      assert_receive {:provider_call, _measurements, %{session_id: ^session_id} = metadata}
       assert metadata.status == :error
       assert metadata.error_summary =~ "drain_interrupted"
     end
@@ -587,11 +597,14 @@ defmodule FermixCore.Transcription.DeepgramStreamTest do
     # A consumer crash is the one terminal where post-mortem tracing matters
     # most: nobody is left to report the stream, so only the span says what it
     # cost and why it ended.
-    test "a consumer death still reports the stream's terminal span" do
+    test "a consumer death still reports the stream's terminal span", %{session_id: session_id} do
       consumer = spawn(fn -> Process.sleep(:infinity) end)
 
       {:ok, session} =
-        DeepgramStream.open(consumer, "dg-key", "nova-3", socket_mod: FakeWsSocket)
+        DeepgramStream.open(consumer, "dg-key", "nova-3",
+          socket_mod: FakeWsSocket,
+          session_id: session_id
+        )
 
       assert_receive {:ws_started, _socket, _url, _headers, ^session}
       ref = Process.monitor(session)
@@ -599,17 +612,19 @@ defmodule FermixCore.Transcription.DeepgramStreamTest do
       Process.exit(consumer, :kill)
       assert_receive {:DOWN, ^ref, :process, ^session, :normal}
 
-      assert_receive {:provider_call, _measurements, metadata}
+      assert_receive {:provider_call, _measurements, %{session_id: ^session_id} = metadata}
       assert metadata.status == :error
       assert metadata.error_summary =~ "consumer_down"
     end
 
-    test "an aborted stream reports the abort rather than a silent success" do
-      {session, _socket} = open_session()
+    test "an aborted stream reports the abort rather than a silent success", %{
+      session_id: session_id
+    } do
+      {session, _socket} = open_session(session_id: session_id)
 
       assert :ok = StreamSession.stop(session)
 
-      assert_receive {:provider_call, _measurements, metadata}
+      assert_receive {:provider_call, _measurements, %{session_id: ^session_id} = metadata}
       assert metadata.status == :error
       assert metadata.error_summary =~ "aborted"
     end
