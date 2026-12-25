@@ -98,6 +98,28 @@ defmodule FermixCoding.SessionTest do
     assert_received {:out, "stream", %{"type" => "exit", "exit" => 3}}
   end
 
+  # Two frames of one step in two writes: a CLI that ends once it has read the
+  # first refuses the second, and the port goes with what it said unread.
+  test "the frames of one step reach the CLI in one write" do
+    %{port: port} = state = grouped("echo ready; exec cat >/dev/null")
+    spec = %{"driver" => "codex", "vendor" => "codex", "mode" => "interactive", "cwd" => "/"}
+    opening = Jason.encode!(%{"type" => "open", "native_id" => nil})
+    {:ok, driver, [_initialize]} = NativeStream.control(NativeStream.new(spec), opening)
+    agent = Jason.encode!(%{"id" => 1, "result" => %{"userAgent" => "fermix/0.177.4"}})
+
+    1 = :erlang.trace(port, true, [:receive])
+    state = %{state | driver: driver}
+    assert {:noreply, _state} = Session.handle_info({port, {:data, agent <> "\n"}}, state)
+    Port.command(port, "last")
+
+    assert_receive {:trace, ^port, :receive, {_, {:command, frames}}}, 10_000
+    assert_receive {:trace, ^port, :receive, {_, {:command, "last"}}}, 10_000
+    refute_received {:trace, ^port, :receive, _}
+    lines = frames |> IO.iodata_to_binary() |> String.split("\n", trim: true)
+    methods = for line <- lines, do: Jason.decode!(line)["method"]
+    assert methods == ["initialized", "thread/start"]
+  end
+
   # The port goes with the refused write and no exit status follows, so
   # nothing else would ever end the turn.
   test "a CLI that closes its input and runs on is stopped, and what it said is handed over" do

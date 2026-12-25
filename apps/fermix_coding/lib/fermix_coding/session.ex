@@ -325,8 +325,14 @@ defmodule FermixCoding.Session do
   defp received(%{driver: nil} = s, data), do: output(s, data)
   defp received(s, data), do: forward(s, NativeStream.output(s.driver, data))
 
+  # Frames that follow one another go to the CLI in one write. In two, a CLI
+  # that ends after it read the first refuses the second, and the port goes
+  # with what it said still unread.
   defp forward(s, {:ok, driver, actions}) do
-    Enum.reduce_while(actions, {:noreply, %{s | driver: driver}}, &apply_action/2)
+    actions
+    |> Enum.chunk_by(&match?({:write, _}, &1))
+    |> Enum.flat_map(&one_write/1)
+    |> Enum.reduce_while({:noreply, %{s | driver: driver}}, &apply_action/2)
   end
 
   # Only a frame or control the driver cannot take reaches here, and it
@@ -338,18 +344,23 @@ defmodule FermixCoding.Session do
   defp forward(s, {:error, reason}),
     do: output(s, Jason.encode!(Wire.failure(reason)) <> "\n")
 
+  defp one_write([{:write, _} | _] = writes),
+    do: [{:write, Enum.map_join(writes, fn {:write, packet} -> line(packet) end)}]
+
+  defp one_write(others), do: others
+
+  defp line(packet), do: Jason.encode!(packet) <> "\n"
+
   defp apply_action({:after, ms, control}, {:noreply, _state} = acc) do
     Process.send_after(self(), {:driver_after, control}, ms)
     {:cont, acc}
   end
 
-  defp apply_action({kind, packet}, {:noreply, state}) do
-    line = Jason.encode!(packet) <> "\n"
-
+  defp apply_action({kind, said}, {:noreply, state}) do
     result =
       case kind do
-        :write -> input(state, line)
-        :event -> output(state, line)
+        :write -> input(state, said)
+        :event -> output(state, line(said))
       end
 
     case result do
