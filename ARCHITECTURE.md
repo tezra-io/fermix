@@ -1699,7 +1699,10 @@ The watch in turn tells the computer which projects keep recaps (`recaps`),
 all it needs to know of them. The home keeps one row for each session in
 `memory.db` (`Memory.Repo.CodingRecaps`), which `Home.Status` reads for both,
 and it asks each computer that is there which of them work or wait for the owner
-now (`Store.Pages.names/4`).
+now (`Store.Pages.names/4`). `Home.Note` is the per-turn line naming the
+projects, which `TurnRunner` and a Realtime call append after the lists' and
+trips': a project is called what its folder is, so a question naming one would
+otherwise read like any other.
 
 A Code session whose turn completed with nothing running and no card
 stays loaded for ten minutes (`Executor.Live`): its reservation turns

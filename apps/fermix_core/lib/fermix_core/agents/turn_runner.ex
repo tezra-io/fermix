@@ -41,6 +41,7 @@ defmodule FermixCore.Agents.TurnRunner do
   alias FermixCore.Attachments.Workspace
   alias FermixCore.Capabilities.UntrustedContent
   alias FermixCore.Checklists.Note, as: ChecklistNote
+  alias FermixCore.Coding.Home.Note, as: ProjectNote
   alias FermixCore.ComputerHistory.Gate, as: ComputerHistoryGate
   alias FermixCore.ComputerHistory.RecentActivity
   alias FermixCore.ComputerHistory.Taint
@@ -866,6 +867,7 @@ defmodule FermixCore.Agents.TurnRunner do
     messages = inject_current_date(messages)
     messages = append_system_note(messages, ChecklistNote.index(context))
     messages = append_system_note(messages, trips.index)
+    messages = append_system_note(messages, ProjectNote.index(context))
     messages = inject_recent_calls(messages, state, source_trust, voice_call)
     {messages, context} = inject_recent_activity(messages, context)
     :ok = capture_open_loop_reply(context, owner_text)

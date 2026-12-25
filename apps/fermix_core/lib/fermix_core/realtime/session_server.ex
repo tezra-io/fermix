@@ -13,6 +13,7 @@ defmodule FermixCore.Realtime.SessionServer do
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
   alias FermixCore.Capabilities.UntrustedContent
   alias FermixCore.Checklists.Note, as: ChecklistNote
+  alias FermixCore.Coding.Home.Note, as: ProjectNote
   alias FermixCore.Computers
   alias FermixCore.ComputerUse.Probe, as: ComputerUseProbe
   alias FermixCore.ComputerUse.SessionManager, as: ComputerUseSessionManager
@@ -63,11 +64,11 @@ defmodule FermixCore.Realtime.SessionServer do
   # upstream stall surfaces as a WebSockex timeout, not a GenServer.call exit.
   @call_start_timeout_ms 10_000
   @runtime_reload_timeout_ms 10_000
-  # Both store reads behind the call's lists and trips lines, together
+  # The store reads behind the call's lists, trips and projects lines, together
   # (`read_kept/2`): far inside the two bounds above, which the reads at the
   # store's own 5 s each could otherwise use up before the handshake starts.
   @kept_notes_budget_ms 1_500
-  @kept_none %{trips: %{rules: nil, index: nil}, lists_index: nil}
+  @kept_none %{trips: %{rules: nil, index: nil}, lists_index: nil, projects: nil}
   @default_reconnect_backoff_ms [1_000, 2_000, 4_000]
 
   @spec start_link(keyword()) :: GenServer.on_start()
@@ -215,7 +216,7 @@ defmodule FermixCore.Realtime.SessionServer do
            reconnect_attempts: 0,
            reconnect_timer: nil,
            session_update_event: nil,
-           # The read of the owner's lists and trips that event's lines came
+           # The read of the owner's lists, trips and projects that event's lines came
            # from (`read_kept/2`), nil before one succeeds: a refresh that
            # cannot read the store keeps it, and a trip tool's answer adds the
            # call's line only while it carries no trip rules
@@ -662,8 +663,9 @@ defmodule FermixCore.Realtime.SessionServer do
   defp put_kept(state, %{read: read, unread: unread}),
     do: %{state | kept_read: read, kept_unread: unread}
 
-  # What the call is told of the owner's lists and trips (`Checklists.Note`,
-  # `Trips.Note`): the lines a voice-channel turn gets, in `TurnRunner`'s order,
+  # What the call is told of the owner's lists, trips and coding projects
+  # (`Checklists.Note`, `Trips.Note`, `Coding.Home.Note`): the lines a
+  # voice-channel turn gets, in `TurnRunner`'s order,
   # from the call's own tool context each time a `session.update` is built, so
   # they ride only an owner's call and the trips' only while one is kept. The
   # call's lines are the voice channel's, chosen by the voice-call fact
@@ -672,12 +674,12 @@ defmodule FermixCore.Realtime.SessionServer do
   # `read`.
   defp kept_lines(context, read) do
     rules = ChecklistNote.rules(context, ChannelPresentation.channel_of(context), false)
-    %{trips: trips, lists_index: lists_index} = read || @kept_none
-    Enum.reject([rules, trips.rules, lists_index, trips.index], &is_nil/1)
+    %{trips: trips, lists_index: lists_index, projects: projects} = read || @kept_none
+    Enum.reject([rules, trips.rules, lists_index, trips.index, projects], &is_nil/1)
   end
 
-  # The two store reads (the trips' names, which bring the trips' rules and
-  # index, and the lists' names) share one budget (`@kept_notes_budget_ms`), so
+  # The store reads (the trips' names, which bring the trips' rules and index,
+  # the lists' and the projects') share one budget (`@kept_notes_budget_ms`), so
   # a store that is slow, gone or failing costs the call the lines they bring,
   # never its start. A read that does not answer in time is cut off, and one
   # that ends in an exit (a Repo restarting, crashed mid-request) or a crash is
@@ -698,7 +700,8 @@ defmodule FermixCore.Realtime.SessionServer do
   # returned rather than raised, so it reaches the call as a reason.
   defp read_kept_index(context) do
     trips = TripNote.lines(context, ChannelPresentation.channel_of(context), false)
-    {:ok, %{trips: trips, lists_index: ChecklistNote.index(context)}}
+    lists_index = ChecklistNote.index(context)
+    {:ok, %{trips: trips, lists_index: lists_index, projects: ProjectNote.index(context)}}
   catch
     :exit, reason -> {:error, reason}
   end
@@ -710,7 +713,7 @@ defmodule FermixCore.Realtime.SessionServer do
         else: {"left_out", "goes without their index lines and the trips' rules"}
 
     Logger.warning(
-      "realtime: the owner's lists and trips could not be read (#{reason}); " <>
+      "realtime: the owner's lists, trips and projects could not be read (#{reason}); " <>
         "this session.update #{said}"
     )
 

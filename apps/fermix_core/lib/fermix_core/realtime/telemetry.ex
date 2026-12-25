@@ -19,7 +19,7 @@ defmodule FermixCore.Realtime.Telemetry do
   The call's correlation fields. `endpoint` (`desktop`, `<kind>:<device_id>`)
   is who the call runs for; only `call_start` carries it. `kept_lines` and
   `kept_lines_reason` ride only `session_updated`, and only when the owner's
-  lists and trips could not be read for that `session.update`.
+  lists, trips and projects could not be read for that `session.update`.
   """
   @type meta :: %{
           optional(:endpoint) => String.t(),
@@ -40,8 +40,8 @@ defmodule FermixCore.Realtime.Telemetry do
   def session_created(meta) when is_map(meta), do: emit(:session_created, %{}, base(meta))
 
   @doc """
-  OpenAI took the call's instructions. When the owner's lists and trips
-  could not be read for them (`SessionServer`'s one budget for those reads),
+  OpenAI took the call's instructions. When the owner's lists, trips and
+  projects could not be read for them (`SessionServer`'s one budget for those reads),
   `kept_lines` says whether their lines were `left_out` or kept from the
   `previous` update, and `kept_lines_reason` why, so a trace shows the call
   ran without them.

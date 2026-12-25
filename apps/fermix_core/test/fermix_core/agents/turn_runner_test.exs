@@ -638,6 +638,23 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       %{state | ordered_routes: [{key, route}]}
     end
 
+    test "the owner's private turn is told what their projects are called, a group's is not",
+         ctx do
+      line = ~s(The owner's coding projects, read with coding_brief: "Checkout".)
+      told = fn msg -> msg |> capture_prompt(memory_repo: ctx.repo) |> Enum.map(& &1.content) end
+
+      # After the date, as the lists' and trips' lines are.
+      assert [date, ^line] =
+               private_chat("40051")
+               |> told.()
+               |> Enum.filter(&(&1 =~ "Current date:" or &1 =~ "coding projects, read with"))
+
+      assert date =~ "Current date:"
+
+      group = %{channel: "telegram", chat_id: "-40051", metadata: %{chat_type: "group"}}
+      refute Enum.any?(told.(group), &(&1 =~ "coding_brief"))
+    end
+
     test "a project's recap reaches the model as outside content", ctx do
       reply = "Codex counted the pears; weighing them is next."
       state = scripted(ctx.state, [{"coding_brief", %{"project" => "checkout"}}], reply)

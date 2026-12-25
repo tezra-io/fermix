@@ -1,7 +1,7 @@
 defmodule FermixCore.Realtime.SessionServerKeptTest do
   @moduledoc """
-  What an OpenAI Realtime call is told of the owner's lists and trips
-  (MILESTONE_85 §05, M89 §04): the lines a voice-channel turn gets, with a
+  What an OpenAI Realtime call is told of the owner's lists, trips and coding
+  projects (MILESTONE_85 §05, M89 §04, M125): the lines a voice-channel turn gets, with a
   call's own presentation lines, built from the call's tool context when its
   instructions are; and a trip tool's answer carries the call's line only
   when the instructions did not.
@@ -196,6 +196,24 @@ defmodule FermixCore.Realtime.SessionServerKeptTest do
     assert trips.index == ~s|The owner's trips: "Varonne" (4 to 6 Jul 2031).|
   end
 
+  test "a call is told what the owner's coding projects are called, last", ctx do
+    {:ok, home} = Repo.coding(:home_id, server: ctx.repo)
+    place = %{project_id: "p", folder_id: "p", folder_revision: 1, name: "Orchard"}
+
+    found =
+      {:discover, %{home: home, owner: "main", executor_id: "vm", binding_revision: 1},
+       Map.put(place, :worktree_name, nil)}
+
+    {:ok, _} = Repo.coding({:projects, found}, server: ctx.repo)
+    keep_trip!(ctx.repo)
+
+    assert [trips, projects] =
+             ctx |> start_call!() |> instructions() |> String.split("\n\n") |> Enum.take(-2)
+
+    assert trips =~ "The owner's trips:"
+    assert projects == ~s(The owner's coding projects, read with coding_brief: "Orchard".)
+  end
+
   # As on a text turn, the lists' rules ride every owner's call, since a first
   # list is made there too; their index and every trip line need one kept.
   test "keeping no list and no trip, the call is told only the lists' rules", ctx do
@@ -263,7 +281,7 @@ defmodule FermixCore.Realtime.SessionServerKeptTest do
 
       assert instructions(server) == "prompt\n\n" <> list_rules, reason
       assert [_one] = Regex.scan(~r/could not be read/, log), log
-      assert log =~ "the owner's lists and trips could not be read ("
+      assert log =~ "the owner's lists, trips and projects could not be read ("
       assert log =~ reason
       assert log =~ "this session.update goes without their index lines and the trips' rules"
 
@@ -292,7 +310,10 @@ defmodule FermixCore.Realtime.SessionServerKeptTest do
     [_first, refreshed] = server |> SessionServer.openai_pid() |> FakeOpenAIClient.events()
     assert refreshed.session.instructions == told
     assert told =~ "The owner's trips:"
-    assert log =~ "the owner's lists and trips could not be read (timeout after 1500 ms)"
+
+    assert log =~
+             "the owner's lists, trips and projects could not be read (timeout after 1500 ms)"
+
     assert log =~ "this session.update keeps the lines of the last one"
 
     spoken = ChannelPresentation.trip_line("voice", false)

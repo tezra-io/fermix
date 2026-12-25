@@ -44,8 +44,7 @@ defmodule FermixCore.Tools.CodingBrief do
   def description do
     "Read what is going on in the owner's coding projects: what each session's agent said of " <>
       "its own work, whether its last turn failed and what waits for the owner. With a " <>
-      "project, that one; without, all of them and the last day's sessions. A project is " <>
-      "called what its folder is, so a name you can't place may be one, and memory holds " <>
+      "project, that one; without, all of them and the last day's sessions. Memory holds " <>
       "none of this. Starting a coding agent or setting up a job needs no reading first, and " <>
       "waits for the owner after one."
   end
@@ -54,7 +53,7 @@ defmodule FermixCore.Tools.CodingBrief do
   def when_to_use,
     do:
       "When the owner asks how a coding project stands, what a coding session did, or what it " <>
-        "left to do, or asks after a name you can't place."
+        "left to do."
 
   @impl true
   @spec parameters() :: map()

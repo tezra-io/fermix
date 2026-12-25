@@ -59,6 +59,13 @@ defmodule FermixCore.Coding.Home.Status do
 
   defp folded(name), do: name |> String.trim() |> String.downcase()
 
+  @doc "What the projects are called, the one worked on last first, a name two have once."
+  @spec names(who(), keyword()) :: {:ok, [String.t()]} | {:error, term()}
+  def names(%{home: _, owner: _} = who, opts) when is_list(opts) do
+    with {:ok, all} <- recaps({:labels, who}, opts),
+         do: {:ok, all |> Enum.map(&elem(&1, 1)) |> Enum.uniq()}
+  end
+
   @doc "The sessions of every project used since `at`, the last used first, up to `limit`."
   @spec since(who(), integer(), pos_integer(), keyword()) ::
           {:ok, %{sessions: [map()], more: boolean()}} | {:error, term()}
