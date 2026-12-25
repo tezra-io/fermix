@@ -1338,3 +1338,9 @@ writes the timeline, the outbox or an approval. The words on a project's page
 changed in the same reading: which sessions it lists, said of the `code` scope
 alone. The clients here keep to the timeline, the outbox and the approvals, so
 nothing in the spec changed.
+
+`PROTOCOL.md` was read again when a project's recaps stopped being shown in an
+app. The section on them is shorter, and `coding_project_status` and the
+`coding_project_changed` frame are gone. Both were said of the `code` scope
+alone. The clients here keep to the timeline, the outbox and the approvals, so
+nothing in the spec changed.
