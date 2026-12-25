@@ -1119,8 +1119,10 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
 
     assert_receive {:sent_to_link, op, actor}, 10_000
     assert op == "cancel" and actor == phone.actor
-    # The turn's facts for its project's page came right behind its result.
-    assert_receive {:following, 4, _}, 15_000
+    # The turn's result is the third change. Its facts for the project's page come
+    # with it as a fourth, unless the turn ended the second before this home first
+    # named the project.
+    assert_receive {:following, at, _} when at in 3..4, 15_000
 
     s = %{phone | executor_id: ctx.id}
     assert {:ok, %{entries: [shown]}} = Repo.coding({:inbox, s, nil, 50}, server: repo)
@@ -1341,8 +1343,8 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     assert_receive {:coding_cursor, ^host, 3}, 15_000
     assert {:ok, %{entries: [result]}} = inbox.()
     assert result.status == "stopped" and result.turn_id == r["turn_id"]
-    # The turn's facts for its project's page came right behind its result.
-    assert_receive {:following, 4, _}, 10_000
+    # The third change is the turn's result; its facts are a fourth, as above.
+    assert_receive {:following, at, _} when at in 3..4, 10_000
 
     assert {:ok, []} =
              MachineStore.operation({:journal, {:pending, scope.home}}, server: ctx.target)
