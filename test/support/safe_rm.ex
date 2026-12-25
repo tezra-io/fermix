@@ -22,8 +22,9 @@ defmodule FermixTestSupport.SafeRm do
 
   @spec make_tmp_dir!(String.t()) :: String.t()
   def make_tmp_dir!(prefix) when is_binary(prefix) and prefix != "" do
-    suffix =
-      "#{System.system_time(:nanosecond)}-#{System.unique_integer([:positive, :monotonic])}"
+    # The run's temp folder is its own (`config/test.exs`), so a number of this VM
+    # is enough. Short: a socket under it has 103 bytes for its whole path.
+    suffix = System.unique_integer([:positive, :monotonic])
 
     # Nest under a fixed "fermix-test" component so the returned dir is deep
     # enough that paths created under it clear the strictest SafeRm floor on

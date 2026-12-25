@@ -18,14 +18,28 @@ Enum.each(
 # Tests name their files there with `System.unique_integer/1`, which begins again
 # with every VM, so in a shared folder a run that was killed leaves databases a
 # later run opens as its own. Once per VM: a re-read of this file mid-run must not
-# move the folder. The name is short, since a socket's path may hold 103 bytes,
-# and does not begin with "fermix", which `SafeRm` takes as a test's own mark.
+# move the folder. The name does not begin with "fermix", which `SafeRm` takes as
+# a test's own mark.
 if :persistent_term.get(:fermix_test_tmp_dir, nil) == nil do
-  # Two runs can start in one instant, never with one process number.
-  named = [System.system_time(:second), String.to_integer(System.pid())]
-  own = named |> Enum.map_join(&Integer.to_string(&1, 36)) |> String.downcase()
-  tmp_dir = Path.join(System.tmp_dir!(), "fx#{own}")
-  File.mkdir!(tmp_dir)
+  shared = System.tmp_dir!()
+
+  # Every path of every test holds this name, and a socket's path has 103 bytes
+  # on macOS, so it is as short as can be: `mkdir`, which takes a name once,
+  # keeps two runs apart, not the name.
+  tmp_dir =
+    Enum.find_value(1..200, fn _try ->
+      name =
+        46_656 |> :rand.uniform() |> Kernel.-(1) |> Integer.to_string(36) |> String.downcase()
+
+      own = Path.join(shared, "fx" <> name)
+
+      case File.mkdir(own) do
+        :ok -> own
+        {:error, :eexist} -> nil
+        {:error, reason} -> raise "cannot make the run's temp folder #{own}: #{reason}"
+      end
+    end) || raise "no free name for the run's temp folder in #{shared}"
+
   :persistent_term.put(:fermix_test_tmp_dir, tmp_dir)
   System.put_env("TMPDIR", tmp_dir)
   # Only an empty folder goes, as a compile leaves it; `rmdir` refuses any other.
