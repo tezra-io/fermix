@@ -69,8 +69,9 @@ defmodule FermixCore.Coding.FollowTest do
     assert_receive {:watching, watch}, 10_000
     refute Follow.caught_up?(s)
 
-    # A full answer may leave more behind; the one after it holds the rest.
-    page = for n <- 1..100, do: CodeNotices.event(s, n)
+    # A full answer may leave more behind; the one after it holds the rest. The
+    # home knows a change it has, so this one costs the disk a single commit.
+    page = List.duplicate(CodeNotices.event(s, 1), 100)
 
     for events <- [page, []], reduce: watch do
       watch ->
@@ -92,7 +93,7 @@ defmodule FermixCore.Coding.FollowTest do
 
   defp acknowledged do
     assert_receive {:watching, confirm}, 10_000
-    send(confirm, {:said, answered(%{"through" => 100})})
+    send(confirm, {:said, answered(%{"through" => 1})})
   end
 
   defp brought(events) do

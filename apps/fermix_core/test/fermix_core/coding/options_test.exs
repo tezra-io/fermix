@@ -744,6 +744,10 @@ defmodule FermixCore.Coding.OptionsTest do
     assert starts(home) == ["account"]
   end
 
+  # What a read starts before it asks the agent: Git and the CLI, real
+  # processes, which a busy computer takes seconds to launch.
+  @launched_ms 20_000
+
   # A phone and a desktop open the same menu at once.
   test "two options reads at once start one settings probe", ctx do
     test = self()
@@ -754,22 +758,22 @@ defmodule FermixCore.Coding.OptionsTest do
       receive do
         :answer -> agent(task, opts)
       after
-        10_000 -> raise "the test never let the probe answer"
+        2 * @launched_ms -> raise "the test never let the probe answer"
       end
     end
 
     s = %{ctx.scope | opts: Keyword.put(ctx.scope.opts, :inspect_agent, held)}
     phone = Task.async(fn -> Options.describe(s, ctx.req) end)
-    assert_receive {:probed, probe}
+    assert_receive {:probed, probe}, @launched_ms
     desktop = Task.async(fn -> Options.describe(s, ctx.req) end)
     both_waiting(s.opts[:agent_facts])
     send(probe, :answer)
-    assert {:ok, view} = Task.await(phone, 10_000)
-    assert {:ok, ^view} = Task.await(desktop, 10_000)
+    assert {:ok, view} = Task.await(phone, @launched_ms)
+    assert {:ok, ^view} = Task.await(desktop, @launched_ms)
     refute_received {:probed, _}
   end
 
-  defp both_waiting(facts, left \\ 1_000)
+  defp both_waiting(facts, left \\ div(@launched_ms, 10))
 
   defp both_waiting(_facts, 0),
     do: flunk("the second read never waited for the first one's probe")
