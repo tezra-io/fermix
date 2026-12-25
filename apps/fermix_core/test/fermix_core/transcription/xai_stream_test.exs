@@ -229,6 +229,19 @@ defmodule FermixCore.Transcription.XAIStreamTest do
       assert_receive {:transcript_stream_closed, ^session, %{segments: 1, dropped: 0}}
     end
 
+    test "a stop with all its sound sent ends clean on transcript.done" do
+      {session, socket} = ready_session()
+      sound = second_of_audio()
+      StreamSession.push_pcm(session, sound)
+      StreamSession.finish(session)
+      assert_receive {:ws_binary, ^socket, ^sound}
+      assert_receive {:ws_text, ^socket, ~s({"type":"audio.done"})}
+
+      inject(session, socket, fixture("transcript"))
+      inject(session, socket, fixture("transcript_done"))
+      assert_receive {:transcript_stream_closed, ^session, %{segments: 1, dropped: 0}}
+    end
+
     # A real stream: three utterances' worth of speech, which xAI sends in
     # pieces and then again whole.
     test "each word of an utterance is written once, though xAI repeats it" do

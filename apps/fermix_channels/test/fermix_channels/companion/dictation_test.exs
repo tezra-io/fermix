@@ -14,6 +14,7 @@ defmodule FermixChannels.Companion.DictationTest do
   alias FermixChannels.Companion.Dictation
   alias FermixChannels.Companion.DictationEnd
   alias FermixCore.Companion.Protocol
+  alias FermixCore.Transcription.Deepgram
   alias FermixCore.Transcription.OpenAI
   alias FermixCore.Transcription.XAI
   alias FermixTestSupport.TelemetryCapture
@@ -82,6 +83,45 @@ defmodule FermixChannels.Companion.DictationTest do
       _sent = audio_until_commit(line)
       says(line, "completed", "Tell Anna I’m late.")
       assert_text(dictation, "Tell Anna I’m late.")
+      assert_over(dictation, "done")
+    end
+
+    test "SpaceXAI's last words land, and its own end is a clean one" do
+      dictation = started(stream: [backend: XAI, api_key: "k", socket_mod: VendorSocket])
+      line = VendorSocket.accept()
+      VendorSocket.says(line, %{type: "transcript.created"})
+      stopped(dictation, line, "audio.done")
+
+      VendorSocket.says(line, %{
+        type: "transcript.partial",
+        text: "Tell Anna.",
+        is_final: true,
+        speech_final: true,
+        start: 0.1,
+        duration: 0.8,
+        words: []
+      })
+
+      VendorSocket.says(line, %{type: "transcript.done", text: ""})
+      assert_text(dictation, "Tell Anna.")
+      assert_over(dictation, "done")
+    end
+
+    test "Deepgram's last words land, and its closing the connection is a clean end" do
+      dictation = started(stream: [backend: Deepgram, api_key: "k", socket_mod: VendorSocket])
+      line = VendorSocket.accept()
+      stopped(dictation, line, "CloseStream")
+
+      VendorSocket.says(line, %{
+        type: "Results",
+        is_final: true,
+        start: 0.1,
+        duration: 0.8,
+        channel: %{alternatives: [%{transcript: "Tell Anna."}]}
+      })
+
+      VendorSocket.hangs_up(line, %{reason: {:remote, 1000, ""}})
+      assert_text(dictation, "Tell Anna.")
       assert_over(dictation, "done")
     end
 
@@ -620,6 +660,16 @@ defmodule FermixChannels.Companion.DictationTest do
 
   defp says(line, "completed", words),
     do: VendorSocket.says(line, %{type: @event <> "completed", item_id: "i", transcript: words})
+
+  # A second of sound and a stop, with the vendor told that was all.
+  defp stopped(dictation, line, told) do
+    :ok = Dictation.audio(dictation, @second)
+    :ok = Dictation.finish(dictation)
+    assert {:audio, sound} = VendorSocket.next_heard(line)
+    assert byte_size(sound) == @second_bytes
+    assert {:text, last} = VendorSocket.next_heard(line)
+    assert Jason.decode!(last) == %{"type" => told}
+  end
 
   # Everything sent so far has been handled, by the stream and then here.
   defp settle(line, dictation) do
