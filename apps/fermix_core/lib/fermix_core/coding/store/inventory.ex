@@ -467,8 +467,8 @@ defmodule FermixCore.Coding.Store.Inventory do
   end
 
   # When the file was last written, which says whose write a look saw. A
-  # Claude Code session's own time (`updated_at`) is its newest dated
-  # record's: it also writes undated ones as it opens and closes one.
+  # Claude Code session's own time (`updated_at`) is that of the last record
+  # a turn wrote: Claude Code writes others too, as it opens and closes one.
   defp written_at(row), do: Map.get(row, :written_at, row.updated_at)
 
   # Whether a look at a thread saw what Fermix's own turn or process wrote,

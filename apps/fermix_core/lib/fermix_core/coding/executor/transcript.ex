@@ -413,12 +413,32 @@ defmodule FermixCore.Coding.Executor.Transcript do
     end
   end
 
-  # When the session was last worked in: the time of its newest dated record.
-  # Claude Code also writes undated ones, and touches the file, when the
-  # session is only opened or closed. An end of the file that dates none,
-  # such as inside a long reply, says no more than the file does; a date from
-  # its opening would be the session's oldest.
-  defp active_at(last, written), do: min(Enum.find_value(last, written, &dated/1), written)
+  # When the session was last worked in: the time of the newest record a turn
+  # wrote. Claude Code also dates what it writes beside its turns, such as its
+  # own recap for an owner who is away, and writes undated records, and touches
+  # the file, when the session is only opened or closed. An end of the file
+  # that holds nothing of a turn's gives its newest date, and one that dates
+  # nothing, such as inside a long reply, says no more than the file does; a
+  # date from its opening would be the session's oldest.
+  defp active_at(last, written) do
+    worked = Enum.find_value(last, &if(worked?(&1), do: dated(&1)))
+    min(worked || Enum.find_value(last, written, &dated/1), written)
+  end
+
+  # A command is none: the reply it may bring is.
+  defp worked?(%{"isSidechain" => true}), do: true
+
+  defp worked?(row),
+    do: reply?(row) or report?(row) or within?(row) or (prompt?(row) and not command?(row))
+
+  # A tool's result, or the line of a stop, in the owner's voice.
+  defp within?(%{"type" => "user", "message" => %{"content" => body}}) do
+    body
+    |> List.wrap()
+    |> Enum.any?(&(match?(%{"type" => "tool_result"}, &1) or Items.interrupt?(&1)))
+  end
+
+  defp within?(_row), do: false
 
   defp dated(%{"timestamp" => text}) when is_binary(text) do
     with {:ok, at, _offset} <- DateTime.from_iso8601(text),

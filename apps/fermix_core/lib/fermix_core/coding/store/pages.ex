@@ -20,7 +20,7 @@ defmodule FermixCore.Coding.Store.Pages do
   @page_bytes 900_000
 
   # Another app worked in a session in the last minute: the newest record of
-  # its native file (`observed_at`: the newest dated one of a Claude session)
+  # its native file (`observed_at`: the last one a Claude session's turn wrote)
   # is more than a few seconds past the end of Fermix's own last write there,
   # a turn, a name its CLI took from Fermix or made for it (`renamed_at`), or
   # the records its process left as it ended, where only its end was seen

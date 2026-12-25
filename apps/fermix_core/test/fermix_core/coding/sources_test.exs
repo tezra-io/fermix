@@ -343,6 +343,72 @@ defmodule FermixCore.Coding.SourcesTest do
     assert header.([dated], worked - 60) == {worked - 60, worked - 60}
   end
 
+  # What Claude Code writes on its own into a quiet session, its recap for an
+  # owner who is away among it, and a command nobody answers are no work.
+  test "a Claude session's time is the last record a turn wrote, not one written beside it",
+       ctx do
+    row = fn attrs, second ->
+      ctx
+      |> user()
+      |> Jason.decode!()
+      |> Map.merge(attrs)
+      |> Map.put("timestamp", "2026-03-04T05:06:#{second}Z")
+    end
+
+    says = fn text -> %{"message" => %{"content" => text}} end
+    turn = row.(%{}, "10")
+    {:ok, from, _} = DateTime.from_iso8601("2026-03-04T05:06:00Z")
+    at = DateTime.to_unix(from)
+
+    time = fn rows ->
+      File.write!(ctx.transcript, Enum.map(rows, &[Jason.encode!(&1), "\n"]))
+      File.touch!(ctx.transcript, at + 900)
+      assert {:ok, %{updated_at: time}} = Transcript.header(ctx.transcript)
+      time - at
+    end
+
+    for {what, beside} <- [
+          {"its own recap", %{"type" => "system", "subtype" => "away_summary"}},
+          {"a boundary", %{"type" => "system", "subtype" => "compact_boundary"}},
+          {"a note", %{"type" => "system", "subtype" => "informational"}},
+          {"an attachment", %{"type" => "attachment"}},
+          {"the summary it goes on from",
+           Map.put(says.("So far, plums."), "isCompactSummary", true)},
+          {"a caveat", Map.put(says.("Do not answer these."), "isMeta", true)},
+          {"a command", says.("<command-name>/model</command-name>")},
+          {"what it printed", says.("<local-command-stdout>Set.</local-command-stdout>")},
+          {"a reply no model gave",
+           %{"type" => "assistant", "message" => %{"model" => "<synthetic>", "content" => []}}}
+        ] do
+      assert {time.([turn, row.(beside, "40")]), what} == {10, what}
+      # Where the end holds nothing a turn wrote, its newest date is the best there is.
+      assert {time.([row.(beside, "40")]), what} == {40, what}
+    end
+
+    result = [%{"type" => "tool_result", "content" => "3 pears"}]
+    peer = %{"kind" => "peer", "name" => "Orchard", "body" => "Pears?"}
+
+    for {what, wrote} <- [
+          {"a prompt", says.("And the plums?")},
+          {"a tool's result", says.(result)},
+          {"another session's message",
+           says.("Pears?") |> Map.merge(%{"isMeta" => true, "origin" => peer})},
+          {"a stop", says.([%{"type" => "text", "text" => "[Request interrupted by user]"}])},
+          {"a helper's report",
+           Map.put(says.("Done."), "origin", %{"kind" => "task-notification"})},
+          {"a helper's own record", Map.put(says.(result), "isSidechain", true)},
+          {"a reply", %{"type" => "assistant", "message" => %{"model" => "claude-pear"}}},
+          {"an error of the API's",
+           %{
+             "type" => "assistant",
+             "isApiErrorMessage" => true,
+             "message" => %{"model" => "<synthetic>"}
+           }}
+        ] do
+      assert {time.([turn, row.(wrote, "40")]), what} == {40, what}
+    end
+  end
+
   # A turn that wrote more than the last window hides its own prompt there.
   test "a Claude header names no turn when what it reads of the end holds no prompt", ctx do
     user = Jason.decode!(user(ctx))

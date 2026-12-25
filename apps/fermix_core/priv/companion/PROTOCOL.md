@@ -2071,9 +2071,11 @@ writes nothing there ends that work and its next write starts more, while a
 session whose `holder` is `external` goes on reading `open_elsewhere`. A name
 Fermix gives a session ends and starts work the same way. Opening or
 closing a Claude Code session in a terminal, with nothing asked in it, is no
-write and moves no time: that session's time is the newest dated record's at
-the end of its transcript, or the file's own where that end holds none, such as
-inside one very long reply. A session another app keeps idle at its prompt
+write and moves no time, and neither is a command nobody answers or what Claude
+Code writes there by itself, such as its own recap for an owner who is away:
+that session's time is that of the last record a turn wrote at the end of its
+transcript, or the file's own where that end holds no date, such as inside one
+very long reply. A session another app keeps idle at its prompt
 writes nothing and works in nothing, so it reads `idle`, with `holder`
 `external` for a Claude session that app holds (below). An outcome
 is never an activity: `last_result` reports it. A turn's outcome, in
