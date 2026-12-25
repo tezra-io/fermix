@@ -604,37 +604,6 @@ defmodule FermixChannels.Companion.ConnectionChecklistsTest do
     :ok
   end
 
-  # A coding session's agent adds to its project's list and ticks on it
-  # (`Coding.Home.Backlog`): every device draws which session it was.
-  test "an item says which coding session added it and which one ticked it", ctx do
-    list = groceries!(ctx)
-    session = %{executor_id: "ex_1", task_id: "t1", title: "Count the pears", agent: "codex"}
-
-    edit = %{
-      now: ~U[2026-12-24 09:00:00.000000Z],
-      outside?: true,
-      made_via: "session",
-      session: session
-    }
-
-    ops = [
-      %{op: :add, text: "Weigh the pears", note: nil, section: nil, after: nil},
-      %{op: :check, n: 2}
-    ]
-
-    change = {:edit, "default", "main", [%{list: list, ops: ops}], edit}
-    assert {:ok, _} = Repo.checklists_call(change, server: ctx.repo)
-
-    assert %{"rows" => rows} = ctx.socket_path |> hello(8) |> pull(list)
-    said = %{"executor_id" => "ex_1", "task_id" => "t1", "title" => "Count the pears"}
-    said = Map.put(said, "agent", "codex")
-    added = Enum.find(rows, &(&1["text"] == "Weigh the pears"))
-    assert added["made_by"] == said
-    refute Map.has_key?(added, "done_by")
-    assert %{"done" => true, "done_by" => ^said} = ticked = Enum.find(rows, & &1["done"])
-    refute Map.has_key?(ticked, "made_by")
-  end
-
   describe "a phone's lists-only connection" do
     test "pulls the index and a list, and edits, its rows made via the phone", ctx do
       list_id = groceries!(ctx)

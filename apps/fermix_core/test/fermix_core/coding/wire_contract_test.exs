@@ -71,10 +71,8 @@ defmodule FermixCore.Coding.WireContractTest do
     "r53" => "coding_spec_files_result",
     "r54" => "coding_spec_read_result",
     "r55" => "coding_approve_spec_result",
-    "r57" => "coding_project_item_result",
-    "r58" => "coding_project_status_result",
-    "r59" => "coding_project_list_result",
-    "r60" => "coding_project_recaps_result",
+    "r57" => "coding_project_status_result",
+    "r58" => "coding_project_recaps_result",
     "r64" => "coding_inbox_result",
     "r65" => "coding_notify_result",
     "r66" => "coding_configuration_result",
@@ -179,7 +177,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 82
+    assert length(replies) == 80
 
     for frame <- replies do
       case frame do
@@ -844,9 +842,9 @@ defmodule FermixCore.Coding.WireRepliesTest do
   # names them with fictitious values, so each is compared by where it
   # recurs, never by its value.
   @minted ~w(action_window blob_id change_cursor choice_id closed confirmation_id decision_id
-             digest executor_id expires_at field_id file_id folder_id forgotten id item_id list_id login_id
+             digest executor_id expires_at field_id file_id folder_id forgotten id item_id login_id
              next_cursor notice_id permission_ids policy_revision project_id projects_rev removed
-             row_id selected selected_permission_id spec_id task_id thread_id turn_id turn_ref
+             selected selected_permission_id spec_id task_id thread_id turn_id turn_ref
              upload_id)
 
   defmodule Transcriber do
@@ -2036,11 +2034,10 @@ defmodule FermixCore.Coding.WireRepliesTest do
 
   # Two sessions of one project worked since it keeps recaps. One went quiet
   # and its agent answered; the other has yet to be asked.
-  test "a project's page, an item, its list and its switch hold to their schemas and goldens",
+  test "a project's page and its switch hold to their schemas and goldens",
        ctx do
     s = ctx.s
     {folder, _, %{"project_id" => project}} = granted(s)
-    at = %{"project_id" => project, "expected_rev" => 1}
     set = fn second -> Agent.update(ctx.clock, fn _ -> second end) end
     recaps = &MachineStore.operation({:recaps, &1}, server: s.store)
 
@@ -2062,18 +2059,14 @@ defmodule FermixCore.Coding.WireRepliesTest do
     assert {:ok, :told} = recaps.({:answered, job, answer})
     assert {:ok, _} = Sync.flush(s, server: s.repo)
 
-    item = twice(s, "project_item", Map.put(at, "text", "Weigh the last two crates."))
-    exact(item, "coding_project_item_result", "r57")
     page = call(s, "project_status", %{"project_id" => project})
-    exact(page, "coding_project_status_result", "r58")
-    refute errors(put_in(page["list"]["title"], ""), "coding_project_status_result") == []
+    exact(page, "coding_project_status_result", "r57")
+    refute errors(put_in(page["label"], ""), "coding_project_status_result") == []
 
-    none = Map.put(at, "list_id", nil)
-    exact(twice(s, "project_list", none), "coding_project_list_result", "r59")
-    off = Map.merge(at, %{"on" => false, "expected_rev" => 2})
-    exact(twice(s, "project_recaps", off), "coding_project_recaps_result", "r60")
+    off = %{"project_id" => project, "expected_rev" => 1, "on" => false}
+    exact(twice(s, "project_recaps", off), "coding_project_recaps_result", "r58")
 
-    assert %{"recaps" => false, "list" => nil, "sessions" => []} =
+    assert %{"recaps" => false, "sessions" => []} =
              call(s, "project_status", %{"project_id" => project})
   end
 

@@ -13,11 +13,6 @@ defmodule FermixCore.Tools.ChecklistRead do
   name it. Every list it returned is recorded for the reply's block, with no
   rows (`ReplyBlocks.put_checklists/3`).
 
-  A list can be a coding project's, and a project's name is often asked for as
-  a list's. Where `coding_brief` is offered too, the answer says so: the list
-  alone does not tell how the project stands, and a project with no list yet is
-  not a name to ask the owner about.
-
   Context seams: `:memory_repo` (the Repo; nil when the turn has none),
   `:reply_blocks` (the block holder) and `:now_fn`.
   """
@@ -26,13 +21,10 @@ defmodule FermixCore.Tools.ChecklistRead do
 
   alias FermixCore.Capabilities.Builtin.Tool
   alias FermixCore.Checklists.Registry
-  alias FermixCore.Checklists.Render
-  alias FermixCore.Coding.Home.Brief
   alias FermixCore.Kept.Access
   alias FermixCore.Memory.Repo
   alias FermixCore.ReplyBlocks
   alias FermixCore.Telemetry
-  alias FermixCore.Tools.CodingBrief
   alias FermixCore.Tools.Telemetry, as: ToolTelemetry
 
   @impl true
@@ -115,59 +107,17 @@ defmodule FermixCore.Tools.ChecklistRead do
   end
 
   defp read(args, context) do
-    repo = Map.get(context, :memory_repo, Repo)
-    opts = [repo: repo] ++ clock(context)
-    found = Registry.read(Map.take(args, ["list", "folder"]), context, opts)
+    opts = [repo: Map.get(context, :memory_repo, Repo)] ++ clock(context)
 
-    case {found, project(asked(args, found), context, repo)} do
-      {{:ok, %{text: text, touched: touched}}, {:ok, project}} ->
+    case Registry.read(Map.take(args, ["list", "folder"]), context, opts) do
+      {:ok, %{text: text, touched: touched}} ->
         :ok = remember(context, touched)
-        {{:ok, Tool.success(text <> of_project(project))}, %{}}
+        {{:ok, Tool.success(text)}, %{}}
 
-      {{:error, reason}, {:ok, project}} ->
-        refused(reason, listless(project) || Registry.describe_error(reason))
-
-      {_found, {:error, reason}} ->
-        refused(reason, Registry.describe_error(reason))
+      {:error, reason} ->
+        refused(reason)
     end
   end
-
-  # What one list of a call can have to do with a coding project.
-  defp asked(%{"list" => _}, {:ok, %{touched: [%{list_id: id}]}}), do: {:list, id}
-  defp asked(%{"list" => name}, {:error, {:no_list, _ref, _titles}}), do: {:name, name}
-  defp asked(_args, _found), do: nil
-
-  defp project(nil, _context, _repo), do: {:ok, nil}
-
-  defp project(asked, context, repo) do
-    if CodingBrief.advertise?(context) do
-      %{memory_owner_id: owner, memory_agent_id: agent} = Access.device_context()
-      Repo.coding({:backlog, {:project_of, {owner, agent}, asked}}, server: repo)
-    else
-      {:ok, nil}
-    end
-  end
-
-  defp of_project(nil), do: ""
-
-  defp of_project(%{label: label, rows: rows}) do
-    told =
-      "This is what is left to do in the coding project #{Render.quoted(label)}. How the " <>
-        "project stands is not told here: coding_brief has what its sessions did."
-
-    "\n\n" <> Enum.join([told | Brief.hands(rows)], "\n")
-  end
-
-  defp listless(nil), do: nil
-
-  defp listless(%{label: label, title: nil}) do
-    "#{Render.quoted(label)} is a coding project with no list yet. An item added to a list of " <>
-      "that name with checklist_edit makes it, so there is nothing to ask the owner. " <>
-      "coding_brief has what its sessions did."
-  end
-
-  defp listless(%{label: label, title: title}),
-    do: "The coding project #{Render.quoted(label)} keeps its list as #{Render.quoted(title)}."
 
   defp remember(_context, []), do: :ok
 
@@ -179,7 +129,8 @@ defmodule FermixCore.Tools.ChecklistRead do
 
   # A refusal is traced as the error it is: its tag, and the sentence the model
   # receives.
-  defp refused(reason, sentence) do
+  defp refused(reason) do
+    sentence = Registry.describe_error(reason)
     error = %{error_code: Registry.error_tag(reason), error_summary: Telemetry.preview(sentence)}
     {{:ok, Tool.error(sentence)}, error}
   end

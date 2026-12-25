@@ -86,7 +86,7 @@ defmodule FermixCore.Memory.Repo.CodingRecaps do
   # it keeps and the one last used.
   def execute(conn, {:projects, who, limit}) when is_map(who) and limit in 1..100 do
     sql = """
-    SELECT p.project_id,p.label,p.recaps,p.list_id,
+    SELECT p.project_id,p.label,p.recaps,
       (SELECT COUNT(*) FROM coding_recaps n WHERE n.home=p.home AND n.owner=p.owner
         AND n.project_id=p.project_id),#{columns("c")}
     FROM coding_projects p LEFT JOIN coding_recaps c ON c.rowid=(
@@ -144,12 +144,11 @@ defmodule FermixCore.Memory.Repo.CodingRecaps do
 
   defp columns(table), do: Enum.map_join(@columns, ",", &"#{table}.#{&1}")
 
-  defp project([id, label, recaps, list_id, sessions | last]) do
+  defp project([id, label, recaps, sessions | last]) do
     %{
       project_id: id,
       label: label,
       recaps: recaps == 1,
-      list_id: list_id,
       sessions: sessions,
       last: if(hd(last), do: session(last))
     }

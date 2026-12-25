@@ -9,7 +9,6 @@ defmodule FermixCore.Coding.Home.Sync do
 
   alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Executor.Activity
-  alias FermixCore.Coding.Home.Backlog
   alias FermixCore.Coding.Home.Route
   alias FermixCore.Coding.Home.Stops
   alias FermixCore.Coding.Protocol
@@ -199,23 +198,6 @@ defmodule FermixCore.Coding.Home.Sync do
   defp relay(s, %{"kind" => "options", "agent" => agent, "folder" => folder})
        when agent in ["codex", "claude"] and is_binary(folder) and byte_size(folder) in 1..128 do
     Activity.announce(s, {:coding_options, s.executor_id, agent, folder})
-  end
-
-  # A session there asks for its project's list. The answer is a message of its
-  # own; one that does not get there is asked for again by the next watch.
-  defp relay(s, %{"kind" => "backlog", "ask" => ask}) do
-    with true <- Backlog.valid?(ask),
-         {text, failed?} = Backlog.answer(s, ask),
-         answer = %{"backlog" => ask["id"], "text" => text, "failed" => failed?},
-         {:ok, _taken} <- Route.call(s, Map.merge(message(s), answer)) do
-      :ok
-    else
-      false ->
-        Logger.warning("Code: a question of #{s.executor_id} about a list has another shape")
-
-      {:error, reason} ->
-        Logger.warning("Code: #{s.executor_id} did not take a list's answer: #{inspect(reason)}")
-    end
   end
 
   defp relay(s, %{"kind" => "index"}), do: Activity.announce(s, {:coding_index, s.executor_id})

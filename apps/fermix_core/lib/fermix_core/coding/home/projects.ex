@@ -4,14 +4,11 @@ defmodule FermixCore.Coding.Home.Projects do
   and record a folder grant's project, asking the executing computer for
   the folder where a request names one. The records are
   `Coding.Store.Projects`, reached through `Memory.Repo`. A project's page is
-  `Coding.Home.Status`, and an item added there is `Coding.Home.Backlog`'s.
+  `Coding.Home.Status`.
   """
-  alias FermixCore.Checklists.Ops
-  alias FermixCore.Coding.Home.Backlog
   alias FermixCore.Coding.Home.Route
   alias FermixCore.Coding.Home.Status
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Kept.Access
   alias FermixCore.Memory.Repo
 
   @page 20
@@ -46,41 +43,12 @@ defmodule FermixCore.Coding.Home.Projects do
          do: {:ok, page(project)}
   end
 
-  def call(s, %{"type" => "coding_project_item"} = req), do: Backlog.add(s, req)
-
-  # A project can be pointed at any of the owner's lists that is there.
-  def call(s, %{"type" => "coding_project_list", "list_id" => list} = req) do
-    with :ok <- there(s, list), do: home(s, {:write, s, req, nil})
-  end
-
   def call(s, %{"type" => "coding_project_" <> _} = req), do: home(s, {:write, s, req, nil})
-
-  defp there(_s, nil), do: :ok
-
-  defp there(s, list) do
-    %{memory_owner_id: owner, memory_agent_id: agent} = Access.device_context()
-
-    case Repo.checklists_call({:list_by_id, owner, agent, list, false}, server: s.repo) do
-      {:ok, %{list: %{removed_at: nil}}} -> :ok
-      {:ok, _removed} -> {:error, :unknown_list}
-      {:error, {:no_such_list, ^list}} -> {:error, :unknown_list}
-      {:error, reason} -> {:error, reason}
-    end
-  end
 
   # --- the project's page -----------------------------------------------------
 
-  # The list goes by its ID and counts: an app draws the list itself as it
-  # draws any of the owner's lists, and is told as it changes.
-  defp page(project) do
-    %{project | list: project.list && counted(project.list)}
-    |> Map.update!(:sessions, fn sessions -> Enum.map(sessions, &session/1) end)
-  end
-
-  defp counted(%{list: list, rows: rows}) do
-    {open, done} = Ops.counts(rows)
-    %{list_id: list.id, title: list.title, rev: list.rev, open: open, done: done}
-  end
+  defp page(project),
+    do: Map.update!(project, :sessions, fn sessions -> Enum.map(sessions, &session/1) end)
 
   defp session(s) do
     s

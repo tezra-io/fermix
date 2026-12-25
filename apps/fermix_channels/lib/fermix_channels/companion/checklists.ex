@@ -108,15 +108,7 @@ defmodule FermixChannels.Companion.Checklists do
     %{"row_id" => row.id, "kind" => "item", "text" => row.text, "done" => row.done}
     |> put_present("note", row.note)
     |> put_present("done_at", stamp(row.done_at))
-    |> put_present("made_by", session(row.made_by))
-    |> put_present("done_by", session(row.done_by))
   end
-
-  # The coding session an item came from, or was ticked by.
-  defp session(nil), do: nil
-
-  defp session(%{executor_id: executor, task_id: task, title: title, agent: agent}),
-    do: %{"executor_id" => executor, "task_id" => task, "title" => title, "agent" => agent}
 
   defp stamp(nil), do: nil
   defp stamp(%DateTime{} = at), do: DateTime.to_iso8601(at)

@@ -1504,8 +1504,8 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
     assert body =~ "coding_brief"
     sessions = File.read!(reference_path("code_sessions"))
     assert sessions =~ "Allow coding from chat and jobs"
-    assert sessions =~ "## Project status and what is left to do"
-    assert sessions =~ "coding_brief" and sessions =~ "project_backlog"
+    assert sessions =~ "## Project status"
+    assert sessions =~ "coding_brief"
     refute body <> sessions =~ "ummaries can"
     refute sessions =~ "Share project summaries"
     assert body =~ "Code sessions on one computer can message each other"
@@ -1515,8 +1515,6 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
     # The setting the recaps replaced is named nowhere.
     for name <- ~w(config coding_harness),
         do: refute(File.read!(reference_path(name)) =~ "code_briefs")
-
-    assert File.read!(reference_path("lists")) =~ "project_backlog"
   end
 
   test "stays decomposed: main body has headroom, references are bounded, pointers resolve" do

@@ -1,9 +1,9 @@
 defmodule FermixCore.Tools.CodingBrief do
   @moduledoc """
   What is going on in the owner's coding projects: a line for each and for
-  the sessions of the last day, or one project's last recaps and its open
-  items (`Coding.Home.Status`, told by `Coding.Home.Brief`). It reads what the
-  home keeps, starts no session and asks no agent.
+  the sessions of the last day, or one project's last recaps
+  (`Coding.Home.Status`, told by `Coding.Home.Brief`). It reads what the home
+  keeps, starts no session and asks no agent.
 
   Offered and run only where `Kept.Access.permitted?/2` admits it: the
   owner's private turn or voice call, or a scheduled job whose allowed tools
@@ -40,16 +40,15 @@ defmodule FermixCore.Tools.CodingBrief do
   @spec description() :: String.t()
   def description do
     "Read what is going on in the owner's coding projects: what each session's agent said of " <>
-      "its own work, whether its last turn failed, what waits for the owner, and the open " <>
-      "items of the project's list. With a project, that one; without, all of them and the " <>
-      "last day's sessions. Change the list with checklist_edit, by [n]. Starting a coding " <>
+      "its own work, whether its last turn failed and what waits for the owner. With a " <>
+      "project, that one; without, all of them and the last day's sessions. Starting a coding " <>
       "agent or setting up a job needs no reading first, and waits for the owner after one."
   end
 
   @impl true
   def when_to_use,
     do:
-      "When the owner asks how a coding project stands, what a coding session did, or what is " <>
+      "When the owner asks how a coding project stands, what a coding session did, or what it " <>
         "left to do."
 
   @impl true
@@ -66,7 +65,7 @@ defmodule FermixCore.Tools.CodingBrief do
   def examples do
     [
       %{args: %{}, note: "every project and the sessions of the last day"},
-      %{args: %{"project" => "Orchard"}, note: "one project's recaps and open items"}
+      %{args: %{"project" => "Orchard"}, note: "one project's recaps"}
     ]
   end
 
@@ -131,20 +130,18 @@ defmodule FermixCore.Tools.CodingBrief do
         {:error, {:no_project, name, Enum.map(page.projects, & &1.label)}}
 
       found ->
-        found
-        |> Enum.take(3)
-        |> Enum.reduce_while({:ok, []}, fn p, {:ok, told} ->
-          case Status.project(who, p.project_id, nil, @sessions, opts) do
-            {:ok, project} -> {:cont, {:ok, [Brief.project(project, now) | told]}}
-            {:error, reason} -> {:halt, {:error, reason}}
-          end
-        end)
-        |> joined()
+        with {:ok, told} <- each(Enum.take(found, 3), who, now, opts),
+             do: {:ok, Enum.join(told, "\n\n")}
     end
   end
 
-  defp joined({:ok, told}), do: {:ok, told |> Enum.reverse() |> Enum.join("\n\n")}
-  defp joined({:error, reason}), do: {:error, reason}
+  defp each([], _who, _now, _opts), do: {:ok, []}
+
+  defp each([%{project_id: id} | rest], who, now, opts) do
+    with {:ok, project} <- Status.project(who, id, nil, @sessions, opts),
+         {:ok, told} <- each(rest, who, now, opts),
+         do: {:ok, [Brief.project(project, now) | told]}
+  end
 
   defp same?(label, name),
     do: String.downcase(String.trim(label)) == String.downcase(name)

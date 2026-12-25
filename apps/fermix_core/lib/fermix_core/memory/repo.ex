@@ -132,7 +132,6 @@ defmodule FermixCore.Memory.Repo do
   @store_floor_migration_version 86
   @coding_inbox_version 87
   @coding_project_status_version 88
-  @checklist_sessions_version 89
 
   # Every migration's floor (`StoreFloor`): the migration an engine must know
   # to read this store once it ran, or 0 when an older engine reads past it.
@@ -146,13 +145,9 @@ defmodule FermixCore.Memory.Repo do
   # columns, indexes and triggers to 79's notices and a table of its own; it
   # first ships with 79, so no released engine writes a notice without them.
   # 88 (M125) drops the tables of the summaries a model wrote, which first
-  # ship with it too, and adds the recaps and a project's own two columns,
-  # each with a default or none: no released engine asks for what it drops.
-  # 89 (M125) makes the lists' items again with one more word for where one
-  # came from and two columns, null for all from before. An older engine names
-  # the columns it reads and writes, so it reads past both and takes the word as
-  # it stands; a session's tick it undoes keeps the session's name, unread.
-  @migration_floors Map.new(Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..89), &{&1, 0})
+  # ship with it too, and adds the recaps and a project's own column with a
+  # default: no released engine asks for what it drops.
+  @migration_floors Map.new(Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..88), &{&1, 0})
   @known_migrations @migration_floors |> Map.keys() |> Enum.sort()
   @sqlite_open_intent :readwritecreate
 
@@ -5966,8 +5961,7 @@ defmodule FermixCore.Memory.Repo do
          :ok <- apply_coding_migration(conn, versions, @coding_stop_routes_version),
          :ok <- apply_coding_migration(conn, versions, @coding_deferral_version),
          :ok <- apply_coding_migration(conn, versions, @coding_inbox_version),
-         :ok <- apply_coding_migration(conn, versions, @coding_project_status_version),
-         :ok <- apply_checklist_sessions_migration(conn, versions) do
+         :ok <- apply_coding_migration(conn, versions, @coding_project_status_version) do
       :ok
     end
   end
@@ -6620,27 +6614,6 @@ defmodule FermixCore.Memory.Repo do
   defp carried_and_detached(:ok, {:error, reason}, _path), do: {:error, {:history_carry, reason}}
 
   defp sql_literal(text), do: "'" <> String.replace(text, "'", "''") <> "'"
-
-  # M125: the lists' items made again, so one can come from a coding session
-  # (`ChecklistsSql.sessions_rebuild/0`), with the version in one transaction,
-  # after 56, which made them. Reapplying it changes nothing.
-  defp apply_checklist_sessions_migration(conn, versions) do
-    if @checklist_sessions_version in versions do
-      :ok
-    else
-      with :ok <- Sqlite3.execute(conn, "BEGIN;") do
-        conn
-        |> checklist_sessions_rebuild()
-        |> record_version(conn, @checklist_sessions_version)
-        |> commit_migration(conn)
-      end
-    end
-  end
-
-  defp checklist_sessions_rebuild(conn) do
-    with {:ok, rebuilds} <- pending_rebuilds(conn, [ChecklistsSql.sessions_rebuild()]),
-         do: execute_each(conn, Enum.map(rebuilds, & &1.sql))
-  end
 
   # The edits the owner's devices sent (M85 §07), kept by `client_msg_id` so
   # one sent again changes nothing, with its version in one transaction.

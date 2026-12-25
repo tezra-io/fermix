@@ -47,23 +47,20 @@ defmodule FermixCore.Coding.Home.Service do
   @refreshes Protocol.subset!(
                ~w(coding_grant coding_ungrant coding_acknowledge coding_project_create
                   coding_project_attach coding_project_detach coding_project_rename
-                  coding_project_remove coding_project_recaps coding_project_list)
+                  coding_project_remove coding_project_recaps)
              )
   @offering Protocol.subset!(~w(coding_check coding_refresh coding_login_status coding_grant
                  coding_project_create coding_project_rename coding_project_attach
-                 coding_project_detach coding_project_remove coding_project_recaps
-                 coding_project_list))
+                 coding_project_detach coding_project_remove coding_project_recaps))
   @followed Protocol.subset!(~w(coding_list coding_changes))
   @home_answers Protocol.subset!(
                   ~w(coding_inbox coding_notice coding_read coding_presented coding_status
-                     coding_cancel coding_project_status coding_project_recaps
-                     coding_project_list coding_project_item)
+                     coding_cancel coding_project_status coding_project_recaps)
                 )
   @project_requests Protocol.subset!(
                       ~w(coding_grant coding_projects coding_project_create coding_project_rename
                          coding_project_attach coding_project_detach coding_project_remove
-                         coding_project_recaps coding_project_list coding_project_item
-                         coding_project_status)
+                         coding_project_recaps coding_project_status)
                     )
   @keeping Protocol.subset!(
              ~w(coding_grant coding_project_create coding_project_attach coding_project_detach

@@ -60,19 +60,17 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   once the voice is up, which greets you first. Other models, Grok, an Always
   On server and a build without the helper keep the blind voice.
 
-- **Where each coding project stands, and what is left to do in it.** Five
+- **Where each coding project stands.** Five
   minutes after a Code or terminal session of Codex or Claude Code goes quiet,
   its own agent sums the session up, in a copy of the session that may run
   nothing and is not kept. An app that shows projects lists a project's
   sessions with these recaps, from every computer of the home, each with its
-  age. The project also has a list in **Lists**, under Projects: the agents of
-  its Code sessions add what they leave undone and tick what they finish, and
-  each item says which session did it. Only you can change or remove one. Ask
-  Fermix in your private chat how a project stands, or set up a job that tells
-  you each morning; the tool behind it, `coding_brief`, is never offered in a
-  group or to a guest. It is on for every folder you approved for coding, with a
-  switch for each project that deletes its recaps, and each recap is one small
-  turn on the session's own sign-in and model.
+  age. Ask Fermix in your private chat how a project stands, or set up a job
+  that tells you each morning, or that keeps one of your lists by it; the tool
+  behind it, `coding_brief`, is never offered in a group or to a guest. It is on
+  for every folder you approved for coding, with a switch for each project that
+  deletes its recaps, and each recap is one small turn on the session's own
+  sign-in and model.
 
 ### Fixed
 

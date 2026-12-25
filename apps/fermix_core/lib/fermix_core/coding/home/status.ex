@@ -1,8 +1,8 @@
 defmodule FermixCore.Coding.Home.Status do
   @moduledoc """
   What the home knows of its coding projects: the recaps their sessions'
-  agents gave (`Memory.Repo.CodingRecaps`) and each project's list. The
-  apps' project page and the agent's `coding_brief` read it here.
+  agents gave (`Memory.Repo.CodingRecaps`). The apps' project page and the
+  agent's `coding_brief` read it here.
 
   The records are the home's own, so they answer while a computer is away.
   Which session is at work, and what it is called now, only its computer
@@ -13,7 +13,6 @@ defmodule FermixCore.Coding.Home.Status do
 
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Home.Sync
-  alias FermixCore.Kept.Access
   alias FermixCore.Memory.Repo
 
   @owner "main"
@@ -31,23 +30,16 @@ defmodule FermixCore.Coding.Home.Status do
   end
 
   @doc """
-  The projects, the one worked on last first: each with its last used session,
-  how many it keeps, and its list's counts, nil while it has none.
+  The projects, the one worked on last first: each with its last used session
+  and how many it keeps.
   """
   @spec projects(who(), keyword()) ::
           {:ok, %{projects: [map()], more: boolean()}} | {:error, term()}
   def projects(%{home: _, owner: _} = who, opts) when is_list(opts) do
-    with {:ok, page} <- recaps({:projects, who, @most_projects}, opts),
-         {:ok, lists} <- lists(opts) do
+    with {:ok, page} <- recaps({:projects, who, @most_projects}, opts) do
       last = for %{last: %{} = session} <- page.projects, do: session
       live = live(last, opts)
-
-      projects =
-        for p <- page.projects do
-          {id, p} = Map.pop!(p, :list_id)
-          Map.merge(p, %{list: lists[id], last: p.last && seen(p.last, live)})
-        end
-
+      projects = for p <- page.projects, do: %{p | last: p.last && seen(p.last, live)}
       {:ok, %{page | projects: projects}}
     end
   end
@@ -64,8 +56,8 @@ defmodule FermixCore.Coding.Home.Status do
   end
 
   @doc """
-  One project: its name, its list whole, nil while it has none, and a page of
-  its sessions, the last used first, after `cursor`.
+  One project: its name and a page of its sessions, the last used first, after
+  `cursor`.
   """
   @spec project(who(), String.t(), String.t() | nil, pos_integer(), keyword()) ::
           {:ok, map()} | {:error, term()}
@@ -73,8 +65,7 @@ defmodule FermixCore.Coding.Home.Status do
       when is_binary(id) and limit in 1..50 and is_list(opts) do
     with {:ok, from} <- place(cursor),
          {:ok, project} <- Repo.coding({:projects, {:get, who, id}}, server: repo(opts)),
-         {:ok, page} <- recaps({:sessions, who, id, from, limit}, opts),
-         {:ok, list} <- list(project.list_id, opts) do
+         {:ok, page} <- recaps({:sessions, who, id, from, limit}, opts) do
       live = live(page.sessions, opts)
 
       {:ok,
@@ -83,7 +74,6 @@ defmodule FermixCore.Coding.Home.Status do
          label: project.label,
          revision: project.revision,
          recaps: project.recaps,
-         list: list,
          sessions: Enum.map(page.sessions, &seen(&1, live)),
          next_cursor: page.next && Base.url_encode64(Jason.encode!(page.next), padding: false)
        }}
@@ -100,36 +90,6 @@ defmodule FermixCore.Coding.Home.Status do
     else
       _ -> {:error, :stale_page}
     end
-  end
-
-  # --- the lists --------------------------------------------------------------
-
-  defp lists(opts) do
-    with {:ok, all} <- checklists(:index, opts), do: {:ok, Map.new(all, &{&1.id, &1})}
-  end
-
-  # A list the owner removed is no backlog, though it can still come back.
-  defp list(nil, _opts), do: {:ok, nil}
-
-  defp list(id, opts) do
-    case checklists({:list_by_id, id, false}, opts) do
-      {:ok, %{list: %{removed_at: nil}} = found} -> {:ok, Map.take(found, [:list, :rows])}
-      {:ok, _removed} -> {:ok, nil}
-      {:error, {:no_such_list, ^id}} -> {:ok, nil}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp checklists(ask, opts) do
-    %{memory_owner_id: owner, memory_agent_id: agent} = Access.device_context()
-
-    request =
-      case ask do
-        :index -> {:index, owner, agent}
-        {:list_by_id, id, removed?} -> {:list_by_id, owner, agent, id, removed?}
-      end
-
-    Repo.checklists_call(request, server: repo(opts))
   end
 
   # --- the sessions as their computers have them now --------------------------

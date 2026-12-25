@@ -19,16 +19,14 @@ defmodule FermixCore.Memory.Repo.ChecklistsSql do
   # kept kind shares.
 
   alias FermixCore.Checklists.Ops
-  alias FermixCore.Memory.Repo.CodingBacklog
   alias FermixCore.Memory.Repo.KeptSql
   alias FermixCore.Memory.Repo.TemporalSql
   alias FermixCore.StoreSql
 
   @list_columns ~w(id owner_id agent_id title folder position rev next_n created_at updated_at
                    removed_at)a
-  @item_columns_56 ~w(id checklist_id n kind text note done done_at position
-                      added_after_outside_content made_via created_at updated_at removed_at)a
-  @item_columns @item_columns_56 ++ [:made_by, :done_by]
+  @item_columns ~w(id checklist_id n kind text note done done_at position
+                   added_after_outside_content made_via created_at updated_at removed_at)a
   @list_select Enum.map_join(@list_columns, ", ", &Atom.to_string/1)
   @item_select Enum.map_join(@item_columns, ", ", &Atom.to_string/1)
   @item_placeholders Enum.map_join(@item_columns, ", ", fn _column -> "?" end)
@@ -96,66 +94,6 @@ defmodule FermixCore.Memory.Repo.ChecklistsSql do
   CREATE INDEX IF NOT EXISTS idx_checklist_edits_created ON checklist_edits(created_at);
   """
 
-  # Migration 89 (M125): a coding session's agent adds items and ticks them, so
-  # `made_via` takes one more word, `session`, and an item keeps which session
-  # added it and which one ticked it, as `Coding.Home.Backlog` names them. A
-  # CHECK changes only by making the table again. Nothing names a row of it, so
-  # it is copied whole, every row with its id and number.
-  @sessions_table_sql """
-  CREATE TABLE checklist_items (
-    id TEXT PRIMARY KEY,
-    checklist_id TEXT NOT NULL REFERENCES checklists(id) ON DELETE CASCADE,
-    n INTEGER NOT NULL CHECK (n >= 1),
-    kind TEXT NOT NULL CHECK (kind IN ('item', 'section')),
-    text TEXT NOT NULL CHECK (length(text) BETWEEN 1 AND 280),
-    note TEXT CHECK (note IS NULL OR length(note) BETWEEN 1 AND 1000),
-    done INTEGER NOT NULL DEFAULT 0 CHECK (done IN (0, 1)),
-    done_at TEXT,
-    position INTEGER NOT NULL,
-    added_after_outside_content INTEGER NOT NULL DEFAULT 0 CHECK (
-      added_after_outside_content IN (0, 1)
-    ),
-    made_via TEXT NOT NULL CHECK (made_via IN ('mac', 'phone', 'chat', 'job', 'session')),
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    removed_at TEXT,
-    made_by TEXT CHECK (made_by IS NULL OR json_valid(made_by)),
-    done_by TEXT CHECK (done_by IS NULL OR json_valid(done_by)),
-    UNIQUE (checklist_id, n),
-    CHECK (kind = 'item' OR (note IS NULL AND done = 0)),
-    CHECK ((done = 1) = (done_at IS NOT NULL))
-  )
-  """
-  @kept_items Enum.map_join(@item_columns_56, ", ", &Atom.to_string/1)
-  @sessions_rebuild_sql """
-  ALTER TABLE checklist_items RENAME TO checklist_items_56;
-  #{@sessions_table_sql};
-  INSERT INTO checklist_items (#{@kept_items}) SELECT #{@kept_items} FROM checklist_items_56;
-  DROP TABLE checklist_items_56;
-  CREATE INDEX idx_checklist_items_list ON checklist_items(checklist_id, removed_at, position);
-  """
-
-  @doc """
-  Migration 89's rebuild, for `Memory.Repo`'s guarded rebuilds: pending while
-  the items hold 56's columns, done once an item can come from a session.
-  """
-  @spec sessions_rebuild() :: %{
-          table: String.t(),
-          before: [String.t()],
-          after: [String.t()],
-          marker: String.t(),
-          sql: String.t()
-        }
-  def sessions_rebuild do
-    %{
-      table: "checklist_items",
-      before: Enum.map(@item_columns_56, &Atom.to_string/1),
-      after: Enum.map(@item_columns, &Atom.to_string/1),
-      marker: "'session'",
-      sql: @sessions_rebuild_sql
-    }
-  end
-
   @doc "The two tables and their indexes, as migration 56 creates them."
   @spec schema_sql() :: String.t()
   def schema_sql, do: @schema_sql
@@ -177,16 +115,8 @@ defmodule FermixCore.Memory.Repo.ChecklistsSql do
   def handle(conn, {:read_folder, owner_id, agent_id, folder}),
     do: read_folder(conn, owner_id, agent_id, folder)
 
-  # The model's edit, which can also add to a coding project's list before
-  # there is one (`CodingBacklog.begin/4`).
-  def handle(conn, {:edit, owner_id, agent_id, changes, edit}) do
-    lists = {owner_id, agent_id}
-
-    StoreSql.in_transaction(conn, fn ->
-      with {:ok, changes} <- CodingBacklog.begin(conn, lists, changes, edit),
-           do: edit(conn, lists, changes, edit)
-    end)
-  end
+  def handle(conn, {:edit, owner_id, agent_id, changes, edit}),
+    do: StoreSql.in_transaction(conn, fn -> edit(conn, owner_id, agent_id, changes, edit) end)
 
   def handle(conn, {:list_by_id, owner_id, agent_id, list_id, removed?}),
     do: list_by_id(conn, owner_id, agent_id, list_id, removed?)
@@ -314,15 +244,10 @@ defmodule FermixCore.Memory.Repo.ChecklistsSql do
 
   # --- the edit ------------------------------------------------------------
 
-  @doc """
-  Loads the owner's lists and the rows of every list the call names, hands
-  them to `Ops`, and writes what it changed. Runs inside the caller's
-  `in_transaction/2`, so a refusal of any op leaves every list as it was.
-  """
-  @spec edit(term(), {String.t(), String.t()}, [map()], map()) ::
-          {:ok, Ops.result()} | {:error, term()}
-  def edit(conn, {owner_id, agent_id}, changes, edit)
-      when is_binary(owner_id) and is_binary(agent_id) and is_list(changes) and is_map(edit) do
+  # Loads the owner's lists and the rows of every list the call names, hands
+  # them to `Ops`, and writes what it changed. Inside `in_transaction/2`, so a
+  # refusal of any op leaves every list as it was.
+  defp edit(conn, owner_id, agent_id, changes, edit) do
     with {:ok, live} <- live_lists(conn, owner_id, agent_id),
          {:ok, gone} <- removed_lists(conn, owner_id, agent_id, Ops.restored_lists(changes)),
          lists = live ++ gone,
@@ -360,7 +285,7 @@ defmodule FermixCore.Memory.Repo.ChecklistsSql do
   end
 
   defp applied_device_edit(conn, owner_id, agent_id, changes, edit) do
-    with {:ok, result} <- edit(conn, {owner_id, agent_id}, changes, edit) do
+    with {:ok, result} <- edit(conn, owner_id, agent_id, changes, edit) do
       [%{list_id: list_id} | _rest] = result.summary
       {:ok, result, %{id: list_id, made: result.made}}
     end
@@ -454,7 +379,7 @@ defmodule FermixCore.Memory.Repo.ChecklistsSql do
     sql = """
     UPDATE checklist_items SET checklist_id = ?, n = ?, text = ?, note = ?, done = ?,
       done_at = ?, position = ?, added_after_outside_content = ?, updated_at = ?,
-      removed_at = ?, done_by = ?
+      removed_at = ?
     WHERE id = ? AND removed_at #{live}
     """
 
@@ -469,7 +394,6 @@ defmodule FermixCore.Memory.Repo.ChecklistsSql do
       bit(row.stamped),
       stamp(row.updated_at),
       optional_stamp(Map.get(row, :removed_at)),
-      session(row.done_by),
       row.id
     ]
 
@@ -547,14 +471,9 @@ defmodule FermixCore.Memory.Repo.ChecklistsSql do
       row.made_via,
       stamp(row.created_at),
       stamp(row.updated_at),
-      nil,
-      session(row.made_by),
-      session(row.done_by)
+      nil
     ]
   end
-
-  defp session(nil), do: nil
-  defp session(%{} = session), do: Jason.encode!(session)
 
   defp decode_list(values) do
     raw = @list_columns |> Enum.zip(values) |> Map.new()
@@ -585,18 +504,8 @@ defmodule FermixCore.Memory.Repo.ChecklistsSql do
       created_at: parse_stamp(raw.created_at),
       updated_at: parse_stamp(raw.updated_at),
       removed_at: optional_parse(raw.removed_at),
-      made_by: raw.made_by && read_session(raw.made_by),
-      done_by: if(raw.done == 1 and raw.done_by, do: read_session(raw.done_by)),
       dirty: nil
     }
-  end
-
-  # The columns only ever take what `session/1` wrote, checked as JSON.
-  defp read_session(json) do
-    %{"executor_id" => executor, "task_id" => task, "title" => title, "agent" => agent} =
-      Jason.decode!(json)
-
-    %{executor_id: executor, task_id: task, title: title, agent: agent}
   end
 
   defp kind("item"), do: :item

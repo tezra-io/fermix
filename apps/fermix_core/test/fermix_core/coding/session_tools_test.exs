@@ -47,18 +47,13 @@ defmodule FermixCore.Coding.SessionToolsTest do
     Jason.decode!(text)
   end
 
-  test "each tool says what it takes, in the schema a CLI hands its model" do
+  test "both tools say what they take, in the schema a CLI hands its model" do
     assert SessionTools.server() == "fermix_sessions"
-    assert [list, message, backlog] = SessionTools.specs()
+    assert [list, message] = SessionTools.specs()
     assert %{name: "list_sessions", input_schema: %{"type" => "object"}} = list
     assert %{name: "message_session", input_schema: schema} = message
     assert schema["required"] == ["session", "message", "reply"]
-    assert %{name: "project_backlog", input_schema: %{"required" => ["action"]} = taken} = backlog
-    # It can take nothing away, and names no project.
-    assert taken["properties"]["action"]["enum"] == ~w(read add tick)
-    assert taken["properties"]["state"]["enum"] == ~w(finished work_left)
-    assert Map.keys(taken["properties"]) == ~w(action note number state text)
-    for spec <- [list, message, backlog], do: assert(spec.description != "")
+    for spec <- [list, message], do: assert(spec.description != "")
   end
 
   # A call lost on its way back can have been written, and is not sent twice.

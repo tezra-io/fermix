@@ -177,17 +177,6 @@ defmodule FermixCore.Checklists.Registry do
     }
   end
 
-  @doc """
-  An item's words and note (`"text"`, `"note"`) as any add takes them, for an
-  item that comes another way (`Coding.Home.Backlog`).
-  """
-  @spec item(map()) :: {:ok, %{text: String.t(), note: String.t() | nil}} | {:error, term()}
-  def item(params) when is_map(params) do
-    with {:ok, text} <- required_text(params, "text", :text, @text_max),
-         {:ok, note} <- note(params, :absent_is_nil),
-         do: {:ok, %{text: text, note: note}}
-  end
-
   # --- the owner's devices (M85 §07) -----------------------------------------
 
   @doc "Every op a device's `checklist_edit` takes, by name."

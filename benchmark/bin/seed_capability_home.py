@@ -1591,7 +1591,7 @@ def parse_args() -> argparse.Namespace:
                              + ")")
     parser.add_argument("--coding-projects", dest="coding_projects", action="store_true",
                         help="ask seed_coding_projects.exs for three invented coding projects "
-                             "with sessions' recaps and lists, for the coding_projects suite, "
+                             "with sessions' recaps and one ordinary list, for the coding_projects suite, "
                              "with isolated coding profiles; off by default")
     parser.add_argument("--coding-signed-out", dest="coding_signed_out", action="store_true",
                         help="put a stub claude first on the daemon's PATH that fails every "

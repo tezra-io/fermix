@@ -5,7 +5,6 @@ defmodule FermixCore.Coding.Executor.Sync do
   behind it, advance the cursor the home acknowledges, and say what a page
   of sessions is called here. The home's side is `Coding.Home.Sync`.
   """
-  alias FermixCore.Coding.Executor.Backlog
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Store.Recaps
   alias FermixCore.Harness.MachineStore
@@ -18,12 +17,9 @@ defmodule FermixCore.Coding.Executor.Sync do
   @named 50
   @projects Recaps.max_projects()
 
-  @doc """
-  The most signals one watch answer carries: the first, those drained behind
-  it, and the questions about a project's list that wait for the home.
-  """
+  @doc "The most signals one watch answer carries: the first and those drained behind it."
   @spec max_signals() :: pos_integer()
-  def max_signals, do: @drained + 1 + Backlog.carried()
+  def max_signals, do: @drained + 1
 
   @spec valid?(map()) :: boolean()
   def valid?(
@@ -61,10 +57,6 @@ defmodule FermixCore.Coding.Executor.Sync do
 
   defp valid_watch?(%{"event_id" => id, "through" => through} = m) when map_size(m) == 2,
     do: is_binary(id) and is_integer(through) and through > 0
-
-  defp valid_watch?(%{"backlog" => id, "text" => text, "failed" => failed?} = m)
-       when map_size(m) == 3,
-       do: Backlog.answer?(id, text, failed?)
 
   defp valid_watch?(_), do: false
 
@@ -115,9 +107,6 @@ defmodule FermixCore.Coding.Executor.Sync do
          do: {:ok, %{through: seq}}
   end
 
-  def watch(s, %{"backlog" => id, "text" => text, "failed" => failed?}),
-    do: {:ok, %{"taken" => Backlog.answered(s, id, text, failed?)}}
-
   def watch(s, %{"after_seq" => cursor, "recaps" => projects} = req)
       when is_integer(cursor) and cursor >= 0 and is_list(projects) do
     registry = Keyword.get(s.opts, :registry, FermixCore.Coding.Registry)
@@ -135,27 +124,21 @@ defmodule FermixCore.Coding.Executor.Sync do
   end
 
   # This is the isolated M97 invocation process, never an owner or
-  # GenServer. Register before reading the journal, the list's revision and
-  # the questions that wait to cover the gap: a list change since the home's
-  # last answer (`seen`) is answered at once, and the revision read here,
-  # before any wait, goes back, so a change whose signal comes after this
-  # answer is the next's.
+  # GenServer. Register before reading the journal and the list's revision
+  # to cover the gap: a list change since the home's last answer (`seen`)
+  # is answered at once, and the revision read here, before any wait, goes
+  # back, so a change whose signal comes after this answer is the next's.
   defp page_or_wait(s, cursor, seen) do
     with {:ok, rev} <- index_rev(s) do
-      asked = Backlog.waiting(s)
-
       case journal(s, {:pending, s.home}) do
         {:ok, []} when rev != seen ->
           answer(s, [%{kind: "index"}], rev)
-
-        {:ok, []} when asked != [] ->
-          answer(s, [], rev)
 
         {:ok, []} ->
           wait_answer(s, cursor, rev)
 
         {:ok, [%{seq: first} | _] = events} when first <= cursor + 1 ->
-          {:ok, %{events: events, signals: asked, index_rev: rev}}
+          {:ok, %{events: events, signals: [], index_rev: rev}}
 
         {:ok, _} ->
           {:error, :change_gap}
@@ -171,10 +154,7 @@ defmodule FermixCore.Coding.Executor.Sync do
     answer(s, signals(s.executor_id), rev)
   end
 
-  # A question woke the watch, but it is read where it waits: it may be gone.
   defp answer(s, signals, rev) do
-    signals = List.delete(signals, %{kind: "backlog"}) ++ Backlog.waiting(s)
-
     with {:ok, events} <- journal(s, {:pending, s.home}),
          do: {:ok, %{events: events, signals: signals, index_rev: rev}}
   end
@@ -242,9 +222,6 @@ defmodule FermixCore.Coding.Executor.Sync do
 
       {:coding_options, ^id, agent, folder} ->
         %{kind: "options", agent: agent, folder: folder}
-
-      {:coding_backlog, ^id} ->
-        %{kind: "backlog"}
     after
       timeout -> nil
     end

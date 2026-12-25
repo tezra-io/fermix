@@ -31,10 +31,6 @@ defmodule FermixCore.Checklists.Ops do
   holds it, compared case-blind, and is refused otherwise unless it names a
   new `title`; a restored row comes back at its place, its number its own.
 
-  A coding session's agent (M125) edits with `edit.session`, the session as
-  `Coding.Home.Backlog` names it: the row it adds keeps it as `made_by`, and the
-  one it checks as `done_by`, until the row is unchecked. Any other edit has none.
-
   Rows are named by `n` from the model, or `{:id, row_id}` from the wire;
   the wire's ops add `clear_done` and `restore`. The id the last `add` or
   `create` made is the result's `made`, which the wire hands back.
@@ -159,8 +155,7 @@ defmodule FermixCore.Checklists.Ops do
   @doc """
   Applies `changes` to `state` (`%{lists: [list_meta], rows: %{id => rows}}`,
   and `removed: %{id => rows}` when a call brings rows back) under `edit`
-  (`now`, `outside?`, `made_via`, and `session` for a coding agent's), all of
-  them or none.
+  (`now`, `outside?`, `made_via`), all of them or none.
   """
   @spec apply(map(), [map()], map()) :: {:ok, result()} | {:error, term()}
   def apply(%{lists: lists, rows: rows} = loaded, changes, %{now: %DateTime{}} = edit)
@@ -197,13 +192,6 @@ defmodule FermixCore.Checklists.Ops do
 
   defp wrap({:error, op_index, reason}, index, change),
     do: {:halt, {:error, {:op_failed, index, change.list, op_index, reason}}}
-
-  # A coding project's list, which the store made just before this edit
-  # (`Memory.Repo.CodingBacklog.begin/4`).
-  defp change_list(state, %{list: ref, ops: [%{op: :create, begun: true} | rest]}, _edit) do
-    with {:ok, list} <- resolve(live(state), ref),
-         do: {:ok, {list.id, rest, 2}, touch(state, list.id)}
-  end
 
   # The list a change edits: one its first op creates, or an existing live one.
   defp change_list(state, %{list: title, ops: [%{op: :create} = create | rest]}, edit) do
@@ -377,7 +365,7 @@ defmodule FermixCore.Checklists.Ops do
 
   defp row_op(state, id, %{op: done_op, n: n}, edit) when done_op in [:check, :uncheck] do
     with {:ok, index, row} <- item(rows(state, id), n) do
-      set_done(state, id, {index, row}, done_op == :check, edit)
+      set_done(state, id, {index, row}, done_op == :check, edit.now)
     end
   end
 
@@ -505,8 +493,6 @@ defmodule FermixCore.Checklists.Ops do
       position: 0,
       stamped: edit.outside?,
       made_via: edit.made_via,
-      made_by: Map.get(edit, :session),
-      done_by: nil,
       created_at: edit.now,
       updated_at: edit.now,
       dirty: :new
@@ -515,14 +501,13 @@ defmodule FermixCore.Checklists.Ops do
     {row, state |> put_in([:lists, id, :next_n], list.next_n + 1) |> Map.put(:made, row.id)}
   end
 
-  defp set_done(state, id, {_index, %{done: done} = row}, done, _edit) do
+  defp set_done(state, id, {_index, %{done: done} = row}, done, _now) do
     word = if done, do: " was already checked", else: " was not checked"
     {:ok, event(state, id, handle(row) <> word)}
   end
 
-  defp set_done(state, id, {index, row}, done, %{now: now} = edit) do
-    by = if done, do: Map.get(edit, :session)
-    updated = dirty(%{row | done: done, done_at: if(done, do: now), done_by: by}, now)
+  defp set_done(state, id, {index, row}, done, now) do
+    updated = dirty(%{row | done: done, done_at: if(done, do: now)}, now)
     verb = if done, do: "checked ", else: "unchecked "
 
     state
@@ -705,7 +690,6 @@ defmodule FermixCore.Checklists.Ops do
         note: line.note,
         done: line.done,
         done_at: done_at(row, line.done, edit.now),
-        done_by: if(row.done and line.done, do: row.done_by),
         stamped: row.stamped or line.stamped
     }
 

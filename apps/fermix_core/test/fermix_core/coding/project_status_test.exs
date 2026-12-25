@@ -7,6 +7,7 @@ defmodule FermixCore.Coding.ProjectStatusTest do
   alias FermixCore.Coding.Home.Status
   alias FermixCore.Coding.Home.Sync
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodeProjects
   import FermixTestSupport.CodingDriver, only: [request: 3]
 
@@ -40,8 +41,7 @@ defmodule FermixCore.Coding.ProjectStatusTest do
 
     second = CodeProjects.recap(c, 40, "The crates are named.", outcome: "failed")
 
-    assert %{"label" => "Checkout", "recaps" => true, "list" => nil, "next_cursor" => nil} =
-             page = page(c)
+    assert %{"label" => "Checkout", "recaps" => true, "next_cursor" => nil} = page = page(c)
 
     assert [newest, oldest] = page["sessions"]
     assert newest["task_id"] == second and newest["outcome"] == "failed"
@@ -130,7 +130,7 @@ defmodule FermixCore.Coding.ProjectStatusTest do
     {:ok, _} = Registry.register(c.opts[:registry], topic, :desktop)
     executor = c.s.executor_id
     before = rows(c)
-    assert before["recaps"] == true and before["list_id"] == nil
+    assert before["recaps"] == true
 
     CodeProjects.recap(c, 1, "The pears are counted.")
     assert_received {:coding_project, ^executor}
@@ -170,7 +170,7 @@ defmodule FermixCore.Coding.ProjectStatusTest do
 
     for bad <- [%{event | recap: "[]"}, %{event | recap: nil}, %{event | outcome: "fine"}] do
       change = {:change, c.s.executor_id, bad, nil}
-      assert {:error, _} = FermixCore.Memory.Repo.coding(change, server: c.s.repo)
+      assert {:error, _} = Repo.coding(change, server: c.s.repo)
     end
 
     assert [%{"outdated" => false}] = page(c)["sessions"]

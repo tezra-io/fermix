@@ -1288,7 +1288,7 @@
     },
     "checklistRow": {
       "type": "object",
-      "description": "One row: an item, with done and its note and done_at when it has them, or a section heading, which has neither. made_by names the coding session whose agent added the item and done_by the one whose agent ticked it, each only when one did. row_id is stable for the row's life, across moves and edits.",
+      "description": "One row: an item, with done and its note and done_at when it has them, or a section heading, which has neither. row_id is stable for the row's life, across moves and edits.",
       "required": ["row_id", "kind", "text"],
       "properties": {
         "row_id": { "type": "string", "pattern": "^ci_[0-9a-z]{10}$" },
@@ -1296,9 +1296,7 @@
         "text": { "type": "string", "minLength": 1, "maxLength": 280 },
         "note": { "type": "string", "minLength": 1, "maxLength": 1000 },
         "done": { "type": "boolean" },
-        "done_at": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$" },
-        "made_by": { "$ref": "#/$defs/checklistSession" },
-        "done_by": { "$ref": "#/$defs/checklistSession" }
+        "done_at": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$" }
       },
       "allOf": [
         {
@@ -1306,17 +1304,6 @@
           "then": { "required": ["done"] }
         }
       ]
-    },
-    "checklistSession": {
-      "type": "object",
-      "description": "A coding session an item came from or was ticked by: the computer and the session's id there, which open it in Code while it is still listed, the title it had then and its agent.",
-      "required": ["executor_id", "task_id", "title", "agent"],
-      "properties": {
-        "executor_id": { "type": "string", "minLength": 1 },
-        "task_id": { "type": "string", "minLength": 1 },
-        "title": { "type": "string" },
-        "agent": { "enum": ["claude", "codex"] }
-      }
     },
     "checklistRemovedRow": {
       "type": "object",

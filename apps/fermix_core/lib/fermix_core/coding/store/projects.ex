@@ -10,7 +10,7 @@ defmodule FermixCore.Coding.Store.Projects do
   alias FermixCore.StoreSql, as: DB
 
   @key "home=? AND owner=? AND project_id=?"
-  @columns "project_id,label,revision,destinations,recaps,list_id"
+  @columns "project_id,label,revision,destinations,recaps"
 
   @spec execute(term(), tuple()) :: {:ok, term()} | {:error, term()}
   def execute(conn, {:list, s, cursor, limit}) when limit in 1..50 do
@@ -92,15 +92,14 @@ defmodule FermixCore.Coding.Store.Projects do
 
   defp decode(rows) do
     projects =
-      for [id, label, rev, data, recaps, list_id] <- rows,
+      for [id, label, rev, data, recaps] <- rows,
           {:ok, destinations} when is_list(destinations) <- [Jason.decode(data)] do
         %{
           project_id: id,
           label: label,
           revision: rev,
           destinations: destinations,
-          recaps: recaps == 1,
-          list_id: list_id
+          recaps: recaps == 1
         }
       end
 
@@ -163,9 +162,6 @@ defmodule FermixCore.Coding.Store.Projects do
   defp change(conn, s, p, %{"type" => "coding_project_recaps", "on" => on}, _),
     do: update(conn, s, %{p | recaps: on})
 
-  defp change(conn, s, p, %{"type" => "coding_project_list", "list_id" => list_id}, _),
-    do: update(conn, s, %{p | list_id: list_id})
-
   defp change(conn, s, p, %{"type" => "coding_project_attach", "default" => preferred}, folder),
     do: attach(conn, s, p, folder, preferred)
 
@@ -200,12 +196,12 @@ defmodule FermixCore.Coding.Store.Projects do
 
   defp update(conn, s, p) do
     sql = """
-    UPDATE coding_projects SET label=?,revision=revision+1,destinations=?,recaps=?,list_id=?
+    UPDATE coding_projects SET label=?,revision=revision+1,destinations=?,recaps=?
     WHERE #{@key}
     """
 
-    kept = [if(p.recaps, do: 1, else: 0), p.list_id]
-    args = [p.label, Jason.encode!(p.destinations)] ++ kept ++ [s.home, s.owner, p.project_id]
+    recaps = if p.recaps, do: 1, else: 0
+    args = [p.label, Jason.encode!(p.destinations), recaps, s.home, s.owner, p.project_id]
 
     with :ok <- DB.execute(conn, sql, args),
          do: {:ok, %{project_id: p.project_id, revision: p.revision + 1}}
@@ -235,20 +231,6 @@ defmodule FermixCore.Coding.Store.Projects do
 
   defp current(%{revision: n}, n), do: :ok
   defp current(p, _), do: {:error, {:stale_revision, p.revision}}
-
-  @doc """
-  The project's backlog is the list `list_id` now, made for its first item: the
-  project as it stands then. Its revision stays, since nothing the owner may
-  have on screen, such as a message for it, reads otherwise. Runs inside the
-  caller's transaction.
-  """
-  @spec listed(term(), map(), map(), String.t()) :: {:ok, map()} | {:error, term()}
-  def listed(conn, s, %{project_id: id} = p, list_id) when is_map(s) and is_binary(list_id) do
-    sql = "UPDATE coding_projects SET list_id=? WHERE #{@key}"
-
-    with :ok <- DB.execute(conn, sql, [list_id, s.home, s.owner, id]),
-         do: {:ok, %{p | list_id: list_id}}
-  end
 
   @doc "Executed in the primary's route claim transaction before any invocation."
   @spec check(term(), map()) :: {:ok, nil | map()} | {:error, term()}

@@ -56,8 +56,7 @@ defmodule FermixCore.Coding.ProtocolTest do
       refute Coding.recorded?(op, %{})
     end
 
-    for write <- ~w(turn answer cancel dictation_chunk grant project_create project_recaps
-                     project_list project_item) do
+    for write <- ~w(turn answer cancel dictation_chunk grant project_create project_recaps) do
       assert Coding.effect?(Coding.operation("coding_" <> write))
     end
   end

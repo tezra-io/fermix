@@ -656,32 +656,38 @@ defmodule FermixCore.Agents.TurnRunnerTest do
     end
 
     test "a turn that read the projects adds and ticks, and any other change waits", ctx do
+      create = %{
+        "client_msg_id" => "mac-1",
+        "op" => %{"op" => "create", "title" => "Orchard jobs"}
+      }
+
+      assert {:ok, %{list_id: id}} =
+               ChecklistRegistry.device_edit(create, :independent, repo: ctx.repo)
+
       edit = fn ops ->
-        {"checklist_edit", %{"changes" => [%{"list" => "Checkout", "ops" => ops}]}}
+        {"checklist_edit", %{"changes" => [%{"list" => "Orchard jobs", "ops" => ops}]}}
       end
 
       script = [
         {"coding_brief", %{"project" => "Checkout"}},
         edit.([%{"op" => "add", "text" => "Weigh the pears"}]),
         edit.([%{"op" => "check", "n" => 1}]),
-        edit.([%{"op" => "rename", "text" => "Orchard"}])
+        edit.([%{"op" => "rename", "text" => "Barn jobs"}])
       ]
 
       state = scripted(ctx.state, script, "Added and ticked.")
       assert {:ok, "Added and ticked.", _ran} = TurnRunner.run(ctx.msg, state, fn _ -> :ok end)
 
-      assert_receive {:tool_answer, brief}
-      assert inspect(brief) =~ "adding an item to a list named"
+      assert_receive {:tool_answer, _brief}
       assert_receive {:tool_answer, _added}
       assert_receive {:tool_answer, _ticked}
       assert_receive {:tool_answer, refused}
       assert inspect(refused) =~ "outside"
 
-      assert {:ok, [%{title: "Checkout", id: id}]} =
-               ChecklistRegistry.device_index(:independent, repo: ctx.repo)
-
-      assert {:ok, %{rows: [%{text: "Weigh the pears", done: true}]}} =
+      assert {:ok, %{list: %{title: "Orchard jobs"}, rows: [row]}} =
                ChecklistRegistry.device_list(id, false, :independent, repo: ctx.repo)
+
+      assert %{text: "Weigh the pears", done: true, stamped: true} = row
     end
   end
 

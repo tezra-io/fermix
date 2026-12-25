@@ -31,9 +31,7 @@
       "made_via": "TEXT NOT NULL",
       "created_at": "TEXT NOT NULL",
       "updated_at": "TEXT NOT NULL",
-      "removed_at": "TEXT",
-      "made_by": "TEXT",
-      "done_by": "TEXT"
+      "removed_at": "TEXT"
     },
     "checklists": {
       "id": "TEXT PRIMARY KEY 1",
@@ -145,8 +143,7 @@
       "label": "TEXT NOT NULL",
       "revision": "INTEGER NOT NULL",
       "destinations": "TEXT NOT NULL",
-      "recaps": "INTEGER NOT NULL DEFAULT 1",
-      "list_id": "TEXT"
+      "recaps": "INTEGER NOT NULL DEFAULT 1"
     },
     "coding_recaps": {
       "home": "TEXT NOT NULL PRIMARY KEY 1",

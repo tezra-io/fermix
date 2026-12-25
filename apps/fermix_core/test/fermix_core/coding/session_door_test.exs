@@ -112,10 +112,9 @@ defmodule FermixCore.Coding.SessionDoorTest do
     assert {202, _, ""} = ask(open, "POST", "/mcp", [key(open.door)], noted)
     assert %{"result" => pong} = rpc(open, "ping")
     assert pong == %{}
-    assert %{"result" => %{"tools" => [list, message, backlog]}} = rpc(open, "tools/list")
+    assert %{"result" => %{"tools" => [list, message]}} = rpc(open, "tools/list")
     assert %{"name" => "list_sessions", "inputSchema" => %{"type" => "object"}} = list
     assert %{"name" => "message_session", "description" => _} = message
-    assert %{"name" => "project_backlog", "inputSchema" => %{"type" => "object"}} = backlog
 
     arguments = %{"session" => ctx.boats, "message" => "Is the hull done?", "reply" => false}
     call = %{"name" => "message_session", "arguments" => arguments}

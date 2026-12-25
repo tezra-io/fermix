@@ -105,13 +105,10 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
     # The home's own sessions write to each other on it: the access a message
     # was sent under is checked again as every stored Code binding is, and a
     # session's list of the others names their projects, which only the home
-    # keeps. A session's agent asks for its project's list there too, and a
-    # linked computer's asks over its watch.
-    {"executor/backlog.ex", "FermixCore.Coding.Home.Backlog", :answer},
+    # keeps.
     {"executor/grant.ex", "FermixCore.Coding.Home.Service", :resume},
     {"executor/session_tools.ex", "FermixCore.Coding.Home.Projects", :labels},
     # Signals through `Coding.Registry`, and who listens there: no store.
-    {"home/backlog.ex", "FermixCore.Coding.Executor.Activity", :announce},
     {"home/follow.ex", "FermixCore.Coding.Executor.Activity", :announce},
     {"home/follow.ex", "FermixCore.Coding.Executor.Activity", :heard?},
     {"home/follow.ex", "FermixCore.Coding.Executor.Activity", :signal},

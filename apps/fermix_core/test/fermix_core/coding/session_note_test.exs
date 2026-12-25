@@ -4,7 +4,6 @@ defmodule FermixCore.Coding.SessionNoteTest do
   alias FermixCore.Coding.Executor.ClaudeHost
   alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Executor.SessionNote
-  alias FermixCore.Coding.Executor.SessionTools
 
   @home [home: "/nonexistent-home", path: "/bin:/usr/bin", user: "fixture"]
 
@@ -36,11 +35,10 @@ defmodule FermixCore.Coding.SessionNoteTest do
 
   # Told only where the tools are there to use: a note about tools a session
   # does not have sends its agent looking for them.
-  test "a session is told of the other sessions and the list exactly when it has the tools" do
+  test "a session is told of the person's other sessions exactly when it has the tools" do
     assert claude([]) == SessionNote.claude([])
     assert claude(session_tools: false) == SessionNote.claude([])
     refute claude([]) =~ "message_session"
-    refute claude([]) =~ "project_backlog"
     refute plan(["codex", "claude"]).note =~ "message_session"
 
     for note <- [
@@ -51,25 +49,22 @@ defmodule FermixCore.Coding.SessionNoteTest do
       assert note =~ "`list_sessions`"
       assert note =~ "`message_session`"
       assert note =~ "end your turn"
-      # The name both CLIs give the tool, with which Claude Code finds it.
-      assert note =~ "`mcp__#{SessionTools.server()}__project_backlog`"
     end
   end
 
-  test "what each agent is told of sessions and the list comes after what it is told without them" do
+  test "what each agent is told of sessions comes after what it is told without them" do
     alone = SessionNote.claude([])
-    assert [^alone, sessions, list] = paragraphs(SessionNote.claude(session_tools: true))
+    assert [^alone, sessions] = paragraphs(SessionNote.claude(session_tools: true))
     # Only Claude Code has messages of its own, which these tools do not replace.
     assert sessions =~ "SendMessage"
 
     find = [find_executable: fn "claude" -> "/tools/claude" end]
     installed = SessionNote.codex(find)
-    told = [session_tools: true] ++ find
-    assert [^installed, sessions, ^list] = paragraphs(SessionNote.codex(told))
+    assert [^installed, sessions] = paragraphs(SessionNote.codex([session_tools: true] ++ find))
     refute sessions =~ "SendMessage"
 
     absent = [session_tools: true, find_executable: fn _ -> nil end]
-    assert paragraphs(SessionNote.codex(absent)) == [sessions, list]
+    assert SessionNote.codex(absent) == sessions
   end
 
   defp paragraphs(note), do: String.split(note, "\n\n")

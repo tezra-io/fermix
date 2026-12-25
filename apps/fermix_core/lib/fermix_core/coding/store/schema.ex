@@ -948,15 +948,14 @@ defmodule FermixCore.Coding.Store.Schema do
   @spec project_status_columns() :: map()
   def project_status_columns do
     prior = ~w(home owner project_id label revision destinations)
-    %{before: prior, after: prior ++ ~w(recaps list_id), sql: project_status()}
+    %{before: prior, after: prior ++ ["recaps"], sql: project_status()}
   end
 
   @doc """
-  What a project knows of its sessions: the recap each one gave, whether the
-  project keeps them (`recaps`), and the owner's list its open work is on
-  (`list_id`). A session's recap goes with its project, with the switch, and
-  with the project's last folder on that computer. The summaries a model
-  wrote and what let it write them are gone.
+  What a project knows of its sessions: the recap each one gave, and whether
+  the project keeps them (`recaps`). A session's recap goes with its project,
+  with the switch, and with the project's last folder on that computer. The
+  summaries a model wrote and what let it write them are gone.
   """
   @spec project_status() :: String.t()
   def project_status do
@@ -967,7 +966,6 @@ defmodule FermixCore.Coding.Store.Schema do
     DROP TABLE coding_brief_projects;
     DROP TABLE coding_brief_calls;
     ALTER TABLE coding_projects ADD COLUMN recaps INTEGER NOT NULL DEFAULT 1;
-    ALTER TABLE coding_projects ADD COLUMN list_id TEXT;
     CREATE TABLE coding_recaps (
       home TEXT NOT NULL, owner TEXT NOT NULL, executor_id TEXT NOT NULL, task_id TEXT NOT NULL,
       project_id TEXT NOT NULL, title TEXT NOT NULL, agent TEXT NOT NULL, branch TEXT,

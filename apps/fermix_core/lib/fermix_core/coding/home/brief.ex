@@ -1,7 +1,8 @@
 defmodule FermixCore.Coding.Home.Brief do
   @moduledoc """
   What `coding_brief` reads out: a line for each project and each session of
-  the last day, or one project's last recaps and its open items (`Coding.Home.Status`), as text. Pure.
+  the last day, or one project's last recaps (`Coding.Home.Status`), as text.
+  Pure.
 
   A recap is what an agent said of its own work, so each stands with who said
   it, when, and how that turn ended, and its words are quoted: none of them
@@ -10,8 +11,6 @@ defmodule FermixCore.Coding.Home.Brief do
   alias FermixCore.Checklists.Render
   alias FermixCore.Clock
 
-  # The most open items a brief reads out; the list itself holds the rest.
-  @items 40
   @agents %{"claude" => "Claude Code", "codex" => "Codex"}
   @ended %{
     "completed" => "its last turn completed",
@@ -60,7 +59,7 @@ defmodule FermixCore.Coding.Home.Brief do
   end
 
   defp line(p, now),
-    do: "- #{quoted(p.label)}: #{sessions(p)}#{last(p, now)} #{backlog(p)}"
+    do: "- #{quoted(p.label)}: #{sessions(p)}#{last(p, now)}"
 
   defp sessions(%{recaps: false}), do: "recaps are switched off."
   defp sessions(%{sessions: 0}), do: "no session has worked since recaps began."
@@ -72,19 +71,10 @@ defmodule FermixCore.Coding.Home.Brief do
   defp last(%{last: session}, now),
     do: " Last used: #{heading(session, now)}. #{recap(session, now)}"
 
-  defp backlog(%{list: nil, label: label}), do: no_list(label)
-
-  defp backlog(%{list: %{open: open, title: title}}),
-    do: "Its list #{quoted(title)} has #{open} open."
-
-  @doc "One project: its last used sessions, each with its recap, and its open items."
+  @doc "One project: its last used sessions, each with its recap."
   @spec project(map(), DateTime.t()) :: String.t()
   def project(%{label: label} = project, %DateTime{} = now) do
-    Enum.join(
-      ["Project #{quoted(label)}", @said, ""] ++
-        told(project, now) ++ ["" | open(project)],
-      "\n"
-    )
+    Enum.join(["Project #{quoted(label)}", @said, "" | told(project, now)], "\n")
   end
 
   defp told(%{recaps: false}, _now), do: ["Recaps are switched off for this project."]
@@ -128,39 +118,6 @@ defmodule FermixCore.Coding.Home.Brief do
 
     "Recap of #{moment(session.made_at, now)}#{old}: #{quoted(session.text)}.#{next}"
   end
-
-  defp open(%{list: nil, label: label}), do: [no_list(label)]
-
-  defp open(%{list: %{list: list, rows: rows}}) do
-    items = Enum.filter(rows, &(&1.kind == :item and not &1.done))
-    {shown, rest} = Enum.split(items, @items)
-    done = Enum.count(rows, &(&1.kind == :item and &1.done))
-
-    [
-      "Its list #{quoted(list.title)}: #{length(items)} open, #{done} done."
-      | Enum.map(shown, &item/1)
-    ] ++
-      if(rest == [], do: [], else: ["#{length(rest)} more open items are in the list."])
-  end
-
-  # `Memory.Repo.CodingBacklog.begin/4` makes it.
-  defp no_list(label),
-    do: "It has no list yet; adding an item to a list named #{quoted(label)} makes it."
-
-  defp item(%{made_by: nil} = row), do: "- [#{row.n}] " <> Render.words(row)
-  defp item(row), do: "- [#{row.n}] #{Render.words(row)}, added by #{by(row.made_by)}"
-
-  @doc "A line for each item of a project's list that a session added or ticked."
-  @spec hands([map()]) :: [String.t()]
-  def hands(rows) when is_list(rows) do
-    for %{kind: :item} = row <- rows,
-        did = for({verb, %{} = session} <- did(row), do: "#{verb} by #{by(session)}"),
-        did != [],
-        do: "[#{row.n}] " <> Enum.join(did, ", ")
-  end
-
-  defp did(row), do: [{"added", row.made_by}, {"ticked", row.done && row.done_by}]
-  defp by(session), do: "the #{@agents[session.agent]} session #{quoted(session.title)}"
 
   # The day and the time, and how long ago that is, so neither needs working out.
   defp moment(at, now) do

@@ -1393,12 +1393,8 @@ and draws every change as it commits, whoever made it.
   change to any list.
 - **A list** (`checklist_pull`, answered `checklist`). `list` is `{list_id,
   title, rev, rows[]}`, the rows in order: an item is `{row_id, kind: "item",
-  text, done, note?, done_at?, made_by?, done_by?}` and a section heading
-  `{row_id, kind: "section", text}`. `made_by` is the coding session whose
-  agent added the item and `done_by` the one whose agent ticked it (see
-  *Code*, "What is left to do"), each `{executor_id, task_id, title, agent}`
-  and there only when one did: a client names it beside the item and opens it
-  in Code. With `removed: true` the list also carries `removed[]`,
+  text, done, note?, done_at?}` and a section heading `{row_id, kind:
+  "section", text}`. With `removed: true` the list also carries `removed[]`,
   the rows removed in the last 30 days, newest first, each with its
   `removed_at`; Recently removed is drawn from it. A list itself removed and
   not yet swept still answers, with `removed_at`, so it can be restored. A
@@ -2777,9 +2773,8 @@ changed nothing of it names that project and answers its ID, so approving a
 folder and creating its project makes one. Attach or detach additional destinations, select
 one as default, rename or remove a project at its current revision.
 Changing a name preserves its identity. Project membership grants no
-folder access. A row also says whether the project keeps recaps (`recaps`)
-and names its list, `list_id`, null while it has none (*Project status*,
-*What is left to do*).
+folder access. A row also says whether the project keeps recaps (`recaps`,
+*Project status*).
 
 `projects_rev` is in each `coding_projects` reply and in each target of
 `coding_hello` and `coding_targets`. It is opaque, and the same exactly while
@@ -3244,9 +3239,8 @@ original project and its conversation is never forwarded.
 
 ### Project status
 
-A project's page is what its sessions' own agents say of their work, and the
-project's list. No model of Fermix's writes a word of it, and reading it
-starts no agent.
+A project's page is what its sessions' own agents say of their work. No model
+of Fermix's writes a word of it, and reading it starts no agent.
 
 Five minutes after a session's last turn, with nobody at work in it, the
 computer that runs it has the session's own agent asked for a recap of the
@@ -3275,7 +3269,6 @@ its computers the request names, so it is there while a computer is away:
   `coding_open` on its `executor_id`.
 - `next_cursor`, for the next page as `cursor`, null on the last. A cursor
   the home cannot use answers `stale_page`: ask for the first page again.
-- `list`, below.
 
 A recap is the agent's word and nobody checked it: show who said it and when.
 Forgetting a session, or taking back access to its folder, takes its recap
@@ -3287,35 +3280,8 @@ each opening of the page asks.
 Every project with an approved folder keeps recaps. `coding_project_recaps`
 with `on` and the project's `expected_rev` switches them off or on. Off
 deletes every recap the project has, on the home and on each of its
-computers, takes in none that is still on its way, and its agents reach its
-list no more; the list itself is the owner's and stays. Switched on again, a
+computers, and takes in none that is still on its way. Switched on again, a
 session has a recap once it worked after that.
-
-### What is left to do
-
-A project's backlog is one of the owner's lists (*Lists*), which the project
-names. `list` in the project's page is `{list_id, title, rev, open, done}`,
-null while the project has none: draw it as any list, with `checklist_pull`
-and its ops. The first item makes it, named after the project, in the folder
-"Projects". `coding_project_item` adds one from the project's page (`text`,
-one line of at most 280 characters, with the project's `expected_rev`) and
-answers the `list_id` and `row_id`. `coding_project_list` points the project
-at another live list by its `list_id`, or at none with null, which removes no
-list. Every project revision these answer is the project's, not the list's.
-
-A session's agent has a tool, `project_backlog`, for its own project's list
-alone: it reads it, adds an item and ticks one that is all done; one it says
-has work left stays open. It cannot untick, change, move or remove. An item it
-added carries `made_by` and one it ticked `done_by`, the session as
-`{executor_id, task_id, title, agent}`; both stay when the session is gone.
-The owner changes any item as in every list. The tool is there in a turn Code
-started, never in a session at a terminal, and on a linked computer it answers
-while the home is reachable.
-
-`unknown_list` means the list was removed, `list_full` that it holds as many
-rows as a list can, and `too_many_lists` that no further list can be made for
-the project. The answer to a repeated `coding_project_item` is
-`already_consumed`, and nothing is added twice.
 
 ### Code inbox and delivery receipts
 

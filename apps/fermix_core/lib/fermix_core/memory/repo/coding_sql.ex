@@ -9,7 +9,6 @@ defmodule FermixCore.Memory.Repo.CodingSql do
   alias FermixCore.Coding.Store.Requests
   alias FermixCore.Coding.Store.Schema
   alias FermixCore.Coding.Store.Stops
-  alias FermixCore.Memory.Repo.CodingBacklog
   alias FermixCore.Memory.Repo.CodingDelivery
   alias FermixCore.Memory.Repo.CodingInbox
   alias FermixCore.Memory.Repo.CodingNotices
@@ -81,8 +80,6 @@ defmodule FermixCore.Memory.Repo.CodingSql do
   def execute(conn, {:projects, op}, _file), do: Projects.execute(conn, op)
 
   def execute(conn, {:recaps, op}, _file), do: CodingRecaps.execute(conn, op)
-
-  def execute(conn, {:backlog, op}, _file), do: CodingBacklog.execute(conn, op)
 
   def execute(conn, {:route, op}, _file), do: Requests.execute(conn, op)
 

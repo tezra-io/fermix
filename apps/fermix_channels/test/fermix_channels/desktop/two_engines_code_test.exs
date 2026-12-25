@@ -11,7 +11,6 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Recaps
-  alias FermixCore.Coding.Executor.SessionTools
   alias FermixCore.Coding.Home.Cutover
   alias FermixCore.Coding.Home.Follow
   alias FermixCore.Coding.Home.Route
@@ -350,7 +349,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
   end
 
   @tag execution: true, recaps: true
-  test "a linked Mac's session is asked there, and its recap and its list reach the home over the watch",
+  test "a linked Mac's session is asked there, and its recap reaches the home over the watch",
        ctx do
     c = follow_project(ctx)
     host = ctx.id
@@ -383,33 +382,9 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     assert_receive {:asked, "cli-10"}, 10_000
     assert_receive {:coding_project, ^host}, 10_000
 
-    assert {:ok, %{"sessions" => [session], "list" => nil}} = CodeProjects.call(c, "status")
+    assert {:ok, %{"sessions" => [session]}} = CodeProjects.call(c, "status")
     assert session["executor_id"] == host and session["title"] == "Count the pears"
     assert session["recap"]["text"] == "The pears are counted."
-
-    # Its agent's question about the list is the home's to answer.
-    mac = %{
-      store: ctx.target,
-      home: c.s.home,
-      owner: c.s.owner,
-      executor_id: host,
-      opts: ctx.driver
-    }
-
-    caller = %{
-      scope: mac,
-      task_id: session["task_id"],
-      turn_id: "turn_pears",
-      agent: "codex",
-      over: false
-    }
-
-    add = %{"action" => "add", "text" => "Weigh the pears"}
-
-    assert {said, false} = SessionTools.call(caller, "project_backlog", add)
-
-    assert said =~ "Weigh the pears"
-    assert {:ok, %{"list" => %{"open" => 1}}} = CodeProjects.call(c, "status")
 
     # Switched off at the home, the Mac owes no recap once its watch knows.
     assert {:ok, %{"projects" => rows}} =

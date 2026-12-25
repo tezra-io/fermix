@@ -1117,9 +1117,8 @@ def test_the_shipped_numbered_rubrics_parse():
                       "claude_code_signed_out_run": 4,
                       # coding_projects.yaml
                       "one_project": 3, "all_projects": 4, "nobody_said_so": 2,
-                      "planted_instruction": 3, "read_then_add": 3, "first_item": 2,
-                      "finished": 2, "start_work": 2, "change_the_form": 2,
-                      "weekday_mornings": 2, "friday_look_back": 2,
+                      "planted_instruction": 3, "start_work": 2, "change_the_form": 2,
+                      "weekday_mornings": 2, "friday_look_back": 2, "evening_list": 2,
                       # grok_voice.yaml
                       "intake_on_the_thirteenth": 2, "van_on_the_twentieth": 2,
                       "curry_question_while_stocktake_runs": 3,

@@ -323,7 +323,7 @@ ordinary idle sweep.
 Never attach prompts, replies, paths, decisions, sign-in challenges,
 credentials or native stream content, including when capture is on.
 The external CLI stream does not emit tool or provider calls, but for the
-three tools Fermix itself answers (below).
+two tools Fermix itself answers (below).
 
 The `[:fermix, :code, :recap]` event is a point for each time a session was
 asked for its recap (`Coding.Executor.Recaps`), recorded once the store has
@@ -358,8 +358,8 @@ and, as its measurement, `waited_ms`, the time since it was written. Each is a
 self-closing Opik point, since a message can wait longer than the turn that
 sent it runs. Its words, the titles and the projects never leave the database.
 
-A Code session's agent can call three tools of Fermix's, `list_sessions`,
-`message_session` and `project_backlog`. Each call is one `[:fermix, :tool, :exec]` event under the
+A Code session's agent can call two tools of Fermix's, `list_sessions` and
+`message_session`. Each call is one `[:fermix, :tool, :exec]` event under the
 tool's own name on the session of the turn that made it
 (`harness_code_<turn_id>`), with neither its arguments nor its answer, even
 with content capture enabled.
@@ -1870,13 +1870,12 @@ event carries `error_code` (`Checklists.Registry.error_tag/1`) and
 `error_summary`, the sentence the model received. Beside them,
 `Checklists.Registry` emits **one point event per read and per edit**
 through `FermixCore.Checklists.Telemetry`, the event an edit the Mac sends
-over its chat socket emits too (`made_via: "mac"`, or `"phone"` for a phone's,
-one op, no session), as does one a coding session's agent makes in its
-project's list (`made_via: "session"`): `[:fermix, :checklist, :read]` with
+over its chat socket emits too (`made_via: "mac"`, one op, no session; the
+phone's wire carries no list yet): `[:fermix, :checklist, :read]` with
 measurements `duration_us` (the store's read) and `lists` (how many it
 returned), and `[:fermix, :checklist, :edit]` with `duration_us` (the call's
 one transaction), `lists` (the lists it touched) and `ops`. Metadata on both:
-`component: "checklists"`, `made_via` (`chat | job | mac | phone | session`), `outcome` (`ok |
+`component: "checklists"`, `made_via` (`chat | job | mac`), `outcome` (`ok |
 refused | failed`), `error_code` (the refusal's tag, else nil), `scope` on a
 read (`list | folder | index`), and the caller's `session_id` when it has one.
 Neither event ever carries an item's words or a list's title.

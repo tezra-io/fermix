@@ -1391,7 +1391,7 @@ exits 3. What makes each group run:
 | `cues`, `coding_agent_models` (and the `cap_cues` candidate) | `--cues` |
 | `cap_cues`'s two mandate cases | `--cues --cue-mandates` |
 | `computers` | `--computers` |
-| `coding_projects` | `--coding-projects` on an eval home of its own, with isolated CLI profiles (the nightly regression tier's home is seeded with it); its scenarios that change a list or a job are `isolated_mutation`, and `work_on_a_project` also carries `confirm_cost` |
+| `coding_projects` | `--coding-projects` on an eval home of its own, with isolated CLI profiles (the nightly regression tier's home is seeded with it); its scenario that sets up jobs is `isolated_mutation`, and `work_on_a_project` also carries `confirm_cost` |
 | `coding_harness`'s `claude_code_signed_out_run` | `--coding-signed-out` |
 | `phone_call` | `--phone-calls`, and `run_eval.py --reset-home` |
 | `job_auto_heal`, and the `cap_job_auto_heal` candidate | `--owner-inbox-cli` |

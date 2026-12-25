@@ -49,7 +49,7 @@ the suite's cases out as **NOT EVALUATED** (it reads
 `coding_projects` — the home was seeded with `seed_capability_home.py
 --coding-projects` and `seed_coding_projects.exs`
 (`FERMIX_CAP_SEED_ARGS=--coding-projects capability-daemon.sh up` does both),
-which makes three invented coding projects with their sessions' recaps and lists
+which makes three invented coding projects with their sessions' recaps, and a list,
 through the engine's own calls. No model and no coding agent runs for it. The
 script marks `eval-fixtures/coding-projects.json` ready once the engine read the
 projects back, and on a home without that mark `run_eval.py` holds the cases out

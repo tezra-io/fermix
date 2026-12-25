@@ -212,7 +212,6 @@
         "item_too_large",
         "launch_failed",
         "link_denied",
-        "list_full",
         "login_failed",
         "login_mismatch",
         "login_pending",
@@ -289,7 +288,6 @@
         "timeout",
         "too_many_decisions",
         "too_many_followed",
-        "too_many_lists",
         "transcription_failed",
         "transcription_unavailable",
         "transport_timeout",
@@ -300,7 +298,6 @@
         "unknown_attachment",
         "unknown_field",
         "unknown_folder",
-        "unknown_list",
         "unknown_operation",
         "unknown_receipt",
         "unknown_thread",
@@ -4650,8 +4647,7 @@
               "label",
               "revision",
               "destinations",
-              "recaps",
-              "list_id"
+              "recaps"
             ],
             "properties": {
               "project_id": {
@@ -4704,9 +4700,6 @@
               },
               "recaps": {
                 "type": "boolean"
-              },
-              "list_id": {
-                "$ref": "#/$defs/list_id"
               }
             }
           }
@@ -6231,37 +6224,6 @@
     "coding_project_recaps_result": {
       "$ref": "#/$defs/coding_project_revision"
     },
-    "coding_project_list_result": {
-      "$ref": "#/$defs/coding_project_revision"
-    },
-    "coding_project_item_result": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "project_id",
-        "revision",
-        "list_id",
-        "row_id"
-      ],
-      "properties": {
-        "project_id": {
-          "type": "string",
-          "minLength": 1
-        },
-        "revision": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "list_id": {
-          "type": "string",
-          "pattern": "^ck_[a-z0-9]{10}$"
-        },
-        "row_id": {
-          "type": "string",
-          "pattern": "^ci_[a-z0-9]{10}$"
-        }
-      }
-    },
     "coding_project_session": {
       "type": "object",
       "additionalProperties": false,
@@ -6396,7 +6358,6 @@
         "label",
         "revision",
         "recaps",
-        "list",
         "sessions",
         "next_cursor"
       ],
@@ -6415,48 +6376,6 @@
         },
         "recaps": {
           "type": "boolean"
-        },
-        "list": {
-          "anyOf": [
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "list_id",
-                "title",
-                "rev",
-                "open",
-                "done"
-              ],
-              "properties": {
-                "list_id": {
-                  "type": "string",
-                  "pattern": "^ck_[a-z0-9]{10}$"
-                },
-                "title": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "rev": {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                "open": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "done": {
-                  "type": "integer",
-                  "minimum": 0
-                }
-              }
-            },
-            {
-              "enum": [
-                null
-              ]
-            }
-          ]
         },
         "sessions": {
           "type": "array",
@@ -6907,19 +6826,6 @@
     },
     "on": {
       "type": "boolean"
-    },
-    "list_id": {
-      "anyOf": [
-        {
-          "type": "string",
-          "pattern": "^ck_[a-z0-9]{10}$"
-        },
-        {
-          "enum": [
-            null
-          ]
-        }
-      ]
     },
     "pinned": {
       "type": "boolean"
@@ -8635,94 +8541,6 @@
         "action_window",
         "project_id",
         "on"
-      ]
-    },
-    {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "type": {
-          "const": "coding_project_list"
-        },
-        "coding_v": {
-          "const": 2
-        },
-        "request_id": {
-          "$ref": "#/$defs/id"
-        },
-        "executor_id": {
-          "$ref": "#/$defs/id"
-        },
-        "binding_revision": {
-          "$ref": "#/$defs/rev"
-        },
-        "expected_rev": {
-          "$ref": "#/$defs/rev"
-        },
-        "action_window": {
-          "$ref": "#/$defs/id"
-        },
-        "project_id": {
-          "$ref": "#/$defs/id"
-        },
-        "list_id": {
-          "$ref": "#/$defs/list_id"
-        }
-      },
-      "required": [
-        "type",
-        "coding_v",
-        "request_id",
-        "executor_id",
-        "binding_revision",
-        "expected_rev",
-        "action_window",
-        "project_id",
-        "list_id"
-      ]
-    },
-    {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "type": {
-          "const": "coding_project_item"
-        },
-        "coding_v": {
-          "const": 2
-        },
-        "request_id": {
-          "$ref": "#/$defs/id"
-        },
-        "executor_id": {
-          "$ref": "#/$defs/id"
-        },
-        "binding_revision": {
-          "$ref": "#/$defs/rev"
-        },
-        "expected_rev": {
-          "$ref": "#/$defs/rev"
-        },
-        "action_window": {
-          "$ref": "#/$defs/id"
-        },
-        "project_id": {
-          "$ref": "#/$defs/id"
-        },
-        "text": {
-          "$ref": "#/$defs/text"
-        }
-      },
-      "required": [
-        "type",
-        "coding_v",
-        "request_id",
-        "executor_id",
-        "binding_revision",
-        "expected_rev",
-        "action_window",
-        "project_id",
-        "text"
       ]
     },
     {
