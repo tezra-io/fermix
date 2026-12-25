@@ -9,6 +9,7 @@ defmodule FermixCore.Management.AuthCompletionTest do
   alias FermixCore.Management.SetupState
   alias FermixCore.Providers.PrimaryConfig
   alias FermixCore.Setup.RestartState
+  alias FermixTestSupport.ManagementJob
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.SecretWriterStub
 
@@ -221,15 +222,7 @@ defmodule FermixCore.Management.AuthCompletionTest do
 
   defp kept_model(:openai_codex, []), do: {:ok, %{model: "gpt-test", changed?: false}}
 
-  defp terminal(view, jobs, attempts \\ 100)
-  defp terminal(%{"status" => status} = view, _jobs, _left) when status != "running", do: view
-  defp terminal(_view, _jobs, 0), do: flunk("authentication job did not finish")
-
-  defp terminal(view, jobs, attempts) do
-    Process.sleep(10)
-    {:ok, next} = Jobs.get(view["job_id"], jobs)
-    terminal(next, jobs, attempts - 1)
-  end
+  defp terminal(view, jobs), do: ManagementJob.ended!(view["job_id"], jobs)
 
   defp restore_env(key, nil), do: Application.delete_env(:fermix_core, key)
   defp restore_env(key, value), do: Application.put_env(:fermix_core, key, value)

@@ -18,6 +18,7 @@ defmodule FermixCore.Management.InstallsTest do
   alias FermixCore.Management.Meetings
   alias FermixCore.Transcription.Local, as: LocalTranscription
   alias FermixCore.Transcription.Local.SidecarInstaller, as: SttInstaller
+  alias FermixTestSupport.ManagementJob
 
   setup context do
     tasks = :"install_tasks_#{:erlang.phash2(context.test)}"
@@ -697,17 +698,5 @@ defmodule FermixCore.Management.InstallsTest do
     ]
   end
 
-  defp terminal(jobs, job_id, attempts \\ 200)
-  defp terminal(_jobs, job_id, 0), do: {:error, {:never_terminal, job_id}}
-
-  defp terminal(jobs, job_id, attempts) do
-    {:ok, view} = Jobs.get(job_id, jobs)
-
-    if view["status"] == "running" do
-      Process.sleep(10)
-      terminal(jobs, job_id, attempts - 1)
-    else
-      {:ok, view}
-    end
-  end
+  defp terminal(jobs, job_id), do: {:ok, ManagementJob.ended!(job_id, jobs)}
 end
