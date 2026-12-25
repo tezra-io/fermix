@@ -109,7 +109,8 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
 
   Claude Code answers `/recap` itself and calls that a success whether or not
   there was one, so an answer counts only when its model was asked for it: the
-  result then names that model's tokens.
+  result then names that model's tokens since the ask. (Its `modelUsage` can
+  hold the copied session's as well, so it says nothing of the recap.)
   """
   @spec recap(map(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def recap(%{native_id: id, cwd: cwd}, exe, opts)
@@ -147,7 +148,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
 
   defp said(%{"subtype" => "success", "is_error" => false, "result" => text} = result)
        when is_binary(text) do
-    tokens = spent(result["modelUsage"])
+    tokens = spent(result["model_usage_since_last_result"])
 
     if tokens.output > 0 and not String.starts_with?(text, @no_recap),
       do: {:ok, %{text: text, next_step: nil, tokens: tokens}},

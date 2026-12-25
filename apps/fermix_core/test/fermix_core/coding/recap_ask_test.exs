@@ -97,6 +97,8 @@ defmodule FermixCore.Coding.RecapAskTest do
 
   defp claude_says(c, result), do: says(c, [%{type: "command_lifecycle"}, result])
 
+  # `modelUsage` can hold what the whole session used before the copy: Claude
+  # Code restores the total of the session last used in its folder.
   defp result(text, more \\ %{}) do
     used = %{
       inputTokens: 178,
@@ -105,13 +107,16 @@ defmodule FermixCore.Coding.RecapAskTest do
       cacheCreationInputTokens: 16_489
     }
 
+    session = %{used | outputTokens: 2_983, cacheReadInputTokens: 325_381}
+
     Map.merge(
       %{
         type: "result",
         subtype: "success",
         is_error: false,
         result: text,
-        modelUsage: %{"small-model" => used}
+        modelUsage: %{"small-model" => session},
+        model_usage_since_last_result: %{"small-model" => used}
       },
       more
     )
@@ -216,7 +221,7 @@ defmodule FermixCore.Coding.RecapAskTest do
 
   # Claude Code calls each of these a success.
   test "an answer Claude Code made without a recap is none", c do
-    unasked = %{modelUsage: %{}}
+    unasked = %{model_usage_since_last_result: %{}}
 
     for {text, more, why} <- [
           {"Nothing to recap yet: ask something first.", unasked, :empty_recap},
