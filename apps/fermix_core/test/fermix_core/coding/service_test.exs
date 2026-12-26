@@ -1039,10 +1039,7 @@ defmodule FermixCore.Coding.ServiceTest do
     assert detail["restriction"] == "external_writer"
     assert detail["activity"] == "open_elsewhere"
     assert detail["observed_at"] == 100
-    assert "history" in detail["allowed_actions"]
-    assert "turn" in detail["allowed_actions"]
-    refute "cancel" in detail["allowed_actions"]
-    refute "answer" in detail["allowed_actions"]
+    assert detail["allowed_actions"] == ~w(open history notify fork)
     refute Map.has_key?(detail, "native_id")
     refute inspect(detail) =~ ctx.project
     assert :ok = Service.revoke(mac.device, mac.opts)

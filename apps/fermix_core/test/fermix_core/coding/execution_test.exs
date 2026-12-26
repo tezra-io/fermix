@@ -1304,6 +1304,40 @@ defmodule FermixCore.Coding.ExecutionTest do
              read_requests(ctx.project, "sent")
   end
 
+  test "a Codex session another app works in refuses a turn at once, and takes a try once it rests",
+       ctx do
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, &renewing_driver/3)}
+    {start, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    assert {:ok, %{"task_id" => id}} = Service.call(s, start)
+    failed_once_running!(id)
+    assert {:ok, %{"ready" => true}} = Service.call(s, request(s, "check", %{"agent" => "codex"}))
+    {:ok, rows} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(rows, &(&1.vendor == "codex"))
+    at = System.os_time(:second) + 60
+
+    held = fn hold ->
+      op = {:catalog, {:holders, source, %{"same-native" => hold}, at}}
+      assert {:ok, [_]} = MachineStore.operation(op, server: ctx.store)
+    end
+
+    resume = fn r ->
+      fields = %{"intent" => "continue", "text" => "Go on", "task_id" => id}
+      fields = Map.put(fields, "expected_rev", detail(s, id)["revision"])
+      Service.call(s, %{request(s, "turn", fields) | "request_id" => r})
+    end
+
+    ended(ctx, s, id)
+    held.(:working)
+    assert %{"restriction" => "external_writer"} = row = detail(s, id)
+    assert row["allowed_actions"] == ~w(open history notify fork)
+    assert {:error, :external_writer} = resume.("busy")
+
+    held.(:open)
+    assert {:ok, _} = resume.("rests")
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+  end
+
   test "a Codex session another app writes stays open elsewhere until a later try is accepted",
        ctx do
     s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, &renewing_driver/3)}
@@ -1348,7 +1382,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     }
 
     assert ^held = Map.take(detail(s, id), Map.keys(held))
-    assert "turn" in detail(s, id)["allowed_actions"]
+    assert detail(s, id)["allowed_actions"] == ~w(open history fork)
     again = fn r, rev -> Map.merge(resume, %{"request_id" => r, "expected_rev" => rev}) end
     assert {:ok, _} = Service.call(s, again.("again", detail(s, id)["revision"]))
     assert_receive {:coding_activity, _, ^id, :failed}, 15_000

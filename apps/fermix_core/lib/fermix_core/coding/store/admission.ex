@@ -306,8 +306,8 @@ defmodule FermixCore.Coding.Store.Admission do
   # Fermix's own writers lock their checkout (`workspace_locked`), and so
   # does another app working in a session (`workspace_busy_elsewhere`),
   # each with its own word. A Codex session another app may hold can still
-  # try its own turn: Codex refuses the resume if that app is writing. A
-  # Claude session another app holds at its prompt locks nothing.
+  # try its own turn: Codex refuses the resume if that app has it. A
+  # session another app holds and works in none of locks nothing.
   defp unlocked(conn, roots, thread) do
     sql = """
     SELECT 'fermix',root FROM coding_writes

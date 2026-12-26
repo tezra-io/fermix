@@ -236,6 +236,21 @@ defmodule FermixCore.Coding.WireContractTest do
     end
   end
 
+  # The engine offers no turn where another app keeps the session, and a watch
+  # only where that app is at work (`Store.Pages`): an app tells the two by it.
+  test "every example of a session another app keeps offers what the engine does" do
+    kept =
+      for file <- ["coding_replies.jsonl", "coding_grant.jsonl"],
+          frame <- frames(file),
+          result = frame["result"] || frame,
+          row <- result["rows"] || [result],
+          row["restriction"] == "external_writer",
+          uniq: true,
+          do: row["allowed_actions"]
+
+    assert Enum.sort(kept) == [~w(open history fork), ~w(open history notify fork)]
+  end
+
   # The apps read the example exchanges as what the engine sends, so every
   # frame in them holds to the schema of its kind: a server frame to its
   # type's, a request to the root, a reply to its request's result, a hello

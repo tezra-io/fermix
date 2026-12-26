@@ -6,9 +6,8 @@ defmodule FermixCore.Coding.Executor.Shown do
   each Claude session's hold follows it. A session Fermix keeps loaded that
   another process works in unloads, so the next read shows whose it is. Each app that has a session open
   holds a lease of its own, which its reads renew; the reads end when every
-  app has closed the session or let its lease expire. Codex lists no session
-  another app holds, so only a refused resume marks one. The list is read
-  off this process.
+  app has closed the session or let its lease expire. Codex's sessions are
+  followed by its locks (`CodexWatch`). The list is read off this process.
   """
   use GenServer
   require Logger
@@ -156,23 +155,22 @@ defmodule FermixCore.Coding.Executor.Shown do
 
   defp taken([], _held, _store, _registry), do: :ok
 
-  defp taken([scope | rest], held, store, registry) do
-    with :ok <- take(scope, held, store, registry), do: taken(rest, held, store, registry)
+  defp taken([{home, owner, executor} | rest], held, store, registry) do
+    source = %{home: home, owner: owner, executor_id: executor, vendor: "claude"}
+    with :ok <- take(source, held, store, registry), do: taken(rest, held, store, registry)
   end
 
   @doc """
-  Takes in who holds the Claude sessions of `scope`, as `ClaudeHost.live/1`
-  had it at `read_at`. A moved hold reaches every list on this scope as a row
-  change.
+  Takes in who holds the sessions of `source`, as `ClaudeHost.live/1` or
+  Codex's locks (`CodexWatch`) had it at `read_at`. A moved hold reaches every
+  list on this source as a row change.
   """
-  @spec take(tuple(), {map(), integer()}, GenServer.server(), atom()) :: :ok | {:error, term()}
-  def take({home, owner, executor}, {live, read_at}, store, registry)
+  @spec take(map(), {map(), integer()}, GenServer.server(), atom()) :: :ok | {:error, term()}
+  def take(%{home: home, owner: owner, vendor: _} = source, {live, read_at}, store, registry)
       when is_map(live) and is_integer(read_at) do
-    op = {:catalog, {:holders, %{home: home, owner: owner}, live, read_at}}
-
-    case MachineStore.operation(op, server: store) do
+    case MachineStore.operation({:catalog, {:holders, source, live, read_at}}, server: store) do
       {:ok, []} -> :ok
-      {:ok, _moved} -> signal(registry, home, owner, executor)
+      {:ok, _moved} -> signal(registry, home, owner, source.executor_id)
       {:error, reason} -> {:error, reason}
     end
   end

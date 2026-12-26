@@ -17,6 +17,8 @@
 //     answers enotsup on every terminal, and a port child cannot do it either:
 //     it has no controlling terminal and sits in its own process group. The
 //     VM itself is in the terminal's foreground group, so it flips the flag.
+//   * whether another process has a file locked (macOS), asked without taking
+//     the lock: trying it for a moment would refuse whoever wants it then.
 
 // kill(2) and the termios calls are POSIX, not ISO C: request the POSIX.1-2008
 // declarations so the headers declare them under -std=c99. The release build's
@@ -451,10 +453,54 @@ static ERL_NIF_TERM directory_names_nif(ErlNifEnv *env, int argc, const ERL_NIF_
     return result;
 }
 
+// Whether another process holds a lock on the whole file, flock(2)'s included:
+// Darwin keeps those and fcntl(2)'s in one list, which F_GETLK reads. Linux
+// keeps them apart and lists them in /proc/locks, so it has no answer here.
+static ERL_NIF_TERM lock_held_nif(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[])
+{
+    char path[PATH_MAX];
+    ErlNifBinary bin;
+
+    if (argc != 1 || !enif_inspect_binary(env, argv[0], &bin) || bin.size == 0 ||
+        bin.size >= sizeof path || memchr(bin.data, 0, bin.size) != NULL)
+        return enif_make_badarg(env);
+
+    memcpy(path, bin.data, bin.size);
+    path[bin.size] = '\0';
+
+#ifdef __APPLE__
+    struct flock ask;
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    int answered, failure;
+
+    if (fd < 0)
+        return errno == ENOENT ? mk_error(env, mk_atom(env, "enoent"))
+                               : mk_error(env, enif_make_tuple2(env, mk_atom(env, "errno"),
+                                                                enif_make_int(env, errno)));
+
+    memset(&ask, 0, sizeof ask);
+    ask.l_type = F_WRLCK;
+    ask.l_whence = SEEK_SET;
+    answered = fcntl(fd, F_GETLK, &ask);
+    failure = errno;
+    close(fd);
+
+    if (answered < 0)
+        return mk_error(env, enif_make_tuple2(env, mk_atom(env, "errno"),
+                                              enif_make_int(env, failure)));
+
+    return enif_make_tuple2(env, mk_atom(env, "ok"),
+                            mk_atom(env, ask.l_type == F_UNLCK ? "false" : "true"));
+#else
+    return mk_error(env, mk_atom(env, "enotsup"));
+#endif
+}
+
 static ErlNifFunc nif_funcs[] = {
     {"directory_names_nif", 2, directory_names_nif, ERL_NIF_DIRTY_JOB_IO_BOUND},
     {"kill_pgid_nif", 2, kill_pgid_nif, 0},
     {"kill_tree_nif", 1, kill_tree_nif, ERL_NIF_DIRTY_JOB_IO_BOUND},
+    {"lock_held_nif", 1, lock_held_nif, ERL_NIF_DIRTY_JOB_IO_BOUND},
     {"set_stdin_echo_nif", 1, set_stdin_echo_nif, 0},
 };
 

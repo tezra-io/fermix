@@ -65,6 +65,11 @@ defmodule FermixCore.Coding.Executor.Index do
   @spec status(GenServer.server()) :: map()
   def status(server \\ __MODULE__), do: GenServer.call(server, :status)
 
+  @doc "The sources of `vendor` watched here, each with the directory its CLI keeps."
+  @spec watched(String.t(), GenServer.server()) :: [map()]
+  def watched(vendor, server \\ __MODULE__) when vendor in ["codex", "claude"],
+    do: GenServer.call(server, {:watched, vendor})
+
   @spec hint(GenServer.server(), map(), String.t()) :: :ok
   def hint(server, s, path) when is_map(s) and is_binary(path),
     do: GenServer.cast(server, {:hint, key(s), path})
@@ -132,6 +137,15 @@ defmodule FermixCore.Coding.Executor.Index do
   def handle_call(:status, _from, state) do
     views = Map.new(state.sources, fn {k, item} -> {k, Map.take(item, [:status, :watching])} end)
     {:reply, views, state}
+  end
+
+  def handle_call({:watched, vendor}, _from, state) do
+    sources =
+      for {{_home, _owner, ^vendor}, item} <- state.sources,
+          item.watching != :checking,
+          do: item.source
+
+    {:reply, sources, state}
   end
 
   def handle_call({:activate, s}, _from, state) do

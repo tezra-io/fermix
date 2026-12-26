@@ -600,6 +600,14 @@ defmodule FermixCore.Coding.Store.Schema do
     """
   end
 
+  @doc """
+  When another app's work in a Codex session was seen to end, in seconds: Codex
+  says that a turn is over, so what it wrote by then is no sign of work
+  (`Pages.written/0`). NULL until it was seen.
+  """
+  @spec work_ends() :: String.t()
+  def work_ends, do: "ALTER TABLE coding_threads ADD COLUMN rested_at INTEGER;"
+
   @spec login_status() :: String.t()
   def login_status do
     """

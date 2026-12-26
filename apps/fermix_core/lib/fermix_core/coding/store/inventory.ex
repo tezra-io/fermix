@@ -518,7 +518,8 @@ defmodule FermixCore.Coding.Store.Inventory do
   # A read that names who holds the session moves the hold and whether the
   # other app works in it together; one that cannot tell keeps both, and
   # leaves a free session free where the write it saw is its CLI taking a name
-  # Fermix gave it (`renamed_at`).
+  # Fermix gave it (`renamed_at`). Codex lists a thread another process has as
+  # free, so its list ends no hold (`holders/5`).
   defp update_thread(conn, row, thread) do
     named = """
     SELECT 1 FROM coding_tasks n WHERE n.task_id=coding_threads.task_id
@@ -526,7 +527,8 @@ defmodule FermixCore.Coding.Store.Inventory do
     """
 
     unsaid = "?2 IS NULL AND (holder='external' OR (holder='idle' AND EXISTS (#{named})))"
-    kept = "holder='managed' OR (#{unsaid}) OR #{own_process("?8")}"
+    unseen = "vendor='codex' AND ?2='idle' AND holder='external'"
+    kept = "holder='managed' OR (#{unsaid}) OR (#{unseen}) OR #{own_process("?8")}"
 
     sql = """
     UPDATE coding_threads SET observed_at=?1,
@@ -657,16 +659,21 @@ defmodule FermixCore.Coding.Store.Inventory do
   end
 
   @doc """
-  Claude Code's live list decides who holds each Claude session Fermix is
-  not running: a listed one is open in another app, quietly when every
-  process holding it sits at its prompt (`ClaudeHost.live/1`), and any
-  other is free, including one another app wrote to since the last read. A
+  Who holds each session of a source that Fermix is not running, by Claude
+  Code's live list (`ClaudeHost.live/1`) or Codex's locks (`CodexWatch`): a
+  listed one is open in another app, quietly when every process holding it
+  sits at its prompt, and any other is free, including one another app wrote
+  to since the last read. Codex refuses a second writer however quiet the
+  first is, and only a refusal (`Lifecycle.hold/3`) marks a thread it has
+  `:open`: that mark stays for as long as the thread is, or until that app
+  works there. The end of work in a Codex session is kept (`rested_at`): its
+  last write, read later, opens no minute of another app's writes. A
   session with a turn or a rename at its CLI in flight, or one that ended
   or that Fermix closed since the list was read, keeps its hold until the
   next read: the list names Fermix's own process. The list was read at
   `read_at` and is taken in at `now`. Returns the tasks it moved.
   """
-  @spec holders(term(), map(), %{String.t() => :working | :quiet}, integer(), integer()) ::
+  @spec holders(term(), map(), %{String.t() => :working | :quiet | :open}, integer(), integer()) ::
           {:ok, [String.t()]} | {:error, term()}
   def holders(conn, s, live, read_at, now)
       when is_map(s) and is_map(live) and is_integer(read_at) and is_integer(now) do
@@ -676,9 +683,11 @@ defmodule FermixCore.Coding.Store.Inventory do
     quiet = "(native_id IN (SELECT value FROM json_each(?5)))"
 
     sql = """
-    UPDATE coding_threads SET holder=#{held},quiet=#{quiet}
-    WHERE vendor='claude' AND role='primary' AND native_id IS NOT NULL
+    UPDATE coding_threads SET holder=#{held},quiet=#{quiet},
+      rested_at=CASE WHEN vendor='codex' AND holder='external' AND quiet=0 THEN ?8 ELSE rested_at END
+    WHERE vendor=?6 AND role='primary' AND native_id IS NOT NULL
       AND holder IN ('idle','external','unknown') AND (holder!=#{held} OR quiet!=#{quiet})
+      AND NOT (holder='external' AND quiet=1 AND native_id IN (SELECT value FROM json_each(?7)))
       AND (closed_at IS NULL OR closed_at<?4)
       AND task_id IN (SELECT task_id FROM coding_tasks WHERE home=?1 AND owner=?2
         AND (renamed_at IS NULL OR renamed_at<?4))
@@ -688,10 +697,10 @@ defmodule FermixCore.Coding.Store.Inventory do
     RETURNING task_id
     """
 
-    quiet_ids = for {id, :quiet} <- live, do: id
-    params = [s.home, s.owner, Jason.encode!(Map.keys(live)), read_at, Jason.encode!(quiet_ids)]
+    ids = fn holds -> Jason.encode!(for {id, hold} <- live, hold in holds, do: id) end
+    lists = [ids.([:working, :quiet]), read_at, ids.([:quiet]), s.vendor, ids.([:open]), now]
 
-    with {:ok, rows} <- DB.query_all(conn, sql, params),
+    with {:ok, rows} <- DB.query_all(conn, sql, [s.home, s.owner | lists]),
          ids = Enum.map(rows, &hd/1),
          :ok <- Pages.held(conn, ids, now) do
       {:ok, ids}

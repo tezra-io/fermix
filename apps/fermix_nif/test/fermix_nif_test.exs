@@ -91,6 +91,91 @@ defmodule FermixNifTest do
     end
   end
 
+  # flock(2) belongs to the open file, so another process has to hold it.
+  describe "lock_held/1" do
+    @holder ~S"""
+    use Fcntl qw(:flock);
+    $| = 1;
+    open(my $file, '>>', $ARGV[0]) or die;
+    flock($file, LOCK_EX | LOCK_NB) or die;
+    print "$$\n";
+    <STDIN>;
+    flock($file, LOCK_UN);
+    print "$$\n";
+    <STDIN>;
+    """
+
+    # Takes the lock and gives it back that many times, then says how often it was refused.
+    @taker ~S"""
+    use Fcntl qw(:flock);
+    $| = 1;
+    open(my $file, '>>', $ARGV[0]) or die;
+    print "$$\n";
+    <STDIN>;
+    my $refused = 0;
+    for (1 .. $ARGV[1]) {
+        if (flock($file, LOCK_EX | LOCK_NB)) { flock($file, LOCK_UN); } else { $refused++; }
+    }
+    print "$refused\n";
+    <STDIN>;
+    """
+
+    test "refuses no one who wants the lock while it asks" do
+      path = Path.join(FermixTestSupport.SafeRm.make_tmp_dir!("lock-asked"), "a.lock")
+      on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(Path.dirname(path)) end)
+      File.write!(path, "")
+      args = ["-e", @taker, path, "100000"]
+      port = Port.open({:spawn_executable, "/usr/bin/perl"}, [:binary, args: args])
+      printed(port, 1)
+      test = self()
+
+      asker =
+        start_supervised!(
+          {Task,
+           fn ->
+             for n <- 1..10_000_000 do
+               FermixNif.lock_held(path)
+               if n == 1, do: send(test, :asking)
+             end
+           end}
+        )
+
+      assert_receive :asking
+      Port.command(port, "\n")
+      assert printed(port, 1) == [0]
+      # It asked all the while.
+      assert Process.alive?(asker)
+    end
+
+    test "says on a Mac whether another process has the file locked, and takes no lock" do
+      path = Path.join(FermixTestSupport.SafeRm.make_tmp_dir!("lock-held"), "a.lock")
+      on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(Path.dirname(path)) end)
+      mac? = :os.type() == {:unix, :darwin}
+      answers = fn held -> if mac?, do: {:ok, held}, else: {:error, :enotsup} end
+      if mac?, do: assert(FermixNif.lock_held(path) == {:error, :enoent})
+
+      File.write!(path, "")
+      assert FermixNif.lock_held(path) == answers.(false)
+
+      args = ["-e", @holder, path]
+      port = Port.open({:spawn_executable, "/usr/bin/perl"}, [:binary, args: args])
+      printed(port, 1)
+      # Asked twice: the first took nothing the holder has, and left it held.
+      for _ <- 1..2, do: assert(FermixNif.lock_held(path) == answers.(true))
+
+      # Open and no longer locked.
+      Port.command(port, "\n")
+      printed(port, 1)
+      assert FermixNif.lock_held(path) == answers.(false)
+    end
+
+    test "rejects a path that is none" do
+      assert_raise FunctionClauseError, fn -> FermixNif.lock_held("") end
+      assert_raise FunctionClauseError, fn -> FermixNif.lock_held(:path) end
+      assert_raise ArgumentError, fn -> FermixNif.lock_held("a\0b") end
+    end
+  end
+
   describe "kill_pgid/2 guards" do
     test "rejects a zero pgid" do
       assert_raise FunctionClauseError, fn -> FermixNif.kill_pgid(0, :sigkill) end

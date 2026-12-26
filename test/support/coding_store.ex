@@ -28,11 +28,13 @@ defmodule FermixTestSupport.CodingStore do
 
   @doc """
   Takes a store back to before migration 33, which put the recaps where the
-  summaries a model wrote had been: for a test that goes back past it.
+  summaries a model wrote had been, what came after it included: for a test
+  that goes back past it.
   """
   @spec before_recaps() :: String.t()
   def before_recaps do
     """
+    ALTER TABLE coding_threads DROP COLUMN rested_at;
     ALTER TABLE coding_changes DROP COLUMN recap;
     ALTER TABLE coding_sources DROP COLUMN no_recaps;
     DROP TABLE coding_recaps;

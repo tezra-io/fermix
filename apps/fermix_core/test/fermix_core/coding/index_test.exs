@@ -132,6 +132,17 @@ defmodule FermixCore.Coding.IndexTest do
     timer
   end
 
+  # What `CodexWatch` looks at: nothing before first use, nor once revoked.
+  test "the sources watched for one agent, each with its directory", ctx do
+    s = %{ctx.source | vendor: "codex"}
+    assert Index.watched("codex", ctx.index) == []
+    assert :ok = Index.activate(signed_in(s), ctx.index)
+    assert :ok = Index.activate(signed_in(ctx.source), ctx.index)
+    assert Index.watched("codex", ctx.index) == [s]
+    assert :ok = Index.revoke(s, ctx.index)
+    assert Index.watched("codex", ctx.index) == []
+  end
+
   test "no discovery before first use, coalesced hints after close and bounded quiet repair",
        ctx do
     s = ctx.source

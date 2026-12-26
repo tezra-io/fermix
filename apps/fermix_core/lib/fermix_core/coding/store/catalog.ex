@@ -100,7 +100,8 @@ defmodule FermixCore.Coding.Store.Catalog do
     end
   end
 
-  def execute(conn, {:holders, s, live, read_at}, now)
+  # Claude Code's list, or Codex's locks, of the source's vendor.
+  def execute(conn, {:holders, %{vendor: _} = s, live, read_at}, now)
       when is_map(live) and is_integer(read_at) and is_integer(now) do
     DB.in_transaction(conn, fn -> Inventory.holders(conn, s, live, read_at, now) end)
   end
@@ -247,6 +248,20 @@ defmodule FermixCore.Coding.Store.Catalog do
     with {:ok, rows} <- DB.query_all(conn, sql, key(s) ++ paths) do
       {:ok, Map.new(rows, fn [path, stamp] -> {path, stamp} end)}
     end
+  end
+
+  # The rollouts of the sessions among these threads. A run of `codex exec` is
+  # one command, over as its process is, and holds no session: Fermix's own runs
+  # are such, and the folder of one must be free as it ends.
+  def execute(conn, {:rollouts, s, ids}) when is_list(ids) do
+    sql = """
+    SELECT h.native_id,h.source_path FROM coding_threads h JOIN coding_tasks t ON t.task_id=h.task_id
+    WHERE t.home=? AND t.owner=? AND h.vendor=? AND h.role='primary' AND h.source!='exec'
+      AND h.source_path IS NOT NULL AND h.native_id IN (SELECT value FROM json_each(?))
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, key(s) ++ [Jason.encode!(ids)]),
+         do: {:ok, Map.new(rows, &List.to_tuple/1)}
   end
 
   # The marks of the transcripts a full scan need not read again: those of

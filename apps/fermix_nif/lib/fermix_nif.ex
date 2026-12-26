@@ -13,6 +13,7 @@ defmodule FermixNif do
       would itself fail.
     * `kill_tree/1`, the same for a group and every group its processes
       started: a coding CLI runs each command in a group of its own.
+    * `lock_held/1`, whether another process has a file locked, on a Mac.
     * `set_stdin_echo/1`, the terminal driver's ECHO flag on stdin, used by
       the CLI's hidden secret entry. The ERTS a shipped binary runs is built
       without termcap, so OTP's own no-echo mode answers `:enotsup` on every
@@ -98,6 +99,21 @@ defmodule FermixNif do
   @doc false
   @spec directory_names_nif(binary(), pos_integer()) :: {:ok, [binary()]} | {:error, term()}
   def directory_names_nif(_path, _limit), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc """
+  Whether another process holds a lock on the file at `path`, asked without
+  taking it. macOS only: `{:error, :enotsup}` elsewhere, where the kernel lists
+  locks in `/proc/locks` instead. `{:error, :enoent}` means there is no such
+  file, and a final link is not followed.
+  """
+  @spec lock_held(Path.t()) ::
+          {:ok, boolean()} | {:error, :enoent | :enotsup | {:errno, integer()}}
+  def lock_held(path) when is_binary(path) and path != "", do: lock_held_nif(path)
+
+  @doc false
+  @spec lock_held_nif(binary()) ::
+          {:ok, boolean()} | {:error, :enoent | :enotsup | {:errno, integer()}}
+  def lock_held_nif(_path), do: :erlang.nif_error(:nif_not_loaded)
 
   @typedoc "Why the terminal's echo flag could not be read or changed."
   @type echo_error :: :enotty | :ebadf | :eio | :eintr | {:errno, integer()}

@@ -1733,8 +1733,13 @@ process never learns of them, so a Claude session is reused only while the
 newest turn of its transcript is its own last one (`Executor.Execution`,
 `Executor.NativeEvidence`); and while the session is open in Code, the list
 of live processes that shows another one at work in it unloads it at once
-(`Executor.Shown`). Codex refuses the second writer. At the
-limit the begin's
+(`Executor.Shown`). Codex refuses the second writer. It tells no other process
+which threads it has open, so `Executor.CodexWatch` looks at the locks it keeps
+on them every five seconds, and at the newest turn of each whose rollout changed
+(`Executor.CodexHolds`); a Mac reports no write to a rollout Codex keeps open, so
+this also tells `Executor.Index` when to read one again. The time that turn was
+seen to end is kept (`coding_threads.rested_at`), since its last write is read
+after it and is no sign of work. At the limit the begin's
 transaction rolls back and, in the same store call,
 `Admission.displacing/2` marks the longest-idle session `releasing`, still
 counted; `MachineStore` sends `{:unload, generation}` to the owner it

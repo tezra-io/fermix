@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Executor.Supervisor do
 
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.AgentFacts
+  alias FermixCore.Coding.Executor.CodexWatch
   alias FermixCore.Coding.Executor.Delivery
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Login
@@ -36,7 +37,8 @@ defmodule FermixCore.Coding.Executor.Supervisor do
 
   @impl true
   def init([:discovery]) do
-    Supervisor.init([Index, Shown], strategy: :one_for_one, max_restarts: 3, max_seconds: 60)
+    children = [Index, Shown, CodexWatch]
+    Supervisor.init(children, strategy: :one_for_one, max_restarts: 3, max_seconds: 60)
   end
 
   @impl true

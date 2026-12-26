@@ -26,8 +26,10 @@ defmodule FermixCore.Coding.Store.Pages do
   # the records its process left as it ended, where only its end was seen
   # (`closed_at`; the records of a close recorded from its start never count
   # as a write, `Inventory`), since the agent itself writes a few rows after
-  # its result. `?1` is the time it is read at, the first parameter of every
-  # query that holds it.
+  # its result. What Codex wrote by the time another app's turn there was seen
+  # to end (`rested_at`, `Inventory.holders/5`) is no work either: the write is
+  # that app's, and the turn is over. `?1` is the time it is read at, the first
+  # parameter of every query that holds it.
   @written_s 60
   @own_tail_s 5
   @outside """
@@ -35,14 +37,16 @@ defmodule FermixCore.Coding.Store.Pages do
       WHERE x.task_id=t.task_id AND x.intent!='external'),0),COALESCE(t.renamed_at,0),
       CASE WHEN h.closing_at IS NULL THEN COALESCE(h.closed_at,0) ELSE 0 END)+#{@own_tail_s}
   """
-  @written "h.observed_at>?1-#{@written_s} AND #{@outside}"
+  @written """
+    h.observed_at>?1-#{@written_s} AND h.observed_at>COALESCE(h.rested_at,0)+#{@own_tail_s} AND #{@outside}
+  """
   # A minute of another app's writes open at `?1` and over by `?2`.
   # Read from the sessions last written to in that time, whatever their number.
   @lapsed "#{@written} AND h.observed_at<=?2-#{@written_s}"
-  # Claude Code's live list names a process at work in the session, however
-  # long it writes nothing. Codex tells when another app takes a session and
-  # never when it lets go, so only its writes show that app at work.
-  @busy "h.vendor='claude' AND h.holder='external' AND h.quiet=0"
+  # Another app's process is at work in the session, however long it writes
+  # nothing: Claude Code's live list names it, or Codex's lock and its thread's
+  # newest turn.
+  @busy "h.holder='external' AND h.quiet=0"
   # No turn of Fermix's runs on the session, whose row that turn would move.
   @at_rest "NOT EXISTS (SELECT 1 FROM coding_turns v WHERE v.task_id=t.task_id AND v.ended_at IS NULL)"
   @lately """
@@ -336,7 +340,7 @@ defmodule FermixCore.Coding.Store.Pages do
     WHERE t.home=?2 AND t.owner=?3 AND (?4 IS NULL OR t.project_id=?4) AND t.archived=?5
       AND (?6 IS NULL OR instr(lower(t.title),lower(?6))>0)
       AND (?7 IS NULL OR (?7='ungrouped' AND t.project_id IS NULL) OR (?7='pinned' AND t.pinned=1) OR (?7='attention' AND v.status='needs_input') OR
-        (?7='active' AND ((h.holder='external' AND h.quiet=0) OR v.status IN ('reserved','dispatching','running','needs_input','stopping'))))
+        (?7='active' AND ((h.holder='external' AND (h.quiet=0 OR h.vendor='codex')) OR v.status IN ('reserved','dispatching','running','needs_input','stopping'))))
       AND (?9 IS NULL OR (#{@attention},-t.pinned,-t.updated_at,t.task_id)>(?9,?10,?11,?12))
     ORDER BY #{@attention},t.pinned DESC,t.updated_at DESC,t.task_id
     LIMIT ?8
@@ -569,12 +573,14 @@ defmodule FermixCore.Coding.Store.Pages do
   end
 
   @doc """
-  Whether another app works in the session now: it holds it and does not
-  sit at its prompt. A session another app holds quietly takes a turn from
-  Fermix (`Executor.ClaudeHost.live/1` decides which).
+  Whether another app keeps the session from Fermix now: it works in it, or it
+  is a Codex session that app has open, which Codex lets no one else write to. A
+  Claude session another app holds quietly takes a turn from Fermix
+  (`Executor.ClaudeHost.live/1` decides which).
   """
   @spec elsewhere?(map()) :: boolean()
   def elsewhere?(%{holder: "external", quiet: false}), do: true
+  def elsewhere?(%{holder: "external", agent: "codex"}), do: true
 
   def elsewhere?(%{holder: holder, quiet: quiet}) when is_binary(holder) and is_boolean(quiet),
     do: false
@@ -614,8 +620,8 @@ defmodule FermixCore.Coding.Store.Pages do
   def working, do: "((#{@busy}) OR (#{@written}))"
 
   @doc """
-  Record Claude Code's word on who works in these sessions, taken in at
-  `now`, as a row change. One that work starts in takes that time, and one it
+  Record the word on who works in these sessions, taken in at `now`, as a
+  row change. One that work starts in takes that time, and one it
   ended in the time of its last write, as `lapse/3` gives it.
   """
   @spec held(term(), [String.t()], integer()) :: :ok | {:error, term()}
@@ -765,14 +771,13 @@ defmodule FermixCore.Coding.Store.Pages do
   defp actions(%{configuration_pending: true}, _),
     do: {"vendor_config_changed", ~w(open history configuration)}
 
-  # Codex reports no hold by another app, only a refused resume, so a
-  # Codex session it marked can still try a turn. Claude's list is exact,
-  # and a Claude session another app holds at its prompt takes a turn.
-  defp actions(%{holder: "external", quiet: false, agent: "codex"}, _),
-    do: {"external_writer", ~w(open history notify turn fork)}
-
+  # A session another app works in takes no turn. A Claude session one holds at
+  # its prompt does; a Codex session does not, and has no turn there to follow.
   defp actions(%{holder: "external", quiet: false}, _),
     do: {"external_writer", ~w(open history notify fork)}
+
+  defp actions(%{holder: "external", agent: "codex"}, _),
+    do: {"external_writer", ~w(open history fork)}
 
   defp actions(_, 0), do: {"missing_native_session", ~w(open update forget)}
 

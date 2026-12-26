@@ -280,12 +280,15 @@ defmodule FermixCore.Coding.Store.Lifecycle do
   the session, whatever the turn's outcome, until the fence check proves its
   group gone. That holds before the CLI bound the session too, so a fenced
   ending marks any holder but another app's `unknown`; an unfenced one frees
-  only Fermix's own hold.
+  only Fermix's own hold. Codex refuses a turn because another app has the
+  thread, at work in it or not, so the hold it marks is a quiet one, unless
+  that app was already found at work there (`Inventory.holders/5`).
   """
   @spec hold(term(), map(), :released | :idle | :fenced) :: :ok | {:error, term()}
   def hold(conn, r, ending) when is_map(r) and ending in [:released, :idle, :fenced] do
     sql = """
-    UPDATE coding_threads SET holder=?1,quiet=0 WHERE thread_id=?2
+    UPDATE coding_threads SET holder=?1,
+      quiet=(?1='external' AND vendor='codex' AND NOT (holder='external' AND quiet=0)) WHERE thread_id=?2
       AND (holder='managed' OR ?1='external' OR (?1='unknown' AND holder<>'external'))
     """
 

@@ -64,7 +64,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   # keeps what a session's next recap is asked with, a column with no default
   # that an engine without it never reads, and how often the home had dropped
   # this computer's recaps of a project, whose default is what such an engine
-  # leaves: floor 0.
+  # leaves: floor 0. 35 keeps when another app's work in a Codex session ended,
+  # a column with no default that an engine without it never reads: floor 0.
   @migrations [
     {2, 2, &Schema.device/0},
     {3, 0, &Schema.catalog/0},
@@ -98,7 +99,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     {31, 0, &Schema.read_indexes/0},
     {32, 0, &Schema.messages/0},
     {33, 33, &Schema.recaps/0},
-    {34, 0, &Schema.carried_recaps/0}
+    {34, 0, &Schema.carried_recaps/0},
+    {35, 0, &Schema.work_ends/0}
   ]
   @schema_version elem(List.last(@migrations), 0)
   @floors Map.new([{1, 0} | Enum.map(@migrations, fn {v, floor, _ddl} -> {v, floor} end)])

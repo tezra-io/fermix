@@ -18,7 +18,6 @@ defmodule FermixCore.Coding.Executor.Execution do
   alias FermixCore.Coding.Executor.Title
   alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Store.Pages
   alias FermixCore.Coding.Store.Segments
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig
@@ -170,11 +169,12 @@ defmodule FermixCore.Coding.Executor.Execution do
 
   defp target(_s, _), do: {:error, :unsupported_operation}
 
-  # Codex itself refuses a second writer, so the owner's Send is let try. A
-  # message waits for as long as another app has the session open: its owner
-  # may type there at any time.
+  # Where another app is at work, no turn goes in. One that has the session
+  # open and rests takes the owner's Send beside it, or is Codex, which refuses
+  # a second writer itself, so the Send is let try. A message waits for as long
+  # as another app has the session open: its owner may type there at any time.
   defp held?(task, %{"type" => "session_message"}), do: task.holder == "external"
-  defp held?(task, _req), do: Pages.elsewhere?(task) and task.agent != "codex"
+  defp held?(task, _req), do: task.holder == "external" and not task.quiet
 
   @doc "The title of a session whose prompt had nothing to show, which stands in for a name."
   @spec untitled() :: String.t()

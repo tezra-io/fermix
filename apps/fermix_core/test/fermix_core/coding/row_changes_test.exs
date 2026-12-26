@@ -447,12 +447,13 @@ defmodule FermixCore.Coding.RowChangesTest do
     assert %{updated_at: ^last, activity: "idle"} = only(ctx)
   end
 
-  # Codex never says that another app let go of a session, so only its
-  # writes say when that app's work there starts and ends.
+  # A refused turn says that another app has the session, and not whether it
+  # works there, so until a lock and a turn do, its writes say so.
   test "a Codex session another app was found to hold moves with each stretch of work", ctx do
     s = %{ctx.source | vendor: "codex"}
     catalog(ctx, {:activate, s})
-    codex = %{agent: "codex", native_id: "native-2", title: "Prune the pears", holder: "external"}
+    row = %{agent: "codex", native_id: "native-2", title: "Prune the pears"}
+    codex = Map.merge(row, %{holder: "external", quiet: true})
     assert 1 = wrote(%{ctx | source: s}, codex)
     began = now(ctx)
     later(ctx, 30)
@@ -467,6 +468,34 @@ defmodule FermixCore.Coding.RowChangesTest do
     assert 1 = wrote(%{ctx | source: s}, %{codex | holder: nil})
     {rows, _cursor} = page(ctx)
     assert titled(rows, "Prune the pears").updated_at == now(ctx)
+  end
+
+  # Codex says when the turn is over, so nothing it wrote by then keeps the
+  # session open elsewhere for a minute more, whenever that write is read.
+  test "a Codex session whose turn in another app is seen to end is idle from then on", ctx do
+    s = %{ctx.source | vendor: "codex"}
+    catalog(ctx, {:activate, s})
+    codex = %{ctx | source: s}
+    row = %{agent: "codex", native_id: "native-2", title: "Prune the pears"}
+    held = fn live -> catalog(ctx, {:holders, s, live, now(ctx)}) end
+    pears = fn -> ctx |> page() |> elem(0) |> titled("Prune the pears") end
+    assert 1 = wrote(codex, row)
+
+    # A turn of ten minutes, read as it starts and once it is over.
+    later(ctx, 600)
+    assert [_] = held.(%{"native-2" => :working})
+    began = now(ctx)
+    later(ctx, 600)
+    assert [_] = held.(%{"native-2" => :open})
+    assert %{updated_at: ^began, activity: "idle"} = pears.()
+    assert 1 = seen(codex, Map.put(row, :updated_at, now(ctx) - 2))
+    ended = now(ctx) - 2
+    assert %{updated_at: ^ended, activity: "idle"} = pears.()
+
+    # What is written there later is another stretch of work.
+    later(ctx, 30)
+    assert 1 = wrote(codex, row)
+    assert %{activity: "open_elsewhere"} = pears.()
   end
 
   test "the end of such a minute while the engine was off", ctx do

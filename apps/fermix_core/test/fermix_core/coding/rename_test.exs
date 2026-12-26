@@ -593,7 +593,8 @@ defmodule FermixCore.Coding.RenameTest do
 
     # Claude Code's live list, read while the CLI runs, names the rename's
     # own process: it moves no hold.
-    live = {:holders, %{home: s.home, owner: s.owner}, %{@session => :quiet}, now()}
+    source = %{home: s.home, owner: s.owner, vendor: "claude"}
+    live = {:holders, source, %{@session => :quiet}, now()}
     assert {:ok, []} = MachineStore.operation({:catalog, live}, server: ctx.store)
     # Another device pins the session, and the watcher reads the name the
     # CLI is writing: both move the revision.

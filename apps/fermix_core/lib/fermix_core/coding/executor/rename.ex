@@ -63,8 +63,8 @@ defmodule FermixCore.Coding.Executor.Rename do
   end
 
   # The same rules as a Send's (`Execution`): only a Claude Code session
-  # another app works in refuses, Codex lists none that another app holds,
-  # and Claude Code loads the folder's startup files as it starts.
+  # another app works in refuses, Codex answers for itself, and Claude Code
+  # loads the folder's startup files as it starts.
   defp named(scope, %{agent: "claude"} = task, req) do
     with :ok <- here(task),
          :ok <- ConfigReview.before_launch(scope, task),

@@ -505,7 +505,8 @@ defmodule FermixCore.Coding.RecapAskTest do
     assert {:ok, [_]} = op.({:folders, s, [folder]})
     assert {:ok, 1} = op.({:delta, s, [row]})
     live = {%{busy => :working}, System.os_time(:second) + 5}
-    Shown.take({"home-a", "owner", "executor"}, live, c.scope.store, nil)
+    source = %{home: "home-a", owner: "owner", executor_id: "executor", vendor: "claude"}
+    Shown.take(source, live, c.scope.store, nil)
     assert {:ok, %{rows: [%{activity: "open_elsewhere"}]}} = op.({:list, s, %{limit: 5}})
 
     assert {:ok, %{text: @said}} = ask(c, job(c, "claude"))

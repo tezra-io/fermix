@@ -516,7 +516,17 @@ defmodule FermixCore.Coding.CatalogTest do
 
   # Bound, observed and settled on a recorded process group: the fence.
   defp fenced_turn(machine, s, t) do
-    claim = %{
+    assert {:ok, {:new, r}} = machine.({:turn, {:begin, claim(s, t)}})
+    assert {:ok, :dispatching} = machine.({:dispatch, t.thread, "lease", "worker", 4242})
+    bound = {:bound, "native_2", nil, nil, nil}
+    assert {:ok, :running} = machine.({:turn, {:transition, r, bound}})
+    assert {:ok, :observed} = machine.({:turn, {:transition, r, {:observed, "fermix-turn", nil}}})
+    assert {:ok, _} = machine.({:turn, {:settle, r, "completed", :release}})
+    r
+  end
+
+  defp claim(s, t) do
+    %{
       holder: t.thread,
       source: :code,
       roots: [t.root],
@@ -538,18 +548,77 @@ defmodule FermixCore.Coding.CatalogTest do
       folder_id: "folder",
       limit: 1
     }
-
-    assert {:ok, {:new, r}} = machine.({:turn, {:begin, claim}})
-    assert {:ok, :dispatching} = machine.({:dispatch, t.thread, "lease", "worker", 4242})
-    bound = {:bound, "native_2", nil, nil, nil}
-    assert {:ok, :running} = machine.({:turn, {:transition, r, bound}})
-    assert {:ok, :observed} = machine.({:turn, {:transition, r, {:observed, "fermix-turn", nil}}})
-    assert {:ok, _} = machine.({:turn, {:settle, r, "completed", :release}})
-    r
   end
 
-  test "a Codex session marked open elsewhere still offers a turn as a try, a Claude one does not",
+  # Codex lets no one else write to a thread a process has. One that is at work
+  # locks its folder and can be followed; one that only refused does neither,
+  # and stays marked for as long as that process has it, whatever Codex lists.
+  test "a Codex session another app has takes a fork and no turn, until that app lets it go",
        ctx do
+    s = ctx.source
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    listed = %{entry(1, ctx) | holder: "idle"}
+    assert {:ok, 1} = catalog(ctx, {:page, s, [listed], nil, :complete})
+    assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
+    assert [%{task_id: task, holder: "idle"} = free] = list(ctx, s)
+    later = System.os_time(:second) + 60
+    holds = &catalog(ctx, {:holders, s, &1, later})
+
+    # Open at its prompt: nothing shows it before Codex refuses a turn.
+    assert {:ok, []} = holds.(%{"native_1" => :open})
+    assert {:ok, [^task]} = holds.(%{"native_1" => :working})
+    assert [%{activity: "open_elsewhere", restriction: "external_writer"} = busy] = list(ctx, s)
+    assert busy.allowed_actions == ~w(open history notify fork)
+    assert {:ok, [^task]} = holds.(%{"native_1" => :open})
+    assert [%{activity: "idle", restriction: nil} = rested] = list(ctx, s)
+    assert rested.allowed_actions == free.allowed_actions
+
+    assert {:ok, [^task]} = holds.(%{"native_1" => :quiet})
+    assert [%{activity: "open_elsewhere", restriction: "external_writer"} = kept] = list(ctx, s)
+    assert kept.allowed_actions == ~w(open history fork)
+    assert {:ok, %{rows: [%{task_id: ^task}]}} = catalog(ctx, {:list, s, %{filter: "active"}})
+    assert {:ok, []} = holds.(%{"native_1" => :open})
+    assert {:ok, _} = catalog(ctx, {:delta, s, [%{listed | updated_at: 2}]})
+    assert [%{holder: "external", activity: "open_elsewhere"}] = list(ctx, s)
+    assert {:ok, [^task]} = holds.(%{})
+    assert [%{holder: "idle"}] = list(ctx, s)
+  end
+
+  # The other app began its turn between the owner's Send and Codex's refusal.
+  test "a refusal leaves an app at work in a Codex session at work there", ctx do
+    s = ctx.source
+    {:ok, [dir]} = Workspace.physical_roots([ctx.folder])
+    row = %{entry(1, ctx) | holder: "idle", cwd: dir, root: dir}
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    assert {:ok, 1} = catalog(ctx, {:page, s, [row], nil, :complete})
+    assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
+    later = System.os_time(:second) + 60
+    assert {:ok, [_]} = catalog(ctx, {:holders, s, %{"native_1" => :working}, later})
+    assert [%{task_id: task}] = list(ctx, s)
+    assert {:ok, %{thread_id: thread, revision: rev}} = catalog(ctx, {:open, s, task})
+    t = %{thread: thread, root: dir, revision: rev, task: task}
+    claim = %{claim(s, t) | agent: "codex"}
+    machine = &MachineStore.operation(&1, server: ctx.store)
+    assert {:ok, {:new, r}} = machine.({:turn, {:begin, claim}})
+    refused = Map.put(r, :failure, "external_writer")
+    assert {:ok, _} = machine.({:turn, {:settle, refused, "failed", :release}})
+    assert [%{activity: "open_elsewhere"} = busy] = list(ctx, s)
+    assert busy.allowed_actions == ~w(open history notify fork)
+  end
+
+  test "the rollouts of a source are its sessions' and no helper's or exec run's", ctx do
+    s = ctx.source
+    path = &Path.join(ctx.folder, "rollout-#{&1}")
+    entry = fn n, source -> Map.merge(entry(n, ctx), %{source: source, source_path: path.(n)}) end
+    rows = [entry.(1, "cli"), entry.(2, "exec"), entry.(3, "vscode"), entry(4, ctx)]
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    assert {:ok, 4} = catalog(ctx, {:page, s, rows, nil, :complete})
+    ids = ~w(native_1 native_2 native_4 unlisted)
+    assert catalog(ctx, {:rollouts, s, ids}) == {:ok, %{"native_1" => path.(1)}}
+    assert catalog(ctx, {:rollouts, s, []}) == {:ok, %{}}
+  end
+
+  test "a session another app works in offers no turn, whichever agent it is", ctx do
     c = %{ctx.source | vendor: "claude"}
     assert {:ok, :active} = catalog(ctx, {:activate, ctx.source})
     assert {:ok, :active} = catalog(ctx, {:activate, c})
@@ -564,8 +633,7 @@ defmodule FermixCore.Coding.CatalogTest do
       assert %{activity: "open_elsewhere", restriction: "external_writer"} = row
     end
 
-    assert by["codex"].allowed_actions == ~w(open history notify turn fork)
-    assert by["claude"].allowed_actions == ~w(open history notify fork)
+    for {_, row} <- by, do: assert(row.allowed_actions == ~w(open history notify fork))
     assert {:ok, %{activity: "open_elsewhere"}} = catalog(ctx, {:open, c, by["claude"].task_id})
   end
 

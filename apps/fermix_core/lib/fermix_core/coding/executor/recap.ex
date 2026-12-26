@@ -124,7 +124,8 @@ defmodule FermixCore.Coding.Executor.Recap do
   # No app may have a session open, so this is when a hold that ended is seen.
   defp held(s, live, read_at) do
     registry = Keyword.get(s.opts, :registry, FermixCore.Coding.Registry)
-    Shown.take({s.home, s.owner, s.executor_id}, {live, read_at}, s.store, registry)
+    source = Map.put(Map.take(s, [:home, :owner, :executor_id]), :vendor, "claude")
+    Shown.take(source, {live, read_at}, s.store, registry)
   end
 
   defp written(job, running, opts) do

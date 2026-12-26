@@ -210,8 +210,8 @@ defmodule FermixCore.Coding.Executor.Sources do
     location = location(cwd, source, opts)
 
     # Another app-server reads a thread a terminal or editor has open as
-    # not loaded, so neither that nor idle shows a hold: Codex's resume
-    # refuses a second writer, and that refusal alone marks one.
+    # not loaded, so neither that nor idle shows a hold: Codex's locks do
+    # (`CodexWatch`), and its refusal of a second writer.
     status =
       case row["status"] do
         %{"type" => "active"} -> "external"
