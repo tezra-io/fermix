@@ -2680,6 +2680,14 @@ variable or check changed. The spec's `application.ex` citations were not
 moved: the change is below every line they name, and they already name an
 earlier layout of the file.
 
+## Re-read for a test suite that waits longer for the Repo (2026-12-25)
+
+`Timeouts.repo_call/0` answers `@repo_call_here_ms`: the 5 s of
+`@repo_call_ms` unless `config/test.exs` says otherwise, which gives the test
+suite 30 s, so a runner that stands still fails no test. It is set at compile
+time, and `timeouts_test.exs` holds that no shipped configuration sets it.
+No step, variable or check changed: what ships waits 5 s, as before.
+
 ## Assumptions
 
 - Every Repo call completes, or its caller dies, or, for the Scheduler, it

@@ -163,7 +163,8 @@ spec STALE when one changes:
 - `apps/fermix_core/lib/fermix_core/jobs/heal_decision.ex`, by function:
   `job_version`, `@version_fields`;
 - `apps/fermix_core/lib/fermix_core/timeouts.ex`, by function: `repo_call`,
-  `@repo_call_ms`.
+  `@repo_call_ms`, `@repo_call_here_ms` (what the test suite waits instead;
+  what ships still waits 5 s).
 
 The comments in the spec cite `path:line`; the lines are those of the pinned
 commit.

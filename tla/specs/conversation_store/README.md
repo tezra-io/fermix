@@ -175,7 +175,7 @@ the spec STALE when one of them changes. Comments in the spec cite
   `commit_resource_revision_in_tx`, `normalize_message_attrs`,
   `timestamp_string`;
 - `apps/fermix_core/lib/fermix_core/timeouts.ex`, by name: `@repo_call_ms`,
-  `repo_call`, `@repo_return_ms`, `repo_return`;
+  `@repo_call_here_ms`, `repo_call`, `@repo_return_ms`, `repo_return`;
 - `apps/fermix_core/lib/fermix_core/providers/failover.ex`, by function:
   `run_chain`;
 - `apps/fermix_core/lib/fermix_core/agents/turn_runner.ex`, by function:
@@ -1677,3 +1677,11 @@ No step, variable or check changed: a snapshot is read, summarized and
 replaced, with its version and its checkpoint, as before, and the spec
 models no telemetry. The `turn_runner.ex` and `compact.ex` citations moved
 with the code.
+
+## Re-read for a test suite that waits longer for the Repo (2026-12-25)
+
+`Timeouts.repo_call/0` answers `@repo_call_here_ms`: the 5 s of
+`@repo_call_ms` unless `config/test.exs` says otherwise, which gives the test
+suite 30 s, so a runner that stands still fails no test. It is set at compile
+time, and `timeouts_test.exs` holds that no shipped configuration sets it.
+No step, variable or check changed: what ships waits 5 s, as before.
