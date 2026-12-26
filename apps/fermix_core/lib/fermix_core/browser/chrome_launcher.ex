@@ -29,8 +29,18 @@ defmodule FermixCore.Browser.ChromeLauncher do
 
   @type executable :: %{path: String.t(), label: String.t()}
 
-  @spec start(Config.t(), map(), String.t(), String.t()) :: {:ok, map()} | {:error, Error.t()}
-  def start(%Config{} = config, profile, owner_key, profile_name) do
+  @doc """
+  Launches Chrome for a profile and waits, up to `launch_timeout_ms`, until its
+  CDP endpoint answers. A Chrome that never answers is stopped before the error
+  returns. `opts` carries one test seam, `now`: the clock that timeout is
+  measured on, in milliseconds.
+  """
+  @spec start(Config.t(), map(), String.t(), String.t(), keyword()) ::
+          {:ok, map()} | {:error, Error.t()}
+  def start(%Config{} = config, profile, owner_key, profile_name, opts \\ [])
+      when is_list(opts) do
+    now = Keyword.get(opts, :now, fn -> System.monotonic_time(:millisecond) end)
+
     with {:ok, %{path: executable}} <- resolve(config, profile),
          {:ok, headless} <- headless(profile),
          {:ok, requested_port} <- requested_port(profile),
@@ -38,7 +48,7 @@ defmodule FermixCore.Browser.ChromeLauncher do
          :ok <- File.mkdir_p(profile_dir),
          :ok <- clear_devtools_port(profile_dir),
          {:ok, port_ref, os_pid} <- launch(executable, profile_dir, requested_port, headless) do
-      ready_or_cleanup(config, requested_port, profile_dir, port_ref, os_pid, %{
+      ready_or_cleanup(config, now, requested_port, profile_dir, port_ref, os_pid, %{
         executable: executable,
         headless: headless,
         port: requested_port,
@@ -145,8 +155,8 @@ defmodule FermixCore.Browser.ChromeLauncher do
   def sentence({:error, %Error{code: "chrome_missing"}}), do: @missing_sentence
   def sentence({:error, %Error{message: message}}), do: message
 
-  defp ready_or_cleanup(config, requested_port, profile_dir, port_ref, os_pid, runtime) do
-    case wait_until_ready(requested_port, profile_dir, port_ref, config) do
+  defp ready_or_cleanup(config, now, requested_port, profile_dir, port_ref, os_pid, runtime) do
+    case wait_until_ready(requested_port, profile_dir, port_ref, config, now) do
       {:ok, port, ws_url} ->
         {:ok, runtime |> Map.put(:port, port) |> Map.put(:ws_url, ws_url)}
 
@@ -482,15 +492,16 @@ defmodule FermixCore.Browser.ChromeLauncher do
     if match?({:unix, :linux}, :os.type()), do: ["--disable-dev-shm-usage" | args], else: args
   end
 
-  defp wait_until_ready(requested_port, profile_dir, port_ref, %Config{} = config) do
-    deadline = System.monotonic_time(:millisecond) + config.launch_timeout_ms
-    do_wait_until_ready(requested_port, profile_dir, port_ref, deadline, config, "")
+  defp wait_until_ready(requested_port, profile_dir, port_ref, %Config{} = config, now) do
+    deadline = now.() + config.launch_timeout_ms
+    expired? = fn -> now.() >= deadline end
+    do_wait_until_ready(requested_port, profile_dir, port_ref, expired?, config, "")
   end
 
   # Two-stage readiness sharing one deadline: learn the actual port (Chrome
   # publishes DevToolsActivePort once its CDP server binds), then confirm the
   # endpoint answers `/json/version`.
-  defp do_wait_until_ready(requested_port, profile_dir, port_ref, deadline, config, output) do
+  defp do_wait_until_ready(requested_port, profile_dir, port_ref, expired?, config, output) do
     output = output <> drain_port(port_ref)
 
     with :running <- early_exit_status(port_ref),
@@ -502,11 +513,11 @@ defmodule FermixCore.Browser.ChromeLauncher do
         {:error, {:exited, status, output <> drain_port(port_ref)}}
 
       _not_ready ->
-        if System.monotonic_time(:millisecond) >= deadline do
+        if expired?.() do
           {:error, output <> drain_port(port_ref)}
         else
           Process.sleep(config.cdp_ready_poll_interval_ms)
-          do_wait_until_ready(requested_port, profile_dir, port_ref, deadline, config, output)
+          do_wait_until_ready(requested_port, profile_dir, port_ref, expired?, config, output)
         end
     end
   end

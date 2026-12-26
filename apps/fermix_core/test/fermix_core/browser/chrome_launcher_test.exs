@@ -6,6 +6,10 @@ defmodule FermixCore.Browser.ChromeLauncherTest do
 
   @dir "/home/u/.fermix/browser/profiles/abc/fermix"
 
+  # What a real program may take to start, to exit or to let go of its port on
+  # a busy machine. Every wait it bounds ends on the event, not on the bound.
+  @program_ms 30_000
+
   setup do
     previous_home = System.get_env("FERMIX_HOME")
     home = FermixTestSupport.SafeRm.make_tmp_dir!("browser-chrome-launcher")
@@ -144,7 +148,7 @@ defmodule FermixCore.Browser.ChromeLauncherTest do
 
       {:ok, config} =
         Config.current(
-          launch_timeout_ms: 3_000,
+          launch_timeout_ms: 1_000,
           cdp_ready_poll_interval_ms: 20,
           cdp_version_probe_timeout_ms: 20,
           stop_grace_ms: 50,
@@ -153,16 +157,20 @@ defmodule FermixCore.Browser.ChromeLauncherTest do
 
       profile = %{mode: :managed, headless: true, cdp_port: :auto, executable_path: executable}
 
-      assert {:error, error} = ChromeLauncher.start(config, profile, "owner", "smoke")
+      # The launch timeout runs out once the fake Chrome has bound its port and
+      # written its markers, however long it took to start.
+      now = fn -> if written?(bound_marker), do: 1_000, else: 0 end
+
+      assert {:error, error} = ChromeLauncher.start(config, profile, "owner", "smoke", now: now)
       assert error.code == "cdp_not_ready"
 
       # No Fermix-side range scan: we asked Chrome to self-assign (port 0), which
       # removes the check-then-bind race two concurrent launches had.
-      assert eventually_file(requested_marker) == "0"
+      assert File.read!(requested_marker) == "0"
 
       # The launcher learned the real OS-assigned port from DevToolsActivePort and
       # reaped the unready Chrome (its bound port is freed).
-      bound = eventually_file(bound_marker) |> String.to_integer()
+      bound = bound_marker |> File.read!() |> String.to_integer()
       assert eventually_port_free?(bound)
     end
   end
@@ -265,7 +273,9 @@ defmodule FermixCore.Browser.ChromeLauncherTest do
         File.write!(path, "#!/bin/sh\nexit 3\n")
         File.chmod!(path, 0o700)
 
-        {:ok, config} = Config.current(launch_timeout_ms: 5_000, cdp_ready_poll_interval_ms: 20)
+        {:ok, config} =
+          Config.current(launch_timeout_ms: @program_ms, cdp_ready_poll_interval_ms: 20)
+
         profile = %{mode: :managed, headless: true, cdp_port: :auto, executable_path: path}
 
         assert {:error, error} = ChromeLauncher.start(config, profile, "owner", "exits")
@@ -280,7 +290,9 @@ defmodule FermixCore.Browser.ChromeLauncherTest do
         File.write!(path, "not a binary")
         File.chmod!(path, 0o644)
 
-        {:ok, config} = Config.current(launch_timeout_ms: 5_000, cdp_ready_poll_interval_ms: 20)
+        {:ok, config} =
+          Config.current(launch_timeout_ms: @program_ms, cdp_ready_poll_interval_ms: 20)
+
         profile = %{mode: :managed, headless: true, cdp_port: :auto, executable_path: path}
 
         assert {:error, error} = ChromeLauncher.start(config, profile, "owner", "noexec")
@@ -375,21 +387,11 @@ defmodule FermixCore.Browser.ChromeLauncherTest do
     {path, requested_marker, bound_marker}
   end
 
-  defp eventually_file(path), do: eventually_file(path, 100)
-  defp eventually_file(_path, 0), do: flunk("marker file never appeared")
+  # The fake Chrome writes the bound marker last, so both files are there once
+  # this one has its number.
+  defp written?(path), do: match?({:ok, contents} when contents != "", File.read(path))
 
-  defp eventually_file(path, attempts) do
-    case File.read(path) do
-      {:ok, contents} when contents != "" ->
-        contents
-
-      _other ->
-        Process.sleep(20)
-        eventually_file(path, attempts - 1)
-    end
-  end
-
-  defp eventually_port_free?(port), do: eventually_port_free?(port, 20)
+  defp eventually_port_free?(port), do: eventually_port_free?(port, div(@program_ms, 10))
 
   defp eventually_port_free?(port, attempts) when attempts > 0 do
     if port_free?(port) do
