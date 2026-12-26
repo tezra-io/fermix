@@ -1359,3 +1359,19 @@ approvals, so nothing in the spec changed.
 `PROTOCOL.md` was read again for one number in *Waiting for the last words*:
 connecting to the provider can add twenty-five seconds to that wait, not ten.
 Nothing in the spec changed.
+
+Companion protocol 10 staled `PROTOCOL.md` (pinned whole) and
+`connection.ex`:
+
+- **`PROTOCOL.md`.** The window is {7, 10}, and *Dictation* says how a client
+  has its provider's connection made before the start. The sections the clients
+  here follow are as they were.
+- **`dispatch`** counts `dictation_prepare` and `dictation_release` among the
+  dictation events, so they are refused where those are.
+- **`handle_info`** has one clause more: the `:DOWN` of the process that awaits
+  a dictation clears it and writes nothing. It stands before the request
+  worker's `:DOWN` and matches a monitor of its own.
+
+No step, variable or check changed: neither event is answered, and that process
+sends the Connection nothing before it has a dictation, which is then the one
+read here already. The spec's header says so under *Not modelled*.

@@ -62,7 +62,7 @@
 (* Each client's version is fixed here                                     *)
 (* (V1Clients); turn_done itself is read by no client rule, so it is not   *)
 (* put on the wire. Since companion protocol 4 a version 1 or 2 hello is   *)
-(* refused (the daemon's window is {7, 9} since protocol 9), so no version *)
+(* refused (the window is {7, 10} since protocol 10), so no version        *)
 (* 1 client joins any more: the checks that name one (34, 35) prove the    *)
 (* gate the code still keeps (every_client_reads?), not a client the       *)
 (* daemon admits.                                                          *)
@@ -232,16 +232,21 @@
 (*   steps as any event is (write_event), with no seq, request, turn or    *)
 (*   row. The provider is that process's and its stream's, so no step here *)
 (*   reads the dictation a Connection holds, and none is held up by one;   *)
+(* - protocol 10's dictation_prepare and dictation_release: served in the  *)
+(*   same step, the first starts that process ahead of its dictation, or   *)
+(*   either casts to the one there is, and neither is answered. Until a    *)
+(*   dictation_start gives it one the process sends the Connection         *)
+(*   nothing, and its :DOWN is forgotten, with nothing written;            *)
 (* - other conversations (the Queue keys all state by conversation).       *)
 (*                                                                         *)
 (* One step = one callback of one process, one Memory.Repo call, or one    *)
 (* thing a client or the environment does.                                 *)
 (***************************************************************************)
-\* SOURCE: apps/fermix_core/priv/companion/PROTOCOL.md @ ac9a05644e40
+\* SOURCE: apps/fermix_core/priv/companion/PROTOCOL.md @ 0d7c5c6ea9b6
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/requests.ex#request,cancel,claim_and_run,acquire_and_run,run_started,ingest_span,settle_after_ingest,settle_unless_handed_off,handoff_settlement,fail_attempt,report_failure,settle_failed,append_user,after_user_append,settle_inline,ingest_gateway,approval_resolution_fn,history,fit_page,cut_page,take_within,accepted_event,history_event,emit,best_effort_emit @ 97be58f8e741
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/turns.ex @ 89a89ee7f29e
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/output.ex#text_done,turn_error,row,timeline_message,approval,approval_resolved,persist_text,persist_output,complete_request,fail_request @ aa75387dbdd3
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/connection.ex#handle_info,dispatch,hello,join,send_pending_approvals,write_pending_approval,write_event,send_event,transport,request_failure_reporter,announce_user_row,request_opts,read_opts,sink @ d64150db86fa
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/connection.ex#handle_info,dispatch,hello,join,send_pending_approvals,write_pending_approval,write_event,send_event,transport,request_failure_reporter,announce_user_row,request_opts,read_opts,sink @ cf8993da4d51
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/fanout.ex @ ed792729ed3c
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/approvals.ex @ 966a4d450761
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/endpoint.ex#@max_clients,accept_connection,start_connection,hand_over @ c9885a5286f1
