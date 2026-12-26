@@ -55,6 +55,7 @@ defmodule FermixChannels.Voice.LiveEndToEndTest do
   alias FermixCore.Realtime.SessionGuard
   alias FermixCore.Realtime.SessionSupervisor
   alias FermixCore.Tools.ComputerUse
+  alias FermixTestSupport.OneShot
   alias FermixTestSupport.ScreenHelperDouble
 
   @moduletag :capture_log
@@ -600,9 +601,7 @@ defmodule FermixChannels.Voice.LiveEndToEndTest do
 
       refute_received {:companion_event, %{"t" => "row"}}
 
-      {:ok, sweep} = CallRowSweep.start_link(record_repo: @timeline_repo)
-      ref = Process.monitor(sweep)
-      assert_receive {:DOWN, ^ref, :process, ^sweep, :normal}, 5_000
+      :ok = OneShot.run!(fn -> CallRowSweep.start_link(record_repo: @timeline_repo) end)
 
       assert_receive {:companion_event, %{"t" => "row"} = mac_row}
 
@@ -775,9 +774,7 @@ defmodule FermixChannels.Voice.LiveEndToEndTest do
       Enum.each([Process.whereis(owner), turn_pid], &Process.exit(&1, :kill))
       assert eventually(fn -> record_task(call_uuid) |> elem(0) == "detached" end)
 
-      {:ok, sweep} = CallRowSweep.start_link(record_repo: @timeline_repo)
-      ref = Process.monitor(sweep)
-      assert_receive {:DOWN, ^ref, :process, ^sweep, :normal}, 5_000
+      :ok = OneShot.run!(fn -> CallRowSweep.start_link(record_repo: @timeline_repo) end)
 
       done = call_row("task_done")
       assert done["text"] == "The task stopped when Fermix restarted."

@@ -27,6 +27,7 @@ defmodule FermixCore.Realtime.LiveSessionServerTest do
   alias FermixCore.Realtime.SessionControl
   alias FermixCore.Realtime.SessionServer
   alias FermixCore.Realtime.SessionSupervisor
+  alias FermixTestSupport.OneShot
   alias FermixTestSupport.WindowControlDouble
 
   @moduletag :capture_log
@@ -1097,9 +1098,7 @@ defmodule FermixCore.Realtime.LiveSessionServerTest do
       assert {:ok, %{ended_at: nil, tasks: [%{"state" => "running"}]}} =
                Repo.get_voice_call(uuid, server: repo)
 
-      {:ok, sweep} = CallSweep.start_link(record_repo: repo)
-      ref = Process.monitor(sweep)
-      assert_receive {:DOWN, ^ref, :process, ^sweep, :normal}, 5_000
+      :ok = OneShot.run!(fn -> CallSweep.start_link(record_repo: repo) end)
 
       assert {:ok,
               %{

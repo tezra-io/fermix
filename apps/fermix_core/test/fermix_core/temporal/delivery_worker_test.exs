@@ -10,6 +10,8 @@ defmodule FermixCore.Temporal.DeliveryWorkerTest do
   alias FermixCore.Temporal.Planner
 
   @tz "America/New_York"
+  # The most a worker may take to settle; the wait ends with the worker.
+  @settles_ms 10_000
   # Well before the September occurrence, so no lead rule is skipped as past.
   @created_at ~U[2026-09-01 12:00:00Z]
   # 2026-09-14 09:00 EDT — the day-of rule's wall time.
@@ -157,17 +159,30 @@ defmodule FermixCore.Temporal.DeliveryWorkerTest do
     row
   end
 
+  # The worker reads the time before anything else, so it is held there until
+  # the test watches it: one that has already ended has no exit reason to give.
   defp deliver!(ctx, row, now) do
+    watched = make_ref()
+
+    now_fn = fn ->
+      receive do
+        ^watched -> now
+      after
+        @settles_ms -> raise "the test never watched its worker"
+      end
+    end
+
     {:ok, pid} =
       DeliverySupervisor.start_delivery(ctx.supervisor, DeliveryWorker, %{
         reminder: row,
         repo: ctx.repo,
-        now_fn: fn -> now end,
+        now_fn: now_fn,
         delivery_opts: [adapter: ScriptedAdapter]
       })
 
     ref = Process.monitor(pid)
-    assert_receive {:DOWN, ^ref, :process, ^pid, reason}, 2_000
+    send(pid, watched)
+    assert_receive {:DOWN, ^ref, :process, ^pid, reason}, @settles_ms
 
     {:ok, settled} = Repo.get_temporal_reminder(row.id, server: ctx.repo)
     {reason, settled}
