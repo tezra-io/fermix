@@ -330,7 +330,7 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
 
     panes =
       ~w(Providers Personality Memory Channels Integrations Cues Voice Meetings Computer) ++
-        ["Coding harnesses"] ++ ~w(Search Images Secrets Sandbox Permissions Updates)
+        ~w(Code Search Images Secrets Sandbox Permissions Updates)
 
     assert reference =~ Enum.join(panes, ", "),
            "linux_app reference does not list the app's panes in order"

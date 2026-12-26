@@ -886,7 +886,7 @@ defmodule FermixCore.Home.MoveReadiness do
           :warn,
           "Coding harnesses stop on this #{machine} after the move. They run on #{name} only " <>
             "with your approval there. To run them on #{name} too, allow them there in " <>
-            "Settings, Coding harnesses, after the move."
+            "Settings, Code, after the move."
         ),
       else: item("coding_agents", :ok, "No coding harness has your approval on this computer.")
   end

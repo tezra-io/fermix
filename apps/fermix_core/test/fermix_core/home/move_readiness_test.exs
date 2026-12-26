@@ -139,7 +139,7 @@ defmodule FermixCore.Home.MoveReadinessTest do
     assert sentence.("coding_agents") ==
              "Coding harnesses stop on this Mac after the move. They run on north-box only " <>
                "with your approval there. To run them on north-box too, allow them there in " <>
-               "Settings, Coding harnesses, after the move."
+               "Settings, Code, after the move."
 
     # M97 D28 (§19.8): after the move the apps' Settings change the server.
     assert sentence.("settings") ==
@@ -275,7 +275,7 @@ defmodule FermixCore.Home.MoveReadinessTest do
     assert sentence ==
              "Coding harnesses stop on this computer after the move. They run on north-box only " <>
                "with your approval there. To run them on north-box too, allow them there in " <>
-               "Settings, Coding harnesses, after the move."
+               "Settings, Code, after the move."
 
     assert %{status: :ok, sentence: said} =
              item_in(

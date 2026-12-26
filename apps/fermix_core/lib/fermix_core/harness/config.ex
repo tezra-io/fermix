@@ -90,7 +90,7 @@ defmodule FermixCore.Harness.Config do
   @retired %{
     code_briefs:
       "machine.toml [fermix_core.harness] code_briefs is retired: each project keeps its " <>
-        "sessions' recaps, switched off on its own page, so the key is ignored"
+        "sessions' recaps, switched off in its menu in the app, so the key is ignored"
   }
 
   @non_negative_int_keys [:max_framing_errors, :min_free_gb]
