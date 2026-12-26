@@ -614,7 +614,8 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, :active} = catalog(ctx, {:activate, s})
     assert {:ok, 4} = catalog(ctx, {:page, s, rows, nil, :complete})
     ids = ~w(native_1 native_2 native_4 unlisted)
-    assert catalog(ctx, {:rollouts, s, ids}) == {:ok, %{"native_1" => path.(1)}}
+    assert {:ok, %{"native_1" => one} = found} = catalog(ctx, {:rollouts, s, ids})
+    assert one == %{path: path.(1), rested_at: nil} and map_size(found) == 1
     assert catalog(ctx, {:rollouts, s, []}) == {:ok, %{}}
   end
 

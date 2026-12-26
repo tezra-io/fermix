@@ -27,6 +27,7 @@ defmodule FermixCore.Coding.Executor.CodexWatch do
 
   @every_ms 5_000
   @again_s 60
+  @others "every Codex session other apps have open"
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) when is_list(opts),
@@ -41,7 +42,8 @@ defmodule FermixCore.Coding.Executor.CodexWatch do
       seen: %{},
       look: nil,
       tick: nil,
-      failure: nil,
+      # What the last look could not learn, each reason once.
+      failures: [],
       store: Keyword.get(opts, :store, MachineStore),
       registry: Keyword.get(opts, :registry, FermixCore.Coding.Registry),
       task_supervisor: Keyword.get(opts, :task_supervisor, FermixCore.TaskSupervisor),
@@ -81,29 +83,29 @@ defmodule FermixCore.Coding.Executor.CodexWatch do
     %{state | tick: token, look: nil}
   end
 
-  defp finished(state, {:error, reason}), do: told(state, reason)
-
-  defp finished(state, {:ok, seen}),
-    do: told(%{state | seen: seen}, Enum.find_value(seen, fn {_source, last} -> missed(last) end))
+  # A look that failed as a whole says nothing of what the last one missed.
+  defp finished(state, {:error, reason}), do: told(state, [reason | missed(state.seen)])
+  defp finished(state, {:ok, seen}), do: told(%{state | seen: seen}, missed(seen))
 
   # What a look could not learn: a lock file, or a thread's newest turn.
-  defp missed(%{unread: [reason | _]}), do: reason
-  defp missed(%{threads: threads}), do: Enum.find_value(threads, fn {_id, t} -> t.failed end)
-
-  # A failure is logged once when it starts and once when it ends.
-  defp told(%{failure: failure} = state, failure), do: arm(state)
-
-  defp told(state, nil) do
-    Logger.info("Code follows every Codex session other apps have open again")
-    arm(%{state | failure: nil})
+  defp missed(seen) do
+    Enum.flat_map(seen, fn {_source, %{unread: files, threads: threads}} ->
+      Map.values(files) ++ for {_id, %{failed: why}} when why != nil <- threads, do: why
+    end)
   end
 
-  defp told(state, reason) do
-    Logger.warning(
-      "Code cannot follow every Codex session other apps have open: #{inspect(reason)}"
-    )
+  # Each failure is logged once when it starts and once when it ends, whatever
+  # others last.
+  defp told(state, reasons) do
+    now = Enum.uniq(reasons)
 
-    arm(%{state | failure: reason})
+    for reason <- now -- state.failures,
+        do: Logger.warning("Code cannot follow #{@others}: #{inspect(reason)}")
+
+    for reason <- state.failures -- now,
+        do: Logger.info("Code can follow #{@others} again after #{inspect(reason)}")
+
+    arm(%{state | failures: now})
   end
 
   defp look(seen, deps) do
@@ -121,23 +123,33 @@ defmodule FermixCore.Coding.Executor.CodexWatch do
     read_at = deps.clock.()
 
     with {:ok, files, unread} <- deps.held.(source.dir),
-         held = taken(files, before),
-         op = {:catalog, {:rollouts, source, Map.keys(held)}},
-         {:ok, paths} <- MachineStore.operation(op, server: deps.store),
+         op = {:catalog, {:rollouts, source, Map.keys(files)}},
+         {:ok, sessions} <- MachineStore.operation(op, server: deps.store),
+         paths = Map.new(sessions, fn {id, session} -> {id, session.path} end),
+         held = taken(files, before, sessions),
          known = if(before, do: before.threads, else: %{}),
          now = threads(paths, held, known, Map.put(deps, :now, read_at)),
          :ok <- Shown.take(source, {live(held, now), read_at}, deps.store, deps.registry) do
       for {id, thread} <- now, news?(known[id], thread), do: :ok = deps.hint.(source, paths[id])
-      {:ok, %{read_at: read_at, held: held, unread: unread, threads: now}}
+      kept = if(before, do: Map.take(before.taken, Map.keys(unread)), else: %{})
+      {:ok, %{read_at: read_at, taken: Map.merge(kept, held), unread: unread, threads: now}}
     end
   end
 
   # When each thread was taken: with its lock file, or, where that file was
-  # there before, since the last look, which found it held by none.
-  defp taken(files, nil), do: files
+  # there before, since the last look, which found it held by none. The first
+  # look has none before it, and goes by the end of work an earlier engine saw.
+  defp taken(files, nil, sessions),
+    do: Map.new(files, fn {id, at} -> {id, max(at, sessions[id][:rested_at] || at)} end)
 
-  defp taken(files, %{held: held, read_at: read_at}),
-    do: Map.new(files, fn {id, at} -> {id, max(at, Map.get(held, id, read_at))} end)
+  defp taken(files, last, _sessions),
+    do: Map.new(files, fn {id, at} -> {id, max(at, since(last, id, at))} end)
+
+  # A lock the last look could not read may have been held then, so its return
+  # says nothing of when it was taken.
+  defp since(%{taken: taken}, id, _at) when is_map_key(taken, id), do: taken[id]
+  defp since(%{unread: unread}, id, at) when is_map_key(unread, id), do: at
+  defp since(%{read_at: read_at}, _id, _at), do: read_at
 
   defp live(held, now),
     do: Map.new(held, fn {id, _} -> {id, if(now[id][:working], do: :working, else: :open)} end)

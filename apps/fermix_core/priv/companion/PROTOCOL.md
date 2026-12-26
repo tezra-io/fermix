@@ -2303,7 +2303,9 @@ at its prompt reads `idle` and offers `turn` until Codex refuses a turn there:
 that turn fails `external_writer`, and the session is `open_elsewhere` with
 `external_writer`, offers `fork` and no `turn` or `notify`, and holds no
 checkout, until the process works in it or lets it go. A `codex exec` run shows
-no hold.
+no hold. Where a process was killed in the middle of a turn while the engine was
+off, and another has the session open since, that turn can read as running until
+the session's next one.
 Say that another app is running a turn in a session only where
 `allowed_actions` offers `notify`. `open_elsewhere` without it says that
 another app has the session open or wrote there in the last minute, and not

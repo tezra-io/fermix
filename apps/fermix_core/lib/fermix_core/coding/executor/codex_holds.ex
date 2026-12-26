@@ -15,10 +15,11 @@ defmodule FermixCore.Coding.Executor.CodexHolds do
 
   @doc """
   The threads held in the Codex home `dir`, each with its lock file's time, and
-  why any other file could not be looked at. That time is when the file was
+  why any other thread's could not be looked at. That time is when the file was
   made: one a killed process left keeps its time as the next takes it.
   """
-  @spec held(Path.t()) :: {:ok, %{String.t() => integer()}, [term()]} | {:error, term()}
+  @spec held(Path.t()) ::
+          {:ok, %{String.t() => integer()}, %{String.t() => term()}} | {:error, term()}
   def held(dir) when is_binary(dir) and dir != "" do
     folder = Path.join(dir, @folder)
 
@@ -35,10 +36,12 @@ defmodule FermixCore.Coding.Executor.CodexHolds do
   end
 
   # A Mac answers for one file. Linux lists every lock there is, by inode: the
-  # device beside it is not the one a file on btrfs or overlayfs reports.
+  # device beside it is not the one a file on btrfs or overlayfs reports. It
+  # gives a long list in pieces, and a lock let go meanwhile can make it leave
+  # another out, so the list is read twice and a lock in either is held.
   defp probe({:unix, :linux}) do
-    with {:ok, table} <- File.read(@table) do
-      locked = flocked(table)
+    with {:ok, table} <- File.read(@table), {:ok, again} <- File.read(@table) do
+      locked = MapSet.union(flocked(table), flocked(again))
       {:ok, fn _path, stat -> {:ok, stat.inode in locked} end}
     end
   end
@@ -57,16 +60,17 @@ defmodule FermixCore.Coding.Executor.CodexHolds do
 
   # One that goes away meanwhile is held by none, and so is what is no file.
   defp locks(names, folder, locked?) do
-    Enum.reduce(names, {:ok, %{}, []}, fn name, {:ok, held, unread} ->
+    Enum.reduce(names, {:ok, %{}, %{}}, fn name, {:ok, held, unread} ->
       path = Path.join(folder, name)
+      thread = Path.rootname(name)
 
       with {:ok, %{type: :regular} = stat} <- File.lstat(path, time: :posix),
            {:ok, true} <- locked?.(path, stat) do
-        {:ok, Map.put(held, Path.rootname(name), stat.mtime), unread}
+        {:ok, Map.put(held, thread, stat.mtime), unread}
       else
         {:ok, _other} -> {:ok, held, unread}
         {:error, :enoent} -> {:ok, held, unread}
-        {:error, reason} -> {:ok, held, [reason | unread]}
+        {:error, reason} -> {:ok, held, Map.put(unread, thread, reason)}
       end
     end)
   end
