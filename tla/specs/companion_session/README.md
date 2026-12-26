@@ -1381,3 +1381,9 @@ says 10 where it still said 9; a dictation that took a connection still being
 opened makes its own when that one cannot be made; and waiting for the last
 words can so take fifty seconds more, not twenty-five. All of it is between the
 dictation's process and its provider, so nothing in the spec changed.
+
+`PROTOCOL.md` was read again when *First-party Code scope* came to say that a
+Codex session another program works in is open elsewhere, as its lock and its
+newest turn show, that it takes no turn meanwhile, and when that ends. It is
+said of the `code` scope alone. The clients here keep to the timeline, the
+outbox and the approvals, so nothing in the spec changed.

@@ -88,6 +88,10 @@
 (*    nothing at its start. It reads Claude Code's live list for          *)
 (*    sessions an app opened, and moves only the hold of a session no     *)
 (*    turn is running.                                                    *)
+(*  - Coding.Executor.CodexWatch starts with nothing seen and settles     *)
+(*    nothing at its start. Its first look comes five seconds later, off  *)
+(*    the process: it reads which threads Codex has locked and moves only *)
+(*    the hold of a session no turn is running.                           *)
 (*  - Coding.Executor.AccountCheck starts empty, in memory only, and       *)
 (*    settles nothing: it holds Codex's last ready sign-in answer until    *)
 (*    the sign-in file changes, and a restart asks Codex again.            *)
@@ -142,7 +146,7 @@
 (* engine's worker, or the end of a process.                               *)
 (***************************************************************************)
 
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/supervisor.ex @ d4525c112532
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/supervisor.ex @ 069b6b093df6
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/restart_guard.ex @ 5b2b93ad02df
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex#init,handle_continue @ 117cb149d2d0
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/turn.ex#recover,recover_row @ 396832bc9ae9

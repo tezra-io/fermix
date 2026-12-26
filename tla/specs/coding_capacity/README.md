@@ -135,7 +135,9 @@ holder back to idle (`admission.ex` `unfenced/2`) and announces its row
 (`machine_store.ex` `tell_freed/2`), which no slot, lease or owner reads
 either. A Send that may not reuse a kept session, for other choices, another
 account or a turn another app ran in it (`execution.ex` `current/3`), unloads
-it as a revoke does and is then an `Admit` like any other.
+it as a revoke does and is then an `Admit` like any other. A Send to a session
+another app works in is refused before any of this (`execution.ex` `held?/2`),
+a Codex session's too: it is no `Admit`, counts nothing and displaces nobody.
 
 **Findings:** a fenced row held no slot (`admission.ex` `count/2` skipped
 `state='fenced'`), so a group that outlived its worker ran outside the limit;
