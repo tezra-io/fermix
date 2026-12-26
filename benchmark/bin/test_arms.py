@@ -402,7 +402,7 @@ def test_a_fragment_redefining_a_seeded_table_is_refused():
 
 
 def test_a_fragment_setting_a_home_harness_key_is_accepted():
-    # config.toml keeps every harness key but the machine's three, and the seeder
+    # config.toml keeps every harness key but the machine's own, and the seeder
     # writes none of them, so an arm may choose the default coding agent.
     assert seed.extra_config_error(
         _seeded(), '[fermix_core.harness]\ndefault_vendor = "codex"\n') is None
@@ -410,7 +410,7 @@ def test_a_fragment_setting_a_home_harness_key_is_accepted():
 
 @pytest.mark.parametrize("key, value", [
     ("approved", "false"), ("codex_home", '"/tmp/x-eval/other-codex"'),
-    ("claude_config_dir", '"/tmp/x-eval/other-claude"')])
+    ("claude_config_dir", '"/tmp/x-eval/other-claude"'), ("claude_terminal_requests", "true")])
 def test_a_fragment_setting_a_machine_harness_key_is_refused(key, value):
     # Fermix reads these from machine.toml only and strips a copy from config.toml
     # at boot, so appended to config.toml they would vanish without a word.

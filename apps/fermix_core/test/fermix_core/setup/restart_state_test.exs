@@ -396,6 +396,41 @@ defmodule FermixCore.Setup.RestartStateTest do
     end
   end
 
+  # Terminal requests are turned on and off while the engine runs, by the process
+  # that owns them; the rest of the section still waits for a restart.
+  describe "coding harness settings" do
+    setup do
+      original = Application.get_env(:fermix_core, :harness)
+
+      on_exit(fn ->
+        if original,
+          do: Application.put_env(:fermix_core, :harness, original),
+          else: Application.delete_env(:fermix_core, :harness)
+      end)
+    end
+
+    test "turning a terminal's requests on is no restart reason" do
+      Application.put_env(:fermix_core, :harness, approved: true)
+      server = start_state()
+
+      Application.put_env(:fermix_core, :harness, claude_terminal_requests: true, approved: true)
+
+      assert RestartState.restart(server: server) == %{required: false, reasons: []}
+      refute RestartState.boot_bound?([:harness, :claude_terminal_requests])
+    end
+
+    test "approving coding harnesses is still a restart reason" do
+      Application.put_env(:fermix_core, :harness, approved: false)
+      server = start_state()
+
+      Application.put_env(:fermix_core, :harness, claude_terminal_requests: true, approved: true)
+
+      assert %{required: true, reasons: [reason]} = RestartState.restart(server: server)
+      assert reason.section == "harness"
+      assert RestartState.boot_bound?([:harness, :approved])
+    end
+  end
+
   describe "a secret replaced since boot" do
     # The fourth input, and the one neither baseline can see: a rotation writes
     # the same `@keyring` sentinel over the same sentinel, so the document and

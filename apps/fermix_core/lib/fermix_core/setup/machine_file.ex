@@ -48,15 +48,15 @@ defmodule FermixCore.Setup.MachineFile do
   home's route and grants.
 
   **The coding agents' keys (M98 D5).** `[fermix_core.harness]` splits by key
-  too (`Harness.Config`). `approved`, `codex_home` and `claude_config_dir` are
-  this machine's, every other key the home's. A machine file an earlier engine
-  wrote has none of them, and the rule above would drop them from
-  `config.toml` with nothing taking them. So every machine file this engine
-  writes holds the table, `approved` written even when off (`@markers`), and
-  a machine file without it, while `config.toml` holds one of those keys,
-  takes them from `config.toml` once (`generated`): written into the machine
-  file first, then removed from `config.toml`, after which the rule above
-  holds. A machine file without the table and a `config.toml` without the
+  too (`Harness.Config`). `approved`, `codex_home`, `claude_config_dir` and
+  `claude_terminal_requests` are this machine's, every other key the home's. A
+  machine file an earlier engine wrote has none of them, and the rule above
+  would drop them from `config.toml` with nothing taking them. So every machine
+  file this engine writes holds the table, `approved` written even when off
+  (`@markers`), and a machine file without it, while `config.toml` holds one of
+  those keys, takes them from `config.toml` once (`generated`): written into the
+  machine file first, then removed from `config.toml`, after which the rule
+  above holds. A machine file without the table and a `config.toml` without the
   keys are left as they are.
 
   **The browser's keys (M97 D28d).** Every key a person sets in

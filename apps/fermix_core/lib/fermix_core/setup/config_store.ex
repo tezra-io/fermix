@@ -633,14 +633,15 @@ defmodule FermixCore.Setup.ConfigStore do
   (`Home.Archive.ConfigText.put/4`), the file created with its header when it
   does not exist. Under the config lock, like every writer of the settings;
   written to a temporary file and renamed, mode `0600`, and this VM's own
-  write to its own home is the new baseline (`save_snapshot/2`).
+  write to its own home is the new baseline (`save_snapshot/2`). A pair of
+  `lacking` is set only where the table has no such key at the write.
   """
-  @spec put_machine_table(Path.t(), String.t(), [{String.t(), String.t()}]) ::
-          :ok | {:error, term()}
-  def put_machine_table(home, table, pairs)
+  @spec put_machine_table(Path.t(), String.t(), [pair], [pair]) :: :ok | {:error, term()}
+        when pair: {String.t(), String.t()}
+  def put_machine_table(home, table, pairs, lacking \\ [])
       when is_binary(home) and home != "" and is_binary(table) and table != "" and
-             is_list(pairs) do
-    with_config_lock(home, fn -> write_machine_table(home, table, pairs) end)
+             is_list(pairs) and is_list(lacking) do
+    with_config_lock(home, fn -> write_machine_table(home, table, pairs, lacking) end)
   end
 
   @doc """
@@ -676,7 +677,7 @@ defmodule FermixCore.Setup.ConfigStore do
     end
   end
 
-  defp write_machine_table(home, table, pairs) do
+  defp write_machine_table(home, table, pairs, lacking) do
     file = MachineFile.path(home)
 
     contents =
@@ -687,8 +688,11 @@ defmodule FermixCore.Setup.ConfigStore do
       end
 
     with {:ok, text} <- contents,
+         missing = Enum.filter(lacking, &(ConfigText.value(text, table, elem(&1, 0)) == :absent)),
          put =
-           Enum.reduce(pairs, text, fn {key, raw}, acc -> ConfigText.put(acc, table, key, raw) end),
+           Enum.reduce(missing ++ pairs, text, fn {key, raw}, acc ->
+             ConfigText.put(acc, table, key, raw)
+           end),
          :ok <-
            write_atomic(
              file,
@@ -798,6 +802,7 @@ defmodule FermixCore.Setup.ConfigStore do
     :computer_history,
     :computer,
     :harness,
+    :claude_terminal_requests,
     :browser,
     :dev_local,
     :accessories
@@ -833,6 +838,11 @@ defmodule FermixCore.Setup.ConfigStore do
   defp machine_part(snapshot, :harness),
     do: snapshot |> core_section(:harness) |> HarnessConfig.machine_keyword()
 
+  # In that table, and a part of its own: no page has it, so a page that changes
+  # the approval beside it never turns it back.
+  defp machine_part(snapshot, :claude_terminal_requests),
+    do: snapshot |> core_section(:harness) |> Keyword.get(:claude_terminal_requests)
+
   # The browser's table is this machine's whole (M97 D28d), compared as the
   # machine file holds it: how tasks run, when no page set it, is the default
   # the file writes, so a form that leaves it out is no change.
@@ -862,6 +872,11 @@ defmodule FermixCore.Setup.ConfigStore do
   defp put_machine_part(snapshot, :harness, machine) do
     home = HarnessConfig.home_keyword(core_section(snapshot, :harness))
     put_core(snapshot, :harness, home ++ machine)
+  end
+
+  defp put_machine_part(snapshot, :claude_terminal_requests, value) do
+    block = snapshot |> core_section(:harness) |> put_or_delete(:claude_terminal_requests, value)
+    put_core(snapshot, :harness, block)
   end
 
   defp put_machine_part(snapshot, key, value),

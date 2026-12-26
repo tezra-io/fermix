@@ -6,6 +6,7 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
   alias FermixCore.Checklists.Access, as: ChecklistAccess
   alias FermixCore.Checklists.Registry, as: ChecklistRegistry
   alias FermixCore.Delivery.OwnerInbox
+  alias FermixCore.Harness.Config, as: HarnessConfig
   alias FermixCore.Management.PhoneCalls, as: ManagementPhoneCalls
   alias FermixCore.NativeHost.Server, as: NativeHostServer
   alias FermixCore.PhoneCalls.CallControls, as: PhoneCallControls
@@ -1515,6 +1516,17 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
     # The setting the recaps replaced is named nowhere.
     for name <- ~w(config coding_harness),
         do: refute(File.read!(reference_path(name)) =~ "code_briefs")
+  end
+
+  # The row of the harness's settings and the section on `machine.toml` each
+  # name the keys that are one computer's own.
+  test "names each harness key that is this computer's own, twice" do
+    config = File.read!(config_reference_path())
+
+    for key <- HarnessConfig.machine_keys() do
+      named = config |> String.split("`#{key}`") |> length()
+      assert named >= 3, "config self-knowledge does not name #{key} in both places"
+    end
   end
 
   test "stays decomposed: main body has headroom, references are bounded, pointers resolve" do

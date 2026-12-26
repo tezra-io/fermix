@@ -22,8 +22,10 @@ defmodule FermixCore.Coding.Executor.TerminalDoor do
   each clear the other's.
 
   A listener that dies is started again from one second later, doubling to a
-  minute, for a day. Nothing starts the door with the engine: whoever turns
-  terminal requests on starts it, and stopping it turns them off.
+  minute, for a day. That is the door's own to do: whoever needs one that lives
+  asks it (`ensure_listening/1`), and opens no other in its place. The door is no
+  child of the engine's own: the switch that turns terminal requests on opens it
+  and shuts it (`ClaudeTerminalSwitch`).
   """
   use GenServer
   require Logger
@@ -68,6 +70,19 @@ defmodule FermixCore.Coding.Executor.TerminalDoor do
   def socket_path(home) when is_binary(home) and home != "",
     do: Path.expand(Path.join([home, "device", "terminal_door.sock"]))
 
+  @doc """
+  `:ok` when a script can reach the door now, or why none can. A door that is
+  trying again by itself is not hurried, and says why it could not listen last.
+  One that is not trying, as its socket file was taken away under it or as it
+  gave up, listens anew before it answers.
+  """
+  @spec ensure_listening(pid()) :: :ok | {:error, term()}
+  def ensure_listening(door) when is_pid(door), do: GenServer.call(door, :ensure_listening)
+
+  @doc "Takes away the file a door of `home` left as it was killed. One that something answers at stays."
+  @spec clear(Path.t()) :: :ok | {:error, term()}
+  def clear(home) when is_binary(home) and home != "", do: home |> socket_path() |> clear_stale()
+
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
@@ -78,6 +93,7 @@ defmodule FermixCore.Coding.Executor.TerminalDoor do
       schedule: Keyword.get(opts, :schedule, &Process.send_after(self(), &1, &2)),
       listener: nil,
       retry: nil,
+      failed: nil,
       delay_ms: @first_retry_ms,
       left: @tries
     }
@@ -87,6 +103,14 @@ defmodule FermixCore.Coding.Executor.TerminalDoor do
       {:error, reason} -> {:stop, reason}
     end
   end
+
+  @impl true
+  def handle_call(:ensure_listening, _from, %{retry: nil} = state) do
+    there? = match?({:ok, %File.Stat{type: :other}}, File.lstat(state.path))
+    if state.listener != nil and there?, do: {:reply, :ok, state}, else: listen_anew(state)
+  end
+
+  def handle_call(:ensure_listening, _from, state), do: {:reply, {:error, state.failed}, state}
 
   @impl true
   def handle_info({:EXIT, listener, reason}, %{listener: listener} = state) do
@@ -117,6 +141,16 @@ defmodule FermixCore.Coding.Executor.TerminalDoor do
     stop(state.listener)
   end
 
+  defp listen_anew(state) do
+    :ok = stop(state.listener)
+    state = %{state | listener: nil}
+
+    case listen(state) do
+      {:ok, state} -> {:reply, :ok, state}
+      {:error, reason} -> {:reply, {:error, reason}, retry(state, reason)}
+    end
+  end
+
   defp listen(%{path: path} = state) do
     with :ok <- SocketPath.check(path),
          :ok <- folder(Path.dirname(path)),
@@ -138,7 +172,7 @@ defmodule FermixCore.Coding.Executor.TerminalDoor do
   # to a place outside the folder.
   defp clear_stale(path) do
     case File.lstat(path) do
-      {:error, :enoent} -> :ok
+      {:error, gone} when gone in [:enoent, :enotdir] -> :ok
       {:ok, %File.Stat{type: :other}} -> clear_unanswered(path)
       {:ok, _link_or_file} -> remove(path)
       {:error, reason} -> {:error, {:lstat, reason}}
@@ -194,6 +228,8 @@ defmodule FermixCore.Coding.Executor.TerminalDoor do
     )
   end
 
+  defp stop(nil), do: :ok
+
   defp stop(listener) do
     if Process.alive?(listener), do: Supervisor.stop(listener, :shutdown)
     :ok
@@ -215,8 +251,12 @@ defmodule FermixCore.Coding.Executor.TerminalDoor do
   end
 
   # Logged as it starts and as it is given up, not at each try between.
-  defp retry(%{left: 0} = state, _reason) do
-    Logger.error("No terminal can ask Fermix for an approval until Fermix restarts")
+  defp retry(%{left: 0} = state, reason) do
+    Logger.error(
+      "The terminal door gave up (#{inspect(reason)}), so no terminal can ask Fermix for " <>
+        "an approval until the door is asked for again or Fermix restarts"
+    )
+
     %{state | retry: nil}
   end
 
@@ -231,6 +271,6 @@ defmodule FermixCore.Coding.Executor.TerminalDoor do
     token = make_ref()
     _timer = state.schedule.({:listen, token}, state.delay_ms)
     delay = min(state.delay_ms * 2, @most_retry_ms)
-    %{state | retry: token, delay_ms: delay, left: state.left - 1}
+    %{state | retry: token, failed: reason, delay_ms: delay, left: state.left - 1}
   end
 end

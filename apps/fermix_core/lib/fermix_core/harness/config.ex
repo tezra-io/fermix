@@ -21,11 +21,14 @@ defmodule FermixCore.Harness.Config do
   (zero framing tolerance; no free-space floor).
 
   **Split by key (M98 D5).** The table is in both settings files. Whether
-  chat may delegate (`approved`) and where Codex and Claude Code keep
-  their sign-ins (`codex_home`, `claude_config_dir`) are this computer's own,
-  in its `machine.toml` (`Setup.MachineFile`), which no move or backup
-  carries; every other key, the default agent among them, is the home's, in
-  `config.toml`. Application environment holds both under one key, and
+  chat may delegate (`approved`), where Codex and Claude Code keep
+  their sign-ins (`codex_home`, `claude_config_dir`) and whether a Claude Code
+  session in a terminal asks Fermix for an approval too
+  (`claude_terminal_requests`, turned on and off by
+  `Coding.Executor.ClaudeTerminalSwitch` alone) are this computer's own, in its
+  `machine.toml` (`Setup.MachineFile`), which no move or backup carries; every
+  other key, the default agent among them, is the home's, in `config.toml`.
+  Application environment holds both under one key, and
   `machine_keyword/1` and `home_keyword/1` split it back for the two files.
   The machine file's table always holds `approved`, written even when off:
   it is how a boot knows this computer's keys were taken from `config.toml`.
@@ -58,6 +61,7 @@ defmodule FermixCore.Harness.Config do
   @default_cloud_poll_max_minutes 90
   @default_codex_home nil
   @default_claude_config_dir nil
+  @default_claude_terminal_requests false
 
   @config_keys [
     :enabled,
@@ -79,11 +83,12 @@ defmodule FermixCore.Harness.Config do
     :cloud_poll_seconds,
     :cloud_poll_max_minutes,
     :codex_home,
-    :claude_config_dir
+    :claude_config_dir,
+    :claude_terminal_requests
   ]
 
   # This computer's own keys, in machine.toml; every other is the home's.
-  @machine_keys [:approved, :codex_home, :claude_config_dir]
+  @machine_keys [:approved, :codex_home, :claude_config_dir, :claude_terminal_requests]
 
   # Keys an earlier engine wrote in a machine file, each with the sentence
   # that names it.
@@ -140,7 +145,7 @@ defmodule FermixCore.Harness.Config do
   @doc """
   This computer's keys of a block (`normalize/1`'s shape), as its machine file
   holds them: `approved` always, `false` when the block does not set it, then
-  each sign-in folder the block sets.
+  each other one the block sets.
   """
   @spec machine_keyword(t()) :: t()
   def machine_keyword(block) when is_list(block) do
@@ -173,7 +178,8 @@ defmodule FermixCore.Harness.Config do
         raise ArgumentError,
               "machine.toml [fermix_core.harness] has unknown key(s): " <>
                 "#{unknown |> Enum.sort() |> Enum.join(", ")}. It takes this computer's " <>
-                "approved, codex_home and claude_config_dir; the rest are in config.toml."
+                "approved, codex_home, claude_config_dir and claude_terminal_requests; " <>
+                "the rest are in config.toml."
     end
   end
 
@@ -311,6 +317,15 @@ defmodule FermixCore.Harness.Config do
     Keyword.get(config, :claude_config_dir, @default_claude_config_dir)
   end
 
+  @doc """
+  Whether a Claude Code session that the owner runs in a terminal on this
+  computer asks Fermix for an approval too. Off until it is turned on.
+  """
+  @spec claude_terminal_requests?(t()) :: boolean()
+  def claude_terminal_requests?(config \\ Application.get_env(:fermix_core, :harness, [])) do
+    Keyword.get(config, :claude_terminal_requests, @default_claude_terminal_requests)
+  end
+
   defp normalize_value(_key, nil), do: nil
   defp normalize_value(:enabled, value), do: normalize_enabled(value)
   defp normalize_value(:approved, value), do: normalize_approved(value)
@@ -318,6 +333,9 @@ defmodule FermixCore.Harness.Config do
   defp normalize_value(:default_vendor, value), do: normalize_default_vendor(value)
   defp normalize_value(:codex_home, value), do: normalize_path(:codex_home, value)
   defp normalize_value(:claude_config_dir, value), do: normalize_path(:claude_config_dir, value)
+
+  defp normalize_value(:claude_terminal_requests, value),
+    do: normalize_claude_terminal_requests(value)
 
   defp normalize_value(key, value) when key in @non_negative_int_keys,
     do: normalize_non_negative_int(key, value)
@@ -344,6 +362,14 @@ defmodule FermixCore.Harness.Config do
   defp normalize_cloud_enabled(value) do
     raise ArgumentError,
           "invalid harness.cloud_enabled #{inspect(value)}; expected boolean true or false"
+  end
+
+  defp normalize_claude_terminal_requests(value) when is_boolean(value), do: value
+
+  defp normalize_claude_terminal_requests(value) do
+    raise ArgumentError,
+          "invalid harness.claude_terminal_requests #{inspect(value)}; " <>
+            "expected boolean true or false"
   end
 
   # The one vendor list (`Vendors.vendors/0`), which the settings registry

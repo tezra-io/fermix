@@ -221,13 +221,16 @@ MACHINE_FILE = "machine.toml"
 MACHINE_TABLES = ("sandbox", "fermix_core.computer_use", "fermix_core.computer_history",
                   "fermix_channels.accessories", "fermix_core.computer")
 # Keys of a home table that are this computer's own, as table and key: the dev
-# plugin folder (M97 §4), and the coding agents' approval and sign-in folders
-# (M98 D5). The engine reads them from machine.toml only and strips a copy from
-# config.toml at boot; the rest of `[fermix_core.harness]` stays in config.toml.
+# plugin folder (M97 §4), and the coding agents' approval, their sign-in folders
+# (M98 D5) and whether a Claude Code session in a terminal asks Fermix for an
+# approval too, which no seed turns on. The engine reads them from machine.toml
+# only and strips a copy from config.toml at boot; the rest of
+# `[fermix_core.harness]` stays in config.toml.
 MACHINE_KEYS = (("fermix_core.plugins", "dev_local"),
                 ("fermix_core.harness", "approved"),
                 ("fermix_core.harness", "codex_home"),
-                ("fermix_core.harness", "claude_config_dir"))
+                ("fermix_core.harness", "claude_config_dir"),
+                ("fermix_core.harness", "claude_terminal_requests"))
 # Homes this script must never touch, compared as REALPATHS so a symlink cannot dress
 # one of them up as a disposable eval home.
 _NON_DISPOSABLE = tuple(os.path.realpath(os.path.expanduser(p))

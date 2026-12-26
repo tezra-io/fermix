@@ -1,0 +1,1099 @@
+defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
+  @moduledoc """
+  Terminal requests for Claude Code on this computer: turned on and off, what an
+  engine start makes of what is stored, and what a failure leaves. A stand-in
+  `claude` answers, and the switch's deadline is the test's to deliver.
+  """
+  # async: false: the settings' home is an environment variable, what is stored
+  # is in application environment, and the switch has one name.
+  use ExUnit.Case, async: false
+
+  import ExUnit.CaptureLog
+
+  alias FermixCore.Coding.Executor
+  alias FermixCore.Coding.Executor.ClaudeTerminalPlugin
+  alias FermixCore.Coding.Executor.ClaudeTerminalSupervisor
+  alias FermixCore.Coding.Executor.ClaudeTerminalSwitch
+  alias FermixCore.Coding.Executor.TerminalDoor
+  alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Harness.Config
+  alias FermixCore.Home.Archive.ConfigText
+  alias FermixCore.Setup.ConfigStore
+  alias FermixCore.Setup.MachineFile
+  alias FermixCore.Setup.RestartState
+  alias FermixCore.SocketPath
+  alias FermixTestSupport.ClaudePluginCli
+  alias FermixTestSupport.SafeRm
+  alias FermixTestSupport.SecretWriterStub
+  alias FermixTestSupport.WatchedProcess
+
+  @table "fermix_core.harness"
+  @key "claude_terminal_requests"
+  @look "plugin list --json"
+  @remove "plugin marketplace remove fermix-approvals --json"
+  @installs [
+    "plugin install fermix-approvals@fermix-approvals --scope user --json",
+    "plugin update fermix-approvals@fermix-approvals --scope user --json"
+  ]
+  # The bound on one exchange with the door, on a busy runner.
+  @answer_ms 10_000
+  # The most one command of Claude Code's takes: 30 s, 2 s for what it still says
+  # and 10 s to end one that hangs (`Executor.Native`).
+  @command_ms 42_000
+  # What is beside them, each at its most: the settings asked twice and written
+  # twice (50 s), `curl` (10 s), and the door opened, asked and shut (20 s).
+  @rest_ms 80_000
+
+  setup_all do: %{worker: start_supervised!({WorkerManager, name: nil})}
+
+  # A Fermix home as short as it can be: the socket's whole path has 103 bytes.
+  setup %{worker: worker} do
+    before =
+      for key <- [:harness, :secret_writer], do: {key, Application.fetch_env(:fermix_core, key)}
+
+    previous_home = System.get_env("FERMIX_HOME")
+    home = Path.join(System.tmp_dir!(), "ts-#{System.unique_integer([:positive, :monotonic])}")
+    SafeRm.mark!(home)
+    user = SafeRm.make_tmp_dir!("claude-terminal-switch")
+    File.mkdir_p!(home)
+    System.put_env("FERMIX_HOME", home)
+    SecretWriterStub.reset()
+    Application.put_env(:fermix_core, :secret_writer, SecretWriterStub)
+    Application.put_env(:fermix_core, :harness, approved: true)
+
+    on_exit(fn ->
+      Enum.each(before, &restore/1)
+      SecretWriterStub.reset()
+
+      if previous_home,
+        do: System.put_env("FERMIX_HOME", previous_home),
+        else: System.delete_env("FERMIX_HOME")
+
+      Enum.each([home, user], &SafeRm.rm_rf!/1)
+    end)
+
+    claude = ClaudePluginCli.install!(user)
+    curl = Path.join(user, "curl")
+    File.write!(curl, "#!/bin/sh\necho 'Features: UnixSockets'\n")
+    File.chmod!(curl, 0o700)
+    test = self()
+
+    opts = [
+      profile: "general",
+      find_executable: fn "claude" -> if File.exists?(claude), do: claude end,
+      curl: curl,
+      worker: worker,
+      home: user,
+      user: "owner",
+      path: "/bin:/usr/bin",
+      claude_config_dir: Path.join(user, "claude-state"),
+      schedule: fn message, ms -> send(test, {:scheduled, message, ms}) end
+    ]
+
+    %{
+      home: home,
+      user: user,
+      claude: claude,
+      curl: curl,
+      opts: opts,
+      socket: TerminalDoor.socket_path(home),
+      plugin: [fermix_home: home, profile: "general"]
+    }
+  end
+
+  defp restore({key, {:ok, value}}), do: Application.put_env(:fermix_core, key, value)
+  defp restore({key, :error}), do: Application.delete_env(:fermix_core, key)
+
+  defp start(ctx, opts \\ []),
+    do: start_supervised!({ClaudeTerminalSupervisor, Keyword.merge(ctx.opts, opts)})
+
+  # What a computer whose switch is on has stored.
+  defp store_on(ctx) do
+    :ok = ConfigStore.put_machine_table(ctx.home, @table, [{"approved", "true"}, {@key, "true"}])
+    Application.put_env(:fermix_core, :harness, approved: true, claude_terminal_requests: true)
+  end
+
+  defp stored(ctx) do
+    ConfigText.value(File.read!(MachineFile.path(ctx.home)), @table, @key)
+  end
+
+  defp off_and_shut?(ctx) do
+    ClaudeTerminalSwitch.state() == :off and not Config.claude_terminal_requests?() and
+      not File.exists?(ctx.socket)
+  end
+
+  defp calls(ctx), do: ClaudePluginCli.calls(ctx.user)
+  defp add(ctx), do: "plugin marketplace add #{ClaudeTerminalPlugin.dir(ctx.plugin)} --json"
+
+  # The plugin of this home as Claude Code lists it, at the version written now.
+  defp ours(ctx, changed \\ %{}) do
+    %{
+      version: ClaudeTerminalPlugin.version(ctx.plugin),
+      readFromFolder: Path.join(ClaudeTerminalPlugin.dir(ctx.plugin), "plugin")
+    }
+    |> Map.merge(changed)
+    |> ClaudePluginCli.row()
+  end
+
+  defp lists(ctx, rows), do: ClaudePluginCli.answers(ctx.user, "list", 0, rows)
+
+  defp elsewhere(ctx),
+    do: ours(ctx, %{readFromFolder: Path.join([ctx.user, "another-home", "plugin"])})
+
+  defp turned_on(ctx) do
+    start(ctx)
+    lists(ctx, [])
+    ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
+    assert :ok = ClaudeTerminalSwitch.turn_on()
+  end
+
+  # A `claude` the test lets the switch have: `:go` this once, `:go_on` for all the
+  # rest of what it does. Until then that stands still, with its door open.
+  defp held(ctx) do
+    test = self()
+
+    find = fn "claude" ->
+      unless Process.get(:let_go) do
+        send(test, {:asks, self()})
+
+        receive do
+          :go -> :ok
+          :go_on -> Process.put(:let_go, true)
+        end
+      end
+
+      if File.exists?(ctx.claude), do: ctx.claude
+    end
+
+    [find_executable: find]
+  end
+
+  defp asks do
+    assert_receive {:asks, task}
+    task
+  end
+
+  # A `refresh` that waits for what runs, and so starts no look of its own.
+  defp joining do
+    switch = Process.whereis(ClaudeTerminalSwitch)
+
+    overheard(switch, fn ->
+      refresh = Task.async(&ClaudeTerminalSwitch.refresh/0)
+      assert_receive {:trace, ^switch, :receive, {:"$gen_call", _from, :look}}
+      refresh
+    end)
+  end
+
+  # How an engine's start finds it, by the one look it takes.
+  defp started(ctx) do
+    start(ctx, held(ctx))
+    looking = asks()
+    refresh = joining()
+    send(looking, :go_on)
+    Task.await(refresh, @answer_ms)
+  end
+
+  # What a script's request is answered with.
+  defp asked(ctx) do
+    {:ok, socket} =
+      :gen_tcp.connect({:local, ctx.socket}, 0, [:binary, active: false], @answer_ms)
+
+    head = "POST /permission-request HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n"
+    kind = "content-type: application/json\r\ncontent-length: 2\r\n\r\n{}"
+    :ok = :gen_tcp.send(socket, head <> kind)
+    socket |> read("") |> String.split("\r\n\r\n") |> List.last()
+  end
+
+  defp read(socket, read) do
+    case :gen_tcp.recv(socket, 0, @answer_ms) do
+      {:ok, more} -> read(socket, read <> more)
+      {:error, :closed} -> read
+    end
+  end
+
+  defp door do
+    [{_, door, _, _}] = DynamicSupervisor.which_children(ClaudeTerminalSwitch.Doors)
+    door
+  end
+
+  # Ends the door as nothing asks it to, once nothing listens for it any more.
+  defp kill_door do
+    door = door()
+    listener = WatchedProcess.monitor!(:sys.get_state(door).listener)
+    Process.exit(door, :kill)
+    assert_receive {:DOWN, ^listener, :process, _, _}
+  end
+
+  # Ends the door while the switch only watches it, and answers once it heard.
+  defp switch_loses_door do
+    switch = Process.whereis(ClaudeTerminalSwitch)
+    door = door()
+
+    overheard(switch, fn ->
+      kill_door()
+      assert_receive {:trace, ^switch, :receive, {:DOWN, _, :process, ^door, :killed}}
+    end)
+  end
+
+  # A folder that is a file: no door can be made in it.
+  defp no_room_for_a_door(ctx) do
+    device = Path.join(ctx.home, "device")
+    if File.exists?(device), do: File.rename!(device, device <> "-away")
+    File.write!(device, "")
+  end
+
+  # The deadline of what runs now, which the switch has answered from: those of
+  # what is over came before it.
+  defp overdue(last \\ nil) do
+    receive do
+      {:scheduled, {:overdue, _} = overdue, _ms} -> overdue(overdue)
+    after
+      0 -> last
+    end
+  end
+
+  # The engine's own process of the settings, which other tests use: it goes on
+  # however the test ends.
+  defp suspend_settings do
+    settings = Process.whereis(RestartState)
+    on_exit(fn -> :sys.resume(settings) end)
+    :ok = :sys.suspend(settings)
+    settings
+  end
+
+  defp room_for_a_door(ctx) do
+    device = Path.join(ctx.home, "device")
+    File.rename!(device, device <> "-file")
+    File.rename!(device <> "-away", device)
+  end
+
+  # Runs `fun` while the test is told of all that `process` hears: what it heard
+  # is dealt with before it answers the test's next call.
+  defp overheard(process, fun) do
+    1 = :erlang.trace(process, true, [:receive])
+    answer = fun.()
+    1 = :erlang.trace(process, false, [:receive])
+    answer
+  end
+
+  # Ends the call that `server` was asked `request` by, as its time running out
+  # does: the caller gives up, and what it asked stays with the server. The
+  # message's shape is `GenServer.call/3`'s own: to do without it the test would
+  # wait those 5 s each time.
+  defp gives_up(server, request) do
+    assert_receive {:trace, ^server, :receive, {:"$gen_call", {caller, [:alias | ref]}, ^request}}
+    send(caller, {:DOWN, ref, :process, server, :timeout})
+  end
+
+  # What `settings_of/1` finds changed outside Fermix, once it runs.
+  defp change_outside(ctx) do
+    machine = MachineFile.path(ctx.home)
+
+    File.write!(
+      machine,
+      File.read!(machine) <> "\n[fermix_core.computer_use]\nbackground = true\n"
+    )
+  end
+
+  # A process of this home's settings, for the switch to ask.
+  defp settings_of(ctx) do
+    server = :"switch_settings_#{System.unique_integer([:positive])}"
+    machine = MachineFile.path(ctx.home)
+    unless File.exists?(machine), do: File.write!(machine, "[#{@table}]\napproved = false\n")
+    start_supervised!({RestartState, name: server})
+    server
+  end
+
+  describe "turning them on" do
+    test "a computer that never did has no door, and Claude Code is asked nothing", ctx do
+      start(ctx)
+      assert ClaudeTerminalSwitch.state() == :off
+      assert ClaudeTerminalSwitch.refresh() == :off
+      assert off_and_shut?(ctx)
+      assert calls(ctx) == []
+    end
+
+    test "opens the door, installs the plugin, looks at it, and only then is stored", ctx do
+      :ok = ConfigStore.put_machine_table(ctx.home, @table, [{"approved", "true"}])
+      turned_on(ctx)
+      assert ClaudeTerminalSwitch.state() == :on
+      assert asked(ctx) == "{}"
+      assert calls(ctx) == [add(ctx)] ++ @installs ++ [@look]
+      assert Config.claude_terminal_requests?()
+      assert stored(ctx) == {:ok, "true"}
+      # The approval beside it is what it was.
+      machine = File.read!(MachineFile.path(ctx.home))
+      assert ConfigText.value(machine, @table, "approved") == {:ok, "true"}
+      assert Config.approved?()
+    end
+
+    test "is on in the next engine too, which reads it from the file", ctx do
+      turned_on(ctx)
+      :ok = stop_supervised(ClaudeTerminalSupervisor)
+      refute File.exists?(ctx.socket)
+      # A file that had no table for it has the approval too, as every one that has.
+      machine = File.read!(MachineFile.path(ctx.home))
+      assert ConfigText.value(machine, @table, "approved") == {:ok, "false"}
+      {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      Application.put_env(:fermix_core, :harness, Keyword.fetch!(loaded.fermix_core, :harness))
+      start(ctx)
+      assert ClaudeTerminalSwitch.refresh() == :on
+      assert asked(ctx) == "{}"
+    end
+
+    test "is refused by a home whose settings were changed outside Fermix", ctx do
+      start(ctx, restart_state: settings_of(ctx))
+      change_outside(ctx)
+
+      assert {:error, {:not_saved, {:external_change, ["computer_use"]}}} =
+               ClaudeTerminalSwitch.turn_on()
+
+      assert off_and_shut?(ctx)
+      assert calls(ctx) == []
+      refute File.exists?(Path.join(ctx.home, "device"))
+    end
+
+    # A turn takes a while, and a person may edit the file in it, this key too.
+    test "is undone when the settings were changed outside meanwhile, and leaves that", ctx do
+      start(ctx, [restart_state: settings_of(ctx)] ++ held(ctx))
+      ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
+      turning = Task.async(&ClaudeTerminalSwitch.turn_on/0)
+      installing = asks()
+      machine = MachineFile.path(ctx.home)
+      File.write!(machine, ConfigText.put(File.read!(machine), @table, @key, "true"))
+      change_outside(ctx)
+      changed = File.read!(machine)
+      send(installing, :go_on)
+      assert {:error, {:not_saved, {:external_change, _}}} = Task.await(turning, @answer_ms)
+      assert off_and_shut?(ctx)
+      assert List.last(calls(ctx)) == @remove
+      assert File.read!(machine) == changed
+    end
+
+    test "with no door asks nothing of Claude Code", ctx do
+      no_room_for_a_door(ctx)
+      start(ctx)
+      assert {:error, {:door, {:mkdir, _reason}}} = ClaudeTerminalSwitch.turn_on()
+      assert off_and_shut?(ctx)
+      assert calls(ctx) == []
+    end
+
+    test "in a home with no room for a socket makes nothing there", ctx do
+      deep = Path.join(ctx.home, String.duplicate("a", SocketPath.max_bytes()))
+      System.put_env("FERMIX_HOME", deep)
+      start(ctx)
+      limit = SocketPath.max_bytes()
+
+      assert {:error, {:door, {:path_too_long, _, ^limit}}} = ClaudeTerminalSwitch.turn_on()
+      assert ClaudeTerminalSwitch.state() == :off
+      assert calls(ctx) == []
+      refute File.exists?(deep)
+    end
+
+    test "on a computer that never had claude, or a curl for the script, stays off", ctx do
+      gone = Path.join(ctx.user, "gone")
+      start(ctx, curl: gone)
+      assert {:error, {:curl_unavailable, ^gone}} = ClaudeTerminalSwitch.turn_on()
+      assert off_and_shut?(ctx)
+      File.rename!(ctx.claude, gone)
+      # No Claude Code has a plugin to take out, so the log names no command of its.
+      log = capture_log(fn -> send(self(), ClaudeTerminalSwitch.turn_on()) end)
+      assert_receive {:error, :cli_unavailable}
+      refute log =~ "marketplace remove"
+      assert off_and_shut?(ctx)
+    end
+
+    test "is undone when Claude Code refuses a part of it, and says its words", ctx do
+      start(ctx)
+      lists(ctx, [])
+      words = "Marketplace is blocked by your organization."
+      ClaudePluginCli.answers(ctx.user, "install", 1, %{message: words, failureCode: "blocked"})
+
+      assert {:error, {:command_failed, %{words: ^words}}} = ClaudeTerminalSwitch.turn_on()
+      assert off_and_shut?(ctx)
+      # The marketplace it had taken by then is one Claude Code no longer knows.
+      assert calls(ctx) == [add(ctx), hd(@installs), @look, @remove]
+    end
+
+    test "is off though the undo cannot take the plugin out, and the log says how to", ctx do
+      start(ctx)
+      ClaudePluginCli.answers(ctx.user, "update", 1, %{message: "No."})
+      ClaudePluginCli.answers(ctx.user, "list", 1, %{message: "Try again later."})
+      log = capture_log(fn -> send(self(), ClaudeTerminalSwitch.turn_on()) end)
+      assert_receive {:error, {:command_failed, %{command: "claude plugin update"}}}
+      assert off_and_shut?(ctx)
+      refute @remove in calls(ctx)
+      assert log =~ "Try again later."
+      assert log =~ "`claude plugin marketplace remove fermix-approvals`"
+      # Another home's plugin is not one to take out.
+      lists(ctx, [elsewhere(ctx)])
+      refute capture_log(&ClaudeTerminalSwitch.turn_on/0) =~ "marketplace remove"
+    end
+
+    test "is undone when the plugin it installed is not one that works", ctx do
+      start(ctx)
+      old = ours(ctx, %{version: "1.0.0-c0123"})
+      nowhere = Map.delete(ours(ctx), :readFromFolder)
+
+      for {row, standing, words} <- [
+            {ours(ctx, %{errors: ["Hook load failed"]}), :unloadable, "Hook load failed"},
+            {old, :enabled, nil},
+            {nowhere, :enabled, nil},
+            {elsewhere(ctx), :elsewhere, nil}
+          ] do
+        ClaudePluginCli.lists_after(ctx.user, "update", [row])
+
+        assert {:error, {:plugin, %{standing: ^standing, words: ^words}}} =
+                 ClaudeTerminalSwitch.turn_on()
+
+        assert off_and_shut?(ctx)
+      end
+    end
+
+    # The home is closed to a new file, which the lock on the settings is.
+    test "is undone when it cannot be stored", ctx do
+      File.mkdir_p!(Path.join(ctx.home, "device"))
+      start(ctx)
+      ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
+      File.chmod!(ctx.home, 0o500)
+      answer = ClaudeTerminalSwitch.turn_on()
+      File.chmod!(ctx.home, 0o700)
+      assert {:error, {:not_saved, _reason}} = answer
+      assert off_and_shut?(ctx)
+      assert List.last(calls(ctx)) == @remove
+      refute File.exists?(MachineFile.path(ctx.home))
+    end
+
+    test "takes the plugin over from another home, and one that fails first leaves it", ctx do
+      start(ctx)
+      lists(ctx, [elsewhere(ctx)])
+      File.rename!(ctx.curl, ctx.curl <> "-away")
+      assert {:error, {:curl_unavailable, _}} = ClaudeTerminalSwitch.turn_on()
+      assert calls(ctx) == [@look]
+      File.rename!(ctx.curl <> "-away", ctx.curl)
+      ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
+      assert :ok = ClaudeTerminalSwitch.turn_on()
+      assert ClaudeTerminalSwitch.state() == :on
+    end
+
+    test "again, while they are on, takes nothing away when it fails", ctx do
+      turned_on(ctx)
+      ClaudePluginCli.answers(ctx.user, "update", 1, %{message: "No."})
+      assert {:error, {:command_failed, _} = reason} = ClaudeTerminalSwitch.turn_on()
+      assert ClaudeTerminalSwitch.state() == {:not_working, reason}
+      assert stored(ctx) == {:ok, "true"}
+      assert asked(ctx) == "{}"
+      refute @remove in calls(ctx)
+    end
+
+    test "again, while they are on, says why there is no door", ctx do
+      turned_on(ctx)
+      no_room_for_a_door(ctx)
+      assert {:error, {:door, {:mkdir, _}} = reason} = ClaudeTerminalSwitch.turn_on()
+      assert ClaudeTerminalSwitch.state() == {:not_working, reason}
+      assert stored(ctx) == {:ok, "true"}
+    end
+
+    # Its longest way: all that turns it on, a failure at the end of that, and all
+    # that undoes it. One deadline is for all of it.
+    test "is no success when the door ended meanwhile, and leaves nothing on", ctx do
+      start(ctx, held(ctx))
+      ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
+      turning = Task.async(&ClaudeTerminalSwitch.turn_on/0)
+      assert_receive {:scheduled, {:overdue, _}, deadline}
+      send(asks(), :go)
+      looking = asks()
+      kill_door()
+      send(looking, :go_on)
+      assert Task.await(turning, @answer_ms) == {:error, {:door, {:ended, :noproc}}}
+      assert off_and_shut?(ctx)
+      assert stored(ctx) == {:ok, "false"}
+      assert calls(ctx) == [add(ctx)] ++ @installs ++ [@look, @look, @remove]
+      assert length(calls(ctx)) * @command_ms + @rest_ms <= deadline
+      refute_received {:scheduled, _message, _ms}
+    end
+
+    # The settings are written, and then the process that notes what this engine
+    # wrote does not answer in time. The one asked for leave is another here, and
+    # takes the write for one made outside, as it has no note of it either.
+    test "is not stored when what follows the write fails, and no edit is made up", ctx do
+      server = settings_of(ctx)
+      start(ctx, restart_state: server)
+      ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
+      settings = suspend_settings()
+      turning = Task.async(&ClaudeTerminalSwitch.turn_on/0)
+
+      overheard(settings, fn ->
+        for _ <- 1..2, do: gives_up(settings, :record_persisted_baseline)
+        assert {:error, {:not_saved, {:timeout, _}}} = Task.await(turning, @answer_ms)
+      end)
+
+      :ok = :sys.resume(settings)
+      assert stored(ctx) == {:ok, "false"}
+      refute Config.claude_terminal_requests?()
+      refute File.exists?(ctx.socket)
+      assert List.last(calls(ctx)) == @remove
+      assert RestartState.config_state() == :clear
+      # That off was stored is not known for sure, so the next look sees to it.
+      assert {:not_working, {:not_saved, _}} = ClaudeTerminalSwitch.state()
+      :ok = RestartState.record_persisted_baseline(server: server)
+      assert ClaudeTerminalSwitch.refresh() == :off
+    end
+
+    test "writes nothing over an approval that was given meanwhile", ctx do
+      Application.put_env(:fermix_core, :harness, approved: false)
+      start(ctx, held(ctx))
+      ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
+      turning = Task.async(&ClaudeTerminalSwitch.turn_on/0)
+      send(asks(), :go)
+      looking = asks()
+      :ok = ConfigStore.put_machine_table(ctx.home, @table, [{"approved", "true"}])
+      Application.put_env(:fermix_core, :harness, approved: true)
+      send(looking, :go)
+      assert Task.await(turning, @answer_ms) == :ok
+      machine = File.read!(MachineFile.path(ctx.home))
+      assert ConfigText.value(machine, @table, "approved") == {:ok, "true"}
+      assert Config.approved?() and Config.claude_terminal_requests?()
+    end
+
+    test "goes on though who asked for it is gone", ctx do
+      start(ctx, held(ctx))
+      ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
+      start_supervised!({Task, &ClaudeTerminalSwitch.turn_on/0})
+      installing = asks()
+      :ok = stop_supervised(Task)
+      refresh = joining()
+      send(installing, :go_on)
+      assert Task.await(refresh, @answer_ms) == :on
+      assert stored(ctx) == {:ok, "true"}
+    end
+
+    # A `claude` that never answers. What was begun stands as it was cut off.
+    test "is ended by its deadline with the command that hangs, and undoes nothing", ctx do
+      start(ctx)
+      hanging = ClaudePluginCli.hang_seen(ctx.user)
+      turning = Task.async(&ClaudeTerminalSwitch.turn_on/0)
+      {:ok, command} = :gen_tcp.accept(hanging, @answer_ms)
+      assert ClaudeTerminalSwitch.state() == {:busy, :turning_on}
+      assert ClaudeTerminalSwitch.turn_off() == {:error, :busy}
+      send(ClaudeTerminalSwitch, overdue())
+      assert Task.await(turning, @answer_ms) == {:error, :timed_out}
+      # Read until the command's end closes it.
+      assert read(command, "") =~ "GET"
+      assert ClaudeTerminalSwitch.state() == {:not_working, :timed_out}
+      assert Task.Supervisor.children(ClaudeTerminalSwitch.Tasks) == []
+      assert asked(ctx) == "{}"
+      refute File.exists?(MachineFile.path(ctx.home))
+      # The next look finds off stored, and does the rest.
+      ClaudePluginCli.hang_no_more(ctx.user)
+      lists(ctx, [])
+      assert ClaudeTerminalSwitch.refresh() == :off
+      assert off_and_shut?(ctx)
+      assert calls(ctx) == [add(ctx), @look, @remove]
+    end
+  end
+
+  describe "turning them off" do
+    setup ctx do
+      turned_on(ctx)
+      :ok
+    end
+
+    test "removes the plugin, shuts the door and is stored", ctx do
+      assert ClaudeTerminalSwitch.turn_off() == {:ok, :removed}
+      assert off_and_shut?(ctx)
+      assert stored(ctx) == {:ok, "false"}
+      assert Enum.take(calls(ctx), -2) == [@look, @remove]
+      # The files stay for a session that is open.
+      assert File.exists?(Path.join(ClaudeTerminalPlugin.dir(ctx.plugin), "ask"))
+    end
+
+    test "leaves another home's plugin where it is", ctx do
+      lists(ctx, [elsewhere(ctx)])
+      assert ClaudeTerminalSwitch.turn_off() == {:ok, {:left, :elsewhere}}
+      assert off_and_shut?(ctx)
+      assert stored(ctx) == {:ok, "false"}
+      refute @remove in calls(ctx)
+    end
+
+    test "is off though Claude Code is gone, and says what it left", ctx do
+      File.rename!(ctx.claude, ctx.claude <> "-away")
+      assert ClaudeTerminalSwitch.turn_off() == {:ok, {:left, :cli_unavailable}}
+      assert off_and_shut?(ctx)
+      assert stored(ctx) == {:ok, "false"}
+      # Once it is back, turning them off again takes the plugin out.
+      File.rename!(ctx.claude <> "-away", ctx.claude)
+      assert ClaudeTerminalSwitch.turn_off() == {:ok, :removed}
+    end
+
+    test "is off though Claude Code will not remove it, and keeps its words", ctx do
+      ClaudePluginCli.answers(ctx.user, "marketplace-remove", 1, %{message: "Not today."})
+
+      assert {:ok, {:left, {:command_failed, %{words: "Not today."}}}} =
+               ClaudeTerminalSwitch.turn_off()
+
+      assert off_and_shut?(ctx)
+    end
+
+    test "is refused by a home whose settings were changed outside, and changes nothing", ctx do
+      :ok = stop_supervised(ClaudeTerminalSupervisor)
+      start(ctx, restart_state: settings_of(ctx))
+      assert ClaudeTerminalSwitch.refresh() == :on
+      change_outside(ctx)
+      before = calls(ctx)
+      assert {:error, {:not_saved, {:external_change, _}}} = ClaudeTerminalSwitch.turn_off()
+      assert ClaudeTerminalSwitch.state() == :on
+      assert asked(ctx) == "{}"
+      assert calls(ctx) == before
+      # The door is watched as it was before.
+      switch_loses_door()
+      assert ClaudeTerminalSwitch.state() == {:not_working, {:door, {:ended, :killed}}}
+    end
+
+    # The folder is closed, so the socket's file cannot be taken away.
+    test "is no success while the door's file is there", ctx do
+      device = Path.join(ctx.home, "device")
+      File.chmod!(device, 0o500)
+      answer = ClaudeTerminalSwitch.turn_off()
+      File.chmod!(device, 0o700)
+      assert {:error, {:door, {:remove, _}} = reason} = answer
+      assert ClaudeTerminalSwitch.state() == {:not_working, reason}
+      assert stored(ctx) == {:ok, "false"}
+      assert ClaudeTerminalSwitch.refresh() == :off
+      assert off_and_shut?(ctx)
+    end
+
+    # The file is written, and the engine's own copy of it is not yet.
+    test "is finished by the next look when its deadline ends it in the write", ctx do
+      :ok = stop_supervised(ClaudeTerminalSupervisor)
+      start(ctx, restart_state: :nobody)
+      assert ClaudeTerminalSwitch.refresh() == :on
+      settings = suspend_settings()
+
+      turning =
+        overheard(settings, fn ->
+          turning = Task.async(&ClaudeTerminalSwitch.turn_off/0)
+          noted = :record_persisted_baseline
+          assert_receive {:trace, ^settings, :receive, {:"$gen_call", _from, ^noted}}, @answer_ms
+          turning
+        end)
+
+      assert ClaudeTerminalSwitch.state() == {:busy, :turning_off}
+      send(ClaudeTerminalSwitch, overdue())
+      assert Task.await(turning, @answer_ms) == {:error, :timed_out}
+      :ok = :sys.resume(settings)
+      assert ClaudeTerminalSwitch.state() == {:not_working, :timed_out}
+      assert stored(ctx) == {:ok, "false"}
+      assert Config.claude_terminal_requests?()
+      refute File.exists?(ctx.socket)
+      # It finds the lock on the settings free, and no plugin.
+      lists(ctx, [])
+      assert ClaudeTerminalSwitch.refresh() == :off
+      assert off_and_shut?(ctx)
+    end
+
+    test "says so when it cannot be stored, with the door shut", ctx do
+      File.chmod!(ctx.home, 0o500)
+      answer = ClaudeTerminalSwitch.turn_off()
+      File.chmod!(ctx.home, 0o700)
+      assert {:error, {:not_saved, _} = reason} = answer
+      assert ClaudeTerminalSwitch.state() == {:not_working, reason}
+      refute File.exists?(ctx.socket)
+      assert stored(ctx) == {:ok, "true"}
+      # The next look finds on stored and no plugin.
+      lists(ctx, [])
+      assert ClaudeTerminalSwitch.refresh() == :off
+    end
+  end
+
+  describe "an engine that starts with them on" do
+    setup ctx do
+      store_on(ctx)
+      {:ok, _root} = ClaudeTerminalPlugin.write(Keyword.put(ctx.plugin, :curl, ctx.curl))
+      :ok
+    end
+
+    test "opens the door and writes the script again before it looks", ctx do
+      ask = Path.join(ClaudeTerminalPlugin.dir(ctx.plugin), "ask")
+      written = File.read!(ask)
+      File.write!(ask, "one from before an upgrade")
+      lists(ctx, [ours(ctx)])
+      assert started(ctx) == :on
+      assert ClaudeTerminalSwitch.state() == :on
+      assert asked(ctx) == "{}"
+      assert File.read!(ask) == written
+      assert calls(ctx) == [@look]
+    end
+
+    test "brings an old plugin, and one Claude Code cannot load, up to date once", ctx do
+      for row <- [ours(ctx, %{version: "1.0.0-c0123"}), ours(ctx, %{errors: ["Not found."]})] do
+        before = length(calls(ctx))
+        lists(ctx, [row])
+        ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
+        assert started(ctx) == :on
+        assert Enum.drop(calls(ctx), before) == [@look, add(ctx)] ++ @installs ++ [@look]
+        :ok = stop_supervised(ClaudeTerminalSupervisor)
+      end
+    end
+
+    test "installs one time, not two, when the plugin still does not load", ctx do
+      words = "Hook load failed"
+      lists(ctx, [ours(ctx, %{errors: [words]})])
+
+      log =
+        capture_log(fn ->
+          assert {:not_working, {:plugin, %{standing: :unloadable, words: ^words}}} = started(ctx)
+        end)
+
+      assert log =~ words
+      assert calls(ctx) == [@look, add(ctx)] ++ @installs ++ [@look]
+      assert stored(ctx) == {:ok, "true"}
+      assert asked(ctx) == "{}"
+      # The door is watched all the same.
+      switch_loses_door()
+      assert ClaudeTerminalSwitch.state() == {:not_working, {:door, {:ended, :killed}}}
+    end
+
+    test "is off once the owner took the plugin out, or another home has it", ctx do
+      for rows <- [[], [ours(ctx, %{enabled: false})], [elsewhere(ctx)]] do
+        store_on(ctx)
+        lists(ctx, rows)
+        before = length(calls(ctx))
+
+        log = capture_log(fn -> assert started(ctx) == :off end)
+        assert off_and_shut?(ctx)
+        assert stored(ctx) == {:ok, "false"}
+        assert Enum.drop(calls(ctx), before) == [@look]
+        assert [_, _] = String.split(log, "requests are off now")
+        :ok = stop_supervised(ClaudeTerminalSupervisor)
+      end
+    end
+
+    # A session that is open has the hook, so its door stays.
+    test "keeps the door though the look fails, and says why it does not work", ctx do
+      ClaudePluginCli.answers(ctx.user, "list", 1, %{message: "Try again later."})
+      start(ctx)
+
+      assert {:not_working, {:command_failed, %{words: "Try again later."}}} =
+               ClaudeTerminalSwitch.refresh()
+
+      assert stored(ctx) == {:ok, "true"}
+      assert asked(ctx) == "{}"
+
+      File.rename!(ctx.claude, ctx.claude <> "-away")
+      assert ClaudeTerminalSwitch.refresh() == {:not_working, :cli_unavailable}
+      assert asked(ctx) == "{}"
+      # What is as it was is not logged again.
+      again = capture_log(fn -> send(self(), ClaudeTerminalSwitch.refresh()) end)
+      assert_receive {:not_working, :cli_unavailable}
+      refute again =~ "can't ask Fermix"
+
+      # Nothing looks again by itself: the next look is one that is asked for.
+      File.rename!(ctx.claude <> "-away", ctx.claude)
+      lists(ctx, [ours(ctx)])
+      assert ClaudeTerminalSwitch.state() == {:not_working, :cli_unavailable}
+      assert ClaudeTerminalSwitch.refresh() == :on
+    end
+
+    test "is not held up by a look that never ends", ctx do
+      start(ctx, held(ctx))
+      _never_let_go = asks()
+      assert ClaudeTerminalSwitch.state() == {:busy, :checking}
+      assert ClaudeTerminalSwitch.turn_on() == {:error, :busy}
+      assert_receive {:scheduled, {:overdue, _} = overdue, _ms}
+      refresh = joining()
+      send(ClaudeTerminalSwitch, overdue)
+      assert Task.await(refresh, @answer_ms) == {:not_working, :timed_out}
+      assert stored(ctx) == {:ok, "true"}
+      assert asked(ctx) == "{}"
+      # Who asked for the look is told the same as who waited for it.
+      refresh = Task.async(&ClaudeTerminalSwitch.refresh/0)
+      assert_receive {:scheduled, {:overdue, _} = next, _ms}
+      # The deadline of what is over is not this one's.
+      send(ClaudeTerminalSwitch, overdue)
+      assert ClaudeTerminalSwitch.state() == {:busy, :checking}
+      send(ClaudeTerminalSwitch, next)
+      assert Task.await(refresh, @answer_ms) == {:not_working, :timed_out}
+    end
+
+    test "a look that breaks is a reason too, and ends nothing", ctx do
+      start(ctx, find_executable: fn "claude" -> raise "an invented defect" end)
+      switch = Process.whereis(ClaudeTerminalSwitch)
+      assert capture_log(fn -> send(self(), ClaudeTerminalSwitch.refresh()) end) =~ "defect"
+      assert_receive {:not_working, {:stopped, _reason}}
+      assert Process.whereis(ClaudeTerminalSwitch) == switch
+    end
+
+    test "a home with no room for a socket, or with a door already, is a reason", ctx do
+      start_supervised!({TerminalDoor, name: nil, fermix_home: ctx.home})
+      start(ctx)
+      other = ctx.socket
+
+      assert ClaudeTerminalSwitch.refresh() ==
+               {:not_working, {:door, {:another_terminal_door_running, other}}}
+
+      :ok = stop_supervised(ClaudeTerminalSupervisor)
+      deep = Path.join(ctx.home, String.duplicate("a", SocketPath.max_bytes()))
+      System.put_env("FERMIX_HOME", deep)
+      start(ctx)
+      limit = SocketPath.max_bytes()
+      assert {:not_working, {:door, {:path_too_long, _, ^limit}}} = ClaudeTerminalSwitch.refresh()
+      assert Config.claude_terminal_requests?()
+    end
+  end
+
+  describe "looking again" do
+    setup ctx do
+      turned_on(ctx)
+      :ok
+    end
+
+    # As a reload of the settings leaves it.
+    test "goes by what is stored though they were off until now", ctx do
+      assert {:ok, :removed} = ClaudeTerminalSwitch.turn_off()
+      store_on(ctx)
+      lists(ctx, [ours(ctx)])
+      assert ClaudeTerminalSwitch.state() == :off
+      assert ClaudeTerminalSwitch.refresh() == :on
+      assert asked(ctx) == "{}"
+    end
+
+    test "finds what the owner did in Claude Code", ctx do
+      lists(ctx, [ours(ctx, %{enabled: false})])
+      assert ClaudeTerminalSwitch.state() == :on
+      assert ClaudeTerminalSwitch.refresh() == :off
+      assert off_and_shut?(ctx)
+      refute @remove in calls(ctx)
+    end
+
+    test "keeps the door it has, also where its file was taken away", ctx do
+      door = door()
+      assert ClaudeTerminalSwitch.refresh() == :on
+      assert door() == door
+      File.rename!(ctx.socket, ctx.socket <> "-away")
+      assert ClaudeTerminalSwitch.refresh() == :on
+      assert door() == door
+      assert asked(ctx) == "{}"
+    end
+
+    test "and a turn leave a door alone that tries again by itself", ctx do
+      door = door()
+      :ok = Supervisor.stop(:sys.get_state(door).listener)
+      no_room_for_a_door(ctx)
+      before = calls(ctx)
+      assert {:not_working, {:door, _why}} = ClaudeTerminalSwitch.refresh()
+      assert {:error, {:door, _why}} = ClaudeTerminalSwitch.turn_on()
+      assert {:not_working, {:door, _why}} = ClaudeTerminalSwitch.state()
+      assert door() == door
+      assert calls(ctx) == before
+      assert stored(ctx) == {:ok, "true"}
+      # Once there is room again it listens by itself, and the next look finds it.
+      room_for_a_door(ctx)
+
+      with retry when is_reference(retry) <- :sys.get_state(door).retry,
+           do: send(door, {:listen, retry})
+
+      assert ClaudeTerminalSwitch.refresh() == :on
+      assert door() == door
+      assert asked(ctx) == "{}"
+    end
+
+    # The settings were read again after an edit by hand.
+    test "follows what is stored", ctx do
+      Application.put_env(:fermix_core, :harness, approved: true, claude_terminal_requests: false)
+      assert ClaudeTerminalSwitch.refresh() == :off
+      assert off_and_shut?(ctx)
+      assert List.last(calls(ctx)) == @remove
+    end
+  end
+
+  describe "a door that ends by itself" do
+    test "is told of once, and opened by the next look", ctx do
+      turned_on(ctx)
+      door = door()
+      doors = Process.whereis(ClaudeTerminalSwitch.Doors)
+
+      log =
+        capture_log(fn ->
+          overheard(doors, fn ->
+            switch_loses_door()
+            assert_receive {:trace, ^doors, :receive, {:EXIT, ^door, :killed}}
+          end)
+        end)
+
+      assert ClaudeTerminalSwitch.state() == {:not_working, {:door, {:ended, :killed}}}
+      assert DynamicSupervisor.which_children(doors) == []
+      assert [_, _] = String.split(log, "can't ask Fermix")
+      assert stored(ctx) == {:ok, "true"}
+      assert ClaudeTerminalSwitch.refresh() == :on
+      assert asked(ctx) == "{}"
+      # And by a turn, as by a look.
+      switch_loses_door()
+      assert :ok = ClaudeTerminalSwitch.turn_on()
+      assert asked(ctx) == "{}"
+    end
+
+    test "during a look leaves no on behind", ctx do
+      store_on(ctx)
+      lists(ctx, [ours(ctx)])
+      start(ctx, held(ctx))
+      looking = asks()
+      refresh = joining()
+      kill_door()
+      send(looking, :go)
+      ended = {:not_working, {:door, {:ended, :noproc}}}
+      assert Task.await(refresh, @answer_ms) == ended
+      assert ClaudeTerminalSwitch.state() == ended
+    end
+
+    test "or does not answer in time is a reason, and one that lives stays", ctx do
+      turned_on(ctx)
+      door = door()
+      :ok = :sys.suspend(door)
+
+      turning =
+        overheard(door, fn ->
+          turning = Task.async(&ClaudeTerminalSwitch.turn_on/0)
+          gives_up(door, :ensure_listening)
+          turning
+        end)
+
+      assert Task.await(turning, @answer_ms) == {:error, {:door, :no_answer}}
+      :ok = :sys.resume(door)
+      assert door() == door
+      # It is watched, though it does not work.
+      switch_loses_door()
+      assert ClaudeTerminalSwitch.state() == {:not_working, {:door, {:ended, :killed}}}
+    end
+
+    test "during a turn that is refused is told of too", ctx do
+      turned_on(ctx)
+      :ok = stop_supervised(ClaudeTerminalSupervisor)
+      name = settings_of(ctx)
+      start(ctx, restart_state: name)
+      assert ClaudeTerminalSwitch.refresh() == :on
+      change_outside(ctx)
+      server = Process.whereis(name)
+      :ok = :sys.suspend(server)
+
+      turning =
+        overheard(server, fn ->
+          turning = Task.async(&ClaudeTerminalSwitch.turn_off/0)
+
+          assert_receive {:trace, ^server, :receive, {:"$gen_call", _from, :fresh_config_state}},
+                         @answer_ms
+
+          turning
+        end)
+
+      kill_door()
+      :ok = :sys.resume(server)
+      assert {:error, {:not_saved, {:external_change, _}}} = Task.await(turning, @answer_ms)
+      assert ClaudeTerminalSwitch.state() == {:not_working, {:door, {:ended, :noproc}}}
+    end
+  end
+
+  # As the coding runtime holds it, with a child after it whose restart would show.
+  test "one that is killed is started again, alone, and finds what is stored", ctx do
+    store_on(ctx)
+    lists(ctx, [ours(ctx)])
+    after_it = %{id: :after_it, start: {Agent, :start_link, [fn -> :there end]}}
+    children = [{ClaudeTerminalSupervisor, ctx.opts}, after_it]
+
+    parent = %{
+      id: :parent,
+      start: {Supervisor, :start_link, [children, [strategy: :rest_for_one]]}
+    }
+
+    parent = start_supervised!(parent)
+    children = Supervisor.which_children(parent)
+    assert ClaudeTerminalSwitch.refresh() == :on
+    %{child: tree} = children |> guard() |> :sys.get_state()
+    switch = Process.whereis(ClaudeTerminalSwitch)
+
+    overheard(tree, fn ->
+      Process.exit(switch, :kill)
+      assert_receive {:trace, ^tree, :receive, {:EXIT, ^switch, :killed}}
+    end)
+
+    {_, again, _, _} = List.keyfind(Supervisor.which_children(tree), ClaudeTerminalSwitch, 0)
+    assert is_pid(again) and again != switch
+    assert ClaudeTerminalSwitch.refresh() == :on
+    assert asked(ctx) == "{}"
+    assert Supervisor.which_children(parent) == children
+  end
+
+  defp guard(children) do
+    {_, guard, _, _} = List.keyfind(children, ClaudeTerminalSupervisor, 0)
+    guard
+  end
+
+  # Ends the switch's tree as its supervisor does once its limit is spent, and
+  # answers with what the guard waits to be told.
+  defp give_up(guard) do
+    %{child: tree} = :sys.get_state(guard)
+
+    overheard(guard, fn ->
+      :ok = Supervisor.stop(tree, :shutdown)
+      assert_receive {:trace, ^guard, :receive, {:EXIT, ^tree, :shutdown}}
+    end)
+
+    assert %{retry: token} = :sys.get_state(guard)
+    {:retry, token}
+  end
+
+  # The runtime a daemon has, with nothing stored as on and no session, so nothing
+  # in it asks a coding CLI. It would itself end with a fourth child within a minute.
+  test "a switch that gives up again and again ends nothing in the coding runtime" do
+    assert {:ok, {%{strategy: :one_for_all, intensity: 3, period: 60}, _}} =
+             ClaudeTerminalSupervisor.init([])
+
+    Application.put_env(:fermix_core, :harness, [])
+    start_supervised!(Executor.Supervisor)
+    runtime = Process.whereis(Executor.Supervisor)
+    children = Supervisor.which_children(runtime)
+    guard = guard(children)
+
+    capture_log(fn ->
+      for _ <- 1..4 do
+        retry = give_up(guard)
+        assert ClaudeTerminalSwitch.state() == {:error, :not_running}
+        send(guard, retry)
+        assert %{child: _tree} = :sys.get_state(guard)
+        assert ClaudeTerminalSwitch.state() == :off
+      end
+    end)
+
+    assert Process.whereis(Executor.Supervisor) == runtime
+    assert Supervisor.which_children(runtime) == children
+  end
+
+  test "a caller is told whether it stopped as it waited, or never answered", ctx do
+    start(ctx, held(ctx))
+    turning = Task.async(&ClaudeTerminalSwitch.turn_on/0)
+    _held = asks()
+    :ok = stop_supervised(ClaudeTerminalSupervisor)
+    assert Task.await(turning, @answer_ms) == {:error, {:stopped, :shutdown}}
+
+    start(ctx)
+    switch = Process.whereis(ClaudeTerminalSwitch)
+    :ok = :sys.suspend(switch)
+
+    overheard(switch, fn ->
+      looking = Task.async(&ClaudeTerminalSwitch.state/0)
+      gives_up(switch, :state)
+      assert Task.await(looking, @answer_ms) == {:error, :timed_out}
+    end)
+
+    :ok = :sys.resume(switch)
+  end
+
+  test "where no engine runs, each of them says so and none opens a door", ctx do
+    not_running = {:error, :not_running}
+    assert ClaudeTerminalSwitch.state() == not_running
+    assert ClaudeTerminalSwitch.refresh() == not_running
+    assert ClaudeTerminalSwitch.turn_on() == not_running
+    assert ClaudeTerminalSwitch.turn_off() == not_running
+    refute File.exists?(ctx.socket)
+  end
+end

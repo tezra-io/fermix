@@ -1722,6 +1722,27 @@ projects, which `TurnRunner` and a Realtime call append after the lists' and
 trips': a project is called what its folder is, so a question naming one would
 otherwise read like any other.
 
+A Claude Code session that the owner runs in a terminal can ask Fermix for an
+approval beside the terminal's own question. `Executor.ClaudeTerminalSwitch`
+owns that for this computer: `claude_terminal_requests` in its `machine.toml`,
+off until it is turned on, which no app offers yet. On, `Executor.TerminalDoor`
+listens on `device/terminal_door.sock` (HTTP, mode 0600), and Claude Code has the
+plugin that `Executor.ClaudeTerminalPlugin` writes under
+`device/claude_terminal_plugin` and installs with Claude Code's own commands. Its
+one hook runs the script `ask`, which sends the door what Claude Code says and
+prints the answer: today no decision (`TerminalDoorRouter`), and nothing at all
+when the door is shut, so the terminal decides. A CLI that Fermix starts carries
+`FERMIX_STARTED_CLI` (`Harness.Env.mark/0`), and the script leaves those alone.
+The switch only holds how that stands. To turn it on, to turn it off and to look
+are three functions of `Executor.ClaudeTerminalSteps`, each with its own undo, run
+one at a time in a task with one deadline, so the switch always answers. A look
+follows what is stored: with on it opens the door, writes the script again and
+updates an old plugin once, and it turns it off when the owner took the plugin out
+in Claude Code or another home has it. An engine that starts with it on takes one;
+nothing looks by itself after that, so a door that ends is said to be down and the
+next look opens it, while one that lives and cannot listen tries again by itself.
+The switch stands last in the executor's tree with a restart budget of its own.
+
 A Code session whose turn completed with nothing running and no card
 stays loaded for ten minutes (`Executor.Live`): its reservation turns
 `idle`, keeps its slot and gives up its write roots, and a follow-up Send
@@ -1827,7 +1848,8 @@ before answering calls. A writer failure restarts its dependents under
 Discovery has a separate restart budget. `Coding.Executor.RestartGuard` gives an
 exhausted subtree a local cooldown and starts its infrastructure again
 without restarting chat, once a minute and at most 30 times; past that it
-stays stopped until the engine restarts. A start ends the count only once
+stays stopped until the engine restarts. The switch of a terminal's requests has
+one too. A start ends the count only once
 the subtree has stayed up a minute, so one that starts and fails again (its
 store failing in `handle_continue`) is one more retry. Losing discovery alone leaves
 running work intact.
@@ -3207,7 +3229,8 @@ device-role engine the page leads with a notice that Fermix-wide settings
 live on the server and draws every tab whose request
 `Management.Placement` places on the primary as unavailable. Not all ingress is
 Phoenix: the mobile listener, the OAuth loopback listener, and the Unix sockets
-(`daemon.sock`, `realtime.sock`, `acp.sock`, `companion.sock`) live in core and
+(`daemon.sock`, `realtime.sock`, `acp.sock`, `companion.sock`,
+`device/terminal_door.sock`) live in core and
 channels.
 
 Architecture Invariant: Phoenix does not contain agent business logic. It is an

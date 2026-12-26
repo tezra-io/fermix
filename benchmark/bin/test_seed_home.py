@@ -600,7 +600,8 @@ def _machine(home):
 
 # The harness keys that are each computer's own (M98 D5): Fermix reads them from
 # machine.toml only and strips a copy from config.toml at boot.
-_HARNESS_MACHINE_KEYS = {"approved", "codex_home", "claude_config_dir"}
+_HARNESS_MACHINE_KEYS = {"approved", "codex_home", "claude_config_dir",
+                         "claude_terminal_requests"}
 
 
 @pytest.mark.parametrize("cues", [None, _cues()])
@@ -613,6 +614,8 @@ def test_the_harness_approval_is_this_computers_own_setting(cues):
     harness = tomllib.loads(seed.render_machine("/tmp/x-eval", cues=cues))["fermix_core"]["harness"]
     assert harness["approved"] is True
     assert set(harness) <= _HARNESS_MACHINE_KEYS
+    # Absent is off: no seed lets a terminal's session ask the eval daemon.
+    assert "claude_terminal_requests" not in harness
 
 
 def test_a_default_seed_leaves_cues_off_and_no_cue_manifest(tmp_path, monkeypatch):

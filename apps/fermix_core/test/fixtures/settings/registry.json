@@ -1,5 +1,5 @@
 {
-  "generation": 4,
+  "generation": 5,
   "files": {
     "config.toml": {
       "fermix_channels.acp": [
@@ -438,6 +438,7 @@
       "fermix_core.harness": [
         "approved",
         "claude_config_dir",
+        "claude_terminal_requests",
         "code_briefs",
         "codex_home"
       ],

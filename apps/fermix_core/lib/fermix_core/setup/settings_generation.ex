@@ -74,8 +74,10 @@ defmodule FermixCore.Setup.SettingsGeneration do
   # `keep_all` in `[fermix_core.trace_retention]` and
   # `window_planner` in `[fermix_core.computer_use]`. 4: `dictation_backend` in
   # `[fermix_core.transcription]`, which needs no requirement: no release that
-  # can dictate is without it.
-  @generation 4
+  # can dictate is without it. 5: `claude_terminal_requests` in
+  # `[fermix_core.harness]`, which needs none either: an engine without it opens
+  # no door, and a script that finds none leaves the terminal to ask.
+  @generation 5
   @stamp_table ["fermix_core", "settings"]
   @stamp_section Enum.join(@stamp_table, ".")
   @stamp_key "generation"

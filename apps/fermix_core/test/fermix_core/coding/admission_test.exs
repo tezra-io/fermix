@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.AdmissionTest do
   alias Exqlite.Sqlite3
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.AgentFacts
+  alias FermixCore.Coding.Executor.ClaudeTerminalSupervisor
   alias FermixCore.Coding.Executor.Delivery
   alias FermixCore.Coding.Executor.RestartGuard
   alias FermixCore.Coding.Executor.SessionDoor
@@ -129,6 +130,14 @@ defmodule FermixCore.Coding.AdmissionTest do
     # and only once a Codex session it starts would have its tools.
     assert [SessionDoor, Delivery] =
              for(%{id: id} <- rest, id in [Delivery, SessionDoor], do: id)
+  end
+
+  # Last, so its own start again restarts nothing, and guarded, so a switch that
+  # keeps ending does not end the runtime beside it.
+  test "a terminal's requests have the last place and a restart budget of their own" do
+    assert {:ok, {%{strategy: :rest_for_one}, children}} = CodingSupervisor.init([])
+    assert %{id: ClaudeTerminalSupervisor, start: start} = List.last(children)
+    assert {RestartGuard, :start_link, [{ClaudeTerminalSupervisor, []}]} = start
   end
 
   test "a supervised writer recovers a lost preset before the first admission", ctx do

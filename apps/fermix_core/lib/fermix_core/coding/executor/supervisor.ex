@@ -68,7 +68,8 @@ defmodule FermixCore.Coding.Executor.Supervisor do
       SessionDoor,
       Delivery,
       Recaps,
-      Supervisor.child_spec({RestartGuard, {__MODULE__, [:discovery]}}, id: Index)
+      Supervisor.child_spec({RestartGuard, {__MODULE__, [:discovery]}}, id: Index),
+      FermixCore.Coding.Executor.ClaudeTerminalSupervisor
     ]
 
     Supervisor.init(children, strategy: :rest_for_one, max_restarts: 3, max_seconds: 60)

@@ -1593,11 +1593,12 @@ redefines a table the seeder already writes (`[fermix_core.meetings]`, the
 provider block, …) or starts with a bare key — both would otherwise surface
 as a TOML error at daemon boot, naming a line in a generated file — and when it
 sets one of this computer's own settings (`[sandbox]` and the other
-`machine.toml` tables, `dev_local`, or the harness's `approved`, `codex_home`
-and `claude_config_dir`), which Fermix never reads from `config.toml`. The
-harness's other keys (`default_vendor`, …) are the home's, and an arm may set
-them. An arm changes what the seeder does not own; if it needs to
-change what the seeder does own, the seeder learns the setting.
+`machine.toml` tables, `dev_local`, or the harness's `approved`, `codex_home`,
+`claude_config_dir` and `claude_terminal_requests`), which Fermix never reads
+from `config.toml`. The harness's other keys (`default_vendor`, …) are the
+home's, and an arm may set them. An arm changes what the seeder does
+not own; if it needs to change what the seeder does own, the seeder learns the
+setting.
 
 **Comparing two code revisions** (this release's loop against the last) is the
 same mechanism with two checkouts, not a second mode in the runner. Check the

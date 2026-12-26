@@ -209,13 +209,66 @@ defmodule FermixCore.Coding.TerminalDoorTest do
         stop_listener(door)
         assert_receive {:scheduled, retry, 1_000}
         refute File.exists?(ctx.socket)
+        # Asked, it says why, and goes on as it was.
+        assert {:error, _why} = TerminalDoor.ensure_listening(door)
+        # Another's listener at the same place is not this door's.
+        {:ok, other} = :gen_tcp.listen(0, ifaddr: {:local, ctx.socket})
+        assert {:error, _why} = TerminalDoor.ensure_listening(door)
+        :ok = :gen_tcp.close(other)
+        refute_received {:scheduled, _, _}
         send(door, retry)
-        assert is_pid(:sys.get_state(door).listener)
+        assert :ok = TerminalDoor.ensure_listening(door)
       end)
 
     assert log =~ "no terminal can ask Fermix"
     assert {200, _, "{}"} = ask(ctx, "{}")
     assert (File.stat!(ctx.socket).mode &&& 0o777) == 0o600
+  end
+
+  # Its listener goes on, where no script can find it, and it hears of that only
+  # when it is asked.
+  test "a door whose file is taken away listens anew once it is asked", ctx do
+    door = open(ctx, scheduled())
+    listener = WatchedProcess.monitor!(:sys.get_state(door).listener)
+    device = Path.dirname(ctx.socket)
+    SafeRm.rm_rf!(device)
+    assert :ok = TerminalDoor.ensure_listening(door)
+    assert_receive {:DOWN, ^listener, :process, _, _}
+    assert {200, _, "{}"} = ask(ctx, "{}")
+
+    # Where it cannot, it says why and tries again by itself.
+    SafeRm.rm_rf!(device)
+    File.write!(device, "")
+
+    capture_log(fn ->
+      assert {:error, {:mkdir, _}} = TerminalDoor.ensure_listening(door)
+      assert_receive {:scheduled, retry, 1_000}
+      SafeRm.rm_rf!(device)
+      send(door, retry)
+      assert :ok = TerminalDoor.ensure_listening(door)
+    end)
+  end
+
+  test "a door that gave up listens anew once it is asked", ctx do
+    door = open(ctx, scheduled())
+    :sys.replace_state(door, &%{&1 | left: 1})
+    device = Path.dirname(ctx.socket)
+    SafeRm.rm_rf!(device)
+    File.write!(device, "")
+
+    log =
+      capture_log(fn ->
+        stop_listener(door)
+        assert_receive {:scheduled, last, 1_000}
+        send(door, last)
+        assert %{retry: nil, listener: nil} = :sys.get_state(door)
+      end)
+
+    assert log =~ "gave up"
+    refute_received {:scheduled, _, _}
+    SafeRm.rm_rf!(device)
+    assert :ok = TerminalDoor.ensure_listening(door)
+    assert {200, _, "{}"} = ask(ctx, "{}")
   end
 
   test "a door that cannot come back tries again ever more slowly, and says so once", ctx do
@@ -234,6 +287,7 @@ defmodule FermixCore.Coding.TerminalDoorTest do
         end
 
         assert %{listener: nil} = :sys.get_state(door)
+        assert {:error, {:mkdir, _}} = TerminalDoor.ensure_listening(door)
       end)
 
     assert [_, _] = String.split(log, "no terminal can ask Fermix")
@@ -268,6 +322,21 @@ defmodule FermixCore.Coding.TerminalDoorTest do
     _ = stop_supervised(TerminalDoor)
     open(ctx)
     assert {200, _, "{}"} = ask(ctx, "{}")
+  end
+
+  test "what a killed door left is cleared, and what a door listens at is not", ctx do
+    assert :ok = TerminalDoor.clear(ctx.home)
+
+    door =
+      start_supervised!({TerminalDoor, name: nil, fermix_home: ctx.home}, restart: :temporary)
+
+    assert {:error, {:another_terminal_door_running, _}} = TerminalDoor.clear(ctx.home)
+    listener = WatchedProcess.monitor!(:sys.get_state(door).listener)
+    Process.exit(door, :kill)
+    assert_receive {:DOWN, ^listener, :process, _, _}
+    assert File.exists?(ctx.socket)
+    assert :ok = TerminalDoor.clear(ctx.home)
+    refute File.exists?(ctx.socket)
   end
 
   # A link there is not the door's, wherever it leads: a door that listened

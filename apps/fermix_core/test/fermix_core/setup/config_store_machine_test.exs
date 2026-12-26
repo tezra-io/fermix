@@ -943,7 +943,8 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
           default_vendor: "claude",
           max_active: 3,
           codex_home: Path.join(ctx.tmp, "codex"),
-          claude_config_dir: Path.join(ctx.tmp, "claude")
+          claude_config_dir: Path.join(ctx.tmp, "claude"),
+          claude_terminal_requests: true
         )
 
       snapshot = %{
@@ -969,6 +970,9 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
 
       assert ConfigText.value(machine, "fermix_core.harness", "claude_config_dir") ==
                {:ok, inspect(Path.join(ctx.tmp, "claude"))}
+
+      assert ConfigText.value(machine, "fermix_core.harness", "claude_terminal_requests") ==
+               {:ok, "true"}
 
       refute machine =~ "default_vendor"
       refute machine =~ "max_active"
@@ -1156,8 +1160,8 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
 
       assert error.message ==
                "machine.toml [fermix_core.harness] has unknown key(s): default_vendor. It " <>
-                 "takes this computer's approved, codex_home and claude_config_dir; the rest " <>
-                 "are in config.toml."
+                 "takes this computer's approved, codex_home, claude_config_dir and " <>
+                 "claude_terminal_requests; the rest are in config.toml."
     end
 
     # M97 §7.2: a setup page left open while coding agents were approved
@@ -1188,6 +1192,57 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
       assert Keyword.fetch!(written.fermix_core, :harness)[:approved] == true
       assert loaded_harness()[:approved] == true
       assert loaded_harness()[:default_vendor] == "codex"
+    end
+
+    # No page shows terminal requests, so none that was open as they were turned
+    # on or off can say anything of them, whatever it changes beside them.
+    test "a stale setup page never changes this computer's terminal requests", ctx do
+      base = %{
+        fermix_core: [harness: HarnessConfig.normalize(approved: false)],
+        fermix_channels: [],
+        fermix_web: []
+      }
+
+      for {before, since} <- [{nil, true}, {true, false}] do
+        key = [:fermix_core, :harness, :claude_terminal_requests]
+        assert :ok = ConfigStore.save_snapshot(put_in(base, key, before))
+        {:ok, opened} = ConfigStore.load_runtime_config(resolve_secrets: false)
+
+        pair = [{"claude_terminal_requests", to_string(since)}]
+        assert :ok = ConfigStore.put_machine_table(ctx.home, "fermix_core.harness", pair)
+
+        approving = put_in(opened, [:fermix_core, :harness, :approved], true)
+        assert {:ok, written} = ConfigStore.save_changes(approving, opened, supervised: false)
+        assert get_in(written, key) == since
+        assert loaded_harness()[:claude_terminal_requests] == since
+        assert loaded_harness()[:approved] == true
+      end
+    end
+
+    # The writer of one key need not know the approval beside it, which the table
+    # always holds: what is there is read under the lock the write is made in.
+    test "a pair for where the table lacks its key never writes over one that is there", ctx do
+      put = fn raw ->
+        ConfigStore.put_machine_table(
+          ctx.home,
+          "fermix_core.harness",
+          [{"claude_terminal_requests", raw}],
+          [{"approved", "false"}]
+        )
+      end
+
+      value = &ConfigText.value(File.read!(MachineFile.path(ctx.home)), "fermix_core.harness", &1)
+      assert :ok = put.("true")
+
+      assert {value.("approved"), value.("claude_terminal_requests")} ==
+               {{:ok, "false"}, {:ok, "true"}}
+
+      pair = [{"approved", "true"}]
+      assert :ok = ConfigStore.put_machine_table(ctx.home, "fermix_core.harness", pair)
+      assert :ok = put.("false")
+
+      assert {value.("approved"), value.("claude_terminal_requests")} ==
+               {{:ok, "true"}, {:ok, "false"}}
     end
 
     # A home the Mac app manages is the app engine's to migrate: the step is

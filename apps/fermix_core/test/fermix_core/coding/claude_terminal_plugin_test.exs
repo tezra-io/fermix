@@ -13,6 +13,7 @@ defmodule FermixCore.Coding.ClaudeTerminalPluginTest do
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.CommandRunner
   alias FermixCore.SocketPath
+  alias FermixTestSupport.ClaudePluginCli
   alias FermixTestSupport.LaunchRecord
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.WatchedProcess
@@ -46,20 +47,6 @@ defmodule FermixCore.Coding.ClaudeTerminalPluginTest do
   Features: AsynchDNS IPv6 UnixSockets zstd
   """
 
-  # Each command is a line of `calls`. It answers as `<its verb>` in its home
-  # says, whose first line is the exit code, and has no words of its own.
-  @claude ~S"""
-  #!/bin/sh
-  set -eu
-  printf '%s\n' "$*" >> "$HOME/calls"
-  case "$2" in marketplace) verb="$2-$3" ;; *) verb=$2 ;; esac
-  if [ -e "$HOME/hang" ]; then exec sleep 600; fi
-  echo 'invented words for a person at a terminal' >&2
-  [ -e "$HOME/$verb" ] || { echo '{"outcome":"ok"}'; exit 0; }
-  tail -n +2 "$HOME/$verb"
-  exit "$(head -n 1 "$HOME/$verb")"
-  """
-
   # One worker for the file, as an engine has one.
   setup_all do: %{worker: start_supervised!({WorkerManager, name: nil})}
 
@@ -73,7 +60,7 @@ defmodule FermixCore.Coding.ClaudeTerminalPluginTest do
     on_exit(fn -> Enum.each([root, fermix], &SafeRm.rm_rf!/1) end)
     user = Path.join(root, "user")
     File.mkdir_p!(user)
-    claude = script!(Path.join(user, "claude"), @claude)
+    claude = ClaudePluginCli.install!(user)
     LaunchRecord.install!(claude, Path.join(root, "launches"))
     find = fn "claude" -> claude end
 
@@ -461,20 +448,12 @@ defmodule FermixCore.Coding.ClaudeTerminalPluginTest do
   end
 
   describe "Claude Code's own commands" do
-    @version "1.0.0-c0123"
+    @version ClaudePluginCli.version()
 
-    defp calls(ctx) do
-      case File.read(Path.join(ctx.user, "calls")) do
-        {:ok, lines} -> String.split(lines, "\n", trim: true)
-        {:error, :enoent} -> []
-      end
-    end
+    defp calls(ctx), do: ClaudePluginCli.calls(ctx.user)
 
-    # What the stand-in answers `verb` with.
-    defp answers(ctx, verb, exit, answer) do
-      answer = if is_binary(answer), do: answer, else: Jason.encode!(answer)
-      File.write!(Path.join(ctx.user, verb), "#{exit}\n#{answer}\n")
-    end
+    defp answers(ctx, verb, exit, answer),
+      do: ClaudePluginCli.answers(ctx.user, verb, exit, answer)
 
     test "an install writes the files, then has Claude Code take the plugin from them", ctx do
       assert {:ok, :installed} = ClaudeTerminalPlugin.install(ctx.opts)
@@ -552,10 +531,10 @@ defmodule FermixCore.Coding.ClaudeTerminalPluginTest do
     test "the status is that of this plugin for every session of the account", ctx do
       {:ok, root} = ClaudeTerminalPlugin.write(ctx.opts)
       own = Path.join(root, "plugin")
-      ours = row(%{readFromFolder: own})
+      ours = ClaudePluginCli.row(%{readFromFolder: own})
 
       for {rows, standing} <- [
-            {[row(%{id: "pears@orchard"}), ours], :enabled},
+            {[ClaudePluginCli.row(%{id: "pears@orchard"}), ours], :enabled},
             {[%{ours | enabled: false}], :disabled}
           ] do
         answers(ctx, "list", 0, rows)
@@ -582,13 +561,15 @@ defmodule FermixCore.Coding.ClaudeTerminalPluginTest do
       other = Path.join(ctx.user, "device/claude_terminal_plugin/plugin")
 
       for enabled <- [true, false] do
-        answers(ctx, "list", 0, [row(%{readFromFolder: other, enabled: enabled})])
+        answers(ctx, "list", 0, [ClaudePluginCli.row(%{readFromFolder: other, enabled: enabled})])
         assert {:ok, status} = ClaudeTerminalPlugin.status(ctx.opts)
         assert status == %{standing: :elsewhere, version: @version, folder: other, words: nil}
       end
 
       # Whose it is comes before whether it loads.
-      broken = row(%{readFromFolder: other, errors: ["Plugin directory not found."]})
+      broken =
+        ClaudePluginCli.row(%{readFromFolder: other, errors: ["Plugin directory not found."]})
+
       answers(ctx, "list", 0, [broken])
       assert {:ok, status} = ClaudeTerminalPlugin.status(ctx.opts)
       assert %{standing: :elsewhere, words: "Plugin directory not found."} = status
@@ -596,7 +577,7 @@ defmodule FermixCore.Coding.ClaudeTerminalPluginTest do
       # The same folder through a link is this home's.
       link = Path.join(ctx.user, "link")
       File.ln_s!(root, link)
-      answers(ctx, "list", 0, [row(%{readFromFolder: Path.join(link, "plugin")})])
+      answers(ctx, "list", 0, [ClaudePluginCli.row(%{readFromFolder: Path.join(link, "plugin")})])
       assert {:ok, %{standing: :enabled}} = ClaudeTerminalPlugin.status(ctx.opts)
     end
 
@@ -615,21 +596,15 @@ defmodule FermixCore.Coding.ClaudeTerminalPluginTest do
              "Hook load failed: JSON Parse error: Expected '}'; " <> market},
             {%{readFromFolder: own, errors: [%{type: "pears"}]}, own, nil}
           ] do
-        answers(ctx, "list", 0, [row(row)])
+        answers(ctx, "list", 0, [ClaudePluginCli.row(row)])
         assert {:ok, status} = ClaudeTerminalPlugin.status(ctx.opts)
         assert status == %{standing: :unloadable, version: @version, folder: folder, words: words}
       end
 
       # One that is off is not loaded, so nothing is said of a folder that is gone.
-      answers(ctx, "list", 0, [row(%{enabled: false})])
+      answers(ctx, "list", 0, [ClaudePluginCli.row(%{enabled: false})])
       assert {:ok, status} = ClaudeTerminalPlugin.status(ctx.opts)
       assert status == %{standing: :disabled, version: @version, folder: nil, words: nil}
-    end
-
-    # A line of Claude Code's list, as it lists this plugin.
-    defp row(changed) do
-      id = "fermix-approvals@fermix-approvals"
-      Map.merge(%{id: id, scope: "user", enabled: true, version: @version}, changed)
     end
 
     test "a computer without claude or curl is told apart, and nothing is begun", ctx do
@@ -645,7 +620,7 @@ defmodule FermixCore.Coding.ClaudeTerminalPluginTest do
     end
 
     test "a command that never ends is ended, and says that it was", ctx do
-      File.write!(Path.join(ctx.user, "hang"), "")
+      ClaudePluginCli.hang(ctx.user)
       opts = Keyword.put(ctx.opts, :timeout_ms, 200)
       assert {:error, {:timed_out, "claude plugin list"}} = ClaudeTerminalPlugin.status(opts)
     end
