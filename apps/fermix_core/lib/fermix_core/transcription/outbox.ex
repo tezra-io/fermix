@@ -20,10 +20,13 @@ defmodule FermixCore.Transcription.Outbox do
       Overflow is dropped and counted; the caller logs the first drop, in its
       own vendor's words.
 
-  The window is deliberately much smaller than the buffer: the session gives a
-  full window `FermixCore.Timeouts.transcription_ws_send_stall/0` to clear
-  before it treats the socket as wedged, and the audio arriving over that whole
-  recovery still fits in the buffer with room to spare.
+  The window is deliberately much smaller than the buffer: a full window none of
+  which leaves for `FermixCore.Timeouts.transcription_ws_send_stall/0` is a
+  wedged socket, and the audio arriving while the session finds that out fits in
+  an empty buffer with room to spare. A line that keeps moving, slower than
+  speech, is never wedged, so in the end it fills the buffer. A live session
+  ends there; any other goes on, and `dropped_pieces/1` is what it has to say
+  about it when it closes.
   """
 
   # 5 s of audio. The point of the window is to notice a stalled uplink while
@@ -33,6 +36,9 @@ defmodule FermixCore.Transcription.Outbox do
   # 30 s of the same audio: the reconnect gap this has always covered, which
   # also comfortably contains the 5 s window plus the 10 s stall deadline.
   @buffer_max_bytes 960_000
+  # A vendor hears a frame once all of it is there. Held audio in one frame
+  # would keep every word of it back until its last byte had arrived.
+  @piece_bytes 32_000
 
   @type t :: %__MODULE__{
           buffer: iodata(),
@@ -106,6 +112,18 @@ defmodule FermixCore.Transcription.Outbox do
          inflight_bytes: outbox.inflight_bytes + byte_size(pcm)
      }}
   end
+
+  @doc "Held audio as the frames to send it in, each no more than a second of it."
+  @spec pieces(binary()) :: [binary()]
+  def pieces(<<piece::binary-size(@piece_bytes), rest::binary>>) when rest != "",
+    do: [piece | pieces(rest)]
+
+  def pieces(pcm) when is_binary(pcm), do: [pcm]
+
+  @doc "How much audio was dropped, in pieces of a second, the last one begun or whole."
+  @spec dropped_pieces(t()) :: non_neg_integer()
+  def dropped_pieces(%__MODULE__{dropped_bytes: bytes}),
+    do: div(bytes + @piece_bytes - 1, @piece_bytes)
 
   @doc """
   Forgets the in-flight window because the socket that owed those

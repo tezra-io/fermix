@@ -149,30 +149,37 @@ defmodule FermixCore.Timeouts do
   def acp_bridge_hello, do: @acp_bridge_hello_ms
 
   # --- Transcription streaming (M21 Phase 2) --------------------------------
-  # WS connect covers TCP+TLS+upgrade for a native STT stream; close-drain bounds
-  # the window between CloseStream/audio.done and the vendor's final results +
-  # server close. KeepAlive is a periodic timer and deliberately NOT here.
+  # WS connect covers TCP+TLS+upgrade for a native STT stream. A stream that was
+  # told to finish waits for the vendor's final results + server close:
+  # close-drain is how long nothing may move meanwhile, drain-total how long it
+  # may take in all. KeepAlive is a periodic timer and deliberately NOT here.
   #
-  # send-stall bounds a FULL in-flight window — audio cast to the socket process
-  # and never acknowledged, which means it is blocked inside a send. 10 s is long
+  # send-stall bounds a FULL in-flight window none of whose audio, cast to the
+  # socket process, is acknowledged: it is blocked inside a send. 10 s is long
   # enough that an ordinary uplink hiccup (a retransmit, a slow TLS write)
   # recovers without costing the connection, and short enough that the audio
-  # arriving meanwhile still fits in the outbox buffer (30 s) alongside the 5 s
-  # window itself — so the kill-and-reconnect this deadline triggers never loses
-  # audio to the drop path.
+  # arriving meanwhile still fits in an empty outbox buffer (30 s) alongside the
+  # 5 s window itself. A line that moves, slower than speech, never meets this
+  # deadline and fills that buffer: a live stream ends there, any other drops
+  # what has no room and says so when it closes.
   @transcription_ws_connect_ms 10_000
   @transcription_ws_close_drain_ms 10_000
+  @transcription_ws_drain_total_ms 120_000
   @transcription_ws_send_stall_ms 10_000
 
   @doc "WS handshake budget for a native transcription stream (Deepgram/xAI)."
   @spec transcription_ws_connect() :: pos_integer()
   def transcription_ws_connect, do: @transcription_ws_connect_ms
 
-  @doc "Budget from CloseStream/audio.done to the vendor's final results + close."
+  @doc "How long a stream told to finish may go without audio leaving or words arriving."
   @spec transcription_ws_close_drain() :: pos_integer()
   def transcription_ws_close_drain, do: @transcription_ws_close_drain_ms
 
-  @doc "Budget for a full in-flight window before the socket counts as wedged."
+  @doc "Budget from the finish to the vendor's final results + close, whatever moves."
+  @spec transcription_ws_drain_total() :: pos_integer()
+  def transcription_ws_drain_total, do: @transcription_ws_drain_total_ms
+
+  @doc "How long a full in-flight window may go unacknowledged before the socket counts as wedged."
   @spec transcription_ws_send_stall() :: pos_integer()
   def transcription_ws_send_stall, do: @transcription_ws_send_stall_ms
 

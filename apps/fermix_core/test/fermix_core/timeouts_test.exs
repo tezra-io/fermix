@@ -118,16 +118,17 @@ defmodule FermixCore.TimeoutsTest do
   end
 
   describe "transcription streaming deadlines" do
-    test "the WS connect and close-drain budgets are named constants" do
+    test "the WS connect and drain budgets are named constants" do
       assert Timeouts.transcription_ws_connect() == 10_000
       assert Timeouts.transcription_ws_close_drain() == 10_000
+      assert Timeouts.transcription_ws_drain_total() == 120_000
     end
 
     test "the send-stall budget recovers a wedged socket inside the outbox buffer" do
-      # The deadline bounds a full in-flight window: audio cast to the socket
-      # process and never acknowledged. What arrives during the stall has to fit
-      # in the 30 s buffer alongside the window itself, or the recovery this
-      # deadline exists to trigger would drop audio on its way in.
+      # The deadline bounds a full in-flight window none of which is
+      # acknowledged. On a line that kept up until then, what arrives during the
+      # stall has to fit in the 30 s buffer alongside the window itself, or the
+      # recovery this deadline exists to trigger would drop audio on its way in.
       assert Timeouts.transcription_ws_send_stall() == 10_000
 
       stalled_bytes = div(Timeouts.transcription_ws_send_stall(), 1_000) * 32_000

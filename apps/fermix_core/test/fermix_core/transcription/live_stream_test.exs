@@ -495,6 +495,22 @@ defmodule FermixCore.Transcription.LiveStreamTest do
     end
   end
 
+  test "a guess at the last words keeps the finish waiting, on either" do
+    for {line, guess} <- [
+          {open_xai(), partial("Tell Anna", 0.0, false, false)},
+          {open(Deepgram), results("Tell Anna", 0.0, false)}
+        ] do
+      StreamSession.finish(line.session)
+      finished = :sys.get_state(line.session).deadlines.drain
+      assert Process.read_timer(finished)
+
+      VendorSocket.says(line, guess)
+      assert heard(line) == "Tell Anna"
+      assert Process.read_timer(finished) == false
+      assert Process.read_timer(:sys.get_state(line.session).deadlines.drain)
+    end
+  end
+
   describe "audio a live session is pushed" do
     @second_of_audio :binary.copy(<<0, 0>>, 16_000)
 

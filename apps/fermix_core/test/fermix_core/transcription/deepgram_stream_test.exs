@@ -325,8 +325,20 @@ defmodule FermixCore.Transcription.DeepgramStreamTest do
       assert log =~ "buffer full while reconnecting"
 
       assert_receive {:ws_started, socket2, _url, _headers, ^session}
-      assert_receive {:ws_binary, ^socket2, flushed}
-      assert byte_size(flushed) == @buffer_cap_bytes
+      flushed = for _second <- 1..30, do: assert_receive({:ws_binary, ^socket2, _pcm})
+      assert flushed |> Enum.map(&byte_size(elem(&1, 2))) |> Enum.sum() == @buffer_cap_bytes
+    end
+
+    test "a connection made again after the finish starts the deadline over" do
+      {session, socket} = open_session()
+      send(session, {:transcription_ws, socket, {:disconnect, :closed}})
+      StreamSession.finish(session)
+      finished = :sys.get_state(session).deadlines.drain
+
+      assert_receive {:ws_started, _socket2, _url, _headers, ^session}
+      connected = :sys.get_state(session).deadlines.drain
+      refute Process.read_timer(finished)
+      assert Process.read_timer(connected)
     end
 
     test "a reconnect that cannot open a socket is terminal" do
@@ -455,6 +467,42 @@ defmodule FermixCore.Transcription.DeepgramStreamTest do
       end
     end
 
+    # A line slower than speech keeps moving, so no deadline ends it: what it
+    # could not carry is missing, and the consumer is told so.
+    test "a stream that dropped audio says how much of it when it closes" do
+      {session, socket} = open_session(socket_mod: WedgedWsSocket)
+      StreamSession.push_pcm(session, :binary.copy(<<0>>, @inflight_cap_bytes))
+      StreamSession.push_pcm(session, :binary.copy(<<0>>, @buffer_cap_bytes))
+      StreamSession.push_pcm(session, second_of_audio())
+      StreamSession.push_pcm(session, <<0, 0>>)
+      StreamSession.finish(session)
+
+      for bytes <- [@inflight_cap_bytes, @buffer_cap_bytes],
+          do: send(session, {:transcription_ws, socket, {:sent, bytes}})
+
+      send(session, {:transcription_ws, socket, {:disconnect, :closed}})
+      assert_receive {:transcript_stream_closed, ^session, %{segments: 0, dropped: 2}}
+    end
+
+    test "both deadlines count from the last audio that left, and the last words" do
+      {session, socket} = open_session(socket_mod: WedgedWsSocket)
+      StreamSession.push_pcm(session, :binary.copy(<<0>>, 2 * @inflight_cap_bytes))
+      StreamSession.push_pcm(session, second_of_audio())
+      StreamSession.finish(session)
+      finished = :sys.get_state(session).deadlines
+
+      # The window is still full: some of what is in it has left.
+      send(session, {:transcription_ws, socket, {:sent, @second_bytes}})
+      left = :sys.get_state(session).deadlines
+      for timer <- [finished.stall, finished.drain], do: refute(Process.read_timer(timer))
+      for timer <- [left.stall, left.drain], do: assert(Process.read_timer(timer))
+
+      inject(session, socket, fixture("results_final"))
+      heard = :sys.get_state(session).deadlines
+      refute Process.read_timer(left.drain)
+      assert Process.read_timer(heard.drain)
+    end
+
     test "finish/1 during a stall still ends the stream on the drain deadline" do
       {session, socket} = open_session(socket_mod: WedgedWsSocket)
 
@@ -467,6 +515,16 @@ defmodule FermixCore.Transcription.DeepgramStreamTest do
 
       assert_receive {:transcript_stream_error, ^session,
                       {:timeout, :transcription_ws_close_drain, 10_000}}
+    end
+
+    test "a drain that still moves after two minutes ends on that limit's name" do
+      {session, _socket} = open_session(socket_mod: WedgedWsSocket)
+      StreamSession.push_pcm(session, second_of_audio())
+      StreamSession.finish(session)
+      send(session, :drain_total)
+
+      assert_receive {:transcript_stream_error, ^session,
+                      {:timeout, :transcription_ws_drain_total, 120_000}}
     end
   end
 

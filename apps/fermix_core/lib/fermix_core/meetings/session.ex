@@ -722,7 +722,7 @@ defmodule FermixCore.Meetings.Session do
 
   defp drained(state, %{dropped: dropped}) when is_integer(dropped) and dropped > 0 do
     Logger.warning(
-      "meetings: #{state.id} transcription dropped #{dropped} segment(s) — notes are partial"
+      "meetings: #{state.id} transcription dropped #{dropped} stretch(es) of speech — notes are partial"
     )
 
     state |> label_dropped() |> finish_dropped()

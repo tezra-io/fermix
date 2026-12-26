@@ -50,14 +50,16 @@ defmodule FermixCore.Transcription.OpenAILiveTest do
   end
 
   # Everything sent on the line up to the frame that ends the turn.
-  defp audio_until_commit(line, heard \\ <<>>) do
+  defp audio_until_commit(line), do: line |> pieces_until_commit() |> IO.iodata_to_binary()
+
+  defp pieces_until_commit(line) do
     case VendorSocket.next_heard(line) do
       {:audio_text, payload} ->
-        audio_until_commit(line, heard <> Base.decode64!(Jason.decode!(payload)["audio"]))
+        [Base.decode64!(Jason.decode!(payload)["audio"]) | pieces_until_commit(line)]
 
       {:text, payload} ->
         assert Jason.decode!(payload) == %{"type" => "input_audio_buffer.commit"}
-        heard
+        []
     end
   end
 
@@ -172,8 +174,9 @@ defmodule FermixCore.Transcription.OpenAILiveTest do
 
     test "a window that never reopens ends the stream on its named deadline" do
       line = stalled()
-      %{stall: {ref, _timer}} = :sys.get_state(line.session)
-      send(line.session, {:send_stall, ref})
+      assert %{deadlines: %{stall: timer}} = :sys.get_state(line.session)
+      assert Process.read_timer(timer)
+      send(line.session, :send_stall)
       session = line.session
 
       assert_receive {:transcript_stream_error, ^session,
@@ -181,13 +184,41 @@ defmodule FermixCore.Transcription.OpenAILiveTest do
                      @arrival_ms
     end
 
-    test "the deadline of a stall that is over does nothing" do
+    test "the window that reopens ends the stall, and what was held goes in pieces" do
       line = stalled()
-      %{stall: {ref, _timer}} = :sys.get_state(line.session)
+      StreamSession.push_pcm(line.session, @second)
       send(line.session, {:transcription_ws, line.socket, {:sent, 160_000}})
-      send(line.session, {:send_stall, ref})
-      assert %{stall: nil} = :sys.get_state(line.session)
+      assert %{deadlines: %{stall: nil}} = :sys.get_state(line.session)
+
+      StreamSession.finish(line.session)
+      pieces = pieces_until_commit(line)
+      assert length(pieces) > 2
+      assert Enum.all?(pieces, &(byte_size(&1) <= 32_000))
     end
+
+    # A line that carries a little less than speech still owes many seconds of
+    # words when somebody stops, and it is not stuck while they come.
+    test "after the finish the deadline counts from the last thing that moved" do
+      line = stalled()
+      StreamSession.finish(line.session)
+      finished = deadlines(line)
+
+      send(line.session, {:transcription_ws, line.socket, {:sent, 100}})
+      left = deadlines(line)
+      assert started_over?(finished.stall, left.stall)
+      assert started_over?(finished.drain, left.drain)
+
+      VendorSocket.says(line, %{type: @event <> "delta", item_id: "i", delta: "I want"})
+      heard = deadlines(line)
+      assert started_over?(left.drain, heard.drain)
+
+      # What says nothing of the words moves nothing.
+      VendorSocket.says(line, %{type: "session.updated"})
+      assert deadlines(line) == heard
+    end
+
+    defp deadlines(line), do: :sys.get_state(line.session).deadlines
+    defp started_over?(before, now), do: Process.read_timer(before) == false and now != before
   end
 
   describe "how it fails" do
@@ -281,6 +312,14 @@ defmodule FermixCore.Transcription.OpenAILiveTest do
       _audio = audio_until_commit(line)
       send(line.session, :drain_timeout)
       assert {:lost, {:timeout, :transcription_ws_close_drain, _ms}} = failure(line)
+    end
+
+    test "one that is still coming after two minutes fails on that limit's name" do
+      {line, _setup} = open()
+      StreamSession.push_pcm(line.session, @second)
+      StreamSession.finish(line.session)
+      send(line.session, :drain_total)
+      assert {:lost, {:timeout, :transcription_ws_drain_total, 120_000}} = failure(line)
     end
 
     test "frames that cannot be read are counted, and a few too many end it" do

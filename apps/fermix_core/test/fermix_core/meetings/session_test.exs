@@ -164,6 +164,46 @@ defmodule FermixCore.Meetings.SessionTest.StubTranscription do
   end
 end
 
+defmodule FermixCore.Meetings.SessionTest.FullLine do
+  @moduledoc false
+  # The real streams over a line the test drains by hand.
+
+  alias FermixCore.Meetings.SessionTest.FullLine
+  alias FermixCore.Meetings.SessionTest.Observer
+  alias FermixCore.Transcription.DeepgramStream
+  alias FermixCore.Transcription.XAIStream
+
+  defmodule Deepgram do
+    @moduledoc false
+    def open_stream(consumer, _opts),
+      do: DeepgramStream.open(consumer, "a-key", "nova-3", socket_mod: FullLine)
+  end
+
+  defmodule XAI do
+    @moduledoc false
+    def open_stream(consumer, _opts), do: XAIStream.open(consumer, "a-key", socket_mod: FullLine)
+  end
+
+  def start(opts) do
+    stream = Keyword.fetch!(opts, :parent)
+    socket = spawn(fn -> ends_with(stream) end)
+    Observer.notify({:line_opened, stream, socket})
+    {:ok, socket}
+  end
+
+  def send_binary(_socket, _pcm), do: :ok
+  def send_text(_socket, _payload), do: :ok
+  def close(_socket), do: :ok
+
+  defp ends_with(stream) do
+    ref = Process.monitor(stream)
+
+    receive do
+      {:DOWN, ^ref, :process, ^stream, _reason} -> :ok
+    end
+  end
+end
+
 defmodule FermixCore.Meetings.SessionTest.FailingTranscription do
   @moduledoc false
 
@@ -290,6 +330,7 @@ defmodule FermixCore.Meetings.SessionTest do
   alias FermixCore.Meetings.SessionTest.FailingDelivery
   alias FermixCore.Meetings.SessionTest.FailingSummarizer
   alias FermixCore.Meetings.SessionTest.FailingTranscription
+  alias FermixCore.Meetings.SessionTest.FullLine
   alias FermixCore.Meetings.SessionTest.HangingSummarizer
   alias FermixCore.Meetings.SessionTest.MissingInstaller
   alias FermixCore.Meetings.SessionTest.NoTargetDelivery
@@ -304,6 +345,7 @@ defmodule FermixCore.Meetings.SessionTest do
   alias FermixCore.Meetings.SessionTest.StubTranscription
   alias FermixCore.Meetings.Store
   alias FermixCore.Memory.Repo
+  alias FermixCore.Transcription.Outbox
   alias FermixCore.Transcription.Segment
 
   @meet_url "https://meet.google.com/abc-defg-hij"
@@ -836,6 +878,35 @@ defmodule FermixCore.Meetings.SessionTest do
 
       assert File.read!(Path.join(artifact_dir(ctx, meeting.id), "summary.md")) =~
                "Capture ended early (stt_stream_failed)"
+    end
+
+    test "a line too slow for the speech is labelled, on every native stream", ctx do
+      for transcription <- [FullLine.Deepgram, FullLine.XAI] do
+        meeting = capturing_with_segment!(ctx, transcription: transcription)
+        assert_receive {:line_opened, stream, socket}
+        ready = Jason.encode!(%{type: "transcript.created"})
+        send(stream, {:transcription_ws, socket, {:frame, {:text, ready}}})
+        _ready = :sys.get_state(stream)
+
+        # What the socket may be handed, what may wait for it, and a second more.
+        for bytes <- [Outbox.inflight_max_bytes(), Outbox.buffer_max_bytes(), 32_000],
+            do: send(meeting.pid, {:meeting_audio, pcm(bytes)})
+
+        send(meeting.pid, {:meeting_ended, :meeting_closed})
+        _pushed_and_finished = handled!(meeting.pid)
+
+        for bytes <- [Outbox.inflight_max_bytes(), Outbox.buffer_max_bytes()],
+            do: send(stream, {:transcription_ws, socket, {:sent, bytes}})
+
+        send(stream, {:transcription_ws, socket, {:disconnect, :closed}})
+
+        assert_receive {:deliver, delivered, _text, _opts}, @arrival_ms
+        assert {transcription, delivered.end_reason} == {transcription, :stt_stream_failed}
+        await_stop(meeting, 2_000)
+
+        assert File.read!(Path.join(artifact_dir(ctx, meeting.id), "summary.md")) =~
+                 "Capture ended early (stt_stream_failed)"
+      end
     end
 
     test "a stream that dies during the drain is labelled cut short, not whole", ctx do

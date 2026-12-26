@@ -1713,6 +1713,15 @@ daemon -> companion:  dictation_ended  { dictation_id: "d1", reason: "done" }
   its stop button always works. Whichever ends it, the last words still follow
   the finish, those said while the provider was still being connected among
   them.
+- **Waiting for the last words.** On an ordinary connection they follow the
+  finish within a second or two. On one slower than speech they take as long as
+  the sound still needs to reach the provider, and the daemon waits while
+  anything moves. When nothing has for ten seconds, or two minutes after the
+  finish whatever moves, it gives up and `dictation_ended` says
+  `provider_unreachable`. Both count from when the provider was connected if
+  that is later, which is ten seconds more at most. A client lets the owner
+  stop waiting (`dictation_cancel`; the text it has stands), and gives up by
+  itself no sooner than the daemon does.
 - **The end.** `dictation_ended` is always the last event of a dictation, and
   text already sent stands after any end:
 

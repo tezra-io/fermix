@@ -108,6 +108,29 @@ defmodule FermixCore.Transcription.OutboxTest do
     end
   end
 
+  describe "pieces/1" do
+    test "are the held audio in order, none of them more than a second of it" do
+      pcm = for second <- 1..3, into: <<>>, do: :binary.copy(<<second>>, 32_000)
+      pieces = Outbox.pieces(pcm <> <<4, 4>>)
+      assert Enum.map(pieces, &byte_size/1) == [32_000, 32_000, 32_000, 2]
+      assert IO.iodata_to_binary(pieces) == pcm <> <<4, 4>>
+    end
+
+    test "end with the audio, never with an empty one" do
+      assert Outbox.pieces(<<1, 2>>) == [<<1, 2>>]
+      assert [_only] = Outbox.pieces(:binary.copy(<<0>>, 32_000))
+    end
+  end
+
+  describe "dropped_pieces/1" do
+    test "counts what was dropped in seconds, a begun one whole" do
+      assert Outbox.dropped_pieces(Outbox.new()) == 0
+
+      for {bytes, pieces} <- [{2, 1}, {32_000, 1}, {32_002, 2}, {96_000, 3}],
+          do: assert(Outbox.dropped_pieces(%Outbox{dropped_bytes: bytes}) == pieces)
+    end
+  end
+
   describe "disconnected/1" do
     test "forgets the window and keeps what the stream still owes" do
       outbox = fill_window(Outbox.new())

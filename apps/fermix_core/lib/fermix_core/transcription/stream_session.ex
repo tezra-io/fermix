@@ -87,7 +87,11 @@ defmodule FermixCore.Transcription.StreamSession do
   @typedoc "A running stream session process."
   @type session :: pid()
 
-  @typedoc "What the terminal `closed` message reports about the stream."
+  @typedoc """
+  What the terminal `closed` message reports about the stream. `dropped` counts
+  the stretches of speech missing from it: the segments a batch backend gave up
+  on, or the seconds of audio a native one had no room for.
+  """
   @type close_summary :: %{segments: non_neg_integer(), dropped: non_neg_integer()}
 
   @typedoc "Why a hosted stream failed, as far as a person can act on it (`failure/1`)."

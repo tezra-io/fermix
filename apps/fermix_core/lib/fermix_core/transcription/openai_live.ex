@@ -22,8 +22,9 @@ defmodule FermixCore.Transcription.OpenAILive do
   connection would start another one without them; a cut connection ends the
   stream, and the consumer keeps what it was sent. Audio goes through
   `FermixCore.Transcription.Outbox`, so an uplink that stops draining is
-  bounded: a window still full after `Timeouts.transcription_ws_send_stall/0`
-  ends the stream, and so does a full buffer.
+  bounded: a full window nothing leaves ends the stream, and so does a full
+  buffer. `FermixCore.Transcription.Deadlines` says when nothing has moved for
+  too long, there and after the finish.
 
   This is someone's own speech on its way to a message box: neither it nor
   what OpenAI said is in a log line, a trace or a crash report. OpenAI's code
@@ -35,6 +36,7 @@ defmodule FermixCore.Transcription.OpenAILive do
   require Logger
 
   alias FermixCore.Timeouts
+  alias FermixCore.Transcription.Deadlines
   alias FermixCore.Transcription.Outbox
   alias FermixCore.Transcription.Segment
   alias FermixCore.Transcription.Support
@@ -184,10 +186,7 @@ defmodule FermixCore.Transcription.OpenAILive do
   end
 
   def handle_cast(:finish, %{phase: :streaming} = state) do
-    drain_timer =
-      Process.send_after(self(), :drain_timeout, Timeouts.transcription_ws_close_drain())
-
-    %{state | phase: :finishing, drain_timer: drain_timer, waiting: ""}
+    %{state | phase: :finishing, deadlines: Deadlines.finishing(state.deadlines), waiting: ""}
     |> push(Upsample.flush(state.waiting))
     |> end_turn()
   end
@@ -208,7 +207,7 @@ defmodule FermixCore.Transcription.OpenAILive do
     do: event(state, :malformed)
 
   def handle_info({:transcription_ws, socket, {:sent, bytes}}, %{socket: socket} = state),
-    do: state |> acked(bytes) |> end_turn()
+    do: state |> moved() |> acked(bytes) |> end_turn()
 
   def handle_info({:transcription_ws, socket, {:disconnect, status}}, %{socket: socket} = state),
     do: disconnected(state, status)
@@ -223,19 +222,8 @@ defmodule FermixCore.Transcription.OpenAILive do
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{socket_ref: ref} = state),
     do: disconnected(state, {:down, reason})
 
-  def handle_info(:drain_timeout, state) do
-    fail(
-      state,
-      expired(state, :transcription_ws_close_drain, Timeouts.transcription_ws_close_drain())
-    )
-  end
-
-  def handle_info({:send_stall, ref}, %{stall: {ref, _timer}} = state) do
-    fail(
-      state,
-      expired(state, :transcription_ws_send_stall, Timeouts.transcription_ws_send_stall())
-    )
-  end
+  def handle_info(over, state) when over in [:drain_timeout, :drain_total, :send_stall],
+    do: fail(state, expired(state, Deadlines.limit(over)))
 
   def handle_info(_message, state), do: {:noreply, state}
 
@@ -265,8 +253,7 @@ defmodule FermixCore.Transcription.OpenAILive do
       malformed: 0,
       segments: 0,
       started_at_ms: System.monotonic_time(:millisecond),
-      drain_timer: nil,
-      stall: nil
+      deadlines: %Deadlines{}
     }
   end
 
@@ -281,7 +268,7 @@ defmodule FermixCore.Transcription.OpenAILive do
 
     case Outbox.push(state.outbox, audio, true) do
       {:cast, audio, outbox} -> deliver(%{state | outbox: outbox}, audio)
-      {_held_or_dropped, outbox} -> stall_watch(%{state | outbox: outbox})
+      {_held_or_dropped, outbox} -> stalled(%{state | outbox: outbox})
     end
   end
 
@@ -293,26 +280,17 @@ defmodule FermixCore.Transcription.OpenAILive do
   defp acked(state, bytes) do
     case Outbox.acked(state.outbox, bytes) do
       {:ok, outbox} -> %{state | outbox: outbox}
-      {:flush, audio, outbox} -> deliver(stall_over(%{state | outbox: outbox}), audio)
+      {:flush, audio, outbox} -> released(%{state | outbox: outbox}, audio)
     end
   end
 
-  # One deadline per stall: armed when audio first has to wait, over once the
-  # window reopens. The reference tells a deadline from the one before it.
-  defp stall_watch(%{stall: nil} = state) do
-    ref = make_ref()
-    timer = Process.send_after(self(), {:send_stall, ref}, Timeouts.transcription_ws_send_stall())
-    %{state | stall: {ref, timer}}
+  defp released(state, audio) do
+    state = %{state | deadlines: Deadlines.flowing(state.deadlines)}
+    Enum.reduce(Outbox.pieces(audio), state, &deliver(&2, &1))
   end
 
-  defp stall_watch(state), do: state
-
-  defp stall_over(%{stall: {_ref, timer}} = state) do
-    Process.cancel_timer(timer)
-    %{state | stall: nil}
-  end
-
-  defp stall_over(state), do: state
+  defp stalled(state), do: %{state | deadlines: Deadlines.stalled(state.deadlines)}
+  defp moved(state), do: %{state | deadlines: Deadlines.moved(state.deadlines)}
 
   # The commit goes after the last of the audio, never past audio still held.
   defp end_turn(%{phase: :finishing, outbox: %Outbox{buffer_bytes: 0}} = state) do
@@ -327,7 +305,7 @@ defmodule FermixCore.Transcription.OpenAILive do
   end
 
   defp event(state, {:delta, delta}) do
-    state = %{state | words: state.words <> delta}
+    state = moved(%{state | words: state.words <> delta})
     {:noreply, emit(state, state.words, false)}
   end
 
@@ -394,7 +372,7 @@ defmodule FermixCore.Transcription.OpenAILive do
     {:stop, :normal, state}
   end
 
-  defp expired(state, name, ms) do
+  defp expired(state, {name, ms}) do
     {:error, reason} =
       Timeouts.expired(name, ms, %{session_id: Keyword.get(state.opts, :session_id)})
 
