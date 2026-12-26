@@ -149,10 +149,12 @@ defmodule FermixCore.Timeouts do
   def acp_bridge_hello, do: @acp_bridge_hello_ms
 
   # --- Transcription streaming (M21 Phase 2) --------------------------------
-  # WS connect covers TCP+TLS+upgrade for a native STT stream. A stream that was
-  # told to finish waits for the vendor's final results + server close:
-  # close-drain is how long nothing may move meanwhile, drain-total how long it
-  # may take in all. KeepAlive is a periodic timer and deliberately NOT here.
+  # WS connect is a native STT stream's limit for TCP and again for TLS, since
+  # Erlang's ssl gives each the whole of it, and ws-upgrade the limit for the
+  # answer to the upgrade after them: 25 s in all. A stream that was told to
+  # finish waits for the vendor's final results + server close: close-drain is
+  # how long nothing may move meanwhile, drain-total how long it may take in
+  # all. KeepAlive is a periodic timer and deliberately NOT here.
   #
   # send-stall bounds a FULL in-flight window none of whose audio, cast to the
   # socket process, is acknowledged: it is blocked inside a send. 10 s is long
@@ -163,13 +165,18 @@ defmodule FermixCore.Timeouts do
   # deadline and fills that buffer: a live stream ends there, any other drops
   # what has no room and says so when it closes.
   @transcription_ws_connect_ms 10_000
+  @transcription_ws_upgrade_ms 5_000
   @transcription_ws_close_drain_ms 10_000
   @transcription_ws_drain_total_ms 120_000
   @transcription_ws_send_stall_ms 10_000
 
-  @doc "WS handshake budget for a native transcription stream (Deepgram/xAI)."
+  @doc "Budget of a native transcription stream's TCP connect, and again of its TLS."
   @spec transcription_ws_connect() :: pos_integer()
   def transcription_ws_connect, do: @transcription_ws_connect_ms
+
+  @doc "Budget for the vendor's answer to the WebSocket upgrade, once connected."
+  @spec transcription_ws_upgrade() :: pos_integer()
+  def transcription_ws_upgrade, do: @transcription_ws_upgrade_ms
 
   @doc "How long a stream told to finish may go without audio leaving or words arriving."
   @spec transcription_ws_close_drain() :: pos_integer()

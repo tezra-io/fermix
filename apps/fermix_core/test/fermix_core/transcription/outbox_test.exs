@@ -132,15 +132,24 @@ defmodule FermixCore.Transcription.OutboxTest do
   end
 
   describe "disconnected/1" do
-    test "forgets the window and keeps what the stream still owes" do
-      outbox = fill_window(Outbox.new())
-      {:held, outbox} = Outbox.push(outbox, <<9>>, true)
+    test "holds again what the socket never wrote, ahead of what was held" do
+      half = div(@inflight_cap, 2)
+      {:cast, _pcm, outbox} = Outbox.push(Outbox.new(), :binary.copy(<<1>>, half), true)
+      {:cast, _pcm, outbox} = Outbox.push(outbox, :binary.copy(<<2>>, half), true)
+      # The first frame is written, and a little of the second.
+      {:ok, outbox} = Outbox.acked(outbox, half + 100)
+      {:held, outbox} = Outbox.push(outbox, <<9, 9>>, false)
 
       reset = Outbox.disconnected(outbox)
-
-      # The socket that owed those acks is gone; the audio it never took is not.
       assert reset.inflight_bytes == 0
-      assert reset.buffer_bytes == 1
+      assert {:flush, again, _outbox} = Outbox.flush(reset)
+      assert again == :binary.copy(<<2>>, half - 100) <> <<9, 9>>
+    end
+
+    test "has nothing to send again of what was all written" do
+      {:cast, pcm, outbox} = Outbox.push(Outbox.new(), <<1, 2>>, true)
+      {:ok, outbox} = Outbox.acked(outbox, byte_size(pcm))
+      assert {:empty, _outbox} = outbox |> Outbox.disconnected() |> Outbox.flush()
     end
   end
 

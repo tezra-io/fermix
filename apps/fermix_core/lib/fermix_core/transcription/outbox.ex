@@ -44,10 +44,15 @@ defmodule FermixCore.Transcription.Outbox do
           buffer: iodata(),
           buffer_bytes: non_neg_integer(),
           dropped_bytes: non_neg_integer(),
+          inflight: :queue.queue(binary()),
           inflight_bytes: non_neg_integer()
         }
 
-  defstruct buffer: [], buffer_bytes: 0, dropped_bytes: 0, inflight_bytes: 0
+  defstruct buffer: [],
+            buffer_bytes: 0,
+            dropped_bytes: 0,
+            inflight: :queue.new(),
+            inflight_bytes: 0
 
   @doc "An empty outbox: nothing held, nothing in flight, nothing dropped."
   @spec new() :: t()
@@ -75,7 +80,7 @@ defmodule FermixCore.Transcription.Outbox do
   def push(%__MODULE__{} = outbox, pcm, sendable?)
       when is_binary(pcm) and is_boolean(sendable?) do
     case sendable? and not blocked?(outbox) do
-      true -> {:cast, pcm, %{outbox | inflight_bytes: outbox.inflight_bytes + byte_size(pcm)}}
+      true -> {:cast, pcm, in_flight(outbox, pcm)}
       false -> buffer(outbox, pcm)
     end
   end
@@ -90,7 +95,7 @@ defmodule FermixCore.Transcription.Outbox do
   """
   @spec acked(t(), pos_integer()) :: {:flush, binary(), t()} | {:ok, t()}
   def acked(%__MODULE__{} = outbox, bytes) when is_integer(bytes) and bytes > 0 do
-    credited = %{outbox | inflight_bytes: max(outbox.inflight_bytes - bytes, 0)}
+    credited = credit(outbox, bytes)
     reopened(credited, window_full?(credited))
   end
 
@@ -104,13 +109,7 @@ defmodule FermixCore.Transcription.Outbox do
   def flush(%__MODULE__{} = outbox) do
     pcm = IO.iodata_to_binary(outbox.buffer)
 
-    {:flush, pcm,
-     %{
-       outbox
-       | buffer: [],
-         buffer_bytes: 0,
-         inflight_bytes: outbox.inflight_bytes + byte_size(pcm)
-     }}
+    {:flush, pcm, in_flight(%{outbox | buffer: [], buffer_bytes: 0}, pcm)}
   end
 
   @doc "Held audio as the frames to send it in, each no more than a second of it."
@@ -126,12 +125,24 @@ defmodule FermixCore.Transcription.Outbox do
     do: div(bytes + @piece_bytes - 1, @piece_bytes)
 
   @doc """
-  Forgets the in-flight window because the socket that owed those
-  acknowledgements is gone. Held and dropped audio survive — the reconnect
-  flushes what is held.
+  Empties the in-flight window because the socket that owed those
+  acknowledgements is gone. What it had not begun to write never left, so it is
+  held again, ahead of what already was, for the reconnect to flush. That can be
+  more than the buffer holds of new audio, by what was in flight at most.
+
+  Audio it had acknowledged was on its way out, and how much of that arrived
+  nobody here can know.
   """
   @spec disconnected(t()) :: t()
-  def disconnected(%__MODULE__{} = outbox), do: %{outbox | inflight_bytes: 0}
+  def disconnected(%__MODULE__{} = outbox) do
+    %{
+      outbox
+      | buffer: [:queue.to_list(outbox.inflight), outbox.buffer],
+        buffer_bytes: outbox.inflight_bytes + outbox.buffer_bytes,
+        inflight: :queue.new(),
+        inflight_bytes: 0
+    }
+  end
 
   @doc "True while any audio has not left: held here, or not acknowledged yet."
   @spec unsent?(t()) :: boolean()
@@ -146,6 +157,37 @@ defmodule FermixCore.Transcription.Outbox do
   defp reopened(outbox, true), do: {:ok, outbox}
   defp reopened(%__MODULE__{buffer_bytes: 0} = outbox, false), do: {:ok, outbox}
   defp reopened(outbox, false), do: flush(outbox)
+
+  defp in_flight(outbox, pcm) do
+    %{
+      outbox
+      | inflight: :queue.in(pcm, outbox.inflight),
+        inflight_bytes: outbox.inflight_bytes + byte_size(pcm)
+    }
+  end
+
+  # The socket writes in order, so an acknowledgement is of the oldest. Held
+  # audio is one entry here and goes out in pieces, each acknowledged alone.
+  defp credit(outbox, 0), do: outbox
+
+  defp credit(outbox, bytes) do
+    case :queue.out(outbox.inflight) do
+      {:empty, _none} -> outbox
+      {{:value, pcm}, rest} -> credit(outbox, bytes, pcm, rest)
+    end
+  end
+
+  defp credit(outbox, bytes, pcm, rest) when byte_size(pcm) <= bytes do
+    size = byte_size(pcm)
+    left = %{outbox | inflight: rest, inflight_bytes: outbox.inflight_bytes - size}
+    credit(left, bytes - size)
+  end
+
+  defp credit(outbox, bytes, pcm, rest) do
+    <<_written::binary-size(bytes), unwritten::binary>> = pcm
+    inflight = :queue.in_r(unwritten, rest)
+    %{outbox | inflight: inflight, inflight_bytes: outbox.inflight_bytes - bytes}
+  end
 
   # Audio already waiting goes out first: casting a later chunk past a held one
   # would reorder the stream the vendor is transcribing.

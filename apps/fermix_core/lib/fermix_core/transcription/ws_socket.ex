@@ -18,8 +18,10 @@ defmodule FermixCore.Transcription.WsSocket do
   the vendor's API key travels in the handshake headers, so an unverified socket
   would hand it to whoever answered.
 
-  The connect deadline is `FermixCore.Timeouts.transcription_ws_connect/0`,
-  enforced by WebSockex's own `handshake_timeout`. A blown handshake surfaces as
+  The connect deadlines are `FermixCore.Timeouts.transcription_ws_connect/0` for
+  TCP and as much again for TLS, then
+  `FermixCore.Timeouts.transcription_ws_upgrade/0` for the vendor's answer, all
+  kept by WebSockex and Erlang's `ssl`. A blown one surfaces as
   `{:error, reason}` from `start/1`, which the session returns from its `open`
   — there is no `Timeouts.expired/3` call for it, and no second timer belongs
   here.
@@ -84,7 +86,8 @@ defmodule FermixCore.Transcription.WsSocket do
         {:ok,
          [
            extra_headers: headers,
-           handshake_timeout: Timeouts.transcription_ws_connect(),
+           socket_connect_timeout: Timeouts.transcription_ws_connect(),
+           socket_recv_timeout: Timeouts.transcription_ws_upgrade(),
            ssl_options: Tls.client_options(host)
          ]}
 

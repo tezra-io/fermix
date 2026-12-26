@@ -435,6 +435,8 @@ defmodule FermixCore.Transcription.LiveStreamTest do
     test "words that were not settled when the connection dropped stand" do
       line = open_xai()
       StreamSession.push_pcm(line.session, :binary.copy(<<0, 0>>, 32_000))
+      # The socket says it wrote that before it says it is gone, as a real one does.
+      _written = :sys.get_state(line.session)
       VendorSocket.says(line, partial("before the cut", 0.0, true, false))
       VendorSocket.hangs_up(line, :closed)
       next = VendorSocket.accept()

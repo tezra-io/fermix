@@ -135,7 +135,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ended, Deepgram or SpaceXAI had ten seconds for the rest of the transcript,
   also when sound was still on its way to them. The ten seconds now count from
   the last thing that moved, for up to two minutes. When a connection is too
-  slow to carry the whole meeting, the notes say they are incomplete.
+  slow to carry the whole meeting, the notes say that they have gaps, and sound
+  that had not left when a connection broke is sent again on the next one.
 - **Meeting notes written through SpaceXAI hold each sentence once.** SpaceXAI
   sends what somebody says in pieces and then once more whole, and both went
   into the transcript, so everything was in it twice and the summary read it

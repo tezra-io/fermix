@@ -871,13 +871,13 @@ defmodule FermixCore.Meetings.SessionTest do
       send(meeting.pid, {:transcript_stream_closed, stream, %{segments: 1, dropped: 3}})
 
       assert_receive {:deliver, delivered, _text, _opts}, @arrival_ms
-      assert delivered.end_reason == :stt_stream_failed
+      assert delivered.end_reason == :transcript_gaps
 
       await_stop(meeting, 2_000)
       assert row(ctx, meeting.id).status == "delivered"
 
       assert File.read!(Path.join(artifact_dir(ctx, meeting.id), "summary.md")) =~
-               "Capture ended early (stt_stream_failed)"
+               "These notes have gaps"
     end
 
     test "a line too slow for the speech is labelled, on every native stream", ctx do
@@ -901,11 +901,11 @@ defmodule FermixCore.Meetings.SessionTest do
         send(stream, {:transcription_ws, socket, {:disconnect, :closed}})
 
         assert_receive {:deliver, delivered, _text, _opts}, @arrival_ms
-        assert {transcription, delivered.end_reason} == {transcription, :stt_stream_failed}
+        assert {transcription, delivered.end_reason} == {transcription, :transcript_gaps}
         await_stop(meeting, 2_000)
 
         assert File.read!(Path.join(artifact_dir(ctx, meeting.id), "summary.md")) =~
-                 "Capture ended early (stt_stream_failed)"
+                 "These notes have gaps"
       end
     end
 

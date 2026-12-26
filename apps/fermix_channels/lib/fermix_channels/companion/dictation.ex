@@ -13,7 +13,8 @@ defmodule FermixChannels.Companion.Dictation do
       (`FermixCore.Transcription.LiveText`). It never waits on anything;
     * the provider's socket, the resampling and the provider's own encoding are
       the stream session's (`FermixCore.Transcription.open_live/2`), a process
-      of its own that a task opens, since opening one can take ten seconds.
+      of its own that a task opens, since opening one can take twenty-five
+      seconds.
 
   ## What it sends the connection
 

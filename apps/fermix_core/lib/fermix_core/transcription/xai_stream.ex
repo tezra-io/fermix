@@ -37,10 +37,10 @@ defmodule FermixCore.Transcription.XAIStream do
   own words — retrying past a refusal would only hide it.
 
   Timestamps are stream-absolute across a reconnect via an `offset_ms` base
-  advanced by the audio actually sent, with the same imprecision (and the same
-  cap bounds) as the Deepgram session: held audio a dropped connection never
-  sent is not counted, and audio in flight when a wedged socket is killed was
-  counted but never delivered.
+  advanced by the audio actually sent, with the same imprecision as the Deepgram
+  session: held audio a dropped connection never sent is not counted, and audio
+  its socket had taken but not delivered was. What was still in flight goes out
+  again on the next connection.
 
   xAI sends an utterance in pieces of some seconds, each final, and once the
   speaker stops, the whole of it again (`speech_final`), from where its first
@@ -592,7 +592,7 @@ defmodule FermixCore.Transcription.XAIStream do
          pieces: [],
          outbox: Outbox.disconnected(state.outbox),
          reconnects: state.reconnects + 1,
-         offset_ms: state.offset_ms + samples_to_ms(state.sent_samples),
+         offset_ms: state.offset_ms + samples_to_ms(left_samples(state)),
          sent_samples: 0
      }}
   end
@@ -655,6 +655,9 @@ defmodule FermixCore.Transcription.XAIStream do
 
   defp close_socket(%{socket: nil}), do: :ok
   defp close_socket(state), do: state.socket_mod.close(state.socket)
+
+  # What was still in flight goes out again and is counted on the new connection.
+  defp left_samples(state), do: state.sent_samples - div(state.outbox.inflight_bytes, 2)
 
   defp samples_to_ms(samples), do: div(samples * 1000, @sample_rate)
 

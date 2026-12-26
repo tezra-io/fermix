@@ -120,6 +120,7 @@ defmodule FermixCore.TimeoutsTest do
   describe "transcription streaming deadlines" do
     test "the WS connect and drain budgets are named constants" do
       assert Timeouts.transcription_ws_connect() == 10_000
+      assert Timeouts.transcription_ws_upgrade() == 5_000
       assert Timeouts.transcription_ws_close_drain() == 10_000
       assert Timeouts.transcription_ws_drain_total() == 120_000
     end

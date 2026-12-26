@@ -44,6 +44,12 @@ defmodule FermixCore.Transcription.DeadlinesTest do
     ends_in = finishing.drain_ends_at - System.monotonic_time(:millisecond)
     assert ends_in in 1..Timeouts.transcription_ws_drain_total()
 
+    # Less than the ten seconds is left, so it is the total that runs. A clock
+    # that has moved past it meanwhile gives the same message.
+    soon = System.monotonic_time(:millisecond) + 50
+    _shortened = Deadlines.moved(%{finishing | drain_ends_at: soon})
+    assert_receive :drain_total, @arrival_ms
+
     # Its own message, so nothing else that runs can pass for it.
     past = System.monotonic_time(:millisecond) - 1
     _over = Deadlines.moved(%{finishing | drain_ends_at: past})

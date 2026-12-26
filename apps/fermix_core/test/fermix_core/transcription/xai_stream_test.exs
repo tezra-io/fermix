@@ -544,6 +544,44 @@ defmodule FermixCore.Transcription.XAIStreamTest do
       assert_receive {:ws_binary, ^socket2, ^held}
     end
 
+    test "audio the socket never wrote goes out again, and is timed on the new connection" do
+      {session, socket} = ready_session(socket_mod: WedgedWsSocket)
+      [written, waiting] = for byte <- [1, 2], do: :binary.copy(<<byte>>, @second_bytes)
+      StreamSession.push_pcm(session, written)
+      StreamSession.push_pcm(session, waiting)
+      send(session, {:transcription_ws, socket, {:sent, @second_bytes}})
+      send(session, {:transcription_ws, socket, {:disconnect, :closed}})
+
+      assert_receive {:ws_started, socket2, _url, _headers, ^session}
+      inject(session, socket2, fixture("transcript_created"))
+      assert_receive {:ws_binary, ^socket2, ^waiting}
+
+      # That connection breaks before it has written it, too.
+      send(session, {:transcription_ws, socket2, {:disconnect, :closed}})
+      assert_receive {:ws_started, socket3, _url, _headers, ^session}
+      inject(session, socket3, fixture("transcript_created"))
+      assert_receive {:ws_binary, ^socket3, ^waiting}
+      assert inflight_bytes(session) == @second_bytes
+      assert buffered_bytes(session) == 0
+
+      # A connection's clock starts at nought, and this audio at the second second.
+      inject(
+        session,
+        socket3,
+        Jason.encode!(%{
+          type: "transcript.partial",
+          text: "again",
+          start: 0.0,
+          duration: 1.0,
+          is_final: true,
+          speech_final: true
+        })
+      )
+
+      assert_receive {:transcript_segment, ^session, %{text: "again", t0_ms: 1_000, t1_ms: 2_000}}
+      refute_received {:ws_binary, ^socket3, _twice}
+    end
+
     test "an ack from a socket the session has replaced is ignored" do
       {session, socket} = ready_session(socket_mod: WedgedWsSocket)
       chunk = second_of_audio()

@@ -313,6 +313,11 @@ defmodule FermixCore.Meetings.DeliveryTest do
         assert String.starts_with?(text, "⚠️ Capture ended early (#{reason})")
       end
 
+      assert {:ok, :sent} = deliver(%{@meeting | end_reason: :transcript_gaps})
+      assert %{text: text} = List.last(calls())
+      assert String.starts_with?(text, "⚠️ These notes have gaps: ")
+      refute text =~ "ended early"
+
       for reason <- [:meeting_ended, :host_removed, :max_duration, :alone_timeout, nil] do
         assert {:ok, :sent} = deliver(%{@meeting | end_reason: reason})
         assert %{text: text} = List.last(calls())

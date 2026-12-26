@@ -40,9 +40,9 @@ defmodule FermixCore.Meetings.Session do
   A capture cut short — a crashed sidecar, a lost RTMS leg, a dead transcription
   stream — still summarizes and delivers what it has, with an explicit
   early-cut warning line, provided at least one segment was captured. With none,
-  the meeting fails. A stream that closed cleanly but gave up on segments counts
-  the same way: its dropped count is read out of the close summary and labels
-  the meeting. Nothing is quietly shorter than it looks.
+  the meeting fails. A stream that closed cleanly but lost speech on the way is
+  labelled too, as notes with gaps: its dropped count is read out of the close
+  summary. Nothing is quietly shorter than it looks.
 
   Every collaborator is injected through `start_link/1` opts (`:source_module`,
   `:transcription`, `:summarizer`, `:delivery`, `:caffeinate`, `:installer`,
@@ -95,8 +95,6 @@ defmodule FermixCore.Meetings.Session do
   @bytes_per_sample 2
 
   # The end causes that mean the capture was cut short rather than finished.
-  # `Meetings.Delivery.warning_line/1` holds the same list for the delivered
-  # message; this copy labels `summary.md`, which Delivery never sees.
   @partial_reasons [:sidecar_crashed, :rtms_stream_lost, :stt_stream_failed]
 
   @pre_capture_states [:requested, :installing, :launching, :joining, :knocking, :admitted]
@@ -717,7 +715,7 @@ defmodule FermixCore.Meetings.Session do
       "meetings: #{state.id} transcription stream died during drain — notes are partial"
     )
 
-    state |> label_dropped() |> finish_dropped()
+    state |> label(:stt_stream_failed) |> finish_dropped()
   end
 
   defp drained(state, %{dropped: dropped}) when is_integer(dropped) and dropped > 0 do
@@ -725,13 +723,13 @@ defmodule FermixCore.Meetings.Session do
       "meetings: #{state.id} transcription dropped #{dropped} stretch(es) of speech — notes are partial"
     )
 
-    state |> label_dropped() |> finish_dropped()
+    state |> label(:transcript_gaps) |> finish_dropped()
   end
 
   # A capture already labelled with how it was cut keeps that cause: it names
   # the same loss more precisely than the drops it produced.
-  defp label_dropped(%{end_reason: reason} = state) when reason in @partial_reasons, do: state
-  defp label_dropped(state), do: %{state | end_reason: :stt_stream_failed}
+  defp label(%{end_reason: cut} = state, _reason) when cut in @partial_reasons, do: state
+  defp label(state, reason), do: %{state | end_reason: reason}
 
   # `partial_finalize/3`'s rule, applied to the drain: notes need something to
   # summarize, and "nothing was transcribed because transcription failed" is a
@@ -1202,17 +1200,12 @@ defmodule FermixCore.Meetings.Session do
     state
   end
 
-  # The peer of `Meetings.Delivery`'s warning line, for the file Delivery never
-  # touches. Both are pinned by their own tests; keep the wording in step.
-  defp warning_line(%{end_reason: reason} = state) when reason in @partial_reasons do
-    "⚠️ Capture ended early (#{reason}) — notes cover the first #{mm_ss(state)} only.\n\n"
-  end
-
-  defp warning_line(_state), do: ""
-
-  defp mm_ss(state) do
-    seconds = div(duration_ms(state), 1_000)
-    "#{pad(div(seconds, 60))}:#{pad(rem(seconds, 60))}"
+  # What the delivered message opens with, for the file Delivery never touches.
+  defp warning_line(state) do
+    case Delivery.warning(state.end_reason, duration_ms(state)) do
+      nil -> ""
+      warning -> warning <> "\n\n"
+    end
   end
 
   defp deliver_notes(state, text) do

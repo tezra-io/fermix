@@ -30,10 +30,10 @@ defmodule FermixCore.Transcription.DeepgramStream do
   the session carries an `offset_ms` base advanced by the audio it has actually
   sent. Audio buffered but not yet sent when a connection drops is not counted,
   which shifts post-reconnect timestamps by at most the buffer cap's worth of
-  audio. Audio in flight when a wedged socket is killed is the opposite error —
-  counted as sent but never delivered — and shifts them by at most the in-flight
-  cap's worth the other way. Both imprecisions are accepted in this phase and
-  bounded by their caps.
+  audio. Audio still in flight when a connection ends goes out again on the next
+  one and is counted there. Audio the socket had taken and not yet delivered was
+  counted and may be lost, which shifts them the other way by what a socket
+  holds. Both imprecisions are accepted.
 
   With `live?: true` the connection asks for interim results too: each is a
   guess at a stretch the coming final settles, and
@@ -527,7 +527,7 @@ defmodule FermixCore.Transcription.DeepgramStream do
          live: state.live && %LiveTail{},
          outbox: Outbox.disconnected(state.outbox),
          reconnects: state.reconnects + 1,
-         offset_ms: state.offset_ms + samples_to_ms(state.sent_samples),
+         offset_ms: state.offset_ms + samples_to_ms(left_samples(state)),
          sent_samples: 0
      }}
   end
@@ -611,6 +611,9 @@ defmodule FermixCore.Transcription.DeepgramStream do
 
   defp close_socket(%{socket: nil}), do: :ok
   defp close_socket(state), do: state.socket_mod.close(state.socket)
+
+  # What was still in flight goes out again and is counted on the new connection.
+  defp left_samples(state), do: state.sent_samples - div(state.outbox.inflight_bytes, 2)
 
   defp samples_to_ms(samples), do: div(samples * 1000, @sample_rate)
 

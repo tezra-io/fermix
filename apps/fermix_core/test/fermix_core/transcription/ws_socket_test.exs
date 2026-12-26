@@ -37,7 +37,22 @@ defmodule FermixCore.Transcription.WsSocketTest do
       assert ssl_options[:server_name_indication] == ~c"api.deepgram.com"
 
       assert opts[:extra_headers] == [{"Authorization", "Token secret"}]
-      assert opts[:handshake_timeout] == Timeouts.transcription_ws_connect()
+    end
+
+    # WebSockex ignores an option it does not know and keeps a limit of its own,
+    # which for the second is the same number as ours: both sides are looked at.
+    test "WebSockex takes both connect limits" do
+      url = "wss://api.deepgram.com/v1/listen"
+      assert {:ok, opts} = WsSocket.start_options(url, [])
+      conn = WebSockex.Conn.new(URI.parse(url), opts)
+
+      for {limit, ms} <- [
+            socket_connect_timeout: Timeouts.transcription_ws_connect(),
+            socket_recv_timeout: Timeouts.transcription_ws_upgrade()
+          ] do
+        assert opts[limit] == ms
+        assert Map.fetch!(conn, limit) == ms
+      end
     end
 
     test "refuses a URL with no host rather than dialing a peer it cannot verify" do

@@ -1719,9 +1719,9 @@ daemon -> companion:  dictation_ended  { dictation_id: "d1", reason: "done" }
   anything moves. When nothing has for ten seconds, or two minutes after the
   finish whatever moves, it gives up and `dictation_ended` says
   `provider_unreachable`. Both count from when the provider was connected if
-  that is later, which is ten seconds more at most. A client lets the owner
-  stop waiting (`dictation_cancel`; the text it has stands), and gives up by
-  itself no sooner than the daemon does.
+  that is later, which is twenty-five seconds more at most. A client lets the
+  owner stop waiting (`dictation_cancel`; the text it has stands), and gives up
+  by itself no sooner than the daemon does.
 - **The end.** `dictation_ended` is always the last event of a dictation, and
   text already sent stands after any end:
 
