@@ -1387,3 +1387,7 @@ Codex session another program works in is open elsewhere, as its lock and its
 newest turn show, that it takes no turn meanwhile, and when that ends. It is
 said of the `code` scope alone. The clients here keep to the timeline, the
 outbox and the approvals, so nothing in the spec changed.
+
+`PROTOCOL.md` was read again for one sentence more there: a turn whose process
+was killed while the engine was off can read as running until the next one.
+Nothing in the spec changed.
