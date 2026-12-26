@@ -5174,6 +5174,8 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       assert ConfigText.value(machine, "sandbox.env", "mode") == {:ok, ~s("orchard")}
     end
 
+    @probe_shares 4
+
     # The class a value guard closes, held over every key either settings
     # file holds: a value of a key's own form that this build does not read
     # (a newer backend, mode, level or switch state) is refused at boot,
@@ -5181,24 +5183,26 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     # with a declared domain (`ConfigStore.settings_guards/0`) must do one of
     # those with both probes; any other key must read one of them as written
     # or refuse both. Only a normalizer that maps a value it does not know to
-    # absent or a default, with no domain declared, fails here.
-    test "no reader drops a newer value of a key's own form without a word", %{
-      home: home,
-      newer: newer
-    } do
-      silent =
-        for file <- SettingsRegistry.files(),
-            {path, keys} <- SettingsRegistry.tables(file),
-            is_list(keys),
-            key <- keys,
-            probed_key?(file, path, key),
-            outcomes = Enum.map(probes(), &probe(home, newer, file, path, key, &1)),
-            silent?(guarded?(file, path, key), outcomes),
-            do: {file, Enum.join(path, "."), key, outcomes}
+    # absent or a default, with no domain declared, fails here. Each probe is
+    # a load and a save, and all of them in one test ran past its time limit
+    # on a slow runner, so each of these tests takes its share of the keys.
+    for share <- 0..(@probe_shares - 1) do
+      test "no reader drops a newer value of a key's own form without a word " <>
+             "(share #{share + 1} of #{@probe_shares})",
+           %{home: home, newer: newer} do
+        probed =
+          for {file, path, key} <- probed_keys(unquote(share)) do
+            guarded = guarded?(file, path, key)
+            outcomes = outcomes(guarded, &probe(home, newer, file, path, key, &1))
+            {silent?(guarded, outcomes), {file, Enum.join(path, "."), key, outcomes}}
+          end
 
-      assert silent == [],
-             "a newer value is dropped without a word (declare its domain in a guard):\n" <>
-               Enum.map_join(silent, "\n", &inspect/1)
+        silent = for {true, dropped} <- probed, do: dropped
+
+        assert silent == [],
+               "a newer value is dropped without a word (declare its domain in a guard):\n" <>
+                 Enum.map_join(silent, "\n", &inspect/1)
+      end
     end
 
     test "a port write keeps the newer file's own tables instead of refusing them", %{
@@ -5266,6 +5270,31 @@ defmodule FermixCore.Setup.ConfigStoreTest do
   # The two newer values each key is probed with: a word, and a list of one
   # (an absolute path, so a key that expands a path reads it as written).
   defp probes, do: [~s("/orchard-probe"), ~s(["/orchard-probe"])]
+
+  # What comes of each probe. One read as written is all a key without a
+  # declared domain must show, so its second is probed only without that.
+  defp outcomes(true, probe), do: Enum.map(probes(), probe)
+
+  defp outcomes(false, probe) do
+    [word, list] = probes()
+
+    case probe.(word) do
+      :kept -> [:kept]
+      other -> [other, probe.(list)]
+    end
+  end
+
+  defp probed_keys(share) do
+    all =
+      for file <- SettingsRegistry.files(),
+          {path, keys} <- SettingsRegistry.tables(file),
+          is_list(keys),
+          key <- keys,
+          probed_key?(file, path, key),
+          do: {file, path, key}
+
+    all |> Enum.drop(share) |> Enum.take_every(@probe_shares)
+  end
 
   # A setting the newer-value probe reads past, each for its reason: a
   # retired key (accepted, dropped and named once), an older spelling of a
