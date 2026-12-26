@@ -1344,3 +1344,9 @@ app. The section on them is shorter, and `coding_project_status` and the
 `coding_project_changed` frame are gone. Both were said of the `code` scope
 alone. The clients here keep to the timeline, the outbox and the approvals, so
 nothing in the spec changed.
+
+`PROTOCOL.md` was read again when *Dictation* came to say how long the last
+words can take after `dictation_finish`: ten seconds with nothing moving, two
+minutes at most. That wait is in the `Companion.Dictation` process and its
+stream. The Connection waits for neither, and serves the chat meanwhile as it
+did, so nothing in the spec changed.
