@@ -1395,3 +1395,7 @@ Nothing in the spec changed.
 `PROTOCOL.md` was read again for `observed_policy` (`a9409fb0a`), the words an
 app shows for the permissions a terminal's session runs with. It is said of the
 `code` scope's replies alone, so nothing in the spec changed.
+
+`PROTOCOL.md` was read again for when a Code app need not ask for a changed row
+(`6b686b44c`). It is said of the `code` scope's list alone, so nothing in the
+spec changed.
