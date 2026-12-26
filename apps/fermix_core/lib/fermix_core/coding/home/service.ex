@@ -360,6 +360,20 @@ defmodule FermixCore.Coding.Home.Service do
   defp announce(s, type) when type in @index_changes,
     do: Activity.announce(s, {:coding_index, s.executor_id})
 
+  # A project can be on more computers than the one the request names, and what
+  # it is called is in the rows of each. A list there is read on from its place,
+  # which no longer stands where the project is on that computer (`under/2`).
+  defp announce(s, "coding_project_" <> _) do
+    :ok = Activity.announce(s, {:coding_refresh, s.executor_id})
+
+    for id <- [s.local_id | Map.keys(s.routes)],
+        is_binary(id),
+        id != s.executor_id,
+        do: :ok = Activity.announce(s, {:coding_index, id})
+
+    :ok
+  end
+
   defp announce(s, type) when type in @refreshes,
     do: Activity.announce(s, {:coding_refresh, s.executor_id})
 

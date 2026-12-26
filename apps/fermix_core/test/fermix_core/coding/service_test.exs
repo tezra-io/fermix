@@ -870,6 +870,46 @@ defmodule FermixCore.Coding.ServiceTest do
     assert id == renamed["task_id"]
   end
 
+  # The name is the home's, so the computer the request names says nothing of the
+  # rows of another one with a folder in the same project.
+  test "a project's new name reaches the lists of every computer it is on", ctx do
+    registry = :"service_projects_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    more = [computers: fn -> {:ok, [studio()]} end, registry: registry]
+    ctx = %{ctx | opts: Keyword.merge(ctx.opts, more)}
+    {scope, _, _} = session(ctx, "Feature")
+    scope = over_link(scope)
+    linked = %{"executor_id" => @linked, "binding_revision" => 1}
+    now = %{"action_window" => scope.window}
+    continue = Map.merge(linked, Map.put(now, "expected_rev", 0))
+    assert {:ok, _} = Service.call(scope, request(scope, "coding_continue", continue))
+
+    [project, project] =
+      for {on, id} <- [{%{}, "here"}, {linked, "there"}] do
+        page = Service.call(scope, request(scope, "coding_list", on))
+        assert {:ok, %{"rows" => [row]}} = page
+        folder = %{"folder_id" => row["folder_id"], "expected_rev" => row["folder_revision"]}
+        fields = on |> Map.merge(now) |> Map.merge(folder) |> Map.put("request_id", id)
+        grant = request(scope, "coding_grant", fields)
+        assert {:ok, %{"approved" => true, "project_id" => project}} = Service.call(scope, grant)
+        project
+      end
+
+    list = request(scope, "coding_list", linked)
+    assert {:ok, %{"change_cursor" => cursor}} = Service.call(scope, list)
+    {:ok, _} = Registry.register(registry, {:index, scope.home, scope.owner}, :desktop)
+
+    name = %{"project_id" => project, "expected_rev" => 2, "label" => "Storefront"}
+    rename = request(scope, "coding_project_rename", Map.merge(now, name))
+    assert {:ok, _} = Service.call(scope, rename)
+    here = scope.executor_id
+    assert_received {:coding_refresh, ^here}
+    assert_received {:coding_index, @linked}
+    old = request(scope, "coding_changes", Map.put(linked, "cursor", cursor))
+    assert {:error, :stale_page} = Service.call(scope, old)
+    assert {:ok, %{"rows" => [%{"project_label" => "Storefront"}]}} = Service.call(scope, list)
+  end
+
   # The copies folder is the computer's own, so the owner's words read the
   # same with no media store running and on an app that hands in no files.
   test "history shows a message's files by name, never the block Fermix added", ctx do
