@@ -9,6 +9,7 @@ defmodule FermixCore.Sandbox.CommandToolTest do
   alias FermixCore.Sandbox.Env
   alias FermixCore.Sandbox.OsSandbox
   alias FermixCore.Sandbox.PathPolicy
+  alias FermixTestSupport.LaunchRecord
   alias FermixTestSupport.RunnerCallTrace
 
   test "a coding preset never runs as a plain command when the worker is missing" do
@@ -43,7 +44,10 @@ defmodule FermixCore.Sandbox.CommandToolTest do
       coding_repo: repo
     }
 
-    for {name, command} <- [{"codex", "/bin/echo"}, {"claude_code", "/bin/echo"}] do
+    host = FermixTestSupport.SafeRm.make_tmp_dir!("coding-preset-host")
+    on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(host) end)
+
+    for {name, command} <- [{"codex", echo_cli(host, "a")}, {"claude_code", echo_cli(host, "b")}] do
       preset = Map.merge(spec(), %{name: name, command: command, confined?: false})
 
       assert {:ok, %{success: false, error: error}} =
@@ -58,6 +62,19 @@ defmodule FermixCore.Sandbox.CommandToolTest do
       assert {:ok, %{success: false}} =
                CommandTool.execute(%{"args" => ["--continue"], "prompt" => "guess"}, live, preset)
     end
+
+    # Each preset started its CLI once, and told it who did.
+    launches = LaunchRecord.launches(Path.join(host, "launches"))
+    assert Enum.map(launches, & &1.args) == ["hello", "hello"]
+    assert Enum.all?(launches, &(&1.env["FERMIX_STARTED_CLI"] == "1"))
+  end
+
+  defp echo_cli(host, name) do
+    file = Path.join(host, name)
+    File.write!(file, "#!/bin/sh\necho \"$@\"\n")
+    File.chmod!(file, 0o700)
+    LaunchRecord.install!(file, Path.join(host, "launches"))
+    file
   end
 
   test "denies blocked default working dir before spawning command and emits telemetry" do

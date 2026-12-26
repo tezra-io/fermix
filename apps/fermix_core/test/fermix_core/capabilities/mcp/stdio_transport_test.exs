@@ -27,6 +27,7 @@ defmodule FermixCore.Capabilities.MCP.StdioTransportTest do
   alias FermixCore.Capabilities.MCP.Server, as: McpServer
   alias FermixCore.Capabilities.MCP.StdioTransport
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
+  alias FermixCore.Harness.Env
   alias FermixCore.ProcessGroup
   alias FermixCore.Sandbox.Config, as: SandboxConfig
   alias FermixTestSupport.SafeRm
@@ -113,13 +114,34 @@ defmodule FermixCore.Capabilities.MCP.StdioTransportTest do
       }
 
       base = Map.take(System.get_env(), ~w(HOME LOGNAME SHELL TERM USER))
-      expected = Map.merge(base, declared)
+      expected = base |> Map.merge(declared) |> Map.merge(Env.mark())
 
       assert Map.take(env, Map.keys(expected)) == expected
       assert String.ends_with?(env["PATH"], ctx.login_path_value)
       assert Map.keys(env) -- (Map.keys(expected) ++ ["PATH" | @launcher_env]) == []
       refute Map.has_key?(env, "FERMIX_STDIO_LEAK")
       refute Map.has_key?(env, "MIX_ENV")
+    end
+
+    # The program may be a coding CLI (`claude mcp serve`, `codex mcp-server`).
+    test "says Fermix started it, whatever the server declares under that name", ctx do
+      mark = Env.mark_name()
+      System.put_env(mark, "passed")
+      on_exit(fn -> System.delete_env(mark) end)
+      sandbox = SandboxConfig.normalize(env: [allow: [mark]])
+      Application.put_env(:fermix_core, :sandbox, sandbox)
+      stored = "stored#{ctx.suffix}"
+      :ok = McpSecrets.put(stored, {:env, mark}, "stored")
+
+      for {name, extra} <- [
+            {"literal#{ctx.suffix}", %{env: %{mark => "literal"}}},
+            {"passed#{ctx.suffix}", %{pass_env: [mark]}},
+            {stored, %{env_secrets: [mark]}}
+          ] do
+        %{client: client} = start_server(ctx, spec(ctx, name, "probe", extra))
+        env = ctx |> call_tool(client, "environment") |> JSON.decode!()
+        assert Map.take(env, [mark]) == Env.mark()
+      end
     end
 
     test "runs in the server's folder", ctx do

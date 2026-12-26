@@ -18,9 +18,16 @@ defmodule FermixCore.Harness.Env do
   "Not logged in · Please run /login". Passing it costs nothing (a uid already
   fixes the real privilege, and `HOME=/Users/<name>` already reveals the name) and
   omitting it silently un-authenticates every keychain-backed vendor.
+
+  Every child also carries the mark (`mark/0`), whose name is reserved too: it
+  says that Fermix started this CLI. What the owner installs in a CLI for the
+  sessions they run by hand reads the mark and stays out of the ones Fermix runs.
   """
 
-  @reserved ~w(HOME PATH TERM USER)
+  # Neither KEY, SECRET nor TOKEN is in the name: Codex drops a variable whose
+  # name holds one of them from the commands it runs.
+  @mark "FERMIX_STARTED_CLI"
+  @reserved ["HOME", "PATH", "TERM", "USER", @mark]
   @term "xterm-256color"
   @env_name_regex ~r/\A[A-Za-z_][A-Za-z0-9_]*\z/
 
@@ -35,6 +42,18 @@ defmodule FermixCore.Harness.Env do
 
   @type opt :: {:home, String.t()} | {:path, String.t()} | {:user, String.t()}
 
+  @doc """
+  What says that Fermix started a coding CLI. `build/4` adds it; an environment
+  built elsewhere for a program that is or may be one (`Coding.Executor.Preset`,
+  `Capabilities.MCP.StdioTransport`) merges it last.
+  """
+  @spec mark() :: %{String.t() => String.t()}
+  def mark, do: %{@mark => "1"}
+
+  @doc "The mark's name, for a script outside the engine that looks for it."
+  @spec mark_name() :: String.t()
+  def mark_name, do: @mark
+
   @doc "Separate the executable, its literal arguments and a complete replacement environment."
   @spec build(String.t(), [String.t()], %{optional(String.t()) => String.t()}, [opt()]) ::
           {:ok, built()} | {:error, reason()}
@@ -47,7 +66,7 @@ defmodule FermixCore.Harness.Env do
          {:ok, path} <- fetch_opt(opts, :path),
          {:ok, user} <- fetch_opt(opts, :user) do
       identity = %{"HOME" => home, "PATH" => path, "TERM" => @term, "USER" => user}
-      env = Map.merge(allowed_env, identity)
+      env = allowed_env |> Map.merge(identity) |> Map.merge(mark())
 
       if Enum.all?(env, &valid_value?/1),
         do: {:ok, %{executable: vendor_binary, args: argv, env: env}},

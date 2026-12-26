@@ -17,8 +17,10 @@ defmodule FermixCore.Capabilities.MCP.StdioTransport do
   every inherited name is unset except the base the MCP SDKs' stdio clients
   pass (`HOME`, `LOGNAME`, `SHELL`, `TERM`, `USER`), `PATH` is the owner's login
   shell's (`LoginPath`), and the declared names are added on top: literal `env`,
-  `pass_env`, `env_secrets`, one declaration per name (`MCP.Config`). The
-  program is the absolute path `LoginPath.resolve/3` answers, run in `cwd`.
+  `pass_env`, `env_secrets`, one declaration per name (`MCP.Config`). Last comes
+  the mark that Fermix started it (`Harness.Env.mark/0`), which no declaration
+  replaces: the program may be a coding CLI (`claude mcp serve`). The program is
+  the absolute path `LoginPath.resolve/3` answers, run in `cwd`.
 
   **Stderr.** A port gives one stream back, and stdout is the protocol's, so
   the program is started by `/bin/sh` with its stderr appended to a file of its
@@ -53,6 +55,7 @@ defmodule FermixCore.Capabilities.MCP.StdioTransport do
   alias FermixCore.Capabilities.MCP.RuntimeStatus
   alias FermixCore.Capabilities.MCP.Secrets, as: McpSecrets
   alias FermixCore.CommandRunner
+  alias FermixCore.Harness.Env, as: HarnessEnv
   alias FermixCore.ProcessGroup
   alias FermixCore.Sandbox.Config, as: SandboxConfig
   alias FermixCore.Sandbox.Env, as: SandboxEnv
@@ -328,7 +331,8 @@ defmodule FermixCore.Capabilities.MCP.StdioTransport do
        |> Map.put("PATH", LoginPath.path(login_path))
        |> Map.merge(passed)
        |> Map.merge(spec.env)
-       |> Map.merge(secrets)}
+       |> Map.merge(secrets)
+       |> Map.merge(HarnessEnv.mark())}
     end
   end
 

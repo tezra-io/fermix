@@ -152,6 +152,25 @@ defmodule FermixCore.Harness.RunTest do
       assert env =~ "HOME=#{ctx.home}"
       refute env =~ "FERMIX_TEST_SECRET"
     end
+
+    # A hook the owner installed for the sessions they run by hand stays out of
+    # a run that says who started it (`Harness.Env.mark/0`).
+    test "a run of either vendor tells its CLI that Fermix started it", ctx do
+      for {adapter, fixture} <- [
+            {CodexExec, "codex_exec_success.jsonl"},
+            {ClaudeHeadless, "claude_stream_success.jsonl"}
+          ] do
+        dump = Path.join(ctx.runs_root, "#{adapter.vendor()}-env.txt")
+
+        stub =
+          FakeVendorCli.write!(ctx.stub_dir, lines: fixture_lines(fixture), env_dump_path: dump)
+
+        {run_id, pid} = start_run(ctx, adapter, stub, %{})
+        assert_receive {:harness_report_terminal, ^run_id, "completed", _fields}, @arrival_ms
+        refute_run_alive(pid)
+        assert "FERMIX_STARTED_CLI=1" in String.split(File.read!(dump), "\n")
+      end
+    end
   end
 
   describe "failure classification" do

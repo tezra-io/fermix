@@ -11,6 +11,7 @@ defmodule FermixCore.Harness.ManagerCloudTest do
   alias FermixCore.Harness.RunSupervisor
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.FakeCloudCli
+  alias FermixTestSupport.LaunchRecord
 
   @task_url "https://chatgpt.com/codex/tasks/task_i_abc123"
   @task_id "task_i_abc123"
@@ -96,6 +97,20 @@ defmodule FermixCore.Harness.ManagerCloudTest do
       assert %DateTime{} = row.poll_deadline
 
       assert :ok = Manager.stop_tracking(run_id, manager) |> ok()
+    end
+
+    test "the submit and each look at the task tell Codex that Fermix started it", ctx do
+      manager = start_manager(ctx)
+      stub = cloud_stub(ctx, submit_output: submit_ok(), statuses: [status(:ready)])
+      log = Path.join(ctx.stub_dir, "launches")
+      LaunchRecord.install!(stub, log)
+
+      assert {:ok, run_id} = Manager.start_cloud_run(cloud_request(stub), manager)
+      assert await_status(ctx.repo, run_id, "completed")
+
+      launches = LaunchRecord.launches(log)
+      assert ["cloud exec " <> _, "cloud status " <> _] = Enum.map(launches, & &1.args)
+      assert Enum.all?(launches, &(&1.env["FERMIX_STARTED_CLI"] == "1"))
     end
 
     # A cloud run a follow-up turn started names the run it continued too, so

@@ -27,6 +27,7 @@ defmodule FermixCore.Coding.ExecutionTest do
   alias FermixTestSupport.CatalogStub
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.LaunchRecord
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.TelemetryCapture
   alias FermixTestSupport.WireSchema
@@ -1003,6 +1004,20 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert [%{"message" => %{"content" => [%{"text" => "Beside the terminal"}]}}] = sent(ctx)
   end
 
+  # What an owner installs in a CLI for the sessions they run by hand stays out
+  # of the ones Fermix runs, whose CLI says who started it (`Harness.Env.mark/0`).
+  test "a turn tells Claude Code that Fermix started it", ctx do
+    {s, %{"task_id" => id} = row} = claude_listed(ctx, "sole", claude_script())
+    log = Path.join(ctx.opts[:home], "launches")
+    LaunchRecord.install!(Path.join(ctx.opts[:home], "claude"), log)
+    assert {:ok, _} = claude_send(s, row, claude_options(s, row), "Beside the terminal")
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+
+    launches = LaunchRecord.launches(log)
+    assert Enum.any?(launches, &(&1.args =~ "--replay-user-messages"))
+    assert Enum.all?(launches, &(&1.env["FERMIX_STARTED_CLI"] == "1"))
+  end
+
   test "a turn runs with what the owner chose, whatever the terminal ran the session with", ctx do
     script = claude_script(~S(printf '%s\n' "$@" > launched))
     script = String.replace(script, ~S("default"), ~S("acceptEdits"))
@@ -1156,6 +1171,32 @@ defmodule FermixCore.Coding.ExecutionTest do
   end
 
   defp app_servers(ctx), do: ctx.opts[:home] |> Path.join("app-servers") |> File.read!()
+
+  # The checks run in the CLI's home, and the turn in the project's folder.
+  test "a turn tells Codex that Fermix started it", ctx do
+    s = codex_client(ctx)
+    log = Path.join(ctx.opts[:home], "launches")
+    LaunchRecord.install!(Path.join(ctx.opts[:home], "codex"), log)
+    {start, grant} = draft(s)
+    send!(s, grant)
+    view = send!(s, request(s, "options", Map.take(start, ~w(agent folder_id))))
+
+    choice = %{
+      "policy_revision" => view["policy_revision"],
+      "permission_id" => hd(view["permissions"])["id"]
+    }
+
+    assert %{"task_id" => id} = send!(s, Map.merge(start, choice))
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+
+    launches = LaunchRecord.launches(log)
+    folder = Path.basename(ctx.project)
+
+    assert [%{args: "app-server" <> _}] =
+             Enum.filter(launches, &(Path.basename(&1.cwd) == folder))
+
+    assert Enum.all?(launches, &(&1.env["FERMIX_STARTED_CLI"] == "1"))
+  end
 
   test "a Codex session kept loaded after its turn answers options and a check from the facts it runs with",
        ctx do

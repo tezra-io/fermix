@@ -43,6 +43,7 @@ defmodule FermixCore.Harness.EnvTest do
                "PATH" => "/usr/bin:/bin",
                "TERM" => "xterm-256color",
                "USER" => "op",
+               "FERMIX_STARTED_CLI" => "1",
                "API_TOKEN" => secret
              }
     end
@@ -60,6 +61,7 @@ defmodule FermixCore.Harness.EnvTest do
                "PATH" => "/p",
                "TERM" => "xterm-256color",
                "USER" => "op",
+               "FERMIX_STARTED_CLI" => "1",
                "CLAUDE_CONFIG_DIR" => "/cli"
              }
     end
@@ -70,7 +72,7 @@ defmodule FermixCore.Harness.EnvTest do
     end
 
     test "a reserved name in allowed_env is refused" do
-      for name <- ["HOME", "PATH", "TERM", "USER"] do
+      for name <- ["HOME", "PATH", "TERM", "USER", "FERMIX_STARTED_CLI"] do
         assert {:error, {:reserved_env, ^name}} =
                  Env.build("/opt/cli", [], %{name => "x"}, home: "/h", path: "/p", user: "op")
       end

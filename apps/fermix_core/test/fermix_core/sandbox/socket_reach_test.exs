@@ -8,6 +8,7 @@ defmodule FermixCore.Sandbox.SocketReachTest do
   use ExUnit.Case, async: false
 
   alias Fermix.CLI.Daemon
+  alias FermixCore.Coding.Executor.TerminalDoor
   alias FermixCore.Management.Protocol
   alias FermixCore.Realtime.LocalVoiceSocket
   alias FermixCore.Sandbox.Config
@@ -38,7 +39,8 @@ defmodule FermixCore.Sandbox.SocketReachTest do
     sandbox = Application.get_env(:fermix_core, :sandbox)
     previous_home = System.get_env("FERMIX_HOME")
     # Short names throughout: a socket path must fit macOS's 104 bytes.
-    home = FermixTestSupport.SafeRm.make_tmp_dir!("sr")
+    home = Path.join(System.tmp_dir!(), "sr-#{System.unique_integer([:positive, :monotonic])}")
+    FermixTestSupport.SafeRm.mark!(home)
     workspace = Path.join(home, "workspace")
     File.mkdir_p!(workspace)
     File.write!(Path.join(workspace, "client.py"), @client)
@@ -105,6 +107,17 @@ defmodule FermixCore.Sandbox.SocketReachTest do
     )
 
     assert_no_answer_from_the_sandbox(ctx, socket, "r.req")
+  end
+
+  test "the agent's shell command gets no answer from the terminal door", ctx do
+    start_supervised!({TerminalDoor, name: nil, fermix_home: ctx.home})
+
+    File.write!(
+      Path.join(ctx.workspace, "t.req"),
+      "POST /permission-request HTTP/1.1\r\nhost: localhost\r\ncontent-length: 2\r\n\r\n{}"
+    )
+
+    assert_no_answer_from_the_sandbox(ctx, TerminalDoor.socket_path(ctx.home), "t.req")
   end
 
   defp assert_no_answer_from_the_sandbox(ctx, socket, request) do

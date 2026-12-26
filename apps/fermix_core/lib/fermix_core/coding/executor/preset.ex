@@ -11,6 +11,7 @@ defmodule FermixCore.Coding.Executor.Preset do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.Consent
+  alias FermixCore.Harness.Env
   alias FermixCore.Harness.Identity
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.Workspace
@@ -34,7 +35,11 @@ defmodule FermixCore.Coding.Executor.Preset do
         program: exe,
         argv: args,
         cwd: cwd,
-        env: Map.merge(Map.new(env), Identity.vendor_config_env(vendor)),
+        env:
+          env
+          |> Map.new()
+          |> Map.merge(Identity.vendor_config_env(vendor))
+          |> Map.merge(Env.mark()),
         timeout_ms: spec.timeout_ms,
         max_output_bytes: 1_048_576
       }
