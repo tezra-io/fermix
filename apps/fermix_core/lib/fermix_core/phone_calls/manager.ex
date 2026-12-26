@@ -164,6 +164,7 @@ defmodule FermixCore.PhoneCalls.Manager do
   alias FermixCore.PhoneCalls.Readiness
   alias FermixCore.PhoneCalls.Report
   alias FermixCore.PhoneCalls.Telemetry
+  alias FermixCore.Timeouts
 
   @end_statuses ~w(ended failed dispatch_unknown closure_unconfirmed)
   # What the off switch did: calls it ended with nothing dialed, and calls it
@@ -1493,7 +1494,7 @@ defmodule FermixCore.PhoneCalls.Manager do
   # that does not answer: the boot's reconciliation and prune are left to
   # the next boot, and the slot reads as held.
   defp with_store(state) do
-    case Repo.enabled?(server: state.repo, on_timeout: :error) do
+    case Repo.enabled?(Repo.periodic_opts(state.repo, state.repo_timeout_ms)) do
       enabled when is_boolean(enabled) -> %{state | store?: enabled}
       {:error, :repo_timeout} -> %{state | store?: :unanswered}
     end
@@ -1639,6 +1640,7 @@ defmodule FermixCore.PhoneCalls.Manager do
       call_module: Keyword.fetch!(opts, :call_module),
       hangup: fetch_hangup!(opts),
       repo: Keyword.get(opts, :repo, Repo),
+      repo_timeout_ms: Keyword.get(opts, :repo_timeout_ms, Timeouts.repo_call()),
       call_supervisor: Keyword.get(opts, :call_supervisor, FermixCore.PhoneCalls.CallSupervisor),
       call_registry: Keyword.get(opts, :call_registry, FermixCore.PhoneCalls.CallRegistry),
       call_args: call_args,

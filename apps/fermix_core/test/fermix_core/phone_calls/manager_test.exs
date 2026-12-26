@@ -1945,7 +1945,7 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
 
       log =
         capture_log(fn ->
-          manager = start_manager(ctx, repo: store, reconcile: true)
+          manager = start_manager(ctx, repo: store, repo_timeout_ms: 50, reconcile: true)
           _state = :sys.get_state(manager.pid, 30_000)
           assert Process.alive?(manager.pid)
           assert Manager.slot_held?(@t0, manager.manager)
