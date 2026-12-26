@@ -121,6 +121,14 @@
 (*    says between that home's watches and writes nothing; a restart ends  *)
 (*    the link too, and the home's next watch, which then carries no       *)
 (*    revision, is told that the list changed.                             *)
+(*  - Coding.Executor.ClaudeTerminalSwitch, the last child, starts with    *)
+(*    its door shut and nothing in hand. Only with a terminal's requests   *)
+(*    stored on for this computer does it look, once and in a task: it     *)
+(*    writes the plugin's script and hook again, opens the terminal door,  *)
+(*    clearing a socket file a stopped engine left only under the home's   *)
+(*    lock this spec proves, and stores off when Claude Code no longer has *)
+(*    the plugin enabled. It claims no row and no turn, and a restart      *)
+(*    looks again.                                                         *)
 (*  - what each rail's sweep writes and what its own spec proves about it  *)
 (*    (job_runs, reminder_delivery, harness_delivery, open_loop_lifecycle, *)
 (*    cue_inbox): each of those specs assumes the one engine this spec     *)
@@ -151,7 +159,7 @@
 (* engine's worker, or the end of a process.                               *)
 (***************************************************************************)
 
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/supervisor.ex @ 7a5b5568273a
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/supervisor.ex @ c2af2dfdd2f1
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/restart_guard.ex @ 5b2b93ad02df
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex#init,handle_continue @ 117cb149d2d0
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/turn.ex#recover,recover_row @ 396832bc9ae9
