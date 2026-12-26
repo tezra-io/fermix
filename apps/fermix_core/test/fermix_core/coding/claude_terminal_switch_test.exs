@@ -169,7 +169,7 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
   end
 
   defp asks do
-    assert_receive {:asks, task}
+    assert_receive {:asks, task}, @answer_ms
     task
   end
 
@@ -281,7 +281,10 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
   # message's shape is `GenServer.call/3`'s own: to do without it the test would
   # wait those 5 s each time.
   defp gives_up(server, request) do
-    assert_receive {:trace, ^server, :receive, {:"$gen_call", {caller, [:alias | ref]}, ^request}}
+    assert_receive {:trace, ^server, :receive,
+                    {:"$gen_call", {caller, [:alias | ref]}, ^request}},
+                   @answer_ms
+
     send(caller, {:DOWN, ref, :process, server, :timeout})
   end
 
