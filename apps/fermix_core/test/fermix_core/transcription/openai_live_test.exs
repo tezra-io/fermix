@@ -10,6 +10,7 @@ defmodule FermixCore.Transcription.OpenAILiveTest do
   alias FermixCore.Transcription.StreamSession
   alias FermixTestSupport.TelemetryCapture
   alias FermixTestSupport.VendorSocket
+  alias FermixTestSupport.WatchedProcess
 
   @moduletag :capture_log
 
@@ -345,7 +346,7 @@ defmodule FermixCore.Transcription.OpenAILiveTest do
     line = VendorSocket.accept()
     session = line.session
     assert_receive {:ok, ^session}, @arrival_ms
-    ref = Process.monitor(session)
+    ref = WatchedProcess.monitor!(session)
     Process.exit(consumer, :kill)
     assert_receive {:DOWN, ^ref, :process, ^session, :normal}, @arrival_ms
   end

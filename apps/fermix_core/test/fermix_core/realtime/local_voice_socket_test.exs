@@ -10,6 +10,7 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
   alias FermixCore.Realtime.SessionSupervisor
   alias FermixCore.SocketPath
   alias FermixTestSupport.CallLeases
+  alias FermixTestSupport.WatchedProcess
 
   # Once it has taken a connection, a server that waits in a 50 ms accept takes
   # each call only when that accept times out, so these calls in a row would
@@ -896,7 +897,7 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
     # Listening frame → the handler is past bind and looping.
     assert {:ok, _line} = recv_line(conn)
     wait_until(fn -> LocalVoiceSocket.active_clients(socket) == {:ok, 1} end)
-    session_ref = Process.monitor(session)
+    session_ref = WatchedProcess.monitor!(session)
 
     # The root-cause scenario: the reader handler dies mid-call.
     Process.exit(handler, :kill)

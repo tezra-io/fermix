@@ -7,6 +7,7 @@ defmodule FermixChannels.Gateway.QueueTest do
   alias FermixChannels.Gateway.Queue
   alias FermixChannels.Gateway.QueueSupervisor
   alias FermixCore.Memory.ConversationStore
+  alias FermixTestSupport.WatchedProcess
 
   # Stands in for `FermixCore.Agents.MainAgent.checkout_turn_state/2`. The turn
   # state it returns only needs to carry the test pid the fake runner reports to.
@@ -813,7 +814,7 @@ defmodule FermixChannels.Gateway.QueueTest do
       queue = start_queue(ctx)
       Queue.enqueue(queue, make_msg("orphan", "c1", ctx.test_pid))
       assert_receive {:turn_started, "orphan", turn_pid}, 5_000
-      ref = Process.monitor(turn_pid)
+      ref = WatchedProcess.monitor!(turn_pid)
       :ok = stop_supervised(:gateway_queue)
       refute Process.alive?(queue)
 
@@ -850,7 +851,7 @@ defmodule FermixChannels.Gateway.QueueTest do
 
       Queue.enqueue(queue, msg)
       assert_receive {:turn_started, "late", turn_pid}, 5_000
-      ref = Process.monitor(turn_pid)
+      ref = WatchedProcess.monitor!(turn_pid)
       send(turn_pid, {:proceed, :reply})
       assert_receive {:delivering, "reply:late", ^turn_pid}, 5_000
       :ok = stop_supervised(:gateway_queue)

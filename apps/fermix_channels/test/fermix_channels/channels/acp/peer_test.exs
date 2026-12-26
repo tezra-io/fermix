@@ -24,6 +24,7 @@ defmodule FermixChannels.Channels.Acp.PeerTest do
   alias FermixCore.Agents.TurnRunner
   alias FermixTestSupport.ParentProcess
   alias FermixTestSupport.SafeRm
+  alias FermixTestSupport.WatchedProcess
 
   @cwd "/tmp/fermix-acp-session"
 
@@ -889,7 +890,7 @@ defmodule FermixChannels.Channels.Acp.PeerTest do
       client = initialized(ctx)
       session_id = new_session(client, 2)
       peer = peer_of(session_id)
-      peer_ref = Process.monitor(peer)
+      peer_ref = WatchedProcess.monitor!(peer)
       prompt(client, 3, session_id, [%{"type" => "text", "text" => "long job"}])
       assert_receive {:turn_started, _msg, _runner}, 5_000
 

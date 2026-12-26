@@ -5,6 +5,7 @@ defmodule FermixCore.Transcription.Local.StreamSessionTest do
   alias FermixCore.Transcription.Local.StreamSession
   alias FermixCore.Transcription.Segment
   alias FermixCore.Transcription.StreamSession, as: Contract
+  alias FermixTestSupport.WatchedProcess
 
   @fake Path.expand("fake_stt_sidecar.pl", __DIR__)
 
@@ -100,7 +101,7 @@ defmodule FermixCore.Transcription.Local.StreamSessionTest do
       end)
 
     assert_receive {:session, session}, 2_000
-    ref = Process.monitor(session)
+    ref = WatchedProcess.monitor!(session)
     Process.exit(consumer, :kill)
 
     assert_receive {:DOWN, ^ref, :process, ^session, :normal}, 2_000
@@ -189,7 +190,7 @@ defmodule FermixCore.Transcription.Local.StreamSessionTest do
       end)
 
     assert_receive {:session, session}, 2_000
-    ref = Process.monitor(session)
+    ref = WatchedProcess.monitor!(session)
     Process.exit(consumer, :kill)
 
     assert_receive {:DOWN, ^ref, :process, ^session, :normal}, 2_000

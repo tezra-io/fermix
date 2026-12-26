@@ -20,6 +20,7 @@ defmodule FermixCore.Trips.PlacerTest do
   alias FermixCore.Trips.Waiting
   alias FermixCore.Trips.Wire
   alias FermixTestSupport.TelemetryCapture
+  alias FermixTestSupport.WatchedProcess
 
   # Every title, stop, place and id here is invented.
   @now ~U[2031-06-02 14:00:00Z]
@@ -1016,7 +1017,7 @@ defmodule FermixCore.Trips.PlacerTest do
 
       placer = start_placer!(ctx, run: run)
       assert_receive {:running, :boot, first}
-      ref = Process.monitor(first)
+      ref = WatchedProcess.monitor!(first)
       Process.exit(placer, :kill)
       assert_receive {:DOWN, ^ref, :process, ^first, :killed}
     end

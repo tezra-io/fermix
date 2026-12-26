@@ -8,6 +8,7 @@ defmodule FermixCore.Temporal.DeliveryWorkerTest do
   alias FermixCore.Temporal.DeliverySupervisor
   alias FermixCore.Temporal.DeliveryWorker
   alias FermixCore.Temporal.Planner
+  alias FermixTestSupport.WatchedProcess
 
   @tz "America/New_York"
   # The most a worker may take to settle; the wait ends with the worker.
@@ -435,7 +436,7 @@ defmodule FermixCore.Temporal.DeliveryWorkerTest do
 
       assert_receive {:send_started, send_pid}
       on_exit(fn -> Process.exit(send_pid, :kill) end)
-      ref = Process.monitor(send_pid)
+      ref = WatchedProcess.monitor!(send_pid)
 
       :ok = DynamicSupervisor.terminate_child(ctx.supervisor, worker)
 

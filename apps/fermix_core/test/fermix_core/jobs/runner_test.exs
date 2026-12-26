@@ -18,6 +18,7 @@ defmodule FermixCore.Jobs.RunnerTest do
   alias FermixCore.Net.Egress
   alias FermixCore.Providers.Error, as: ProviderError
   alias FermixCore.Tools.UpdateJob
+  alias FermixTestSupport.WatchedProcess
 
   # How long to wait for a runner's own exit. It is an arrival bound, so a run
   # that ends early returns at once; a loaded runner (attachment read gates, the
@@ -1962,7 +1963,7 @@ defmodule FermixCore.Jobs.RunnerTest do
     # The provider call runs inside the loop process, so the held pid is the loop.
     assert_receive {:held, loop}
     refute loop == runner
-    loop_ref = Process.monitor(loop)
+    loop_ref = WatchedProcess.monitor!(loop)
 
     :ok = DynamicSupervisor.terminate_child(supervisor, runner)
 

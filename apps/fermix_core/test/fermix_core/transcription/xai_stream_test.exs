@@ -9,6 +9,7 @@ defmodule FermixCore.Transcription.XAIStreamTest do
   alias FermixCore.Transcription.StreamSession
   alias FermixCore.Transcription.XAI
   alias FermixCore.Transcription.XAIStream
+  alias FermixTestSupport.WatchedProcess
 
   @moduletag :capture_log
 
@@ -393,7 +394,7 @@ defmodule FermixCore.Transcription.XAIStreamTest do
       {:ok, session} = XAIStream.open(consumer, "xai-key", socket_mod: FakeWsSocket)
       assert_receive {:ws_started, _socket, _url, _headers, ^session}
 
-      ref = Process.monitor(session)
+      ref = WatchedProcess.monitor!(session)
       Process.exit(consumer, :kill)
       assert_receive {:DOWN, ^ref, :process, ^session, :normal}
     end
@@ -843,7 +844,7 @@ defmodule FermixCore.Transcription.XAIStreamTest do
         XAIStream.open(consumer, "xai-key", socket_mod: FakeWsSocket, session_id: session_id)
 
       assert_receive {:ws_started, _socket, _url, _headers, ^session}
-      ref = Process.monitor(session)
+      ref = WatchedProcess.monitor!(session)
 
       Process.exit(consumer, :kill)
       assert_receive {:DOWN, ^ref, :process, ^session, :normal}

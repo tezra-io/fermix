@@ -19,6 +19,7 @@ defmodule FermixChannels.Mobile.CallTest do
   alias FermixCore.Realtime.Config
   alias FermixCore.Realtime.SessionGuard
   alias FermixTestSupport.TelemetryCapture
+  alias FermixTestSupport.WatchedProcess
 
   @phone_id "0d7f6a52-91c3-4b8e-a1f0-5e2d9c4b7a13"
   @desktop_id "6f1e2d3c-4b5a-4968-8778-695a4b3c2d1e"
@@ -994,7 +995,7 @@ defmodule FermixChannels.Mobile.CallTest do
     test "a session ending the call on a goodbye is relayed, then the call closes ended", ctx do
       hello = %{type: "client_hello", protocol_version: 5}
       %{call: call, voice: voice} = call_alone!(ctx, "openai_live", hello: hello)
-      call_ref = Process.monitor(call)
+      call_ref = WatchedProcess.monitor!(call)
 
       send(voice, {:push, %{type: "call_ended", reason: "goodbye"}})
       :ok = GenServer.stop(voice, {:shutdown, :goodbye})

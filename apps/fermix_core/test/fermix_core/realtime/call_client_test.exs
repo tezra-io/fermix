@@ -17,6 +17,7 @@ defmodule FermixCore.Realtime.CallClientTest do
   alias FermixCore.Realtime.SessionServer
   alias FermixCore.Setup.ConfigStore
   alias FermixTestSupport.CallLeases
+  alias FermixTestSupport.WatchedProcess
 
   require Logger
 
@@ -208,7 +209,7 @@ defmodule FermixCore.Realtime.CallClientTest do
       adapter = spawn(fn -> CallClient.call_start(client) end)
       assert_receive {:session_up, session, start}
       assert {:ok, %{endpoint: "desktop"}} = CallLease.holder(lease)
-      session_ref = Process.monitor(session)
+      session_ref = WatchedProcess.monitor!(session)
 
       adapter_ref = Process.monitor(adapter)
       Process.exit(adapter, :kill)

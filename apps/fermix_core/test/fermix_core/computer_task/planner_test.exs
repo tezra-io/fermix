@@ -17,6 +17,7 @@ defmodule FermixCore.ComputerTask.PlannerTest do
   alias FermixCore.ComputerTask.PlannerModels
   alias FermixCore.ComputerTask.PlannerRequest
   alias FermixTestSupport.TelemetryCapture
+  alias FermixTestSupport.WatchedProcess
 
   @call [:fermix, :provider, :call]
   # How long a test not about the wall bound waits on the call: the planner's
@@ -497,7 +498,7 @@ defmodule FermixCore.ComputerTask.PlannerTest do
 
       assert_receive {:task, task}
       assert_receive {:stalled, ^task}
-      watched = Process.monitor(task)
+      watched = WatchedProcess.monitor!(task)
       Process.exit(caller.pid, :kill)
 
       assert_receive {:DOWN, ^watched, :process, ^task, :owner_down}

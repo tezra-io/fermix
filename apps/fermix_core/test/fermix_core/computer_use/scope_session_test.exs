@@ -23,6 +23,7 @@ defmodule FermixCore.ComputerUse.ScopeSessionTest do
   alias FermixCore.ComputerUse.Supervisor, as: CuSupervisor
   alias FermixCore.Realtime.HandedOverCalls
   alias FermixTestSupport.TelemetryCapture
+  alias FermixTestSupport.WatchedProcess
   alias FermixTestSupport.WindowControlDouble, as: Double
 
   @scope "scope-7f3a"
@@ -224,7 +225,7 @@ defmodule FermixCore.ComputerUse.ScopeSessionTest do
 
   test "ends when its owner ends, and leaves the scope's key", ctx do
     assert {:ok, %{session: session}} = open(ctx)
-    monitor = Process.monitor(session)
+    monitor = WatchedProcess.monitor!(session)
 
     :ok = stop_supervised(:owner)
 
@@ -301,7 +302,7 @@ defmodule FermixCore.ComputerUse.ScopeSessionTest do
 
       task = Task.async(fn -> toggle(session, reply, "Sidebar", false) end)
       assert_receive {:double_blocked, :idle, worker}
-      session_down = Process.monitor(session)
+      session_down = WatchedProcess.monitor!(session)
       worker_down = Process.monitor(worker)
 
       :ok = stop_supervised(:owner)

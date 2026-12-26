@@ -9,6 +9,7 @@ defmodule FermixCore.Transcription.DeepgramStreamTest do
   alias FermixCore.Transcription.DeepgramStream
   alias FermixCore.Transcription.Segment
   alias FermixCore.Transcription.StreamSession
+  alias FermixTestSupport.WatchedProcess
 
   @moduletag :capture_log
 
@@ -270,7 +271,7 @@ defmodule FermixCore.Transcription.DeepgramStreamTest do
 
       assert_receive {:ws_started, _socket, _url, _headers, ^session}
 
-      ref = Process.monitor(session)
+      ref = WatchedProcess.monitor!(session)
       Process.exit(consumer, :kill)
       assert_receive {:DOWN, ^ref, :process, ^session, :normal}
     end
@@ -700,7 +701,7 @@ defmodule FermixCore.Transcription.DeepgramStreamTest do
         )
 
       assert_receive {:ws_started, _socket, _url, _headers, ^session}
-      ref = Process.monitor(session)
+      ref = WatchedProcess.monitor!(session)
 
       Process.exit(consumer, :kill)
       assert_receive {:DOWN, ^ref, :process, ^session, :normal}

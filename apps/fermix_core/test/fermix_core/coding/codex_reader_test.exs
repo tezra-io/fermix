@@ -14,6 +14,7 @@ defmodule FermixCore.Coding.CodexReaderTest do
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixTestSupport.CodexReaders
   alias FermixTestSupport.SafeRm
+  alias FermixTestSupport.WatchedProcess
 
   # A stand-in CLI starts through the worker's VM, which a busy runner is slow to boot.
   @arrival_ms 30_000
@@ -151,7 +152,7 @@ defmodule FermixCore.Coding.CodexReaderTest do
   test "a reader whose registry is gone still ends its app-server", ctx do
     assert {:ok, _} = read(ctx, "a")
     reader = one_reader(ctx)
-    ref = Process.monitor(reader)
+    ref = WatchedProcess.monitor!(reader)
     :ok = stop_supervised(ctx.opts[:active])
     :ok = DynamicSupervisor.terminate_child(ctx.opts[:readers], reader)
     assert_receive {:DOWN, ^ref, :process, ^reader, :shutdown}, @arrival_ms
