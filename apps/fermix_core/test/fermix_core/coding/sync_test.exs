@@ -7,6 +7,7 @@ defmodule FermixCore.Coding.SyncTest do
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodeNotices
+  alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
 
   setup do
@@ -269,6 +270,26 @@ defmodule FermixCore.Coding.SyncTest do
   test "a list change between two watches is answered at once by the next", ctx do
     watch = watching(ctx, 0)
     assert {:ok, %{signals: [%{kind: "index"}], index_rev: 1}} = Task.await(watch, 10_000)
+    refute_received {:waiting, _}
+  end
+
+  # A turn that ends while the home is between two watches, or away, leaves its
+  # result and another state of its session. Told only the result, the home
+  # would hold the new revision and its apps' rows would show the turn at work.
+  test "a list change is told beside the changes the home has yet to take in", ctx do
+    root = SafeRm.make_tmp_dir!("code-sync-folder")
+    on_exit(fn -> SafeRm.rm_rf!(root) end)
+    :ok = CodingStore.lose_turn!(ctx.store, "home", root)
+
+    for seen <- [nil, 1] do
+      assert {:ok, answer} = Task.await(watching(ctx, seen), 10_000)
+      assert %{events: [%{kind: "result"} | _], signals: [%{kind: "index"}]} = answer
+      # Once told, it is not told again with the next page.
+      assert answer.index_rev > 1
+      assert {:ok, next} = Task.await(watching(ctx, answer.index_rev), 10_000)
+      assert %{events: [_ | _], signals: []} = next
+    end
+
     refute_received {:waiting, _}
   end
 end

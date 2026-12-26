@@ -128,19 +128,22 @@ defmodule FermixCore.Coding.Executor.Sync do
   # This is the isolated M97 invocation process, never an owner or
   # GenServer. Register before reading the journal and the list's revision
   # to cover the gap: a list change since the home's last answer (`seen`)
-  # is answered at once, and the revision read here, before any wait, goes
-  # back, so a change whose signal comes after this answer is the next's.
+  # is answered at once, beside whatever the journal holds, and the revision
+  # read here, before any wait, goes back, so a change whose signal comes
+  # after this answer is the next's.
   defp page_or_wait(s, cursor, seen) do
     with {:ok, rev} <- index_rev(s) do
-      case journal(s, {:pending, s.home}) do
-        {:ok, []} when rev != seen ->
-          answer(s, [%{kind: "index"}], rev)
+      moved = if rev == seen, do: [], else: [%{kind: "index"}]
 
-        {:ok, []} ->
+      case journal(s, {:pending, s.home}) do
+        {:ok, []} when moved == [] ->
           wait_answer(s, cursor, rev)
 
+        {:ok, []} ->
+          answer(s, moved, rev)
+
         {:ok, [%{seq: first} | _] = events} when first <= cursor + 1 ->
-          told(s, events, [], rev)
+          told(s, events, moved, rev)
 
         {:ok, _} ->
           {:error, :change_gap}
