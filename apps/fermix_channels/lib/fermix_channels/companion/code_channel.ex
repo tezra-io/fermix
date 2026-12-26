@@ -184,7 +184,7 @@ defmodule FermixChannels.Companion.CodeChannel do
   defp task(code, state, msg) do
     scope = owing(code, msg)
     task = Task.Supervisor.async_nolink(state.task_supervisor, fn -> Service.call(scope, msg) end)
-    info = Map.take(msg, ~w(type executor_id task_id request_id binding_revision before))
+    info = Map.take(msg, ~w(type executor_id task_id request_id binding_revision before cursor))
     {:cont, put_in(state.code.pending[task.ref], info)}
   end
 
@@ -247,7 +247,7 @@ defmodule FermixChannels.Companion.CodeChannel do
         {:coding_tail, host, task, stream, :ended},
         %{code: %{scope: %{stream: stream}}} = state
       ),
-      do: changed(state, host, task, :tail_ended)
+      do: status(state, host, task, :tail_ended)
 
   def handle_info({:coding_tail, _, _, _, _}, state), do: {:noreply, state}
 
@@ -255,13 +255,13 @@ defmodule FermixChannels.Companion.CodeChannel do
     do: progressed(state, host, task, seq)
 
   def handle_info({:coding_activity, host, task, status}, state),
-    do: changed(state, host, task, status)
+    do: status(state, host, task, status)
 
   def handle_info({:coding_index, host}, %{code: code} = state) do
     cond do
       not permitted?(state, host) -> {:noreply, state}
-      Map.has_key?(code.watches, host) -> wake(state, host)
-      true -> emit(state, %{type: "coding_changed", executor_id: host})
+      Map.has_key?(code.watches, host) -> signalled(state, host)
+      true -> changed(state, host, %{})
     end
   end
 
@@ -275,9 +275,11 @@ defmodule FermixChannels.Companion.CodeChannel do
   end
 
   def handle_info({:coding_refresh, host}, %{code: code} = state) do
-    if Map.has_key?(code.watches, host) and permitted?(state, host),
-      do: resync(state, host),
-      else: {:noreply, state}
+    cond do
+      not permitted?(state, host) -> {:noreply, state}
+      Map.has_key?(code.watches, host) -> resync(outrun(state, host), host)
+      true -> {:noreply, outrun(state, host)}
+    end
   end
 
   def handle_info(:coding_revoked, state), do: {:stop, :normal, state}
@@ -289,6 +291,8 @@ defmodule FermixChannels.Companion.CodeChannel do
     finish(state, request, result)
   end
 
+  # A place that moved meanwhile answers another read of the app's own: what
+  # this one is for is in that answer or in the read after it (`outrun/2`).
   defp finish(state, %{rows_for: host, from: from}, result) do
     case state.code.watches[host] do
       %{cursor: ^from} = watch -> deliver_rows(state, host, watch, result)
@@ -303,11 +307,17 @@ defmodule FermixChannels.Companion.CodeChannel do
     id = request["request_id"]
 
     with {:ok, view} <- result, :ok <- answerable(state, request) do
-      emit(track(state, request, view), %{type: "coding_result", request_id: id, result: view})
+      state
+      |> track(request, view)
+      |> emit(%{type: "coding_result", request_id: id, result: view})
+      |> again(request)
     else
       {:error, reason} -> emit(state, Protocol.error(id, reason))
     end
   end
+
+  defp again({:noreply, state}, %{"executor_id" => host, late: true}), do: wake(state, host)
+  defp again(reply, _), do: reply
 
   defp answerable(state, request) do
     if state.move_in_progress.() == :none,
@@ -342,13 +352,20 @@ defmodule FermixChannels.Companion.CodeChannel do
     look(put_in(state.code.inboxes[host], inbox), host)
   end
 
+  # The app's place in a list is its first page's, whatever pages follow.
+  defp track(state, %{"type" => "coding_list", "cursor" => _, "executor_id" => host}, _)
+       when is_map_key(state.code.watches, host),
+       do: state
+
+  # An answer with no news leaves the place, and the read under way from it.
   defp track(state, %{"type" => type, "executor_id" => host, "binding_revision" => binding}, view)
        when type in ["coding_list", "coding_changes"] do
     cursor = view["change_cursor"]
     rev = view["revision"]
     previous = state.code.watches[host]
 
-    if is_binary(cursor) and (is_nil(previous) or previous.rev <= rev) do
+    if is_binary(cursor) and
+         (is_nil(previous) or (previous.rev <= rev and previous.cursor != cursor)) do
       put_in(state.code.watches[host], %{
         binding: binding,
         cursor: cursor,
@@ -365,6 +382,25 @@ defmodule FermixChannels.Companion.CodeChannel do
 
   defp permitted?(state, host),
     do: state.move_in_progress.() == :none and Service.permitted?(state.code.scope, host)
+
+  defp signalled(state, host), do: state |> outrun(host) |> wake(host)
+
+  # A change may be newer than an answer to the app's own read of the list that
+  # is still to come, the first one too: the list is read again after it. Where
+  # access changed, that read finds the answer's place void, and the app is told
+  # to list again.
+  defp outrun(state, host) do
+    update_in(state.code.pending, fn pending ->
+      Map.new(pending, fn
+        {ref, %{"type" => type, "executor_id" => ^host} = request}
+        when type in ["coding_list", "coding_changes"] ->
+          {ref, Map.put(request, :late, true)}
+
+        entry ->
+          entry
+      end)
+    end)
+  end
 
   # An observer holds one cursor and at most one read per executor. A busy
   # app gets an explicit resync instead of queuing one task per file event.
@@ -640,13 +676,14 @@ defmodule FermixChannels.Companion.CodeChannel do
     end
   end
 
-  defp changed(state, host, task, status) do
-    if permitted?(state, host) do
-      said = Protocol.changed_status(status)
-      frame = %{type: "coding_changed", executor_id: host, task_id: task, status: said}
-      with {:noreply, next} <- emit(state, frame), do: wake(next, host)
-    else
-      {:noreply, state}
-    end
+  defp status(state, host, task, status) do
+    if permitted?(state, host),
+      do: changed(state, host, %{task_id: task, status: Protocol.changed_status(status)}),
+      else: {:noreply, state}
+  end
+
+  defp changed(state, host, what) do
+    frame = Map.merge(%{type: "coding_changed", executor_id: host}, what)
+    with {:noreply, next} <- emit(state, frame), do: signalled(next, host)
   end
 end

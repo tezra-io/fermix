@@ -1302,6 +1302,156 @@ defmodule FermixChannels.Companion.CodeChannelTest do
              )
   end
 
+  # A connected app whose list no one has read yet, and a source to add rows to.
+  defp unread(ctx) do
+    assert %{"targets" => [target], "action_window" => window} = hello(ctx)
+    host = target["executor_id"]
+    base = %{coding_v: 2, executor_id: host, binding_revision: target["binding_revision"]}
+    grant = %{type: "coding_continue", request_id: "r1", expected_rev: 0, action_window: window}
+    continue(ctx, Map.merge(base, grant))
+    assert_receive {:observed, %{vendor: "codex"} = source}
+    [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
+    scope = :sys.get_state(connection).code.scope
+    %{base: base, host: host, source: source, connection: connection, scope: scope}
+  end
+
+  defp listed(ctx, app, fields \\ %{}) do
+    ask = app.base |> Map.merge(%{type: "coding_list", request_id: "list"}) |> Map.merge(fields)
+    assert %{"type" => "coding_result", "result" => page} = send_request(ctx, ask)
+    page
+  end
+
+  # A read of the app's own that is made now and answered when `answer/2` says.
+  defp asked(app, fields) do
+    ask = app.base |> Map.merge(fields) |> Map.put(:request_id, "own")
+    ask = ask |> Jason.encode!() |> Jason.decode!()
+    {:ok, page} = Service.call(app.scope, ask)
+    own = make_ref()
+    :sys.replace_state(app.connection, &put_in(&1, [:code, :pending, own], ask))
+    {own, page}
+  end
+
+  defp line!(ctx) do
+    assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+    line
+  end
+
+  defp answer(ctx, app, {own, page}) do
+    send(app.connection, {own, {:ok, page}})
+    assert %{"request_id" => "own", "result" => shown} = frame!(ctx)
+    shown
+  end
+
+  defp signalled(app), do: signalled(app, {:coding_index, app.host})
+  defp signalled(app, event), do: :ok = Activity.announce(app.scope, event)
+  defp watch(app), do: :sys.get_state(app.connection).code.watches[app.host]
+
+  test "a change signalled while the app's own read is on its way still comes", ctx do
+    app = unread(ctx)
+    start = listed(ctx, app)["change_cursor"]
+    added(ctx, app.source, "first")
+    own = asked(app, %{type: "coding_changes", cursor: start})
+    added(ctx, app.source, "second")
+    :ok = :sys.suspend(ctx.store)
+    signalled(app)
+    assert %{busy: true} = watch(app)
+    assert %{"change_cursor" => next, "rows" => [%{"title" => "first"}]} = answer(ctx, app, own)
+    :ok = :sys.resume(ctx.store)
+
+    assert %{"type" => "coding_rows", "from_cursor" => ^next, "rows" => [%{"title" => "second"}]} =
+             frame!(ctx)
+
+    # The read the signal began, from the place the app has left, tells it nothing.
+    added(ctx, app.source, "third")
+    signalled(app)
+    assert %{"type" => "coding_rows", "rows" => [%{"title" => "third"}]} = frame!(ctx)
+  end
+
+  test "a change signalled while the app's first list is on its way follows it", ctx do
+    app = unread(ctx)
+    own = asked(app, %{type: "coding_list"})
+    added(ctx, app.source, "first")
+    signalled(app)
+    assert %{"type" => "coding_changed", "executor_id" => _} = said = frame!(ctx)
+    refute Map.has_key?(said, "status")
+    assert %{"change_cursor" => next, "rows" => []} = answer(ctx, app, own)
+
+    assert %{"type" => "coding_rows", "from_cursor" => ^next, "rows" => [%{"title" => "first"}]} =
+             frame!(ctx)
+  end
+
+  # Both of the app's reads were made before the change its turn's end tells of.
+  test "a turn that ends while two reads of the app's own are on their way is in a frame after them",
+       ctx do
+    app = unread(ctx)
+    both = for _ <- 1..2, do: asked(app, %{type: "coding_list"})
+    added(ctx, app.source, "first")
+    signalled(app, {:coding_activity, app.host, "t1", :completed})
+    assert %{"task_id" => "t1", "status" => "completed"} = changed!(line!(ctx))
+    :ok = :sys.suspend(ctx.store)
+    for own <- both, do: assert(%{"rows" => []} = answer(ctx, app, own))
+    :ok = :sys.resume(ctx.store)
+    assert %{"type" => "coding_rows", "rows" => [%{"title" => "first"}]} = frame!(ctx)
+  end
+
+  test "access that changes while the app's first list is on its way has it read again", ctx do
+    app = unread(ctx)
+    added(ctx, app.source, "first")
+    own = asked(app, %{type: "coding_list"})
+    grant = {:catalog, {:grant, app.source, "checkout", 1}}
+    assert {:ok, :approved} = MachineStore.operation(grant, server: ctx.store)
+    signalled(app, {:coding_refresh, app.host})
+    assert %{"rows" => [%{"allowed_actions" => _}]} = answer(ctx, app, own)
+    assert %{"resync" => true} = changed!(line!(ctx))
+    assert [%{"title" => "first"}] = listed(ctx, app)["rows"]
+  end
+
+  test "an own read with no news does not end the reads a signal waits for", ctx do
+    app = unread(ctx)
+    start = listed(ctx, app)["change_cursor"]
+    own = asked(app, %{type: "coding_changes", cursor: start})
+    added(ctx, app.source, "first")
+    :ok = :sys.suspend(ctx.store)
+    for _ <- 1..2, do: signalled(app)
+    assert %{busy: true, dirty: true} = watch(app)
+    assert %{"change_cursor" => ^start, "rows" => []} = answer(ctx, app, own)
+    assert %{busy: true, dirty: true} = watch(app)
+    :ok = :sys.resume(ctx.store)
+    assert %{"from_cursor" => ^start, "change_cursor" => next, "rows" => [_]} = frame!(ctx)
+    assert %{"type" => "coding_rows", "from_cursor" => ^next, "rows" => []} = frame!(ctx)
+  end
+
+  test "a later page of the list leaves the app's place where its first page put it", ctx do
+    app = unread(ctx)
+    for name <- ["first", "second"], do: added(ctx, app.source, name)
+    first = listed(ctx, app, %{limit: 1})
+    added(ctx, app.source, "third")
+    later = listed(ctx, app, %{limit: 1, cursor: first["next_cursor"]})
+    start = first["change_cursor"]
+    assert later["change_cursor"] != start
+    signalled(app)
+
+    assert %{"type" => "coding_rows", "from_cursor" => ^start, "rows" => [%{"title" => "third"}]} =
+             frame!(ctx)
+  end
+
+  defp added(ctx, source, name) do
+    row = %{
+      native_id: "native_#{name}",
+      folder_id: "checkout",
+      root: ctx.home,
+      cwd: ctx.home,
+      updated_at: 100,
+      source: "cli",
+      agent: "codex",
+      title: name,
+      holder: "external"
+    }
+
+    assert {:ok, 1} =
+             MachineStore.operation({:catalog, {:delta, source, [row]}}, server: ctx.store)
+  end
+
   @tag slow: true
   test "an answer from a slow check is withheld after revocation", ctx do
     %{"targets" => [target], "action_window" => window} = hello(ctx)

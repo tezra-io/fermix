@@ -2578,6 +2578,15 @@ takes effect; the turn's outcome, `completed`, `failed`, `stopped` or
 connection's tail ended. With `status` `progress` it also carries `seq`,
 the newest position of the session's live view.
 
+Every status but `progress` is followed by `coding_rows` on a connection that
+has read that computer's list (`coding_list` or `coding_changes`), so ask for
+no row then: only for what *List changes* names. Statuses close together can
+share one frame, and one with no row, as after `tail_ended`, can end at the
+cursor it starts at. A change that comes while such a read is unanswered, the
+first of a connection too, is in its reply or in a frame before or after it.
+Where the reply's own `revision`, the one beside `rows`, is lower than that of
+a frame already applied, the frame's rows stand.
+
 `pending`, in the `coding_live` and `coding_open` replies, holds the
 session's waiting cards, the oldest first, each a whole card
 (`coding_decision_card` in coding.schema.json). Keep that order, so a new
