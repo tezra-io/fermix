@@ -2023,7 +2023,9 @@ Callers are channel voice notes, meetings and live dictation. A live stream
 (`open_live/2`) is a path of its own beside `open_stream/2`: it also sends words
 that are not settled yet, which `LiveText` composes, and only a backend that
 declares `live?` has one (`OpenAILive`; `XAIStream` and `DeepgramStream` with
-interim results; `local` has none). Dictation's backend is
+interim results; `local` has none). One whose backend declares `waits?`
+(`OpenAILive`) can be opened ahead of the words and wait for them. Dictation's
+backend is
 `dictation_backend`, or voice notes' while that is unset
 (`Registry.dictation_backend/1`).
 
@@ -2718,7 +2720,11 @@ Current channels:
   while `Companion.Dictation`, a process of its own per dictation, holds the
   sound the provider has not taken (30 seconds at most) and composes the text,
   and the stream session owns the provider's socket, so the chat never waits
-  for a provider. Sound and words do wait for the connection while it reads or
+  for a provider. A client on protocol 10 can say that a dictation may be near
+  (`dictation_prepare`): the same process is then started with no dictation yet,
+  opens a stream that waits where the provider's can (OpenAI's), judges by the
+  wall clock whether it is still good (`Companion.EarlyStream`), and becomes the
+  dictation at its start. Sound and words do wait for the connection while it reads or
   writes a page of the chat's, which is milliseconds.
 - `Mobile` serves the phone companion on its own Bandit TLS listener (port 4031,
   Noise sessions, a pairing window, APNs push to an iPhone paired earlier and

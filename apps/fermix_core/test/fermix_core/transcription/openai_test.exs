@@ -25,7 +25,13 @@ defmodule FermixCore.Transcription.OpenAITest do
   describe "backend metadata" do
     test "declares its name and capability gate" do
       assert OpenAI.name() == :openai
-      assert OpenAI.capabilities() == %{streaming?: false, local?: false, live?: true}
+
+      assert OpenAI.capabilities() == %{
+               streaming?: false,
+               local?: false,
+               live?: true,
+               waits?: true
+             }
     end
 
     test "configured?/1 reflects whether an api_key credential resolves" do
@@ -45,6 +51,30 @@ defmodule FermixCore.Transcription.OpenAITest do
 
     test "configured?/1 refuses a non-api_key auth mode loudly" do
       assert {:error, {:unsupported_auth_mode, :oauth}} = OpenAI.configured?(auth_mode: :oauth)
+    end
+  end
+
+  # What two connections are compared by: anything that would make another one.
+  describe "live_settings/1" do
+    test "is the same for the same address and key, and another for another of either" do
+      Application.put_env(:fermix_core, :providers, openai: [api_key: "sk-chat"])
+      {:ok, settings} = OpenAI.live_settings([])
+      assert OpenAI.live_settings([]) == {:ok, settings}
+      assert OpenAI.live_settings(api_key: "sk-chat") == {:ok, settings}
+
+      {:ok, other_key} = OpenAI.live_settings(api_key: "sk-other")
+      at = "https://eu.api.openai.com/v1"
+      Application.put_env(:fermix_core, :providers, openai: [api_key: "sk-chat", base_url: at])
+      {:ok, other_address} = OpenAI.live_settings([])
+      assert length(Enum.uniq([settings, other_key, other_address])) == 3
+    end
+
+    test "is a digest, which holds neither, and there is none without a key" do
+      assert {:ok, <<_digest::binary-size(32)>> = settings} =
+               OpenAI.live_settings(api_key: "sk-test")
+
+      refute settings =~ "sk-test"
+      assert OpenAI.live_settings([]) == {:error, :not_configured}
     end
   end
 

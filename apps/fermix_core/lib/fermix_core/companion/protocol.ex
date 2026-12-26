@@ -185,6 +185,14 @@ defmodule FermixCore.Companion.Protocol do
   version 9 placed as the owner's. The window is now {7, 9}: version 9 changes
   no earlier event, and every version a released engine serves stays served.
 
+  Version 10 lets a client say that a dictation may be near, so that its first
+  words need not wait for a connection. `dictation_prepare` asks for the
+  provider's connection ahead of the `dictation_start` that will use it, and
+  `dictation_release` gives it up. Neither has a field, neither is ever
+  answered, and a dictation is the same with them or without. Both are taken
+  only from a connection on version 10 placed as the owner's. The window is now
+  {7, 10}: version 10 changes no earlier event.
+
   Both hellos carry the primary epoch (M75 D14), additive and optional on
   every version: `server_hello.primary_epoch` is the home's, absent only from a
   home that has never booted as the primary, and `client_hello.primary_epoch`
@@ -200,7 +208,7 @@ defmodule FermixCore.Companion.Protocol do
   @engine_roles ~w(primary device)
 
   # Bumped in lockstep with any wire-shape change.
-  @protocol_version 9
+  @protocol_version 10
   # The oldest version still served. It moves up only once no released engine's
   # contract names it (`released_contracts_test.exs`), whatever the newest is.
   @min_supported_version 7
@@ -296,7 +304,7 @@ defmodule FermixCore.Companion.Protocol do
     client_hello msg command cancel history_pull history_search read_state media_fetch
     media_release proposal_answer checklists_pull checklist_pull checklist_edit attach_file
     trips_pull trip_pull trip_edit trip_share dictation_start dictation_audio dictation_finish
-    dictation_cancel
+    dictation_cancel dictation_prepare dictation_release
   )
   @server_events ~w(
     server_hello accepted turn_started text_delta tool_event reasoning text_done turn_error
@@ -322,7 +330,9 @@ defmodule FermixCore.Companion.Protocol do
     "dictation_start" => 9,
     "dictation_audio" => 9,
     "dictation_finish" => 9,
-    "dictation_cancel" => 9
+    "dictation_cancel" => 9,
+    "dictation_prepare" => 10,
+    "dictation_release" => 10
   }
   @server_event_versions %{
     "turn_done" => 2,
@@ -400,7 +410,9 @@ defmodule FermixCore.Companion.Protocol do
     "dictation_start" => ~w(dictation_id),
     "dictation_audio" => ~w(dictation_id audio),
     "dictation_finish" => ~w(dictation_id),
-    "dictation_cancel" => ~w(dictation_id)
+    "dictation_cancel" => ~w(dictation_id),
+    "dictation_prepare" => [],
+    "dictation_release" => []
   }
 
   @server_required %{
@@ -938,6 +950,10 @@ defmodule FermixCore.Companion.Protocol do
   defp validate_client(type, payload)
        when type in ["dictation_start", "dictation_finish", "dictation_cancel"],
        do: pattern(payload, "dictation_id", @dictation_id)
+
+  # Version 10: a dictation may be near, or is no longer. There is no id yet.
+  defp validate_client(type, _payload) when type in ["dictation_prepare", "dictation_release"],
+    do: :ok
 
   defp dictation_audio(%{"audio" => audio}) when is_binary(audio) do
     case Base.decode64(audio) do

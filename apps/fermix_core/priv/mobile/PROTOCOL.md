@@ -2089,7 +2089,7 @@ opens it only when its `hello_ack` says `caps.lists: true`; an older daemon
 says nothing and is sent no `companion_open`.
 
 The channel's first line is the phone's `client_hello`, in the companion
-window (`{7, 9}` today; a phone keeps up with companion versions as the Mac
+window (`{7, 10}` today; a phone keeps up with companion versions as the Mac
 does, and one too old is refused `client_too_old`). On the primary it is an
 ordinary companion connection placed as the owner's, the phone's pairing being
 the proof, in the lists scope: it takes `client_hello`, `checklists_pull`,
@@ -2170,7 +2170,8 @@ version that brought it: the channel then takes
 rules and bounds (`priv/companion/PROTOCOL.md`, *Dictation*). A channel whose
 hello said companion 7 or 8 is refused each of the four
 `error{reason:"unknown_event", event}` and closes, as any event it does not
-take.
+take. From companion 10 it takes `dictation_prepare` and `dictation_release`
+too, by the same rules (*Dictation*, *Before the click*).
 
 It is the one way a phone dictates live, whichever message box is open, and it
 needs no `code` scope. The words are a draft the phone holds: nothing is

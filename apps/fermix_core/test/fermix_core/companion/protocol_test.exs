@@ -4,15 +4,16 @@ defmodule FermixCore.Companion.ProtocolTest do
   alias FermixCore.Companion.Protocol
 
   test "publishes the version window, the line cap and the ordered catalogs" do
-    assert Protocol.protocol_version() == 9
-    assert Protocol.supported_version_range() == {7, 9}
+    assert Protocol.protocol_version() == 10
+    assert Protocol.supported_version_range() == {7, 10}
     assert Protocol.max_line_bytes() == 65_536
 
     assert Protocol.client_events() ==
              ~w(client_hello msg command cancel history_pull history_search read_state
                 media_fetch media_release proposal_answer checklists_pull checklist_pull
                 checklist_edit attach_file trips_pull trip_pull trip_edit trip_share
-                dictation_start dictation_audio dictation_finish dictation_cancel)
+                dictation_start dictation_audio dictation_finish dictation_cancel
+                dictation_prepare dictation_release)
 
     assert Protocol.server_events() ==
              ~w(server_hello accepted turn_started text_delta tool_event reasoning text_done
@@ -73,7 +74,9 @@ defmodule FermixCore.Companion.ProtocolTest do
       "dictation_start" => 9,
       "dictation_audio" => 9,
       "dictation_finish" => 9,
-      "dictation_cancel" => 9
+      "dictation_cancel" => 9,
+      "dictation_prepare" => 10,
+      "dictation_release" => 10
     }
 
     for type <- Protocol.client_events() do
@@ -613,10 +616,24 @@ defmodule FermixCore.Companion.ProtocolTest do
     end
   end
 
-  test "negotiates directionally, versions 7 to 9 all accepted, version 6 too old" do
-    for version <- 7..9, do: assert({:ok, ^version} = Protocol.negotiate(version))
+  # They name no dictation, since there is none yet; and like any event they
+  # may carry a field a later client adds.
+  describe "a dictation that may be near (version 10)" do
+    test "each of its two events needs nothing, and is no phone's" do
+      for type <- ~w(dictation_prepare dictation_release) do
+        assert Protocol.client_event_version(type) == 10
+        refute type in Protocol.shared_client_events()
+        assert {:ok, %{type: ^type, payload: payload}} = decode(%{"type" => type})
+        assert payload == %{}
+        assert :ok = client(type, %{"later" => 1})
+      end
+    end
+  end
+
+  test "negotiates directionally, versions 7 to 10 all accepted, version 6 too old" do
+    for version <- 7..10, do: assert({:ok, ^version} = Protocol.negotiate(version))
     assert {:error, :client_too_old} = Protocol.negotiate(6)
-    assert {:error, :client_too_new} = Protocol.negotiate(10)
+    assert {:error, :client_too_new} = Protocol.negotiate(11)
   end
 
   # M97 §3.4: the window runs both ways. A newer client that still speaks
@@ -624,11 +641,11 @@ defmodule FermixCore.Companion.ProtocolTest do
   # what it still speaks, is refused as before; an older one is never
   # served up, whatever it says.
   test "a newer client that still speaks the daemon's newest is served it" do
-    assert {:ok, 9} = Protocol.negotiate(11, 9)
-    assert {:ok, 9} = Protocol.negotiate(10, 3)
+    assert {:ok, 10} = Protocol.negotiate(12, 10)
+    assert {:ok, 10} = Protocol.negotiate(11, 3)
     assert {:ok, 7} = Protocol.negotiate(7, 7)
-    assert {:error, :client_too_new} = Protocol.negotiate(11, 10)
-    assert {:error, :client_too_new} = Protocol.negotiate(11, nil)
+    assert {:error, :client_too_new} = Protocol.negotiate(12, 11)
+    assert {:error, :client_too_new} = Protocol.negotiate(12, nil)
     assert {:error, :client_too_old} = Protocol.negotiate(6, 6)
   end
 
@@ -650,16 +667,16 @@ defmodule FermixCore.Companion.ProtocolTest do
     assert {:ok, _line} =
              Protocol.encode_server_event("server_hello", %{
                "min_version" => 7,
-               "max_version" => 9,
-               "protocol_version" => 9,
+               "max_version" => 10,
+               "protocol_version" => 10,
                "role" => "primary"
              })
 
     assert {:error, {:invalid_field, "protocol_version"}} =
              Protocol.encode_server_event("server_hello", %{
                "min_version" => 7,
-               "max_version" => 9,
-               "protocol_version" => 8,
+               "max_version" => 10,
+               "protocol_version" => 9,
                "role" => "primary"
              })
   end
@@ -690,7 +707,7 @@ defmodule FermixCore.Companion.ProtocolTest do
              inspect(bad)
     end
 
-    hello = %{"min_version" => 7, "max_version" => 9, "role" => "primary"}
+    hello = %{"min_version" => 7, "max_version" => 10, "role" => "primary"}
 
     assert {:ok, line} =
              Protocol.encode_server_event("server_hello", Map.put(hello, "primary_epoch", 2))
@@ -828,7 +845,7 @@ defmodule FermixCore.Companion.ProtocolTest do
     assert {:ok, line} =
              Protocol.encode_server_event("server_hello", %{
                min_version: 7,
-               max_version: 9,
+               max_version: 10,
                role: "primary"
              })
 
@@ -837,14 +854,14 @@ defmodule FermixCore.Companion.ProtocolTest do
     assert Jason.decode!(line) == %{
              "type" => "server_hello",
              "min_version" => 7,
-             "max_version" => 9,
+             "max_version" => 10,
              "role" => "primary"
            }
 
     assert {:error, {:invalid_field, "version_range"}} =
              Protocol.encode_server_event("server_hello", %{
                min_version: 6,
-               max_version: 9,
+               max_version: 10,
                role: "primary"
              })
   end
@@ -852,7 +869,7 @@ defmodule FermixCore.Companion.ProtocolTest do
   # M75: the engine names its role on every hello, so a desktop app never
   # compares a device-role engine's epoch against the primary's.
   test "server_hello names the engine's role, primary or device" do
-    hello = %{"min_version" => 7, "max_version" => 9}
+    hello = %{"min_version" => 7, "max_version" => 10}
 
     for role <- ~w(primary device) do
       assert {:ok, line} =
@@ -1173,7 +1190,7 @@ defmodule FermixCore.Companion.ProtocolTest do
     end
 
     test "server_hello may carry the command palette and the inbox, each in its own shape" do
-      hello = %{"min_version" => 7, "max_version" => 9, "role" => "primary"}
+      hello = %{"min_version" => 7, "max_version" => 10, "role" => "primary"}
       command = %{"name" => "new", "aliases" => ["clear"], "description" => "Start afresh."}
       offer = %{"dir" => "/Users/me/.fermix/companion/inbox", "max_bytes" => 20_971_520}
       full = Map.merge(hello, %{"commands" => [command], "attachments" => offer})

@@ -33,8 +33,9 @@ the owner's files (version 7): `attach_file` and `attach_status` hand the
 daemon a file by path on the same machine, where the phone's `attach_begin`,
 `attach_chunk` and `attach_end` stream its bytes; both land in the same media
 store, and the `msg` that names them is the shared one. Live dictation
-(version 9) is this wire's alone too: a phone has it over the channel that
-carries its lists (the mobile protocol's *Dictation on a phone*).
+(version 9), and the connection it can have opened ahead of time (version 10),
+are this wire's alone too: a phone has them over the channel that carries its
+lists (the mobile protocol's *Dictation on a phone*).
 
 ## Transport
 
@@ -380,6 +381,23 @@ refused with `error: unknown_event` and closed, and is never sent one.
 Every version 8 event, field and rule holds unchanged on version 9, and the
 window is {7, 9}: versions 7 and 8 are served as before.
 
+### Version 10: a dictation that starts at once
+
+The first words of a dictation wait for the daemon to connect to its provider.
+Version 10 lets a client have that connection opened before the owner clicks.
+It adds two client events, `dictation_prepare {}` and `dictation_release {}`
+(see *Dictation*, *Before the click*), and no server event: neither is ever
+answered.
+
+Both name version 10 as their `x-since-version`. The daemon takes them only
+from a connection on version 10 placed as the owner's, a phone's list channel
+among them, and never from a connection in the Code scope. A version 7, 8 or 9
+connection that sends one is refused with `error: unknown_event` and closed.
+
+Every version 9 event, field and rule holds unchanged on version 10, and the
+window is {7, 10}: versions 7 to 9 are served as before. A client that never
+sends either dictates as it did on version 9.
+
 ## Handshake state machine
 
 The connection opens with a **mandatory, one-shot handshake**, exactly as the
@@ -506,6 +524,8 @@ in a fixed order:
 | `dictation_audio` | `dictation_id`, `audio` | Version 9. The next sound: base64 of PCM16 little-endian mono at 16 kHz, 2 to 32,000 bytes decoded, whole samples. Never answered; ignored for a dictation that is not running. Owner's connection only; see *Dictation*. |
 | `dictation_finish` | `dictation_id` | Version 9. There is no more sound: the last words follow, then `dictation_ended`. Owner's connection only; see *Dictation*. |
 | `dictation_cancel` | `dictation_id` | Version 9. Stop now. Never answered: nothing more is sent for this id. Owner's connection only; see *Dictation*. |
+| `dictation_prepare` | — | Version 10. A dictation may be near: have the provider's connection ready for it. Never answered; ignored while a dictation runs. Owner's connection only; see *Dictation*. |
+| `dictation_release` | — | Version 10. None is near any more: close what `dictation_prepare` had opened. Never answered; a dictation that runs goes on. Owner's connection only; see *Dictation*. |
 
 `profile_id` is `main`, the one profile; any other is refused with
 `error: unsupported_profile`, and the connection stays open.
@@ -1688,6 +1708,35 @@ daemon -> companion:  dictation_ended  { dictation_id: "d1", reason: "done" }
   set up, not that it has answered: the daemon connects to it after that, and
   holds the sound that arrives meanwhile. So a client records from the click
   and sends as it goes.
+- **Before the click.** Version 10. `dictation_prepare` says a dictation may be
+  near, as when the app comes to the front, and the daemon connects to the
+  provider then; the next `dictation_start` on this connection takes what it
+  finds open, or still being opened, and its words come sooner by the time
+  that takes. Nothing else about the dictation differs: its silence, its ten
+  minutes and its events are the same, and count from the start. Until the
+  start no sound goes to the provider and none is asked of the client; all it
+  is sent is what the connection is for.
+  - Only OpenAI's connection can wait. With another provider chosen, or no key,
+    a `dictation_prepare` does nothing, and the start connects as it always
+    did.
+  - The daemon keeps the connection for five minutes after the last
+    `dictation_prepare`, so a client that still wants it says so again before
+    that, every four minutes or so. It lets it go at `dictation_release`, when
+    the client's own connection ends, and at 45 minutes of age.
+  - It opens one again only at the next `dictation_prepare`, whatever ended the
+    last: too old, lost, or used by a dictation. So a client sends it again
+    after `dictation_ended`; one sent while a dictation runs is ignored.
+  - A connection is taken only if it was opened with the provider, address and
+    key now chosen, and answered within the last 20 seconds by the clock on the
+    wall, so none is taken that a sleeping computer lost. Otherwise the start
+    connects afresh, and the client need not know.
+  - So a choice or a key that changes is noticed at the next
+    `dictation_prepare` or at the start, not at the moment it changes: the
+    connection made with the old one may stand until then, with no sound sent
+    on it.
+  - There is at most one on each client connection, and nothing says whether it
+    is there: a `dictation_prepare` that fails is the daemon's to log, and what
+    is wrong is said by the dictation, if one starts.
 - **The choice.** It is **Dictate with** in the Dictation section of Voice
   settings: a provider of dictation's own, or the same as Voice notes, which
   is what it is until somebody chooses. A provider's key is asked for in the

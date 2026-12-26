@@ -33,6 +33,7 @@ defmodule FermixCore.Transcription.WsSocket do
   | `{:transcription_ws, socket, {:frame, {:text, payload}}}` | a text frame arrived |
   | `{:transcription_ws, socket, {:frame, {:binary, payload}}}` | a binary frame arrived (neither vendor sends these; sessions count them as malformed) |
   | `{:transcription_ws, socket, {:sent, bytes}}` | queued audio reached the wire: a binary frame, or the text frame of `send_audio_text/3` (control frames are not acked) |
+  | `{:transcription_ws, socket, :pong}` | the vendor answered a `ping/1`, or sent a pong of its own |
   | `{:transcription_ws, socket, {:disconnect, status}}` | the connection dropped; the socket stops right after |
 
   The `:sent` acknowledgement is what bounds this process's mailbox. Sends are
@@ -116,6 +117,10 @@ defmodule FermixCore.Transcription.WsSocket do
       when is_pid(socket) and is_binary(payload) and is_integer(bytes) and bytes > 0,
       do: WebSockex.cast(socket, {:send_audio_text, payload, bytes})
 
+  @doc "Asks the vendor for a sign of life. Its answer reaches the parent as `:pong`."
+  @spec ping(pid()) :: :ok
+  def ping(socket) when is_pid(socket), do: WebSockex.cast(socket, {:send_frame, :ping})
+
   @doc "Closes the connection. The socket then stops and the session sees its `:DOWN`."
   @spec close(pid()) :: :ok
   def close(socket) when is_pid(socket), do: WebSockex.cast(socket, :close)
@@ -127,6 +132,12 @@ defmodule FermixCore.Transcription.WsSocket do
   end
 
   def handle_frame(_frame, state), do: {:ok, state}
+
+  @impl true
+  def handle_pong(_pong, state) do
+    send(state.parent, {:transcription_ws, self(), :pong})
+    {:ok, state}
+  end
 
   @impl true
   def handle_cast({:send_frame, {:binary, payload}}, state) do

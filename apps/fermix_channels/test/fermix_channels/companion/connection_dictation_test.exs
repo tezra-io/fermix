@@ -1,6 +1,7 @@
 defmodule FermixChannels.Companion.ConnectionDictationTest do
   @moduledoc """
-  Live dictation, companion protocol 9, end to end over a real 0600 Unix
+  Live dictation, companion protocol 9, and the connection a client can have
+  opened ahead of one, protocol 10, end to end over a real 0600 Unix
   socket: the connection, the dictation's own process and the real stream
   session, with a scripted vendor at the far end. The owner's connection
   dictates, one at a time, and so does a phone's list channel, and no other
@@ -218,7 +219,113 @@ defmodule FermixChannels.Companion.ConnectionDictationTest do
     end
   end
 
+  # What the process that awaits a dictation does with its connection to the
+  # provider is `EarlyDictationTest`'s.
+  describe "a dictation that may be near" do
+    test "finds its provider connected, and the client is told nothing until it starts", ctx do
+      client = hello(ctx, 10)
+      send_line(client, prepare())
+      line = VendorSocket.accept()
+      assert_nothing_said(client)
+      assert %{dictation: nil, dictated?: false} = :sys.get_state(connection(ctx))
+
+      assert_started(client, "d1")
+      send_line(client, audio("d1"))
+      vendor(line, "delta", "Tell Ana")
+      assert recv(client) == text("d1", "Tell Ana")
+      send_line(client, %{"type" => "dictation_finish", "dictation_id" => "d1"})
+      await_commit(line)
+      vendor(line, "completed", "Tell Anna.")
+      assert recv(client) == text("d1", "Tell Anna.")
+      assert %{"type" => "dictation_ended", "reason" => "done"} = recv(client)
+      refute_received {:vendor_dial, _session, _ref, _url, _headers}
+
+      # That one is used up. The next has to be asked for.
+      send_line(client, prepare())
+      _line = VendorSocket.accept()
+      assert_started(client, "d2")
+    end
+
+    test "is awaited by one process a connection, however often it is said", ctx do
+      client = hello(ctx, 10)
+      send_line(client, prepare())
+      line = VendorSocket.accept()
+      %{awaiting_dictation: awaiting} = :sys.get_state(connection(ctx))
+      for _again <- 1..3, do: send_line(client, prepare())
+      assert_nothing_said(client)
+
+      assert %{awaiting_dictation: ^awaiting} = :sys.get_state(connection(ctx))
+      assert %{session: session, opening: nil} = :sys.get_state(awaiting.pid)
+      assert session == line.session
+    end
+
+    test "and then no longer is, lets the connection go, and starts as it always did", ctx do
+      client = hello(ctx, 10)
+      # There is nothing to let go yet.
+      send_line(client, release())
+      send_line(client, prepare())
+      line = VendorSocket.accept()
+      stream = Process.monitor(line.session)
+      send_line(client, release())
+      assert_receive {:DOWN, ^stream, :process, _session, _reason}, @arrival_ms
+      assert_nothing_said(client)
+      _line = dictate(client, "d1")
+    end
+
+    test "changes nothing of one that runs", ctx do
+      client = hello(ctx, 10)
+      line = dictate(client, "d1")
+      for event <- [prepare(), release()], do: send_line(client, event)
+      assert_nothing_said(client)
+      assert %{awaiting_dictation: nil} = :sys.get_state(connection(ctx))
+      vendor(line, "delta", "still here")
+      assert recv(client) == text("d1", "still here")
+    end
+
+    test "starts all the same when the process that awaited it crashed", ctx do
+      client = hello(ctx, 10)
+      send_line(client, prepare())
+      _line = VendorSocket.accept()
+      %{awaiting_dictation: %{pid: awaiting}} = :sys.get_state(connection(ctx))
+      gone = Process.monitor(awaiting)
+      Process.exit(awaiting, :kill)
+      assert_receive {:DOWN, ^gone, :process, _pid, _reason}, @arrival_ms
+      assert_nothing_said(client)
+      _line = dictate(client, "d1")
+    end
+
+    test "is over with its connection, and so is the provider's", ctx do
+      client = hello(ctx, 10)
+      send_line(client, prepare())
+      line = VendorSocket.accept()
+      %{awaiting_dictation: %{pid: awaiting}} = :sys.get_state(connection(ctx))
+      monitors = for pid <- [awaiting, line.session], do: Process.monitor(pid)
+      :ok = :gen_tcp.close(client)
+      for ref <- monitors, do: assert_receive({:DOWN, ^ref, :process, _pid, _reason}, @arrival_ms)
+    end
+  end
+
   describe "who may dictate" do
+    test "one older than version 10 is refused what it brought, wherever it is", ctx do
+      for scope <- [[], [scope: :lists, made_via: "phone"]] do
+        restart_endpoint(ctx, scope)
+
+        for version <- [7, 8, 9],
+            event <- [prepare(), release()],
+            do: assert_refused(hello(ctx, version), event)
+      end
+    end
+
+    test "a phone's list channel can have its dictation made ready, from version 10", ctx do
+      restart_endpoint(ctx, scope: :lists, made_via: "phone")
+      client = hello(ctx, 10)
+      send_line(client, prepare())
+      line = VendorSocket.accept()
+      assert_started(client, "d1")
+      vendor(line, "delta", "Tell Ana")
+      assert recv(client) == text("d1", "Tell Ana")
+    end
+
     test "an older client is refused every event of it", ctx do
       for version <- [7, 8], event <- [start("d1") | strays("d1")] do
         assert_refused(hello(ctx, version), event)
@@ -229,6 +336,7 @@ defmodule FermixChannels.Companion.ConnectionDictationTest do
       for scope <- [[], [scope: :lists, made_via: "phone"]] do
         restart_endpoint(ctx, [daemon_os_pid: ParentProcess.os_pid()] ++ scope)
         for event <- [start("d1") | strays("d1")], do: assert_refused(hello(ctx), event)
+        for event <- [prepare(), release()], do: assert_refused(hello(ctx, 10), event)
       end
     end
 
@@ -255,7 +363,9 @@ defmodule FermixChannels.Companion.ConnectionDictationTest do
     test "an engine in the device role ends it with the sentence that refuses a write", ctx do
       role = %{role: :device, primary: "aws i-0f3b1c"}
       restart_endpoint(ctx, request_opts: [engine_role: role])
-      client = hello(ctx)
+      client = hello(ctx, 10)
+      # Never answered, so not refused either.
+      for event <- [prepare(), release()], do: send_line(client, event)
       for event <- [start("d1") | strays("d1")], do: send_line(client, event)
 
       assert recv(client) == %{
@@ -267,6 +377,7 @@ defmodule FermixChannels.Companion.ConnectionDictationTest do
 
       send_line(client, start("d2"))
       assert %{"type" => "dictation_ended", "dictation_id" => "d2"} = recv(client)
+      assert %{awaiting_dictation: nil} = :sys.get_state(connection(ctx))
       refute_received {:vendor_dial, _session, _ref, _url, _headers}
     end
   end
@@ -380,6 +491,11 @@ defmodule FermixChannels.Companion.ConnectionDictationTest do
 
   # A dictation under way, its provider connected.
   defp dictate(client, id) do
+    assert_started(client, id)
+    VendorSocket.accept()
+  end
+
+  defp assert_started(client, id) do
     send_line(client, start(id))
 
     assert recv(client) == %{
@@ -387,11 +503,11 @@ defmodule FermixChannels.Companion.ConnectionDictationTest do
              "dictation_id" => id,
              "provider" => "OpenAI"
            }
-
-    VendorSocket.accept()
   end
 
   defp start(id), do: %{"type" => "dictation_start", "dictation_id" => id}
+  defp prepare, do: %{"type" => "dictation_prepare"}
+  defp release, do: %{"type" => "dictation_release"}
   defp audio(id), do: %{"type" => "dictation_audio", "dictation_id" => id, "audio" => @second}
 
   defp strays(id) do

@@ -55,6 +55,26 @@ defmodule FermixCore.Transcription.StreamSession do
   would be words missing with nobody told: a vendor too slow for its buffer
   ends the stream with `{:audio_backlog, bytes}`.
 
+  ## A stream that waits
+
+  A live session on a backend that declares `waits?`, opened with `wait?: true`,
+  is connected and has sent its vendor nothing but what the connection is for. It
+  waits for `begin/1`, and is an ordinary live stream from then on: its time
+  counts from there. Until then it takes no audio, and:
+
+    * it asks the vendor for a sign of life every 15 seconds, and sends the
+      consumer `{:transcript_stream_alive, session}` for each one it gets. With
+      none within 5 seconds of asking it fails as `:unanswered`;
+    * any other failure is the same message as ever,
+      `{:transcript_stream_error, session, reason}`;
+    * `release/1` ends it without a word;
+    * it cost nothing anybody asked for, so it ends without a provider call in
+      the trace, whatever ended it.
+
+  How long one may wait, and whether it may still be used, is the consumer's to
+  say. A clock that a sleeping computer stops says nothing about a connection, so
+  that consumer goes by the clock on the wall.
+
   ## Lifecycle
 
   Sessions are started unlinked (`GenServer.start/3`): a session is
@@ -76,8 +96,9 @@ defmodule FermixCore.Transcription.StreamSession do
   by its code for it and never by its words —
   `{:sidecar_exit, status}`,
   `{:sidecar_error, code, message}` — the local sidecar reported a terminal
-  `error` frame of its own — and `{:ws_start_failed, reason}`. `failure/1` says
-  which of six kinds a hosted stream's reason is.
+  `error` frame of its own — `:unanswered` — a stream that waits lost its
+  vendor — and `{:ws_start_failed, reason}`. `failure/1` says which of six kinds
+  a hosted stream's reason is.
   """
 
   # A stop is a local shutdown of an already-connected session: generous enough
@@ -118,12 +139,24 @@ defmodule FermixCore.Transcription.StreamSession do
   def failure({:drain_interrupted, _status}), do: :lost
   def failure({:timeout, _name, _ms}), do: :lost
   def failure({:audio_backlog, _bytes}), do: :lost
+  def failure(:unanswered), do: :lost
   def failure(_reason), do: :failed
 
   @doc "Push a chunk of s16le/16k/mono PCM. Any byte count; async; never blocks the caller."
   @spec push_pcm(session(), binary()) :: :ok
   def push_pcm(session, pcm) when is_pid(session) and is_binary(pcm),
     do: GenServer.cast(session, {:push_pcm, pcm})
+
+  @doc "What a stream that waits was opened for starts now. Async; audio may follow at once."
+  @spec begin(session()) :: :ok
+  def begin(session) when is_pid(session), do: GenServer.cast(session, :begin)
+
+  @doc """
+  A stream that waits is not wanted any more. It is gone, sending nothing. Async,
+  unlike `stop/1`; it may be called for one that is gone already.
+  """
+  @spec release(session()) :: :ok
+  def release(session) when is_pid(session), do: GenServer.cast(session, :release)
 
   @doc """
   No more audio. The session flushes, emits its remaining segments, sends the

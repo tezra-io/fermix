@@ -69,3 +69,6 @@
 {"type":"dictation_audio","dictation_id":"d-mac-1","audio":"AAAAAgAEAAIAAAD+APwA/g=="}
 {"type":"dictation_finish","dictation_id":"d-mac-1"}
 {"type":"dictation_cancel","dictation_id":"d-mac-2"}
+{"type":"client_hello","protocol_version":10}
+{"type":"dictation_prepare"}
+{"type":"dictation_release"}

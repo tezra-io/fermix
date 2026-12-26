@@ -21,13 +21,23 @@ defmodule FermixCore.Transcription.Backend do
   still being spoken. `FermixCore.Transcription.open_live/2` reads it, and a
   backend that cannot is refused there, never wrapped: text that arrives an
   utterance at a time is not live.
+
+  `waits?` is a fourth, which only a backend that is so states: whether a live
+  session can be opened before anybody speaks and wait for them, as
+  `FermixCore.Transcription.StreamSession` describes under a stream that waits.
   """
 
   @typedoc """
   What a backend can do: whether it speaks streaming, whether it runs
-  on-device, and whether it can send words as they are spoken.
+  on-device, whether it can send words as they are spoken, and whether a session
+  that will can be opened ahead of them.
   """
-  @type capabilities :: %{streaming?: boolean(), local?: boolean(), live?: boolean()}
+  @type capabilities :: %{
+          required(:streaming?) => boolean(),
+          required(:local?) => boolean(),
+          required(:live?) => boolean(),
+          optional(:waits?) => boolean()
+        }
 
   @callback name() :: atom()
   @callback configured?(opts :: keyword()) :: :ok | {:error, term()}
@@ -47,10 +57,19 @@ defmodule FermixCore.Transcription.Backend do
   Live entrypoint (required only when `capabilities().live?`): a session of the
   same contract as `open_stream/2`'s, which also sends words before they are
   settled (`final?: false`). The model is the backend's own for live use where
-  it has one, whatever model voice notes use.
+  it has one, whatever model voice notes use. A backend whose
+  `capabilities().waits?` is true takes `wait?: true` in `opts`: the session
+  waits for `FermixCore.Transcription.StreamSession.begin/1`.
   """
   @callback open_live(consumer :: pid(), opts :: keyword()) ::
               {:ok, pid()} | {:error, term()}
 
-  @optional_callbacks open_stream: 2, open_live: 2
+  @doc """
+  What `open_live/2` would connect with now, its address and its key, as a digest
+  (required only when `capabilities().waits?`). Two that are equal are the same
+  connection; neither says what is in it.
+  """
+  @callback live_settings(opts :: keyword()) :: {:ok, binary()} | {:error, term()}
+
+  @optional_callbacks open_stream: 2, open_live: 2, live_settings: 1
 end

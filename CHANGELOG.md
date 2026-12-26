@@ -21,10 +21,13 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the rest while anything still moves, for up to two minutes, and says so when
   it has to give up. A paired phone whose app can do it dictates live the same
   way. The clip Code records on Linux and on a phone goes to the same provider.
+  With OpenAI the first words need not wait for a connection: an app that asks
+  for it has the engine connect while the app is in front, and keep that
+  connection open until it is not. No sound is taken or sent before you start.
   What you say and what is written stay out of the logs and the traces. Voice
   notes and meetings keep their models and what they cost. It is companion
-  protocol 9 and needs an app that speaks it; apps on 7 and 8 are served as
-  before.
+  protocol 9, and 10 for the connection made ahead of time, and needs an app
+  that speaks it; apps on 7 and 8 are served as before.
 - **Keep every trace.** A new switch, **Keep every trace**, under Settings >
   Memory > Traces in the Mac and Linux apps (`fermix settings set traces
   trace_retention_keep_all=true` on an install with no app, or

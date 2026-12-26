@@ -113,6 +113,18 @@ defmodule FermixCore.Transcription.LiveStreamTest do
       end
     end
 
+    test "only OpenAI says a stream of its can wait for its words, and can say with what" do
+      waits = for {name, module} <- Registry.backends(), module.capabilities()[:waits?], do: name
+      assert waits == [:openai]
+
+      choose(openai_api_key: "a-key", deepgram_api_key: "a-key", xai_api_key: "a-key")
+      assert {:ok, {OpenAI, _digest}} = Transcription.live_settings(OpenAI, [])
+      for module <- [Deepgram, XAI], do: assert(Transcription.live_settings(module, []) == :none)
+
+      choose([])
+      assert Transcription.live_settings(OpenAI, []) == :none
+    end
+
     test "the chosen one is named once it is set up" do
       choose(backend: "deepgram", deepgram_api_key: "a-key")
       assert Transcription.live_backend() == {:ok, {:deepgram, Deepgram}}

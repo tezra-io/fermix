@@ -381,7 +381,11 @@ call for the whole stream (`FermixCore.Transcription.open_live/2`), with agent
 holds: provider, status and timing are kept, all content is withheld, and a
 failure is a safe category. A dictation somebody cancelled is the error
 `:consumer_down`, and no line is logged for it. The log names the provider, why
-it ended and the provider's code for an error when it gave one, never a word.
+it ended and the provider's code for an error when it gave one, never a word. A
+stream opened ahead of a dictation (`wait?: true`) is no provider call until the
+dictation begins: its timing counts from there, and one that ended unused has no
+event at all. A failure to open one ahead of time is one log line when it starts
+and one when it works again, not a call.
 
 Both are headless single provider calls with no bookends, like the
 computer-history summarizer: the provider span creates the session and the

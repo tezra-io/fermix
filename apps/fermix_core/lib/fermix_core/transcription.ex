@@ -129,6 +129,23 @@ defmodule FermixCore.Transcription do
   end
 
   @doc """
+  What a live stream on `module` would be opened with now, as something to
+  compare: the same means the same provider, address and key, none of which it
+  shows. `:none` when `module` does not declare `waits?`, or has no key, so there
+  is nothing to open ahead of time. `opts` are those of `open_live/2`, which
+  opens a stream that waits when they hold `wait?: true`.
+  """
+  @spec live_settings(module(), keyword()) :: {:ok, {module(), binary()}} | :none
+  def live_settings(module, opts) when is_atom(module) and is_list(opts) do
+    with %{waits?: true} <- module.capabilities(),
+         {:ok, digest} <- module.live_settings(opts) do
+      {:ok, {module, digest}}
+    else
+      _cannot_wait_or_no_key -> :none
+    end
+  end
+
+  @doc """
   Resolves the configured active backend as `{name_atom, module}`, or a loud error
   when the `backend` setting is unknown/missing. Exposed for the ingress
   provenance record and (later) `fermix doctor`.

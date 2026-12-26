@@ -25,6 +25,7 @@ defmodule FermixTestSupport.VendorSocket do
 
     defdelegate start(opts), to: VendorSocket
     defdelegate send_text(socket, payload), to: VendorSocket
+    defdelegate ping(socket), to: VendorSocket
     defdelegate close(socket), to: VendorSocket
     def send_binary(socket, payload), do: VendorSocket.heard(socket, {:audio, payload})
 
@@ -76,6 +77,13 @@ defmodule FermixTestSupport.VendorSocket do
     :ok
   end
 
+  @doc "The vendor answers a ping, which it was sent as `:ping` (`next_heard/1`)."
+  @spec pongs(line()) :: :ok
+  def pongs(%{session: session, socket: socket}) do
+    send(session, {:transcription_ws, socket, :pong})
+    :ok
+  end
+
   @doc "The connection ends with `status`."
   @spec hangs_up(line(), term()) :: :ok
   def hangs_up(%{session: session, socket: socket}, status) do
@@ -84,7 +92,7 @@ defmodule FermixTestSupport.VendorSocket do
   end
 
   @doc "The next thing the vendor was sent on `line`."
-  @spec next_heard(line()) :: {:audio | :audio_text | :text, binary()} | :closed
+  @spec next_heard(line()) :: {:audio | :audio_text | :text, binary()} | :ping | :closed
   def next_heard(%{socket: socket}) do
     receive do
       {:vendor_heard, ^socket, what} -> what
@@ -124,6 +132,9 @@ defmodule FermixTestSupport.VendorSocket do
 
   @spec send_text(pid(), String.t()) :: :ok
   def send_text(socket, payload), do: heard(socket, {:text, payload})
+
+  @spec ping(pid()) :: :ok
+  def ping(socket), do: heard(socket, :ping)
 
   @spec close(pid()) :: :ok
   def close(socket), do: heard(socket, :closed)

@@ -73,6 +73,16 @@ defmodule FermixCore.Transcription.WsSocketTest do
       assert_receive {:transcription_ws, ^socket, {:frame, {:binary, <<1, 2, 3>>}}}
     end
 
+    test "a pong is told to the parent, whether or not it carries anything" do
+      state = %{parent: self()}
+      socket = self()
+
+      for pong <- [:pong, {:pong, "payload"}] do
+        assert {:ok, ^state} = WsSocket.handle_pong(pong, state)
+        assert_receive {:transcription_ws, ^socket, :pong}
+      end
+    end
+
     test "ignores frame kinds neither vendor uses" do
       state = %{parent: self()}
 
@@ -122,6 +132,16 @@ defmodule FermixCore.Transcription.WsSocketTest do
                WsSocket.handle_cast({:send_audio_text, "a-frame", 4_800}, state)
 
       assert_receive {:transcription_ws, ^socket, {:sent, 4_800}}
+    end
+
+    # Nothing of ours is in it, and it is no audio, so nothing counts it.
+    test "a ping goes out as one WebSockex can write" do
+      state = %{parent: self()}
+      :ok = WsSocket.ping(self())
+      assert_received {:"$websockex_cast", ping}
+      assert {:reply, :ping, ^state} = WsSocket.handle_cast(ping, state)
+      assert {:ok, <<_frame::binary>>} = WebSockex.Frame.encode_frame(:ping)
+      refute_received {:transcription_ws, _socket, _payload}
     end
 
     test "close closes the connection" do

@@ -26,6 +26,11 @@ defmodule FermixCore.Transcription.OpenAILive do
   buffer. `FermixCore.Transcription.Deadlines` says when nothing has moved for
   too long, there and after the finish.
 
+  Opened with `wait?: true` it waits for `begin/1`
+  (`FermixCore.Transcription.StreamSession`, under a stream that waits): the
+  connection is made and told what it is for, and nothing else is sent on it but
+  a ping every 15 seconds. OpenAI ends a session after an hour whatever it did.
+
   This is someone's own speech on its way to a message box: neither it nor
   what OpenAI said is in a log line, a trace or a crash report. OpenAI's code
   for an error is not its words, and goes with the reason.
@@ -54,6 +59,10 @@ defmodule FermixCore.Transcription.OpenAILive do
   # 100 ms of 24 kHz audio, the least OpenAI accepts in one commit.
   @min_commit_bytes 4_800
   @max_malformed_frames 5
+  # How often a session that waits asks for a sign of life, and how long it gives
+  # OpenAI to send one.
+  @ping_ms 15_000
+  @pong_ms 5_000
   @transcription "conversation.item.input_audio_transcription."
   # OpenAI's codes for what only the owner of the account can put right
   # (https://developers.openai.com/api/docs/guides/error-codes). A balance or a
@@ -168,7 +177,7 @@ defmodule FermixCore.Transcription.OpenAILive do
     case socket_mod.start(url: url(base_url), headers: headers(api_key), parent: self()) do
       {:ok, socket} ->
         :ok = socket_mod.send_text(socket, session_frame())
-        {:ok, initial_state(consumer, opts, socket_mod, socket)}
+        {:ok, consumer |> initial_state(opts, socket_mod, socket) |> opened(opts)}
 
       {:error, reason} ->
         {:stop, {:ws_start_failed, reason}}
@@ -193,6 +202,11 @@ defmodule FermixCore.Transcription.OpenAILive do
 
   def handle_cast(:finish, state), do: {:noreply, state}
 
+  def handle_cast(:begin, %{phase: :waiting} = state),
+    do: {:noreply, %{calm(state) | phase: :streaming, started_at_ms: now()}}
+
+  def handle_cast(:release, %{phase: :waiting} = state), do: {:stop, :normal, state}
+
   @impl true
   def handle_call(:stop, _from, state) do
     terminal(state, {:error, :aborted})
@@ -211,6 +225,19 @@ defmodule FermixCore.Transcription.OpenAILive do
 
   def handle_info({:transcription_ws, socket, {:disconnect, status}}, %{socket: socket} = state),
     do: disconnected(state, status)
+
+  def handle_info({:transcription_ws, socket, :pong}, %{socket: socket, phase: :waiting} = s) do
+    send(s.consumer, {:transcript_stream_alive, self()})
+    {:noreply, expect(s, :ping, @ping_ms)}
+  end
+
+  def handle_info({:ping, token}, %{beat: {token, _timer}} = state) do
+    :ok = state.socket_mod.ping(state.socket)
+    {:noreply, expect(state, :unanswered, @pong_ms)}
+  end
+
+  def handle_info({:unanswered, token}, %{beat: {token, _timer}} = state),
+    do: fail(state, :unanswered)
 
   # No consumer send (it is the process that just died), and the terminal span
   # still goes out: only the trace can say what the stream cost.
@@ -252,9 +279,30 @@ defmodule FermixCore.Transcription.OpenAILive do
       phase: :streaming,
       malformed: 0,
       segments: 0,
-      started_at_ms: System.monotonic_time(:millisecond),
-      deadlines: %Deadlines{}
+      started_at_ms: now(),
+      deadlines: %Deadlines{},
+      # While it waits: the next ping, or the end of the wait for its answer.
+      beat: nil
     }
+  end
+
+  defp opened(state, opts) do
+    if Keyword.get(opts, :wait?, false),
+      do: expect(%{state | phase: :waiting}, :ping, @ping_ms),
+      else: state
+  end
+
+  # One timer, and only the last one armed counts: each has a token of its own.
+  defp expect(state, what, ms) do
+    token = make_ref()
+    %{calm(state) | beat: {token, Process.send_after(self(), {what, token}, ms)}}
+  end
+
+  defp calm(%{beat: nil} = state), do: state
+
+  defp calm(%{beat: {_token, timer}} = state) do
+    Process.cancel_timer(timer)
+    %{state | beat: nil}
   end
 
   # Audio dropped here would be words nobody was told are missing.
@@ -353,7 +401,9 @@ defmodule FermixCore.Transcription.OpenAILive do
 
   defp disconnected(state, status), do: cut(state, status)
 
-  defp cut(%{phase: :streaming} = state, status), do: fail(state, {:reconnect_exhausted, status})
+  defp cut(%{phase: phase} = state, status) when phase in [:waiting, :streaming],
+    do: fail(state, {:reconnect_exhausted, status})
+
   defp cut(state, status), do: fail(state, {:drain_interrupted, status})
 
   defp closed(state) do
@@ -379,11 +429,16 @@ defmodule FermixCore.Transcription.OpenAILive do
     reason
   end
 
+  # Nobody has dictated anything on one that waits.
+  defp terminal(%{phase: :waiting} = state, _result), do: close_socket(state)
+
   defp terminal(state, result) do
-    duration_ms = System.monotonic_time(:millisecond) - state.started_at_ms
+    duration_ms = now() - state.started_at_ms
     Support.emit_stream_call(@provider, @model, state.opts, result, duration_ms)
     close_socket(state)
   end
 
   defp close_socket(state), do: state.socket_mod.close(state.socket)
+
+  defp now, do: System.monotonic_time(:millisecond)
 end

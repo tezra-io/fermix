@@ -138,8 +138,9 @@ defmodule FermixChannels.Companion.Connection do
   lists scope (`scope: :lists`): it takes `client_hello`, `checklists_pull`,
   `checklist_pull` and `checklist_edit`, on version 8 the trips' four
   (`trips_pull`, `trip_pull`, `trip_edit` and `trip_share`, M89 §06) and on
-  version 9 dictation's four (below), and refuses every other client event as
-  `unknown_event`, closing, as an event newer than its version is refused.
+  version 9 dictation's four, with version 10's two (below), and refuses every
+  other client event as `unknown_event`, closing, as an event newer than its
+  version is refused.
   It joins no timeline: it registers under `{:lists, profile}`, which only the
   list notifier reaches, never under the profile its turns' rows, read state
   and streams go to; no waiting approval or proposal follows its hello and it
@@ -187,6 +188,14 @@ defmodule FermixChannels.Companion.Connection do
   id that does not run. A cancelled dictation is forgotten at once: what it
   had already sent here is dropped unread. One that crashed is ended `failed`.
   `:dictation_opts` are `Dictation.start/2`'s.
+
+  On version 10 a client can say that a dictation may be near
+  (`dictation_prepare`) or no longer is (`dictation_release`), refused where the
+  four are. The first starts the dictation's process with no dictation in it, at
+  most one a connection, and the next `dictation_start` is given to that one;
+  what it does meanwhile is its own (`Companion.Dictation`, before the
+  dictation), and it tells this process nothing. Neither is ever answered, and
+  both are nothing while a dictation runs, or on an engine in the device role.
 
   Nothing of it needs the chat but the hello, so a client may keep a
   connection for dictation alone. An engine in the device role has no provider
@@ -338,6 +347,8 @@ defmodule FermixChannels.Companion.Connection do
       # The dictation that runs (moduledoc): its id, process and monitor.
       dictation_opts: Keyword.get(opts, :dictation_opts, []),
       dictation: nil,
+      # The process that has none yet and awaits one: it and its monitor.
+      awaiting_dictation: nil,
       dictated?: false,
       # The Always On watch a version 6 connection subscribes to.
       status_watch: Keyword.get(opts, :status_watch, StatusWatch),
@@ -449,6 +460,13 @@ defmodule FermixChannels.Companion.Connection do
     write_event(event, %{state | dictation: nil})
   end
 
+  # It had no dictation, so there is no end to write. The next one starts afresh.
+  def handle_info(
+        {:DOWN, ref, :process, _pid, _reason},
+        %{awaiting_dictation: %{ref: ref}} = state
+      ),
+      do: {:noreply, %{state | awaiting_dictation: nil}}
+
   def handle_info({:companion_request_failed, client_msg_id, reason}, state),
     do: write_request_error(while_moving(reason, state), client_msg_id, state)
 
@@ -554,7 +572,9 @@ defmodule FermixChannels.Companion.Connection do
 
   defp attachments_admitted?(_event, _state), do: true
 
-  @dictation_events ~w(dictation_start dictation_audio dictation_finish dictation_cancel)
+  @ahead_events ~w(dictation_prepare dictation_release)
+  @dictation_events ~w(dictation_start dictation_audio dictation_finish dictation_cancel) ++
+                      @ahead_events
 
   # Only the owner's connection dictates (moduledoc).
   defp dictation_admitted?(type, state),
@@ -578,7 +598,7 @@ defmodule FermixChannels.Companion.Connection do
   # itself before it claims anything.
   @store_events ~w(cancel read_state proposal_answer checklist_edit attach_file history_pull
                    history_search checklists_pull checklist_pull trips_pull trip_pull trip_edit
-                   trip_share dictation_start)
+                   trip_share dictation_start dictation_prepare)
 
   # A device-role engine runs a retired copy of a moved home (M75) and opens
   # no database and asks no provider: every event that would is refused by
@@ -618,6 +638,9 @@ defmodule FermixChannels.Companion.Connection do
   # A dictation always has an end, and this is it.
   defp refuse_write(%{type: "dictation_start", payload: %{"dictation_id" => id}}, refusal, state),
     do: end_dictation(id, refusal, state)
+
+  # Never answered, and there is nothing to connect to from here.
+  defp refuse_write(%{type: "dictation_prepare"}, _refusal, state), do: {:cont, state}
 
   defp refuse_write(_event, refusal, state) do
     case while_moving(refusal, state) do
@@ -1141,10 +1164,12 @@ defmodule FermixChannels.Companion.Connection do
   # Dictation (moduledoc): the sound goes on to the dictation's own process,
   # and what it sends back is written here.
   defp dictation("dictation_start", %{"dictation_id" => id}, %{dictation: nil} = state) do
-    {:ok, pid} = Dictation.start(id, state.dictation_opts)
-    running = %{id: id, pid: pid, ref: Process.monitor(pid)}
-    {:cont, %{state | dictation: running, dictated?: true}}
+    running = Map.put(dictation_process(id, state), :id, id)
+    {:cont, %{state | dictation: running, awaiting_dictation: nil, dictated?: true}}
   end
+
+  defp dictation(type, _payload, state) when type in @ahead_events,
+    do: {:cont, ahead(type, state)}
 
   defp dictation(type, %{"dictation_id" => id} = payload, %{dictation: %{id: id}} = state),
     do: {:cont, dictate(type, payload, state)}
@@ -1153,6 +1178,35 @@ defmodule FermixChannels.Companion.Connection do
     do: end_dictation(id, :busy, state)
 
   defp dictation(_type, _not_running, state), do: {:cont, state}
+
+  # The one that awaits it, or one of its own.
+  defp dictation_process(id, %{awaiting_dictation: nil} = state) do
+    {:ok, pid} = Dictation.start(id, state.dictation_opts)
+    %{pid: pid, ref: Process.monitor(pid)}
+  end
+
+  defp dictation_process(id, %{awaiting_dictation: awaiting}) do
+    :ok = Dictation.begin(awaiting.pid, id)
+    awaiting
+  end
+
+  defp ahead("dictation_prepare", %{dictation: nil, awaiting_dictation: nil} = state) do
+    {:ok, pid} = Dictation.prepare(state.dictation_opts)
+    %{state | awaiting_dictation: %{pid: pid, ref: Process.monitor(pid)}}
+  end
+
+  # One runs, or none was asked for ahead of time.
+  defp ahead(_type, %{awaiting_dictation: nil} = state), do: state
+
+  defp ahead("dictation_prepare", state) do
+    :ok = Dictation.prepare_again(state.awaiting_dictation.pid)
+    state
+  end
+
+  defp ahead("dictation_release", state) do
+    :ok = Dictation.release(state.awaiting_dictation.pid)
+    state
+  end
 
   defp dictate("dictation_start", _again, state), do: state
 

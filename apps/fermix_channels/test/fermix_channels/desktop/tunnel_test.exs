@@ -403,7 +403,7 @@ defmodule FermixChannels.Desktop.TunnelTest do
       client = connect(ctx.socket)
       send_line(client, %{"type" => "client_hello", "protocol_version" => 7})
 
-      assert %{"type" => "server_hello", "role" => "primary", "max_version" => 9} = recv(client)
+      assert %{"type" => "server_hello", "role" => "primary", "max_version" => 10} = recv(client)
       assert recv(client) == %{"type" => "home_status_changed"}
 
       # Read once when the tunnel joined, once more for the primary's own

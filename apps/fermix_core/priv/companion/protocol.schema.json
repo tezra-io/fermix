@@ -3,8 +3,8 @@
   "$id": "https://fermix.sh/companion/protocol.schema.json",
   "title": "Fermix companion chat socket protocol",
   "description": "Newline-delimited JSON wire contract between the Fermix daemon and a native companion's chat. Source of truth: FermixCore.Companion.Protocol. See PROTOCOL.md.",
-  "x-protocol-version": 9,
-  "x-supported-version-range": { "min": 7, "max": 9 },
+  "x-protocol-version": 10,
+  "x-supported-version-range": { "min": 7, "max": 10 },
   "x-max-line-bytes": 65536,
   "x-media-budget-bytes": 536870912,
   "x-media-release-grace-s": 60,
@@ -36,7 +36,9 @@
             "dictation_start",
             "dictation_audio",
             "dictation_finish",
-            "dictation_cancel"
+            "dictation_cancel",
+            "dictation_prepare",
+            "dictation_release"
           ]
         }
       },
@@ -128,6 +130,14 @@
         {
           "if": { "required": ["type"], "properties": { "type": { "const": "dictation_cancel" } } },
           "then": { "$ref": "#/$defs/dictation_cancel" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "dictation_prepare" } } },
+          "then": { "$ref": "#/$defs/dictation_prepare" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "dictation_release" } } },
+          "then": { "$ref": "#/$defs/dictation_release" }
         }
       ]
     },
@@ -609,6 +619,24 @@
       "properties": {
         "type": { "const": "dictation_cancel" },
         "dictation_id": { "type": "string", "pattern": "^[0-9A-Za-z_-]{1,64}$" }
+      }
+    },
+    "dictation_prepare": {
+      "type": "object",
+      "description": "Version 10. A dictation may be near: the provider's connection is opened now, or kept if one waits already, so that the next dictation_start finds it open. No sound goes over it before that start. Nothing is opened for a provider whose connection cannot wait. Kept five minutes after the last one. Never answered; ignored while a dictation runs. Taken only from a connection on version 10 placed as the owner's.",
+      "x-since-version": 10,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "dictation_prepare" }
+      }
+    },
+    "dictation_release": {
+      "type": "object",
+      "description": "Version 10. No dictation is near any more: the connection opened by dictation_prepare is closed. A dictation that runs goes on. Never answered. Taken only from a connection on version 10 placed as the owner's.",
+      "x-since-version": 10,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "dictation_release" }
       }
     },
     "server_hello": {

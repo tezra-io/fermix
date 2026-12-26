@@ -350,6 +350,140 @@ defmodule FermixCore.Transcription.OpenAILiveTest do
     assert_receive {:DOWN, ^ref, :process, ^session, :normal}, @arrival_ms
   end
 
+  # Its timers are fired by the messages they would send, never waited for.
+  describe "a stream that waits" do
+    @call [:fermix, :provider, :call]
+
+    defp waiting(id \\ "live_dictation_openai_waits") do
+      TelemetryCapture.attach([@call], session_id: id)
+      {line, setup} = open(wait?: true, session_id: id)
+      assert setup["type"] == "session.update"
+      line
+    end
+
+    # The deadline that is running now: what it says, and how long it was given.
+    defp beat(line) do
+      %{beat: {token, timer}} = :sys.get_state(line.session)
+      {token, Process.read_timer(timer)}
+    end
+
+    defp pinged(line) do
+      {token, _left} = beat(line)
+      send(line.session, {:ping, token})
+      assert VendorSocket.next_heard(line) == :ping
+    end
+
+    defp alive(line) do
+      session = line.session
+      assert_receive {:transcript_stream_alive, ^session}, @arrival_ms
+    end
+
+    defp gone(line, told \\ :nothing) do
+      session = line.session
+      ref = Process.monitor(session)
+      assert_receive {:DOWN, ^ref, :process, ^session, _reason}, @arrival_ms
+      assert VendorSocket.next_heard(line) == :closed
+
+      if told == :nothing,
+        do: refute_received({:transcript_stream_error, ^session, _reason}),
+        else: assert_received({:transcript_stream_error, ^session, ^told})
+
+      refute_received {:transcript_stream_closed, ^session, _summary}
+      refute_received {:telemetry, @call, _measurements, _metadata}
+    end
+
+    test "asks every 15 seconds for a sign of life, and tells its consumer of each" do
+      line = waiting()
+
+      for _round <- 1..2 do
+        {_token, left} = beat(line)
+        assert left in 10_001..15_000
+        pinged(line)
+        {_token, left} = beat(line)
+        assert left <= 5_000
+        VendorSocket.pongs(line)
+        alive(line)
+      end
+    end
+
+    test "with no answer it fails as that, and there was no call to trace" do
+      line = waiting()
+      pinged(line)
+      {token, _left} = beat(line)
+      send(line.session, {:unanswered, token})
+      gone(line, :unanswered)
+      assert StreamSession.failure(:unanswered) == :lost
+    end
+
+    test "a deadline that was overtaken is nothing" do
+      line = waiting()
+      {ping, _left} = beat(line)
+      pinged(line)
+      {unanswered, _left} = beat(line)
+      VendorSocket.pongs(line)
+      alive(line)
+      send(line.session, {:ping, ping})
+      send(line.session, {:unanswered, unanswered})
+      {_token, left} = beat(line)
+      assert left > 5_000
+      refute_received {:vendor_heard, _socket, _what}
+    end
+
+    test "whatever else ends it is told as ever, and there was no call to trace" do
+      line = waiting()
+      VendorSocket.says(line, %{type: "error", error: %{code: "invalid_api_key"}})
+      gone(line, {:refused, "invalid_api_key"})
+
+      line = waiting()
+      VendorSocket.hangs_up(line, %{reason: {:remote, :closed}})
+      gone(line, {:reconnect_exhausted, %{reason: {:remote, :closed}}})
+    end
+
+    test "one that is not wanted any more is gone without a word" do
+      line = waiting()
+      :ok = StreamSession.release(line.session)
+      gone(line)
+
+      line = waiting()
+      :ok = StreamSession.stop(line.session)
+      gone(line)
+    end
+
+    test "once it begins it is any live stream, and its time counts from there" do
+      id = "live_dictation_openai_begun"
+      line = waiting(id)
+      {token, _left} = beat(line)
+      an_hour = 3_600_000
+      :sys.replace_state(line.session, &%{&1 | started_at_ms: &1.started_at_ms - an_hour})
+
+      :ok = StreamSession.begin(line.session)
+      StreamSession.push_pcm(line.session, @second)
+      # It asks for no more signs of life.
+      send(line.session, {:ping, token})
+      VendorSocket.pongs(line)
+      StreamSession.finish(line.session)
+      assert byte_size(audio_until_commit(line)) == 48_000
+
+      VendorSocket.says(line, %{
+        type: @event <> "completed",
+        item_id: "i",
+        transcript: "Tell Anna."
+      })
+
+      assert %Segment{text: "Tell Anna.", final?: true} = words(line)
+      session = line.session
+      assert_receive {:transcript_stream_closed, ^session, _summary}, @arrival_ms
+      refute_received {:transcript_stream_alive, ^session}
+      assert_receive {:telemetry, @call, measured, %{session_id: ^id}}, @arrival_ms
+      assert measured.duration_ms < an_hour
+    end
+
+    test "one that was not told to wait never asks" do
+      {line, _setup} = open()
+      assert %{phase: :streaming, beat: nil} = :sys.get_state(line.session)
+    end
+  end
+
   describe "what is private" do
     test "no word and no error of the vendor's is in a log line or the trace" do
       telemetry = Application.get_env(:fermix_core, :telemetry)

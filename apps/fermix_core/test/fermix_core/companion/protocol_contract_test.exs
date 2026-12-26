@@ -57,6 +57,8 @@ defmodule FermixCore.Companion.ProtocolContractTest do
     dictation_start dictation_audio dictation_finish dictation_cancel
   )
   @version_9_server_events ~w(dictation_started dictation_text dictation_ended)
+  # The events version 10 brought: a dictation that may be near.
+  @version_10_client_events ~w(dictation_prepare dictation_release)
   # The fields a stop's place keeps (`Trips.Place`, C32).
   @trip_place_fields ~w(name location address apple_place_id source_url canonical_url categories)
   @trip_town_fields ~w(latitude longitude name radius_meters)
@@ -577,6 +579,30 @@ defmodule FermixCore.Companion.ProtocolContractTest do
     flat = String.replace(protocol, ~r/\s+/, " ")
     assert flat =~ "Every version 8 event, field and rule holds unchanged on version 9"
     assert flat =~ "window is {7, 9}"
+  end
+
+  # Version 10: this wire's alone too, two events with no field and no answer.
+  test "the connection opened ahead of a dictation is version 10's, with goldens", %{
+    schema: schema,
+    protocol: protocol
+  } do
+    client = jsonl(@client_fixtures)
+
+    for type <- @version_10_client_events do
+      assert Protocol.client_event_version(type) == 10, "#{type} is not a version 10 event"
+      assert schema["$defs"][type]["x-since-version"] == 10
+      assert schema["$defs"][type]["required"] == ["type"]
+      refute type in Protocol.shared_client_events()
+      assert %{"type" => type} in client
+    end
+
+    assert %{"type" => "client_hello", "protocol_version" => 10} in client
+
+    assert protocol =~ "### Version 10: a dictation that starts at once"
+    flat = String.replace(protocol, ~r/\s+/, " ")
+    assert flat =~ "Every version 9 event, field and rule holds unchanged on version 10"
+    assert flat =~ "window is {7, 10}"
+    assert flat =~ "Until the start no sound goes to the provider and none is asked of the client"
   end
 
   # The schema names every field of the card the engine builds, and bounds the
