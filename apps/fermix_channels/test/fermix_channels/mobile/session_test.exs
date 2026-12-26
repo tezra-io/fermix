@@ -4,6 +4,7 @@ defmodule FermixChannels.Mobile.SessionTest do
   # pin only what any carrier relies on.
   use ExUnit.Case, async: true
 
+  alias FermixChannels.Mobile.DeviceRegistry
   alias FermixChannels.Mobile.Identity
   alias FermixChannels.Mobile.Protocol
   alias FermixChannels.Mobile.Session
@@ -463,6 +464,80 @@ defmodule FermixChannels.Mobile.SessionTest do
   # The rail carries the home's computers, which have no other carrier, so it
   # may run while the phone channel, or its reach from anywhere, is off
   # (`Mobile.Served`). It then serves a computer and no phone.
+  describe "the line a phone's session leaves as it ends" do
+    setup do
+      # The suite logs warnings and up; this line is info.
+      Logger.put_module_level(Session, :info)
+      on_exit(fn -> Logger.delete_module_level(Session) end)
+
+      clock = start_supervised!({Agent, fn -> 1_000 end})
+      %{clock: clock, now: fn -> Agent.get(clock, & &1) end}
+    end
+
+    test "says how it came, how long until its hello and why it ended, and no address", ctx do
+      id = "phone-#{System.unique_integer([:positive])}"
+      registry = start_supervised!({DeviceRegistry, name: nil})
+
+      state =
+        hello_state(
+          primary_epoch: 3,
+          clock: ctx.now,
+          device_registry: registry,
+          authenticated_device: %{device_id: id},
+          update_device: fn :store, ^id, _attrs -> {:ok, %{device_id: id}} end,
+          attach_socket: fn ^registry, ^id, _pid, _opts -> :ok end
+        )
+
+      Agent.update(ctx.clock, &(&1 + 240))
+
+      assert {:push, _ack, ready} =
+               Session.handle_frame(hello_frame(%{"device_id" => id}), state)
+
+      Agent.update(ctx.clock, &(&1 + 60_000))
+      line = ended_line(id, {:error, {:decrypt_failed, "what the phone sent"}}, ready)
+
+      assert line =~
+               "phone session ended: device #{id} over WebSocket, hello after 240 ms, " <>
+                 "open 60240 ms, reason decrypt_failed"
+
+      refute line =~ "10.0.0.7"
+      refute line =~ "what the phone sent"
+    end
+
+    test "says a phone that came over iroh and never said hello did not, without its key", ctx do
+      id = "phone-#{System.unique_integer([:positive])}"
+      endpoint = String.duplicate("ab", 32)
+
+      state =
+        hello_state(
+          clock: ctx.now,
+          peer: {:iroh, endpoint},
+          authenticated_device: %{device_id: id},
+          close_iroh_peer: fn ^endpoint -> :ok end
+        )
+
+      Agent.update(ctx.clock, &(&1 + 10_000))
+      line = ended_line(id, :handshake_timeout, state)
+
+      assert line =~
+               "phone session ended: device #{id} over iroh, no hello, " <>
+                 "open 10000 ms, reason handshake_timeout"
+
+      refute line =~ endpoint
+    end
+
+    test "is not written for a computer, nor for a stream that never said whose it is", ctx do
+      id = "computer-#{System.unique_integer([:positive])}"
+      device = %{device_id: id}
+
+      computer = hello_state(clock: ctx.now, peer_kind: :desktop, authenticated_device: device)
+      stranger = hello_state(clock: ctx.now, phase: :prelude, authenticated_device: device)
+
+      assert ended_line(id, :remote, computer) == nil
+      assert ended_line(id, :remote, stranger) == nil
+    end
+  end
+
   describe "a rail that serves no phone" do
     @rail_peer {:iroh, String.duplicate("ab", 32)}
     @route %{
@@ -586,6 +661,16 @@ defmodule FermixChannels.Mobile.SessionTest do
 
   # A paired phone's session at `hello`, with stubbed crypto that passes
   # plaintext through, and its device-store and registry calls reported.
+  # The line of `id`'s own session, whatever else logs meanwhile.
+  defp ended_line(id, reason, state) do
+    log =
+      ExUnit.CaptureLog.capture_log([level: :info], fn ->
+        :ok = Session.terminate(reason, state)
+      end)
+
+    log |> String.split("\n") |> Enum.find(&(&1 =~ id))
+  end
+
   defp hello_state(overrides) do
     test_pid = self()
 

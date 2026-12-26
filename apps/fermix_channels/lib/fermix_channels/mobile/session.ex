@@ -470,7 +470,12 @@ defmodule FermixChannels.Mobile.Session do
     |> Map.put_new(:clock, clock(opts))
     |> Map.put_new(:wall_clock, &DateTime.utc_now/0)
     |> put_default_dependencies()
+    |> mark_opened()
   end
+
+  # The carrier hands a stream over as soon as it is up, so what passes from
+  # here to `ready_ms` is what the phone waited for its hello.
+  defp mark_opened(state), do: Map.merge(state, %{opened_ms: state.clock.(), ready_ms: nil})
 
   @doc "Takes one whole Noise message from the carrier."
   @spec handle_frame(binary(), state()) :: result()
@@ -633,6 +638,7 @@ defmodule FermixChannels.Mobile.Session do
     do: module.terminate(reason, delegated)
 
   def terminate(reason, state) do
+    log_phone_end(reason, state)
     cancel_session_timer(state)
     detach_socket(state)
     cancel_uploads(state)
@@ -640,6 +646,45 @@ defmodule FermixChannels.Mobile.Session do
     record_abandoned_pair(reason, state)
     close_unauthenticated_iroh_peer(state)
   end
+
+  # One line per phone session, so a phone that connects slowly or drops can be
+  # read from the engine's side too. It names no address and no key. A stream
+  # that never said whose it was is no phone's and gets no line.
+  defp log_phone_end(reason, %{opened_ms: opened_ms} = state) do
+    if phone?(state) do
+      Logger.info(
+        "phone session ended: #{ended_phone(state)} #{carried_over(state.peer)}, " <>
+          "#{until_ready(state)}, open #{state.clock.() - opened_ms} ms, " <>
+          "reason #{end_reason(reason)}"
+      )
+    end
+
+    :ok
+  end
+
+  # The session never started (`init/1` refused its options).
+  defp log_phone_end(_reason, _state), do: :ok
+
+  defp ended_phone(%{authenticated_device: device}) when is_map(device),
+    do: "device #{value(device, :device_id)}"
+
+  defp ended_phone(_state), do: "a phone pairing"
+
+  defp carried_over({:iroh, _endpoint_id}), do: "over iroh"
+  defp carried_over(_address), do: "over WebSocket"
+
+  defp until_ready(%{ready_ms: nil}), do: "no hello"
+  defp until_ready(state), do: "hello after #{state.ready_ms - state.opened_ms} ms"
+
+  # A reason may carry what the phone sent, so only its name is logged.
+  defp end_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp end_reason({:error, reason}), do: end_reason(reason)
+  defp end_reason(%name{}), do: inspect(name)
+
+  defp end_reason(reason) when is_tuple(reason) and tuple_size(reason) > 0,
+    do: reason |> elem(0) |> end_reason()
+
+  defp end_reason(_reason), do: "unnamed"
 
   defp put_default_dependencies(state) do
     discovery = state.discovery
@@ -1269,7 +1314,7 @@ defmodule FermixChannels.Mobile.Session do
 
         {:ok,
          state
-         |> Map.merge(%{phase: :ready, device_id: device_id})
+         |> Map.merge(%{phase: :ready, device_id: device_id, ready_ms: state.clock.()})
          |> stop_handshake_deadline()}
 
       {:error, reason} ->
