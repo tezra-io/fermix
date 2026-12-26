@@ -1355,3 +1355,7 @@ did, so nothing in the spec changed.
 on a folder whose own was removed answers the same ID again. It is said of the
 `code` scope alone. The clients here keep to the timeline, the outbox and the
 approvals, so nothing in the spec changed.
+
+`PROTOCOL.md` was read again for one number in *Waiting for the last words*:
+connecting to the provider can add twenty-five seconds to that wait, not ten.
+Nothing in the spec changed.
