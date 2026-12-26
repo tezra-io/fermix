@@ -69,10 +69,15 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
 
     e = TwoEngines.start!(switches: [:coding], coding: linked)
 
+    # The home's own connections, which a watch passes the computer's signals to.
+    home = :"code_home_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: home}, id: :home_registry)
+
     opts =
       [
         epoch: 3,
         repo: repo,
+        registry: home,
         computer_name: "Garden VM",
         always_on?: true,
         computers: fn -> {:ok, [TwoEngines.computer(e)]} end,
