@@ -9,7 +9,7 @@ defmodule FermixChannels.Companion.EarlyStream do
   the last 20 seconds. The stream asks its provider for one every 15 seconds and
   waits 5 for it, so only one whose computer slept, or whose line died a moment
   ago, has none that recent. One that is still being opened counts as alive from
-  when that began.
+  when that began, and from when it is open for that is a sign of life too.
 
   Every time is the operating system's clock (`System.os_time/1`), in
   milliseconds. The clock the runtime's timers go by stands still while a Mac

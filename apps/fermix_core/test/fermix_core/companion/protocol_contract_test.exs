@@ -97,6 +97,19 @@ defmodule FermixCore.Companion.ProtocolContractTest do
     assert schema["x-max-line-bytes"] == Protocol.max_line_bytes()
   end
 
+  # The document states the window in a table of its own.
+  test "the versions PROTOCOL.md's table names are the module's", %{protocol: protocol} do
+    {min, max} = Protocol.supported_version_range()
+
+    for {field, version} <- [
+          {"`protocol_version` (companion declares)", Protocol.protocol_version()},
+          {"daemon `min_version`", min},
+          {"daemon `max_version`", max}
+        ] do
+      assert protocol =~ "| #{field} | `#{version}` |\n"
+    end
+  end
+
   # A client below an event's version is never sent it (M56 §6), so the
   # export names that version where it is not 1, as the module does.
   test "each server event def names the version that brought it", %{schema: schema} do

@@ -100,17 +100,56 @@ defmodule FermixChannels.Companion.EarlyDictationTest do
       refute_received {:vendor_dial, _session, _ref, _url, _headers}
     end
 
-    test "that fails after the start ends the dictation, as any would", ctx do
+    test "that is lost after the start ends the dictation, as any would", ctx do
       {dictation, line} = ready(ctx)
       begin(dictation)
       VendorSocket.hangs_up(line, %{reason: {:remote, :closed}})
       assert %{"reason" => "provider_unreachable"} = ended(dictation)
+      refute_received {:vendor_dial, _session, _ref, _url, _headers}
+    end
 
+    test "that then cannot be made is no loss to the dictation that waits for it", ctx do
       dictation = prepare(ctx)
       {session, ref, _url, _headers} = VendorSocket.dialled()
       begin(dictation)
-      send(session, {ref, {:refuse, %WebSockex.RequestError{code: 401, message: "no"}}})
+      :ok = Dictation.audio(dictation, @second)
+      send(session, {ref, {:refuse, %WebSockex.ConnError{original: :nxdomain}}})
+
+      {session, ref, url, _headers} = VendorSocket.dialled()
+      assert url == @openai
+      :ok = Dictation.audio(dictation, @second)
+      :ok = Dictation.finish(dictation)
+      send(session, {ref, :open})
+      assert_receive {:vendor_open, ^ref, socket}, @arrival_ms
+      line = %{session: session, socket: socket}
+      assert audio_until_commit(line) == 96_000
+      says(line, "completed", "Tell Anna.")
+      assert_text(dictation, "Tell Anna.")
+      assert_done(dictation)
+    end
+
+    test "that then cannot be made is made again once, and that one's failure is the end", ctx do
+      dictation = prepare(ctx)
+      {session, ref, _url, _headers} = VendorSocket.dialled()
+      begin(dictation)
+      send(session, {ref, {:refuse, %WebSockex.ConnError{original: :nxdomain}}})
+      _session = VendorSocket.refuse(%WebSockex.RequestError{code: 401, message: "no"})
       assert %{"reason" => "provider_refused"} = ended(dictation)
+      refute_received {:vendor_dial, _session, _ref, _url, _headers}
+    end
+
+    # Seven seconds is a full line's; the first ping is due fifteen later.
+    test "that took long to make is as good as any from when it is there", ctx do
+      dictation = prepare(ctx)
+      {session, ref, _url, _headers} = VendorSocket.dialled()
+      pass(ctx, 7_000)
+      send(session, {ref, :open})
+      await_session(dictation, session)
+      pass(ctx, 15_000)
+      :ok = Dictation.prepare_again(dictation)
+      begin(dictation)
+      assert %{session: ^session} = :sys.get_state(dictation)
+      refute_dialled(dictation)
     end
 
     test "is kept when it is asked for again, for five minutes from then", ctx do
@@ -473,9 +512,20 @@ defmodule FermixChannels.Companion.EarlyDictationTest do
 
   # The task that connected hands the session over, and is gone when it has.
   defp await_session(dictation, session) do
-    case :sys.get_state(dictation) do
-      %{session: ^session} -> :ok
-      %{opening: opening} when is_reference(opening) -> await_session(dictation, session)
+    await("the session was never handed over", fn ->
+      case :sys.get_state(dictation) do
+        %{session: ^session} -> true
+        %{opening: opening} when is_reference(opening) -> false
+      end
+    end)
+  end
+
+  # Asks until it is so. The bound is on a message that is on its way.
+  defp await(missing, so?, by \\ System.monotonic_time(:millisecond) + @arrival_ms) do
+    cond do
+      so?.() -> :ok
+      System.monotonic_time(:millisecond) > by -> flunk(missing)
+      true -> await(missing, so?, by)
     end
   end
 
@@ -506,7 +556,9 @@ defmodule FermixChannels.Companion.EarlyDictationTest do
 
   # It has heard that the one it had, or was having made, is lost.
   defp await_none(dictation) do
-    if :sys.get_state(dictation).early, do: await_none(dictation)
+    await("it never heard that its connection is lost", fn ->
+      is_nil(:sys.get_state(dictation).early)
+    end)
   end
 
   defp fire(dictation, name, {token, _timer}), do: send(dictation, {:let_go, name, token})

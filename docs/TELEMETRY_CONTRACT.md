@@ -384,8 +384,9 @@ failure is a safe category. A dictation somebody cancelled is the error
 it ended and the provider's code for an error when it gave one, never a word. A
 stream opened ahead of a dictation (`wait?: true`) is no provider call until the
 dictation begins: its timing counts from there, and one that ended unused has no
-event at all. A failure to open one ahead of time is one log line when it starts
-and one when it works again, not a call.
+event at all. The first one that fails is one log line and no call, and the next
+failures on that app connection are none, until a stream works again, which is a
+line too, or a dictation has started.
 
 Both are headless single provider calls with no bookends, like the
 computer-history summarizer: the provider span creates the session and the

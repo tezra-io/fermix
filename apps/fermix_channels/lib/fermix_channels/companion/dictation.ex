@@ -41,11 +41,14 @@ defmodule FermixChannels.Companion.Dictation do
   connection. One that is let go, or lost, is opened again only at the next
   `prepare`: this process stays without one, and a `begin/2` then opens its
   stream as `start/2` does. So does one that finds the early stream unfit
-  (`EarlyStream.fit?/3`), which it lets go. Settings are read at every `prepare`
-  and at the start, and only a digest of them is kept.
+  (`EarlyStream.fit?/3`), which it lets go, and one that took a stream still
+  being opened which then never came: it opens its own, once, and holds the
+  sound meanwhile, so nobody is worse off for having been prepared. Settings are
+  read at every `prepare` and at the start, and only a digest of them is kept.
 
-  The connection is told of none of this. A `prepare` that fails is one line in
-  the log, however often it fails, and one more when a stream works again.
+  The connection is told of none of this. The first stream that fails is one
+  line in the log, and the ones after it none, until one works again, which is
+  a line too, or this process has its dictation.
 
   ## What is bounded
 
@@ -348,6 +351,11 @@ defmodule FermixChannels.Companion.Dictation do
     %{stop_keeping(state) | early: nil, opening: nil, session: nil, session_ref: nil}
   end
 
+  # However long that took, the line is there now, and the first ping is not due
+  # for a while.
+  defp connected(state),
+    do: %{state | early: EarlyStream.alive(state.early, state.now.())}
+
   # The provider has answered, which is more than having been connected to: a
   # key it does not accept is refused inside the connection.
   defp alive(state) do
@@ -392,7 +400,7 @@ defmodule FermixChannels.Companion.Dictation do
 
   defp opened({:ok, session}, state) do
     state = %{state | session: session, session_ref: Process.monitor(session)}
-    {:noreply, if(state.id, do: hand_over(state), else: state)}
+    {:noreply, if(state.id, do: hand_over(state), else: connected(state))}
   end
 
   defp opened({:error, reason}, state), do: stream_failed(state, reason)
@@ -490,6 +498,11 @@ defmodule FermixChannels.Companion.Dictation do
   end
 
   defp stream_failed(%{id: nil} = state, reason), do: {:noreply, early_failed(state, reason)}
+
+  # The dictation had taken a stream that was still being opened, and there is
+  # none. It opens its own, as it would have at the click.
+  defp stream_failed(%{early: %EarlyStream{settings: {module, _digest}}} = state, reason),
+    do: {:noreply, state |> early_failed(reason) |> open(module, [])}
 
   defp stream_failed(state, {:ws_start_failed, :proxy_unsupported_transport}),
     do: over(state, {:proxied, state.provider}, :proxy)

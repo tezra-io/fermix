@@ -78,9 +78,9 @@ client built against any of them connects.
 
 | Field | Value |
 |---|---|
-| `protocol_version` (companion declares) | `9` |
+| `protocol_version` (companion declares) | `10` |
 | daemon `min_version` | `7` |
-| daemon `max_version` | `9` |
+| daemon `max_version` | `10` |
 
 **The window runs both ways** (M97: the server leads). After a move a
 computer's chat is carried to its server, which updates on its own and may
@@ -1729,7 +1729,9 @@ daemon -> companion:  dictation_ended  { dictation_id: "d1", reason: "done" }
   - A connection is taken only if it was opened with the provider, address and
     key now chosen, and answered within the last 20 seconds by the clock on the
     wall, so none is taken that a sleeping computer lost. Otherwise the start
-    connects afresh, and the client need not know.
+    connects afresh, and the client need not know. So does one that took a
+    connection still being opened, if it then cannot be: once, with the sound
+    held meanwhile. A dictation is never worse off for a `dictation_prepare`.
   - So a choice or a key that changes is noticed at the next
     `dictation_prepare` or at the start, not at the moment it changes: the
     connection made with the old one may stand until then, with no sound sent
@@ -1768,9 +1770,10 @@ daemon -> companion:  dictation_ended  { dictation_id: "d1", reason: "done" }
   anything moves. When nothing has for ten seconds, or two minutes after the
   finish whatever moves, it gives up and `dictation_ended` says
   `provider_unreachable`. Both count from when the provider was connected if
-  that is later, which is twenty-five seconds more at most. A client lets the
-  owner stop waiting (`dictation_cancel`; the text it has stands), and gives up
-  by itself no sooner than the daemon does.
+  that is later, which is twenty-five seconds more at most, or fifty when a
+  connection begun before the click could not be made and the dictation makes
+  its own. A client lets the owner stop waiting (`dictation_cancel`; the text it
+  has stands), and gives up by itself no sooner than the daemon does.
 - **The end.** `dictation_ended` is always the last event of a dictation, and
   text already sent stands after any end:
 

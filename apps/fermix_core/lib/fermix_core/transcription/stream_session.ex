@@ -147,13 +147,18 @@ defmodule FermixCore.Transcription.StreamSession do
   def push_pcm(session, pcm) when is_pid(session) and is_binary(pcm),
     do: GenServer.cast(session, {:push_pcm, pcm})
 
-  @doc "What a stream that waits was opened for starts now. Async; audio may follow at once."
+  @doc """
+  What a stream that waits was opened for starts now. Async; audio may follow at
+  once. Only for one opened with `wait?: true`, and once: no other knows it.
+  """
   @spec begin(session()) :: :ok
   def begin(session) when is_pid(session), do: GenServer.cast(session, :begin)
 
   @doc """
   A stream that waits is not wanted any more. It is gone, sending nothing. Async,
-  unlike `stop/1`; it may be called for one that is gone already.
+  unlike `stop/1`; it may be called for one that is gone already. Only for one
+  opened with `wait?: true` that has not begun: any other is ended by `finish/1`
+  or `stop/1`.
   """
   @spec release(session()) :: :ok
   def release(session) when is_pid(session), do: GenServer.cast(session, :release)

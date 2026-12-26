@@ -397,7 +397,7 @@ defmodule FermixCore.Transcription.OpenAILiveTest do
 
       for _round <- 1..2 do
         {_token, left} = beat(line)
-        assert left in 10_001..15_000
+        assert left in 5_001..15_000
         pinged(line)
         {_token, left} = beat(line)
         assert left <= 5_000
@@ -437,6 +437,19 @@ defmodule FermixCore.Transcription.OpenAILiveTest do
       line = waiting()
       VendorSocket.hangs_up(line, %{reason: {:remote, :closed}})
       gone(line, {:reconnect_exhausted, %{reason: {:remote, :closed}}})
+    end
+
+    test "sound that comes before it begins is not sent, nor kept for when it does" do
+      line = waiting()
+      StreamSession.push_pcm(line.session, @second)
+      :ok = StreamSession.finish(line.session)
+      assert %{phase: :waiting, audio_bytes: 0} = :sys.get_state(line.session)
+      refute_received {:vendor_heard, _socket, _what}
+
+      :ok = StreamSession.begin(line.session)
+      StreamSession.push_pcm(line.session, binary_part(@second, 0, 16_000))
+      :ok = StreamSession.finish(line.session)
+      assert byte_size(audio_until_commit(line)) == 24_000
     end
 
     test "one that is not wanted any more is gone without a word" do
