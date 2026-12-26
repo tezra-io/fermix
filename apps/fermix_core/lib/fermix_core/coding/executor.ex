@@ -16,13 +16,16 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Executor.NativeOutcomes
+  alias FermixCore.Coding.Executor.ObservedPolicy
   alias FermixCore.Coding.Executor.Options
+  alias FermixCore.Coding.Executor.Permissions
   alias FermixCore.Coding.Executor.Preview
   alias FermixCore.Coding.Executor.Reference
   alias FermixCore.Coding.Executor.Rename
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.Spec
   alias FermixCore.Coding.Executor.Tail
+  alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
 
@@ -200,6 +203,7 @@ defmodule FermixCore.Coding.Executor do
       view = if tail, do: Map.put(opened(task), :tail, true), else: opened(task)
       activity = Map.reject(activity, fn {_, v} -> is_nil(v) end)
       view = view |> Map.merge(activity) |> Map.put(:executor_id, scope.executor_id)
+      view = with_observed(view, scope, task, :warning)
       {:ok, if(req["history"], do: with_history(view, scope, task, req, read), else: view)}
     end
   end
@@ -243,14 +247,15 @@ defmodule FermixCore.Coding.Executor do
   end
 
   # `tail` says whether this app's tail runs, paused or not, so an app whose
-  # tail ended opens the session again.
+  # tail ended opens the session again. An open warns of a file it cannot read,
+  # and so does a tail as it ends.
   def call(scope, %{"type" => "coding_live", "task_id" => id} = request) do
     with {:ok, task} <- task(scope, id) do
       :ok = shown(scope, task, &Shown.renew/3)
       tail = Tail.kept?(scope, id)
 
       with {:ok, view} <- live(scope, id, Map.get(request, "after_seq", 0)),
-           do: {:ok, Map.put(view, :tail, tail)}
+           do: {:ok, view |> Map.put(:tail, tail) |> with_observed(scope, task, :debug)}
     end
   end
 
@@ -313,6 +318,15 @@ defmodule FermixCore.Coding.Executor do
     failure = Protocol.failure(view.failure)
     Map.merge(view, %{failure: failure, failure_message: Protocol.failure_message(failure)})
   end
+
+  # What the other app runs the session with, where that app ran its newest turn.
+  defp with_observed(view, scope, %{outside: true} = task, level) do
+    source = Watcher.source(%{vendor: task.agent}, Keyword.get(scope.opts, :vendor_opts, []))
+    values = ObservedPolicy.known(source, task, level)
+    Map.put(view, :observed_policy, Permissions.observed(task.agent, values))
+  end
+
+  defp with_observed(view, _scope, _task, _level), do: view
 
   defp observation(scope, %{coverage: []} = page),
     do: Map.put(page, :executor_id, scope.executor_id)

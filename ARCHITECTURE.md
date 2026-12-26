@@ -1739,7 +1739,9 @@ on them every five seconds, and at the newest turn of each whose rollout changed
 (`Executor.CodexHolds`); a Mac reports no write to a rollout Codex keeps open, so
 this also tells `Executor.Index` when to read one again. The time that turn was
 seen to end is kept (`coding_threads.rested_at`), since its last write is read
-after it and is no sign of work. At the limit the begin's
+after it and is no sign of work. What another app runs a session with is read
+from the end of the session's own file, for showing only
+(`Executor.ObservedPolicy`). At the limit the begin's
 transaction rolls back and, in the same store call,
 `Admission.displacing/2` marks the longest-idle session `releasing`, still
 counted; `MachineStore` sends `{:unload, generation}` to the owner it

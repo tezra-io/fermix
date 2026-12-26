@@ -54,6 +54,13 @@ defmodule FermixCore.Coding.Store.Pages do
   CROSS JOIN coding_tasks t ON t.task_id=h.task_id AND t.primary_thread=h.thread_id
   """
 
+  # Whether another app ran the newest turn. One of Fermix's that never reached
+  # the agent, since that app has the session or it could not be opened, is none.
+  @run_outside """
+  (SELECT x.intent='external' FROM coding_turns x
+    WHERE x.task_id=t.task_id AND COALESCE(x.failure,'') NOT IN ('external_writer','resume_unconfirmed') ORDER BY x.seq DESC LIMIT 1)
+  """
+
   # The sessions whose answer this one waits for, each once, by its title now
   # (`Store.Messages.naming/3` tells the row when one is renamed).
   @waiting_for """
@@ -836,7 +843,7 @@ defmodule FermixCore.Coding.Store.Pages do
     SELECT s.coverage,r.approved,t.task_id,t.revision,t.title,t.folder_id,t.project_id,t.worktree_root,r.root,
       h.thread_id,h.vendor,h.native_id,h.model_provider,h.model,h.mode,h.source,h.holder,
       h.source_path,CASE WHEN v.status='observed' THEN h.holder ELSE v.status END,s.generation,h.effective,v.failure,v.vendor_message,v.observed_model,
-      #{ModelLabels.sql("h.vendor", "v.observed_model")},v.started_at,v.last_activity,v.ended_at,t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn,t.updated_at,#{@sent},#{@attributes}
+      #{ModelLabels.sql("h.vendor", "v.observed_model")},v.started_at,v.last_activity,v.ended_at,t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn,t.updated_at,#{@run_outside},#{@sent},#{@attributes}
     #{@tables}
     WHERE t.home=? AND t.owner=? AND t.task_id=?
     """
@@ -875,13 +882,14 @@ defmodule FermixCore.Coding.Store.Pages do
     keys =
       ~w(task_id revision title folder_id project_id root cwd thread_id agent native_id
        model_provider model mode source holder source_path status generation effective failure vendor_message observed_model
-       observed_model_label started_at last_activity ended_at source_task source_revision spec_id purpose notify_turn updated_at sent_model sent_effort ultracode)a
+       observed_model_label started_at last_activity ended_at source_task source_revision spec_id purpose notify_turn updated_at outside sent_model sent_effort ultracode)a
 
     {values, attrs} = Enum.split(row, length(keys))
     fields = annotate(Map.new(Enum.zip(keys, values)), attrs)
     fields = place(fields, fields.folder_id, fields.cwd)
     fields = Map.put(fields, :notify_when_finished, is_binary(fields.notify_turn))
     fields = Map.update!(fields, :ultracode, &(&1 && &1 == 1))
+    fields = Map.update!(fields, :outside, &(&1 == 1))
 
     case fields.effective && Jason.decode(fields.effective) do
       {:ok, policy} when is_map(policy) -> %{fields | effective: policy}

@@ -589,6 +589,7 @@ defmodule FermixCore.Coding.CatalogTest do
     s = ctx.source
     {:ok, [dir]} = Workspace.physical_roots([ctx.folder])
     row = %{entry(1, ctx) | holder: "idle", cwd: dir, root: dir}
+    row = Map.put(row, :native_turn, "terminal-turn")
     assert {:ok, :active} = catalog(ctx, {:activate, s})
     assert {:ok, 1} = catalog(ctx, {:page, s, [row], nil, :complete})
     assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
@@ -599,11 +600,29 @@ defmodule FermixCore.Coding.CatalogTest do
     t = %{thread: thread, root: dir, revision: rev, task: task}
     claim = %{claim(s, t) | agent: "codex"}
     machine = &MachineStore.operation(&1, server: ctx.store)
-    assert {:ok, {:new, r}} = machine.({:turn, {:begin, claim}})
-    refused = Map.put(r, :failure, "external_writer")
-    assert {:ok, _} = machine.({:turn, {:settle, refused, "failed", :release}})
+    outside = fn -> elem(catalog(ctx, {:open, s, task}), 1).outside end
+    assert outside.()
+
+    ended = fn failure ->
+      {:ok, %{revision: rev}} = catalog(ctx, {:open, s, task})
+      name = failure || "ran"
+      again = %{claim | request_id: name, turn_id: name, expected_rev: rev}
+      assert {:ok, {:new, r}} = machine.({:turn, {:begin, again}})
+      refute outside.()
+      done = Map.put(r, :failure, failure)
+      assert {:ok, _} = machine.({:turn, {:settle, done, "failed", :release}})
+    end
+
+    # A turn that never reached Codex leaves the other app's the newest one.
+    for failure <- ~w(resume_unconfirmed external_writer) do
+      ended.(failure)
+      assert outside.()
+    end
+
     assert [%{activity: "open_elsewhere"} = busy] = list(ctx, s)
     assert busy.allowed_actions == ~w(open history notify fork)
+    ended.(nil)
+    refute outside.()
   end
 
   test "the rollouts of a source are its sessions' and no helper's or exec run's", ctx do

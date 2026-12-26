@@ -25,8 +25,18 @@ defmodule FermixCore.Coding.Executor.Permissions do
     "on-request" => "On request",
     "user" => "You",
     "auto_review" => "Auto-review",
-    "untrusted" => "Untrusted commands"
+    "untrusted" => "Untrusted commands",
+    # What only another app may run a session with.
+    "danger-full-access" => "Full access",
+    "never" => "Never",
+    "on-failure" => "On failure",
+    "bypassPermissions" => "Bypass permissions",
+    "dontAsk" => "Don't ask",
+    "custom" => "Custom"
   }
+
+  # Codex's approvals that put a request to a reviewer.
+  @asking ~w(on-request untrusted on-failure custom)
 
   @spec describe(map(), map(), String.t(), String.t(), map() | nil) :: map()
   def describe(t, host, key, source, selected)
@@ -51,6 +61,40 @@ defmodule FermixCore.Coding.Executor.Permissions do
       effective: t[:effective]
     }
   end
+
+  @doc """
+  What another app runs a session with (`ObservedPolicy`), in the words the
+  choices here have, and in the agent's own where they have none. Values that
+  are not known, nil, have a label that says so and no fields.
+  """
+  @spec observed(String.t(), %{String.t() => String.t() | boolean() | nil} | nil) :: map()
+  def observed(agent, nil) when is_binary(agent), do: %{label: "Not known", fields: []}
+
+  def observed(agent, values) when is_binary(agent) and is_map(values) do
+    fields =
+      for {key, label} <- Map.fetch!(@fields, agent), value = shown(values[key]) do
+        %{id: key, label: label, value: value}
+      end
+
+    %{label: observed_label(values), fields: fields}
+  end
+
+  defp observed_label(%{"mode" => mode}), do: shown(mode)
+  defp observed_label(%{"sandbox" => access} = values), do: shown(access) <> asks(values)
+
+  # Who is asked is named only where the approval is known to ask someone.
+  defp asks(%{"approval" => "never"}), do: " · Never asks"
+
+  defp asks(%{"approval" => how, "reviewer" => who}) when how in @asking,
+    do: if(who, do: " · " <> shown(who), else: "")
+
+  defp asks(%{"approval" => how}) when is_binary(how), do: " · " <> shown(how)
+  defp asks(_unsaid), do: ""
+
+  defp shown(nil), do: nil
+  defp shown(true), do: "On"
+  defp shown(false), do: "Off"
+  defp shown(word), do: Map.get(@labels, word, word)
 
   defp reported("claude", config), do: Map.take(config, ~w(mode bash_sandbox))
 

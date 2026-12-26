@@ -1003,6 +1003,35 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert [%{"message" => %{"content" => [%{"text" => "Beside the terminal"}]}}] = sent(ctx)
   end
 
+  test "a turn runs with what the owner chose, whatever the terminal ran the session with", ctx do
+    script = claude_script(~S(printf '%s\n' "$@" > launched))
+    script = String.replace(script, ~S("default"), ~S("acceptEdits"))
+    {s, %{"task_id" => id} = row} = claude_listed(ctx, "sole", script)
+    history = Path.join([ctx.opts[:home], "projects", "work", @claude_id <> ".jsonl"])
+    seen = %{holder: "idle", updated_at: 2, source_path: history, native_turn: "terminal-turn"}
+    list_thread(ctx, seen)
+    prompt = %{type: "user", uuid: "terminal-turn", sessionId: @claude_id, cwd: ctx.project}
+
+    asked =
+      Map.merge(prompt, %{permissionMode: "bypassPermissions", message: %{content: "asked"}})
+
+    File.write!(history, Jason.encode!(asked) <> "\n")
+    assert %{"observed_policy" => %{"label" => "Bypass permissions"}} = detail(s, id)
+
+    view = claude_options(s, row)
+    refute inspect(view) =~ "ypass"
+    edits = Enum.find(view["permissions"], &(&1["label"] == "Accept edits"))
+
+    assert {:ok, _} =
+             claude_send(s, row, %{view | "permissions" => [edits]}, "Beside the terminal")
+
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    launched = ctx.project |> Path.join("launched") |> File.read!()
+    assert launched =~ "--permission-mode\nacceptEdits\n"
+    refute launched =~ "ypass"
+    refute Map.has_key?(detail(s, id), "observed_policy")
+  end
+
   test "a Claude session a terminal works in offers notify and refuses a turn", ctx do
     hold = %{holder: "external", quiet: false}
     {s, row} = claude_listed(ctx, "other", claude_script(), hold)

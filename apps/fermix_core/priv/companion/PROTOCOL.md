@@ -2192,7 +2192,8 @@ a `gap` in place of one of these.
 Beside the row's fields, all but `restricted`, `pinned` and `archived`, the
 `coding_open` reply carries `mode`, the agent's permission mode or sandbox;
 `effective`, the permissions the agent confirmed when Fermix last launched
-it (the values `coding_options` reports as `effective`); `observed_model`,
+it (the values `coding_options` reports as `effective`); `observed_policy`,
+where another app ran the newest turn (below); `observed_model`,
 `started_at`, `last_activity` and `ended_at` of the latest turn, in Unix
 seconds; `notify_when_finished`; `source_task` and `source_revision`, the
 session it was forked or built from; `spec_id` for a build; `purpose`, the
@@ -2201,6 +2202,31 @@ intent that started it (`start`, `build` or `fork`); and the live view's
 runs. A `coding_live` reply carries `turn_id`, null when no Fermix turn
 runs, and, while one does, `observed_at`, when it last reported, in Unix
 seconds.
+`observed_policy`, on a `coding_open` and a `coding_live` reply, is what
+another app, such as a terminal, runs the session with, as the session's own
+file says: what its newest turn there began with. A Codex access is `Custom`
+where the owner made the profile, or where it can write to more places than its
+short name tells, a folder added to the session among them. The `network` field
+is left out where the file says more of it than on or off. It holds words to
+show as they are: `label` in short, such as `Workspace write · Auto-review`,
+and `fields`, each with its `id` (`sandbox`, `approval`, `reviewer` or
+`network` for Codex, `mode` for Claude Code), its `label` and its `value`. They
+are the words of `coding_options` for the same thing, and the agent's own word
+where that has none, so an app keeps no table of them. It is there only while
+the newest turn is that app's: show it then in place of `mode` and `effective`,
+which go on naming what Fermix last launched the session with. Its `label` is
+`Not known`, and `fields` is empty, where the newest turn is that app's and the
+file does not say what it runs with, or where Claude Code wrote another mode
+there since that turn began. It is never null. A message from Code that failed
+`external_writer` or `resume_unconfirmed` never ran, so the newest turn stays
+the other app's. Each reply says it anew, so take it from the last one. The
+next reply after a message from Code has started a turn comes without it, so an
+app never works out for itself when to drop it. A new turn or item there is
+announced as any change is. Permissions changed there with neither are not: an
+app shows them from the next reply it asks for. It is absent where Fermix ran
+the newest turn, and from an earlier engine. It is for showing only. A message
+from Code runs with what `coding_options` offers and the owner chose, never
+with this, so preselect nothing from it.
 Asked with `history: true`, the open answers in one request what an app
 draws first: `history` is the session's newest page, shaped as a
 `coding_history` reply, and holds at most the request's `limit` items. The

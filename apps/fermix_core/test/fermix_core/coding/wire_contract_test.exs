@@ -90,7 +90,9 @@ defmodule FermixCore.Coding.WireContractTest do
     "r79" => "coding_history_result",
     "r80" => "coding_steer_result",
     "r81" => "coding_open_result",
-    "r82" => "coding_changes_result"
+    "r82" => "coding_changes_result",
+    "r83" => "coding_open_result",
+    "r84" => "coding_open_result"
   }
   @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
   @companion @priv |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
@@ -176,7 +178,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 78
+    assert length(replies) == 80
 
     for frame <- replies do
       case frame do
@@ -1421,6 +1423,134 @@ defmodule FermixCore.Coding.WireRepliesTest do
     refute errors(%{unread | "history_error" => "no_file"}, "coding_open_result") == []
   end
 
+  # Codex's own policy names a rule for each kind of request.
+  test "a session a terminal runs opens with what it runs with there, as its golden says", ctx do
+    profile = SafeRm.make_tmp_dir!("coding-wire-observed")
+    on_exit(fn -> SafeRm.rm_rf!(profile) end)
+    rollout = Path.join(profile, "sessions/rollout-terminal-1.jsonl")
+    File.mkdir_p!(Path.dirname(rollout))
+    began = %{type: "task_started", turn_id: "native-turn"}
+
+    runs_with = %{
+      turn_id: "native-turn",
+      sandbox_policy: %{type: "workspace-write", network_access: false},
+      approval_policy: %{granular: %{rules: false}},
+      approvals_reviewer: "auto_review"
+    }
+
+    lines =
+      for {type, payload} <- [{"event_msg", began}, {"turn_context", runs_with}],
+          do: ~s({"type":"#{type}","payload":#{Jason.encode!(payload)}}\n)
+
+    File.write!(rollout, lines)
+    s = %{ctx.s | opts: Keyword.put(ctx.s.opts, :vendor_opts, codex_home: profile)}
+    {folder, _, _} = granted(s)
+
+    found(ctx, folder, [
+      %{
+        native_id: "terminal-1",
+        native_turn: "native-turn",
+        source_path: rollout,
+        holder: "external",
+        model: "orchard-large",
+        title: "Count the pears"
+      }
+    ])
+
+    assert %{"rows" => [%{"task_id" => id}]} = call(s, "list", %{})
+    opened = held_timeless(call(s, "open", %{"task_id" => id}), "coding_open_result", "r83")
+    assert opened["effective"] == nil and opened["mode"] == nil
+    live = call(s, "live", %{"task_id" => id})
+    assert live["observed_policy"] == opened["observed_policy"]
+    refute errors(put_in(opened, ["observed_policy", "path"], "/x"), "coding_open_result") == []
+
+    # Its file is gone: the session opens, and says that they are not known.
+    SafeRm.rm!(rollout)
+    {unread, log} = ExUnit.CaptureLog.with_log(fn -> call(s, "open", %{"task_id" => id}) end)
+    assert errors(unread, "coding_open_result") == []
+    unknown = %{"label" => "Not known", "fields" => []}
+    assert unread["observed_policy"] == unknown
+    assert golden("r84")["result"]["observed_policy"] == unknown
+    refute errors(%{unread | "observed_policy" => nil}, "coding_open_result") == []
+    told = "[warning] Code cannot read what another app runs session #{id} with"
+    assert log =~ told
+
+    # An app that follows it asks each time something is new there.
+    asked = fn ->
+      assert %{"observed_policy" => ^unknown} = call(s, "live", %{"task_id" => id})
+    end
+
+    refute ExUnit.CaptureLog.capture_log(asked) =~ told
+  end
+
+  test "what a terminal runs a session with is told only while its newest turn is the terminal's",
+       ctx do
+    profile = SafeRm.make_tmp_dir!("coding-wire-observed-turns")
+    on_exit(fn -> SafeRm.rm_rf!(profile) end)
+    session = CodingDriver.claude_session()
+    ended = %{type: "result", subtype: "success", is_error: false, session_id: session}
+    scripted = CodingDriver.provider("claude", [:handshake, :started, {:frame, ended}])
+    test = self()
+
+    prepare = fn task, request, opts ->
+      send(test, :launched)
+      scripted.(task, request, opts)
+    end
+
+    s = with_cli(ctx.s, prepare, home: profile, claude_config_dir: profile)
+    {folder, _, _} = granted(s)
+    sent = request(s, "turn", %{turn(folder) | "agent" => "claude"})
+    assert %{"task_id" => id} = send!(s, sent)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert_received :launched
+    ours = call(s, "open", %{"task_id" => id})
+    refute Map.has_key?(ours, "observed_policy")
+    assert ours["mode"] == "manual"
+
+    transcript = Path.join([profile, "projects", "orchard", session <> ".jsonl"])
+    File.mkdir_p!(Path.dirname(transcript))
+    said = %{type: "user", uuid: "prompt-2", permissionMode: "plan", message: %{content: "Again"}}
+    row = Map.merge(said, %{sessionId: session, cwd: ctx.project})
+    File.write!(transcript, Jason.encode!(row) <> "\n")
+
+    theirs = %{
+      native_id: session,
+      native_turn: "prompt-2",
+      source_path: transcript,
+      holder: "idle",
+      title: "Check the harvest totals"
+    }
+
+    later = Map.put(theirs, :updated_at, System.os_time(:second) + 60)
+    assert {:ok, _moved} = seen(ctx, folder, "claude", [later])
+
+    assert %{"mode" => "manual", "observed_policy" => %{"label" => "Plan"}} =
+             outside = call(s, "open", %{"task_id" => id})
+
+    assert outside["revision"] > ours["revision"]
+
+    # An app that follows the session is told as the terminal's next turn runs,
+    # without opening it again.
+    next = %{row | uuid: "prompt-3", permissionMode: "acceptEdits"}
+    File.write!(transcript, Jason.encode!(next) <> "\n", [:append])
+    live = call(s, "live", %{"task_id" => id, "after_seq" => outside["seq"]})
+    assert live["observed_policy"]["label"] == "Accept edits"
+    assert [%{"id" => "mode", "label" => "Mode"}] = live["observed_policy"]["fields"]
+
+    again = %{
+      "task_id" => id,
+      "intent" => "continue",
+      "text" => "And the pears",
+      "expected_rev" => outside["revision"]
+    }
+
+    assert %{"task_id" => ^id} = call(s, "turn", again)
+    assert_receive :launched, 15_000
+    refute Map.has_key?(call(s, "open", %{"task_id" => id}), "observed_policy")
+    refute Map.has_key?(call(s, "live", %{"task_id" => id}), "observed_policy")
+    assert_receive {:coding_activity, _, ^id, _ended}, 15_000
+  end
+
   # Its CLI ended before it opened a session, so there is no history to offer.
   test "a session that never began opens with no page, as its golden says", ctx do
     prepare = CodingDriver.provider("claude", [{:read, "init"}, {:exit, 3}])
@@ -1745,15 +1875,19 @@ defmodule FermixCore.Coding.WireRepliesTest do
 
   # Terminal sessions of the folder, as the computer's own list finds them.
   defp found(ctx, folder, rows) do
+    count = length(rows)
+    listed = Enum.map(rows, &Map.put_new(&1, :updated_at, 1_797_400_100))
+    assert {:ok, ^count} = seen(ctx, folder, "codex", listed)
+  end
+
+  defp seen(ctx, folder, vendor, rows) do
     assert {:ok, %{folder_id: ^folder} = place} = Folders.folder(ctx.project, ctx.s, ctx.s.opts)
     catalog = &MachineStore.operation({:catalog, &1}, server: ctx.s.store)
     assert {:ok, sources} = catalog.(:sources)
-    codex = Enum.find(sources, &(&1.vendor == "codex"))
+    source = Enum.find(sources, &(&1.vendor == vendor))
     place = Map.take(place, [:cwd, :root, :folder_id, :project_id])
-    listed = Map.merge(place, %{source: "cli", updated_at: 1_797_400_100})
-    count = length(rows)
-    rows = Enum.map(rows, &Map.merge(listed, &1))
-    assert {:ok, ^count} = catalog.({:delta, codex, rows})
+    rows = Enum.map(rows, &(place |> Map.put(:source, "cli") |> Map.merge(&1)))
+    catalog.({:delta, source, rows})
   end
 
   # The list's first page, one session pinned and the other forgotten after

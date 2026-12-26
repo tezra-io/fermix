@@ -2564,6 +2564,9 @@
             }
           ]
         },
+        "observed_policy": {
+          "$ref": "#/$defs/coding_observed_policy"
+        },
         "observed_at": {
           "anyOf": [
             {
@@ -3179,6 +3182,9 @@
             }
           ]
         },
+        "observed_policy": {
+          "$ref": "#/$defs/coding_observed_policy"
+        },
         "observed_model": {
           "anyOf": [
             {
@@ -3321,6 +3327,51 @@
         },
         "history_error": {
           "$ref": "#/$defs/coding_error_code"
+        }
+      }
+    },
+    "coding_observed_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "label",
+        "fields"
+      ],
+      "properties": {
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "label",
+              "value"
+            ],
+            "properties": {
+              "id": {
+                "enum": [
+                  "sandbox",
+                  "approval",
+                  "reviewer",
+                  "network",
+                  "mode"
+                ]
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1
+              },
+              "value": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
         }
       }
     },
