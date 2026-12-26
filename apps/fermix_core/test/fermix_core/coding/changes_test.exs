@@ -14,6 +14,7 @@ defmodule FermixCore.Coding.ChangesTest do
   alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.CatalogStub
   alias FermixTestSupport.SafeRm
+  alias FermixTestSupport.WatchedProcess
 
   # A read runs several Git commands before it hashes a file, so a wait for
   # one is as long as a page's own: for the read running and the next.
@@ -336,7 +337,8 @@ defmodule FermixCore.Coding.ChangesTest do
     s = with_opts(ctx, hashing: hold)
     page = Task.async(fn -> Changes.page(s, ctx.task, %{}) end)
     assert_receive {:hashing, read}, @read_ms
-    watch = Process.monitor(read)
+    # The reader ends it, not the test, so the watch must stand first.
+    watch = WatchedProcess.monitor!(read)
 
     [{reader, _}] =
       Registry.lookup(ctx.s.opts[:active], {:change_reader, "home", "lab", "owner", "t1"})
