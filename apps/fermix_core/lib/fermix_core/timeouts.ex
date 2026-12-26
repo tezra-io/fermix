@@ -238,9 +238,18 @@ defmodule FermixCore.Timeouts do
   # retries later; every other caller exits.
   @repo_call_ms 5_000
 
+  # A machine that runs the tests can stand still for longer than that, and then
+  # every test that reads a store in that moment fails: `config/test.exs` has
+  # the suite wait longer. Set at compile time, so no setting reaches it.
+  @repo_call_here_ms Application.compile_env(:fermix_core, :repo_call_ms, @repo_call_ms)
+
   @doc "How long a caller waits for `Memory.Repo` to answer one request."
   @spec repo_call() :: pos_integer()
-  def repo_call, do: @repo_call_ms
+  def repo_call, do: @repo_call_here_ms
+
+  @doc "`repo_call/0` as it ships, which the test suite's own is not."
+  @spec shipped_repo_call() :: pos_integer()
+  def shipped_repo_call, do: @repo_call_ms
 
   # How long a step of the conversation history (`Memory.HistoryWriter`: a
   # write the store took, or a load) waits for a `Memory.Repo` that is not

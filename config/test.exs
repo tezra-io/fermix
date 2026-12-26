@@ -97,6 +97,11 @@ config :fermix_core, :log, enabled: false
 # `ffmpeg:` a stub executable it made (`FermixCore.Attachments.Frames`).
 config :fermix_core, :ffmpeg, :missing
 
+# How long a test waits for a store that does not answer
+# (`FermixCore.Timeouts.repo_call/0`, five seconds as it ships). A CI runner can
+# stand still for longer than five, and a test about that limit gives its own.
+config :fermix_core, :repo_call_ms, 30_000
+
 config :fermix_core, :memory,
   enabled: false,
   extraction_enabled: false,

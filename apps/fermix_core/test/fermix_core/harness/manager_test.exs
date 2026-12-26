@@ -845,7 +845,7 @@ defmodule FermixCore.Harness.ManagerTest do
     # watchdog (a text send or a continuation dispatch), then the mark (one).
     # Each Repo call is bounded by the Repo's call budget.
     test "the lease outlasts the longest inline hand-off" do
-      repo_call_ms = Timeouts.repo_call()
+      repo_call_ms = Timeouts.shipped_repo_call()
       lease_ms = Manager.handoff_lease_ms()
 
       assert lease_ms >= Delivery.deliver_timeout_ms() + 4 * repo_call_ms

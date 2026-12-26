@@ -164,7 +164,14 @@ defmodule FermixCore.TimeoutsTest do
     test "a Repo call waits as long as GenServer.call's own default" do
       # Every Repo caller already waited this long before the budget had a name;
       # changing it changes how long every caller waits, not only the opt-ins.
-      assert Timeouts.repo_call() == 5_000
+      assert Timeouts.shipped_repo_call() == 5_000
+    end
+
+    test "the suite waits out a machine that stands still, and only the suite" do
+      assert Timeouts.repo_call() == 30_000
+      root = Path.expand("../../../..", __DIR__)
+      shipped = Config.Reader.read!(Path.join(root, "config/config.exs"), env: :prod)
+      refute Keyword.has_key?(shipped[:fermix_core], :repo_call_ms)
     end
 
     test "a history step waits for the Repo's return twice as long as any child after it may take to stop" do
