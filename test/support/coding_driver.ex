@@ -15,9 +15,7 @@ defmodule FermixTestSupport.CodingDriver do
   @spec options(worker: pid()) :: keyword()
   def options(given \\ []) do
     registry = :"code_streams_#{System.unique_integer([:positive])}"
-    active = :"code_active_#{System.unique_integer([:positive])}"
     start_supervised!({Registry, keys: :duplicate, name: registry})
-    start_supervised!({Registry, keys: :unique, name: active})
 
     sessions =
       start_supervised!(
@@ -38,7 +36,6 @@ defmodule FermixTestSupport.CodingDriver do
 
     [
       registry: registry,
-      active: active,
       sessions: sessions,
       tails: tails,
       worker: worker,
@@ -48,7 +45,21 @@ defmodule FermixTestSupport.CodingDriver do
       # reads the profile of the machine the test runs on.
       profile_mark: fn _ -> :fixture end,
       total_memory_bytes: 2_147_483_648
-    ]
+    ] ++ listening()
+  end
+
+  @doc "What this computer listens for a linked home with (`Coding.Executor.Listener`)."
+  @spec listening() :: keyword()
+  def listening do
+    active = :"code_active_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :unique, name: active})
+
+    listeners =
+      start_supervised!(
+        Supervisor.child_spec({DynamicSupervisor, strategy: :one_for_one}, id: make_ref())
+      )
+
+    [active: active, listeners: listeners]
   end
 
   @spec prepare(map(), map(), keyword()) :: {:ok, map()}

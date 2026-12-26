@@ -1,12 +1,14 @@
 defmodule FermixCore.Coding.SyncTest do
   use ExUnit.Case, async: true
 
+  alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Sync
   alias FermixCore.Coding.Home
   alias FermixCore.Computers.Outcome
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodeNotices
+  alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
 
@@ -23,11 +25,13 @@ defmodule FermixCore.Coding.SyncTest do
     registry = :"sync_streams_#{System.unique_integer([:positive])}"
     start_supervised!({Registry, keys: :duplicate, name: registry})
     {:ok, _} = Registry.register(registry, {:index, "home", "main"}, :desktop)
-    %{repo: repo, registry: registry, store: store}
+    own = [registry: registry] ++ CodingDriver.listening()
+    lab = %{home: "home", owner: "main", executor_id: "lab", store: store, opts: own}
+    %{repo: repo, registry: registry, store: store, lab: lab}
   end
 
   # The linked computer's side of one standing watch: the test holds it at
-  # the moment it starts to wait, so signals can queue behind the first.
+  # the moment it starts to wait, so more than one signal can be there.
   defp watching(ctx, seen) do
     test = self()
 
@@ -41,14 +45,10 @@ defmodule FermixCore.Coding.SyncTest do
       end
     end
 
-    s = %{
-      home: "home",
-      owner: "main",
-      executor_id: "lab",
-      store: ctx.store,
-      opts: [registry: ctx.registry, watching: hold]
-    }
+    asked(%{ctx.lab | opts: [watching: hold] ++ ctx.lab.opts}, seen)
+  end
 
+  defp asked(s, seen) do
     req = %{"type" => "coding_watch", "executor_id" => "lab", "binding_revision" => 1}
     req = Map.merge(req, %{"after_seq" => 0, "recaps" => %{}})
     req = if seen, do: Map.put(req, "index_rev", seen), else: req
@@ -222,19 +222,22 @@ defmodule FermixCore.Coding.SyncTest do
     refute_received {:coding_options, _, _, _}
   end
 
-  test "signals that arrive while a watch answers all go back in its answer", ctx do
+  test "every signal there is goes back in one answer, each once", ctx do
     watch = watching(ctx, 1)
     assert_receive {:waiting, pid}
 
-    send(pid, {:coding_activity, "lab", "t1", "running"})
-    send(pid, {:coding_index, "lab"})
-    send(pid, {:coding_index, "lab"})
-    send(pid, {:coding_feed, "lab", "t2", %{desktop: 3}})
-    send(pid, {:coding_feed, "lab", "t2", %{desktop: 4}})
-    send(pid, {:coding_tail, "lab", "t2", "conn-1", 3})
-    send(pid, {:coding_tail, "lab", "t2", "conn-1", 4})
-    send(pid, {:coding_tail, "lab", "t2", "conn-2", :ended})
-    for folder <- ~w(f1 f2 f1), do: send(pid, {:coding_options, "lab", "codex", folder})
+    said(ctx, "t1", "running")
+    listed(ctx)
+    listed(ctx)
+    :ok = Activity.progress(ctx.lab, %{task_id: "t2"}, %{desktop: 3})
+    :ok = Activity.progress(ctx.lab, %{task_id: "t2"}, %{desktop: 4})
+    :ok = Activity.tail(ctx.lab, "t2", "conn-1", 3)
+    :ok = Activity.tail(ctx.lab, "t2", "conn-1", 4)
+    :ok = Activity.tail(ctx.lab, "t2", "conn-2", :ended)
+
+    for folder <- ~w(f1 f2 f1),
+        do: :ok = Activity.announce(ctx.lab, {:coding_options, "lab", "codex", folder})
+
     send(pid, :go)
 
     assert {:ok, %{signals: signals, index_rev: 1}} = Task.await(watch, 10_000)
@@ -255,8 +258,8 @@ defmodule FermixCore.Coding.SyncTest do
   test "a turn's word that comes again is told where it came last", ctx do
     watch = watching(ctx, 1)
     assert_receive {:waiting, pid}, 10_000
-    for word <- ~w(needs_input resolved needs_input), do: said(pid, "t1", word)
-    said(pid, "t2", "resolved")
+    for word <- ~w(needs_input resolved needs_input), do: said(ctx, "t1", word)
+    said(ctx, "t2", "resolved")
     send(pid, :go)
 
     assert {:ok, %{signals: signals}} = Task.await(watch, 10_000)
@@ -265,7 +268,84 @@ defmodule FermixCore.Coding.SyncTest do
              [{"t1", "resolved"}, {"t1", "needs_input"}, {"t2", "resolved"}]
   end
 
-  defp said(pid, task, word), do: send(pid, {:coding_activity, "lab", task, word})
+  defp said(ctx, task, word),
+    do: :ok = Activity.announce(ctx.lab, {:coding_activity, "lab", task, word})
+
+  defp listed(ctx), do: :ok = Activity.announce(ctx.lab, {:coding_index, "lab"})
+
+  # The first watch, after which this computer listens for the home.
+  defp begun(ctx) do
+    assert {:ok, %{signals: [%{kind: "index"}], index_rev: rev}} = answer(ctx, nil)
+    rev
+  end
+
+  # Of a watch that has something to tell: one with nothing waits longer.
+  defp answer(ctx, seen), do: Task.await(asked(ctx.lab, seen), 10_000)
+
+  # Everything here ends a view an app has open, or moves it for the last
+  # time: nothing after it would bring the app right.
+  test "what is said between two watches is told by the next, and only once", ctx do
+    rev = begun(ctx)
+    :ok = Activity.progress(ctx.lab, %{task_id: "t1"}, %{phone: 7})
+    :ok = Activity.progress(ctx.lab, %{task_id: "t1"}, %{desktop: 9})
+    said(ctx, "t1", "completed")
+    :ok = Activity.tail(ctx.lab, "t2", "conn-1", 6)
+    :ok = Activity.tail(ctx.lab, "t2", "conn-1", :ended)
+
+    assert {:ok, %{signals: signals}} = answer(ctx, rev)
+
+    assert signals == [
+             %{kind: "progress", task: "t1", positions: %{phone: 7, desktop: 9}},
+             %{kind: "activity", task: "t1", status: "completed"},
+             %{kind: "tail", task: "t2", stream: "conn-1", seq: 6},
+             %{kind: "tail", task: "t2", stream: "conn-1", status: "tail_ended"}
+           ]
+
+    watch = watching(ctx, rev)
+    assert_receive {:waiting, pid}, 10_000
+    said(ctx, "t3", "running")
+    send(pid, :go)
+    assert {:ok, %{signals: [%{task: "t3"}]}} = Task.await(watch, 10_000)
+  end
+
+  test "what the journal holds does not keep back what was said", ctx do
+    rev = begun(ctx)
+    root = SafeRm.make_tmp_dir!("code-sync-folder")
+    on_exit(fn -> SafeRm.rm_rf!(root) end)
+    :ok = CodingStore.lose_turn!(ctx.store, "home", root)
+    :ok = Activity.tail(ctx.lab, "t2", "conn-1", :ended)
+
+    assert {:ok, %{events: [_ | _], signals: signals}} = answer(ctx, rev)
+    assert Enum.map(signals, & &1.kind) == ["tail", "index"]
+  end
+
+  # The home passes no revision after an answer it did not take in.
+  test "an answer the home did not take in is told again, with what came since", ctx do
+    rev = begun(ctx)
+    :ok = Activity.tail(ctx.lab, "t2", "conn-1", 6)
+    :ok = Activity.tail(ctx.lab, "t3", "conn-1", :ended)
+    assert {:ok, %{signals: [_, _]}} = answer(ctx, rev)
+    :ok = Activity.tail(ctx.lab, "t2", "conn-1", 8)
+
+    assert {:ok, %{signals: signals}} = answer(ctx, nil)
+
+    assert signals == [
+             %{kind: "tail", task: "t3", stream: "conn-1", status: "tail_ended"},
+             %{kind: "tail", task: "t2", stream: "conn-1", seq: 8},
+             %{kind: "index"}
+           ]
+  end
+
+  test "more than one answer carries is told by the watches after it", ctx do
+    rev = begun(ctx)
+    most = Sync.max_signals()
+    for n <- 1..(most + 2), do: said(ctx, "t#{n}", "running")
+
+    assert {:ok, %{signals: first}} = answer(ctx, rev)
+    assert {:ok, %{signals: rest}} = answer(ctx, rev)
+    assert Enum.map(first ++ rest, & &1.task) == for(n <- 1..(most + 2), do: "t#{n}")
+    assert length(first) == most
+  end
 
   test "a list change between two watches is answered at once by the next", ctx do
     watch = watching(ctx, 0)

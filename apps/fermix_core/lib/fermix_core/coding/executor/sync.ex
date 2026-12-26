@@ -1,25 +1,25 @@
 defmodule FermixCore.Coding.Executor.Sync do
   @moduledoc """
   The executor's side of the exchange with its primary: check a watch,
-  answer it with one bounded page of the journal and the signals queued
-  behind it, advance the cursor the home acknowledges, and say what a page
-  of sessions is called here. The home's side is `Coding.Home.Sync`.
+  answer it with one bounded page of the journal and the signals there are
+  for that home (`Executor.Listener`), advance the cursor the home
+  acknowledges, and say what a page of sessions is called here. The home's
+  side is `Coding.Home.Sync`.
   """
+  alias FermixCore.Coding.Executor.Listener
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Store.Recaps
   alias FermixCore.Harness.MachineStore
 
-  # How long a standing watch waits for a signal, and how many more that
-  # queued behind the first it drains into the same answer.
+  # How long a standing watch waits for a signal.
   @wait_ms 20_000
-  @drained 32
   # The most sessions one question names: a page of the inbox.
   @named 50
   @projects Recaps.max_projects()
 
-  @doc "The most signals one watch answer carries: the first and those drained behind it."
+  @doc "The most signals one watch answer carries."
   @spec max_signals() :: pos_integer()
-  def max_signals, do: @drained + 1
+  def max_signals, do: Listener.most()
 
   @spec valid?(map()) :: boolean()
   def valid?(
@@ -111,56 +111,38 @@ defmodule FermixCore.Coding.Executor.Sync do
 
   def watch(s, %{"after_seq" => cursor, "recaps" => projects} = req)
       when is_integer(cursor) and cursor >= 0 and is_map(projects) do
-    registry = Keyword.get(s.opts, :registry, FermixCore.Coding.Registry)
-    topic = {:index, s.home, s.owner}
-
+    # Listening before the list's revision and the journal are read, so what
+    # changes meanwhile is told.
     with {:ok, :kept} <-
            MachineStore.operation({:recaps, {:projects, s, projects}}, server: s.store),
-         {:ok, _} <- Registry.register(registry, topic, :watch) do
-      try do
-        page_or_wait(s, cursor, req["index_rev"])
-      after
-        Registry.unregister(registry, topic)
-      end
+         {:ok, listener} <- Listener.open(s),
+         {:ok, rev} <- index_rev(s),
+         {:ok, events} <- journal(s, {:pending, s.home}),
+         :ok <- joined(events, cursor) do
+      answer(s, listener, events, cursor, {req["index_rev"], rev})
     end
   end
 
-  # This is the isolated M97 invocation process, never an owner or
-  # GenServer. Register before reading the journal and the list's revision
-  # to cover the gap: a list change since the home's last answer (`seen`)
-  # is answered at once, beside whatever the journal holds, and the revision
-  # read here, before any wait, goes back, so a change whose signal comes
-  # after this answer is the next's.
-  defp page_or_wait(s, cursor, seen) do
-    with {:ok, rev} <- index_rev(s) do
-      moved = if rev == seen, do: [], else: [%{kind: "index"}]
+  defp joined([%{seq: first} | _], cursor) when first > cursor + 1, do: {:error, :change_gap}
+  defp joined(_events, _cursor), do: :ok
 
-      case journal(s, {:pending, s.home}) do
-        {:ok, []} when moved == [] ->
-          wait_answer(s, cursor, rev)
+  # The revision that goes back was read before the wait, so a change during it
+  # that nobody announces is the next watch's to find.
+  defp answer(s, listener, [], cursor, {rev, rev}) do
+    if watching = s.opts[:watching], do: watching.(cursor)
 
-        {:ok, []} ->
-          answer(s, moved, rev)
-
-        {:ok, [%{seq: first} | _] = events} when first <= cursor + 1 ->
-          told(s, events, moved, rev)
-
-        {:ok, _} ->
-          {:error, :change_gap}
-
-        {:error, reason} ->
-          {:error, reason}
-      end
-    end
+    with {:ok, signals} <- Listener.take(listener, [], false, @wait_ms),
+         {:ok, events} <- journal(s, {:pending, s.home}),
+         do: told(s, events, signals, rev)
   end
 
-  defp wait_answer(s, cursor, rev) do
-    if watch = s.opts[:watching], do: watch.(cursor)
-    answer(s, signals(s.executor_id), rev)
-  end
+  # A list change since the home's last answer (`seen`) is told at once, and
+  # beside whatever the journal holds.
+  defp answer(s, listener, events, _cursor, {seen, rev}) do
+    moved = if rev == seen, do: [], else: [%{kind: "index"}]
 
-  defp answer(s, signals, rev) do
-    with {:ok, events} <- journal(s, {:pending, s.home}), do: told(s, events, signals, rev)
+    with {:ok, signals} <- Listener.take(listener, moved, is_nil(seen), 0),
+         do: told(s, events, signals, rev)
   end
 
   # `more` says that this page is not all the home has to take in.
@@ -173,72 +155,6 @@ defmodule FermixCore.Coding.Executor.Sync do
   defp more(s, %{seq: last}), do: journal(s, {:waiting, s.home, last})
 
   defp index_rev(s), do: MachineStore.operation({:catalog, :index_revision}, server: s.store)
-
-  # The first signal, then every one already queued behind it, once each:
-  # the list once, each of a turn's words where it came last, a session's
-  # latest positions.
-  defp signals(id) do
-    case next_signal(id, @wait_ms) do
-      nil -> []
-      first -> drain(id, [first], @drained)
-    end
-  end
-
-  defp drain(id, seen, left) when left > 0 do
-    case next_signal(id, 0) do
-      nil -> coalesce(seen)
-      signal -> drain(id, [signal | seen], left - 1)
-    end
-  end
-
-  defp drain(_id, seen, 0), do: coalesce(seen)
-
-  defp coalesce(newest_first) do
-    newest_first
-    |> Enum.reverse()
-    |> Enum.reduce([], &merge_signal/2)
-    |> Enum.reverse()
-  end
-
-  defp merge_signal(%{kind: "progress", task: task} = signal, acc) do
-    case Enum.split_with(acc, &match?(%{kind: "progress", task: ^task}, &1)) do
-      {[], _} -> [signal | acc]
-      {[old], rest} -> [%{old | positions: Map.merge(old.positions, signal.positions)} | rest]
-    end
-  end
-
-  defp merge_signal(%{kind: "tail", task: task, stream: stream, seq: _} = signal, acc) do
-    case Enum.split_with(acc, &match?(%{kind: "tail", task: ^task, stream: ^stream, seq: _}, &1)) do
-      {[], _} -> [signal | acc]
-      {[_old], rest} -> [signal | rest]
-    end
-  end
-
-  defp merge_signal(signal, acc), do: [signal | List.delete(acc, signal)]
-
-  defp next_signal(id, timeout) do
-    receive do
-      {:coding_index, ^id} ->
-        %{kind: "index"}
-
-      {:coding_activity, ^id, task, status} ->
-        %{kind: "activity", task: task, status: status}
-
-      {:coding_feed, ^id, task, positions} ->
-        %{kind: "progress", task: task, positions: positions}
-
-      {:coding_tail, ^id, task, stream, :ended} ->
-        %{kind: "tail", task: task, stream: stream, status: "tail_ended"}
-
-      {:coding_tail, ^id, task, stream, seq} ->
-        %{kind: "tail", task: task, stream: stream, seq: seq}
-
-      {:coding_options, ^id, agent, folder} ->
-        %{kind: "options", agent: agent, folder: folder}
-    after
-      timeout -> nil
-    end
-  end
 
   defp journal(s, op), do: MachineStore.operation({:journal, op}, server: s.store)
 end

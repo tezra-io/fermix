@@ -52,6 +52,10 @@ defmodule FermixCore.Coding.Executor.Supervisor do
       # app reads history again instead.
       {DynamicSupervisor,
        strategy: :one_for_one, name: FermixCore.Coding.Tails, max_children: 64},
+      # One listener per linked home that watches this computer; past the cap
+      # a watch is refused, and that home asks again.
+      {DynamicSupervisor,
+       strategy: :one_for_one, name: FermixCore.Coding.Listeners, max_children: 16},
       WorkerManager,
       # One Codex reader per home, and beside it one from before the CLI, its
       # sign-in or its settings changed while that finishes its last read.

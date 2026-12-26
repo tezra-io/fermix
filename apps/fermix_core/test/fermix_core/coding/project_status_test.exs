@@ -12,6 +12,7 @@ defmodule FermixCore.Coding.ProjectStatusTest do
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodeProjects
+  alias FermixTestSupport.CodingDriver
   import FermixTestSupport.CodingDriver, only: [request: 3]
 
   setup do
@@ -271,7 +272,8 @@ defmodule FermixCore.Coding.ProjectStatusTest do
 
     projects = Map.new(c.projects, &{&1.project, 0})
     watch = %{"after_seq" => 0, "recaps" => projects}
-    assert {:ok, %{events: [_ | _], more: true} = answer} = Executor.Sync.watch(c.s, watch)
+    linked = %{c.s | opts: CodingDriver.listening() ++ c.s.opts}
+    assert {:ok, %{events: [_ | _], more: true} = answer} = Executor.Sync.watch(linked, watch)
     assert byte_size(Jason.encode!(answer)) < Protocol.line_bytes()
     assert {:ok, true} = Sync.waiting?(c.s)
 
