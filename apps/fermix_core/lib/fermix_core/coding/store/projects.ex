@@ -119,7 +119,8 @@ defmodule FermixCore.Coding.Store.Projects do
   end
 
   defp write(conn, s, %{"type" => "coding_project_create", "label" => label}, folder) do
-    case unnamed(conn, s, folder) do
+    case own(conn, s, folder) do
+      :gone -> insert(conn, s, folder.project_id, label, folder)
       {:ok, nil} -> insert(conn, s, Protocol.id(), label, folder)
       {:ok, own} -> update(conn, s, %{own | label: label})
       {:error, reason} -> {:error, reason}
@@ -136,14 +137,16 @@ defmodule FermixCore.Coding.Store.Projects do
   # The project a checkout got by itself as its folder was approved, while it
   # still has the checkout's own name and that folder alone. The owner has not
   # made it theirs, so a project they create there names it: approving a folder
-  # and creating its project makes one, never two.
-  defp unnamed(_conn, _s, %{project_id: nil}), do: {:ok, nil}
+  # and creating its project makes one, never two. Once they removed it, the
+  # one they create there takes its place and its ID, which the folder's
+  # sessions carry.
+  defp own(_conn, _s, %{project_id: nil}), do: {:ok, nil}
 
-  defp unnamed(conn, s, folder) do
+  defp own(conn, s, folder) do
     case project(conn, s, folder.project_id) do
       {:ok, %{destinations: [only]} = p} -> {:ok, if(untouched?(p, only, s, folder), do: p)}
       {:ok, _changed} -> {:ok, nil}
-      {:error, :project_unavailable} -> {:ok, nil}
+      {:error, :project_unavailable} -> :gone
       {:error, reason} -> {:error, reason}
     end
   end

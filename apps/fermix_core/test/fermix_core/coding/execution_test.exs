@@ -3171,6 +3171,24 @@ defmodule FermixCore.Coding.ExecutionTest do
              %{first => "Website", second => "Blog"}
   end
 
+  # Its sessions carry that ID, and so does one started in its terminal: under
+  # another they would belong to no project, and none would keep a recap.
+  test "a project made again on a folder whose own was removed is that folder's own", ctx do
+    s = ctx.phone
+    {turn, own} = project(ctx)
+    make = &request(s, "project_create", %{"expected_rev" => 0, "label" => &1, "folder_id" => &2})
+    assert {:ok, %{"project_id" => second}} = Service.call(s, make.("Blog", turn["folder_id"]))
+    remove = request(s, "project_remove", %{"project_id" => own, "expected_rev" => 2})
+    assert {:ok, _} = Service.call(s, remove)
+
+    again = make.("Storefront", turn["folder_id"])
+    assert {:ok, %{"project_id" => ^own, "revision" => 1}} = Service.call(s, again)
+    assert {:ok, %{"projects" => projects}} = Service.call(s, request(s, "projects"))
+
+    assert Map.new(projects, &{&1["project_id"], &1["label"]}) ==
+             %{own => "Storefront", second => "Blog"}
+  end
+
   test "a computer's projects revision moves with its projects reply, and with nothing else",
        ctx do
     s = ctx.phone
