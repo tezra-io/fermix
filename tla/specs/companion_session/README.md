@@ -1375,3 +1375,9 @@ Companion protocol 10 staled `PROTOCOL.md` (pinned whole) and
 No step, variable or check changed: neither event is answered, and that process
 sends the Connection nothing before it has a dictation, which is then the one
 read here already. The spec's header says so under *Not modelled*.
+
+`PROTOCOL.md` was read again for the review of that change. The versioning table
+says 10 where it still said 9; a dictation that took a connection still being
+opened makes its own when that one cannot be made; and waiting for the last
+words can so take fifty seconds more, not twenty-five. All of it is between the
+dictation's process and its provider, so nothing in the spec changed.
