@@ -920,9 +920,10 @@ defmodule FermixCore.Coding.SessionExchangeTest do
     assert %{"waiting_for" => [%{"task_id" => ^boats}]} = row(ctx, apples)
     CodingDriver.open_gate(over)
     assert_receive {:coding_activity, _, ^apples, :completed}, @turn_ms
-    # The session's process may still be ending as its turn is told of.
-    assert match?(%{status: 401}, post.()) or
-             match?(%{body: %{"result" => %{"isError" => true}}}, post.())
+    # The session's process may still be ending as its turn is told of: it then
+    # refuses the call itself, and once it is gone nobody has its key.
+    late = post.()
+    assert late.status == 401 or match?(%{"result" => %{"isError" => true}}, late.body)
   end
 
   test "a Claude session is opened with the tools' own words", ctx do
