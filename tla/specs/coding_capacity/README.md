@@ -105,7 +105,8 @@ callbacks, the worker's kill, the store's reap, the fence check and the
 worker's restart. A Send, a follow-up, an answer, a Stop, a revoke, a CLI's own
 exit, a worker's death and an orphan's end are never fair.
 
-**Not modelled:** write roots and the workspace lock (an idle row holds none,
+**Not modelled:** write roots and the workspace lock (only Fermix's own writers
+take one, whatever another app does in the folder; an idle row holds none,
 and the roots check runs before a displacement in the same transaction;
 `admission_test` covers it); one-shot reservations (their own count, under the
 same rule that a fenced row counts, `admission_test`); the launch's own steps; a

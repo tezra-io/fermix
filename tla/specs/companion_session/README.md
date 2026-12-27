@@ -1399,3 +1399,8 @@ app shows for the permissions a terminal's session runs with. It is said of the
 `PROTOCOL.md` was read again for when a Code app need not ask for a changed row
 (`6b686b44c`). It is said of the `code` scope's list alone, so nothing in the
 spec changed.
+
+`PROTOCOL.md` was read again when *First-party Code scope* came to say that a
+session another app works in locks no folder, so a turn or a run there starts
+beside it, and lost the error code for the refusal. It is said of the `code`
+scope alone, so nothing in the spec changed.
