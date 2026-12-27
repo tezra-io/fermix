@@ -823,6 +823,8 @@ defmodule FermixCore.Coding.MessagesTest do
     assert %{standing: :idle} = next(ctx, ctx.ropes)
     seen(ctx, "ropes", in_dir(%{title: "Splice the ropes", holder: "external"}, ctx))
     assert %{standing: {:waits, "external_writer"}} = next(ctx, ctx.ropes)
+    # Another app at work in one session keeps no message from another in its folder.
+    assert %{standing: :idle} = next(ctx, ctx.boats)
   end
 
   test "one not read within a day has expired, and goes back with the reason", ctx do

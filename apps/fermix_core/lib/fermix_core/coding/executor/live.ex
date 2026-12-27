@@ -270,11 +270,8 @@ defmodule FermixCore.Coding.Executor.Live do
     claim = Map.put(c, :observe, observation)
 
     case MachineStore.operation({:turn, {:begin, claim}}, server: scope.store) do
-      {:error, {word, _}} when word in [:workspace_locked, :workspace_busy_elsewhere] ->
-        {{:error, word}, c}
-
-      result ->
-        {result, c}
+      {:error, {:workspace_locked, _}} -> {{:error, :workspace_locked}, c}
+      result -> {result, c}
     end
   end
 

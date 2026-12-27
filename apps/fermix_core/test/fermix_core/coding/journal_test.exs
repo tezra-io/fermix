@@ -845,13 +845,11 @@ defmodule FermixCore.Coding.JournalTest do
     Map.take(row, [:configuration_pending, :restriction, :allowed_actions])
   end
 
-  @task %{thread_id: "thread"}
-
   # Nobody has looked at the settings of a turn that got lost, so its session
   # asks for no review of a change that may not be there.
   test "a lost turn that left its settings alone is free once its process is gone", c do
     s = lost_mid_turn(c, %{c.root => %{}})
-    task = Map.put(@task, :root, c.root)
+    task = %{root: c.root}
 
     held = %{
       configuration_pending: false,
@@ -875,7 +873,7 @@ defmodule FermixCore.Coding.JournalTest do
   test "the next launch after a lost turn finds the settings it changed, and every app hears",
        c do
     s = lost_mid_turn(c, %{c.root => %{}})
-    task = Map.put(@task, :root, c.root)
+    task = %{root: c.root}
     File.write!(Path.join(c.root, ".mcp.json"), "{}")
     prove(c, 222, {:error, :esrch})
     assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
@@ -907,7 +905,7 @@ defmodule FermixCore.Coding.JournalTest do
       File.write!(Path.join(c.root, ".mcp.json"), "{}")
       prove(c, 222, {:error, :esrch})
       assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
-      task = Map.put(@task, :root, c.root)
+      task = %{root: c.root}
       assert {:error, :vendor_config_changed} = ConfigReview.before_launch(s, task)
     end
   end
@@ -936,7 +934,7 @@ defmodule FermixCore.Coding.JournalTest do
     File.ln_s!(shared, own)
     prove(c, 222, {:error, :esrch})
     assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
-    task = Map.put(@task, :root, c.root)
+    task = %{root: c.root}
     assert {:error, :vendor_config_changed} = ConfigReview.before_launch(s, task)
   end
 
@@ -947,7 +945,7 @@ defmodule FermixCore.Coding.JournalTest do
     s = lost_mid_turn(c, %{c.root => %{}, web => %{}})
     prove(c, 222, {:error, :esrch})
     assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
-    assert :ok = ConfigReview.before_launch(s, Map.put(@task, :root, web))
+    assert :ok = ConfigReview.before_launch(s, %{root: web})
     assert {:ok, [physical]} = Workspace.physical_roots([c.root])
     assert {:ok, [["turn", ^physical, _]]} = machine(c, {:config_review, {:lost, c.root}})
     refute lost_row(c, s).configuration_pending
@@ -958,7 +956,7 @@ defmodule FermixCore.Coding.JournalTest do
     File.write!(Path.join(c.root, ".mcp.json"), String.duplicate("x", 300_000))
     prove(c, 222, {:error, :esrch})
     assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
-    task = Map.put(@task, :root, c.root)
+    task = %{root: c.root}
     assert {:error, :vendor_config_changed} = ConfigReview.before_launch(s, task)
     assert %{configuration_pending: true} = lost_row(c, s)
   end

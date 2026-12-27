@@ -1057,7 +1057,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     refute File.exists?(Path.join(ctx.project, "sent"))
   end
 
-  test "a Claude session another app works in locks its checkout for another session, and says so",
+  test "a new session starts in a folder where another app works in one, which itself takes no turn",
        ctx do
     s = ctx.phone
     {start, grant} = draft(s)
@@ -1069,15 +1069,18 @@ defmodule FermixCore.Coding.ExecutionTest do
     record = Map.merge(folder, Map.merge(fields, %{quiet: false, updated_at: 1}))
     page = {:catalog, {:page, source, [record], nil, :complete}}
     assert {:ok, 1} = MachineStore.operation(page, server: ctx.store)
-    assert {:error, :workspace_busy_elsewhere} = Service.call(s, start)
-    assert Protocol.error("r", :workspace_busy_elsewhere).message =~ "another app"
 
-    # Back at its prompt, it locks nothing.
-    later = System.os_time(:second) + 60
-    quiet = {:catalog, {:holders, source, %{"outside" => :quiet}, later}}
-    assert {:ok, [_]} = MachineStore.operation(quiet, server: ctx.store)
-    assert %{"task_id" => id} = send!(s, %{start | "request_id" => "after-quiet"})
+    assert %{"rows" => [%{"activity" => "open_elsewhere"} = outside]} =
+             send!(s, request(s, "list"))
+
+    view = %{"policy_revision" => "policy", "permissions" => [%{"id" => "manual"}]}
+    assert {:error, :external_writer} = claude_send(s, outside, view, "Never sent")
+
+    assert %{"task_id" => id} = send!(s, start)
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+
+    # The turn Fermix runs there does lock the folder.
+    assert {:error, :workspace_locked} = Service.call(s, %{start | "request_id" => "second"})
   end
 
   # A Codex CLI on the real path: the account check, the settings probe and
@@ -2812,7 +2815,8 @@ defmodule FermixCore.Coding.ExecutionTest do
     refute File.exists?(Path.join(ctx.project, "answers"))
   end
 
-  test "an external terminal writer also blocks a one-shot on the same physical worktree", ctx do
+  test "a one-shot run is admitted where a terminal works in a session, and locks the folder for the next",
+       ctx do
     s = ctx.phone
     {_, grant} = draft(s)
     {:ok, _} = Service.call(s, grant)
@@ -2848,8 +2852,11 @@ defmodule FermixCore.Coding.ExecutionTest do
       roots: [ctx.project]
     }
 
-    assert {:error, {:workspace_busy_elsewhere, _}} =
-             MachineStore.operation({:reserve, once}, server: ctx.store)
+    assert {:ok, {:new, "one"}} = MachineStore.operation({:reserve, once}, server: ctx.store)
+    next = %{once | holder: "two", request_id: "two", generation: "two"}
+
+    assert {:error, {:workspace_locked, _}} =
+             MachineStore.operation({:reserve, next}, server: ctx.store)
   end
 
   test "opening a Claude session reads who holds it, at once and until Close", ctx do

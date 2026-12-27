@@ -259,10 +259,10 @@ defmodule FermixCore.Coding.Executor.SessionTools do
   defp until("turn_active"), do: "until that session's turn is over"
   defp until("external_writer"), do: "until that session is closed in the other app"
 
-  defp until(folder) when folder in ["workspace_locked", "workspace_busy_elsewhere"],
+  defp until("workspace_locked"),
     do:
-      "until that session's folder is free: one agent at a time works in a folder, this session " <>
-        "included"
+      "until that session's folder is free: Fermix runs one agent at a time in a folder, this " <>
+        "session included"
 
   defp answer_words do
     "Its answer comes by itself as your next message. Do not wait or check for it: if you cannot go " <>

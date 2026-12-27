@@ -14,10 +14,10 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
   alias FermixCore.Harness.VendorConfig
 
   @spec before_launch(map(), map()) :: :ok | {:error, term()}
-  def before_launch(s, %{root: root} = task) when is_map(s) and is_binary(root) do
-    with {:ok, [_ | _]} <- command(s, {:pending, root, task[:thread_id]}),
+  def before_launch(s, %{root: root}) when is_map(s) and is_binary(root) do
+    with {:ok, [_ | _]} <- command(s, {:pending, root}),
          {:ok, compared} <- compare(s.store, root),
-         {:ok, records} <- command(s, {:pending, root, task[:thread_id]}) do
+         {:ok, records} <- command(s, {:pending, root}) do
       told(s, compared, Records.guard(records))
     else
       {:ok, []} -> :ok

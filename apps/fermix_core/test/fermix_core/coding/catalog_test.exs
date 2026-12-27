@@ -383,15 +383,15 @@ defmodule FermixCore.Coding.CatalogTest do
     assert [%{holder: "external", activity: "idle", restriction: nil}] = list(ctx, s)
   end
 
-  test "only another app working in a checkout locks it for Fermix's turns, and the refusal says so",
+  test "a turn runs in a folder where another app works in a session, and only it locks the folder",
        ctx do
     s = %{ctx.source | vendor: "claude"}
     {:ok, [dir]} = Workspace.physical_roots([ctx.folder])
     claude = &%{entry(&1, ctx) | agent: "claude", holder: "idle", cwd: dir, root: dir}
     assert {:ok, :active} = catalog(ctx, {:activate, s})
-    assert {:ok, 2} = catalog(ctx, {:page, s, [claude.(1), claude.(2)], nil, :complete})
+    assert {:ok, 3} = catalog(ctx, {:page, s, Enum.map(1..3, claude), nil, :complete})
     assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
-    mine = Enum.find(list(ctx, s), &(&1.updated_at == 2)).task_id
+    [mine, other] = for n <- 2..3, do: Enum.find(list(ctx, s), &(&1.updated_at == n)).task_id
     assert {:ok, %{thread_id: thread, revision: rev}} = catalog(ctx, {:open, s, mine})
 
     claim = %{
@@ -414,15 +414,21 @@ defmodule FermixCore.Coding.CatalogTest do
       turn_id: "turn",
       agent: "claude",
       folder_id: "folder",
-      limit: 1
+      limit: 2
     }
 
     begin = &MachineStore.operation({:turn, {:begin, &1}}, server: ctx.store)
+    review = {:config_review, {:pending, dir}}
     later = System.os_time(:second) + 60
     assert {:ok, [_]} = catalog(ctx, {:holders, s, %{"native_1" => :working}, later})
-    assert {:error, {:workspace_busy_elsewhere, ^dir}} = begin.(claim)
-    assert {:ok, [_]} = catalog(ctx, {:holders, s, %{"native_1" => :quiet}, later})
+    assert {:ok, []} = MachineStore.operation(review, server: ctx.store)
     assert {:ok, {:new, _}} = begin.(claim)
+
+    assert {:ok, %{thread_id: next, revision: rev}} = catalog(ctx, {:open, s, other})
+    second = %{holder: next, expected_rev: rev, task_id: other, turn_id: "turn2"}
+    second = Map.merge(second, %{generation: "lease2", request_id: "request2"})
+    assert {:error, {:workspace_locked, ^dir}} = begin.(Map.merge(claim, second))
+    assert {:error, :workspace_locked} = MachineStore.operation(review, server: ctx.store)
   end
 
   test "a session Fermix keeps loaded stays Fermix's, whatever the live list or a read says",

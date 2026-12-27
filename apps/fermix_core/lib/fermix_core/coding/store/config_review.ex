@@ -171,10 +171,8 @@ defmodule FermixCore.Coding.Store.ConfigReview do
   end
 
   @spec execute(term(), tuple()) :: {:ok, term()} | {:error, term()}
-  def execute(conn, {:pending, root}), do: execute(conn, {:pending, root, nil})
-
-  def execute(conn, {:pending, root, thread}) when is_binary(root) do
-    with :ok <- Admission.quiescent(conn, root, thread), do: pending(conn, [root])
+  def execute(conn, {:pending, root}) when is_binary(root) do
+    with :ok <- Admission.quiescent(conn, root), do: pending(conn, [root])
   end
 
   # Every check under `root`, "found" for a change that waits for a review and

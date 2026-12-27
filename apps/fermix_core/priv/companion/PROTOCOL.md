@@ -2315,23 +2315,22 @@ has not finished. One another app holds at its prompt reads `idle` with
 terminal keeps its own conversation: Fermix's turn is a branch the
 terminal does not show, and typing in both at once interleaves the
 transcript. Should that app start working before the turn is sent, the
-turn fails `external_writer`. A session another app works in also holds
-its checkout: a turn on any other session there, or a run, is refused
-`workspace_busy_elsewhere` until that app stops working, while
-`workspace_locked` names Fermix's own turn or run writing there.
+turn fails `external_writer`. A session another app holds or works in
+locks no folder: a turn on any other session there, or a run, starts beside
+it. `workspace_locked` names Fermix's own turn or run writing there.
 A Codex session's hold follows the lock Codex keeps on each session a process
 has open and that session's newest turn, which the computer looks at every five
 seconds, whether or not an app has the session open. While that process runs a
 turn, the session is `open_elsewhere` with `restriction` `external_writer`,
-offers `notify` and `fork` and no `turn`, and holds its checkout; a turn sent
-there is refused `external_writer`. Codex lets no one else write to a session a process has open, at work in it or not. One open
+offers `notify` and `fork` and no `turn`; a turn sent there is refused
+`external_writer`. Codex lets no one else write to a session a process has open, at work in it or not. One open
 at its prompt reads `idle` and offers `turn` until Codex refuses a turn there:
 that turn fails `external_writer`, and the session is `open_elsewhere` with
-`external_writer`, offers `fork` and no `turn` or `notify`, and holds no
-checkout, until the process works in it or lets it go. A `codex exec` run shows
-no hold. Where a process was killed in the middle of a turn while the engine was
-off, and another has the session open since, that turn can read as running until
-the session's next one.
+`external_writer` and offers `fork` and no `turn` or `notify`, until the
+process works in it or lets it go. A `codex exec` run shows no hold. Where a
+process was killed in the middle of a turn while the engine was off, and another
+has the session open since, that turn can read as running until the session's
+next one.
 Say that another app is running a turn in a session only where
 `allowed_actions` offers `notify`. `open_elsewhere` without it says that
 another app has the session open or wrote there in the last minute, and not
@@ -3057,8 +3056,8 @@ task or its folder cannot be used; and `driver_unavailable` that the
 rename could not hold the session. For a Claude Code session, which the
 CLI resumes in its folder, `external_writer` means another app works in
 it (one holding it at its prompt does not refuse), and
-`vendor_config_changed`, `workspace_locked` or `workspace_busy_elsewhere`
-refuse it as they refuse a Send. `rename_refused` means the CLI answered the name with an error,
+`vendor_config_changed` or `workspace_locked` refuse it as they refuse a
+Send. `rename_refused` means the CLI answered the name with an error,
 and `cli_unavailable`, `unverified_cli`, `resume_unconfirmed` or
 `worker_unavailable` that the CLI could not be asked. While a Claude Code
 session's rename runs, a Send to it is refused `turn_active`; a Codex

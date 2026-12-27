@@ -575,7 +575,7 @@ defmodule FermixCore.Coding.Store.Messages do
   end
 
   defp folder(conn, task) do
-    case Admission.quiescent(conn, task.root, task.thread_id) do
+    case Admission.quiescent(conn, task.root) do
       :ok -> {:ok, :idle}
       {:error, word} when is_atom(word) -> {:ok, {:waits, Atom.to_string(word)}}
       {:error, reason} -> {:error, reason}
