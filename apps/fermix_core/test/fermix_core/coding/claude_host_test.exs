@@ -69,6 +69,8 @@ defmodule FermixCore.Coding.ClaudeHostTest do
   # Claude Code's own menu puts its pinned older models under More models:
   # its initialize rows say so in `overflow`, true there and null or absent
   # on the rest. Only a true goes under More models.
+  # Its `default` row names no model, and what it resolves to is not always
+  # what Claude Code runs for it, so that row is not offered.
   test "a model row goes under More models exactly when Claude Code's own row says overflow" do
     row = fn value, label, extra ->
       Map.merge(%{"value" => value, "displayName" => label, "resolvedModel" => value}, extra)
@@ -83,7 +85,6 @@ defmodule FermixCore.Coding.ClaudeHostTest do
     ]
 
     assert Enum.map(ClaudeHost.models(rows), &{&1.model, &1.overflow}) == [
-             {"default", false},
              {"meadow", false},
              {"meadow-4-9", true},
              {"meadow-4-8", false},
@@ -92,15 +93,16 @@ defmodule FermixCore.Coding.ClaudeHostTest do
   end
 
   # The `models` Claude Code 2.1.353's initialize answered in a clean
-  # environment: five aliases with no `overflow`, then nine pinned ids with
-  # `overflow: true`, each its own resolved id. The five-row list in
+  # environment: five aliases with no `overflow`, `default` among them, then
+  # nine pinned ids with `overflow: true`, each its own resolved id. The
+  # five-row list in
   # claude_2_1_353_interactive_refused.jsonl came from a throwaway VM whose
   # sign-in the API refused (the fixtures' README), and has only the aliases,
   # with no `overflow`.
   test "Claude Code 2.1.353's own list puts exactly its nine pinned models under More models" do
     models = @models |> File.read!() |> Jason.decode!() |> ClaudeHost.models()
     {under, top} = Enum.split_with(models, & &1.overflow)
-    assert Enum.map(top, & &1.model) == ~w(default opus fable sonnet haiku)
+    assert Enum.map(top, & &1.model) == ~w(opus fable sonnet haiku)
 
     assert Enum.map(under, & &1.label) == [
              "Fable 5.1",

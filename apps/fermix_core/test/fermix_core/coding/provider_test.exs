@@ -1,4 +1,7 @@
 defmodule FermixCore.Coding.ProviderTest do
+  # What Fermix marks on the models a CLI lists: the row a new session starts
+  # on, and the ones under More models.
+  #
   # Codex's `model/list` says nothing of which of its models are older: a
   # row goes under More models unless it is the newest version of its line,
   # its id with its version segment taken out, wherever Codex lists it.
@@ -6,6 +9,9 @@ defmodule FermixCore.Coding.ProviderTest do
   alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixTestSupport.SafeRm
+
+  # One worker for the file, as an engine has one.
+  setup_all do: %{worker: start_supervised!({WorkerManager, name: nil})}
 
   defp marked(ids) do
     rows = for id <- ids, do: %{model: id, label: id, efforts: [], default: false}
@@ -66,27 +72,8 @@ defmodule FermixCore.Coding.ProviderTest do
 
   # A Codex whose `model/list` answers in two pages: the rule reads the
   # whole list, so a line on one page marks a row on the other, both ways.
-  test "the settings probe marks rows across model/list pages" do
-    home = SafeRm.make_tmp_dir!("code-provider-pages")
-    on_exit(fn -> SafeRm.rm_rf!(home) end)
-    cli = Path.join(home, "codex")
-    File.write!(cli, two_pages())
-    File.chmod!(cli, 0o700)
-
-    opts = [
-      worker: start_supervised!({WorkerManager, name: nil}),
-      home: home,
-      user: "fixture",
-      path: "/bin:/usr/bin",
-      codex_home: Path.join(home, "codex-state"),
-      find_executable: fn name ->
-        file = Path.join(home, name)
-        if File.exists?(file), do: file
-      end
-    ]
-
-    task = %{agent: "codex", cli_version: "0.177.4", native_id: nil, cwd: home}
-    assert {:ok, %{models: models}} = Provider.inspect_agent(task, opts)
+  test "the settings probe marks rows across model/list pages", %{worker: worker} do
+    {%{models: models}, home} = inspected(worker, "codex", two_pages(), %{"config" => "{}"})
 
     assert Enum.map(models, &{&1.model, &1.overflow}) == [
              {"gpt-6.3-astra", false},
@@ -97,6 +84,92 @@ defmodule FermixCore.Coding.ProviderTest do
            ]
 
     assert File.read!(Path.join(home, "pages")) == "first\nsecond\n"
+  end
+
+  # Codex marks the model it runs for an owner whose config names none. One the
+  # config names has a row of its own, or Codex's mark stands.
+  test "a new Codex session starts on the model its config names, else on Codex's own default",
+       %{worker: worker} do
+    starts_on = fn config ->
+      {facts, _home} = inspected(worker, "codex", two_pages(), %{"config" => config})
+      default(facts)
+    end
+
+    assert starts_on.(~s({"model":"gpt-6.2-astra"})) == ["gpt-6.2-astra"]
+    assert starts_on.(~s({"model":"gpt-6.3-astra"})) == ["gpt-6.3-astra"]
+    assert starts_on.("{}") == ["gpt-6.3-astra"]
+    assert starts_on.(~s({"model":"orchard-large"})) == ["gpt-6.3-astra"]
+  end
+
+  # The rows Claude Code 2.1.353 lists, whose own `default` row resolves to
+  # Opus 5.5 whatever model the owner's settings run.
+  test "a new Claude session starts on the row that runs the model its settings run",
+       %{worker: worker} do
+    capture = Path.expand("../../fixtures/harness/claude_2_1_353_initialize_models.json", __DIR__)
+    recorded = capture |> File.read!() |> Jason.decode!()
+
+    starts_on = fn rows, model ->
+      said = %{"rows" => Jason.encode!(rows), "model" => Jason.encode!(model)}
+      {facts, _home} = inspected(worker, "claude", settings(), said)
+      refute Enum.any?(facts.models, &(&1.model == "default"))
+      default(facts)
+    end
+
+    assert starts_on.(recorded, "claude-fable-5-2") == ["fable"]
+    assert starts_on.(recorded, "claude-opus-5-5") == ["opus"]
+    assert starts_on.(recorded, "claude-opus-4-8") == ["claude-opus-4-8"]
+    assert starts_on.(recorded, "orchard-large") == []
+    assert starts_on.(recorded, nil) == []
+
+    # Of two rows that run it, the one that goes by the model's own id.
+    row = &%{"value" => &1, "displayName" => &1, "resolvedModel" => "meadow-5-2"}
+    assert starts_on.([row.("meadow"), row.("meadow-5-2")], "meadow-5-2") == ["meadow-5-2"]
+  end
+
+  defp default(facts), do: for(%{model: id, default: true} <- facts.models, do: id)
+
+  # What `agent` says of itself when `script` is its CLI, which finds what it
+  # answers in the `files` of its home, and that home.
+  defp inspected(worker, agent, script, files) do
+    home = SafeRm.make_tmp_dir!("code-provider-#{agent}")
+    on_exit(fn -> SafeRm.rm_rf!(home) end)
+
+    for {name, body} <- Map.put(files, agent, script),
+        do: File.write!(Path.join(home, name), body)
+
+    File.chmod!(Path.join(home, agent), 0o700)
+
+    opts = [
+      worker: worker,
+      home: home,
+      user: "fixture",
+      path: "/bin:/usr/bin",
+      codex_home: Path.join(home, "codex-state"),
+      claude_config_dir: Path.join(home, "claude-state"),
+      find_executable: fn name ->
+        file = Path.join(home, name)
+        if File.exists?(file), do: file
+      end
+    ]
+
+    task = %{agent: agent, cli_version: "0.177.4", native_id: nil, cwd: home}
+    assert {:ok, facts} = Provider.inspect_agent(task, opts)
+    {facts, home}
+  end
+
+  defp settings do
+    ~S"""
+    #!/bin/sh
+    set -eu
+    while IFS= read -r line; do
+      id=$(printf '%s' "$line" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
+      case "$line" in
+        *'"subtype":"initialize"'*) body=$(printf '{"models":%s,"current_permission_mode":"default"}' "$(cat "$HOME/rows")") ;;
+        *'"subtype":"get_settings"'*) body=$(printf '{"applied":{"model":%s},"effective":{}}' "$(cat "$HOME/model")") ;;
+      esac
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":%s}}\n' "$id" "$body"
+    done
+    """
   end
 
   defp two_pages do
@@ -114,7 +187,7 @@ defmodule FermixCore.Coding.ProviderTest do
         *'"method":"initialize"'*)
           printf '{"id":%s,"result":{"userAgent":"fermix/0.177.4"}}\n' "$id" ;;
         *'"method":"config/read"'*)
-          printf '{"id":%s,"result":{"config":{}}}\n' "$id" ;;
+          printf '{"id":%s,"result":{"config":%s}}\n' "$id" "$(cat "$HOME/config")" ;;
         *'"method":"configRequirements/read"'*)
           printf '{"id":%s,"result":{"requirements":null}}\n' "$id" ;;
         *'"cursor":"page-2"'*)

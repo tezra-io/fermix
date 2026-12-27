@@ -34,7 +34,8 @@ defmodule FermixCore.Coding.Executor.Provider do
 
     with {:ok, exe} <- Vendors.binary(agent, opts),
          {:ok, info} <- probe(task, exe, opts) do
-      {:ok, Map.merge(info, %{version: version, binary: exe})}
+      models = mark_default(info.models, info.default_model)
+      {:ok, Map.merge(info, %{models: models, version: version, binary: exe})}
     else
       {:error, {step, reason}} when is_binary(step) -> failed(agent, step, reason, started)
       {:error, reason} -> {:error, reason}
@@ -170,6 +171,27 @@ defmodule FermixCore.Coding.Executor.Provider do
       efforts: efforts,
       default: model["isDefault"] == true
     }
+  end
+
+  @doc """
+  A CLI's model rows with at most one marked `default`, the one an app starts
+  a new session on: the row that runs `name`, the model the CLI's own settings
+  run when a launch names none. That is the row that goes by that id, else the
+  first one that resolves to it, as a Claude Code alias does. Where no row runs
+  it, the row the CLI marks itself stays marked, as Codex does and Claude Code
+  does not. With none marked, a launch that names no model still runs `name`.
+  """
+  @spec mark_default([map()], String.t() | nil) :: [map()]
+  def mark_default(rows, name) when is_list(rows) and (is_binary(name) or is_nil(name)) do
+    at = running(rows, name) || Enum.find_index(rows, & &1.default)
+    for {row, index} <- Enum.with_index(rows), do: %{row | default: index == at}
+  end
+
+  defp running(_rows, nil), do: nil
+
+  defp running(rows, name) do
+    Enum.find_index(rows, &(&1.model == name)) ||
+      Enum.find_index(rows, &(&1[:resolved] == name))
   end
 
   @doc """

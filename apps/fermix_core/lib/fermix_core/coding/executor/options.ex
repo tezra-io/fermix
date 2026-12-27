@@ -385,14 +385,12 @@ defmodule FermixCore.Coding.Executor.Options do
   # The row the session runs, and the effort of that row its latest Fermix
   # turn was sent, which a Send that names no model keeps. One sent for
   # another model, which the owner has since left in the terminal, says
-  # nothing of this one. Several rows can
-  # run one model, as Claude Code's default row and that model's own do: the
-  # one the owner picked comes first, then any but the default, whose model
-  # can change.
+  # nothing of this one. Several rows can run one model, as a Claude Code
+  # alias and that model's own id do: the one the owner picked comes first,
+  # then the first listed.
   defp running(rows, %{model: name} = t) when is_binary(name) do
     rows = Enum.filter(rows, &runs?(&1, [name]))
-    row = Enum.find(rows, &(&1.model == t[:sent_model])) || Enum.find(rows, &(not &1.default))
-    row = row || List.first(rows)
+    row = Enum.find(rows, &(&1.model == t[:sent_model])) || List.first(rows)
     kept? = row && runs?(row, [t[:sent_model]]) && t[:sent_effort] in row.efforts
     {row, if(kept?, do: t.sent_effort)}
   end
@@ -410,13 +408,12 @@ defmodule FermixCore.Coding.Executor.Options do
 
   # Each row as the menu draws it, with the permissions it allows. A row
   # goes under More models (`overflow`) only when its vendor puts it there
-  # (`ClaudeHost.models/1`, `Provider.codex_overflow/1`) and it is none of
-  # the rows a Send runs on: the default row, the model the CLI's own
-  # settings run when none is picked, and the model the session runs.
-  # Those two may name a row by its own id or, for Claude Code, by the id
-  # it resolves to.
+  # (`ClaudeHost.models/1`, `Provider.codex_overflow/1`) and it is neither
+  # the row a new session starts on (`Provider.mark_default/2`) nor one that
+  # runs the session's model, which may name a row by its own id or, for
+  # Claude Code, by the id it resolves to.
   defp offered(t, host, key, settings) do
-    current = Enum.reject([t[:model], host.default_model], &is_nil/1)
+    current = List.wrap(t[:model])
 
     for row <- host.models do
       {id, entry} = model(key, row)

@@ -325,15 +325,19 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   defp ultracode(_applied), do: nil
 
   @doc """
-  The models Claude Code's `initialize` lists, as Fermix offers them. A row
-  is `overflow`, drawn under More models, exactly when the CLI's own row
-  says `overflow: true`, as its own menu does for pinned older models; a
-  null, absent or any other value keeps it on top.
+  The models Claude Code's `initialize` lists, as Fermix offers them. Its
+  own `default` row is left out: it names no model, and the one it resolves
+  to need not be the one Claude Code runs for it. Claude Code marks no other
+  row as its default (`Provider.mark_default/2`). A row is `overflow`, drawn
+  under More models, exactly when the CLI's own row says `overflow: true`,
+  as its own menu does for pinned older models; a null, absent or any other
+  value keeps it on top.
   """
   @spec models([map()]) :: [map()]
   def models(rows) when is_list(rows) do
     for %{"value" => name, "displayName" => label} = m <- rows,
         is_binary(name) and is_binary(label),
+        name != "default",
         do: model(m)
   end
 
@@ -349,7 +353,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
       resolved: m["resolvedModel"],
       label: m["displayName"],
       efforts: efforts,
-      default: m["value"] == "default",
+      default: false,
       overflow: m["overflow"] == true
     }
   end

@@ -36,12 +36,11 @@ defmodule FermixCore.Coding.ModelLabelsTest do
 
   defp catalog(store, op), do: MachineStore.operation({:catalog, op}, server: store)
 
-  defp claude(model, resolved, label, default \\ false),
-    do: %{model: model, resolved: resolved, label: label, efforts: [], default: default}
+  defp claude(model, resolved, label),
+    do: %{model: model, resolved: resolved, label: label, efforts: [], default: false}
 
   test "a row names its own model, and its resolved one unless another row lists that id as its own" do
     rows = [
-      claude("default", "claude-opus-5-5", "Default (recommended)", true),
       claude("opus", "claude-opus-5-5", "Opus 5.5"),
       claude("sonnet", "claude-sonnet-5", "Sonnet 5"),
       claude("claude-sonnet-5", "claude-sonnet-5", "Sonnet 5 (pinned)"),
@@ -50,7 +49,6 @@ defmodule FermixCore.Coding.ModelLabelsTest do
     ]
 
     assert ModelLabels.entries(rows) == %{
-             "default" => "Default (recommended)",
              "opus" => "Opus 5.5",
              "claude-opus-5-5" => "Opus 5.5",
              "sonnet" => "Sonnet 5",
@@ -60,11 +58,13 @@ defmodule FermixCore.Coding.ModelLabelsTest do
              "claude-haiku-5" => "Haiku 5"
            }
 
-    # The default alias names the model it resolves to when no other row
-    # resolves there, wherever it stands in the list.
-    alone = [claude("sonnet", "claude-sonnet-5", "Sonnet 5"), hd(rows)]
-    assert ModelLabels.entries(alone)["claude-opus-5-5"] == "Default (recommended)"
+    # Neither the list's order nor which row a new session starts on changes a name.
     assert ModelLabels.entries(Enum.reverse(rows)) == ModelLabels.entries(rows)
+
+    for row <- rows do
+      marked = Enum.map(rows, &%{&1 | default: &1 == row})
+      assert ModelLabels.entries(marked) == ModelLabels.entries(rows)
+    end
 
     codex = [%{model: "gpt-6.3-astra", label: "GPT-6.3-Astra", efforts: [], default: true}]
     assert ModelLabels.entries(codex) == %{"gpt-6.3-astra" => "GPT-6.3-Astra"}

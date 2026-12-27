@@ -2715,13 +2715,21 @@ task ID for a continuation. Return the exact `policy_revision`
 on a native Send. Use only the offered model, effort and permission IDs.
 An effort's `name` is the word to show, such as `Extra high`; its `id` is
 what to send.
-Every model row in `coding_options` carries `overflow`. A row whose
+Every model row in `coding_options` names one model. At most one row is
+`default`: the one that runs the model the agent itself runs when a launch
+names none, as its own settings say, so an app starts a new session on that
+row and shows which model it is. Where Codex's settings name no model, or one
+no row lists, it is the row Codex marks as its default. Claude Code also lists
+a row called Default, which names no model and is not offered. With no row
+`default`, no row runs the agent's own model: an app selects none, and a new
+session's Send without a `model_id` runs that model.
+Every row also carries `overflow`. A row whose
 `overflow` is true goes under a "More models" submenu and every other row
 stays on top, in the order given; an app reads every page before it
 decides, and leaves the submenu out when no
-row has it. The default row, the model the CLI's own settings run and a
-session's model are never `overflow`. Claude Code's `overflow` is the
-CLI's own; for Codex, the newest version of each model line stays on top.
+row has it. The `default` row and a session's model are never `overflow`.
+Claude Code's `overflow` is the CLI's own; for Codex, the newest version of
+each model line stays on top.
 For a session, `effective_model_id` is the `id` of the row it runs, absent
 when no row runs its model, and `effective_effort_id` the `id` of that
 row's effort its latest Fermix turn was sent, absent when it was sent none

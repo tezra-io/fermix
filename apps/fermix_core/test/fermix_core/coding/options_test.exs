@@ -1,5 +1,6 @@
 defmodule FermixCore.Coding.OptionsTest do
   use ExUnit.Case, async: true
+  alias Exqlite.Sqlite3
   alias FermixCore.Coding.Executor.AccountCheck
   alias FermixCore.Coding.Executor.AgentFacts
   alias FermixCore.Coding.Executor.ClaudeHost
@@ -594,6 +595,7 @@ defmodule FermixCore.Coding.OptionsTest do
 
     File.mkdir_p!(Path.join(home, "codex-state"))
     File.write!(Path.join(home, "codex-state/auth.json"), "{}")
+    claude_says(home, [%{value: "alpha", displayName: "Model A"}], "alpha")
 
     vendor = [
       home: home,
@@ -613,6 +615,18 @@ defmodule FermixCore.Coding.OptionsTest do
 
     opts = s.opts |> Keyword.drop([:inspect_agent, :check, :profile_mark]) |> Keyword.merge(more)
     %{s | opts: opts}
+  end
+
+  # The models the scripted Claude Code lists, and the one its settings run.
+  defp claude_says(home, rows, model) do
+    File.write!(Path.join(home, "claude-models"), Jason.encode!(rows))
+    File.write!(Path.join(home, "claude-model"), Jason.encode!(model))
+  end
+
+  # The rows Claude Code 2.1.353 lists, its own `default` row the first.
+  defp recorded do
+    capture = Path.expand("../../fixtures/harness/claude_2_1_353_initialize_models.json", __DIR__)
+    capture |> File.read!() |> Jason.decode!()
   end
 
   defp codex_cli do
@@ -650,8 +664,8 @@ defmodule FermixCore.Coding.OptionsTest do
     while IFS= read -r line; do
       id=$(printf '%s' "$line" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
       case "$line" in
-        *'"subtype":"initialize"'*) body='{"models":[{"value":"alpha","displayName":"Model A"}],"current_permission_mode":"default"}' ;;
-        *'"subtype":"get_settings"'*) body='{"applied":{"model":"alpha"},"effective":{}}' ;;
+        *'"subtype":"initialize"'*) body=$(printf '{"models":%s,"current_permission_mode":"default"}' "$(cat "$HOME/claude-models")") ;;
+        *'"subtype":"get_settings"'*) body=$(printf '{"applied":{"model":%s},"effective":{}}' "$(cat "$HOME/claude-model")") ;;
         *) continue ;;
       esac
       printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":%s}}\n' "$id" "$body"
@@ -726,22 +740,113 @@ defmodule FermixCore.Coding.OptionsTest do
     assert {:error, :resume_unconfirmed} = Options.prepare(task, first(view), s)
     assert starts(home) == []
 
-    transcript = Path.join(home, "claude-state/projects/work/#{id}.jsonl")
-    File.mkdir_p!(Path.dirname(transcript))
-
-    line = %{
-      type: "user",
-      sessionId: id,
-      cwd: ctx.task.cwd,
-      uuid: "u1",
-      message: %{content: "Go"}
-    }
-
-    File.write!(transcript, Jason.encode!(line) <> "\n")
+    transcript(s, id, ctx.task.cwd)
     assert {:ok, %{argv: argv}, _, _} = Options.prepare(task, first(view), s)
     assert [_, ^id | _] = Enum.drop_while(argv, &(&1 != "--resume"))
     # Who else works in the session is asked once Fermix's own CLI holds it.
     assert starts(home) == ["account"]
+  end
+
+  # Claude Code lists a `default` row of its own, which resolves to the model
+  # it recommends, not to the one the owner's settings run: here Opus 5.5 and
+  # Fable 5.2. A launch as `default` runs the settings' model, not the row's.
+  test "a new Claude session starts on the row that runs the model Claude Code's settings run",
+       ctx do
+    {s, view} = claude_draft(ctx, "claude-fable-5-2")
+    refute "Default (recommended)" in Enum.map(view.models, & &1.label)
+
+    assert [%{label: "Fable 5.2", id: id, overflow: false}] =
+             Enum.filter(view.models, & &1.default)
+
+    send = Map.put(first(view), "model_id", id)
+    assert {:ok, plan, _, _} = Options.prepare(%{ctx.task | agent: "claude"}, send, s)
+    assert ["--model", "fable" | _] = Enum.drop_while(plan.argv, &(&1 != "--model"))
+    assert plan.expected_model == "claude-fable-5-2"
+  end
+
+  # The owner's settings can name a model Claude Code lists no row for.
+  test "no row is marked where none runs the CLI's own model, and a Send that names none runs it",
+       ctx do
+    {s, view} = claude_draft(ctx, "orchard-large")
+    assert [_ | _] = view.models
+    assert Enum.filter(view.models, & &1.default) == []
+    assert {:ok, plan, _, _} = Options.prepare(%{ctx.task | agent: "claude"}, first(view), s)
+    refute "--model" in plan.argv
+    assert plan.model == nil and plan.expected_model == nil
+  end
+
+  # What a draft is offered by a Claude Code that lists the recorded rows and
+  # whose settings run `model`.
+  defp claude_draft(ctx, model) do
+    home = ctx.scope.opts[:os_home]
+    s = installed(ctx.scope, home)
+    claude_says(home, recorded(), model)
+    assert {:ok, view} = Options.describe(s, %{ctx.req | "agent" => "claude"})
+    {s, view}
+  end
+
+  # A store can hold turns sent Claude Code's own `default`, a word no row
+  # goes by. The model such a session runs is the one its CLI reported, none
+  # where that turn ended before it did.
+  test "a session last sent Claude Code's `default` goes on with the model it runs", ctx do
+    {s, _draft} = claude_draft(ctx, "claude-fable-5-2")
+
+    ran = last_sent_default(ctx, s, "0b5c6a2e-4d8f-4a1b-9c3d-2e7f6a5b4c3d", "claude-opus-5-5")
+    row = Enum.find(ran.view.models, &(&1.id == ran.view.effective_model_id))
+    assert row.label == "Opus 5.5" and not row.default
+    # Nothing says which row the effort sent with `default` was for.
+    refute Map.has_key?(ran.view, :effective_effort_id)
+    assert ["--model", "claude-opus-5-5" | _] = Enum.drop_while(ran.argv, &(&1 != "--model"))
+    assert ran.expected == "claude-opus-5-5"
+
+    refused = last_sent_default(ctx, s, "1c6d7b3f-5e90-4b2c-8d4e-3f8a7b6c5d4e", nil)
+    refute Map.has_key?(refused.view, :effective_model_id)
+    refute "--model" in refused.argv
+    assert refused.expected == nil
+  end
+
+  # Session `id`, which runs `model`, its latest turn sent `default` at high:
+  # its options, and what a Send that names no model launches.
+  defp last_sent_default(ctx, s, id, model) do
+    transcript(s, id, ctx.task.cwd)
+    catalog = fn op -> MachineStore.operation({:catalog, op}, server: s.store) end
+    source = Map.merge(s, %{vendor: "claude", account_id: "acct", generation: "profile"})
+    seen = %{agent: "claude", native_id: id, title: id, model: model, source: "cli"}
+    seen = Map.merge(seen, %{holder: "idle", updated_at: 10})
+    assert {:ok, _} = catalog.({:activate, source})
+    assert {:ok, _} = catalog.({:page, source, [Map.merge(ctx.task, seen)], nil, :indexing})
+    assert {:ok, %{rows: rows}} = catalog.({:list, source, %{}})
+    %{task_id: task_id} = Enum.find(rows, &(&1.title == id))
+    sent_default(s, task_id)
+
+    assert {:ok, %{sent_model: "default"} = task} = catalog.({:open, source, task_id})
+    task = Map.put(task, :folder_revision, ctx.task.folder_revision)
+    req = Map.merge(ctx.req, %{"agent" => "claude", "task_id" => task_id})
+    assert {:ok, view} = Options.describe(s, req)
+    assert {:ok, plan, _, _} = Options.prepare(task, first(view), s)
+    %{view: view, argv: plan.argv, expected: plan.expected_model}
+  end
+
+  defp sent_default(s, task_id) do
+    {:ok, conn} = Sqlite3.open(:sys.get_state(s.store).path, mode: :readwrite)
+
+    :ok =
+      Sqlite3.execute(conn, """
+      INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,requested_model,effort,
+        status,started_at,ended_at)
+      SELECT 'turn-'||task_id,task_id,1,thread_id,'phone','continue','default','high','failed',11,12
+      FROM coding_threads WHERE task_id='#{task_id}'
+      """)
+
+    :ok = Sqlite3.close(conn)
+  end
+
+  # What Claude Code wrote of session `id` in `cwd`.
+  defp transcript(s, id, cwd) do
+    file = Path.join(s.opts[:os_home], "claude-state/projects/work/#{id}.jsonl")
+    File.mkdir_p!(Path.dirname(file))
+    line = %{type: "user", sessionId: id, cwd: cwd, uuid: "u1", message: %{content: "Go"}}
+    File.write!(file, Jason.encode!(line) <> "\n")
   end
 
   # What a read starts before it asks the agent: Git and the CLI, real
@@ -911,19 +1016,11 @@ defmodule FermixCore.Coding.OptionsTest do
   test "a continuation's model reads in the vendor's words from the list the CLI gives", ctx do
     claude = [
       %{
-        model: "default",
-        resolved: "actual",
-        label: "Default",
-        efforts: [],
-        default: true,
-        overflow: false
-      },
-      %{
         model: "alias",
         resolved: "actual",
         label: "Model A",
         efforts: ["medium"],
-        default: false,
+        default: true,
         overflow: false
       }
     ]
@@ -954,17 +1051,17 @@ defmodule FermixCore.Coding.OptionsTest do
   end
 
   # Which models go under More models is the vendor's call, except for the
-  # ones a draft or a session runs on: the default row, the model the CLI's
-  # own settings run when none is picked, and the model the session runs.
-  test "the default row, the CLI's own model and the session's model stay on top", ctx do
+  # ones a draft or a session runs on: the default row, and the model the
+  # session runs.
+  test "the default row and the session's model stay on top", ctx do
     row = fn model, default, overflow ->
       %{model: model, label: model, efforts: [], default: default, overflow: overflow}
     end
 
     rows = [
-      row.("alpha", true, true),
+      row.("alpha", false, true),
       row.("beta", false, true),
-      row.("gamma", false, true),
+      row.("gamma", true, true),
       row.("delta", false, false),
       row.("omega", false, true)
     ]
@@ -973,17 +1070,16 @@ defmodule FermixCore.Coding.OptionsTest do
     under_more = fn view -> for m <- view.models, m.overflow, do: m.label end
 
     assert {:ok, draft} = Options.describe(s, ctx.req)
-    assert under_more.(draft) == ["beta", "omega"]
+    assert under_more.(draft) == ["alpha", "beta", "omega"]
 
     {session, _} = continuation(ctx, "codex", "omega")
     assert {:ok, continued} = Options.describe(s, Map.put(ctx.req, "task_id", session.task_id))
     assert continued.effective_model == "omega"
-    assert under_more.(continued) == ["beta"]
+    assert under_more.(continued) == ["alpha", "beta"]
   end
 
-  # Claude Code may name the model a session runs, and the one its own
-  # settings run, by the id a row resolves to rather than by the row's own
-  # alias or id: such a row stays on top too.
+  # Claude Code may name the model a session runs by the id a row resolves to
+  # rather than by the row's own alias or id: such a row stays on top too.
   test "a Claude row stays on top when the model it resolves to is the one that runs", ctx do
     row = fn model, resolved, overflow ->
       %{
@@ -991,13 +1087,13 @@ defmodule FermixCore.Coding.OptionsTest do
         resolved: resolved,
         label: model,
         efforts: [],
-        default: model == "default",
+        default: model == "meadow",
         overflow: overflow
       }
     end
 
     rows = [
-      row.("default", "meadow-5-2", false),
+      row.("meadow", "meadow-5-2", false),
       row.("meadow-pinned", "meadow-4-9", true),
       row.("meadow-older", "meadow-4-8", true)
     ]
@@ -1008,22 +1104,16 @@ defmodule FermixCore.Coding.OptionsTest do
     assert {:ok, draft} = Options.describe(s, claude)
     assert under_more.(draft) == ["meadow-pinned", "meadow-older"]
 
-    configured = adjusted(ctx.scope, %{default_model: "meadow-4-9", models: rows})
-    assert {:ok, view} = Options.describe(configured, claude)
-    assert under_more.(view) == ["meadow-older"]
-
     {session, _} = continuation(ctx, "claude", "meadow-4-9")
     assert {:ok, continued} = Options.describe(s, Map.put(claude, "task_id", session.task_id))
     assert under_more.(continued) == ["meadow-older"]
   end
 
-  # Claude Code 2.1.353's own list: a session on the model the `default` and
-  # `opus` aliases resolve to keeps both on top, and a session on a pinned
-  # older model keeps that row on top though the CLI puts it under More
-  # models.
+  # Claude Code 2.1.353's own list: a session on the model the `opus` alias
+  # resolves to keeps it on top, and a session on a pinned older model keeps
+  # that row on top though the CLI puts it under More models.
   test "Claude Code's own list keeps the model a session runs on top", ctx do
-    capture = Path.expand("../../fixtures/harness/claude_2_1_353_initialize_models.json", __DIR__)
-    rows = capture |> File.read!() |> Jason.decode!() |> ClaudeHost.models()
+    rows = ClaudeHost.models(recorded())
     s = adjusted(ctx.scope, %{default_model: nil, models: rows})
     claude = %{ctx.req | "agent" => "claude"}
     pinned = for %{overflow: true, label: label} <- rows, do: label
@@ -1038,7 +1128,7 @@ defmodule FermixCore.Coding.OptionsTest do
     end
 
     current = on.("claude-opus-5-5")
-    assert ["Default (recommended)", "Opus 5.5"] -- labels.(current, false) == []
+    assert labels.(current, false) == ["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"]
     assert labels.(current, true) == pinned
     older = on.("claude-opus-4-8")
     assert "Opus 4.8" in labels.(older, false)

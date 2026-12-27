@@ -829,16 +829,15 @@ defmodule FermixCore.Coding.ExecutionTest do
   # Three rows, two of which run the same model.
   defp two_ways_to_run do
     row = fn model, resolved, default ->
-      efforts = if default, do: ~w(low high), else: ~w(low high max)
-      fields = %{model: model, resolved: resolved, label: model, efforts: efforts}
+      fields = %{model: model, resolved: resolved, label: model, efforts: ~w(low high max)}
       Map.merge(fields, %{default: default, overflow: false})
     end
 
     %{
       models: [
-        row.("default", "actual", true),
+        row.("first", "actual", true),
         row.("other", "elsewhere", false),
-        row.("alias", "actual", false)
+        row.("second", "actual", false)
       ]
     }
   end
@@ -877,31 +876,31 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     {s, %{"task_id" => id}} = ultracode_listed(ctx, nil, two_ways_to_run(), hold, reports)
     desktop = %{ctx.desktop | opts: s.opts}
-    # Fermix has run no turn of it: the model's own row, and no effort known.
-    assert running(s, id) == {"alias", nil}
+    # Fermix has run no turn of it: the first row that runs the model, and no effort known.
+    assert running(s, id) == {"first", nil}
 
-    picked(s, id, "default", "High")
-    assert running(s, id) == {"default", "High"} and running(desktop, id) == {"default", "High"}
+    picked(s, id, "second", "High")
+    assert running(s, id) == {"second", "High"} and running(desktop, id) == {"second", "High"}
     pid = loaded_owner(ctx, s, id)
 
     # A follow-up that names neither keeps the model and the effort, in the
-    # same loaded process. It is sent by the model's own name, not as the
-    # default, so the model's own row is the one it runs.
+    # same loaded process. It is sent by the model's own name, not as the row
+    # the owner picked, so the first row that runs the model is the one it runs.
     assert {:ok, _} = ultracode_turn(desktop, id, %{"intent" => "continue"})
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
     assert loaded_owner(ctx, s, id) == pid
-    assert running(s, id) == {"alias", "High"}
+    assert running(s, id) == {"first", "High"}
 
-    picked(s, id, "alias", "Maximum")
-    assert running(desktop, id) == {"alias", "Maximum"}
+    picked(s, id, "second", "Maximum")
+    assert running(desktop, id) == {"second", "Maximum"}
 
     assert ["--effort", "max"] ==
              ctx |> launched() |> Enum.drop_while(&(&1 != "--effort")) |> Enum.take(2)
 
     # A model named with no effort runs at that model's own, the one the
     # kept process already runs included.
-    picked(s, id, "alias", nil)
-    assert running(s, id) == {"alias", nil}
+    picked(s, id, "second", nil)
+    assert running(s, id) == {"second", nil}
     refute "--effort" in launched(ctx)
     picked(s, id, "other", nil)
     assert running(s, id) == {"other", nil}
@@ -912,7 +911,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     picked(s, id, "other", "High")
     assert running(s, id) == {"other", "High"}
     list_thread(ctx, %{holder: "idle", model: "actual", updated_at: 9_999_999_999})
-    assert running(s, id) == {"alias", nil}
+    assert running(s, id) == {"first", nil}
   end
 
   test "a session on a model no row runs names no row and no effort", ctx do

@@ -46,16 +46,14 @@ defmodule FermixCore.Coding.Store.ModelLabels do
   @doc """
   The name each model id in a CLI's list goes by. A row's own model id is
   its label. Claude's resolved id is that row's label too, unless a row
-  lists that id as its own; the default alias names its resolved id only
-  when no other row resolves to it. Where two rows would name one id, the
-  row whose own id sorts first names it, so the list's order never matters.
+  lists that id as its own. Where two rows would name one id, the row whose
+  own id sorts first names it, so the list's order never matters.
   """
   @spec entries([map()]) :: %{String.t() => String.t()}
   def entries(rows) when is_list(rows) do
     named = rows |> Enum.filter(&named?/1) |> Enum.sort_by(&{&1.model, &1.label})
     own = Enum.reduce(named, %{}, &Map.put_new(&2, &1.model, &1.label))
-    resolving = Enum.frequencies(for %{resolved: id} <- named, is_binary(id), do: id)
-    Enum.reduce(named, own, &resolved(&2, own, resolving, &1))
+    Enum.reduce(named, own, &resolved(&2, &1))
   end
 
   defp named?(%{model: model, label: label}),
@@ -63,15 +61,10 @@ defmodule FermixCore.Coding.Store.ModelLabels do
 
   defp named?(_row), do: false
 
-  defp resolved(acc, own, resolving, %{resolved: id, label: label} = row) when is_binary(id) do
-    cond do
-      is_map_key(own, id) -> acc
-      row[:default] == true and Map.fetch!(resolving, id) > 1 -> acc
-      true -> Map.put_new(acc, id, label)
-    end
-  end
+  defp resolved(acc, %{resolved: id, label: label}) when is_binary(id),
+    do: Map.put_new(acc, id, label)
 
-  defp resolved(acc, _own, _resolving, _row), do: acc
+  defp resolved(acc, _row), do: acc
 
   @doc "The name `model` goes by in `labels`: the id itself when they never name it, nil with no id."
   @spec label(%{String.t() => String.t()}, String.t() | nil) :: String.t() | nil

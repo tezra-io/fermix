@@ -871,19 +871,24 @@ defmodule FermixCore.Coding.WireRepliesTest do
 
   # Each CLI's models as it lists them, each marked by Fermix's own rule for
   # its vendor: Claude Code puts its pinned older model under More models,
-  # and Codex's older Orchard Small, a line it lists a newer version of.
+  # and Codex's older Orchard Small, a line it lists a newer version of. A new
+  # session starts on the row that runs the model the CLI's own settings run.
   defp agent(%{agent: "claude"}, _opts) do
     row = fn value, label, overflow ->
       %{
         "value" => value,
         "displayName" => label,
-        "resolvedModel" => if(value == "default", do: "meadow-5-2", else: value),
+        "resolvedModel" => if(value == "meadow-4-9", do: value, else: "meadow-5-2"),
         "supportedEffortLevels" => ~w(medium high),
         "overflow" => overflow
       }
     end
 
-    rows = [row.("default", "Default (recommended)", nil), row.("meadow-4-9", "Meadow 4.9", true)]
+    rows = [
+      row.("default", "Default (recommended)", nil),
+      row.("meadow", "Meadow 5.2", nil),
+      row.("meadow-4-9", "Meadow 4.9", true)
+    ]
 
     {:ok,
      %{
@@ -892,8 +897,8 @@ defmodule FermixCore.Coding.WireRepliesTest do
        config: %{"mode" => "manual", "bash_sandbox" => nil},
        auto: false,
        ultracode: false,
-       default_model: nil,
-       models: ClaudeHost.models(rows)
+       default_model: "meadow-5-2",
+       models: rows |> ClaudeHost.models() |> Provider.mark_default("meadow-5-2")
      }}
   end
 
@@ -1203,8 +1208,8 @@ defmodule FermixCore.Coding.WireRepliesTest do
     claude = %{draft | "agent" => "claude"}
     claude = held(call(ctx.s, "options", claude), "coding_options_result", "r28")
 
-    assert Enum.map(claude["models"], &{&1["label"], &1["overflow"]}) ==
-             [{"Default (recommended)", false}, {"Meadow 4.9", true}]
+    assert Enum.map(claude["models"], &{&1["label"], &1["default"], &1["overflow"]}) ==
+             [{"Meadow 5.2", true, false}, {"Meadow 4.9", false, true}]
 
     assert claude["ultracode"] == false
     refute Map.has_key?(options, "ultracode")
