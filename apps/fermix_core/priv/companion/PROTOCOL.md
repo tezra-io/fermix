@@ -2718,11 +2718,11 @@ what to send.
 Every model row in `coding_options` names one model. At most one row is
 `default`: the one that runs the model the agent itself runs when a launch
 names none, as its own settings say, so an app starts a new session on that
-row and shows which model it is. Where Codex's settings name no model, or one
-no row lists, it is the row Codex marks as its default. Claude Code also lists
-a row called Default, which names no model and is not offered. With no row
-`default`, no row runs the agent's own model: an app selects none, and a new
-session's Send without a `model_id` runs that model.
+row and shows which model it is. Where Codex's settings name no model, it is
+the row Codex marks as its default. Claude Code also lists a row called
+Default, which names no model and is not offered. With no row `default`, no
+row runs the agent's own model: an app selects none, and a new session's Send
+without a `model_id` runs that model.
 Every row also carries `overflow`. A row whose
 `overflow` is true goes under a "More models" submenu and every other row
 stays on top, in the order given; an app reads every page before it

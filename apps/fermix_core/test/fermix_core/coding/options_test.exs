@@ -595,6 +595,7 @@ defmodule FermixCore.Coding.OptionsTest do
 
     File.mkdir_p!(Path.join(home, "codex-state"))
     File.write!(Path.join(home, "codex-state/auth.json"), "{}")
+    codex_says(home, %{})
     claude_says(home, [%{value: "alpha", displayName: "Model A"}], "alpha")
 
     vendor = [
@@ -616,6 +617,10 @@ defmodule FermixCore.Coding.OptionsTest do
     opts = s.opts |> Keyword.drop([:inspect_agent, :check, :profile_mark]) |> Keyword.merge(more)
     %{s | opts: opts}
   end
+
+  # What the scripted Codex reads as its config.
+  defp codex_says(home, config),
+    do: File.write!(Path.join(home, "codex-config"), Jason.encode!(config))
 
   # The models the scripted Claude Code lists, and the one its settings run.
   defp claude_says(home, rows, model) do
@@ -641,7 +646,7 @@ defmodule FermixCore.Coding.OptionsTest do
         *'"method":"initialized"'*) continue ;;
         *'"method":"initialize"'*) body='{"userAgent":"fermix/0.177.4"}' ;;
         *'"method":"account/read"'*) asked=account; body='{"account":{"type":"chatgpt","email":"wren@example.test"}}' ;;
-        *'"method":"config/read"'*) asked=settings; body='{"config":{}}' ;;
+        *'"method":"config/read"'*) asked=settings; body=$(printf '{"config":%s}' "$(cat "$HOME/codex-config")") ;;
         *'"method":"configRequirements/read"'*) body='{"requirements":null}' ;;
         *'"method":"model/list"'*) body='{"data":[{"model":"alpha","displayName":"Model A","supportedReasoningEfforts":[],"isDefault":true}],"nextCursor":null}' ;;
       esac
@@ -773,6 +778,25 @@ defmodule FermixCore.Coding.OptionsTest do
     assert {:ok, plan, _, _} = Options.prepare(%{ctx.task | agent: "claude"}, first(view), s)
     refute "--model" in plan.argv
     assert plan.model == nil and plan.expected_model == nil
+  end
+
+  # An owner's config can name a model Codex lists no row for, such as one of a
+  # local provider, which could not run the model Codex marks.
+  test "a new Codex session starts on Codex's own model only where the config names none", ctx do
+    home = ctx.scope.opts[:os_home]
+    s = installed(ctx.scope, home)
+    assert {:ok, view} = Options.describe(s, ctx.req)
+    assert [%{label: "Model A", id: id}] = Enum.filter(view.models, & &1.default)
+    send = Map.put(first(view), "model_id", id)
+    assert {:ok, %{model: "alpha"}, _, _} = Options.prepare(ctx.task, send, s)
+
+    codex_says(home, %{model: "orchard-large", model_provider: "orchard"})
+    afresh = %{s | opts: Keyword.put(s.opts, :agent_facts, agent_facts())}
+    assert {:ok, view} = Options.describe(afresh, ctx.req)
+    assert [%{label: "Model A", default: false}] = view.models
+    assert {:ok, plan, _, _} = Options.prepare(ctx.task, first(view), afresh)
+    assert plan.model == nil
+    refute plan[:expected_model]
   end
 
   # What a draft is offered by a Claude Code that lists the recorded rows and

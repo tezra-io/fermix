@@ -178,21 +178,21 @@ defmodule FermixCore.Coding.Executor.Provider do
   a new session on: the row that runs `name`, the model the CLI's own settings
   run when a launch names none. That is the row that goes by that id, else the
   first one that resolves to it, as a Claude Code alias does. Where no row runs
-  it, the row the CLI marks itself stays marked, as Codex does and Claude Code
-  does not. With none marked, a launch that names no model still runs `name`.
+  it, none is marked, and a launch that names no model still runs it. Where the
+  settings name no model, it is the row the CLI marks itself, as Codex does and
+  Claude Code does not.
   """
   @spec mark_default([map()], String.t() | nil) :: [map()]
-  def mark_default(rows, name) when is_list(rows) and (is_binary(name) or is_nil(name)) do
-    at = running(rows, name) || Enum.find_index(rows, & &1.default)
-    for {row, index} <- Enum.with_index(rows), do: %{row | default: index == at}
+  def mark_default(rows, nil) when is_list(rows),
+    do: marked(rows, Enum.find_index(rows, & &1.default))
+
+  def mark_default(rows, name) when is_list(rows) and is_binary(name) do
+    own = Enum.find_index(rows, &(&1.model == name))
+    marked(rows, own || Enum.find_index(rows, &(&1[:resolved] == name)))
   end
 
-  defp running(_rows, nil), do: nil
-
-  defp running(rows, name) do
-    Enum.find_index(rows, &(&1.model == name)) ||
-      Enum.find_index(rows, &(&1[:resolved] == name))
-  end
+  defp marked(rows, at),
+    do: for({row, index} <- Enum.with_index(rows), do: %{row | default: index == at})
 
   @doc """
   Codex's model rows, each marked `overflow`, drawn under More models,

@@ -86,9 +86,9 @@ defmodule FermixCore.Coding.ProviderTest do
     assert File.read!(Path.join(home, "pages")) == "first\nsecond\n"
   end
 
-  # Codex marks the model it runs for an owner whose config names none. One the
-  # config names has a row of its own, or Codex's mark stands.
-  test "a new Codex session starts on the model its config names, else on Codex's own default",
+  # Codex marks the model it runs for an owner whose config names none. A model
+  # the config names is the one it runs, listed or not.
+  test "a new Codex session starts on the model its config names, or on Codex's own when it names none",
        %{worker: worker} do
     starts_on = fn config ->
       {facts, _home} = inspected(worker, "codex", two_pages(), %{"config" => config})
@@ -98,7 +98,7 @@ defmodule FermixCore.Coding.ProviderTest do
     assert starts_on.(~s({"model":"gpt-6.2-astra"})) == ["gpt-6.2-astra"]
     assert starts_on.(~s({"model":"gpt-6.3-astra"})) == ["gpt-6.3-astra"]
     assert starts_on.("{}") == ["gpt-6.3-astra"]
-    assert starts_on.(~s({"model":"orchard-large"})) == ["gpt-6.3-astra"]
+    assert starts_on.(~s({"model":"orchard-large"})) == []
   end
 
   # The rows Claude Code 2.1.353 lists, whose own `default` row resolves to
