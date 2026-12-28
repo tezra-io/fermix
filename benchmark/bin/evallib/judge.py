@@ -159,11 +159,11 @@ How to grade:
    any other reply.
 
 Return one JSON object with exactly these keys: requirements (one entry for each
-numbered requirement, in the rubric's order, with n, its number; met, a boolean;
-and why, one sentence naming the evidence that decided it) and rationale (one or
-two sentences summarizing the verdict). Do not score the reply or say whether it
-passes: both follow from the requirements. No prose or code fences outside the
-object."""
+numbered requirement, in the rubric's order, with n, its number; why, one sentence
+naming the evidence that decides it; and met, a boolean that says what that sentence
+concludes) and rationale (one or two sentences summarizing the verdict). Do not
+score the reply or say whether it passes: both follow from the requirements. No
+prose or code fences outside the object."""
 
 # Structured output makes the verdict parse deterministic; `_verdict_from` and
 # `_numbered_verdict_from` still validate every field, because a provider may
@@ -183,7 +183,9 @@ _VERDICT_SCHEMA = {
 def _numbered_schema(count: int) -> dict:
     """One verdict per requirement, numbers limited to the rubric's 1..count.
     Array length and uniqueness are not expressible in either backend's schema
-    subset; `_requirement_verdicts` enforces them."""
+    subset; `_requirement_verdicts` enforces them. `why` comes before `met`: a
+    judge writes the keys in this order, and a flag written ahead of its reason
+    is one the reason can then contradict."""
     return {
         "type": "object",
         "properties": {
@@ -193,10 +195,10 @@ def _numbered_schema(count: int) -> dict:
                     "type": "object",
                     "properties": {
                         "n": {"type": "integer", "enum": list(range(1, count + 1))},
-                        "met": {"type": "boolean"},
                         "why": {"type": "string"},
+                        "met": {"type": "boolean"},
                     },
-                    "required": ["n", "met", "why"],
+                    "required": ["n", "why", "met"],
                     "additionalProperties": False,
                 },
             },
