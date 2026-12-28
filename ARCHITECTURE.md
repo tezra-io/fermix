@@ -1725,7 +1725,9 @@ otherwise read like any other.
 A Claude Code session that the owner runs in a terminal can ask Fermix for an
 approval beside the terminal's own question. `Executor.ClaudeTerminalSwitch`
 owns that for this computer: `claude_terminal_requests` in its `machine.toml`,
-off until it is turned on, which no app offers yet. On, `Executor.TerminalDoor`
+off until it is turned on, which no app offers yet. The file is that key's one
+copy: the switch reads it there each time, application environment holds none, and
+every save of the settings writes back what the file says. On, `Executor.TerminalDoor`
 listens on `device/terminal_door.sock` (HTTP, mode 0600), and Claude Code has the
 plugin that `Executor.ClaudeTerminalPlugin` writes under
 `device/claude_terminal_plugin` and installs with Claude Code's own commands. Its
@@ -1738,9 +1740,14 @@ are three functions of `Executor.ClaudeTerminalSteps`, each with its own undo, r
 one at a time in a task with one deadline, so the switch always answers. A look
 follows what is stored: with on it opens the door, writes the script again and
 updates an old plugin once, and it turns it off when the owner took the plugin out
-in Claude Code or another home has it. An engine that starts with it on takes one;
+in Claude Code or another home has it. The switch says which of these it was, and
+what of the plugin Claude Code did not take out, until the next turn or the next
+start. An engine that starts with it on takes one;
 nothing looks by itself after that, so a door that ends is said to be down and the
 next look opens it, while one that lives and cannot listen tries again by itself.
+An asker with a limit of its own (`refresh_within/1`) is told that a look runs, and
+the look goes on. Each turn, and a look that turned it off by itself, is a point of
+telemetry by its outcome (`Coding.Telemetry.terminal_switch/3`).
 The switch stands last in the executor's tree with a restart budget of its own.
 
 A Code session whose turn completed with nothing running and no card

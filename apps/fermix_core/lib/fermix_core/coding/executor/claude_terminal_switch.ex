@@ -10,24 +10,31 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
   the way there. Where that fails it stays, its script silent without a door, and
   Claude Code's words are logged, or answered by `turn_off/0`.
 
+  What is stored is `machine.toml`'s to say and is read there each time. No other
+  writer of the settings changes it (`Setup.ConfigStore.save_snapshot/2`).
+
   It holds how that stands, and answers from it. The work is one of three
   functions of `ClaudeTerminalSteps`, in one task with one deadline: `turn_on/0`,
   `turn_off/0`, and the look that an engine's start and `refresh/0` take. While
-  it runs a turn is refused as `:busy`, and a `refresh/0` waits for it. Work that
-  a deadline, or a defect, cut off undoes nothing: it is said not to work, and the
-  next look brings it in line.
+  it runs a turn is refused as `:busy`, and a `refresh/0` waits for it, or for as
+  long as its asker does (`refresh_within/1`). Work that a deadline, or a defect,
+  cut off undoes nothing: it is said not to work, and the next look brings it in
+  line.
 
   Nothing looks by itself. A door that ends is told of here, and opened again by
   the next look or turn; one that lives and cannot listen tries again by itself.
   An engine that ends while it turns it on undoes nothing: the plugin may stay,
   and its script finds no door and leaves the terminal to ask.
+
+  Each turn is counted by what came of it, as is a look that turned it off by
+  itself (`Coding.Telemetry.terminal_switch/3`).
   """
   use GenServer
   require Logger
 
   alias FermixCore.Coding.Executor.ClaudeTerminalPlugin
   alias FermixCore.Coding.Executor.ClaudeTerminalSteps
-  alias FermixCore.Harness.Config
+  alias FermixCore.Coding.Telemetry
   alias FermixCore.Setup.ConfigStore
 
   # What a turn or a look may take. The longest is a turn that fails at its end
@@ -39,18 +46,27 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
 
   @typedoc """
   Why it does not work: the door cannot listen or has ended, the plugin is not as
-  it was installed, `machine.toml` was not written, the time was up, the work
-  broke, or a reason of the plugin's own, with Claude Code's words.
+  it was installed, `machine.toml` was not written or cannot be read, the time was
+  up, the work broke, or a reason of the plugin's own, with Claude Code's words.
   """
   @type reason ::
           {:door, term()}
           | {:plugin, ClaudeTerminalPlugin.status()}
           | {:not_saved, term()}
+          | {:not_read, term()}
           | :timed_out
           | {:stopped, term()}
           | ClaudeTerminalPlugin.reason()
 
-  @type standing :: :off | :on | {:not_working, reason()}
+  @typedoc """
+  What there is to say of it being off, until the next turn or the engine's next
+  start. Either it went off by itself: Claude Code had the plugin turned off, no
+  longer had it, or had another Fermix home's. Or Claude Code did not take the
+  plugin out, and may still have it: why, with its words.
+  """
+  @type note :: {:gone, :disabled | :absent | :elsewhere} | {:left, reason()}
+
+  @type standing :: :off | {:off, note()} | :on | {:not_working, reason()}
   @type state :: standing() | {:busy, :turning_on | :turning_off | :checking}
 
   @typedoc """
@@ -87,6 +103,15 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
   @spec refresh() :: standing() | unanswered()
   def refresh, do: ask(:look, @deadline_ms + @answer_ms)
 
+  @doc """
+  `refresh/0` for an asker who waits `ms` at most: past that it is told what
+  `state/0` says, `:busy` for one, and the look goes on.
+  """
+  @spec refresh_within(pos_integer()) :: state() | unanswered()
+  def refresh_within(ms) when is_integer(ms) and ms > 0 do
+    with {:error, :timed_out} <- ask(:look, ms), do: state()
+  end
+
   defp ask(message, ms) do
     GenServer.call(__MODULE__, message, ms)
   catch
@@ -101,6 +126,8 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
       opts: Keyword.put_new_lazy(opts, :fermix_home, &ConfigStore.fermix_home/0),
       schedule: Keyword.get(opts, :schedule, &Process.send_after(self(), &1, &2)),
       standing: :off,
+      # How it is off where nothing is left to bring in line, else nil.
+      settled: :off,
       # The door, and the watch on it while no work runs.
       door: nil,
       job: nil
@@ -110,8 +137,12 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
   end
 
   @impl true
-  def handle_continue(:start, state),
-    do: {:noreply, if(Config.claude_terminal_requests?(), do: begin(state, :look), else: state)}
+  def handle_continue(:start, state) do
+    case at_rest(state) do
+      nil -> {:noreply, begin(state, :look)}
+      standing -> {:noreply, stand(state, standing)}
+    end
+  end
 
   @impl true
   def handle_call(:state, _from, %{job: nil} = state), do: {:reply, state.standing, state}
@@ -120,12 +151,16 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
   def handle_call(:look, from, %{job: %{waiting: waiting}} = state),
     do: {:noreply, put_in(state.job.waiting, [from | waiting])}
 
-  def handle_call(_turn, _from, %{job: %{}} = state), do: {:reply, {:error, :busy}, state}
+  def handle_call(turn, _from, %{job: %{}} = state) do
+    :ok = count(turn, {:refused, :busy})
+    {:reply, {:error, :busy}, state}
+  end
 
   def handle_call(:look, from, state) do
-    if state.standing == :off and not Config.claude_terminal_requests?(),
-      do: {:reply, :off, state},
-      else: {:noreply, begin(state, :look, from)}
+    case at_rest(state) do
+      nil -> {:noreply, begin(state, :look, from)}
+      standing -> {:reply, standing, stand(state, standing)}
+    end
   end
 
   def handle_call(turn, from, state) when turn in [:turn_on, :turn_off],
@@ -134,6 +169,7 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
   @impl true
   def handle_info({ref, ended}, %{job: %{task: %{ref: ref}}} = state) do
     Process.demonitor(ref, [:flush])
+    :ok = count(state.job.asked, ended)
     {:noreply, finish(ended, state)}
   end
 
@@ -150,6 +186,21 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
     do: {:noreply, stand(%{state | door: nil}, {:not_working, {:door, {:ended, reason}}})}
 
   def handle_info(_other, state), do: {:noreply, state}
+
+  # How it stands where a look has no work, else nil: it was off, and is stored so
+  # or in a file that cannot be read now, and is off again once that can be. So
+  # Claude Code is asked nothing on a computer whose owner never turned it on.
+  defp at_rest(%{settled: nil}), do: nil
+
+  defp at_rest(%{settled: off, opts: opts}) do
+    case ClaudeTerminalSteps.stored(opts) do
+      {:ok, true} -> nil
+      {:ok, false} -> off
+      {:error, reason} -> {:not_working, reason}
+    end
+  end
+
+  defp off?(standing), do: standing == :off or match?({:off, _note}, standing)
 
   defp doing(:turn_on), do: :turning_on
   defp doing(:turn_off), do: :turning_off
@@ -171,10 +222,13 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
   # What was refused changed nothing, and its door is watched again.
   defp finish({:refused, reason}, state) do
     door = with {door, _watch} <- state.door, do: door
-    finish({state.standing, {:error, reason}, door}, state)
+    answer({state.standing, {:error, reason}, door}, state)
   end
 
-  defp finish({standing, answer, door}, %{job: job} = state) do
+  defp finish({standing, _answer, _door} = ended, state),
+    do: answer(ended, %{state | settled: if(off?(standing), do: standing)})
+
+  defp answer({standing, answer, door}, %{job: job} = state) do
     watched = if door, do: {door, Process.monitor(door)}
     state = stand(%{state | job: nil, door: watched}, standing)
     if job.from, do: GenServer.reply(job.from, answer)
@@ -184,6 +238,7 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
 
   # What the work left is not known: the next look finds it.
   defp cut_off(why, state) do
+    :ok = count(state.job.asked, {:cut_off, why})
     standing = {:not_working, why}
     answer = if state.job.asked == :look, do: standing, else: {:error, why}
     finish({standing, answer, nil}, state)
@@ -192,19 +247,39 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
   defp stand(%{standing: standing} = state, standing), do: state
 
   defp stand(state, standing) do
-    say(standing)
+    unless off?(state.standing) and off?(standing), do: say(standing)
     %{state | standing: standing}
   end
 
   defp say(:on),
     do: Logger.info("A Claude Code session in a terminal can ask Fermix for an approval")
 
-  defp say(:off),
-    do: Logger.info("A Claude Code session in a terminal no longer asks Fermix for an approval")
-
   defp say({:not_working, reason}) do
     Logger.warning(
       "A Claude Code session in a terminal can't ask Fermix for an approval: #{inspect(reason)}"
     )
   end
+
+  defp say(_off),
+    do: Logger.info("A Claude Code session in a terminal no longer asks Fermix for an approval")
+
+  # Of a look, only that it turned it off by itself: nothing else moves the switch.
+  defp count(:look, {{:off, {:gone, how}}, _answer, _door}),
+    do: Telemetry.terminal_switch(:look, :off, how)
+
+  defp count(:look, _ended), do: :ok
+
+  defp count(turn, {outcome, why}) when outcome in [:refused, :cut_off],
+    do: Telemetry.terminal_switch(turn, outcome, why)
+
+  defp count(turn, {standing, answer, _door}),
+    do: Telemetry.terminal_switch(turn, outcome(standing), why(answer, standing))
+
+  defp why({:error, reason}, _standing), do: reason
+  defp why(_done, {:off, note}), do: note
+  defp why(_done, _standing), do: nil
+
+  defp outcome(:on), do: :on
+  defp outcome({:not_working, _reason}), do: :not_working
+  defp outcome(_off), do: :off
 end

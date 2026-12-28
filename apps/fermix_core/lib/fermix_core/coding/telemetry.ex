@@ -1,8 +1,8 @@
 defmodule FermixCore.Coding.Telemetry do
   @moduledoc """
   One content-free harness trace per interactive turn, and points for what
-  outlives one: a notice, a message between two sessions, and a session asked
-  for its recap.
+  outlives one or belongs to none: a notice, a message between two sessions, a
+  session asked for its recap, and a terminal's requests turned on or off.
   """
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.Telemetry, as: HarnessTelemetry
@@ -61,6 +61,24 @@ defmodule FermixCore.Coding.Telemetry do
       |> Map.merge(%{agent: "code", reason: word(point[:reason])})
 
     :telemetry.execute([:fermix, :code, :recap], measured, meta)
+  end
+
+  @doc """
+  A point for each time a terminal's approval requests were turned on or off on
+  this computer (`Coding.Executor.ClaudeTerminalSwitch`), or a look found that
+  they must be off: how they stand now, whether the turn was refused or cut off,
+  and the kind of reason, never a path or a word of Claude Code's.
+  """
+  @spec terminal_switch(
+          :turn_on | :turn_off | :look,
+          :on | :off | :not_working | :refused | :cut_off,
+          term()
+        ) :: :ok
+  def terminal_switch(asked, outcome, reason)
+      when asked in [:turn_on, :turn_off, :look] and
+             outcome in [:on, :off, :not_working, :refused, :cut_off] do
+    meta = %{agent: "code", asked: asked, outcome: outcome, reason: word(reason)}
+    :telemetry.execute([:fermix, :code, :terminal_switch], %{count: 1}, meta)
   end
 
   # Fermix's own word for why, never what a fault carries with it.

@@ -29,7 +29,10 @@ defmodule FermixCore.Harness.Config do
   `machine.toml` (`Setup.MachineFile`), which no move or backup carries; every
   other key, the default agent among them, is the home's, in `config.toml`.
   Application environment holds both under one key, and
-  `machine_keyword/1` and `home_keyword/1` split it back for the two files.
+  `machine_keyword/1` and `home_keyword/1` split it back for the two files. But
+  for `claude_terminal_requests`, which no reader here has: the switch's file is
+  its one copy, since a save applies the snapshot it was built on, and that may
+  be older than the switch's last write (`Setup.ConfigStore.save_snapshot/2`).
   The machine file's table always holds `approved`, written even when off:
   it is how a boot knows this computer's keys were taken from `config.toml`.
   A machine file may still hold `code_briefs`, which is retired: it is read
@@ -61,7 +64,6 @@ defmodule FermixCore.Harness.Config do
   @default_cloud_poll_max_minutes 90
   @default_codex_home nil
   @default_claude_config_dir nil
-  @default_claude_terminal_requests false
 
   @config_keys [
     :enabled,
@@ -315,15 +317,6 @@ defmodule FermixCore.Harness.Config do
   @spec claude_config_dir(t()) :: String.t() | nil
   def claude_config_dir(config \\ Application.get_env(:fermix_core, :harness, [])) do
     Keyword.get(config, :claude_config_dir, @default_claude_config_dir)
-  end
-
-  @doc """
-  Whether a Claude Code session that the owner runs in a terminal on this
-  computer asks Fermix for an approval too. Off until it is turned on.
-  """
-  @spec claude_terminal_requests?(t()) :: boolean()
-  def claude_terminal_requests?(config \\ Application.get_env(:fermix_core, :harness, [])) do
-    Keyword.get(config, :claude_terminal_requests, @default_claude_terminal_requests)
   end
 
   defp normalize_value(_key, nil), do: nil

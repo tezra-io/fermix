@@ -346,6 +346,19 @@ itself, its settled lines, the project and the title belong in no trace, even
 with content capture enabled. `coding_brief`, which reads them back to the owner, is an
 ordinary built-in on `[:fermix, :tool, :exec]`.
 
+The `[:fermix, :code, :terminal_switch]` event is a point for each time a
+terminal's approval requests were turned on or off on this computer
+(`Coding.Executor.ClaudeTerminalSwitch`). `asked` is `turn_on`, `turn_off` or
+`look`. `outcome` is how they stand then (`on`, `off`, `not_working`), or that the
+turn changed nothing (`refused`) or passed its limit or broke (`cut_off`).
+`reason` is the kind of what went wrong, one word of Fermix's own (`busy`,
+`not_saved`, `door`, `command_failed`, or `left` for a plugin that Claude Code did
+not take out), and null where nothing did. A look is a point only when it turned
+them off by itself, and its reason is then what it found of the plugin in Claude
+Code: `disabled`, `absent` or `elsewhere` (another Fermix home's). No path, no
+command's output and no word of Claude Code's is in it. No run stands around it,
+so Opik closes each as it comes.
+
 The `[:fermix, :code, :notice]` event is a delivery point recorded after
 the corresponding database commit. Its phase, opaque notice and executor
 IDs, revision and attempt count correlate an outcome, an alert, local

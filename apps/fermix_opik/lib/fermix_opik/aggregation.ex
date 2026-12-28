@@ -480,6 +480,21 @@ defmodule FermixOpik.Aggregation do
     {state, [%{trace: trace, spans: []}]}
   end
 
+  # A terminal's approval requests are turned on or off by the owner in the
+  # settings, or off by a look: no run stands around it, so it is a point.
+  def apply_event(state, [:fermix, :code, :terminal_switch], _meas, meta, at) do
+    trace = %{
+      id: Mapper.new_id(at.at),
+      project_name: state.project,
+      name: "code_terminal_switch:#{stringify(meta.outcome)}",
+      start_time: Mapper.iso(at.at),
+      end_time: Mapper.iso(at.at),
+      metadata: Map.take(meta, [:asked, :reason])
+    }
+
+    {state, [%{trace: trace, spans: []}]}
+  end
+
   # A coding-harness run (codex/claude, local/cloud) is its OWN root trace: the
   # spawning turn/cron rides as `origin_session_id` correlation metadata, NEVER a
   # parent_session (hard-coded nil below). A detached run finishing after its

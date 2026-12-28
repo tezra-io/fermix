@@ -75,6 +75,24 @@ defmodule FermixOpik.AggregationTest do
     assert state == Aggregation.new(project: "fermix", ttl_ms: 120_000)
   end
 
+  test "a terminal's requests turned on or off are a point of their own, by what came of it" do
+    assert [:fermix, :code, :terminal_switch] in FermixOpik.Reporter.events()
+
+    meta = %{
+      agent: "code",
+      asked: :turn_on,
+      outcome: :off,
+      reason: :command_failed,
+      words: "private"
+    }
+
+    {state, closed} = run([{[:fermix, :code, :terminal_switch], %{count: 1}, meta}])
+    assert [%{trace: %{name: "code_terminal_switch:off", metadata: data}, spans: []}] = closed
+    assert data == %{asked: :turn_on, reason: :command_failed}
+    refute inspect(closed) =~ "private"
+    assert state == Aggregation.new(project: "fermix", ttl_ms: 120_000)
+  end
+
   test "a message between Code sessions is a point of its own, without its words" do
     assert [:fermix, :code, :message] in FermixOpik.Reporter.events()
 

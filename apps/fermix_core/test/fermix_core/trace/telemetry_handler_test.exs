@@ -4,6 +4,7 @@ defmodule FermixCore.Trace.TelemetryHandlerTest do
   alias FermixCore.Agents.LifecycleTelemetry
   alias FermixCore.Attachments.Telemetry, as: AttachmentTelemetry
   alias FermixCore.Capabilities.MCP.Telemetry, as: MCPClientTelemetry
+  alias FermixCore.Coding.Telemetry, as: CodingTelemetry
   alias FermixCore.ComputerUse.Telemetry, as: ComputerUseTelemetry
   alias FermixCore.Plugins.Auth.Telemetry, as: PluginAuthTelemetry
   alias FermixCore.Realtime.GistTelemetry
@@ -278,6 +279,46 @@ defmodule FermixCore.Trace.TelemetryHandlerTest do
     assert entry["vendor_error"] == "unauthorized_client"
     assert entry["vendor_description"] == "Missing valid authorization header"
     assert is_integer(entry["duration_ms"])
+  end
+
+  # The reason comes with a path, or with Claude Code's words: only its kind goes on.
+  test "a terminal's requests turned on or off are an agent_event trace of kinds alone", %{
+    dir: dir,
+    server: server
+  } do
+    said = %{command: "claude plugin install", code: "blocked", words: "an invented sentence"}
+    CodingTelemetry.terminal_switch(:turn_on, :off, {:command_failed, said})
+    CodingTelemetry.terminal_switch(:turn_off, :cut_off, :timed_out)
+    CodingTelemetry.terminal_switch(:turn_on, :refused, {:file, "/an/invented/folder", :enoent})
+    sync(server)
+
+    entries =
+      for %{"event" => "code_terminal_switch"} = entry <- read_entries(dir, :agent_event),
+          do: Map.drop(entry, ["ts", "type", "event"])
+
+    assert entries == [
+             %{
+               "agent" => "code",
+               "asked" => "turn_on",
+               "outcome" => "off",
+               "reason" => "command_failed",
+               "count" => 1
+             },
+             %{
+               "agent" => "code",
+               "asked" => "turn_off",
+               "outcome" => "cut_off",
+               "reason" => "timed_out",
+               "count" => 1
+             },
+             %{
+               "agent" => "code",
+               "asked" => "turn_on",
+               "outcome" => "refused",
+               "reason" => "file",
+               "count" => 1
+             }
+           ]
   end
 
   test "timeout:expired event creates a timeout agent_event trace", %{dir: dir, server: server} do

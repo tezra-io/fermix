@@ -953,6 +953,9 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
         fermix_web: []
       }
 
+      # The one key of the table that a save leaves as its switch wrote it.
+      on = [{"claude_terminal_requests", "true"}]
+      assert :ok = ConfigStore.put_machine_table(ctx.home, "fermix_core.harness", on)
       assert :ok = ConfigStore.save_snapshot(snapshot)
 
       config = File.read!(Path.join(ctx.home, "config.toml"))
@@ -1194,29 +1197,47 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
       assert loaded_harness()[:default_vendor] == "codex"
     end
 
-    # No page shows terminal requests, so none that was open as they were turned
-    # on or off can say anything of them, whatever it changes beside them.
-    test "a stale setup page never changes this computer's terminal requests", ctx do
-      base = %{
-        fermix_core: [harness: HarnessConfig.normalize(approved: false)],
-        fermix_channels: [],
-        fermix_web: []
-      }
+    # Whether a terminal's Claude Code asks for approvals too is its switch's alone
+    # to write. A save, of a page's changes or of a whole snapshot, may go by one
+    # that is older, and says nothing of it.
+    test "no save changes this computer's terminal requests", ctx do
+      put = fn on? ->
+        pair = [{"claude_terminal_requests", to_string(on?)}]
+        ConfigStore.put_machine_table(ctx.home, "fermix_core.harness", pair)
+      end
 
-      for {before, since} <- [{nil, true}, {true, false}] do
-        key = [:fermix_core, :harness, :claude_terminal_requests]
-        assert :ok = ConfigStore.save_snapshot(put_in(base, key, before))
+      approve = &put_in(&1, [:fermix_core, :harness, :approved], &2)
+
+      for {before, since} <- [{false, true}, {true, false}] do
+        assert :ok = put.(before)
         {:ok, opened} = ConfigStore.load_runtime_config(resolve_secrets: false)
+        assert get_in(opened, [:fermix_core, :harness, :claude_terminal_requests]) == before
+        assert :ok = put.(since)
 
-        pair = [{"claude_terminal_requests", to_string(since)}]
-        assert :ok = ConfigStore.put_machine_table(ctx.home, "fermix_core.harness", pair)
-
-        approving = put_in(opened, [:fermix_core, :harness, :approved], true)
-        assert {:ok, written} = ConfigStore.save_changes(approving, opened, supervised: false)
-        assert get_in(written, key) == since
+        approving = approve.(opened, true)
+        assert {:ok, _written} = ConfigStore.save_changes(approving, opened, supervised: false)
         assert loaded_harness()[:claude_terminal_requests] == since
         assert loaded_harness()[:approved] == true
+
+        assert :ok = ConfigStore.save_snapshot(approve.(opened, false), supervised: false)
+        assert loaded_harness()[:claude_terminal_requests] == since
+        assert loaded_harness()[:approved] == false
       end
+    end
+
+    test "a save writes no terminal requests where the file has none" do
+      harness = HarnessConfig.normalize(approved: true, claude_terminal_requests: true)
+      snapshot = %{fermix_core: [harness: harness], fermix_channels: [], fermix_web: []}
+      assert :ok = ConfigStore.save_snapshot(snapshot)
+      assert loaded_harness() == [approved: true]
+    end
+
+    test "application environment holds no copy of the terminal requests", ctx do
+      pairs = [{"approved", "true"}, {"claude_terminal_requests", "true"}]
+      assert :ok = ConfigStore.put_machine_table(ctx.home, "fermix_core.harness", pairs)
+      {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      :ok = ConfigStore.apply_snapshot(loaded, supervised: false)
+      assert Application.fetch_env!(:fermix_core, :harness) == [approved: true]
     end
 
     # The writer of one key need not know the approval beside it, which the table

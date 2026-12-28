@@ -765,7 +765,9 @@ defmodule FermixCore.Setup.ConfigStore do
   read and its write, whichever VM made either.
 
   This computer's own settings are written to `machine.toml` (`MachineFile`),
-  first and atomically, and every other setting to `config.toml`.
+  first and atomically, and every other setting to `config.toml`. One of them no
+  save changes: `claude_terminal_requests` of `[fermix_core.harness]` stays what
+  the file says, whatever the snapshot holds, since its switch alone writes it.
   """
   @spec save_snapshot(runtime_config(), keyword()) :: :ok | {:error, term()}
   def save_snapshot(snapshot, opts \\ []) do
@@ -802,7 +804,6 @@ defmodule FermixCore.Setup.ConfigStore do
     :computer_history,
     :computer,
     :harness,
-    :claude_terminal_requests,
     :browser,
     :dev_local,
     :accessories
@@ -838,11 +839,6 @@ defmodule FermixCore.Setup.ConfigStore do
   defp machine_part(snapshot, :harness),
     do: snapshot |> core_section(:harness) |> HarnessConfig.machine_keyword()
 
-  # In that table, and a part of its own: no page has it, so a page that changes
-  # the approval beside it never turns it back.
-  defp machine_part(snapshot, :claude_terminal_requests),
-    do: snapshot |> core_section(:harness) |> Keyword.get(:claude_terminal_requests)
-
   # The browser's table is this machine's whole (M97 D28d), compared as the
   # machine file holds it: how tasks run, when no page set it, is the default
   # the file writes, so a form that leaves it out is no change.
@@ -874,11 +870,6 @@ defmodule FermixCore.Setup.ConfigStore do
     put_core(snapshot, :harness, home ++ machine)
   end
 
-  defp put_machine_part(snapshot, :claude_terminal_requests, value) do
-    block = snapshot |> core_section(:harness) |> put_or_delete(:claude_terminal_requests, value)
-    put_core(snapshot, :harness, block)
-  end
-
   defp put_machine_part(snapshot, key, value),
     do:
       Map.put(
@@ -907,6 +898,7 @@ defmodule FermixCore.Setup.ConfigStore do
          mcp = mcp_document(contents),
          {_home_only, dropped} = MachineFile.strip(contents),
          {:ok, persisted} <- persisted_snapshot(snapshot, opts),
+         persisted = with_terminal_requests(persisted, machine),
          :ok <- File.mkdir_p(fermix_home()),
          :ok <- ensure_workspace(),
          :ok <-
@@ -922,6 +914,22 @@ defmodule FermixCore.Setup.ConfigStore do
       :ok = said_dropped(dropped)
       RestartState.record_persisted_baseline()
     end
+  end
+
+  # Whether a terminal's Claude Code asks Fermix for an approval too is its
+  # switch's alone to write (`Coding.Executor.ClaudeTerminalSwitch`), and a
+  # snapshot may be older than the switch's last write: a save writes back what
+  # the file it replaces says.
+  defp with_terminal_requests(persisted, machine) do
+    stored =
+      machine
+      |> known_table("machine.toml")
+      |> get_in(["fermix_core", "harness", "claude_terminal_requests"])
+
+    harness =
+      persisted |> core_section(:harness) |> put_or_delete(:claude_terminal_requests, stored)
+
+    put_core(persisted, :harness, harness)
   end
 
   # A file a save renders, `file` by name, with what a newer Fermix wrote in
@@ -1983,9 +1991,12 @@ defmodule FermixCore.Setup.ConfigStore do
 
   # Replace (not merge): the harness section has no compile-time baseline, so the
   # persisted keyword — already fully normalized by persistable_snapshot — is the
-  # complete intended state (same rationale as routing/computer_use).
+  # complete intended state (same rationale as routing/computer_use). But for a
+  # terminal's requests: a snapshot says what it was built on, so only the file
+  # says whether they are on (`with_terminal_requests/2`).
   defp apply_harness_config(harness_config) do
-    Application.put_env(:fermix_core, :harness, harness_config)
+    applied = Keyword.delete(harness_config, :claude_terminal_requests)
+    Application.put_env(:fermix_core, :harness, applied)
     unless HarnessConfig.enabled?(harness_config), do: CodingService.disable()
     :ok
   end

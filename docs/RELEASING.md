@@ -469,11 +469,11 @@ supported. If it has to be done: drain as above, set `enabled = false` under
 `[fermix_core.harness]` in `config.toml`, and remove by hand `code_briefs` from
 `[fermix_core.harness]` in `machine.toml` (only a `dev` build before project
 status wrote it, and the next save drops it), `claude_terminal_requests` from
-the same table (written once a terminal's requests are turned on or off),
-`coding` from `[fermix_core.computer]` in `machine.toml` (written by every save
-of this computer's switches), and `dictation_backend` from
-`[fermix_core.transcription]` in `config.toml` (written when dictation was given a
-provider of its own), or `v0.22.1` refuses to start.
+the same table (written the first time a terminal's requests are turned on, and
+there from then on, off or on), `coding` from `[fermix_core.computer]` in
+`machine.toml` (written by every save of this computer's switches), and
+`dictation_backend` from `[fermix_core.transcription]` in `config.toml` (written
+when dictation was given a provider of its own), or `v0.22.1` refuses to start.
 An engine that does not know `claude_terminal_requests` opens no door and leaves
 the plugin in Claude Code, where its script stays silent. Turn the requests off
 before going back, or take the plugin out by its name with

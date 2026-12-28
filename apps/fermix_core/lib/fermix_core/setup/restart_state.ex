@@ -95,8 +95,10 @@ defmodule FermixCore.Setup.RestartState do
   # planner model (`computer_use.window_planner`, M119 section 08) is read when
   # a window task starts; the rest of computer use is read at boot. Terminal
   # requests (`harness.claude_terminal_requests`) are stored by the process that
-  # has just turned them on or off (`Coding.Executor.ClaudeTerminalSwitch`); the
-  # rest of the coding section is read at boot.
+  # has just turned them on or off (`Coding.Executor.ClaudeTerminalSwitch`), in
+  # `machine.toml` alone, so `restart/1` never sees them change: they stand here
+  # for `boot_bound?/1`, which their row asks. The rest of the coding section is
+  # read at boot.
   @live_parts [
     sandbox: [[:env]],
     channels: [[:mobile, :enabled], [:mobile, :iroh], [:accessories, :enabled]],
