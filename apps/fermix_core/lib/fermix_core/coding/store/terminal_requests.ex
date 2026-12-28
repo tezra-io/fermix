@@ -22,13 +22,14 @@ defmodule FermixCore.Coding.Store.TerminalRequests do
   SELECT s.coverage,r.approved,t.archived,h.holder='managed' OR EXISTS(
       SELECT 1 FROM coding_turns v WHERE v.task_id=t.task_id AND v.ended_at IS NULL),
     t.home,t.owner,(SELECT executor_id FROM coding_executor),t.task_id,h.thread_id,
-    r.root,h.source_path,h.vendor,h.native_id
+    t.worktree_root,r.root,h.source_path,h.vendor,h.native_id
   FROM coding_threads h JOIN coding_tasks t ON t.primary_thread=h.thread_id
   LEFT JOIN coding_sources s ON s.home=t.home AND s.owner=t.owner AND s.vendor=h.vendor
   LEFT JOIN coding_project_roots r ON r.home=t.home AND r.owner=t.owner AND r.folder_id=t.folder_id
   WHERE h.vendor=? AND h.native_id=?
   """
-  @session ~w(home owner executor_id task_id thread_id cwd source_path vendor native_id)a
+  # `root` is the checkout that `cwd` is in, or `cwd` itself, as `Pages.details/4` has them.
+  @session ~w(home owner executor_id task_id thread_id root cwd source_path vendor native_id)a
   @lost ~w(decision_id request_id task_id turn_id waited_s)a
 
   @spec execute(term(), tuple()) :: {:ok, term()} | {:error, term()}

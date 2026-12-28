@@ -67,6 +67,14 @@ defmodule FermixCore.Coding.TerminalRequestStoreTest do
                {ctx.source.executor_id, ctx.task_id, ctx.native_id, ctx.folder}
     end
 
+    # Its folder can be one inside a checkout: the project's settings are read from both.
+    test "names the checkout its folder is in", ctx do
+      assert %{root: root, cwd: root} = session(ctx)
+      checkout = Path.dirname(ctx.folder)
+      TerminalSession.change!(ctx, "UPDATE coding_tasks SET worktree_root='#{checkout}'")
+      assert %{root: ^checkout, cwd: ^root} = session(ctx)
+    end
+
     test "is none that Fermix does not know, has not approved or has archived", ctx do
       assert terminal(ctx, {:session, "claude", "no-such-id"}) == {:error, :unknown_session}
       assert terminal(ctx, {:session, "codex", ctx.native_id}) == {:error, :unknown_session}
