@@ -181,8 +181,9 @@ defmodule FermixCore.Coding.TerminalRowsTest do
     grown(ctx, 0, 1)
     assert moves(ctx, fn -> asked(ctx, "card-1") end) > 0
 
-    # Ten minutes, with a call every five seconds.
-    assert moves(ctx, fn -> for n <- 1..120, do: grown(ctx, n, 5) end) == 0
+    # Ten minutes, with a call every fifty seconds: each comes within the minute after
+    # the last, and few of them keep the test's file work small.
+    assert moves(ctx, fn -> for n <- 1..12, do: grown(ctx, n, 50) end) == 0
     assert %{activity: "needs_answer"} = row(ctx)
 
     # Every one of those looks took what it read to the store.

@@ -262,7 +262,7 @@ defmodule FermixTestSupport.TerminalSession do
 
   @doc "Adds lines to the end of the session's record, as Claude Code does."
   @spec write!(map(), [String.t()] | String.t()) :: :ok
-  def write!(ctx, lines), do: File.write!(ctx.path, lines, [:append])
+  def write!(ctx, lines), do: File.write!(ctx.path, lines, [:append, :raw])
 
   @spec prompt(map(), String.t(), String.t()) :: String.t()
   def prompt(ctx, uuid, words) do
