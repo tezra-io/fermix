@@ -42,6 +42,13 @@ defmodule FermixCore.Trips.PlacerTest do
     [:fermix, :trip_place, :run_error]
   ]
 
+  # How long to wait for what the placer does once a run raised or was killed.
+  # The run logs its crash, ends, and the placer logs that before it says or arms
+  # anything; under capture each line is formatted by a process of its own. Idle
+  # that takes a millisecond, and a loaded macos-x64 runner held it past the 2 s
+  # default. An arrival bound: one that never comes still fails.
+  @run_ends_ms 10_000
+
   setup do
     unique = System.unique_integer([:positive])
     db_path = Path.join(System.tmp_dir!(), "fermix-trip-placer-#{unique}.db")
@@ -939,7 +946,8 @@ defmodule FermixCore.Trips.PlacerTest do
       assert session == ctx.session
 
       assert_receive {:telemetry, [:fermix, :trip_place, :run_error], %{duration_us: us},
-                      %{error_code: "crashed", reason: "RuntimeError", trigger: :boot}}
+                      %{error_code: "crashed", reason: "RuntimeError", trigger: :boot}},
+                     @run_ends_ms
 
       assert is_integer(us)
     end
@@ -966,7 +974,8 @@ defmodule FermixCore.Trips.PlacerTest do
       assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
 
       assert_receive {:telemetry, [:fermix, :trip_place, :run_error], _measurements,
-                      %{error_code: "overran", trigger: :boot}}
+                      %{error_code: "overran", trigger: :boot}},
+                     @run_ends_ms
     end
 
     test "each run of the placer gets a session of its own", ctx do
@@ -1053,7 +1062,7 @@ defmodule FermixCore.Trips.PlacerTest do
 
       assert_receive {:failing, :boot}
       # It ended without finishing: the next try is armed, and the process stands.
-      assert_receive {:armed, {:wake, _token}, 300_000}
+      assert_receive {:armed, {:wake, _token}, 300_000}, @run_ends_ms
 
       send(placer, :unexpected)
       :sys.get_state(placer)
