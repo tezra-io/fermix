@@ -12,13 +12,16 @@ defmodule FermixCore.Coding.ClaudeTerminalRequestTest do
   import ExUnit.CaptureLog
 
   alias FermixCore.Coding.Executor.ClaudeTerminalRequest
+  alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.History
   alias FermixCore.Coding.Executor.Supervisor, as: Runtime
   alias FermixCore.Coding.Executor.TerminalCards
   alias FermixCore.Coding.Executor.TerminalDoor
   alias FermixCore.Coding.Executor.TerminalRequests
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Harness.VendorConfig
   alias FermixCore.Sandbox.PathPolicy
+  alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.TelemetryCapture
   alias FermixTestSupport.TerminalSession
@@ -64,8 +67,9 @@ defmodule FermixCore.Coding.ClaudeTerminalRequestTest do
   @allow %{"behavior" => "allow"}
   @deny %{"behavior" => "deny", "message" => "The owner declined."}
 
-  setup do
-    ctx = TerminalSession.list!()
+  # With `:physical` the session's folder is a real path, as a session's is, and no link.
+  setup tags do
+    ctx = if tags[:physical], do: physical!(), else: TerminalSession.list!()
     registry = :"claude-terminal-request-#{System.unique_integer([:positive])}"
     start_supervised!({Registry, keys: :duplicate, name: registry})
     clock = :counters.new(1, [])
@@ -80,13 +84,45 @@ defmodule FermixCore.Coding.ClaudeTerminalRequestTest do
     SafeRm.mark!(home)
     on_exit(fn -> SafeRm.rm_rf!(home) end)
     ctx = Map.merge(ctx, %{holder: holder, scope: scope(ctx), home: home, clock: clock, now: now})
-    Map.put(ctx, :door, open(ctx))
+    Map.put(ctx, :door, open(ctx, keeping(tags[:keeps])))
+  end
+
+  defp physical! do
+    store = CodingStore.start!()
+    {:ok, executor} = MachineStore.operation(:executor_id, server: store)
+    scope = %{home: "home1", owner: "owner", executor_id: executor, opts: [protected: []]}
+    TerminalSession.list!(store: store, scope: scope)
+  end
+
+  # What keeps a rule, where the test stands in for it: it tells what it was given, and
+  # answers `answer` once the test lets it, or at once.
+  defp keeping(nil), do: []
+  defp keeping({:at_once, answer}), do: keep_rule(fn -> answer end)
+  defp keeping(answer), do: keep_rule(fn -> let(answer) end)
+
+  defp keep_rule(answer) do
+    test = self()
+
+    keep = fn store, session, update, match ->
+      send(test, {:keep, self(), {store, session, update, match}})
+      answer.()
+    end
+
+    [keep_rule: keep]
+  end
+
+  defp let(answer) do
+    receive do
+      :kept -> answer
+    after
+      @answer_ms -> raise "the test let no rule be kept"
+    end
   end
 
   defp scope(ctx),
     do: %{home: "home1", owner: "owner", executor_id: ctx.source.executor_id}
 
-  defp open(ctx) do
+  defp open(ctx, more \\ []) do
     test = self()
 
     opts = [
@@ -101,7 +137,8 @@ defmodule FermixCore.Coding.ClaudeTerminalRequestTest do
       schedule: fn message, ms -> send(test, {:scheduled, self(), message, ms}) end
     ]
 
-    door = {TerminalDoor, name: nil, fermix_home: ctx.home, source: {ClaudeTerminalRequest, opts}}
+    source = {ClaudeTerminalRequest, opts ++ more}
+    door = {TerminalDoor, name: nil, fermix_home: ctx.home, source: source}
     start_supervised!(door, restart: :temporary)
   end
 
@@ -369,6 +406,93 @@ defmodule FermixCore.Coding.ClaudeTerminalRequestTest do
       assert Task.await(answer, @answer_ms) == {:ok, %{accepted: true}}
       assert {kind, ended(card)} == {kind, {:allowed, :app, nil}}
     end
+  end
+
+  # Claude Code saves the rule as soon as it has the answer, and whoever looks at the
+  # folder's settings next has to know it by then. A shell that went elsewhere moves the
+  # `cwd` of a request, and not the folder the session is in.
+  for {answer, said} <- [{{:ok, 1}, "kept"}, {{:error, :store_unavailable}, "not kept"}] do
+    @tag keeps: answer
+    test "a rule for good is with the folder's checks before Claude Code has it: #{said}", ctx do
+      checkout = Path.dirname(ctx.folder)
+      TerminalSession.change!(ctx, "UPDATE coding_tasks SET worktree_root='#{checkout}'")
+      rule = rule("wc:*", "localSettings")
+      asked = %{"permission_suggestions" => [rule], "cwd" => Path.join(ctx.folder, "rows")}
+      %{socket: socket, conn: conn, card: card} = waiting(ctx, @input, @call, asked)
+      answer = answer(ctx, card, "save_rule", confirmed(ctx, card, "save_rule"))
+
+      assert_receive {:keep, ^conn, {store, session, ^rule, "Bash(wc:*)"}}
+      assert store == ctx.store
+      assert %{root: ^checkout, cwd: cwd} = session
+      assert cwd == ctx.folder
+      # That process answers the script, and it is still in there.
+      assert :gen_tcp.recv(socket, 0, 0) == {:error, :timeout}
+      send(conn, :kept)
+
+      told = Map.put(@allow, "updatedPermissions", [rule])
+      assert told(socket) == {200, decision(told)}
+      TerminalSession.write!(ctx, TerminalSession.started(ctx, @call))
+      look_of(conn, 100)
+      assert Task.await(answer, @answer_ms) == {:ok, %{accepted: true}}
+      assert ended(card) == {:allowed, :app, nil}
+      refute_received {:keep, _conn, _again}
+    end
+  end
+
+  # The process that answers would have said so, and has ended by then: what it sent the
+  # test is there.
+  @tag keeps: {:at_once, {:ok, 1}}
+  test "no other answer has a rule to keep", ctx do
+    rules = [rule("wc:*", "session"), rule("wc:*", "localSettings")]
+
+    for {{input, kind}, n} <-
+          Enum.with_index([
+            {@input, "allow_once"},
+            {@input, "allow_session"},
+            {@input, "deny"},
+            {@plan, "allow_once"},
+            {@question, "submit"}
+          ]) do
+      suggested = if input == @input, do: %{"permission_suggestions" => rules}, else: %{}
+      id = "toolu_01Pears000000000000005#{n}"
+      %{socket: socket, conn: conn, card: card} = waiting(ctx, input, id, suggested)
+      down = WatchedProcess.monitor!(conn)
+      more = if kind == "submit", do: answers(ctx), else: %{}
+      answer = answer(ctx, card, kind, more)
+      assert {200, %{"hookSpecificOutput" => %{"decision" => _}}} = told(socket)
+      how = if kind == "deny", do: :denied_by_hook, else: :allowed_by_hook
+      TerminalSession.write!(ctx, TerminalSession.result(ctx, how, id))
+      look_of(conn, 100)
+      assert {kind, Task.await(answer, @answer_ms)} == {kind, {:ok, %{accepted: true}}}
+      ended(card)
+      assert_receive {:DOWN, ^down, :process, _, _}
+    end
+
+    refute_received {:keep, _conn, _given}
+  end
+
+  # The owner allowed it a moment ago, so no session there has to have it reviewed. Claude
+  # Code saves it at the root of the checkout its session is in.
+  @tag :physical
+  test "a rule saved from a terminal's card is no change to who works in the checkout", ctx do
+    checkout = Path.dirname(ctx.folder)
+    TerminalSession.change!(ctx, "UPDATE coding_tasks SET worktree_root='#{checkout}'")
+    turn = CodingStore.begin_turn!(ctx.store, "home1", checkout)
+    asked = %{"permission_suggestions" => [rule("wc:*", "localSettings")]}
+    %{socket: socket, conn: conn, card: card} = waiting(ctx, @input, @call, asked)
+    answer = answer(ctx, card, "save_rule", confirmed(ctx, card, "save_rule"))
+    assert {200, %{"hookSpecificOutput" => _}} = told(socket)
+
+    settings = Path.join(checkout, ".claude/settings.local.json")
+    File.mkdir_p!(Path.dirname(settings))
+    File.write!(settings, Jason.encode!(%{permissions: %{allow: ["Bash(wc:*)"]}}))
+    {:ok, files} = VendorConfig.project(checkout, checkout)
+    assert ConfigReview.holds(ctx.store, checkout, turn.turn_id, files) == {:ok, true}
+
+    TerminalSession.write!(ctx, TerminalSession.started(ctx, @call))
+    look_of(conn, 100)
+    assert Task.await(answer, @answer_ms) == {:ok, %{accepted: true}}
+    assert ended(card) == {:allowed, :app, nil}
   end
 
   defp rule(content, destination) do

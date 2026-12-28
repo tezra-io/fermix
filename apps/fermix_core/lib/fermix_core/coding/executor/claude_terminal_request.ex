@@ -15,7 +15,10 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
   the record to say that the call was decided in the terminal, for the script to be
   gone, or for its time to be up. The hook takes what an answer holds, not its yes or no
   alone: the replies to a question, and the rule that an allow of a call also saves
-  (`FermixCoding.Claude.Approvals.terminal_decision/4`).
+  (`FermixCoding.Claude.Approvals.terminal_decision/4`). A rule the owner allowed for good
+  is kept with the folder's checks before Claude Code hears of it, as one allowed in a
+  turn of Fermix's is, so what it then saves is no change that waits for a review
+  (`ConfigReview.keep_rule/4`).
 
   What Claude Code is told is no proof that it took it, so after an app's answer too the
   record says what became of the call, and nothing else does. It says so at once of a call
@@ -26,9 +29,13 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
   say anything, the script gets no answer, and the terminal's own question is as it was.
 
   Any program of the owner's account can ask here in a real session's words and be
-  given the owner's answer. It gains nothing by it, since Claude Code runs a call only
-  on what its own script prints, and the owner is told that an answer was taken only
-  once the record has it.
+  given the owner's answer. Claude Code runs a call only on what its own script prints,
+  and the owner is told that an answer was taken only once the record has it, so such a
+  program gains no call. One thing does follow from it: a rule that the owner previewed
+  and confirmed on such a card is kept with the open checks of its folder (`keep/2`)
+  though Claude Code saved nothing, and so is one whose answer the terminal overtook. It
+  is that exact rule, as the owner confirmed it, and only for the checks open at that
+  moment.
   """
   @behaviour FermixCore.Coding.Executor.TerminalDoorRouter
 
@@ -38,6 +45,7 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
   alias FermixCoding.Claude.RecordCalls
   alias FermixCore.Coding.Executor.ClaudeRecord
   alias FermixCore.Coding.Executor.ClaudeTerminalPlugin
+  alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.TerminalDoorRouter
   alias FermixCore.Coding.Executor.TerminalDoorTransport
@@ -46,6 +54,7 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Telemetry
+  alias FermixCore.Harness.MachineStore
 
   @vendor "claude"
   # The most bytes of what a request names, over what any real one has: an ID of a
@@ -112,6 +121,7 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
       schedule: Keyword.get(opts, :schedule, &Process.send_after(self(), &1, &2)),
       holder: Keyword.get(opts, :holder, TerminalRequests),
       hint: Keyword.get(opts, :hint, &hint/1),
+      keep_rule: Keyword.get(opts, :keep_rule, &ConfigReview.keep_rule/4),
       opts: opts,
       task: nil,
       card: nil,
@@ -175,12 +185,14 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
     end
   end
 
+  # What Claude Code suggested is in the replies from here on.
   defp shown(run) do
+    {suggested, run} = Map.pop!(run, :suggested)
     home = Keyword.get_lazy(run.opts, :home, &System.user_home!/0)
     place = %{dir: run.session.cwd, home: home}
 
     with {:ok, event, replies} <-
-           Approvals.terminal_card(run.tool, run.input, run.suggested, place),
+           Approvals.terminal_card(run.tool, run.input, suggested, place),
          do: {:ok, Map.merge(run, %{event: event, replies: replies})}
   end
 
@@ -315,12 +327,24 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
   # decided in the terminal stands.
   defp answered(run, answer) do
     with {:nothing, run} <- news(run), {:ok, decision} <- decision(run, answer) do
+      :ok = keep(run, answer)
       {:reply, decision, &given(run, answer.kind, &1)}
     else
       {:said, said} -> over(run, said)
       {:error, reason} -> over(run, reason)
     end
   end
+
+  # The answer goes out whatever comes of this, which `ConfigReview` has logged. A rule for
+  # the session is in no file, and its choice names none.
+  defp keep(run, %{kind: :save_rule, choice: id}) do
+    %{"rule" => %{"match" => match}} = Enum.find(run.event["choices"], &(&1["id"] == id))
+    store = Keyword.get(run.opts, :store, MachineStore)
+    _kept = run.keep_rule.(store, run.session, run.replies[id], match)
+    :ok
+  end
+
+  defp keep(_run, _answer), do: :ok
 
   # The app that answered waits for the first looks alone.
   defp given(run, kind, :sent) do
