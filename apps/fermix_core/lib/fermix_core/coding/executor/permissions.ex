@@ -62,6 +62,13 @@ defmodule FermixCore.Coding.Executor.Permissions do
     }
   end
 
+  @doc "`values` where they are one of the choices here, and nil where they are none."
+  @spec offered(String.t(), map(), map() | nil) :: map() | nil
+  def offered(agent, host, values) when is_binary(agent) and is_map(host) do
+    choices = choices(agent, host, reported(agent, host.config))
+    Enum.find(choices, &(&1 == values))
+  end
+
   @doc """
   What another app runs a session with (`ObservedPolicy`), in the words the
   choices here have, and in the agent's own where they have none. Values that

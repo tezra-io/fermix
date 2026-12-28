@@ -2,10 +2,11 @@ defmodule FermixCore.Coding.Executor.ObservedPolicy do
   @moduledoc """
   The permissions another app runs a session with, as the session's own file
   says: those Codex wrote as its newest turn began, or the mode Claude Code
-  wrote with its newest prompt. They are for showing only. Nothing Fermix
-  starts takes them. Where the file says two things, or more than one of Codex's
-  short names can tell, the answer is that it is not known, or "custom": never
-  less than the session can do.
+  wrote with its newest prompt. They are shown, and a session Fermix has yet to
+  run has them for its first choice where Code offers them (`Options`). Where
+  the file says two things, or more than one of Codex's short names can tell,
+  the answer is that it is not known, or "custom": never less than the session
+  can do.
 
   The file is read from its end, 64 MiB at most: a longer turn hides what was
   written as it began, and then nothing is said of it, never what an earlier

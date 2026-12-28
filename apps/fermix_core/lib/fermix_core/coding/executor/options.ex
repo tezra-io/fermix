@@ -11,10 +11,12 @@ defmodule FermixCore.Coding.Executor.Options do
   alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Live
+  alias FermixCore.Coding.Executor.ObservedPolicy
   alias FermixCore.Coding.Executor.Permissions
   alias FermixCore.Coding.Executor.Provider
   alias FermixCore.Coding.Executor.SessionDoor
   alias FermixCore.Coding.Executor.Transcript
+  alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.ModelLabels
   alias FermixCore.Harness.MachineStore
@@ -101,6 +103,8 @@ defmodule FermixCore.Coding.Executor.Options do
   @spec prepare(map(), map(), map()) ::
           {:ok, map(), map(), String.t() | nil} | {:error, term()}
   def prepare(t, req, s) when is_map(t) and is_map(req) and is_map(s) do
+    t = inherit(t, s)
+
     with :ok <- resumable(s, t),
          {:ok, info} <- look(s, t),
          :ok <- fresh(info.view, req),
@@ -110,8 +114,9 @@ defmodule FermixCore.Coding.Executor.Options do
   @doc """
   The launch plan of a turn no app chose anything for, which a message from
   another session starts: what session `t` itself runs with, read now, so no
-  view of the choices can be out of date. A session whose permissions are not
-  known or no longer offered needs its owner's choice first.
+  view of the choices can be out of date. A session Fermix has yet to run, or
+  whose permissions are no longer offered, needs its owner's choice first: what
+  another app ran it with is no choice made here.
   """
   @spec keep(map(), map()) :: {:ok, map(), map(), String.t() | nil} | {:error, term()}
   def keep(%{task_id: _} = t, s) when is_map(s) do
@@ -228,7 +233,7 @@ defmodule FermixCore.Coding.Executor.Options do
          :ok <- between_turns(task),
          :ok <- Folders.recheck(task, s, s.opts),
          {:ok, folder} <- catalog(s, {:folder, s, task.folder_id}) do
-      {:ok, Map.put(task, :folder_revision, folder.revision)}
+      {:ok, task |> Map.put(:folder_revision, folder.revision) |> inherit(s)}
     else
       false -> {:error, :binding_mismatch}
       {:error, reason} -> {:error, reason}
@@ -346,11 +351,12 @@ defmodule FermixCore.Coding.Executor.Options do
         ultracode: host[:ultracode],
         preference: rev,
         session: t.native_id || t[:fork_of],
+        inherited: t[:inherited],
         task_revision: t[:revision],
         fingerprint: files
       })
 
-    {source, selected} = selected(t, pref)
+    {source, selected} = selected(t, host, pref)
     settings = Permissions.describe(t, host, key, source, selected)
     models = Map.new(host.models, &model(key, &1))
     ordered = offered(t, host, key, settings)
@@ -434,16 +440,36 @@ defmodule FermixCore.Coding.Executor.Options do
 
   defp runs?(row, current), do: row.model in current or row[:resolved] in current
 
-  defp selected(%{native_id: nil, fork_of: native} = t, pref) when is_binary(native),
-    do: selected(%{t | native_id: native}, pref)
+  defp selected(%{native_id: nil, fork_of: native} = t, host, pref) when is_binary(native),
+    do: selected(%{t | native_id: native}, host, pref)
 
-  defp selected(%{native_id: native} = t, _) when is_binary(native) do
-    values = Map.take(t[:effective] || %{}, ~w(approval reviewer sandbox mode))
-    {"session", if(map_size(values) > 0, do: values)}
+  defp selected(%{native_id: native} = t, host, _) when is_binary(native),
+    do: {"session", picked(t[:effective]) || Permissions.offered(t.agent, host, t[:inherited])}
+
+  defp selected(_, _, pref) when map_size(pref) == 0, do: {"host", %{}}
+  defp selected(_, _, pref), do: {"preference", pref}
+
+  # Of what a session runs with, the part its owner picks, or nil for none.
+  defp picked(ran) do
+    values = Map.take(ran || %{}, ~w(approval reviewer sandbox mode))
+    if map_size(values) > 0, do: values
   end
 
-  defp selected(_, pref) when map_size(pref) == 0, do: {"host", %{}}
-  defp selected(_, pref), do: {"preference", pref}
+  # A session Fermix has yet to run starts on what another app, such as a
+  # terminal, runs it with, by its own file. Once Fermix ran it, the choice made
+  # here stands. It is part of what keys the options, so a Send on a choice that
+  # app has changed since is out of date.
+  defp inherit(%{source_path: _} = t, s) do
+    if picked(t[:effective]) do
+      t
+    else
+      source = Watcher.source(%{vendor: t.agent}, vendor_opts(s))
+      session = %{t | native_id: t.native_id || t[:fork_of]}
+      Map.put(t, :inherited, picked(ObservedPolicy.known(source, session, :warning)))
+    end
+  end
+
+  defp inherit(draft, _s), do: draft
 
   # Each effort as its handle and the vendor's own effort, the one the CLI is sent.
   defp model(key, row) do

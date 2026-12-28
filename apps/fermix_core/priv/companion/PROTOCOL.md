@@ -2224,9 +2224,9 @@ next reply after a message from Code has started a turn comes without it, so an
 app never works out for itself when to drop it. A new turn or item there is
 announced as any change is. Permissions changed there with neither are not: an
 app shows them from the next reply it asks for. It is absent where Fermix ran
-the newest turn, and from an earlier engine. It is for showing only. A message
-from Code runs with what `coding_options` offers and the owner chose, never
-with this, so preselect nothing from it.
+the newest turn, and from an earlier engine. It is for showing only: preselect
+nothing from it. What a message from Code starts on is `coding_options`'
+`selected_permission_id`.
 Asked with `history: true`, the open answers in one request what an app
 draws first: `history` is the session's newest page, shaped as a
 `coding_history` reply, and holds at most the request's `limit` items. The
@@ -2792,10 +2792,15 @@ compatible combinations. Intersect them with the selected model's
 `permission_ids`. Send one offered combination, never field text or flags.
 At Send the host checks the choice against the options as they are then, and
 the agent holds the turn to its own policy and models when it starts.
+In a session, `selected_permission_id` names what Fermix last ran it with. One
+Fermix has yet to run starts on what another app, such as a terminal, ran its
+newest turn with, where that is one of the choices offered; the owner can pick
+another, and once Fermix has run the session their choice stands. When that app
+changes it first, the options are `stale_options` at Send.
 A null `selected_permission_id` requires a deliberate choice. This can
-happen when the earlier session policy is unavailable or a restriction
-invalidated an existing preference. Never assume a terminal's mode from
-the default for new drafts.
+happen when what the session ran with is not known or not offered, as full
+access never is, or a restriction invalidated an existing preference. Never
+assume a terminal's mode from the default for new drafts.
 
 `coding_options` accepts the last page's `next_cursor` as `cursor`. A
 changed policy or model list invalidates it. On a task, `model_state` is

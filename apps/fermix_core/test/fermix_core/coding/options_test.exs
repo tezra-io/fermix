@@ -441,6 +441,156 @@ defmodule FermixCore.Coding.OptionsTest do
     assert plan.note =~ "message_session"
   end
 
+  test "a session Fermix has not run yet starts on what its terminal ran it with", ctx do
+    s = terminal(ctx.scope)
+    {req, t, file} = terminal_ran(ctx, s, "claude", "auto")
+    assert {:ok, %{source: "session", effective: nil} = view} = Options.describe(s, req)
+    assert %{label: "Auto", id: auto} = selected_choice(view)
+
+    # An app sends the choice it shows, and one that names none runs it too.
+    for named <- [%{}, %{"permission_id" => auto}] do
+      send = Map.put(named, "policy_revision", view.policy_revision)
+      assert {:ok, %{argv: argv}, _host, _login} = Options.prepare(t, send, s)
+
+      assert ["--permission-mode", "auto" | _] =
+               Enum.drop_while(argv, &(&1 != "--permission-mode"))
+    end
+
+    # What the terminal runs with since then is another choice than the one shown.
+    File.write!(file, session_rows("claude", t.native_id, t.cwd, "plan"), [:append])
+    shown = %{"policy_revision" => view.policy_revision, "permission_id" => auto}
+    assert {:error, :stale_options} = Options.prepare(t, shown, s)
+    assert {:ok, view} = Options.describe(s, req)
+    assert selected_choice(view).label == "Plan"
+  end
+
+  test "a Codex session starts on its terminal's access and reviewer, and so does a fork", ctx do
+    s = terminal(ctx.scope)
+    {req, t, _file} = terminal_ran(ctx, s, "codex", {"workspace-write", "on-request"})
+    assert {:ok, view} = Options.describe(s, req)
+    assert selected_choice(view).label == "Workspace write · You"
+
+    fork = Map.merge(t, %{task_id: "fork", native_id: nil, fork_of: t.native_id})
+    send = %{"policy_revision" => view.policy_revision}
+    assert {:ok, %{driver: "codex"}, _host, _login} = Options.prepare(fork, send, s)
+  end
+
+  test "what a terminal ran a session with that Code does not offer is the owner's to choose",
+       ctx do
+    s = terminal(ctx.scope)
+
+    for {agent, ran} <- [
+          {"claude", "bypassPermissions"},
+          {"claude", "dontAsk"},
+          {"codex", {"danger-full-access", "never"}},
+          {"codex", {"workspace-write", "never"}}
+        ] do
+      {req, t, _file} = terminal_ran(ctx, s, agent, ran)
+
+      assert {:ok, %{selected_permission_id: nil, selected: nil} = view} =
+               Options.describe(s, req)
+
+      refute inspect(view) =~ "ypass"
+      send = %{"policy_revision" => view.policy_revision}
+      assert {:error, :permission_required} = Options.prepare(t, send, s)
+    end
+  end
+
+  test "once Fermix ran a session, what the owner chose there stands", ctx do
+    s = terminal(ctx.scope)
+    {req, t, _file} = terminal_ran(ctx, s, "claude", "auto")
+    ran_with(s, t.task_id, %{"mode" => "manual", "bash_sandbox" => nil})
+    assert {:ok, view} = Options.describe(s, req)
+    assert selected_choice(view).label == "Manual"
+  end
+
+  # The owner has yet to send anything from here, so no other session may
+  # start a turn there on what the terminal had.
+  test "a message from another session never runs on what a terminal ran with", ctx do
+    s = terminal(ctx.scope)
+    {_req, t, _file} = terminal_ran(ctx, s, "claude", "auto")
+    assert {:error, :permission_required} = Options.keep(t, s)
+    ran_with(s, t.task_id, %{"mode" => "manual"})
+    {:ok, t} = MachineStore.operation({:catalog, {:open, s, t.task_id}}, server: s.store)
+    t = Map.put(t, :folder_revision, ctx.task.folder_revision)
+    assert {:ok, %{driver: "claude"}, _host, _login} = Options.keep(t, s)
+  end
+
+  defp selected_choice(view),
+    do: Enum.find(view.permissions, &(&1.id == view.selected_permission_id))
+
+  # Each agent's own folder, where its sessions' files are.
+  defp terminal(s) do
+    home = s.opts[:os_home]
+    vendor = [codex_home: Path.join(home, "codex"), claude_config_dir: Path.join(home, "claude")]
+    vendor = Keyword.merge(s.opts[:vendor_opts], vendor)
+    %{s | opts: Keyword.put(s.opts, :vendor_opts, vendor)}
+  end
+
+  # A session of `agent` which a terminal ran with `ran`, and Fermix never:
+  # the request for its options, the session and its file.
+  defp terminal_ran(ctx, s, agent, ran) do
+    id = "0b5c6a2e-4d8f-4a1b-9c3d-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
+    file = session_file(s, agent, id)
+    File.mkdir_p!(Path.dirname(file))
+    File.write!(file, session_rows(agent, id, ctx.task.cwd, ran))
+    catalog = fn op -> MachineStore.operation({:catalog, op}, server: s.store) end
+    source = Map.merge(s, %{vendor: agent, account_id: "acct", generation: "profile"})
+
+    seen = %{
+      agent: agent,
+      native_id: id,
+      title: id,
+      source: "cli",
+      holder: "idle",
+      updated_at: 10
+    }
+
+    seen = Map.put(seen, :source_path, file)
+    assert {:ok, _} = catalog.({:activate, source})
+    assert {:ok, 1} = catalog.({:page, source, [Map.merge(ctx.task, seen)], nil, :complete})
+    assert {:ok, %{rows: rows}} = catalog.({:list, source, %{}})
+    %{task_id: task_id} = Enum.find(rows, &(&1.title == id))
+    assert {:ok, %{effective: nil} = task} = catalog.({:open, source, task_id})
+    req = Map.merge(ctx.req, %{"agent" => agent, "task_id" => task_id})
+    {req, Map.put(task, :folder_revision, ctx.task.folder_revision), file}
+  end
+
+  defp session_file(s, "claude", id),
+    do: Path.join(s.opts[:vendor_opts][:claude_config_dir], "projects/work/#{id}.jsonl")
+
+  defp session_file(s, "codex", id),
+    do: Path.join(s.opts[:vendor_opts][:codex_home], "sessions/2031/05/14/rollout-#{id}.jsonl")
+
+  defp session_rows("claude", id, cwd, mode) do
+    row = %{type: "user", sessionId: id, cwd: cwd, uuid: "u1", permissionMode: mode}
+    Jason.encode!(Map.put(row, :message, %{content: "Go"})) <> "\n"
+  end
+
+  # Codex names a record's type before what it holds, which no map keeps.
+  defp session_rows("codex", _id, cwd, {access, approval}) do
+    began = %{type: "task_started", turn_id: "t1"}
+    context = %{turn_id: "t1", cwd: cwd, approval_policy: approval, approvals_reviewer: "user"}
+    context = Map.put(context, :sandbox_policy, %{type: access})
+
+    for {type, held} <- [{"event_msg", began}, {"turn_context", context}],
+        do: ~s({"type":"#{type}","payload":#{Jason.encode!(held)}}\n)
+  end
+
+  # What Fermix last ran session `task_id` with, as its turn there confirmed.
+  defp ran_with(s, task_id, effective) do
+    {:ok, conn} = Sqlite3.open(:sys.get_state(s.store).path, mode: :readwrite)
+    said = Jason.encode!(effective)
+
+    :ok =
+      Sqlite3.execute(
+        conn,
+        "UPDATE coding_threads SET effective='#{said}' WHERE task_id='#{task_id}'"
+      )
+
+    :ok = Sqlite3.close(conn)
+  end
+
   test "a session another app holds offers its choices for a fork, which keeps them", ctx do
     catalog = fn op -> MachineStore.operation({:catalog, op}, server: ctx.scope.store) end
     source = Map.merge(ctx.scope, %{vendor: "codex", account_id: "acct", generation: "profile"})
