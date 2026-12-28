@@ -1404,3 +1404,8 @@ spec changed.
 session another app works in locks no folder, so a turn or a run there starts
 beside it, and lost the error code for the refusal. It is said of the `code`
 scope alone, so nothing in the spec changed.
+
+`PROTOCOL.md` was read again for `held_elsewhere`, what a Codex session only
+open in another app says and why it takes no turn, and for a row that changes at
+the revision it had as another app's last minute ends. Both are said of the
+`code` scope alone, so nothing in the spec changed.
