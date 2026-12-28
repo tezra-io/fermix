@@ -37,8 +37,7 @@ the protocol; the helper implements it.
   names), resolves through the system's nameservers only, never a public
   resolver, and uses no address lookup service. Proxy variables in its
   environment have no effect: it never calls iroh's `proxy_from_env`, and it
-  removes them from its own environment before anything reads them, since
-  iroh's relay probes would otherwise honour them.
+  removes them from its own environment before anything reads them.
 
 ## Process
 
@@ -103,7 +102,7 @@ helper                                   daemon
 ## Events the helper sends
 
 ```json
-{"event":"hello","protocol_version":4,"helper_version":"0.4.0","iroh_version":"1.3.0"}
+{"event":"hello","protocol_version":4,"helper_version":"0.5.0","iroh_version":"1.7.0"}
 {"event":"ready","endpoint_id":"79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664"}
 {"event":"relay","home_relay":"https://us1.relay.fermix.ai/","connected":true}
 {"event":"path","endpoint_id":"79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664","kind":"relay","relay":"https://us1.relay.fermix.ai/"}
