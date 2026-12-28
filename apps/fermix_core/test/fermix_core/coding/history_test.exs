@@ -654,6 +654,32 @@ defmodule FermixCore.Coding.HistoryTest do
     assert [] = Items.codex(%{"type" => "userMessage", "content" => blocks}, :desktop)
   end
 
+  # Whole lines, shaped as a terminal's Claude Code records them. A step that a
+  # hook refused is `failed` in the contract, whoever answered through the hook.
+  test "what history says of each step that a terminal's record says did not run" do
+    fixture = "../../../../fermix_coding/test/fixtures/claude_record_calls.jsonl"
+    rows = fixture |> Path.expand(__DIR__) |> File.stream!() |> Enum.map(&Jason.decode!/1)
+
+    for client <- [:phone, :desktop] do
+      said =
+        for %{"type" => "user"} = row <- rows,
+            %{kind: "tool_result", item_id: id, status: status} <- Items.claude(row, client),
+            status != "completed",
+            into: %{},
+            do: {id, status}
+
+      assert said == %{
+               "toolu_01DeniedByHook0000000000" => "failed",
+               "toolu_01DeclinedInTerminal0001" => "stopped",
+               "toolu_01StoppedBeforeRun000001" => "stopped",
+               "toolu_01StoppedDuringRun000001" => "stopped",
+               "toolu_01RefusedInFermix0000001" => "declined",
+               "toolu_01OnlyBeforeRun000000000" => "stopped",
+               "toolu_01DeclinedInOlderRecord1" => "declined"
+             }
+    end
+  end
+
   test "a step says what it did: its words for the desktop, its category for every app" do
     use = fn name, input ->
       call = %{"type" => "tool_use", "id" => "c1", "name" => name, "input" => input}
