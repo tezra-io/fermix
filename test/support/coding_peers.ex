@@ -69,7 +69,11 @@ defmodule FermixTestSupport.CodingPeers do
 
   defp open_store(ctx) do
     clock = fn -> Agent.get(ctx.clock, & &1) end
-    child = {MachineStore, name: nil, path: ctx.path, open?: true, clock: clock, recover: true}
+    # No turn here has a worker, so its group is gone. The computer is not
+    # asked: a process of its own may bear the number.
+    gone = fn _group -> {:error, :esrch} end
+    opts = [name: nil, path: ctx.path, open?: true, clock: clock, group_check: gone]
+    child = {MachineStore, [recover: true] ++ opts}
     Map.put(ctx, :store, start_supervised!(Supervisor.child_spec(child, id: :store)))
   end
 
