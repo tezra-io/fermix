@@ -39,7 +39,8 @@ and times. `claude_record_calls_test.exs` reads them, one or more for each case,
 these lines.
 
 The rows of the table down to `PlanDenied…` are as Claude Code 2.1.358 wrote them for a
-session in a terminal. Those of the other four were found among one computer's records.
+session in a terminal, and `NoTerminal…` as it did for a run with none. Those of the other
+four were found among one computer's records.
 
 | Lines, by the ID of their call | What happened |
 |--------------------------------|---------------|
@@ -57,6 +58,7 @@ session in a terminal. Those of the other four were found among one computer's r
 | `QuestionInTerminal…`, `QuestionDenied…` | the person answered such a question at the terminal; a hook refused one, with words of its own |
 | `PlanByHook…`: the message that makes the call, `call-started`, and the result | a hook let a plan begin. The call's block has the plan, and what the model sent, in `wireToolInputs`, has nothing |
 | `PlanDenied…` | a hook refused a plan, with words of its own |
+| `NoTerminal…`: the message that makes the call | `claude -p` made it, and a hook was asked about it as in a terminal. Without a word from the hook the call was refused as soon as that was done, and with its Yes it ran |
 | `StoppedBeforeRun…` | the session was stopped, not the question answered (2.1.353 to 2.1.358) |
 | `RefusedInFermix…` | No, given in Fermix in a turn it ran, not in a terminal |
 | `OnlyBeforeRun…` | seen twice (2.1.354 and 2.1.355, `sdk-cli`), and not known |
@@ -72,6 +74,10 @@ The lines are not whole, and not all in them was seen:
   the run has `toolDenialBeforeRun` was not noted.
 - Of the `api-request-blob` of `Edit…` only the call's block is known, not the keys
   around it.
+- `entrypoint` says where Claude Code ran: `cli` in the lines kept from a terminal, a
+  helper's too, and `sdk-cli` in those of `claude -p`. Other records had `sdk-py` and
+  `claude-desktop`. The messages and the results have it, while `call-started`,
+  `declined-call` and `api-request-blob` do not.
 - The words of `toolUseResult` are the tool's own, and `reasonCode` differs by the
   tool too: allowed by a hook, a Bash call had `bashMiss:no-rule-match`, a Read
   `workingDir`, and an Edit, a Write, a server's tool, a WebFetch, a question and a

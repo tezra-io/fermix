@@ -11,6 +11,11 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
   the call is looked for in the record (`RecordCalls`), which has its line about a tenth
   of a second after the request.
 
+  A run with no terminal, such as `claude -p`, has no card. Claude Code asks its hooks
+  there too, about a call that it would else refuse at once, and would wait for as long
+  as the card does with nobody at a terminal to answer. The request says nothing of that,
+  and the line of the call does.
+
   Then `TerminalRequests` holds a card and this process waits: for an app's answer, for
   the record to say that the call was decided in the terminal, for the script to be
   gone, or for its time to be up. The hook takes what an answer holds, not its yes or no
@@ -209,11 +214,12 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
   end
 
   # The one open call with the request's tool and input. One that was decided already
-  # is another, asked for before: this request's own line is still to come.
+  # is another, asked for before: this request's own line is still to come. What a line
+  # says of where its call was made stands, so there is nothing more to look for.
   defp paired(run, rows, left) do
     case call(run, rows) do
       {:ok, id} -> {:ok, Map.put(run, :call, id)}
-      {:error, :several_calls} -> {:error, :several_calls}
+      {:error, final} when final in [:several_calls, :no_terminal] -> {:error, final}
       {:error, reason} when left == 0 -> {:error, reason}
       {:error, _not_yet} -> look_further(run, rows, left)
     end
@@ -233,9 +239,17 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalRequest do
 
   defp call(run, rows) do
     case RecordCalls.call_of(rows, run.tool, run.input) do
-      {:ok, id} -> if said(rows, id), do: {:error, :already_decided}, else: {:ok, id}
+      {:ok, id} -> open(rows, id)
       :several -> {:error, :several_calls}
       :none -> {:error, :call_not_found}
+    end
+  end
+
+  defp open(rows, id) do
+    cond do
+      said(rows, id) -> {:error, :already_decided}
+      not RecordCalls.made_in_terminal?(rows, id) -> {:error, :no_terminal}
+      true -> {:ok, id}
     end
   end
 

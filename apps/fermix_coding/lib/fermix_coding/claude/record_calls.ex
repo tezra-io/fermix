@@ -1,12 +1,14 @@
 defmodule FermixCoding.Claude.RecordCalls do
   @moduledoc """
   The calls in a Claude Code session's own record: which of them a request is
-  for, and what a line that comes later says became of one.
+  for, whether a terminal made it, and what a line that comes later says became of
+  one.
 
-  A request to approve a call says the tool and its input and no ID of the call,
-  so the record gives that. Anthropic documents none of these lines. What is read
-  is only what they were seen to say (`test/fixtures/README.md`), and a line, or
-  a word in one, that this module does not know says nothing.
+  A request to approve a call says the tool and its input, and neither an ID of the
+  call nor whether a terminal is there to ask at, so the record gives both. Anthropic
+  documents none of these lines. What is read is only what they were seen to say
+  (`test/fixtures/README.md`), and a line, or a word in one, that this module does not
+  know says nothing.
   """
 
   @typedoc """
@@ -66,6 +68,21 @@ defmodule FermixCoding.Claude.RecordCalls do
     end
   end
 
+  @doc """
+  Whether Claude Code made the call `id` in a terminal, by the word that the call's own
+  line has for where it ran: `cli`. Any other word is no terminal, `sdk-cli` of a
+  `claude -p` for one, and so is none at all. No other line answers for the call, since
+  a run with no terminal can go on with a session that a terminal began. A helper's call
+  is none of the session's, as in `call_of/3`.
+  """
+  @spec made_in_terminal?([map()], String.t()) :: boolean()
+  def made_in_terminal?(rows, id) when is_list(rows) and is_binary(id) do
+    case for row <- rows, id in made(row), do: row["entrypoint"] do
+      [] -> false
+      words -> Enum.all?(words, &(&1 == "cli"))
+    end
+  end
+
   @doc "What `row` says of the call `id`, and nil when it says nothing of it."
   @spec said_of(map(), String.t()) :: said() | nil
   def said_of(%{"type" => "call-started", "toolUseId" => id}, id) when is_binary(id), do: :started
@@ -82,6 +99,14 @@ defmodule FermixCoding.Claude.RecordCalls do
   end
 
   defp calls(_row, _tool, _input), do: []
+
+  # The calls that a line makes, whatever their tool.
+  defp made(%{"isSidechain" => true}), do: []
+
+  defp made(%{"type" => "assistant"} = row),
+    do: for(%{"type" => "tool_use", "id" => id} <- blocks(row), do: id)
+
+  defp made(_row), do: []
 
   # The calls whose results a line holds.
   defp results(%{"type" => "user"} = row),

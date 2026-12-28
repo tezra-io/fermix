@@ -2690,8 +2690,10 @@ A session that the owner runs in a terminal can ask Fermix for an approval as
 well as the terminal, where that computer is set to. Nothing here comes from one
 that is not, and every field here is an addition: an app that knows none of them
 reads past it. Only the home's own computer carries these yet: a request in a
-terminal of a linked computer does not reach the home's apps this way. The turn
-stays the terminal's, so no turn, steer or Stop of Fermix's touches it.
+terminal of a linked computer does not reach the home's apps this way. A run with
+no terminal, such as `claude -p` in a script, has no card, and neither has a session
+inside the Claude desktop app or an editor's extension. The turn stays the
+terminal's, so no turn, steer or Stop of Fermix's touches it.
 `fixtures/coding_terminal.jsonl` shows one request answered from an app and one
 whose answer is not confirmed, then a question answered, a plan approved, and a
 rule read and saved.

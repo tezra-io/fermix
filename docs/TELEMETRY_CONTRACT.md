@@ -365,7 +365,7 @@ request have its `request_id`, and with it the story reads from start to end: `s
 is `asked` as it comes, `held` once a card is open for the owner's apps, and `ended`
 once, last. `waited_ms` is measured from its coming. An `ended` has its `outcome`:
 `allowed` or `denied`, with `by` (`app`, or `terminal` where no Fermix app gave the
-answer that counted); `unanswered`; or `no_card`, where the terminal asks as if Fermix
+answer that counted); `unanswered`; or `no_card`, where Claude Code goes on as if Fermix
 were not there. `reason` is one word of Fermix's own for each of the last two, and it is
 the only place that says why a request had no card:
 
@@ -376,7 +376,8 @@ the only place that says why a request had no card:
   `archived`, `fermix_turn` (Fermix runs a turn in it);
 - its call in the session's record: `other_record` (the request names another file than
   the session's), `record_unavailable`, `record_unreadable`, `call_not_found`,
-  `already_decided`, `several_calls`, `no_turn`;
+  `already_decided`, `several_calls`, `no_terminal` (the line of the call does not say
+  that it was made in a terminal, as with `claude -p`), `no_turn`;
 - what holds it: `already_asked` (another request for the same call has the card),
   `session_full`, `full`, `holder_unavailable`, `door_closed`, `hung_up`, and of the
   store `store_unavailable`, `store_failed` and `no_coding_agent` (there is none on this

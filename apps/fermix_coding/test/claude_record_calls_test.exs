@@ -19,6 +19,7 @@ defmodule FermixCoding.ClaudeRecordCallsTest do
   @stopped "toolu_01StoppedDuringRun000001"
   @question "toolu_01QuestionByHook00000001"
   @plan "toolu_01PlanByHook000000000001"
+  @no_terminal "toolu_01NoTerminal000000000001"
   @input %{
     "command" => "python3 count_pears.py --row 12",
     "description" => "Count the pears in row 12"
@@ -114,6 +115,51 @@ defmodule FermixCoding.ClaudeRecordCallsTest do
 
       for rows <- [[], [helper], [asked], [line(@declined)], [declined_call()], odd()],
           do: assert(RecordCalls.call_of(rows, "Bash", @input) == :none, inspect(rows))
+    end
+  end
+
+  describe "whether a terminal made a call" do
+    test "is said by the call's own line, whatever the others say" do
+      rows = [line(@call), line(@no_terminal)]
+      assert RecordCalls.made_in_terminal?(rows, @call)
+      refute RecordCalls.made_in_terminal?(rows, @no_terminal)
+
+      # Such a run's call is its request's like any other.
+      input = %{"command" => "python3 count_pears.py --row 14"}
+      input = Map.put(input, "description", "Count the pears in row 14")
+      assert RecordCalls.call_of(rows, "Bash", input) == {:ok, @no_terminal}
+    end
+
+    test "is no with any other word than a terminal's, and with none" do
+      for entry <- ["sdk-py", "claude-desktop", "orchard", "CLI", "", nil, true] do
+        row = Map.put(line(@call), "entrypoint", entry)
+        refute RecordCalls.made_in_terminal?([row], @call), inspect(entry)
+      end
+
+      refute RecordCalls.made_in_terminal?([Map.delete(line(@call), "entrypoint")], @call)
+    end
+
+    # Each of these but the odd ones is a terminal's, and none is the line that makes the
+    # call: a helper's calls are its own.
+    test "is no for a helper's call, and where the call's line is not there" do
+      helper = Map.put(line(@call), "isSidechain", true)
+
+      for {rows, id} <- [
+            {[], @call},
+            {[helper], @call},
+            {[line(@read), started()], @call},
+            {[line(@declined)], @declined},
+            {odd(), @call}
+          ],
+          do: refute(RecordCalls.made_in_terminal?(rows, id), inspect(rows))
+    end
+
+    test "is no where the call's line is there twice and one says another thing" do
+      assert RecordCalls.made_in_terminal?([line(@call), line(@call)], @call)
+      other = %{line(@call) | "entrypoint" => "sdk-cli"}
+
+      for rows <- [[line(@call), other], [other, line(@call)]],
+          do: refute(RecordCalls.made_in_terminal?(rows, @call))
     end
   end
 

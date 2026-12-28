@@ -1199,6 +1199,39 @@ defmodule FermixCore.Coding.ClaudeTerminalRequestTest do
     assert refused(ctx, TerminalSession.helper_request(ctx, "Bash", @input)) == :subagent
   end
 
+  # Claude Code asks a hook of `claude -p` too, about a call it would else refuse at once,
+  # and with the same words. Only the line of the call says that nobody is there to ask.
+  test "nor does a run with no terminal, which is told so as soon as its call's line is there",
+       ctx do
+    said = [%{"entrypoint" => "sdk-cli"}, %{"entrypoint" => "claude-desktop"}, %{}]
+
+    for {said, n} <- Enum.with_index(said) do
+      input = %{"command" => "wc -l row-#{n}.txt"}
+      line = call(ctx, "toolu_01Pears000000000000006#{n}", input)
+      socket = ask(ctx, request(ctx, input))
+      assert_receive {:scheduled, conn, {:look, _token} = tick, 100}
+      TerminalSession.write!(ctx, from(line, said))
+      send(conn, tick)
+      assert {said, no_card()} == {said, :no_terminal}
+      assert told(socket) == {200, %{}}
+      over(socket)
+    end
+
+    refute_received {:scheduled, _, _, _}
+    refute_received {:coding_terminal_request, _}
+    assert questions(ctx) == 0
+
+    # The same session in a terminal again: each line speaks for its own call.
+    %{socket: socket} = waiting(ctx)
+    :ok = :gen_tcp.close(socket)
+  end
+
+  # `line` as a run writes it that says `said` of where it runs.
+  defp from(line, said) do
+    row = line |> Jason.decode!() |> Map.delete("entrypoint") |> Map.merge(said)
+    Jason.encode!(row) <> "\n"
+  end
+
   # Whoever writes to the door can write any length. What names a session, a record, a
   # tool or a helper is refused before it is looked up where no real one is so long.
   test "nor a request that says a name longer than any, which is not looked up", ctx do

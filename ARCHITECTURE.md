@@ -1773,12 +1773,13 @@ The switch stands last in the executor's tree with a restart budget of its own.
 own process (`TerminalDoorRouter`). The session is the one Fermix has under the ID
 the request names, and its record the file Fermix has for it, never a file the
 request names. The request names no call, so the call is looked for in that record,
-which has its line a moment later. The card is the one that a turn Fermix runs has for
-the same request, without its choice to stop the turn: a question with its fields, a
-plan, or a call to allow, with a rule to save where Claude Code suggests one
-(`Claude.Approvals.terminal_card/4`). What an answer holds goes back in the words of
-the hook (`terminal_decision/4`): the replies to a question, the plan as it came, the
-rule. `Executor.TerminalRequests` holds the cards, eight for a session and 32 in all,
+which has its line a moment later. That line says too whether a terminal made the call,
+and one that no terminal made, as with `claude -p`, has no card. The card is the one
+that a turn Fermix runs has for the same request, without its choice to stop the turn:
+a question with its fields, a plan, or a call to allow, with a rule to save where Claude
+Code suggests one (`Claude.Approvals.terminal_card/4`). What an answer holds goes back
+in the words of the hook (`terminal_decision/4`): the replies to a question, the plan as
+it came, the rule. `Executor.TerminalRequests` holds the cards, eight for a session and 32 in all,
 and names no harness: it shows the open cards of a session, lets an app read the rule
 that a choice saves, hands an app's answer to the process that asked, and tells the one
 ending of each. An app hears that its answer was taken only once the session's record says
