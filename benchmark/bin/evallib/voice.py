@@ -80,6 +80,7 @@ import hashlib
 import json
 import os
 import re
+import selectors
 import socket
 import time
 import wave
@@ -150,6 +151,8 @@ CLOSE_WAIT_S = 10.0                     # call_stop -> the final usage
 _TICK_S = 0.02                          # the speaker's clock granularity
 _MAX_CATCH_UP = 10                      # mic chunks sent in one pass after a stall
 _LINE_MAX = 1 << 20
+_QUEUE_MAX = 1 << 20                    # sent but not taken: some 16 s of microphone
+_FLUSH_EVERY_S = 0.02                   # a read waiting with a queue writes it this often
 
 
 class VoiceError(Exception):
@@ -776,37 +779,75 @@ def _terminal_once(evidence: Evidence) -> tuple[bool, str]:
 # --- the socket ---------------------------------------------------------------
 
 class Connection:
-    """One client connection: bounded reads, one JSON object per line."""
+    """One client connection: bounded reads, one JSON object per line, and
+    sends that never wait.
+
+    The daemon reads and writes a connection from one process, so a client
+    that waits to write while the daemon waits to write to it holds both for
+    good. On macOS a timed send waits as soon as the daemon has a few KiB
+    unread, whatever SO_SNDBUF says, because it asks poll for room first. So a
+    send queues its line and writes what the socket takes now, and every read
+    writes more of the queue, first and while it waits. A queue past
+    `_QUEUE_MAX` is a daemon that stopped reading. A write the socket refuses
+    is raised by the next send, so a read still returns what the daemon said
+    before it closed (its `error`)."""
 
     def __init__(self, path: str, timeout_s: float):
         self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self._sock.settimeout(timeout_s)
-        self._timeout_s = timeout_s             # a send's bound; a read sets its own
+        self._sock.settimeout(timeout_s)        # the connect's bound
         self._buffer = b""
+        self._queue = bytearray()               # sent lines the socket has not taken yet
+        self._broken: OSError | None = None     # the write the socket refused
         try:
             self._sock.connect(path)
         except OSError as exc:
             self._sock.close()
             raise VoiceError(f"cannot connect to {path}: {exc}") from exc
+        self._sock.setblocking(False)
+        self._ready = selectors.DefaultSelector()
+        self._ready.register(self._sock, selectors.EVENT_READ)
 
     def send(self, event: dict) -> None:
-        try:
-            self._sock.settimeout(self._timeout_s)
-            self._sock.sendall(json.dumps(event).encode("utf-8") + b"\n")
-        except OSError as exc:
-            raise VoiceError(f"send failed: {exc}") from exc
+        if self._broken is None:
+            line = json.dumps(event).encode("utf-8") + b"\n"
+            if len(self._queue) + len(line) > _QUEUE_MAX:
+                raise VoiceError(f"send failed: the daemon stopped reading "
+                                 f"({len(self._queue)} bytes not taken)")
+            self._queue += line
+            self._flush()
+        if self._broken is not None:
+            raise VoiceError(f"send failed: {self._broken}") from self._broken
+
+    def _flush(self) -> None:
+        """Writes as much of the queue as the socket takes now, never waiting.
+        A refused write is kept in `_broken`, and nothing is written after it."""
+        while self._queue and self._broken is None:
+            try:
+                sent = self._sock.send(self._queue)
+            except BlockingIOError:
+                return
+            except OSError as exc:
+                self._broken = exc
+                return
+            del self._queue[:sent]
 
     def recv(self, deadline: float) -> dict | None:
-        """The next frame, or None once `deadline` (monotonic) passes."""
+        """The next frame, or None once `deadline` (monotonic) passes. It writes
+        the queue first, and while it waits at least every `_FLUSH_EVERY_S`."""
+        self._flush()
         while b"\n" not in self._buffer:
+            self._flush()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return None
-            self._sock.settimeout(remaining)
+            writing = self._queue and self._broken is None
+            wait = min(remaining, _FLUSH_EVERY_S) if writing else remaining
+            if not self._ready.select(wait):
+                continue
             try:
                 chunk = self._sock.recv(65536)
-            except TimeoutError:
-                return None
+            except BlockingIOError:
+                continue
             except OSError as exc:
                 raise VoiceError(f"read failed: {exc}") from exc
             if not chunk:
@@ -824,6 +865,7 @@ class Connection:
         return frame
 
     def close(self) -> None:
+        self._ready.close()
         self._sock.close()
 
 

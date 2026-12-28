@@ -1436,19 +1436,136 @@ def test_a_refused_call_start_is_evidence_naming_the_reason(daemon):
     assert "call_in_progress" in evidence.error
 
 
-def test_a_send_after_a_short_read_keeps_the_connections_own_bound():
-    # A read near its deadline leaves the socket a timeout of a millisecond or
-    # so; a send right after must not inherit it, or a busy runner reads a
-    # slow peer as `send failed: timed out`.
+_CHUNK = {"type": "audio_chunk", "audio": base64.b64encode(bytes(4_800)).decode()}
+
+
+class _WritesBeforeReading:
+    """The daemon's one process at its worst: it writes `frames` audio deltas
+    with blocking writes, reading nothing meanwhile, then reads the client's
+    lines, in order, until the client closes."""
+
+    def __init__(self, frames):
+        self.home = tempfile.mkdtemp(prefix="vx")
+        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.server.bind(voice.socket_path(self.home))
+        self.server.listen(1)
+        self.frames, self.lines = frames, []
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self):
+        conn, _ = self.server.accept()
+        delta = json.dumps({"type": "audio_delta", "audio": _CHUNK["audio"]}).encode() + b"\n"
+        with conn:
+            for _ in range(self.frames):
+                conn.sendall(delta)
+            buffer = b""
+            while chunk := conn.recv(65536):
+                *whole, buffer = (buffer + chunk).split(b"\n")
+                self.lines += [json.loads(line) for line in whole]
+
+    def close(self):
+        self.server.close()
+        shutil.rmtree(self.home, ignore_errors=True)
+
+
+def test_a_daemon_writing_while_it_reads_nothing_never_holds_the_client():
+    # 100 chunks (some 650 KB) fill any Unix socket's default buffer, so a send
+    # that waited for room would wait on a daemon that waits on it.
+    fake = _WritesBeforeReading(frames=200)
+    conn = voice.Connection(voice.socket_path(fake.home), timeout_s=5.0)
+    got = []
+
+    def converse():
+        for n in range(100):
+            conn.send({**_CHUNK, "n": n})
+        until = time.monotonic() + 10
+        while len(got) < 200 and time.monotonic() < until:
+            if (frame := conn.recv(time.monotonic() + 0.05)) is not None:
+                got.append(frame["type"])
+        while len(fake.lines) < 100 and time.monotonic() < until:
+            conn.recv(time.monotonic() + 0.05)       # each read writes more of the queue
+
+    try:
+        assert _bounded(converse)
+        assert got == ["audio_delta"] * 200
+        # Every line whole and in the order sent.
+        assert fake.lines == [{**_CHUNK, "n": n} for n in range(100)]
+    finally:
+        conn.close()
+        fake.thread.join(timeout=10)
+        fake.close()
+
+
+def _listening_home():
     home = tempfile.mkdtemp(prefix="vx")
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(voice.socket_path(home))
+    server.listen(1)
+    return home, server
+
+
+def test_a_read_writes_the_queue_even_with_a_line_already_read():
+    # A hang-up that only reads, against a daemon that outpaces it, still gets
+    # its queued call_stop out.
+    home, server = _listening_home()
+    try:
+        conn = voice.Connection(voice.socket_path(home), timeout_s=5.0)
+        peer, _ = server.accept()
+        conn._queue += b'{"type":"call_stop"}\n'
+        conn._buffer = b'{"type":"state","state":"idle"}\n'
+
+        assert conn.recv(time.monotonic() + 1) == {"type": "state", "state": "idle"}
+        peer.settimeout(10)
+        assert peer.recv(65536) == b'{"type":"call_stop"}\n'
+        peer.close()
+        conn.close()
+    finally:
+        server.close()
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def test_what_the_daemon_said_before_it_closed_is_read_before_the_refused_write():
+    # The daemon says why and closes while the client still has lines queued:
+    # the read returns that error frame; the refused write is the next send's.
+    home, server = _listening_home()
+    try:
+        conn = voice.Connection(voice.socket_path(home), timeout_s=5.0)
+        peer, _ = server.accept()
+        for n in range(40):                          # past any default buffer: a queue is left
+            conn.send({**_CHUNK, "n": n})
+        assert conn._queue
+        peer.sendall(b'{"type":"error","reason":"call_in_progress"}\n')
+        peer.close()
+
+        assert conn.recv(time.monotonic() + 10) == {"type": "error", "reason": "call_in_progress"}
+        with pytest.raises(voice.VoiceError, match="send failed"):
+            conn.send(_CHUNK)
+        conn.close()
+    finally:
+        server.close()
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def test_a_daemon_that_stops_reading_is_a_named_error_at_the_queues_bound(monkeypatch):
+    monkeypatch.setattr(voice, "_QUEUE_MAX", 64 * 1024)
+    home = tempfile.mkdtemp(prefix="vx")
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    raised = []
     try:
         server.bind(voice.socket_path(home))
         server.listen(1)
         conn = voice.Connection(voice.socket_path(home), timeout_s=5.0)
-        assert conn.recv(time.monotonic() + 0.001) is None
-        conn.send({"type": "ping"})
-        assert conn._sock.gettimeout() == 5.0
+
+        def flood():
+            try:
+                for _ in range(400):                 # past any default buffer and the bound
+                    conn.send(_CHUNK)
+            except voice.VoiceError as exc:
+                raised.append(str(exc))
+
+        assert _bounded(flood)
+        assert len(raised) == 1 and "the daemon stopped reading" in raised[0]
         conn.close()
     finally:
         server.close()
