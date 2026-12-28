@@ -164,31 +164,20 @@ defmodule FermixCore.Coding.Executor.Folders do
 
   defp policy(opts) do
     protected =
-      Keyword.get_lazy(opts, :protected, fn -> PathPolicy.protected_paths(Config.current()) end)
+      Keyword.get_lazy(opts, :protected, fn -> PathPolicy.protected_names(Config.current()) end)
 
     home = Keyword.get_lazy(opts, :home, &ConfigStore.fermix_home/0)
     user = Keyword.get_lazy(opts, :os_home, &System.user_home!/0)
 
-    with {:ok, protected} <- protected_paths(protected),
-         {:ok, private} <- PathPolicy.resolve_links(home),
-         {:ok, account} <- PathPolicy.resolve_links(user) do
-      {:ok, {private, protected, account}}
-    end
+    with {:ok, [private, account | protected]} <-
+           PathPolicy.resolve_all([home, user | protected]),
+         do: {:ok, {private, protected, account}}
   end
 
   defp allowed(root, {private, protected, account}) do
     if PathPolicy.protected?(root, [private | protected]) or
          PathPolicy.protected?(private, [root]) or
          PathPolicy.protected?(account, [root]), do: {:error, :protected_root}, else: :ok
-  end
-
-  defp protected_paths(paths) do
-    Enum.reduce_while(paths, {:ok, []}, fn name, {:ok, acc} ->
-      case PathPolicy.resolve_links(name) do
-        {:ok, path} -> {:cont, {:ok, [path | acc]}}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
   end
 
   defp worktree_root(cwd) do
