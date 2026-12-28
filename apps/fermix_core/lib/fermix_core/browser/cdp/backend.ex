@@ -2059,6 +2059,9 @@ defmodule FermixCore.Browser.CDP.Backend do
   # undefined property — so a tool that returns nothing would arrive as a reply
   # with no `result` at all, and be reported as "no tool ran" AFTER it ran. The
   # guard below keeps that inside the page, where the undefined is observable.
+  # The input travels as JSON text, one type from Elixir, and is parsed in the
+  # page: `executeTool` takes the input as an object, and Chrome refuses a
+  # string there ("parameter 2 is not of type 'object'") before any tool runs.
   @webmcp_call_js """
   async function(name, inputJson, maxTools) {
     const mc = this.modelContext ?? navigator.modelContext;
@@ -2069,7 +2072,7 @@ defmodule FermixCore.Browser.CDP.Backend do
       return {ok: false, error: "unknown_tool",
               tools: tools.slice(0, maxTools).map((t) => String(t.name))};
     }
-    const out = await mc.executeTool(tool, inputJson);
+    const out = await mc.executeTool(tool, JSON.parse(inputJson));
     const text = typeof out === "string" ? out : JSON.stringify(out);
     return {ok: true, result: text === undefined ? "null" : text};
   }
