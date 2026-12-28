@@ -2341,6 +2341,48 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert File.read!(Path.join(ctx.project, "starts")) == "opened\nopened\n"
   end
 
+  # Nothing is left to ask the owner about a file that is back as it was, so the
+  # look that finds it so frees the folder, and each app takes its rows again.
+  test "a startup file put back as it was frees its folder, and every app hears", ctx do
+    {first, r} = launch(ctx.phone)
+    config = Path.join(ctx.project, ".mcp.json")
+    File.write!(config, ~s({"mcpServers":{}}))
+
+    stop =
+      request(ctx.desktop, "cancel", %{
+        "turn_id" => r["turn_id"],
+        "task_id" => r["task_id"],
+        "expected_rev" => detail(ctx.desktop, r["task_id"])["revision"]
+      })
+
+    assert {:ok, _} = Service.call(ctx.desktop, stop)
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+    assert %{"restriction" => "vendor_config_changed"} = detail(ctx.phone, r["task_id"])
+
+    look = fn ->
+      Service.call(
+        ctx.phone,
+        request(ctx.phone, "configuration", %{"folder_id" => first["folder_id"]})
+      )
+    end
+
+    assert {:ok, %{"pending" => true}} = look.()
+    SafeRm.rm!(config)
+    index_heard()
+    assert {:ok, %{"pending" => false, "changes" => []}} = look.()
+    id = ctx.phone.executor_id
+    assert_received {:coding_index, ^id}
+    assert %{"configuration_pending" => false} = detail(ctx.phone, r["task_id"])
+  end
+
+  defp index_heard do
+    receive do
+      {:coding_index, _} -> index_heard()
+    after
+      0 -> :ok
+    end
+  end
+
   test "unverifiable startup files never reach the CLI or a settings acknowledgement", ctx do
     {first, grant} = draft(ctx.phone)
     assert {:ok, _} = Service.call(ctx.phone, grant)

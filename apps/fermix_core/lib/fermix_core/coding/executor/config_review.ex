@@ -176,8 +176,11 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
   defp decide(s, root, %{rows: [_ | _] = rows, view: %{changes: []} = view}, %{
          "type" => "coding_configuration"
        }) do
-    with {:ok, %{accepted: true}} <- command(s, {:accept, s, root, rows, view}),
-         do: {:ok, %{view | pending: false}}
+    # The folder is free again, which is news to the rows of every session in it.
+    with {:ok, %{accepted: true}} <- command(s, {:accept, s, root, rows, view}) do
+      :ok = Activity.announce(s, {:coding_index, s.executor_id})
+      {:ok, %{view | pending: false}}
+    end
   end
 
   defp decide(_, _, review, %{"type" => "coding_configuration"}), do: {:ok, review.view}
