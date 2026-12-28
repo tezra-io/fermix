@@ -8,6 +8,7 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
   alias FermixCore.Delivery.OwnerInbox
   alias FermixCore.Harness.Config, as: HarnessConfig
   alias FermixCore.Management.PhoneCalls, as: ManagementPhoneCalls
+  alias FermixCore.Management.Settings.TerminalRequests
   alias FermixCore.NativeHost.Server, as: NativeHostServer
   alias FermixCore.PhoneCalls.CallControls, as: PhoneCallControls
   alias FermixCore.PhoneCalls.CarrierProfile
@@ -1520,6 +1521,30 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
     # The setting the recaps replaced is named nowhere.
     for name <- ~w(config coding_harness),
         do: refute(File.read!(reference_path(name)) =~ "code_briefs")
+  end
+
+  test "documents the switch for what Claude Code asks in a terminal" do
+    [_before, rest] =
+      String.split(File.read!(reference_path("code_sessions")), "## Approvals Claude Code asks")
+
+    [section | _after] = String.split(rest, "\n## ")
+    # The row by the name its owner reads, which the config reference has too.
+    %{"label" => label} = TerminalRequests.row("Mac", terminal_requests: {:error, :not_running})
+
+    for required <- [
+          label,
+          "off until the owner turns it on",
+          "installs one small plugin into Claude Code",
+          "**Allow once** and **Deny**",
+          "has not confirmed the answer yet",
+          "Codex in a terminal is not covered",
+          "not yet for a terminal on a linked computer",
+          "install the package `curl`"
+        ],
+        do: assert(section =~ required)
+
+    assert File.read!(config_reference_path()) =~ label
+    assert File.read!(self_knowledge_path()) =~ label
   end
 
   # The row of the harness's settings and the section on `machine.toml` each

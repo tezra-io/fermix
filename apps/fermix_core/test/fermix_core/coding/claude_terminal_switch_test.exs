@@ -45,6 +45,8 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
   # What is beside them, each at its most: the settings asked twice and written
   # twice (50 s), `curl` (10 s), and the door opened, asked and shut (20 s).
   @rest_ms 80_000
+  # How long after one look the next may run that a read lets run.
+  @between_looks_ms 10_000
 
   setup_all do: %{worker: start_supervised!({WorkerManager, name: nil})}
 
@@ -192,9 +194,20 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
     end)
   end
 
+  # A turn that is asked for while something runs, once the switch heard of it.
+  defp queued(turn) do
+    switch = Process.whereis(ClaudeTerminalSwitch)
+
+    overheard(switch, fn ->
+      turning = Task.async(ClaudeTerminalSwitch, turn, [])
+      assert_receive {:trace, ^switch, :receive, {:"$gen_call", _from, ^turn}}
+      turning
+    end)
+  end
+
   # How an engine's start finds it, by the one look it takes.
-  defp started(ctx) do
-    start(ctx, held(ctx))
+  defp started(ctx, opts \\ []) do
+    start(ctx, held(ctx) ++ opts)
     looking = asks()
     refresh = joining()
     send(looking, :go_on)
@@ -913,7 +926,6 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       start(ctx, held(ctx))
       _never_let_go = asks()
       assert ClaudeTerminalSwitch.state() == {:busy, :checking}
-      assert ClaudeTerminalSwitch.turn_on() == {:error, :busy}
       assert_receive {:scheduled, {:overdue, _} = overdue, _ms}
       refresh = joining()
       send(ClaudeTerminalSwitch, overdue)
@@ -1016,31 +1028,6 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       assert List.last(calls(ctx)) == @remove
     end
 
-    # The asker's own limit, which the test's is too short for any look.
-    test "for an asker who waits only so long goes on without them", ctx do
-      :ok = stop_supervised(ClaudeTerminalSupervisor)
-      store(ctx, false)
-      start(ctx, held(ctx))
-      store_on(ctx)
-      lists(ctx, [ours(ctx)])
-      assert ClaudeTerminalSwitch.refresh_within(1) == {:busy, :checking}
-      looking = asks()
-      refresh = joining()
-      send(looking, :go_on)
-      assert Task.await(refresh, @answer_ms) == :on
-      assert ClaudeTerminalSwitch.state() == :on
-      assert asked(ctx) == "{}"
-    end
-
-    # A limit of the size of a look's own deadline, so no look outlasts it.
-    test "within the asker's limit is answered as it is without one", ctx do
-      assert_received {:scheduled, {:overdue, _}, deadline}
-      lists(ctx, [ours(ctx, %{enabled: false})])
-      off = {:off, {:gone, :disabled}}
-      assert ClaudeTerminalSwitch.refresh_within(deadline) == off
-      assert ClaudeTerminalSwitch.refresh_within(deadline) == off
-    end
-
     test "keeps the door it has, also where its file was taken away", ctx do
       door = door()
       assert ClaudeTerminalSwitch.refresh() == :on
@@ -1086,6 +1073,254 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       assert_receive {:off, {:left, {:command_failed, %{words: "Try again later."}}}} = left
       assert off_and_shut?(ctx, left)
       assert log =~ "marketplace remove"
+    end
+  end
+
+  # A row of the settings is read whenever an app draws it, so a read starts looks.
+  describe "a turn that comes while a look runs" do
+    setup ctx do
+      store_on(ctx)
+      lists(ctx, [ours(ctx)])
+      start(ctx, held(ctx))
+      %{looking: asks()}
+    end
+
+    test "waits for it and is not refused, and a second one is", ctx do
+      turning = queued(:turn_off)
+      assert ClaudeTerminalSwitch.state() == {:busy, :turning_off}
+      assert ClaudeTerminalSwitch.turn_on() == {:error, :busy}
+      refresh = joining()
+      send(ctx.looking, :go_on)
+      # Who waited for the look is told what it found, before the turn.
+      assert Task.await(refresh, @answer_ms) == :on
+      send(asks(), :go_on)
+      assert Task.await(turning, @answer_ms) == {:ok, :removed}
+      assert off_and_shut?(ctx)
+      assert calls(ctx) == [@look, @look, @remove]
+    end
+
+    test "waits no longer than the look may take", ctx do
+      turning = queued(:turn_on)
+      assert ClaudeTerminalSwitch.state() == {:busy, :turning_on}
+      send(ClaudeTerminalSwitch, overdue())
+      ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
+      send(asks(), :go_on)
+      assert Task.await(turning, @answer_ms) == :ok
+      assert ClaudeTerminalSwitch.state() == :on
+    end
+  end
+
+  # The clock of the looks that a read lets run, which the test moves.
+  describe "what a row that shows them is told" do
+    setup do
+      clock = :counters.new(1, [])
+      %{clock: clock, now: [now: fn -> :counters.get(clock, 1) end]}
+    end
+
+    test "is off where nobody ever turned them on, and Claude Code is asked nothing", ctx do
+      start(ctx, ctx.now)
+      fresh = %{on?: false, state: :off, failed: nil}
+      assert ClaudeTerminalSwitch.shown() == fresh
+      :counters.add(ctx.clock, 1, @between_looks_ms)
+      assert ClaudeTerminalSwitch.glance() == fresh
+      assert ClaudeTerminalSwitch.state() == :off
+      assert calls(ctx) == []
+      refute File.exists?(MachineFile.path(ctx.home))
+    end
+
+    test "is what is held, and lets a look run at most once in a while", ctx do
+      store_on(ctx)
+      lists(ctx, [ours(ctx)])
+      assert started(ctx, ctx.now) == :on
+      # The switch has read the clock for the look that is over.
+      assert ClaudeTerminalSwitch.state() == :on
+      on = %{on?: true, state: :on, failed: nil}
+      lists(ctx, [ours(ctx, %{enabled: false})])
+      :counters.add(ctx.clock, 1, @between_looks_ms - 1)
+      assert ClaudeTerminalSwitch.glance() == on
+      assert ClaudeTerminalSwitch.state() == :on
+      :counters.add(ctx.clock, 1, 1)
+      # What only reads lets none run.
+      assert ClaudeTerminalSwitch.shown() == on
+      assert ClaudeTerminalSwitch.state() == :on
+      # The answer comes while the look stands still.
+      assert ClaudeTerminalSwitch.glance() == on
+      looking = asks()
+      assert ClaudeTerminalSwitch.state() == {:busy, :checking}
+      assert ClaudeTerminalSwitch.glance() == on
+      refresh = joining()
+      send(looking, :go_on)
+      off = {:off, {:gone, :disabled}}
+      assert Task.await(refresh, @answer_ms) == off
+      assert ClaudeTerminalSwitch.glance() == %{on?: false, state: off, failed: nil}
+      assert calls(ctx) == [@look, @look]
+    end
+
+    # An engine that starts, or a switch that was started again, holds nothing yet.
+    test "is what is stored until the first look has ended, whatever becomes of it", ctx do
+      store_on(ctx)
+      start(ctx, held(ctx))
+      _looking = asks()
+      assert ClaudeTerminalSwitch.state() == {:busy, :checking}
+      first = %{on?: true, state: {:busy, :checking}, failed: nil}
+      assert ClaudeTerminalSwitch.shown() == first
+      assert ClaudeTerminalSwitch.glance() == first
+      # An edit by hand meanwhile, and one that leaves the file saying nothing.
+      machine = MachineFile.path(ctx.home)
+      text = File.read!(machine)
+      store(ctx, false)
+      assert ClaudeTerminalSwitch.shown() == %{first | on?: false}
+      File.write!(machine, "fermix_core = 5\n")
+      assert ClaudeTerminalSwitch.shown() == first
+      File.write!(machine, text)
+      refresh = joining()
+      assert ClaudeTerminalSwitch.state() == {:busy, :checking}
+      send(ClaudeTerminalSwitch, overdue())
+      assert Task.await(refresh, @answer_ms) == {:not_working, :timed_out}
+      ended = %{on?: true, state: {:not_working, :timed_out}, failed: nil}
+      assert ClaudeTerminalSwitch.shown() == ended
+    end
+
+    test "is where a turn that runs is going", ctx do
+      start(ctx, held(ctx))
+      ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
+      turning = Task.async(&ClaudeTerminalSwitch.turn_on/0)
+      installing = asks()
+      assert %{on?: true, state: {:busy, :turning_on}} = ClaudeTerminalSwitch.glance()
+      send(installing, :go_on)
+      assert Task.await(turning, @answer_ms) == :ok
+      turning = Task.async(&ClaudeTerminalSwitch.turn_off/0)
+      removing = asks()
+      assert %{on?: false, state: {:busy, :turning_off}} = ClaudeTerminalSwitch.glance()
+      send(removing, :go_on)
+      assert Task.await(turning, @answer_ms) == {:ok, :removed}
+    end
+
+    # Who asked may have stopped waiting by then.
+    test "says why the last turn failed, until the next one", ctx do
+      start(ctx, ctx.now)
+      File.rename!(ctx.claude, ctx.claude <> "-away")
+      log = capture_log(fn -> send(self(), ClaudeTerminalSwitch.turn_on()) end)
+      assert_receive {:error, :cli_unavailable}
+      assert log =~ "could not be turned on: :cli_unavailable"
+      failed = %{on?: false, state: :off, failed: {:turn_on, :cli_unavailable}}
+      assert ClaudeTerminalSwitch.shown() == failed
+      :counters.add(ctx.clock, 1, @between_looks_ms)
+      assert ClaudeTerminalSwitch.glance() == failed
+      File.rename!(ctx.claude <> "-away", ctx.claude)
+      ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
+      assert ClaudeTerminalSwitch.turn_on() == :ok
+      assert ClaudeTerminalSwitch.shown() == %{on?: true, state: :on, failed: nil}
+    end
+
+    test "says why turning them off failed, also once a look found them on again", ctx do
+      store_on(ctx)
+      lists(ctx, [ours(ctx)])
+      assert started(ctx, ctx.now ++ [restart_state: settings_of(ctx)]) == :on
+      assert ClaudeTerminalSwitch.state() == :on
+      change_outside(ctx)
+      assert {:error, {:not_saved, _} = why} = ClaudeTerminalSwitch.turn_off()
+      failed = %{on?: true, state: :on, failed: {:turn_off, why}}
+      assert ClaudeTerminalSwitch.shown() == failed
+      :counters.add(ctx.clock, 1, @between_looks_ms)
+      assert ClaudeTerminalSwitch.glance() == failed
+      looking = asks()
+      refresh = joining()
+      send(looking, :go_on)
+      assert Task.await(refresh, @answer_ms) == :on
+      assert ClaudeTerminalSwitch.shown() == failed
+    end
+
+    test "nor of one that failed before a look found it otherwise", ctx do
+      start(ctx, held(ctx) ++ [restart_state: settings_of(ctx)])
+      change_outside(ctx)
+      assert {:error, {:not_saved, _}} = ClaudeTerminalSwitch.turn_on()
+      assert %{failed: {:turn_on, {:not_saved, _}}} = ClaudeTerminalSwitch.shown()
+      # As an edit by hand leaves it.
+      store_on(ctx)
+      lists(ctx, [ours(ctx)])
+      refresh = Task.async(&ClaudeTerminalSwitch.refresh/0)
+      send(asks(), :go_on)
+      assert Task.await(refresh, @answer_ms) == :on
+      assert ClaudeTerminalSwitch.shown() == %{on?: true, state: :on, failed: nil}
+    end
+
+    test "is on where that is stored and does not work, and as it was where none can say", ctx do
+      store_on(ctx)
+      File.rename!(ctx.claude, ctx.claude <> "-away")
+      start(ctx)
+      machine = MachineFile.path(ctx.home)
+      text = File.read!(machine)
+      assert ClaudeTerminalSwitch.refresh() == {:not_working, :cli_unavailable}
+      assert ClaudeTerminalSwitch.shown().on?
+      File.write!(machine, "fermix_core = 5\n")
+      assert {:not_working, {:not_read, _}} = ClaudeTerminalSwitch.refresh()
+      assert ClaudeTerminalSwitch.shown().on?
+      # A home whose switch was off when its file could still be read.
+      :ok = stop_supervised(ClaudeTerminalSupervisor)
+      File.write!(machine, text)
+      store(ctx, false)
+      start(ctx)
+      assert ClaudeTerminalSwitch.refresh() == :off
+      File.write!(machine, "fermix_core = 5\n")
+      assert {:not_working, {:not_read, _}} = ClaudeTerminalSwitch.refresh()
+      refute ClaudeTerminalSwitch.shown().on?
+    end
+  end
+
+  # The asker's own limit, which the test's is too short for any turn.
+  describe "a turn for an asker who waits only so long" do
+    test "goes on without them, who are told that it does", ctx do
+      start(ctx, held(ctx))
+      ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
+      going = %{on?: true, state: {:busy, :turning_on}, failed: nil}
+      assert ClaudeTerminalSwitch.turn_within(:turn_on, 1) == going
+      installing = asks()
+      refresh = joining()
+      assert ClaudeTerminalSwitch.turn_within(:turn_off, @answer_ms) == {:error, :busy}
+      send(installing, :go_on)
+      assert Task.await(refresh, @answer_ms) == :on
+      assert stored(ctx) == {:ok, "true"}
+    end
+
+    # The switch hears of both and answers neither in time.
+    test "is told nothing of it where the switch does not say how it stands", ctx do
+      start(ctx, held(ctx))
+      ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
+      switch = Process.whereis(ClaudeTerminalSwitch)
+      :ok = :sys.suspend(switch)
+
+      turning =
+        overheard(switch, fn ->
+          turning = Task.async(ClaudeTerminalSwitch, :turn_within, [:turn_on, 1])
+          gives_up(switch, :shown)
+          turning
+        end)
+
+      assert Task.await(turning, @answer_ms) == {:error, :no_answer}
+      :ok = :sys.resume(switch)
+      installing = asks()
+      refresh = joining()
+      send(installing, :go_on)
+      assert Task.await(refresh, @answer_ms) == :on
+    end
+
+    # A limit of the size of a turn's own deadline, so no turn outlasts it.
+    test "is answered with how it stands once it is done, or with why it failed", ctx do
+      start(ctx)
+      ClaudePluginCli.answers(ctx.user, "update", 1, %{message: "No."})
+      limit = @command_ms * 6 + @rest_ms
+
+      assert {:error, {:command_failed, %{words: "No."}}} =
+               ClaudeTerminalSwitch.turn_within(:turn_on, limit)
+
+      ClaudePluginCli.answers(ctx.user, "update", 0, %{outcome: "ok"})
+      ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
+      on = %{on?: true, state: :on, failed: nil}
+      assert ClaudeTerminalSwitch.turn_within(:turn_on, limit) == on
+      ClaudePluginCli.answers(ctx.user, "marketplace-remove", 1, %{message: "Not today."})
+      off = ClaudeTerminalSwitch.turn_within(:turn_off, limit)
+      assert %{on?: false, state: {:off, {:left, {:command_failed, _}}}, failed: nil} = off
     end
   end
 
@@ -1393,6 +1628,9 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
     assert ClaudeTerminalSwitch.refresh() == not_running
     assert ClaudeTerminalSwitch.turn_on() == not_running
     assert ClaudeTerminalSwitch.turn_off() == not_running
+    assert ClaudeTerminalSwitch.shown() == not_running
+    assert ClaudeTerminalSwitch.glance() == not_running
+    assert ClaudeTerminalSwitch.turn_within(:turn_on, 1) == not_running
     refute File.exists?(ctx.socket)
   end
 end

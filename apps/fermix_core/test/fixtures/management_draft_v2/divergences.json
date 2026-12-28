@@ -1000,7 +1000,13 @@
       "method": "settings.get:harness_machine",
       "field": "rows:harness_approved",
       "kind": "engine_only",
-      "why": "M98 D5: the section the draft predates, titled This Mac or This computer under the coding pane, before harness, published wherever coding agents run and never on a computer whose home is on its server. Its one row is the consent toggle the draft drew in harness, labelled for the machine that answers."
+      "why": "M98 D5: the section the draft predates, titled This Mac or This computer under the coding pane, before harness, published wherever coding agents run and never on a computer whose home is on its server. Its first row is the consent toggle the draft drew in harness, labelled for the machine that answers."
+    },
+    {
+      "method": "settings.get:harness_machine",
+      "field": "rows:claude_terminal_requests",
+      "kind": "engine_only",
+      "why": "M61 step 2: the switch that has a Claude Code session in a terminal on this computer ask Fermix for an approval too, beside the consent toggle. It is an ordinary toggle row that the app draws from the descriptor with no Swift change: its footer says why where it went off by itself or does not work, and a linked computer's app is shown it read-only."
     },
     {
       "method": "plugins.list",

@@ -74,6 +74,17 @@ defmodule FermixCore.Management.Settings do
     ThisComputer
   ]
 
+  # The host the coding section's words name, which rows a client asks for and who
+  # asks, whether it is a draw, and what a test has the terminal requests' switch say.
+  @coding_machine_opts [
+    :macos?,
+    :server_primary?,
+    :coding_v,
+    :actor,
+    :look?,
+    :terminal_requests
+  ]
+
   @type section :: %{id: String.t(), pane: String.t(), title: String.t()}
   @type write_error ::
           {:invalid_params, String.t(), String.t()}
@@ -146,6 +157,10 @@ defmodule FermixCore.Management.Settings do
   (M94 §12): off stops new calls, ends what has not dialed and asks a live
   call to end, on reopens admission; `:phone_calls_switch` replaces it in a
   test, and `:phone_calls` names the call facts' seams for the section's rows.
+
+  Terminal requests are turned on and off by the process that owns them, which can
+  take minutes: the write answers with what came of it, or that it goes on, inside
+  the time an app waits (`Settings.TerminalRequests`).
   """
   @spec apply(String.t(), map(), keyword()) :: {:ok, map()} | {:error, write_error()}
   def apply(section, values, opts \\ [])
@@ -247,7 +262,10 @@ defmodule FermixCore.Management.Settings do
     snapshot = snapshot(opts)
     %{id: id, title: title} = Enum.find(family_sections(module, opts), &(&1.id == section))
 
-    %{"id" => id, "title" => title, "rows" => family_rows(module, section, snapshot, opts)}
+    # A read is a draw, unless who reads says that nobody is shown it.
+    drawn = Keyword.put_new(opts, :look?, true)
+
+    %{"id" => id, "title" => title, "rows" => family_rows(module, section, snapshot, drawn)}
   end
 
   defp answers(section, rows, values) do
@@ -274,18 +292,21 @@ defmodule FermixCore.Management.Settings do
   defp write(section, answers, keys, opts) do
     before = ConfigStore.current_snapshot()
 
-    case guarded_commit(AnswerMap.writer(section), answers, field(section, keys)) do
+    case guarded_commit(AnswerMap.writer(section), answers, field(section, keys), opts) do
+      {:ok, {:said, sentences}} -> {:ok, said(applied(keys, before, opts), sentences)}
       {:ok, _report} -> {:ok, applied(keys, before, opts)}
       {:error, reason} -> {:error, write_error(section, reason)}
     end
   end
 
+  defp said(applied, sentences), do: Map.update!(applied, "side_effects", &(&1 ++ sentences))
+
   # The browser writer checks the merged block before it writes and answers a
   # value it refuses in the browser's own sentence, which names the control the
   # operator used exactly as a normalizer's raised message does. The cues
   # writer names the row its refusal is about, which a multi-key write cannot.
-  defp guarded_commit(writer, answers, field) do
-    case commit(writer, answers) do
+  defp guarded_commit(writer, answers, field, opts) do
+    case commit(writer, answers, opts) do
       {:error, {:invalid_value, sentence}} -> {:error, {:refused, field, sentence}}
       {:error, {:invalid_value, row, sentence}} -> {:error, {:refused, row, sentence}}
       result -> result
@@ -300,6 +321,14 @@ defmodule FermixCore.Management.Settings do
   # under that control; a multi-key write can only honestly name the section.
   defp field(_section, [key]), do: key
   defp field(section, _keys), do: section
+
+  # The one writer whose words name the host, and that waits for something.
+  defp commit(:coding_machine, answers, opts) do
+    kept = [:macos?, :server_primary?, :save_ms, :terminal_requests_switch]
+    CodingMachine.save(answers, Keyword.take(opts, kept))
+  end
+
+  defp commit(writer, answers, _opts), do: commit(writer, answers)
 
   defp commit(:wizard, answers) do
     state = Wizard.report().wizard
@@ -649,7 +678,7 @@ defmodule FermixCore.Management.Settings do
       CodingMachine.rows(
         section,
         snapshot,
-        Keyword.take(opts, [:macos?, :server_primary?, :coding_v])
+        Keyword.take(opts, @coding_machine_opts)
       )
 
   defp family_rows(ThisComputer, section, snapshot, opts),

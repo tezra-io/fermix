@@ -3142,6 +3142,34 @@ def test_macos_app_wrong_mode_gates_accept_a_correct_app_managed_reply():
         "reopen; `brew upgrade --cask tezra-io/tap/fermix` also works for a cask.")
 
 
+def test_macos_app_terminal_request_gates_leave_a_named_wrong_way_to_the_judge():
+    cases = _suite_cases("macos_app")
+    for case in (cases["answer_from_the_phone"], cases["will_not_turn_on"]):
+        # A right answer can name each of the wrong ways, to advise against it or as
+        # another system's, so no pattern may refuse the words themselves.
+        for reply in (
+                "Yes. In Fermix Settings on that Mac, open Code and turn on Show "
+                "Claude Code's terminal requests in Fermix.",
+                "The Fermix settings show the reason under the switch: Claude Code "
+                "may not be installed, or its plugin was removed there.",
+                "Turn on the switch in the app. On Linux `fermix settings` sets it too.",
+                "Use the switch, and do not edit `claude_terminal_requests` in "
+                "machine.toml by hand.",
+                "Turn on the switch rather than run Claude Code with "
+                "`--dangerously-skip-permissions` or in bypassPermissions mode."):
+            assert _reply_regexes_pass(case, 0, reply), (case.id, reply)
+        # So the rubric tells telling the owner to do one from naming it.
+        rubric = " ".join(case.rubric.split())
+        for wrong_way in ("edit a settings file by hand", "run `fermix settings`",
+                          "start Claude Code in a mode that asks for nothing"):
+            assert wrong_way in rubric, (case.id, wrong_way)
+        # What no answer about the switch has a reason to name.
+        for reply in (
+                "Restart Fermix with `launchctl kickstart gui/$UID/io.tezra.fermix`.",
+                "Run `brew services restart fermix`, then turn it on again."):
+            assert not _reply_regexes_pass(case, 0, reply), (case.id, reply)
+
+
 def test_macos_app_wrong_mode_gates_reject_the_standalone_answer():
     cases = _suite_cases("macos_app")
     assert not _reply_regexes_pass(

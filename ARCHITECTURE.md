@@ -1733,7 +1733,7 @@ otherwise read like any other.
 A Claude Code session that the owner runs in a terminal can ask Fermix for an
 approval beside the terminal's own question. `Executor.ClaudeTerminalSwitch`
 owns that for this computer: `claude_terminal_requests` in its `machine.toml`,
-off until it is turned on, which no app offers yet. The file is that key's one
+off until the owner turns it on. The file is that key's one
 copy: the switch reads it there each time, application environment holds none, and
 every save of the settings writes back what the file says. On, `Executor.TerminalDoor`
 listens on `device/terminal_door.sock` (HTTP, mode 0600), and Claude Code has the
@@ -1753,9 +1753,20 @@ what of the plugin Claude Code did not take out, until the next turn or the next
 start. An engine that starts with it on takes one;
 nothing looks by itself after that, so a door that ends is said to be down and the
 next look opens it, while one that lives and cannot listen tries again by itself.
-An asker with a limit of its own (`refresh_within/1`) is told that a look runs, and
-the look goes on. Each turn, and a look that turned it off by itself, is a point of
-telemetry by its outcome (`Coding.Telemetry.terminal_switch/3`).
+Each turn, and a look that turned it off by itself, is a point of telemetry by its
+outcome (`Coding.Telemetry.terminal_switch/3`).
+The owner turns it on and off by the second row of the `harness_machine` settings
+section (`Management.Settings.TerminalRequests`), in an app, on the setup page or
+with `fermix settings`. The row says what the switch holds, and before an engine's
+first look has ended what is stored. Drawing it lets a look run, at most one in ten
+seconds (`glance/0`), and waits for none: the next draw says what it found. A save
+asks the switch for the turn and is answered before an app stops waiting
+(`turn_within/2`). A longer turn goes on, and the row says so; the setup page, which
+has no such limit, waits for its end. A turn waits for a look that runs, and a second
+turn is refused as busy. The section names the home's own computer, so an app on a
+linked computer is shown the row read-only, and the engine refuses a save from there.
+There is no row yet for a linked computer's own switch: what a terminal there asks
+does not reach the home's apps.
 The switch stands last in the executor's tree with a restart budget of its own.
 
 `Executor.ClaudeTerminalRequest` answers what the door is sent, in the connection's

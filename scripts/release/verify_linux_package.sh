@@ -222,6 +222,32 @@ esac
 printf "Landlock shim: %s (%s)\n" "$shim" "$answer"
 '
 
+# The package asks its package manager for curl, whose program the script of
+# Fermix's Claude Code plugin calls. The package itself is read, and before it is
+# installed: a machine that has curl already hides one that asks for none. Its
+# arguments are the kind and the package. The deb names the package, the rpm the
+# file. scripts/release/test_verify_linux_package.py runs this check against
+# stand-ins for dpkg-deb and rpm.
+# shellcheck disable=SC2016
+curl_dependency_check='
+set -eu
+fail() { printf "error: %s\n" "$1" >&2; exit 1; }
+case "$1" in
+  deb)
+    needs="$(dpkg-deb -f "$2" Depends)" || fail "dpkg-deb could not say what the package needs: $2"
+    printf "%s\n" "$needs" | tr "," "\n" | tr -d " " | grep -Fqx curl ||
+      fail "the deb must depend on the package curl, and depends on: ${needs:-nothing}"
+    ;;
+  rpm)
+    needs="$(rpm -qp --requires "$2")" || fail "rpm could not say what the package needs: $2"
+    printf "%s\n" "$needs" | grep -Fqx /usr/bin/curl ||
+      fail "the rpm must require /usr/bin/curl, and requires: $(printf "%s" "${needs:-nothing}" | tr "\n" " ")"
+    ;;
+  *) fail "unsupported package kind: $1" ;;
+esac
+printf "the %s asks for curl\n" "$1"
+'
+
 if [ "$kind" = rpm ]; then
   command -v docker >/dev/null 2>&1 || fail "docker is required to verify an rpm"
 
@@ -237,8 +263,10 @@ if [ "$kind" = rpm ]; then
       -e IROH_EXPECTED="$iroh_expected" \
       -e SIP_EXPECTED="$sip_expected" \
       -e LANDLOCK_SHIM_CHECK="$landlock_shim_check" \
+      -e CURL_DEPENDENCY_CHECK="$curl_dependency_check" \
       fedora:41 sh -c '
       set -eu
+      sh -c "$CURL_DEPENDENCY_CHECK" curl-dependency-check rpm /pkg.rpm >&2
       dnf install -y /pkg.rpm >/dev/null 2>&1
       fermix --version
       sh -c "$PINNED_HELPER_CHECK" pinned-helper-check "$IROH_EXPECTED" >&2
@@ -274,6 +302,9 @@ if [ "$kind" = rpm ]; then
 fi
 
 : "${RUNNER_TEMP:?RUNNER_TEMP must name a writable directory}"
+
+sh -c "$curl_dependency_check" curl-dependency-check deb "$package" ||
+  fail "the deb does not ask for curl (the reason is above)"
 
 sudo apt-get install -y "$package"
 

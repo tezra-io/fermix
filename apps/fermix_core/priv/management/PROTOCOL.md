@@ -3082,3 +3082,41 @@ this permission. An engine from before Code that reads a machine file this
 writer saved runs without the `coding` key in `[fermix_core.computer]`,
 names it once and writes it back when it saves; one from before the first
 floor-aware release refuses the file, and going back to it is not supported.
+
+### The switch for the requests of a terminal
+
+`harness_machine` has a second row, after the approval, with `coding_v` and
+without it: the toggle `claude_terminal_requests`. On, what Claude Code asks the
+owner's approval for in their own terminal on that computer comes to the apps as a
+card too (`priv/companion/PROTOCOL.md`, "Requests that wait in a terminal"). It
+installs a plugin into that computer's Claude Code. It is off until the owner
+turns it on, needs no restart, and is about Claude Code alone.
+
+- **`footer` is how it stands, so always show it.** With nothing to report it says
+  what the switch does. Otherwise it says why the switch went off by itself, why
+  it does not work, why the last change failed, or that a change is going on.
+  `value` is where the switch stands, or where a change that still runs takes it.
+  While the engine takes its first look after a start, `value` is what is stored
+  and the `footer` says what the switch does. Where the switch does not answer,
+  `value` is false and the `footer` says that Fermix could not check, so take that
+  `value` for not known.
+- **Read the section again each time its pane is shown.** An answer never waits
+  for Claude Code. It says what the engine holds, and lets the engine look at
+  Claude Code, at most once in ten seconds. The next answer has what that look
+  found, such as a plugin the owner removed in Claude Code.
+- **A change can outlast its save.** Claude Code installs the plugin with its own
+  command, which can take minutes, and the save waits seven seconds for it, inside
+  the ten an app waits. A change that is not done by then answers as `applied`, and
+  `side_effects` says that it goes on, as the row's `footer` does until it is
+  over: read the section again a little later. One that failed by then is
+  `invalid_params` on the row's key with the reason as its sentence, and one that
+  fails later says so in the `footer`. A second change meanwhile is refused the
+  same way. Where the settings file was changed outside Fermix, or cannot be read,
+  a save is refused as every other is: `external_change` or `config_unreadable`.
+- **One row a save.** A save that names both rows is `invalid_params` on the
+  section and changes neither.
+- **It is changed on the computer it is about.** A linked computer's app is
+  answered the home's row with `read_only: true`, and its `footer` says where to
+  change it. A save of it is `invalid_params` on the row's key. A linked computer
+  has no such row for its own Claude Code, in `computer` or anywhere else: what a
+  terminal there asks does not reach the home's apps yet.

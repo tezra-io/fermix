@@ -9,7 +9,9 @@ defmodule FermixChannels.Desktop.TwoEnginesSettingsTest do
 
   Each daemon reads its own settings (`:snapshot`) and stores through its
   own writers, which tell the test which engine wrote what, so neither
-  engine touches this VM's configuration and nothing is written to disk.
+  engine touches this VM's configuration and nothing is written to disk
+  (`server_writer: :own` leaves the server the writer it has, for a write
+  that it refuses).
   What it proves is which engine's writer each request reached, and that
   the other's was never called: two engines' real `machine.toml` files
   cannot share one VM's configuration, so where a section's write lands on
@@ -45,6 +47,8 @@ defmodule FermixChannels.Desktop.TwoEnginesSettingsTest do
   alias FermixCore.Computers.Computer
   alias FermixCore.Management.Jobs
   alias FermixCore.Management.Protocol, as: ManagementProtocol
+  alias FermixTestSupport.SafeRm
+  alias FermixTestSupport.SecretWriterStub
 
   @reply_ms 15_000
   @older_server "garden server runs an older Fermix, which takes its own sandbox and coding " <>
@@ -63,7 +67,12 @@ defmodule FermixChannels.Desktop.TwoEnginesSettingsTest do
       computer: start_jobs!(:computer, task_supervisor)
     }
 
-    server_seams = %{jobs: jobs.server, mac_primary: Map.get(ctx, :mac_primary, false)}
+    server_seams = %{
+      jobs: jobs.server,
+      mac_primary: Map.get(ctx, :mac_primary, false),
+      writer: Map.get(ctx, :server_writer)
+    }
+
     server = start_daemon!(:server, task_supervisor, server_seams, [])
     older_computer? = Map.get(ctx, :computer_rule, true) == false
     behind? = Map.get(ctx, :server_behind, false)
@@ -184,6 +193,44 @@ defmodule FermixChannels.Desktop.TwoEnginesSettingsTest do
              request(ctx, "settings.get", %{"section" => "sandbox"})
 
     assert Enum.any?(rows, &(&1["key"] == "env:GARDEN_TOKEN"))
+  end
+
+  # M61 D10: the switch installs a plugin into the server's own Claude Code, so it is
+  # set on the server, unlike the approval beside it.
+  test "the server's terminal requests are shown to a computer, to read only", ctx do
+    assert {:ok, %{"rows" => [approval, row]}} =
+             request(ctx, "settings.get", %{"section" => "harness_machine"})
+
+    assert %{"key" => "harness_approved", "read_only" => false} = approval
+    assert %{"key" => "claude_terminal_requests", "read_only" => true} = row
+    assert row["footer"] =~ "Change this on that "
+  end
+
+  # The approval beside it is one a computer may change, and does not carry it along.
+  @tag server_writer: :own
+  test "the server refuses a computer's save of them, also beside the approval", ctx do
+    home = own_home!()
+    before = File.ls!(home)
+
+    for params <- [
+          %{"values" => %{"claude_terminal_requests" => true}},
+          %{"values" => %{"claude_terminal_requests" => true, "harness_approved" => true}},
+          %{"values" => %{"claude_terminal_requests" => true}, "coding_v" => 1}
+        ] do
+      assert {:error, {:management_error, "invalid_params", _message, details}} =
+               request(ctx, "settings.apply", Map.put(params, "section", "harness_machine"))
+
+      assert_receive {:served, "settings.apply"}
+
+      assert details == %{
+               "field" => "claude_terminal_requests",
+               "sentence" => "This setting is shown here and changed elsewhere."
+             }
+    end
+
+    refute_received {:applied, _engine, _section, _values}
+    refute_received {:said, _change}
+    assert File.ls!(home) == before
   end
 
   # The review's failure: a primary that is a Mac, which took the home back
@@ -579,7 +626,7 @@ defmodule FermixChannels.Desktop.TwoEnginesSettingsTest do
     test = self()
     mac_primary? = Map.get(seams, :mac_primary, false)
 
-    [
+    opts = [
       engine_role: role(engine),
       snapshot: snapshot(engine),
       computer?: engine == :computer,
@@ -615,8 +662,35 @@ defmodule FermixChannels.Desktop.TwoEnginesSettingsTest do
       end,
       computer_lookup: fn id -> {:ok, %Computer{device_id: id, name: "studio Mac"}} end,
       identity_provider: fn -> {:ok, identity()} end,
-      endpoint_opts: [port: 4041]
-    ] ++ [operation_opts: operation_opts(engine, seams)]
+      endpoint_opts: [port: 4041],
+      operation_opts: operation_opts(engine, seams)
+    ]
+
+    if seams[:writer] == :own, do: Keyword.delete(opts, :settings_writer), else: opts
+  end
+
+  # Where the server's own writer would write, were a save not refused.
+  defp own_home! do
+    before = System.get_env("FERMIX_HOME")
+    secrets = Application.fetch_env(:fermix_core, :secret_writer)
+    home = SafeRm.make_tmp_dir!("two-engines-settings-home")
+    System.put_env("FERMIX_HOME", home)
+    SecretWriterStub.reset()
+    Application.put_env(:fermix_core, :secret_writer, SecretWriterStub)
+
+    on_exit(fn ->
+      if before, do: System.put_env("FERMIX_HOME", before), else: System.delete_env("FERMIX_HOME")
+
+      case secrets do
+        {:ok, writer} -> Application.put_env(:fermix_core, :secret_writer, writer)
+        :error -> Application.delete_env(:fermix_core, :secret_writer)
+      end
+
+      SecretWriterStub.reset()
+      SafeRm.rm_rf!(home)
+    end)
+
+    home
   end
 
   # Each engine's job family, and an install that runs until the test ends it;

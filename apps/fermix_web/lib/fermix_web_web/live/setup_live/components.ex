@@ -10,6 +10,7 @@ defmodule FermixWebWeb.SetupLive.Components do
   alias FermixWebWeb.SetupLive.CuesPane
   alias FermixWebWeb.SetupLive.Phone
   alias FermixWebWeb.SetupLive.PhoneCalls
+  alias FermixWebWeb.SetupLive.TerminalRequests
 
   @local_process_consent "Runs a local process with direct access to the folders you configure."
 
@@ -32,6 +33,7 @@ defmodule FermixWebWeb.SetupLive.Components do
   attr :phone, :map, required: true
   attr :accessories, :map, default: nil
   attr :phone_calls, :map, default: nil
+  attr :terminal_requests, :map, default: nil
   attr :xai_auth, :map, required: true
   attr :xai_auth_running?, :boolean, required: true
   attr :xai_auth_url, :string, default: nil
@@ -164,6 +166,7 @@ defmodule FermixWebWeb.SetupLive.Components do
               phone={@phone}
               accessories={@accessories}
               phone_calls={@phone_calls}
+              terminal_requests={@terminal_requests}
               xai_auth={@xai_auth}
               xai_auth_running?={@xai_auth_running?}
               xai_auth_url={@xai_auth_url}
@@ -326,6 +329,7 @@ defmodule FermixWebWeb.SetupLive.Components do
   attr :phone, :map, required: true
   attr :accessories, :map, default: nil
   attr :phone_calls, :map, default: nil
+  attr :terminal_requests, :map, default: nil
   attr :xai_auth, :map, required: true
   attr :xai_auth_running?, :boolean, required: true
   attr :xai_auth_url, :string, default: nil
@@ -2677,10 +2681,18 @@ defmodule FermixWebWeb.SetupLive.Components do
         title="Coding harnesses"
         subtitle="Hand off repository work (reviewing PRs, fixing bugs, building features) to the Codex or Claude Code CLI on this machine."
       />
-      <form phx-submit="save_coding" class="mt-6 space-y-5">
+      <form id="coding-form" phx-submit="save_coding" class="mt-6 space-y-5">
         <.harness_card harness_setup={@harness_setup} />
-        <.form_actions active_tab={@active_tab} tabs={@tabs} save_label="Save coding harnesses" />
       </form>
+
+      <TerminalRequests.card :if={@terminal_requests} terminal_requests={@terminal_requests} />
+
+      <.form_actions
+        active_tab={@active_tab}
+        tabs={@tabs}
+        save_label="Save coding harnesses"
+        form="coding-form"
+      />
     </div>
     """
   end

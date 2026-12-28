@@ -78,7 +78,7 @@ defmodule FermixCore.Management.SettingsCodingMachineTest do
     }
 
     opts = [computer?: false, macos?: true, snapshot: with_harness(approved: false)]
-    assert {:ok, %{"rows" => [chat]}} = Router.route(req, opts)
+    assert {:ok, %{"rows" => [chat, _terminal]}} = Router.route(req, opts)
     assert %{"label" => "Allow coding from chat and jobs", "value" => false} = chat
 
     assert {:error, :invalid_params, _} =
@@ -100,14 +100,14 @@ defmodule FermixCore.Management.SettingsCodingMachineTest do
     assert {:error, _, _} = Router.route(old, opts)
   end
 
-  test "its one row names this machine, and the home's section keeps the preferred tool" do
+  test "its approval names this machine, and the home's section keeps the preferred tool" do
     snapshot = with_harness(approved: true, default_vendor: "codex")
 
     for {macos?, label} <- [
           {true, "Allow coding harnesses to run on this Mac"},
           {false, "Allow coding harnesses to run on this computer"}
         ] do
-      assert {:ok, %{"id" => "harness_machine", "rows" => [row]}} =
+      assert {:ok, %{"id" => "harness_machine", "rows" => [row, _terminal]}} =
                Settings.get("harness_machine",
                  macos?: macos?,
                  computer?: false,
@@ -151,7 +151,7 @@ defmodule FermixCore.Management.SettingsCodingMachineTest do
     assert [%{id: "harness_machine", title: "This server"}] =
              CodingMachine.sections(macos?: false, computer?: false, server_primary?: true)
 
-    assert [%{"label" => "Allow coding harnesses to run on this server"}] =
+    assert [%{"label" => "Allow coding harnesses to run on this server"}, _terminal] =
              CodingMachine.rows("harness_machine", %{}, macos?: false, server_primary?: true)
   end
 

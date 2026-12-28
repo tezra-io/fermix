@@ -638,10 +638,21 @@ defmodule FermixCore.Management.ProtocolContractTest do
   test "the separate coding permissions match the versioned settings fixtures" do
     for section <- ~w(harness harness_machine) do
       params = %{"section" => section, "coding_v" => 1}
-      opts = [macos?: true, computer?: false, snapshot: %{fermix_core: [harness: []]}]
-      assert {:ok, actual} = Router.route(request("settings.get", params), opts)
-      assert named_fixture_result("settings_get_code_" <> section) == json(actual)
+      assert named_fixture_result("settings_get_code_" <> section) == fresh_home(params)
     end
+
+    plain = named_fixture_result("settings_get_harness_machine")
+    assert plain == fresh_home(%{"section" => "harness_machine"})
+  end
+
+  # A coding section as a Mac answers it that approved nothing yet and never turned
+  # a terminal's requests on.
+  defp fresh_home(params) do
+    off = %{on?: false, state: :off, failed: nil}
+    home = [snapshot: %{fermix_core: [harness: []]}, terminal_requests: off]
+    opts = [macos?: true, computer?: false] ++ home
+    assert {:ok, actual} = Router.route(request("settings.get", params), opts)
+    json(actual)
   end
 
   test "every section the daemon publishes has its own settings.get golden" do

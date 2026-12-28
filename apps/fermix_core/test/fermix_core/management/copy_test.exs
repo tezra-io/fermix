@@ -77,6 +77,7 @@ defmodule FermixCore.Management.CopyTest do
   alias FermixCore.Management.Settings
   alias FermixCore.Management.Settings.CodingMachine
   alias FermixCore.Management.Settings.PhoneCalls, as: PhoneCallsSection
+  alias FermixCore.Management.Settings.TerminalRequests
   alias FermixCore.Management.Settings.ThisComputer
   alias FermixCore.Management.Settings.Traces
   alias FermixCore.PhoneCalls.Report, as: PhoneCallReport
@@ -1248,10 +1249,23 @@ defmodule FermixCore.Management.CopyTest do
           {field, text} <- [title: section.title, label: row["label"], footer: row["footer"]],
           do: assert_owner_words(text, :prose, [], "harness_machine #{field} #{inspect(opts)}")
 
-      assert length(CodingMachine.sentences()) == 9
+      assert length(CodingMachine.sentences()) == 124
 
       for text <- CodingMachine.sentences(),
           do: assert_owner_words(text, :prose, [], "harness_machine")
+    end
+
+    # M61 D10: the one sentence of the coding section that names a `fermix` command,
+    # in backticks. It is told on another computer, and only of a home whose settings
+    # that command changes: no Mac's.
+    test "where a terminal's requests are changed obeys the rules, and gives a Mac no command" do
+      for machine <- ["Mac", "computer", "server"] do
+        where = TerminalRequests.where_sentence(machine)
+        assert_clean(where, :prose, [], "where on a #{machine}")
+        assert Copy.internal_words(where) == []
+        assert String.contains?(where, "`fermix settings`") == (machine != "Mac")
+        refute where in CodingMachine.sentences()
+      end
     end
 
     # The Traces switch says more on an Always On server, where it keeps the

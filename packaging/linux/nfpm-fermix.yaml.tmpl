@@ -12,8 +12,10 @@
 # relation still mean the same thing. A packaging-only fix is published as the
 # next version, never as a revision of this one.
 #
-# No dependencies are declared: the wrapper carries its own musl-linked ERTS
-# with static OpenSSL and links nothing from the host (M38 §12.1).
+# The wrapper carries its own musl-linked ERTS with static OpenSSL and links
+# nothing from the host (M38 §12.1). The one thing it needs of the system is the
+# program /usr/bin/curl, which the script of Fermix's Claude Code plugin calls
+# (`overrides` below).
 name: fermix
 arch: {{ARCH}}
 platform: linux
@@ -102,6 +104,16 @@ contents:
     dst: /usr/share/doc/fermix/fermix-sip-THIRD-PARTY-NOTICES.txt
     file_info:
       mode: 0644
+
+# The deb names the package. The rpm names the file, which more than one package
+# can bring (Fedora has curl and curl-minimal).
+overrides:
+  deb:
+    depends:
+      - curl
+  rpm:
+    depends:
+      - /usr/bin/curl
 
 scripts:
   postinstall: {{POSTINSTALL}}

@@ -15,11 +15,11 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
 
   It holds how that stands, and answers from it. The work is one of three
   functions of `ClaudeTerminalSteps`, in one task with one deadline: `turn_on/0`,
-  `turn_off/0`, and the look that an engine's start and `refresh/0` take. While
-  it runs a turn is refused as `:busy`, and a `refresh/0` waits for it, or for as
-  long as its asker does (`refresh_within/1`). Work that a deadline, or a defect,
-  cut off undoes nothing: it is said not to work, and the next look brings it in
-  line.
+  `turn_off/0`, and the look that an engine's start, `refresh/0` and a row that is
+  drawn (`glance/0`) take. A turn waits for a look that runs. While a turn runs or
+  waits another is refused as `:busy`, and a `refresh/0` waits for what runs. Work
+  that a deadline, or a defect, cut off undoes nothing: it is said not to work, and
+  the next look brings it in line.
 
   Nothing looks by itself. A door that ends is told of here, and opened again by
   the next look or turn; one that lives and cannot listen tries again by itself.
@@ -43,6 +43,11 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
   @deadline_ms 360_000
   # What an answer may take to arrive after that.
   @answer_ms 5_000
+  # A turn may wait for a look first.
+  @turn_ms 2 * @deadline_ms + @answer_ms
+  # How long after one look the next may run that `glance/0` lets run: a row is
+  # drawn as often as an app likes, and a look starts Claude Code.
+  @between_looks_ms 10_000
 
   @typedoc """
   Why it does not work: the door cannot listen or has ended, the plugin is not as
@@ -70,6 +75,20 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
   @type state :: standing() | {:busy, :turning_on | :turning_off | :checking}
 
   @typedoc """
+  What a row says of it. `on?` is where it stands: where a turn that runs or waits
+  is going, else what is stored. `state` is that turn, or how it stood when it was
+  last looked at: of the looks only the first that this process takes is said, as
+  nothing is held before it. `failed` is why the last turn failed, for one whose
+  asker did not wait for it, until the next turn or until a look finds it to stand
+  otherwise.
+  """
+  @type shown :: %{
+          on?: boolean(),
+          state: state(),
+          failed: {:turn_on | :turn_off, reason()} | nil
+        }
+
+  @typedoc """
   No answer: no engine runs here, none came in time, or it ended meanwhile.
   """
   @type unanswered :: {:error, :not_running | :timed_out | {:stopped, term()}}
@@ -89,7 +108,7 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
   already stays on, and does not work.
   """
   @spec turn_on() :: :ok | {:error, reason() | :busy} | unanswered()
-  def turn_on, do: ask(:turn_on, @deadline_ms + @answer_ms)
+  def turn_on, do: ask(:turn_on, @turn_ms)
 
   @doc """
   Turns it off. `{:left, why}` is off too, with the plugin still in Claude Code:
@@ -97,20 +116,41 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
   """
   @spec turn_off() ::
           {:ok, ClaudeTerminalSteps.taken()} | {:error, reason() | :busy} | unanswered()
-  def turn_off, do: ask(:turn_off, @deadline_ms + @answer_ms)
+  def turn_off, do: ask(:turn_off, @turn_ms)
+
+  @doc """
+  `turn_on/0` or `turn_off/0` for an asker who waits `ms` at most, and is told how
+  it stands then: the turn goes on without them (`{:busy, _}`), and `shown/0` says
+  what comes of it. `:no_answer` is where that is not told in time either, which
+  says nothing of the turn.
+  """
+  @spec turn_within(:turn_on | :turn_off, pos_integer()) ::
+          shown() | {:error, reason() | :busy | :no_answer} | unanswered()
+  def turn_within(turn, ms) when turn in [:turn_on, :turn_off] and is_integer(ms) and ms > 0 do
+    case ask(turn, ms) do
+      {:error, reason} when reason != :timed_out -> {:error, reason}
+      _done_or_going_on -> with {:error, _reason} <- shown(), do: {:error, :no_answer}
+    end
+  end
+
+  @doc "The longest that a turn may take to be answered, a look before it included."
+  @spec turn_ms() :: pos_integer()
+  def turn_ms, do: @turn_ms
 
   @doc "Brings it in line with what is stored and with Claude Code, and says how it stands."
   @spec refresh() :: standing() | unanswered()
   def refresh, do: ask(:look, @deadline_ms + @answer_ms)
 
+  @doc "What a row says of it, answered at once from what is held."
+  @spec shown() :: shown() | unanswered()
+  def shown, do: ask(:shown, @answer_ms)
+
   @doc """
-  `refresh/0` for an asker who waits `ms` at most: past that it is told what
-  `state/0` says, `:busy` for one, and the look goes on.
+  `shown/0` for a row that is drawn: it lets a look run too, unless one ran a
+  moment ago. Nobody waits for that look, and the next draw says what it found.
   """
-  @spec refresh_within(pos_integer()) :: state() | unanswered()
-  def refresh_within(ms) when is_integer(ms) and ms > 0 do
-    with {:error, :timed_out} <- ask(:look, ms), do: state()
-  end
+  @spec glance() :: shown() | unanswered()
+  def glance, do: ask(:glance, @answer_ms)
 
   defp ask(message, ms) do
     GenServer.call(__MODULE__, message, ms)
@@ -125,9 +165,14 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
     state = %{
       opts: Keyword.put_new_lazy(opts, :fermix_home, &ConfigStore.fermix_home/0),
       schedule: Keyword.get(opts, :schedule, &Process.send_after(self(), &1, &2)),
+      now: Keyword.get(opts, :now, fn -> System.monotonic_time(:millisecond) end),
       standing: :off,
       # How it is off where nothing is left to bring in line, else nil.
       settled: :off,
+      # What the last turn was, and why it failed.
+      failed: nil,
+      # When the last turn or look was over, nil until the first is.
+      looked: nil,
       # The door, and the watch on it while no work runs.
       door: nil,
       job: nil
@@ -137,34 +182,35 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
   end
 
   @impl true
-  def handle_continue(:start, state) do
-    case at_rest(state) do
-      nil -> {:noreply, begin(state, :look)}
-      standing -> {:noreply, stand(state, standing)}
-    end
-  end
+  def handle_continue(:start, state), do: {:noreply, look(state)}
 
   @impl true
   def handle_call(:state, _from, %{job: nil} = state), do: {:reply, state.standing, state}
-  def handle_call(:state, _from, state), do: {:reply, {:busy, doing(state.job.asked)}, state}
+  def handle_call(:state, _from, state), do: {:reply, {:busy, doing(state.job)}, state}
+
+  def handle_call(:shown, _from, state), do: {:reply, seen(state), state}
+
+  def handle_call(:glance, _from, state) do
+    state = if due?(state), do: look(state), else: state
+    {:reply, seen(state), state}
+  end
 
   def handle_call(:look, from, %{job: %{waiting: waiting}} = state),
     do: {:noreply, put_in(state.job.waiting, [from | waiting])}
 
-  def handle_call(turn, _from, %{job: %{}} = state) do
+  def handle_call(:look, from, state), do: {:noreply, look(state, from)}
+
+  def handle_call(turn, from, %{job: nil} = state) when turn in [:turn_on, :turn_off],
+    do: {:noreply, begin(state, turn, from)}
+
+  # A look may be one that only the draw of a row let run.
+  def handle_call(turn, from, %{job: %{asked: :look, next: nil}} = state),
+    do: {:noreply, put_in(state.job.next, {turn, from})}
+
+  def handle_call(turn, _from, state) do
     :ok = count(turn, {:refused, :busy})
     {:reply, {:error, :busy}, state}
   end
-
-  def handle_call(:look, from, state) do
-    case at_rest(state) do
-      nil -> {:noreply, begin(state, :look, from)}
-      standing -> {:reply, standing, stand(state, standing)}
-    end
-  end
-
-  def handle_call(turn, from, state) when turn in [:turn_on, :turn_off],
-    do: {:noreply, begin(state, turn, from)}
 
   @impl true
   def handle_info({ref, ended}, %{job: %{task: %{ref: ref}}} = state) do
@@ -202,13 +248,60 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
 
   defp off?(standing), do: standing == :off or match?({:off, _note}, standing)
 
-  defp doing(:turn_on), do: :turning_on
-  defp doing(:turn_off), do: :turning_off
-  defp doing(:look), do: :checking
+  defp doing(%{next: {turn, _from}}), do: turning(turn)
+  defp doing(%{asked: :look}), do: :checking
+  defp doing(%{asked: turn}), do: turning(turn)
+
+  defp turning(:turn_on), do: :turning_on
+  defp turning(:turn_off), do: :turning_off
+
+  defp seen(%{job: nil} = state), do: held(state)
+
+  defp seen(%{job: job} = state) do
+    case doing(job) do
+      :checking -> held(state)
+      turning -> %{on?: turning == :turning_on, state: {:busy, turning}, failed: nil}
+    end
+  end
+
+  # Before the first look has ended nothing is held but that on is stored, which
+  # is why it runs: a home whose switch is off has no look to wait for.
+  defp held(%{looked: nil} = state),
+    do: %{on?: stored_on?(state), state: {:busy, :checking}, failed: nil}
+
+  defp held(state), do: %{on?: on?(state), state: state.standing, failed: state.failed}
+
+  # One that does not work may be on or off.
+  defp on?(%{standing: {:not_working, _reason}} = state), do: stored_on?(state)
+  defp on?(state), do: state.standing == :on
+
+  # The file says which, and where it says nothing it is as it was when the file
+  # last did.
+  defp stored_on?(state) do
+    case ClaudeTerminalSteps.stored(state.opts) do
+      {:ok, on?} -> on?
+      {:error, _reason} -> state.settled == nil
+    end
+  end
+
+  defp due?(%{job: nil} = state), do: state.now.() - state.looked >= @between_looks_ms
+  defp due?(_working), do: false
+
+  # A look, or how it stands already where there is nothing to look for.
+  defp look(state, from \\ nil) do
+    case at_rest(state) do
+      nil ->
+        begin(%{state | settled: nil}, :look, from)
+
+      standing ->
+        if from, do: GenServer.reply(from, standing)
+        stand(%{state | looked: state.now.()}, standing)
+    end
+  end
 
   # The task is watched before it runs, and ends with this process, whose
   # supervisor ends it. The door is the task's to see to until it answers.
-  defp begin(state, asked, from \\ nil) do
+  defp begin(state, asked, from) do
     with {_door, watch} <- state.door, do: Process.demonitor(watch, [:flush])
 
     task =
@@ -216,7 +309,8 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
 
     token = make_ref()
     _timer = state.schedule.({:overdue, token}, @deadline_ms)
-    %{state | job: %{asked: asked, task: task, token: token, from: from, waiting: []}}
+    job = %{asked: asked, task: task, token: token, from: from, waiting: [], next: nil}
+    %{state | job: job, failed: if(asked == :look, do: state.failed)}
   end
 
   # What was refused changed nothing, and its door is watched again.
@@ -230,11 +324,34 @@ defmodule FermixCore.Coding.Executor.ClaudeTerminalSwitch do
 
   defp answer({standing, answer, door}, %{job: job} = state) do
     watched = if door, do: {door, Process.monitor(door)}
-    state = stand(%{state | job: nil, door: watched}, standing)
+    failed = failed(job.asked, answer, standing, state)
+    over = %{state | job: nil, door: watched, failed: failed, looked: state.now.()}
+    state = stand(over, standing)
     if job.from, do: GenServer.reply(job.from, answer)
     Enum.each(job.waiting, &GenServer.reply(&1, standing))
-    state
+
+    case job.next do
+      nil -> state
+      {turn, from} -> begin(state, turn, from)
+    end
   end
+
+  defp failed(:look, _answer, standing, state),
+    do: if(standing == state.standing, do: state.failed)
+
+  defp failed(turn, {:error, reason}, standing, _state) do
+    # Where it does not work now, `stand/2` says so.
+    unless match?({:not_working, _reason}, standing) do
+      Logger.warning(
+        "The requests of a Claude Code session in a terminal could not be turned " <>
+          "#{if turn == :turn_on, do: "on", else: "off"}: #{inspect(reason)}"
+      )
+    end
+
+    {turn, reason}
+  end
+
+  defp failed(_turn, _done, _standing, _state), do: nil
 
   # What the work left is not known: the next look finds it.
   defp cut_off(why, state) do

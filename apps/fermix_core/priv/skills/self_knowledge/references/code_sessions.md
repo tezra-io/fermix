@@ -70,6 +70,25 @@ Every session Fermix runs has two tools of Fermix's own: `list_sessions` shows t
 
 Codex calls the tools at a port only this computer can reach, opened for the first Codex session, each session with a key of its own. A company policy that forbids Codex local tool servers takes them away without a word. Claude Code's own messaging still reaches its helpers and the sessions open in a terminal.
 
+## Approvals Claude Code asks for in a terminal
+
+A Claude Code session the owner runs by hand in a terminal can bring its requests for approval to the Fermix apps, the phone's included, as well as to the terminal. It is off until the owner turns it on.
+
+- **Turning it on:** the switch **Show Claude Code's terminal requests in Fermix**, below the permission for coding from chat and jobs, on the computer whose Claude Code it changes. In the Mac or Linux app there it is under Settings → Code (the page is titled Coding harnesses), and without an app it is on the Coding harnesses tab of the setup page; on Linux `fermix settings` sets it too (`harness_machine`). The row comes from the Fermix that runs on that computer: on a Mac that is the one in the app, so an update of the app brings it, and a Linux app shows it once Fermix itself is updated. The switch is the owner's to change. It needs no restart.
+- **What it changes:** Fermix installs one small plugin into Claude Code on that computer, through Claude Code's own command, and turning it off removes it. Turning it on can take a few minutes, and the row says so meanwhile. Fermix writes nothing into Claude Code's files itself.
+- **What the owner sees:** a request shows on the session in Code, with an alert as for any question, and the only answers are **Allow once** and **Deny**. The terminal asks the same question all the while, and whichever is answered first counts. With Fermix stopped, or no answer from it, the terminal asks as it always did. The session stays the terminal's: Fermix can neither write to it nor stop its turn.
+- **An answer that stays unconfirmed:** Claude Code records at once that a command or an edit began, but nothing of a slow call that only reads, such as fetching a page, until it has the result. The app then says that Claude Code has not confirmed the answer yet, for up to about ten minutes. Look in the terminal. Do not suggest answering a second time.
+- **Limits:** Claude Code alone. Codex in a terminal is not covered. It works for sessions on the home's own computer, not yet for a terminal on a linked computer. An app on a linked computer shows the home's switch and cannot change it: it is changed on that computer itself.
+- **Why it will not turn on, or went off:** the text under the switch says which it is.
+  - Claude Code is not installed on that computer, or its plugin command does not work there. A Claude desktop app is not the CLI.
+  - The program `curl` is missing or cannot call a socket file. On Linux, install the package `curl`.
+  - The path of Fermix's home folder is too long for a socket file, or has a character the plugin cannot use.
+  - Fermix cannot read or save its settings file for that computer, or another change of the switch is still running.
+  - The plugin was turned off or removed inside Claude Code, or another Fermix home on the computer took it over. The switch then goes off by itself, and turning it on again brings the plugin back.
+  - Claude Code did not let go of the plugin when the switch was turned off. It then does nothing there, and turning the switch on and off again tries to remove it.
+
+Read what the row says before guessing: Fermix in chat cannot see the switch or change it.
+
 ## Project status
 
 **Recaps.** Four minutes after a session's last turn, its own agent, Claude Code or Codex, is asked in a temporary copy of the session what the whole session is about and where it stands. The copy runs on the session's own model and sign-in, so it costs a small turn of the owner's plan; it may run nothing, and the session itself never shows it. Each session keeps one recap, which the next one replaces, with its title, agent, computer, branch and how its last turn ended. Beside it stand the lines it settled: finished work, decisions and their reasons, findings, things handed over, each with the time its recap brought it. These are only added to, up to 5,000 for a session, after which the oldest go, so where two disagree the later one holds. Sessions started in a terminal have recaps too. A session nobody has worked in since recaps began for its project (its folder was approved, Fermix was updated to a version with recaps, or they were switched on again) has none. Keys and passwords are taken out first. A linked computer makes its own and keeps them until the home is reachable. Recaps are no part of Fermix's memory, and forgetting a session deletes its recap and its lines.

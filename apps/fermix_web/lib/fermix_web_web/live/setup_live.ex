@@ -70,6 +70,7 @@ defmodule FermixWebWeb.SetupLive do
   alias FermixWebWeb.SetupLive.ModelSource
   alias FermixWebWeb.SetupLive.Phone
   alias FermixWebWeb.SetupLive.PhoneCalls
+  alias FermixWebWeb.SetupLive.TerminalRequests
 
   require AnthropicLogin
   require Logger
@@ -260,6 +261,8 @@ defmodule FermixWebWeb.SetupLive do
       |> Accessories.watch()
       |> assign(:phone_calls, PhoneCalls.initial())
       |> PhoneCalls.load()
+      |> assign(:terminal_requests, TerminalRequests.initial())
+      |> TerminalRequests.on_tab(active_tab)
       |> ModelSource.init()
       |> assign_report(report)
       |> AlwaysOn.watch()
@@ -974,6 +977,10 @@ defmodule FermixWebWeb.SetupLive do
      )}
   end
 
+  # The switch below it for a terminal's Claude Code (M61, D10), its own setter.
+  def handle_event("terminal_requests_" <> _rest = event, params, socket),
+    do: {:noreply, TerminalRequests.handle_event(event, params, socket)}
+
   # The Always On tab (Always On setup §8.1).
   def handle_event("always_on_" <> _rest = event, params, socket),
     do: {:noreply, AlwaysOn.handle_event(event, params, socket)}
@@ -1138,6 +1145,10 @@ defmodule FermixWebWeb.SetupLive do
   def handle_async({:always_on, _what} = key, result, socket),
     do: {:noreply, AlwaysOn.handle_async(key, result, socket)}
 
+  # A save refused for an outside edit asks for the reload that the banner has.
+  def handle_async(:terminal_requests, result, socket),
+    do: {:noreply, result |> TerminalRequests.handle_async(socket) |> assign_config_banner()}
+
   def handle_async({:model_source, _source} = key, result, socket),
     do: {:noreply, ModelSource.handle_async(key, result, socket)}
 
@@ -1299,6 +1310,7 @@ defmodule FermixWebWeb.SetupLive do
       phone={@phone}
       accessories={@accessories}
       phone_calls={@phone_calls}
+      terminal_requests={@terminal_requests}
       doctor_result={@doctor_result}
       memory_form={@memory_form}
       personalization_form={@personalization_form}
@@ -1957,7 +1969,11 @@ defmodule FermixWebWeb.SetupLive do
   # model list when that list's source is one the page has not read.
   defp assign_tab(socket, tab) do
     previous = socket.assigns.active_tab
-    socket |> assign(:active_tab, tab) |> ModelSource.shown(previous)
+
+    socket
+    |> assign(:active_tab, tab)
+    |> ModelSource.shown(previous)
+    |> TerminalRequests.on_tab(tab)
   end
 
   defp edited_provider_form(current, params) do

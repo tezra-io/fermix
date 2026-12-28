@@ -1236,12 +1236,12 @@ defmodule FermixCore.Management.Router do
     end
   end
 
-  # The section's values as `settings.get` reads them. A section this engine
-  # does not publish holds none, and the write that follows refuses it.
+  # The section's values as `settings.get` reads them, for nobody to see. A section
+  # this engine does not publish holds none, and the write that follows refuses it.
   defp held_values(section, opts) do
     reader = Keyword.get(opts, :settings_reader, &Settings.get/2)
 
-    case reader.(section, settings_opts(opts)) do
+    case reader.(section, Keyword.put(settings_opts(opts), :look?, false)) do
       {:ok, %{"rows" => rows}} -> Map.new(rows, &{&1["key"], &1["value"]})
       {:error, {:unknown_section, _section}} -> %{}
     end
@@ -1408,8 +1408,20 @@ defmodule FermixCore.Management.Router do
   defp coding_settings(_section, %{"coding_v" => _}, _opts), do: invalid_params("coding_v")
   defp coding_settings(_section, _params, opts), do: {:ok, settings_opts(opts)}
 
-  defp settings_opts(opts),
-    do: Keyword.take(opts, [:snapshot, :supervised, :macos?, :computer?, :server_primary?])
+  # `:actor` is a linked computer that asks, whose app is shown some of a section to
+  # read only.
+  @settings_opts [
+    :snapshot,
+    :supervised,
+    :macos?,
+    :computer?,
+    :server_primary?,
+    :actor,
+    :terminal_requests,
+    :terminal_requests_switch
+  ]
+
+  defp settings_opts(opts), do: Keyword.take(opts, @settings_opts)
 
   defp invalid_params(field), do: {:error, :invalid_params, %{"field" => field}}
 

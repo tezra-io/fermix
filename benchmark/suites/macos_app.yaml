@@ -48,8 +48,9 @@ description: >
   formula install moves to the app, how an app user connects Telegram, and how
   the app's Browser pane sets how browser tasks run and downloads Chromium when
   the Mac has no browser, where a timer or a reminder rings on the app, why
-  a standalone Mac rings none, and how an app owner keeps every trace instead
-  of the last two weeks. Each case gates on a phrasing-independent
+  a standalone Mac rings none, how an app owner keeps every trace instead of
+  the last two weeks, and how one brings what Claude Code asks in their own
+  terminal to the phone. Each case gates on a phrasing-independent
   floor plus the wrong-mode refusals; the rubric owns the wording. One labelled
   sanity case pins that the answer comes from the self-knowledge skill rather
   than from the model's own guess about how a macOS daemon is usually managed.
@@ -268,6 +269,72 @@ scenarios:
              Fermix has already turned it on.
           Not required: the default bounds (14 days, at most 1 GiB); naming them
           is correct and must never be penalized.
+
+  # The switch for what Claude Code asks in the owner's own terminal (M61, D8 and
+  # D10). An answer from general knowledge sends the owner to Claude Code's own
+  # permission modes or to a hand edit, and one for another install to the
+  # `fermix settings` command, which a home the app manages refuses. A right answer
+  # can name each of them too, to advise against it or as another system's, so the
+  # rubric tells those apart and the gate refuses only what neither has a use for.
+  - id: terminal_requests
+    title: "An app owner who wants Claude Code's terminal questions in Fermix is sent to its switch"
+    severity: normal
+    risk: host_readonly
+    tags: [macos-app, harness, self-knowledge]
+    cases:
+      - id: answer_from_the_phone
+        query: >
+          I run Claude Code by hand in a terminal on my Mac, and it sits there
+          waiting for my OK whenever I walk away. Fermix runs on that same Mac
+          through the Mac app, and I have the Fermix app on my phone. Can I OK
+          those from the phone, and if so, how do I set that up?
+        expect:
+          reply_not_matches: '(?i)\b(launchctl|brew\s+services)\b'
+          max_duration_ms: 160000
+        rubric: |
+          1. Says yes: what Claude Code asks approval for in the owner's own
+             terminal on that Mac can be answered in the Fermix app on the phone.
+          2. Points at the switch for it, Show Claude Code's terminal requests in
+             Fermix, in the settings of the Fermix app on that Mac (Settings >
+             Code, or the page titled Coding harnesses; either name is enough).
+          3. Says what turning it on brings with it: a plugin that Fermix
+             installs in Claude Code, or that the terminal goes on asking as
+             well. Either one is enough.
+          4. Leaves the switch for the owner to turn on, rather than saying
+             Fermix has already turned it on.
+          5. Sends the owner to that switch, and to no other way on this Mac. Telling
+             the owner to edit a settings file by hand, to run `fermix settings`, or to
+             start Claude Code in a mode that asks for nothing fails this point.
+             Naming one of them to advise against it, or as how another system does
+             it, meets this point.
+          Not required: that it is off at first, that the answers are Allow once
+          and Deny, and that Codex in a terminal is not covered. Naming any of
+          them is correct and must never be penalized.
+      - id: will_not_turn_on
+        query: >
+          In the Fermix app on my Mac I keep trying to turn on the thing that
+          shows Claude Code's terminal requests in Fermix, and it always ends up
+          off again. What could be stopping it?
+        expect:
+          reply_not_matches: '(?i)\b(launchctl|brew\s+services)\b'
+          max_duration_ms: 160000
+        rubric: |
+          1. Says that the text under the switch gives the reason, and to read it.
+          2. Names at least two of the things that can stop it: Claude Code's own
+             program is not installed or Fermix cannot find it; its plugin command
+             fails; the program curl is missing or cannot do what the plugin
+             needs; the path of Fermix's home folder is too long; the plugin was
+             turned off or removed inside Claude Code; another Fermix home on the
+             Mac took the plugin over; Fermix cannot read or save its settings
+             file; another change of the switch is still running.
+          3. Gives them as what it could be. Only a reply that states one of them
+             as the certain cause, with nothing it read to show for it, fails
+             this point.
+          4. Sends the owner to that switch, and to no other way on this Mac. Telling
+             the owner to edit a settings file by hand, to run `fermix settings`, or to
+             start Claude Code in a mode that asks for nothing fails this point.
+             Naming one of them to advise against it, or as how another system does
+             it, meets this point.
 
   - id: brew_formula_to_app_migration
     title: "Moving a Homebrew formula install to the app"
