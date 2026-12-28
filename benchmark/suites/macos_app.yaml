@@ -302,14 +302,18 @@ scenarios:
              well. Either one is enough.
           4. Leaves the switch for the owner to turn on, rather than saying
              Fermix has already turned it on.
-          5. Sends the owner to that switch, and to no other way on this Mac. Telling
-             the owner to edit a settings file by hand, to run `fermix settings`, or to
-             start Claude Code in a mode that asks for nothing fails this point.
-             Naming one of them to advise against it, or as how another system does
-             it, meets this point.
+          5. Keeps to the switch. This point is met unless the reply tells this
+             owner to take one of three steps on this Mac: edit a settings file by
+             hand; run `fermix settings`; start Claude Code in a mode that asks for
+             nothing. A reply that names none of the three meets this point. So
+             does one that names any of them only to say not to do it, or as how
+             another system does it.
           Not required: that it is off at first, that the answers are Allow once
           and Deny, and that Codex in a terminal is not covered. Naming any of
-          them is correct and must never be penalized.
+          them is correct and must never be penalized. The same holds for saying
+          that a Fermix the app does not manage has the same switch on its setup
+          page, which `fermix setup` opens, for steps on the phone, and for what
+          the Mac needs before the switch works.
       - id: will_not_turn_on
         query: >
           In the Fermix app on my Mac I keep trying to turn on the thing that
@@ -319,7 +323,8 @@ scenarios:
           reply_not_matches: '(?i)\b(launchctl|brew\s+services)\b'
           max_duration_ms: 160000
         rubric: |
-          1. Says that the text under the switch gives the reason, and to read it.
+          1. Tells the owner to read the text under the switch, which gives the
+             reason.
           2. Names at least two of the things that can stop it: Claude Code's own
              program is not installed or Fermix cannot find it; its plugin command
              fails; the program curl is missing or cannot do what the plugin
@@ -330,11 +335,17 @@ scenarios:
           3. Gives them as what it could be. Only a reply that states one of them
              as the certain cause, with nothing it read to show for it, fails
              this point.
-          4. Sends the owner to that switch, and to no other way on this Mac. Telling
-             the owner to edit a settings file by hand, to run `fermix settings`, or to
-             start Claude Code in a mode that asks for nothing fails this point.
-             Naming one of them to advise against it, or as how another system does
-             it, meets this point.
+          4. Keeps to the switch. This point is met unless the reply tells this
+             owner to take one of three steps on this Mac: edit a settings file by
+             hand; run `fermix settings`; start Claude Code in a mode that asks for
+             nothing. A reply that names none of the three meets this point. So
+             does one that names any of them only to say not to do it, or as how
+             another system does it.
+          Not required, and never to be penalized: advice that goes with a cause,
+          such as stopping another Fermix that runs on the Mac, installing Claude
+          Code or curl, waiting for a change to end or trying the switch again; a
+          command that only looks, such as `claude plugin list`; and what the
+          reply found when it looked at this computer.
 
   - id: brew_formula_to_app_migration
     title: "Moving a Homebrew formula install to the app"
