@@ -36,7 +36,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       assert MachineStore.status(server: store) == :open
       assert File.stat!(ctx.path).mode |> Bitwise.band(0o777) == 0o600
       assert File.stat!(Path.dirname(ctx.path)).mode |> Bitwise.band(0o777) == 0o700
-      assert versions(ctx.path) == Enum.to_list(1..35)
+      assert versions(ctx.path) == Enum.to_list(1..36)
     end
 
     test "opening it again runs the migrations again and changes nothing", ctx do
@@ -47,7 +47,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       again = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
 
       assert MachineStore.status(server: again) == :open
-      assert versions(ctx.path) == Enum.to_list(1..35)
+      assert versions(ctx.path) == Enum.to_list(1..36)
       assert {:ok, %{"codex" => %{run_id: "hr_0a1b2c3d4e5f"}}} = MachineStore.marks(server: again)
     end
 
@@ -167,7 +167,42 @@ defmodule FermixCore.Harness.MachineStoreTest do
         :ok = Sqlite3.close(conn)
       end
 
-      assert versions(ctx.path) == Enum.to_list(1..35)
+      assert versions(ctx.path) == Enum.to_list(1..36)
+    end
+
+    # Migration 36 says of a hold whether it lets no one else write, which every
+    # hold on a Codex session does, and gives the list an index of its own order.
+    test "a store from before the kinds of hold knows a Codex hold for an exclusive one", ctx do
+      assert {:ok, conn} = MachineStore.open(ctx.path)
+
+      assert :ok =
+               Sqlite3.execute(conn, """
+               DROP INDEX coding_listed;
+               ALTER TABLE coding_threads DROP COLUMN exclusive;
+               DELETE FROM schema_migrations WHERE version>=36;
+               INSERT INTO coding_tasks(task_id,home,owner,folder_id,worktree_root,title,
+                   primary_thread,membership,revision,updated_at) VALUES
+                 ('task-1','h','o','f','/w','Pears','held','none',1,10),
+                 ('task-2','h','o','f','/w','Plums','free','none',1,10),
+                 ('task-3','h','o','f','/w','Figs','claude','none',1,10);
+               INSERT INTO coding_threads(thread_id,task_id,vendor,role,source,holder) VALUES
+                 ('held','task-1','codex','primary','cli','external'),
+                 ('free','task-2','codex','primary','cli','idle'),
+                 ('claude','task-3','claude','primary','cli','external');
+               """)
+
+      :ok = Sqlite3.close(conn)
+      assert {:ok, conn} = MachineStore.open(ctx.path)
+
+      try do
+        sql = "SELECT thread_id,exclusive FROM coding_threads ORDER BY 1"
+        {:ok, stmt} = Sqlite3.prepare(conn, sql)
+        {:ok, rows} = Sqlite3.fetch_all(conn, stmt)
+        :ok = Sqlite3.release(conn, stmt)
+        assert rows == [["claude", 0], ["free", 0], ["held", 1]]
+      after
+        :ok = Sqlite3.close(conn)
+      end
     end
 
     # The words of a turn's failure (migration 20) keep the floor: an engine

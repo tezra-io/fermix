@@ -276,6 +276,23 @@ defmodule FermixCore.Coding.RowChangesTest do
     assert order(ctx) == ["Prune the pears", "Count the apples"]
   end
 
+  # A minute ends by itself while the owner writes a message: only what the row
+  # shows moves, so what is sent with the revision read before it still holds.
+  test "the end of another app's minute moves the row and never its revision", ctx do
+    assert 1 = wrote(ctx)
+    wrote = only(ctx)
+    before = page(ctx)
+    later(ctx, 60)
+    assert [%{changed: 1}] = lapsed(ctx)
+    assert %{activity: "idle", revision: revision} = only(ctx)
+    assert revision == wrote.revision
+    assert {:named, held, _cursor} = caught_up(ctx, before)
+    assert held == elem(page(ctx), 0)
+    named = %{"task_id" => wrote.task_id, "expected_rev" => wrote.revision, "pinned" => true}
+    assert %{revision: moved} = catalog(ctx, {:update, ctx.source, named})
+    assert moved == wrote.revision + 1
+  end
+
   defp titled(rows, title), do: rows |> Map.values() |> Enum.find(&(&1.title == title))
 
   test "a Claude session keeps its place through a long silence its live list calls work", ctx do
@@ -341,8 +358,9 @@ defmodule FermixCore.Coding.RowChangesTest do
     later(ctx, 3_600)
     ctx = started(ctx)
     before = page(ctx)
+    assert %{revision: revision} = only(ctx)
     assert [%{changed: 1}] = catalog(ctx, {:settle, now(ctx)})
-    assert %{updated_at: ^last, activity: "idle"} = only(ctx)
+    assert %{updated_at: ^last, activity: "idle", revision: ^revision} = only(ctx)
     assert {:named, held, _cursor} = caught_up(ctx, before)
     assert held == elem(page(ctx), 0)
     assert [] = catalog(ctx, {:settle, now(ctx)})
@@ -483,10 +501,10 @@ defmodule FermixCore.Coding.RowChangesTest do
 
     # A turn of ten minutes, read as it starts and once it is over.
     later(ctx, 600)
-    assert [_] = held.(%{"native-2" => :working})
+    assert [_] = held.(%{"native-2" => {:exclusive, :working}})
     began = now(ctx)
     later(ctx, 600)
-    assert [_] = held.(%{"native-2" => :open})
+    assert [_] = held.(%{"native-2" => {:exclusive, :quiet}})
     assert %{updated_at: ^began, activity: "idle"} = pears.()
     assert 1 = seen(codex, Map.put(row, :updated_at, now(ctx) - 2))
     ended = now(ctx) - 2
@@ -511,7 +529,8 @@ defmodule FermixCore.Coding.RowChangesTest do
 
   # `INDEXED BY` holds each to its index: without it the read fails instead
   # of walking every session, or every turn of one.
-  test "no answer to an app that is current walks the list, and no page a session's turns", ctx do
+  test "no answer to an app that is current walks the list, and no page of it the rows after",
+       ctx do
     task = task(ctx)
     {_held, cursor} = page(ctx)
     turns = {:turns, Map.put(task, :agent, "claude"), [%{turn_ref: "prompt-1", model: nil}]}
@@ -519,8 +538,19 @@ defmodule FermixCore.Coding.RowChangesTest do
     lapse = {:lapse, @now, @now + 60}
     for read <- [turns, changes, lapse], do: assert({:ok, _} = operation(ctx, read))
 
-    stored(ctx, "DROP INDEX coding_written; DROP INDEX coding_turn_ends;")
-    for read <- [turns, changes, lapse], do: assert({:error, _} = operation(ctx, read))
+    page = {:list, ctx.source, %{}}
+    waiting = {:list, ctx.source, %{filter: "attention"}}
+    for read <- [page, waiting], do: assert({:ok, _} = operation(ctx, read))
+
+    stored(
+      ctx,
+      "DROP INDEX coding_written; DROP INDEX coding_turn_ends; DROP INDEX coding_listed;"
+    )
+
+    for read <- [turns, changes, lapse, page], do: assert({:error, _} = operation(ctx, read))
+    assert {:ok, _} = operation(ctx, waiting)
+    stored(ctx, "DROP INDEX coding_live;")
+    assert {:error, _} = operation(ctx, waiting)
   end
 
   test "a session that changed as its minute ended comes once", ctx do

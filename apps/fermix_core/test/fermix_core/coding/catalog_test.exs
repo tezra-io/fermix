@@ -228,10 +228,13 @@ defmodule FermixCore.Coding.CatalogTest do
       assert Pages.activity(Map.put(turn, :status, status)) == word
     end
 
-    ended = %{active_turn_id: nil, status: "completed", quiet: false}
+    ended = %{active_turn_id: nil, status: "completed", quiet: false, exclusive: false}
     assert Pages.activity(Map.put(ended, :holder, "external")) == "open_elsewhere"
     # Held at the other app's prompt, where nothing works in it.
-    assert Pages.activity(%{ended | quiet: true} |> Map.put(:holder, "external")) == "idle"
+    for exclusive <- [false, true] do
+      prompt = Map.put(%{ended | quiet: true, exclusive: exclusive}, :holder, "external")
+      assert Pages.activity(prompt) == "idle"
+    end
 
     for holder <- ~w(idle unknown managed) do
       assert Pages.activity(Map.put(ended, :holder, holder)) == "idle"
@@ -556,10 +559,11 @@ defmodule FermixCore.Coding.CatalogTest do
     }
   end
 
-  # Codex lets no one else write to a thread a process has. One that is at work
-  # locks its folder and can be followed; one that only refused does neither,
-  # and stays marked for as long as that process has it, whatever Codex lists.
-  test "a Codex session another app has takes a fork and no turn, until that app lets it go",
+  # An exclusive hold lets no one else write. While that app is at work the
+  # session can be followed; at its prompt it cannot, and reads idle, however
+  # long it stays open. Codex lists a thread a process has as free, which ends
+  # no such hold.
+  test "a session another app lets no one else write to takes a fork and no turn, until that app lets it go",
        ctx do
     s = ctx.source
     assert {:ok, :active} = catalog(ctx, {:activate, s})
@@ -570,24 +574,54 @@ defmodule FermixCore.Coding.CatalogTest do
     later = System.os_time(:second) + 60
     holds = &catalog(ctx, {:holders, s, &1, later})
 
-    # Open at its prompt: nothing shows it before Codex refuses a turn.
-    assert {:ok, []} = holds.(%{"native_1" => :open})
-    assert {:ok, [^task]} = holds.(%{"native_1" => :working})
+    active = fn -> elem(catalog(ctx, {:list, s, %{filter: "active"}}), 1).rows end
+
+    assert {:ok, [^task]} = holds.(%{"native_1" => {:exclusive, :quiet}})
+    assert [%{activity: "idle", restriction: "held_elsewhere"} = open] = list(ctx, s)
+    assert open.allowed_actions == ~w(open history fork update forget)
+    refute Map.has_key?(open, :exclusive)
+    assert active.() == []
+    assert {:ok, []} = holds.(%{"native_1" => {:exclusive, :quiet}})
+
+    assert {:ok, [^task]} = holds.(%{"native_1" => {:exclusive, :working}})
     assert [%{activity: "open_elsewhere", restriction: "external_writer"} = busy] = list(ctx, s)
     assert busy.allowed_actions == ~w(open history notify fork)
-    assert {:ok, [^task]} = holds.(%{"native_1" => :open})
-    assert [%{activity: "idle", restriction: nil} = rested] = list(ctx, s)
-    assert rested.allowed_actions == free.allowed_actions
+    assert [%{task_id: ^task}] = active.()
 
-    assert {:ok, [^task]} = holds.(%{"native_1" => :quiet})
-    assert [%{activity: "open_elsewhere", restriction: "external_writer"} = kept] = list(ctx, s)
-    assert kept.allowed_actions == ~w(open history fork)
-    assert {:ok, %{rows: [%{task_id: ^task}]}} = catalog(ctx, {:list, s, %{filter: "active"}})
-    assert {:ok, []} = holds.(%{"native_1" => :open})
+    assert {:ok, [^task]} = holds.(%{"native_1" => {:exclusive, :quiet}})
     assert {:ok, _} = catalog(ctx, {:delta, s, [%{listed | updated_at: 2}]})
-    assert [%{holder: "external", activity: "open_elsewhere"}] = list(ctx, s)
+    assert [%{holder: "external", activity: "idle"} = kept] = list(ctx, s)
+    assert kept.allowed_actions == open.allowed_actions
+
     assert {:ok, [^task]} = holds.(%{})
+    assert [%{holder: "idle", restriction: nil} = let_go] = list(ctx, s)
+    assert let_go.allowed_actions == free.allowed_actions
+    assert let_go.revision == kept.revision + 1
+  end
+
+  # What counts is the kind of hold, never whose agent it is.
+  test "a hold at a prompt that lets others write takes a turn, whichever agent it is", ctx do
+    s = ctx.source
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    row = %{entry(1, ctx) | holder: "idle"}
+    assert {:ok, 1} = catalog(ctx, {:page, s, [row], nil, :complete})
+    assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
+    later = System.os_time(:second) + 60
+    assert {:ok, [_]} = catalog(ctx, {:holders, s, %{"native_1" => :quiet}, later})
+    assert [%{holder: "external", activity: "idle", restriction: nil} = held] = list(ctx, s)
+    assert "turn" in held.allowed_actions
+    # A read that finds it free ends such a hold.
+    assert {:ok, _} = catalog(ctx, {:delta, s, [%{row | updated_at: 2}]})
     assert [%{holder: "idle"}] = list(ctx, s)
+
+    # And one that found a hold of either kind is told of the other.
+    assert {:ok, [_]} = catalog(ctx, {:holders, s, %{"native_1" => :quiet}, later})
+    exclusive = %{"native_1" => {:exclusive, :quiet}}
+    assert {:ok, [_]} = catalog(ctx, {:holders, s, exclusive, later})
+    assert [%{restriction: "held_elsewhere"}] = list(ctx, s)
+    named = Map.merge(row, %{holder: "external", quiet: true, updated_at: 3})
+    assert {:ok, _} = catalog(ctx, {:delta, s, [named]})
+    assert [%{holder: "external", restriction: nil}] = list(ctx, s)
   end
 
   # The other app began its turn between the owner's Send and Codex's refusal.
@@ -600,7 +634,8 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, 1} = catalog(ctx, {:page, s, [row], nil, :complete})
     assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
     later = System.os_time(:second) + 60
-    assert {:ok, [_]} = catalog(ctx, {:holders, s, %{"native_1" => :working}, later})
+    working = %{"native_1" => {:exclusive, :working}}
+    assert {:ok, [_]} = catalog(ctx, {:holders, s, working, later})
     assert [%{task_id: task}] = list(ctx, s)
     assert {:ok, %{thread_id: thread, revision: rev}} = catalog(ctx, {:open, s, task})
     t = %{thread: thread, root: dir, revision: rev, task: task}
@@ -620,7 +655,7 @@ defmodule FermixCore.Coding.CatalogTest do
     end
 
     # A turn that never reached Codex leaves the other app's the newest one.
-    for failure <- ~w(resume_unconfirmed external_writer) do
+    for failure <- ~w(resume_unconfirmed held_elsewhere) do
       ended.(failure)
       assert outside.()
     end
@@ -661,6 +696,60 @@ defmodule FermixCore.Coding.CatalogTest do
 
     for {_, row} <- by, do: assert(row.allowed_actions == ~w(open history notify fork))
     assert {:ok, %{activity: "open_elsewhere"}} = catalog(ctx, {:open, c, by["claude"].task_id})
+  end
+
+  # What waits for the owner first, then what is pinned, then the newest, the
+  # task ID breaking ties: read in pages of any length, no row is lost or comes
+  # twice where one page ends and the next begins.
+  test "pages of any length hold the whole list in its order", ctx do
+    home = SafeRm.make_tmp_dir!("code-paging")
+    on_exit(fn -> SafeRm.rm_rf!(home) end)
+    path = MachineStore.path(home)
+    child = {MachineStore, name: nil, path: path, open?: true}
+    ctx = %{ctx | store: start_supervised!(Supervisor.child_spec(child, id: :paging))}
+    s = ctx.source
+    # Three at each time, so that ties fall on both sides of a page's end.
+    rows = for n <- 1..18, do: %{entry(n, ctx) | title: "Row #{n}", updated_at: div(n + 2, 3)}
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    assert {:ok, 18} = catalog(ctx, {:page, s, rows, nil, :complete})
+    {:ok, db} = Exqlite.Sqlite3.open(path)
+
+    :ok =
+      Exqlite.Sqlite3.execute(db, """
+      UPDATE coding_tasks SET pinned=1 WHERE title IN ('Row 2','Row 3','Row 7','Row 11','Row 12');
+      UPDATE coding_tasks SET archived=1 WHERE title='Row 18';
+      INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,status,started_at)
+      SELECT 'turn-'||task_id,task_id,1,primary_thread,'owner','start',
+        CASE title WHEN 'Row 9' THEN 'running' ELSE 'needs_input' END,1 FROM coding_tasks
+        WHERE title IN ('Row 1','Row 2','Row 3','Row 9','Row 14','Row 18');
+      """)
+
+    :ok = Exqlite.Sqlite3.close(db)
+    waits = ["Row 1", "Row 2", "Row 3", "Row 14"]
+    listed = all(ctx, s, %{limit: 50})
+    place = &{&1.title not in waits, not &1.pinned, -&1.updated_at, &1.task_id}
+    assert length(listed) == 17
+    assert listed == Enum.sort_by(listed, place)
+    titles = fn rows -> rows |> Enum.map(& &1.title) |> Enum.sort() end
+
+    for limit <- 1..7 do
+      assert all(ctx, s, %{limit: limit}) == listed
+      asked = &all(ctx, s, %{limit: limit, filter: &1})
+      assert asked.("attention") == Enum.filter(listed, &(&1.title in waits))
+      assert asked.("pinned") == Enum.filter(listed, & &1.pinned)
+      assert titles.(asked.("active")) == Enum.sort(["Row 9" | waits])
+      assert asked.("active") == Enum.filter(listed, &(&1.activity != "idle"))
+      assert [%{title: "Row 18"}] = all(ctx, s, %{limit: limit, archived: true})
+      found = all(ctx, s, %{limit: limit, search: "row 1"})
+      assert found == Enum.filter(listed, &String.starts_with?(&1.title, "Row 1"))
+    end
+  end
+
+  # A list that never ends fails here, a page past the most its rows can fill.
+  defp all(ctx, s, query, pages \\ 20) do
+    assert pages > 0
+    assert {:ok, %{rows: rows, next_cursor: next}} = catalog(ctx, {:list, s, query})
+    if next, do: rows ++ all(ctx, s, Map.put(query, :cursor, next), pages - 1), else: rows
   end
 
   test "a running turn takes steering and a stop, whichever agent runs it", ctx do

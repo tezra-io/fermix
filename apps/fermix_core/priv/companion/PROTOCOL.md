@@ -2034,6 +2034,8 @@ provider yet, and on `unverified` nobody can tell: offer `coding_check`.
 `coding_list` returns the rows asked for, 50 unless `limit` says fewer, and
 an opaque cursor. Only rows too long for one Code line end a page early:
 page while `next_cursor` is there, never by a count.
+The `filter` `active` lists each session whose `activity` is not `idle`:
+one only open in another app is not among them.
 Keep the filters while paging. A page's `next_cursor` names its last
 row's place in the list's order, not a revision, so paging goes on while
 sessions change: a row that moved since comes in the changes from the
@@ -2218,15 +2220,15 @@ which go on naming what Fermix last launched the session with. Its `label` is
 `Not known`, and `fields` is empty, where the newest turn is that app's and the
 file does not say what it runs with, or where Claude Code wrote another mode
 there since that turn began. It is never null. A message from Code that failed
-`external_writer` or `resume_unconfirmed` never ran, so the newest turn stays
-the other app's. Each reply says it anew, so take it from the last one. The
-next reply after a message from Code has started a turn comes without it, so an
-app never works out for itself when to drop it. A new turn or item there is
-announced as any change is. Permissions changed there with neither are not: an
-app shows them from the next reply it asks for. It is absent where Fermix ran
-the newest turn, and from an earlier engine. It is for showing only: preselect
-nothing from it. What a message from Code starts on is `coding_options`'
-`selected_permission_id`.
+`external_writer`, `held_elsewhere` or `resume_unconfirmed` never ran, so the
+newest turn stays the other app's. Each reply says it anew, so take it from the
+last one. The next reply after a message from Code has started a turn comes
+without it, so an app never works out for itself when to drop it. A new turn or
+item there is announced as any change is. Permissions changed there with
+neither are not: an app shows them from the next reply it asks for. It is
+absent where Fermix ran the newest turn, and from an earlier engine. It is for
+showing only: preselect nothing from it. What a message from Code starts on is
+`coding_options`' `selected_permission_id`.
 Asked with `history: true`, the open answers in one request what an app
 draws first: `history` is the session's newest page, shaped as a
 `coding_history` reply, and holds at most the request's `limit` items. The
@@ -2270,7 +2272,9 @@ while another app works in the session or wrote to it in the last minute,
 else `idle`. A write counts when the session's native file grew more than
 five seconds after Fermix's own last turn there ended, since the agent
 writes a few rows after its own result, and the row changes again when
-that minute ends. What Codex wrote by the end of a turn the computer followed
+that minute ends, at the revision it had, so what an app composed meanwhile
+still goes: take a row at the revision you hold as you take a newer one. What
+Codex wrote by the end of a turn the computer followed
 in another app (below) opens no such minute: the session is `idle` once that
 turn is over. A session that keeps growing changes its row only when what
 the row shows changes: its activity, hold, model, title or turns. `updated_at`
@@ -2290,7 +2294,7 @@ that session's time is that of the last record a turn wrote at the end of its
 transcript, or the file's own where that end holds no date, such as inside one
 very long reply. A session another app keeps idle at its prompt
 writes nothing and works in nothing, so it reads `idle`, with `holder`
-`external` for a Claude session that app holds (below). An outcome
+`external` while that app holds it (below). An outcome
 is never an activity: `last_result` reports it. A turn's outcome, in
 `last_result`, a `coding_details` entry's `status`, the `status` of a
 `coding_status` or `coding_cancel` answer and a result notice's `kind`, is
@@ -2320,20 +2324,30 @@ locks no folder: a turn on any other session there, or a run, starts beside
 it. `workspace_locked` names Fermix's own turn or run writing there.
 A Codex session's hold follows the lock Codex keeps on each session a process
 has open and that session's newest turn, which the computer looks at every five
-seconds, whether or not an app has the session open. While that process runs a
-turn, the session is `open_elsewhere` with `restriction` `external_writer`,
-offers `notify` and `fork` and no `turn`; a turn sent there is refused
-`external_writer`. Codex lets no one else write to a session a process has open, at work in it or not. One open
-at its prompt reads `idle` and offers `turn` until Codex refuses a turn there:
-that turn fails `external_writer`, and the session is `open_elsewhere` with
-`external_writer` and offers `fork` and no `turn` or `notify`, until the
-process works in it or lets it go. A `codex exec` run shows no hold. Where a
+seconds, whether or not an app has the session open. Codex lets no one else
+write to a session a process has open, at work in it or not, so none of these
+offers `turn`. While that process runs a turn, the session is `open_elsewhere`
+with `restriction` `external_writer` and offers `notify` and `fork`; a turn sent
+there is refused `external_writer`. While the process has it open at its prompt,
+for however many days, the session is `idle` with `holder` `external` and
+`restriction` `held_elsewhere`, and offers `fork`, `update` and `forget` and no
+`notify`; a turn sent there is refused `held_elsewhere`. That shows from the
+computer's first look, before anyone sends there. In place of the message field
+say why, such as "This session is open in a terminal. Fork it, or close it there
+and continue here about a minute later.": Codex keeps its lock for about a
+minute after the last app leaves the session, and `turn` is offered once the
+computer has seen it let go. A turn sent just as another app took the session
+fails `held_elsewhere`. A `codex exec` run shows no hold. Where a
 process was killed in the middle of a turn while the engine was off, and another
 has the session open since, that turn can read as running until the session's
 next one.
+So an app tells a session at work elsewhere from one only open elsewhere by
+`activity` and `restriction`, and never by `holder`: the first is
+`open_elsewhere`, the second `idle`, with `held_elsewhere` where it takes no
+turn.
 Say that another app is running a turn in a session only where
 `allowed_actions` offers `notify`. `open_elsewhere` without it says that
-another app has the session open or wrote there in the last minute, and not
+another app wrote there in the last minute, and not
 that anything runs.
 A Claude turn that hands work to a helper in the background stays
 `running` until Claude has answered the helper's report, which it does in
@@ -2985,6 +2999,7 @@ also raises a sign-in notice.
 | `incompatible` | The CLI did not confirm the chosen model or settings. Refresh the session options. |  |
 | `unexpected_turn` | The CLI did something Fermix did not expect, so the turn was stopped. Check for partial changes before continuing. |  |
 | `external_writer` | This session is active elsewhere. Follow it here and answer where it started. |  |
+| `held_elsewhere` | This session is open in a terminal. Fork it, or close it there and continue here about a minute later. |  |
 | `unsupported_decision` | This request needs attention in the provider’s own interface. |  |
 | `input_failed` | The harness could not receive the prompt. Check the session before retrying. |  |
 | `native_error` | The harness reported an error. Check its history on the execution computer. |  |
@@ -3661,9 +3676,7 @@ was not sent (`disabled`, `offline`, `revoked`, `rejected`, `unavailable`,
 session send `coding_notify` with the task ID, current task revision and
 that boolean. Bind the watch to one verifiable, in-progress native turn.
 `allowed_actions` offers `notify` only while another app works in the
-session. `open_elsewhere` with `restriction` `external_writer` does not say
-so by itself: a Codex session that refused a turn at another app's prompt has
-both and offers no `notify`.
+session, which reads `open_elsewhere` with `restriction` `external_writer`.
 `no_live_external_turn` means there is no turn running in the other app
 to follow: that app holds the session at its prompt, or this provider has
 no supported live turn there. Disarming affects only the alert. No Code slot, permission

@@ -608,6 +608,20 @@ defmodule FermixCore.Coding.Store.Schema do
   @spec work_ends() :: String.t()
   def work_ends, do: "ALTER TABLE coding_threads ADD COLUMN rested_at INTEGER;"
 
+  @doc """
+  Whether the app that holds a session (`holder` external) lets no one else
+  write to it, at work there or not: 1 for a session Codex keeps locked, 0 for
+  any other hold. And the list's own order, so that a page is read in place.
+  """
+  @spec exclusive_holds() :: String.t()
+  def exclusive_holds do
+    """
+    ALTER TABLE coding_threads ADD COLUMN exclusive INTEGER NOT NULL DEFAULT 0;
+    UPDATE coding_threads SET exclusive=1 WHERE vendor='codex' AND holder='external';
+    CREATE INDEX coding_listed ON coding_tasks(home,owner,archived,pinned,updated_at DESC,task_id);
+    """
+  end
+
   @spec login_status() :: String.t()
   def login_status do
     """

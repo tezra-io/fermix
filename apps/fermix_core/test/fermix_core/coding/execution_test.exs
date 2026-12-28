@@ -1376,7 +1376,7 @@ defmodule FermixCore.Coding.ExecutionTest do
              read_requests(ctx.project, "sent")
   end
 
-  test "a Codex session another app works in refuses a turn at once, and takes a try once it rests",
+  test "a Codex session another app has open refuses a turn at once, at work there or not",
        ctx do
     s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, &renewing_driver/3)}
     {start, grant} = draft(s)
@@ -1388,8 +1388,8 @@ defmodule FermixCore.Coding.ExecutionTest do
     source = Enum.find(rows, &(&1.vendor == "codex"))
     at = System.os_time(:second) + 60
 
-    held = fn hold ->
-      op = {:catalog, {:holders, source, %{"same-native" => hold}, at}}
+    held = fn live ->
+      op = {:catalog, {:holders, source, live, at}}
       assert {:ok, [_]} = MachineStore.operation(op, server: ctx.store)
     end
 
@@ -1400,17 +1400,29 @@ defmodule FermixCore.Coding.ExecutionTest do
     end
 
     ended(ctx, s, id)
-    held.(:working)
+    held.(%{"same-native" => {:exclusive, :working}})
     assert %{"restriction" => "external_writer"} = row = detail(s, id)
     assert row["allowed_actions"] == ~w(open history notify fork)
     assert {:error, :external_writer} = resume.("busy")
 
-    held.(:open)
-    assert {:ok, _} = resume.("rests")
+    held.(%{"same-native" => {:exclusive, :quiet}})
+    assert %{"restriction" => "held_elsewhere", "activity" => "idle"} = row = detail(s, id)
+    assert row["allowed_actions"] == ~w(open history fork update forget)
+    assert {:error, :held_elsewhere} = resume.("open")
+
+    # The owner may type there at any time, so a message waits also where that
+    # app lets others write.
+    message = %{message_id: "message-asks", task_id: id, text: "Is it done?"}
+    assert {:error, :external_writer} = Execution.message(s, message)
+    held.(%{"same-native" => :quiet})
+    assert {:error, :external_writer} = Execution.message(s, message)
+
+    held.(%{})
+    assert {:ok, _} = resume.("free")
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
   end
 
-  test "a Codex session another app writes stays open elsewhere until a later try is accepted",
+  test "a turn Codex refuses, since another app took the session, says so until that app lets go",
        ctx do
     s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, &renewing_driver/3)}
     {start, grant} = draft(s)
@@ -1449,18 +1461,22 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     held = %{
       "holder" => "external",
-      "failure" => "external_writer",
-      "activity" => "open_elsewhere"
+      "failure" => "held_elsewhere",
+      "restriction" => "held_elsewhere",
+      "activity" => "idle"
     }
 
     assert ^held = Map.take(detail(s, id), Map.keys(held))
-    assert detail(s, id)["allowed_actions"] == ~w(open history fork)
+    assert detail(s, id)["allowed_actions"] == ~w(open history fork update forget)
     again = fn r, rev -> Map.merge(resume, %{"request_id" => r, "expected_rev" => rev}) end
-    assert {:ok, _} = Service.call(s, again.("again", detail(s, id)["revision"]))
-    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
-    ended(ctx, s, id)
-    assert ^held = Map.take(detail(s, id), Map.keys(held))
+    refused = again.("again", detail(s, id)["revision"])
+    assert {:error, :held_elsewhere} = Service.call(s, refused)
     assert length(read_requests(ctx.project, "sent")) == 1
+
+    {:ok, rows} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(rows, &(&1.vendor == "codex"))
+    free = {:catalog, {:holders, source, %{}, System.os_time(:second) + 60}}
+    assert {:ok, [_]} = MachineStore.operation(free, server: ctx.store)
 
     s = %{s | opts: Keyword.put(s.opts, :prepare, &renewing_driver/3)}
     assert {:ok, _} = Service.call(s, again.("accepted", detail(s, id)["revision"]))
@@ -1484,7 +1500,7 @@ defmodule FermixCore.Coding.ExecutionTest do
 
   # Codex opens the first session with thread/start and a fork with
   # thread/fork, takes the name each new session sends beside its first
-  # turn, then runs that turn, which completes.
+  # turn, then runs that turn, which completes. The fork's next turns resume it.
   defp forking_driver(task, _, _) do
     script = ~S"""
     set -eu
@@ -1494,17 +1510,20 @@ defmodule FermixCore.Coding.ExecutionTest do
     IFS= read -r start
     printf '%s\n' "$start" >> sessions
     case "$start" in
-      *thread/fork*) thread=forked-native ;;
+      *thread/fork*|*forked-native*) thread=forked-native ;;
       *) thread=first-native ;;
     esac
     printf '{"id":2,"result":{"thread":{"id":"%s","forkedFromId":"first-native"},"cwd":"%s","approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly"},"model":"gpt","modelProvider":"openai"}}\n' "$thread" "$PWD"
     IFS= read -r turn
     printf '%s\n' "$turn" >> sent
-    IFS= read -r name
-    printf '%s\n' "$name" >> names
-    printf '{"id":3,"result":{"turn":{"id":"turn-%s"}}}\n' "$thread"
-    echo '{"id":4,"result":{}}'
-    printf '{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"turn-%s","status":"completed"}}}\n' "$thread" "$thread"
+    named=
+    case "$start" in
+      *thread/resume*) ;;
+      *) IFS= read -r name; printf '%s\n' "$name" >> names; named='{"id":4,"result":{}}' ;;
+    esac
+    printf '{"id":3,"result":{"turn":{"id":"turn-%s-%s"}}}\n' "$thread" "$$"
+    if [ -n "$named" ]; then echo "$named"; fi
+    printf '{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"turn-%s-%s","status":"completed"}}}\n' "$thread" "$thread" "$$"
     """
 
     {:ok, %{program: "/bin/sh", driver: "codex", argv: ["-c", script], cwd: task.cwd, env: %{}}}
@@ -1565,6 +1584,38 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     assert first == %{"threadId" => "first-native", "name" => "one confidential instruction"}
     assert copy == %{"threadId" => "forked-native", "name" => title}
+  end
+
+  # The owner forks a session at work in a terminal to go on beside it, and goes
+  # on there for as long as the terminal works.
+  test "a session a terminal works in can be forked, and its fork takes every turn", ctx do
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, &forking_driver/3)}
+    {start, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    id = finished(ctx, s, start)
+    {:ok, rows} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(rows, &(&1.vendor == "codex"))
+    live = %{"first-native" => {:exclusive, :working}}
+    held = {:catalog, {:holders, source, live, System.os_time(:second) + 60}}
+    assert {:ok, [_]} = MachineStore.operation(held, server: ctx.store)
+
+    turn = fn intent, task ->
+      fields = %{"intent" => intent, "task_id" => task, "text" => "Try it the other way"}
+      request(s, "turn", Map.put(fields, "expected_rev", detail(s, task)["revision"]))
+    end
+
+    assert {:error, :external_writer} = Service.call(s, turn.("continue", id))
+    fork = finished(ctx, s, turn.("fork", id))
+    assert %{"purpose" => "fork", "source_task" => ^id} = detail(s, fork)
+    assert ^fork = finished(ctx, s, turn.("continue", fork))
+    assert %{"activity" => "open_elsewhere"} = detail(s, id)
+  end
+
+  defp finished(ctx, s, request) do
+    assert {:ok, %{"task_id" => id}} = Service.call(s, request)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    ended(ctx, s, id)
+    id
   end
 
   test "a fork of a build names the build as its source, never the build's spec", ctx do

@@ -1739,7 +1739,10 @@ on them every five seconds, and at the newest turn of each whose rollout changed
 (`Executor.CodexHolds`); a Mac reports no write to a rollout Codex keeps open, so
 this also tells `Executor.Index` when to read one again. The time that turn was
 seen to end is kept (`coding_threads.rested_at`), since its last write is read
-after it and is no sign of work. What another app runs a session with is read
+after it and is no sign of work. Whoever reads a hold says of what kind it is: one
+that lets no one else write is kept as such (`coding_threads.exclusive`), and
+`Store.Pages.hold/1` decides from that, never from the agent's name, whether the
+session takes a turn. What another app runs a session with is read
 from the end of the session's own file (`Executor.ObservedPolicy`): an app shows
 it, and until Fermix first runs the session it is the permission selected there,
 where Code offers it (`Executor.Options`). At the limit the begin's

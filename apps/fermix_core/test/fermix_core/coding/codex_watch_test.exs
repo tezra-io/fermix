@@ -118,6 +118,32 @@ defmodule FermixCore.Coding.CodexWatchTest do
     {row.holder, row.activity}
   end
 
+  # Whether the row says that this app, open at its prompt, lets no one else
+  # write there.
+  defp fork_only?(ctx, id) do
+    assert {:ok, %{rows: rows}} = catalog(ctx, {:list, ctx.source, %{}})
+    row = Enum.find(rows, &(&1.title == id))
+    row.restriction == "held_elsewhere" and "turn" not in row.allowed_actions
+  end
+
+  # The owner leaves sessions open in a terminal for days: the first look says
+  # so, before anyone sends there.
+  test "a session a process has open takes no turn from the first look until it lets go", ctx do
+    assert {:ok, :approved} = catalog(ctx, {:grant, ctx.source, "folder", 1})
+    locks(ctx, ["one", "two"])
+    turn(ctx, "one", "t1", "completed", @locked_at + 5, @locked_at + 50)
+    look(ctx)
+    assert fork_only?(ctx, "one")
+    # Codex refuses to read a thread with no turn yet, which is open as well.
+    assert state(ctx, "two") == {"external", "idle"}
+    assert fork_only?(ctx, "two")
+    locks(ctx, ["two"])
+    look(ctx)
+    assert state(ctx, "one") == {"idle", "idle"}
+    refute fork_only?(ctx, "one")
+    assert fork_only?(ctx, "two")
+  end
+
   test "a session reads as open elsewhere while a turn runs in the process that has it, then idle",
        ctx do
     executor = ctx.source.executor_id
@@ -127,7 +153,7 @@ defmodule FermixCore.Coding.CodexWatchTest do
     look(ctx)
     assert_received {:coding_index, ^executor}
     assert state(ctx, "one") == {"external", "open_elsewhere"}
-    assert state(ctx, "two") == {"idle", "idle"}
+    assert state(ctx, "two") == {"external", "idle"}
     assert_received {:hint, "one"}
 
     # It goes on, and the file says nothing new of its turn.
@@ -143,7 +169,7 @@ defmodule FermixCore.Coding.CodexWatchTest do
     assert_received {:coding_index, ^executor}
     assert_received {:hint, "one"}
     refute_received {:hint, "two"}
-    assert state(ctx, "one") == {"idle", "idle"}
+    assert state(ctx, "one") == {"external", "idle"}
   end
 
   test "Codex is asked only of a thread whose rollout changed, and never of one no process has",
@@ -172,7 +198,7 @@ defmodule FermixCore.Coding.CodexWatchTest do
     locks(ctx, ["one"])
     turn(ctx, "one", "t1", "interrupted", @locked_at - 5, nil)
     look(ctx)
-    assert state(ctx, "one") == {"idle", "idle"}
+    assert state(ctx, "one") == {"external", "idle"}
   end
 
   # Codex takes the lock file a killed process left as it is, so its time is
@@ -182,7 +208,7 @@ defmodule FermixCore.Coding.CodexWatchTest do
     locks(ctx, ["one"])
     turn(ctx, "one", "t1", "interrupted", @locked_at + 5, nil)
     look(ctx)
-    assert state(ctx, "one") == {"idle", "idle"}
+    assert state(ctx, "one") == {"external", "idle"}
 
     turn(ctx, "one", "t2", "interrupted", ctx.clock.(), nil)
     look(ctx)
@@ -202,9 +228,9 @@ defmodule FermixCore.Coding.CodexWatchTest do
     turn(ctx, "one", "t1", "completed", @locked_at + 5, @locked_at + 600)
     ended = System.os_time(:second)
     look(ctx)
-    assert state(ctx, "one") == {"idle", "idle"}
+    assert state(ctx, "one") == {"external", "idle"}
     read.(ended)
-    assert state(ctx, "one") == {"idle", "idle"}
+    assert state(ctx, "one") == {"external", "idle"}
     assert {:ok, %{rows: rows}} = catalog(ctx, {:list, ctx.source, %{}})
     assert %{updated_at: ^ended} = Enum.find(rows, &(&1.title == "one"))
   end
@@ -267,6 +293,44 @@ defmodule FermixCore.Coding.CodexWatchTest do
     Agent.update(ctx.ahead, &(&1 + 60))
     assert look(ctx).failures == []
     assert asked() == ["one"]
+    assert state(ctx, "one") == {"external", "idle"}
+  end
+
+  # The first look has nothing an earlier one found: the lock alone says that a
+  # session is held.
+  test "a first look Codex stops answering holds the sessions it could not ask of", ctx do
+    assert {:ok, :approved} = catalog(ctx, {:grant, ctx.source, "folder", 1})
+    locks(ctx, ["one", "two"])
+    turn(ctx, "two", "t9", "interrupted", @locked_at + 5, nil)
+    Agent.update(ctx.turns, &Map.put(&1, "one", {:error, :rpc_timeout}))
+    capture_log(fn -> look(ctx) end)
+    assert asked() == ["one"]
+    assert fork_only?(ctx, "one")
+    assert fork_only?(ctx, "two")
+
+    look(ctx)
+    assert asked() == ["two"]
+    assert state(ctx, "two") == {"external", "open_elsewhere"}
+  end
+
+  test "a session whose lock no one can look at stays as it was, held or free", ctx do
+    assert {:ok, :approved} = catalog(ctx, {:grant, ctx.source, "folder", 1})
+    locks(ctx, ["one"])
+    turn(ctx, "one", "t1", "completed", @locked_at + 5, @locked_at + 50)
+    look(ctx)
+    unread = Map.new(["one", "two"], &{&1, {:errno, 24}})
+    Agent.update(ctx.held, fn _ -> {:ok, %{}, unread} end)
+    capture_log(fn -> look(ctx) end)
+    assert fork_only?(ctx, "one")
+    assert state(ctx, "two") == {"idle", "idle"}
+
+    # Nor does an engine that starts again know better.
+    :ok = stop_supervised(CodexWatch)
+    ctx = %{ctx | watch: start_supervised!({CodexWatch, ctx.opts})}
+    capture_log(fn -> look(ctx) end)
+    assert fork_only?(ctx, "one")
+    locks(ctx, [])
+    look(ctx)
     assert state(ctx, "one") == {"idle", "idle"}
   end
 
@@ -277,7 +341,7 @@ defmodule FermixCore.Coding.CodexWatchTest do
     Agent.update(ctx.turns, &Map.put(&1, "one", {:error, :rpc_timeout}))
     Agent.update(ctx.held, fn _ -> {:ok, %{"one" => @locked_at + 90}, %{}} end)
     capture_log(fn -> look(ctx) end)
-    assert state(ctx, "one") == {"idle", "idle"}
+    assert state(ctx, "one") == {"external", "idle"}
   end
 
   test "work no answer confirms for a minute is no longer shown", ctx do
@@ -293,7 +357,7 @@ defmodule FermixCore.Coding.CodexWatchTest do
       assert state(ctx, "one") == {"external", "open_elsewhere"}
       Agent.update(ctx.ahead, &(&1 + 60))
       look(ctx)
-      assert state(ctx, "one") == {"idle", "idle"}
+      assert state(ctx, "one") == {"external", "idle"}
     end)
 
     Agent.update(ctx.turns, fn _ -> answer end)
@@ -309,7 +373,7 @@ defmodule FermixCore.Coding.CodexWatchTest do
     assert length(String.split(log, "cannot follow every Codex session")) == 2
     assert log =~ "rpc_rejected"
     assert asked() == ["one", "two"]
-    assert state(ctx, "one") == {"idle", "idle"}
+    assert state(ctx, "one") == {"external", "idle"}
     assert state(ctx, "two") == {"external", "open_elsewhere"}
 
     # It is asked of again once its file says more.
@@ -323,7 +387,7 @@ defmodule FermixCore.Coding.CodexWatchTest do
     assert length(String.split(log, "cannot follow every Codex session")) == 2
     assert log =~ "{:errno, 13}"
     assert state(ctx, "one") == {"external", "open_elsewhere"}
-    assert state(ctx, "two") == {"idle", "idle"}
+    assert state(ctx, "two") == {"external", "open_elsewhere"}
 
     # Held all the while, so nothing says that it was taken since.
     locks(ctx, ["one", "two"])
@@ -347,14 +411,14 @@ defmodule FermixCore.Coding.CodexWatchTest do
     look(ctx)
     locks(ctx, ["one"])
     look(ctx)
-    assert state(ctx, "one") == {"idle", "idle"}
+    assert state(ctx, "one") == {"external", "idle"}
 
     # Two looks that cannot read it leave it taken when it was.
     unread.()
     for _ <- 1..2, do: look(ctx)
     locks(ctx, ["one"])
     look(ctx)
-    assert state(ctx, "one") == {"idle", "idle"}
+    assert state(ctx, "one") == {"external", "idle"}
   end
 
   test "a failure that lasts hides no other in the log", ctx do
@@ -395,7 +459,7 @@ defmodule FermixCore.Coding.CodexWatchTest do
     ctx = %{ctx | watch: start_supervised!({CodexWatch, ctx.opts})}
     locks(ctx, ["one"])
     look(ctx)
-    assert state(ctx, "one") == {"idle", "idle"}
+    assert state(ctx, "one") == {"external", "idle"}
 
     turn(ctx, "one", "t2", "interrupted", ctx.clock.(), nil)
     look(ctx)

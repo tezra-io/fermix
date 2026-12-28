@@ -288,6 +288,20 @@ defmodule FermixCore.Coding.RenameTest do
     assert %{"title" => "Plum count"} = detail(ctx, id)
   end
 
+  # Codex takes a name for a thread another process has, which it lets no one
+  # else write to: the owner names a session left open in a terminal here too.
+  test "a Codex session another app has open at its prompt takes the rename, and stays open there",
+       ctx do
+    id = listed(ctx, "codex", @thread)
+    {:ok, rows} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(rows, &(&1.vendor == "codex"))
+    live = {:holders, source, %{@thread => {:exclusive, :quiet}}, System.os_time(:second) + 60}
+    assert {:ok, [^id]} = MachineStore.operation({:catalog, live}, server: ctx.store)
+    assert %{"restriction" => "held_elsewhere"} = detail(ctx, id)
+    assert {:ok, %{"task_id" => ^id}} = rename(ctx, id, "Plum count")
+    assert %{"title" => "Plum count", "restriction" => "held_elsewhere"} = detail(ctx, id)
+  end
+
   test "a CLI that refuses the name leaves the title as it was, logged once in Fermix's words",
        ctx do
     File.write!(Path.join(ctx.host, "answer"), "refuse")

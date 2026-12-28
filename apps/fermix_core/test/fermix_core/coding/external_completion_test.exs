@@ -120,6 +120,16 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
     refute inspect(result) =~ "private"
   end
 
+  # Its newest turn can read as one that never ended, such as one whose process
+  # was killed: at the prompt nothing runs that could be followed.
+  test "a session another app has open at its prompt has no turn to follow", c do
+    live = {:holders, c.source, %{"terminal" => {:exclusive, :quiet}}, c.now + 86_400}
+    assert {:ok, [_]} = MachineStore.operation({:catalog, live}, server: c.store)
+    assert {:ok, %{"rows" => [row]}} = Service.call(c.s, request(c.s, "list"))
+    refute "notify" in row["allowed_actions"]
+    assert {:error, :no_live_external_turn} = notify(c, row["revision"], true)
+  end
+
   test "an external watch grants neither a stop handle nor a slot, and disarming suppresses the next result",
        c do
     assert {:ok, %{"revision" => rev}} = notify(c, c.task["revision"], true)

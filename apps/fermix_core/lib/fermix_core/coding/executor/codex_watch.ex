@@ -6,13 +6,17 @@ defmodule FermixCore.Coding.Executor.CodexWatch do
   process looks at the threads Codex holds (`CodexHolds`), and asks Codex for
   the newest turn of each whose rollout changed since: one that began after the
   thread was taken and has no end is being worked on. Each session's hold
-  follows (`Store.Inventory.holders/5`), and the index reads a thread again once
-  its newest turn starts or ends. A look runs off this process.
+  follows (`Store.Inventory.holders/5`), an exclusive one, since Codex lets no
+  other process write to a thread while one has it, and the index reads a
+  thread again once its newest turn starts or ends. A look runs off this
+  process.
 
   A thread Codex gives no answer for is not asked of again for a minute, and
   the next look goes on with the others: a missed answer takes ten seconds and
   ends the reader every history here is read through. Its hold stays until then,
-  and work no second answer confirms is no longer shown.
+  and work no second answer confirms is no longer shown. One no look has asked
+  of yet is held all the same, at its prompt until its turn is known, and one
+  whose lock could not be looked at keeps the hold it has.
   """
   use GenServer
   require Logger
@@ -129,7 +133,7 @@ defmodule FermixCore.Coding.Executor.CodexWatch do
          held = taken(files, before, sessions),
          known = if(before, do: before.threads, else: %{}),
          now = threads(paths, held, known, Map.put(deps, :now, read_at)),
-         :ok <- Shown.take(source, {live(held, now), read_at}, deps.store, deps.registry) do
+         :ok <- Shown.take(source, {live(now, unread), read_at}, deps.store, deps.registry) do
       for {id, thread} <- now, news?(known[id], thread), do: :ok = deps.hint.(source, paths[id])
       kept = if(before, do: Map.take(before.taken, Map.keys(unread)), else: %{})
       {:ok, %{read_at: read_at, taken: Map.merge(kept, held), unread: unread, threads: now}}
@@ -151,16 +155,20 @@ defmodule FermixCore.Coding.Executor.CodexWatch do
   defp since(%{unread: unread}, id, at) when is_map_key(unread, id), do: at
   defp since(%{read_at: read_at}, _id, _at), do: read_at
 
-  defp live(held, now),
-    do: Map.new(held, fn {id, _} -> {id, if(now[id][:working], do: :working, else: :open)} end)
+  defp live(now, unread) do
+    held = fn {id, t} -> {id, {:exclusive, if(t.working, do: :working, else: :quiet)}} end
+    Map.merge(Map.new(unread, fn {id, _why} -> {id, :unsaid} end), Map.new(now, held))
+  end
 
   defp news?(nil, _thread), do: true
   defp news?(before, now), do: {before.turn, before.working} != {now.turn, now.working}
 
   # The first thread Codex gives no answer for ends the asking of this look: the
-  # others keep what the last one found.
+  # others keep what the last one found, or wait to be asked of by the next.
   defp threads(paths, held, before, deps) do
-    Enum.reduce_while(paths, Map.take(before, Map.keys(paths)), fn {id, path}, all ->
+    unasked = Map.new(paths, fn {id, _path} -> {id, before[id] || found(nil, nil, false)} end)
+
+    Enum.reduce_while(paths, unasked, fn {id, path}, all ->
       mark = {held[id], stamp(path)}
 
       case thread(id, mark, all[id], deps) do

@@ -292,7 +292,8 @@
       "quiet": "INTEGER NOT NULL DEFAULT 0",
       "closing_at": "INTEGER",
       "closed_at": "INTEGER",
-      "rested_at": "INTEGER"
+      "rested_at": "INTEGER",
+      "exclusive": "INTEGER NOT NULL DEFAULT 0"
     },
     "coding_turn_parts": {
       "task_id": "TEXT NOT NULL PRIMARY KEY 1",
@@ -499,6 +500,7 @@
     "coding_tasks": {
       "sql": "CREATE TABLE coding_tasks (\n  task_id TEXT PRIMARY KEY, home TEXT NOT NULL, owner TEXT NOT NULL, folder_id TEXT NOT NULL,\n  worktree_root TEXT NOT NULL, title TEXT NOT NULL, primary_thread TEXT NOT NULL UNIQUE,\n  project_id TEXT, membership TEXT NOT NULL, revision INTEGER NOT NULL,\n  pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0,\n  source_task TEXT, source_revision INTEGER, artifact_id TEXT, purpose TEXT,\n  parent_task TEXT, source_turn TEXT, updated_at INTEGER NOT NULL, named INTEGER NOT NULL DEFAULT 0, renamed_at INTEGER, git TEXT,\n  CHECK(membership != 'explicit' OR project_id IS NOT NULL)\n)",
       "indexes": {
+        "coding_listed": "CREATE INDEX coding_listed ON coding_tasks(home,owner,archived,pinned,updated_at DESC,task_id)",
         "coding_recent": "CREATE INDEX coding_recent ON coding_tasks(home, owner, updated_at DESC, task_id)"
       },
       "triggers": {
@@ -509,7 +511,7 @@
       }
     },
     "coding_threads": {
-      "sql": "CREATE TABLE \"coding_threads\" (\n  thread_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES coding_tasks ON DELETE CASCADE,\n  vendor TEXT NOT NULL, native_id TEXT,\n  role TEXT NOT NULL CHECK(role IN ('primary','review','helper')),\n  model_provider TEXT, model TEXT, mode TEXT, source TEXT NOT NULL,\n  parent_turn TEXT, cursor TEXT, observed_at INTEGER, holder TEXT NOT NULL DEFAULT 'unknown',\n  source_path TEXT, fingerprint TEXT, effective TEXT, notify_turn TEXT, checked_stamp TEXT,\n  quiet INTEGER NOT NULL DEFAULT 0, closing_at INTEGER, closed_at INTEGER, rested_at INTEGER, UNIQUE(vendor,native_id)\n)",
+      "sql": "CREATE TABLE \"coding_threads\" (\n  thread_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES coding_tasks ON DELETE CASCADE,\n  vendor TEXT NOT NULL, native_id TEXT,\n  role TEXT NOT NULL CHECK(role IN ('primary','review','helper')),\n  model_provider TEXT, model TEXT, mode TEXT, source TEXT NOT NULL,\n  parent_turn TEXT, cursor TEXT, observed_at INTEGER, holder TEXT NOT NULL DEFAULT 'unknown',\n  source_path TEXT, fingerprint TEXT, effective TEXT, notify_turn TEXT, checked_stamp TEXT,\n  quiet INTEGER NOT NULL DEFAULT 0, closing_at INTEGER, closed_at INTEGER, rested_at INTEGER, exclusive INTEGER NOT NULL DEFAULT 0, UNIQUE(vendor,native_id)\n)",
       "indexes": {
         "coding_child_task": "CREATE INDEX coding_child_task ON coding_threads(task_id,role)",
         "coding_primary": "CREATE UNIQUE INDEX coding_primary ON coding_threads(task_id) WHERE role='primary'",

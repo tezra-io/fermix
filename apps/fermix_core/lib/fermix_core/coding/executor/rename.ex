@@ -74,7 +74,9 @@ defmodule FermixCore.Coding.Executor.Rename do
   defp named(scope, %{agent: "codex"} = task, req), do: renamed(scope, task, req)
   defp named(_scope, _task, _req), do: {:error, :unsupported_operation}
 
-  defp here(task), do: if(Pages.elsewhere?(task), do: {:error, :external_writer}, else: :ok)
+  defp here(task) do
+    if Pages.hold(task) == :external_writer, do: {:error, :external_writer}, else: :ok
+  end
 
   # While the CLI runs, and for its tail after, the session's own writes
   # are Fermix's (`{:renaming, ...}`); a name it took is written as the

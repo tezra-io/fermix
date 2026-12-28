@@ -372,7 +372,7 @@ defmodule FermixCoding.Codex do
       })
       when is_binary(id) do
     if text == "thread #{id} already has an active writer",
-      do: Driver.failed(s, :external_writer),
+      do: Driver.failed(s, :held_elsewhere),
       else: Driver.failed(s, :resume_unconfirmed)
   end
 

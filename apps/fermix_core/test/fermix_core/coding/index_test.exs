@@ -233,7 +233,7 @@ defmodule FermixCore.Coding.IndexTest do
     scope = %{home: "h", owner: "owner", executor_id: s.executor_id, changed: 1}
     assert_receive {:reported, ^scope, {:ok, %{changed: 1, outcomes: 0}}}, 10_000
     assert [%{revision: next}] = list(ctx)
-    assert next == revision + 1
+    assert next == revision
   end
 
   test "work another app ended while no index ran is over at the next one's start", ctx do

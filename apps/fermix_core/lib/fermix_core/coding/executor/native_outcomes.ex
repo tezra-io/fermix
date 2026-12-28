@@ -28,9 +28,9 @@ defmodule FermixCore.Coding.Executor.NativeOutcomes do
 
   # Only another app working in the session runs a turn to follow: one that
   # holds it at its prompt runs none, whatever its transcript's last turn
-  # looks like (`Store.Pages.elsewhere?/1`).
+  # looks like (`Store.Pages.hold/1`).
   defp selected(t, true, opts) do
-    with true <- t.holder == "unknown" or Pages.elsewhere?(t),
+    with true <- t.holder == "unknown" or Pages.hold(t) == :external_writer,
          true <- t.source in ["cli", "vscode", "ide", "appServer", "exec"],
          {:ok, %{outcome: :running, native_turn: id}} <- NativeEvidence.read(t, nil, opts) do
       {:ok, id}

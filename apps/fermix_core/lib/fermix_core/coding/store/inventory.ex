@@ -518,8 +518,9 @@ defmodule FermixCore.Coding.Store.Inventory do
   # A read that names who holds the session moves the hold and whether the
   # other app works in it together; one that cannot tell keeps both, and
   # leaves a free session free where the write it saw is its CLI taking a name
-  # Fermix gave it (`renamed_at`). Codex lists a thread another process has as
-  # free, so its list ends no hold (`holders/5`).
+  # Fermix gave it (`renamed_at`). An exclusive hold is read from its lock alone:
+  # Codex lists a thread another process has as free, so its list ends no such
+  # hold (`holders/5`).
   defp update_thread(conn, row, thread) do
     named = """
     SELECT 1 FROM coding_tasks n WHERE n.task_id=coding_threads.task_id
@@ -527,13 +528,14 @@ defmodule FermixCore.Coding.Store.Inventory do
     """
 
     unsaid = "?2 IS NULL AND (holder='external' OR (holder='idle' AND EXISTS (#{named})))"
-    unseen = "vendor='codex' AND ?2='idle' AND holder='external'"
+    unseen = "?2='idle' AND holder='external' AND exclusive=1"
     kept = "holder='managed' OR (#{unsaid}) OR (#{unseen}) OR #{own_process("?8")}"
 
     sql = """
     UPDATE coding_threads SET observed_at=?1,
       holder=CASE WHEN #{kept} THEN holder ELSE COALESCE(?2,'unknown') END,
       quiet=CASE WHEN #{kept} THEN quiet ELSE ?3 END,
+      exclusive=CASE WHEN #{kept} THEN exclusive ELSE 0 END,
       source_path=COALESCE(?4,source_path),fingerprint=?5,model=COALESCE(?6,model)
       WHERE thread_id=?7
     """
@@ -658,22 +660,27 @@ defmodule FermixCore.Coding.Store.Inventory do
          do: DB.execute(conn, "DELETE FROM coding_helpers" <> where, params)
   end
 
+  @typedoc """
+  How another app holds a session: at work in it, or at its prompt. `:unsaid` is
+  one the read could not tell of.
+  """
+  @type held :: :working | :quiet | {:exclusive, :working | :quiet} | :unsaid
+
   @doc """
   Who holds each session of a source that Fermix is not running, by Claude
   Code's live list (`ClaudeHost.live/1`) or Codex's locks (`CodexWatch`): a
-  listed one is open in another app, quietly when every process holding it
-  sits at its prompt, and any other is free, including one another app wrote
-  to since the last read. Codex refuses a second writer however quiet the
-  first is, and only a refusal (`Lifecycle.hold/3`) marks a thread it has
-  `:open`: that mark stays for as long as the thread is, or until that app
-  works there. The end of work in a Codex session is kept (`rested_at`): its
-  last write, read later, opens no minute of another app's writes. A
-  session with a turn or a rename at its CLI in flight, or one that ended
-  or that Fermix closed since the list was read, keeps its hold until the
+  listed one is open in another app, `:working` or, when every process holding
+  it sits at its prompt, `:quiet`, and any other is free, including one another
+  app wrote to since the last read. `{:exclusive, hold}` is a hold that lets no
+  one else write, however quiet it is. An `:unsaid` one keeps the hold it has,
+  free or not. The end of work under an exclusive one is kept
+  (`rested_at`): its last write, read later, opens no minute of another app's
+  writes. A session with a turn or a rename at its CLI in flight, or one that
+  ended or that Fermix closed since the list was read, keeps its hold until the
   next read: the list names Fermix's own process. The list was read at
   `read_at` and is taken in at `now`. Returns the tasks it moved.
   """
-  @spec holders(term(), map(), %{String.t() => :working | :quiet | :open}, integer(), integer()) ::
+  @spec holders(term(), map(), %{String.t() => held()}, integer(), integer()) ::
           {:ok, [String.t()]} | {:error, term()}
   def holders(conn, s, live, read_at, now)
       when is_map(s) and is_map(live) and is_integer(read_at) and is_integer(now) do
@@ -681,13 +688,15 @@ defmodule FermixCore.Coding.Store.Inventory do
       "CASE WHEN native_id IN (SELECT value FROM json_each(?3)) THEN 'external' ELSE 'idle' END"
 
     quiet = "(native_id IN (SELECT value FROM json_each(?5)))"
+    exclusive = "(native_id IN (SELECT value FROM json_each(?7)))"
 
     sql = """
-    UPDATE coding_threads SET holder=#{held},quiet=#{quiet},
-      rested_at=CASE WHEN vendor='codex' AND holder='external' AND quiet=0 THEN ?8 ELSE rested_at END
+    UPDATE coding_threads SET holder=#{held},quiet=#{quiet},exclusive=#{exclusive},
+      rested_at=CASE WHEN holder='external' AND exclusive=1 AND quiet=0 THEN ?8 ELSE rested_at END
     WHERE vendor=?6 AND role='primary' AND native_id IS NOT NULL
-      AND holder IN ('idle','external','unknown') AND (holder!=#{held} OR quiet!=#{quiet})
-      AND NOT (holder='external' AND quiet=1 AND native_id IN (SELECT value FROM json_each(?7)))
+      AND holder IN ('idle','external','unknown')
+      AND (holder!=#{held} OR quiet!=#{quiet} OR exclusive!=#{exclusive})
+      AND native_id NOT IN (SELECT value FROM json_each(?9))
       AND (closed_at IS NULL OR closed_at<?4)
       AND task_id IN (SELECT task_id FROM coding_tasks WHERE home=?1 AND owner=?2
         AND (renamed_at IS NULL OR renamed_at<?4))
@@ -697,8 +706,12 @@ defmodule FermixCore.Coding.Store.Inventory do
     RETURNING task_id
     """
 
-    ids = fn holds -> Jason.encode!(for {id, hold} <- live, hold in holds, do: id) end
-    lists = [ids.([:working, :quiet]), read_at, ids.([:quiet]), s.vendor, ids.([:open]), now]
+    quiet = for {id, hold} <- live, hold in [:quiet, {:exclusive, :quiet}], do: id
+    exclusive = for {id, {:exclusive, _hold}} <- live, do: id
+    unsaid = for {id, :unsaid} <- live, do: id
+    ids = [Map.keys(live), quiet, exclusive, unsaid]
+    [held, quiet, exclusive, unsaid] = Enum.map(ids, &Jason.encode!/1)
+    lists = [held, read_at, quiet, s.vendor, exclusive, now, unsaid]
 
     with {:ok, rows} <- DB.query_all(conn, sql, [s.home, s.owner | lists]),
          ids = Enum.map(rows, &hd/1),

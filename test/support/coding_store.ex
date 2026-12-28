@@ -34,6 +34,8 @@ defmodule FermixTestSupport.CodingStore do
   @spec before_recaps() :: String.t()
   def before_recaps do
     """
+    DROP INDEX coding_listed;
+    ALTER TABLE coding_threads DROP COLUMN exclusive;
     ALTER TABLE coding_threads DROP COLUMN rested_at;
     ALTER TABLE coding_changes DROP COLUMN recap;
     ALTER TABLE coding_sources DROP COLUMN no_recaps;

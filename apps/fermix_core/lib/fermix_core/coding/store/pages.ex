@@ -47,6 +47,8 @@ defmodule FermixCore.Coding.Store.Pages do
   # nothing: Claude Code's live list names it, or Codex's lock and its thread's
   # newest turn.
   @busy "h.holder='external' AND h.quiet=0"
+  # Past every time a row can hold.
+  @latest_time 9_223_372_036_854_775_807
   # No turn of Fermix's runs on the session, whose row that turn would move.
   @at_rest "NOT EXISTS (SELECT 1 FROM coding_turns v WHERE v.task_id=t.task_id AND v.ended_at IS NULL)"
   @lately """
@@ -58,7 +60,8 @@ defmodule FermixCore.Coding.Store.Pages do
   # the agent, since that app has the session or it could not be opened, is none.
   @run_outside """
   (SELECT x.intent='external' FROM coding_turns x
-    WHERE x.task_id=t.task_id AND COALESCE(x.failure,'') NOT IN ('external_writer','resume_unconfirmed') ORDER BY x.seq DESC LIMIT 1)
+    WHERE x.task_id=t.task_id AND COALESCE(x.failure,'') NOT IN
+      ('external_writer','held_elsewhere','resume_unconfirmed') ORDER BY x.seq DESC LIMIT 1)
   """
 
   # The sessions whose answer this one waits for, each once, by its title now
@@ -88,19 +91,21 @@ defmodule FermixCore.Coding.Store.Pages do
     #{ModelLabels.sql("h.vendor", "COALESCE(v.observed_model,h.model)")},
     #{ModelLabels.sql("h.vendor", "v.requested_model")},h.quiet,t.git,
     EXISTS (SELECT 1 FROM coding_reservations g WHERE g.holder=h.thread_id AND g.state='fenced'),
-    #{@waiting_for}
+    #{@waiting_for},h.exclusive
   """
   @attribute_keys ~w(folder_revision observed_at selected_model effective_model model_state last_result
     active_turn_id active_agent resumable children configuration_pending written model_label
-    effective_model_label selected_model_label quiet git fenced waiting_for)a
+    effective_model_label selected_model_label quiet git fenced waiting_for
+    exclusive)a
 
-  @tables """
-  FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
+  @joined """
+  JOIN coding_threads h ON h.thread_id=t.primary_thread
   JOIN coding_sources s ON s.home=t.home AND s.owner=t.owner AND s.vendor=h.vendor
   LEFT JOIN coding_project_roots r ON r.home=t.home AND r.owner=t.owner AND r.folder_id=t.folder_id
   LEFT JOIN coding_turns v ON v.task_id=t.task_id AND v.seq=(
     SELECT MAX(seq) FROM coding_turns WHERE task_id=t.task_id)
   """
+  @tables "FROM coding_tasks t " <> @joined
 
   # The session's latest Fermix turn, whose model, effort and Ultracode
   # position the next one keeps. A turn another app ran says nothing of them.
@@ -110,18 +115,12 @@ defmodule FermixCore.Coding.Store.Pages do
   """
   @sent "(SELECT x.requested_model #{@latest}),(SELECT x.effort #{@latest}),(SELECT x.ultracode #{@latest})"
 
-  # The list's order: a session waiting on the owner first, then pinned, then
-  # by the time its work last started or ended (`updated_at`), the task ID
-  # breaking ties. A session keeps its place while the work goes on, so two at
-  # work do not swap with each write.
-  @attention "CASE WHEN v.status='needs_input' THEN 0 ELSE 1 END"
-
-  @select """
-    SELECT t.task_id,t.revision,t.title,t.folder_id,r.root,t.project_id,t.updated_at,t.pinned,t.archived,
+  @columns """
+    t.task_id,t.revision,t.title,t.folder_id,r.root,t.project_id,t.updated_at,t.pinned,t.archived,
       h.vendor,h.model,h.source,h.holder,CASE WHEN s.coverage='missing' THEN 0 ELSE r.approved END,
       CASE WHEN s.coverage='missing' THEN 'unavailable' WHEN v.status='observed' THEN h.holder ELSE v.status END,#{@attributes}
-    #{@tables}
   """
+  @select "  SELECT " <> @columns <> @tables
 
   @doc """
   One page of the list. `next_cursor` names the last row's place in the
@@ -341,35 +340,79 @@ defmodule FermixCore.Coding.Store.Pages do
     end
   end
 
+  # The list's order: a session waiting on the owner first, then pinned, then
+  # by the time its work last started or ended (`updated_at`), the task ID
+  # breaking ties. A session keeps its place while the work goes on, so two at
+  # work do not swap with each write. It is read part by part, each in the order
+  # of an index, so a page costs the rows it shows, whatever the list's length.
   defp rows(conn, scope, query, after_place, limit, now) do
+    parts = query[:filter] |> parts() |> places(after_place)
+
+    Enum.reduce_while(parts, {:ok, []}, fn part, {:ok, found} ->
+      case part(conn, scope, query, part, limit + 1 - length(found), now) do
+        {:ok, rows} when length(found) + length(rows) > limit -> {:halt, {:ok, found ++ rows}}
+        {:ok, rows} -> {:cont, {:ok, found ++ rows}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  defp parts("attention"), do: [:waiting]
+  defp parts("pinned"), do: [:waiting, :pinned]
+  defp parts(_filter), do: [:waiting, :pinned, :rest]
+
+  # The rows after a place are the rest of its part, and the parts that follow.
+  defp places(parts, nil), do: Enum.map(parts, &{&1, [nil, nil, nil]})
+
+  defp places(parts, [attention, pinned, updated, id]) do
+    [part | rest] = Enum.drop_while(parts, &(&1 != part_of(attention, pinned)))
+    [{part, [pinned, updated, id]} | places(rest, nil)]
+  end
+
+  defp part_of(0, _pinned), do: :waiting
+  defp part_of(1, 1), do: :pinned
+  defp part_of(1, 0), do: :rest
+
+  defp part(conn, scope, query, {part, place}, most, now) do
+    attention = if part == :waiting, do: 0, else: 1
+
     sql = """
-    #{String.replace_prefix(@select, "  SELECT ", "  SELECT #{@attention},")}
-    WHERE t.home=?2 AND t.owner=?3 AND (?4 IS NULL OR t.project_id=?4) AND t.archived=?5
+    SELECT #{attention},#{@columns} FROM coding_tasks t #{by(part)} #{@joined}
+    WHERE #{among(part)} AND (?4 IS NULL OR t.project_id=?4)
       AND (?6 IS NULL OR instr(lower(t.title),lower(?6))>0)
-      AND (?7 IS NULL OR (?7='ungrouped' AND t.project_id IS NULL) OR (?7='pinned' AND t.pinned=1) OR (?7='attention' AND v.status='needs_input') OR
-        (?7='active' AND ((h.holder='external' AND (h.quiet=0 OR h.vendor='codex')) OR v.status IN ('reserved','dispatching','running','needs_input','stopping'))))
-      AND (?9 IS NULL OR (#{@attention},-t.pinned,-t.updated_at,t.task_id)>(?9,?10,?11,?12))
-    ORDER BY #{@attention},t.pinned DESC,t.updated_at DESC,t.task_id
-    LIMIT ?8
+      AND (?7 IS NULL OR ?7='attention' OR (?7='ungrouped' AND t.project_id IS NULL) OR (?7='pinned' AND t.pinned=1) OR
+        (?7='active' AND (v.status IN ('reserved','dispatching','running','needs_input','stopping') OR #{working()})))
+      AND (?9 IS NULL OR (-t.pinned,-t.updated_at,t.task_id)>(-?9,-?10,?11))
+    ORDER BY t.pinned DESC,t.updated_at DESC,t.task_id LIMIT ?8
     """
 
     archived = if query[:archived], do: 1, else: 0
-    [attention, pinned, updated, id] = after_place || [nil, nil, nil, nil]
+    asked = [query[:project_id], archived, query[:search], query[:filter], most]
+    DB.query_all(conn, sql, [now, scope.home, scope.owner] ++ asked ++ place)
+  end
 
-    DB.query_all(conn, sql, [
-      now,
-      scope.home,
-      scope.owner,
-      query[:project_id],
-      archived,
-      query[:search],
-      query[:filter],
-      limit + 1,
-      attention,
-      pinned && -pinned,
-      updated && -updated,
-      id
-    ])
+  # `INDEXED BY` holds each part to its index: without it the read fails instead
+  # of walking every session. The few that wait are found by the turns that run,
+  # and `+` keeps SQLite from walking the list for them.
+  defp by(:waiting), do: ""
+  defp by(_part), do: "INDEXED BY coding_listed"
+
+  defp among(:waiting) do
+    """
+    v.status='needs_input' AND +t.home=?2 AND +t.owner=?3 AND +t.archived=?5 AND t.task_id IN (
+      SELECT w.task_id FROM coding_turns w INDEXED BY coding_live WHERE w.ended_at IS NULL AND w.intent!='external')
+    """
+  end
+
+  defp among(:pinned), do: listed(1)
+  defp among(:rest), do: listed(0)
+
+  # From the place on.
+  defp listed(pinned) do
+    """
+    v.status IS NOT 'needs_input' AND t.home=?2 AND t.owner=?3 AND t.archived=?5 AND t.pinned=#{pinned}
+      AND t.updated_at<=COALESCE(?10,#{@latest_time})
+    """
   end
 
   # A list place is the last row's sort key, sealed to the filters.
@@ -480,10 +523,10 @@ defmodule FermixCore.Coding.Store.Pages do
     )
     |> place(folder, cwd)
     # The store's own word decides the actions and the state above; the
-    # apps read `activity` and `last_result`, never it, and read a quiet
-    # hold from `activity` and `allowed_actions`. The vendor's own word for
-    # where a session came from stays on its helpers' rows.
-    |> Map.drop([:status, :source, :quiet, :fenced])
+    # apps read `activity` and `last_result`, never it, and read the kind of
+    # a hold from `restriction` and `allowed_actions`. The vendor's own word
+    # for where a session came from stays on its helpers' rows.
+    |> Map.drop([:status, :source, :quiet, :exclusive, :fenced])
   end
 
   # Every row names its working folder, which can be below the project
@@ -536,6 +579,7 @@ defmodule FermixCore.Coding.Store.Pages do
       data
       | configuration_pending: data.configuration_pending == 1,
         quiet: data.quiet == 1,
+        exclusive: data.exclusive == 1,
         fenced: data.fenced == 1,
         git: GitState.read(data.git)
     }
@@ -576,21 +620,24 @@ defmodule FermixCore.Coding.Store.Pages do
       do: Map.fetch!(@turn_activity, status)
 
   def activity(row) when is_map(row) do
-    if elsewhere?(row) or row[:written] == true, do: "open_elsewhere", else: "idle"
+    if hold(row) == :external_writer or row[:written] == true,
+      do: "open_elsewhere",
+      else: "idle"
   end
 
   @doc """
-  Whether another app keeps the session from Fermix now: it works in it, or it
-  is a Codex session that app has open, which Codex lets no one else write to. A
-  Claude session another app holds quietly takes a turn from Fermix
-  (`Executor.ClaudeHost.live/1` decides which).
+  Why another app's hold keeps a turn of Fermix's out of the session:
+  `external_writer` while that app works in it, `held_elsewhere` while it has
+  the session open at its prompt and lets no one else write, nil where neither
+  is so. Whether an app's hold is of that kind is for whoever reads it to say
+  (`Store.Inventory.holders/5`).
   """
-  @spec elsewhere?(map()) :: boolean()
-  def elsewhere?(%{holder: "external", quiet: false}), do: true
-  def elsewhere?(%{holder: "external", agent: "codex"}), do: true
+  @spec hold(map()) :: :external_writer | :held_elsewhere | nil
+  def hold(%{holder: "external", quiet: false}), do: :external_writer
+  def hold(%{holder: "external", exclusive: true}), do: :held_elsewhere
 
-  def elsewhere?(%{holder: holder, quiet: quiet}) when is_binary(holder) and is_boolean(quiet),
-    do: false
+  def hold(%{holder: h, quiet: q, exclusive: e})
+      when is_binary(h) and is_boolean(q) and is_boolean(e), do: nil
 
   @doc "When the earliest minute of another app's writes open at `now` ends, nil when none is open."
   @spec writes(term(), integer()) :: {:ok, integer() | nil} | {:error, term()}
@@ -655,7 +702,7 @@ defmodule FermixCore.Coding.Store.Pages do
   @spec settle(term(), integer()) :: {:ok, [map()]} | {:error, term()}
   def settle(conn, now) when is_integer(now) do
     sql = """
-    UPDATE coding_tasks SET revision=revision+1,
+    UPDATE coding_tasks SET revision=revision,
       updated_at=(SELECT observed_at FROM coding_threads WHERE thread_id=coding_tasks.primary_thread)
     WHERE task_id IN (
       SELECT t.task_id FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
@@ -731,7 +778,7 @@ defmodule FermixCore.Coding.Store.Pages do
   @spec lapse(term(), integer(), integer()) :: {:ok, [map()]} | {:error, term()}
   def lapse(conn, since, now) when is_integer(since) and is_integer(now) do
     sql = """
-    UPDATE coding_tasks SET revision=revision+1,updated_at=MAX(updated_at,COALESCE((SELECT observed_at
+    UPDATE coding_tasks SET revision=revision,updated_at=MAX(updated_at,COALESCE((SELECT observed_at
       FROM coding_threads h WHERE thread_id=coding_tasks.primary_thread AND NOT (#{@busy})),0)) WHERE task_id IN (
       SELECT t.task_id #{@lately} WHERE #{@lapsed}
         AND #{@at_rest})
@@ -778,13 +825,14 @@ defmodule FermixCore.Coding.Store.Pages do
   defp actions(%{configuration_pending: true}, _),
     do: {"vendor_config_changed", ~w(open history configuration)}
 
-  # A session another app works in takes no turn. A Claude session one holds at
-  # its prompt does; a Codex session does not, and has no turn there to follow.
+  # A session another app works in takes no turn, and neither does one it has
+  # open at its prompt where it lets no one else write (`hold/1`). That one has
+  # no turn there to follow, and Code's own list still changes it.
   defp actions(%{holder: "external", quiet: false}, _),
     do: {"external_writer", ~w(open history notify fork)}
 
-  defp actions(%{holder: "external", agent: "codex"}, _),
-    do: {"external_writer", ~w(open history fork)}
+  defp actions(%{holder: "external", exclusive: true}, _),
+    do: {"held_elsewhere", ~w(open history fork update forget)}
 
   defp actions(_, 0), do: {"missing_native_session", ~w(open update forget)}
 

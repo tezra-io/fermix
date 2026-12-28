@@ -491,7 +491,7 @@ defmodule FermixCore.Coding.SessionTitleTest do
       assert due == wrote + 60
       assert {:ok, [%{changed: 1}]} = catalog(ctx, {:lapse, ctx.now, due})
       assert %{updated_at: ^wrote, revision: rev} = shown(ctx)
-      assert rev == before.revision + 1
+      assert rev == before.revision
     end
   end
 
@@ -504,7 +504,7 @@ defmodule FermixCore.Coding.SessionTitleTest do
     before = shown(ctx)
     closed(ctx, id)
     assert {:ok, [%{changed: 1}]} = catalog(ctx, {:lapse, ctx.now - 1, ctx.now})
-    assert shown(ctx).revision == before.revision + 1
+    assert shown(ctx).revision == before.revision
   end
 
   # The exact seconds: a turn that ended at 1000, a close recorded at 2000

@@ -178,7 +178,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 80
+    assert length(replies) == 82
 
     for frame <- replies do
       case frame do
@@ -239,18 +239,40 @@ defmodule FermixCore.Coding.WireContractTest do
   end
 
   # The engine offers no turn where another app keeps the session, and a watch
-  # only where that app is at work (`Store.Pages`): an app tells the two by it.
+  # only where that app is at work (`Store.Pages.hold/1`): an app tells the two
+  # by the word for each.
   test "every example of a session another app keeps offers what the engine does" do
     kept =
       for file <- ["coding_replies.jsonl", "coding_grant.jsonl"],
           frame <- frames(file),
           result = frame["result"] || frame,
           row <- result["rows"] || [result],
-          row["restriction"] == "external_writer",
+          row["restriction"] in ~w(external_writer held_elsewhere),
           uniq: true,
-          do: row["allowed_actions"]
+          do: {row["activity"], row["restriction"], row["allowed_actions"]}
 
-    assert Enum.sort(kept) == [~w(open history fork), ~w(open history notify fork)]
+    assert Enum.sort(kept) == [
+             {"idle", "held_elsewhere", ~w(open history fork update forget)},
+             {"open_elsewhere", "external_writer", ~w(open history notify fork)}
+           ]
+  end
+
+  # An app that lets go of a session raises its revision, and the end of the
+  # minute after another app's last write does not (`Store.Pages.lapse/3`), so
+  # an app reads its open session again by more than the revision.
+  test "the example rows show a session let go, and a minute that ended, at the engine's revisions" do
+    rows =
+      for %{"type" => "coding_rows", "rows" => rows} <- frames("coding_replies.jsonl"),
+          row <- rows,
+          do: {row["task_id"], row["revision"], row["activity"], row["restriction"]}
+
+    assert [{"task_05", held, "idle", "held_elsewhere"}, {"task_05", free, "idle", nil}] =
+             Enum.filter(rows, &(elem(&1, 0) == "task_05"))
+
+    assert free == held + 1
+
+    assert [{"task_07", kept, "open_elsewhere", nil}, {"task_07", kept, "idle", nil}] =
+             Enum.filter(rows, &(elem(&1, 0) == "task_07"))
   end
 
   # The apps read the example exchanges as what the engine sends, so every

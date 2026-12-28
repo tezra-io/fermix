@@ -18,6 +18,7 @@ defmodule FermixCore.Coding.Executor.Execution do
   alias FermixCore.Coding.Executor.Title
   alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.Pages
   alias FermixCore.Coding.Store.Segments
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig
@@ -146,7 +147,7 @@ defmodule FermixCore.Coding.Executor.Execution do
   defp target(s, %{"intent" => "continue", "task_id" => id} = req) do
     with {:ok, task} <- catalog(s, {:open, s, id}) do
       cond do
-        held?(task, req) -> {:error, :external_writer}
+        word = held(task, req) -> {:error, word}
         task.holder == "managed" -> {:error, :turn_active}
         is_nil(task.native_id) -> {:error, :missing_native_session}
         true -> {:ok, task}
@@ -169,12 +170,12 @@ defmodule FermixCore.Coding.Executor.Execution do
 
   defp target(_s, _), do: {:error, :unsupported_operation}
 
-  # Where another app is at work, no turn goes in. One that has the session
-  # open and rests takes the owner's Send beside it, or is Codex, which refuses
-  # a second writer itself, so the Send is let try. A message waits for as long
-  # as another app has the session open: its owner may type there at any time.
-  defp held?(task, %{"type" => "session_message"}), do: task.holder == "external"
-  defp held?(task, _req), do: task.holder == "external" and not task.quiet
+  # Where another app is at work, or has the session open and lets no one else
+  # write, no turn goes in; any other that rests takes the owner's Send beside
+  # it. A message waits for as long as another app has the session open: its
+  # owner may type there at any time.
+  defp held(%{holder: "external"}, %{"type" => "session_message"}), do: :external_writer
+  defp held(task, _req), do: Pages.hold(task)
 
   @doc "The title of a session whose prompt had nothing to show, which stands in for a name."
   @spec untitled() :: String.t()

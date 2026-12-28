@@ -282,7 +282,7 @@ defmodule FermixCoding.CodexTest do
       "error" => %{"code" => -32_600, "message" => "thread thread-A already has an active writer"}
     }
 
-    assert {:ok, %{stage: :done}, [{:event, %{"code" => "external_writer"}}]} =
+    assert {:ok, %{stage: :done}, [{:event, %{"code" => "held_elsewhere"}}]} =
              Codex.native(s, frame)
 
     changed = put_in(frame, ["error", "message"], "thread thread-B already has an active writer")
