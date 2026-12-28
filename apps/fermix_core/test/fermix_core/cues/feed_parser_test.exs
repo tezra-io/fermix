@@ -266,7 +266,7 @@ defmodule FermixCore.Cues.FeedParserTest do
     test "XML past 32 MiB and JSON past 4 MiB are past the read limit, refused before parsing" do
       {:ok, reader} = FeedParser.reader("application/rss+xml")
       {:ok, reader} = FeedParser.read(reader, ~s(<rss version="2.0"><channel>))
-      blank = String.duplicate(" ", 32 * 1024 * 1024)
+      blank = " " |> String.duplicate(65_536) |> String.duplicate(32 * 16)
       assert FeedParser.read(reader, blank) == {:error, :read_limit}
 
       json = "{" <> binary_part(blank, 0, 4 * 1024 * 1024)

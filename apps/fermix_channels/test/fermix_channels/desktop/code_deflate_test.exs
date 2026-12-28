@@ -105,8 +105,8 @@ defmodule FermixChannels.Desktop.CodeDeflateTest do
 
   test "a line that cannot be unpacked ends its channel, which says why", ctx do
     asked = %{"channel" => 2, "scope" => "code", "deflate" => true}
-    # 64 MiB of nothing in 64 KiB, which is one frame.
-    bomb = :zlib.zip(:binary.copy(<<0>>, 63 * 1_048_576))
+    # 63 MiB of nothing in 64 KiB, which is one frame.
+    bomb = :zlib.zip(:binary.copy(:binary.copy(<<0>>, 65_536), 63 * 16))
 
     for {open, bytes, sentence} <- [
           {asked, bomb, @too_long},

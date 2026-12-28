@@ -80,7 +80,7 @@ defmodule FermixCore.Plugins.Dist.ArchiveTest do
 
     test "rejects an archive whose declared uncompressed total exceeds the cap", %{tmp: tmp} do
       # Two members that compress tiny (zeros) but declare ~60 MB each = 120 MB > 100 MB cap.
-      big = :binary.copy(<<0>>, 60 * 1024 * 1024)
+      big = :binary.copy(:binary.copy(<<0>>, 65_536), 60 * 16)
       path = tarball(tmp, "bomb.tar.gz", [{~c"a.bin", big}, {~c"b.bin", big}])
       dest = Path.join(tmp, "out")
       assert {:error, {:archive_too_large, total}} = Archive.extract(path, dest)

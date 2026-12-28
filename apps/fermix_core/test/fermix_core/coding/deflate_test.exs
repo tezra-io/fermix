@@ -65,7 +65,7 @@ defmodule FermixCore.Coding.DeflateTest do
   # 256 MiB in a quarter of a mebibyte: unpacking stops within a step of the
   # bound, so nothing near the whole is ever held.
   test "unpacking stops at the bound, not after" do
-    bomb = packed(:binary.copy(<<0>>, 256 * @bound))
+    bomb = packed(:binary.copy(:binary.copy(<<0>>, 65_536), 4_096))
     assert byte_size(bomb) < @bound
     assert {:error, {:unpacks_past, @bound, held}} = unpack(bomb)
     assert held <= @bound + @step
