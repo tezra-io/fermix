@@ -86,10 +86,11 @@ defmodule FermixCore.Management.McpServersTest do
     def list_tools(source_id, server), do: FakeTree.list_tools(source_id, server)
   end
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     home = SafeRm.make_tmp_dir!("management-mcp-servers")
     previous_home = System.get_env("FERMIX_HOME")
-    previous_env = Application.get_all_env(:fermix_core)
 
     SecretWriterStub.reset()
     Application.put_env(:fermix_core, :secret_writer, SecretWriterStub)
@@ -105,7 +106,6 @@ defmodule FermixCore.Management.McpServersTest do
     start_supervised!({DraftValues, name: :mcp_servers_test_drafts})
 
     on_exit(fn ->
-      restore_core_env(previous_env)
       SecretWriterStub.reset()
       restore_home(previous_home)
       SafeRm.rm_rf!(home)
@@ -962,15 +962,6 @@ defmodule FermixCore.Management.McpServersTest do
     else
       {:ok, view}
     end
-  end
-
-  defp restore_core_env(previous) do
-    for {key, _value} <- Application.get_all_env(:fermix_core),
-        not Keyword.has_key?(previous, key) do
-      Application.delete_env(:fermix_core, key)
-    end
-
-    Enum.each(previous, fn {key, value} -> Application.put_env(:fermix_core, key, value) end)
   end
 
   defp restore_home(nil), do: System.delete_env("FERMIX_HOME")

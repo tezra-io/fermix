@@ -19,16 +19,16 @@ defmodule FermixCore.Management.SettingsTracesTest do
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.SecretWriterStub
 
-  @apps [:fermix_core, :fermix_channels, :fermix_web]
   @footer "Off, Fermix keeps 14 days of traces and at most 1 GiB. " <>
             "On, it removes none, and they grow until you delete them."
   @server_footer @footer <>
                    " On this server that includes the text of prompts and replies, " <>
                    "which otherwise goes after about a day."
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     home = System.get_env("FERMIX_HOME")
-    envs = Map.new(@apps, &{&1, Application.get_all_env(&1)})
 
     Application.put_env(:fermix_core, :secret_writer, SecretWriterStub)
     tmp = SafeRm.make_tmp_dir!("management_settings_traces")
@@ -36,7 +36,6 @@ defmodule FermixCore.Management.SettingsTracesTest do
     :ok = RestartState.record_persisted_baseline()
 
     on_exit(fn ->
-      Enum.each(envs, fn {app, env} -> restore(app, env) end)
       if home, do: System.put_env("FERMIX_HOME", home), else: System.delete_env("FERMIX_HOME")
       SafeRm.rm_rf!(tmp)
       :ok = RestartState.record_persisted_baseline()
@@ -122,13 +121,5 @@ defmodule FermixCore.Management.SettingsTracesTest do
              )
 
     refute File.exists?(Path.join(home, "config.toml"))
-  end
-
-  defp restore(app, env) do
-    for {key, _value} <- Application.get_all_env(app),
-        not Keyword.has_key?(env, key),
-        do: Application.delete_env(app, key)
-
-    Enum.each(env, fn {key, value} -> Application.put_env(app, key, value) end)
   end
 end

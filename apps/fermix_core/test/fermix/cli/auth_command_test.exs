@@ -7,12 +7,12 @@ defmodule Fermix.CLI.AuthCommandTest do
   alias FermixCore.Auth.Store
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.Wizard
-  alias FermixTestSupport.AppSettings
   alias FermixTestSupport.FakeDaemonSocket
 
+  # A login or a logout saves the route it leaves.
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
-    # A login or a logout saves the route it leaves.
-    :ok = AppSettings.restore_on_exit()
     dir = Path.join(System.tmp_dir!(), "fermix_auth_cli_#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     prior = System.get_env("FERMIX_HOME")

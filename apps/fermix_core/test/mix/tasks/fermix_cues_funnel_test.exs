@@ -16,6 +16,8 @@ defmodule Mix.Tasks.Fermix.Cues.FunnelTest do
   @status_args ["status", "--json"]
   @funnel_status_args ["funnel", "status", "--json"]
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     home = System.get_env("FERMIX_HOME")
     writer = Application.get_env(:fermix_core, :secret_writer)

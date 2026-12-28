@@ -27,10 +27,10 @@ defmodule FermixCore.Setup.ConfigStoreTest do
   alias FermixCore.Tools.Media.Registry, as: MediaRegistry
   alias FermixCore.Tools.PlaceSearch.Config, as: PlaceSearchConfig
   alias FermixCore.Trace.RetentionConfig, as: TraceRetentionConfig
-  alias FermixTestSupport.AppSettings
+
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
 
   setup do
-    :ok = AppSettings.restore_on_exit()
     fermix_home = System.get_env("FERMIX_HOME")
     FermixTestSupport.SecretWriterStub.reset()
     Application.put_env(:fermix_core, :secret_writer, FermixTestSupport.SecretWriterStub)

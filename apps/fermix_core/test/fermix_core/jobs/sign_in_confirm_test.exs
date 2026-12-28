@@ -12,6 +12,8 @@ defmodule FermixCore.Jobs.SignInConfirmTest do
   alias FermixCore.Jobs.SignInConfirm
   alias FermixCore.Setup.ConfigStore
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   describe "asks?/1" do
     test "asks unless the jobs config turns the question off" do
       assert SignInConfirm.asks?(%{jobs_config: []})
@@ -28,9 +30,6 @@ defmodule FermixCore.Jobs.SignInConfirmTest do
 
   describe "stop_asking/1" do
     setup do
-      core = Application.get_all_env(:fermix_core)
-      channels = Application.get_all_env(:fermix_channels)
-      web = Application.get_all_env(:fermix_web)
       previous_home = System.get_env("FERMIX_HOME")
 
       FermixTestSupport.SecretWriterStub.reset()
@@ -50,9 +49,6 @@ defmodule FermixCore.Jobs.SignInConfirmTest do
           value -> System.put_env("FERMIX_HOME", value)
         end
 
-        restore(:fermix_core, core)
-        restore(:fermix_channels, channels)
-        restore(:fermix_web, web)
         FermixTestSupport.SecretWriterStub.reset()
         FermixTestSupport.SafeRm.rm_rf!(home)
       end)
@@ -79,15 +75,5 @@ defmodule FermixCore.Jobs.SignInConfirmTest do
       # Applied to what runs: the next set-up reads the setting off.
       refute SignInConfirm.asks?(%{})
     end
-  end
-
-  # Every key the save applied goes back to its value before the test, and a
-  # key it added is removed.
-  defp restore(app, previous) do
-    for {key, _value} <- Application.get_all_env(app),
-        not Keyword.has_key?(previous, key),
-        do: Application.delete_env(app, key)
-
-    Enum.each(previous, fn {key, value} -> Application.put_env(app, key, value) end)
   end
 end

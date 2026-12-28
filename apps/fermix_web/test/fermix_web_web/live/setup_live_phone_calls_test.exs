@@ -19,14 +19,14 @@ defmodule FermixWebWeb.SetupLivePhoneCallsTest do
   alias FermixTestSupport.PhoneCallGoldens
   alias FermixTestSupport.SecretWriterStub
 
-  @apps [:fermix_core, :fermix_channels, :fermix_web]
   @caller "+14155550142"
   @password "invented-trunk-password"
   @key "sk-invented-openai-key"
   @new_key "sk-another-invented-key"
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup %{conn: conn} do
-    envs = for app <- @apps, do: {app, Application.get_all_env(app)}
     fermix_home = System.get_env("FERMIX_HOME")
     tmp_home = FermixTestSupport.SafeRm.make_tmp_dir!("setup-live-phone-calls")
     System.put_env("FERMIX_HOME", tmp_home)
@@ -59,7 +59,6 @@ defmodule FermixWebWeb.SetupLivePhoneCallsTest do
     :ok = RestartState.record_persisted_baseline()
 
     on_exit(fn ->
-      Enum.each(envs, fn {app, env} -> restore_all(app, env) end)
       SecretWriterStub.reset()
 
       case fermix_home do
@@ -568,12 +567,4 @@ defmodule FermixWebWeb.SetupLivePhoneCallsTest do
 
   defp html_escape(text),
     do: text |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string()
-
-  defp restore_all(app, env) do
-    for {key, _value} <- Application.get_all_env(app),
-        not Keyword.has_key?(env, key),
-        do: Application.delete_env(app, key)
-
-    for {key, value} <- env, do: Application.put_env(app, key, value)
-  end
 end

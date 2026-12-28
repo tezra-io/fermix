@@ -45,6 +45,8 @@ defmodule FermixChannels.Gateway.CommandsTest do
     Map.put(base, :authorization, authorization)
   end
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     telegram = Application.get_env(:fermix_channels, :telegram, [])
 

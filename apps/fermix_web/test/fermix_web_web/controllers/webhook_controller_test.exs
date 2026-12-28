@@ -7,6 +7,8 @@ defmodule FermixWebWeb.WebhookControllerTest do
   @whatsapp_app_secret "test-whatsapp-secret"
   @webhook_body_limit_bytes 1_000_000
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     Application.put_env(:fermix_channels, :whatsapp,
       enabled: true,

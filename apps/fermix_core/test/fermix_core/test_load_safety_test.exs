@@ -59,7 +59,10 @@ defmodule FermixCore.TestLoadSafetyTest do
         "still registered, on its way out, when the next test looks for it",
     hand_registered_test:
       "register the test with FermixTestSupport.NamedTest.register!/1; ExUnit starts the " <>
-        "next test once this one reports, while its process may still hold the name"
+        "next test once this one reports, while its process may still hold the name",
+    settings_left_changed:
+      "put `setup {FermixTestSupport.AppSettings, :restore_on_exit}` before the module's " <>
+        "other setups; a save writes every section, and a hand-kept list misses some"
   }
 
   @rules Map.keys(@fixes)
@@ -131,6 +134,10 @@ defmodule FermixCore.TestLoadSafetyTest do
 
   test "hand_registered_test: no test registers its own process by hand", ctx do
     assert_within_budget(:hand_registered_test, ctx)
+  end
+
+  test "settings_left_changed: a test that can save settings puts all of them back", ctx do
+    assert_within_budget(:settings_left_changed, ctx)
   end
 
   # -- the ratchet ------------------------------------------------------------
@@ -221,6 +228,11 @@ defmodule FermixCore.TestLoadSafetyTest do
     String.contains?(source, "capture_io") and String.contains?(source, "async: true")
   end
 
+  defp spelled?(:settings_left_changed, source) do
+    String.contains?(source, ":secret_writer") and
+      not String.contains?(source, "setup {FermixTestSupport.AppSettings, :restore_on_exit}")
+  end
+
   defp spelled?(:hand_registered_test, source),
     do: String.contains?(source, "Process.register(self()")
 
@@ -233,6 +245,7 @@ defmodule FermixCore.TestLoadSafetyTest do
   defp ast_rule(:clock_limit, ast), do: clock_limits(ast)
   defp ast_rule(:short_assert_receive, ast), do: lines_where(ast, &short_assert_receive?/1)
   defp ast_rule(:short_wait_helper_default, ast), do: lines_where(ast, &short_wait_default?/1)
+  defp ast_rule(:settings_left_changed, ast), do: lines_where(ast, &secret_writer_put?/1)
   defp ast_rule(:unpinned_telemetry_attach, ast), do: in_async_modules(ast, &telemetry_attach?/1)
   defp ast_rule(:async_stderr_capture, ast), do: in_async_modules(ast, &stderr_capture?/1)
   defp ast_rule(:hand_started_named_agent, ast), do: hand_started_named_agents(ast)
@@ -305,6 +318,15 @@ defmodule FermixCore.TestLoadSafetyTest do
   defp indent(text), do: byte_size(text) - byte_size(String.trim_leading(text))
 
   # -- AST rules --------------------------------------------------------------
+
+  # A test that can save settings has a keychain of its own in their place, so the call
+  # that puts it there marks one.
+  defp secret_writer_put?(
+         {{:., _dot, [_module, :put_env]}, _meta, [:fermix_core, :secret_writer | _rest]}
+       ),
+       do: true
+
+  defp secret_writer_put?(_node), do: false
 
   # `now - started < limit`, spelled out or under a name. A lower bound is left out, since
   # a busy machine only adds time, and so is a comparison of two points in time.

@@ -62,6 +62,8 @@ defmodule FermixChannels.Gateway.ChannelRegistryTest do
     end)
   end
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   describe "channel_key/1" do
     test "maps remote channel strings to their config key" do
       assert ChannelRegistry.channel_key("telegram") == :telegram

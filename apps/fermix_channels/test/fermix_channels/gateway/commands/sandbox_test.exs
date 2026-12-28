@@ -29,6 +29,8 @@ defmodule FermixChannels.Gateway.Commands.SandboxTest do
 
   @bare_owner "owner-bare"
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     home = FermixTestSupport.SafeRm.make_tmp_dir!("channel-sandbox-command")
     root = Path.join(home, "project")

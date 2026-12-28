@@ -19,6 +19,8 @@ defmodule FermixCore.Management.SetupStateTest do
 
   @core_keys [:providers, :personalization, :profile, :realtime, :computer_use, :computer_history]
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     core = Map.new(@core_keys, fn key -> {key, Application.get_env(:fermix_core, key)} end)
     telegram = Application.get_env(:fermix_channels, :telegram)

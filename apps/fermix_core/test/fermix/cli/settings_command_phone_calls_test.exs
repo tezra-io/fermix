@@ -29,14 +29,14 @@ defmodule Fermix.CLI.SettingsCommandPhoneCallsTest do
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.SecretWriterStub
 
-  @apps [:fermix_core, :fermix_channels]
   @key "sk-invented-openai-key"
   @new_key "sk-another-invented-key"
   @held "fermix settings secret set: A phone call is in progress and uses this key. Ask " <>
           "Fermix to stop the call, or let it end, then change the key.\n"
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
-    envs = for app <- @apps, do: {app, Application.get_all_env(app)}
     fermix_home = System.get_env("FERMIX_HOME")
     home = SafeRm.make_tmp_dir!("settings_command_phone_calls")
 
@@ -50,7 +50,6 @@ defmodule Fermix.CLI.SettingsCommandPhoneCallsTest do
     :ok = RestartState.record_persisted_baseline()
 
     on_exit(fn ->
-      Enum.each(envs, fn {app, env} -> restore_all(app, env) end)
       SecretWriterStub.reset()
 
       case fermix_home do
@@ -280,13 +279,5 @@ defmodule Fermix.CLI.SettingsCommandPhoneCallsTest do
   defp contents(device) do
     {:ok, {_input, output}} = StringIO.close(device)
     output
-  end
-
-  defp restore_all(app, env) do
-    for {key, _value} <- Application.get_all_env(app),
-        not Keyword.has_key?(env, key),
-        do: Application.delete_env(app, key)
-
-    for {key, value} <- env, do: Application.put_env(app, key, value)
   end
 end

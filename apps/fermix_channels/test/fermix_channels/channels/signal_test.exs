@@ -103,6 +103,8 @@ defmodule FermixChannels.Channels.SignalTest do
     defp reply(_index, _fail_at), do: :ok
   end
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     Application.put_env(:fermix_channels, :signal,
       enabled: true,

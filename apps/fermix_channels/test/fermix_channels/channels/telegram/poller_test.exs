@@ -11,6 +11,8 @@ defmodule FermixChannels.Channels.Telegram.PollerTest do
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.SafeRm
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     Req.Test.set_req_test_to_shared()
     put_bot_token("123456789:test-bot-token")

@@ -13,6 +13,8 @@ defmodule FermixCore.Sandbox.ExternalEnvTest do
   alias FermixCore.Setup.SecretWriter
   alias FermixTestSupport.SecretWriterStub
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   # The predicate reads the active writer and profile, so both are established
   # here rather than inherited from whatever an earlier module left behind.
   setup do

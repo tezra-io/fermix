@@ -47,6 +47,8 @@ defmodule FermixCore.Capabilities.MCP.StdioTransportTest do
   # every process. None is the daemon's.
   @launcher_env ~w(BINDIR EMU PROGNAME ROOTDIR PWD SHLVL __CF_USER_TEXT_ENCODING)
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     core =
       Map.new([:secret_writer, :profile, :sandbox], &{&1, Application.get_env(:fermix_core, &1)})

@@ -48,6 +48,8 @@ defmodule FermixCore.Management.PluginsTest do
   # vendored binary and `mix test` cannot spawn an MCP child.
   @runtime_target "fermix-test-target"
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     home = System.get_env("FERMIX_HOME")
     plugins = Application.get_env(:fermix_core, :plugins)

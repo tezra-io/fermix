@@ -32,6 +32,8 @@ defmodule FermixChannels.Channels.Discord.GatewayTest do
     end
   end
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     Req.Test.set_req_test_to_shared()
 

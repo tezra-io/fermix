@@ -64,6 +64,8 @@ defmodule FermixCore.Capabilities.MCP.OperatorRemoteTest do
   @supervisor Restarter.supervisor()
   @opts Restarter.opts()
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     home = System.get_env("FERMIX_HOME")
 

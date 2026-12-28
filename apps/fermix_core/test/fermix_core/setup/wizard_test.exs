@@ -50,6 +50,8 @@ defmodule FermixCore.Setup.WizardTest do
   # saved in its place. Every test starts from the empty home's own.
   @machine_sections [:computer_use, :computer_history, :computer, :harness, :browser]
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     machine_sections =
       Enum.map(@machine_sections, &{&1, Application.fetch_env(:fermix_core, &1)})

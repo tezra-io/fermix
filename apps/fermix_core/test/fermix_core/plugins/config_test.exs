@@ -76,6 +76,8 @@ defmodule FermixCore.Plugins.ConfigTest do
     def command_source(key, opts \\ []), do: SecretWriterStub.command_source(key, opts)
   end
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     home = FermixTestSupport.SafeRm.make_tmp_dir!("plugin-config")
     old_home = System.get_env("FERMIX_HOME")

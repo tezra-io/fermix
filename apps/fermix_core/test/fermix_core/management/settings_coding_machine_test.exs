@@ -19,11 +19,10 @@ defmodule FermixCore.Management.SettingsCodingMachineTest do
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.SecretWriterStub
 
-  @apps [:fermix_core, :fermix_channels, :fermix_web]
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
 
   setup do
     previous_home = System.get_env("FERMIX_HOME")
-    previous_env = for app <- @apps, do: {app, Application.get_all_env(app)}
     Application.put_env(:fermix_core, :secret_writer, SecretWriterStub)
     SecretWriterStub.reset()
     tmp = SafeRm.make_tmp_dir!("settings-coding-machine")
@@ -31,7 +30,6 @@ defmodule FermixCore.Management.SettingsCodingMachineTest do
     :ok = RestartState.record_persisted_baseline()
 
     on_exit(fn ->
-      Enum.each(previous_env, &restore_env/1)
       SecretWriterStub.reset()
 
       if previous_home,
@@ -204,12 +202,4 @@ defmodule FermixCore.Management.SettingsCodingMachineTest do
         :fermix_core,
         &Keyword.put(&1, :harness, harness)
       )
-
-  defp restore_env({app, entries}) do
-    for {key, _value} <- Application.get_all_env(app),
-        not Keyword.has_key?(entries, key),
-        do: Application.delete_env(app, key)
-
-    for {key, value} <- entries, do: Application.put_env(app, key, value)
-  end
 end

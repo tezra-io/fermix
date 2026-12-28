@@ -189,6 +189,8 @@ defmodule FermixWebWeb.SetupLiveTest do
     end
   end
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup %{conn: conn} do
     providers = Application.fetch_env(:fermix_core, :providers)
     personalization = Application.get_env(:fermix_core, :personalization, [])

@@ -58,6 +58,8 @@ defmodule FermixChannels.Desktop.TwoEnginesSettingsTest do
   @behind "The server runs an older Fermix than this computer. It updates on its own once " <>
             "the app for each computer that keeps your backups carries the newer one."
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup ctx do
     test = self()
     task_supervisor = start_supervised!({Task.Supervisor, []}, id: :daemon_tasks)

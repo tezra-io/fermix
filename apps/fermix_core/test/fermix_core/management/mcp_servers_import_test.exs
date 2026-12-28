@@ -99,11 +99,12 @@ defmodule FermixCore.Management.McpServersImportTest do
   env = { "FETCH_TOKEN" = "fetch-imported-secret" }
   """
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     fermix_home = SafeRm.make_tmp_dir!("mcp-import-fermix")
     import_home = SafeRm.make_tmp_dir!("mcp-import-home")
     previous_home = System.get_env("FERMIX_HOME")
-    previous_env = Application.get_all_env(:fermix_core)
 
     SecretWriterStub.reset()
     Application.put_env(:fermix_core, :secret_writer, SecretWriterStub)
@@ -130,7 +131,6 @@ defmodule FermixCore.Management.McpServersImportTest do
     start_supervised!({LoginPath, name: login_path, read: fn -> {:ok, bin} end})
 
     on_exit(fn ->
-      restore_core_env(previous_env)
       SecretWriterStub.reset()
       restore_home(previous_home)
       SafeRm.rm_rf!(fermix_home)
@@ -481,15 +481,6 @@ defmodule FermixCore.Management.McpServersImportTest do
     |> Enum.map(&Jason.decode!/1)
     |> Enum.find(&(&1["name"] == name))
     |> get_in(["response", "result"])
-  end
-
-  defp restore_core_env(previous) do
-    for {key, _value} <- Application.get_all_env(:fermix_core),
-        not Keyword.has_key?(previous, key) do
-      Application.delete_env(:fermix_core, key)
-    end
-
-    Enum.each(previous, fn {key, value} -> Application.put_env(:fermix_core, key, value) end)
   end
 
   defp restore_home(nil), do: System.delete_env("FERMIX_HOME")

@@ -25,6 +25,8 @@ defmodule FermixCore.Cues.DoorTest do
   @wait_ms 10_000
   @no_timer &__MODULE__.no_timer/2
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     cues = Application.get_env(:fermix_core, :cues)
     writer = Application.get_env(:fermix_core, :secret_writer)

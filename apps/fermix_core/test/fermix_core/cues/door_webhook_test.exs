@@ -44,6 +44,8 @@ defmodule FermixCore.Cues.DoorWebhookTest do
     end
   end
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     cues = Application.get_env(:fermix_core, :cues)
     writer = Application.get_env(:fermix_core, :secret_writer)

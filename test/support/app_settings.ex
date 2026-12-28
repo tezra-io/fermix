@@ -11,9 +11,12 @@ defmodule FermixTestSupport.AppSettings do
 
   @apps [:fermix_core, :fermix_channels, :fermix_web]
 
-  @doc "All of them, once the test is over. Call it before the test changes any."
-  @spec restore_on_exit() :: :ok
-  def restore_on_exit do
+  @doc """
+  All of them, once the test is over: `setup {FermixTestSupport.AppSettings,
+  :restore_on_exit}`, before any other `setup` of the module.
+  """
+  @spec restore_on_exit(map()) :: :ok
+  def restore_on_exit(context) when is_map(context) do
     before = for app <- @apps, do: {app, Application.get_all_env(app)}
     on_exit(fn -> Enum.each(before, &restore/1) end)
   end

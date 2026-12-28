@@ -39,6 +39,8 @@ defmodule FermixCore.Management.SettingsTerminalRequestsTest do
            "show the request too, and you can allow it once or deny it there. Turning " <>
            "this on installs a plugin in Claude Code."
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   describe "what the row says" do
     test "is off on a home that never turned it on, and what turning it on does" do
       assert {:ok, %{"rows" => [approval, row]}} = get(terminal_requests: @off)
@@ -662,8 +664,6 @@ defmodule FermixCore.Management.SettingsTerminalRequestsTest do
   # A Fermix home short enough for a socket's path, and the settings of its own.
   defp home(_ctx) do
     previous = System.get_env("FERMIX_HOME")
-    apps = [:fermix_core, :fermix_channels, :fermix_web]
-    env = for app <- apps, do: {app, Application.get_all_env(app)}
     home = Path.join(System.tmp_dir!(), "tr-#{System.unique_integer([:positive, :monotonic])}")
     SafeRm.mark!(home)
     File.mkdir_p!(home)
@@ -674,7 +674,6 @@ defmodule FermixCore.Management.SettingsTerminalRequestsTest do
     :ok = RestartState.record_persisted_baseline()
 
     on_exit(fn ->
-      Enum.each(env, &restore_env/1)
       SecretWriterStub.reset()
 
       if previous,
@@ -686,14 +685,6 @@ defmodule FermixCore.Management.SettingsTerminalRequestsTest do
     end)
 
     %{home: home}
-  end
-
-  defp restore_env({app, entries}) do
-    for {key, _value} <- Application.get_all_env(app),
-        not Keyword.has_key?(entries, key),
-        do: Application.delete_env(app, key)
-
-    for {key, value} <- entries, do: Application.put_env(app, key, value)
   end
 
   defp claude(ctx) do

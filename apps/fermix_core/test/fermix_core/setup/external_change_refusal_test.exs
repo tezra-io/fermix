@@ -15,7 +15,6 @@ defmodule FermixCore.Setup.ExternalChangeRefusalTest do
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.RestartState
   alias FermixCore.Setup.Wizard
-  alias FermixTestSupport.AppSettings
   alias FermixTestSupport.SafeRm
 
   @seed """
@@ -24,9 +23,10 @@ defmodule FermixCore.Setup.ExternalChangeRefusalTest do
   primary = true
   """
 
+  # Every write that succeeds applies all of the settings.
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
-    # Every write that succeeds applies all of the settings.
-    :ok = AppSettings.restore_on_exit()
     home = System.get_env("FERMIX_HOME")
 
     Application.put_env(:fermix_core, :secret_writer, FermixTestSupport.SecretWriterStub)

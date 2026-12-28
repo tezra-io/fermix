@@ -19,10 +19,6 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
   alias FermixCore.Setup.SettingsGeneration
   alias FermixTestSupport.SafeRm
 
-  # Every application whose environment a load or a boot writes; restored
-  # whole, so nothing this module applies reaches another.
-  @apps [:fermix_core, :fermix_channels, :fermix_web]
-
   # A home an earlier engine wrote, from an invented Mac: the home's settings
   # and the computer's own in one file.
   @old_config """
@@ -45,9 +41,10 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
   owner_user_id = "+15550100231"
   """
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     previous_home = System.get_env("FERMIX_HOME")
-    previous_env = for app <- @apps, do: {app, Application.get_all_env(app)}
 
     FermixTestSupport.SecretWriterStub.reset()
     Application.put_env(:fermix_core, :secret_writer, FermixTestSupport.SecretWriterStub)
@@ -58,7 +55,6 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
     System.put_env("FERMIX_HOME", home)
 
     on_exit(fn ->
-      Enum.each(previous_env, &restore_env/1)
       FermixTestSupport.SecretWriterStub.reset()
 
       if previous_home,
@@ -1666,13 +1662,5 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
         "written_at" => "2026-11-02T08:15:00Z"
       })
     )
-  end
-
-  defp restore_env({app, entries}) do
-    for {key, _value} <- Application.get_all_env(app),
-        not Keyword.has_key?(entries, key),
-        do: Application.delete_env(app, key)
-
-    for {key, value} <- entries, do: Application.put_env(app, key, value)
   end
 end

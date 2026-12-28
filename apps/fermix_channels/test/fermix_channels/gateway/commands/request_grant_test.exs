@@ -36,6 +36,8 @@ defmodule FermixChannels.Gateway.Commands.RequestGrantTest do
     end
   end
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     home = FermixTestSupport.SafeRm.make_tmp_dir!("channel-request-grant")
     root = Path.join(home, "project")

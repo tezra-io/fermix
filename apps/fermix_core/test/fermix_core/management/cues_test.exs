@@ -82,10 +82,11 @@ defmodule FermixCore.Management.CuesTest do
     end
   end
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     home = SafeRm.make_tmp_dir!("management-cues")
     previous_home = System.get_env("FERMIX_HOME")
-    previous_env = Application.get_all_env(:fermix_core)
 
     SecretWriterStub.reset()
     Application.put_env(:fermix_core, :secret_writer, SecretWriterStub)
@@ -96,7 +97,6 @@ defmodule FermixCore.Management.CuesTest do
     :ok = RestartState.record_persisted_baseline()
 
     on_exit(fn ->
-      restore_core_env(previous_env)
       SecretWriterStub.reset()
       restore_home(previous_home)
       SafeRm.rm_rf!(home)
@@ -114,15 +114,6 @@ defmodule FermixCore.Management.CuesTest do
     ]
 
     %{home: home, opts: opts, repo: repo, conn: conn}
-  end
-
-  defp restore_core_env(previous) do
-    for {key, _value} <- Application.get_all_env(:fermix_core),
-        not Keyword.has_key?(previous, key) do
-      Application.delete_env(:fermix_core, key)
-    end
-
-    Enum.each(previous, fn {key, value} -> Application.put_env(:fermix_core, key, value) end)
   end
 
   defp restore_home(nil), do: System.delete_env("FERMIX_HOME")

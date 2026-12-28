@@ -40,6 +40,8 @@ defmodule FermixCore.Management.SecretsTest do
     :oauth
   ]
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     home = System.get_env("FERMIX_HOME")
     core = Map.new(@core_keys, fn key -> {key, Application.get_env(:fermix_core, key)} end)

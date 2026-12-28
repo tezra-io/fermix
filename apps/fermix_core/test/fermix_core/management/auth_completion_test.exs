@@ -15,6 +15,8 @@ defmodule FermixCore.Management.AuthCompletionTest do
 
   @env_keys [:providers, :agent, :personalization, :routing, :secret_writer]
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup context do
     previous_home = System.get_env("FERMIX_HOME")
     previous_env = Map.new(@env_keys, &{&1, Application.get_env(:fermix_core, &1)})

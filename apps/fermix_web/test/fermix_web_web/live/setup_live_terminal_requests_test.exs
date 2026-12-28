@@ -21,7 +21,6 @@ defmodule FermixWebWeb.SetupLiveTerminalRequestsTest do
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.SecretWriterStub
 
-  @apps [:fermix_core, :fermix_channels, :fermix_web]
   @host [macos?: true, computer?: false]
   @off %{on?: false, state: :off, failed: nil}
   @label "Show Claude Code's terminal requests in Fermix"
@@ -32,8 +31,9 @@ defmodule FermixWebWeb.SetupLiveTerminalRequestsTest do
   # The bound on what one save takes, on a busy runner.
   @saved_ms 30_000
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup %{conn: conn} do
-    envs = for app <- @apps, do: {app, Application.get_all_env(app)}
     previous = System.get_env("FERMIX_HOME")
     # Short enough for a socket's path.
     home = Path.join(System.tmp_dir!(), "wt-#{System.unique_integer([:positive, :monotonic])}")
@@ -47,7 +47,6 @@ defmodule FermixWebWeb.SetupLiveTerminalRequestsTest do
     :ok = RestartState.record_persisted_baseline()
 
     on_exit(fn ->
-      Enum.each(envs, &restore_env/1)
       SecretWriterStub.reset()
 
       if previous,
@@ -306,13 +305,5 @@ defmodule FermixWebWeb.SetupLiveTerminalRequestsTest do
   defp stored(ctx) do
     machine = File.read!(MachineFile.path(ctx.home))
     ConfigText.value(machine, "fermix_core.harness", "claude_terminal_requests")
-  end
-
-  defp restore_env({app, entries}) do
-    for {key, _value} <- Application.get_all_env(app),
-        not Keyword.has_key?(entries, key),
-        do: Application.delete_env(app, key)
-
-    for {key, value} <- entries, do: Application.put_env(app, key, value)
   end
 end

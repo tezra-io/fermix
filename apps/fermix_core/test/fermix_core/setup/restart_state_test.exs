@@ -27,6 +27,8 @@ defmodule FermixCore.Setup.RestartStateTest do
     :network
   ]
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     home = System.get_env("FERMIX_HOME")
     core = Map.new(@env_keys, fn key -> {key, Application.get_env(:fermix_core, key)} end)

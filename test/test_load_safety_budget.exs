@@ -15,6 +15,9 @@
   },
   hand_registered_test: %{},
   hand_started_named_agent: %{},
+  settings_left_changed: %{
+    "apps/fermix_channels/test/fermix_channels/home/candidate_tree_test.exs" => 1
+  },
   short_assert_receive: %{
     "apps/fermix_channels/test/fermix_channels/channels/voice_test.exs" => 8,
     "apps/fermix_channels/test/fermix_channels/companion/turns_test.exs" => 1,

@@ -18,6 +18,8 @@ defmodule Fermix.CLI.PluginsCommandTest do
   alias FermixTestSupport.FakeDaemonSocket
   alias FermixTestSupport.TreeLessSecretWriter
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     home = FermixTestSupport.SafeRm.make_tmp_dir!("plugins-command")
     old_home = System.get_env("FERMIX_HOME")

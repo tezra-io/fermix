@@ -48,6 +48,8 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
   # How long after one look the next may run that a read lets run.
   @between_looks_ms 10_000
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup_all do: %{worker: start_supervised!({WorkerManager, name: nil})}
 
   # A Fermix home as short as it can be: the socket's whole path has 103 bytes.

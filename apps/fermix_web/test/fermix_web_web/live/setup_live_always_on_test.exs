@@ -45,6 +45,8 @@ defmodule FermixWebWeb.SetupLiveAlwaysOnTest do
   @manual_code "fxenroll1.eyJ2IjoxLCJuYW1lIjoib3duLXNlcnZlciJ9"
   @back_cand "cand-7a3e1c9b5d2f4086"
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup %{conn: conn} = ctx do
     saved = %{
       core:

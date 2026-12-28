@@ -8,6 +8,8 @@ defmodule Fermix.CLI.SandboxCommandTest do
   alias FermixCore.Sandbox.OsSandbox
   alias FermixCore.Sandbox.PathPolicy
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     sandbox = Application.get_env(:fermix_core, :sandbox)
     fermix_home = System.get_env("FERMIX_HOME")

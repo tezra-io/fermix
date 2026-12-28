@@ -10,6 +10,8 @@ defmodule FermixCore.Plugins.OAuthLoginTest do
   alias FermixCore.Plugins.Auth
   alias FermixCore.Plugins.Dist.Store, as: DistStore
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     home = FermixTestSupport.SafeRm.make_tmp_dir!("plugin-oauth")
     old_home = System.get_env("FERMIX_HOME")

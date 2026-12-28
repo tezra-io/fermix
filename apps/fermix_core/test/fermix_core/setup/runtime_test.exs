@@ -10,6 +10,8 @@ defmodule FermixCore.Setup.RuntimeTest do
   alias FermixCore.Setup.Runtime
   alias FermixCore.Setup.SecretWriter
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     providers = Application.fetch_env(:fermix_core, :providers)
     # A setup run applies its home's config and saves through the wizard, and both

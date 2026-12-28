@@ -48,6 +48,8 @@ defmodule FermixCore.Capabilities.MCP.Remote.OperatorSessionTest do
     defp pop([]), do: {{:error, :no_canned_response}, []}
   end
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     writer = Application.get_env(:fermix_core, :secret_writer)
     profile = Application.get_env(:fermix_core, :profile)

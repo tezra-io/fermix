@@ -116,6 +116,8 @@ defmodule FermixCore.Plugins.RemoteSetupTest do
     def restart_server(_source_id, _spec), do: {:error, :not_started_in_this_test}
   end
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     home = FermixTestSupport.SafeRm.make_tmp_dir!("remote-setup-home")
     old_home = System.get_env("FERMIX_HOME")

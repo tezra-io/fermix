@@ -6,6 +6,8 @@ defmodule FermixCore.Cues.ConfigTest do
   alias FermixCore.Cues.Config
   alias FermixTestSupport.SecretWriterStub
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     cues = Application.get_env(:fermix_core, :cues)
     profile = Application.get_env(:fermix_core, :profile)

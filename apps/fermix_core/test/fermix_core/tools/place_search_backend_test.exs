@@ -65,6 +65,8 @@ defmodule FermixCore.Tools.PlaceSearch.BackendTest do
 
   defp no_computers, do: linked(%{})
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   describe "resolve/2" do
     # The build decides, never the helper file: the Mac app's engine carries
     # the helper, a Mac checkout builds it, and the Homebrew and Linux builds

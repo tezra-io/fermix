@@ -58,6 +58,8 @@ defmodule FermixCore.Management.SecretsMcpTest do
 
   @opts [mcp_supervisor: RecordingSupervisor]
 
+  setup {FermixTestSupport.AppSettings, :restore_on_exit}
+
   setup do
     home = System.get_env("FERMIX_HOME")
 
