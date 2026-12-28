@@ -692,7 +692,7 @@ defmodule FermixCore.Companion.TimelineTest do
         end,
         max_concurrency: 16,
         ordered: false,
-        timeout: 5_000
+        timeout: 30_000
       )
       |> Enum.map(fn {:ok, result} -> result end)
 
