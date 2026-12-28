@@ -1416,3 +1416,8 @@ that Claude Code suggests; for which requests have no such card; and for what a
 `coding_rule_preview` of one is refused with. All of it is said of the `code`
 scope's cards, which are none of the chat's approvals here, so nothing in the
 spec changed.
+
+`PROTOCOL.md` was read again for one sentence more on a question's answer: a
+reply that the owner typed goes as one string, also where the question takes
+several choices. It is said of the `code` scope's cards, so nothing in the spec
+changed.
