@@ -216,8 +216,9 @@ defmodule FermixCore.Management.Settings.Voice do
   # One key and one switch on every engine (M117): whether a call may see the
   # Mac's screen. Under a task engine the agent reads what the Mac shares at a
   # hand-off; under the Realtime engine the voice watches it when asked (M9.5).
+  # Its label names no kind of computer, since a Linux daemon publishes it too.
   defp realtime_screen_row(config, restart) do
-    Row.new("realtime_screen_share", :toggle, "Share the Mac's screen",
+    Row.new("realtime_screen_share", :toggle, "Share your screen",
       footer: screen_share_footer(config.engine),
       value: config.screen_share?,
       restart: restart

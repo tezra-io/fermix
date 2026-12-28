@@ -897,11 +897,15 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
   test "documents a Mac call's camera and screen on both task engines" do
     reference = File.read!(reference_path("voice"))
 
-    for required <- ["**Share the Mac's screen**", "one at a time", "No move changes"] do
+    for required <- ["**Share your screen**", "one at a time", "No move changes"] do
       assert reference =~ required, "the voice reference does not say #{required}"
     end
 
-    for stale <- ["this engine cannot watch the screen", "under Grok it is off"] do
+    for stale <- [
+          "this engine cannot watch the screen",
+          "under Grok it is off",
+          "Share the Mac's screen"
+        ] do
       refute reference =~ stale, "the voice reference still says #{stale}"
     end
   end

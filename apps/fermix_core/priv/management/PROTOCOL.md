@@ -1781,7 +1781,7 @@ Notes that the shapes alone do not carry:
   present only under a task engine as well, a toggle stored as
   `realtime.camera_share` and on by default: whether a call from a paired phone
   or the Mac may share a camera once the owner turns the camera on in the call
-  (M87, M117). `realtime_screen_share` ("Share the Mac's screen") is present
+  (M87, M117). `realtime_screen_share` ("Share your screen") is present
   under every engine, a toggle stored as `realtime.screen_share` and on by
   default: under a task engine whether a call from the Mac may share the
   owner's screen once they share it in the call, and under the Realtime engine

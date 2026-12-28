@@ -850,7 +850,8 @@ defmodule FermixCore.Management.SettingsTest do
     # M87 Phase 2, M117: a call from the phone or the Mac may share a camera,
     # and one from the Mac its screen, once the owner turns it on in the call.
     # Only a task engine's hand-offs carry the picture, so only a task engine
-    # publishes the switches, each on until someone turns it off.
+    # publishes the switches, each on until someone turns it off. The screen
+    # switch names no kind of computer: a Linux daemon publishes it too.
     test "each task engine publishes the camera and screen switches, on by default" do
       for engine <- ~w(openai_live xai_realtime) do
         Application.put_env(:fermix_core, :realtime, enabled: true, engine: engine)
@@ -865,7 +866,7 @@ defmodule FermixCore.Management.SettingsTest do
 
         assert %{
                  "kind" => "toggle",
-                 "label" => "Share the Mac's screen",
+                 "label" => "Share your screen",
                  "footer" => "Only while you share it in a call. No picture is kept.",
                  "value" => true,
                  "read_only" => false
@@ -916,7 +917,7 @@ defmodule FermixCore.Management.SettingsTest do
 
       assert %{
                "kind" => "toggle",
-               "label" => "Share the Mac's screen",
+               "label" => "Share your screen",
                "footer" => "Only when you ask for it in a call. It needs computer use.",
                "value" => true,
                "read_only" => false

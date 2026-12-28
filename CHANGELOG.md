@@ -56,7 +56,7 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   screen, one at a time. The voice still sees nothing: when you ask about what
   is shown, it hands the question to the Fermix agent, which reads the newest
   picture, as it does for the phone's camera. Settings > Voice has **Share a
-  camera** and a new **Share the Mac's screen** switch, both on by default; the
+  camera** and a new **Share your screen** switch, both on by default; the
   screen switch shows under every model, Realtime's included, where it lets
   the voice watch the screen when asked. Screen sharing is no longer turned off
   when the voice model moves to Grok (a home that moved to Grok before this
