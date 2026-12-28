@@ -145,16 +145,16 @@ defmodule FermixCore.Coding.ConfigChecksTest do
 
   # The owner's "Always allow", in a turn of Fermix's or on a request of a session
   # in a terminal, kept before Claude Code hears of it, and how many checks keep it.
-  defp always(ctx, place \\ %{}, destination \\ "localSettings") do
+  defp always(ctx, place \\ %{}, destination \\ "localSettings", words \\ "make check") do
     update = %{
       "type" => "addRules",
       "behavior" => "allow",
       "destination" => destination,
-      "rules" => [%{"toolName" => "Bash", "ruleContent" => "make check"}]
+      "rules" => [%{"toolName" => "Bash", "ruleContent" => words}]
     }
 
     place = Map.merge(%{root: ctx.root, cwd: ctx.root}, place)
-    ConfigReview.keep_rule(ctx.store, place, update, @rule)
+    ConfigReview.keep_rule(ctx.store, place, update, "Bash(#{words})")
   end
 
   # The settings file as Claude Code then writes it.
@@ -380,6 +380,17 @@ defmodule FermixCore.Coding.ConfigChecksTest do
 
       for r <- [ctx.confirmed, ctx.beside],
           do: assert(%{"confirmed" => [%{"holds" => "sha256:not-yet"}]} = check_of(ctx, r))
+    end
+
+    # A request of a terminal's session, or of one in a linked worktree, has nobody
+    # look at the folder between two answers.
+    test "is known on top of one allowed just before it", ctx do
+      assert {:ok, 2} = always(ctx)
+      save(ctx, [@rule])
+      assert {:ok, 2} = always(ctx, %{}, "localSettings", "make docs")
+      save(ctx, [@rule, "Bash(make docs)"])
+      assert goes_on?(ctx, ctx.beside)
+      assert :ok = launch(ctx)
     end
 
     # What a rule is saved on top of may be a change nobody reviewed.

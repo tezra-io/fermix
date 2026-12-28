@@ -108,7 +108,10 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
     # shares where the session started.
     dirs = %{personal: Folders.main_checkout(root) || root, shared: cwd}
 
+    # The rule allowed before this one is taken in first: the checks then hold the
+    # file this one is saved on top of.
     with {:ok, dir, rule} <- VendorConfig.saved_rule(update, match, dirs),
+         :ok <- settle(store, dir),
          {:ok, kept} <- command(%{store: store}, {:confirm, dir, rule}) do
       {:ok, kept}
     else
