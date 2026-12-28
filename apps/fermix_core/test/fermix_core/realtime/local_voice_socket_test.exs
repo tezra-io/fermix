@@ -18,6 +18,8 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
   @calls_in_a_row 101
   @still <<0xFF, 0xD8, 0xFF, 0xE0, "a shared screen">>
   @calls_bound_ms 2_500
+  # A call ended at a 200 ms send bound, with room for a busy runner.
+  @call_end_bound_ms 10_000
 
   # A provider socket that takes `session.start` and never answers: enough for a
   # real Live session to hold its call open, and to claim it.
@@ -913,6 +915,34 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
     assert_receive {:DOWN, ^session_ref, :process, ^session, :normal}
   end
 
+  # A client that reads nothing while its call writes to it: the handler's write
+  # waits out the send bound, fails, and the handler ends the call, instead of
+  # blocking in that write for good with its reads stopped and the session open.
+  test "a client that stops reading ends its call at the send bound" do
+    %{socket: socket, socket_path: socket_path} =
+      start_unlinked_session_socket(send_timeout_ms: 200)
+
+    {:ok, conn} = connect(socket_path)
+    :ok = handshake(conn)
+    :ok = :gen_tcp.send(conn, ~s({"type":"call_start"}\n))
+    assert_receive {:session_started, session, opts}
+    handler = Keyword.fetch!(opts, :companion)
+    assert {:ok, _listening} = recv_line(conn)
+    session_ref = WatchedProcess.monitor!(session)
+    # Far past any socket buffer, and the client reads none of it.
+    caption = %{type: "caption", speaker: "assistant", delta: String.duplicate("a", 64_000)}
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        for _ <- 1..100, do: send(handler, {:realtime, caption})
+        assert_receive {:DOWN, ^session_ref, :process, ^session, :normal}, @call_end_bound_ms
+        wait_until(fn -> LocalVoiceSocket.active_clients(socket) == {:ok, 0} end)
+      end)
+
+    assert log =~ "its client read nothing for the send bound"
+    :gen_tcp.close(conn)
+  end
+
   test "a v1 companion on a Live-configured daemon is refused before any session starts", %{
     socket_path: socket_path
   } do
@@ -1348,7 +1378,7 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
   # not start_link), matching production where the DynamicSupervisor owns the
   # session. A link would let a kill on one side cascade to the other and mask
   # the very monitor/teardown paths these tests exercise.
-  defp start_unlinked_session_socket do
+  defp start_unlinked_session_socket(extra_opts \\ []) do
     socket_path =
       Path.join(
         System.tmp_dir!(),
@@ -1368,12 +1398,14 @@ defmodule FermixCore.Realtime.LocalVoiceSocketTest do
 
     {:ok, socket} =
       LocalVoiceSocket.start_link(
-        socket_path: socket_path,
-        task_supervisor: task_sup,
-        session_guard: start_guard!(task_sup),
-        session_starter: session_starter,
-        session_module: FakeSession,
-        name: :"rt_down_socket_#{System.unique_integer([:positive])}"
+        [
+          socket_path: socket_path,
+          task_supervisor: task_sup,
+          session_guard: start_guard!(task_sup),
+          session_starter: session_starter,
+          session_module: FakeSession,
+          name: :"rt_down_socket_#{System.unique_integer([:positive])}"
+        ] ++ extra_opts
       )
 
     on_exit(fn ->

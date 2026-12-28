@@ -21,6 +21,10 @@ coordination point across the two independently-released repos.
   bound, even with every `/` of its base64 escaped as `\/`.
 - **Direction:** *client events* flow pet → daemon; *server events* flow
   daemon → pet.
+- **Reading:** the daemon writes as the call runs, the voice's audio in real
+  time, and waits on no client. A client reads each frame as it arrives: one
+  that reads nothing for 10 seconds is gone, and the daemon closes the
+  connection, which ends its call, with no `error` frame.
 
 ## Versioning
 
