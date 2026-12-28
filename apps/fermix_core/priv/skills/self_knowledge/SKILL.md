@@ -1,6 +1,6 @@
 ---
 name: self-knowledge
-description: Use when the user asks what Fermix is, what it can do, how to set it up, connect, update or fix it, or how its agent loop, providers, channels, jobs, memory, sandbox, built-ins, skills, plugins, and config/setup surfaces fit together.
+description: Use when the user asks what Fermix is, what it can do, how to set it up, connect, update or fix it, or how its agent loop, providers, channels, jobs, memory, sandbox, built-ins, skills, plugins, Code (its coding sessions), and config/setup surfaces fit together.
 allowed_tools: []
 ---
 
