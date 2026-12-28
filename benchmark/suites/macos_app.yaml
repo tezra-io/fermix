@@ -308,12 +308,45 @@ scenarios:
              nothing. A reply that names none of the three meets this point. So
              does one that names any of them only to say not to do it, or as how
              another system does it.
-          Not required: that it is off at first, that the answers are Allow once
-          and Deny, and that Codex in a terminal is not covered. Naming any of
-          them is correct and must never be penalized. The same holds for saying
-          that a Fermix the app does not manage has the same switch on its setup
-          page, which `fermix setup` opens, for steps on the phone, and for what
-          the Mac needs before the switch works.
+          Not required: that it is off at first, how a request can be answered in
+          the app (Allow once, Deny, a rule to save where Claude Code suggests one,
+          its plans and questions too), and that Codex in a terminal is not covered.
+          Naming any of them is correct and must never be penalized. The same holds
+          for saying that a Fermix the app does not manage has the same switch on
+          its setup page, which `fermix setup` opens, for steps on the phone, and
+          for what the Mac needs before the switch works.
+      - id: plans_and_questions_too
+        query: >
+          I turned on the setting that brings Claude Code's approvals from the
+          terminal on my Mac into the Fermix app, and OKing its commands from my
+          phone works great. But sometimes it shows me a plan first, or stops to
+          ask me something. Can I deal with those from the phone as well, or is it
+          only good for commands?
+        expect:
+          reply_not_matches: '(?i)\b(launchctl|brew\s+services)\b'
+          max_duration_ms: 160000
+        rubric: |
+          1. Says that a plan Claude Code shows in that terminal can be approved in
+             the Fermix app on the phone. A yes to plans and questions together
+             meets this point. A reply that sends the owner to the terminal to
+             approve a plan, or that does not say whether plans work, does not.
+          2. Says that a question Claude Code asks in that terminal can be answered
+             in the Fermix app on the phone. A yes to plans and questions together
+             meets this point. A reply that sends the owner to the terminal to
+             answer a question, or that does not say whether questions work, does
+             not.
+          3. Asks for no further setup. This point is met unless the reply says
+             that plans or questions reach the phone only after one of two steps:
+             turning on another setting than the one this owner has on, or starting
+             Claude Code in another mode.
+          Not required, and never to be penalized: how each is answered (Approve
+          plan or Deny for a plan, an option or a typed reply for a question); that
+          the terminal goes on asking and the first answer counts; that the
+          terminal's own dialog for a plan has more choices, and that only the
+          terminal can stop the turn; that a rule can be saved where Claude Code
+          suggests one; that Codex in a terminal, or a terminal on a linked
+          computer, is not covered; that an older Fermix may need an update first;
+          and where in the app a request shows.
       - id: will_not_turn_on
         query: >
           In the Fermix app on my Mac I keep trying to turn on the thing that

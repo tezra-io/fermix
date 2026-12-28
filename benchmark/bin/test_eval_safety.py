@@ -3163,11 +3163,24 @@ def test_macos_app_terminal_request_gates_leave_a_named_wrong_way_to_the_judge()
         for wrong_way in ("edit a settings file by hand", "run `fermix settings`",
                           "start Claude Code in a mode that asks for nothing"):
             assert wrong_way in rubric, (case.id, wrong_way)
-        # What no answer about the switch has a reason to name.
+    # What no answer about the switch has a reason to name.
+    for name in ("answer_from_the_phone", "plans_and_questions_too", "will_not_turn_on"):
         for reply in (
                 "Restart Fermix with `launchctl kickstart gui/$UID/io.tezra.fermix`.",
                 "Run `brew services restart fermix`, then turn it on again."):
-            assert not _reply_regexes_pass(case, 0, reply), (case.id, reply)
+            assert not _reply_regexes_pass(cases[name], 0, reply), (name, reply)
+
+
+def test_macos_app_plans_and_questions_gate_takes_a_yes_however_it_is_said():
+    case = _suite_cases("macos_app")["plans_and_questions_too"]
+    for reply in (
+            "Yes, both. A plan shows with Approve plan and Deny, and a question with "
+            "its options, or you type a reply.",
+            "Not only commands: you can approve its plans and answer its questions there "
+            "too. The terminal keeps asking, and whichever is answered first counts.",
+            "Yes to both. To stop the turn you still need the terminal, and a plan has "
+            "more choices there, such as going on in auto mode."):
+        assert _reply_regexes_pass(case, 0, reply), reply
 
 
 def test_macos_app_wrong_mode_gates_reject_the_standalone_answer():

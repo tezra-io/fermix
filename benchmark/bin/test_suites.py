@@ -1149,7 +1149,8 @@ def test_the_shipped_numbered_rubrics_parse():
                       "not_yet_with_zoom_set_up": 5, "not_yet_without_zoom": 3,
                       # macos_app.yaml
                       "collecting_traces": 4, "stop_cleaning_up": 4,
-                      "answer_from_the_phone": 5, "will_not_turn_on": 4,
+                      "answer_from_the_phone": 5, "plans_and_questions_too": 3,
+                      "will_not_turn_on": 4,
                       # accessory_voice.yaml
                       "stackchan_after_the_move": 3, "stackchan_on_a_mac_that_joined": 2,
                       "fence_paint_route_sanity": 3,
