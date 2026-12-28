@@ -1409,3 +1409,10 @@ scope alone, so nothing in the spec changed.
 open in another app says and why it takes no turn, and for a row that changes at
 the revision it had as another app's last minute ends. Both are said of the
 `code` scope alone, so nothing in the spec changed.
+
+`PROTOCOL.md` was read again for what the card of a Claude Code session in a
+terminal can be answered with: a question with its fields, a plan, and a rule
+that Claude Code suggests; for which requests have no such card; and for what a
+`coding_rule_preview` of one is refused with. All of it is said of the `code`
+scope's cards, which are none of the chat's approvals here, so nothing in the
+spec changed.
