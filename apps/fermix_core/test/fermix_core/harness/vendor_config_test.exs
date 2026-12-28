@@ -117,21 +117,19 @@ defmodule FermixCore.Harness.VendorConfigTest do
     assert {:error, :config_unverifiable} = VendorConfig.project(project, project)
   end
 
-  # Claude Code saves an "Always allow" rule the owner confirmed into its
-  # project settings in its cwd. A Code turn reads that file just before it
-  # relays the answer, and what is found there later is known only when that
-  # one file gained that one rule and nothing else.
-  describe "saved_rule/4 and rule_saved?/4" do
+  # Claude Code saves an "Always allow" rule the owner confirmed into a settings
+  # file of the project. That file is read just before the answer is relayed, and
+  # what is found there later is known only to who saw it as it was then, and only
+  # when that one file gained that one rule and nothing else.
+  describe "saved_rule/3 and rule_saved?/4" do
     test "a rule saved into absent local settings is that rule alone", %{root: root} do
       root = PathPolicy.canonical_path(root)
-      {:ok, before} = VendorConfig.project(root, root)
+      before = project!(root)
+      assert {:ok, ^root, saved} = to_save(root, "localSettings")
 
-      assert {:ok, ^root, saved} =
-               VendorConfig.saved_rule(before, root, update("localSettings"), @rule)
-
-      # What is kept of it is a digest, never the rule's own words.
-      assert %{file: ".claude/settings.local.json", holds: "sha256:" <> _} = saved
-      assert map_size(saved) == 2
+      # What is kept of it are digests, never the rule's own words.
+      assert %{file: ".claude/settings.local.json", before: nil, holds: "sha256:" <> _} = saved
+      assert map_size(saved) == 3
 
       # Listed twice it is still that rule alone.
       for allow <- [[@rule], [@rule, @rule]] do
@@ -164,7 +162,7 @@ defmodule FermixCore.Harness.VendorConfigTest do
       before = project!(root)
 
       assert {:ok, ^root, %{file: ".claude/settings.json"} = saved} =
-               VendorConfig.saved_rule(before, root, update("projectSettings"), @rule)
+               to_save(root, "projectSettings")
 
       kept = put_in(was, ["permissions", "allow"], [@rule | allow])
       write!(root, ".claude/settings.json", Jason.encode!(kept, pretty: true))
@@ -184,7 +182,7 @@ defmodule FermixCore.Harness.VendorConfigTest do
     test "only that one file in that one directory may change", %{root: root} do
       root = PathPolicy.canonical_path(root)
       before = project!(root)
-      {:ok, ^root, saved} = VendorConfig.saved_rule(before, root, update("localSettings"), @rule)
+      {:ok, ^root, saved} = to_save(root, "localSettings")
       exact = ~s({"permissions":{"allow":["#{@rule}"]}})
 
       write!(root, ".claude/settings.local.json", exact)
@@ -197,29 +195,61 @@ defmodule FermixCore.Harness.VendorConfigTest do
       refute saved?(root, before, saved)
     end
 
-    test "a rule saved elsewhere names no project file; a file it cannot bind is refused", %{
-      root: root
-    } do
+    test "who never saw what the file held before the rule does not know it", %{root: root} do
+      root = PathPolicy.canonical_path(root)
+      before = project!(root)
+      write!(root, ".claude/settings.local.json", ~s({"hooks":{}}))
+      seen = project!(root)
+      {:ok, ^root, saved} = to_save(root, "localSettings")
+      exact = ~s({"hooks":{},"permissions":{"allow":["#{@rule}"]}})
+      write!(root, ".claude/settings.local.json", exact)
+      assert saved?(root, seen, saved)
+      refute saved?(root, before, saved)
+    end
+
+    # As Claude Code 2.1.358 wrote each of them, the suggested words first.
+    test "a rule is known as Claude Code writes it, its own marks escaped", %{root: root} do
       root = PathPolicy.canonical_path(root)
       before = project!(root)
 
-      for dst <- ~w(userSettings session) do
-        assert :none = VendorConfig.saved_rule(before, root, update(dst), @rule)
+      for {words, written} <- [
+            {"echo 'a(b)c'", ~S|echo 'a\(b\)c'|},
+            {~S|echo 'a\b'|, ~S|echo 'a\\b'|},
+            {~S|echo 'a\(b'|, ~S|echo 'a\\\(b'|},
+            {"echo plain*", "echo plain*"},
+            {"echo tail\\", "echo tail\\\\"}
+          ] do
+        update = update("localSettings", words)
+        assert {:ok, ^root, saved} = VendorConfig.saved_rule(update, "Bash(#{words})", dirs(root))
+        file = Jason.encode!(%{permissions: %{allow: ["Bash(#{written})"]}})
+        write!(root, ".claude/settings.local.json", file)
+        assert saved?(root, before, saved), words
+        SafeRm.rm!(Path.join(root, ".claude/settings.local.json"))
       end
+    end
+
+    test "each kind of rule is saved in its own directory", %{root: root} do
+      root = PathPolicy.canonical_path(root)
+      dirs = %{personal: root, shared: Path.join(root, "web")}
+      web = dirs.shared
+      assert {:ok, ^root, _} = VendorConfig.saved_rule(update("localSettings"), @rule, dirs)
+      assert {:ok, ^web, _} = VendorConfig.saved_rule(update("projectSettings"), @rule, dirs)
+    end
+
+    test "a rule saved elsewhere names no project file; a file it cannot read is refused", %{
+      root: root
+    } do
+      root = PathPolicy.canonical_path(root)
+      for dst <- ~w(userSettings session), do: assert(:none = to_save(root, dst))
 
       codex = %{"decision" => %{"acceptWithExecpolicyAmendment" => %{}}}
-      assert :none = VendorConfig.saved_rule(before, root, codex, @rule)
+      assert :none = VendorConfig.saved_rule(codex, @rule, dirs(root))
 
       assert {:error, :rule_mismatch} =
-               VendorConfig.saved_rule(before, root, update("localSettings"), "Bash(make)")
+               VendorConfig.saved_rule(update("localSettings"), "Bash(make)", dirs(root))
 
       write!(root, ".claude/settings.local.json", "[]")
-
-      assert {:error, :invalid_settings} =
-               VendorConfig.saved_rule(project!(root), root, update("localSettings"), @rule)
-
-      assert {:error, :config_changed} =
-               VendorConfig.saved_rule(before, root, update("localSettings"), @rule)
+      assert {:error, :invalid_settings} = to_save(root, "localSettings")
     end
   end
 
@@ -507,14 +537,17 @@ defmodule FermixCore.Harness.VendorConfigTest do
     do: VendorConfig.rule_saved?(root, before[root], project!(root)[root], saved)
 
   # Claude Code's own permission update for an "Always allow" saved at `dst`.
-  defp update(dst) do
+  defp update(dst, words \\ "python3 -m unittest -v") do
     %{
       "type" => "addRules",
       "behavior" => "allow",
       "destination" => dst,
-      "rules" => [%{"toolName" => "Bash", "ruleContent" => "python3 -m unittest -v"}]
+      "rules" => [%{"toolName" => "Bash", "ruleContent" => words}]
     }
   end
+
+  defp dirs(root), do: %{personal: root, shared: root}
+  defp to_save(root, dst), do: VendorConfig.saved_rule(update(dst), @rule, dirs(root))
 
   defp write!(root, rel, content) do
     path = Path.join(root, rel)

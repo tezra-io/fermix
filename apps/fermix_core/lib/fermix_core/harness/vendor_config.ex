@@ -28,16 +28,16 @@ defmodule FermixCore.Harness.VendorConfig do
   (`Coding.Store.ConfigReview`). A file planted deeper than the run's cwd, for a
   later run started further down the tree, is outside the watch.
 
-  One change is not flagged: the "Always allow" rule the owner of a Code turn
-  has just confirmed, which Claude Code saves into
-  `.claude/settings.local.json` or `.claude/settings.json` in its cwd. The turn
-  reads that file just before it relays the answer and keeps what it will hold
-  with the folder's check (`saved_rule/4`). A changed directory is taken as
-  known only when that one file alone changed and now holds exactly what it
-  held plus that one rule in `permissions.allow` (`rule_saved?/4`). This is
-  still a whole-file comparison, against the one content the owner approved a
-  moment before, so any other edit in the same window, to that file or another,
-  is still a change.
+  One change is not flagged: the "Always allow" rule an owner has just
+  confirmed, which Claude Code saves into `.claude/settings.local.json` or
+  `.claude/settings.json` of the project. That file is read just before the
+  answer is relayed, and what it holds then and with the rule is kept with the
+  checks there (`saved_rule/3`). A changed directory is taken as known only by
+  who saw that file as it was then, and only when it alone changed and now holds
+  exactly that plus the one rule in `permissions.allow` (`rule_saved?/4`). This
+  is still a whole-file comparison, against the one content the owner approved a
+  moment before, so any other edit, to that file or another, before the answer
+  or after it, is still a change.
 
   A fingerprint is `%{dir => %{relative_path => entry}}`, where an entry is a
   content hash for a regular file (a symlink is followed, as the CLI follows it)
@@ -64,12 +64,13 @@ defmodule FermixCore.Harness.VendorConfig do
   @files ~w(.claude/settings.json .claude/settings.local.json .mcp.json .codex/config.toml
             .codex/hooks.json .vscode/tasks.json .vscode/settings.json)
   @trees ~w(.agents)
-  # Where in its cwd Claude Code saves an "Always allow" rule, by the
-  # destination its own permission update names. Its other destinations,
-  # this session and the user's own settings, are no project file.
+  # Where Claude Code saves an "Always allow" rule, by the destination its own
+  # permission update names: in which directory of `rule_dirs`, and in which file.
+  # Its other destinations, this session and the user's own settings, are no
+  # project file.
   @rule_files %{
-    "localSettings" => ".claude/settings.local.json",
-    "projectSettings" => ".claude/settings.json"
+    "localSettings" => {:personal, ".claude/settings.local.json"},
+    "projectSettings" => {:shared, ".claude/settings.json"}
   }
 
   # The `.agents` walk visits at most this many entries (files and directories)
@@ -87,10 +88,13 @@ defmodule FermixCore.Harness.VendorConfig do
   @type changes :: %{String.t() => %{String.t() => change()}}
   @type unresolved :: %{run_id: String.t(), changes: changes()}
   @typedoc """
-  A rule Claude Code is to save: its file in its directory, and what that file
-  holds once the rule is in it, as a digest of its settings and never the text.
+  A rule Claude Code is to save: its file in its directory, that file's entry in
+  a fingerprint `before` it is saved, nil for none, and what the file holds once
+  the rule is in it, as a digest of its settings and never the text.
   """
-  @type saved_rule :: %{file: String.t(), holds: String.t()}
+  @type saved_rule :: %{file: String.t(), before: String.t() | nil, holds: String.t()}
+  @typedoc "Where the project's personal settings are, and the ones it shares."
+  @type rule_dirs :: %{personal: String.t(), shared: String.t()}
 
   @doc """
   Fingerprints the auto-executing vendor config a run in `cwd` could obey: in
@@ -156,56 +160,58 @@ defmodule FermixCore.Harness.VendorConfig do
 
   @doc """
   What Claude Code saves for an "Always allow" whose own permission `update`
-  adds the one rule `match` to a watched file in `cwd`: the directory, and the
-  file as `fingerprint` (a `project/2` result) holds it with that rule added.
-  `:none` for an update that saves no one rule in a watched file (this session,
-  the user's own settings, another vendor's); an error when the file cannot be
-  bound to that fingerprint. Reads one file.
+  adds the one rule `match` to a watched file in one of `dirs`: the directory,
+  and the file as it is and as it is with that rule added. `:none` for an update
+  that saves no one rule in a watched file (this session, the user's own
+  settings, another vendor's); an error when the file is not settings a rule can
+  be added to. Reads one file.
   """
-  @spec saved_rule(fingerprint(), String.t(), map(), String.t()) ::
+  @spec saved_rule(map(), String.t(), rule_dirs()) ::
           {:ok, String.t(), saved_rule()} | :none | {:error, atom()}
   def saved_rule(
-        fingerprint,
-        cwd,
         %{
           "type" => "addRules",
           "behavior" => "allow",
           "destination" => destination,
           "rules" => [%{"toolName" => tool, "ruleContent" => content}]
         },
-        match
+        match,
+        %{personal: _, shared: _} = dirs
       )
-      when is_map(fingerprint) and is_binary(cwd) and is_map_key(@rule_files, destination) and
-             is_binary(tool) and is_binary(content) and is_binary(match) do
-    dir = PathPolicy.canonical_path(cwd)
-    file = Map.fetch!(@rule_files, destination)
-    rule = tool <> "(" <> content <> ")"
+      when is_map_key(@rule_files, destination) and is_binary(tool) and is_binary(content) and
+             is_binary(match) do
+    {whose, file} = Map.fetch!(@rule_files, destination)
+    dir = Map.fetch!(dirs, whose)
 
-    with :ok <- check(rule == match, :rule_mismatch),
-         :ok <- check(is_map_key(fingerprint, dir), :config_unverifiable),
-         {:ok, held, digest} <- settings(Path.join(dir, file)),
-         :ok <- check(digest == fingerprint[dir][file], :config_changed),
-         {:ok, before} <- object(held),
-         {:ok, allowed} <- allowed(before) do
-      {:ok, dir, %{file: file, holds: settings_digest(before, [rule | allowed])}}
+    with :ok <- check(tool <> "(" <> content <> ")" == match, :rule_mismatch),
+         {:ok, held, before} <- settings(Path.join(dir, file)),
+         {:ok, now} <- object(held),
+         {:ok, allowed} <- allowed(now) do
+      holds = settings_digest(now, [written(tool, content) | allowed])
+      {:ok, dir, %{file: file, before: before, holds: holds}}
     end
   end
 
-  def saved_rule(fingerprint, cwd, update, match)
-      when is_map(fingerprint) and is_binary(cwd) and is_map(update) and is_binary(match),
+  def saved_rule(update, match, %{personal: _, shared: _})
+      when is_map(update) and is_binary(match),
       do: :none
+
+  # A rule as Claude Code writes it: the marks it reads a rule by are escaped.
+  defp written(tool, content),
+    do: tool <> "(" <> String.replace(content, ["\\", "(", ")"], &("\\" <> &1)) <> ")"
 
   @doc """
   Whether what `dir` holds `now` differs from what it held `before` (both one
   directory's files of a fingerprint) by exactly the rule `saved` names: only
-  its one file changed, and that file now holds the settings it held with the
-  rule added to `permissions.allow`, every other key and value as it was. A file
-  that was absent holds that rule alone. Reads that one file.
+  its one file changed, from what it was when the rule was allowed, and that
+  file now holds those settings with the rule added to `permissions.allow`,
+  every other key and value as it was. A file that was absent holds that rule
+  alone. Reads that one file.
   """
   @spec rule_saved?(String.t(), files(), files(), saved_rule()) :: boolean()
-  def rule_saved?(dir, before, now, %{file: file, holds: holds})
+  def rule_saved?(dir, before, now, %{file: file, before: was, holds: holds})
       when is_binary(dir) and is_map(before) and is_map(now) and is_binary(holds) do
-    with true <- Map.delete(before, file) == Map.delete(now, file),
+    with true <- before[file] == was and Map.delete(before, file) == Map.delete(now, file),
          {:ok, bytes, digest} <- settings(Path.join(dir, file)),
          true <- digest == now[file],
          {:ok, %{} = content} <- object(bytes),

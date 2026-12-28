@@ -16,11 +16,16 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
   saved in the instant between a read and its record can ask for one review too
   many, never for one too few.
   """
+  require Logger
+
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig
+
+  @typedoc "The checkout a session is in and the folder it started in, physical both."
+  @type place :: %{:root => String.t(), :cwd => String.t(), optional(atom()) => term()}
 
   @doc "Whether a turn, a rename or a session's copy may start in `root` (`check/2`)."
   @spec before_launch(map(), String.t()) :: :ok | {:error, term()}
@@ -84,7 +89,43 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
          do: command(s, {:held, id})
   end
 
-  # Takes the rules owners confirmed (`VendorConfig.saved_rule/4`) that Claude
+  @doc """
+  Keeps the rule `match`, which an owner told Claude Code to always allow in a
+  session at `place`, with every open check on the directory it is saved in:
+  asked just before the answer that carries `update` goes out, by whoever relays
+  it, a turn of Fermix's or a request from a terminal. Answers how many checks
+  keep it, none for an update that saves nothing in the project.
+
+  It is no reason to hold the answer back. What fails is logged here, and the
+  rule then waits for a review once it is saved.
+  """
+  @spec keep_rule(GenServer.server(), place(), map(), String.t()) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def keep_rule(store, %{root: root, cwd: cwd}, update, match)
+      when is_binary(root) and is_binary(cwd) and is_map(update) and is_binary(match) do
+    # Claude Code keeps a project's personal settings once for a checkout and its
+    # linked worktrees, wherever in it a session started, and the ones the project
+    # shares where the session started.
+    dirs = %{personal: Folders.main_checkout(root) || root, shared: cwd}
+
+    with {:ok, dir, rule} <- VendorConfig.saved_rule(update, match, dirs),
+         {:ok, kept} <- command(%{store: store}, {:confirm, dir, rule}) do
+      {:ok, kept}
+    else
+      :none -> {:ok, 0}
+      {:error, reason} -> unkept(reason)
+    end
+  end
+
+  defp unkept(reason) do
+    Logger.warning(
+      "A rule allowed for Claude Code cannot be kept with its folder's checks (#{inspect(reason)}); once saved it can wait for a settings review"
+    )
+
+    {:error, reason}
+  end
+
+  # Takes the rules owners confirmed (`VendorConfig.saved_rule/3`) that Claude
   # Code has saved under `root` by now into every open check there.
   defp settle(store, root) do
     s = %{store: store}
@@ -111,8 +152,9 @@ defmodule FermixCore.Coding.Executor.ConfigReview do
     found =
       for %{"baseline" => before} <- open,
           before != now,
-          %{"file" => file, "holds" => holds} = rule <- rules,
-          VendorConfig.rule_saved?(directory, before, now, %{file: file, holds: holds}),
+          %{"file" => file, "before" => was, "holds" => holds} = rule <- rules,
+          saved = %{file: file, before: was, holds: holds},
+          VendorConfig.rule_saved?(directory, before, now, saved),
           do: {before, rule}
 
     case Enum.unzip(found) do

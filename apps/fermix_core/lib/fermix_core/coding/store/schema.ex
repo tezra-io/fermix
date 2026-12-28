@@ -623,9 +623,9 @@ defmodule FermixCore.Coding.Store.Schema do
   end
 
   @doc """
-  The rules the owner of a turn told Claude Code to always allow while the check
-  is open, as a JSON list of the file each is saved in and what that file then
-  holds, as a digest (`Harness.VendorConfig.saved_rule/4`).
+  The rules an owner told Claude Code to always allow while the check is open, as
+  a JSON list of the file each is saved in and what that file holds before and
+  after, as digests (`Harness.VendorConfig.saved_rule/3`).
   """
   @spec confirmed_rules() :: String.t()
   def confirmed_rules, do: "ALTER TABLE coding_config_reviews ADD COLUMN confirmed TEXT;"

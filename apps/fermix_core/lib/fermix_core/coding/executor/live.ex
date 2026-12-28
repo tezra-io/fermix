@@ -1203,23 +1203,11 @@ defmodule FermixCore.Coding.Executor.Live do
     end
   end
 
-  # A confirmed rule Claude Code saves in a watched project file is kept with
-  # the folder's check, from what that file holds just before the answer is
-  # relayed and the update the driver relays, so nobody there meets it as a
-  # change. Any other answer saves nothing.
+  # A confirmed rule is kept with the folder's checks before the answer goes out,
+  # which goes out whatever comes of that.
   defp confirm(s, %{"kind" => "save_rule", "update" => update, "rule" => %{"match" => match}}) do
-    with {:ok, dir, rule} <- VendorConfig.saved_rule(s.c.vendor_config, s.c.cwd, update, match),
-         {:ok, :confirmed} <- config_review(s, {:confirm, s.r.turn_id, dir, rule}) do
-      :ok
-    else
-      :none ->
-        :ok
-
-      {:error, reason} ->
-        Logger.warning(
-          "Coding turn #{s.r.turn_id}: the rule it saves cannot be checked (#{inspect(reason)}); once saved it waits for a settings review"
-        )
-    end
+    _kept = ConfigReview.keep_rule(s.scope.store, s.c, update, match)
+    :ok
   end
 
   defp confirm(_s, _choice), do: :ok
@@ -1280,9 +1268,6 @@ defmodule FermixCore.Coding.Executor.Live do
   defp transition(s, event), do: operation(s, {:transition, s.r, event})
   defp operation(s, event), do: MachineStore.operation({:turn, event}, server: s.scope.store)
   defp messages(s, op), do: MachineStore.operation({:message, op}, server: s.scope.store)
-
-  defp config_review(s, op),
-    do: MachineStore.operation({:config_review, op}, server: s.scope.store)
 
   defp halt(s, result, reason) do
     case WorkerManager.cancel(s.stream) do

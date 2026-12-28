@@ -15,8 +15,8 @@ defmodule FermixCore.Coding.Store.ConfigReview do
   Open checks go on from what the owner takes: the settings of a review they
   accepted (`:accept`), a run's change they confirmed in the chat
   (`:resolve_run`), and a rule they told Claude Code to always allow, which is
-  kept with the turn's check before Claude Code hears of it (`:confirm`,
-  `:absorb`). Whoever else works there is not asked about them again.
+  kept with the checks of that directory before Claude Code hears of it
+  (`:confirm`, `:absorb`). Whoever works there is not asked about them again.
 
   This module is the records, run inside `Harness.MachineStore`; the executor's
   launch guard and the review a person answers are
@@ -221,21 +221,20 @@ defmodule FermixCore.Coding.Store.ConfigReview do
     end)
   end
 
-  # The owner of the running turn `id` told Claude Code to always allow a rule:
-  # what `file` in `dir` holds once it is saved (`VendorConfig.saved_rule/4`).
-  # Kept before the answer goes out, so that nobody meets the saved rule first.
-  def execute(conn, {:confirm, id, dir, %{file: _, holds: _} = rule})
-      when is_binary(id) and is_binary(dir) do
+  # An owner told Claude Code to always allow a rule: what a file in `dir` holds
+  # before and once it is saved (`VendorConfig.saved_rule/3`). Kept with every open
+  # check there, whoever's it is, before the answer goes out, so that nobody meets
+  # the saved rule first. With none open there is nobody to ask, and nothing is
+  # kept: whoever starts there next is admitted on the file as it then is.
+  def execute(conn, {:confirm, dir, %{file: _, before: _, holds: _} = rule})
+      when is_binary(dir) do
     sql = """
-    UPDATE coding_config_reviews SET confirmed=json_insert(COALESCE(confirmed,'[]'),'$[#]',json(?))
-    WHERE source='code' AND operation=? AND directory=? AND state='watching'
+    UPDATE coding_config_reviews AS c
+    SET confirmed=json_insert(COALESCE(c.confirmed,'[]'),'$[#]',json(?))
+    WHERE c.directory=? AND #{open("c")}
     """
 
-    case DB.execute_changes(conn, sql, [Jason.encode!(rule), id, dir]) do
-      {:ok, 1} -> {:ok, :confirmed}
-      {:ok, _} -> {:error, :stale_config}
-      {:error, reason} -> {:error, reason}
-    end
+    DB.execute_changes(conn, sql, [Jason.encode!(rule), dir])
   end
 
   # `dir` was read to hold `to`, which is what checks there saw (`from`) and one

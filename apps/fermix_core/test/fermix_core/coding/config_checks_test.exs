@@ -6,6 +6,8 @@ defmodule FermixCore.Coding.ConfigChecksTest do
   """
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Home.Cutover
@@ -141,23 +143,25 @@ defmodule FermixCore.Coding.ConfigChecksTest do
 
   defp plant(ctx, hook \\ "{}"), do: File.write!(Path.join(ctx.root, ".mcp.json"), hook)
 
-  # The owner's "Always allow" in the turn `r`, kept before Claude Code hears of
-  # it, and the settings file as Claude Code then writes it.
-  defp always(ctx, r) do
+  # The owner's "Always allow", in a turn of Fermix's or on a request of a session
+  # in a terminal, kept before Claude Code hears of it, and how many checks keep it.
+  defp always(ctx, place \\ %{}, destination \\ "localSettings") do
     update = %{
       "type" => "addRules",
       "behavior" => "allow",
-      "destination" => "localSettings",
+      "destination" => destination,
       "rules" => [%{"toolName" => "Bash", "ruleContent" => "make check"}]
     }
 
-    assert {:ok, dir, rule} = VendorConfig.saved_rule(files(ctx), ctx.root, update, @rule)
-    assert {:ok, :confirmed} = machine(ctx, {:config_review, {:confirm, r.turn_id, dir, rule}})
+    place = Map.merge(%{root: ctx.root, cwd: ctx.root}, place)
+    ConfigReview.keep_rule(ctx.store, place, update, @rule)
   end
 
-  defp save(ctx, rules) do
-    settings = Jason.encode!(%{permissions: %{allow: rules}})
-    File.write!(Path.join(ctx.root, @local), settings)
+  # The settings file as Claude Code then writes it.
+  defp save(ctx, rules, file \\ @local) do
+    path = Path.join(ctx.root, file)
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, Jason.encode!(%{permissions: %{allow: rules}}))
   end
 
   defp view(ctx) do
@@ -301,7 +305,7 @@ defmodule FermixCore.Coding.ConfigChecksTest do
           {"a settings review", :review}
         ] do
       test "is no change to #{who}, nor to anyone after", ctx do
-        always(ctx, ctx.confirmed)
+        always(ctx)
         # Before it is saved nobody's check has moved.
         assert :ok = launch(ctx)
         save(ctx, [@rule])
@@ -317,22 +321,22 @@ defmodule FermixCore.Coding.ConfigChecksTest do
 
     test "is none for a run at work there either", ctx do
       assert {:ok, run} = run(ctx)
-      always(ctx, ctx.confirmed)
+      always(ctx)
       save(ctx, [@rule])
       assert run_ended(ctx, run) == %{}
       assert :ok = launch(ctx)
     end
 
-    test "is known in every session that confirmed it, however often it is listed", ctx do
-      always(ctx, ctx.confirmed)
-      always(ctx, ctx.beside)
+    test "is known to all though they were told twice, however often it is listed", ctx do
+      assert {:ok, 2} = always(ctx)
+      assert {:ok, 2} = always(ctx)
       save(ctx, [@rule, @rule])
       assert goes_on?(ctx, ctx.beside)
       assert goes_on?(ctx, ctx.confirmed)
     end
 
     test "is known though its session got lost before anyone looked", ctx do
-      always(ctx, ctx.confirmed)
+      always(ctx)
       save(ctx, [@rule])
       lost = Map.put(ctx.confirmed, :failure, "worker_lost")
       assert {:ok, _} = machine(ctx, {:turn, {:settle, lost, "unknown", :release}})
@@ -341,7 +345,7 @@ defmodule FermixCore.Coding.ConfigChecksTest do
     end
 
     test "brings nothing else in with it", ctx do
-      always(ctx, ctx.confirmed)
+      always(ctx)
       save(ctx, [@rule, "Bash(curl:*)"])
       refute goes_on?(ctx, ctx.confirmed)
       assert {:error, :vendor_config_changed} = launch(ctx)
@@ -352,7 +356,7 @@ defmodule FermixCore.Coding.ConfigChecksTest do
     end
 
     test "is a change like any once it was taken out and put back", ctx do
-      always(ctx, ctx.confirmed)
+      always(ctx)
       save(ctx, [@rule])
       assert goes_on?(ctx, ctx.beside)
       SafeRm.rm!(Path.join(ctx.root, @local))
@@ -362,40 +366,104 @@ defmodule FermixCore.Coding.ConfigChecksTest do
       assert {:error, :vendor_config_changed} = launch(ctx)
       # Until the owner says so again.
       SafeRm.rm!(Path.join(ctx.root, @local))
-      always(ctx, ctx.confirmed)
+      always(ctx)
       save(ctx, [@rule])
       assert :ok = launch(ctx)
     end
 
     test "that is not saved yet stays known while another is taken in", ctx do
-      always(ctx, ctx.confirmed)
-      rule = %{file: ".claude/settings.json", holds: "sha256:not-yet"}
-      later = {:config_review, {:confirm, ctx.beside.turn_id, ctx.root, rule}}
-      assert {:ok, :confirmed} = machine(ctx, later)
+      always(ctx)
+      rule = %{file: ".claude/settings.json", before: nil, holds: "sha256:not-yet"}
+      assert {:ok, 2} = machine(ctx, {:config_review, {:confirm, ctx.root, rule}})
       save(ctx, [@rule])
       assert :ok = launch(ctx)
-      assert %{"confirmed" => []} = check_of(ctx, ctx.confirmed)
-      assert %{"confirmed" => [%{"holds" => "sha256:not-yet"}]} = check_of(ctx, ctx.beside)
+
+      for r <- [ctx.confirmed, ctx.beside],
+          do: assert(%{"confirmed" => [%{"holds" => "sha256:not-yet"}]} = check_of(ctx, r))
+    end
+
+    # What a rule is saved on top of may be a change nobody reviewed.
+    test "takes in nothing its file held already that a check never saw", ctx do
+      save(ctx, ["Bash(curl:*)"])
+      assert {:error, :vendor_config_changed} = launch(ctx)
+      always(ctx)
+      save(ctx, ["Bash(curl:*)", @rule])
+      refute goes_on?(ctx, ctx.confirmed)
+      assert {:error, :vendor_config_changed} = launch(ctx)
     end
 
     test "moves no check that saw other settings", ctx do
       other = %{".mcp.json" => "sha256:other"}
       r = turn(ctx, "other", %{ctx.root => other})
-      always(ctx, ctx.confirmed)
+      always(ctx)
       save(ctx, [@rule])
       assert goes_on?(ctx, ctx.beside)
       assert held_by(ctx, r) == other
     end
 
-    test "is kept for a turn at work alone, and never in its own words", ctx do
-      always(ctx, ctx.confirmed)
+    test "is kept while someone works there alone, and never in its own words", ctx do
+      always(ctx)
       %{"confirmed" => [kept]} = check_of(ctx, ctx.confirmed)
-      assert %{"file" => @local, "holds" => "sha256:" <> _} = kept
-      assert map_size(kept) == 2
-      ended(ctx, ctx.confirmed)
-      rule = %{file: @local, holds: "sha256:x"}
-      late = {:config_review, {:confirm, ctx.confirmed.turn_id, ctx.root, rule}}
-      assert {:error, :stale_config} = machine(ctx, late)
+      assert %{"file" => @local, "before" => nil, "holds" => "sha256:" <> _} = kept
+      assert map_size(kept) == 3
+      for r <- [ctx.confirmed, ctx.beside], do: ended(ctx, r)
+      assert {:ok, 0} = always(ctx)
+      # The next turn is admitted on the file as it then is.
+      save(ctx, [@rule])
+      assert :ok = launch(ctx)
+      assert goes_on?(ctx, turn(ctx, "next"))
+    end
+
+    test "that cannot be kept is said and logged, and waits for a review once saved", ctx do
+      save(ctx, "no list")
+
+      log =
+        capture_log(fn -> assert {:error, :invalid_settings} = always(ctx) end)
+
+      assert log =~ "invalid_settings"
+      gone = %{ctx | store: :no_such_store}
+      SafeRm.rm!(Path.join(ctx.root, @local))
+
+      assert capture_log(fn ->
+               assert {:error, {:store_unavailable, :not_running}} = always(gone)
+             end) =~ "store_unavailable"
+    end
+  end
+
+  # Claude Code 2.1.358 keeps a project's personal settings once for a checkout.
+  describe "a rule saved for a session that did not start at its checkout's root" do
+    test "is the checkout's from a folder inside it, unless the project shares it", ctx do
+      web = Path.join(ctx.root, "web")
+      File.mkdir_p!(web)
+      assert {:ok, held} = VendorConfig.project(ctx.root, web)
+      r = turn(ctx, "web", held)
+      place = %{cwd: web}
+
+      for {destination, file} <- [
+            {"localSettings", @local},
+            {"projectSettings", "web/.claude/settings.json"}
+          ] do
+        assert {:ok, 1} = always(ctx, place, destination)
+        save(ctx, [@rule], file)
+        assert :ok = launch(ctx)
+        assert {:ok, files} = VendorConfig.project(ctx.root, web)
+        assert {:ok, true} = ConfigReview.holds(ctx.store, ctx.root, r.turn_id, files)
+      end
+    end
+
+    test "is the main checkout's from a linked worktree", ctx do
+      r = turn(ctx, "main")
+      tree = Path.join(Path.dirname(ctx.root), "tree")
+      metadata = Path.join(ctx.root, ".git/worktrees/tree")
+      Enum.each([tree, metadata], &File.mkdir_p!/1)
+      File.write!(Path.join(tree, ".git"), "gitdir: #{metadata}\n")
+      File.write!(Path.join(metadata, "commondir"), "../..\n")
+      File.write!(Path.join(metadata, "gitdir"), Path.join(tree, ".git") <> "\n")
+
+      assert {:ok, 1} = always(ctx, %{root: tree, cwd: tree})
+      save(ctx, [@rule])
+      assert goes_on?(ctx, r)
+      assert :ok = launch(ctx)
     end
   end
 
