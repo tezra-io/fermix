@@ -1237,7 +1237,8 @@ defmodule FermixOpik.AggregationTest do
       assert span.metadata.trigger == "forced"
       assert span.metadata.more == true
       refute Map.has_key?(span.metadata, :phase)
-      refute inspect(span) =~ "40417"
+      # The span has random ids, which can hold the same digits.
+      refute inspect(span) =~ ~r/\b40417\b/
       refute inspect(trace) =~ ":root"
       assert map_size(state.sessions) == 0
       assert map_size(state.traces) == 0

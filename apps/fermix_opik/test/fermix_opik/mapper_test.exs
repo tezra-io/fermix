@@ -1501,7 +1501,8 @@ defmodule FermixOpik.MapperTest do
                model: "claude-sonnet-4-6"
              }
 
-      refute inspect(span) =~ "40417"
+      # The span has random ids, which can hold the same digits.
+      refute inspect(span) =~ ~r/\b40417\b/
     end
 
     test "a /compact pass names its trigger, and no phase or route" do
