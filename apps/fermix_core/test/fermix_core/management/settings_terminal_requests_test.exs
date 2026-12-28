@@ -362,7 +362,8 @@ defmodule FermixCore.Management.SettingsTerminalRequestsTest do
       ClaudePluginCli.lists_after(ctx.user, "update", [ours(ctx)])
       assert {:ok, %{"applied" => [@key]} = saved} = save(true)
       assert saved["side_effects"] == []
-      refute saved["restart"]["required"]
+      # Other settings may need one: an earlier test can have left them changed.
+      refute "harness" in for(reason <- saved["restart"]["reasons"], do: reason["section"])
       assert stored(ctx) == {:ok, "true"}
       assert %{"value" => true, "footer" => @about} = drawn()
       assert {:ok, %{"applied" => [@key], "side_effects" => []}} = save(false)
@@ -642,7 +643,7 @@ defmodule FermixCore.Management.SettingsTerminalRequestsTest do
     end
 
     opts = [client: client, stdout: out, stderr: out, app_managed?: fn -> false end]
-    status = SettingsCommand.run(argv, [restart_route: fn -> :none end] ++ opts)
+    status = SettingsCommand.run(argv, [restart_route: fn -> :foreground end] ++ opts)
     {_in, said} = StringIO.contents(out)
     {status, said}
   end
