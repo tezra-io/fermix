@@ -67,14 +67,10 @@ defmodule FermixCore.Plugins.Dist.RuntimeProbe.Host.SystemTest do
     on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(dir) end)
 
     script = Path.join(dir, "wedged")
-    File.write!(script, "#!/bin/sh\nsleep 30\n")
+    File.write!(script, "#!/bin/sh\nsleep 120\n")
     File.chmod!(script, 0o755)
 
-    started = System.monotonic_time(:millisecond)
-    result = HostSystem.version_output(script)
-    elapsed = System.monotonic_time(:millisecond) - started
-
-    assert {:error, {:version_probe_failed, _reason}} = result
-    assert elapsed < 3_000, "version_output did not return within the bound (took #{elapsed}ms)"
+    assert HostSystem.version_output(script) ==
+             {:error, {:version_probe_failed, {:timeout, 200}}}
   end
 end

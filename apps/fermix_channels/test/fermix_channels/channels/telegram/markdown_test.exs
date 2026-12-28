@@ -162,17 +162,19 @@ defmodule FermixChannels.Channels.Telegram.MarkdownTest do
 
     # The closer search used to rebuild the inner text per step and call
     # String.last/1 on it, which is cubic in an unmatched opener's tail: this
-    # exact 4 kB input took ~25 s, on the hot path of every send and inside the
+    # 4 kB of them took ~25 s, on the hot path of every send and inside the
     # splitter's binary search, which re-renders the same text dozens of times.
-    # The bound is deliberately loose — it catches a return of the algorithmic
-    # defect (seconds), not a slow machine (it renders in tens of ms).
-    test "4 kB of unmatched bold openers renders in well under a second" do
-      text = String.duplicate("**a ", 1_000)
+    # Twice the text is twice the work, whatever else the computer does.
+    test "the work of unmatched bold openers grows with the text and no faster" do
+      assert rendering_work(500) < 3 * rendering_work(250)
+    end
 
-      {elapsed_us, html} = :timer.tc(fn -> Markdown.to_html(text) end)
-
-      assert html == text
-      assert elapsed_us < 1_000_000, "took #{div(elapsed_us, 1_000)} ms to render 4 kB"
+    defp rendering_work(openers) do
+      text = String.duplicate("**a ", openers)
+      {:reductions, before} = Process.info(self(), :reductions)
+      assert Markdown.to_html(text) == text
+      {:reductions, later} = Process.info(self(), :reductions)
+      later - before
     end
   end
 

@@ -100,7 +100,7 @@ defmodule FermixCore.ComputerHistory.SingletonLockTest do
 
       assert :ok = SingletonLock.heartbeat(path)
       assert {:ok, %File.Stat{mtime: mtime}} = File.stat(path, time: :posix)
-      assert System.os_time(:second) - mtime < 60
+      assert mtime > old
     end
 
     test "a stale lock is broken by a new acquire", %{path: path} do

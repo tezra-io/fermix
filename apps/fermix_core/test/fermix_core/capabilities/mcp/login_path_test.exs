@@ -161,9 +161,8 @@ defmodule FermixCore.Capabilities.MCP.LoginPathTest do
           draft_wait_ms: 50
         )
 
-      started = System.monotonic_time(:millisecond)
+      # The reading ends only once it is told to, below.
       assert LoginPath.await_read(owner) == :timeout
-      assert System.monotonic_time(:millisecond) - started < 5_000
       assert_received {:reading, reader}
 
       waiter = Task.async(fn -> LoginPath.path(owner) end)

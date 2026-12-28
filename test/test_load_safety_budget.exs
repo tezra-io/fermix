@@ -9,6 +9,7 @@
     "apps/fermix_core/test/fermix/cli/service_command_test.exs" => 6,
     "apps/fermix_core/test/fermix/cli/setup_test.exs" => 6
   },
+  clock_limit: %{},
   empty_monitors_assert: %{
     "apps/fermix_core/test/fermix_core/capabilities/mcp/remote/proxy_test.exs" => 1
   },

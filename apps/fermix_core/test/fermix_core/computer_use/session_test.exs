@@ -51,11 +51,9 @@ defmodule FermixCore.ComputerUse.SessionTest do
           {:error, :control_unconfirmed}
 
         # A helper wedged inside its own control reader: the call does not return
-        # within any budget a caller cares about. Bounded so a test can never hang,
-        # but far longer than a teardown is allowed to wait on it.
+        # at all, so whoever goes on did not wait for it.
         :never_answers ->
-          Process.sleep(30_000)
-          {:error, :control_unconfirmed}
+          Process.sleep(:infinity)
 
         ack ->
           {:ok, Map.put(ack, :action, action)}
@@ -1199,12 +1197,8 @@ defmodule FermixCore.ComputerUse.SessionTest do
           session_id: "cua_slow_release"
         )
 
-      started = System.monotonic_time(:millisecond)
       :ok = Session.abort(session)
-      elapsed = System.monotonic_time(:millisecond) - started
-
       assert_receive {:completed, %{session_id: "cua_slow_release"}}
-      assert elapsed < 5_000, "teardown took #{elapsed} ms; it must finish inside its budget"
     end
 
     # The budget the child spec promises its supervisor has to exceed what teardown

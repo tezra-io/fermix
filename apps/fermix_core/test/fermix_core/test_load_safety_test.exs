@@ -29,6 +29,8 @@ defmodule FermixCore.TestLoadSafetyTest do
   @sleep_calls ["Process.sleep(", ":timer.sleep("]
   @sleep_lookahead 3
   @wait_words ["await", "wait", "eventually", "until", "poll", "settle"]
+  @clocks [:monotonic_time, :system_time, :os_time]
+  @clock_reads ["monotonic_time(", "system_time(", "os_time(", ":timer.tc("]
   @stderr_devices [:stderr, :standard_error]
   @per_file_timeout 30_000
 
@@ -48,6 +50,9 @@ defmodule FermixCore.TestLoadSafetyTest do
       "capture stderr only in an async: false module; another async test's output lands in it",
     empty_monitors_assert:
       "filter the monitors list to the {:process, pid} entries the test owns before asserting",
+    clock_limit:
+      "prove what came first, not how long it took: hold the slow part until the test lets " <>
+        "it go, assert the reason that names the bound, or count reductions for a cost",
     hand_started_named_agent:
       "start it as the test's own with FermixTestSupport.NamedAgent.start!/2, or from a " <>
         "function a child spec under start_supervised! starts; one linked to its test is " <>
@@ -91,6 +96,10 @@ defmodule FermixCore.TestLoadSafetyTest do
   # Rule 1: wait for an event, never for time.
   test "sleep_then_assert: no sleep stands in for waiting on what the test asserts", ctx do
     assert_within_budget(:sleep_then_assert, ctx)
+  end
+
+  test "clock_limit: no assertion that something took less than a time", ctx do
+    assert_within_budget(:clock_limit, ctx)
   end
 
   # Rule 3: arrival waits are generous and named.
@@ -197,6 +206,7 @@ defmodule FermixCore.TestLoadSafetyTest do
 
   # A text prefilter per AST rule: a file is parsed only when its text could
   # hold what the AST check matches.
+  defp spelled?(:clock_limit, source), do: String.contains?(source, @clock_reads)
   defp spelled?(:short_assert_receive, source), do: String.contains?(source, "assert_receive")
 
   defp spelled?(:short_wait_helper_default, source) do
@@ -220,6 +230,7 @@ defmodule FermixCore.TestLoadSafetyTest do
 
   defp spelled?(_text_rule, _source), do: false
 
+  defp ast_rule(:clock_limit, ast), do: clock_limits(ast)
   defp ast_rule(:short_assert_receive, ast), do: lines_where(ast, &short_assert_receive?/1)
   defp ast_rule(:short_wait_helper_default, ast), do: lines_where(ast, &short_wait_default?/1)
   defp ast_rule(:unpinned_telemetry_attach, ast), do: in_async_modules(ast, &telemetry_attach?/1)
@@ -294,6 +305,62 @@ defmodule FermixCore.TestLoadSafetyTest do
   defp indent(text), do: byte_size(text) - byte_size(String.trim_leading(text))
 
   # -- AST rules --------------------------------------------------------------
+
+  # `now - started < limit`, spelled out or under a name. A lower bound is left out, since
+  # a busy machine only adds time, and so is a comparison of two points in time.
+  defp clock_limits(ast) do
+    names = elapsed_names(ast)
+    lines_where(ast, &clock_limit?(&1, names))
+  end
+
+  defp elapsed_names(ast) do
+    {_ast, names} =
+      Macro.prewalk(ast, [], fn node, acc -> {node, elapsed_name(node) ++ acc} end)
+
+    names
+  end
+
+  defp elapsed_name({:=, _meta, [{name, _name_meta, ctx}, value]})
+       when is_atom(name) and is_atom(ctx),
+       do: if(elapsed?(value), do: [name], else: [])
+
+  defp elapsed_name(
+         {:=, _meta,
+          [{{name, _name_meta, _ctx}, _result}, {{:., _dot, [:timer, :tc]}, _call_meta, _args}]}
+       ),
+       do: [name]
+
+  defp elapsed_name(_node), do: []
+
+  # The clock less a constant is a point in time.
+  defp elapsed?({:-, _meta, [_now, back]}) when is_integer(back), do: false
+  defp elapsed?({:-, _meta, [_now, {:@, _at_meta, _attribute}]}), do: false
+  defp elapsed?({:-, _meta, [now, _started]}), do: any_node?(now, &clock_read?/1)
+  defp elapsed?(_value), do: false
+
+  defp clock_limit?({:assert, _meta, [claim | _message]}, names),
+    do: any_node?(claim, &below_a_time?(&1, names))
+
+  defp clock_limit?(_node, _names), do: false
+
+  defp below_a_time?({less, _meta, [took, _limit]}, names) when less in [:<, :<=],
+    do: took?(took, names)
+
+  defp below_a_time?({more, _meta, [_limit, took]}, names) when more in [:>, :>=],
+    do: took?(took, names)
+
+  defp below_a_time?(_node, _names), do: false
+
+  defp took?({name, _meta, ctx}, names) when is_atom(name) and is_atom(ctx), do: name in names
+  defp took?(value, _names), do: elapsed?(value)
+
+  defp clock_read?({{:., _dot, [_module, fun]}, _meta, _args}), do: fun in @clocks
+  defp clock_read?(_node), do: false
+
+  defp any_node?(ast, match?) do
+    {_ast, found} = Macro.prewalk(ast, false, fn node, acc -> {node, acc or match?.(node)} end)
+    found
+  end
 
   defp short_assert_receive?({:assert_receive, _meta, [_pattern, timeout | _]}),
     do: short_literal?(timeout)

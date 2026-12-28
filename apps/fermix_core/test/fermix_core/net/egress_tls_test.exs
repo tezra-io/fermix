@@ -133,35 +133,31 @@ defmodule FermixCore.Net.EgressTlsTest do
     Task.await(task)
   end
 
-  @tag timeout: 10_000
+  # Mint alone would wait 30 s for the tunnel. The proxy waits 20 s, and sees who left first.
   test "a proxy that never answers CONNECT is bounded by the caller's connect budget", context do
     task =
       Task.async(fn ->
-        {:ok, socket} = :gen_tcp.accept(context.listener, 5_000)
-        {:ok, _request} = :gen_tcp.recv(socket, 0, 5_000)
+        {:ok, socket} = :gen_tcp.accept(context.listener, 10_000)
+        {:ok, _request} = :gen_tcp.recv(socket, 0, 10_000)
         # Say nothing. The client must give up on its own clock.
-        _ = :gen_tcp.recv(socket, 0, 5_000)
+        left = :gen_tcp.recv(socket, 0, 20_000)
         :gen_tcp.close(socket)
+        left
       end)
-
-    started = System.monotonic_time(:millisecond)
 
     {result, _log} =
       with_log(fn ->
         Req.new(
           url: "https://#{@origin}/resource",
           retry: false,
-          connect_options: [timeout: 600]
+          connect_options: [timeout: 3_000]
         )
         |> Egress.attach(:direct, context.egress)
         |> Req.request()
       end)
 
     assert result == {:error, %Req.TransportError{reason: :proxy_unreachable}}
-
-    # Two fifths of 600 ms for the tunnel; the request must not wait out Mint's 30 s.
-    assert System.monotonic_time(:millisecond) - started < 3_000
-    Task.await(task)
+    assert Task.await(task, 30_000) == {:error, :closed}
   end
 
   defp request(context, url, transport_opts) do
