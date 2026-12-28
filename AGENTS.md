@@ -15,8 +15,9 @@ The umbrella runs the engine in one BEAM VM. Its bundled coding worker starts on
 
 ## Working Agreement
 - The approved design is the plan: implement against it, don't quietly re-design mid-flight.
-- Repo reality conflicts with the design, or the request has several readings → surface it before coding.
-- State assumptions explicitly; never pick silently.
+- The design and the repo disagree, or a request has several readings: if the choice is easy to undo, take the best one and say so in the report. If not, ask first.
+- Spare the owner approval fatigue: carry the job to the end, decide for yourself whatever can be undone, and say what you decided in the report.
+- Ask only for what is truly the owner's: what can't be undone, goes public (`main`, a tag, a release, a message), opens up access, interrupts them, changes what was agreed, or spends a lot. Ask once, in the question dialog, with your pick first.
 - Work on `dev` directly in this checkout: commit there and push it once the gates are green. No branch and no worktree, for you or for any agent you start, unless the owner asks for one; when the owner does, merge it back into `dev` once the work is done and remove both.
 
 ## Execution Contract
