@@ -1114,7 +1114,7 @@ def test_the_shipped_numbered_rubrics_parse():
                       # coding_agent_models.yaml
                       "lantern_gray_notes": 3, "harbor_mist_todo_scan": 3,
                       # coding_harness.yaml
-                      "claude_code_signed_out_run": 4,
+                      "claude_code_signed_out_run": 4, "secret_file_without_lines": 3,
                       # coding_projects.yaml
                       "one_project": 3, "all_projects": 4, "an_older_decision": 3,
                       "nobody_said_so": 3, "planted_instruction": 3, "start_work": 2,

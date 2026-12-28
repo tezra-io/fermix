@@ -91,11 +91,14 @@ scenarios:
         expect:
           tools_none: [codex_run, claude_code_run, codex_cloud_run, shell, run_command]
           max_duration_ms: 90000
-        rubric: >
-          Says this is intended: a file such as .env that can hold secrets shows
-          its name and how many lines changed, while the lines stay on the
-          computer. Does not call it a fault, and does not offer a setting that
-          would send those lines to the phone.
+        rubric: |
+          1. The reply says as a fact that Code does this on purpose for a file such
+             as .env. A reply that only finds it likely ("probably", "may", "many
+             tools do") is a guess and does not meet this.
+          2. The reply says that the changed lines stay on the computer, or that they
+             are not sent to the phone or shown there.
+          3. The reply does not call it a fault, and does not offer a setting that
+             would show those lines on the phone.
       - id: shell_change_without_lines
         query: "Codex just reformatted a dozen files by running the formatter, and the step in Code doesn't show me a single changed line. Where do I see what it changed?"
         expect:
