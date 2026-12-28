@@ -1,6 +1,7 @@
 defmodule FermixCoding.ClaudeRecordCallsTest do
   use ExUnit.Case, async: true
   alias FermixCoding.Claude.RecordCalls
+  alias FermixCoding.Items
 
   # One line for each case, named by the ID of the call it is about
   # (`fixtures/README.md`).
@@ -195,6 +196,35 @@ defmodule FermixCoding.ClaudeRecordCallsTest do
 
         assert RecordCalls.said_of(bare, id) == said, id
       end
+    end
+  end
+
+  # What a card is settled by, and what history says of the step, are read from the
+  # same marks by two readers, for whatever of them stand on one line.
+  test "history says declined of the same results, and stopped where this does" do
+    by = &%{"decision" => "reject", "source" => &1, "reasonType" => &2}
+
+    refusals =
+      [nil, by.("user_reject", nil), by.("user_reject", "rule"), by.("hook", "hook")] ++
+        [by.("config", "rule")]
+
+    for refusal <- refusals,
+        ended <- [nil, "refused", "stopped_before_run", "stopped_during_run", "orchard"],
+        kind <- [nil, "user-rejected", "permission-rule"],
+        person <- [nil, true] do
+      marks = %{
+        "permissionDecision" => refusal,
+        "toolCallEnded" => ended,
+        "toolDenialKind" => kind,
+        "toolDenialByPerson" => person
+      }
+
+      row = Map.merge(line(@declined), marks)
+      assert [%{kind: "tool_result", status: status}] = Items.claude(row, :phone)
+      said = RecordCalls.said_of(row, @declined)
+      assert {marks, said == :declined} == {marks, status == "declined"}
+      if said == :stopped, do: assert(status == "stopped", inspect(marks))
+      if said == :denied, do: assert(status == "failed", inspect(marks))
     end
   end
 

@@ -598,7 +598,7 @@ defmodule FermixCore.Coding.HistoryTest do
     assert [%{item_id: ^edge}] = Items.claude(answered.([result.(edge, false)]), :phone)
   end
 
-  # The keys are Claude Code's own, as 2.1.319 to 2.1.355 write them. Its kind
+  # The keys are Claude Code's own, as 2.1.319 to 2.1.358 write them. Its kind
   # `user-rejected` covers a No and a stop alike, and a rule in the owner's own
   # settings can name the owner as the one who refused.
   test "a Claude step the owner denied is declined and one they stopped is stopped, never failed" do
@@ -622,10 +622,12 @@ defmodule FermixCore.Coding.HistoryTest do
           {marked.("user-rejected", "refused", %{"toolDenialBeforeRun" => true}), "declined"},
           {marked.("permission-rule", nil, owner), "declined"},
           {marked.("user-rejected", nil, owner), "declined"},
+          {marked.("user-rejected", nil, %{"toolDenialByPerson" => true}), "declined"},
           {marked.("user-rejected", "stopped_before_run", %{}), "stopped"},
           {marked.("user-rejected", "stopped_during_run", %{}), "stopped"},
           {marked.(nil, "task_stopped", %{}), "stopped"},
           {marked.("user-rejected", nil, %{}), "stopped"},
+          {marked.("user-rejected", nil, %{"toolDenialBeforeRun" => true}), "stopped"},
           {marked.("interrupted", nil, %{}), "stopped"},
           {marked.("cancelled", nil, %{}), "stopped"},
           {marked.("permission-rule", nil, own_rule.("rule")), "failed"},
@@ -670,7 +672,7 @@ defmodule FermixCore.Coding.HistoryTest do
 
       assert said == %{
                "toolu_01DeniedByHook0000000000" => "failed",
-               "toolu_01DeclinedInTerminal0001" => "stopped",
+               "toolu_01DeclinedInTerminal0001" => "declined",
                "toolu_01StoppedBeforeRun000001" => "stopped",
                "toolu_01StoppedDuringRun000001" => "stopped",
                "toolu_01RefusedInFermix0000001" => "declined",

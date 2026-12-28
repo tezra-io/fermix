@@ -423,9 +423,10 @@ defmodule FermixCoding.Items do
   # Why a step's result is an error, from what Claude Code records of it, and
   # from its words only where they are all it records (`@cut_off`). The owner
   # declined it when their answer said so (`FermixCoding.Claude.Approvals`);
-  # one declined in a terminal, or before that mark, names them as who decided
-  # and gives no reason. A rule in their own settings names them too, with its
-  # reason: a rule, a hook or auto mode that refused the step made it fail.
+  # one declined in a terminal says that a person denied it or, in an older
+  # record, names them as who decided and gives no reason. A rule in their own
+  # settings names them too, with its reason: a rule, a hook or auto mode that
+  # refused the step made it fail.
   defp unfinished(%{"toolCallEnded" => "refused"}), do: "declined"
 
   defp unfinished(%{"permissionDecision" => %{"decision" => "reject"} = decision}) do
@@ -435,6 +436,7 @@ defmodule FermixCoding.Items do
   end
 
   defp unfinished(%{"toolCallEnded" => ended}) when ended in @stopped, do: "stopped"
+  defp unfinished(%{"toolDenialByPerson" => true}), do: "declined"
   defp unfinished(%{"toolDenialKind" => kind}) when kind in @stopped_kinds, do: "stopped"
 
   defp unfinished(%{"toolUseResult" => said}) when is_binary(said) do
