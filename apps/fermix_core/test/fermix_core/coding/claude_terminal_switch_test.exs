@@ -626,12 +626,14 @@ defmodule FermixCore.Coding.ClaudeTerminalSwitchTest do
       hanging = ClaudePluginCli.hang_seen(ctx.user)
       turning = Task.async(&ClaudeTerminalSwitch.turn_on/0)
       {:ok, command} = :gen_tcp.accept(hanging, @answer_ms)
+      # It is connected before it has said a word, and may be ended in between.
+      assert {:ok, "GET" <> _} = :gen_tcp.recv(command, 0, @answer_ms)
       assert ClaudeTerminalSwitch.state() == {:busy, :turning_on}
       assert ClaudeTerminalSwitch.turn_off() == {:error, :busy}
       send(ClaudeTerminalSwitch, overdue())
       assert Task.await(turning, @answer_ms) == {:error, :timed_out}
-      # Read until the command's end closes it.
-      assert read(command, "") =~ "GET"
+      # The command's end closes it.
+      _rest = read(command, "")
       assert ClaudeTerminalSwitch.state() == {:not_working, :timed_out}
       assert Task.Supervisor.children(ClaudeTerminalSwitch.Tasks) == []
       assert asked(ctx) == "{}"
