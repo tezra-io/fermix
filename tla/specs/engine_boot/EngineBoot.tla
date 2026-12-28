@@ -121,6 +121,17 @@
 (*    says between that home's watches and writes nothing; a restart ends  *)
 (*    the link too, and the home's next watch, which then carries no       *)
 (*    revision, is told that the list changed.                             *)
+(*  - Coding.Executor.TerminalRequests, started before that switch, starts *)
+(*    with no card in hand. As it starts, and again each minute, up to     *)
+(*    thirty times, while the Code writer cannot take it, it ends as not   *)
+(*    answered the stored requests for approval of a terminal's sessions   *)
+(*    that it holds no card for, which at its start is all of them. Such a *)
+(*    row stands under a turn a terminal ran, never one Fermix runs, and   *)
+(*    its worker is a connection to this engine's terminal door, which     *)
+(*    waits for no holder but its own: so the row of a card this start     *)
+(*    finds has no worker left, under the home's lock this spec proves. It *)
+(*    is a child of the daemon's Code tree alone, so its sweep is the      *)
+(*    rails' (SweepsAtBoot), and it claims no turn.                        *)
 (*  - Coding.Executor.ClaudeTerminalSwitch, the last child, starts with    *)
 (*    its door shut and nothing in hand. Only with a terminal's requests   *)
 (*    stored on for this computer does it look, once and in a task: it     *)
@@ -159,7 +170,7 @@
 (* engine's worker, or the end of a process.                               *)
 (***************************************************************************)
 
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/supervisor.ex @ c2af2dfdd2f1
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/supervisor.ex @ e02561eeb36c
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/restart_guard.ex @ 5b2b93ad02df
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex#init,handle_continue @ 117cb149d2d0
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/turn.ex#recover,recover_row @ 396832bc9ae9
