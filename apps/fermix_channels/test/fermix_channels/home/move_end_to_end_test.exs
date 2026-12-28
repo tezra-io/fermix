@@ -67,7 +67,7 @@ defmodule FermixChannels.Home.MoveEndToEndTest do
     binary = Path.join(dir, "target/release/fermix-iroh")
     assert File.regular?(binary), "#{binary} is not built"
 
-    revisions = Source.parse!(%{"revisions" => [%{"iroh" => "1.3.0", "relays" => [@relay]}]})
+    revisions = Source.parse!(%{"revisions" => [%{"iroh" => "1.7.0", "relays" => [@relay]}]})
     Logger.put_module_level(Helper, :info)
     on_exit(fn -> Logger.delete_module_level(Helper) end)
     %{binary: binary, revisions: revisions}

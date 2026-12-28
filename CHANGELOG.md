@@ -135,6 +135,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the price of a long call in mind. What each call cost is still counted and
   kept. A `config.toml` that sets `max_estimated_cost_cents_per_session` loads
   as before; the key does nothing, and the next settings save drops it.
+- **Reach from anywhere runs on iroh 1.7.0.** The `fermix-iroh` helper every
+  build carries is now 0.5.0. Two ends that both run it, such as a computer
+  and its Always On server, now agree their connection's keys with a
+  post-quantum key exchange (X25519MLKEM768). A phone or a computer on an
+  earlier iroh connects as before.
 
 ### Fixed
 

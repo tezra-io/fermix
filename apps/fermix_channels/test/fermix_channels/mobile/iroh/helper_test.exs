@@ -32,8 +32,8 @@ defmodule FermixChannels.Mobile.Iroh.HelperTest do
   end
 
   # A fake helper: `hello` with the given fields, then after `start` whatever
-  # `after_start` prints; every op it reads goes to the log; `shutdown` or EOF
-  # ends it with 0.
+  # `after_start` prints, and after `set_relays` whatever `after_set_relays`
+  # does; every op it reads goes to the log; `shutdown` or EOF ends it with 0.
   defp fake(ctx, opts \\ []) do
     hello =
       Jason.encode!(%{
@@ -41,7 +41,7 @@ defmodule FermixChannels.Mobile.Iroh.HelperTest do
         "protocol_version" =>
           Keyword.get(opts, :protocol_version, HelperProtocol.protocol_version()),
         "helper_version" => "0.1.0",
-        "iroh_version" => Keyword.get(opts, :iroh_version, "1.3.0")
+        "iroh_version" => Keyword.get(opts, :iroh_version, "1.7.0")
       })
 
     after_start =
@@ -50,6 +50,7 @@ defmodule FermixChannels.Mobile.Iroh.HelperTest do
         ~s({"event":"relay","home_relay":"https://us1.relay.fermix.ai/","connected":true})
       ])
 
+    after_set_relays = Keyword.get(opts, :after_set_relays, [])
     exit_after_hello = Keyword.get(opts, :exit_after_hello)
     exit_after_start = Keyword.get(opts, :exit_after_start)
     close_stdin_before_hello = Keyword.get(opts, :close_stdin_before_hello, false)
@@ -72,9 +73,12 @@ defmodule FermixChannels.Mobile.Iroh.HelperTest do
       print $log $line;
       if ($line =~ /"op":"start"/) {
         #{if close_stdin_at_start, do: "close(STDIN);", else: ""}
-        #{Enum.map_join(after_start, "\n", &"print '#{&1}' . \"\\n\";")}
+        #{print_lines(after_start)}
         #{if exit_after_start, do: "exit #{exit_after_start};", else: ""}
         #{if close_stdin_at_start, do: "sleep 60; exit 0;", else: ""}
+      }
+      if ($line =~ /"op":"set_relays"/) {
+        #{print_lines(after_set_relays)}
       }
       exit 0 if $line =~ /"op":"shutdown"/;
     }
@@ -86,6 +90,8 @@ defmodule FermixChannels.Mobile.Iroh.HelperTest do
     File.chmod!(path, 0o755)
     path
   end
+
+  defp print_lines(lines), do: Enum.map_join(lines, "\n", &"print '#{&1}' . \"\\n\";")
 
   defp start(ctx, opts) do
     defaults = [
@@ -121,9 +127,9 @@ defmodule FermixChannels.Mobile.Iroh.HelperTest do
     end
   end
 
-  defp await_connected(pid, attempts \\ div(@helper_ms, @poll_ms)) do
+  defp await_connected(pid, connected \\ true, attempts \\ div(@helper_ms, @poll_ms)) do
     case Helper.status(pid) do
-      %{state: :ready, connected: true} = status ->
+      %{state: :ready, connected: ^connected} = status ->
         status
 
       other when attempts > 0 ->
@@ -132,7 +138,7 @@ defmodule FermixChannels.Mobile.Iroh.HelperTest do
 
         if attempts == 1,
           do: flunk("rail stayed #{inspect(other)}"),
-          else: await_connected(pid, attempts - 1)
+          else: await_connected(pid, connected, attempts - 1)
     end
   end
 
@@ -626,8 +632,8 @@ defmodule FermixChannels.Mobile.Iroh.HelperTest do
     revisions =
       Source.parse!(%{
         "revisions" => [
-          %{"iroh" => "1.3.0", "relays" => [wire(@us1), wire(@eu1)]},
-          %{"iroh" => "1.3.0", "relays" => [wire(@us1), wire(@eu1), wire(@ap1)]}
+          %{"iroh" => "1.7.0", "relays" => [wire(@us1), wire(@eu1)]},
+          %{"iroh" => "1.7.0", "relays" => [wire(@us1), wire(@eu1), wire(@ap1)]}
         ]
       })
 
@@ -655,6 +661,55 @@ defmodule FermixChannels.Mobile.Iroh.HelperTest do
     assert [%{"op" => "start"} = start, %{"op" => "set_relays", "relays" => relays}] = ops(ctx)
     assert length(start["relays"]) == 2
     assert Enum.map(relays, & &1["url"]) == [@us1.url, @eu1.url, @ap1.url]
+  end
+
+  # A phone that holds no list of ours takes the endpoint back to the launch
+  # relays, and may drop the one it was reached through. iroh then has no home
+  # relay until one in the new list answers, and the helper says `null`.
+  test "a home relay the new list drops is no longer named, and the rail stays up", ctx do
+    revisions =
+      Source.parse!(%{
+        "revisions" => [
+          %{"iroh" => "1.7.0", "relays" => [wire(@us1)]},
+          %{"iroh" => "1.7.0", "relays" => [wire(@us1), wire(@eu1)]}
+        ]
+      })
+
+    [_launch, added] = Enum.map(revisions, & &1.id)
+    paired = :counters.new(1, [])
+
+    list_devices = fn _store ->
+      newcomer = if :counters.get(paired, 1) == 1, do: [%{relay_list_rev: nil}], else: []
+      {:ok, [%{relay_list_rev: added} | newcomer]}
+    end
+
+    binary =
+      fake(ctx,
+        after_start: [
+          ~s({"event":"ready","endpoint_id":"#{@fixture_id}"}),
+          ~s({"event":"relay","home_relay":"#{@eu1.url}","connected":true})
+        ],
+        after_set_relays: [~s({"event":"relay","home_relay":null,"connected":false})]
+      )
+
+    pid =
+      start(ctx,
+        binary_path: binary,
+        revisions: revisions,
+        list_devices: list_devices,
+        test_pid: self()
+      )
+
+    eu1 = @eu1.url
+    assert %{relay: ^eu1} = await_connected(pid)
+
+    :counters.put(paired, 1, 1)
+    :ok = Helper.relays_acknowledged(pid)
+
+    assert %{state: :ready, relay: nil, relay_error: nil} = await_connected(pid, false)
+    assert {:ok, %{"kind" => "iroh"}} = Helper.candidate(pid)
+    assert %{"op" => "set_relays", "relays" => relays} = List.last(ops(ctx))
+    assert relays == [wire(@us1)]
   end
 
   test "a peer whose session failed is closed at a ready helper", ctx do

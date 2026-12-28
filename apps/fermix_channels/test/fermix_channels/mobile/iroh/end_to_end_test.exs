@@ -246,7 +246,7 @@ defmodule FermixChannels.Mobile.Iroh.EndToEndTest do
     dial_root = Path.join(System.tmp_dir!(), "fx-e2e-d-#{System.unique_integer([:positive])}")
     SafeRm.mark!(dial_root)
     on_exit(fn -> SafeRm.rm_rf!(dial_root) end)
-    revisions = Source.parse!(%{"revisions" => [%{"iroh" => "1.3.0", "relays" => [@relay]}]})
+    revisions = Source.parse!(%{"revisions" => [%{"iroh" => "1.7.0", "relays" => [@relay]}]})
 
     dialer =
       start_supervised!(
@@ -296,7 +296,7 @@ defmodule FermixChannels.Mobile.Iroh.EndToEndTest do
   end
 
   defp rail_opts(ctx, names, registry, helper_opts) do
-    revisions = Source.parse!(%{"revisions" => [%{"iroh" => "1.3.0", "relays" => [@relay]}]})
+    revisions = Source.parse!(%{"revisions" => [%{"iroh" => "1.7.0", "relays" => [@relay]}]})
     Logger.put_module_level(Helper, :info)
     on_exit(fn -> Logger.delete_module_level(Helper) end)
 
