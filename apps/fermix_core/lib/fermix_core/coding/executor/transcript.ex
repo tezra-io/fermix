@@ -122,9 +122,11 @@ defmodule FermixCore.Coding.Executor.Transcript do
          {:ok, folder, more} <- folder(fd, head, opening, stat.size),
          {:ok, meta} <- metadata(path, opening, rows, folder, stat) do
       last = Enum.reverse(ending)
+      turn = last_turn(last, Path.basename(path, ".jsonl"))
 
       seen = %{
-        native_turn: last_turn(last, Path.basename(path, ".jsonl")),
+        native_turn: turn,
+        turn_model: turn_model(last, turn),
         updated_at: active_at(last, stat.mtime),
         written_at: stat.mtime,
         read_bytes: n + more
@@ -389,6 +391,12 @@ defmodule FermixCore.Coding.Executor.Transcript do
   end
 
   defp last_turn(rows, id), do: rows |> Enum.filter(&(&1["sessionId"] == id)) |> latest_turn()
+
+  # The model that answers the newest turn, nil until one does: past its prompt
+  # is the turn before's. A turn whose prompt is not in `rows` wrote the last of
+  # them.
+  defp turn_model(rows, nil), do: model(rows)
+  defp turn_model(rows, turn), do: rows |> Enum.take_while(&(&1["uuid"] != turn)) |> model()
 
   defp metadata(path, opening, rows, folder, stat) do
     last = Enum.reverse(rows)

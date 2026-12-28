@@ -136,7 +136,7 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
     end
 
     assert {before, "completed", nil} = newest.()
-    look = %{c.entry | native_turn: "turn-next"} |> Map.put(:model, "gpt-5.6-codex")
+    look = %{c.entry | native_turn: "turn-next"} |> Map.put(:turn_model, "gpt-5.6-codex")
 
     assert {:ok, 1} =
              MachineStore.operation({:catalog, {:delta, c.source, [look]}}, server: c.store)

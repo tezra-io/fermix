@@ -31,7 +31,7 @@ defmodule FermixCore.Coding.Store.Segments do
         thread: thread,
         native: if(ref, do: row.native_turn),
         cursor: cursor,
-        model: row[:model],
+        model: row[:turn_model],
         source: row[:source],
         holder: row[:holder]
       }
@@ -66,8 +66,8 @@ defmodule FermixCore.Coding.Store.Segments do
     end
   end
 
-  # A turn that was recorded by its ID alone takes the model of the first look that
-  # says one.
+  # A turn recorded before a model answered it, or by its ID alone, takes the model
+  # of the first look that says one.
   defp named(_conn, %{native: native, model: model}) when is_nil(native) or is_nil(model),
     do: :ok
 
@@ -86,10 +86,12 @@ defmodule FermixCore.Coding.Store.Segments do
 
   defp record(_, %{native: nil}, [_, _, _, "external", id]) when is_binary(id), do: :ok
 
+  # The model known so far is not that of a turn first named here.
   defp record(conn, seg, [_, _, id, "external", nil]) do
     sql = """
-    UPDATE coding_turns SET native_turn=?,cursor_end=?,observed_model=coalesce(?,observed_model),
-      ended_at=unixepoch(),last_activity=unixepoch() WHERE turn_id=? AND status='observed'
+    UPDATE coding_turns SET native_turn=?1,cursor_end=?2,
+      observed_model=CASE WHEN ?1 IS NULL THEN coalesce(?3,observed_model) ELSE ?3 END,
+      ended_at=unixepoch(),last_activity=unixepoch() WHERE turn_id=?4 AND status='observed'
     """
 
     with :ok <- DB.execute(conn, sql, [seg.native, seg.cursor, seg.model, id]),

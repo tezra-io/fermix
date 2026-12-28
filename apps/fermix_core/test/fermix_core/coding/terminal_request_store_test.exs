@@ -114,7 +114,7 @@ defmodule FermixCore.Coding.TerminalRequestStoreTest do
       assert terminal(ctx, {:ask, s, card("card-1", turn)}) == {:error, :not_approved}
 
       # A look that has nothing to add to the turn.
-      TerminalSession.looked!(ctx, %{native_turn: TerminalSession.prompt_id(), model: nil})
+      TerminalSession.looked!(ctx, %{native_turn: TerminalSession.prompt_id(), turn_model: nil})
       assert revision(ctx) == before + 1
     end
 
@@ -123,14 +123,14 @@ defmodule FermixCore.Coding.TerminalRequestStoreTest do
       model = "SELECT observed_model FROM coding_turns WHERE turn_id=?"
       look = &TerminalSession.looked!(ctx, Map.put(&1, :native_turn, TerminalSession.prompt_id()))
 
-      look.(%{model: nil})
+      look.(%{turn_model: nil})
       assert TerminalSession.read(ctx, model, [turn]) == {:ok, [[nil]]}
       at = revision(ctx)
-      look.(%{model: ctx.listed.model})
+      look.(%{turn_model: ctx.listed.model})
       assert TerminalSession.read(ctx, model, [turn]) == {:ok, [[ctx.listed.model]]}
       assert revision(ctx) == at + 1
 
-      look.(%{model: "claude-opus-5-6"})
+      look.(%{turn_model: "claude-opus-5-6"})
       assert TerminalSession.read(ctx, model, [turn]) == {:ok, [[ctx.listed.model]]}
       sql = "SELECT count(*) FROM coding_turns"
       assert TerminalSession.read(ctx, sql) == {:ok, [[1]]}
@@ -148,7 +148,7 @@ defmodule FermixCore.Coding.TerminalRequestStoreTest do
       """)
 
       at = revision(ctx)
-      looked = %{native_turn: TerminalSession.prompt_id(), model: ctx.listed.model}
+      looked = %{native_turn: TerminalSession.prompt_id(), turn_model: ctx.listed.model}
       TerminalSession.looked!(ctx, looked)
       sql = "SELECT turn_id,observed_model FROM coding_turns"
       assert TerminalSession.read(ctx, sql) == {:ok, [["own", nil]]}

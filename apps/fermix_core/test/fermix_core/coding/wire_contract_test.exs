@@ -1531,6 +1531,7 @@ defmodule FermixCore.Coding.WireRepliesTest do
         source_path: rollout,
         holder: "external",
         model: "orchard-large",
+        turn_model: "orchard-large",
         title: "Count the pears"
       }
     ])

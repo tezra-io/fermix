@@ -212,6 +212,15 @@ defmodule FermixCore.Coding.SourcesTest do
   defp said(content, fields \\ %{}),
     do: Map.merge(%{"type" => "user", "message" => %{"content" => content}}, fields)
 
+  defp asks(turn), do: said("Count the crates", %{"uuid" => turn})
+
+  defp answer(model),
+    do: %{"type" => "assistant", "message" => %{"model" => model, "content" => "Twelve"}}
+
+  # A step's result that alone is more than a header reads of the end.
+  defp crowded,
+    do: said([%{"type" => "tool_result", "content" => String.duplicate("a", 140_000)}])
+
   test "a Claude title is the owner's or the agent's before it is a prompt's, and says whose",
        ctx do
     made = %{"type" => "ai-title", "aiTitle" => "Retry fix"}
@@ -425,6 +434,27 @@ defmodule FermixCore.Coding.SourcesTest do
     assert {:ok, %{native_turn: nil}} = Transcript.header(ctx.transcript)
     write.(prompts ++ [reply, Map.put(user, "uuid", "third")])
     assert {:ok, %{native_turn: "third"}} = Transcript.header(ctx.transcript)
+  end
+
+  test "a Claude header names the model that answered the newest turn, none until one has", ctx do
+    first = [asks("first"), answer("meadow-4-9")]
+    refused = answer("<synthetic>")
+    models = &Map.take(written(ctx, &1), [:model, :turn_model])
+
+    assert models.(first) == %{model: "meadow-4-9", turn_model: "meadow-4-9"}
+
+    # The session's is the last one it ran, whatever its newest turn waits for.
+    for rows <- [[asks("second")], [asks("second"), refused]] do
+      assert models.(first ++ rows) == %{model: "meadow-4-9", turn_model: nil}
+    end
+
+    rows = first ++ [asks("second"), answer("meadow-5-2")]
+    assert models.(rows) == %{model: "meadow-5-2", turn_model: "meadow-5-2"}
+
+    # The newest turn's prompt is before what is read of the end.
+    title = %{"type" => "ai-title", "aiTitle" => "Crates"}
+    rows = [asks("first"), crowded(), answer("meadow-4-9"), title]
+    assert models.(rows) == %{model: "meadow-4-9", turn_model: "meadow-4-9"}
   end
 
   # The opening is read for the folder and the first prompt; its dates are the
@@ -723,6 +753,38 @@ defmodule FermixCore.Coding.SourcesTest do
 
     assert {{:ok, %{changed: 0}}, []} =
              headers_read(fn -> Sources.scan(ctx.source, store, opts) end)
+  end
+
+  # A look can come between a turn's prompt and its first reply, when the last
+  # model the transcript names is the turn before's.
+  test "a terminal's turn takes the model that answers it, never the turn before's", ctx do
+    turn_after(ctx, [asks("one"), answer("meadow-4-9")])
+  end
+
+  test "a terminal's turn takes no model from one a look saw only the end of", ctx do
+    turn_after(ctx, [asks("one"), crowded(), answer("meadow-4-9")])
+  end
+
+  # The next turn of a session first looked at with `rows`, which "meadow-4-9" ended.
+  defp turn_after(ctx, rows) do
+    {store, _list, opts} = scanning(ctx)
+    title = %{"type" => "custom-title", "customTitle" => "Crates"}
+
+    look = fn rows ->
+      written(ctx, [title | rows])
+      assert {:ok, _} = Sources.scan(ctx.source, store, opts)
+      assert %{"Crates" => row} = rows(store, ctx)
+      {row.effective_model, row.model_state, row.revision}
+    end
+
+    assert {"meadow-4-9", "confirmed", _} = look.(rows)
+    rows = rows ++ [asks("two")]
+    assert {"meadow-4-9", "unknown", asked} = look.(rows)
+    rows = rows ++ [answer("meadow-5-2")]
+    assert {"meadow-5-2", "confirmed", answered} = look.(rows)
+    assert answered > asked
+    # What it goes on to write says nothing new of its model.
+    assert {"meadow-5-2", "confirmed", ^answered} = look.(rows ++ [answer("meadow-5-2")])
   end
 
   defp titled(ctx, id, nil), do: String.replace(user(ctx), @id, id)

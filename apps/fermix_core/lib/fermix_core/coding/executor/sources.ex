@@ -221,6 +221,7 @@ defmodule FermixCore.Coding.Executor.Sources do
 
     {origin, parent} = origin(row["source"])
     title = label(row["name"])
+    model = label(row["model"])
 
     Map.merge(location, %{
       native_id: id,
@@ -231,7 +232,8 @@ defmodule FermixCore.Coding.Executor.Sources do
       source: origin,
       parent_id: label(row["parentThreadId"]) || label(parent),
       agent: "codex",
-      model: label(row["model"]),
+      model: model,
+      turn_model: model,
       model_provider: label(row["modelProvider"]),
       holder: status,
       archived: archive
