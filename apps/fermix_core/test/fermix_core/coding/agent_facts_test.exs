@@ -74,8 +74,14 @@ defmodule FermixCore.Coding.AgentFactsTest do
 
   defp current(ctx, task), do: AgentFacts.current(ctx.scope, task, ctx.vendor)
   defp say(ctx, answer), do: Agent.update(ctx.said, fn _ -> answer end)
-  defp later(ctx, seconds), do: :atomics.add(ctx.clock, 1, seconds)
   defp reads(ctx), do: map_size(:sys.get_state(ctx.server).reads)
+
+  # An asker is answered before the answer's own time is read, so the clock moves
+  # only once the server is done with it.
+  defp later(ctx, seconds) do
+    _done = :sys.get_state(ctx.server)
+    :atomics.add(ctx.clock, 1, seconds)
+  end
 
   # The read a stale answer starts behind it has ended, its answer taken.
   defp settled(ctx) do
