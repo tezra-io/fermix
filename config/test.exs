@@ -102,6 +102,11 @@ config :fermix_core, :ffmpeg, :missing
 # stand still for longer than five, and a test about that limit gives its own.
 config :fermix_core, :repo_call_ms, 30_000
 
+# How long a test waits for the coding worker, a program of its own, to start
+# (`FermixCore.Coding.Executor.WorkerManager`, fifteen seconds as it ships). A CI
+# runner has taken longer.
+config :fermix_core, :coding_worker_boot_ms, 45_000
+
 config :fermix_core, :memory,
   enabled: false,
   extraction_enabled: false,

@@ -20,7 +20,9 @@ defmodule FermixCore.Coding.Executor.WorkerManager do
 
   # Every wait on the worker has its own bound. A worker that misses one
   # is lost: each operation gets a definite answer and the process is killed.
-  @boot_ms 15_000
+  # `config/test.exs` gives the first more: a machine that runs the tests can take
+  # longer to start a program. Set at compile time, so no setting reaches it.
+  @boot_ms Application.compile_env(:fermix_core, :coding_worker_boot_ms, 15_000)
   @prepare_ms 10_000
   @cancel_ms 10_000
   @exit_ms 5_000
